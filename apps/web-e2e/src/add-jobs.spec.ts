@@ -11,9 +11,9 @@ test('Check results keep every badge inside the dialog for long links', async ({
 
   const dialog = page.getByRole('dialog');
   for (const badge of ['New', 'Not a job link']) await expect(dialog.getByText(badge, { exact: true })).toBeVisible();
-  const right = (await dialog.boundingBox())!.x + (await dialog.boundingBox())!.width;
+  const edge = (box: { x: number; width: number } | null) => (box ? box.x + box.width : Infinity);
+  const right = edge(await dialog.boundingBox());
   for (const badge of ['New', 'Not a job link']) {
-    const b = (await dialog.getByText(badge, { exact: true }).boundingBox())!;
-    expect(b.x + b.width).toBeLessThanOrEqual(right);
+    expect(edge(await dialog.getByText(badge, { exact: true }).boundingBox())).toBeLessThanOrEqual(right);
   }
 });
