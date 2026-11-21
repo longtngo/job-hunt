@@ -52,13 +52,14 @@ export function AddJobsDialog({ onClose, onOpen, onAdded }: AddJobsDialogProps) 
         </DialogHeader>
         <Textarea rows={6} aria-label="Job links" disabled={create.isPending} value={text} onChange={(e) => edit(e.target.value)} />
         {result && (
-          <ul className="grid max-h-60 gap-1.5 overflow-auto text-sm">
+          <ul className="grid max-h-60 grid-cols-[minmax(0,1fr)] gap-1.5 overflow-auto text-sm">
+            {/* minmax(0,1fr): a grid track is otherwise as wide as the longest link, pushing each badge out of the dialog. */}
             {rows(result).map((r, i) => (
-              <li key={i} className="flex flex-wrap items-center gap-2">
-                <span className="min-w-0 flex-1 truncate">{r.line}</span>
-                <span className="rounded-full bg-muted px-2 py-px text-xs">{r.badge}</span>
-                {r.note && <span className="text-xs text-muted-foreground">{r.note}</span>}
-                {r.action && <Button size="sm" variant="outline" disabled={patch.isPending} onClick={r.action.run}>{r.action.name}</Button>}
+              <li key={i} className="flex min-w-0 items-center gap-2">
+                <span className="min-w-0 flex-1 truncate" title={r.line}>{r.line}</span>
+                <span className="shrink-0 rounded-full bg-muted px-2 py-px text-xs">{r.badge}</span>
+                {r.note && <span className="shrink-0 text-xs text-muted-foreground">{r.note}</span>}
+                {r.action && <Button className="shrink-0" size="sm" variant="outline" disabled={patch.isPending} onClick={r.action.run}>{r.action.name}</Button>}
               </li>
             ))}
           </ul>
