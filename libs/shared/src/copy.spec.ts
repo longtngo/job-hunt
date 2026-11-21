@@ -15,6 +15,7 @@ describe('copy.errorMessage', () => {
     expect(e('needs_login', { host: 'x.io' })).toBe('The page needs a login (x.io).');
     expect(e('too_little_text', { chars: 12 })).toBe('Page showed only 12 characters.');
     expect(e('removed', { status: 410 })).toBe('This posting looks removed (HTTP 410).');
+    expect(e('removed', {})).toBe('This link shows no open job posting; it may be closed.');
     expect(e('blocked', { prerequisite: 'research' })).toBe('Research failed earlier; re-run it first.');
     expect(e('ai_billing', { message: 'card' })).toBe('Claude billing problem: card. Fix it, then Resume.');
     expect(e('ai_quota', { message: 'resets 5pm' })).toBe('Claude usage limit reached. Resume when it resets. resets 5pm');

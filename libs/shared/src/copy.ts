@@ -24,7 +24,7 @@ export function errorMessage(kind: ErrorKind, ctx: ErrorCtx = {}): string {
   switch (kind) {
     case 'needs_login': return ctx.host ? `The page needs a login (${ctx.host}).` : 'The page needs a login.';
     case 'too_little_text': return `Page showed only ${ctx.chars ?? 0} characters.`;
-    case 'removed': return `This posting looks removed (HTTP ${ctx.status ?? 404}).`;
+    case 'removed': return ctx.status ? `This posting looks removed (HTTP ${ctx.status}).` : 'This link shows no open job posting; it may be closed.';
     case 'linkedin_login': return banner.linkedinPaused;
     case 'chrome_locked': return 'Close the job-hunt Chrome window, then Retry.';
     case 'blocked': return `${cap(ctx.prerequisite ?? 'previous step')} failed earlier; re-run it first.`;

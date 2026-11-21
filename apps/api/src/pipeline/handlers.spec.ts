@@ -100,6 +100,20 @@ describe('read', () => {
     expect(prompts.parse[0]).toContain('POST FROM THE PAGE');
   });
 
+  it('a page the parse step says is no open posting (a careers listing, a closed notice) fails as removed, with no status', async () => {
+    const { models } = scripted({ parse: { ...PARSE, isOpenPosting: false } });
+    const j = addJob('https://a.com/j/1', 'The job you are looking for is no longer open. 86 open roles.');
+    await expect(handlers({ handle, reader: new FakeReader(), models }).read(addRun(j.id, 'read'), { signal: live() }))
+      .rejects.toMatchObject({ kind: 'removed', message: 'This link shows no open job posting; it may be closed.' });
+  });
+
+  it('an open posting is stored without the isOpenPosting flag', async () => {
+    const { models } = scripted({ parse: { ...PARSE, isOpenPosting: true } });
+    const j = addJob('https://a.com/j/1', 'A real post');
+    const res = await handlers({ handle, reader: new FakeReader(), models }).read(addRun(j.id, 'read'), { signal: live() });
+    expect(res.output).toEqual(PARSE);
+  });
+
   it('a reader error propagates and no AI call is made', async () => {
     const { models, prompts } = scripted();
     const j = addJob('https://a.com/j/1?login');

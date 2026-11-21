@@ -32,6 +32,8 @@ export const ParseOutput = z.object({
   companyClaims: z.array(z.string()),
 });
 export type ParseOutput = z.infer<typeof ParseOutput>;
+/** What the parse step asks for: the stored fields plus whether the page is one open posting at all. */
+export const ParseCall = ParseOutput.extend({ isOpenPosting: z.boolean() });
 
 export const ResearchOutput = z.object({
   facts: z.array(z.object({

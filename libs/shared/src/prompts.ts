@@ -3,7 +3,7 @@ import type { ParseOutput, Preferences, ResearchOutput } from './schemas';
 const RULES = 'Use only the text and tools given. Answer in the requested schema; use null or [] when unknown. Do not invent facts.';
 
 export const prompts = {
-  parse: (text: string) => `Extract the job posting fields from the text below. ${RULES}\n\n---\n${text}`,
+  parse: (text: string) => `Extract the job posting fields from the text below. Set isOpenPosting to false when the text is not one open job posting: a careers or search listing, an error page, or a notice that the posting is closed or no longer available. ${RULES}\n\n---\n${text}`,
 
   research: (parse: ParseOutput) =>
     `Research the company "${parse.companyName}" (role: ${parse.positionTitle}) with the web tools. For each fact give sources, and say whether it is confirmed, conflicting or not_in_post versus these posting claims: ${JSON.stringify(parse.companyClaims)}. ${RULES}`,

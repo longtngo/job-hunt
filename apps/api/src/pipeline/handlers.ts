@@ -1,4 +1,4 @@
-import { isLinkedinUrl, ParseOutput, Preferences, prompts, ResearchOutput, RoundOutput, RoundPerson, ScoreOutput, type RunKind } from '@jh/shared';
+import { isLinkedinUrl, ParseCall, ParseOutput, Preferences, prompts, ResearchOutput, RoundOutput, RoundPerson, ScoreOutput, type RunKind } from '@jh/shared';
 import { asc, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Models } from '../ai/models';
@@ -59,7 +59,12 @@ export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'rea
     read: async (run, { signal }) => {
       const j = job(run.jobId);
       const text = j.sourceText ?? (await reader.read(j.url, signal)).text;
-      return runTask(models, 'parse', prompts.parse(text), ParseOutput, signal);
+      // A closed posting often redirects to the careers listing with HTTP 200: only the parse step can tell, and it fails
+      // the read as removed so no research or score is spent on a page that is not a job.
+      const res = await runTask(models, 'parse', prompts.parse(text), ParseCall, signal);
+      const { isOpenPosting, ...output } = res.output;
+      if (!isOpenPosting) throw new ReaderError('removed');
+      return { ...res, output };
     },
 
     research: async (run, { signal }) =>
