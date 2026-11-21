@@ -50,7 +50,7 @@ export function AddJobsDialog({ onClose, onOpen, onAdded }: AddJobsDialogProps) 
           <DialogTitle>Add jobs</DialogTitle>
           <DialogDescription>One link per line. New links land in your Inbox while they are read, researched and scored.</DialogDescription>
         </DialogHeader>
-        <Textarea rows={6} aria-label="Job links" disabled={create.isPending} value={text} onChange={(e) => edit(e.target.value)} />
+        <Textarea rows={6} className="max-h-48" aria-label="Job links" disabled={create.isPending} value={text} onChange={(e) => edit(e.target.value)} />
         {result && (
           <ul className="grid max-h-60 grid-cols-[minmax(0,1fr)] gap-1.5 overflow-auto text-sm">
             {/* minmax(0,1fr): a grid track is otherwise as wide as the longest link, pushing each badge out of the dialog. */}
