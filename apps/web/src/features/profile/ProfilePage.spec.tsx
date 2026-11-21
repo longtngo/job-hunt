@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { toast } from 'sonner';
 import { server } from '../../test/setup';
@@ -301,6 +301,51 @@ describe('Auto-dismiss card', () => {
     expect(await screen.findByText('Saved')).toBeTruthy();
     expect(st.puts).toEqual([{ autoDismiss: { enabled: true, below: 7 } }]);
     expect(line().value).toBe('7');
+  });
+
+  it('typing 1 then 10 saves once, 300 ms after the last keystroke', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const st = stateful({ enabled: true, below: 5 });
+      renderWithClient(<ProfilePage />);
+      fireEvent.change(await screen.findByLabelText('Dismiss below'), { target: { value: '1' } });
+      await act(() => vi.advanceTimersByTimeAsync(200));
+      fireEvent.change(line(), { target: { value: '10' } });
+      expect(line().value).toBe('10');
+      await act(() => vi.advanceTimersByTimeAsync(299));
+      expect(st.puts).toEqual([]);
+      await act(() => vi.advanceTimersByTimeAsync(2));
+      await waitFor(() => expect(st.puts).toEqual([{ autoDismiss: { enabled: true, below: 10 } }]));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a line still waiting is saved when the page unmounts', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const st = stateful({ enabled: true, below: 5 });
+      const { unmount } = renderWithClient(<ProfilePage />);
+      fireEvent.change(await screen.findByLabelText('Dismiss below'), { target: { value: '8' } });
+      unmount();
+      await waitFor(() => expect(st.puts).toEqual([{ autoDismiss: { enabled: true, below: 8 } }]));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('turning off while a typed line waits saves both in one PUT', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const st = stateful({ enabled: true, below: 5 });
+      renderWithClient(<ProfilePage />);
+      fireEvent.change(await screen.findByLabelText('Dismiss below'), { target: { value: '8' } });
+      fireEvent.click(screen.getByRole('switch', { name: 'Auto-dismiss low scores' }));
+      await act(() => vi.advanceTimersByTimeAsync(400));
+      await waitFor(() => expect(st.puts).toEqual([{ autoDismiss: { enabled: false, below: 8 } }]));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('shows Saving… and disables the switch while the save is in flight', async () => {

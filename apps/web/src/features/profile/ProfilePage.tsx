@@ -130,23 +130,33 @@ function PrefsForm({ initial }: { initial: Partial<Preferences> }) {
   );
 }
 
+const LINE_DEBOUNCE_MS = 300;
+const validLine = (v: string) => AutoDismiss.shape.below.safeParse(Number(v)).success; // '' is 0: refused
+
 function AutoDismissCard({ saved }: { saved: AutoDismiss }) {
   const put = usePutProfile();
   const sweep = useAutoDismissNow();
   const { data } = useJobs();
   const qc = useQueryClient();
-  const [draft, setDraft] = useState<string | null>(null); // only set while the typed line is invalid
+  const [draft, setDraft] = useState<string | null>(null); // the typed line until it is saved (or while it is invalid)
   // While a save is in flight show the value being saved; otherwise the profile's saved value, so a failed save reverts by itself.
   const shown = put.isPending && put.variables.autoDismiss ? put.variables.autoDismiss : saved;
-  const save = (autoDismiss: AutoDismiss) => { setDraft(null); sweep.reset(); put.mutate({ autoDismiss }); };
-  const change = (v: string) => { const below = Number(v); return AutoDismiss.shape.below.safeParse(below).success ? save({ ...shown, below }) : setDraft(v); }; // '' is 0: refused
+  const invalid = draft !== null && !validLine(draft);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const save = (autoDismiss: AutoDismiss) => { clearTimeout(timer.current); setDraft(null); sweep.reset(); put.mutate({ autoDismiss }); };
+  // The line saves 300 ms after the last keystroke, so typing 10 never saves 1 first. A line still waiting is saved
+  // with a switch change, and its timer still fires after the card unmounts.
+  const withDraft = (s: AutoDismiss) => (draft !== null && validLine(draft) ? { ...s, below: Number(draft) } : s);
+  const flush = useRef(() => undefined as void);
+  flush.current = () => { if (draft !== null && validLine(draft)) save(withDraft(shown)); };
+  const change = (v: string) => { setDraft(v); clearTimeout(timer.current); if (validLine(v)) timer.current = setTimeout(() => flush.current(), LINE_DEBOUNCE_MS); };
   const n = (data?.jobs ?? []).filter((j) => belowLine(j, saved)).length; // the SAVED line, never the field
   // On any failure refetch the profile: a 409 means the saved line moved, and the count must follow it.
   const dismiss = () => sweep.mutate(saved.below, { onError: () => qc.invalidateQueries({ queryKey: ['profile'] }) });
   // Resend only a plain failure at the line still saved; a 409 or a moved line clears the error so the fresh count shows first.
   const retry = () => (sweep.variables === saved.below && !(sweep.error instanceof ApiError && sweep.error.status === 409) ? dismiss() : sweep.reset());
-  const busy = sweep.isPending || put.isPending; // never sweep at a line that is still being saved
-  const status = draft !== null ? <span className="text-destructive">Enter a whole number from 1 to 10.</span>
+  const busy = sweep.isPending || put.isPending || draft !== null; // never sweep at a line that is still being typed or saved
+  const status = invalid ? <span className="text-destructive">Enter a whole number from 1 to 10.</span>
     : put.isPending ? <span className="text-muted-foreground">Saving…</span>
     : put.isError ? <span className="text-destructive">Could not save. Your change was undone.</span>
     : put.isSuccess ? <span className="text-hi">Saved</span> : null;
@@ -155,11 +165,11 @@ function AutoDismissCard({ saved }: { saved: AutoDismiss }) {
     <Box title="Auto-dismiss" hint="When a job's fit score lands below your line, it moves to Done as Abandoned, with a note saying why. Only jobs still in your Inbox.">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2.5 text-sm">
         <button type="button" role="switch" aria-checked={shown.enabled} aria-label="Auto-dismiss low scores" disabled={put.isPending}
-          onClick={() => save({ ...shown, enabled: !shown.enabled })}
+          onClick={() => save(withDraft({ ...shown, enabled: !shown.enabled }))}
           className="relative h-[22px] w-10 flex-none rounded-full bg-input transition-colors after:absolute after:left-[3px] after:top-[3px] after:size-4 after:rounded-full after:bg-white after:transition-[left] aria-checked:bg-primary aria-checked:after:left-[21px] disabled:opacity-50" />
         <Label htmlFor="ad-below">Dismiss jobs scoring below</Label>
         <Input id="ad-below" type="number" min={1} max={10} aria-label="Dismiss below" className="w-18" disabled={!shown.enabled}
-          aria-invalid={draft !== null} value={draft ?? String(shown.below)} onChange={(e) => change(e.target.value)} />
+          aria-invalid={invalid} value={draft ?? String(shown.below)} onChange={(e) => change(e.target.value)} />
         <span className="text-muted-foreground">out of 10</span>
         {status && <span role="status">{status}</span>}
       </div>
