@@ -29,7 +29,7 @@ export function aiModels(home: string): Models {
 const FIXED: Record<Task, unknown> = {
   parse: {
     companyName: 'Acme', positionTitle: 'Engineer', location: 'Remote', workMode: 'Remote', salary: null,
-    technologies: ['TypeScript'], description: 'Build things.', benefits: [], companyClaims: [], isOpenPosting: true,
+    technologies: ['TypeScript'], description: 'Build things.', benefits: [], companyClaims: [], isJobPosting: true,
   },
   research: { facts: [] },
   score: { score: 7, rationale: 'Fake rationale.', strengths: ['Fit'], gaps: [], dealbreakersHit: [] },
