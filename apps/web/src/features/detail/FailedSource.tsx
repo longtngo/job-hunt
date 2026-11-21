@@ -1,0 +1,42 @@
+import { useState } from 'react';
+import type { JobDetail } from '@jh/shared';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Textarea } from '@/components/ui/textarea';
+import { usePatchJob, useRun, useSetSource } from '@/api/hooks';
+import { FailureTail } from './RunHistory';
+
+// A failed read: the reason, then three ways out. The typed path and text stay when the server refuses them.
+export function FailedSource({ job: j, onClose }: { job: JobDetail; onClose: () => void }) {
+  const [pdf, setPdf] = useState('');
+  const [text, setText] = useState('');
+  const setSource = useSetSource();
+  const run = useRun();
+  const patch = usePatchJob();
+  const path = pdf.trim();
+  const read = () => setSource.mutate({ id: j.id, ...(path ? { pdfPath: path } : { text }) }); // a path wins over pasted text
+  const err = j.error;
+  return (
+    <div className="px-5 pb-6">
+      <p className="mt-3 text-sm">{err?.message} Give the app the post another way and it will parse, research and score it from that.</p>
+      {err?.kind === 'unknown' && <FailureTail id={j.id} run={err.run} />}
+      <div className="mt-3 grid gap-1.5">
+        <Label htmlFor="pdf-path">PDF file path</Label>
+        <Input id="pdf-path" value={pdf} placeholder="/home/you/Downloads/job-post.pdf" onChange={(e) => setPdf(e.target.value)} />
+        <p className="text-xs text-muted-foreground">Save the posting as PDF from your browser (Print, Save as PDF), then paste its path.</p>
+      </div>
+      <div className="my-3 text-center text-xs text-muted-foreground">or</div>
+      <div className="grid gap-1.5">
+        <Label htmlFor="paste-text">Paste the job post text</Label>
+        <Textarea id="paste-text" rows={7} value={text} placeholder="Title, company, location and the full description" onChange={(e) => setText(e.target.value)} />
+      </div>
+      {setSource.error && <p role="alert" className="mt-2 text-xs text-lo">{setSource.error.message}</p>}
+      <div className="mt-3 flex gap-1.5">
+        <Button disabled={setSource.isPending || !(path || text.trim())} onClick={read}>Read it</Button>
+        <Button variant="outline" disabled={run.isPending} onClick={() => run.mutate({ id: j.id, kind: 'read', fromLink: true })}>Retry the link</Button>
+        <Button variant="ghost" onClick={() => patch.mutate({ id: j.id, archived: true }, { onSuccess: onClose })}>Archive</Button>
+      </div>
+    </div>
+  );
+}

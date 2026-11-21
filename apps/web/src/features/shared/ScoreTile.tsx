@@ -1,0 +1,19 @@
+import { cn } from '@/lib/utils';
+
+const band = (s: number) => (s >= 7 ? 'bg-hi-soft text-hi' : s >= 4 ? 'bg-mid-soft text-mid' : 'bg-lo-soft text-lo');
+
+export interface ScoreTileProps { score: number | null; stale?: boolean; noProfile?: boolean; ingest?: boolean; error?: boolean; className?: string }
+
+// Precedence: error (an Initialized job's failed ingest), working, then score. No score (no profile yet) is the neutral "-".
+export function ScoreTile({ score, stale, noProfile, ingest, error, className }: ScoreTileProps) {
+  const shown = score == null ? null : Number(score.toFixed(1)); // band from what is displayed: 6.96 reads 7.0 and is green
+  const base = 'flex flex-col items-center justify-center font-bold';
+  const tone = error ? 'bg-lo-soft text-lo' : ingest || shown == null ? 'bg-muted text-muted-foreground' : band(shown);
+  return (
+    <div data-testid="score" title={error ? 'Ingest failed' : ingest ? undefined : noProfile ? 'No profile yet' : shown == null ? 'Not scored yet' : stale ? 'Scored against an older profile' : undefined} className={cn(base, tone, className)}>
+      {error ? '!' : ingest ? <div aria-label="Working" className="size-4 animate-spin rounded-full border-2 border-current border-t-transparent" /> : shown == null ? '-' : (
+        <>{shown.toFixed(1)}<small className="text-[10px] font-medium opacity-80">fit</small></>
+      )}
+    </div>
+  );
+}

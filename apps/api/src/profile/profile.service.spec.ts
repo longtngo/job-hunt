@@ -1,0 +1,387 @@
+import { HttpException } from '@nestjs/common';
+import { eq } from 'drizzle-orm';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { RunKind } from '@jh/shared';
+import { openDb, type DbHandle } from '../db/db';
+import { jobs, profile, runs } from '../db/schema';
+import { JobsService, type RunRow } from '../jobs/jobs.service';
+import { defaultClassify } from '../jobs/test-helpers';
+import { PipelineService, type Handler } from '../pipeline/pipeline.service';
+import { LinkedinLane } from '../reader/linkedin-lane';
+import { FakeReader } from '../reader/page-reader';
+import { profileIsEmpty } from './empty';
+import { ProfileService } from './profile.service';
+
+const FIX = join(__dirname, '../test/fixtures');
+const JOB_PDF = readFileSync(join(FIX, 'job.pdf'));
+const DOCX = readFileSync(join(FIX, 'resume.docx'));
+const PREFS = { minSalary: '100k', workMode: 'remote-only' as const, locations: [], titles: '', companySize: '', preferredTech: ['ts'], dealbreakers: [], note: '' };
+const flush = async () => {
+  for (let i = 0; i < 30; i++) await new Promise((r) => setImmediate(r));
+};
+const status = async (p: Promise<unknown>) => {
+  try {
+    await p;
+  } catch (e) {
+    if (e instanceof HttpException) return { code: e.getStatus(), message: e.message };
+    throw e;
+  }
+  throw new Error('expected a rejection');
+};
+
+let home: string;
+let handle: DbHandle;
+let pipe: PipelineService;
+let lane: LinkedinLane;
+let reader: FakeReader;
+let svc: ProfileService;
+let jobsSvc: JobsService;
+let held: { run: RunRow; release: () => void; profileVersion?: number }[];
+let hold: boolean;
+let realScore: boolean; // score handler returns no output for an empty profile snapshot, like the real one
+const OUT: Record<RunKind, unknown> = {
+  read: { companyName: 'Acme', positionTitle: 'Eng', location: null, workMode: null, salary: null, technologies: [], description: 'd', benefits: [], companyClaims: [] },
+  research: { facts: [] },
+  score: { score: 7, rationale: 'fit', strengths: [], gaps: [], dealbreakersHit: [] },
+  round: { people: [] },
+};
+
+beforeEach(async () => {
+  home = mkdtempSync(join(tmpdir(), 'jh-prof $|[*-'));
+  handle = await openDb(home);
+  held = [];
+  hold = false;
+  realScore = false;
+  const handler: Handler = (run, ctx) =>
+    new Promise((res) => {
+      const done = () => res({ output: OUT[run.kind as RunKind], model: 'fake' });
+      if (realScore && run.kind === 'score' && ctx.profile && profileIsEmpty(ctx.profile)) res({ output: null }); // like the real score handler
+      else if (run.kind === 'score' && hold) held.push({ run, release: done, profileVersion: ctx.profile?.version });
+      else done();
+    });
+  let clock = 0;
+  lane = new LinkedinLane(() => (clock += 1_000_000)); // every gap has elapsed by the next look
+  pipe = new PipelineService(handle, { read: handler, research: handler, score: handler, round: handler }, defaultClassify, lane);
+  jobsSvc = new JobsService(handle, pipe, () => Date.now());
+  jobsSvc.onModuleInit();
+  reader = new FakeReader();
+  // the real reader's path: through the lane with the pause bypass
+  const through: FakeReader['readLinkedinProfile'] = (signal) =>
+    lane.withNavigation(async (markStart) => (markStart(), reader.readLinkedinProfile(signal)), signal, { bypassPause: true });
+  svc = new ProfileService(handle, pipe, lane, { readLinkedinProfile: through }, home);
+  pipe.start();
+});
+afterEach(() => {
+  pipe.stop();
+  handle.close();
+  rmSync(home, { recursive: true, force: true });
+});
+
+const row = () => handle.db.select().from(profile).where(eq(profile.id, 1)).get()!;
+const mkJob = () => jobsSvc.create([`https://a.com/job/${Math.random()}`], false).created[0].id;
+
+describe('I11 profile version', () => {
+  it('PUT preferences while a score is held open -> that score finishes stale; rescore-stale re-runs it at the new version', async () => {
+    const id = mkJob();
+    await flush();
+    hold = true;
+    jobsSvc.run(id, 'score');
+    await flush();
+    expect(held).toHaveLength(1);
+    expect(held[0].profileVersion).toBe(1);
+    svc.update({ preferences: PREFS });
+    expect(row().version).toBe(2);
+    held[0].release();
+    await flush();
+    expect(handle.db.select().from(runs).where(eq(runs.id, held[0].run.id)).get()).toMatchObject({ state: 'done', profileVersion: 1 });
+    expect(svc.get().staleCount).toBe(1);
+    expect(svc.rescoreStale()).toEqual({ queued: 1 });
+    await flush();
+    expect(held).toHaveLength(2);
+    expect(held[1].profileVersion).toBe(2);
+    held[1].release();
+    await flush();
+    expect(svc.get().staleCount).toBe(0);
+    expect(svc.rescoreStale()).toEqual({ queued: 0 });
+  });
+
+  it('identical PUT (preferences, resumeText, both) leaves the version unchanged; a real change bumps once', () => {
+    svc.update({ preferences: PREFS, resumeText: 'cv' });
+    expect(row().version).toBe(2); // two fields changed in one PUT: one bump
+    svc.update({ preferences: { ...PREFS }, resumeText: 'cv' });
+    svc.update({ preferences: JSON.parse(JSON.stringify(PREFS)) });
+    svc.update({});
+    expect(row().version).toBe(2);
+    svc.update({ resumeText: 'cv2' });
+    expect(row().version).toBe(3);
+    svc.update({ preferences: { ...PREFS, note: 'x' } });
+    expect(row().version).toBe(4);
+  });
+
+  it('PUT with a different key order is the same content', () => {
+    svc.update({ preferences: PREFS });
+    const reordered = Object.fromEntries(Object.entries(PREFS).reverse()) as typeof PREFS;
+    svc.update({ preferences: reordered });
+    expect(row().version).toBe(2);
+  });
+
+  it('staleCount counts only jobs whose NEWEST done score is stale; two jobs, one refreshed', async () => {
+    const [a, b] = [mkJob(), mkJob()];
+    await flush();
+    svc.update({ resumeText: 'new' }); // both jobs were auto-scored at version 1
+    expect(svc.get().staleCount).toBe(2);
+    jobsSvc.run(a, 'score');
+    await flush();
+    expect(svc.get().staleCount).toBe(1);
+    expect(svc.rescoreStale()).toEqual({ queued: 1 });
+    await flush();
+    const scores = handle.db.select().from(runs).where(eq(runs.jobId, b)).all().filter((r) => r.kind === 'score');
+    expect(scores.at(-1)).toMatchObject({ state: 'done', profileVersion: 2 });
+    // job a was not stale: exactly the two scores it already had (ingest + manual)
+    expect(handle.db.select().from(runs).where(eq(runs.jobId, a)).all().filter((r) => r.kind === 'score')).toHaveLength(2);
+  });
+});
+
+describe('archived jobs (R10)', () => {
+  it('a stale archived job is neither counted nor rescored; the stale active one is', async () => {
+    const [active, archived] = [mkJob(), mkJob()];
+    await flush();
+    handle.db.update(jobs).set({ archivedAt: new Date() }).where(eq(jobs.id, archived)).run();
+    svc.update({ resumeText: 'new' });
+    expect(svc.get().staleCount).toBe(1);
+    expect(svc.rescoreStale()).toEqual({ queued: 1 });
+    await flush();
+    const n = (id: number) => handle.db.select().from(runs).where(eq(runs.jobId, id)).all().filter((r) => r.kind === 'score').length;
+    expect([n(active), n(archived)]).toEqual([2, 1]);
+  });
+});
+
+describe('PUT resumeText vs the uploaded file', () => {
+  it('clears resumeFile (and so resumeImportedAt); an identical-text PUT after an upload still clears it', async () => {
+    await svc.uploadResume('cv.pdf', JOB_PDF);
+    expect(svc.get().resumeFile).toBe('cv.pdf');
+    svc.update({ resumeText: 'typed by hand' });
+    expect(svc.get()).toMatchObject({ resumeFile: null, resumeImportedAt: null });
+    expect(row().resumeFile).toBeNull();
+  });
+  it('a PUT without resumeText keeps the file', async () => {
+    await svc.uploadResume('cv.pdf', JOB_PDF);
+    svc.update({ preferences: PREFS });
+    expect(svc.get().resumeFile).toBe('cv.pdf');
+  });
+});
+
+describe('GET', () => {
+  it('shape: defaults, then filled', async () => {
+    expect(svc.get()).toEqual({ preferences: {}, resumeFile: null, resumeImportedAt: null, linkedinImportedAt: null, linkedinChars: 0, version: 1, staleCount: 0, unscoredCount: 0 });
+    svc.update({ preferences: PREFS });
+    await svc.uploadResume('cv.pdf', JOB_PDF);
+    await svc.importLinkedin();
+    const g = svc.get();
+    expect(g).toMatchObject({ preferences: PREFS, resumeFile: 'cv.pdf', linkedinChars: row().linkedinText!.length });
+    expect(g.linkedinChars).toBeGreaterThan(0);
+    expect(typeof g.resumeImportedAt).toBe('number');
+    expect(typeof g.linkedinImportedAt).toBe('number');
+  });
+});
+
+describe('resume upload', () => {
+  it('PDF -> text stored and version bumped; same file again -> no bump', async () => {
+    await svc.uploadResume('cv.pdf', JOB_PDF);
+    expect(row().resumeText!.trim().length).toBeGreaterThan(0);
+    expect(row().version).toBe(2);
+    await svc.uploadResume('cv.pdf', JOB_PDF);
+    expect(row().version).toBe(2);
+  });
+
+  it('DOCX -> text via mammoth', async () => {
+    await svc.uploadResume('Ada CV.docx', DOCX);
+    expect(row().resumeText).toContain('Ada Lovelace');
+    expect(row().resumeFile).toBe('Ada_CV.docx');
+  });
+
+  it.each([['cv.txt'], ['cv'], ['cv.pdf.exe'], ['.pdf'], ['cv.doc'], ['..']])('%s -> 400 Upload a PDF or Word file.; nothing written', async (name) => {
+    expect(await status(svc.uploadResume(name, JOB_PDF))).toEqual({ code: 400, message: 'Upload a PDF or Word file.' });
+    expect(existsSync(join(home, 'resume'))).toBe(false);
+    expect(row().resumeText).toBeNull();
+    expect(row().version).toBe(1);
+  });
+
+  it('a .pdf that is not a PDF, and a PDF with no text -> 400; the previous resume survives', async () => {
+    await svc.uploadResume('good.pdf', JOB_PDF);
+    const before = row();
+    expect((await status(svc.uploadResume('bad.pdf', Buffer.from('plain text')))).code).toBe(400);
+    expect((await status(svc.uploadResume('blank.pdf', readFileSync(join(FIX, 'blank.pdf'))))).code).toBe(400);
+    expect(row()).toEqual(before);
+    expect(readdirSync(join(home, 'resume'))).toEqual(['good.pdf']);
+  });
+
+  it.each([['../../evil.pdf'], ['..\\..\\evil.pdf'], ['/etc/evil.pdf']])('path part of %j is dropped, not flattened', async (name) => {
+    await svc.uploadResume(name, JOB_PDF);
+    expect(row().resumeFile).toBe('evil.pdf');
+  });
+
+  it.each([
+    ['my résumé $x|[*].pdf'],
+    ['-rf.pdf'],
+    ['--help.docx'],
+    ['../../evil.pdf'],
+    ['..\\..\\evil.pdf'],
+    ['/etc/passwd.pdf'],
+    ['a\nb.pdf'],
+    ['...hidden.pdf'],
+    ['$(touch pwned).pdf'],
+    [`${'x'.repeat(300)}.pdf`],
+  ])('hostile name %j stays inside <home>/resume', async (name) => {
+    await svc.uploadResume(name, name.endsWith('.docx') ? DOCX : JOB_PDF);
+    const files = readdirSync(join(home, 'resume'));
+    expect(files).toHaveLength(1);
+    expect(files[0]).toMatch(/^[A-Za-z0-9_][A-Za-z0-9._-]{0,99}\.(pdf|docx)$/);
+    expect(row().resumeFile).toBe(files[0]);
+    expect(readdirSync(home).sort()).toEqual(['ai-cwd', 'backups', 'jobs.sqlite', 'jobs.sqlite-shm', 'jobs.sqlite-wal', 'resume'].filter((f) => existsSync(join(home, f))).sort());
+    expect(readdirSync(join(home, '..')).includes('evil.pdf')).toBe(false);
+    expect(existsSync('/etc/passwd.pdf')).toBe(false);
+  });
+});
+
+describe('LinkedIn import', () => {
+  it('login -> login_needed, lane paused; then success -> done, unpaused, text stored, version bumped', async () => {
+    reader.profile = { loginNeeded: true };
+    expect(await svc.importLinkedin()).toEqual({ state: 'login_needed', message: 'Log in in the Chrome window, then click the LinkedIn import button again.' });
+    expect(pipe.state().linkedinPaused).toBe(true);
+    expect(row().linkedinImportedAt).toBeNull();
+    expect(row().version).toBe(1);
+    reader.profile = { text: 'Ada Lovelace profile text' };
+    expect(await svc.importLinkedin()).toEqual({ state: 'done' }); // navigated although paused (R8)
+    expect(pipe.state().linkedinPaused).toBe(false);
+    expect(row()).toMatchObject({ linkedinText: 'Ada Lovelace profile text', version: 2 });
+    expect(row().linkedinImportedAt).toBeInstanceOf(Date);
+  });
+
+  it('identical text -> version unchanged but the timestamp moves', async () => {
+    reader.profile = { text: 'same text' };
+    await svc.importLinkedin();
+    const t1 = row().linkedinImportedAt!.getTime();
+    await new Promise((r) => setTimeout(r, 5));
+    await svc.importLinkedin();
+    expect(row().version).toBe(2);
+    expect(row().linkedinImportedAt!.getTime()).toBeGreaterThan(t1);
+  });
+
+  it('resumeLinkedin runs: a queued LinkedIn run proceeds after the import (pipeline unpaused)', async () => {
+    pipe.pauseLinkedin();
+    reader.profile = { text: 'x'.repeat(10) };
+    await svc.importLinkedin();
+    expect(lane.paused).toBe(false);
+  });
+
+  it('lane held -> 409 with minutes from the remaining gap (min 1); no navigation', async () => {
+    let n = 0;
+    const counting = new ProfileService(handle, pipe, lane, { readLinkedinProfile: async () => (n++, { text: 'x' }) }, home);
+    const release = lane.hold();
+    expect(await status(counting.importLinkedin())).toEqual({ code: 409, message: 'LinkedIn is busy reading a page; try again in about 1 min.' });
+    release();
+    const slow = new LinkedinLane(() => 0); // booted just now: 30-90 s gap left
+    const release2 = slow.hold();
+    const s2 = new ProfileService(handle, pipe, slow, { readLinkedinProfile: async () => (n++, { text: 'x' }) }, home);
+    const e = await status(s2.importLinkedin());
+    release2();
+    expect(e.code).toBe(409);
+    expect(e.message).toMatch(/^LinkedIn is busy reading a page; try again in about [1-9] min\.$/);
+    expect(n).toBe(0);
+  });
+
+  it('a reader failure (too little text) -> 502 with its message; state untouched, still paused if it was', async () => {
+    pipe.pauseLinkedin();
+    reader.readLinkedinProfile = async () => {
+      const { ReaderError } = await import('../reader/page-reader');
+      throw new ReaderError('too_little_text', { chars: 5 });
+    };
+    expect(await status(svc.importLinkedin())).toEqual({ code: 502, message: 'Page showed only 5 characters.' });
+    expect(lane.paused).toBe(true);
+    expect(row().linkedinText).toBeNull();
+  });
+
+  it('a second concurrent import is refused 409 while the first runs; the first completes', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const slow = new ProfileService(handle, pipe, lane, { readLinkedinProfile: (sig) => lane.withNavigation(async (m) => (m(), await gate, { text: 'slow text' }), sig, { bypassPause: true }) }, home);
+    const first = slow.importLinkedin();
+    expect((await status(slow.importLinkedin())).code).toBe(409);
+    release();
+    expect(await first).toEqual({ state: 'done' });
+  });
+});
+
+describe('unscored jobs after a profile appears', () => {
+  it('a job scored with no output under the empty profile is counted as unscored (not stale) once a profile exists, and rescore queues it', async () => {
+    const id = mkJob();
+    await flush();
+    handle.db.update(runs).set({ outputJson: 'null' }).where(eq(runs.kind, 'score')).run();
+    expect(svc.get()).toMatchObject({ staleCount: 0, unscoredCount: 0 }); // same profile version: nothing to refresh yet
+    svc.update({ resumeText: 'my resume' });
+    expect(svc.get()).toMatchObject({ staleCount: 0, unscoredCount: 1 });
+    expect(svc.rescoreStale()).toEqual({ queued: 1 });
+    await flush();
+    expect(handle.db.select().from(runs).where(eq(runs.jobId, id)).all().filter((r) => r.kind === 'score')).toHaveLength(2);
+    expect(svc.get()).toMatchObject({ staleCount: 0, unscoredCount: 0 });
+  });
+});
+
+describe('an empty profile marks and counts nothing stale', () => {
+  it('a real and a no-output score under an older version: counts 0 and rescore queues 0 once the profile is emptied', async () => {
+    const [a, b] = [mkJob(), mkJob()];
+    await flush();
+    handle.db.update(runs).set({ outputJson: 'null' }).where(eq(runs.jobId, b)).run();
+    svc.update({ resumeText: 'cv' });
+    expect(svc.get()).toMatchObject({ staleCount: 1, unscoredCount: 1 });
+    svc.update({ resumeText: '' }); // version 3, nothing left to score against
+    expect(svc.get()).toMatchObject({ staleCount: 0, unscoredCount: 0 });
+    expect(svc.rescoreStale()).toEqual({ queued: 0 });
+    await flush();
+    expect(handle.db.select().from(runs).where(eq(runs.jobId, a)).all().filter((r) => r.kind === 'score')).toHaveLength(1);
+  });
+});
+
+describe('an empty-profile score never hides a real one', () => {
+  it('per-job Re-score, a re-read chain and a score queued before the profile was emptied all keep the score; refilled, they are stale', async () => {
+    realScore = true;
+    svc.update({ resumeText: 'cv' });
+    const [a, b, c] = [mkJob(), mkJob(), mkJob()];
+    await flush();
+    expect(jobsSvc.list().jobs.map((j) => j.score)).toEqual([7, 7, 7]);
+    jobsSvc.run(c, 'score'); // queued while the profile is full, claimed (snapshot taken) only after it is emptied
+    svc.update({ resumeText: '' });
+    jobsSvc.run(a, 'score');
+    jobsSvc.run(b, 'read'); // chains read -> research -> score
+    await flush();
+    const scoreRuns = (id: number) => handle.db.select().from(runs).where(eq(runs.jobId, id)).all().filter((r) => r.kind === 'score' && r.outputJson === 'null');
+    expect([a, b, c].map((id) => scoreRuns(id).length > 0)).toEqual([true, true, true]); // each really ended with an output-less run
+    expect(jobsSvc.list().jobs.map((j) => [j.score, j.stale, j.unscored])).toEqual([[7, false, false], [7, false, false], [7, false, false]]);
+    expect(jobsSvc.detail(a)).toMatchObject({ unscored: false, scoreDetail: { score: 7 } });
+    expect(svc.get()).toMatchObject({ staleCount: 0, unscoredCount: 0 });
+    svc.update({ resumeText: 'cv again' });
+    expect(jobsSvc.list().jobs.map((j) => [j.score, j.stale, j.unscored])).toEqual([[7, true, false], [7, true, false], [7, true, false]]);
+    expect(svc.get()).toMatchObject({ staleCount: 3, unscoredCount: 0 });
+    expect(svc.rescoreStale()).toEqual({ queued: 3 });
+  });
+});
+
+describe('rescore-stale multi-unit', () => {
+  it('only stale jobs queue; a job with no finished score is untouched', async () => {
+    mkJob();
+    mkJob();
+    await flush();
+    hold = true;
+    const c = mkJob(); // its ingest score is held open: no done score yet, so never stale
+    await flush();
+    svc.update({ resumeText: 'v2' });
+    expect(svc.rescoreStale()).toEqual({ queued: 2 });
+    await flush();
+    expect(held.filter((h) => h.run.jobId === c)).toHaveLength(1); // c's own held ingest score, no rescore
+    expect(handle.db.select().from(jobs).all()).toHaveLength(3);
+  });
+});

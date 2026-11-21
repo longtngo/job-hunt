@@ -1,0 +1,1280 @@
+import { ErrorKind as ErrorKindEnum, type ErrorKind, type RunKind } from '@jh/shared';
+import { Logger } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { eq } from 'drizzle-orm';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { openDb, type DbHandle } from '../db/db';
+import { DbModule } from '../db/db.module';
+import { jobs, profile, rounds, runs, statusEvents } from '../db/schema';
+import { DB } from '../db/tokens';
+import { JobsModule } from '../jobs/jobs.module';
+import { JobsService, type RunRow } from '../jobs/jobs.service';
+import { defaultClassify } from '../jobs/test-helpers';
+import {
+  PIPELINE_HANDLERS, PipelineService, Superseded,
+  type Classify, type Handler,
+} from './pipeline.service';
+import { LinkedinLane } from '../reader/linkedin-lane';
+import { ReaderError } from '../reader/page-reader';
+import { AiTimeout } from '../ai/tasks';
+import { copy } from '@jh/shared';
+import { vi } from 'vitest';
+
+// ---- fakes ---------------------------------------------------------------------------------------
+const OUT: Record<RunKind, unknown> = {
+  read: { companyName: 'Acme', positionTitle: 'Eng', location: null, workMode: null, salary: null, technologies: [], description: 'd', benefits: [], companyClaims: [] },
+  research: { facts: [] },
+  score: { score: 7, rationale: 'fit', strengths: [], gaps: [], dealbreakersHit: [] },
+  round: { people: [] },
+};
+const err = (kind: string, message = kind, extra: object = {}) => Object.assign(new Error(message), { kind }, extra);
+
+type Behaviour = 'ok' | 'hold' | Error;
+interface Call { run: RunRow; signal: AbortSignal; profile?: unknown; resolve(): void; reject(e: unknown): void; settled: boolean }
+function fakes(plan: (run: RunRow, nth: number) => Behaviour = () => 'ok') {
+  const calls: Call[] = [];
+  const s = { calls, inFlight: 0, max: 0 };
+  const handler: Handler = (run, ctx) => {
+    const nth = calls.filter((c) => c.run.id === run.id).length + 1;
+    s.inFlight++;
+    s.max = Math.max(s.max, s.inFlight);
+    return new Promise((res, rej) => {
+      const c: Call = {
+        run, signal: ctx.signal, profile: ctx.profile, settled: false,
+        resolve: () => { c.settled = true; s.inFlight--; res({ output: OUT[run.kind as RunKind], model: 'fake' }); },
+        reject: (e) => { c.settled = true; s.inFlight--; rej(e); },
+      };
+      calls.push(c);
+      const b = plan(run, nth);
+      if (b === 'ok') c.resolve();
+      else if (b instanceof Error) c.reject(b);
+    });
+  };
+  const handlers = { read: handler, research: handler, score: handler, round: handler };
+  return Object.assign(s, {
+    handlers,
+    of: (jobId: number, kind: RunKind) => calls.filter((c) => c.run.jobId === jobId && c.run.kind === kind),
+    held: () => calls.filter((c) => !c.settled),
+  });
+}
+
+const flush = async () => {
+  for (let i = 0; i < 30; i++) await new Promise((r) => setImmediate(r));
+};
+
+// ---- fixture -------------------------------------------------------------------------------------
+let home: string;
+let handle: DbHandle;
+let started: PipelineService[] = [];
+beforeEach(async () => {
+  home = mkdtempSync(join(tmpdir(), 'jh-pipe-'));
+  handle = await openDb(home);
+});
+afterEach(() => {
+  for (const p of started) p.stop();
+  started = [];
+  handle.close();
+  rmSync(home, { recursive: true, force: true });
+});
+
+/** A lane booted long ago: its gap has elapsed, so only pause and holds gate it. */
+const openLane = () => new LinkedinLane(() => 0);
+function system(f: ReturnType<typeof fakes>, opts: { classify?: Classify; gate?: LinkedinLane } = {}) {
+  const pipe = new PipelineService(handle, f.handlers, opts.classify ?? defaultClassify, opts.gate ?? openLane());
+  const svc = new JobsService(handle, pipe, () => Date.now());
+  svc.onModuleInit();
+  return { pipe, svc, start: () => (started.push(pipe), pipe.start()) };
+}
+
+const db = () => handle.db;
+const runsOf = (jobId: number, kind?: RunKind) =>
+  db().select().from(runs).where(eq(runs.jobId, jobId)).all().filter((r) => !kind || r.kind === kind);
+const statusOf = (jobId: number) => db().select().from(jobs).where(eq(jobs.id, jobId)).get()?.status;
+let seq = 0;
+const mkJobs = (svc: JobsService, n: number) =>
+  svc.create(Array.from({ length: n }, () => `https://a${++seq}.com/job/${seq}`), false).created.map((c) => c.id);
+
+// ---- tests ---------------------------------------------------------------------------------------
+describe('I4 prerequisites', () => {
+  it('research fails twice -> job stays initialized, no score run; other jobs are ingested', async () => {
+    let A = 0;
+    const f = fakes((r) => (r.jobId === A && r.kind === 'research' ? err('unknown', 'boom') : 'ok'));
+    const s = system(f);
+    const ids = mkJobs(s.svc, 3);
+    A = ids[1];
+    s.start();
+    await flush();
+    expect(f.of(A, 'research')).toHaveLength(2);
+    expect(runsOf(A, 'research')).toMatchObject([{ state: 'failed', attempts: 2, errorKind: 'unknown' }]);
+    expect(runsOf(A, 'score')).toEqual([]);
+    expect(statusOf(A)).toBe('initialized');
+    for (const id of [ids[0], ids[2]]) expect(statusOf(id)).toBe('ingested');
+  });
+
+  it('enqueue(score) after failed research -> score failed blocked naming research; others unaffected', async () => {
+    let A = 0;
+    const f = fakes((r) => (r.jobId === A && r.kind === 'research' ? err('unknown') : 'ok'));
+    const s = system(f);
+    const ids = mkJobs(s.svc, 2);
+    A = ids[0];
+    s.start();
+    await flush();
+    s.svc.run(A, 'score');
+    await flush();
+    const [score] = runsOf(A, 'score');
+    expect(score).toMatchObject({ state: 'failed', errorKind: 'blocked', attempts: 0 });
+    expect(score.error?.split('\n')[0]).toBe('Research failed earlier; re-run it first.');
+    expect(f.of(A, 'score')).toHaveLength(0);
+    expect(statusOf(ids[1])).toBe('ingested');
+  });
+
+  it('a failed read blocks a queued research (prerequisite list includes read)', async () => {
+    let A = 0;
+    const f = fakes((r) => (r.jobId === A && r.kind === 'read' ? err('needs_login') : 'ok'));
+    const s = system(f);
+    const ids = mkJobs(s.svc, 2);
+    A = ids[0];
+    s.start();
+    await flush();
+    s.svc.run(A, 'research');
+    await flush();
+    expect(runsOf(A, 'research')).toMatchObject([{ state: 'failed', errorKind: 'blocked' }]);
+    expect(runsOf(A, 'research')[0].error?.split('\n')[0]).toBe('Read failed earlier; re-run it first.');
+    expect(f.of(A, 'research')).toHaveLength(0);
+  });
+
+  it('score waits (not blocked) while research is still queued', async () => {
+    const f = fakes((r) => (r.kind === 'research' ? 'hold' : 'ok'));
+    const s = system(f);
+    const [A] = mkJobs(s.svc, 1);
+    s.start();
+    await flush();
+    s.svc.run(A, 'score'); // research is running (held): score must wait, not run and not fail
+    await flush();
+    expect(runsOf(A, 'score')).toMatchObject([{ state: 'queued' }]);
+    expect(f.of(A, 'score')).toHaveLength(0);
+  });
+
+  it('re-run read that fails needs_login while research queued -> research superseded, nothing left queued', async () => {
+    let failRead = false;
+    const f = fakes((r) => (r.kind === 'research' ? 'hold' : r.kind === 'read' && failRead ? err('needs_login') : 'ok'));
+    const s = system(f);
+    const [A, B, C] = mkJobs(s.svc, 3);
+    s.start();
+    await flush();
+    // B and C... whichever two researches got slots are held; A's research must be queued behind them.
+    const held = f.held();
+    expect(held).toHaveLength(2);
+    const waiting = [A, B, C].find((id) => !held.some((c) => c.run.jobId === id)) as number;
+    expect(runsOf(waiting, 'research')).toMatchObject([{ state: 'queued' }]);
+    failRead = true;
+    s.svc.run(waiting, 'read');
+    for (const c of held) c.resolve();
+    await flush();
+    expect(runsOf(waiting, 'research')).toMatchObject([{ state: 'superseded' }]);
+    expect(runsOf(waiting, 'read').at(-1)).toMatchObject({ state: 'failed', errorKind: 'needs_login', attempts: 1 });
+    expect(runsOf(waiting).filter((r) => r.state === 'queued' || r.state === 'running')).toEqual([]);
+    expect(f.of(waiting, 'research')).toHaveLength(0);
+    for (const id of [A, B, C].filter((x) => x !== waiting)) expect(statusOf(id)).toBe('ingested');
+  });
+});
+
+describe('I6 attempts', () => {
+  it('always-unknown -> exactly 2 handler calls then failed; the other job is unaffected', async () => {
+    let A = 0;
+    const f = fakes((r) => (r.jobId === A && r.kind === 'read' ? err('unknown', 'nope') : 'ok'));
+    const s = system(f);
+    const ids = mkJobs(s.svc, 2);
+    A = ids[0];
+    s.start();
+    await flush();
+    expect(f.of(A, 'read')).toHaveLength(2);
+    expect(runsOf(A, 'read')).toMatchObject([{ state: 'failed', attempts: 2, errorKind: 'unknown' }]);
+    expect(runsOf(A, 'read')[0].error?.split('\n')[0]).toBe('nope');
+    expect(statusOf(ids[1])).toBe('ingested');
+  });
+
+  it('restart during attempt 2 -> failed interrupted, no 3rd call; an attempt-1 run resumes', async () => {
+    let A = 0;
+    const f1 = fakes((r, nth) => (r.jobId === A && r.kind === 'read' ? (nth === 1 ? err('unknown') : 'hold') : r.kind === 'research' ? 'hold' : 'ok'));
+    const s1 = system(f1);
+    const ids = mkJobs(s1.svc, 2);
+    A = ids[1];
+    s1.start();
+    await flush();
+    expect(runsOf(A, 'read')).toMatchObject([{ state: 'running', attempts: 2 }]);
+    expect(runsOf(ids[0], 'research')).toMatchObject([{ state: 'running', attempts: 1 }]);
+    s1.pipe.stop();
+    await flush();
+    // stop() must leave rows for the boot rule, not mark them itself
+    expect(runsOf(A, 'read')).toMatchObject([{ state: 'running', attempts: 2 }]);
+    expect(runsOf(ids[0], 'research')).toMatchObject([{ state: 'running', attempts: 1 }]);
+
+    const f2 = fakes();
+    const s2 = system(f2);
+    s2.start();
+    await flush();
+    expect(runsOf(A, 'read')).toMatchObject([{ state: 'failed', errorKind: 'interrupted', attempts: 2 }]);
+    expect(runsOf(A, 'read')[0].error).toBe('Interrupted by restart.');
+    expect(f2.of(A, 'read')).toHaveLength(0);
+    expect(runsOf(ids[0], 'research')).toMatchObject([{ state: 'done', attempts: 2 }]);
+    expect(statusOf(ids[0])).toBe('ingested');
+  });
+});
+
+describe('I7 boot', () => {
+  it('seeded running attempts=1 -> done after start(); attempts=2 -> failed interrupted', async () => {
+    const f = fakes();
+    const s = system(f);
+    const [A, B] = mkJobs(s.svc, 2);
+    db().update(runs).set({ state: 'running', attempts: 1 }).where(eq(runs.jobId, A)).run();
+    db().update(runs).set({ state: 'running', attempts: 2 }).where(eq(runs.jobId, B)).run();
+    s.start();
+    await flush();
+    expect(runsOf(A, 'read')).toMatchObject([{ state: 'done', attempts: 2 }]);
+    expect(statusOf(A)).toBe('ingested');
+    expect(runsOf(B, 'read')).toMatchObject([{ state: 'failed', errorKind: 'interrupted' }]);
+    expect(f.of(B, 'read')).toHaveLength(0);
+  });
+
+  it('nothing is claimed before start()', async () => {
+    const f = fakes();
+    const s = system(f);
+    mkJobs(s.svc, 2);
+    await flush();
+    expect(f.calls).toHaveLength(0);
+  });
+
+  it('the interval tick claims work that no enqueue kicked', async () => {
+    const f = fakes();
+    const s = system(f);
+    s.start();
+    const [A] = mkJobs(s.svc, 1);
+    await flush();
+    db().update(runs).set({ state: 'queued', attempts: 0 }).where(eq(runs.jobId, A)).run(); // queued behind the pipeline's back
+    db().delete(runs).where(eq(runs.kind, 'research')).run();
+    db().delete(runs).where(eq(runs.kind, 'score')).run();
+    const before = f.calls.length;
+    await new Promise((r) => setTimeout(r, 400));
+    await flush();
+    expect(f.calls.length).toBeGreaterThan(before);
+  });
+
+  it('stop() aborts in-flight calls and ignores their settle', async () => {
+    const f = fakes((r) => (r.kind === 'read' ? 'hold' : 'ok'));
+    const s = system(f);
+    mkJobs(s.svc, 2);
+    s.start();
+    await flush();
+    const held = f.held();
+    expect(held.length).toBeGreaterThan(0);
+    s.pipe.stop();
+    expect(held.every((c) => c.signal.aborted)).toBe(true);
+    for (const c of held) c.resolve();
+    await flush();
+    expect(db().select().from(runs).where(eq(runs.state, 'done')).all()).toEqual([]);
+  });
+});
+
+describe('I13 AI slots', () => {
+  it('5 jobs held open -> max 2 concurrent AI calls; superseded call is aborted; slot freed only when it settles', async () => {
+    const f = fakes((r) => (r.kind === 'research' ? 'hold' : 'ok'));
+    const s = system(f);
+    const ids = mkJobs(s.svc, 5);
+    s.start();
+    await flush();
+    expect(f.max).toBe(2);
+    expect(s.pipe.state().inFlightAi).toBe(2);
+    const [h1, h2] = f.held();
+    s.svc.run(h1.run.jobId, 'research'); // supersede a held call
+    await flush();
+    expect(h1.signal.aborted).toBe(true);
+    expect(h1.signal.reason).toBeInstanceOf(Superseded);
+    expect(h2.signal.aborted).toBe(false);
+    // the fake ignores abort: the call has not settled, so its slot is still held
+    expect(s.pipe.state().inFlightAi).toBe(2);
+    expect(f.held()).toHaveLength(2);
+    h1.reject(h1.signal.reason);
+    await flush();
+    expect(f.held()).toHaveLength(2);
+    expect(f.max).toBe(2);
+    while (f.held().length) {
+      for (const c of f.held()) c.resolve();
+      await flush();
+      expect(f.max).toBe(2);
+    }
+    for (const id of ids) expect(statusOf(id)).toBe('ingested');
+  });
+});
+
+describe('I14 supersede', () => {
+  it('research#1 held, re-run, release #1 then #2 -> only #2 stored, exactly one score', async () => {
+    const f = fakes((r) => (r.kind === 'research' ? 'hold' : 'ok'));
+    const s = system(f);
+    const [A, B] = mkJobs(s.svc, 2);
+    s.start();
+    await flush();
+    const first = f.of(A, 'research')[0];
+    s.svc.run(A, 'research');
+    // the abort is not honoured by this fake, so free a slot via job B
+    f.of(B, 'research')[0].resolve();
+    await flush();
+    const second = f.of(A, 'research')[1];
+    expect(second.run.id).not.toBe(first.run.id);
+    first.resolve();
+    await flush();
+    expect(runsOf(A, 'score')).toEqual([]);
+    second.resolve();
+    await flush();
+    const rs = runsOf(A, 'research');
+    expect(rs.map((r) => [r.state, r.outputJson !== null])).toEqual([['superseded', false], ['done', true]]);
+    expect(runsOf(A, 'score')).toHaveLength(1);
+    expect(statusOf(A)).toBe('ingested');
+  });
+
+  it('superseded run rejecting with its abort reason stays superseded, never requeued; one call per run', async () => {
+    const f = fakes((r) => (r.kind === 'read' && r.id === 1 ? 'hold' : 'ok'));
+    const s = system(f);
+    const [A, B] = mkJobs(s.svc, 2);
+    s.start();
+    await flush();
+    const [held] = f.held();
+    const jobId = held.run.jobId;
+    s.svc.run(jobId, 'read');
+    await flush();
+    held.reject(held.signal.reason);
+    await flush();
+    const reads = runsOf(jobId, 'read');
+    expect(reads[0]).toMatchObject({ state: 'superseded', attempts: 1, errorKind: null });
+    expect(reads[1]).toMatchObject({ state: 'done' });
+    for (const r of reads) expect(f.calls.filter((c) => c.run.id === r.id)).toHaveLength(1);
+    expect(s.pipe.state().aiPaused).toBeUndefined();
+    for (const id of [A, B]) expect(statusOf(id)).toBe('ingested');
+  });
+
+  it('superseded run throwing ai_auth -> no pause; other work continues', async () => {
+    const f = fakes((r) => (r.kind === 'research' && r.id <= 4 ? 'hold' : 'ok'));
+    const s = system(f);
+    const [A, B] = mkJobs(s.svc, 2);
+    s.start();
+    await flush();
+    const h = f.of(A, 'research')[0];
+    s.svc.run(A, 'research');
+    await flush();
+    h.reject(err('ai_auth', 'logged out'));
+    await flush();
+    expect(s.pipe.state().aiPaused).toBeUndefined();
+    expect(runsOf(A, 'research')[0]).toMatchObject({ state: 'superseded', attempts: 1 });
+    f.of(B, 'research')[0].resolve();
+    await flush();
+    expect(statusOf(A)).toBe('ingested');
+    expect(statusOf(B)).toBe('ingested');
+  });
+
+  it('a supersede rolled back with its outer transaction does not abort the live run', async () => {
+    const f = fakes((r) => (r.kind === 'research' ? 'hold' : 'ok'));
+    const s = system(f);
+    const [A, B] = mkJobs(s.svc, 2);
+    s.start();
+    await flush();
+    const h = f.of(A, 'research')[0];
+    expect(() => db().transaction(() => {
+      s.pipe.enqueue(A, 'research');
+      throw new Error('outer failed');
+    })).toThrow('outer failed');
+    await flush();
+    expect(h.signal.aborted).toBe(false);
+    expect(runsOf(A, 'research')).toMatchObject([{ state: 'running' }]);
+    h.resolve();
+    f.of(B, 'research')[0].resolve();
+    await flush();
+    for (const id of [A, B]) expect(statusOf(id)).toBe('ingested');
+  });
+
+  it('a run superseded during the claim pass (by gate code) is neither claimed nor blocked', async () => {
+    let A = 0;
+    const f = fakes((r) => (r.jobId === A && r.kind === 'research' ? err('unknown') : 'ok'));
+    const gate = openLane();
+    const s = system(f, { gate });
+    const [a] = mkJobs(s.svc, 1);
+    const [B] = s.svc.create(['https://www.linkedin.com/jobs/view/77/'], false).created.map((c) => c.id);
+    A = a;
+    s.start();
+    await flush();
+    // A: research failed. Queue a score for A (would be blocked) behind a read for B (gate runs first).
+    s.pipe.pauseAi('ai_quota', 'hold claims');
+    s.svc.run(B, 'read');
+    s.svc.run(A, 'score');
+    const scoreId = runsOf(A, 'score')[0].id;
+    let fired = false;
+    const canStart = gate.canStart.bind(gate);
+    gate.canStart = (now) => {
+      if (!fired) {
+        fired = true;
+        s.pipe.enqueue(B, 'read'); // supersedes the very run being examined
+        s.pipe.enqueue(A, 'score'); // supersedes the score queued later in this pass
+      }
+      return canStart(now);
+    };
+    s.pipe.resumeAi();
+    await flush();
+    const bReads = runsOf(B, 'read');
+    expect(bReads.at(-2)).toMatchObject({ state: 'superseded', attempts: 0 });
+    expect(f.calls.filter((c) => c.run.id === bReads.at(-2)?.id)).toHaveLength(0);
+    expect(runsOf(A, 'score').find((r) => r.id === scoreId)).toMatchObject({ state: 'superseded', errorKind: null });
+  });
+
+  it('read re-run supersedes queued research and score; research re-run supersedes score but not read', async () => {
+    const f = fakes((r) => (r.kind === 'score' ? 'hold' : 'ok'));
+    const s = system(f);
+    const [A] = mkJobs(s.svc, 1);
+    s.start();
+    await flush();
+    s.pipe.pauseAi('ai_quota', 'limit');
+    s.svc.run(A, 'research');
+    expect(runsOf(A, 'score')[0].state).toBe('superseded');
+    expect(runsOf(A, 'read').map((r) => r.state)).toEqual(['done']);
+    s.svc.run(A, 'read');
+    expect(runsOf(A, 'research').map((r) => r.state)).toEqual(['done', 'superseded']);
+    expect(runsOf(A, 'read').map((r) => r.state)).toEqual(['done', 'queued']);
+  });
+
+  it('round runs are superseded per round, not across rounds', () => {
+    const f = fakes();
+    const s = system(f);
+    const [A] = mkJobs(s.svc, 1);
+    const r1 = db().insert(rounds).values({ jobId: A, n: 1, kind: 'tech' }).returning().get().id;
+    const r2 = db().insert(rounds).values({ jobId: A, n: 2, kind: 'tech' }).returning().get().id;
+    s.pipe.enqueue(A, 'round', r1);
+    s.pipe.enqueue(A, 'round', r2);
+    s.pipe.enqueue(A, 'round', r1);
+    expect(runsOf(A, 'round').map((r) => [r.roundId, r.state])).toEqual([[r1, 'superseded'], [r2, 'queued'], [r1, 'queued']]);
+    s.pipe.enqueue(A, 'research');
+    expect(runsOf(A, 'read')[0].state).toBe('queued');
+  });
+});
+
+describe('I16 pauses', () => {
+  const PAUSE: ErrorKind[] = ['ai_auth', 'ai_quota', 'ai_billing', 'ai_config', 'ai_cli_missing'];
+  it.each(PAUSE)('%s -> queued, attempts unchanged, aiPaused, no claims of any kind; resumeAi claims', async (kind) => {
+    let A = 0;
+    let once = true;
+    const f = fakes((r) => (r.jobId === A && r.kind === 'research' && once ? ((once = false), err(kind, 'msg ' + kind)) : r.kind === 'read' && r.jobId !== A ? 'hold' : 'ok'));
+    const s = system(f);
+    const [a] = mkJobs(s.svc, 1);
+    A = a;
+    s.start();
+    await flush();
+    expect(runsOf(A, 'research')).toMatchObject([{ state: 'queued', attempts: 0, errorKind: null }]);
+    expect(s.pipe.state()).toMatchObject({ aiPaused: { kind, message: 'msg ' + kind }, inFlightAi: 0 });
+    const before = f.calls.length;
+    const [B] = mkJobs(s.svc, 1); // a read of another job: page loads are claims too
+    s.svc.run(A, 'score');
+    await flush();
+    expect(f.calls.length).toBe(before);
+    expect(runsOf(B, 'read')).toMatchObject([{ state: 'queued' }]);
+    s.pipe.resumeAi();
+    await flush();
+    expect(s.pipe.state().aiPaused).toBeUndefined();
+    expect(runsOf(A, 'research')).toMatchObject([{ state: 'done', attempts: 1 }]);
+    expect(f.of(B, 'read')).toHaveLength(1);
+  });
+
+  it('unknown carrying overloaded data -> normal attempt, no pause', async () => {
+    let A = 0;
+    const f = fakes((r, nth) => (r.jobId === A && r.kind === 'research' && nth === 1 ? err('unknown', 'Overloaded', { data: { type: 'overloaded_error' }, statusCode: 529 }) : 'ok'));
+    const s = system(f);
+    const ids = mkJobs(s.svc, 2);
+    A = ids[0];
+    s.start();
+    await flush();
+    expect(s.pipe.state().aiPaused).toBeUndefined();
+    expect(runsOf(A, 'research')).toMatchObject([{ state: 'done', attempts: 2 }]);
+    expect(f.of(A, 'research')).toHaveLength(2);
+    for (const id of ids) expect(statusOf(id)).toBe('ingested');
+  });
+
+  it('hard-fail kinds fail at once with no retry', async () => {
+    const KINDS = ['needs_login', 'removed', 'too_little_text', 'chrome_locked'];
+    const f = fakes((r) => (r.kind === 'read' ? err(KINDS[(r.jobId - 1) % 4]) : 'ok'));
+    const s = system(f);
+    const ids = mkJobs(s.svc, 4);
+    s.start();
+    await flush();
+    for (const id of ids) {
+      expect(runsOf(id, 'read')).toMatchObject([{ state: 'failed', attempts: 1, errorKind: KINDS[(id - 1) % 4] }]);
+      expect(f.of(id, 'read')).toHaveLength(1);
+    }
+  });
+
+  it('a Superseded error from a run that is still running is an ordinary unknown failure', async () => {
+    let A = 0;
+    const f = fakes((r) => (r.jobId === A && r.kind === 'read' ? new Superseded() : 'ok'));
+    const s = system(f);
+    const ids = mkJobs(s.svc, 2);
+    A = ids[0];
+    s.start();
+    await flush();
+    expect(runsOf(A, 'read')).toMatchObject([{ state: 'failed', attempts: 2, errorKind: 'unknown' }]);
+    expect(statusOf(ids[1])).toBe('ingested');
+  });
+
+  it('a throwing classifier counts as unknown, never strands the run', async () => {
+    let A = 0;
+    const f = fakes((r) => (r.jobId === A && r.kind === 'read' ? err('ai_auth') : 'ok'));
+    const s = system(f, { classify: () => { throw new Error('classifier bug'); } });
+    const ids = mkJobs(s.svc, 2);
+    A = ids[0];
+    s.start();
+    await flush();
+    expect(runsOf(A, 'read')).toMatchObject([{ state: 'failed', attempts: 2, errorKind: 'unknown' }]);
+    expect(s.pipe.state().aiPaused).toBeUndefined();
+    expect(statusOf(ids[1])).toBe('ingested');
+  });
+});
+
+describe('LinkedIn gate', () => {
+  const li = (svc: JobsService, n: number) =>
+    svc.create(Array.from({ length: n }, (_, i) => `https://www.linkedin.com/jobs/view/${100 + i}/`), false).created.map((c) => c.id);
+  /** Starts and lets the boot probe settle on a throwaway job, so lane gates are not masked by probe mode (R5). */
+  const warm = async (s: ReturnType<typeof system>) => {
+    mkJobs(s.svc, 1);
+    s.start();
+    await flush();
+    expect(s.pipe.state().inFlightAi).toBe(0);
+  };
+
+  it('linkedin_login -> queued, attempts unchanged, linkedinPaused; only lane runs wait; resume claims', async () => {
+    let fail = true;
+    const f = fakes((r) => (r.kind === 'read' && fail && r.jobId === 1 ? ((fail = false), err('linkedin_login')) : 'ok'));
+    const lane = openLane();
+    const s = system(f, { gate: lane });
+    const [L1, L2] = li(s.svc, 2);
+    const [H] = mkJobs(s.svc, 1);
+    s.start();
+    await flush();
+    expect(s.pipe.state().linkedinPaused).toBe(true);
+    expect(lane.paused).toBe(true); // one source of truth: the lane's flag
+    expect(s.pipe.state().aiPaused).toBeUndefined();
+    expect(runsOf(L1, 'read')).toMatchObject([{ state: 'queued', attempts: 0 }]);
+    expect(runsOf(L2, 'read')).toMatchObject([{ state: 'queued', attempts: 0 }]);
+    expect(f.of(L2, 'read')).toHaveLength(0);
+    expect(statusOf(H)).toBe('ingested');
+    s.pipe.resumeLinkedin();
+    await flush();
+    expect(s.pipe.state().linkedinPaused).toBe(false);
+    for (const id of [L1, L2]) expect(statusOf(id)).toBe('ingested');
+  });
+
+  it('one lane run at a time: boot gap, an outside holder, and the pipeline\'s own hold all block the claim', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const f = fakes((r) => (r.kind === 'read' && r.jobId !== 1 ? 'hold' : 'ok'));
+      const lane = new LinkedinLane(() => Date.now(), () => 0); // boots now: 30 s gap
+      const s = system(f, { gate: lane });
+      await warm(s);
+      const [L1, L2] = li(s.svc, 2);
+      const lanes = () => f.calls.filter((c) => c.run.jobId === L1 || c.run.jobId === L2).map((c) => c.run.jobId);
+      await flush();
+      expect(lanes()).toEqual([]); // boot gap not elapsed
+      vi.setSystemTime(Date.now() + 31_000);
+      const importHold = lane.hold(); // e.g. the LinkedIn import
+      s.pipe.tick();
+      await flush();
+      expect(lanes()).toEqual([]);
+      importHold();
+      s.pipe.tick();
+      await flush();
+      expect(lanes()).toEqual([L1]);
+      expect(lane.busy).toBe(true); // the import sees the pipeline's hold
+      s.pipe.tick();
+      await flush();
+      expect(lanes()).toEqual([L1]);
+      f.held()[0].resolve();
+      await flush();
+      expect(f.of(L2, 'read')).toHaveLength(1);
+      f.held()[0].resolve();
+      await flush();
+      expect(lane.busy).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a lane run that is superseded keeps the lane until its call settles', async () => {
+    let L1 = 0;
+    const f = fakes((r) => (r.kind === 'read' && r.jobId === L1 && r.attempts === 1 && f.of(L1, 'read').length === 1 ? 'hold' : 'ok'));
+    const lane = openLane();
+    const s = system(f, { gate: lane });
+    await warm(s);
+    const [a, L2] = li(s.svc, 2);
+    L1 = a;
+    await flush();
+    expect(f.of(L1, 'read')).toHaveLength(1);
+    s.svc.run(L1, 'read');
+    await flush();
+    expect(f.of(L2, 'read')).toHaveLength(0);
+    expect(lane.busy).toBe(true);
+    f.held()[0].reject(new Superseded());
+    await flush();
+    expect(f.of(L2, 'read')).toHaveLength(1);
+  });
+
+  it('a lane run that fails releases the lane (hold released on every settle path)', async () => {
+    const f = fakes((r) => (r.kind === 'read' && r.jobId !== 1 ? err('needs_login') : 'ok'));
+    const lane = openLane();
+    const s = system(f, { gate: lane });
+    await warm(s);
+    const [L1, L2] = li(s.svc, 2);
+    await flush();
+    expect(runsOf(L1, 'read')).toMatchObject([{ state: 'failed' }]);
+    expect(runsOf(L2, 'read')).toMatchObject([{ state: 'failed' }]);
+    expect(lane.busy).toBe(false);
+  });
+
+  it('headless reads share one page lane', async () => {
+    const f = fakes((r) => (r.kind === 'read' && r.jobId !== 1 ? 'hold' : 'ok'));
+    const s = system(f);
+    await warm(s);
+    const [, B] = mkJobs(s.svc, 3);
+    await flush();
+    expect(f.held()).toHaveLength(1);
+    expect(s.pipe.state().inFlightAi).toBe(1);
+    f.held()[0].resolve();
+    await flush();
+    expect(f.of(B, 'read')).toHaveLength(1);
+  });
+
+  it('a round run without a round row is never claimed', async () => {
+    const f = fakes();
+    const s = system(f);
+    const [A] = mkJobs(s.svc, 1);
+    s.pipe.enqueue(A, 'round');
+    s.start();
+    await flush();
+    expect(f.calls.filter((c) => c.run.kind === 'round')).toHaveLength(0);
+    const r = db().insert(rounds).values({ jobId: A, n: 1, kind: 'tech' }).returning().get().id;
+    s.pipe.enqueue(A, 'round', r);
+    await flush();
+    expect(f.calls.filter((c) => c.run.kind === 'round').map((c) => c.run.roundId)).toEqual([r]);
+  });
+});
+
+describe('score claim', () => {
+  it('snapshots the profile at claim and stores profile_version', async () => {
+    db().update(profile).set({ version: 4, prefsJson: '{"a":1}', resumeText: 'cv', linkedinText: 'li' }).run();
+    const f = fakes((r) => (r.kind === 'score' ? 'hold' : 'ok'));
+    const s = system(f);
+    const [A] = mkJobs(s.svc, 1);
+    s.start();
+    await flush();
+    const [c] = f.of(A, 'score');
+    expect(c.profile).toEqual({ version: 4, prefsJson: '{"a":1}', resumeText: 'cv', linkedinText: 'li' });
+    expect(f.of(A, 'read')[0].profile).toBeUndefined();
+    db().update(profile).set({ version: 5 }).run();
+    c.resolve();
+    await flush();
+    expect(runsOf(A, 'score')[0]).toMatchObject({ state: 'done', profileVersion: 4, model: 'fake' });
+    expect(runsOf(A, 'read')[0].profileVersion).toBeNull();
+  });
+});
+
+describe('JobsService integration', () => {
+
+  it('I4: a read that failed, then a retried read that succeeds -> research runs, not blocked by the older failure', async () => {
+    let failRead = true;
+    const f = fakes((r) => (r.kind === 'read' && failRead ? err('needs_login') : 'ok'));
+    const s = system(f);
+    const [A] = mkJobs(s.svc, 1);
+    s.start();
+    await flush();
+    expect(runsOf(A, 'read')).toMatchObject([{ state: 'failed', errorKind: 'needs_login' }]);
+    failRead = false;
+    s.svc.run(A, 'read');
+    await flush();
+    expect(runsOf(A, 'research')).toMatchObject([{ state: 'done' }]);
+    expect(runsOf(A).filter((r) => r.errorKind === 'blocked')).toEqual([]);
+    expect(statusOf(A)).toBe('ingested');
+  });
+
+  it('I4: research waits while a re-run read is in flight, even though an older read is done', async () => {
+    let holdRead = false;
+    const f = fakes((r) => (r.kind === 'read' && holdRead ? 'hold' : 'ok'));
+    const s = system(f);
+    const [A] = mkJobs(s.svc, 1);
+    s.start();
+    await flush();
+    expect(statusOf(A)).toBe('ingested');
+    holdRead = true;
+    s.svc.run(A, 'read');
+    await flush();
+    s.svc.run(A, 'research');
+    await flush();
+    expect(runsOf(A, 'research').at(-1)).toMatchObject({ state: 'queued' });
+    expect(f.of(A, 'research')).toHaveLength(1); // only the first ingest's research ran
+  });
+
+  it('create inserts the job and its read run in one transaction', () => {
+    const f = fakes();
+    const s = system(f);
+    const orig = s.pipe.enqueue.bind(s.pipe);
+    s.pipe.enqueue = () => { throw new Error('enqueue failed'); };
+    expect(() => mkJobs(s.svc, 1)).toThrow('enqueue failed');
+    expect(db().select().from(jobs).all()).toEqual([]);
+    s.pipe.enqueue = orig;
+    const [A] = mkJobs(s.svc, 1);
+    expect(runsOf(A)).toMatchObject([{ kind: 'read', state: 'queued', attempts: 0 }]);
+  });
+
+  it('setSource updates the text and enqueues read in one transaction', async () => {
+    const f = fakes();
+    const s = system(f);
+    const [A] = mkJobs(s.svc, 1);
+    s.pipe.enqueue = () => { throw new Error('enqueue failed'); };
+    await expect(s.svc.setSource(A, { text: 'pasted' })).rejects.toThrow('enqueue failed');
+    expect(db().select().from(jobs).where(eq(jobs.id, A)).get()?.sourceText).toBeNull();
+  });
+
+  it('a failed run shows as an error only while it is the newest run of its kind', () => {
+    const f = fakes();
+    const s = system(f);
+    const [A] = mkJobs(s.svc, 1);
+    db().update(runs).set({ state: 'failed', errorKind: 'needs_login', error: 'x' }).where(eq(runs.jobId, A)).run();
+    expect(s.svc.list().jobs[0].error?.kind).toBe('needs_login');
+    s.pipe.enqueue(A, 'read');
+    db().update(runs).set({ state: 'done' }).where(eq(runs.state, 'queued')).run();
+    db().insert(runs).values({ jobId: A, kind: 'research', state: 'superseded', createdAt: new Date() }).run();
+    expect(s.svc.list().jobs[0].error).toBeUndefined();
+  });
+
+  it('drag-independent (I15): rescoring an Applied job leaves it applied, no event', async () => {
+    const home2 = mkdtempSync(join(tmpdir(), 'jh-pipe-nest-'));
+    process.env.JOB_HUNT_HOME = home2;
+    const f = fakes();
+    const mod = await Test.createTestingModule({ imports: [DbModule, JobsModule] })
+      .overrideProvider(PIPELINE_HANDLERS).useValue(f.handlers).compile();
+    Logger.overrideLogger(false); // compile() installs Nest's testing logger, which prints ERROR lines the later specs expect
+    const app = await mod.init();
+    try {
+      const pipe = app.get(PipelineService);
+      const svc = app.get(JobsService);
+      const h = app.get<DbHandle>(DB);
+      pipe.start();
+      const [A] = svc.create(['https://x.com/j/1'], false).created.map((c) => c.id);
+      await flush();
+      expect(h.db.select().from(jobs).where(eq(jobs.id, A)).get()?.status).toBe('ingested');
+      svc.setStatus(A, 'applied', 'user');
+      const ev = h.db.select().from(statusEvents).all().length;
+      svc.run(A, 'score');
+      await flush();
+      const scores = h.db.select().from(runs).where(eq(runs.kind, 'score')).all();
+      expect(scores.map((r) => r.state)).toEqual(['done', 'done']);
+      expect(h.db.select().from(jobs).where(eq(jobs.id, A)).get()?.status).toBe('applied');
+      expect(h.db.select().from(statusEvents).all()).toHaveLength(ev);
+      pipe.stop();
+    } finally {
+      await app.close();
+      delete process.env.JOB_HUNT_HOME;
+      rmSync(home2, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('fix round 1', () => {
+  it('a throwing onScoreDone hook routes the run through fail: retried, then failed; other jobs proceed', async () => {
+    let A = 0;
+    const f = fakes();
+    const s = system(f);
+    s.pipe.onScoreDone((id) => { if (id === A) throw new Error('hook boom'); });
+    const ids = mkJobs(s.svc, 3);
+    A = ids[1];
+    s.start();
+    await flush();
+    expect(f.of(A, 'score')).toHaveLength(2);
+    expect(runsOf(A, 'score')).toMatchObject([{ state: 'failed', attempts: 2, errorKind: 'unknown', outputJson: null }]);
+    expect(runsOf(A, 'score')[0].error?.split('\n')[0]).toBe('hook boom');
+    expect(statusOf(A)).toBe('initialized');
+    expect(s.pipe.state().inFlightAi).toBe(0);
+    for (const id of [ids[0], ids[2]]) expect(statusOf(id)).toBe('ingested');
+  });
+
+  it('an output JSON.stringify cannot serialise routes the run through fail; other jobs proceed', async () => {
+    let A = 0;
+    const f = fakes();
+    const research = f.handlers.research;
+    f.handlers.research = (run, ctx) => (run.jobId === A ? Promise.resolve({ output: { n: BigInt(1) } }) : research(run, ctx));
+    const s = system(f);
+    const ids = mkJobs(s.svc, 3);
+    A = ids[1];
+    s.start();
+    await flush();
+    expect(runsOf(A, 'research')).toMatchObject([{ state: 'failed', attempts: 2, errorKind: 'unknown', outputJson: null }]);
+    expect(runsOf(A, 'research')[0].error).toMatch(/BigInt/);
+    expect(runsOf(A, 'score')).toEqual([]);
+    expect(s.pipe.state().inFlightAi).toBe(0);
+    for (const id of [ids[0], ids[2]]) expect(statusOf(id)).toBe('ingested');
+  });
+
+  // 4 jobs: reads succeed, research is logged out. Leaves read3, read4, research1, research2 queued and AI paused.
+  async function pausedByAuth() {
+    const f1 = fakes((r) => (r.kind === 'research' ? err('ai_auth') : 'ok'));
+    const s1 = system(f1);
+    const ids = mkJobs(s1.svc, 4);
+    s1.start();
+    await flush();
+    expect(s1.pipe.state().aiPaused?.kind).toBe('ai_auth');
+    s1.pipe.stop();
+    expect(queued().length).toBeGreaterThanOrEqual(3);
+    return ids;
+  }
+  const queued = () => db().select().from(runs).where(eq(runs.state, 'queued')).all();
+
+  it('probe after start(): exactly 1 AI call before the pause is set again', async () => {
+    await pausedByAuth();
+    const f2 = fakes(() => err('ai_auth')); // still logged out, every kind
+    const s2 = system(f2);
+    s2.start();
+    await flush();
+    expect(f2.calls).toHaveLength(1);
+    expect(s2.pipe.state()).toMatchObject({ aiPaused: { kind: 'ai_auth' }, inFlightAi: 0 });
+  });
+
+  it('probe after resumeAi() with the error persisting: exactly 1 call', async () => {
+    await pausedByAuth();
+    const f2 = fakes(() => err('ai_auth'));
+    const s2 = system(f2);
+    s2.start();
+    await flush();
+    s2.pipe.resumeAi();
+    await flush();
+    expect(f2.calls).toHaveLength(2);
+    expect(s2.pipe.state().aiPaused?.kind).toBe('ai_auth');
+  });
+
+  it('probe after resumeAi() with the error gone: one call alone, then the cap returns to 2', async () => {
+    await pausedByAuth();
+    let mode: 'auth' | 'hold' = 'auth';
+    const f2 = fakes(() => (mode === 'auth' ? err('ai_auth') : 'hold'));
+    const s2 = system(f2);
+    s2.start();
+    await flush();
+    expect(f2.calls).toHaveLength(1);
+    mode = 'hold';
+    s2.pipe.resumeAi();
+    await flush();
+    expect(f2.held()).toHaveLength(1);
+    s2.pipe.tick();
+    await flush();
+    expect(f2.held()).toHaveLength(1);
+    f2.held()[0].resolve();
+    await flush();
+    expect(f2.held()).toHaveLength(2);
+    expect(s2.pipe.state()).toMatchObject({ inFlightAi: 2 });
+    expect(s2.pipe.state().aiPaused).toBeUndefined();
+  });
+
+  it('probe holds the second slot while in flight, then a good probe restores the cap of 2', async () => {
+    await pausedByAuth();
+    let gate = true;
+    const f2 = fakes(() => (gate ? 'hold' : 'ok'));
+    const s2 = system(f2);
+    s2.start();
+    await flush();
+    expect(f2.held()).toHaveLength(1);
+    s2.pipe.tick();
+    await flush();
+    expect(f2.held()).toHaveLength(1);
+    f2.held()[0].resolve();
+    await flush();
+    expect(f2.held()).toHaveLength(2);
+    gate = false;
+    while (f2.held().length) {
+      for (const c of f2.held()) c.resolve();
+      await flush();
+    }
+    expect(s2.pipe.state().aiPaused).toBeUndefined();
+    expect(db().select().from(jobs).all().every((j) => j.status === 'ingested')).toBe(true);
+  });
+
+  it.each(['resolve', 'reject'] as const)(
+    'a stale attempt that %ss after a same-instance stop/start cannot write, end the probe, or orphan the new controller',
+    async (how) => {
+      let A = 0;
+      const f = fakes((r) => (r.jobId === A && r.kind === 'research' ? 'hold' : 'ok'));
+      const s = system(f);
+      const [a, B] = mkJobs(s.svc, 2);
+      A = a;
+      s.start();
+      await flush();
+      expect(statusOf(B)).toBe('ingested');
+      const [oldA] = f.of(A, 'research');
+      s.pipe.stop();
+      s.pipe.start(); // boot re-queues A's research; the probe re-claims it as attempt 2 while oldA still holds a slot
+      await flush();
+      const newA = f.of(A, 'research')[1];
+      expect(newA.run.attempts).toBe(2);
+      const [C] = mkJobs(s.svc, 1);
+      if (how === 'resolve') oldA.resolve();
+      else oldA.reject(err('unknown', 'stale'));
+      await flush();
+      expect(runsOf(A, 'research')).toMatchObject([{ state: 'running', attempts: 2, outputJson: null, errorKind: null }]);
+      expect(runsOf(A, 'score')).toEqual([]);
+      expect(f.of(C, 'read')).toHaveLength(0); // the probe (newA) is still in flight
+      s.svc.run(A, 'research');
+      await flush();
+      expect(newA.signal.aborted).toBe(true);
+    },
+  );
+});
+
+describe('R6/R7 probe mode ends unless the probe settled with a pause kind, a reader kind, or superseded', () => {
+  /** A: queued read (claimed first, the probe). B, C: read done, research queued. */
+  const seed = (svc: JobsService) => {
+    const [A, B, C] = mkJobs(svc, 3);
+    for (const id of [B, C]) {
+      db().update(runs).set({ state: 'done', outputJson: JSON.stringify(OUT.read) }).where(eq(runs.jobId, id)).run();
+      db().insert(runs).values({ jobId: id, kind: 'research', state: 'queued', attempts: 0, createdAt: new Date() }).run();
+    }
+    return { A, B, C };
+  };
+  const heldKinds = (f: ReturnType<typeof fakes>) => f.held().map((c) => `${c.run.jobId}:${c.run.kind}`);
+
+  /** Ruling R7: every error kind a probe can settle with, and whether probe mode survives it. A new kind fails here. */
+  const R7: Record<Exclude<ErrorKind, 'ai_auth' | 'ai_quota' | 'ai_billing' | 'ai_config' | 'ai_cli_missing'>, 'keeps' | 'ends'> = {
+    needs_login: 'keeps', removed: 'keeps', too_little_text: 'keeps', chrome_locked: 'keeps', linkedin_login: 'keeps',
+    // never a handler outcome (the queue writes them itself): unrecognised as AI evidence, so probe mode stays
+    blocked: 'keeps', interrupted: 'keeps',
+    ai_timeout: 'ends', unknown: 'ends',
+  };
+  it('R7 table covers every non-pause ErrorKind', () => {
+    const PAUSE = ['ai_auth', 'ai_quota', 'ai_billing', 'ai_config', 'ai_cli_missing'];
+    expect(Object.keys(R7).sort()).toEqual(ErrorKindEnum.options.filter((k) => !PAUSE.includes(k)).sort());
+  });
+
+  it.each(Object.entries(R7))('a probe that settles with %s %s probe mode', async (kind, want) => {
+    let A = 0;
+    const f = fakes((r, nth) => (r.jobId === A && r.kind === 'read' && nth === 1 ? err(kind) : 'hold'));
+    const s = system(f);
+    A = seed(s.svc).A;
+    s.start();
+    await flush();
+    expect(f.calls[0].run.jobId).toBe(A);
+    if (want === 'ends') {
+      expect(f.held()).toHaveLength(2); // cap 2 at once
+      return;
+    }
+    expect(f.held()).toHaveLength(1);
+    s.pipe.tick();
+    await flush();
+    expect(f.held()).toHaveLength(1);
+    f.held()[0].resolve(); // this probe reached the AI and succeeded: cap 2 returns
+    await flush();
+    expect(f.held()).toHaveLength(2);
+  });
+
+  it('a probe that succeeds ends probe mode: cap 2', async () => {
+    let A = 0;
+    const f = fakes((r) => (r.jobId === A && r.kind === 'read' ? 'ok' : 'hold'));
+    const s = system(f);
+    A = seed(s.svc).A;
+    s.start();
+    await flush();
+    expect(f.held()).toHaveLength(2);
+    expect(f.held().every((c) => c.run.kind === 'research' || c.run.jobId === A)).toBe(true);
+  });
+
+  it('an unknown probe that is no longer current (superseded meanwhile) keeps probe mode', async () => {
+    const f = fakes(() => 'hold');
+    const s = system(f);
+    const ids = seed(s.svc);
+    s.start();
+    await flush();
+    s.svc.run(ids.A, 'read');
+    await flush();
+    f.of(ids.A, 'read')[0].reject(err('unknown'));
+    await flush();
+    expect(f.held()).toHaveLength(1);
+  });
+
+  it.each(['its abort reason', 'ai_timeout', 'success'] as const)('a probe that is superseded keeps probe mode (it settles with %s)', async (how) => {
+    let A = 0;
+    const f = fakes(() => 'hold');
+    const s = system(f);
+    const ids = seed(s.svc);
+    A = ids.A;
+    s.start();
+    await flush();
+    expect(heldKinds(f)).toEqual([`${A}:read`]);
+    s.svc.run(A, 'read');
+    await flush();
+    const old = f.of(A, 'read')[0];
+    expect(old.signal.aborted).toBe(true);
+    if (how === 'success') old.resolve();
+    else old.reject(how === 'ai_timeout' ? err('ai_timeout') : old.signal.reason);
+    await flush();
+    expect(f.held()).toHaveLength(1);
+    expect(heldKinds(f)).toEqual([`${ids.B}:research`]);
+  });
+
+  it('an empty-profile score (no AI call) does not end probe mode', async () => {
+    const f = fakes((r) => (r.jobId === 1 ? 'ok' : 'hold'));
+    const s = system(f);
+    mkJobs(s.svc, 1);
+    s.start();
+    await flush();
+    s.pipe.pauseAi('ai_quota', 'limit');
+    const [B, C] = mkJobs(s.svc, 2);
+    // Oldest queued run is job 1's own re-score, answered with no output and no AI call (the empty-profile handler).
+    f.handlers.score = async () => ({ output: null });
+    s.svc.run(1, 'score');
+    for (const id of [B, C]) {
+      db().update(runs).set({ state: 'done', outputJson: JSON.stringify(OUT.read) }).where(eq(runs.jobId, id)).run();
+      db().insert(runs).values({ jobId: id, kind: 'research', state: 'queued', attempts: 0, createdAt: new Date() }).run();
+    }
+    s.pipe.resumeAi();
+    await flush();
+    expect(runsOf(1, 'score').at(-1)).toMatchObject({ state: 'done', outputJson: 'null' });
+    expect(f.held()).toHaveLength(1); // still one probe call
+  });
+
+  it('resumeAi() without a pause does not enter probe mode', async () => {
+    const f = fakes((r) => (r.jobId === 1 ? 'ok' : 'hold'));
+    const s = system(f);
+    mkJobs(s.svc, 1); // job 1 is the boot probe; it succeeds, so probe mode ends
+    s.start();
+    await flush();
+    expect(statusOf(1)).toBe('ingested');
+    s.pipe.resumeAi();
+    seed(s.svc);
+    s.pipe.tick();
+    await flush();
+    expect(f.held()).toHaveLength(2);
+  });
+
+  it('resumeAi() after a pause does enter probe mode', async () => {
+    const f = fakes((r) => (r.jobId === 1 ? 'ok' : 'hold'));
+    const s = system(f);
+    mkJobs(s.svc, 1);
+    s.start();
+    await flush();
+    expect(statusOf(1)).toBe('ingested');
+    s.pipe.pauseAi('ai_quota', 'limit');
+    s.pipe.resumeAi();
+    seed(s.svc);
+    s.pipe.tick();
+    await flush();
+    expect(f.held()).toHaveLength(1);
+  });
+});
+
+describe('R4 stored error text', () => {
+  it('a reader error stores its formatted message as line 1, the stack after; list() shows line 1', async () => {
+    const f = fakes((r) => (r.kind === 'read' ? new ReaderError('too_little_text', { chars: 120 }) : 'ok'));
+    const s = system(f);
+    const [A] = mkJobs(s.svc, 1);
+    s.start();
+    await flush();
+    const [line1, line2] = (runsOf(A, 'read')[0].error ?? '').split('\n');
+    expect(line1).toBe('Page showed only 120 characters.');
+    expect(line2).toBe('ReaderError: Page showed only 120 characters.');
+    expect(s.svc.list().jobs[0].error).toEqual({ run: 'read', kind: 'too_little_text', message: 'Page showed only 120 characters.' });
+  });
+
+  it.each([
+    ['unknown', 'socket hang up', 'socket hang up'],
+    ['ai_timeout', 'The operation was aborted due to timeout', 'Timed out after 5 minutes.'],
+  ])('%s: line 1 is the user-facing message (%s -> %s); the raw message stays below', async (kind, raw, shown) => {
+    const f = fakes((r) => (r.kind === 'read' ? err(kind, raw) : 'ok'));
+    const s = system(f);
+    const [A] = mkJobs(s.svc, 1);
+    s.start();
+    await flush();
+    const run = runsOf(A, 'read')[0];
+    expect(run).toMatchObject({ state: 'failed', errorKind: kind });
+    expect(run.error?.split('\n')[0]).toBe(shown);
+    expect(run.error).toContain(raw);
+    expect(s.svc.list().jobs[0].error?.message).toBe(shown);
+  });
+});
+
+describe('archiving cancels a job\'s pipeline', () => {
+  it('archive supersedes and aborts A\'s running and queued runs, frees its slot, leaves B alone; restore resumes A', async () => {
+    const f = fakes(() => 'hold');
+    const s = system(f);
+    const [A, B] = mkJobs(s.svc, 2);
+    s.start();
+    await flush();
+    expect(f.held().map((c) => c.run.jobId)).toEqual([A]); // reads go one at a time: B waits behind A
+    // A also has a queued run behind its running read.
+    s.svc.run(A, 'score');
+    s.svc.patch(A, { archived: true });
+    await flush();
+    expect(runsOf(A).map((r) => r.state)).toEqual(['superseded', 'superseded']);
+    expect(f.of(A, 'read')[0].signal.aborted).toBe(true);
+    // The slot is freed when A's aborted call settles (as a real handler does on abort): then B's read starts and is not aborted.
+    expect(runsOf(B, 'read')).toMatchObject([{ state: 'queued' }]);
+    f.of(A, 'read')[0].reject(f.of(A, 'read')[0].signal.reason);
+    await flush();
+    expect(runsOf(B, 'read')).toMatchObject([{ state: 'running' }]);
+    expect(f.of(B, 'read')[0].signal.aborted).toBe(false);
+    s.svc.patch(A, { archived: false });
+    await flush();
+    expect(runsOf(A, 'read').map((r) => r.state)).toEqual(['superseded', 'queued']); // resumed at the step archive cut
+  });
+
+  it('restore resumes each round whose research archive cut; a round already done is left alone', async () => {
+    const f = fakes(() => 'hold');
+    const s = system(f);
+    const [A] = mkJobs(s.svc, 1);
+    const cut = db().insert(rounds).values({ jobId: A, n: 1, kind: 'tech' }).returning().get().id;
+    const done = db().insert(rounds).values({ jobId: A, n: 2, kind: 'tech' }).returning().get().id;
+    db().insert(runs).values({ jobId: A, kind: 'round', roundId: done, state: 'done', attempts: 1, createdAt: new Date() }).run();
+    s.pipe.enqueue(A, 'round', cut);
+    s.svc.patch(A, { archived: true });
+    await flush();
+    s.svc.patch(A, { archived: false });
+    await flush();
+    expect(runsOf(A, 'round').map((r) => [r.roundId, r.state])).toEqual([[done, 'done'], [cut, 'superseded'], [cut, 'queued']]);
+  });
+
+  it('restore resumes the cut step, so a later re-score is not stuck behind a superseded prerequisite', async () => {
+    let hold = false;
+    const f = fakes((r) => (hold && r.kind === 'research' ? 'hold' : 'ok'));
+    const s = system(f);
+    const [A, B] = mkJobs(s.svc, 2);
+    s.start();
+    await flush();
+    expect([statusOf(A), statusOf(B)]).toEqual(['ingested', 'ingested']);
+    hold = true;
+    s.svc.run(A, 'research'); // a re-run research in flight...
+    await flush();
+    s.svc.patch(A, { archived: true }); // ...is cut by archive
+    f.of(A, 'research').at(-1)!.reject(f.of(A, 'research').at(-1)!.signal.reason);
+    await flush();
+    hold = false;
+    s.svc.patch(A, { archived: false });
+    s.svc.run(A, 'score');
+    s.svc.run(B, 'score');
+    await flush();
+    expect(runsOf(A, 'research').at(-1)).toMatchObject({ state: 'done' });
+    expect(runsOf(A, 'score').at(-1)).toMatchObject({ state: 'done' });
+    expect(runsOf(B, 'score').at(-1)).toMatchObject({ state: 'done' });
+    expect([...runsOf(A), ...runsOf(B)].filter((r) => r.state === 'queued' || r.state === 'running')).toEqual([]);
+  });
+});
+
+describe('AI timeout message', () => {
+  it('an AiTimeout of 10 minutes is stored and shown as "Timed out after 10 minutes."', async () => {
+    const f = fakes((r) => (r.kind === 'read' ? new AiTimeout(600_000) : 'ok'));
+    const s = system(f, { classify: () => 'ai_timeout' });
+    mkJobs(s.svc, 1);
+    s.start();
+    await flush();
+    expect(s.svc.list().jobs[0].error?.message).toBe('Timed out after 10 minutes.');
+  });
+});
+
+describe('R2 list() pause flags and waiting labels', () => {
+  const li = (svc: JobsService) => svc.create(['https://www.linkedin.com/jobs/view/555/'], false).created[0].id;
+  const summary = (s: ReturnType<typeof system>, id: number) => s.svc.list().jobs.find((j) => j.id === id);
+
+  it('Claude paused -> aiPaused reported, queued runs say "Waiting: Claude paused"; a running run has no label', async () => {
+    let A = 0;
+    const f = fakes((r) => (r.jobId === A ? 'hold' : 'ok'));
+    const s = system(f);
+    [A] = mkJobs(s.svc, 1);
+    s.start();
+    await flush();
+    s.pipe.pauseAi('ai_quota', 'limit hit');
+    const [B] = mkJobs(s.svc, 1);
+    await flush();
+    const l = s.svc.list();
+    expect(l.aiPaused).toEqual({ kind: 'ai_quota', message: 'limit hit' });
+    expect(l.linkedinPaused).toBe(false);
+    expect(summary(s, B)?.progress).toEqual({ step: 1, label: 'Reading the post', waiting: copy.waiting.claudePaused });
+    expect(summary(s, A)?.progress).toEqual({ step: 1, label: 'Reading the post' });
+  });
+
+  it('LinkedIn paused -> linkedinPaused reported; only lane runs say "Waiting for LinkedIn login"', async () => {
+    let H = 0;
+    const f = fakes((r) => (r.jobId === H ? 'hold' : 'ok'));
+    const s = system(f);
+    s.pipe.pauseLinkedin();
+    const L = li(s.svc);
+    [H] = mkJobs(s.svc, 1);
+    s.start();
+    await flush();
+    expect(s.svc.list().linkedinPaused).toBe(true);
+    expect(summary(s, L)?.progress?.waiting).toBe(copy.waiting.linkedinLogin);
+    expect(summary(s, H)?.progress).toEqual({ step: 1, label: 'Reading the post' });
+    const [Q] = mkJobs(s.svc, 1); // queued behind H's page lane: not a LinkedIn wait
+    await flush();
+    expect(summary(s, Q)?.progress).toEqual({ step: 1, label: 'Reading the post' });
+  });
+
+  it('gap elapsed but another lane run holds the lane -> "Waiting for LinkedIn (another page is loading)"', async () => {
+    let L1 = 0;
+    const f = fakes((r) => (r.jobId === L1 ? 'hold' : 'ok'));
+    const s = system(f); // open lane: gap long elapsed
+    mkJobs(s.svc, 1); // boot probe on a throwaway job, so probe mode does not mask the lane
+    s.start();
+    await flush();
+    const [a, b] = s.svc.create(['https://www.linkedin.com/jobs/view/1/', 'https://www.linkedin.com/jobs/view/2/'], false).created;
+    L1 = a.id;
+    await flush();
+    expect(f.held().map((c) => c.run.jobId)).toEqual([L1]);
+    expect(summary(s, b.id)?.progress?.waiting).toBe('Waiting for LinkedIn (another page is loading)');
+    expect(summary(s, L1)?.progress?.waiting).toBeUndefined(); // the holder is running, not waiting
+    const [H] = mkJobs(s.svc, 1); // a non-LinkedIn run never gets a LinkedIn label
+    expect(summary(s, H)?.progress?.waiting).toBeUndefined();
+  });
+
+  it('gap elapsed and lane free, queued for another reason (probe in flight) -> no LinkedIn label', async () => {
+    const f = fakes(() => 'hold');
+    const s = system(f); // open lane
+    mkJobs(s.svc, 1); // the boot probe, held: nothing else is claimed
+    s.start();
+    await flush();
+    const L = li(s.svc);
+    await flush();
+    expect(f.held()).toHaveLength(1);
+    expect(summary(s, L)?.progress).toEqual({ step: 1, label: 'Reading the post' });
+  });
+
+  it('an outside holder (the import) also shows the lane-busy label; pacing still wins while the gap runs', async () => {
+    const f = fakes();
+    const lane = new LinkedinLane(() => Date.now(), () => 0);
+    const s = system(f, { gate: lane });
+    const L = li(s.svc);
+    lane.hold();
+    expect(summary(s, L)?.progress?.waiting).toBe(copy.waiting.linkedinPacing(1)); // boot gap not elapsed yet
+    const open = openLane();
+    const s2 = system(f, { gate: open });
+    open.hold();
+    expect(s2.svc.list().jobs.find((j) => j.id === L)?.progress?.waiting).toBe('Waiting for LinkedIn (another page is loading)');
+  });
+
+  it.each([[0, 1], [0.5, 1], [1, 2]])('pacing gap fraction %s -> "about %s min" (rounded up)', async (r, min) => {
+    const f = fakes();
+    const s = system(f, { gate: new LinkedinLane(() => Date.now(), () => r) });
+    const L = li(s.svc);
+    s.start();
+    await flush();
+    expect(summary(s, L)?.progress?.waiting).toBe(copy.waiting.linkedinPacing(min));
+  });
+});
+
+describe('defaultClassify', () => {
+  it('maps a valid kind; everything else is unknown', () => {
+    expect(defaultClassify(err('ai_auth'))).toBe('ai_auth');
+    expect(defaultClassify(new Superseded())).toBe('unknown');
+    expect(defaultClassify(err('made_up'))).toBe('unknown');
+    expect(defaultClassify({ kind: 3 })).toBe('unknown');
+    expect(defaultClassify(new Error('x'))).toBe('unknown');
+    expect(defaultClassify(null)).toBe('unknown');
+    expect(defaultClassify('ai_auth')).toBe('unknown');
+  });
+});

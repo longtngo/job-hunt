@@ -1,0 +1,249 @@
+import { BadRequestException, Inject, Injectable, NotFoundException, type OnModuleInit } from '@nestjs/common';
+import {
+  copy, errorMessage, isSystemStatus, urlKey,
+  type CreateJobsResult, type ErrorKind, type JobDetail, type JobSummary, type JobsData, type Outcome, type ParseOutput,
+  type PipelineKind, type ResearchOutput, type RunKind, type RunRow as RunDto, type ScoreOutput, type Status,
+} from '@jh/shared';
+import { and, asc, desc, eq } from 'drizzle-orm';
+import { readFile } from 'node:fs/promises';
+import { extractText } from 'unpdf';
+import type { DbHandle } from '../db/db';
+import { jobs, profile, rounds, runs, statusEvents } from '../db/schema';
+import { DB } from '../db/tokens';
+import { toRound } from '../rounds/to-round';
+import { profileIsEmpty } from '../profile/empty';
+import { ENQUEUER, type Enqueuer } from './enqueuer';
+
+export const CLOCK = Symbol('CLOCK');
+export type RunRow = typeof runs.$inferSelect;
+type JobRow = typeof jobs.$inferSelect;
+
+const DAY = 86_400_000;
+/** Round outcomes that close a round; a null or Pending round is still upcoming. */
+const SETTLED = ['Passed', 'Failed'];
+const STEP = { read: [1, 'Reading the post'], research: [2, 'Researching company'], score: [3, 'Scoring fit'] } as const;
+const isPipelineKind = (k: string): k is PipelineKind => Object.keys(STEP).includes(k);
+const out = <T>(r?: RunRow): T | null => (r?.outputJson ? (JSON.parse(r.outputJson) as T) : null);
+/** The newest done run of a kind in `rs` (oldest first), the one every consumer reads its output from. */
+export const newestDone = (rs: RunRow[], kind: RunKind): RunRow | undefined => rs.filter((r) => r.kind === kind && r.state === 'done').at(-1);
+/** The score a job shows: its newest done score run with real output; an output-less (empty-profile) run never hides it. */
+const newestRealScore = (rs: RunRow[]): RunRow | undefined => rs.filter((r) => r.kind === 'score' && r.state === 'done' && out(r) !== null).at(-1);
+
+@Injectable()
+export class JobsService implements OnModuleInit {
+  constructor(
+    @Inject(DB) private readonly handle: DbHandle,
+    @Inject(ENQUEUER) private readonly enqueuer: Enqueuer,
+    @Inject(CLOCK) private readonly now: () => number,
+  ) {}
+
+  onModuleInit(): void {
+    this.enqueuer.onScoreDone((jobId) => this.markIngested(jobId));
+  }
+
+  private get db() {
+    return this.handle.db;
+  }
+
+  private job(id: number): JobRow {
+    const j = this.db.select().from(jobs).where(eq(jobs.id, id)).get();
+    if (!j) throw new NotFoundException(`Job ${id} not found`);
+    return j;
+  }
+
+  create(urls: string[], dryRun: boolean): CreateJobsResult {
+    const res: CreateJobsResult = { created: [], new: [], duplicates: [], archived: [], invalid: [], repeatedInBatch: [] };
+    const seen = new Set<string>();
+    const existing = (url: string, key: string) => {
+      const row = this.db.select().from(jobs).where(eq(jobs.urlKey, key)).get();
+      if (!row) return false;
+      if (row.archivedAt) res.archived.push({ url, id: row.id, archivedAt: row.archivedAt.toISOString() });
+      else res.duplicates.push({ url, id: row.id, status: row.status as Status });
+      return true;
+    };
+    for (const raw of urls) {
+      const url = raw.trim();
+      if (!url) continue;
+      const k = urlKey(url);
+      if ('invalid' in k) res.invalid.push(url);
+      else if (seen.has(k.key)) res.repeatedInBatch.push(url);
+      else {
+        seen.add(k.key);
+        if (existing(url, k.key)) continue;
+        if (dryRun) {
+          res.new.push(url);
+          continue;
+        }
+        const at = new Date(this.now());
+        // Job and its read run commit together: no initialized job without a read (Ruling R3).
+        const row = this.db.transaction(() => {
+          const r = this.db
+            .insert(jobs)
+            .values({ url: k.canonicalUrl, urlKey: k.key, status: 'initialized', statusChangedAt: at, createdAt: at })
+            .onConflictDoNothing({ target: jobs.urlKey })
+            .returning({ id: jobs.id })
+            .get();
+          if (r) {
+            // The Timeline's first entry ("Link added").
+            this.db.insert(statusEvents).values({ jobId: r.id, fromStatus: null, toStatus: 'initialized', at }).run();
+            this.enqueuer.enqueue(r.id, 'read');
+          }
+          return r;
+        });
+        if (!row) existing(url, k.key); // lost a race: whoever inserted first owns the key
+        else res.created.push({ url, id: row.id });
+      }
+    }
+    return res;
+  }
+
+  setStatus(jobId: number, to: Status, by: 'user' | 'system', opts: { outcome?: Outcome; note?: string } = {}): void {
+    if (by === 'user' && isSystemStatus(to)) {
+      throw new BadRequestException(`Status ${to} is set by the system`);
+    }
+    if (to === 'done' && !opts.outcome) throw new BadRequestException('Done needs an outcome');
+    if (to !== 'done' && opts.outcome) throw new BadRequestException('An outcome only goes with Done');
+    this.db.transaction((tx) => {
+      const j = tx.select().from(jobs).where(eq(jobs.id, jobId)).get();
+      if (!j) throw new NotFoundException(`Job ${jobId} not found`);
+      if (j.status === to) {
+        // Outcome edit on a Done job: not a move, so no event and statusChangedAt stays (I12).
+        if (to === 'done' && j.outcome !== opts.outcome) tx.update(jobs).set({ outcome: opts.outcome }).where(eq(jobs.id, jobId)).run();
+        return;
+      }
+      const at = new Date(this.now());
+      tx.update(jobs).set({ status: to, outcome: opts.outcome ?? null, statusChangedAt: at }).where(eq(jobs.id, jobId)).run();
+      tx.insert(statusEvents)
+        .values({ jobId, fromStatus: j.status, toStatus: to, outcome: opts.outcome ?? null, note: opts.note ?? null, at })
+        .run();
+    });
+  }
+
+  /** The only path to `ingested`. Synchronous, so the check and the move cannot interleave with a user move. */
+  markIngested(jobId: number): void {
+    if (this.job(jobId).status === 'initialized') this.setStatus(jobId, 'ingested', 'system');
+  }
+
+  patch(jobId: number, p: { notes?: string; archived?: boolean }): void {
+    const j = this.job(jobId);
+    const set: Partial<JobRow> = {};
+    if (p.notes !== undefined) set.notes = p.notes;
+    if (p.archived !== undefined) set.archivedAt = p.archived ? (j.archivedAt ?? new Date(this.now())) : null;
+    this.db.transaction(() => {
+      if (Object.keys(set).length) this.db.update(jobs).set(set).where(eq(jobs.id, jobId)).run();
+      // An archived job must never hold an AI slot; restoring resumes what archive cut.
+      if (p.archived) this.enqueuer.cancelJob(jobId);
+      else if (p.archived === false && j.archivedAt) this.enqueuer.resumeJob(jobId);
+    });
+  }
+
+  async setSource(jobId: number, src: { pdfPath: string } | { text: string }): Promise<void> {
+    this.job(jobId);
+    let text: string;
+    if ('text' in src) text = src.text;
+    else {
+      const bad = new BadRequestException(`Couldn't read a PDF at that path: ${src.pdfPath}`);
+      try {
+        text = (await extractText(new Uint8Array(await readFile(src.pdfPath)), { mergePages: true })).text;
+      } catch {
+        throw bad;
+      }
+      if (!text.trim()) throw bad;
+    }
+    this.db.transaction(() => {
+      this.db.update(jobs).set({ sourceText: text }).where(eq(jobs.id, jobId)).run();
+      this.enqueuer.enqueue(jobId, 'read');
+    });
+  }
+
+  /** `fromLink` (a read only) drops pasted text first, so the read goes back to the URL. */
+  run(jobId: number, kind: RunKind, fromLink = false): void {
+    this.job(jobId);
+    this.db.transaction(() => {
+      if (kind === 'read' && fromLink) this.db.update(jobs).set({ sourceText: null }).where(eq(jobs.id, jobId)).run();
+      this.enqueuer.enqueue(jobId, kind);
+    });
+  }
+
+  runs(jobId: number, kind: RunKind): RunDto[] {
+    this.job(jobId);
+    return this.db.select().from(runs).where(and(eq(runs.jobId, jobId), eq(runs.kind, kind))).orderBy(asc(runs.id)).all()
+      .map((r) => ({ id: r.id, kind: r.kind as RunKind, state: r.state as RunDto['state'], error: r.error, outputJson: r.outputJson, createdAt: r.createdAt.toISOString(), roundId: r.roundId }));
+  }
+
+  list(): JobsData {
+    // ponytail: a few queries per job; fine for a single user's tracker. Upgrade path: one query per table grouped in memory.
+    const p = this.db.select().from(profile).where(eq(profile.id, 1)).get()!; // row 1 always exists (db.ts)
+    const noProfile = profileIsEmpty(p);
+    const all = this.db.select().from(jobs).orderBy(desc(jobs.id)).all();
+    const { aiPaused, linkedinPaused } = this.enqueuer.state();
+    return { jobs: all.map((j) => this.view(j, p.version, noProfile).summary), ...(aiPaused && { aiPaused }), linkedinPaused, noProfile };
+  }
+
+  detail(id: number): JobDetail {
+    const j = this.job(id);
+    const p = this.db.select().from(profile).where(eq(profile.id, 1)).get()!;
+    const noProfile = profileIsEmpty(p);
+    const { summary, runList, parse, score, scoreRun } = this.view(j, p.version, noProfile);
+    const roundRows = this.db.select().from(rounds).where(eq(rounds.jobId, id)).orderBy(asc(rounds.n)).all();
+    const events = this.db.select().from(statusEvents).where(eq(statusEvents.jobId, id)).orderBy(asc(statusEvents.id)).all();
+    return {
+      ...summary,
+      parse,
+      research: out<ResearchOutput>(newestDone(runList, 'research')),
+      scoreDetail: score,
+      rounds: roundRows.map(toRound),
+      timeline: events.map((e) => ({
+        fromStatus: e.fromStatus as Status | null, toStatus: e.toStatus as Status, outcome: e.outcome as Outcome | null,
+        note: e.note, at: e.at.toISOString(),
+      })),
+      noProfile,
+      notes: j.notes ?? '',
+      profileVersion: scoreRun?.profileVersion ?? null,
+      scoredAt: scoreRun?.finishedAt?.toISOString() ?? null,
+    };
+  }
+
+  private view(j: JobRow, profileVersion: number, noProfile: boolean) {
+    const runList = this.db.select().from(runs).where(eq(runs.jobId, j.id)).orderBy(asc(runs.id)).all();
+    const pipeline = runList.filter((r) => isPipelineKind(r.kind));
+    const parse = out<ParseOutput>(newestDone(pipeline, 'read'));
+    const scoreRun = newestRealScore(pipeline);
+    const score = out<ScoreOutput>(scoreRun);
+    const active = pipeline.filter((r) => r.state === 'queued' || r.state === 'running').at(-1);
+    // A failure counts only while it is the newest run of its kind (a later run of that kind replaces it).
+    const failures = pipeline.filter((r) => r.state === 'failed' && r === pipeline.filter((x) => x.kind === r.kind).at(-1));
+    // A `blocked` run only says an earlier step failed; show that root failure so Retry re-runs it, not the blocked step again.
+    const failed = failures.filter((r) => r.errorKind !== 'blocked').at(-1) ?? failures.at(-1);
+    const roundRows = this.db.select().from(rounds).where(eq(rounds.jobId, j.id)).orderBy(asc(rounds.n)).all();
+    const t = this.now();
+    const next = roundRows
+      .filter((r) => !SETTLED.includes(r.outcome ?? '') && r.scheduledAt && r.scheduledAt.getTime() >= t)
+      .sort((a, b) => a.scheduledAt!.getTime() - b.scheduledAt!.getTime())[0];
+    const summary: JobSummary = {
+      id: j.id, url: j.url, status: j.status as Status, outcome: j.outcome as Outcome | null,
+      company: parse?.companyName ?? null, title: parse?.positionTitle ?? null, workMode: parse?.workMode ?? null,
+      location: parse ? (parse.location ?? copy.notListed) : null, salary: parse ? (parse.salary ?? copy.notListed) : null,
+      techs: parse?.technologies ?? [], score: score?.score ?? null,
+      // Stale only for a real score under a non-empty profile; no recorded version: not stale (same rules as ProfileService's counts).
+      stale: !noProfile && scoreRun?.profileVersion != null && scoreRun.profileVersion < profileVersion,
+      unscored: !noProfile && !scoreRun && !!newestDone(pipeline, 'score'),
+      dealbreakerHit: (score?.dealbreakersHit.length ?? 0) > 0,
+      daysInStatus: Math.floor((t - j.statusChangedAt.getTime()) / DAY),
+      statusChangedAt: j.statusChangedAt.toISOString(),
+      roundCount: roundRows.length, why: score?.rationale ?? null, archived: j.archivedAt !== null,
+    };
+    if (next) summary.nextRound = { n: next.n, kind: next.kind, scheduledAt: next.scheduledAt?.toISOString() ?? null };
+    if (active) {
+      const [step, label] = STEP[active.kind as PipelineKind];
+      const waiting = this.enqueuer.waiting(active);
+      summary.progress = { step, label, ...(waiting && { waiting }) };
+    }
+    if (failed && (!active || active.id < failed.id)) {
+      const kind = failed.errorKind as ErrorKind;
+      // Line 1 of the stored error is already the user-facing text (Ruling R4).
+      summary.error = { run: failed.kind as PipelineKind, kind, message: failed.error?.split('\n')[0] || errorMessage(kind) };
+    }
+    return { summary, runList, parse, score, scoreRun };
+  }
+}

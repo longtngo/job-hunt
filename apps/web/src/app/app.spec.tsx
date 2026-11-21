@@ -1,0 +1,239 @@
+import { QueryClientProvider } from '@tanstack/react-query';
+import { testQueryClient } from '../test/fixtures';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { http, HttpResponse } from 'msw';
+import { copy, type JobSummary } from '@jh/shared';
+import { server } from '../test/setup';
+import App from './app';
+
+const job = (id: number, o: Partial<JobSummary> = {}): JobSummary => ({
+  id, url: `https://x.test/${id}`, status: 'ingested', outcome: null, company: `Co${id}`, title: 'Engineer',
+  workMode: 'Remote', location: null, salary: null, techs: ['Go'], score: 7, stale: false, unscored: false, dealbreakerHit: false,
+  daysInStatus: 1, statusChangedAt: '2026-11-01', roundCount: 0, why: null, archived: false, ...o,
+});
+const serve = (body: object) => server.use(http.get('*/api/jobs', () => HttpResponse.json(body)));
+let qc: ReturnType<typeof testQueryClient>;
+const renderApp = () => {
+  qc = testQueryClient();
+  return render(<QueryClientProvider client={qc}><App /></QueryClientProvider>);
+};
+
+describe('App shell', () => {
+  beforeEach(() => server.use(http.get('*/api/profile', () => HttpResponse.json({ preferences: {}, resumeFile: null, resumeImportedAt: null, linkedinImportedAt: null, linkedinChars: 0, version: 1, staleCount: 0 }))));
+  it('Inbox is the default tab, counts initialized + ingested jobs', async () => {
+    serve({
+      jobs: [job(1), job(2), job(3, { status: 'initialized', progress: { step: 1, label: 'Reading' } }), job(4), job(5),
+        job(6, { status: 'applied' }), job(7, { archived: true })],
+      linkedinPaused: false,
+    });
+    renderApp();
+    const tab = await screen.findByRole('tab', { name: 'Inbox (5)' });
+    expect(tab.getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByRole('heading', { name: 'Job hunt' })).toBeTruthy();
+  });
+
+  it('AI paused shows the copy banner; Resume posts /api/ai/resume', async () => {
+    serve({ jobs: [job(1)], aiPaused: { kind: 'ai_auth', message: 'x' }, linkedinPaused: false });
+    let hit = false;
+    server.use(http.post('*/api/ai/resume', () => { hit = true; return new HttpResponse(null, { status: 201 }); }));
+    renderApp();
+    expect(await screen.findByText(/Claude is logged out/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Resume' }));
+    await waitFor(() => expect(hit).toBe(true));
+  });
+
+  it('LinkedIn paused banner links to the Profile tab', async () => {
+    serve({ jobs: [job(1)], linkedinPaused: true });
+    renderApp();
+    await screen.findByText(/LinkedIn needs you to log in/);
+    fireEvent.click(screen.getByRole('button', { name: 'Go to Profile' }));
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Profile' }).getAttribute('aria-selected')).toBe('true'));
+  });
+
+  it('no LinkedIn banner when not paused', async () => {
+    serve({ jobs: [job(1)], linkedinPaused: false });
+    renderApp();
+    await screen.findByRole('tab', { name: 'Inbox (1)' });
+    expect(screen.queryByText(/LinkedIn needs you/)).toBeNull();
+  });
+
+  it('fetch error shows the server screen; Try again refetches', async () => {
+    let n = 0;
+    server.use(http.get('*/api/jobs', () => (n++ === 0 ? new HttpResponse(null, { status: 500 }) : HttpResponse.json({ jobs: [job(1)], linkedinPaused: false }))));
+    renderApp();
+    expect(await screen.findByText("Can't reach the job hunt server")).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await screen.findByRole('tab', { name: 'Inbox (1)' });
+    expect(screen.queryByText("Can't reach the job hunt server")).toBeNull();
+  });
+
+  it('no profile: a banner offers Profile & settings; with a profile there is none', async () => {
+    serve({ jobs: [job(1, { score: null })], linkedinPaused: false, noProfile: true });
+    renderApp();
+    expect(await screen.findByText(copy.fitNeedsProfile)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Set up profile' }));
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Profile' }).getAttribute('aria-selected')).toBe('true'));
+    serve({ jobs: [job(1)], linkedinPaused: false, noProfile: false });
+    await act(async () => { await qc.invalidateQueries({ queryKey: ['jobs'] }); });
+    await waitFor(() => expect(screen.queryByText(copy.fitNeedsProfile)).toBeNull());
+  });
+
+  it('the no-profile banner also shows above the empty screen', async () => {
+    serve({ jobs: [], linkedinPaused: false, noProfile: true });
+    renderApp();
+    expect(await screen.findByText('No jobs yet')).toBeTruthy();
+    expect(screen.getByText(copy.fitNeedsProfile)).toBeTruthy();
+  });
+
+  it('the server screen names no data path', async () => {
+    server.use(http.get('*/api/jobs', () => new HttpResponse(null, { status: 500 })));
+    renderApp();
+    await screen.findByText("Can't reach the job hunt server");
+    expect(screen.queryByText(/\.job-hunt|sqlite/)).toBeNull();
+  });
+
+  it('a job still being read is named by its link, and the filter matches the link', async () => {
+    serve({ jobs: [job(1, { company: null, title: null, score: null, status: 'initialized', progress: { step: 1, label: 'Reading' }, url: 'https://www.jobs.example.com/careers/rust-dev/?utm=1' }), job(2, { company: 'Other' })], linkedinPaused: false });
+    renderApp();
+    expect(await screen.findByText('jobs.example.com/careers/rust-dev')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('Filter'), { target: { value: 'RUST-dev' } });
+    expect(screen.getAllByRole('article')).toHaveLength(1);
+    expect(screen.queryByText('Other')).toBeNull();
+  });
+
+  it('zero jobs shows No jobs yet', async () => {
+    serve({ jobs: [], linkedinPaused: false });
+    renderApp();
+    expect(await screen.findByText('No jobs yet')).toBeTruthy();
+  });
+
+  it('filter with no match shows banner; Clear filter restores', async () => {
+    serve({ jobs: [job(1), job(2, { techs: ['Rust'], company: 'Acme' })], linkedinPaused: false });
+    renderApp();
+    const box = await screen.findByLabelText('Filter');
+    fireEvent.change(box, { target: { value: 'kotlin' } });
+    expect(screen.getByText(/No jobs match "kotlin"/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filter' }));
+    expect((box as HTMLInputElement).value).toBe('');
+    expect(screen.queryByText(/No jobs match/)).toBeNull();
+  });
+
+  it('filter matches company, title and techs case-insensitively', async () => {
+    serve({ jobs: [job(1, { company: 'Acme', techs: ['Rust'] }), job(2, { company: 'Zed', title: 'Designer', techs: [] })], linkedinPaused: false });
+    renderApp();
+    const box = await screen.findByLabelText('Filter');
+    for (const q of ['ACME', 'rUST', 'design']) {
+      fireEvent.change(box, { target: { value: q } });
+      expect(screen.queryByText(/No jobs match/)).toBeNull();
+      expect(screen.getAllByRole('article')).toHaveLength(1);
+    }
+  });
+
+  it('Profile & settings switches to the Profile tab', async () => {
+    serve({ jobs: [job(1)], linkedinPaused: false });
+    renderApp();
+    fireEvent.click(await screen.findByRole('button', { name: 'Profile & settings' }));
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Profile' }).getAttribute('aria-selected')).toBe('true'));
+  });
+
+  it('banners render above the empty screen when there are no live jobs', async () => {
+    serve({ jobs: [job(1, { archived: true })], aiPaused: { kind: 'ai_auth', message: 'x' }, linkedinPaused: true });
+    renderApp();
+    expect(await screen.findByText('No jobs yet')).toBeTruthy();
+    expect(screen.getByText(/Claude is logged out/)).toBeTruthy();
+    expect(screen.getByText(/LinkedIn needs you to log in/)).toBeTruthy();
+  });
+
+  it('banners are status regions', async () => {
+    serve({ jobs: [job(1)], aiPaused: { kind: 'ai_auth', message: 'x' }, linkedinPaused: true });
+    renderApp();
+    await screen.findByText(/Claude is logged out/);
+    expect(screen.getAllByRole('status')).toHaveLength(2);
+  });
+
+  it('a failed background refetch keeps the jobs on screen', async () => {
+    let n = 0;
+    server.use(http.get('*/api/jobs', () => (n++ === 0 ? HttpResponse.json({ jobs: [job(1)], linkedinPaused: false }) : new HttpResponse(null, { status: 500 }))));
+    const qc = testQueryClient();
+    render(<QueryClientProvider client={qc}><App /></QueryClientProvider>);
+    await screen.findByText('Co1');
+    await qc.refetchQueries({ queryKey: ['jobs'] });
+    await waitFor(() => expect(n).toBe(2));
+    expect(qc.getQueryState(['jobs'])?.status).toBe('error');
+    expect(screen.queryByText("Can't reach the job hunt server")).toBeNull();
+    expect(screen.getByText('Co1')).toBeTruthy();
+  });
+
+  it('clicking an Inbox row opens the detail sheet; Close dismisses it', async () => {
+    serve({ jobs: [job(1)], linkedinPaused: false });
+    server.use(http.get('*/api/jobs/1', () => HttpResponse.json({ ...job(1), notes: '', parse: null, research: null, scoreDetail: null, rounds: [], timeline: [], noProfile: false })));
+    renderApp();
+    fireEvent.click(await screen.findByRole('article'));
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+    fireEvent.click(await screen.findByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('zero jobs: Profile tab still renders the profile, not the empty screen', async () => {
+    serve({ jobs: [], linkedinPaused: false });
+    server.use(http.get('*/api/profile', () => HttpResponse.json({ preferences: {}, resumeFile: null, resumeImportedAt: null, linkedinImportedAt: null, linkedinChars: 0, version: 1, staleCount: 0 })));
+    renderApp();
+    await screen.findByText('No jobs yet');
+    fireEvent.click(screen.getByRole('button', { name: 'Set up your profile first' }));
+    expect(await screen.findByLabelText('Minimum base salary')).toBeTruthy();
+    expect(screen.queryByText('No jobs yet')).toBeNull();
+  });
+
+  it('a filter hiding every inbox job shows the banner, not "Inbox clear"', async () => {
+    serve({ jobs: [job(1), job(2, { status: 'applied', company: 'Zed' })], linkedinPaused: false });
+    renderApp();
+    fireEvent.change(await screen.findByLabelText('Filter'), { target: { value: 'zed' } });
+    expect(screen.getByText(/No jobs match "zed"/)).toBeTruthy();
+    expect(screen.queryByText('Inbox clear')).toBeNull();
+  });
+
+  it('Add jobs opens the dialog from the empty screen (Board tab); adding switches to Inbox', async () => {
+    serve({ jobs: [], linkedinPaused: false });
+    server.use(http.post('*/api/jobs', () => HttpResponse.json({ created: [{ url: 'https://a.test/1', id: 1 }], new: ['https://a.test/1'], duplicates: [], archived: [], invalid: [], repeatedInBatch: [] })));
+    renderApp();
+    fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Board' }), { button: 0 });
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Board' }).getAttribute('aria-selected')).toBe('true'));
+    const empty = (await screen.findByText('No jobs yet')).parentElement as HTMLElement;
+    fireEvent.click(within(empty).getByRole('button', { name: 'Add jobs' }));
+    fireEvent.change(await screen.findByLabelText('Job links'), { target: { value: 'https://a.test/1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Check 1 link' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Add 1 new job' }));
+    await waitFor(() => expect(screen.queryByLabelText('Job links')).toBeNull());
+    expect(screen.getByRole('tab', { name: /^Inbox/ }).getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('adding from the Board tab switches to Inbox and resets the text', async () => {
+    serve({ jobs: [job(1)], linkedinPaused: false });
+    server.use(http.post('*/api/jobs', () => HttpResponse.json({ created: [], new: ['https://a.test/1'], duplicates: [], archived: [], invalid: [], repeatedInBatch: [] })));
+    renderApp();
+    fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Board' }), { button: 0 });
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Board' }).getAttribute('aria-selected')).toBe('true'));
+    fireEvent.click(screen.getByRole('button', { name: 'Add jobs' }));
+    fireEvent.change(await screen.findByLabelText('Job links'), { target: { value: 'https://a.test/1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Check 1 link' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Add 1 new job' }));
+    await waitFor(() => expect(screen.getByRole('tab', { name: /^Inbox/ }).getAttribute('aria-selected')).toBe('true'));
+    fireEvent.click(screen.getByRole('button', { name: 'Add jobs' }));
+    expect((await screen.findByLabelText('Job links') as HTMLTextAreaElement).value).toBe('');
+  });
+
+  it('Open on a duplicate row selects that job and closes the dialog', async () => {
+    serve({ jobs: [job(1)], linkedinPaused: false });
+    server.use(
+      http.post('*/api/jobs', () => HttpResponse.json({ created: [], new: [], duplicates: [{ url: 'https://x.test/1', id: 1, status: 'ingested' }], archived: [], invalid: [], repeatedInBatch: [] })),
+      http.get('*/api/jobs/1', () => HttpResponse.json({ ...job(1), notes: '', parse: null, research: null, scoreDetail: null, rounds: [], timeline: [], noProfile: false })),
+    );
+    renderApp();
+    fireEvent.click(await screen.findByRole('button', { name: 'Add jobs' }));
+    fireEvent.change(await screen.findByLabelText('Job links'), { target: { value: 'https://x.test/1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Check 1 link' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Open' }));
+    await waitFor(() => expect(screen.queryByLabelText('Job links')).toBeNull());
+    expect(await screen.findByRole('button', { name: 'Close' })).toBeTruthy();
+  });
+});

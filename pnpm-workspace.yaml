@@ -1,0 +1,9 @@
+autoInstallPeers: true
+allowBuilds:
+  nx: true
+  '@parcel/watcher': false
+  unrs-resolver: false
+  '@swc/core': false
+  '@nestjs/core': false
+  esbuild: false
+  msw: false

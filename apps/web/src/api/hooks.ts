@@ -1,0 +1,69 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import type { CreateJobsResult, JobDetail, JobsData, Outcome, Preferences, ProfileData, RoundInput, RoundPatch, RunKind, RunRow, Status } from '@jh/shared';
+import { api } from './client';
+
+export const hasPending = (d?: JobsData) => !!d && (!!d.aiPaused || d.jobs.some((j) => j.progress));
+
+export const useJobs = () =>
+  useQuery({ queryKey: ['jobs'], queryFn: () => api<JobsData>('GET', 'jobs'), refetchInterval: (q) => (hasPending(q.state.data) ? 2000 : false), refetchOnWindowFocus: true });
+
+export const useJob = (id: number | null) =>
+  useQuery({ queryKey: ['job', id], enabled: id != null, queryFn: () => api<JobDetail>('GET', `jobs/${id}`), refetchInterval: (q) => (q.state.data?.progress ? 2000 : false), refetchOnWindowFocus: true });
+
+export const useRuns = (id: number, kind: RunKind, enabled = true) =>
+  useQuery({
+    queryKey: ['runs', id, kind], enabled, queryFn: () => api<RunRow[]>('GET', `jobs/${id}/runs?kind=${kind}`),
+    refetchInterval: (q) => (q.state.data?.some((r) => r.state === 'queued' || r.state === 'running') ? 2000 : false),
+  });
+
+export const useProfile = () => useQuery({ queryKey: ['profile'], queryFn: () => api<ProfileData>('GET', 'profile') });
+
+export const useLinkedinText = (enabled: boolean) => useQuery({ queryKey: ['profile', 'linkedin-text'], enabled, queryFn: () => api<{ text: string | null }>('GET', 'profile/linkedin-text') });
+
+// Every mutation refreshes the list and all open details (prefix match on ['job']).
+function useApi<V, R = unknown>(fn: (v: V) => Promise<R>, extra: string[] = [], meta?: { silent: true }) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: fn,
+    meta,
+    onSuccess: () => Promise.all(['jobs', 'job', ...extra].map((k) => qc.invalidateQueries({ queryKey: [k] }))),
+  });
+}
+
+type SetStatus = { id: number; status: Status; outcome?: Outcome; note?: string };
+const setStatusIn = (d: JobsData | undefined, { id, status, outcome }: SetStatus) =>
+  d && { ...d, jobs: d.jobs.map((j) => (j.id === id ? { ...j, status, outcome: outcome ?? null, daysInStatus: 0, statusChangedAt: new Date().toISOString() } : j)) };
+
+// Optimistic: the card moves at once; on error only THIS job's previous row is restored, so a concurrent successful move is not undone.
+export function useSetStatus() {
+  const qc = useQueryClient();
+  const refresh = () => Promise.all(['jobs', 'job'].map((k) => qc.invalidateQueries({ queryKey: [k] })));
+  return useMutation({
+    mutationFn: ({ id, ...b }: SetStatus) => api('PATCH', `jobs/${id}/status`, b),
+    onMutate: async (v) => {
+      await qc.cancelQueries({ queryKey: ['jobs'] });
+      const prev = qc.getQueryData<JobsData>(['jobs'])?.jobs.find((j) => j.id === v.id);
+      qc.setQueryData<JobsData>(['jobs'], (d) => setStatusIn(d, v));
+      return { prev };
+    },
+    // The toast comes from the app's MutationCache. Restore the captured row only if the cache still shows THIS mutation's optimistic
+    // status; a later move of the same job has superseded it, so the refetch below settles the truth instead.
+    onError: (_e, v, ctx) => {
+      if (ctx?.prev) qc.setQueryData<JobsData>(['jobs'], (d) => d && { ...d, jobs: d.jobs.map((j) => (j.id === v.id && j.status === v.status ? ctx.prev! : j)) });
+      void refresh();
+    },
+    onSuccess: refresh,
+  });
+}
+export const useCreateJobs = () => useApi((b: { urls: string[]; dryRun?: boolean }) => api<CreateJobsResult>('POST', 'jobs', b));
+export const useRun = () => useApi(({ id, kind, fromLink }: { id: number; kind: RunKind; fromLink?: boolean }) => api('POST', `jobs/${id}/run`, { kind, fromLink }), ['runs']);
+export const usePatchJob = () => useApi(({ id, ...b }: { id: number; notes?: string; archived?: boolean }) => api('PATCH', `jobs/${id}`, b));
+export const useSetSource = () => useApi(({ id, ...b }: { id: number } & ({ pdfPath: string } | { text: string })) => api('POST', `jobs/${id}/source`, b), [], { silent: true }); // FailedSource shows the error inline
+export const useAddRound = () => useApi(({ id, input }: { id: number; input: RoundInput }) => api('POST', `jobs/${id}/rounds`, input), [], { silent: true }); // RoundForm shows the error inline
+export const usePatchRound = () => useApi(({ id, ...b }: { id: number } & RoundPatch) => api('PATCH', `rounds/${id}`, b), [], { silent: true }); // RoundForm and RoundCard show the error inline
+export const useResearchRound = () => useApi((roundId: number) => api('POST', `rounds/${roundId}/research`), ['runs']);
+export const usePutProfile = () => useApi((b: { preferences?: Preferences; resumeText?: string }) => api('PUT', 'profile', b), ['profile'], { silent: true }); // PrefsForm shows the error inline
+export const useUploadResume = () => useApi((file: File) => { const f = new FormData(); f.append('file', file); return api('POST', 'profile/resume', f); }, ['profile'], { silent: true }); // ProfilePage shows the error inline
+export const useImportLinkedin = () => useApi(() => api<{ state: 'done' | 'login_needed'; message?: string }>('POST', 'profile/linkedin/import'), ['profile'], { silent: true }); // shown inline
+export const useResumeAi = () => useApi(() => api('POST', 'ai/resume'));
+export const useRescoreStale = () => useApi(() => api('POST', 'jobs/rescore-stale'), ['profile']);

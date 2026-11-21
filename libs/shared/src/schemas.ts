@@ -1,0 +1,181 @@
+import { z } from 'zod';
+
+export const STATUSES = ['initialized', 'ingested', 'applied', 'screening', 'interviewing', 'offered', 'negotiation', 'done'] as const;
+export const Status = z.enum(STATUSES);
+export type Status = z.infer<typeof Status>;
+export const SYSTEM_STATUSES = ['initialized', 'ingested'] as const;
+export const isSystemStatus = (s: string): boolean => (SYSTEM_STATUSES as readonly string[]).includes(s);
+
+export const Outcome = z.enum(['Accepted', 'Rejected', 'Abandoned']);
+export type Outcome = z.infer<typeof Outcome>;
+export const RunKind = z.enum(['read', 'research', 'score', 'round']);
+export type RunKind = z.infer<typeof RunKind>;
+const RunState = z.enum(['queued', 'running', 'done', 'failed', 'superseded']);
+type RunState = z.infer<typeof RunState>;
+/** The runs that move a job through ingest; `round` runs belong to a round, not the job. */
+export type PipelineKind = Exclude<RunKind, 'round'>;
+export const ErrorKind = z.enum([
+  'needs_login', 'too_little_text', 'removed', 'linkedin_login', 'chrome_locked', 'blocked', 'interrupted', 'ai_timeout',
+  'ai_auth', 'ai_quota', 'ai_billing', 'ai_config', 'ai_cli_missing', 'unknown',
+]);
+export type ErrorKind = z.infer<typeof ErrorKind>;
+
+export const ParseOutput = z.object({
+  companyName: z.string(),
+  positionTitle: z.string(),
+  location: z.string().nullable(),
+  workMode: z.enum(['Remote', 'Hybrid', 'Onsite']).nullable(),
+  salary: z.string().nullable(),
+  technologies: z.array(z.string()),
+  description: z.string(),
+  benefits: z.array(z.string()),
+  companyClaims: z.array(z.string()),
+});
+export type ParseOutput = z.infer<typeof ParseOutput>;
+
+export const ResearchOutput = z.object({
+  facts: z.array(z.object({
+    key: z.enum(['size', 'stage', 'employee_sentiment', 'customer_sentiment', 'interview_process', 'benefits', 'news']),
+    value: z.string(),
+    sources: z.array(z.string()),
+    vsPost: z.enum(['confirmed', 'conflicting', 'not_in_post']),
+  })),
+});
+export type ResearchOutput = z.infer<typeof ResearchOutput>;
+
+export const ScoreOutput = z.object({
+  score: z.number(),
+  rationale: z.string(),
+  strengths: z.array(z.string()),
+  gaps: z.array(z.string()),
+  dealbreakersHit: z.array(z.string()),
+});
+export type ScoreOutput = z.infer<typeof ScoreOutput>;
+
+export const RoundOutput = z.object({
+  people: z.array(z.object({ name: z.string(), summary: z.string(), sources: z.array(z.string()) })),
+  likelyTopics: z.array(z.string()),
+  tips: z.array(z.string()),
+});
+export type RoundOutput = z.infer<typeof RoundOutput>;
+
+// Free-text fields (minSalary, titles, companySize, note) are strings: the design gives no structure for them.
+export const Preferences = z.object({
+  minSalary: z.string(),
+  workMode: z.enum(['remote-only', 'remote-or-hybrid', 'any']),
+  locations: z.array(z.string()),
+  titles: z.string(),
+  companySize: z.string(),
+  preferredTech: z.array(z.string()),
+  dealbreakers: z.array(z.string()),
+  note: z.string(),
+});
+export type Preferences = z.infer<typeof Preferences>;
+
+export const ROUND_OUTCOMES = ['Passed', 'Failed', 'Pending'] as const;
+export const RoundPerson = z.strictObject({
+  name: z.string().min(1).max(120),
+  role: z.string().optional(),
+  // Only http(s): the value is later opened by the LinkedIn reader and shown as a link.
+  linkedinUrl: z.string().refine((u) => /^https?:\/\//i.test(u) && URL.canParse(u), 'must be an http(s) URL').optional(),
+});
+export type RoundPerson = z.infer<typeof RoundPerson>;
+const RoundFields = {
+  kind: z.string().min(1).max(120),
+  scheduledAt: z.iso.datetime().nullable(),
+  people: z.array(RoundPerson).max(10),
+  notes: z.string(),
+};
+export const RoundInput = z.strictObject({ ...RoundFields, scheduledAt: RoundFields.scheduledAt.optional(), notes: RoundFields.notes.optional() });
+export type RoundInput = z.infer<typeof RoundInput>;
+export const RoundPatch = z.strictObject({ ...RoundFields, outcome: z.enum(ROUND_OUTCOMES) }).partial();
+export type RoundPatch = z.infer<typeof RoundPatch>;
+
+export interface Round {
+  id: number;
+  n: number;
+  kind: string;
+  scheduledAt: string | null;
+  people: RoundPerson[];
+  notes: string;
+  outcome: (typeof ROUND_OUTCOMES)[number] | null;
+}
+
+export interface JobSummary {
+  id: number;
+  url: string;
+  status: Status;
+  outcome: Outcome | null;
+  company: string | null;
+  title: string | null;
+  workMode: ParseOutput['workMode'];
+  location: string | null;
+  salary: string | null;
+  techs: string[];
+  score: number | null;
+  /** Scored against an older profile. Never set for a job with no score or while the profile is empty. */
+  stale: boolean;
+  /** A score run finished with no output and a profile now exists: never scored, so "not stale". */
+  unscored: boolean;
+  dealbreakerHit: boolean;
+  daysInStatus: number;
+  statusChangedAt: string;
+  nextRound?: { n: number; kind: string; scheduledAt: string | null };
+  roundCount: number;
+  why: string | null;
+  progress?: { step: 1 | 2 | 3; label: string; waiting?: string };
+  /** The newest failed pipeline run, shown until a later run of the same kind replaces it. */
+  error?: { run: PipelineKind; kind: ErrorKind; message: string };
+  archived: boolean;
+}
+
+export interface JobDetail extends JobSummary {
+  parse: ParseOutput | null;
+  research: ResearchOutput | null;
+  scoreDetail: ScoreOutput | null;
+  rounds: Round[];
+  timeline: { fromStatus: Status | null; toStatus: Status; outcome: Outcome | null; note: string | null; at: string }[];
+  /** Same as JobsData.noProfile: no resume, LinkedIn text or preferences yet. */
+  noProfile: boolean;
+  notes: string;
+  profileVersion: number | null;
+  scoredAt: string | null;
+}
+
+export interface CreateJobsResult {
+  created: { url: string; id: number }[];
+  new: string[];
+  duplicates: { url: string; id: number; status: Status }[];
+  archived: { url: string; id: number; archivedAt: string }[];
+  invalid: string[];
+  repeatedInBatch: string[];
+}
+
+export interface JobsData {
+  jobs: JobSummary[];
+  aiPaused?: { kind: ErrorKind; message: string };
+  linkedinPaused: boolean;
+  /** No resume, LinkedIn text or preferences yet, so jobs are not scored. */
+  noProfile: boolean;
+}
+
+export interface RunRow {
+  id: number;
+  kind: RunKind;
+  state: RunState;
+  error: string | null;
+  outputJson: string | null;
+  createdAt: string;
+  roundId: number | null;
+}
+
+export interface ProfileData {
+  preferences: Partial<Preferences>;
+  resumeFile: string | null;
+  resumeImportedAt: number | null;
+  linkedinImportedAt: number | null;
+  linkedinChars: number;
+  version: number;
+  staleCount: number;
+  unscoredCount: number;
+}

@@ -1,0 +1,21 @@
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { TabsList, TabsTrigger } from '@/components/ui/tabs';
+
+export interface TopBarProps { inboxCount: number; filter: string; onFilter: (q: string) => void; onProfile: () => void; onAdd?: () => void }
+
+export const TopBar = ({ inboxCount, filter, onFilter, onProfile, onAdd }: TopBarProps) => (
+  <header className="flex flex-wrap items-center gap-3 border-b bg-card px-4 py-2.5">
+    <h1 className="text-base font-bold">Job hunt</h1>
+    <TabsList>
+      <TabsTrigger value="inbox">Inbox ({inboxCount})</TabsTrigger>
+      <TabsTrigger value="board">Board</TabsTrigger>
+      <TabsTrigger value="profile">Profile</TabsTrigger>
+    </TabsList>
+    <Input type="search" className="order-last w-full md:order-none md:w-auto md:min-w-56 md:max-w-xs md:flex-1" placeholder="Filter by company, title, tech" aria-label="Filter" value={filter} onChange={(e) => onFilter(e.target.value)} />
+    <div className="ml-auto flex gap-2">
+      <Button variant="ghost" onClick={onProfile}>Profile &amp; settings</Button>
+      <Button onClick={onAdd}>Add jobs</Button>
+    </div>
+  </header>
+);

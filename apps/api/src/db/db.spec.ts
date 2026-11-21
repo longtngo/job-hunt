@@ -1,0 +1,201 @@
+import Database from 'better-sqlite3';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { openDb } from './db';
+
+let home: string;
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), 'jh-db-'));
+});
+afterEach(() => rmSync(home, { recursive: true, force: true }));
+
+const backups = () => readdirSync(join(home, 'backups')).filter((f) => f.endsWith('.sqlite')).sort();
+const tables = (s: Database.Database) =>
+  s
+    .prepare("select name from sqlite_master where type='table' and name not like '%drizzle%' and name not like 'sqlite_%' order by name")
+    .all()
+    .map((r) => (r as { name: string }).name);
+
+describe('openDb', () => {
+  it('fresh home: creates dirs, tables, profile row, pragmas; no backup', async () => {
+    const h = await openDb(home);
+    expect(tables(h.sqlite)).toEqual(['jobs', 'profile', 'rounds', 'runs', 'status_events']);
+    expect(existsSync(join(home, 'ai-cwd'))).toBe(true);
+    expect(backups()).toEqual([]);
+    expect(h.sqlite.prepare('select id, version, prefs_json p from profile').all()).toEqual([
+      { id: 1, version: 1, p: '{}' },
+    ]);
+    expect(h.sqlite.pragma('foreign_keys', { simple: true })).toBe(1);
+    expect(h.sqlite.pragma('journal_mode', { simple: true })).toBe('wal');
+    expect(() =>
+      h.sqlite.prepare("insert into runs(job_id,kind,state,created_at) values (99,'read','queued',0)").run(),
+    ).toThrow(/FOREIGN KEY/);
+    h.close();
+  });
+
+  it('indexes the per-job lookups of runs and rounds', async () => {
+    const h = await openDb(home);
+    const idx = (t: string) => (h.sqlite.prepare(`select name from pragma_index_list('${t}')`).all() as { name: string }[]).map((r) => r.name);
+    expect(idx('runs')).toContain('runs_job_id_idx');
+    expect(idx('rounds')).toContain('rounds_job_id_idx');
+    h.close();
+  });
+
+  it('second open: one backup, taken before migrate, holding the pre-migrate data', async () => {
+    (await openDb(home)).close();
+    let seen: string[] | undefined;
+    let backedUpTables: string[] = [];
+    const spy = ((db: never, cfg: never) => {
+      seen = backups();
+      if (seen[0]) {
+        const b = new Database(join(home, 'backups', seen[0]), { readonly: true });
+        backedUpTables = tables(b);
+        b.close();
+      }
+      return migrate(db, cfg);
+    }) as typeof migrate;
+    (await openDb(home, { migrate: spy })).close();
+    expect(seen).toHaveLength(1);
+    expect(backups()).toHaveLength(1);
+    expect(backedUpTables).toContain('jobs');
+  });
+
+  const seed = (n: number, year = 2001) =>
+    Array.from({ length: n }, (_, i) => {
+      const name = `jobs-${year}-01-0${i + 1}T00-00-00.000Z.sqlite`;
+      writeFileSync(join(home, 'backups', name), '');
+      return name;
+    });
+
+  it('prunes to the newest 5: new backup survives, the oldest two go', async () => {
+    (await openDb(home)).close();
+    const old = seed(6);
+    (await openDb(home)).close();
+    const b = backups();
+    expect(b).toHaveLength(5);
+    expect(b.slice(0, 4)).toEqual(old.slice(2));
+    expect(old).not.toContain(b[4]);
+  });
+
+  it('clock behind existing backups: the fresh backup is kept and is the newest', async () => {
+    (await openDb(home)).close();
+    const future = seed(5, 2999);
+    (await openDb(home)).close();
+    const b = backups();
+    expect(b).toHaveLength(5);
+    const fresh = b.filter((f) => !future.includes(f));
+    expect(fresh).toHaveLength(1);
+    expect(b[b.length - 1]).toBe(fresh[0]);
+    expect(statSync(join(home, 'backups', fresh[0])).size).toBeGreaterThan(0);
+  });
+
+  it('backup captures WAL-resident data', async () => {
+    const h = await openDb(home);
+    h.sqlite.prepare("insert into jobs(url,url_key,status,status_changed_at,created_at) values ('u','k','initialized',0,0)").run();
+    expect(statSync(join(home, 'jobs.sqlite-wal')).size).toBeGreaterThan(0);
+    // second connection keeps the WAL un-checkpointed while openDb runs
+    const h2 = await openDb(home);
+    h2.close();
+    h.close();
+    const copy = new Database(join(home, 'backups', backups()[0]), { readonly: true });
+    expect(copy.prepare('select url_key from jobs').pluck().all()).toEqual(['k']);
+    copy.close();
+  });
+
+  it('a backup that cannot be pruned is logged, not fatal', async () => {
+    (await openDb(home)).close();
+    // an undeletable "backup" (a directory) that sorts oldest
+    mkdirSync(join(home, 'backups', 'jobs-2001-01-01T00-00-00.000Z.sqlite'));
+    seed(5, 2002);
+    const h = await openDb(home);
+    expect(h.sqlite.open).toBe(true);
+    h.close();
+    expect(backups().length).toBeGreaterThanOrEqual(6);
+  });
+
+  it('runs.round_id must reference an existing round', async () => {
+    const h = await openDb(home);
+    h.sqlite.prepare("insert into jobs(url,url_key,status,status_changed_at,created_at) values ('u','k','initialized',0,0)").run();
+    expect(() =>
+      h.sqlite.prepare("insert into runs(job_id,round_id,kind,state,created_at) values (1,99,'round','queued',0)").run(),
+    ).toThrow(/FOREIGN KEY/);
+    h.sqlite.prepare("insert into runs(job_id,kind,state,created_at) values (1,'read','queued',0)").run();
+    h.close();
+  });
+
+  it('same-millisecond opens never overwrite a backup', async () => {
+    (await openDb(home)).close();
+    vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
+    try {
+      for (let i = 0; i < 3; i++) (await openDb(home)).close();
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect(backups()).toHaveLength(3);
+  });
+
+  it('profile row is not reset on reopen', async () => {
+    const h = await openDb(home);
+    h.sqlite.prepare('update profile set version = 7').run();
+    h.close();
+    const h2 = await openDb(home);
+    expect(h2.sqlite.prepare('select version from profile').pluck().get()).toBe(7);
+    h2.close();
+  });
+
+  it('failed migrate rejects and leaves the file reopenable', async () => {
+    (await openDb(home)).close();
+    await expect(openDb(home, { migrationsFolder: join(home, 'nope') })).rejects.toThrow();
+    (await openDb(home)).close();
+  });
+});
+
+describe('pre-migration backups', () => {
+  const premigrate = () => readdirSync(join(home, 'backups')).filter((f) => f.startsWith('premigrate-')).sort();
+  /** A migrations folder with `n` one-table migrations (t0..t{n-1}). */
+  const folder = (n: number) => {
+    const dir = join(home, 'migrations');
+    mkdirSync(join(dir, 'meta'), { recursive: true });
+    const entries = Array.from({ length: n }, (_, i) => ({ idx: i, version: '6', when: 1_700_000_000_000 + i * 1000, tag: `000${i}_m`, breakpoints: true }));
+    entries.forEach((e, i) => writeFileSync(join(dir, `${e.tag}.sql`), `CREATE TABLE t${i} (id integer);${i === 0 ? '\n--> statement-breakpoint\nCREATE TABLE profile (id integer PRIMARY KEY NOT NULL, linkedin_text text, linkedin_imported_at integer, resume_file text, resume_text text, prefs_json text DEFAULT \'{}\' NOT NULL, version integer DEFAULT 1 NOT NULL);' : ''}`));
+    writeFileSync(join(dir, 'meta/_journal.json'), JSON.stringify({ version: '7', dialect: 'sqlite', entries }));
+    return dir;
+  };
+  const boot = async (n: number) => (await openDb(home, { migrationsFolder: folder(n) })).close();
+  const hasTable = (file: string, t: string) => {
+    const b = new Database(join(home, 'backups', file), { readonly: true });
+    try {
+      return tables(b).includes(t);
+    } finally {
+      b.close();
+    }
+  };
+
+  it('a pending migration gets its own premigrate backup that survives the 5-file boot rotation; only the newest 3 are kept', async () => {
+    await boot(1); // fresh: nothing to back up
+    expect(premigrate()).toEqual([]);
+    for (const n of [2, 3, 4, 5]) await boot(n); // four boots, each with one pending migration
+    for (let i = 0; i < 6; i++) await boot(5); // six plain boots: no pending migration
+    const pm = premigrate();
+    expect(pm).toHaveLength(3);
+    // The newest three were taken before migrations m2, m3, m4 ran (m1 was taken first and pruned).
+    expect(pm.map((f) => [hasTable(f, 't1'), hasTable(f, 't2'), hasTable(f, 't3'), hasTable(f, 't4')])).toEqual([
+      [true, false, false, false],
+      [true, true, false, false],
+      [true, true, true, false],
+    ]);
+    // The ordinary rotation still keeps exactly 5, and never counts the premigrate files.
+    expect(readdirSync(join(home, 'backups')).filter((f) => /^jobs-.+\.sqlite$/.test(f))).toHaveLength(5);
+  });
+
+  it('no pending migration, no premigrate backup', async () => {
+    await boot(2);
+    await boot(2);
+    await boot(2);
+    expect(premigrate()).toEqual([]);
+  });
+});
+

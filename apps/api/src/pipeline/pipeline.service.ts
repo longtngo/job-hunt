@@ -1,0 +1,335 @@
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import { copy, ErrorKind, errorMessage, type RunKind } from '@jh/shared';
+import { and, desc, eq, gte, inArray, isNull, lt } from 'drizzle-orm';
+import type { DbHandle } from '../db/db';
+import { jobs, profile, rounds, runs } from '../db/schema';
+import { DB } from '../db/tokens';
+import type { Enqueuer } from '../jobs/enqueuer';
+import type { RunRow } from '../jobs/jobs.service';
+import type { LinkedinLane } from '../reader/linkedin-lane';
+import { ReaderError } from '../reader/page-reader';
+import { AiTimeout } from '../ai/tasks';
+import { needsLinkedinLane } from './handlers';
+
+type JobRow = typeof jobs.$inferSelect;
+export interface ProfileSnapshot { version: number; prefsJson: string; resumeText: string | null; linkedinText: string | null }
+export type Handler = (run: RunRow, ctx: { signal: AbortSignal; profile?: ProfileSnapshot }) => Promise<{ output: unknown; model?: string }>;
+export type Classify = (err: unknown) => ErrorKind;
+/** The LinkedIn lane as the queue sees it; its `paused` flag and holds are the one source of truth (I8). */
+type LinkedinGate = Pick<LinkedinLane, 'canStart' | 'waitMs' | 'hold' | 'paused' | 'busy'>;
+
+export const PIPELINE_HANDLERS = Symbol('PIPELINE_HANDLERS');
+export const PIPELINE_CLASSIFY = Symbol('PIPELINE_CLASSIFY');
+export const PIPELINE_LINKEDIN_GATE = Symbol('PIPELINE_LINKEDIN_GATE');
+
+/** Abort reason for a run replaced by a newer run of the same kind. */
+export class Superseded extends Error {
+  constructor() {
+    super('Superseded');
+    this.name = 'Superseded';
+  }
+}
+
+const PREREQ: Record<RunKind, RunKind[]> = { read: [], research: ['read'], score: ['read', 'research'], round: [] };
+const SUPERSEDES: Record<RunKind, RunKind[]> = { read: ['research', 'score'], research: ['score'], score: [], round: [] };
+const NEXT: Partial<Record<RunKind, RunKind>> = { read: 'research', research: 'score' };
+const AI_PAUSE: ErrorKind[] = ['ai_auth', 'ai_quota', 'ai_billing', 'ai_config', 'ai_cli_missing'];
+const HARD_FAIL: ErrorKind[] = ['needs_login', 'removed', 'too_little_text', 'chrome_locked'];
+/** Ruling R7: failures that show the AI call ran (it timed out, or failed some way we cannot name). Every other kind keeps probe mode. */
+const ENDS_PROBE: ErrorKind[] = ['ai_timeout', 'unknown'];
+const MAX_AI = 2;
+const MAX_ATTEMPTS = 2;
+const TICK_MS = 250;
+
+@Injectable()
+export class PipelineService implements Enqueuer {
+  private readonly log = new Logger('pipeline');
+  private aiPaused?: { kind: ErrorKind; message: string };
+  private inFlightAi = 0;
+  private headlessBusy = false;
+  private readonly controllers = new Map<number, AbortController>();
+  private scoreDone: ((jobId: number) => void)[] = [];
+  private timer?: NodeJS.Timeout;
+  /** I16 probe: after start/resume one claim ('waiting') goes alone until it settles (its controller marks it). */
+  private probe: 'waiting' | AbortController | null = null;
+  private running = false;
+
+  constructor(
+    @Inject(DB) private readonly handle: DbHandle,
+    @Inject(PIPELINE_HANDLERS) private readonly handlers: Record<RunKind, Handler>,
+    @Inject(PIPELINE_CLASSIFY) private readonly classify: Classify,
+    @Inject(PIPELINE_LINKEDIN_GATE) private readonly gate: LinkedinGate,
+  ) {}
+
+  private get db() {
+    return this.handle.db;
+  }
+
+  /** Runs inside the score completion transaction. */
+  onScoreDone(fn: (jobId: number) => void): void {
+    this.scoreDone.push(fn);
+  }
+
+  latest(jobId: number, kind: RunKind): RunRow | undefined {
+    return this.db.select().from(runs).where(and(eq(runs.jobId, jobId), eq(runs.kind, kind))).orderBy(desc(runs.id)).limit(1).get();
+  }
+
+  /** Synchronous; safe inside an outer transaction (better-sqlite3 nests it as a savepoint). */
+  enqueue(jobId: number, kind: RunKind, roundId?: number): number {
+    const superseded: number[] = [];
+    const id = this.db.transaction(() => {
+      const supersede = (k: RunKind, round: number | null) => {
+        const ids = this.db
+          .update(runs)
+          .set({ state: 'superseded', finishedAt: new Date() })
+          .where(and(
+            eq(runs.jobId, jobId), eq(runs.kind, k), inArray(runs.state, ['queued', 'running']),
+            round === null ? isNull(runs.roundId) : eq(runs.roundId, round),
+          ))
+          .returning({ id: runs.id })
+          .all();
+        superseded.push(...ids.map((r) => r.id));
+      };
+      supersede(kind, roundId ?? null);
+      for (const k of SUPERSEDES[kind]) supersede(k, null);
+      return this.db
+        .insert(runs)
+        .values({ jobId, kind, roundId: roundId ?? null, state: 'queued', attempts: 0, createdAt: new Date() })
+        .returning({ id: runs.id })
+        .get().id;
+    });
+    // Abort and claim only after the caller's transaction committed: a rolled-back supersede must not abort a live run.
+    queueMicrotask(() => {
+      for (const sid of superseded) {
+        if (this.db.select({ s: runs.state }).from(runs).where(eq(runs.id, sid)).get()?.s === 'superseded') {
+          this.controllers.get(sid)?.abort(new Superseded());
+        }
+      }
+      this.tick();
+    });
+    return id;
+  }
+
+  /** Restore: re-enqueue what archive cut. Only archive leaves a kind's newest run superseded (a re-run supersedes older ones), so
+   * that is the cut step; the pipeline chain carries on from the earliest one, and each round whose newest run was cut runs again. */
+  resumeJob(jobId: number): void {
+    const cut = (['read', 'research', 'score'] as const).find((k) => this.latest(jobId, k)?.state === 'superseded');
+    if (cut) this.enqueue(jobId, cut);
+    const roundRuns = this.db.select().from(runs).where(and(eq(runs.jobId, jobId), eq(runs.kind, 'round'))).orderBy(desc(runs.id)).all();
+    for (const rid of new Set(roundRuns.map((r) => r.roundId))) {
+      if (rid !== null && roundRuns.find((r) => r.roundId === rid)?.state === 'superseded') this.enqueue(jobId, 'round', rid);
+    }
+  }
+
+  /** Archive: supersede every queued or running run of the job, abort the live ones, enqueue nothing (restore resumes them). */
+  cancelJob(jobId: number): void {
+    const ids = this.db
+      .update(runs)
+      .set({ state: 'superseded', finishedAt: new Date() })
+      .where(and(eq(runs.jobId, jobId), inArray(runs.state, ['queued', 'running'])))
+      .returning({ id: runs.id })
+      .all()
+      .map((r) => r.id);
+    queueMicrotask(() => {
+      for (const sid of ids) {
+        if (this.db.select({ s: runs.state }).from(runs).where(eq(runs.id, sid)).get()?.s === 'superseded') {
+          this.controllers.get(sid)?.abort(new Superseded());
+        }
+      }
+      this.tick();
+    });
+  }
+
+  start(): void {
+    this.db.transaction((tx) => {
+      tx.update(runs).set({ state: 'queued' }).where(and(eq(runs.state, 'running'), lt(runs.attempts, MAX_ATTEMPTS))).run();
+      tx.update(runs)
+        .set({ state: 'failed', errorKind: 'interrupted', error: errorMessage('interrupted'), finishedAt: new Date() })
+        .where(and(eq(runs.state, 'running'), gte(runs.attempts, MAX_ATTEMPTS)))
+        .run();
+    });
+    this.running = true;
+    this.probe = 'waiting';
+    this.timer = setInterval(() => this.tick(), TICK_MS);
+    this.timer.unref();
+    this.tick();
+  }
+
+  /** Stops claiming and aborts in-flight calls; their settles are ignored, so their rows stay for the boot rule. */
+  stop(): void {
+    this.running = false;
+    clearInterval(this.timer);
+    for (const c of this.controllers.values()) c.abort(new Error('Pipeline stopped'));
+  }
+
+  pauseAi(kind: ErrorKind, message: string): void {
+    this.aiPaused = { kind, message };
+  }
+  resumeAi(): void {
+    if (!this.aiPaused) return;
+    this.aiPaused = undefined;
+    this.probe = 'waiting';
+    this.tick();
+  }
+  pauseLinkedin(): void {
+    this.gate.paused = true;
+  }
+  resumeLinkedin(): void {
+    this.gate.paused = false;
+    this.tick();
+  }
+
+  state(): { aiPaused?: { kind: ErrorKind; message: string }; linkedinPaused: boolean; inFlightAi: number } {
+    return { ...(this.aiPaused && { aiPaused: this.aiPaused }), linkedinPaused: this.gate.paused, inFlightAi: this.inFlightAi };
+  }
+
+  /** Why a queued run is not being claimed, in the card's words (Ruling R2); undefined when nothing user-visible blocks it. */
+  waiting(run: RunRow): string | undefined {
+    if (run.state !== 'queued') return undefined;
+    if (this.aiPaused) return copy.waiting.claudePaused;
+    if (this.laneOf(run, this.roundOf(run)?.peopleJson ?? null) !== 'linkedin') return undefined;
+    if (this.gate.paused) return copy.waiting.linkedinLogin;
+    const ms = this.gate.waitMs(Date.now());
+    if (ms > 0) return copy.waiting.linkedinPacing(Math.ceil(ms / 60_000));
+    return this.gate.busy ? copy.waiting.linkedinBusy : undefined;
+  }
+
+  /** Claims every queued run whose gates hold, oldest first. */
+  tick(): void {
+    if (!this.running) return;
+    for (const r of this.db.select().from(runs).where(eq(runs.state, 'queued')).orderBy(runs.id).all()) {
+      const kind = r.kind as RunKind;
+      const failedPrereq = PREREQ[kind].find((k) => this.latest(r.jobId, k)?.state === 'failed');
+      if (failedPrereq) {
+        this.db.update(runs)
+          .set({ state: 'failed', errorKind: 'blocked', error: errorMessage('blocked', { prerequisite: failedPrereq }), finishedAt: new Date() })
+          .where(and(eq(runs.id, r.id), eq(runs.state, 'queued')))
+          .run();
+        continue;
+      }
+      if (this.inFlightAi >= MAX_AI || this.aiPaused || this.probe instanceof AbortController) continue;
+      if (!PREREQ[kind].every((k) => this.latest(r.jobId, k)?.state === 'done')) continue;
+      const round = this.roundOf(r);
+      if (kind === 'round' && !round) continue;
+      const lane = this.laneOf(r, round?.peopleJson ?? null);
+      // canStart covers the lane's pause, every holder (another lane run, the import) and the pacing gap.
+      if (lane === 'linkedin' && !this.gate.canStart(Date.now())) continue;
+      // ponytail: every read holds the headless lane, pasted-text reads included (design: "read → its page lane free").
+      if (lane === 'headless' && this.headlessBusy) continue;
+      this.claim(r, lane);
+    }
+  }
+
+  private roundOf(run: RunRow) {
+    return run.roundId === null ? undefined : this.db.select().from(rounds).where(eq(rounds.id, run.roundId)).get();
+  }
+
+  private laneOf(run: RunRow, peopleJson: string | null): 'headless' | 'linkedin' | null {
+    const job = this.db.select().from(jobs).where(eq(jobs.id, run.jobId)).get() as JobRow;
+    return needsLinkedinLane(run, job, peopleJson) ? 'linkedin' : run.kind === 'read' ? 'headless' : null;
+  }
+
+  private claim(queued: RunRow, lane: 'headless' | 'linkedin' | null): void {
+    const claimed = this.db.transaction((tx) => {
+      const snap: ProfileSnapshot | undefined = queued.kind === 'score'
+        ? tx.select({ version: profile.version, prefsJson: profile.prefsJson, resumeText: profile.resumeText, linkedinText: profile.linkedinText })
+          .from(profile).where(eq(profile.id, 1)).get()
+        : undefined;
+      const run = tx.update(runs)
+        .set({ state: 'running', attempts: queued.attempts + 1, startedAt: new Date(), ...(snap && { profileVersion: snap.version }) })
+        .where(and(eq(runs.id, queued.id), eq(runs.state, 'queued')))
+        .returning()
+        .get();
+      return run && { run, snap };
+    });
+    if (!claimed) return;
+    const { run, snap } = claimed;
+    const ctl = new AbortController();
+    this.controllers.set(run.id, ctl);
+    if (this.probe === 'waiting') this.probe = ctl;
+    this.inFlightAi++;
+    if (lane === 'headless') this.headlessBusy = true;
+    const releaseLinkedin = lane === 'linkedin' ? this.gate.hold() : undefined;
+    /** `fn` reports whether the call settled a current row in a way that ends probe mode (Rulings R6, R7). */
+    const settle = (fn: () => boolean) => {
+      // The AI slot and lane are released only when the call itself settles, superseded or not (I13).
+      this.inFlightAi--;
+      if (lane === 'headless') this.headlessBusy = false;
+      releaseLinkedin?.();
+      // A stale call (same-instance stop/start) must not drop the re-claimed call's controller or end its probe.
+      if (this.controllers.get(run.id) === ctl) this.controllers.delete(run.id);
+      if (!this.running) return;
+      let reachedAi = false;
+      try {
+        reachedAi = fn();
+      } catch (e) {
+        this.log.error(`run ${run.id} settle failed: ${String(e)}`);
+      }
+      // Pause kinds, reader kinds and superseded calls never showed the AI works: the next claim probes again.
+      if (this.probe === ctl) this.probe = reachedAi ? null : 'waiting';
+      this.tick();
+    };
+    Promise.resolve()
+      .then(() => this.handlers[run.kind as RunKind](run, { signal: ctl.signal, ...(snap && { profile: snap }) }))
+      .then(
+        (res) => settle(() => {
+          try {
+            return this.complete(run, res);
+          } catch (e) {
+            // The completion txn rolled back (hook or serialisation threw): the row is still running, so fail it normally.
+            this.log.error(`run ${run.id} completion failed: ${String(e)}`);
+            return this.fail(run, e);
+          }
+        }),
+        (err) => settle(() => this.fail(run, err)),
+      );
+  }
+
+  /** True when the row was still current and is now done after a real AI call (an output-less score made none). */
+  private complete(run: RunRow, res: { output: unknown; model?: string }): boolean {
+    return this.db.transaction((tx) => {
+      const { changes } = tx.update(runs)
+        .set({ state: 'done', outputJson: JSON.stringify(res.output), model: res.model ?? null, finishedAt: new Date() })
+        .where(this.current(run))
+        .run();
+      if (changes === 0) return false; // superseded: discard (I14)
+      const next = NEXT[run.kind as RunKind];
+      if (next) this.enqueue(run.jobId, next);
+      if (run.kind === 'score') for (const fn of this.scoreDone) fn(run.jobId);
+      return res.output !== null;
+    });
+  }
+
+  /** The row is still running THIS attempt: not superseded, not re-claimed after a stop/start (I14). */
+  private current(run: RunRow) {
+    return and(eq(runs.id, run.id), eq(runs.state, 'running'), eq(runs.attempts, run.attempts));
+  }
+
+  /** True only for a current row that failed with a kind in ENDS_PROBE (Ruling R7). */
+  private fail(run: RunRow, err: unknown): boolean {
+    // A superseded row is already protected by the guarded writes below (I14).
+    let kind: ErrorKind;
+    try {
+      kind = this.classify(err);
+    } catch {
+      kind = 'unknown';
+    }
+    const message = err instanceof Error ? err.message : String(err);
+    // Line 1 is what the card shows (Ruling R4); the stack (or raw value) follows for the detail panel.
+    const ctx = err instanceof ReaderError ? err.ctx : err instanceof AiTimeout ? { message, minutes: err.ms / 60_000 } : { message };
+    const error = `${errorMessage(kind, ctx)}\n${err instanceof Error ? (err.stack ?? message) : message}`;
+    const write = (set: Partial<RunRow>) => this.db.update(runs).set(set).where(this.current(run)).run().changes > 0;
+    if (AI_PAUSE.includes(kind)) {
+      if (write({ state: 'queued', attempts: run.attempts - 1 })) this.pauseAi(kind, message);
+      return false;
+    }
+    if (kind === 'linkedin_login') {
+      if (write({ state: 'queued', attempts: run.attempts - 1 })) this.pauseLinkedin();
+      return false;
+    }
+    const written = HARD_FAIL.includes(kind) || run.attempts >= MAX_ATTEMPTS
+      ? write({ state: 'failed', errorKind: kind, error, finishedAt: new Date() })
+      : write({ state: 'queued', errorKind: kind, error });
+    return written && ENDS_PROBE.includes(kind);
+  }
+}

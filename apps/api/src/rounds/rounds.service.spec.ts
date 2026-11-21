@@ -1,0 +1,104 @@
+import { NotFoundException } from '@nestjs/common';
+import { eq } from 'drizzle-orm';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { jobs, statusEvents } from '../db/schema';
+import { makeFixture, type Fixture } from '../jobs/test-helpers';
+import { RoundsService } from './rounds.service';
+
+let f: Fixture;
+let svc: RoundsService;
+beforeEach(async () => {
+  f = await makeFixture();
+  svc = new RoundsService(f.handle, f.enq, f.svc);
+});
+afterEach(() => f.cleanup());
+
+const mk = () => f.svc.create(['https://a.com/j/1'], false).created[0].id;
+const jobAt = (status: 'screening' | 'offered' | 'initialized' | 'applied' | 'interviewing') => {
+  const id = mk();
+  f.handle.db.update(jobs).set({ status }).where(eq(jobs.id, id)).run();
+  return id;
+};
+const status = (id: number) => f.handle.db.select().from(jobs).where(eq(jobs.id, id)).get()?.status;
+/** Status moves only: the creation event ("Link added", from null) is not a move. */
+const events = (id: number) => f.handle.db.select().from(statusEvents).where(eq(statusEvents.jobId, id)).all().filter((e) => e.fromStatus !== null);
+
+describe('add', () => {
+  it.each(['initialized', 'applied', 'screening'] as const)('moves a %s job to interviewing with a user event', (s) => {
+    const id = jobAt(s);
+    const r = svc.add(id, { kind: 'Phone', people: [] });
+    expect(r).toMatchObject({ n: 1, kind: 'Phone', scheduledAt: null, people: [], notes: '', outcome: null });
+    expect(status(id)).toBe('interviewing');
+    expect(events(id)).toMatchObject([{ fromStatus: s, toStatus: 'interviewing' }]);
+  });
+
+  it('leaves interviewing/offered unchanged and writes no event', () => {
+    for (const s of ['interviewing', 'offered'] as const) {
+      const id = f.svc.create([`https://b.com/${s}`], false).created[0].id;
+      f.handle.db.update(jobs).set({ status: s }).where(eq(jobs.id, id)).run();
+      svc.add(id, { kind: 'Onsite', people: [] });
+      expect(status(id)).toBe(s);
+      expect(events(id)).toEqual([]);
+    }
+  });
+
+  it('numbers rounds per job (max+1) and stores people as given', () => {
+    const a = jobAt('screening');
+    const b = f.svc.create(['https://b.com/j/2'], false).created[0].id;
+    const people = [{ name: 'Ann', role: 'EM', linkedinUrl: 'https://www.linkedin.com/in/ann' }];
+    expect(svc.add(a, { kind: 'a', people }).n).toBe(1);
+    expect(svc.add(a, { kind: 'b', people: [], scheduledAt: '2030-01-01T10:00:00.000Z' })).toMatchObject({ n: 2, scheduledAt: '2030-01-01T10:00:00.000Z' });
+    expect(svc.add(b, { kind: 'c', people: [] }).n).toBe(1);
+    expect(f.svc.detail(a).rounds).toMatchObject([{ n: 1, people }, { n: 2 }]);
+  });
+
+  it('404s an unknown job and creates nothing', () => {
+    expect(() => svc.add(999, { kind: 'x', people: [] })).toThrow(NotFoundException);
+  });
+
+  it('rolls the round back when the status move fails', () => {
+    const id = jobAt('screening');
+    const boom = Object.create(f.svc) as typeof f.svc;
+    boom.setStatus = () => { throw new Error('boom'); };
+    expect(() => new RoundsService(f.handle, f.enq, boom).add(id, { kind: 'x', people: [] })).toThrow('boom');
+    expect(f.svc.detail(id).rounds).toEqual([]);
+  });
+});
+
+describe('patch', () => {
+  it('updates fields, replaces people, and sets outcome', () => {
+    const id = jobAt('interviewing');
+    const r = svc.add(id, { kind: 'a', people: [{ name: 'A' }] });
+    const p = svc.patch(r.id, { kind: 'b', notes: 'n', people: [{ name: 'B' }], outcome: 'Passed', scheduledAt: '2030-01-01T10:00:00.000Z' });
+    expect(p).toEqual({ id: r.id, n: 1, kind: 'b', notes: 'n', people: [{ name: 'B' }], outcome: 'Passed', scheduledAt: '2030-01-01T10:00:00.000Z' });
+    expect(svc.patch(r.id, { scheduledAt: null })).toMatchObject({ scheduledAt: null, kind: 'b', outcome: 'Passed' });
+  });
+  it('404s unknown round', () => expect(() => svc.patch(9, { kind: 'x' })).toThrow(NotFoundException));
+});
+
+describe('research', () => {
+  it('enqueues a round run with roundId and returns the run id', () => {
+    const id = jobAt('interviewing');
+    const r = svc.add(id, { kind: 'a', people: [] });
+    f.calls.length = 0;
+    expect(svc.research(r.id)).toEqual({ runId: 1 });
+    expect(f.calls).toEqual([{ jobId: id, kind: 'round', roundId: r.id }]);
+  });
+  it('404s unknown round and enqueues nothing', () => {
+    expect(() => svc.research(9)).toThrow(NotFoundException);
+    expect(f.calls).toEqual([]);
+  });
+});
+
+describe('summary agreement', () => {
+  it('roundCount and nextRound follow what was written; Pending stays upcoming, Passed does not', () => {
+    const id = jobAt('interviewing');
+    const t = new Date(f.clock.t + 86_400_000).toISOString();
+    const r = svc.add(id, { kind: 'a', people: [], scheduledAt: t });
+    expect(f.svc.list().jobs[0]).toMatchObject({ roundCount: 1, nextRound: { n: 1, kind: 'a', scheduledAt: t } });
+    svc.patch(r.id, { outcome: 'Pending' });
+    expect(f.svc.list().jobs[0].nextRound?.n).toBe(1);
+    svc.patch(r.id, { outcome: 'Passed' });
+    expect(f.svc.list().jobs[0].nextRound).toBeUndefined();
+  });
+});

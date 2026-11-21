@@ -1,0 +1,30 @@
+import type { JobSummary } from '@jh/shared';
+import { linkLabel } from '@/lib/format';
+import { cn } from '@/lib/utils';
+import { MetaLine } from '@/features/shared/MetaLine';
+import { Progress } from '@/features/shared/Progress';
+import { ScoreTile } from '@/features/shared/ScoreTile';
+
+// `draggable` only styles the cursor; Column's dnd-kit wrapper does the dragging.
+export interface JobCardProps { job: JobSummary; onOpen: (id: number) => void; draggable: boolean; selected?: boolean; noProfile?: boolean }
+
+export function JobCard({ job: j, onOpen, draggable, selected, noProfile }: JobCardProps) {
+  const working = !!j.progress || !!j.error;
+  const initial = j.status === 'initialized';
+  return (
+    <article
+      tabIndex={0}
+      onClick={() => onOpen(j.id)}
+      onKeyDown={(e) => e.target === e.currentTarget && e.key === 'Enter' && onOpen(j.id)}
+      className={cn('grid grid-cols-[46px_1fr] overflow-hidden rounded-lg border bg-card hover:border-primary/45', draggable ? 'cursor-grab' : 'cursor-pointer', selected && 'border-primary ring-1 ring-primary')}
+    >
+      <ScoreTile score={j.score} stale={j.stale} noProfile={!!noProfile && j.score == null} ingest={!!j.progress && !j.error && initial} error={!!j.error && initial} className="text-[19px]" />
+      <div className="min-w-0 px-2.5 py-2">
+        <div className="truncate font-semibold">{j.company ?? linkLabel(j.url)}</div>
+        <div className="line-clamp-2 text-[13px]">{j.title}</div>
+        {!(working && initial) && <MetaLine job={j} />}
+        {working && <Progress job={j} onFix={onOpen} />}
+      </div>
+    </article>
+  );
+}

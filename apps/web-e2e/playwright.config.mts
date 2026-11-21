@@ -1,0 +1,49 @@
+import { defineConfig, devices } from '@playwright/test';
+import { nxE2EPreset } from '@nx/playwright/preset';
+import { workspaceRoot } from '@nx/devkit';
+
+// e2e ports (dev uses 3333/4200).
+const API_PORT = 3390;
+const WEB_PORT = 4290;
+
+export default defineConfig({
+  ...nxE2EPreset(import.meta.dirname, { testDir: './src' }),
+  use: {
+    baseURL: `http://localhost:${WEB_PORT}`,
+    trace: 'on-first-retry',
+  },
+  webServer: [
+    {
+      // Fresh home so tests never touch ~/.job-hunt (I17). Created when the
+      // server starts (not at config load, which Nx graph inference also does)
+      // and removed when the shell is terminated.
+      command:
+        'h=$(mktemp -d -t jh-e2e-XXXXXX); trap \'rm -rf "$h"\' EXIT TERM INT; JOB_HUNT_HOME="$h" pnpm nx serve api',
+      url: `http://127.0.0.1:${API_PORT}/api/health`,
+      env: {
+        JOB_HUNT_AI: 'fake',
+        JOB_HUNT_READER: 'fake',
+        PORT: String(API_PORT),
+      },
+      reuseExistingServer: false,
+      gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 },
+      timeout: 120_000,
+      cwd: workspaceRoot,
+    },
+    {
+      command: `pnpm nx serve web --port ${WEB_PORT}`,
+      url: `http://localhost:${WEB_PORT}`,
+      env: { API_PORT: String(API_PORT) },
+      reuseExistingServer: false,
+      gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 },
+      cwd: workspaceRoot,
+    },
+  ],
+  projects: [
+    {
+      name: 'chromium',
+      // System Chrome; bundled browsers are not installed.
+      use: { ...devices['Desktop Chrome'], channel: 'chrome' },
+    },
+  ],
+});

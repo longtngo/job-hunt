@@ -1,0 +1,57 @@
+import type { ErrorKind, PipelineKind } from './schemas';
+
+export interface ErrorCtx { host?: string; chars?: number; status?: number; prerequisite?: string; message?: string; minutes?: number }
+
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+const banner = {
+  ai_auth: () => 'Claude is logged out. Run `claude` in a terminal and log in, then Resume.',
+  ai_quota: (message?: string) => ['Claude usage limit reached. Resume when it resets.', message].filter(Boolean).join(' '),
+  ai_billing: (message?: string) => `Claude billing problem: ${message ?? 'unknown'}. Fix it, then Resume.`,
+  ai_config: (message?: string) => `Claude configuration problem: ${message ?? 'unknown'}. Fix it, then Resume.`,
+  ai_cli_missing: () => 'Claude CLI not found. Install Claude Code, then Resume.',
+  linkedinPaused: 'LinkedIn needs you to log in: open Profile and run the LinkedIn import again.',
+};
+
+const waiting = {
+  linkedinPacing: (min: number) => `Waiting for LinkedIn pacing (about ${min} min)`,
+  linkedinLogin: 'Waiting for LinkedIn login',
+  linkedinBusy: 'Waiting for LinkedIn (another page is loading)',
+  claudePaused: 'Waiting: Claude paused',
+};
+
+export function errorMessage(kind: ErrorKind, ctx: ErrorCtx = {}): string {
+  switch (kind) {
+    case 'needs_login': return ctx.host ? `The page needs a login (${ctx.host}).` : 'The page needs a login.';
+    case 'too_little_text': return `Page showed only ${ctx.chars ?? 0} characters.`;
+    case 'removed': return `This posting looks removed (HTTP ${ctx.status ?? 404}).`;
+    case 'linkedin_login': return banner.linkedinPaused;
+    case 'chrome_locked': return 'Close the job-hunt Chrome window, then Retry.';
+    case 'blocked': return `${cap(ctx.prerequisite ?? 'previous step')} failed earlier; re-run it first.`;
+    case 'interrupted': return 'Interrupted by restart.';
+    case 'ai_timeout': return `Timed out after ${ctx.minutes ?? 5} minutes.`;
+    case 'ai_auth': case 'ai_cli_missing': return banner[kind]();
+    case 'ai_quota': case 'ai_billing': case 'ai_config': return banner[kind](ctx.message);
+    case 'unknown': return ctx.message || 'Something went wrong.';
+  }
+}
+
+/** A failed research or scoring run; a failed read keeps the reader's own message. */
+const runFailed = (run: PipelineKind, message: string): string => (run === 'read' ? message : `${run === 'research' ? 'Research failed' : 'Scoring failed'}: ${message}`);
+
+export const copy = {
+  runFailed,
+  staleProfile: 'This score used an older version of your profile.',
+  fitNeedsProfile: 'Fit scores need a profile',
+  errorMessage,
+  banner,
+  waiting,
+  notListed: 'Not listed',
+  notAJobLink: 'Not a job link',
+  repeatedAbove: 'Repeated above',
+  linkedinReadNote: 'read in your browser, one at a time',
+  notScored: 'Not scored yet.',
+  unscoredJobs: (n: number) => `${n} ${n === 1 ? 'job has' : 'jobs have'} no score yet.`,
+  staleScores: (n: number) => `You changed your profile since ${n} ${n === 1 ? 'score was' : 'scores were'} computed.`,
+  linkedinLoginInWindow: 'Log in in the Chrome window, then click the LinkedIn import button again.',
+};

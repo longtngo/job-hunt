@@ -1,0 +1,113 @@
+import { fireEvent, screen } from '@testing-library/react';
+import { job, renderWithClient } from '../../test/fixtures';
+import { JobCard } from './JobCard';
+
+const view = (j: ReturnType<typeof job>, onOpen = vi.fn(), draggable = true) => {
+  renderWithClient(<JobCard job={j} onOpen={onOpen} draggable={draggable} />);
+  return onOpen;
+};
+
+describe('JobCard', () => {
+  it('a job with no company yet shows its link (host and path) in place of the name', () => {
+    view(job(1, { company: null, title: null, score: null, url: 'https://boards.example.com/acme/jobs/9' }));
+    expect(screen.getByText('boards.example.com/acme/jobs/9')).toBeTruthy();
+  });
+
+  it('a named job shows its company, not its link', () => {
+    view(job(1, { url: 'https://boards.example.com/acme/jobs/9' }));
+    expect(screen.getByText('Co1')).toBeTruthy();
+    expect(screen.queryByText(/boards\.example\.com/)).toBeNull();
+  });
+
+  it('renders Not listed for missing location and salary', () => {
+    view(job(1, { location: null, salary: null }));
+    expect(screen.getAllByText('Not listed')).toHaveLength(2);
+  });
+
+  it('shows days in status, next round, outcome, stale and dealbreaker badges', () => {
+    view(job(1, { status: 'done', outcome: 'Rejected', daysInStatus: 3, stale: true, dealbreakerHit: true, nextRound: { n: 2, kind: 'Technical', scheduledAt: '2026-11-24T13:00:00.000Z' } }));
+    expect(screen.getByText('3d in done')).toBeTruthy();
+    expect(screen.getByText('Rejected')).toBeTruthy();
+    expect(screen.getByText('score stale')).toBeTruthy();
+    expect(screen.getByText('Dealbreaker')).toBeTruthy();
+    expect(screen.getByText(/Technical/)).toBeTruthy();
+  });
+
+  it('the "No profile yet" tooltip follows the noProfile flag, not the score state', () => {
+    renderWithClient(<JobCard job={job(1, { score: null })} onOpen={vi.fn()} draggable noProfile />);
+    expect(screen.getByTestId('score').getAttribute('title')).toBe('No profile yet');
+  });
+
+  it('a scored job keeps its score tooltip while the profile is empty', () => {
+    renderWithClient(<JobCard job={job(1, { score: 7 })} onOpen={vi.fn()} draggable noProfile />);
+    expect(screen.getByTestId('score').getAttribute('title')).not.toBe('No profile yet');
+  });
+
+  it('a no-score job with a profile (failed score run) does not say "No profile yet"', () => {
+    view(job(1, { score: null }));
+    expect(screen.getByTestId('score').getAttribute('title')).not.toBe('No profile yet');
+  });
+
+  it('a scored job past Ingested with a failed re-run keeps its score on the tile', () => {
+    renderWithClient(<JobCard job={job(1, { status: 'applied', score: 7, error: { run: 'research', kind: 'ai_quota', message: 'x' } })} onOpen={vi.fn()} draggable />);
+    expect(screen.getByTestId('score').textContent).toContain('7.0');
+    expect(screen.getByTestId('score').getAttribute('title')).not.toBe('Ingest failed');
+  });
+
+  it('an Initialized job whose read failed shows the failed tile', () => {
+    renderWithClient(<JobCard job={job(1, { status: 'initialized', score: null, error: { run: 'read', kind: 'removed', message: 'x' } })} onOpen={vi.fn()} draggable={false} />);
+    expect(screen.getByTestId('score').getAttribute('title')).toBe('Ingest failed');
+  });
+
+  it('omits optional badges when absent', () => {
+    view(job(1));
+    for (const t of ['score stale', 'Dealbreaker', 'Rejected']) expect(screen.queryByText(t)).toBeNull();
+  });
+
+  it('click opens; the grab cursor follows the draggable prop', () => {
+    const onOpen = view(job(9), undefined, false);
+    const card = screen.getByRole('article');
+    expect(card.className).not.toContain('cursor-grab');
+    fireEvent.click(card);
+    expect(onOpen).toHaveBeenCalledWith(9);
+  });
+
+  it('draggable true shows the grab cursor', () => {
+    view(job(9));
+    expect(screen.getByRole('article').className).toContain('cursor-grab');
+  });
+
+  it('Enter on the focused card opens it', () => {
+    const onOpen = view(job(9));
+    fireEvent.keyDown(screen.getByRole('article'), { key: 'Enter' });
+    expect(onOpen).toHaveBeenCalledWith(9);
+  });
+
+  it('other keys, and Enter bubbling from an inner button, do not open it', () => {
+    const onOpen = view(job(9, { status: 'initialized', score: null, error: { run: 'read', kind: 'removed', message: 'gone' } }));
+    fireEvent.keyDown(screen.getByRole('article'), { key: ' ' });
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Retry' }), { key: 'Enter' });
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it('a past-Ingested card mid re-run keeps its score and meta and adds the step', () => {
+    view(job(1, { status: 'applied', score: 8, progress: { step: 3, label: 'Scoring fit' } }));
+    expect(screen.getByTestId('score').textContent).toContain('8.0');
+    expect(screen.getByText('Step 3 of 3: Scoring fit')).toBeTruthy();
+    expect(screen.getByText(/d in applied/)).toBeTruthy();
+  });
+
+  it('a past-Ingested card with a failed re-run keeps its tile and shows the run-specific copy and Retry only', () => {
+    view(job(1, { status: 'applied', error: { run: 'research', kind: 'unknown', message: 'boom' } }));
+    expect(screen.getByTestId('score').textContent).not.toBe('!');
+    expect(screen.getByText('Research failed: boom')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Give PDF or text' })).toBeNull();
+  });
+
+  it('ingesting card shows progress and no meta', () => {
+    view(job(1, { status: 'initialized', score: null, progress: { step: 2, label: 'Researching company' } }));
+    expect(screen.getByText('Step 2 of 3: Researching company')).toBeTruthy();
+    expect(screen.queryByText('Not listed')).toBeNull();
+  });
+});

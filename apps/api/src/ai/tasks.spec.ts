@@ -1,0 +1,176 @@
+import { ParseOutput, ResearchOutput, RoundOutput, ScoreOutput } from '@jh/shared';
+import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { APICallError } from 'ai';
+import { MockLanguageModelV4 } from 'ai/test';
+import { z } from 'zod';
+import { classify } from './classify';
+import { aiModels, fakeModels, TOOLS, type Task } from './models';
+import { AiTimeout, runTask, TIMEOUT_MS } from './tasks';
+import { errorMessage } from '@jh/shared';
+
+const live = () => new AbortController().signal;
+const schema = z.object({ a: z.string() });
+const reply = (text: string) => ({
+  content: [{ type: 'text' as const, text }],
+  finishReason: { unified: 'stop' as const, raw: 'stop' },
+  usage: {
+    inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+    outputTokens: { total: 1, text: 1, reasoning: 0 },
+  },
+  warnings: [],
+});
+const modelsOf = (m: MockLanguageModelV4) =>
+  ({ parse: () => m, research: () => m, score: () => m, round: () => m });
+
+describe('runTask', () => {
+  it('returns the parsed output, the model id, and sends maxRetries 0 plus an abort signal', async () => {
+    const m = new MockLanguageModelV4({ modelId: 'mock-1', doGenerate: reply('{"a":"x"}') });
+    const res = await runTask(modelsOf(m), 'parse', 'p', schema, live());
+    expect(res).toEqual({ output: { a: 'x' }, model: 'mock-1' });
+    expect(m.doGenerateCalls).toHaveLength(1);
+    expect(m.doGenerateCalls[0].abortSignal).toBeInstanceOf(AbortSignal);
+    expect(m.doGenerateCalls[0].abortSignal?.aborted).toBe(false);
+  });
+
+  it('does not retry a failing call', async () => {
+    const m = new MockLanguageModelV4({
+      doGenerate: async () => {
+        throw new APICallError({ message: 'boom', url: 'u', requestBodyValues: {}, isRetryable: true });
+      },
+    });
+    await expect(runTask(modelsOf(m), 'parse', 'p', schema, live())).rejects.toThrow('boom');
+    expect(m.doGenerateCalls).toHaveLength(1);
+  });
+
+  it('rejects output that does not match the schema', async () => {
+    const m = new MockLanguageModelV4({ doGenerate: reply('{"a":3}') });
+    await expect(runTask(modelsOf(m), 'parse', 'p', schema, live())).rejects.toThrow();
+  });
+
+  const slow = () =>
+    new MockLanguageModelV4({
+      doGenerate: ({ abortSignal }) =>
+        new Promise((_, rej) => {
+          abortSignal?.addEventListener('abort', () => rej(abortSignal.reason));
+        }),
+    });
+
+  it('times out a genuinely slow model, and classify says ai_timeout', async () => {
+    const t0 = Date.now();
+    const err = await runTask(modelsOf(slow()), 'parse', 'p', schema, live(), 30).catch((e) => e);
+    expect(Date.now() - t0).toBeLessThan(2000);
+    expect(err).toBeInstanceOf(AiTimeout);
+    expect(classify(err)).toBe('ai_timeout');
+  });
+
+  it.each([['parse', 300_000], ['research', 600_000], ['score', 300_000], ['round', 600_000]] as const)(
+    '%s has a %i ms bound, and its timeout message names that bound',
+    (task, ms) => {
+      expect(TIMEOUT_MS[task]).toBe(ms);
+      const e = new AiTimeout(ms);
+      expect(e.ms).toBe(ms);
+      expect(errorMessage('ai_timeout', { minutes: ms / 60_000 })).toBe(`Timed out after ${ms / 60_000} minutes.`);
+    },
+  );
+
+  it('runTask arms the task bound (research 600 s) and reports it on the AiTimeout', async () => {
+    const real = AbortSignal.timeout.bind(AbortSignal);
+    const spy = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => real(20));
+    try {
+      const err = await runTask(modelsOf(slow()), 'research', 'p', schema, live()).catch((e) => e);
+      expect(spy).toHaveBeenCalledWith(600_000);
+      expect(err).toBeInstanceOf(AiTimeout);
+      expect(err.ms).toBe(600_000);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('a model that throws its own error is not tagged a timeout', async () => {
+    const boom = new Error('boom');
+    const m = new MockLanguageModelV4({ doGenerate: () => Promise.reject(boom) });
+    const err = await runTask(modelsOf(m), 'parse', 'p', schema, live(), 60_000).catch((e) => e);
+    expect(err).not.toBeInstanceOf(AiTimeout);
+    expect(classify(err)).toBe('unknown');
+  });
+
+  it('aborts when the caller aborts, surfacing the caller reason', async () => {
+    const c = new AbortController();
+    const reason = new Error('stop');
+    const p = runTask(modelsOf(slow()), 'parse', 'p', schema, c.signal, 60_000);
+    setTimeout(() => c.abort(reason), 10);
+    await expect(p).rejects.toBe(reason);
+  });
+
+  it('when the caller aborted first, a later timeout does not replace its reason', async () => {
+    const c = new AbortController();
+    const reason = new Error('superseded');
+    const lateReject = new MockLanguageModelV4({
+      doGenerate: ({ abortSignal }) => new Promise((_, rej) => setTimeout(() => rej(abortSignal?.reason), 60)),
+    });
+    const p = runTask(modelsOf(lateReject), 'parse', 'p', schema, c.signal, 20);
+    setTimeout(() => c.abort(reason), 5);
+    await expect(p).rejects.toBe(reason);
+  });
+
+  it('uses the model of the requested task only', async () => {
+    const a = new MockLanguageModelV4({ modelId: 'a', doGenerate: reply('{"a":"1"}') });
+    const b = new MockLanguageModelV4({ modelId: 'b', doGenerate: reply('{"a":"2"}') });
+    const models = { parse: () => a, research: () => b, score: () => a, round: () => a };
+    expect((await runTask(models, 'research', 'p', schema, live())).model).toBe('b');
+    expect(a.doGenerateCalls).toHaveLength(0);
+  });
+});
+
+describe('models', () => {
+  it('TOOLS per task', () => {
+    expect(TOOLS).toEqual({
+      parse: [],
+      research: ['WebSearch', 'WebFetch'],
+      score: [],
+      round: ['WebSearch'],
+    });
+  });
+
+  it('aiModels builds a sonnet model per task with the task tools and ai-cwd', () => {
+    const home = mkdtempSync(join(tmpdir(), 'jh-ai-'));
+    try {
+      const models = aiModels(home);
+      for (const t of Object.keys(TOOLS) as Task[]) {
+        const m = models[t]() as unknown as { modelId: string; settings: Record<string, unknown> };
+        expect(m.modelId).toBe('sonnet');
+        expect(m.settings).toMatchObject({
+          tools: TOOLS[t],
+          cwd: join(home, 'ai-cwd'),
+          permissionMode: 'bypassPermissions',
+          maxTurns: 12,
+          strictMcpConfig: true,
+          persistSession: false,
+        });
+      }
+      expect(statSync(join(home, 'ai-cwd')).isDirectory()).toBe(true);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('fakeModels emit output valid for each task schema', async () => {
+    const f = fakeModels();
+    const schemas = { parse: ParseOutput, research: ResearchOutput, score: ScoreOutput, round: RoundOutput };
+    for (const t of Object.keys(schemas) as Task[]) {
+      const res = await runTask(f, t, 'p', schemas[t], live());
+      expect(schemas[t].safeParse(res.output).success).toBe(true);
+    }
+  });
+
+  it('fake parse takes companyName from a "Company:" line in the post text, else Acme', async () => {
+    const f = fakeModels();
+    const long = 'X'.repeat(120);
+    const withLine = await runTask(f, 'parse', `Extract.\n\n---\nTitle\nCompany: ${long}\nmore`, ParseOutput, live());
+    expect(withLine.output.companyName).toBe(long);
+    const without = await runTask(f, 'parse', 'Extract.\n\n---\nCompany name is Foo', ParseOutput, live());
+    expect(without.output.companyName).toBe('Acme');
+  });
+});

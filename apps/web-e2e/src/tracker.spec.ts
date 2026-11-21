@@ -1,0 +1,112 @@
+import { expect, test, type Locator, type Page } from '@playwright/test';
+
+// One shared server and database, so the flow is a single serial story.
+const WAIT = { timeout: 60_000 };
+const LONG_COMPANY = `Longname ${'x'.repeat(111)}`; // 120 chars
+const LINKS = ['https://example.com/jobs/1', 'https://example.com/jobs/2', 'https://example.com/jobs/3?login'];
+
+/** A real pointer drag: dnd-kit needs movement past its 5 px activation distance, so move in steps. */
+async function drag(page: Page, from: Locator, to: Locator) {
+  const a = (await from.boundingBox())!;
+  const b = (await to.boundingBox())!;
+  await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(a.x + a.width / 2 + 10, a.y + a.height / 2 + 10, { steps: 5 });
+  await page.mouse.move(b.x + b.width / 2, b.y + 60, { steps: 20 });
+  await page.mouse.up();
+}
+
+/** Box containment and sideways-scroll checks on the real containers. */
+const fits = (inner: Locator, outer: Locator) =>
+  Promise.all([inner.boundingBox(), outer.boundingBox()]).then(([i, o]) => i!.x >= o!.x && i!.x + i!.width <= o!.x + o!.width + 0.5);
+const noXScroll = (el: Locator) => el.evaluate((e) => e.scrollWidth <= e.clientWidth);
+
+test('add links, fix a login-gated one, apply, drag through the board, finish as Rejected', async ({ page }) => {
+  test.setTimeout(240_000);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/');
+
+  // A fresh home has no profile: the banner shows, and jobs are read and researched but not scored.
+  await expect(page.getByText('Fit scores need a profile')).toBeVisible(WAIT);
+  await page.getByRole('button', { name: 'Add jobs' }).first().click();
+  await page.getByLabel('Job links').fill(LINKS.join('\n'));
+  await page.getByRole('button', { name: 'Check 3 links' }).click();
+  await page.getByRole('button', { name: 'Add 3 new jobs' }).click();
+  await expect(page.getByText('No score yet: set up your profile.')).toHaveCount(2, WAIT);
+  await expect(page.getByRole('article').filter({ hasText: 'The page needs a login' })).toHaveCount(1, WAIT);
+
+  // A dealbreaker is a profile: the banner goes, and the two unscored jobs offer a re-score.
+  await page.getByRole('tab', { name: 'Profile' }).click();
+  await page.getByLabel('New dealbreaker').fill('unpaid');
+  await page.getByRole('button', { name: 'Save preferences' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible(WAIT);
+  await expect(page.getByText('Fit scores need a profile')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Score 2 jobs' }).click();
+  await page.getByRole('tab', { name: /^Inbox/ }).click();
+
+  // Two links are scored; the login one stops with a reason.
+  const scored = page.getByRole('article').filter({ has: page.getByTestId('score').filter({ hasText: /\d\.\d/ }) });
+  await expect(scored).toHaveCount(2, WAIT);
+  const failed = page.getByRole('article').filter({ hasText: 'The page needs a login' });
+  await expect(failed).toHaveCount(1, WAIT);
+
+  // Give the text; the long company name is the overflow fixture.
+  await failed.getByRole('button', { name: 'Give PDF or text' }).click();
+  await page.getByLabel('Paste the job post text').fill(`Senior Engineer\nCompany: ${LONG_COMPANY}\nBuild and run TypeScript services.`);
+  await page.getByRole('button', { name: 'Read it' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click(); // the sheet hides the Inbox from the accessibility tree
+  const long = page.getByRole('article').filter({ hasText: LONG_COMPANY });
+  await expect(long.getByTestId('score')).toContainText(/\d\.\d/, WAIT);
+  await expect(failed).toHaveCount(0);
+  await expect(scored).toHaveCount(3);
+  // Inbox: the panel does not scroll sideways and the long row stays inside it (the document never overflows: panels scroll).
+  const panel = page.getByRole('tabpanel');
+  expect(await noXScroll(panel)).toBe(true);
+  expect(await fits(long, panel)).toBe(true);
+  expect(await noXScroll(long)).toBe(true); // row clips nothing: its text truncates
+
+  // I applied: Board shows it under Applied.
+  await long.getByRole('button', { name: 'I applied' }).click();
+  await page.getByRole('tab', { name: 'Board' }).click();
+  const col = (name: string) => page.getByRole('region', { name });
+  await expect(col('Applied').getByRole('article').filter({ hasText: LONG_COMPANY })).toHaveCount(1, WAIT);
+
+  // Board: the card stays inside its column (the board itself scrolls sideways across 8 columns, so it is not asserted).
+  const applied = col('Applied').getByRole('article').filter({ hasText: LONG_COMPANY });
+  expect(await fits(applied, col('Applied'))).toBe(true);
+  expect(await noXScroll(applied)).toBe(true);
+
+  // Drag Applied -> Screening, then (wide viewport so Done is on screen) -> Done as Rejected.
+  const card = () => page.getByRole('article').filter({ hasText: LONG_COMPANY });
+  await drag(page, card(), col('Screening'));
+  await expect(col('Screening').getByRole('article').filter({ hasText: LONG_COMPANY })).toHaveCount(1, WAIT);
+  await page.setViewportSize({ width: 2400, height: 800 });
+  await drag(page, card(), col('Done'));
+  await page.getByRole('dialog').getByLabel('Rejected').check();
+  await page.getByRole('button', { name: 'Move to Done' }).click();
+  const done = col('Done').getByRole('article').filter({ hasText: LONG_COMPANY });
+  await expect(done).toHaveCount(1, WAIT);
+  await expect(done).toContainText('Rejected');
+
+  // Detail: Collapse all flips to Expand all.
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await done.click();
+  await page.getByRole('button', { name: 'Collapse all' }).click();
+  await expect(page.getByRole('button', { name: 'Expand all' })).toBeVisible();
+  expect(await noXScroll(page.getByRole('dialog'))).toBe(true); // the 120-char company name wraps in the header
+
+  // 360 px phone width: the open panel fills the screen and nothing scrolls sideways.
+  await page.getByRole('button', { name: 'Close' }).click();
+  await page.setViewportSize({ width: 360, height: 700 });
+  await page.getByRole('tab', { name: /^Inbox/ }).click();
+  expect((await page.getByLabel('Filter').boundingBox())!.width).toBeGreaterThan(300); // its own full-width row, not squeezed beside the buttons
+  await page.getByRole('article').filter({ hasText: 'Acme' }).first().click();
+  const sheet = page.getByRole('dialog');
+  await expect(sheet.getByRole('button', { name: 'Collapse all' })).toBeVisible();
+  await sheet.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished))); // measure at rest, not mid slide-in
+  const box = (await sheet.boundingBox())!;
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(360);
+  expect(await noXScroll(sheet)).toBe(true);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+});
