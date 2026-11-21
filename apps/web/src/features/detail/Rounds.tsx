@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ROUND_OUTCOMES, RoundOutput, type JobDetail, type Round, type RoundInput } from '@jh/shared';
+import { ROUND_OUTCOMES, RoundOutput, type JobDetail, type Round, type RoundInput, type RunRow } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -13,6 +13,7 @@ const MAX_PEOPLE = 10; // the API's cap
 type Row = { name: string; role: string; linkedinUrl: string };
 const blank: Row = { name: '', role: '', linkedinUrl: '' };
 // datetime-local wants local wall time without a zone; the API wants an instant, so the form's value goes back out through toISOString.
+// The max caps Chrome's year segment at four digits; without it a date typed straight through runs on into the year.
 const toLocal = (iso: string) => new Date(new Date(iso).getTime() - new Date(iso).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 
 function RoundForm({ initial, pending, error, onSubmit, onCancel }: { initial?: Round; pending: boolean; error?: string; onSubmit: (b: RoundInput) => void; onCancel: () => void }) {
@@ -30,7 +31,7 @@ function RoundForm({ initial, pending, error, onSubmit, onCancel }: { initial?: 
     <form onSubmit={submit} className="my-2 grid gap-2 rounded-md border p-3">
       <div className="grid grid-cols-2 gap-2">
         <div className="grid gap-1"><Label htmlFor="r-kind">Kind</Label><Input id="r-kind" value={kind} placeholder="Technical: live coding" onChange={(e) => setKind(e.target.value)} /></div>
-        <div className="grid gap-1"><Label htmlFor="r-when">Date and time</Label><Input id="r-when" type="datetime-local" value={when} onChange={(e) => setWhen(e.target.value)} /></div>
+        <div className="grid gap-1"><Label htmlFor="r-when">Date and time</Label><Input id="r-when" type="datetime-local" max="9999-12-31T23:59" value={when} onChange={(e) => setWhen(e.target.value)} /></div>
       </div>
       {rows.map((r, i) => (
         <div key={i} className="grid grid-cols-3 gap-2">
@@ -49,18 +50,15 @@ function RoundForm({ initial, pending, error, onSubmit, onCancel }: { initial?: 
 
 const isWeb = (u: string) => /^https?:\/\//i.test(u);
 
-// What research found for one round: the newest finished run of THIS round, "Researching…" while one is queued or running,
-// and the newest run's error when it failed (the older result, if any, stays below it).
-function RoundResearch({ jobId, roundId }: { jobId: number; roundId: number }) {
-  const runs = (useRuns(jobId, 'round').data ?? []).filter((x) => x.roundId === roundId);
+// What research found for one round (`runs`: THIS round's runs, oldest first): the newest finished run,
+// and the newest run's error when it failed (the older result, if any, stays below it). While one is in flight the button says so.
+function RoundResearch({ runs }: { runs: RunRow[] }) {
   const newest = runs.at(-1);
   const done = runs.filter((x) => x.state === 'done').at(-1);
   const out = done && RoundOutput.safeParse(safeJson(done.outputJson));
-  const busy = runs.some((x) => x.state === 'queued' || x.state === 'running');
   return (
     <>
-      {busy && <p className="mt-2 text-xs text-muted-foreground">Researching…</p>}
-      {!busy && newest?.state === 'failed' && <p role="alert" className="mt-2 text-xs text-lo">{newest.error?.split('\n')[0] || 'Research failed.'}</p>}
+      {newest?.state === 'failed' && <p role="alert" className="mt-2 text-xs text-lo">{newest.error?.split('\n')[0] || 'Research failed.'}</p>}
       {done && out && (out.success ? (
         <div className="mt-2 text-[13px]">
           <div className="text-xs text-muted-foreground">Researched {shortDate(done.createdAt)}:</div>
@@ -79,6 +77,9 @@ function RoundCard({ r, jobId }: { r: Round; jobId: number }) {
   const [editing, setEditing] = useState(false);
   const research = useResearchRound();
   const patch = usePatchRound();
+  const runs = (useRuns(jobId, 'round').data ?? []).filter((x) => x.roundId === r.id);
+  // A second run would supersede the one in flight, so the button waits for it.
+  const busy = research.isPending || runs.some((x) => x.state === 'queued' || x.state === 'running');
   if (editing) return <RoundForm initial={r} pending={patch.isPending} error={patch.error?.message} onCancel={() => setEditing(false)} onSubmit={(b) => patch.mutate({ id: r.id, ...b }, { onSuccess: () => setEditing(false) })} />;
   return (
     <div className="my-2 rounded-md border px-3 py-2.5">
@@ -97,9 +98,9 @@ function RoundCard({ r, jobId }: { r: Round; jobId: number }) {
       )}
       {patch.error && <p role="alert" className="mt-1 text-xs text-lo">{patch.error.message}</p>}
       {r.notes && <p className="mt-1 text-xs whitespace-pre-line">{r.notes}</p>}
-      <RoundResearch jobId={jobId} roundId={r.id} />
+      <RoundResearch runs={runs} />
       <div className="mt-2 flex gap-1.5">
-        <Button size="sm" variant="outline" disabled={research.isPending} onClick={() => research.mutate(r.id)}>Research this round</Button>
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => research.mutate(r.id)}>{busy ? 'Researching…' : 'Research this round'}</Button>
         <Button size="sm" variant="ghost" onClick={() => setEditing(true)}>Edit</Button>
       </div>
     </div>

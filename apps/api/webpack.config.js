@@ -1,12 +1,17 @@
 const { NxAppWebpackPlugin } = require('@nx/webpack/app-plugin');
-const { join } = require('path');
+const { isAbsolute, join, relative } = require('path');
+
+const outputPath = join(__dirname, '../../dist/apps/api');
 
 module.exports = {
   output: {
-    path: join(__dirname, '../../dist/apps/api'),
+    path: outputPath,
     clean: true,
+    // Source map paths relative to the output folder, so stacks name the checkout
+    // that runs the build even when the Nx cache restored one built in another checkout.
     ...(process.env.NODE_ENV !== 'production' && {
-      devtoolModuleFilenameTemplate: '[absolute-resource-path]',
+      devtoolModuleFilenameTemplate: ({ absoluteResourcePath: file }) =>
+        isAbsolute(file) ? relative(outputPath, file) : file,
     }),
   },
   plugins: [

@@ -3,11 +3,12 @@ import { join } from 'node:path';
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
 import type { LinkedinLane } from './linkedin-lane';
 
-export type ReaderKind = 'needs_login' | 'linkedin_login' | 'removed' | 'too_little_text' | 'chrome_locked';
+export type ReaderKind = 'needs_login' | 'linkedin_login' | 'removed' | 'too_little_text' | 'chrome_locked' | 'site_blocked';
 
-/** A page-reading failure the user acts on; its message is already the user-facing text (Ruling R4). */
+/** A page-reading failure the user acts on; its message is already the user-facing text (Ruling R4).
+ * `reachedAi`: the AI call ran and answered (the parse said the page is no job posting), so the failure still proves the AI works. */
 export class ReaderError extends Error {
-  constructor(readonly kind: ReaderKind, readonly ctx: ErrorCtx = {}) {
+  constructor(readonly kind: ReaderKind, readonly ctx: ErrorCtx = {}, readonly reachedAi = false) {
     super(errorMessage(kind, ctx));
     this.name = 'ReaderError';
   }
@@ -33,10 +34,11 @@ const LOCKED = /ProcessSingleton|profile is already in use/;
 
 type ReadablePage = Pick<Page, 'url' | 'innerText' | '$'>;
 
-/** Ordered checks: removed, then login, then other HTTP errors (plain Error: normal retry), then too little text. */
+/** Ordered checks: removed, then login, then a bot wall (401/403), then other HTTP errors, a 429 rate limit included (plain Error: normal retry), then too little text. */
 async function extract(page: ReadablePage, status: number | undefined, host: string, login: 'needs_login' | 'linkedin_login', signInUrl: boolean) {
   if (status === 404 || status === 410) throw new ReaderError('removed', { status });
   if (signInUrl || (await page.$('input[type=password]'))) throw new ReaderError(login, { host });
+  if (status === 401 || status === 403) throw new ReaderError('site_blocked', { status });
   if (status !== undefined && status >= 400) throw new Error(`HTTP ${status} from ${host}`);
   const text = (await page.innerText('body')).trim();
   if (text.length < MIN_CHARS) throw new ReaderError('too_little_text', { chars: text.length });
@@ -208,6 +210,7 @@ export class FakeReader implements PageReader {
     if (u.searchParams.has('login')) throw new ReaderError('needs_login', { host: u.hostname });
     if (u.searchParams.has('removed')) throw new ReaderError('removed', { status: 404 });
     if (u.searchParams.has('tiny')) throw new ReaderError('too_little_text', { chars: 120 });
+    if (u.searchParams.has('blocked')) throw new ReaderError('site_blocked', { status: 403 });
     return { text: this.pages[url] ?? FAKE_POST };
   }
 }

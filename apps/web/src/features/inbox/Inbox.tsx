@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { toast } from 'sonner';
 import { copy, type JobSummary, type Outcome } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { useSetStatus } from '@/api/hooks';
@@ -18,9 +19,12 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile }: I
   const setStatus = useSetStatus();
   const [passing, setPassing] = useState<JobSummary | null>(null);
   const ready = jobs.filter((j) => j.status === 'ingested').sort(byScore);
-  const working = jobs.filter((j) => j.status === 'initialized');
+  const initial = jobs.filter((j) => j.status === 'initialized');
+  // A failed job is not being worked on; it waits for the user (Retry or Give PDF or text).
+  const failed = initial.filter((j) => j.error && !j.progress);
+  const working = initial.filter((j) => !failed.includes(j));
 
-  if (!ready.length && !working.length) {
+  if (!ready.length && !initial.length) {
     return (
       <div className="flex justify-center p-16">
         <div className="max-w-md rounded-xl border bg-card p-6 text-center shadow-sm">
@@ -31,6 +35,14 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile }: I
       </div>
     );
   }
+
+  // No confirmation: a misclick is undone from the toast (the server accepts only this one move back to the Inbox).
+  // mutateAsync, not mutate's callbacks: a second click before the first settles would drop the first toast. Errors toast from the MutationCache.
+  const applied = (j: JobSummary) =>
+    setStatus.mutateAsync({ id: j.id, status: 'applied' }).then(
+      () => toast(`Moved ${j.company ?? linkLabel(j.url)} to Applied.`, { duration: 6000, action: { label: 'Undo', onClick: () => setStatus.mutate({ id: j.id, status: 'ingested' }) } }),
+      () => undefined,
+    );
 
   const row = (j: JobSummary) => (
     <article
@@ -54,7 +66,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile }: I
       </div>
       {j.status === 'ingested' && (
         <div className="flex items-center gap-1.5 px-3.5 py-2.5 max-[700px]:col-span-full max-[700px]:border-t" onClick={(e) => e.stopPropagation()}>
-          <Button size="sm" onClick={() => setStatus.mutate({ id: j.id, status: 'applied' })}>I applied</Button>
+          <Button size="sm" onClick={() => applied(j)}>I applied</Button>
           <Button size="sm" variant="outline" onClick={() => setPassing(j)}>Pass</Button>
         </div>
       )}
@@ -65,6 +77,8 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile }: I
     <div className="mx-auto max-w-4xl p-4">
       <div className="mb-3 flex items-baseline gap-3"><h2 className="text-lg font-semibold">To decide</h2><span className="text-sm text-muted-foreground">{ready.length} researched, best fit first</span></div>
       {ready.length ? ready.map(row) : <p className="text-sm text-muted-foreground">Nothing researched yet.</p>}
+      {failed.length > 0 && <div className="mt-5 mb-2 text-sm font-semibold text-muted-foreground">Needs your attention ({failed.length})</div>}
+      {failed.map(row)}
       {working.length > 0 && <div className="mt-5 mb-2 text-sm font-semibold text-muted-foreground">Being read and researched ({working.length})</div>}
       {working.map(row)}
       {passing && (

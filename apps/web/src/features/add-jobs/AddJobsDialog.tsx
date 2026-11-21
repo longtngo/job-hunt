@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Textarea } from '@/components/ui/textarea';
 import { useCreateJobs, usePatchJob } from '@/api/hooks';
-import { label } from '@/features/shared/MetaLine';
+import { statusLabel } from '@/features/shared/MetaLine';
 import { plural, shortDate } from '@/lib/format';
 
 export interface AddJobsDialogProps { onClose: () => void; onOpen: (id: number) => void; onAdded: () => void }
@@ -27,7 +27,7 @@ export function AddJobsDialog({ onClose, onOpen, onAdded }: AddJobsDialogProps) 
       if (seen.has(line) || (r.repeatedInBatch.includes(line) && !r.new.includes(line) && !r.duplicates.some((d) => d.url === line) && !r.archived.some((a) => a.url === line))) return { line, badge: copy.repeatedAbove };
       seen.add(line);
       const dup = r.duplicates.find((d) => d.url === line);
-      if (dup) return { line, badge: `Already on board (${label(dup.status).toLowerCase()})`, action: { name: 'Open', run: () => onOpen(dup.id) } };
+      if (dup) return { line, badge: `Already on board (${statusLabel(dup.status).toLowerCase()})`, action: { name: 'Open', run: () => onOpen(dup.id) } };
       const arc = r.archived.find((a) => a.url === line);
       if (arc) {
         if (restored.includes(arc.id)) return { line, badge: 'Restored' };
@@ -55,11 +55,14 @@ export function AddJobsDialog({ onClose, onOpen, onAdded }: AddJobsDialogProps) 
           <ul className="grid max-h-60 grid-cols-[minmax(0,1fr)] gap-1.5 overflow-auto text-sm">
             {/* minmax(0,1fr): a grid track is otherwise as wide as the longest link, pushing each badge out of the dialog. */}
             {rows(result).map((r, i) => (
-              <li key={i} className="flex min-w-0 items-center gap-2">
-                <span className="min-w-0 flex-1 truncate" title={r.line}>{r.line}</span>
-                <span className="shrink-0 rounded-full bg-muted px-2 py-px text-xs">{r.badge}</span>
-                {r.note && <span className="shrink-0 text-xs text-muted-foreground">{r.note}</span>}
-                {r.action && <Button className="shrink-0" size="sm" variant="outline" disabled={patch.isPending} onClick={r.action.run}>{r.action.name}</Button>}
+              <li key={i} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                {/* A phone-wide row wraps rather than squeeze the link under 12rem: the link keeps the first line and the badge, note and button move below together. */}
+                <span className="min-w-0 grow basis-48 truncate sm:basis-0" title={r.line}>{r.line}</span>
+                <span className="flex shrink-0 items-center gap-2">
+                  <span className="rounded-full bg-muted px-2 py-px text-xs">{r.badge}</span>
+                  {r.note && <span className="text-xs text-muted-foreground">{r.note}</span>}
+                  {r.action && <Button size="sm" variant="outline" disabled={patch.isPending} onClick={r.action.run}>{r.action.name}</Button>}
+                </span>
               </li>
             ))}
           </ul>

@@ -18,6 +18,8 @@ const waiting = {
   linkedinLogin: 'Waiting for LinkedIn login',
   linkedinBusy: 'Waiting for LinkedIn (another page is loading)',
   claudePaused: 'Waiting: Claude paused',
+  /** A queued run nothing user-visible holds: it waits its turn behind the runs ahead of it. */
+  queued: { read: 'Waiting to read the post', research: 'Waiting to research the company', score: 'Waiting to score the fit' },
 };
 
 export function errorMessage(kind: ErrorKind, ctx: ErrorCtx = {}): string {
@@ -27,6 +29,7 @@ export function errorMessage(kind: ErrorKind, ctx: ErrorCtx = {}): string {
     case 'removed': return ctx.status ? `This posting looks removed (HTTP ${ctx.status}).` : 'This link shows no job posting; it may be closed.';
     case 'linkedin_login': return banner.linkedinPaused;
     case 'chrome_locked': return 'Close the job-hunt Chrome window, then Retry.';
+    case 'site_blocked': return 'This site blocks automated reading.';
     case 'blocked': return `${cap(ctx.prerequisite ?? 'previous step')} failed earlier; re-run it first.`;
     case 'interrupted': return 'Interrupted by restart.';
     case 'ai_timeout': return `Timed out after ${ctx.minutes ?? 5} minutes.`;

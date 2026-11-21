@@ -104,7 +104,7 @@ describe('read', () => {
     const { models } = scripted({ parse: { ...PARSE, isJobPosting: false } });
     const j = addJob('https://a.com/j/1');
     await expect(handlers({ handle, reader: new FakeReader(), models }).read(addRun(j.id, 'read'), { signal: live() }))
-      .rejects.toMatchObject({ kind: 'removed', message: 'This link shows no job posting; it may be closed.' });
+      .rejects.toMatchObject({ kind: 'removed', message: 'This link shows no job posting; it may be closed.', reachedAi: true });
   });
 
   it('pasted or uploaded text is never refused as no job posting', async () => {
@@ -286,6 +286,7 @@ describe('round', () => {
     ['removed', '?removed'],
     ['needs_login', '?login'],
     ['too_little_text', '?tiny'],
+    ['site_blocked', '?blocked'],
   ])('R9: 3-person round, person 2 page %s -> skipped, named unavailable to the AI; persons 1 and 3 read once', async (kind, q) => {
     const CY = 'https://www.linkedin.com/in/cy/';
     const BAD = `https://www.linkedin.com/in/bob/${q}`;
@@ -310,6 +311,7 @@ describe('round', () => {
     ['linkedin_login', new ReaderError('linkedin_login')],
     ['chrome_locked', new ReaderError('chrome_locked')],
     ['a plain error carrying a skip kind', Object.assign(new Error('x'), { kind: 'removed' })],
+    ['a rate limit (HTTP 429, a plain error the queue retries)', new Error('HTTP 429 from www.linkedin.com')],
     ['an abort reason', new Error('Superseded')],
   ])('R9: person 2 failing with %s fails the round (no AI call); person 3 is not read', async (_label, e) => {
     const CY = 'https://www.linkedin.com/in/cy/';

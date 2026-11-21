@@ -12,6 +12,7 @@ const job = (id: number, o: Partial<JobSummary> = {}): JobSummary => ({
   daysInStatus: 1, statusChangedAt: '2026-11-01', roundCount: 0, why: null, archived: false, ...o,
 });
 const serve = (body: object) => server.use(http.get('*/api/jobs', () => HttpResponse.json(body)));
+const profileButton = () => screen.getByRole('button', { name: 'Profile & settings' });
 let qc: ReturnType<typeof testQueryClient>;
 const renderApp = () => {
   qc = testQueryClient();
@@ -47,7 +48,7 @@ describe('App shell', () => {
     renderApp();
     await screen.findByText(/LinkedIn needs you to log in/);
     fireEvent.click(screen.getByRole('button', { name: 'Go to Profile' }));
-    await waitFor(() => expect(screen.getByRole('tab', { name: 'Profile' }).getAttribute('aria-selected')).toBe('true'));
+    await waitFor(() => expect(profileButton().getAttribute('aria-current')).toBe('page'));
   });
 
   it('no LinkedIn banner when not paused', async () => {
@@ -72,7 +73,7 @@ describe('App shell', () => {
     renderApp();
     expect(await screen.findByText(copy.fitNeedsProfile)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Set up profile' }));
-    await waitFor(() => expect(screen.getByRole('tab', { name: 'Profile' }).getAttribute('aria-selected')).toBe('true'));
+    await waitFor(() => expect(profileButton().getAttribute('aria-current')).toBe('page'));
     serve({ jobs: [job(1)], linkedinPaused: false, noProfile: false });
     await act(async () => { await qc.invalidateQueries({ queryKey: ['jobs'] }); });
     await waitFor(() => expect(screen.queryByText(copy.fitNeedsProfile)).toBeNull());
@@ -129,11 +130,26 @@ describe('App shell', () => {
     }
   });
 
-  it('Profile & settings switches to the Profile tab', async () => {
+  it('Profile & settings opens the profile and marks it the current page (navigation, not a toggle); Inbox or Board returns', async () => {
     serve({ jobs: [job(1)], linkedinPaused: false });
     renderApp();
-    fireEvent.click(await screen.findByRole('button', { name: 'Profile & settings' }));
-    await waitFor(() => expect(screen.getByRole('tab', { name: 'Profile' }).getAttribute('aria-selected')).toBe('true'));
+    await screen.findByRole('tab', { name: 'Inbox (1)' });
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Inbox (1)', 'Board']);
+    expect(profileButton().getAttribute('aria-current')).toBeNull();
+    fireEvent.click(profileButton());
+    expect(await screen.findByRole('button', { name: 'Save preferences' })).toBeTruthy();
+    expect(profileButton().getAttribute('aria-current')).toBe('page');
+    expect(profileButton().hasAttribute('aria-pressed')).toBe(false);
+    fireEvent.click(profileButton()); // a second click stays on the page it names
+    expect(profileButton().getAttribute('aria-current')).toBe('page');
+    expect(screen.getByRole('button', { name: 'Save preferences' })).toBeTruthy();
+    for (const name of ['Board', 'Inbox (1)']) {
+      fireEvent.mouseDown(screen.getByRole('tab', { name }), { button: 0 });
+      await waitFor(() => expect(screen.getByRole('tab', { name }).getAttribute('aria-selected')).toBe('true'));
+      expect(profileButton().getAttribute('aria-current')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Save preferences' })).toBeNull();
+      fireEvent.click(profileButton());
+    }
   });
 
   it('banners render above the empty screen when there are no live jobs', async () => {
@@ -182,6 +198,30 @@ describe('App shell', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Set up your profile first' }));
     expect(await screen.findByLabelText('Minimum base salary')).toBeTruthy();
     expect(screen.queryByText('No jobs yet')).toBeNull();
+  });
+
+  it('I applied shows an Undo toast; Undo PATCHes ingested and the row comes back to the Inbox', async () => {
+    const jobs = [job(1, { company: 'Acme' }), job(2)];
+    const patches: unknown[] = [];
+    server.use(
+      http.get('*/api/jobs', () => HttpResponse.json({ jobs, linkedinPaused: false })),
+      http.patch('*/api/jobs/1/status', async ({ request }) => {
+        const b = (await request.json()) as { status: JobSummary['status'] };
+        patches.push(b);
+        jobs[0] = { ...jobs[0], status: b.status };
+        return HttpResponse.json({});
+      }),
+    );
+    renderApp();
+    const row = await screen.findByText('Acme');
+    fireEvent.click(within(row.closest('article') as HTMLElement).getByRole('button', { name: 'I applied' }));
+    expect(await screen.findByText('Moved Acme to Applied.')).toBeTruthy();
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Inbox (1)' })).toBeTruthy());
+    expect(screen.queryByText('Acme')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(patches).toEqual([{ status: 'applied' }, { status: 'ingested' }]));
+    expect(await screen.findByText('Acme')).toBeTruthy();
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Inbox (2)' })).toBeTruthy());
   });
 
   it('a filter hiding every inbox job shows the banner, not "Inbox clear"', async () => {

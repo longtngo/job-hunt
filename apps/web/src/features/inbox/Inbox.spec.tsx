@@ -3,6 +3,7 @@ import { http, HttpResponse } from 'msw';
 import { copy } from '@jh/shared';
 import { server } from '../../test/setup';
 import { job, renderWithClient } from '../../test/fixtures';
+import { Toaster } from '@/components/ui/sonner';
 import { Inbox } from './Inbox';
 
 const noop = () => undefined;
@@ -71,23 +72,33 @@ describe('Inbox', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
-  it('Pass opens the dialog with Abandoned checked; Cancel sends nothing', async () => {
+  it('I applied on a job with no company names its link in the toast', async () => {
+    renderWithClient(<><Inbox jobs={[job(5, { company: null })]} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} /><Toaster /></>);
+    fireEvent.click(screen.getByRole('button', { name: 'I applied' }));
+    const t = (await screen.findByText('Moved x.test/5 to Applied.')).closest('li') as HTMLElement;
+    expect(within(t).getByRole('button', { name: 'Undo' })).toBeTruthy();
+  });
+
+  it('Pass asks "Pass on <company>?" with no outcome choice (never Accepted); Cancel sends nothing', async () => {
     view([job(5)]);
     fireEvent.click(screen.getByRole('button', { name: 'Pass' }));
     const dlg = await screen.findByRole('dialog');
-    expect((within(dlg).getByRole('radio', { name: 'Abandoned' }) as HTMLElement).getAttribute('aria-checked')).toBe('true');
-    fireEvent.click(within(dlg).getByRole('button', { name: 'Keep in Ingested' }));
+    expect(within(dlg).getByRole('heading', { name: 'Pass on Co5?' })).toBeTruthy();
+    expect(within(dlg).queryAllByRole('radio')).toEqual([]);
+    expect(within(dlg).queryByText('Accepted')).toBeNull();
+    expect(within(dlg).queryByRole('button', { name: 'Move to Done' })).toBeNull();
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Keep in Inbox' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     await new Promise((r) => setTimeout(r, 50));
     expect(calls).toEqual([]);
   });
 
-  it('Pass then Move to Done PATCHes done + outcome + note', async () => {
+  it('Pass then the dialog\'s Pass PATCHes done + Abandoned + note', async () => {
     view([job(5)]);
     fireEvent.click(screen.getByRole('button', { name: 'Pass' }));
     const dlg = await screen.findByRole('dialog');
     fireEvent.change(within(dlg).getByLabelText('Note (optional)'), { target: { value: 'too far' } });
-    fireEvent.click(within(dlg).getByRole('button', { name: 'Move to Done' }));
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Pass' }));
     await waitFor(() => expect(calls).toEqual([{ method: 'PATCH', url: '/api/jobs/5/status', body: { status: 'done', outcome: 'Abandoned', note: 'too far' } }]));
   });
 
@@ -95,22 +106,13 @@ describe('Inbox', () => {
     view([job(5)]);
     fireEvent.click(screen.getByRole('button', { name: 'Pass' }));
     fireEvent.change(await screen.findByLabelText('Note (optional)'), { target: { value: '  too far \n' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Move to Done' }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Pass' }));
     await waitFor(() => expect(calls[0]?.body).toEqual({ status: 'done', outcome: 'Abandoned', note: 'too far' }));
     fireEvent.click(screen.getByRole('button', { name: 'Pass' }));
     fireEvent.change(await screen.findByLabelText('Note (optional)'), { target: { value: '   ' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Move to Done' }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Pass' }));
     await waitFor(() => expect(calls).toHaveLength(2));
     expect(calls[1].body).toEqual({ status: 'done', outcome: 'Abandoned' });
-  });
-
-  it('changing the outcome in the dialog is sent', async () => {
-    view([job(5)]);
-    fireEvent.click(screen.getByRole('button', { name: 'Pass' }));
-    const dlg = await screen.findByRole('dialog');
-    fireEvent.click(within(dlg).getByRole('radio', { name: 'Rejected' }));
-    fireEvent.click(within(dlg).getByRole('button', { name: 'Move to Done' }));
-    await waitFor(() => expect(calls[0]?.body).toEqual({ status: 'done', outcome: 'Rejected' }));
   });
 
   it('shows the working group with progress text and each waiting copy', () => {
@@ -127,6 +129,48 @@ describe('Inbox', () => {
     expect(screen.queryByRole('button', { name: 'I applied' })).toBeNull();
   });
 
+  it('only a running step has the progress bar; a queued or paused job says it is waiting without one', () => {
+    view([
+      job(1, { status: 'initialized', score: null, progress: { step: 1, label: 'Reading the post' } }),
+      job(2, { status: 'initialized', score: null, progress: { step: 1, label: 'Reading the post', waiting: copy.waiting.queued.read } }),
+      job(3, { status: 'initialized', score: null, progress: { step: 1, label: 'Reading the post', waiting: copy.waiting.claudePaused } }),
+    ]);
+    const [running, queued, paused] = screen.getAllByRole('article');
+    expect(within(running).getByText('Step 1 of 3: Reading the post')).toBeTruthy();
+    expect(running.querySelector('i')).not.toBeNull();
+    expect(within(queued).getByText('Waiting to read the post')).toBeTruthy();
+    expect(within(queued).queryByText(/Step 1 of 3/)).toBeNull();
+    expect(queued.querySelector('i')).toBeNull();
+    expect(within(paused).getByText(copy.waiting.claudePaused)).toBeTruthy();
+    expect(paused.querySelector('i')).toBeNull();
+  });
+
+  it('failed jobs sit in their own group before the working group, which holds only jobs with progress', () => {
+    view([
+      job(1, { status: 'initialized', score: null, progress: { step: 1, label: 'Reading' } }),
+      job(2, { status: 'initialized', score: null, error: { run: 'read', kind: 'removed', message: 'gone' } }),
+      job(3, { status: 'initialized', score: null, progress: { step: 2, label: 'Researching company' } }),
+      job(4, { status: 'initialized', score: null, error: { run: 'research', kind: 'ai_quota', message: 'x' } }),
+      job(5),
+      job(6, { status: 'initialized', score: null, progress: { step: 1, label: 'Reading' }, error: { run: 'read', kind: 'removed', message: 'old' } }),
+    ]);
+    const headings = screen.getAllByText(/^(To decide|Needs your attention \(\d\)|Being read and researched \(\d\))$/).map((h) => h.textContent);
+    expect(headings).toEqual(['To decide', 'Needs your attention (2)', 'Being read and researched (3)']);
+    expect(screen.getAllByRole('article').map((a) => within(a).getByText(/^Co\d$/).textContent)).toEqual(['Co5', 'Co2', 'Co4', 'Co1', 'Co3', 'Co6']);
+  });
+
+  it('an Inbox holding only failed jobs is not "Inbox clear"', () => {
+    view([job(2, { status: 'initialized', score: null, error: { run: 'read', kind: 'removed', message: 'gone' } })]);
+    expect(screen.queryByText('Inbox clear')).toBeNull();
+    expect(screen.getByText('Needs your attention (1)')).toBeTruthy();
+  });
+
+  it('no attention group when nothing failed; a queued job with no progress yet stays in the working group', () => {
+    view([job(1, { status: 'initialized', score: null, progress: { step: 1, label: 'Reading' } }), job(2, { status: 'initialized', score: null })]);
+    expect(screen.queryByText(/Needs your attention/)).toBeNull();
+    expect(screen.getByText('Being read and researched (2)')).toBeTruthy();
+  });
+
   it('failed row shows the error, Retry runs read, Give PDF or text opens detail', async () => {
     const onOpen = vi.fn();
     view([
@@ -140,6 +184,17 @@ describe('Inbox', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'Give PDF or text' })[1]);
     expect(onOpen).toHaveBeenCalledTimes(1);
     expect(onOpen).toHaveBeenCalledWith(8);
+  });
+
+  it('a site_blocked row offers Give PDF or text but no Retry; a row failed another way keeps Retry', () => {
+    view([
+      job(7, { status: 'initialized', score: null, error: { run: 'read', kind: 'site_blocked', message: copy.errorMessage('site_blocked') } }),
+      job(8, { status: 'initialized', score: null, error: { run: 'read', kind: 'removed', message: copy.errorMessage('removed') } }),
+    ]);
+    const [blocked, removed] = screen.getAllByRole('article');
+    expect(within(blocked).queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(within(blocked).getByRole('button', { name: 'Give PDF or text' })).toBeTruthy();
+    expect(within(removed).getByRole('button', { name: 'Retry' })).toBeTruthy();
   });
 
   it('an ingested job being re-run keeps its score tile and shows the inline progress line', () => {

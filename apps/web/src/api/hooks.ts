@@ -5,7 +5,7 @@ import { api } from './client';
 export const hasPending = (d?: JobsData) => !!d && (!!d.aiPaused || d.jobs.some((j) => j.progress));
 
 export const useJobs = () =>
-  useQuery({ queryKey: ['jobs'], queryFn: () => api<JobsData>('GET', 'jobs'), refetchInterval: (q) => (hasPending(q.state.data) ? 2000 : false), refetchOnWindowFocus: true });
+  useQuery({ queryKey: ['jobs'], queryFn: () => api<JobsData>('GET', 'jobs'), refetchInterval: (q) => (hasPending(q.state.data) ? 2000 : 30_000), refetchOnWindowFocus: true }); // idle: catches jobs added from another tab or the API
 
 export const useJob = (id: number | null) =>
   useQuery({ queryKey: ['job', id], enabled: id != null, queryFn: () => api<JobDetail>('GET', `jobs/${id}`), refetchInterval: (q) => (q.state.data?.progress ? 2000 : false), refetchOnWindowFocus: true });

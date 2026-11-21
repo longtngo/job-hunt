@@ -16,7 +16,7 @@ type RunState = z.infer<typeof RunState>;
 /** The runs that move a job through ingest; `round` runs belong to a round, not the job. */
 export type PipelineKind = Exclude<RunKind, 'round'>;
 export const ErrorKind = z.enum([
-  'needs_login', 'too_little_text', 'removed', 'linkedin_login', 'chrome_locked', 'blocked', 'interrupted', 'ai_timeout',
+  'needs_login', 'too_little_text', 'removed', 'linkedin_login', 'chrome_locked', 'site_blocked', 'blocked', 'interrupted', 'ai_timeout',
   'ai_auth', 'ai_quota', 'ai_billing', 'ai_config', 'ai_cli_missing', 'unknown',
 ]);
 export type ErrorKind = z.infer<typeof ErrorKind>;

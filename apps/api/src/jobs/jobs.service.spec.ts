@@ -3,7 +3,7 @@ import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { autoDismissNote } from '@jh/shared';
+import { autoDismissNote, copy } from '@jh/shared';
 import { jobs, profile, rounds, statusEvents } from '../db/schema';
 import { makeFixture, seedRun, type Fixture } from './test-helpers';
 
@@ -114,6 +114,90 @@ describe('setStatus', () => {
     expect(status(id).status).toBe('applied');
     f.svc.setStatus(id, 'ingested', 'system');
     expect(status(id).status).toBe('ingested');
+  });
+
+  describe('undo of I applied (user move back to ingested)', () => {
+    const applied = (url?: string) => {
+      const id = mk(url);
+      f.svc.setStatus(id, 'ingested', 'system');
+      f.svc.setStatus(id, 'applied', 'user');
+      return id;
+    };
+
+    it('takes the move back: deletes the applied event and restores the time the job entered the Inbox', () => {
+      const id = mk();
+      f.clock.t += 5 * 86_400_000;
+      f.svc.setStatus(id, 'ingested', 'system');
+      const enteredInbox = f.clock.t;
+      f.clock.t += 5 * 86_400_000;
+      f.svc.setStatus(id, 'applied', 'user');
+      f.clock.t += 6_000;
+      f.svc.setStatus(id, 'ingested', 'user');
+      expect(status(id)).toMatchObject({ status: 'ingested', statusChangedAt: new Date(enteredInbox) });
+      expect(allEvents(id).map((e) => [e.fromStatus, e.toStatus])).toEqual([[null, 'initialized'], ['initialized', 'ingested']]);
+    });
+
+    it('is accepted up to 60 seconds after the apply and refused after', () => {
+      const a = applied();
+      f.clock.t += 60_000;
+      f.svc.setStatus(a, 'ingested', 'user');
+      expect(status(a).status).toBe('ingested');
+      const b = applied('https://b.com/j/1');
+      f.clock.t += 60_001;
+      expect(() => f.svc.setStatus(b, 'ingested', 'user')).toThrow(BadRequestException);
+      expect(status(b).status).toBe('applied');
+      expect(events(b).at(-1)).toMatchObject({ fromStatus: 'ingested', toStatus: 'applied' });
+    });
+
+    it('is refused when no event records the job entering the Inbox', () => {
+      const id = applied();
+      f.handle.sqlite.prepare("delete from status_events where to_status != 'applied'").run();
+      expect(() => f.svc.setStatus(id, 'ingested', 'user')).toThrow(BadRequestException);
+      expect(status(id).status).toBe('applied');
+    });
+
+    it('is refused for an archived job', () => {
+      const id = applied();
+      f.svc.patch(id, { archived: true });
+      expect(() => f.svc.setStatus(id, 'ingested', 'user')).toThrow(BadRequestException);
+      expect(status(id).status).toBe('applied');
+      expect(events(id).at(-1)).toMatchObject({ fromStatus: 'ingested', toStatus: 'applied' });
+    });
+
+    it('is refused once the job moved on to screening', () => {
+      const id = applied();
+      f.svc.setStatus(id, 'screening', 'user');
+      expect(() => f.svc.setStatus(id, 'ingested', 'user')).toThrow(BadRequestException);
+      expect(status(id).status).toBe('screening');
+    });
+
+    it('is refused when the job came to applied from elsewhere', () => {
+      const id = applied();
+      f.svc.setStatus(id, 'screening', 'user');
+      f.svc.setStatus(id, 'applied', 'user');
+      expect(() => f.svc.setStatus(id, 'ingested', 'user')).toThrow(BadRequestException);
+      expect(status(id).status).toBe('applied');
+    });
+
+    it('is refused when the job went to applied straight from initialized', () => {
+      const id = mk();
+      f.svc.setStatus(id, 'applied', 'user');
+      expect(() => f.svc.setStatus(id, 'ingested', 'user')).toThrow(BadRequestException);
+    });
+
+    it('is refused for a job passed from the Inbox (ingested to done)', () => {
+      const id = mk();
+      f.svc.setStatus(id, 'ingested', 'system');
+      f.svc.setStatus(id, 'done', 'user', { outcome: 'Abandoned' });
+      expect(() => f.svc.setStatus(id, 'ingested', 'user')).toThrow(BadRequestException);
+      expect(status(id).status).toBe('done');
+    });
+
+    it('never lets a user move to initialized', () => {
+      const id = applied();
+      expect(() => f.svc.setStatus(id, 'initialized', 'user')).toThrow(BadRequestException);
+      expect(status(id).status).toBe('applied');
+    });
   });
 
   it('I3: done needs an outcome; outcome needs done; leaving done clears it', () => {
@@ -352,7 +436,24 @@ describe('list and detail', () => {
     expect(f.svc.list().jobs[0].error).toEqual({ run: 'read', kind: 'needs_login', message: 'The page needs a login (a.com).' });
     seedRun(f, { jobId: id, kind: 'read', state: 'queued' });
     expect(f.svc.list().jobs[0].error).toBeUndefined();
-    expect(f.svc.list().jobs[0].progress).toEqual({ step: 1, label: 'Reading the post' });
+    expect(f.svc.list().jobs[0].progress).toEqual({ step: 1, label: 'Reading the post', waiting: 'Waiting to read the post' });
+  });
+
+  it.each([
+    ['read', 1, 'Waiting to read the post'], ['research', 2, 'Waiting to research the company'], ['score', 3, 'Waiting to score the fit'],
+  ] as const)('a queued %s run says it is waiting; once running it shows its step', (kind, step, waiting) => {
+    const id = mk();
+    seedRun(f, { jobId: id, kind, state: 'queued' });
+    expect(f.svc.list().jobs[0].progress).toMatchObject({ step, waiting });
+    f.handle.sqlite.prepare("UPDATE runs SET state = 'running'").run();
+    expect(f.svc.list().jobs[0].progress?.waiting).toBeUndefined();
+  });
+
+  it('a pause label wins over the plain queued label', () => {
+    const id = mk();
+    seedRun(f, { jobId: id, kind: 'read', state: 'queued' });
+    f.enq.waiting = () => copy.waiting.claudePaused;
+    expect(f.svc.list().jobs[0].progress?.waiting).toBe(copy.waiting.claudePaused);
   });
 
   it('a failed run with no stored error text falls back to the kind\'s message', () => {

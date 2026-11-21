@@ -19,6 +19,8 @@ export type RunRow = typeof runs.$inferSelect;
 type JobRow = typeof jobs.$inferSelect;
 
 const DAY = 86_400_000;
+/** How long after "I applied" its Undo is still taken. */
+const UNDO_WINDOW = 60_000;
 /** Round outcomes that close a round; a null or Pending round is still upcoming. */
 const SETTLED = ['Passed', 'Failed'];
 const STEP = { read: [1, 'Reading the post'], research: [2, 'Researching company'], score: [3, 'Scoring fit'] } as const;
@@ -134,7 +136,9 @@ export class JobsService implements OnModuleInit {
   }
 
   setStatus(jobId: number, to: Status, by: 'user' | 'system', opts: { outcome?: Outcome; note?: string } = {}): void {
-    if (by === 'user' && isSystemStatus(to)) {
+    // The one user move to a system status: undoing "I applied" (ingested -> applied), checked against the newest event below.
+    const undoApplied = by === 'user' && to === 'ingested';
+    if (by === 'user' && isSystemStatus(to) && !undoApplied) {
       throw new BadRequestException(`Status ${to} is set by the system`);
     }
     if (to === 'done' && !opts.outcome) throw new BadRequestException('Done needs an outcome');
@@ -142,6 +146,19 @@ export class JobsService implements OnModuleInit {
     this.db.transaction((tx) => {
       const j = tx.select().from(jobs).where(eq(jobs.id, jobId)).get();
       if (!j) throw new NotFoundException(`Job ${jobId} not found`);
+      if (undoApplied) {
+        // A true undo: drop the applied event and put back the time the job entered the Inbox, so no trace of the misclick is left.
+        const [last, prior] = tx.select().from(statusEvents).where(eq(statusEvents.jobId, jobId)).orderBy(desc(statusEvents.id)).limit(2).all();
+        if (last?.fromStatus !== 'ingested' || last.toStatus !== 'applied' || !prior) {
+          throw new BadRequestException('Only a move from the Inbox to Applied can be undone');
+        }
+        if (j.archivedAt) throw new BadRequestException('An archived job cannot be moved back to the Inbox');
+        // The toast lasts about 6 s; this bounds an Undo from a stale second tab.
+        if (this.now() - last.at.getTime() > UNDO_WINDOW) throw new BadRequestException('Too late to undo that move');
+        tx.delete(statusEvents).where(eq(statusEvents.id, last.id)).run();
+        tx.update(jobs).set({ status: 'ingested', statusChangedAt: prior.at }).where(eq(jobs.id, jobId)).run();
+        return;
+      }
       if (j.status === to) {
         // Outcome edit on a Done job: not a move, so no event and statusChangedAt stays (I12).
         if (to === 'done' && j.outcome !== opts.outcome) tx.update(jobs).set({ outcome: opts.outcome }).where(eq(jobs.id, jobId)).run();
@@ -271,8 +288,10 @@ export class JobsService implements OnModuleInit {
     };
     if (next) summary.nextRound = { n: next.n, kind: next.kind, scheduledAt: next.scheduledAt?.toISOString() ?? null };
     if (active) {
-      const [step, label] = STEP[active.kind as PipelineKind];
-      const waiting = this.enqueuer.waiting(active);
+      const kind = active.kind as PipelineKind;
+      const [step, label] = STEP[kind];
+      // Only a running run is on its step; a queued one says what holds it (a pause) or that it waits its turn.
+      const waiting = this.enqueuer.waiting(active) ?? (active.state === 'queued' ? copy.waiting.queued[kind] : undefined);
       summary.progress = { step, label, ...(waiting && { waiting }) };
     }
     if (failed && (!active || active.id < failed.id)) {

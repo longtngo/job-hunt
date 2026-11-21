@@ -23,7 +23,7 @@ const parsePeople = (json: string | null): People | null => {
   }
 };
 /** Ruling R9: an interviewer page failing with one of these is skipped and named unavailable; any other failure fails the round. */
-const SKIP_PAGE: ReaderKind[] = ['removed', 'needs_login', 'too_little_text'];
+const SKIP_PAGE: ReaderKind[] = ['removed', 'needs_login', 'too_little_text', 'site_blocked'];
 const linkedinUrls = (people: People) => people.flatMap((p) => (p.linkedinUrl && isLinkedinUrl(p.linkedinUrl) ? [p.linkedinUrl] : []));
 
 /** True only for runs that will navigate LinkedIn: a URL read with no pasted text, or a round naming a LinkedIn interviewer. */
@@ -64,7 +64,7 @@ export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'rea
       // uploaded is their own fallback and is never refused.
       const res = await runTask(models, 'parse', prompts.parse(text), ParseCall, signal);
       const { isJobPosting, ...output } = res.output;
-      if (!isJobPosting && j.sourceText === null) throw new ReaderError('removed');
+      if (!isJobPosting && j.sourceText === null) throw new ReaderError('removed', {}, true);
       return { ...res, output };
     },
 

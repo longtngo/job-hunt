@@ -3,6 +3,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import type { ReactNode } from 'react';
 import { server } from '../test/setup';
+import { testQueryClient } from '../test/fixtures';
 import { hasPending, useJob, useJobs, useRun, useRuns, useSetStatus } from './hooks';
 
 const wrap = (qc: QueryClient) => ({ children }: { children: ReactNode }) => <QueryClientProvider client={qc}>{children}</QueryClientProvider>;
@@ -18,7 +19,7 @@ describe('hasPending', () => {
 });
 
 describe('hooks', () => {
-  it('useJobs polls every 2s while pending and stops after', async () => {
+  it('useJobs polls every 2s while pending, then slows down', async () => {
     let n = 0;
     server.use(http.get('*/api/jobs', () => HttpResponse.json({ jobs: [j(++n < 3 ? { step: 1, label: 'x' } : undefined)], linkedinPaused: false, noProfile: false })));
     const qc = new QueryClient();
@@ -27,6 +28,34 @@ describe('hooks', () => {
     await new Promise((r) => setTimeout(r, 2500));
     expect(n).toBe(3);
   }, 12000);
+
+  it('useJobs polls every 2s while pending and every 30s when idle', async () => {
+    let pending = true;
+    server.use(http.get('*/api/jobs', () => HttpResponse.json({ jobs: [j(pending ? { step: 1, label: 'x' } : undefined)], linkedinPaused: false, noProfile: false })));
+    const qc = new QueryClient();
+    renderHook(() => useJobs(), { wrapper: wrap(qc) });
+    const interval = () => {
+      const q = qc.getQueryCache().find({ queryKey: ['jobs'] });
+      const f = q?.observers[0]?.options.refetchInterval;
+      return typeof f === 'function' && q ? f(q) : f;
+    };
+    await waitFor(() => expect(qc.getQueryData(['jobs'])).toBeTruthy());
+    expect(interval()).toBe(2000);
+    pending = false;
+    await act(() => qc.refetchQueries({ queryKey: ['jobs'] }));
+    expect(interval()).toBe(30_000);
+  });
+
+  it('useJobs refetches when the window or the tab regains focus', async () => {
+    let n = 0;
+    server.use(http.get('*/api/jobs', () => { n++; return HttpResponse.json({ jobs: [], linkedinPaused: false, noProfile: false }); }));
+    renderHook(() => useJobs(), { wrapper: wrap(testQueryClient()) });
+    await waitFor(() => expect(n).toBe(1));
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    await waitFor(() => expect(n).toBe(2));
+    act(() => { window.dispatchEvent(new Event('visibilitychange')); }); // a browser-tab switch still counts
+    await waitFor(() => expect(n).toBe(3));
+  });
 
   it('useJob polls while the job has progress', async () => {
     let n = 0;

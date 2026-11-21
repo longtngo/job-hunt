@@ -4,11 +4,11 @@ import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet';
 import { useJob, usePatchJob, useRun, useSetStatus } from '@/api/hooks';
-import { label, MetaLine } from '@/features/shared/MetaLine';
+import { MetaLine, statusLabel } from '@/features/shared/MetaLine';
 import { OutcomeDialog } from '@/features/shared/OutcomeDialog';
 import { Progress } from '@/features/shared/Progress';
 import { ScoreTile } from '@/features/shared/ScoreTile';
-import { plural } from '@/lib/format';
+import { linkLabel, plural } from '@/lib/format';
 import { FailedSource } from './FailedSource';
 import { FailureTail } from './RunHistory';
 import { Rounds } from './Rounds';
@@ -31,7 +31,7 @@ function Body({ d, onClose }: { d: JobDetail; onClose: () => void }) {
     <div className="sticky top-0 z-10 grid grid-cols-[64px_1fr_auto] items-start gap-3.5 border-b bg-popover px-5 pt-4 pb-3">
       <ScoreTile className="size-16 rounded-xl text-[26px]" score={d.score} stale={d.stale} noProfile={d.noProfile && d.score == null} error={working && !!d.error} ingest={working && !!d.progress && !d.error} />
       <div className="min-w-0">
-        <SheetTitle className="text-lg leading-tight">{readFailed ? "Couldn't read this job post" : (d.title ?? 'Job')}</SheetTitle>
+        <SheetTitle className="text-lg leading-tight">{readFailed ? "Couldn't read this job post" : (d.title ?? (d.company ? 'Job' : linkLabel(d.url)))}</SheetTitle>
         <SheetDescription className={readFailed ? 'break-all' : 'break-words'}>{readFailed ? d.url : d.company}</SheetDescription>
         {!working && <MetaLine job={d} />}
       </div>
@@ -39,7 +39,7 @@ function Body({ d, onClose }: { d: JobDetail; onClose: () => void }) {
         {!working && (
           <Select value={d.status} onValueChange={(v) => (v === 'done' ? setPending(true) : setStatus.mutate({ id: d.id, status: Status.parse(v) }))}>
             <SelectTrigger size="sm" aria-label="Status"><SelectValue /></SelectTrigger>
-            <SelectContent>{STATUSES.map((s) => <SelectItem key={s} value={s} disabled={isSystemStatus(s) && s !== d.status}>{label(s)}</SelectItem>)}</SelectContent>
+            <SelectContent>{STATUSES.map((s) => <SelectItem key={s} value={s} disabled={isSystemStatus(s) && s !== d.status}>{statusLabel(s)}</SelectItem>)}</SelectContent>
           </Select>
         )}
         <Button variant="ghost" size="sm" onClick={onClose}>Close</Button>

@@ -49,6 +49,12 @@ describe('PlaywrightReader headless (real system Chrome, local fixture server)',
       '/accounts/login?next=/job': { html: page(`<p>${DESC}</p>`) },
       '/tiny': { html: page('x'.repeat(120)) },
       '/server-error': { status: 500, html: page(`<p>${DESC}</p>`) },
+      '/forbidden': { status: 403, html: page(`<p>${DESC}</p>`) },
+      '/unauthorized': { status: 401, html: page(`<p>${DESC}</p>`) },
+      '/slow-down': { status: 429, html: page(`<p>${DESC}</p>`) },
+      '/forbidden-login': { status: 403, html: page(`<p>${DESC}</p><form><input type=password></form>`) },
+      '/to-login-403': { location: '/signin/403' },
+      '/signin/403': { status: 403, html: page(`<p>${DESC}</p>`) },
       '/hang': { hang: true },
       '/busy': { html: page(`<p>${DESC}</p><script>setInterval(() => fetch('/poll').catch(() => {}), 100)</script>`) },
       '/poll': { hang: true },
@@ -97,10 +103,20 @@ describe('PlaywrightReader headless (real system Chrome, local fixture server)',
     expect(e).toMatchObject({ kind: 'too_little_text', ctx: { chars: 120 }, message: 'Page showed only 120 characters.' });
   });
 
-  it('other HTTP errors are not reader kinds (plain error, normal retry)', async () => {
-    const e = await fails(reader.read(srv.url('/server-error'), live()));
+  it.each([['/forbidden', 403], ['/unauthorized', 401]])('%s (HTTP %i, no login) -> site_blocked', async (path) => {
+    const e = (await fails(reader.read(srv.url(path), live()))) as ReaderError;
+    expect(e).toBeInstanceOf(ReaderError);
+    expect(e).toMatchObject({ kind: 'site_blocked', message: 'This site blocks automated reading.' });
+  });
+
+  it.each(['/forbidden-login', '/to-login-403'])('%s: a 403 with a password field or sign-in redirect stays needs_login', async (path) => {
+    expect(await fails(reader.read(srv.url(path), live()))).toMatchObject({ kind: 'needs_login' });
+  });
+
+  it.each([['/server-error', 500], ['/slow-down', 429]])('%s: other HTTP errors, a rate limit included, are not reader kinds (plain error, normal retry)', async (path, code) => {
+    const e = await fails(reader.read(srv.url(path), live()));
     expect(e).not.toBeInstanceOf(ReaderError);
-    expect(String(e)).toContain('HTTP 500');
+    expect(String(e)).toContain(`HTTP ${code}`);
   });
 
   it('a page whose network never goes idle still reads after the idle cap', async () => {
@@ -420,6 +436,7 @@ describe('FakeReader', () => {
     ['https://b.com/y?login', { kind: 'needs_login', ctx: { host: 'b.com' } }],
     ['https://b.com/y?removed', { kind: 'removed', ctx: { status: 404 } }],
     ['https://b.com/y?tiny', { kind: 'too_little_text', ctx: { chars: 120 } }],
+    ['https://b.com/y?blocked', { kind: 'site_blocked' }],
   ])('%s throws its kind', async (url, want) => {
     expect(await fails(r.read(url, live()))).toMatchObject(want);
   });

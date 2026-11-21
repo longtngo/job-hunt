@@ -498,14 +498,14 @@ describe('I16 pauses', () => {
   });
 
   it('hard-fail kinds fail at once with no retry', async () => {
-    const KINDS = ['needs_login', 'removed', 'too_little_text', 'chrome_locked'];
-    const f = fakes((r) => (r.kind === 'read' ? err(KINDS[(r.jobId - 1) % 4]) : 'ok'));
+    const KINDS = ['needs_login', 'removed', 'too_little_text', 'chrome_locked', 'site_blocked'];
+    const f = fakes((r) => (r.kind === 'read' ? err(KINDS[(r.jobId - 1) % 5]) : 'ok'));
     const s = system(f);
-    const ids = mkJobs(s.svc, 4);
+    const ids = mkJobs(s.svc, 5);
     s.start();
     await flush();
     for (const id of ids) {
-      expect(runsOf(id, 'read')).toMatchObject([{ state: 'failed', attempts: 1, errorKind: KINDS[(id - 1) % 4] }]);
+      expect(runsOf(id, 'read')).toMatchObject([{ state: 'failed', attempts: 1, errorKind: KINDS[(id - 1) % 5] }]);
       expect(f.of(id, 'read')).toHaveLength(1);
     }
   });
@@ -961,7 +961,7 @@ describe('R6/R7 probe mode ends unless the probe settled with a pause kind, a re
 
   /** Ruling R7: every error kind a probe can settle with, and whether probe mode survives it. A new kind fails here. */
   const R7: Record<Exclude<ErrorKind, 'ai_auth' | 'ai_quota' | 'ai_billing' | 'ai_config' | 'ai_cli_missing'>, 'keeps' | 'ends'> = {
-    needs_login: 'keeps', removed: 'keeps', too_little_text: 'keeps', chrome_locked: 'keeps', linkedin_login: 'keeps',
+    needs_login: 'keeps', removed: 'keeps', too_little_text: 'keeps', chrome_locked: 'keeps', linkedin_login: 'keeps', site_blocked: 'keeps',
     // never a handler outcome (the queue writes them itself): unrecognised as AI evidence, so probe mode stays
     blocked: 'keeps', interrupted: 'keeps',
     ai_timeout: 'ends', unknown: 'ends',
@@ -990,6 +990,18 @@ describe('R6/R7 probe mode ends unless the probe settled with a pause kind, a re
     f.held()[0].resolve(); // this probe reached the AI and succeeded: cap 2 returns
     await flush();
     expect(f.held()).toHaveLength(2);
+  });
+
+  it('a probe whose read reached the AI, then failed as removed (not a job posting), ends probe mode', async () => {
+    let A = 0;
+    const f = fakes((r, nth) => (r.jobId === A && r.kind === 'read' && nth === 1 ? new ReaderError('removed', {}, true) : 'hold'));
+    const s = system(f);
+    A = seed(s.svc).A;
+    s.start();
+    await flush();
+    expect(f.calls[0].run.jobId).toBe(A);
+    expect(runsOf(A, 'read')).toMatchObject([{ state: 'failed', errorKind: 'removed' }]);
+    expect(f.held()).toHaveLength(2); // cap 2 at once
   });
 
   it('a probe that succeeds ends probe mode: cap 2', async () => {
@@ -1229,7 +1241,7 @@ describe('R2 list() pause flags and waiting labels', () => {
     expect(summary(s, H)?.progress).toEqual({ step: 1, label: 'Reading the post' });
     const [Q] = mkJobs(s.svc, 1); // queued behind H's page lane: not a LinkedIn wait
     await flush();
-    expect(summary(s, Q)?.progress).toEqual({ step: 1, label: 'Reading the post' });
+    expect(summary(s, Q)?.progress).toEqual({ step: 1, label: 'Reading the post', waiting: copy.waiting.queued.read });
   });
 
   it('gap elapsed but another lane run holds the lane -> "Waiting for LinkedIn (another page is loading)"', async () => {
@@ -1246,7 +1258,7 @@ describe('R2 list() pause flags and waiting labels', () => {
     expect(summary(s, b.id)?.progress?.waiting).toBe('Waiting for LinkedIn (another page is loading)');
     expect(summary(s, L1)?.progress?.waiting).toBeUndefined(); // the holder is running, not waiting
     const [H] = mkJobs(s.svc, 1); // a non-LinkedIn run never gets a LinkedIn label
-    expect(summary(s, H)?.progress?.waiting).toBeUndefined();
+    expect(summary(s, H)?.progress?.waiting).toBe(copy.waiting.queued.read);
   });
 
   it('gap elapsed and lane free, queued for another reason (probe in flight) -> no LinkedIn label', async () => {
@@ -1258,7 +1270,7 @@ describe('R2 list() pause flags and waiting labels', () => {
     const L = li(s.svc);
     await flush();
     expect(f.held()).toHaveLength(1);
-    expect(summary(s, L)?.progress).toEqual({ step: 1, label: 'Reading the post' });
+    expect(summary(s, L)?.progress).toEqual({ step: 1, label: 'Reading the post', waiting: copy.waiting.queued.read });
   });
 
   it('an outside holder (the import) also shows the lane-busy label; pacing still wins while the gap runs', async () => {

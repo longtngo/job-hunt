@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { toast } from 'sonner';
-import type { JobDetail } from '@jh/shared';
+import { copy, ErrorKind, type JobDetail } from '@jh/shared';
 import { server } from '../../test/setup';
 import { job, renderWithClient } from '../../test/fixtures';
 import { DetailSheet } from './DetailSheet';
@@ -78,16 +78,33 @@ describe('DetailSheet', () => {
     expect(screen.getByText('Strong match.')).toBeTruthy();
   });
 
+  it('status select names the system statuses in the user\'s words: an Inbox job reads Inbox', async () => {
+    await open(detail(1, { status: 'ingested' }));
+    expect(screen.getByRole('combobox', { name: 'Status' }).textContent).toBe('Inbox');
+  });
+
   it('status select disables Initialized and Ingested; Done opens the outcome dialog, confirm PATCHes', async () => {
     await open(detail(1, { status: 'applied' }));
     fireEvent.click(screen.getByRole('combobox', { name: 'Status' }));
-    expect(screen.getByRole('option', { name: 'Initialized' }).getAttribute('aria-disabled')).toBe('true');
-    expect(screen.getByRole('option', { name: 'Ingested' }).getAttribute('aria-disabled')).toBe('true');
+    expect(screen.getByRole('option', { name: 'Being read' }).getAttribute('aria-disabled')).toBe('true');
+    expect(screen.getByRole('option', { name: 'Inbox' }).getAttribute('aria-disabled')).toBe('true');
     fireEvent.click(screen.getByRole('option', { name: 'Done' }));
     expect(await screen.findByText(/How did Co1 end/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Keep in Applied' })).toBeTruthy();
     expect(calls).toEqual([]);
     fireEvent.click(screen.getByRole('button', { name: 'Move to Done' }));
     await waitFor(() => expect(calls).toEqual([{ method: 'PATCH', url: '/api/jobs/1/status', body: { status: 'done', outcome: 'Rejected' } }]));
+  });
+
+  it('Done on a job still in the Inbox asks "Pass on" and sends Abandoned, with no outcome choice', async () => {
+    await open(detail(1, { status: 'ingested' }));
+    fireEvent.click(screen.getByRole('combobox', { name: 'Status' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Done' }));
+    const dlg = await screen.findByRole('dialog', { name: 'Pass on Co1?' });
+    expect(within(dlg).queryAllByRole('radio')).toEqual([]);
+    expect(within(dlg).getByRole('button', { name: 'Keep in Inbox' })).toBeTruthy();
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Pass' }));
+    await waitFor(() => expect(calls).toEqual([{ method: 'PATCH', url: '/api/jobs/1/status', body: { status: 'done', outcome: 'Abandoned' } }]));
   });
 
   it('a plain status change PATCHes at once', async () => {
@@ -270,9 +287,16 @@ describe('DetailSheet', () => {
     expect(screen.queryByText(/Research run/)).toBeNull();
   });
 
-  it('timeline lists status events', async () => {
-    await open(detail(1));
+  it('timeline lists status events, naming each status by its label', async () => {
+    await open(detail(1, { timeline: [
+      { fromStatus: null, toStatus: 'initialized', outcome: null, note: null, at: '2026-11-19T10:00:00.000Z' },
+      { fromStatus: 'initialized', toStatus: 'ingested', outcome: null, note: null, at: '2026-11-19T10:01:00.000Z' },
+      { fromStatus: 'ingested', toStatus: 'applied', outcome: null, note: null, at: '2026-11-19T10:02:00.000Z' },
+    ] }));
     expect(screen.getByText(/Link added/)).toBeTruthy();
+    expect(screen.getByText(/Moved to Inbox/)).toBeTruthy();
+    expect(screen.getByText(/Moved to Applied/)).toBeTruthy();
+    expect(screen.queryByText(/Moved to Ingested/)).toBeNull();
   });
 
   it('notes save 600 ms after the last keystroke, once', async () => {
@@ -317,6 +341,14 @@ describe('DetailSheet', () => {
       expect(body.scheduledAt).toMatch(/Z$/);
     });
 
+    // Chrome's year segment takes up to six digits unless max caps it, so typing a date straight through ran into the year
+    // and left the field empty (measured in real Chrome); a four-digit max year makes the year segment advance to the hour.
+    it('the round date field caps the year at four digits so typed dates advance to the time', async () => {
+      await open(detail(1));
+      fireEvent.click(screen.getByRole('button', { name: 'Add round' }));
+      expect(screen.getByLabelText('Date and time').getAttribute('max')).toMatch(/^\d{4}-/);
+    });
+
     it('Add person stops at the API cap of 10 people', async () => {
       await open(detail(1));
       fireEvent.click(screen.getByRole('button', { name: 'Add round' }));
@@ -355,17 +387,30 @@ describe('DetailSheet', () => {
       expect(screen.queryByText('other round')).toBeNull();
     });
 
-    it('round card shows Researching... while a run for this round is queued or running, not for another round', async () => {
+    it('a run for another round leaves this round\'s Research button enabled', async () => {
       serveRuns('round', [rr(1, 'running', { roundId: 8 })]);
       await open(withRound());
       await settle(50);
       expect(screen.queryByText('Researching…')).toBeNull();
+      expect((screen.getByRole('button', { name: 'Research this round' }) as HTMLButtonElement).disabled).toBe(false);
     });
 
-    it('round card: a queued run shows Researching…', async () => {
-      serveRuns('round', [rr(2, 'queued')]);
+    it.each(['queued', 'running'])('round card: a %s run for this round disables the button, which reads Researching…', async (state) => {
+      serveRuns('round', [rr(2, state)]);
       await open(withRound());
-      expect(await screen.findByText('Researching…')).toBeTruthy();
+      const b = (await screen.findByRole('button', { name: 'Researching…' })) as HTMLButtonElement;
+      expect(b.disabled).toBe(true);
+      expect(screen.queryByRole('button', { name: 'Research this round' })).toBeNull();
+    });
+
+    it('round card: while the research request is in flight the button reads Researching… and is disabled', async () => {
+      let release = () => undefined as void;
+      server.use(http.post('*/api/rounds/:id/research', () => new Promise<Response>((r) => { release = () => r(new HttpResponse(null, { status: 200 })); })));
+      await open(withRound());
+      fireEvent.click(screen.getByRole('button', { name: 'Research this round' }));
+      expect(((await screen.findByRole('button', { name: 'Researching…' })) as HTMLButtonElement).disabled).toBe(true);
+      release();
+      expect(await screen.findByRole('button', { name: 'Research this round' })).toBeTruthy();
     });
 
     it('round card: newest run failed shows its first error line', async () => {
@@ -452,6 +497,59 @@ describe('DetailSheet', () => {
       expect(calls.at(-1)?.body).toEqual({ archived: true });
     });
 
+    it('an unknown failure shows its message once; the stack sits in a collapsed Details, without the message line', async () => {
+      server.use(http.get('*/api/jobs/:id/runs', ({ request }) => {
+        const kind = new URL(request.url).searchParams.get('kind');
+        return HttpResponse.json(kind === 'read' ? [{ id: 3, kind, state: 'failed', error: 'HTTP 500 from www.x.com\nError: HTTP 500 from www.x.com\n    at extract (page-reader.ts:40)' }] : []);
+      }));
+      await open(failed({ error: { run: 'read', kind: 'unknown', message: 'HTTP 500 from www.x.com' } }));
+      const raw = await screen.findByLabelText('Raw error');
+      expect(raw.textContent).toBe('Error: HTTP 500 from www.x.com\n    at extract (page-reader.ts:40)');
+      const details = raw.closest('details') as HTMLDetailsElement;
+      expect(details.open).toBe(false);
+      expect(details.querySelector('summary')?.textContent).toBe('Details');
+      // Outside the collapsed Details the message shows exactly once.
+      const visible = screen.getAllByText(/HTTP 500 from www\.x\.com/).filter((el) => !el.closest('details'));
+      expect(visible).toHaveLength(1);
+    });
+
+    it('a site that blocks automated reading offers the paste and PDF fallback with one clean message', async () => {
+      const message = copy.errorMessage('site_blocked');
+      let hit = false;
+      server.use(http.get('*/api/jobs/:id/runs', () => { hit = true; return HttpResponse.json([]); }));
+      await open(failed({ error: { run: 'read', kind: 'site_blocked', message } }));
+      expect(screen.getAllByText(/blocks automated reading/)).toHaveLength(1);
+      expect(screen.queryByRole('button', { name: 'Retry the link' })).toBeNull();
+      expect(screen.getByLabelText('PDF file path')).toBeTruthy();
+      expect(screen.getByLabelText('Paste the job post text')).toBeTruthy();
+      await settle(30);
+      expect(hit).toBe(false);
+    });
+
+    // The panel already says to give the post another way; the reason must not repeat that advice.
+    it.each([
+      ['site_blocked', {}],
+      ['removed', { status: 410 }],
+      ['removed', {}],
+      ['too_little_text', { chars: 12 }],
+    ] as const)('a %s read failure states the reason without repeating the paste or PDF advice', async (kind, ctx) => {
+      await open(failed({ error: { run: 'read', kind, message: copy.errorMessage(kind, ctx) } }));
+      const reason = screen.getByText(/Give the app the post another way/);
+      expect(reason.textContent).not.toMatch(/paste|pdf/i);
+    });
+
+    // The reason and the advice are two sentences: a full stop is added only where the reason lacks one.
+    it.each([
+      ...ErrorKind.options.map((kind) => [kind, copy.errorMessage(kind, { host: 'x.com', status: 403, chars: 12 })]),
+      ['unknown', 'HTTP 500 from unknown.example.net'],
+      ['unknown', 'HTTP 500 from unknown.example.net  '],
+    ])('a %s failure reading "%s" ends its sentence once before the advice', async (kind, message) => {
+      await open(failed({ error: { run: 'read', kind: kind as ErrorKind, message } }));
+      const text = screen.getByText(/Give the app the post another way/).textContent ?? '';
+      expect(text).toBe(`${message.trimEnd().replace(/(?<![.!?])$/, '.')} Give the app the post another way and it will parse, research and score it from that.`);
+      expect(text).not.toMatch(/[.!?]\./);
+    });
+
     it('an unknown failure shows the raw error and the stderr tail from the failed run', async () => {
       server.use(http.get('*/api/jobs/:id/runs', ({ request }) => {
         const kind = new URL(request.url).searchParams.get('kind');
@@ -508,6 +606,16 @@ describe('DetailSheet', () => {
       await open(detail(3, { status: 'initialized', score: null, progress: { step: 2, label: 'Researching company' } }));
       expect(screen.getByText('Step 2 of 3: Researching company')).toBeTruthy();
       expect(screen.queryByTestId('section-title')).toBeNull();
+    });
+
+    it('a job still being read, with no title or company, is titled by its link, as its Inbox row is', async () => {
+      await open(detail(3, { status: 'initialized', score: null, title: null, company: null, url: 'https://www.jobs.ashbyhq.com/acme/42/?ref=x', progress: { step: 1, label: 'Reading' } }));
+      expect(screen.getByRole('heading', { name: 'jobs.ashbyhq.com/acme/42' })).toBeTruthy();
+    });
+
+    it('a job with a company but no title keeps the plain Job title', async () => {
+      await open(detail(3, { status: 'initialized', score: null, title: null, company: 'Acme', progress: { step: 1, label: 'Reading' } }));
+      expect(screen.getByRole('heading', { name: 'Job' })).toBeTruthy();
     });
 
     it('an Initialized job whose research failed shows the research copy and re-runs research, with no PDF fallback', async () => {

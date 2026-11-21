@@ -53,11 +53,11 @@ afterEach(() => localStorage.clear());
 describe('Board', () => {
   it('renders 8 columns with name, count and own empty copy; Initialized and Ingested say automatic', async () => {
     await view([job(1, { status: 'ingested' }), job(2, { status: 'ingested' })]);
-    const names = ['Initialized', 'Ingested', 'Applied', 'Screening', 'Interviewing', 'Offered', 'Negotiation', 'Done'];
+    const names = ['Being read', 'Inbox', 'Applied', 'Screening', 'Interviewing', 'Offered', 'Negotiation', 'Done'];
     expect(screen.getAllByRole('region').map((r) => r.getAttribute('aria-label'))).toEqual(names);
-    expect(within(col('Ingested')).getByText('2')).toBeTruthy();
-    expect(within(col('Initialized')).getByText('0')).toBeTruthy();
-    expect(within(col('Initialized')).getByText('Links you add appear here while they are read and researched.')).toBeTruthy();
+    expect(within(col('Inbox')).getByText('2')).toBeTruthy();
+    expect(within(col('Being read')).getByText('0')).toBeTruthy();
+    expect(within(col('Being read')).getByText('Links you add appear here while they are read and researched.')).toBeTruthy();
     expect(within(col('Applied')).getByText('Drag a card here after you apply.')).toBeTruthy();
     expect(within(col('Screening')).getByText('Nothing here.')).toBeTruthy();
     expect(screen.getAllByText('automatic')).toHaveLength(2);
@@ -157,7 +157,7 @@ describe('Board', () => {
     server.use(http.patch('*/api/jobs/:id/status', () => HttpResponse.json({ message: 'Cannot move there' }, { status: 400 })));
     await drop(1, 'offered');
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('Cannot move there')));
-    expect(within(col('Ingested')).getByText('Co1')).toBeTruthy();
+    expect(within(col('Inbox')).getByText('Co1')).toBeTruthy();
     expect(within(col('Offered')).queryByText('Co1')).toBeNull();
   });
 
@@ -166,7 +166,7 @@ describe('Board', () => {
     server.use(http.patch('*/api/jobs/:id/status', () => HttpResponse.json({ message: 'Cannot move there' }, { status: 400 })));
     await drop(1, 'offered');
     await waitFor(() => expect(toast.error).toHaveBeenCalled());
-    await waitFor(() => expect(within(col('Ingested')).getByText('Co1')).toBeTruthy());
+    await waitFor(() => expect(within(col('Inbox')).getByText('Co1')).toBeTruthy());
     await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
     expect(toast.error).toHaveBeenCalledTimes(1);
   });
@@ -193,7 +193,7 @@ describe('Board', () => {
     await waitFor(() => expect(toast.error).toHaveBeenCalled());
     await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
     expect(within(col('Applied')).getByText('Co1')).toBeTruthy();
-    expect(within(col('Ingested')).queryByText('Co1')).toBeNull();
+    expect(within(col('Inbox')).queryByText('Co1')).toBeNull();
   });
 
   it('after a failed move the list is refetched, so a change made elsewhere meanwhile shows', async () => {
@@ -201,7 +201,7 @@ describe('Board', () => {
     server.use(http.patch('*/api/jobs/:id/status', () => { store = [job(1, { status: 'screening' })]; return HttpResponse.json({ message: 'nope' }, { status: 400 }); }));
     await drop(1, 'offered');
     await waitFor(() => expect(within(col('Screening')).getByText('Co1')).toBeTruthy());
-    expect(within(col('Ingested')).queryByText('Co1')).toBeNull();
+    expect(within(col('Inbox')).queryByText('Co1')).toBeNull();
   });
 
   it('a failed move does not undo another card\'s settled move (multi-card): only its own row is restored', async () => {
@@ -218,7 +218,7 @@ describe('Board', () => {
     await waitFor(() => expect(within(col('Applied')).getByText('Co2')).toBeTruthy());
     fail();
     await waitFor(() => expect(toast.error).toHaveBeenCalled());
-    await waitFor(() => expect(within(col('Ingested')).getByText('Co1')).toBeTruthy());
+    await waitFor(() => expect(within(col('Inbox')).getByText('Co1')).toBeTruthy());
     expect(within(col('Applied')).getByText('Co2')).toBeTruthy();
     expect(within(col('Offered')).queryByText('Co1')).toBeNull();
   });
@@ -233,7 +233,7 @@ describe('Board', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Move to Done' }));
     await waitFor(() => expect(within(col('Done')).getByText('Co1')).toBeTruthy());
     expect(within(col('Done')).getByText('Accepted')).toBeTruthy();
-    expect(within(col('Done')).getByText('0d in done')).toBeTruthy();
+    expect(within(col('Done')).getByText('Today in Done')).toBeTruthy();
     release();
   });
 
@@ -256,7 +256,7 @@ describe('Board', () => {
     release();
     await waitFor(() => expect(gets).toBeGreaterThanOrEqual(2));
     await waitFor(() => expect(within(col('Applied')).getByText('Co1')).toBeTruthy());
-    expect(within(col('Ingested')).queryByText('Co1')).toBeNull();
+    expect(within(col('Inbox')).queryByText('Co1')).toBeNull();
   });
 
   it('the optimistic move cancels in-flight list fetches first', async () => {
@@ -272,7 +272,7 @@ describe('Board', () => {
     // A draggable card (status applied) that shows the error buttons; Initialized columns dim while a drag is live.
     const errored = () => job(1, { status: 'applied', error: { run: 'read', kind: 'removed', message: 'gone' } });
     const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 30)); });
-    const dimmed = () => col('Initialized').className.includes('opacity-55');
+    const dimmed = () => col('Being read').className.includes('opacity-55');
 
     it('control: Space on the card itself lifts it (the probe can see a drag)', async () => {
       const onOpen = vi.fn();

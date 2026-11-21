@@ -25,7 +25,7 @@ describe('classify', () => {
     expect(classify(apiErr({ errorKind }))).toBe(want);
   });
 
-  it.each(['needs_login', 'linkedin_login', 'removed', 'too_little_text', 'chrome_locked'] as const)('maps ReaderError %s to its kind', (kind) => {
+  it.each(['needs_login', 'linkedin_login', 'removed', 'too_little_text', 'chrome_locked', 'site_blocked'] as const)('maps ReaderError %s to its kind', (kind) => {
     expect(classify(new ReaderError(kind))).toBe(kind);
   });
 

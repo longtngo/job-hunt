@@ -26,7 +26,7 @@ describe('JobCard', () => {
 
   it('shows days in status, next round, outcome, stale and dealbreaker badges', () => {
     view(job(1, { status: 'done', outcome: 'Rejected', daysInStatus: 3, stale: true, dealbreakerHit: true, nextRound: { n: 2, kind: 'Technical', scheduledAt: '2026-11-24T13:00:00.000Z' } }));
-    expect(screen.getByText('3d in done')).toBeTruthy();
+    expect(screen.getByText('3 days in Done')).toBeTruthy();
     expect(screen.getByText('Rejected')).toBeTruthy();
     expect(screen.getByText('score stale')).toBeTruthy();
     expect(screen.getByText('Dealbreaker')).toBeTruthy();
@@ -94,7 +94,7 @@ describe('JobCard', () => {
     view(job(1, { status: 'applied', score: 8, progress: { step: 3, label: 'Scoring fit' } }));
     expect(screen.getByTestId('score').textContent).toContain('8.0');
     expect(screen.getByText('Step 3 of 3: Scoring fit')).toBeTruthy();
-    expect(screen.getByText(/d in applied/)).toBeTruthy();
+    expect(screen.getByText(/ in Applied$/)).toBeTruthy();
   });
 
   it('a past-Ingested card with a failed re-run keeps its tile and shows the run-specific copy and Retry only', () => {
@@ -103,6 +103,12 @@ describe('JobCard', () => {
     expect(screen.getByText('Research failed: boom')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Give PDF or text' })).toBeNull();
+  });
+
+  it('a site_blocked card offers Give PDF or text but no Retry, which would fail the same way', () => {
+    view(job(1, { status: 'initialized', score: null, error: { run: 'read', kind: 'site_blocked', message: 'This site blocks automated reading.' } }));
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Give PDF or text' })).toBeTruthy();
   });
 
   it('ingesting card shows progress and no meta', () => {

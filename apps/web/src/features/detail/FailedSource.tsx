@@ -7,6 +7,9 @@ import { Textarea } from '@/components/ui/textarea';
 import { usePatchJob, useRun, useSetSource } from '@/api/hooks';
 import { FailureTail } from './RunHistory';
 
+/** The reason ends its own sentence so the advice after it reads as a second one; a raw error often has no full stop. */
+const sentence = (m: string) => m.trimEnd().replace(/(?<![.!?])$/, '.');
+
 // A failed read: the reason, then three ways out. The typed path and text stay when the server refuses them.
 export function FailedSource({ job: j, onClose }: { job: JobDetail; onClose: () => void }) {
   const [pdf, setPdf] = useState('');
@@ -19,7 +22,7 @@ export function FailedSource({ job: j, onClose }: { job: JobDetail; onClose: () 
   const err = j.error;
   return (
     <div className="px-5 pb-6">
-      <p className="mt-3 text-sm">{err?.message} Give the app the post another way and it will parse, research and score it from that.</p>
+      <p className="mt-3 text-sm">{err && sentence(err.message)} Give the app the post another way and it will parse, research and score it from that.</p>
       {err?.kind === 'unknown' && <FailureTail id={j.id} run={err.run} />}
       <div className="mt-3 grid gap-1.5">
         <Label htmlFor="pdf-path">PDF file path</Label>
@@ -34,7 +37,7 @@ export function FailedSource({ job: j, onClose }: { job: JobDetail; onClose: () 
       {setSource.error && <p role="alert" className="mt-2 text-xs text-lo">{setSource.error.message}</p>}
       <div className="mt-3 flex gap-1.5">
         <Button disabled={setSource.isPending || !(path || text.trim())} onClick={read}>Read it</Button>
-        <Button variant="outline" disabled={run.isPending} onClick={() => run.mutate({ id: j.id, kind: 'read', fromLink: true })}>Retry the link</Button>
+        {err?.kind !== 'site_blocked' && <Button variant="outline" disabled={run.isPending} onClick={() => run.mutate({ id: j.id, kind: 'read', fromLink: true })}>Retry the link</Button>}
         <Button variant="ghost" onClick={() => patch.mutate({ id: j.id, archived: true }, { onSuccess: onClose })}>Archive</Button>
       </div>
     </div>

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
-import { label as cap } from '@/features/shared/MetaLine';
+import { statusLabel } from '@/features/shared/MetaLine';
 import { ResearchOutput, type JobDetail } from '@jh/shared';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Textarea } from '@/components/ui/textarea';
@@ -117,7 +117,7 @@ export function Timeline({ d }: { d: JobDetail }) {
       {d.timeline.map((e, i) => (
         <li key={i} className="py-0.5 pl-3 text-[13px]">
           <time className="mr-2 text-muted-foreground">{shortDate(e.at)}</time>
-          {e.fromStatus ? `Moved to ${cap(e.toStatus)}` : 'Link added'}{e.outcome && ` (${e.outcome})`}{e.note && `: ${e.note}`}
+          {e.fromStatus ? `Moved to ${statusLabel(e.toStatus)}` : 'Link added'}{e.outcome && ` (${e.outcome})`}{e.note && `: ${e.note}`}
         </li>
       ))}
     </ul>

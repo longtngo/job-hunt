@@ -42,6 +42,13 @@ describe('AddJobsDialog', () => {
     expect(screen.getByRole('button', { name: 'Check 1 link' })).toBeTruthy();
   });
 
+  it('a duplicate still in the Inbox says inbox, not its status key', async () => {
+    setup({ ...empty, duplicates: [{ url: 'https://b.test/2', id: 7, status: 'ingested' }] });
+    type('https://b.test/2');
+    fireEvent.click(screen.getByRole('button', { name: 'Check 1 link' }));
+    expect((await screen.findByRole('listitem')).textContent).toContain('Already on board (inbox)');
+  });
+
   it('mixed batch: per-line rows and the new count', async () => {
     const { posts } = setup();
     type(TEXT);

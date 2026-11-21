@@ -52,7 +52,7 @@ export function App() {
 
   return (
     <Tabs value={tab} onValueChange={(v) => setTab(v as Tab)} className="h-screen gap-0">
-      <TopBar inboxCount={inboxCount} filter={filter} onFilter={setFilter} onProfile={toProfile} onAdd={() => setAdding(true)} />
+      <TopBar inboxCount={inboxCount} filter={filter} onFilter={setFilter} onProfile={toProfile} profileOpen={tab === 'profile'} onAdd={() => setAdding(true)} />
       {body}
       {adding && <AddJobsDialog onClose={() => setAdding(false)} onOpen={(id) => { setSelectedId(id); setAdding(false); }} onAdded={() => { setAdding(false); setTab('inbox'); }} />}
       <DetailSheet id={selectedId} onClose={() => setSelectedId(null)} />

@@ -34,7 +34,7 @@ const PREREQ: Record<RunKind, RunKind[]> = { read: [], research: ['read'], score
 const SUPERSEDES: Record<RunKind, RunKind[]> = { read: ['research', 'score'], research: ['score'], score: [], round: [] };
 const NEXT: Partial<Record<RunKind, RunKind>> = { read: 'research', research: 'score' };
 const AI_PAUSE: ErrorKind[] = ['ai_auth', 'ai_quota', 'ai_billing', 'ai_config', 'ai_cli_missing'];
-const HARD_FAIL: ErrorKind[] = ['needs_login', 'removed', 'too_little_text', 'chrome_locked'];
+const HARD_FAIL: ErrorKind[] = ['needs_login', 'removed', 'too_little_text', 'chrome_locked', 'site_blocked'];
 /** Ruling R7: failures that show the AI call ran (it timed out, or failed some way we cannot name). Every other kind keeps probe mode. */
 const ENDS_PROBE: ErrorKind[] = ['ai_timeout', 'unknown'];
 const MAX_AI = 2;
@@ -265,7 +265,7 @@ export class PipelineService implements Enqueuer {
       } catch (e) {
         this.log.error(`run ${run.id} settle failed: ${String(e)}`);
       }
-      // Pause kinds, reader kinds and superseded calls never showed the AI works: the next claim probes again.
+      // Pause kinds, reader kinds raised before the AI call and superseded calls never showed the AI works: the next claim probes again.
       if (this.probe === ctl) this.probe = reachedAi ? null : 'waiting';
       this.tick();
     };
@@ -308,7 +308,7 @@ export class PipelineService implements Enqueuer {
     return and(eq(runs.id, run.id), eq(runs.state, 'running'), eq(runs.attempts, run.attempts));
   }
 
-  /** True only for a current row that failed with a kind in ENDS_PROBE (Ruling R7). */
+  /** True only for a current row that failed with a kind in ENDS_PROBE (Ruling R7), or after a reader error the AI itself raised. */
   private fail(run: RunRow, err: unknown): boolean {
     // A superseded row is already protected by the guarded writes below (I14).
     let kind: ErrorKind;
@@ -333,6 +333,6 @@ export class PipelineService implements Enqueuer {
     const written = HARD_FAIL.includes(kind) || run.attempts >= MAX_ATTEMPTS
       ? write({ state: 'failed', errorKind: kind, error, finishedAt: new Date() })
       : write({ state: 'queued', errorKind: kind, error });
-    return written && ENDS_PROBE.includes(kind);
+    return written && (ENDS_PROBE.includes(kind) || (err instanceof ReaderError && err.reachedAi));
   }
 }

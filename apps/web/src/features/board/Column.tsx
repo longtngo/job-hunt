@@ -1,7 +1,7 @@
 import { useDraggable, useDroppable } from '@dnd-kit/core';
 import type { JobSummary, Status } from '@jh/shared';
 import { cn } from '@/lib/utils';
-import { label } from '@/features/shared/MetaLine';
+import { statusLabel } from '@/features/shared/MetaLine';
 import { JobCard } from './JobCard';
 
 const EMPTY: Partial<Record<Status, string>> = {
@@ -51,11 +51,11 @@ export function Column({ status, jobs, system, dragging, onOpen, footer, noProfi
   return (
     <section
       ref={setNodeRef}
-      aria-label={label(status)}
+      aria-label={statusLabel(status)}
       className={cn('flex min-h-0 w-64 shrink-0 flex-col rounded-lg bg-muted', isOver && 'outline-2 -outline-offset-2 outline-primary outline-dashed', dragging && system && 'opacity-55')}
     >
       <div className="flex items-baseline gap-1.5 px-3 pb-1.5 pt-2.5 font-semibold">
-        {label(status)} <span className="font-normal text-muted-foreground tabular-nums">{jobs.length}</span>
+        {statusLabel(status)} <span className="font-normal text-muted-foreground tabular-nums">{jobs.length}</span>
         {system && <span className="ml-auto text-xs font-normal text-muted-foreground">automatic</span>}
       </div>
       <div className="flex min-h-10 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-2.5 pt-1">
