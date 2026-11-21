@@ -8,6 +8,7 @@ const CreateBody = z.object({ urls: z.array(z.string()), dryRun: z.boolean().opt
 const PatchBody = z.object({ notes: z.string().optional(), archived: z.boolean().optional() });
 const StatusBody = z.object({ status: Status, outcome: Outcome.optional(), note: z.string().optional() });
 const RunBody = z.object({ kind: z.enum(['read', 'research', 'score']), fromLink: z.boolean().optional() });
+const AutoDismissBody = z.strictObject({ below: z.int().min(1).max(10) });
 const SourceBody = z.union([z.strictObject({ pdfPath: z.string().min(1) }), z.strictObject({ text: z.string().min(1) })]);
 
 @Controller('jobs')
@@ -16,6 +17,10 @@ export class JobsController {
 
   @Get() list() {
     return this.jobs.list();
+  }
+
+  @Post('auto-dismiss') autoDismiss(@Body() body: unknown) {
+    return this.jobs.dismissBelowLine(parse(AutoDismissBody, body).below);
   }
 
   @Get(':id') detail(@Param('id', ParseIntPipe) id: number) {

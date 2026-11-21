@@ -75,4 +75,6 @@ export const profile = sqliteTable('profile', {
   resumeText: text('resume_text'),
   prefsJson: text('prefs_json').notNull().default('{}'),
   version: integer('version').notNull().default(1),
+  autoDismissOn: integer('auto_dismiss_on', { mode: 'boolean' }).notNull().default(false),
+  autoDismissBelow: integer('auto_dismiss_below').notNull().default(5),
 });

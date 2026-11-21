@@ -1,7 +1,8 @@
 import Database from 'better-sqlite3';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openDb } from './db';
@@ -137,6 +138,35 @@ describe('openDb', () => {
     expect(backups()).toHaveLength(3);
   });
 
+  it('fresh home: profile has auto-dismiss off at 5', async () => {
+    const h = await openDb(home);
+    expect(h.sqlite.prepare('select auto_dismiss_on, auto_dismiss_below from profile').all()).toEqual([
+      { auto_dismiss_on: 0, auto_dismiss_below: 5 },
+    ]);
+    h.close();
+  });
+
+  it('an existing database upgrades to off at 5 and keeps its version', async () => {
+    const real = resolve(__dirname, '../../drizzle');
+    const old = join(home, 'old-migrations');
+    cpSync(real, old, { recursive: true });
+    const jp = join(old, 'meta/_journal.json');
+    const j = JSON.parse(readFileSync(jp, 'utf8'));
+    j.entries = j.entries.filter((e: { tag: string }) => e.tag <= '0002_zzz'); // before the auto-dismiss migration
+    writeFileSync(jp, JSON.stringify(j));
+    // openDb's profile insert names the new columns, so build the pre-migration file directly.
+    const before = new Database(join(home, 'jobs.sqlite'));
+    migrate(drizzle(before), { migrationsFolder: old });
+    expect(before.prepare("select count(*) from pragma_table_info('profile') where name like 'auto_dismiss%'").pluck().get()).toBe(0);
+    before.prepare('insert into profile(id, version) values (1, 7)').run();
+    before.close();
+    const h = await openDb(home);
+    expect(h.sqlite.prepare('select version, auto_dismiss_on, auto_dismiss_below from profile').all()).toEqual([
+      { version: 7, auto_dismiss_on: 0, auto_dismiss_below: 5 },
+    ]);
+    h.close();
+  });
+
   it('profile row is not reset on reopen', async () => {
     const h = await openDb(home);
     h.sqlite.prepare('update profile set version = 7').run();
@@ -160,7 +190,7 @@ describe('pre-migration backups', () => {
     const dir = join(home, 'migrations');
     mkdirSync(join(dir, 'meta'), { recursive: true });
     const entries = Array.from({ length: n }, (_, i) => ({ idx: i, version: '6', when: 1_700_000_000_000 + i * 1000, tag: `000${i}_m`, breakpoints: true }));
-    entries.forEach((e, i) => writeFileSync(join(dir, `${e.tag}.sql`), `CREATE TABLE t${i} (id integer);${i === 0 ? '\n--> statement-breakpoint\nCREATE TABLE profile (id integer PRIMARY KEY NOT NULL, linkedin_text text, linkedin_imported_at integer, resume_file text, resume_text text, prefs_json text DEFAULT \'{}\' NOT NULL, version integer DEFAULT 1 NOT NULL);' : ''}`));
+    entries.forEach((e, i) => writeFileSync(join(dir, `${e.tag}.sql`), `CREATE TABLE t${i} (id integer);${i === 0 ? '\n--> statement-breakpoint\nCREATE TABLE profile (id integer PRIMARY KEY NOT NULL, linkedin_text text, linkedin_imported_at integer, resume_file text, resume_text text, prefs_json text DEFAULT \'{}\' NOT NULL, version integer DEFAULT 1 NOT NULL, auto_dismiss_on integer DEFAULT false NOT NULL, auto_dismiss_below integer DEFAULT 5 NOT NULL);' : ''}`));
     writeFileSync(join(dir, 'meta/_journal.json'), JSON.stringify({ version: '7', dialect: 'sqlite', entries }));
     return dir;
   };

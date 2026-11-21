@@ -19,7 +19,7 @@ const renderApp = () => {
 };
 
 describe('App shell', () => {
-  beforeEach(() => server.use(http.get('*/api/profile', () => HttpResponse.json({ preferences: {}, resumeFile: null, resumeImportedAt: null, linkedinImportedAt: null, linkedinChars: 0, version: 1, staleCount: 0 }))));
+  beforeEach(() => server.use(http.get('*/api/profile', () => HttpResponse.json({ preferences: {}, resumeFile: null, resumeImportedAt: null, linkedinImportedAt: null, linkedinChars: 0, version: 1, staleCount: 0, autoDismiss: { enabled: false, below: 5 } }))));
   it('Inbox is the default tab, counts initialized + ingested jobs', async () => {
     serve({
       jobs: [job(1), job(2), job(3, { status: 'initialized', progress: { step: 1, label: 'Reading' } }), job(4), job(5),
@@ -176,7 +176,7 @@ describe('App shell', () => {
 
   it('zero jobs: Profile tab still renders the profile, not the empty screen', async () => {
     serve({ jobs: [], linkedinPaused: false });
-    server.use(http.get('*/api/profile', () => HttpResponse.json({ preferences: {}, resumeFile: null, resumeImportedAt: null, linkedinImportedAt: null, linkedinChars: 0, version: 1, staleCount: 0 })));
+    server.use(http.get('*/api/profile', () => HttpResponse.json({ preferences: {}, resumeFile: null, resumeImportedAt: null, linkedinImportedAt: null, linkedinChars: 0, version: 1, staleCount: 0, autoDismiss: { enabled: false, below: 5 } })));
     renderApp();
     await screen.findByText('No jobs yet');
     fireEvent.click(screen.getByRole('button', { name: 'Set up your profile first' }));

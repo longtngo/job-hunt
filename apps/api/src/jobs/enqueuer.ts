@@ -8,8 +8,8 @@ export interface Enqueuer {
   cancelJob(jobId: number): void;
   /** Re-enqueues the steps archive cut (restore). */
   resumeJob(jobId: number): void;
-  /** `fn` runs inside the score completion transaction. */
-  onScoreDone(fn: (jobId: number) => void): void;
+  /** `fn` runs inside the score completion transaction; `score` is this run's, null for an output-less run. */
+  onScoreDone(fn: (jobId: number, score: number | null) => void): void;
   state(): { aiPaused?: { kind: ErrorKind; message: string }; linkedinPaused: boolean };
   /** The card's waiting label for a queued run, if a pause or the LinkedIn gap holds it (Ruling R2). */
   waiting(run: RunRow): string | undefined;

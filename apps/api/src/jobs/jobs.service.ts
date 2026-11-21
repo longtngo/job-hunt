@@ -1,6 +1,6 @@
-import { BadRequestException, Inject, Injectable, NotFoundException, type OnModuleInit } from '@nestjs/common';
+import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException, type OnModuleInit } from '@nestjs/common';
 import {
-  copy, errorMessage, isSystemStatus, urlKey,
+  autoDismissNote, belowLine, copy, errorMessage, isSystemStatus, urlKey,
   type CreateJobsResult, type ErrorKind, type JobDetail, type JobSummary, type JobsData, type Outcome, type ParseOutput,
   type PipelineKind, type ResearchOutput, type RunKind, type RunRow as RunDto, type ScoreOutput, type Status,
 } from '@jh/shared';
@@ -38,7 +38,43 @@ export class JobsService implements OnModuleInit {
   ) {}
 
   onModuleInit(): void {
-    this.enqueuer.onScoreDone((jobId) => this.markIngested(jobId));
+    this.enqueuer.onScoreDone((jobId, score) => {
+      this.markIngested(jobId);
+      this.autoDismiss(jobId, score);
+    });
+  }
+
+  /** Dismisses an Inbox job whose fresh score lands under the user's line; `belowLine` keeps every other case. */
+  private autoDismiss(jobId: number, score: number | null): void {
+    if (score === null) return; // an output-less run has no score of its own; never act on an older one
+    const p = this.profileRow();
+    const j = this.job(jobId);
+    // progress: undefined: a later read or research supersedes a running score (SUPERSEDES), so a score that completes is the newest step.
+    const job = { status: j.status as Status, archived: j.archivedAt !== null, progress: undefined, score };
+    if (belowLine(job, { enabled: p.autoDismissOn, below: p.autoDismissBelow })) this.dismiss(jobId, score, p.autoDismissBelow);
+  }
+
+  private dismiss(jobId: number, score: number, below: number): void {
+    this.setStatus(jobId, 'done', 'system', { outcome: 'Abandoned', note: autoDismissNote(score, below) });
+  }
+
+  /** Dismisses every job `belowLine` picks from its list summary, all or nothing. `below` is the line the user saw. */
+  dismissBelowLine(below: number): { moved: number } {
+    const p = this.profileRow();
+    if (!p.autoDismissOn) throw new BadRequestException('Auto-dismiss is off');
+    if (p.autoDismissBelow !== below) throw new ConflictException('the line changed');
+    const noProfile = profileIsEmpty(p);
+    return this.db.transaction(() => {
+      const hits = this.db.select().from(jobs).orderBy(asc(jobs.id)).all()
+        .map((j) => this.view(j, p.version, noProfile).summary)
+        .filter((j) => belowLine(j, { enabled: p.autoDismissOn, below }));
+      for (const j of hits) this.dismiss(j.id, j.score!, below); // belowLine passed only scored jobs
+      return { moved: hits.length };
+    });
+  }
+
+  private profileRow() {
+    return this.db.select().from(profile).where(eq(profile.id, 1)).get()!; // row 1 always exists (db.ts)
   }
 
   private get db() {
@@ -173,7 +209,7 @@ export class JobsService implements OnModuleInit {
 
   list(): JobsData {
     // ponytail: a few queries per job; fine for a single user's tracker. Upgrade path: one query per table grouped in memory.
-    const p = this.db.select().from(profile).where(eq(profile.id, 1)).get()!; // row 1 always exists (db.ts)
+    const p = this.profileRow();
     const noProfile = profileIsEmpty(p);
     const all = this.db.select().from(jobs).orderBy(desc(jobs.id)).all();
     const { aiPaused, linkedinPaused } = this.enqueuer.state();
@@ -182,7 +218,7 @@ export class JobsService implements OnModuleInit {
 
   detail(id: number): JobDetail {
     const j = this.job(id);
-    const p = this.db.select().from(profile).where(eq(profile.id, 1)).get()!;
+    const p = this.profileRow();
     const noProfile = profileIsEmpty(p);
     const { summary, runList, parse, score, scoreRun } = this.view(j, p.version, noProfile);
     const roundRows = this.db.select().from(rounds).where(eq(rounds.jobId, id)).orderBy(asc(rounds.n)).all();

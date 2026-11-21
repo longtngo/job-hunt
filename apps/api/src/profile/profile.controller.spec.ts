@@ -70,6 +70,13 @@ describe('routes', () => {
     expect((await json('PUT', '/profile', { resumeText: 'cv' })).body.version).toBe(2);
   });
 
+  it('PUT rejects below 11 with 400; a valid autoDismiss is saved', async () => {
+    expect((await json('PUT', '/profile', { autoDismiss: { enabled: true, below: 11 } })).status).toBe(400);
+    expect((await json('GET', '/profile')).body.autoDismiss).toEqual({ enabled: false, below: 5 });
+    const ok = await json('PUT', '/profile', { autoDismiss: { enabled: true, below: 7 } });
+    expect(ok.body).toMatchObject({ autoDismiss: { enabled: true, below: 7 }, version: 1 });
+  });
+
   it('POST /profile/resume: pdf ok; txt -> 400 with the copy; missing file field -> 400', async () => {
     const ok = await upload('cv.pdf', PDF);
     expect(ok.status).toBe(201);

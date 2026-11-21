@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { copy, DEFAULT_WORK_MODE, type Preferences, type ProfileData } from '@jh/shared';
+import { useQueryClient } from '@tanstack/react-query';
+import { AutoDismiss, belowLine, copy, DEFAULT_WORK_MODE, type Preferences, type ProfileData } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
-import { useImportLinkedin, useLinkedinText, usePutProfile, useProfile, useRescoreStale, useUploadResume } from '@/api/hooks';
+import { ApiError } from '@/api/client';
+import { useAutoDismissNow, useImportLinkedin, useJobs, useLinkedinText, usePutProfile, useProfile, useRescoreStale, useUploadResume } from '@/api/hooks';
 import { doneHideDays } from '@/features/board/doneFilter';
 import { plural } from '@/lib/format';
 
@@ -128,6 +130,57 @@ function PrefsForm({ initial }: { initial: Partial<Preferences> }) {
   );
 }
 
+function AutoDismissCard({ saved }: { saved: AutoDismiss }) {
+  const put = usePutProfile();
+  const sweep = useAutoDismissNow();
+  const { data } = useJobs();
+  const qc = useQueryClient();
+  const [draft, setDraft] = useState<string | null>(null); // only set while the typed line is invalid
+  // While a save is in flight show the value being saved; otherwise the profile's saved value, so a failed save reverts by itself.
+  const shown = put.isPending && put.variables.autoDismiss ? put.variables.autoDismiss : saved;
+  const save = (autoDismiss: AutoDismiss) => { setDraft(null); sweep.reset(); put.mutate({ autoDismiss }); };
+  const change = (v: string) => { const below = Number(v); return AutoDismiss.shape.below.safeParse(below).success ? save({ ...shown, below }) : setDraft(v); }; // '' is 0: refused
+  const n = (data?.jobs ?? []).filter((j) => belowLine(j, saved)).length; // the SAVED line, never the field
+  // On any failure refetch the profile: a 409 means the saved line moved, and the count must follow it.
+  const dismiss = () => sweep.mutate(saved.below, { onError: () => qc.invalidateQueries({ queryKey: ['profile'] }) });
+  // Resend only a plain failure at the line still saved; a 409 or a moved line clears the error so the fresh count shows first.
+  const retry = () => (sweep.variables === saved.below && !(sweep.error instanceof ApiError && sweep.error.status === 409) ? dismiss() : sweep.reset());
+  const busy = sweep.isPending || put.isPending; // never sweep at a line that is still being saved
+  const status = draft !== null ? <span className="text-destructive">Enter a whole number from 1 to 10.</span>
+    : put.isPending ? <span className="text-muted-foreground">Saving…</span>
+    : put.isError ? <span className="text-destructive">Could not save. Your change was undone.</span>
+    : put.isSuccess ? <span className="text-hi">Saved</span> : null;
+  const callout = 'mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-lg bg-mid-soft px-3.5 py-2.5 text-sm';
+  return (
+    <Box title="Auto-dismiss" hint="When a job's fit score lands below your line, it moves to Done as Abandoned, with a note saying why. Only jobs still in your Inbox.">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2.5 text-sm">
+        <button type="button" role="switch" aria-checked={shown.enabled} aria-label="Auto-dismiss low scores" disabled={put.isPending}
+          onClick={() => save({ ...shown, enabled: !shown.enabled })}
+          className="relative h-[22px] w-10 flex-none rounded-full bg-input transition-colors after:absolute after:left-[3px] after:top-[3px] after:size-4 after:rounded-full after:bg-white after:transition-[left] aria-checked:bg-primary aria-checked:after:left-[21px] disabled:opacity-50" />
+        <Label htmlFor="ad-below">Dismiss jobs scoring below</Label>
+        <Input id="ad-below" type="number" min={1} max={10} aria-label="Dismiss below" className="w-18" disabled={!shown.enabled}
+          aria-invalid={draft !== null} value={draft ?? String(shown.below)} onChange={(e) => change(e.target.value)} />
+        <span className="text-muted-foreground">out of 10</span>
+        {status && <span role="status">{status}</span>}
+      </div>
+      <p className="mt-2.5 text-sm text-muted-foreground">
+        {!saved.enabled ? 'Off. Nothing is dismissed.' : n > 0 ? 'Applies to jobs scored from now on, and to re-scores.' : `Applies to jobs scored from now on. No Inbox job scores below ${saved.below} right now.`}
+      </p>
+      {sweep.isError && draft === null ? (
+        <div className={callout}>
+          <span role="alert" className="text-destructive">Could not dismiss them: {errText(sweep.error)}. Nothing was moved.</span>
+          <Button size="sm" variant="outline" onClick={retry}>Try again</Button>
+        </div>
+      ) : n > 0 && draft === null ? (
+        <div className={callout}>
+          <span>{plural(n, 'job')} in your Inbox already score below {saved.below}.</span>
+          <Button size="sm" variant="outline" disabled={busy} onClick={dismiss}>{sweep.isPending ? 'Dismissing…' : `Dismiss ${n} now`}</Button>
+        </div>
+      ) : sweep.isSuccess && <div role="status" className={callout}>Moved {plural(sweep.data.moved, 'job')} to Done as Abandoned.</div>}
+    </Box>
+  );
+}
+
 function Board() {
   const [days, setDays] = useState(() => String(doneHideDays()));
   const change = (v: string) => {
@@ -160,6 +213,7 @@ export function ProfilePage() {
       <Linkedin p={p} />
       <Resume p={p} />
       <PrefsForm initial={p.preferences} />
+      <AutoDismissCard saved={p.autoDismiss} />
       <Board />
     </div>
   );

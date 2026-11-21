@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { CreateJobsResult, JobDetail, JobsData, Outcome, Preferences, ProfileData, RoundInput, RoundPatch, RunKind, RunRow, Status } from '@jh/shared';
+import type { AutoDismiss, CreateJobsResult, JobDetail, JobsData, Outcome, Preferences, ProfileData, RoundInput, RoundPatch, RunKind, RunRow, Status } from '@jh/shared';
 import { api } from './client';
 
 export const hasPending = (d?: JobsData) => !!d && (!!d.aiPaused || d.jobs.some((j) => j.progress));
@@ -62,8 +62,9 @@ export const useSetSource = () => useApi(({ id, ...b }: { id: number } & ({ pdfP
 export const useAddRound = () => useApi(({ id, input }: { id: number; input: RoundInput }) => api('POST', `jobs/${id}/rounds`, input), [], { silent: true }); // RoundForm shows the error inline
 export const usePatchRound = () => useApi(({ id, ...b }: { id: number } & RoundPatch) => api('PATCH', `rounds/${id}`, b), [], { silent: true }); // RoundForm and RoundCard show the error inline
 export const useResearchRound = () => useApi((roundId: number) => api('POST', `rounds/${roundId}/research`), ['runs']);
-export const usePutProfile = () => useApi((b: { preferences?: Preferences; resumeText?: string }) => api('PUT', 'profile', b), ['profile'], { silent: true }); // PrefsForm shows the error inline
+export const usePutProfile = () => useApi((b: { preferences?: Preferences; resumeText?: string; autoDismiss?: AutoDismiss }) => api('PUT', 'profile', b), ['profile'], { silent: true }); // PrefsForm shows the error inline
 export const useUploadResume = () => useApi((file: File) => { const f = new FormData(); f.append('file', file); return api('POST', 'profile/resume', f); }, ['profile'], { silent: true }); // ProfilePage shows the error inline
 export const useImportLinkedin = () => useApi(() => api<{ state: 'done' | 'login_needed'; message?: string }>('POST', 'profile/linkedin/import'), ['profile'], { silent: true }); // shown inline
 export const useResumeAi = () => useApi(() => api('POST', 'ai/resume'));
 export const useRescoreStale = () => useApi(() => api('POST', 'jobs/rescore-stale'), ['profile']);
+export const useAutoDismissNow = () => useApi((below: number) => api<{ moved: number }>('POST', 'jobs/auto-dismiss', { below }), ['profile'], { silent: true }); // the Auto-dismiss card shows the error inline

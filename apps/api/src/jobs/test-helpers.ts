@@ -17,6 +17,8 @@ export interface Fixture {
   /** Job ids the enqueuer was told to resume (restore). */
   resumed: number[];
   clock: { t: number };
+  /** Calls the hooks the service registered through `onScoreDone`, as a finished score run would. */
+  scoreDone(jobId: number, score: number | null): void;
   enq: Enqueuer;
   svc: JobsService;
   cleanup(): void;
@@ -28,18 +30,21 @@ export async function makeFixture(): Promise<Fixture> {
   const calls: Fixture['calls'] = [];
   const cancelled: number[] = [];
   const resumed: number[] = [];
+  const hooks: ((jobId: number, score: number | null) => void)[] = [];
   const enq: Enqueuer = {
     enqueue: (jobId, kind, roundId) => calls.push({ jobId, kind, roundId }),
     cancelJob: (jobId) => void cancelled.push(jobId),
     resumeJob: (jobId) => void resumed.push(jobId),
-    onScoreDone: () => undefined,
+    onScoreDone: (fn) => void hooks.push(fn),
     state: () => ({ linkedinPaused: false }),
     waiting: () => undefined,
   };
   const clock = { t: 1_700_000_000_000 };
   const svc = new JobsService(handle, enq, () => clock.t);
+  svc.onModuleInit();
   return {
     home, handle, calls, cancelled, resumed, clock, enq, svc,
+    scoreDone: (jobId, score) => hooks.forEach((fn) => fn(jobId, score)),
     cleanup() {
       handle.close();
       rmSync(home, { recursive: true, force: true });

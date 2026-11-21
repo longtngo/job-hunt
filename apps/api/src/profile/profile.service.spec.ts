@@ -121,6 +121,23 @@ describe('I11 profile version', () => {
     expect(row().version).toBe(4);
   });
 
+  it('autoDismiss save keeps the profile version', () => {
+    svc.update({ resumeText: 'cv' }); // non-empty profile, version 2
+    const before = svc.get();
+    const after = svc.update({ autoDismiss: { enabled: true, below: 7 } });
+    expect(after.autoDismiss).toEqual({ enabled: true, below: 7 });
+    expect(after.version).toBe(before.version);
+    expect(after.staleCount).toBe(before.staleCount);
+    expect(svc.get().autoDismiss).toEqual({ enabled: true, below: 7 });
+  });
+
+  it('preferences and autoDismiss in one PUT: both stored, version bumps once', () => {
+    const r = svc.update({ preferences: PREFS, autoDismiss: { enabled: true, below: 3 } });
+    expect(r.version).toBe(2);
+    expect(r.autoDismiss).toEqual({ enabled: true, below: 3 });
+    expect(r.preferences).toMatchObject({ minSalary: '100k' });
+  });
+
   it('PUT with a different key order is the same content', () => {
     svc.update({ preferences: PREFS });
     const reordered = Object.fromEntries(Object.entries(PREFS).reverse()) as typeof PREFS;
@@ -176,7 +193,7 @@ describe('PUT resumeText vs the uploaded file', () => {
 
 describe('GET', () => {
   it('shape: defaults, then filled', async () => {
-    expect(svc.get()).toEqual({ preferences: {}, resumeFile: null, resumeImportedAt: null, linkedinImportedAt: null, linkedinChars: 0, version: 1, staleCount: 0, unscoredCount: 0 });
+    expect(svc.get()).toEqual({ preferences: {}, resumeFile: null, resumeImportedAt: null, linkedinImportedAt: null, linkedinChars: 0, version: 1, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 5 } });
     svc.update({ preferences: PREFS });
     await svc.uploadResume('cv.pdf', JOB_PDF);
     await svc.importLinkedin();

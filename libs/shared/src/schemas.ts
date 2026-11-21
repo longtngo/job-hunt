@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { AutoDismiss } from './auto-dismiss';
 
 export const STATUSES = ['initialized', 'ingested', 'applied', 'screening', 'interviewing', 'offered', 'negotiation', 'done'] as const;
 export const Status = z.enum(STATUSES);
@@ -180,4 +181,5 @@ export interface ProfileData {
   version: number;
   staleCount: number;
   unscoredCount: number;
+  autoDismiss: AutoDismiss;
 }

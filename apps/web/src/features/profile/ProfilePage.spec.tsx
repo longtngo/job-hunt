@@ -2,17 +2,19 @@ import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { toast } from 'sonner';
 import { server } from '../../test/setup';
-import { renderWithClient } from '../../test/fixtures';
+import { job, renderWithClient } from '../../test/fixtures';
 import { ProfilePage } from './ProfilePage';
 
 vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
 
 const base = { preferences: { minSalary: '$180k', workMode: 'remote-only', locations: ['NYC', 'Remote'], titles: 'Staff', companySize: '50+', preferredTech: ['TS'], dealbreakers: ['Onsite'], note: 'hi' },
-  resumeFile: 'cv.pdf', resumeImportedAt: 1, linkedinImportedAt: Date.parse('2026-11-17T12:00:00Z'), linkedinChars: 2140, version: 3, staleCount: 0, unscoredCount: 0 };
+  resumeFile: 'cv.pdf', resumeImportedAt: 1, linkedinImportedAt: Date.parse('2026-11-17T12:00:00Z'), linkedinChars: 2140, version: 3, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 5 } };
 const serve = (p: object = {}) => server.use(http.get('*/api/profile', () => HttpResponse.json({ ...base, ...p })));
 const chips = () => screen.getAllByTestId('chip').map((c) => c.textContent);
 
-beforeEach(() => { localStorage.clear(); vi.mocked(toast.error).mockClear(); });
+const serveJobs = (jobs: object[] = []) => server.use(http.get('*/api/jobs', () => HttpResponse.json({ jobs, linkedinPaused: false, noProfile: false })));
+
+beforeEach(() => { localStorage.clear(); vi.mocked(toast.error).mockClear(); serveJobs(); });
 
 describe('ProfilePage', () => {
   it('renders the sections from the profile', async () => {
@@ -246,5 +248,266 @@ describe('ProfilePage', () => {
     set.mockRestore();
     expect(errors).toEqual([]);
     expect(days.value).toBe('9');
+  });
+});
+
+
+describe('Auto-dismiss card', () => {
+  // A profile server that keeps what is PUT, so the refetch after a save shows it.
+  const stateful = (autoDismiss = { enabled: false, below: 5 }, put?: () => Response | Promise<Response | undefined> | undefined) => {
+    const st = { autoDismiss, puts: [] as unknown[] };
+    server.use(
+      http.get('*/api/profile', () => HttpResponse.json({ ...base, autoDismiss: st.autoDismiss })),
+      http.put('*/api/profile', async ({ request }) => {
+        const b = (await request.json()) as { autoDismiss: typeof autoDismiss };
+        st.puts.push(b);
+        const r = await put?.();
+        if (r) return r;
+        st.autoDismiss = b.autoDismiss;
+        return HttpResponse.json({ ...base, autoDismiss: st.autoDismiss });
+      }),
+    );
+    return st;
+  };
+  const sw = () => screen.getByRole('switch', { name: 'Auto-dismiss low scores' });
+  const line = () => screen.getByLabelText('Dismiss below') as HTMLInputElement;
+  const below = [job(1, { score: 3 }), job(2, { score: 4.9, status: 'initialized' }), job(3, { score: 4.96 }), job(4, { score: 2, status: 'applied' }), job(5, { score: 1, archived: true }), job(6, { score: null, unscored: true })];
+
+  it('off by default: number disabled, "Off. Nothing is dismissed."', async () => {
+    serve();
+    renderWithClient(<ProfilePage />);
+    expect((await screen.findByRole('switch', { name: 'Auto-dismiss low scores' })).getAttribute('aria-checked')).toBe('false');
+    expect(line().disabled).toBe(true);
+    expect(line().value).toBe('5');
+    expect(screen.getByText('Off. Nothing is dismissed.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Dismiss \d+ now/ })).toBeNull();
+  });
+
+  it('turning on PUTs { autoDismiss: { enabled: true, below: 5 } }', async () => {
+    const st = stateful();
+    renderWithClient(<ProfilePage />);
+    fireEvent.click(await screen.findByRole('switch', { name: 'Auto-dismiss low scores' }));
+    expect(await screen.findByText('Saved')).toBeTruthy();
+    expect(st.puts).toEqual([{ autoDismiss: { enabled: true, below: 5 } }]);
+    expect(sw().getAttribute('aria-checked')).toBe('true');
+    expect(line().disabled).toBe(false);
+    expect(screen.getByText('Applies to jobs scored from now on. No Inbox job scores below 5 right now.')).toBeTruthy();
+  });
+
+  it('typing 7 PUTs below 7', async () => {
+    const st = stateful({ enabled: true, below: 5 });
+    renderWithClient(<ProfilePage />);
+    fireEvent.change(await screen.findByLabelText('Dismiss below'), { target: { value: '7' } });
+    expect(await screen.findByText('Saved')).toBeTruthy();
+    expect(st.puts).toEqual([{ autoDismiss: { enabled: true, below: 7 } }]);
+    expect(line().value).toBe('7');
+  });
+
+  it('shows Saving… and disables the switch while the save is in flight', async () => {
+    let release!: () => void;
+    stateful({ enabled: false, below: 5 }, () => new Promise<undefined>((r) => (release = () => r(undefined))));
+    renderWithClient(<ProfilePage />);
+    fireEvent.click(await screen.findByRole('switch', { name: 'Auto-dismiss low scores' }));
+    expect(await screen.findByText('Saving…')).toBeTruthy();
+    expect((sw() as HTMLButtonElement).disabled).toBe(true);
+    expect(sw().getAttribute('aria-checked')).toBe('true'); // shows the change being saved
+    release();
+    expect(await screen.findByText('Saved')).toBeTruthy();
+    expect((sw() as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it.each(['0', '11', '5.5', '-1', ''])('typing %j shows the error and sends nothing', async (v) => {
+    const st = stateful({ enabled: true, below: 5 });
+    serveJobs(below);
+    renderWithClient(<ProfilePage />);
+    expect(await screen.findByRole('button', { name: 'Dismiss 2 now' })).toBeTruthy();
+    fireEvent.change(line(), { target: { value: v } });
+    expect(screen.getByText('Enter a whole number from 1 to 10.')).toBeTruthy();
+    expect(line().getAttribute('aria-invalid')).toBe('true');
+    expect(line().value).toBe(v);
+    expect(screen.queryByRole('button', { name: /Dismiss \d+ now/ })).toBeNull(); // no callout
+    await new Promise((r) => setTimeout(r, 20));
+    expect(st.puts).toEqual([]);
+    fireEvent.change(line(), { target: { value: '10' } }); // a valid value clears the error and saves
+    expect(await screen.findByText('Saved')).toBeTruthy();
+    expect(line().getAttribute('aria-invalid')).toBe('false');
+    expect(st.puts).toEqual([{ autoDismiss: { enabled: true, below: 10 } }]);
+  });
+
+  it('save error reverts the switch', async () => {
+    const st = stateful({ enabled: false, below: 5 }, () => HttpResponse.json({ message: 'disk full' }, { status: 500 }));
+    renderWithClient(<ProfilePage />);
+    fireEvent.click(await screen.findByRole('switch', { name: 'Auto-dismiss low scores' }));
+    expect(await screen.findByText('Could not save. Your change was undone.')).toBeTruthy();
+    expect(st.puts).toHaveLength(1);
+    expect(sw().getAttribute('aria-checked')).toBe('false');
+    expect(line().disabled).toBe(true);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('save error reverts the number', async () => {
+    stateful({ enabled: true, below: 5 }, () => HttpResponse.json({ message: 'disk full' }, { status: 500 }));
+    renderWithClient(<ProfilePage />);
+    fireEvent.change(await screen.findByLabelText('Dismiss below'), { target: { value: '7' } });
+    expect(await screen.findByText('Could not save. Your change was undone.')).toBeTruthy();
+    expect(line().value).toBe('5');
+  });
+
+  it('count uses the saved line and lists only Inbox jobs below it', async () => {
+    let release!: () => void;
+    stateful({ enabled: true, below: 5 }, () => new Promise<undefined>((r) => (release = () => r(undefined))));
+    serveJobs(below);
+    renderWithClient(<ProfilePage />);
+    // 3 (Inbox) and 4.9 (Inbox, initialized) count; 4.96 shows as 5.0, applied/archived/unscored do not.
+    expect(await screen.findByText('2 jobs in your Inbox already score below 5.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Dismiss 2 now' })).toBeTruthy();
+    expect(screen.getByText('Applies to jobs scored from now on, and to re-scores.')).toBeTruthy();
+    fireEvent.change(line(), { target: { value: '8' } }); // typed, not saved yet: the count stays on the saved 5
+    expect(await screen.findByText('Saving…')).toBeTruthy();
+    expect(screen.getByText('2 jobs in your Inbox already score below 5.')).toBeTruthy();
+    release();
+    expect(await screen.findByText('3 jobs in your Inbox already score below 8.')).toBeTruthy();
+  });
+
+  it('one job below uses the singular', async () => {
+    serve({ autoDismiss: { enabled: true, below: 4 } });
+    serveJobs([job(1, { score: 3 })]);
+    renderWithClient(<ProfilePage />);
+    expect(await screen.findByText('1 job in your Inbox already score below 4.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Dismiss 1 now' })).toBeTruthy();
+  });
+
+  it('Dismiss N now POSTs { below } and shows the moved count', async () => {
+    serve({ autoDismiss: { enabled: true, below: 6 } });
+    let left = below;
+    server.use(http.get('*/api/jobs', () => HttpResponse.json({ jobs: left, linkedinPaused: false, noProfile: false })));
+    const posts: unknown[] = [];
+    let release!: () => void;
+    server.use(http.post('*/api/jobs/auto-dismiss', async ({ request }) => {
+      posts.push(await request.json());
+      await new Promise<void>((r) => (release = r));
+      left = below.slice(3); // what is left scores 5 or more, or is not in the Inbox
+      return HttpResponse.json({ moved: 3 });
+    }));
+    renderWithClient(<ProfilePage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Dismiss 3 now' }));
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Dismissing…' }) as HTMLButtonElement).disabled).toBe(true));
+    release();
+    expect(await screen.findByText('Moved 3 jobs to Done as Abandoned.')).toBeTruthy();
+    expect(posts).toEqual([{ below: 6 }]);
+    expect(screen.queryByRole('button', { name: /Dismiss \d+ now/ })).toBeNull();
+  });
+
+  it('sweep error shows the message and Try again resends the same line', async () => {
+    serve({ autoDismiss: { enabled: true, below: 5 } });
+    serveJobs(below);
+    const posts: unknown[] = [];
+    server.use(http.post('*/api/jobs/auto-dismiss', async ({ request }) => { posts.push(await request.json()); return HttpResponse.json({ message: 'disk full' }, { status: 500 }); }));
+    renderWithClient(<ProfilePage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Dismiss 2 now' }));
+    expect(await screen.findByText('Could not dismiss them: disk full. Nothing was moved.')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toBe('Could not dismiss them: disk full. Nothing was moved.'); // announced to screen readers
+    expect(toast.error).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(posts).toEqual([{ below: 5 }, { below: 5 }]));
+  });
+
+  it('an invalid line hides a sweep error and its Try again', async () => {
+    serve({ autoDismiss: { enabled: true, below: 5 } });
+    serveJobs(below);
+    server.use(http.post('*/api/jobs/auto-dismiss', () => HttpResponse.json({ message: 'disk full' }, { status: 500 })));
+    renderWithClient(<ProfilePage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Dismiss 2 now' }));
+    expect(await screen.findByText(/Could not dismiss them/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('Dismiss below'), { target: { value: '0' } });
+    expect(screen.getByText('Enter a whole number from 1 to 10.')).toBeTruthy();
+    expect(screen.queryByText(/Could not dismiss them/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+  });
+
+  // The line moved to 8 elsewhere (another tab) while this page still counted at 5.
+  const lineMovesTo8 = (status: number, message: string) => {
+    const st = stateful({ enabled: true, below: 5 });
+    serveJobs(below);
+    let profileGets = 0;
+    server.use(http.get('*/api/profile', () => { profileGets++; return HttpResponse.json({ ...base, autoDismiss: st.autoDismiss }); }));
+    const posts: unknown[] = [];
+    server.use(http.post('*/api/jobs/auto-dismiss', async ({ request }) => { posts.push(await request.json()); st.autoDismiss = { enabled: true, below: 8 }; return HttpResponse.json({ message }, { status }); }));
+    return { posts, gets: () => profileGets };
+  };
+
+  it('409: the line changed; Try again sweeps nothing and shows the fresh count at the saved line', async () => {
+    const f = lineMovesTo8(409, 'the line changed');
+    renderWithClient(<ProfilePage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Dismiss 2 now' }));
+    expect(await screen.findByText('Could not dismiss them: the line changed. Nothing was moved.')).toBeTruthy();
+    await waitFor(() => expect(f.gets()).toBe(2)); // the profile is refetched after the 409
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('3 jobs in your Inbox already score below 8.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Dismiss 3 now' })).toBeTruthy();
+    expect(screen.queryByText(/Could not dismiss them/)).toBeNull();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(f.posts).toEqual([{ below: 5 }]); // Try again sent nothing
+  });
+
+  it('409 before the profile refetch lands: Try again still sweeps nothing', async () => {
+    const f = lineMovesTo8(409, 'the line changed');
+    const gate = new Promise<void>(() => undefined); // the refetch after the 409 never answers
+    let n = 0;
+    server.use(http.get('*/api/profile', async () => { if (++n > 1) await gate; return HttpResponse.json({ ...base, autoDismiss: { enabled: true, below: 5 } }); }));
+    renderWithClient(<ProfilePage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Dismiss 2 now' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+    expect(await screen.findByRole('button', { name: 'Dismiss 2 now' })).toBeTruthy(); // error cleared; still the line this page has saved
+    expect(screen.queryByText(/Could not dismiss them/)).toBeNull();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(f.posts).toEqual([{ below: 5 }]);
+  });
+
+  it('other error after the saved line moved: Try again sweeps nothing and shows the fresh count', async () => {
+    const f = lineMovesTo8(500, 'disk full');
+    renderWithClient(<ProfilePage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Dismiss 2 now' }));
+    expect(await screen.findByText('Could not dismiss them: disk full. Nothing was moved.')).toBeTruthy();
+    await waitFor(() => expect(f.gets()).toBe(2));
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByRole('button', { name: 'Dismiss 3 now' })).toBeTruthy();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(f.posts).toEqual([{ below: 5 }]);
+  });
+
+  it('Dismiss N now is disabled while a line save is in flight', async () => {
+    let release!: () => void;
+    stateful({ enabled: true, below: 5 }, () => new Promise<undefined>((r) => (release = () => r(undefined))));
+    serveJobs(below);
+    renderWithClient(<ProfilePage />);
+    expect(((await screen.findByRole('button', { name: 'Dismiss 2 now' })) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.change(line(), { target: { value: '8' } });
+    expect(await screen.findByText('Saving…')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Dismiss 2 now' }) as HTMLButtonElement).disabled).toBe(true);
+    release();
+    expect(((await screen.findByRole('button', { name: 'Dismiss 3 now' })) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('a new save clears an old sweep error', async () => {
+    stateful({ enabled: true, below: 5 });
+    serveJobs(below);
+    server.use(http.post('*/api/jobs/auto-dismiss', () => HttpResponse.json({ message: 'the line changed' }, { status: 409 })));
+    renderWithClient(<ProfilePage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Dismiss 2 now' }));
+    expect(await screen.findByText(/Could not dismiss them/)).toBeTruthy();
+    fireEvent.change(line(), { target: { value: '4' } });
+    expect(await screen.findByText('Saved')).toBeTruthy();
+    expect(screen.queryByText(/Could not dismiss them/)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Dismiss 1 now' })).toBeTruthy();
+  });
+
+  it('no jobs below: no callout, "No Inbox job scores below 5 right now."', async () => {
+    serve({ autoDismiss: { enabled: true, below: 5 } });
+    serveJobs([job(1, { score: 5 }), job(2, { score: 2, status: 'applied' })]);
+    renderWithClient(<ProfilePage />);
+    expect(await screen.findByText('Applies to jobs scored from now on. No Inbox job scores below 5 right now.')).toBeTruthy();
+    expect(screen.queryByText(/in your Inbox already score below/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /Dismiss \d+ now/ })).toBeNull();
   });
 });

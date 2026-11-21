@@ -2,11 +2,12 @@ import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { profile } from '../db/schema';
 import { DB } from '../db/tokens';
 import { ENQUEUER } from './enqueuer';
 import { JobsController } from './jobs.controller';
 import { CLOCK, JobsService } from './jobs.service';
-import { makeFixture, type Fixture } from './test-helpers';
+import { makeFixture, seedRun, type Fixture } from './test-helpers';
 
 let f: Fixture;
 let app: INestApplication;
@@ -114,5 +115,20 @@ describe('routes', () => {
     const r = await call('POST', `/jobs/${id}/source`, { pdfPath: '/definitely/missing.pdf' });
     expect(r.status).toBe(400);
     expect(r.body.message).toBe("Couldn't read a PDF at that path: /definitely/missing.pdf");
+  });
+  it('POST auto-dismiss: moves and counts; off 400; stale line 409; bad body 400', async () => {
+    const id = (await call('POST', '/jobs', { urls: ['https://a.com/j/1'] })).body.created[0].id;
+    seedRun(f, { jobId: id, kind: 'score', state: 'done', output: { score: 1, rationale: 'r', strengths: [], gaps: [], dealbreakersHit: [] } });
+    const off = await call('POST', '/jobs/auto-dismiss', { below: 5 }); // off by default
+    expect([off.status, off.body.message]).toEqual([400, 'Auto-dismiss is off']);
+    f.handle.db.update(profile).set({ autoDismissOn: true, autoDismissBelow: 5 }).run();
+    for (const below of [0, 11, 5.5, '5', null]) expect((await call('POST', '/jobs/auto-dismiss', { below })).status).toBe(400);
+    expect((await call('POST', '/jobs/auto-dismiss', {})).status).toBe(400);
+    expect((await call('POST', '/jobs/auto-dismiss', { below: 5, x: 1 })).status).toBe(400);
+    const stale = await call('POST', '/jobs/auto-dismiss', { below: 6 });
+    expect([stale.status, stale.body.message]).toEqual([409, 'the line changed']);
+    const ok = await call('POST', '/jobs/auto-dismiss', { below: 5 });
+    expect([ok.status, ok.body]).toEqual([201, { moved: 1 }]);
+    expect((await call('GET', `/jobs/${id}`)).body).toMatchObject({ status: 'done', outcome: 'Abandoned' });
   });
 });

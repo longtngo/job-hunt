@@ -1,5 +1,5 @@
 import { BadGatewayException, ConflictException, Inject, Injectable } from '@nestjs/common';
-import { copy, Preferences, type ProfileData } from '@jh/shared';
+import { copy, Preferences, type AutoDismiss, type ProfileData } from '@jh/shared';
 import { eq, sql } from 'drizzle-orm';
 import { mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -70,6 +70,7 @@ export class ProfileService {
       version: p.version,
       staleCount: stale.length,
       unscoredCount: unscored.length,
+      autoDismiss: { enabled: p.autoDismissOn, below: p.autoDismissBelow },
     };
   }
 
@@ -87,9 +88,9 @@ export class ProfileService {
     });
   }
 
-  update(b: { preferences?: Preferences; resumeText?: string }) {
+  update(b: { preferences?: Preferences; resumeText?: string; autoDismiss?: AutoDismiss }) {
     // Typed text replaces the uploaded file as the resume source, so the file name must not linger.
-    this.store({ ...(b.preferences && { prefsJson: canon(b.preferences) }), ...(b.resumeText !== undefined && { resumeText: b.resumeText, resumeFile: null }) });
+    this.store({ ...(b.preferences && { prefsJson: canon(b.preferences) }), ...(b.resumeText !== undefined && { resumeText: b.resumeText, resumeFile: null }), ...(b.autoDismiss && { autoDismissOn: b.autoDismiss.enabled, autoDismissBelow: b.autoDismiss.below }) }); // autoDismiss columns stay out of store()'s `changed`: the line never bumps the profile version
     return this.get();
   }
 

@@ -1,12 +1,12 @@
 import { BadRequestException, Body, Controller, Get, Post, Put, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { Preferences } from '@jh/shared';
+import { AutoDismiss, Preferences } from '@jh/shared';
 import { z } from 'zod';
 import { parse } from '../parse';
 import { PipelineService } from '../pipeline/pipeline.service';
 import { ProfileService } from './profile.service';
 
-const PutBody = z.strictObject({ preferences: Preferences.optional(), resumeText: z.string().optional() });
+const PutBody = z.strictObject({ preferences: Preferences.optional(), resumeText: z.string().optional(), autoDismiss: AutoDismiss.optional() });
 const MAX_UPLOAD = 10 * 1024 * 1024;
 
 @Controller()

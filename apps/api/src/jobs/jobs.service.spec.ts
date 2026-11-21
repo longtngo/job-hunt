@@ -1,8 +1,9 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { autoDismissNote } from '@jh/shared';
 import { jobs, profile, rounds, statusEvents } from '../db/schema';
 import { makeFixture, seedRun, type Fixture } from './test-helpers';
 
@@ -193,6 +194,131 @@ describe('markIngested (I15)', () => {
     expect(status(a).status).toBe('ingested');
     expect(status(b).status).toBe('applied');
     expect(events(b)).toHaveLength(1);
+  });
+});
+
+const line = (on: boolean, below = 5) => f.handle.db.update(profile).set({ autoDismissOn: on, autoDismissBelow: below }).run();
+
+describe('auto-dismiss on score done', () => {
+
+  it('dismissal writes done/Abandoned with the note in the timeline', () => {
+    line(true, 5);
+    const id = mk();
+    f.scoreDone(id, 3);
+    const d = f.svc.detail(id);
+    expect(d.status).toBe('done');
+    expect(d.outcome).toBe('Abandoned');
+    expect(d.timeline.at(-1)?.note).toBe(autoDismissNote(3, 5));
+  });
+
+  it('off: nothing dismissed', () => {
+    line(false, 5);
+    const id = mk();
+    f.scoreDone(id, 3);
+    expect(status(id).status).toBe('ingested');
+  });
+
+  it('applied job re-scored low stays applied', () => {
+    line(true, 5);
+    const id = mk();
+    f.svc.setStatus(id, 'applied', 'user');
+    f.scoreDone(id, 1);
+    expect(status(id).status).toBe('applied');
+    expect(events(id)).toHaveLength(1);
+  });
+
+  it('archived job stays', () => {
+    line(true, 5);
+    const id = mk();
+    f.svc.patch(id, { archived: true });
+    f.scoreDone(id, 1);
+    expect(status(id).status).toBe('ingested');
+  });
+
+  it('score equal to the line stays; one under it goes (2-job fixture)', () => {
+    line(true, 5);
+    const a = mk('https://a.com/j/1');
+    const b = mk('https://b.com/j/1');
+    f.scoreDone(a, 5);
+    f.scoreDone(b, 4.9);
+    expect(status(a).status).toBe('ingested');
+    expect(status(b).status).toBe('done');
+  });
+
+  it('output-less run never dismisses on an older score', () => {
+    line(true, 5);
+    const id = mk();
+    seedRun(f, { jobId: id, kind: 'score', state: 'done', output: { score: 2, rationale: 'r', strengths: [], gaps: [], dealbreakersHit: [] } });
+    seedRun(f, { jobId: id, kind: 'score', state: 'done', output: null });
+    f.scoreDone(id, null);
+    expect(status(id).status).toBe('ingested');
+  });
+});
+
+describe('sweep: dismissBelowLine', () => {
+  const scored = (url: string, score: number) => {
+    const id = mk(url);
+    seedRun(f, { jobId: id, kind: 'score', state: 'done', output: { score, rationale: 'r', strengths: [], gaps: [], dealbreakersHit: [] } });
+    return id;
+  };
+
+  it('sweep moves every Inbox job below the line', () => {
+    line(true, 5);
+    const [a, b, c] = [scored('https://a.com/j/1', 2), scored('https://b.com/j/1', 4), scored('https://c.com/j/1', 6)];
+    f.svc.markIngested(b);
+    expect(f.svc.dismissBelowLine(5)).toEqual({ moved: 2 });
+    expect([status(a), status(b), status(c)].map((j) => [j.status, j.outcome])).toEqual([['done', 'Abandoned'], ['done', 'Abandoned'], ['initialized', null]]);
+    expect(f.svc.detail(a).timeline.at(-1)?.note).toBe(autoDismissNote(2, 5));
+    expect(f.svc.detail(b).timeline.at(-1)?.note).toBe(autoDismissNote(4, 5));
+  });
+
+  it('sweep skips applied and archived', () => {
+    line(true, 5);
+    const [a, b] = [scored('https://a.com/j/1', 1), scored('https://b.com/j/1', 1)];
+    f.svc.setStatus(a, 'applied', 'user');
+    f.svc.patch(b, { archived: true });
+    expect(f.svc.dismissBelowLine(5)).toEqual({ moved: 0 });
+    expect(status(a).status).toBe('applied');
+    expect(status(b).status).toBe('initialized');
+  });
+
+  it('sweep skips a job being re-scored', () => {
+    line(true, 5);
+    const [a, b] = [scored('https://a.com/j/1', 1), scored('https://b.com/j/1', 1)];
+    seedRun(f, { jobId: a, kind: 'score', state: 'queued' });
+    expect(f.svc.dismissBelowLine(5)).toEqual({ moved: 1 });
+    expect(status(a).status).toBe('initialized');
+    expect(status(b).status).toBe('done');
+  });
+
+  it('off: 400', () => {
+    line(false, 5);
+    const a = scored('https://a.com/j/1', 1);
+    expect(() => f.svc.dismissBelowLine(5)).toThrow(new BadRequestException('Auto-dismiss is off'));
+    expect(status(a).status).toBe('initialized');
+  });
+
+  it('stale line: 409, nothing moved', () => {
+    line(true, 5);
+    const a = scored('https://a.com/j/1', 1);
+    expect(() => f.svc.dismissBelowLine(6)).toThrow(new ConflictException('the line changed'));
+    expect(status(a).status).toBe('initialized');
+    expect(events(a)).toHaveLength(0);
+  });
+
+  it('a failure mid-sweep moves nothing', () => {
+    line(true, 5);
+    const [a, b] = [scored('https://a.com/j/1', 1), scored('https://b.com/j/1', 1)];
+    const real = f.svc.setStatus.bind(f.svc);
+    let n = 0;
+    vi.spyOn(f.svc, 'setStatus').mockImplementation((...args) => {
+      if (++n === 2) throw new Error('disk full');
+      real(...args);
+    });
+    expect(() => f.svc.dismissBelowLine(5)).toThrow('disk full');
+    expect(n).toBe(2);
+    expect([status(a).status, status(b).status]).toEqual(['initialized', 'initialized']);
+    expect([...events(a), ...events(b)]).toHaveLength(0);
   });
 });
 

@@ -783,6 +783,23 @@ describe('JobsService integration', () => {
   });
 });
 
+describe('score-done hook', () => {
+  it('score-done hook receives this run\'s score, null for an output-less run', async () => {
+    const f = fakes();
+    const s = system(f);
+    const got: [number, number | null][] = [];
+    s.pipe.onScoreDone((id, score) => void got.push([id, score]));
+    const [A] = mkJobs(s.svc, 1);
+    s.start();
+    await flush();
+    expect(got).toEqual([[A, 7]]);
+    f.handlers.score = async () => ({ output: null });
+    s.svc.run(A, 'score');
+    await flush();
+    expect(got).toEqual([[A, 7], [A, null]]);
+  });
+});
+
 describe('fix round 1', () => {
   it('a throwing onScoreDone hook routes the run through fail: retried, then failed; other jobs proceed', async () => {
     let A = 0;

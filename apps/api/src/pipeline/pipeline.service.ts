@@ -1,5 +1,5 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
-import { copy, ErrorKind, errorMessage, type RunKind } from '@jh/shared';
+import { copy, ErrorKind, errorMessage, type RunKind, type ScoreOutput } from '@jh/shared';
 import { and, desc, eq, gte, inArray, isNull, lt } from 'drizzle-orm';
 import type { DbHandle } from '../db/db';
 import { jobs, profile, rounds, runs } from '../db/schema';
@@ -48,7 +48,7 @@ export class PipelineService implements Enqueuer {
   private inFlightAi = 0;
   private headlessBusy = false;
   private readonly controllers = new Map<number, AbortController>();
-  private scoreDone: ((jobId: number) => void)[] = [];
+  private scoreDone: ((jobId: number, score: number | null) => void)[] = [];
   private timer?: NodeJS.Timeout;
   /** I16 probe: after start/resume one claim ('waiting') goes alone until it settles (its controller marks it). */
   private probe: 'waiting' | AbortController | null = null;
@@ -66,7 +66,7 @@ export class PipelineService implements Enqueuer {
   }
 
   /** Runs inside the score completion transaction. */
-  onScoreDone(fn: (jobId: number) => void): void {
+  onScoreDone(fn: (jobId: number, score: number | null) => void): void {
     this.scoreDone.push(fn);
   }
 
@@ -295,7 +295,10 @@ export class PipelineService implements Enqueuer {
       if (changes === 0) return false; // superseded: discard (I14)
       const next = NEXT[run.kind as RunKind];
       if (next) this.enqueue(run.jobId, next);
-      if (run.kind === 'score') for (const fn of this.scoreDone) fn(run.jobId);
+      if (run.kind === 'score') {
+        const score = (res.output as ScoreOutput | null)?.score ?? null; // this run's own score: null for an output-less run
+        for (const fn of this.scoreDone) fn(run.jobId, score);
+      }
       return res.output !== null;
     });
   }
