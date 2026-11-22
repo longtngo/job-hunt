@@ -11,9 +11,9 @@ const j = (progress?: object) => ({ id: 1, status: 'initialized', ...(progress &
 
 describe('hasPending', () => {
   it('true for progress or aiPaused; false otherwise', () => {
-    expect(hasPending({ jobs: [j({ step: 1, label: 'x' }) as never], linkedinPaused: false, noProfile: false })).toBe(true);
-    expect(hasPending({ jobs: [j() as never], aiPaused: { kind: 'ai_auth', message: '' }, linkedinPaused: false, noProfile: false })).toBe(true);
-    expect(hasPending({ jobs: [j() as never], linkedinPaused: false, noProfile: false })).toBe(false);
+    expect(hasPending({ jobs: [j({ step: 1, label: 'x' }) as never], noProfile: false })).toBe(true);
+    expect(hasPending({ jobs: [j() as never], aiPaused: { kind: 'ai_auth', message: '' }, noProfile: false })).toBe(true);
+    expect(hasPending({ jobs: [j() as never], noProfile: false })).toBe(false);
     expect(hasPending(undefined)).toBe(false);
   });
 });
@@ -21,7 +21,7 @@ describe('hasPending', () => {
 describe('hooks', () => {
   it('useJobs polls every 2s while pending, then slows down', async () => {
     let n = 0;
-    server.use(http.get('*/api/jobs', () => HttpResponse.json({ jobs: [j(++n < 3 ? { step: 1, label: 'x' } : undefined)], linkedinPaused: false, noProfile: false })));
+    server.use(http.get('*/api/jobs', () => HttpResponse.json({ jobs: [j(++n < 3 ? { step: 1, label: 'x' } : undefined)], noProfile: false })));
     const qc = new QueryClient();
     renderHook(() => useJobs(), { wrapper: wrap(qc) });
     await waitFor(() => expect(n).toBe(3), { timeout: 6000 });
@@ -31,7 +31,7 @@ describe('hooks', () => {
 
   it('useJobs polls every 2s while pending and every 30s when idle', async () => {
     let pending = true;
-    server.use(http.get('*/api/jobs', () => HttpResponse.json({ jobs: [j(pending ? { step: 1, label: 'x' } : undefined)], linkedinPaused: false, noProfile: false })));
+    server.use(http.get('*/api/jobs', () => HttpResponse.json({ jobs: [j(pending ? { step: 1, label: 'x' } : undefined)], noProfile: false })));
     const qc = new QueryClient();
     renderHook(() => useJobs(), { wrapper: wrap(qc) });
     const interval = () => {
@@ -48,7 +48,7 @@ describe('hooks', () => {
 
   it('useJobs refetches when the window or the tab regains focus', async () => {
     let n = 0;
-    server.use(http.get('*/api/jobs', () => { n++; return HttpResponse.json({ jobs: [], linkedinPaused: false, noProfile: false }); }));
+    server.use(http.get('*/api/jobs', () => { n++; return HttpResponse.json({ jobs: [], noProfile: false }); }));
     renderHook(() => useJobs(), { wrapper: wrap(testQueryClient()) });
     await waitFor(() => expect(n).toBe(1));
     act(() => { window.dispatchEvent(new Event('focus')); });
@@ -69,7 +69,7 @@ describe('hooks', () => {
   it('mutation invalidates jobs and job queries', async () => {
     let list = 0, one = 0;
     server.use(
-      http.get('*/api/jobs', () => HttpResponse.json({ jobs: [j()], linkedinPaused: false, n: ++list })),
+      http.get('*/api/jobs', () => HttpResponse.json({ jobs: [j()], n: ++list })),
       http.get('*/api/jobs/1', () => HttpResponse.json({ ...j(), n: ++one })),
       http.patch('*/api/jobs/1/status', async ({ request }) => HttpResponse.json(await request.json())),
     );

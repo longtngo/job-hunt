@@ -36,7 +36,7 @@ export async function makeFixture(): Promise<Fixture> {
     cancelJob: (jobId) => void cancelled.push(jobId),
     resumeJob: (jobId) => void resumed.push(jobId),
     onScoreDone: (fn) => void hooks.push(fn),
-    state: () => ({ linkedinPaused: false }),
+    state: () => ({}),
     waiting: () => undefined,
   };
   const clock = { t: 1_700_000_000_000 };

@@ -23,7 +23,7 @@ const setup = (result: CreateJobsResult = mixed) => {
     const b = (await request.json()) as { urls: string[]; dryRun?: boolean };
     posts.push(b);
     return HttpResponse.json(b.dryRun ? result : { ...empty, created: b.urls.map((url, id) => ({ url, id })) });
-  }), http.get('*/api/jobs', () => HttpResponse.json({ jobs: [], linkedinPaused: false })));
+  }), http.get('*/api/jobs', () => HttpResponse.json({ jobs: [] })));
   const props = { onClose: vi.fn(), onOpen: vi.fn(), onAdded: vi.fn() };
   renderWithClient(<AddJobsDialog {...props} />);
   return { posts, ...props };

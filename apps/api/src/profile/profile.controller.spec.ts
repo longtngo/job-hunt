@@ -1,23 +1,21 @@
-import type { INestApplication } from '@nestjs/common';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import { configureApp } from '../app/configure';
 import { Test } from '@nestjs/testing';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DB } from '../db/tokens';
 import { openDb, type DbHandle } from '../db/db';
-import { LinkedinLane } from '../reader/linkedin-lane';
-import { PAGE_READER } from '../pipeline/pipeline.module';
 import { PipelineService } from '../pipeline/pipeline.service';
-import { FakeReader } from '../reader/page-reader';
 import { ProfileController } from './profile.controller';
 import { PROFILE_HOME, ProfileService } from './profile.service';
 
 let home: string;
 let handle: DbHandle;
-let app: INestApplication;
+let app: NestExpressApplication;
 let base: string;
-const pipe = { resumeAi: vi.fn(), resumeLinkedin: vi.fn(), pauseLinkedin: vi.fn(), enqueue: vi.fn() };
+const pipe = { resumeAi: vi.fn(), enqueue: vi.fn() };
 beforeEach(async () => {
   home = mkdtempSync(join(tmpdir(), 'jh-profc-'));
   handle = await openDb(home);
@@ -27,13 +25,11 @@ beforeEach(async () => {
       ProfileService,
       { provide: DB, useValue: handle },
       { provide: PipelineService, useValue: pipe },
-      { provide: LinkedinLane, useValue: new LinkedinLane(() => 0) },
-      { provide: PAGE_READER, useValue: new FakeReader() },
       { provide: PROFILE_HOME, useValue: home },
     ],
   }).compile();
-  app = mod.createNestApplication();
-  app.setGlobalPrefix('api');
+  app = mod.createNestApplication<NestExpressApplication>();
+  configureApp(app);
   await app.listen(0, '127.0.0.1');
   base = `${await app.getUrl()}/api`;
 });
@@ -49,10 +45,10 @@ const json = async (method: string, path: string, body?: unknown) => {
   const t = await r.text();
   return { status: r.status, body: t ? JSON.parse(t) : undefined };
 };
-const upload = async (name: string, bytes: Buffer, field = 'file') => {
+const upload = async (name: string, bytes: Buffer, field = 'file', path = 'profile/resume') => {
   const f = new FormData();
   f.append(field, new Blob([new Uint8Array(bytes)]), name);
-  const r = await fetch(`${base}/profile/resume`, { method: 'POST', body: f });
+  const r = await fetch(`${base}/${path}`, { method: 'POST', body: f });
   const t = await r.text();
   return { status: r.status, body: t ? JSON.parse(t) : undefined };
 };
@@ -94,15 +90,41 @@ describe('routes', () => {
     expect(readdirSync(join(home, 'resume'))).toEqual(['cv.pdf']);
   });
 
-  it('POST /profile/linkedin/import -> {state:done}', async () => {
-    const r = await json('POST', '/profile/linkedin/import');
-    expect(r.body).toEqual({ state: 'done' });
-    expect(pipe.resumeLinkedin).toHaveBeenCalled();
+  it('POST /profile/linkedin: a LinkedIn Save-to-PDF becomes the LinkedIn text (file not kept); txt -> 400', async () => {
+    const ok = await upload('Profile.pdf', PDF, 'file', 'profile/linkedin');
+    expect(ok.status).toBe(201);
+    expect(ok.body).toMatchObject({ version: 2, resumeFile: null });
+    expect(ok.body.linkedinChars).toBeGreaterThan(0);
+    expect(typeof ok.body.linkedinImportedAt).toBe('number');
+    expect((await json('GET', '/profile/linkedin-text')).body.text).toContain('Engineer');
+    expect(existsSync(join(home, 'resume'))).toBe(false);
+    expect(await upload('p.txt', Buffer.from('hello'), 'file', 'profile/linkedin')).toMatchObject({ status: 400, body: { message: 'Upload a PDF or Word file.' } });
+    expect((await upload('p.pdf', PDF, 'other', 'profile/linkedin')).status).toBe(400);
   });
 
-  it('GET /profile/linkedin-text -> {text:null} before an import, the imported text after', async () => {
+  it('PUT /profile linkedinText: pasted text is stored and trimmed; blank or null removes it; non-string -> 400', async () => {
+    const put = await json('PUT', '/profile', { linkedinText: '  Staff engineer at Acme  ' });
+    expect(put.body).toMatchObject({ linkedinChars: 22, version: 2 });
+    expect(typeof put.body.linkedinImportedAt).toBe('number');
+    expect((await json('GET', '/profile/linkedin-text')).body).toEqual({ text: 'Staff engineer at Acme' });
+    expect((await json('PUT', '/profile', { linkedinText: '   ' })).body).toMatchObject({ linkedinChars: 0, linkedinImportedAt: null, version: 3 });
+    await json('PUT', '/profile', { linkedinText: 'x' });
+    expect((await json('PUT', '/profile', { linkedinText: null })).body).toMatchObject({ linkedinChars: 0, linkedinImportedAt: null });
+    expect((await json('PUT', '/profile', { linkedinText: 5 })).status).toBe(400);
+  });
+
+  it('LinkedIn text up to 50,000 characters saves even as 3-byte characters (over the 100 KB default body); 50,001 -> 400 with the limit', async () => {
+    expect((await json('PUT', '/profile', { linkedinText: '€'.repeat(50_000) })).body).toMatchObject({ linkedinChars: 50_000 });
+    expect(await json('PUT', '/profile', { linkedinText: 'a'.repeat(50_001) })).toMatchObject({ status: 400, body: { message: 'linkedinText: LinkedIn text can be at most 50,000 characters.' } });
+  });
+
+  it('POST /profile/linkedin/import is gone (404): the browser import no longer exists', async () => {
+    expect((await json('POST', '/profile/linkedin/import')).status).toBe(404);
+  });
+
+  it('GET /profile/linkedin-text -> {text:null} before any text, the saved text after', async () => {
     expect((await json('GET', '/profile/linkedin-text')).body).toEqual({ text: null });
-    await json('POST', '/profile/linkedin/import');
+    await json('PUT', '/profile', { linkedinText: 'Ada Lovelace profile text' });
     const r = await json('GET', '/profile/linkedin-text');
     expect(r.status).toBe(200);
     expect(typeof r.body.text).toBe('string');

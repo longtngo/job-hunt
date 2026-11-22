@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { AutoDismiss, belowLine, copy, DEFAULT_WORK_MODE, type Preferences, type ProfileData } from '@jh/shared';
+import { AutoDismiss, belowLine, copy, DEFAULT_WORK_MODE, LINKEDIN_MAX, type Preferences, type ProfileData } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
 import { ApiError } from '@/api/client';
-import { useAutoDismissNow, useImportLinkedin, useJobs, useLinkedinText, usePutProfile, useProfile, useRescoreStale, useUploadResume } from '@/api/hooks';
+import { useAutoDismissNow, useJobs, useLinkedinText, usePutProfile, useProfile, useRescoreStale, useUploadLinkedin, useUploadResume } from '@/api/hooks';
 import { doneHideDays } from '@/features/board/doneFilter';
 import { plural } from '@/lib/format';
 
@@ -28,22 +28,48 @@ const Field = ({ label, children }: { label: string; children: (id: string) => R
 );
 
 function Linkedin({ p }: { p: ProfileData }) {
-  const imp = useImportLinkedin();
-  const done = imp.data?.state === 'done';
+  const up = useUploadLinkedin();
+  const put = usePutProfile();
+  const file = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState<string | null>(null); // null: the paste box is closed
   const txt = useLinkedinText(open);
+  const has = p.linkedinChars > 0;
+  const busy = up.isPending || put.isPending;
+  const err = up.isError ? up.error : put.isError ? put.error : null;
+  // Each action starts clean: an earlier upload or save error must not outlive a later success or a Cancel.
+  const clear = () => { up.reset(); put.reset(); };
+  const upload = (f: File) => { clear(); up.mutate(f); };
+  const save = (linkedinText: string | null, done: () => void) => { clear(); put.mutate({ linkedinText }, { onSuccess: done }); };
+  const remove = () => { if (window.confirm('Remove your LinkedIn profile text? Fit scores will use your resume and preferences only.')) save(null, () => setOpen(false)); };
+  const tooLong = (draft?.length ?? 0) > LINKEDIN_MAX;
   return (
-    <Box title="LinkedIn profile" hint={p.linkedinImportedAt ? `Read from your own logged-in browser. Imported ${date(p.linkedinImportedAt)} (${p.linkedinChars} characters).` : 'Not imported yet.'}>
+    <Box
+      title="LinkedIn profile"
+      hint={`Optional: your resume is enough. Adds detail for fit scoring. ${has && p.linkedinImportedAt ? `Added ${date(p.linkedinImportedAt)} (${p.linkedinChars} characters).` : 'Not added.'}`}
+    >
+      <p className="mb-3 text-sm text-muted-foreground">To get the PDF: on LinkedIn, open your profile, click More, then Save to PDF.</p>
       <div className="flex flex-wrap items-center gap-3">
-        <Button variant="outline" disabled={imp.isPending} onClick={() => imp.mutate(undefined)}>{imp.isPending ? 'Importing…' : `${p.linkedinChars > 0 ? 'Re-import' : 'Import'} from LinkedIn`}</Button>
-        {(p.linkedinChars > 0 || open) && <Button variant="ghost" aria-expanded={open} onClick={() => setOpen((o) => !o)}>{open ? 'Hide imported text' : 'View imported text'}</Button>}
-        {done && <span className="text-sm">Imported.</span>}
-        {imp.data?.state === 'login_needed' && <span className="text-sm">{imp.data.message}</span>}
-        {imp.isError && <span className="text-sm text-destructive">{errText(imp.error)}</span>}
+        <Button variant="outline" disabled={busy} onClick={() => file.current?.click()}>{up.isPending ? 'Uploading…' : has ? 'Replace PDF' : 'Upload PDF'}</Button>
+        <input ref={file} type="file" className="sr-only" tabIndex={-1} aria-label="LinkedIn PDF" accept=".pdf,.docx" onChange={(e) => { const f = e.target.files?.[0]; if (f) upload(f); e.target.value = ''; }} />
+        {draft === null && <Button variant="outline" disabled={busy} onClick={() => setDraft('')}>Paste text</Button>}
+        {has && <Button variant="ghost" aria-expanded={open} onClick={() => setOpen((o) => !o)}>{open ? 'Hide text' : 'View text'}</Button>}
+        {has && <Button variant="ghost" disabled={busy} onClick={remove}>Remove</Button>}
+        {err && <span className="text-sm text-destructive">{errText(err)}</span>}
       </div>
+      {draft !== null && (
+        <div className="mt-3 grid gap-2">
+          <Textarea aria-label="LinkedIn profile text" rows={8} value={draft} placeholder="Paste your LinkedIn profile here: About, Experience, Skills." onChange={(e) => setDraft(e.target.value)} />
+          <div className="flex gap-2">
+            <Button disabled={busy || !draft.trim() || tooLong} onClick={() => save(draft, () => setDraft(null))}>{put.isPending ? 'Saving…' : 'Save text'}</Button>
+            <Button variant="ghost" disabled={busy} onClick={() => { clear(); setDraft(null); }}>Cancel</Button>
+            {tooLong && <span className="self-center text-sm text-destructive">Too long: at most 50,000 characters.</span>}
+          </div>
+        </div>
+      )}
       {open && (
         <pre data-testid="linkedin-text" className="mt-3 max-h-64 overflow-auto whitespace-pre-wrap rounded-md border bg-muted p-3 text-sm">
-          {txt.isPending ? 'Loading…' : txt.isError ? errText(txt.error) : txt.data.text ?? 'Nothing imported yet.'}
+          {txt.isPending ? 'Loading…' : txt.isError ? errText(txt.error) : txt.data.text ?? 'Nothing added yet.'}
         </pre>
       )}
     </Box>

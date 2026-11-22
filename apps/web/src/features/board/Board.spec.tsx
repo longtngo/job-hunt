@@ -42,7 +42,7 @@ beforeEach(() => {
   patches = [];
   vi.mocked(toast.error).mockClear();
   server.use(
-    http.get('*/api/jobs', () => HttpResponse.json({ jobs: store, linkedinPaused: false })),
+    http.get('*/api/jobs', () => HttpResponse.json({ jobs: store })),
     http.patch('*/api/jobs/:id/status', async ({ params, request }) => {
       const body = (await request.json()) as Record<string, unknown>;
       patches.push({ id: String(params.id), body });
@@ -450,7 +450,7 @@ describe('Board', () => {
     const gate = new Promise<void>((r) => { release = r; });
     let gets = 0;
     server.use(
-      http.get('*/api/jobs', () => { gets += 1; return HttpResponse.json({ jobs: gets === 1 ? [job(1, { status: 'ingested' })] : store, linkedinPaused: false }); }),
+      http.get('*/api/jobs', () => { gets += 1; return HttpResponse.json({ jobs: gets === 1 ? [job(1, { status: 'ingested' })] : store }); }),
       http.patch('*/api/jobs/:id/status', async () => {
         await gate;
         store = [job(1, { status: 'applied' })];

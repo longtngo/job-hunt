@@ -17,8 +17,8 @@ type JobRow = typeof jobs.$inferSelect;
 export interface ProfileSnapshot { version: number; prefsJson: string; resumeText: string | null; linkedinText: string | null }
 export type Handler = (run: RunRow, ctx: { signal: AbortSignal; profile?: ProfileSnapshot }) => Promise<{ output: unknown; model?: string }>;
 export type Classify = (err: unknown) => ErrorKind;
-/** The LinkedIn lane as the queue sees it; its `paused` flag and holds are the one source of truth (I8). */
-type LinkedinGate = Pick<LinkedinLane, 'canStart' | 'waitMs' | 'hold' | 'paused' | 'busy'>;
+/** The LinkedIn lane as the queue sees it; its holds and gap are the one source of truth (I8). */
+type LinkedinGate = Pick<LinkedinLane, 'canStart' | 'waitMs' | 'hold' | 'busy'>;
 
 export const PIPELINE_HANDLERS = Symbol('PIPELINE_HANDLERS');
 export const PIPELINE_CLASSIFY = Symbol('PIPELINE_CLASSIFY');
@@ -37,7 +37,8 @@ export class Superseded extends Error {
 const SUPERSEDES: Record<RunKind, RunKind[]> = { read: ['screen', 'research', 'score'], screen: [], research: ['score'], score: [], round: [] };
 /** An obvious misfit from the screen goes to score instead (complete). */
 const NEXT: Partial<Record<RunKind, RunKind>> = { read: 'screen', screen: 'research', research: 'score' };
-const HARD_FAIL: ErrorKind[] = ['needs_login', 'removed', 'too_little_text', 'chrome_locked', 'site_blocked'];
+// linkedin_login fails just that post: the user may have no way to log in to the server's browser, so it never pauses the rest.
+const HARD_FAIL: ErrorKind[] = ['needs_login', 'linkedin_login', 'removed', 'too_little_text', 'chrome_locked', 'site_blocked'];
 /** Ruling R7: failures that show the AI call ran (it timed out, or failed some way we cannot name). Every other kind keeps probe mode. */
 const ENDS_PROBE: ErrorKind[] = ['ai_timeout', 'unknown'];
 const MAX_AI = 2;
@@ -186,16 +187,9 @@ export class PipelineService implements Enqueuer {
     this.probe = 'waiting';
     this.tick();
   }
-  pauseLinkedin(): void {
-    this.gate.paused = true;
-  }
-  resumeLinkedin(): void {
-    this.gate.paused = false;
-    this.tick();
-  }
 
-  state(): { aiPaused?: { kind: ErrorKind; message: string }; linkedinPaused: boolean; inFlightAi: number } {
-    return { ...(this.aiPaused && { aiPaused: this.aiPaused }), linkedinPaused: this.gate.paused, inFlightAi: this.inFlightAi };
+  state(): { aiPaused?: { kind: ErrorKind; message: string }; inFlightAi: number } {
+    return { ...(this.aiPaused && { aiPaused: this.aiPaused }), inFlightAi: this.inFlightAi };
   }
 
   /** Why a queued run is not being claimed, in the card's words (Ruling R2); undefined when nothing user-visible blocks it. */
@@ -203,7 +197,6 @@ export class PipelineService implements Enqueuer {
     if (run.state !== 'queued') return undefined;
     if (this.aiPaused) return copy.waiting.claudePaused;
     if (this.laneOf(run, this.roundOf(run)?.peopleJson ?? null) !== 'linkedin') return undefined;
-    if (this.gate.paused) return copy.waiting.linkedinLogin;
     const ms = this.gate.waitMs(Date.now());
     if (ms > 0) return copy.waiting.linkedinPacing(Math.ceil(ms / 60_000));
     return this.gate.busy ? copy.waiting.linkedinBusy : undefined;
@@ -240,7 +233,7 @@ export class PipelineService implements Enqueuer {
       const round = this.roundOf(r);
       if (kind === 'round' && !round) continue;
       const lane = this.laneOf(r, round?.peopleJson ?? null);
-      // canStart covers the lane's pause, every holder (another lane run, the import) and the pacing gap.
+      // canStart covers every holder (another lane run) and the pacing gap.
       if (lane === 'linkedin' && !this.gate.canStart(Date.now())) continue;
       // ponytail: every read holds the headless lane, pasted-text reads included (design: "read → its page lane free").
       if (lane === 'headless' && this.headlessBusy) continue;
@@ -388,10 +381,6 @@ export class PipelineService implements Enqueuer {
     const write = (set: Partial<RunRow>) => this.db.update(runs).set(set).where(this.current(run)).run().changes > 0;
     if (AI_PAUSE.includes(kind)) {
       if (write({ state: 'queued', attempts: run.attempts - 1 })) this.pauseAi(kind, message);
-      return false;
-    }
-    if (kind === 'linkedin_login') {
-      if (write({ state: 'queued', attempts: run.attempts - 1 })) this.pauseLinkedin();
       return false;
     }
     const written = HARD_FAIL.includes(kind) || run.attempts >= MAX_ATTEMPTS

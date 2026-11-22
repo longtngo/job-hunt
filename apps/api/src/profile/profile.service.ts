@@ -1,15 +1,12 @@
-import { BadGatewayException, ConflictException, Inject, Injectable } from '@nestjs/common';
-import { copy, Preferences, type AutoDismiss, type ProfileData } from '@jh/shared';
+import { BadRequestException, Inject, Injectable } from '@nestjs/common';
+import { LINKEDIN_MAX, Preferences, type AutoDismiss, type ProfileData } from '@jh/shared';
 import { eq, sql } from 'drizzle-orm';
 import { mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DbHandle } from '../db/db';
 import { profile } from '../db/schema';
 import { DB } from '../db/tokens';
-import { PAGE_READER } from '../pipeline/pipeline.module';
 import { PipelineService } from '../pipeline/pipeline.service';
-import { LinkedinLane } from '../reader/linkedin-lane';
-import { ReaderError, type PageReader } from '../reader/page-reader';
 import { profileIsEmpty } from './empty';
 import { readResume } from './extract';
 
@@ -28,8 +25,6 @@ export class ProfileService {
   constructor(
     @Inject(DB) private readonly handle: DbHandle,
     private readonly pipeline: PipelineService,
-    private readonly lane: LinkedinLane,
-    @Inject(PAGE_READER) private readonly reader: Pick<PageReader, 'readLinkedinProfile'>,
     @Inject(PROFILE_HOME) private readonly home: string,
   ) {}
 
@@ -88,9 +83,11 @@ export class ProfileService {
     });
   }
 
-  update(b: { preferences?: Preferences; resumeText?: string; autoDismiss?: AutoDismiss }) {
+  update(b: { preferences?: Preferences; resumeText?: string; linkedinText?: string | null; autoDismiss?: AutoDismiss }) {
+    // Pasted LinkedIn text; blank or null removes it.
+    const li = b.linkedinText === undefined ? undefined : b.linkedinText?.trim() || null;
     // Typed text replaces the uploaded file as the resume source, so the file name must not linger.
-    this.store({ ...(b.preferences && { prefsJson: canon(b.preferences) }), ...(b.resumeText !== undefined && { resumeText: b.resumeText, resumeFile: null }), ...(b.autoDismiss && { autoDismissOn: b.autoDismiss.enabled, autoDismissBelow: b.autoDismiss.below }) }); // autoDismiss columns stay out of store()'s `changed`: the line never bumps the profile version
+    this.store({ ...(b.preferences && { prefsJson: canon(b.preferences) }), ...(b.resumeText !== undefined && { resumeText: b.resumeText, resumeFile: null }), ...(li !== undefined && { linkedinText: li, linkedinImportedAt: li ? new Date() : null }), ...(b.autoDismiss && { autoDismissOn: b.autoDismiss.enabled, autoDismissBelow: b.autoDismiss.below }) }); // autoDismiss columns stay out of store()'s `changed`: the line never bumps the profile version
     return this.get();
   }
 
@@ -103,26 +100,12 @@ export class ProfileService {
     return this.get();
   }
 
-  async importLinkedin(): Promise<{ state: 'done' | 'login_needed'; message?: string }> {
-    if (this.lane.busy) {
-      const min = Math.max(1, Math.ceil(this.lane.waitMs(Date.now()) / 60_000));
-      throw new ConflictException(`LinkedIn is busy reading a page; try again in about ${min} min.`);
-    }
-    let r;
-    try {
-      // ponytail: not tied to the HTTP request; an abandoned import still finishes inside its 120 s bound.
-      r = await this.reader.readLinkedinProfile(new AbortController().signal);
-    } catch (e) {
-      if (e instanceof ReaderError) throw new BadGatewayException(e.message);
-      throw e;
-    }
-    if ('loginNeeded' in r) {
-      this.pipeline.pauseLinkedin();
-      return { state: 'login_needed', message: copy.linkedinLoginInWindow };
-    }
-    this.store({ linkedinText: r.text, linkedinImportedAt: new Date() });
-    this.pipeline.resumeLinkedin();
-    return { state: 'done' };
+  /** The text only: unlike a resume, the file is not kept. */
+  async uploadLinkedin(originalName: string, bytes: Buffer) {
+    const text = (await readResume(originalName, bytes)).text.trim(); // trimmed like a paste, so both share one limit
+    if (text.length > LINKEDIN_MAX) throw new BadRequestException('That file has more than 50,000 characters of text; is it your LinkedIn profile?');
+    this.store({ linkedinText: text, linkedinImportedAt: new Date() });
+    return this.get();
   }
 
   rescoreStale(): { queued: number } {

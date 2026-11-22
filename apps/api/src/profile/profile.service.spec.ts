@@ -11,13 +11,13 @@ import { JobsService, type RunRow } from '../jobs/jobs.service';
 import { defaultClassify } from '../jobs/test-helpers';
 import { PipelineService, type Handler } from '../pipeline/pipeline.service';
 import { LinkedinLane } from '../reader/linkedin-lane';
-import { FakeReader } from '../reader/page-reader';
 import { profileIsEmpty } from './empty';
 import { ProfileService } from './profile.service';
 
 const FIX = join(__dirname, '../test/fixtures');
 const JOB_PDF = readFileSync(join(FIX, 'job.pdf'));
 const DOCX = readFileSync(join(FIX, 'resume.docx'));
+const LONG_DOCX = readFileSync(join(FIX, 'long.docx')); // 50,001 characters of text
 const PREFS = { minSalary: '100k', workMode: 'remote-only' as const, locations: [], titles: '', companySize: '', preferredTech: ['ts'], dealbreakers: [], note: '' };
 const flush = async () => {
   for (let i = 0; i < 30; i++) await new Promise((r) => setImmediate(r));
@@ -36,7 +36,6 @@ let home: string;
 let handle: DbHandle;
 let pipe: PipelineService;
 let lane: LinkedinLane;
-let reader: FakeReader;
 let svc: ProfileService;
 let jobsSvc: JobsService;
 let held: { run: RunRow; release: () => void; profileVersion?: number }[];
@@ -70,11 +69,7 @@ beforeEach(async () => {
   pipe = new PipelineService(handle, { read: handler, screen: handler, research: handler, score: handler, round: handler }, defaultClassify, lane);
   jobsSvc = new JobsService(handle, pipe, () => Date.now());
   jobsSvc.onModuleInit();
-  reader = new FakeReader();
-  // the real reader's path: through the lane with the pause bypass
-  const through: FakeReader['readLinkedinProfile'] = (signal) =>
-    lane.withNavigation(async (markStart) => (markStart(), reader.readLinkedinProfile(signal)), signal, { bypassPause: true });
-  svc = new ProfileService(handle, pipe, lane, { readLinkedinProfile: through }, home);
+  svc = new ProfileService(handle, pipe, home);
   pipe.start();
 });
 afterEach(() => {
@@ -199,7 +194,7 @@ describe('GET', () => {
     expect(svc.get()).toEqual({ preferences: {}, resumeFile: null, resumeImportedAt: null, linkedinImportedAt: null, linkedinChars: 0, version: 1, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 5 } });
     svc.update({ preferences: PREFS });
     await svc.uploadResume('cv.pdf', JOB_PDF);
-    await svc.importLinkedin();
+    svc.update({ linkedinText: 'Ada Lovelace profile text' });
     const g = svc.get();
     expect(g).toMatchObject({ preferences: PREFS, resumeFile: 'cv.pdf', linkedinChars: row().linkedinText!.length });
     expect(g.linkedinChars).toBeGreaterThan(0);
@@ -215,6 +210,13 @@ describe('resume upload', () => {
     expect(row().version).toBe(2);
     await svc.uploadResume('cv.pdf', JOB_PDF);
     expect(row().version).toBe(2);
+  });
+
+  it('a LinkedIn file with more than 50,000 characters of text -> 400; the stored LinkedIn text is unchanged', async () => {
+    await svc.uploadLinkedin('Profile.pdf', JOB_PDF);
+    const before = row().linkedinText;
+    expect(await status(svc.uploadLinkedin('Profile.docx', LONG_DOCX))).toEqual({ code: 400, message: 'That file has more than 50,000 characters of text; is it your LinkedIn profile?' });
+    expect(row().linkedinText).toBe(before);
   });
 
   it('DOCX -> text via mammoth', async () => {
@@ -267,72 +269,14 @@ describe('resume upload', () => {
   });
 });
 
-describe('LinkedIn import', () => {
-  it('login -> login_needed, lane paused; then success -> done, unpaused, text stored, version bumped', async () => {
-    reader.profile = { loginNeeded: true };
-    expect(await svc.importLinkedin()).toEqual({ state: 'login_needed', message: 'Log in in the Chrome window, then click the LinkedIn import button again.' });
-    expect(pipe.state().linkedinPaused).toBe(true);
-    expect(row().linkedinImportedAt).toBeNull();
-    expect(row().version).toBe(1);
-    reader.profile = { text: 'Ada Lovelace profile text' };
-    expect(await svc.importLinkedin()).toEqual({ state: 'done' }); // navigated although paused (R8)
-    expect(pipe.state().linkedinPaused).toBe(false);
-    expect(row()).toMatchObject({ linkedinText: 'Ada Lovelace profile text', version: 2 });
-    expect(row().linkedinImportedAt).toBeInstanceOf(Date);
-  });
-
+describe('LinkedIn text', () => {
   it('identical text -> version unchanged but the timestamp moves', async () => {
-    reader.profile = { text: 'same text' };
-    await svc.importLinkedin();
+    svc.update({ linkedinText: 'same text' });
     const t1 = row().linkedinImportedAt!.getTime();
     await new Promise((r) => setTimeout(r, 5));
-    await svc.importLinkedin();
+    svc.update({ linkedinText: 'same text' });
     expect(row().version).toBe(2);
     expect(row().linkedinImportedAt!.getTime()).toBeGreaterThan(t1);
-  });
-
-  it('resumeLinkedin runs: a queued LinkedIn run proceeds after the import (pipeline unpaused)', async () => {
-    pipe.pauseLinkedin();
-    reader.profile = { text: 'x'.repeat(10) };
-    await svc.importLinkedin();
-    expect(lane.paused).toBe(false);
-  });
-
-  it('lane held -> 409 with minutes from the remaining gap (min 1); no navigation', async () => {
-    let n = 0;
-    const counting = new ProfileService(handle, pipe, lane, { readLinkedinProfile: async () => (n++, { text: 'x' }) }, home);
-    const release = lane.hold();
-    expect(await status(counting.importLinkedin())).toEqual({ code: 409, message: 'LinkedIn is busy reading a page; try again in about 1 min.' });
-    release();
-    const slow = new LinkedinLane(() => 0); // booted just now: 30-90 s gap left
-    const release2 = slow.hold();
-    const s2 = new ProfileService(handle, pipe, slow, { readLinkedinProfile: async () => (n++, { text: 'x' }) }, home);
-    const e = await status(s2.importLinkedin());
-    release2();
-    expect(e.code).toBe(409);
-    expect(e.message).toMatch(/^LinkedIn is busy reading a page; try again in about [1-9] min\.$/);
-    expect(n).toBe(0);
-  });
-
-  it('a reader failure (too little text) -> 502 with its message; state untouched, still paused if it was', async () => {
-    pipe.pauseLinkedin();
-    reader.readLinkedinProfile = async () => {
-      const { ReaderError } = await import('../reader/page-reader');
-      throw new ReaderError('too_little_text', { chars: 5 });
-    };
-    expect(await status(svc.importLinkedin())).toEqual({ code: 502, message: 'Page showed only 5 characters.' });
-    expect(lane.paused).toBe(true);
-    expect(row().linkedinText).toBeNull();
-  });
-
-  it('a second concurrent import is refused 409 while the first runs; the first completes', async () => {
-    let release!: () => void;
-    const gate = new Promise<void>((r) => (release = r));
-    const slow = new ProfileService(handle, pipe, lane, { readLinkedinProfile: (sig) => lane.withNavigation(async (m) => (m(), await gate, { text: 'slow text' }), sig, { bypassPause: true }) }, home);
-    const first = slow.importLinkedin();
-    expect((await status(slow.importLinkedin())).code).toBe(409);
-    release();
-    expect(await first).toEqual({ state: 'done' });
   });
 });
 

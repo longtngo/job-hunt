@@ -12,7 +12,7 @@ const base = { preferences: { minSalary: '$180k', workMode: 'remote-only', locat
 const serve = (p: object = {}) => server.use(http.get('*/api/profile', () => HttpResponse.json({ ...base, ...p })));
 const chips = () => screen.getAllByTestId('chip').map((c) => c.textContent);
 
-const serveJobs = (jobs: object[] = []) => server.use(http.get('*/api/jobs', () => HttpResponse.json({ jobs, linkedinPaused: false, noProfile: false })));
+const serveJobs = (jobs: object[] = []) => server.use(http.get('*/api/jobs', () => HttpResponse.json({ jobs, noProfile: false })));
 
 beforeEach(() => { localStorage.clear(); vi.mocked(toast.error).mockClear(); serveJobs(); });
 
@@ -21,7 +21,7 @@ describe('ProfilePage', () => {
     serve();
     renderWithClient(<ProfilePage />);
     expect(await screen.findByDisplayValue('$180k')).toBeTruthy();
-    expect(screen.getByText(/Imported Nov 1[78], 2026 \(2140 characters\)/)).toBeTruthy();
+    expect(screen.getByText(/Added Nov 1[78], 2026 \(2140 characters\)/)).toBeTruthy();
     expect(screen.getByText('cv.pdf')).toBeTruthy();
     expect(screen.getByDisplayValue('NYC, Remote')).toBeTruthy();
     expect((screen.getByLabelText('Work mode') as HTMLSelectElement).value).toBe('remote-only');
@@ -34,7 +34,7 @@ describe('ProfilePage', () => {
     renderWithClient(<ProfilePage />);
     expect(await screen.findByLabelText('Minimum base salary')).toBeTruthy();
     expect((screen.getByLabelText('Work mode') as HTMLSelectElement).value).toBe('remote-or-hybrid');
-    expect(screen.getByText('Not imported yet.')).toBeTruthy();
+    expect(screen.getByText(/Not added\./)).toBeTruthy();
   });
 
   it('stale banner re-scores', async () => {
@@ -114,25 +114,126 @@ describe('ProfilePage', () => {
     expect((await screen.findByLabelText('Resume file')).getAttribute('accept')).toBe('.pdf,.docx');
   });
 
-  it('LinkedIn login_needed shows the copy text', async () => {
-    serve();
-    server.use(http.post('*/api/profile/linkedin/import', () => HttpResponse.json({ state: 'login_needed', message: 'Log in in the Chrome window, then click the LinkedIn import button again.' })));
+  it('LinkedIn is optional: the card says the resume is enough and how to get the PDF; no browser import', async () => {
+    serve({ linkedinImportedAt: null, linkedinChars: 0 });
     renderWithClient(<ProfilePage />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Re-import from LinkedIn' }));
-    expect(await screen.findByText('Log in in the Chrome window, then click the LinkedIn import button again.')).toBeTruthy();
+    expect(await screen.findByText(/Optional: your resume is enough/)).toBeTruthy();
+    expect(screen.getByText(/More, then Save to PDF/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /from LinkedIn/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull();
   });
 
-  it('LinkedIn done and 409 busy show inline, with no toast', async () => {
-    serve();
-    server.use(http.post('*/api/profile/linkedin/import', () => HttpResponse.json({ message: 'LinkedIn is busy reading a page; try again in about 2 min.' }, { status: 409 })));
+  it('Upload PDF sends the file to profile/linkedin; an error shows inline with no toast', async () => {
+    serve({ linkedinImportedAt: null, linkedinChars: 0 });
     renderWithClient(<ProfilePage />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Re-import from LinkedIn' }));
-    expect(await screen.findByText(/LinkedIn is busy/)).toBeTruthy();
-    expect(screen.getAllByText(/LinkedIn is busy/)).toHaveLength(1);
-    server.use(http.post('*/api/profile/linkedin/import', () => HttpResponse.json({ state: 'done' })));
-    fireEvent.click(screen.getByRole('button', { name: 'Re-import from LinkedIn' }));
-    expect(await screen.findByText('Imported.')).toBeTruthy();
-    expect(screen.queryByText(/LinkedIn is busy/)).toBeNull();
+    const input = (await screen.findByLabelText('LinkedIn PDF')) as HTMLInputElement;
+    expect(input.getAttribute('accept')).toBe('.pdf,.docx');
+    // jsdom's FormData is not Node's, so msw cannot parse the multipart body: capture what fetch is given instead.
+    const real = globalThis.fetch;
+    let got: FormData | undefined;
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (u, init) => {
+      if (String(u).endsWith('/api/profile/linkedin')) { got = init?.body as FormData; return new Response(JSON.stringify({ message: 'Could not read that file.' }), { status: 400 }); }
+      return real(u, init);
+    });
+    fireEvent.change(input, { target: { files: [new File(['x'], 'Profile.pdf')] } });
+    expect(await screen.findByText('Could not read that file.')).toBeTruthy();
+    expect((got!.get('file') as File).name).toBe('Profile.pdf');
+    expect(toast.error).not.toHaveBeenCalled();
+    spy.mockRestore();
+  });
+
+  it('Paste text saves linkedinText; Cancel sends nothing; a blank paste cannot be saved', async () => {
+    serve({ linkedinImportedAt: null, linkedinChars: 0 });
+    const sent: unknown[] = [];
+    server.use(http.put('*/api/profile', async ({ request }) => { sent.push(await request.json()); return HttpResponse.json(base); }));
+    renderWithClient(<ProfilePage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Paste text' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByLabelText('LinkedIn profile text')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Paste text' }));
+    const box = screen.getByLabelText('LinkedIn profile text');
+    fireEvent.change(box, { target: { value: '   ' } });
+    expect((screen.getByRole('button', { name: 'Save text' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(box, { target: { value: 'Staff engineer at Acme' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save text' }));
+    await waitFor(() => expect(sent).toEqual([{ linkedinText: 'Staff engineer at Acme' }]));
+    await waitFor(() => expect(screen.queryByLabelText('LinkedIn profile text')).toBeNull());
+  });
+
+  it('a paste over 50,000 characters cannot be saved and says why', async () => {
+    serve({ linkedinImportedAt: null, linkedinChars: 0 });
+    renderWithClient(<ProfilePage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Paste text' }));
+    fireEvent.change(screen.getByLabelText('LinkedIn profile text'), { target: { value: 'a'.repeat(50_001) } });
+    expect((screen.getByRole('button', { name: 'Save text' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText('Too long: at most 50,000 characters.')).toBeTruthy();
+  });
+
+  it('an upload error clears when a paste then saves, and on Cancel', async () => {
+    serve({ linkedinImportedAt: null, linkedinChars: 0 });
+    server.use(http.put('*/api/profile', () => HttpResponse.json(base)));
+    renderWithClient(<ProfilePage />);
+    const input = (await screen.findByLabelText('LinkedIn PDF')) as HTMLInputElement;
+    const real = globalThis.fetch;
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (u, init) =>
+      String(u).endsWith('/api/profile/linkedin') ? new Response(JSON.stringify({ message: 'Could not read that file.' }), { status: 400 }) : real(u, init));
+    fireEvent.change(input, { target: { files: [new File(['x'], 'Profile.pdf')] } });
+    expect(await screen.findByText('Could not read that file.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Paste text' }));
+    fireEvent.change(screen.getByLabelText('LinkedIn profile text'), { target: { value: 'Staff engineer' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save text' }));
+    await waitFor(() => expect(screen.queryByText('Could not read that file.')).toBeNull());
+    fireEvent.change(input, { target: { files: [new File(['x'], 'Profile.pdf')] } });
+    expect(await screen.findByText('Could not read that file.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Paste text' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByText('Could not read that file.')).toBeNull();
+    spy.mockRestore();
+  });
+
+  it('a save error clears when an upload starts; Cancel is disabled while an upload runs (it must not drop it)', async () => {
+    serve();
+    server.use(http.put('*/api/profile', () => HttpResponse.json({ message: 'Could not save.' }, { status: 500 })));
+    renderWithClient(<ProfilePage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Paste text' }));
+    fireEvent.change(screen.getByLabelText('LinkedIn profile text'), { target: { value: 'Staff engineer' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save text' }));
+    expect(await screen.findByText('Could not save.')).toBeTruthy();
+    let release!: () => void;
+    const real = globalThis.fetch;
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (u, init) =>
+      String(u).endsWith('/api/profile/linkedin') ? new Promise<Response>((r) => (release = () => r(new Response(JSON.stringify(base))))) : real(u, init));
+    fireEvent.change(screen.getByLabelText('LinkedIn PDF'), { target: { files: [new File(['x'], 'Profile.pdf')] } });
+    await waitFor(() => expect(screen.queryByText('Could not save.')).toBeNull());
+    expect((screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(true);
+    release();
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(false));
+    spy.mockRestore();
+  });
+
+  it('Remove while the text is shown closes the text panel', async () => {
+    serve();
+    server.use(http.get('*/api/profile/linkedin-text', () => HttpResponse.json({ text: 'Senior engineer at Acme' })));
+    server.use(http.put('*/api/profile', () => { serve({ linkedinImportedAt: null, linkedinChars: 0 }); return HttpResponse.json(base); }));
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    renderWithClient(<ProfilePage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'View text' }));
+    expect(await screen.findByText('Senior engineer at Acme')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+    await waitFor(() => expect(screen.queryByTestId('linkedin-text')).toBeNull());
+    confirm.mockRestore();
+  });
+
+  it('Remove clears the LinkedIn text after a confirm', async () => {
+    serve();
+    const sent: unknown[] = [];
+    server.use(http.put('*/api/profile', async ({ request }) => { sent.push(await request.json()); return HttpResponse.json(base); }));
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    renderWithClient(<ProfilePage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+    await waitFor(() => expect(sent).toEqual([{ linkedinText: null }]));
+    confirm.mockRestore();
   });
 
   it('Replace uploads the file as multipart "file"', async () => {
@@ -165,28 +266,29 @@ describe('ProfilePage', () => {
     let hits = 0;
     server.use(http.get('*/api/profile/linkedin-text', () => { hits++; return HttpResponse.json({ text: 'Senior engineer at Acme' }); }));
     renderWithClient(<ProfilePage />);
-    const btn = await screen.findByRole('button', { name: 'View imported text' });
+    const btn = await screen.findByRole('button', { name: 'View text' });
     expect(hits).toBe(0); // not fetched until asked
     fireEvent.click(btn);
     const box = (await screen.findByText('Senior engineer at Acme')) as HTMLElement;
     expect(box.closest('[data-testid="linkedin-text"]')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Hide imported text' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Hide text' }));
     expect(screen.queryByText('Senior engineer at Acme')).toBeNull();
   });
 
-  it('an empty profile offers Import and Upload, and no imported text to view', async () => {
+  it('an empty profile offers Upload PDF, Paste text and Upload resume, and no LinkedIn text to view', async () => {
     serve({ preferences: {}, resumeFile: null, linkedinImportedAt: null, linkedinChars: 0 });
     renderWithClient(<ProfilePage />);
-    expect(await screen.findByRole('button', { name: 'Import from LinkedIn' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Upload PDF' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Paste text' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Upload resume' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'View imported text' })).toBeNull();
-    expect(screen.queryByRole('button', { name: /Re-import|Replace/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'View text' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Replace/ })).toBeNull();
   });
 
-  it('an imported profile offers Re-import and Replace', async () => {
+  it('an added LinkedIn profile offers Replace PDF, and the resume Replace', async () => {
     serve();
     renderWithClient(<ProfilePage />);
-    expect(await screen.findByRole('button', { name: 'Re-import from LinkedIn' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Replace PDF' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Replace' })).toBeTruthy();
   });
 
@@ -425,7 +527,7 @@ describe('Auto-dismiss card', () => {
   it('Dismiss N now POSTs { below } and shows the moved count', async () => {
     serve({ autoDismiss: { enabled: true, below: 6 } });
     let left = below;
-    server.use(http.get('*/api/jobs', () => HttpResponse.json({ jobs: left, linkedinPaused: false, noProfile: false })));
+    server.use(http.get('*/api/jobs', () => HttpResponse.json({ jobs: left, noProfile: false })));
     const posts: unknown[] = [];
     let release!: () => void;
     server.use(http.post('*/api/jobs/auto-dismiss', async ({ request }) => {

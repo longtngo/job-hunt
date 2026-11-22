@@ -24,8 +24,9 @@ const parsePeople = (json: string | null): People | null => {
     return null;
   }
 };
-/** Ruling R9: an interviewer page failing with one of these is skipped and named unavailable; any other failure fails the round. */
-const SKIP_PAGE: ReaderKind[] = ['removed', 'needs_login', 'too_little_text', 'site_blocked'];
+/** Ruling R9: an interviewer page failing with one of these is skipped and named unavailable; any other failure fails the round.
+ * linkedin_login too: a logged-out LinkedIn page should not sink the whole round. */
+const SKIP_PAGE: ReaderKind[] = ['removed', 'needs_login', 'linkedin_login', 'too_little_text', 'site_blocked'];
 const linkedinUrls = (people: People) => people.flatMap((p) => (p.linkedinUrl && isLinkedinUrl(p.linkedinUrl) ? [p.linkedinUrl] : []));
 
 /** True only for runs that will navigate LinkedIn: a URL read with no pasted text, or a round naming a LinkedIn interviewer. */
@@ -119,7 +120,9 @@ export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'rea
       pages.set(r.id, cache);
       // One at a time through the reader, so each LinkedIn page waits its own lane gap and abort check (I8).
       for (const url of linkedinUrls(people)) {
-        if (cache.has(url)) continue;
+        // A LinkedIn login wall is not remembered: the user may have logged in since, so a re-run tries that page again.
+        const hit = cache.get(url);
+        if (hit && !('unavailable' in hit && hit.unavailable === 'linkedin_login')) continue;
         try {
           cache.set(url, { text: (await reader.read(url, signal)).text });
         } catch (e) {

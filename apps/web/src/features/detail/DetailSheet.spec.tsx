@@ -593,6 +593,12 @@ describe('DetailSheet', () => {
       expect(visible).toHaveLength(1);
     });
 
+    it.each(['site_blocked', 'linkedin_login'] as const)('%s: no Retry the link, which would fail the same way', async (kind) => {
+      await open(failed({ error: { run: 'read', kind, message: copy.errorMessage(kind) } }));
+      expect(screen.getByLabelText('Paste the job post text')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Retry the link' })).toBeNull();
+    });
+
     it('a site that blocks automated reading offers the paste and PDF fallback with one clean message', async () => {
       const message = copy.errorMessage('site_blocked');
       let hit = false;
@@ -612,6 +618,7 @@ describe('DetailSheet', () => {
       ['removed', { status: 410 }],
       ['removed', {}],
       ['too_little_text', { chars: 12 }],
+      ['linkedin_login', {}],
     ] as const)('a %s read failure states the reason without repeating the paste or PDF advice', async (kind, ctx) => {
       await open(failed({ error: { run: 'read', kind, message: copy.errorMessage(kind, ctx) } }));
       const reason = screen.getByText(/Give the app the post another way/);

@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LinkedinLane } from './linkedin-lane';
-import { ReaderError } from './page-reader';
 
 const S = 1000;
 const T0 = 1_700_000_000_000;
@@ -81,17 +80,6 @@ describe('I8 LinkedIn lane', () => {
     expect(s.starts[1] - s.starts[0]).toBe(40 * S); // 30 s gap from the first goto + its own 10 s setup
   });
 
-  it('a pause landing during setup (before markStart) -> no goto, linkedin_login', async () => {
-    const l = lane(0, 0);
-    const s = navigate(l, 1, S, undefined, 10 * S);
-    await vi.advanceTimersByTimeAsync(35 * S); // in setup
-    l.paused = true;
-    await vi.advanceTimersByTimeAsync(10 * S);
-    await s.done;
-    expect(s.starts).toEqual([]);
-    expect((s.settled[0] as PromiseRejectedResult).reason).toMatchObject({ kind: 'linkedin_login' });
-  });
-
   it('an abort landing during setup -> markStart rejects with the abort reason, no goto', async () => {
     const l = lane(0);
     const ctl = new AbortController();
@@ -113,31 +101,6 @@ describe('I8 LinkedIn lane', () => {
     await first;
     await s.done;
     expect(s.starts).toEqual([T0 + 30 * S + 20 * S + 30 * S]);
-  });
-
-  it('paused -> 0 navigations; the call fails linkedin_login; canStart false even after the gap', async () => {
-    const l = lane(0);
-    l.paused = true;
-    const s = navigate(l, 2, S);
-    await vi.advanceTimersByTimeAsync(5 * 60 * S);
-    await s.done;
-    expect(s.starts).toEqual([]);
-    for (const r of s.settled) {
-      expect(r.status).toBe('rejected');
-      expect((r as PromiseRejectedResult).reason).toBeInstanceOf(ReaderError);
-      expect((r as PromiseRejectedResult).reason.kind).toBe('linkedin_login');
-    }
-    expect(l.canStart(T0 + 10 * 60 * S)).toBe(false);
-  });
-
-  it('pause landing during the gap wait -> that navigation does not happen', async () => {
-    const l = lane(0);
-    const s = navigate(l, 1, S);
-    await vi.advanceTimersByTimeAsync(10 * S);
-    l.paused = true;
-    await vi.advanceTimersByTimeAsync(60 * S);
-    await s.done;
-    expect(s.starts).toEqual([]);
   });
 
   it('abort during the gap wait rejects with the abort reason at once, no navigation', async () => {
@@ -176,7 +139,7 @@ describe('I8 LinkedIn lane', () => {
     expect(b.starts).toEqual([T0 + 30 * S]);
   });
 
-  it('a waiter aborted mid-gap (or refused by a pause) never entered fn: it does not restart the gap', async () => {
+  it('a waiter aborted mid-gap never entered fn: it does not restart the gap', async () => {
     const l = lane(0, 0, 0);
     const ctl = new AbortController();
     const a = navigate(l, 1, S, ctl.signal);
@@ -186,14 +149,6 @@ describe('I8 LinkedIn lane', () => {
     await vi.advanceTimersByTimeAsync(2 * 60 * S);
     await Promise.all([a.done, b.done]);
     expect(b.starts).toEqual([T0 + 30 * S]);
-    // a call refused by a pause mid-gap does not restart it either
-    const l2 = lane(0, 0, 0);
-    l2.paused = true;
-    const c = navigate(l2, 1, S);
-    await vi.advanceTimersByTimeAsync(40 * S);
-    await c.done;
-    l2.paused = false;
-    expect(l2.canStart(Date.now())).toBe(true);
   });
 
   it('a failing navigation releases the mutex and the hold', async () => {
@@ -230,39 +185,5 @@ describe('I8 LinkedIn lane', () => {
     await vi.advanceTimersByTimeAsync(60 * S);
     await s.done;
     expect(l.busy).toBe(false);
-  });
-  it('bypassPause: a paused lane still navigates (the import clears the pause) but takes the mutex and the gap', async () => {
-    const l = lane(0, 0);
-    l.paused = true;
-    const sig = new AbortController().signal;
-    const starts: number[] = [];
-    const nav = (opts?: { bypassPause: boolean }) =>
-      l.withNavigation(async (markStart) => (markStart(), starts.push(Date.now()), 'ok'), sig, opts);
-    const refused = nav().catch((e: unknown) => e);
-    const a = nav({ bypassPause: true });
-    const b = nav({ bypassPause: true });
-    await vi.advanceTimersByTimeAsync(5 * 60 * S);
-    expect(await refused).toMatchObject({ kind: 'linkedin_login' });
-    expect(await Promise.all([a, b])).toEqual(['ok', 'ok']);
-    // +1 ms: the fake timer's minimum tick for a 0 ms wait
-    expect(starts[0] - T0).toBeGreaterThanOrEqual(30 * S); // boot gap honoured
-    expect(starts[0] - T0).toBeLessThan(31 * S);
-    expect(starts[1] - starts[0]).toBeGreaterThanOrEqual(30 * S); // gap honoured between bypass navigations
-    expect(starts[1] - starts[0]).toBeLessThan(31 * S);
-    expect(l.paused).toBe(true); // the lane never unpauses itself
-  });
-  it('bypassPause: a pause landing mid-setup does not stop a bypass navigation', async () => {
-    const l = lane(0);
-    const s = { n: 0 };
-    const p = l.withNavigation(async (markStart) => {
-      await new Promise((r) => setTimeout(r, 5 * S));
-      markStart();
-      s.n++;
-    }, new AbortController().signal, { bypassPause: true });
-    await vi.advanceTimersByTimeAsync(31 * S);
-    l.paused = true;
-    await vi.advanceTimersByTimeAsync(10 * S);
-    await p;
-    expect(s.n).toBe(1);
   });
 });

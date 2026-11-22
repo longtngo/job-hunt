@@ -342,7 +342,7 @@ describe('round', () => {
     const pages: Record<string, string> = { [ANN]: 'ANN PAGE' };
     const inner: Pick<PageReader, 'read'> = {
       read: async (url) => {
-        if (!(url in pages)) throw new ReaderError('linkedin_login');
+        if (!(url in pages)) throw new Error('net::ERR_CONNECTION_RESET');
         return { text: pages[url] };
       },
     };
@@ -355,10 +355,10 @@ describe('round', () => {
     const j = addJob();
     const r1 = addRound(j.id, people);
     const r2 = addRound(j.id, people);
-    // run 1: Ann read, Bob's page needs a login -> the run fails before any AI call
-    await expect(h.round(addRun(j.id, 'round', { roundId: r1.id }), { signal: live() })).rejects.toMatchObject({ kind: 'linkedin_login' });
+    // run 1: Ann read, Bob's page fails to load -> the run fails before any AI call
+    await expect(h.round(addRun(j.id, 'round', { roundId: r1.id }), { signal: live() })).rejects.toThrow('ERR_CONNECTION_RESET');
     pages[BOB] = 'BOB PAGE';
-    // run 2 (re-queued after the pause): only Bob is read; the AI call then fails (paused)
+    // run 2 (the retry): only Bob is read; the AI call then fails
     await expect(h.round(addRun(j.id, 'round', { roundId: r1.id }), { signal: live() })).rejects.toThrow();
     failAi = false;
     // run 3: nothing re-read
@@ -395,6 +395,7 @@ describe('round', () => {
     ['needs_login', '?login'],
     ['too_little_text', '?tiny'],
     ['site_blocked', '?blocked'],
+    ['linkedin_login', '?linkedin-login'],
   ])('R9: 3-person round, person 2 page %s -> skipped, named unavailable to the AI; persons 1 and 3 read once', async (kind, q) => {
     const CY = 'https://www.linkedin.com/in/cy/';
     const BAD = `https://www.linkedin.com/in/bob/${q}`;
@@ -410,13 +411,13 @@ describe('round', () => {
     expect(text).toContain('ANN PAGE');
     expect(text).toContain('CY PAGE');
     expect(urls).toEqual([ANN, BAD, CY]);
-    // a re-run of the same round reopens nothing, the unavailable page included
+    // a re-run of the same round reopens nothing, the unavailable page included; except a LinkedIn login wall, which the
+    // user may have logged in to since (in the server's Chrome window), so it is tried again
     await h.round(addRun(j.id, 'round', { roundId: r.id }), { signal: live() });
-    expect(urls).toEqual([ANN, BAD, CY]);
+    expect(urls).toEqual(kind === 'linkedin_login' ? [ANN, BAD, CY, BAD] : [ANN, BAD, CY]);
   });
 
   it.each([
-    ['linkedin_login', new ReaderError('linkedin_login')],
     ['chrome_locked', new ReaderError('chrome_locked')],
     ['a plain error carrying a skip kind', Object.assign(new Error('x'), { kind: 'removed' })],
     ['a rate limit (HTTP 429, a plain error the queue retries)', new Error('HTTP 429 from www.linkedin.com')],

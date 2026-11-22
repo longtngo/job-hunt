@@ -20,7 +20,7 @@ beforeEach(async () => {
     providers: [
       JobsService,
       { provide: DB, useValue: f.handle },
-      { provide: ENQUEUER, useValue: { enqueue: (jobId: number, kind: string) => f.calls.push({ jobId, kind } as never), cancelJob: () => undefined, onScoreDone: () => undefined, state: () => ({ linkedinPaused: false }), waiting: () => undefined } },
+      { provide: ENQUEUER, useValue: { enqueue: (jobId: number, kind: string) => f.calls.push({ jobId, kind } as never), cancelJob: () => undefined, onScoreDone: () => undefined, state: () => ({}), waiting: () => undefined } },
       { provide: CLOCK, useValue: () => f.clock.t },
     ],
   }).compile();

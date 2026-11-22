@@ -105,8 +105,8 @@ describe('JobCard', () => {
     expect(screen.queryByRole('button', { name: 'Give PDF or text' })).toBeNull();
   });
 
-  it('a site_blocked card offers Give PDF or text but no Retry, which would fail the same way', () => {
-    view(job(1, { status: 'initialized', score: null, error: { run: 'read', kind: 'site_blocked', message: 'This site blocks automated reading.' } }));
+  it.each(['site_blocked', 'linkedin_login'] as const)('a %s card offers Give PDF or text but no Retry, which would fail the same way', (kind) => {
+    view(job(1, { status: 'initialized', score: null, error: { run: 'read', kind, message: 'x' } }));
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Give PDF or text' })).toBeTruthy();
   });

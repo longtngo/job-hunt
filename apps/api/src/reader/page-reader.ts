@@ -16,8 +16,6 @@ export class ReaderError extends Error {
 
 export interface PageReader {
   read(url: string, signal: AbortSignal): Promise<{ text: string }>;
-  /** The user's own LinkedIn profile text, through the lane even while it is paused; `loginNeeded` leaves the login page open. */
-  readLinkedinProfile(signal: AbortSignal): Promise<{ text: string } | { loginNeeded: true }>;
 }
 
 type HeadlessLauncher = (opts: Parameters<typeof chromium.launch>[0]) => Promise<Browser>;
@@ -27,7 +25,6 @@ const MIN_CHARS = 400;
 const IDLE_CAP_MS = 20_000;
 const LINKEDIN_BOUND_MS = 120_000; // launch + navigation, not the pacing wait
 const LINKEDIN_SETTLE_MS = 2_000;
-const LINKEDIN_PROFILE_URL = 'https://www.linkedin.com/in/me/';
 const LINKEDIN_AUTH = /\/(authwall|login|checkpoint)(\/|$)/;
 const SIGN_IN = /\/(log-?in|sign-?in|sign_in|sso|auth|oauth)(\/|$)/i;
 const LOCKED = /ProcessSingleton|profile is already in use/;
@@ -71,7 +68,6 @@ function lazy<T>(launch: (timeoutMs: number) => Promise<T>, onDeath: (t: T, rese
 export class PlaywrightReader implements PageReader {
   private readonly browser;
   private readonly context;
-  private loginPage: Pick<Page, 'close'> | undefined; // the login tab kept open by the last import
 
   constructor(
     private readonly opts: {
@@ -142,39 +138,6 @@ export class PlaywrightReader implements PageReader {
     }, signal);
   }
 
-  readLinkedinProfile(signal: AbortSignal) {
-    return this.opts.lane.withNavigation(
-      async (markStart): Promise<{ text: string } | { loginNeeded: true }> => {
-        const deadline = Date.now() + LINKEDIN_BOUND_MS;
-        const left = () => Math.max(1, deadline - Date.now());
-        const ctx = await this.context.get(left());
-        // One login tab at a time: the previous import's is stale once the user asks again.
-        await this.loginPage?.close().catch(() => undefined);
-        this.loginPage = undefined;
-        const page = await ctx.newPage();
-        let keepOpen = false; // the user logs in on this very page
-        try {
-          markStart();
-          const res = await page.goto(LINKEDIN_PROFILE_URL, { waitUntil: 'load', timeout: left() });
-          await page.waitForTimeout(LINKEDIN_SETTLE_MS);
-          const auth = LINKEDIN_AUTH.test(new URL(page.url()).pathname);
-          try {
-            return await extract(page, res?.status(), 'www.linkedin.com', 'linkedin_login', auth);
-          } catch (e) {
-            if (!(e instanceof ReaderError && e.kind === 'linkedin_login')) throw e;
-            keepOpen = true;
-            this.loginPage = page;
-            return { loginNeeded: true };
-          }
-        } finally {
-          if (!keepOpen) await page.close().catch(() => undefined);
-        }
-      },
-      signal,
-      { bypassPause: true },
-    );
-  }
-
   /** Shutdown: closes the headless browser and the LinkedIn window if they were ever launched. */
   async close(): Promise<void> {
     const b = this.browser.take();
@@ -183,7 +146,6 @@ export class PlaywrightReader implements PageReader {
   }
 }
 
-const FAKE_PROFILE = 'Ada Lovelace - Senior Software Engineer. '.repeat(12);
 const FAKE_POST = [
   'Acme Corp is hiring a Senior Software Engineer (Remote).',
   'You will design, build and run TypeScript services that help small businesses send invoices and get paid on time.',
@@ -195,15 +157,7 @@ const FAKE_POST = [
 /** JOB_HUNT_READER=fake and tests: fixture text by URL, else the stock post titled after the link (so two links are two roles);
  * `?login`, `?removed`, `?tiny` throw their kinds. */
 export class FakeReader implements PageReader {
-  /** What readLinkedinProfile returns; tests set it. */
-  profile: { text: string } | { loginNeeded: true } = { text: FAKE_PROFILE };
-
   constructor(private readonly pages: Record<string, string> = {}) {}
-
-  async readLinkedinProfile(signal: AbortSignal) {
-    signal.throwIfAborted();
-    return this.profile;
-  }
 
   async read(url: string, signal: AbortSignal): Promise<{ text: string }> {
     signal.throwIfAborted();
@@ -212,6 +166,7 @@ export class FakeReader implements PageReader {
     if (u.searchParams.has('removed')) throw new ReaderError('removed', { status: 404 });
     if (u.searchParams.has('tiny')) throw new ReaderError('too_little_text', { chars: 120 });
     if (u.searchParams.has('blocked')) throw new ReaderError('site_blocked', { status: 403 });
+    if (u.searchParams.has('linkedin-login')) throw new ReaderError('linkedin_login');
     return { text: this.pages[url] ?? `${FAKE_POST}\nTitle: Engineer, ${u.host}${u.pathname}` };
   }
 }

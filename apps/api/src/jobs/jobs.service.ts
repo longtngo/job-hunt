@@ -312,8 +312,8 @@ export class JobsService implements OnModuleInit {
     const p = this.profileRow();
     const noProfile = profileIsEmpty(p);
     const all = this.db.select().from(jobs).orderBy(desc(jobs.id)).all();
-    const { aiPaused, linkedinPaused } = this.enqueuer.state();
-    return { jobs: all.map((j) => this.view(j, p.version, noProfile).summary), ...(aiPaused && { aiPaused }), linkedinPaused, noProfile };
+    const { aiPaused } = this.enqueuer.state();
+    return { jobs: all.map((j) => this.view(j, p.version, noProfile).summary), ...(aiPaused && { aiPaused }), noProfile };
   }
 
   detail(id: number): JobDetail {

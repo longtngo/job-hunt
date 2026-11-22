@@ -10,7 +10,7 @@ export interface Enqueuer {
   resumeJob(jobId: number): void;
   /** `fn` runs inside the score completion transaction; `score` is this run's, null for an output-less run. */
   onScoreDone(fn: (jobId: number, score: number | null) => void): void;
-  state(): { aiPaused?: { kind: ErrorKind; message: string }; linkedinPaused: boolean };
+  state(): { aiPaused?: { kind: ErrorKind; message: string } };
   /** The card's waiting label for a queued run, if a pause or the LinkedIn gap holds it (Ruling R2). */
   waiting(run: RunRow): string | undefined;
 }

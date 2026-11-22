@@ -125,13 +125,12 @@ describe('Inbox', () => {
     view([
       job(1, { status: 'initialized', score: null, progress: { step: 3, label: 'Researching company' } }),
       job(2, { status: 'initialized', score: null, progress: { step: 4, label: 'Scoring', waiting: copy.waiting.linkedinPacing(4) } }),
-      job(3, { status: 'initialized', score: null, progress: { step: 1, label: 'Reading', waiting: copy.waiting.linkedinLogin } }),
       job(4, { status: 'initialized', score: null, progress: { step: 1, label: 'Reading', waiting: copy.waiting.claudePaused } }),
       job(6, { status: 'initialized', score: null, progress: { step: 1, label: 'Reading', waiting: copy.waiting.linkedinBusy } }),
     ]);
-    expect(screen.getByText('Being read and researched (5)')).toBeTruthy();
+    expect(screen.getByText('Being read and researched (4)')).toBeTruthy();
     expect(screen.getByText('Step 3 of 4: Researching company')).toBeTruthy();
-    for (const w of [copy.waiting.linkedinPacing(4), copy.waiting.linkedinLogin, copy.waiting.claudePaused, copy.waiting.linkedinBusy]) expect(screen.getByText(w)).toBeTruthy();
+    for (const w of [copy.waiting.linkedinPacing(4), copy.waiting.claudePaused, copy.waiting.linkedinBusy]) expect(screen.getByText(w)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'I applied' })).toBeNull();
   });
 

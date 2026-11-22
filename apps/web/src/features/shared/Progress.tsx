@@ -12,7 +12,7 @@ export function Progress({ job: j, onFix }: { job: JobSummary; onFix: (id: numbe
       <>
         <div className="mt-1.5 text-xs text-lo">{copy.runFailed(err.run, err.message)}</div>
         <div className="mt-1.5 flex flex-wrap gap-1.5">
-          {err.kind !== 'site_blocked' && <Button size="sm" variant="outline" disabled={run.isPending} onClick={(e) => { e.stopPropagation(); run.mutate({ id: j.id, kind: err.run }); }}>Retry</Button>}
+          {!['site_blocked', 'linkedin_login'].includes(err.kind) && <Button size="sm" variant="outline" disabled={run.isPending} onClick={(e) => { e.stopPropagation(); run.mutate({ id: j.id, kind: err.run }); }}>Retry</Button>}
           {err.run === 'read' && <Button size="sm" variant="outline" onClick={(e) => { e.stopPropagation(); onFix(j.id); }}>Give PDF or text</Button>}
         </div>
       </>

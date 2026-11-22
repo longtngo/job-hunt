@@ -11,12 +11,10 @@ const banner = {
   ai_billing: (message?: string) => `Claude billing problem: ${message ?? 'unknown'}. Fix it, then Resume.`,
   ai_config: (message?: string) => `Claude configuration problem: ${message ?? 'unknown'}. Fix it, then Resume.`,
   ai_cli_missing: () => 'Claude CLI not found. Install Claude Code, then Resume.',
-  linkedinPaused: 'LinkedIn needs you to log in: open Profile and run the LinkedIn import again.',
 };
 
 const waiting = {
   linkedinPacing: (min: number) => `Waiting for LinkedIn pacing (about ${min} min)`,
-  linkedinLogin: 'Waiting for LinkedIn login',
   linkedinBusy: 'Waiting for LinkedIn (another page is loading)',
   claudePaused: 'Waiting: Claude paused',
   /** A queued run nothing user-visible holds: it waits its turn behind the runs ahead of it. */
@@ -28,7 +26,7 @@ export function errorMessage(kind: ErrorKind, ctx: ErrorCtx = {}): string {
     case 'needs_login': return ctx.host ? `The page needs a login (${ctx.host}).` : 'The page needs a login.';
     case 'too_little_text': return `Page showed only ${ctx.chars ?? 0} characters.`;
     case 'removed': return ctx.status ? `This posting looks removed (HTTP ${ctx.status}).` : 'This link shows no job posting; it may be closed.';
-    case 'linkedin_login': return banner.linkedinPaused;
+    case 'linkedin_login': return 'This LinkedIn post needs a login.';
     case 'chrome_locked': return 'Close the job-hunt Chrome window, then Retry.';
     case 'site_blocked': return 'This site blocks automated reading.';
     case 'blocked': return `${cap(ctx.prerequisite ?? 'previous step')} ${ctx.notRun ? 'has not run yet; run it first.' : 'failed earlier; re-run it first.'}`;
@@ -64,5 +62,4 @@ export const copy = {
   notScored: 'Not scored yet.',
   unscoredJobs: (n: number) => `${n} ${n === 1 ? 'job has' : 'jobs have'} no score yet.`,
   staleScores: (n: number) => `You changed your profile since ${n} ${n === 1 ? 'score was' : 'scores were'} computed.`,
-  linkedinLoginInWindow: 'Log in in the Chrome window, then click the LinkedIn import button again.',
 };

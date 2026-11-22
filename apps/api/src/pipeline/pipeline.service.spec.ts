@@ -592,26 +592,16 @@ describe('LinkedIn gate', () => {
     expect(s.pipe.state().inFlightAi).toBe(0);
   };
 
-  it('linkedin_login -> queued, attempts unchanged, linkedinPaused; only lane runs wait; resume claims', async () => {
-    let fail = true;
-    const f = fakes((r) => (r.kind === 'read' && fail && r.jobId === 1 ? ((fail = false), err('linkedin_login')) : 'ok'));
+  it('linkedin_login fails only that read (Give PDF or text), and never pauses LinkedIn reading for other posts', async () => {
+    const f = fakes((r) => (r.kind === 'read' && r.jobId === 1 ? err('linkedin_login') : 'ok'));
     const lane = openLane();
     const s = system(f, { gate: lane });
     const [L1, L2] = li(s.svc, 2);
-    const [H] = mkJobs(s.svc, 1);
     s.start();
     await flush();
-    expect(s.pipe.state().linkedinPaused).toBe(true);
-    expect(lane.paused).toBe(true); // one source of truth: the lane's flag
-    expect(s.pipe.state().aiPaused).toBeUndefined();
-    expect(runsOf(L1, 'read')).toMatchObject([{ state: 'queued', attempts: 0 }]);
-    expect(runsOf(L2, 'read')).toMatchObject([{ state: 'queued', attempts: 0 }]);
-    expect(f.of(L2, 'read')).toHaveLength(0);
-    expect(statusOf(H)).toBe('ingested');
-    s.pipe.resumeLinkedin();
-    await flush();
-    expect(s.pipe.state().linkedinPaused).toBe(false);
-    for (const id of [L1, L2]) expect(statusOf(id)).toBe('ingested');
+    expect(runsOf(L1, 'read')).toMatchObject([{ state: 'failed', errorKind: 'linkedin_login' }]);
+    expect(f.of(L1, 'read')).toHaveLength(1); // a hard fail: no retry loop opening the login window again
+    expect(statusOf(L2)).toBe('ingested');
   });
 
   it('one lane run at a time: boot gap, an outside holder, and the pipeline\'s own hold all block the claim', async () => {
@@ -626,7 +616,7 @@ describe('LinkedIn gate', () => {
       await flush();
       expect(lanes()).toEqual([]); // boot gap not elapsed
       vi.setSystemTime(Date.now() + 31_000);
-      const importHold = lane.hold(); // e.g. the LinkedIn import
+      const importHold = lane.hold(); // an outside holder
       s.pipe.tick();
       await flush();
       expect(lanes()).toEqual([]);
@@ -1450,7 +1440,7 @@ describe('AI timeout message', () => {
   });
 });
 
-describe('R2 list() pause flags and waiting labels', () => {
+describe('R2 list() pause flag and waiting labels', () => {
   const li = (svc: JobsService) => svc.create(['https://www.linkedin.com/jobs/view/555/'], false).created[0].id;
   const summary = (s: ReturnType<typeof system>, id: number) => s.svc.list().jobs.find((j) => j.id === id);
 
@@ -1466,26 +1456,8 @@ describe('R2 list() pause flags and waiting labels', () => {
     await flush();
     const l = s.svc.list();
     expect(l.aiPaused).toEqual({ kind: 'ai_quota', message: 'limit hit' });
-    expect(l.linkedinPaused).toBe(false);
     expect(summary(s, B)?.progress).toEqual({ step: 1, label: 'Reading the post', waiting: copy.waiting.claudePaused });
     expect(summary(s, A)?.progress).toEqual({ step: 1, label: 'Reading the post' });
-  });
-
-  it('LinkedIn paused -> linkedinPaused reported; only lane runs say "Waiting for LinkedIn login"', async () => {
-    let H = 0;
-    const f = fakes((r) => (r.jobId === H ? 'hold' : 'ok'));
-    const s = system(f);
-    s.pipe.pauseLinkedin();
-    const L = li(s.svc);
-    [H] = mkJobs(s.svc, 1);
-    s.start();
-    await flush();
-    expect(s.svc.list().linkedinPaused).toBe(true);
-    expect(summary(s, L)?.progress?.waiting).toBe(copy.waiting.linkedinLogin);
-    expect(summary(s, H)?.progress).toEqual({ step: 1, label: 'Reading the post' });
-    const [Q] = mkJobs(s.svc, 1); // queued behind H's page lane: not a LinkedIn wait
-    await flush();
-    expect(summary(s, Q)?.progress).toEqual({ step: 1, label: 'Reading the post', waiting: copy.waiting.queued.read });
   });
 
   it('gap elapsed but another lane run holds the lane -> "Waiting for LinkedIn (another page is loading)"', async () => {

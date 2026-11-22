@@ -1,13 +1,14 @@
-import type { INestApplication } from '@nestjs/common';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { AppModule } from './app.module';
+import { configureApp } from './configure';
 
 let home: string;
-let app: INestApplication | undefined;
+let app: NestExpressApplication | undefined;
 const ENV = ['JOB_HUNT_HOME', 'JOB_HUNT_AI', 'JOB_HUNT_READER'];
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), 'jh-boot-'));
@@ -22,8 +23,8 @@ afterEach(async () => {
 
 it('the real AppModule boots (every module wired) and serves profile and jobs over HTTP', async () => {
   const mod = await Test.createTestingModule({ imports: [AppModule] }).compile();
-  app = mod.createNestApplication();
-  app.setGlobalPrefix('api');
+  app = mod.createNestApplication<NestExpressApplication>();
+  configureApp(app); // what main.ts runs
   await app.listen(0, '127.0.0.1');
   const base = `${await app.getUrl()}/api`;
   const profile = await fetch(`${base}/profile`);
@@ -31,13 +32,16 @@ it('the real AppModule boots (every module wired) and serves profile and jobs ov
   expect(await profile.json()).toMatchObject({ version: 1, staleCount: 0 });
   const jobs = await fetch(`${base}/jobs`);
   expect(jobs.status).toBe(200);
-  expect(await jobs.json()).toMatchObject({ jobs: [], linkedinPaused: false });
+  expect(await jobs.json()).toMatchObject({ jobs: [] });
+  // A 50,000-character LinkedIn paste of 3-byte characters is a ~150 KB body: over the 100 KB default, under the 1 MB limit.
+  const put = await fetch(`${base}/profile`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ linkedinText: '€'.repeat(50_000) }) });
+  expect(put.status).toBe(200);
 });
 
 it('JOB_HUNT_AI=fake drives both quick-check paths end to end: a "Misfit:" post skips research, "Research now" runs it', async () => {
   const mod = await Test.createTestingModule({ imports: [AppModule] }).compile();
-  app = mod.createNestApplication();
-  app.setGlobalPrefix('api');
+  app = mod.createNestApplication<NestExpressApplication>();
+  configureApp(app); // what main.ts runs
   await app.listen(0, '127.0.0.1');
   const base = `${await app.getUrl()}/api`;
   const send = (method: string, path: string, body: unknown) =>

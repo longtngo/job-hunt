@@ -1,15 +1,17 @@
 import { ConsoleLogger, Logger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app/app.module';
+import { configureApp } from './app/configure';
 import { readConfig } from './config';
 
 async function bootstrap() {
   const { port } = readConfig();
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule);
   const globalPrefix = 'api';
   app.useLogger(new ConsoleLogger({ json: true }));
   app.enableShutdownHooks();
-  app.setGlobalPrefix(globalPrefix);
+  configureApp(app);
   await app.listen(port, '127.0.0.1');
   // Set when Nx waits for this server to be ready
   if (process.env.NX_READY_SIGNAL_SOCKET) {

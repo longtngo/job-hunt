@@ -16,7 +16,7 @@ pnpm nx serve web   # http://localhost:4200
 
 ## First steps
 
-Open the Profile tab. Import LinkedIn (log in once in the dedicated Chrome window, profile at `~/.job-hunt/chrome-profile`), upload your resume, and set your preferences. Then add job links.
+Open the Profile tab, upload your resume, and set your preferences. Optionally add your LinkedIn profile (on LinkedIn: More, then Save to PDF; upload it, or paste the text). Then add job links.
 
 ## Environment
 

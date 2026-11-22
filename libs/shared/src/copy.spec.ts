@@ -48,12 +48,8 @@ describe('copy.errorMessage', () => {
     expect(b.ai_billing('card')).toBe('Claude billing problem: card. Fix it, then Resume.');
     expect(b.ai_config('bad')).toBe('Claude configuration problem: bad. Fix it, then Resume.');
     expect(b.ai_cli_missing()).toBe('Claude CLI not found. Install Claude Code, then Resume.');
-    expect(b.linkedinPaused).toBe('LinkedIn needs you to log in: open Profile and run the LinkedIn import again.');
-    expect(copy.errorMessage('linkedin_login')).toBe(b.linkedinPaused);
-    // The button reads "Import" until a first import succeeds, then "Re-import": neither login message may name one of them.
-    expect(b.linkedinPaused).not.toMatch(/Re-import/);
-    expect(copy.linkedinLoginInWindow).not.toMatch(/Re-import/);
-    expect(copy.waiting.linkedinLogin).toBe('Waiting for LinkedIn login');
+    // A LinkedIn post that needs a login fails on its own (no browser import to log in with): its card offers Give PDF or text.
+    expect(copy.errorMessage('linkedin_login')).toBe('This LinkedIn post needs a login.');
     expect(copy.waiting.linkedinBusy).toBe('Waiting for LinkedIn (another page is loading)');
     expect(copy.waiting.claudePaused).toBe('Waiting: Claude paused');
   });

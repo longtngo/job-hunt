@@ -436,7 +436,6 @@ describe('list and detail', () => {
     const j = f.svc.list().jobs[0];
     expect(j).toMatchObject({ score: 7, why: 'good fit', daysInStatus: 3, stale: true, archived: false });
     expect(j.progress).toEqual({ step: 3, label: 'Researching company' });
-    expect(f.svc.list()).toMatchObject({ linkedinPaused: false });
   });
 
   it('error comes from the newest failed run only when nothing newer is active', () => {

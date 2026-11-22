@@ -3,7 +3,7 @@ import { isSystemStatus, type JobSummary } from '@jh/shared';
 import { Tabs, TabsContent } from '@/components/ui/tabs';
 import { Toaster } from '@/components/ui/sonner';
 import { useJobs } from '@/api/hooks';
-import { AiPausedBanner, LinkedinBanner, NoMatchBanner, NoProfileBanner } from '@/features/shell/Banners';
+import { AiPausedBanner, NoMatchBanner, NoProfileBanner } from '@/features/shell/Banners';
 import { EmptyScreen, ErrorScreen, LoadingScreen } from '@/features/shell/StateScreens';
 import { AddJobsDialog } from '@/features/add-jobs/AddJobsDialog';
 import { ProfilePage } from '@/features/profile/ProfilePage';
@@ -37,7 +37,6 @@ export function App() {
   else body = (
     <>
       {data.aiPaused && <AiPausedBanner paused={data.aiPaused} />}
-      {data.linkedinPaused && <LinkedinBanner onProfile={toProfile} />}
       {data.noProfile && <NoProfileBanner onProfile={toProfile} />}
       {!live.length ? (tab !== 'profile' && <EmptyScreen onAdd={() => setAdding(true)} onProfile={toProfile} />) : (
         <>

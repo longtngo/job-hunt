@@ -17,13 +17,6 @@ export function AiPausedBanner({ paused }: { paused: { kind: ErrorKind; message:
   );
 }
 
-export const LinkedinBanner = ({ onProfile }: { onProfile: () => void }) => (
-  <Banner>
-    {copy.banner.linkedinPaused}
-    <Button size="sm" onClick={onProfile}>Go to Profile</Button>
-  </Banner>
-);
-
 export const NoProfileBanner = ({ onProfile }: { onProfile: () => void }) => (
   <Banner>
     {copy.fitNeedsProfile}

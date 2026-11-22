@@ -179,7 +179,6 @@ export interface CreateJobsResult {
 export interface JobsData {
   jobs: JobSummary[];
   aiPaused?: { kind: ErrorKind; message: string };
-  linkedinPaused: boolean;
   /** No resume, LinkedIn text or preferences yet, so jobs are not scored. */
   noProfile: boolean;
 }

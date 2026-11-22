@@ -27,11 +27,6 @@ const passLane = () => {
   };
   return l as typeof l & LinkedinLane;
 };
-/** A real lane booted at clock 0, so its first navigation needs no wait. */
-const bootedLongAgo = () => {
-  let first = true;
-  return new LinkedinLane(() => (first ? ((first = false), 0) : Date.now()));
-};
 
 // Real Chrome: a launch takes seconds under load, and the default 5 s test timeout expired on a plain read. The "promptly" bounds below stay the guards.
 describe('PlaywrightReader headless (real system Chrome, local fixture server)', { timeout: 30_000 }, () => {
@@ -267,11 +262,6 @@ describe('PlaywrightReader LinkedIn lane (fake persistent context)', () => {
     await mk(c, lane).read(JOB, live());
     await mk(c, lane).read('https://linkedin.com/in/ann', live());
     expect(lane.navs).toBe(2);
-    const real = bootedLongAgo();
-    real.paused = true;
-    expect(await fails(mk(c, real).read(JOB, live()))).toMatchObject({ kind: 'linkedin_login' });
-    expect(c.gotos).toHaveLength(2);
-    expect(c.launches).toHaveLength(2); // a paused lane never even launches Chrome
   });
 
   it.each([
@@ -332,97 +322,9 @@ describe('PlaywrightReader LinkedIn lane (fake persistent context)', () => {
     }
   });
 
-  it('I8: a pause landing during a slow Chrome launch -> no goto, linkedin_login; the page is still closed', async () => {
-    vi.useFakeTimers();
-    try {
-      const c = fakeChrome({ slowMs: 10_000 });
-      const lane = new LinkedinLane(() => Date.now(), () => 0);
-      const p = fails(mk(c, lane).read(JOB, live()));
-      await vi.advanceTimersByTimeAsync(35_000); // gap done at 30 s, launching until 40 s
-      expect(c.launches).toHaveLength(1);
-      lane.paused = true;
-      await vi.advanceTimersByTimeAsync(10_000);
-      expect(await p).toMatchObject({ kind: 'linkedin_login' });
-      expect(c.gotos).toEqual([]);
-      expect([c.opened, c.closed]).toEqual([1, 1]);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
   it('LinkedIn pages get the same removed / tiny checks', async () => {
     expect(await fails(mk(fakeChrome({ status: 404 })).read(JOB, live()))).toMatchObject({ kind: 'removed' });
     expect(await fails(mk(fakeChrome({ body: 'y'.repeat(50) })).read(JOB, live()))).toMatchObject({ kind: 'too_little_text', ctx: { chars: 50 } });
-  });
-});
-
-describe('PlaywrightReader.readLinkedinProfile (fake persistent context)', () => {
-  let home: string;
-  beforeAll(() => {
-    home = mkdtempSync(join(tmpdir(), 'jh-rp-'));
-  });
-  afterAll(() => rmSync(home, { recursive: true, force: true }));
-  const mk = (c: ReturnType<typeof fakeChrome>, lane: LinkedinLane = passLane()) =>
-    new PlaywrightReader({ home, lane, launchPersistent: c.launch, launchHeadless: () => Promise.reject(new Error('no headless')) });
-
-  it('opens /in/me/ and returns the text; closes its page', async () => {
-    const c = fakeChrome();
-    expect(await mk(c).readLinkedinProfile(live())).toEqual({ text: DESC });
-    expect(c.gotos.map((g) => g.url)).toEqual(['https://www.linkedin.com/in/me/']);
-    expect(c.waits).toEqual([2000]);
-    expect([c.opened, c.closed]).toEqual([1, 1]);
-  });
-
-  it.each(['https://www.linkedin.com/authwall?trk=x', 'https://www.linkedin.com/login', 'https://www.linkedin.com/checkpoint/lg/x'])(
-    'landing on %s -> loginNeeded and the page stays open for the user',
-    async (landed) => {
-      const c = fakeChrome({ finalUrl: () => landed });
-      expect(await mk(c).readLinkedinProfile(live())).toEqual({ loginNeeded: true });
-      expect([c.opened, c.closed]).toEqual([1, 0]);
-    },
-  );
-
-  it('repeated login_needed imports keep one login tab open, not one per import', async () => {
-    const c = fakeChrome({ finalUrl: () => 'https://www.linkedin.com/login' });
-    const r = mk(c);
-    for (let i = 0; i < 3; i++) expect(await r.readLinkedinProfile(live())).toEqual({ loginNeeded: true });
-    expect([c.opened, c.closed, c.opened - c.closed]).toEqual([3, 2, 1]);
-  });
-
-  it('a later import that succeeds closes the old login tab too', async () => {
-    let landed = 'https://www.linkedin.com/login';
-    const c = fakeChrome({ finalUrl: () => landed });
-    const r = mk(c);
-    await r.readLinkedinProfile(live());
-    landed = 'https://www.linkedin.com/in/me/';
-    expect(await r.readLinkedinProfile(live())).toEqual({ text: DESC });
-    expect(c.opened - c.closed).toBe(0);
-  });
-
-  it('a password field on the page -> loginNeeded, page left open', async () => {
-    const c = fakeChrome({ password: true });
-    expect(await mk(c).readLinkedinProfile(live())).toEqual({ loginNeeded: true });
-    expect([c.opened, c.closed]).toEqual([1, 0]);
-  });
-
-  it('goes through the lane with bypassPause; a paused real lane still lets it navigate', async () => {
-    const real = bootedLongAgo();
-    real.paused = true;
-    const c = fakeChrome();
-    expect(await mk(c, real).readLinkedinProfile(live())).toEqual({ text: DESC });
-    expect(real.paused).toBe(true);
-    const spy = passLane();
-    const seen: unknown[] = [];
-    const orig = spy.withNavigation;
-    spy.withNavigation = ((fn: never, sig: never, o?: unknown) => (seen.push(o), orig(fn, sig))) as never;
-    await mk(fakeChrome(), spy).readLinkedinProfile(live());
-    expect(seen).toEqual([{ bypassPause: true }]);
-  });
-
-  it('too little text -> too_little_text; page closed', async () => {
-    const c = fakeChrome({ body: 'y'.repeat(50) });
-    expect(await fails(mk(c).readLinkedinProfile(live()))).toMatchObject({ kind: 'too_little_text' });
-    expect([c.opened, c.closed]).toEqual([1, 1]);
   });
 });
 
@@ -445,12 +347,5 @@ describe('FakeReader', () => {
     const reason = new Error('x');
     ctl.abort(reason);
     expect(await fails(r.read('https://b.com/y', ctl.signal))).toBe(reason);
-    expect(await fails(r.readLinkedinProfile(ctl.signal))).toBe(reason);
-  });
-  it('readLinkedinProfile: default profile text long enough to be real; `profile` is settable per test', async () => {
-    const f = new FakeReader();
-    expect((await f.readLinkedinProfile(live()) as { text: string }).text.length).toBeGreaterThanOrEqual(400);
-    f.profile = { loginNeeded: true };
-    expect(await f.readLinkedinProfile(live())).toEqual({ loginNeeded: true });
   });
 });

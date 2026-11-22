@@ -38,7 +38,7 @@ export function FailedSource({ job: j, onClose, inline = false }: { job: JobDeta
       {setSource.error && <p role="alert" className="mt-2 text-xs text-lo">{setSource.error.message}</p>}
       <div className="mt-3 flex gap-1.5">
         <Button disabled={setSource.isPending || !(path || text.trim())} onClick={read}>Read it</Button>
-        {err?.kind !== 'site_blocked' && <Button variant="outline" disabled={run.isPending} onClick={() => run.mutate({ id: j.id, kind: 'read', fromLink: true })}>Retry the link</Button>}
+        {!['site_blocked', 'linkedin_login'].includes(err?.kind ?? '') && <Button variant="outline" disabled={run.isPending} onClick={() => run.mutate({ id: j.id, kind: 'read', fromLink: true })}>Retry the link</Button>}
         {!inline && <Button variant="ghost" onClick={() => patch.mutate({ id: j.id, archived: true }, { onSuccess: onClose })}>Archive</Button>}
       </div>
     </div>
