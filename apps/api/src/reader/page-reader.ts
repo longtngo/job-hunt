@@ -192,7 +192,8 @@ const FAKE_POST = [
   'Acme is a 120-person Series B company founded in 2017, backed by well-known investors.',
 ].join('\n');
 
-/** JOB_HUNT_READER=fake and tests: fixture text by URL; `?login`, `?removed`, `?tiny` throw their kinds. */
+/** JOB_HUNT_READER=fake and tests: fixture text by URL, else the stock post titled after the link (so two links are two roles);
+ * `?login`, `?removed`, `?tiny` throw their kinds. */
 export class FakeReader implements PageReader {
   /** What readLinkedinProfile returns; tests set it. */
   profile: { text: string } | { loginNeeded: true } = { text: FAKE_PROFILE };
@@ -211,6 +212,6 @@ export class FakeReader implements PageReader {
     if (u.searchParams.has('removed')) throw new ReaderError('removed', { status: 404 });
     if (u.searchParams.has('tiny')) throw new ReaderError('too_little_text', { chars: 120 });
     if (u.searchParams.has('blocked')) throw new ReaderError('site_blocked', { status: 403 });
-    return { text: this.pages[url] ?? FAKE_POST };
+    return { text: this.pages[url] ?? `${FAKE_POST}\nTitle: Engineer, ${u.host}${u.pathname}` };
   }
 }

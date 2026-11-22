@@ -2,6 +2,7 @@ import type { JobSummary } from '@jh/shared';
 import { linkLabel } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { MetaLine } from '@/features/shared/MetaLine';
+import { DuplicateNote } from '@/features/shared/DuplicateNote';
 import { Progress } from '@/features/shared/Progress';
 import { ScoreTile } from '@/features/shared/ScoreTile';
 
@@ -24,6 +25,7 @@ export function JobCard({ job: j, onOpen, draggable, selected, noProfile }: JobC
         <div className="line-clamp-2 text-[13px]">{j.title}</div>
         {!(working && initial) && <MetaLine job={j} />}
         {working && <Progress job={j} onFix={onOpen} />}
+        <DuplicateNote job={j} onOpen={onOpen} />
       </div>
     </article>
   );

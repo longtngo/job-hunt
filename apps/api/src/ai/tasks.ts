@@ -4,7 +4,7 @@ import type { z } from 'zod';
 import type { Models, Task } from './models';
 
 /** Per-task bound: tool-using runs (web research, interview rounds) get 10 minutes. */
-export const TIMEOUT_MS: Record<Task, number> = { parse: 300_000, research: 600_000, score: 300_000, round: 600_000 };
+export const TIMEOUT_MS: Record<Task, number> = { parse: 300_000, screen: 300_000, research: 600_000, score: 300_000, round: 600_000 };
 
 /** runTask's own per-task bound fired (not the run's signal): classify recognises it by class, never by message or name. */
 export class AiTimeout extends Error {
@@ -40,8 +40,10 @@ export function normalizeScore(out: ScoreOutput, dealbreakers: string[]): ScoreO
   const chips = new Set(dealbreakers.map((d) => d.toLowerCase()));
   const trim = (xs: string[]) => xs.map((x) => x.trim()).filter(Boolean);
   const hit = trim(out.dealbreakersHit).filter((d) => chips.has(d.toLowerCase()));
-  const capped = hit.length ? Math.min(out.score, 2) : out.score;
   // A non-finite score (NaN, Infinity) is no score: 0, never NaN on the board.
-  const score = Number.isFinite(capped) ? Math.round(Math.min(10, Math.max(0, capped)) * 10) / 10 : 0;
-  return { ...out, strengths: trim(out.strengths), gaps: trim(out.gaps), dealbreakersHit: hit, score };
+  const clamp = (n: number) => (Number.isFinite(n) ? Math.round(Math.min(10, Math.max(0, n)) * 10) / 10 : 0);
+  const score = clamp(hit.length ? Math.min(out.score, 2) : out.score);
+  const b = out.breakdown;
+  const breakdown = b && { skills: clamp(b.skills), level: clamp(b.level), location: clamp(b.location), pay: clamp(b.pay), culture: clamp(b.culture) };
+  return { ...out, strengths: trim(out.strengths), gaps: trim(out.gaps), dealbreakersHit: hit, score, ...(breakdown && { breakdown }) };
 }

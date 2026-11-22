@@ -9,12 +9,14 @@ export const isSystemStatus = (s: string): boolean => (SYSTEM_STATUSES as readon
 
 export const Outcome = z.enum(['Accepted', 'Rejected', 'Abandoned']);
 export type Outcome = z.infer<typeof Outcome>;
-export const RunKind = z.enum(['read', 'research', 'score', 'round']);
+export const RunKind = z.enum(['read', 'screen', 'research', 'score', 'round']);
 export type RunKind = z.infer<typeof RunKind>;
 const RunState = z.enum(['queued', 'running', 'done', 'failed', 'superseded']);
 type RunState = z.infer<typeof RunState>;
 /** The runs that move a job through ingest; `round` runs belong to a round, not the job. */
 export type PipelineKind = Exclude<RunKind, 'round'>;
+/** The ingest steps a job's progress counts: read, quick check, research, score. */
+export const PIPELINE_STEPS = 4;
 export const ErrorKind = z.enum([
   'needs_login', 'too_little_text', 'removed', 'linkedin_login', 'chrome_locked', 'site_blocked', 'blocked', 'interrupted', 'ai_timeout',
   'ai_auth', 'ai_quota', 'ai_billing', 'ai_config', 'ai_cli_missing', 'unknown',
@@ -46,14 +48,24 @@ export const ResearchOutput = z.object({
 });
 export type ResearchOutput = z.infer<typeof ResearchOutput>;
 
+/** The quick check before research: an obvious misfit skips research and goes straight to the score. */
+export const ScreenOutput = z.object({ obviousMisfit: z.boolean(), reason: z.string() });
+export type ScreenOutput = z.infer<typeof ScreenOutput>;
+
+export const BREAKDOWN_KEYS = ['skills', 'level', 'location', 'pay', 'culture'] as const;
+const Breakdown = z.object({ skills: z.number(), level: z.number(), location: z.number(), pay: z.number(), culture: z.number() });
 export const ScoreOutput = z.object({
   score: z.number(),
   rationale: z.string(),
   strengths: z.array(z.string()),
   gaps: z.array(z.string()),
   dealbreakersHit: z.array(z.string()),
+  /** Sub-scores 0-10; runs scored before the breakdown existed have none. */
+  breakdown: Breakdown.optional(),
 });
 export type ScoreOutput = z.infer<typeof ScoreOutput>;
+/** What the score step parses: the stored fields. The prompt asks for the breakdown, but a reply without one still scores (none shown). */
+export const ScoreCall = ScoreOutput;
 
 export const RoundOutput = z.object({
   people: z.array(z.object({ name: z.string(), summary: z.string(), sources: z.array(z.string()) })),
@@ -126,7 +138,15 @@ export interface JobSummary {
   nextRound?: { n: number; kind: string; scheduledAt: string | null };
   roundCount: number;
   why: string | null;
-  progress?: { step: 1 | 2 | 3; label: string; waiting?: string };
+  progress?: { step: 1 | 2 | 3 | 4; label: string; waiting?: string };
+  /** The quick check found an obvious misfit, so research was skipped; null once research is asked for, or when it was not skipped. */
+  researchSkipped: { reason: string } | null;
+  /** Another job on the board whose post is the same role (company and title): this one stopped after its read. Null once "Not a duplicate",
+   * once anything ran after that read, or while the other job is archived. */
+  duplicateOf: { id: number; company: string; title: string } | null;
+  /** The calendar day (YYYY-MM-DD, the user's local day) to follow up on, and why; null for none. */
+  followUpOn: string | null;
+  followUpReason: string | null;
   /** The newest failed pipeline run, shown until a later run of the same kind replaces it. */
   error?: { run: PipelineKind; kind: ErrorKind; message: string };
   archived: boolean;
@@ -141,6 +161,8 @@ export interface JobDetail extends JobSummary {
   /** Same as JobsData.noProfile: no resume, LinkedIn text or preferences yet. */
   noProfile: boolean;
   notes: string;
+  /** The post was read from text the user pasted (or a PDF), not from its link. */
+  pasted: boolean;
   profileVersion: number | null;
   scoredAt: string | null;
 }

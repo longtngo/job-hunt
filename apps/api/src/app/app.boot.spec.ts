@@ -33,3 +33,37 @@ it('the real AppModule boots (every module wired) and serves profile and jobs ov
   expect(jobs.status).toBe(200);
   expect(await jobs.json()).toMatchObject({ jobs: [], linkedinPaused: false });
 });
+
+it('JOB_HUNT_AI=fake drives both quick-check paths end to end: a "Misfit:" post skips research, "Research now" runs it', async () => {
+  const mod = await Test.createTestingModule({ imports: [AppModule] }).compile();
+  app = mod.createNestApplication();
+  app.setGlobalPrefix('api');
+  await app.listen(0, '127.0.0.1');
+  const base = `${await app.getUrl()}/api`;
+  const send = (method: string, path: string, body: unknown) =>
+    fetch(`${base}${path}`, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const get = async (path: string) => (await fetch(`${base}${path}`)).json();
+  const settled = async (id: number, done: (j: { score: number | null; progress?: unknown; researchSkipped: unknown }) => boolean) => {
+    for (let i = 0; i < 80; i++) {
+      const j = await get(`/jobs/${id}`);
+      if (!j.progress && done(j)) return j;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    throw new Error(`job ${id} did not settle`);
+  };
+  await send('PUT', '/profile', { resumeText: 'Ten years of TypeScript' });
+  const created = (await (await send('POST', '/jobs', { urls: ['https://a.example.com/j/1', 'https://b.example.com/j/2'] })).json()).created;
+  const [misfit, fit] = created.map((c: { id: number }) => c.id);
+  await send('POST', `/jobs/${misfit}/source`, { text: 'A sales post\nMisfit: Sales role, not engineering.\nApply now' });
+
+  const skipped = await settled(misfit, (j) => j.researchSkipped !== null && j.score !== null);
+  // research may show from the link's own first read (an earlier read's research is never hidden)
+  expect(skipped).toMatchObject({ researchSkipped: { reason: 'Sales role, not engineering.' }, scoreDetail: { breakdown: { skills: 8 } } });
+  expect(await settled(fit, (j) => j.score !== null)).toMatchObject({ researchSkipped: null, research: { facts: [] } });
+
+  expect((await send('POST', `/jobs/${misfit}/run`, { kind: 'research' })).status).toBe(202);
+  const researched = await settled(misfit, (j) => j.researchSkipped === null);
+  expect(researched).toMatchObject({ research: { facts: [] }, score: 7 });
+  const scores = await get(`/jobs/${misfit}/runs?kind=score`);
+  expect(scores.filter((r: { state: string }) => r.state === 'done').length).toBeGreaterThanOrEqual(2); // re-scored after research
+});

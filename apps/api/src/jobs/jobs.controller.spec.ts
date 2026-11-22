@@ -2,7 +2,8 @@ import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { profile } from '../db/schema';
+import { eq } from 'drizzle-orm';
+import { jobs, profile } from '../db/schema';
 import { DB } from '../db/tokens';
 import { ENQUEUER } from './enqueuer';
 import { JobsController } from './jobs.controller';
@@ -85,14 +86,39 @@ describe('routes', () => {
     expect((await call('PATCH', '/jobs/999', { notes: 'n' })).status).toBe(404);
   });
 
+  it('PATCH job: follow-up date as YYYY-MM-DD (a real day) or null, reason up to 120 characters', async () => {
+    const id = (await call('POST', '/jobs', { urls: ['https://a.com/j/1'] })).body.created[0].id;
+    const ok = await call('PATCH', `/jobs/${id}`, { followUpOn: '2024-02-29', followUpReason: 'r'.repeat(120) });
+    expect([ok.status, ok.body.followUpOn, ok.body.followUpReason]).toEqual([200, '2024-02-29', 'r'.repeat(120)]);
+    for (const followUpOn of ['0026-11-25', '2101-01-01', '2026-02-29', '2026-13-01', '2026-11-5', '2026-11-25T00:00:00Z', 'soon', 20261125]) {
+      const r = await call('PATCH', `/jobs/${id}`, { followUpOn });
+      expect([r.status, String(followUpOn)]).toEqual([400, String(followUpOn)]);
+    }
+    expect((await call('PATCH', `/jobs/${id}`, { followUpReason: 'r'.repeat(121) })).status).toBe(400);
+    expect((await call('GET', `/jobs/${id}`)).body.followUpOn).toBe('2024-02-29');
+    expect((await call('PATCH', `/jobs/${id}`, { followUpOn: null })).body).toMatchObject({ followUpOn: null, followUpReason: null });
+    const r = await call('PATCH', `/jobs/${id}`, { followUpReason: 'x' });
+    expect([r.status, r.body.message]).toEqual([400, 'Set a follow-up date first']);
+  });
+
+  it('PATCH status: today (the browser\'s date) sets the Applied default; a bad today is 400 and moves nothing', async () => {
+    const id = (await call('POST', '/jobs', { urls: ['https://a.com/j/1'] })).body.created[0].id;
+    expect((await call('PATCH', `/jobs/${id}/status`, { status: 'applied', today: '2026-02-30' })).status).toBe(400);
+    expect((await call('GET', `/jobs/${id}`)).body).toMatchObject({ status: 'initialized', followUpOn: null });
+    const r = await call('PATCH', `/jobs/${id}/status`, { status: 'applied', today: '2026-12-29' });
+    expect(r.body).toMatchObject({ status: 'applied', followUpOn: '2027-01-05', followUpReason: 'No reply yet?' });
+  });
+
   it('POST run enqueues; round and unknown kinds and unknown jobs are refused', async () => {
     const id = (await call('POST', '/jobs', { urls: ['https://a.com/j/1'] })).body.created[0].id;
     f.calls.length = 0;
     expect((await call('POST', `/jobs/${id}/run`, { kind: 'score' })).status).toBe(202);
     expect(f.calls).toEqual([{ jobId: id, kind: 'score' }]);
+    // Retry of a failed quick check (an interrupted one) posts its own kind.
+    expect((await call('POST', `/jobs/${id}/run`, { kind: 'screen' })).status).toBe(202);
     expect((await call('POST', `/jobs/${id}/run`, { kind: 'round' })).status).toBe(400);
     expect((await call('POST', '/jobs/999/run', { kind: 'read' })).status).toBe(404);
-    expect(f.calls).toHaveLength(1);
+    expect(f.calls).toHaveLength(2);
   });
 
   it('POST run takes fromLink for a read only as a boolean, and clears the pasted text', async () => {
@@ -102,6 +128,20 @@ describe('routes', () => {
     expect(f.handle.sqlite.prepare('SELECT source_text AS t FROM jobs WHERE id = ?').get(id)).toEqual({ t: 'pasted' });
     expect((await call('POST', `/jobs/${id}/run`, { kind: 'read', fromLink: true })).status).toBe(202);
     expect(f.handle.sqlite.prepare('SELECT source_text AS t FROM jobs WHERE id = ?').get(id)).toEqual({ t: null });
+  });
+
+  it('POST not-duplicate: clears the flag and enqueues the quick check; an unflagged or unknown job is refused', async () => {
+    const [a, b] = (await call('POST', '/jobs', { urls: ['https://a.com/j/1', 'https://b.com/j/2'] })).body.created.map((c: { id: number }) => c.id);
+    const post = { companyName: 'Acme', positionTitle: 'Eng', location: null, workMode: null, salary: null, technologies: [], description: 'd', benefits: [], companyClaims: [] };
+    for (const jobId of [a, b]) seedRun(f, { jobId, kind: 'read', state: 'done', output: post });
+    f.handle.db.update(jobs).set({ duplicateOf: a }).where(eq(jobs.id, b)).run();
+    expect((await call('GET', `/jobs/${b}`)).body.duplicateOf).toEqual({ id: a, company: 'Acme', title: 'Eng' });
+    f.calls.length = 0;
+    expect((await call('POST', `/jobs/${b}/not-duplicate`)).status).toBe(202);
+    expect(f.calls).toEqual([{ jobId: b, kind: 'screen' }]);
+    expect((await call('GET', `/jobs/${b}`)).body.duplicateOf).toBeNull();
+    expect((await call('POST', `/jobs/${b}/not-duplicate`)).status).toBe(400);
+    expect((await call('POST', '/jobs/999/not-duplicate')).status).toBe(404);
   });
 
   it('POST source: text ok; both/neither/missing pdf are 400', async () => {

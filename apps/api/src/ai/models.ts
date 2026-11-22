@@ -3,11 +3,12 @@ import type { LanguageModel } from 'ai';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
-export type Task = 'parse' | 'research' | 'score' | 'round';
+export type Task = 'parse' | 'screen' | 'research' | 'score' | 'round';
 export type Models = Record<Task, () => LanguageModel>;
 
 export const TOOLS: Record<Task, string[]> = {
   parse: [],
+  screen: [],
   research: ['WebSearch', 'WebFetch'],
   score: [],
   round: ['WebSearch'],
@@ -23,7 +24,7 @@ export function aiModels(home: string): Models {
       // Only the app's own tools: no user/project MCP servers, and no prompts (resume, LinkedIn text) kept in ~/.claude/projects.
       strictMcpConfig: true, persistSession: false,
     });
-  return { parse: make('parse'), research: make('research'), score: make('score'), round: make('round') };
+  return { parse: make('parse'), screen: make('screen'), research: make('research'), score: make('score'), round: make('round') };
 }
 
 const FIXED: Record<Task, unknown> = {
@@ -31,15 +32,32 @@ const FIXED: Record<Task, unknown> = {
     companyName: 'Acme', positionTitle: 'Engineer', location: 'Remote', workMode: 'Remote', salary: null,
     technologies: ['TypeScript'], description: 'Build things.', benefits: [], companyClaims: [], isJobPosting: true,
   },
+  screen: { obviousMisfit: false, reason: '' },
   research: { facts: [] },
-  score: { score: 7, rationale: 'Fake rationale.', strengths: ['Fit'], gaps: [], dealbreakersHit: [] },
+  score: {
+    score: 7, rationale: 'Fake rationale.', strengths: ['Fit'], gaps: [], dealbreakersHit: [],
+    breakdown: { skills: 8, level: 7, location: 9, pay: 5, culture: 6 },
+  },
   round: { people: [], likelyTopics: ['Systems'], tips: ['Be concise'] },
 };
 
-/** The fake parse model's one input: a `Company: <name>` line in the post text overrides companyName (e2e overflow fixture). */
+const promptText = (prompt: { content: unknown }[]): string =>
+  prompt.flatMap((m) => (Array.isArray(m.content) ? (m.content as { text?: string }[]) : [])).map((c) => c.text ?? '').join('\n');
+/** The fake parse model's inputs: a `Company: <name>` line in the post text overrides companyName (e2e overflow fixture), a
+ * `Title: <title>` line positionTitle (FakeReader gives each link its own, so two links are not the same role), and a `Misfit: <reason>` line is kept in the description, where the fake screen model finds it in the parsed post. */
 const COMPANY_LINE = /^Company: (.+)$/m;
-const companyOverride = (prompt: { content: unknown }[]): string | undefined =>
-  COMPANY_LINE.exec(prompt.flatMap((m) => (Array.isArray(m.content) ? (m.content as { text?: string }[]) : [])).map((c) => c.text ?? '').join('\n'))?.[1].trim();
+const TITLE_LINE = /^Title: (.+)$/m;
+const MISFIT_LINE = /^Misfit: (.+)$/m;
+/** In the screen prompt the post is JSON, so its description's line break is `\n`: the reason ends at a backslash or quote. */
+const MISFIT_IN_POST = /Misfit: ([^"\\\n]+)/;
+const fakeParse = (text: string) => {
+  const misfit = MISFIT_LINE.exec(text)?.[1].trim();
+  return { ...(FIXED.parse as object), companyName: COMPANY_LINE.exec(text)?.[1].trim() ?? 'Acme', positionTitle: TITLE_LINE.exec(text)?.[1].trim() ?? 'Engineer', ...(misfit && { description: `Build things.\nMisfit: ${misfit}` }) };
+};
+const fakeScreen = (text: string) => {
+  const reason = MISFIT_IN_POST.exec(text)?.[1].trim();
+  return reason ? { obviousMisfit: true, reason } : FIXED.screen;
+};
 
 /** Deterministic models for JOB_HUNT_AI=fake and tests. A plain model object: production code must not import `ai/test`. */
 export function fakeModels(): Models {
@@ -50,7 +68,7 @@ export function fakeModels(): Models {
     supportedUrls: {},
     doStream: () => Promise.reject(new Error('fake model does not stream')),
     doGenerate: async (options) => ({
-      content: [{ type: 'text', text: JSON.stringify(task === 'parse' ? { ...(FIXED.parse as object), companyName: companyOverride(options.prompt) ?? 'Acme' } : FIXED[task]) }],
+      content: [{ type: 'text', text: JSON.stringify(task === 'parse' ? fakeParse(promptText(options.prompt)) : task === 'screen' ? fakeScreen(promptText(options.prompt)) : FIXED[task]) }],
       finishReason: { unified: 'stop', raw: 'stop' },
       usage: {
         inputTokens: { total: 0, noCache: 0, cacheRead: 0, cacheWrite: 0 },
@@ -59,5 +77,5 @@ export function fakeModels(): Models {
       warnings: [],
     }),
   });
-  return { parse: make('parse'), research: make('research'), score: make('score'), round: make('round') };
+  return { parse: make('parse'), screen: make('screen'), research: make('research'), score: make('score'), round: make('round') };
 }

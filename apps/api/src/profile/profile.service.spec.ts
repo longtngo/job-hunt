@@ -44,6 +44,7 @@ let hold: boolean;
 let realScore: boolean; // score handler returns no output for an empty profile snapshot, like the real one
 const OUT: Record<RunKind, unknown> = {
   read: { companyName: 'Acme', positionTitle: 'Eng', location: null, workMode: null, salary: null, technologies: [], description: 'd', benefits: [], companyClaims: [] },
+  screen: { obviousMisfit: false, reason: '' },
   research: { facts: [] },
   score: { score: 7, rationale: 'fit', strengths: [], gaps: [], dealbreakersHit: [] },
   round: { people: [] },
@@ -57,14 +58,16 @@ beforeEach(async () => {
   realScore = false;
   const handler: Handler = (run, ctx) =>
     new Promise((res) => {
-      const done = () => res({ output: OUT[run.kind as RunKind], model: 'fake' });
+      // Each job's post is its own role, so none is flagged as the same role as another.
+      const output = run.kind === 'read' ? { ...(OUT.read as object), positionTitle: `Eng ${run.jobId}` } : OUT[run.kind as RunKind];
+      const done = () => res({ output, model: 'fake' });
       if (realScore && run.kind === 'score' && ctx.profile && profileIsEmpty(ctx.profile)) res({ output: null }); // like the real score handler
       else if (run.kind === 'score' && hold) held.push({ run, release: done, profileVersion: ctx.profile?.version });
       else done();
     });
   let clock = 0;
   lane = new LinkedinLane(() => (clock += 1_000_000)); // every gap has elapsed by the next look
-  pipe = new PipelineService(handle, { read: handler, research: handler, score: handler, round: handler }, defaultClassify, lane);
+  pipe = new PipelineService(handle, { read: handler, screen: handler, research: handler, score: handler, round: handler }, defaultClassify, lane);
   jobsSvc = new JobsService(handle, pipe, () => Date.now());
   jobsSvc.onModuleInit();
   reader = new FakeReader();

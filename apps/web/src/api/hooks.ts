@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { AutoDismiss, CreateJobsResult, JobDetail, JobsData, Outcome, Preferences, ProfileData, RoundInput, RoundPatch, RunKind, RunRow, Status } from '@jh/shared';
+import { localDay, type AutoDismiss, type CreateJobsResult, type JobDetail, type JobsData, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, type Status } from '@jh/shared';
 import { api } from './client';
 
 export const hasPending = (d?: JobsData) => !!d && (!!d.aiPaused || d.jobs.some((j) => j.progress));
@@ -39,7 +39,8 @@ export function useSetStatus() {
   const qc = useQueryClient();
   const refresh = () => Promise.all(['jobs', 'job'].map((k) => qc.invalidateQueries({ queryKey: [k] })));
   return useMutation({
-    mutationFn: ({ id, ...b }: SetStatus) => api('PATCH', `jobs/${id}/status`, b),
+    // A move to Applied sets a follow-up a week from the user's own calendar day, so it carries the browser's today.
+    mutationFn: ({ id, ...b }: SetStatus) => api('PATCH', `jobs/${id}/status`, b.status === 'applied' ? { ...b, today: localDay() } : b),
     onMutate: async (v) => {
       await qc.cancelQueries({ queryKey: ['jobs'] });
       const prev = qc.getQueryData<JobsData>(['jobs'])?.jobs.find((j) => j.id === v.id);
@@ -57,7 +58,8 @@ export function useSetStatus() {
 }
 export const useCreateJobs = () => useApi((b: { urls: string[]; dryRun?: boolean }) => api<CreateJobsResult>('POST', 'jobs', b));
 export const useRun = () => useApi(({ id, kind, fromLink }: { id: number; kind: RunKind; fromLink?: boolean }) => api('POST', `jobs/${id}/run`, { kind, fromLink }), ['runs']);
-export const usePatchJob = () => useApi(({ id, ...b }: { id: number; notes?: string; archived?: boolean }) => api('PATCH', `jobs/${id}`, b));
+export const useNotDuplicate = () => useApi((id: number) => api('POST', `jobs/${id}/not-duplicate`), ['runs']);
+export const usePatchJob = () => useApi(({ id, ...b }: { id: number; notes?: string; archived?: boolean; followUpOn?: string | null; followUpReason?: string }) => api('PATCH', `jobs/${id}`, b));
 export const useSetSource = () => useApi(({ id, ...b }: { id: number } & ({ pdfPath: string } | { text: string })) => api('POST', `jobs/${id}/source`, b), [], { silent: true }); // FailedSource shows the error inline
 export const useAddRound = () => useApi(({ id, input }: { id: number; input: RoundInput }) => api('POST', `jobs/${id}/rounds`, input), [], { silent: true }); // RoundForm shows the error inline
 export const usePatchRound = () => useApi(({ id, ...b }: { id: number } & RoundPatch) => api('PATCH', `rounds/${id}`, b), [], { silent: true }); // RoundForm and RoundCard show the error inline

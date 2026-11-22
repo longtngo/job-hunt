@@ -2,14 +2,14 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { testQueryClient } from '../test/fixtures';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { copy, type JobSummary } from '@jh/shared';
+import { copy, localDay, type JobSummary } from '@jh/shared';
 import { server } from '../test/setup';
 import App from './app';
 
 const job = (id: number, o: Partial<JobSummary> = {}): JobSummary => ({
   id, url: `https://x.test/${id}`, status: 'ingested', outcome: null, company: `Co${id}`, title: 'Engineer',
   workMode: 'Remote', location: null, salary: null, techs: ['Go'], score: 7, stale: false, unscored: false, dealbreakerHit: false,
-  daysInStatus: 1, statusChangedAt: '2026-11-01', roundCount: 0, why: null, archived: false, ...o,
+  daysInStatus: 1, statusChangedAt: '2026-11-01', roundCount: 0, why: null, archived: false, researchSkipped: null, duplicateOf: null, followUpOn: null, followUpReason: null, ...o,
 });
 const serve = (body: object) => server.use(http.get('*/api/jobs', () => HttpResponse.json(body)));
 const profileButton = () => screen.getByRole('button', { name: 'Profile & settings' });
@@ -108,6 +108,12 @@ describe('App shell', () => {
     expect(await screen.findByText('No jobs yet')).toBeTruthy();
   });
 
+  it('the filter placeholder names everything it matches, the place included', async () => {
+    serve({ jobs: [job(1)], linkedinPaused: false });
+    renderApp();
+    expect((await screen.findByLabelText('Filter')).getAttribute('placeholder')).toBe('Filter by company, title, tech, place');
+  });
+
   it('filter with no match shows banner; Clear filter restores', async () => {
     serve({ jobs: [job(1), job(2, { techs: ['Rust'], company: 'Acme' })], linkedinPaused: false });
     renderApp();
@@ -128,6 +134,26 @@ describe('App shell', () => {
       expect(screen.queryByText(/No jobs match/)).toBeNull();
       expect(screen.getAllByRole('article')).toHaveLength(1);
     }
+  });
+
+  it('filter also matches location, work mode and salary case-insensitively', async () => {
+    serve({ jobs: [job(1, { location: 'Berlin', workMode: 'Hybrid', salary: 'EUR 90k' }), job(2, { location: 'Lisbon', salary: null })], linkedinPaused: false });
+    renderApp();
+    const box = await screen.findByLabelText('Filter');
+    for (const q of ['berlin', 'HYBRID', 'eur 90K']) {
+      fireEvent.change(box, { target: { value: q } });
+      expect(screen.queryByText(/No jobs match/)).toBeNull();
+      expect(screen.getAllByRole('article').map((a) => within(a).getByText(/^Co\d$/).textContent)).toEqual(['Co1']);
+    }
+  });
+
+  it('the no-match notice is neutral, not the error colour', async () => {
+    serve({ jobs: [job(1)], linkedinPaused: false });
+    renderApp();
+    fireEvent.change(await screen.findByLabelText('Filter'), { target: { value: 'kotlin' } });
+    const cls = screen.getByText(/No jobs match/).closest('[role=status]')?.className;
+    expect(cls).toContain('bg-muted');
+    expect(cls).not.toContain('bg-lo-soft');
   });
 
   it('Profile & settings opens the profile and marks it the current page (navigation, not a toggle); Inbox or Board returns', async () => {
@@ -219,9 +245,24 @@ describe('App shell', () => {
     await waitFor(() => expect(screen.getByRole('tab', { name: 'Inbox (1)' })).toBeTruthy());
     expect(screen.queryByText('Acme')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
-    await waitFor(() => expect(patches).toEqual([{ status: 'applied' }, { status: 'ingested' }]));
+    await waitFor(() => expect(patches).toEqual([{ status: 'applied', today: localDay() }, { status: 'ingested' }]));
     expect(await screen.findByText('Acme')).toBeTruthy();
     await waitFor(() => expect(screen.getByRole('tab', { name: 'Inbox (2)' })).toBeTruthy());
+  });
+
+  it('Open the other in the detail panel switches the panel to the other job', async () => {
+    const jobs = [job(1, { company: 'Acme' }), job(2, { status: 'initialized', score: null, company: 'Acme copy', duplicateOf: { id: 1, company: 'Acme', title: 'Engineer' } })];
+    serve({ jobs, linkedinPaused: false });
+    server.use(http.get('*/api/jobs/:id', ({ params }) => {
+      const j = jobs.find((x) => x.id === Number(params.id));
+      return HttpResponse.json({ ...j, parse: null, research: null, scoreDetail: null, rounds: [], timeline: [], noProfile: false, notes: '', profileVersion: null, scoredAt: null });
+    }));
+    renderApp();
+    fireEvent.click((await screen.findByText('Acme copy')).closest('article') as HTMLElement);
+    const sheet = await screen.findByRole('dialog');
+    await within(sheet).findByText('Acme copy');
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Open the other' }));
+    expect(await within(screen.getByRole('dialog')).findByText('Acme')).toBeTruthy();
   });
 
   it('a filter hiding every inbox job shows the banner, not "Inbox clear"', async () => {

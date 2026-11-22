@@ -13,6 +13,9 @@ const BY_ERROR_KIND = new Map<string, ErrorKind>(Object.entries({
   cloud_credential_error: 'ai_config',
 } satisfies Record<string, ErrorKind>));
 
+/** Kinds that pause Claude: the queue re-queues the run and waits for Resume (pipeline.service). */
+export const AI_PAUSE: ErrorKind[] = ['ai_auth', 'ai_quota', 'ai_billing', 'ai_config', 'ai_cli_missing'];
+
 /** Positive matches only; anything unrecognised is 'unknown'. */
 export const classify: Classify = (err) => {
   if (err instanceof AiTimeout) return 'ai_timeout';

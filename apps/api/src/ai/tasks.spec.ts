@@ -1,4 +1,4 @@
-import { ParseOutput, ResearchOutput, RoundOutput, ScoreOutput } from '@jh/shared';
+import { ParseOutput, ResearchOutput, RoundOutput, ScoreCall, ScreenOutput } from '@jh/shared';
 import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,7 +22,7 @@ const reply = (text: string) => ({
   warnings: [],
 });
 const modelsOf = (m: MockLanguageModelV4) =>
-  ({ parse: () => m, research: () => m, score: () => m, round: () => m });
+  ({ parse: () => m, screen: () => m, research: () => m, score: () => m, round: () => m });
 
 describe('runTask', () => {
   it('returns the parsed output, the model id, and sends maxRetries 0 plus an abort signal', async () => {
@@ -65,7 +65,7 @@ describe('runTask', () => {
     expect(classify(err)).toBe('ai_timeout');
   });
 
-  it.each([['parse', 300_000], ['research', 600_000], ['score', 300_000], ['round', 600_000]] as const)(
+  it.each([['parse', 300_000], ['screen', 300_000], ['research', 600_000], ['score', 300_000], ['round', 600_000]] as const)(
     '%s has a %i ms bound, and its timeout message names that bound',
     (task, ms) => {
       expect(TIMEOUT_MS[task]).toBe(ms);
@@ -118,7 +118,7 @@ describe('runTask', () => {
   it('uses the model of the requested task only', async () => {
     const a = new MockLanguageModelV4({ modelId: 'a', doGenerate: reply('{"a":"1"}') });
     const b = new MockLanguageModelV4({ modelId: 'b', doGenerate: reply('{"a":"2"}') });
-    const models = { parse: () => a, research: () => b, score: () => a, round: () => a };
+    const models = { parse: () => a, screen: () => a, research: () => b, score: () => a, round: () => a };
     expect((await runTask(models, 'research', 'p', schema, live())).model).toBe('b');
     expect(a.doGenerateCalls).toHaveLength(0);
   });
@@ -128,6 +128,7 @@ describe('models', () => {
   it('TOOLS per task', () => {
     expect(TOOLS).toEqual({
       parse: [],
+      screen: [],
       research: ['WebSearch', 'WebFetch'],
       score: [],
       round: ['WebSearch'],
@@ -158,7 +159,7 @@ describe('models', () => {
 
   it('fakeModels emit output valid for each task schema', async () => {
     const f = fakeModels();
-    const schemas = { parse: ParseOutput, research: ResearchOutput, score: ScoreOutput, round: RoundOutput };
+    const schemas = { parse: ParseOutput, screen: ScreenOutput, research: ResearchOutput, score: ScoreCall, round: RoundOutput };
     for (const t of Object.keys(schemas) as Task[]) {
       const res = await runTask(f, t, 'p', schemas[t], live());
       expect(schemas[t].safeParse(res.output).success).toBe(true);
@@ -172,5 +173,15 @@ describe('models', () => {
     expect(withLine.output.companyName).toBe(long);
     const without = await runTask(f, 'parse', 'Extract.\n\n---\nCompany name is Foo', ParseOutput, live());
     expect(without.output.companyName).toBe('Acme');
+  });
+
+  it('fake screen is no misfit unless the post has a "Misfit:" line, which parse carries into the description', async () => {
+    const f = fakeModels();
+    const plain = await runTask(f, 'parse', 'Extract.\n\n---\nA post', ParseOutput, live());
+    expect(await runTask(f, 'screen', `Check.\nJob: ${JSON.stringify(plain.output)}`, ScreenOutput, live())).toMatchObject({ output: { obviousMisfit: false, reason: '' } });
+    const misfit = await runTask(f, 'parse', 'Extract.\n\n---\nA post\nMisfit: Sales role, not engineering.\nmore', ParseOutput, live());
+    expect(misfit.output.description).toContain('Misfit: Sales role, not engineering.');
+    expect((await runTask(f, 'screen', `Check.\nJob: ${JSON.stringify(misfit.output)}`, ScreenOutput, live())).output)
+      .toEqual({ obviousMisfit: true, reason: 'Sales role, not engineering.' });
   });
 });

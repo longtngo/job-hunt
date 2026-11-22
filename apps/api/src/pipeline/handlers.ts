@@ -1,11 +1,13 @@
-import { isLinkedinUrl, ParseCall, ParseOutput, Preferences, prompts, ResearchOutput, RoundOutput, RoundPerson, ScoreOutput, type RunKind } from '@jh/shared';
+import { isLinkedinUrl, ParseCall, ParseOutput, Preferences, prompts, ResearchOutput, RoundOutput, RoundPerson, ScoreCall, ScreenOutput, type RunKind } from '@jh/shared';
+import { Logger } from '@nestjs/common';
 import { asc, eq } from 'drizzle-orm';
 import { z } from 'zod';
+import { AI_PAUSE, classify } from '../ai/classify';
 import type { Models } from '../ai/models';
 import { normalizeScore, runTask } from '../ai/tasks';
 import type { DbHandle } from '../db/db';
 import { jobs, rounds, runs } from '../db/schema';
-import { newestDone as newestDoneRun, type RunRow } from '../jobs/jobs.service';
+import { newestDone as newestDoneRun, researchSkip, type RunRow } from '../jobs/jobs.service';
 import { profileIsEmpty } from '../profile/empty';
 import { ReaderError, type PageReader, type ReaderKind } from '../reader/page-reader';
 import type { Handler } from './pipeline.service';
@@ -35,14 +37,16 @@ export function needsLinkedinLane(run: Pick<RunRow, 'kind'>, job: Pick<JobRow, '
 
 export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'read'>; models: Models }): Record<RunKind, Handler> {
   const { handle, reader, models } = deps;
+  const log = new Logger('pipeline');
   const db = () => handle.db;
+  const jobRuns = (jobId: number) => db().select().from(runs).where(eq(runs.jobId, jobId)).orderBy(asc(runs.id)).all();
   const job = (id: number) => {
     const j = db().select().from(jobs).where(eq(jobs.id, id)).get();
     if (!j) throw new Error(`Job ${id} not found`);
     return j;
   };
   const doneOutput = (jobId: number, kind: RunKind): unknown => {
-    const r = newestDoneRun(db().select().from(runs).where(eq(runs.jobId, jobId)).orderBy(asc(runs.id)).all(), kind);
+    const r = newestDoneRun(jobRuns(jobId), kind);
     return r?.outputJson ? JSON.parse(r.outputJson) : undefined;
   };
   /** A prerequisite's newest done output; the queue claims only once it exists (I4), so absence is a bug, not a wait. */
@@ -68,6 +72,25 @@ export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'rea
       return { ...res, output };
     },
 
+    // The quick check never blocks the job: an empty profile, or any failure but an abort or a Claude pause, finishes with no verdict and
+    // research follows.
+    screen: async (run, { signal, profile }) => {
+      if (!profile || profileIsEmpty(profile)) return { output: null };
+      try {
+        const preferences = Preferences.partial().parse(JSON.parse(profile.prefsJson));
+        const prompt = prompts.screen(
+          { resumeText: profile.resumeText, linkedinText: profile.linkedinText, preferences: { ...preferences, dealbreakers: preferences.dealbreakers ?? [] } as Preferences },
+          newestDone(run.jobId, 'read', ParseOutput),
+        );
+        return await runTask(models, 'screen', prompt, ScreenOutput, signal);
+      } catch (e) {
+        if (signal.aborted) throw e; // superseded or stopped: the queue must see the abort, not a finished run
+        if (AI_PAUSE.includes(classify(e))) throw e; // logged out, out of quota...: the queue pauses Claude, as for any other step
+        log.warn(`quick check for job ${run.jobId} failed, research follows: ${e instanceof Error ? e.message : String(e)}`);
+        return { output: null };
+      }
+    },
+
     research: async (run, { signal }) =>
       runTask(models, 'research', prompts.research(newestDone(run.jobId, 'read', ParseOutput)), ResearchOutput, signal),
 
@@ -80,9 +103,10 @@ export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'rea
       const prompt = prompts.score(
         { resumeText: profile.resumeText, linkedinText: profile.linkedinText, preferences: { ...preferences, dealbreakers } as Preferences },
         newestDone(run.jobId, 'read', ParseOutput),
-        newestDone(run.jobId, 'research', ResearchOutput),
+        // A research the quick check skipped is none, even when an older read's research exists.
+        researchSkip(jobRuns(run.jobId)) ? null : newestDone(run.jobId, 'research', ResearchOutput),
       );
-      const res = await runTask(models, 'score', prompt, ScoreOutput, signal);
+      const res = await runTask(models, 'score', prompt, ScoreCall, signal);
       return { ...res, output: normalizeScore(res.output, dealbreakers) };
     },
 

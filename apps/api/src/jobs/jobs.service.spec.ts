@@ -5,6 +5,7 @@ import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { autoDismissNote, copy } from '@jh/shared';
 import { jobs, profile, rounds, statusEvents } from '../db/schema';
+import { dismissedOf } from './jobs.service';
 import { makeFixture, seedRun, type Fixture } from './test-helpers';
 
 let f: Fixture;
@@ -83,6 +84,14 @@ describe('create', () => {
     const b = mk('https://b.com/j/1');
     f.svc.create(['https://a.com/j/1'], false);
     for (const id of [a, b]) expect(allEvents(id)).toMatchObject([{ jobId: id, fromStatus: null, toStatus: 'initialized' }]);
+  });
+});
+
+describe('dismissedOf', () => {
+  it('lists every dismissed job, the one stored before the list included; none when neither is set', () => {
+    expect(dismissedOf({ notDuplicates: [3, 5], notDuplicateOf: 7 })).toEqual([3, 5, 7]);
+    expect(dismissedOf({ notDuplicates: null, notDuplicateOf: 7 })).toEqual([7]);
+    expect(dismissedOf({ notDuplicates: null, notDuplicateOf: null })).toEqual([]);
   });
 });
 
@@ -426,7 +435,7 @@ describe('list and detail', () => {
     seedRun(f, { jobId: id, kind: 'research', state: 'running' });
     const j = f.svc.list().jobs[0];
     expect(j).toMatchObject({ score: 7, why: 'good fit', daysInStatus: 3, stale: true, archived: false });
-    expect(j.progress).toEqual({ step: 2, label: 'Researching company' });
+    expect(j.progress).toEqual({ step: 3, label: 'Researching company' });
     expect(f.svc.list()).toMatchObject({ linkedinPaused: false });
   });
 
@@ -440,7 +449,8 @@ describe('list and detail', () => {
   });
 
   it.each([
-    ['read', 1, 'Waiting to read the post'], ['research', 2, 'Waiting to research the company'], ['score', 3, 'Waiting to score the fit'],
+    ['read', 1, 'Waiting to read the post'], ['screen', 2, 'Waiting for the quick check'], ['research', 3, 'Waiting to research the company'],
+    ['score', 4, 'Waiting to score the fit'],
   ] as const)('a queued %s run says it is waiting; once running it shows its step', (kind, step, waiting) => {
     const id = mk();
     seedRun(f, { jobId: id, kind, state: 'queued' });
@@ -477,9 +487,20 @@ describe('list and detail', () => {
     expect(f.svc.list().jobs[0].error).toBeUndefined();
   });
 
+  it('a run blocked on a step that never ran points Retry at that step, not at itself (which would block again)', () => {
+    const id = mk();
+    f.svc.markIngested(id);
+    seedRun(f, { jobId: id, kind: 'read', state: 'done', output: parse });
+    seedRun(f, { jobId: id, kind: 'score', state: 'failed', errorKind: 'blocked', error: 'Research has not run yet; run it first.' });
+    expect(f.svc.list().jobs[0].error).toMatchObject({ run: 'research', kind: 'blocked' });
+    seedRun(f, { jobId: id, kind: 'research', state: 'done', output: { facts: [] } });
+    expect(f.svc.list().jobs[0].error).toMatchObject({ run: 'score', kind: 'blocked' });
+  });
+
   it('a blocked run surfaces the failed step it waits on, so Retry re-runs that step', () => {
     const id = mk();
     f.svc.markIngested(id);
+    seedRun(f, { jobId: id, kind: 'read', state: 'done', output: parse });
     seedRun(f, { jobId: id, kind: 'research', state: 'failed', errorKind: 'ai_timeout', error: 'slow' });
     seedRun(f, { jobId: id, kind: 'score', state: 'failed', errorKind: 'blocked', error: 'Research failed earlier; re-run it first.' });
     expect(f.svc.list().jobs[0].error).toEqual({ run: 'research', kind: 'ai_timeout', message: 'slow' });
@@ -493,7 +514,7 @@ describe('list and detail', () => {
     f.svc.markIngested(id);
     seedRun(f, { jobId: id, kind: 'score', state: 'queued' });
     seedRun(f, { jobId: id, kind: 'research', state: 'failed', errorKind: 'ai_timeout', error: 'slow' });
-    expect(f.svc.list().jobs[0]).toMatchObject({ progress: { step: 3 }, error: { run: 'research' } });
+    expect(f.svc.list().jobs[0]).toMatchObject({ progress: { step: 4 }, error: { run: 'research' } });
   });
 
   it('a queued re-run hides the older failure of an ingested job', () => {
@@ -501,8 +522,70 @@ describe('list and detail', () => {
     f.svc.markIngested(id);
     seedRun(f, { jobId: id, kind: 'score', state: 'failed', errorKind: 'unknown', error: 'boom' });
     seedRun(f, { jobId: id, kind: 'score', state: 'queued' });
-    expect(f.svc.list().jobs[0]).toMatchObject({ progress: { step: 3 } });
+    expect(f.svc.list().jobs[0]).toMatchObject({ progress: { step: 4 } });
     expect(f.svc.list().jobs[0].error).toBeUndefined();
+  });
+
+  describe('research skipped by the quick check', () => {
+    const facts = { facts: [{ key: 'news', value: 'old', sources: [], vsPost: 'not_in_post' }] };
+    const misfit = { obviousMisfit: true, reason: 'Sales role.' };
+
+    it('old runs with no screen, a no-verdict screen and a not-misfit screen are not skipped', () => {
+      const id = mk();
+      seedRun(f, { jobId: id, kind: 'research', state: 'done', output: facts });
+      seedRun(f, { jobId: id, kind: 'read', state: 'done', output: parse });
+      expect(f.svc.detail(id).researchSkipped).toBeNull();
+      seedRun(f, { jobId: id, kind: 'screen', state: 'done', output: null });
+      expect(f.svc.list().jobs[0].researchSkipped).toBeNull();
+      seedRun(f, { jobId: id, kind: 'screen', state: 'done', output: { obviousMisfit: false, reason: '' } });
+      expect(f.svc.list().jobs[0].researchSkipped).toBeNull();
+    });
+
+    it('a misfit screen: summary and detail say so; the older research still shows (it is not hidden), its failure does not', () => {
+      const id = mk();
+      seedRun(f, { jobId: id, kind: 'read', state: 'done', output: parse });
+      seedRun(f, { jobId: id, kind: 'research', state: 'failed', errorKind: 'unknown', error: 'boom' });
+      seedRun(f, { jobId: id, kind: 'research', state: 'done', output: facts });
+      seedRun(f, { jobId: id, kind: 'research', state: 'failed', errorKind: 'unknown', error: 'boom' });
+      expect(f.svc.list().jobs[0].error?.run).toBe('research');
+      seedRun(f, { jobId: id, kind: 'read', state: 'done', output: parse });
+      seedRun(f, { jobId: id, kind: 'screen', state: 'done', output: misfit });
+      seedRun(f, { jobId: id, kind: 'score', state: 'done', output: score });
+      expect(f.svc.list().jobs[0]).toMatchObject({ researchSkipped: { reason: 'Sales role.' }, score: 7 });
+      expect(f.svc.list().jobs[0].error).toBeUndefined();
+      expect(f.svc.detail(id)).toMatchObject({ researchSkipped: { reason: 'Sales role.' }, research: facts });
+    });
+
+    it('"Research now" (a research run after the screen) or a newer finished read ends the skip', () => {
+      const id = mk();
+      seedRun(f, { jobId: id, kind: 'read', state: 'done', output: parse });
+      seedRun(f, { jobId: id, kind: 'screen', state: 'done', output: misfit });
+      seedRun(f, { jobId: id, kind: 'read', state: 'queued' });
+      expect(f.svc.list().jobs[0].researchSkipped).toEqual({ reason: 'Sales role.' }); // a re-read still in flight keeps it
+      f.handle.sqlite.prepare("UPDATE runs SET state = 'done' WHERE state = 'queued'").run();
+      expect(f.svc.list().jobs[0].researchSkipped).toBeNull();
+      const id2 = mk('https://b.com/j/2');
+      seedRun(f, { jobId: id2, kind: 'read', state: 'done', output: parse });
+      seedRun(f, { jobId: id2, kind: 'screen', state: 'done', output: misfit });
+      seedRun(f, { jobId: id2, kind: 'research', state: 'queued' });
+      expect(f.svc.detail(id2).researchSkipped).toBeNull();
+      expect(f.svc.detail(id2).progress).toMatchObject({ step: 3 });
+      // A research asked for while the read ran (so older than the screen) ends it too; a superseded one does not.
+      const id3 = mk('https://c.com/j/3');
+      seedRun(f, { jobId: id3, kind: 'read', state: 'done', output: parse });
+      seedRun(f, { jobId: id3, kind: 'research', state: 'superseded' });
+      seedRun(f, { jobId: id3, kind: 'screen', state: 'done', output: misfit });
+      expect(f.svc.detail(id3).researchSkipped).toEqual({ reason: 'Sales role.' });
+      f.handle.sqlite.prepare("UPDATE runs SET state = 'queued' WHERE job_id = ? AND kind = 'research'").run(id3);
+      expect(f.svc.detail(id3).researchSkipped).toBeNull();
+    });
+
+    it('a failed quick check (interrupted by restarts) shows as its own step failure', () => {
+      const id = mk();
+      seedRun(f, { jobId: id, kind: 'read', state: 'done', output: parse });
+      seedRun(f, { jobId: id, kind: 'screen', state: 'failed', errorKind: 'interrupted', error: 'Interrupted by restart.' });
+      expect(f.svc.list().jobs[0].error).toEqual({ run: 'screen', kind: 'interrupted', message: 'Interrupted by restart.' });
+    });
   });
 
   it('I10: rescore twice -> detail shows newest done, runs endpoint returns both', () => {
@@ -513,7 +596,9 @@ describe('list and detail', () => {
     expect(f.svc.detail(id).scoreDetail?.score).toBe(9);
     expect(f.svc.runs(id, 'score').map((r) => JSON.parse(r.outputJson ?? 'null').score)).toEqual([3, 9]);
     expect(f.svc.runs(id, 'read')).toHaveLength(1);
-    expect(f.svc.detail(id)).toMatchObject({ parse: { companyName: 'Acme' }, research: null, rounds: [], notes: '' });
+    expect(f.svc.detail(id)).toMatchObject({ parse: { companyName: 'Acme' }, research: null, rounds: [], notes: '', pasted: false });
+    f.handle.db.update(jobs).set({ sourceText: 'pasted post' }).where(eq(jobs.id, id)).run();
+    expect(f.svc.detail(id).pasted).toBe(true);
     expect(f.svc.detail(id)).not.toHaveProperty('runCounts');
     expect(() => f.svc.detail(999)).toThrow(NotFoundException);
     expect(() => f.svc.runs(999, 'read')).toThrow(NotFoundException);
@@ -715,4 +800,140 @@ describe('setSource', () => {
       expect(f.calls).toEqual([{ jobId: id, kind: 'read', roundId: undefined }]);
     },
   );
+});
+
+describe('follow-up', () => {
+  const fu = (id: number) => ({ on: status(id).followUpOn, reason: status(id).followUpReason });
+  const inbox = (url?: string) => {
+    const id = mk(url);
+    f.svc.setStatus(id, 'ingested', 'system');
+    return id;
+  };
+  const TZ = process.env.TZ;
+  afterEach(() => {
+    if (TZ === undefined) delete process.env.TZ;
+    else process.env.TZ = TZ;
+  });
+
+  it('a move to Applied with no follow-up sets one 7 days after the client\'s today, reason "No reply yet?"', () => {
+    const id = inbox();
+    f.svc.setStatus(id, 'applied', 'user', { today: '2026-11-22' });
+    expect(fu(id)).toEqual({ on: '2026-11-29', reason: copy.followUpDefault });
+    expect(copy.followUpDefault).toBe('No reply yet?');
+    expect(f.svc.detail(id)).toMatchObject({ followUpOn: '2026-11-29', followUpReason: 'No reply yet?' });
+  });
+
+  it('the default rolls over the month and the year', () => {
+    const a = inbox('https://a.com/j/1');
+    const b = inbox('https://b.com/j/1');
+    f.svc.setStatus(a, 'applied', 'user', { today: '2026-11-28' });
+    f.svc.setStatus(b, 'applied', 'user', { today: '2026-12-29' });
+    expect([fu(a).on, fu(b).on]).toEqual(['2026-12-05', '2027-01-05']);
+  });
+
+  it('with no client date the default counts from the server\'s local day', () => {
+    // 2023-11-14T22:13:20Z: already the 15th in Tokyo, still the 14th in Los Angeles.
+    const a = inbox('https://a.com/j/1');
+    const b = inbox('https://b.com/j/1');
+    process.env.TZ = 'Asia/Tokyo';
+    f.svc.setStatus(a, 'applied', 'user');
+    process.env.TZ = 'America/Los_Angeles';
+    f.svc.setStatus(b, 'applied', 'user');
+    expect([fu(a).on, fu(b).on]).toEqual(['2023-11-22', '2023-11-21']);
+  });
+
+  it('every path to Applied sets it: from the Inbox, from a later column (Board drag back), and from Done', () => {
+    const later = mk('https://a.com/j/1');
+    f.svc.setStatus(later, 'screening', 'user');
+    f.svc.setStatus(later, 'applied', 'user', { today: '2026-11-22' });
+    const done = mk('https://b.com/j/1');
+    f.svc.setStatus(done, 'done', 'user', { outcome: 'Rejected' });
+    f.svc.setStatus(done, 'applied', 'user', { today: '2026-11-22' });
+    expect([fu(later).on, fu(done).on]).toEqual(['2026-11-29', '2026-11-29']);
+  });
+
+  it('a job that already has a follow-up keeps it, and so does a move to any other status', () => {
+    const id = inbox();
+    f.svc.patch(id, { followUpOn: '2026-12-10', followUpReason: 'Ask Priya' });
+    f.svc.setStatus(id, 'applied', 'user', { today: '2026-11-22' });
+    expect(fu(id)).toEqual({ on: '2026-12-10', reason: 'Ask Priya' });
+    expect(events(id).at(-1)?.followUpSet).toBeFalsy();
+    const other = inbox('https://b.com/j/1');
+    f.svc.setStatus(other, 'screening', 'user', { today: '2026-11-22' });
+    expect(fu(other)).toEqual({ on: null, reason: null });
+  });
+
+  it('a move to Done clears the date and reason, by the user and by auto-dismiss', () => {
+    const a = inbox('https://a.com/j/1');
+    f.svc.setStatus(a, 'applied', 'user', { today: '2026-11-22' });
+    f.svc.setStatus(a, 'done', 'user', { outcome: 'Rejected' });
+    expect(fu(a)).toEqual({ on: null, reason: null });
+    const b = inbox('https://b.com/j/1');
+    f.svc.patch(b, { followUpOn: '2026-12-10', followUpReason: 'r' });
+    f.handle.db.update(profile).set({ autoDismissOn: true, autoDismissBelow: 5 }).run();
+    f.scoreDone(b, 2);
+    expect(status(b).status).toBe('done');
+    expect(fu(b)).toEqual({ on: null, reason: null });
+  });
+
+  it('a failed move to Done leaves the follow-up', () => {
+    const id = inbox();
+    f.svc.patch(id, { followUpOn: '2026-12-10' });
+    f.handle.sqlite.exec('drop table status_events');
+    expect(() => f.svc.setStatus(id, 'done', 'user', { outcome: 'Rejected' })).toThrow();
+    expect(fu(id).on).toBe('2026-12-10');
+  });
+
+  it('undo of "I applied" takes the default follow-up back with the move', () => {
+    const id = inbox();
+    f.svc.setStatus(id, 'applied', 'user', { today: '2026-11-22' });
+    f.svc.setStatus(id, 'ingested', 'user');
+    expect(status(id).status).toBe('ingested');
+    expect(fu(id)).toEqual({ on: null, reason: null });
+  });
+
+  it.each([
+    ['date', { followUpOn: '2026-12-15' }, { on: '2026-12-15', reason: 'No reply yet?' }],
+    ['reason', { followUpReason: 'Call Priya' }, { on: '2026-11-29', reason: 'Call Priya' }],
+    ['cleared', { followUpOn: null }, { on: null, reason: null }],
+  ] as const)('undo of "I applied" keeps the follow-up the user changed since the move (%s)', (_, edit, want) => {
+    const id = inbox();
+    f.svc.setStatus(id, 'applied', 'user', { today: '2026-11-22' });
+    f.svc.patch(id, edit);
+    f.svc.setStatus(id, 'ingested', 'user');
+    expect(status(id).status).toBe('ingested');
+    expect(fu(id)).toEqual(want);
+  });
+
+  it('an edit that leaves the follow-up alone (notes) does not stop undo from taking the default back', () => {
+    const id = inbox();
+    f.svc.setStatus(id, 'applied', 'user', { today: '2026-11-22' });
+    f.svc.patch(id, { notes: 'n' });
+    f.svc.setStatus(id, 'ingested', 'user');
+    expect(fu(id)).toEqual({ on: null, reason: null });
+  });
+
+  it('undo of "I applied" keeps a follow-up the job had before the move', () => {
+    const id = inbox();
+    f.svc.patch(id, { followUpOn: '2026-12-10', followUpReason: 'Ask Priya' });
+    f.svc.setStatus(id, 'applied', 'user', { today: '2026-11-22' });
+    f.svc.setStatus(id, 'ingested', 'user');
+    expect(fu(id)).toEqual({ on: '2026-12-10', reason: 'Ask Priya' });
+  });
+
+  it('patch sets, moves and clears it; clearing the date drops the reason; a reason needs a date', () => {
+    const id = mk();
+    expect(f.svc.detail(id)).toMatchObject({ followUpOn: null, followUpReason: null });
+    expect(() => f.svc.patch(id, { followUpReason: 'x' })).toThrow(BadRequestException);
+    f.svc.patch(id, { followUpOn: '2026-11-25' });
+    f.svc.patch(id, { followUpReason: 'Ask about the team' });
+    f.svc.patch(id, { followUpOn: '2026-12-02' });
+    expect(fu(id)).toEqual({ on: '2026-12-02', reason: 'Ask about the team' });
+    f.svc.patch(id, { followUpReason: '' });
+    expect(fu(id).reason).toBeNull();
+    f.svc.patch(id, { followUpReason: 'again' });
+    f.svc.patch(id, { followUpOn: null });
+    expect(fu(id)).toEqual({ on: null, reason: null });
+    expect(f.svc.list().jobs[0]).toMatchObject({ followUpOn: null, followUpReason: null });
+  });
 });

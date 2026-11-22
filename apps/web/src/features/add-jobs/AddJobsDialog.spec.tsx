@@ -12,10 +12,10 @@ const mixed: CreateJobsResult = {
   new: ['https://a.test/1', LI],
   duplicates: [{ url: 'https://b.test/2', id: 7, status: 'applied' }],
   archived: [{ url: 'https://c.test/3', id: 9, archivedAt: '2026-11-03T10:00:00.000Z' }],
-  invalid: ['not a url'],
+  invalid: ['not-a-url'],
   repeatedInBatch: ['https://a.test/1'],
 };
-const TEXT = ['https://a.test/1', 'https://b.test/2', 'https://c.test/3', 'not a url', 'https://a.test/1', LI].join('\n');
+const TEXT = ['https://a.test/1', 'https://b.test/2', 'https://c.test/3', 'not-a-url', 'https://a.test/1', LI].join('\n');
 
 const setup = (result: CreateJobsResult = mixed) => {
   const posts: { urls: string[]; dryRun?: boolean }[] = [];
@@ -40,6 +40,18 @@ describe('AddJobsDialog', () => {
     expect(screen.getByRole('button', { name: 'Check 2 links' })).toBeTruthy();
     type('https://a.test/1');
     expect(screen.getByRole('button', { name: 'Check 1 link' })).toBeTruthy();
+  });
+
+  it('splits on any whitespace: two links on one line are two rows, the first a duplicate', async () => {
+    const { posts } = setup({ ...empty, duplicates: [{ url: 'https://b.test/2', id: 7, status: 'applied' }], new: ['https://d.test/4'] });
+    type('https://b.test/2 https://d.test/4\thttps://e.test/5');
+    expect(screen.getByRole('button', { name: 'Check 3 links' })).toBeTruthy();
+    await check();
+    expect(posts[0].urls).toEqual(['https://b.test/2', 'https://d.test/4', 'https://e.test/5']);
+    const rows = screen.getAllByRole('listitem');
+    expect(rows).toHaveLength(3);
+    expect(rows[0].textContent).toContain('Already on board (applied)');
+    expect(rows[1].textContent).toContain('New');
   });
 
   it('a duplicate still in the Inbox says inbox, not its status key', async () => {

@@ -8,10 +8,11 @@ const LINKS = ['https://example.com/jobs/1', 'https://example.com/jobs/2', 'http
 /** A real pointer drag: dnd-kit needs movement past its 5 px activation distance, so move in steps. */
 async function drag(page: Page, from: Locator, to: Locator) {
   const a = (await from.boundingBox())!;
-  const b = (await to.boundingBox())!;
   await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
   await page.mouse.down();
   await page.mouse.move(a.x + a.width / 2 + 10, a.y + a.height / 2 + 10, { steps: 5 });
+  // Measure the target only once the drag has started: empty columns open from strips then, so they move.
+  const b = (await to.boundingBox())!;
   await page.mouse.move(b.x + b.width / 2, b.y + 60, { steps: 20 });
   await page.mouse.up();
 }

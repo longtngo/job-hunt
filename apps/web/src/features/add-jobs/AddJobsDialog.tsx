@@ -17,7 +17,7 @@ export function AddJobsDialog({ onClose, onOpen, onAdded }: AddJobsDialogProps) 
   const [restored, setRestored] = useState<number[]>([]);
   const create = useCreateJobs();
   const patch = usePatchJob();
-  const lines = text.split('\n').map((s) => s.trim()).filter(Boolean);
+  const lines = text.split(/\s+/).filter(Boolean); // any whitespace: two links on one line are two links
 
   // Positive classification of each line from the server's answer; a line the answer does not name gets no row text and no add.
   const rows = (r: CreateJobsResult): Row[] => {
@@ -48,7 +48,7 @@ export function AddJobsDialog({ onClose, onOpen, onAdded }: AddJobsDialogProps) 
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Add jobs</DialogTitle>
-          <DialogDescription>One link per line. New links land in your Inbox while they are read, researched and scored.</DialogDescription>
+          <DialogDescription>Paste links, one per line or separated by spaces. New links land in your Inbox while they are read, researched and scored.</DialogDescription>
         </DialogHeader>
         <Textarea rows={6} className="max-h-48" aria-label="Job links" disabled={create.isPending} value={text} onChange={(e) => edit(e.target.value)} />
         {result && (

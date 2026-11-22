@@ -43,6 +43,6 @@ describe('ScoreTile', () => {
     r.rerender(<ScoreTile score={null} noProfile ingest />);
     expect(screen.getByTestId('score').title).toBe('');
     r.rerender(<ScoreTile score={null} noProfile error />);
-    expect(screen.getByTestId('score').title).toBe('Ingest failed');
+    expect(screen.getByTestId('score').title).toBe("Couldn't read this post");
   });
 });

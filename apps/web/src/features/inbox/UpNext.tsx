@@ -1,0 +1,39 @@
+import { addDays, localDay, type JobSummary } from '@jh/shared';
+import { Button } from '@/components/ui/button';
+import { usePatchJob } from '@/api/hooks';
+import { dueLabel, upNext } from '@/lib/follow-up';
+import { linkLabel } from '@/lib/format';
+import { statusLabel } from '@/features/shared/MetaLine';
+
+/** Jobs whose follow-up day has come, oldest first; hidden when none has. */
+export function UpNext({ jobs, onOpen }: { jobs: JobSummary[]; onOpen: (id: number) => void }) {
+  const patch = usePatchJob();
+  const today = localDay();
+  const due = upNext(jobs, today);
+  if (!due.length) return null;
+  const title = `Up next (${due.length})`;
+  return (
+    <section aria-label={title} className="mb-5">
+      <h2 className="mb-2 text-lg font-semibold">{title}</h2>
+      <ul className="divide-y rounded-lg border bg-card max-sm:[&_button]:min-h-10">
+        {due.map((j) => (
+          <li key={j.id} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3.5 py-2.5">
+            <div className="min-w-0 flex-1 basis-60">
+              <div className="truncate font-semibold" data-testid="up-next-name">{j.company ?? linkLabel(j.url)}{j.title && ` - ${j.title}`}</div>
+              <div className="flex flex-wrap gap-x-2.5 text-xs text-muted-foreground">
+                <span>{statusLabel(j.status)}</span>
+                <span className={j.followUpOn === today ? 'text-mid' : 'text-lo'}>{j.followUpOn && dueLabel(j.followUpOn, today)}</span>
+              </div>
+              {j.followUpReason && <div className="mt-0.5 text-[12.5px] text-muted-foreground">{j.followUpReason}</div>}
+            </div>
+            <div className="flex gap-1.5">
+              <Button size="sm" variant="outline" onClick={() => onOpen(j.id)}>Open</Button>
+              <Button size="sm" variant="outline" disabled={patch.isPending} onClick={() => patch.mutate({ id: j.id, followUpOn: null })}>Done for now</Button>
+              <Button size="sm" variant="outline" disabled={patch.isPending} onClick={() => patch.mutate({ id: j.id, followUpOn: addDays(today, 7) })}>+1 week</Button>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}

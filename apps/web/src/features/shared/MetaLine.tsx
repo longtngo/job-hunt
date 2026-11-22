@@ -1,4 +1,5 @@
-import { copy, isSystemStatus, type JobSummary } from '@jh/shared';
+import { copy, isSystemStatus, localDay, type JobSummary } from '@jh/shared';
+import { dayLabel } from '@/lib/follow-up';
 import { shortDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
@@ -13,13 +14,21 @@ const Badge = ({ className, ...p }: React.ComponentProps<'span'>) => (
 const nextText = (n: NonNullable<JobSummary['nextRound']>) =>
   `Next: ${n.kind}${n.scheduledAt ? `, ${shortDate(n.scheduledAt)}` : ''}`;
 
-export function MetaLine({ job: j }: { job: JobSummary }) {
+/** The follow-up day: amber once due today, red once overdue. */
+function FollowUpBadge({ on }: { on: string }) {
+  const today = localDay();
+  return <Badge className={on === today ? 'bg-mid-soft text-mid' : on < today ? 'bg-lo-soft text-lo' : 'text-foreground'}>Follow up {dayLabel(on, false)}</Badge>;
+}
+
+/** `followUp: false` where the follow-up has its own row (the detail panel). */
+export function MetaLine({ job: j, followUp = true }: { job: JobSummary; followUp?: boolean }) {
   return (
     <div className="mt-1 flex flex-wrap gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
       {j.workMode && <Badge className="bg-accent text-primary">{j.workMode}</Badge>}
       <span>{j.location ?? copy.notListed}</span>
       <span>{j.salary ?? copy.notListed}</span>
       <span>{since(j.daysInStatus)} in {isSystemStatus(j.status) ? 'Inbox' : statusLabel(j.status)}</span>{/* a job being read sits in the Inbox */}
+      {followUp && j.followUpOn && <FollowUpBadge on={j.followUpOn} />}
       {j.nextRound && <Badge className="text-foreground">{nextText(j.nextRound)}</Badge>}
       {j.outcome && <Badge className={j.outcome === 'Accepted' ? 'bg-hi-soft text-hi' : j.outcome === 'Rejected' ? 'bg-lo-soft text-lo' : ''}>{j.outcome}</Badge>}
       {j.stale && <Badge className="bg-mid-soft text-mid" title="Scored against an older profile">score stale</Badge>}

@@ -13,6 +13,16 @@ export const jobs = sqliteTable('jobs', {
   createdAt: ts('created_at').notNull(),
   sourceText: text('source_text'),
   notes: text('notes'),
+  /** The job this one looks like the same role as (set when its read finished); cleared by "Not a duplicate". */
+  duplicateOf: integer('duplicate_of'),
+  /** Before `notDuplicates`: the one job the user said this one is not a duplicate of. Read, never written (dismissedOf). */
+  notDuplicateOf: integer('not_duplicate_of'),
+  /** Every job the user said this one is not a duplicate of, so a re-read does not flag those pairs again. */
+  notDuplicates: text('not_duplicates', { mode: 'json' }).$type<number[]>(),
+  /** The calendar day (YYYY-MM-DD, the user's local day) to follow up on; null for none. */
+  followUpOn: text('follow_up_on'),
+  /** Why to follow up, at most 120 characters; only kept while a date is set. */
+  followUpReason: text('follow_up_reason'),
 });
 
 export const statusEvents = sqliteTable('status_events', {
@@ -25,6 +35,8 @@ export const statusEvents = sqliteTable('status_events', {
   outcome: text('outcome'),
   note: text('note'),
   at: ts('at').notNull(),
+  /** This move set the job's default follow-up (a move to Applied with none), so undoing it clears that follow-up again. */
+  followUpSet: integer('follow_up_set', { mode: 'boolean' }),
 });
 
 export const rounds = sqliteTable(

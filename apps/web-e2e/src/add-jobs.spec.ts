@@ -6,7 +6,7 @@ test('Check results keep every badge inside the dialog for long links', async ({
   await page.goto('/');
   await page.getByRole('button', { name: 'Add jobs' }).first().click();
   const long = 'https://jobs.ashbyhq.com/linear/d3bc1ced-3ce4-4086-a050-555055dbb1ff?utm_source=linkedin&ref=newsletter';
-  await page.getByLabel('Job links').fill([long, 'hello world'].join('\n'));
+  await page.getByLabel('Job links').fill([long, 'hello'].join('\n'));
   await page.getByRole('button', { name: 'Check 2 links' }).click(); // a dry run: nothing is created
 
   const dialog = page.getByRole('dialog');

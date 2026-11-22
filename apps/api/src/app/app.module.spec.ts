@@ -61,6 +61,22 @@ it('fake config: FakeReader + fake models; pipeline starts on bootstrap and a jo
   await app.close();
 });
 
+it('fake config: two links are two roles and both reach ingested; two copies of one pasted post: the second is flagged and stops', async () => {
+  process.env.JOB_HUNT_AI = 'fake';
+  process.env.JOB_HUNT_READER = 'fake';
+  const app = await boot();
+  const jobs = app.get(JobsService);
+  const [a, b] = jobs.create(['https://a.com/j/1', 'https://b.com/j/2'], false).created.map((c) => c.id);
+  await vi.waitFor(() => expect([jobs.detail(a).status, jobs.detail(b).status]).toEqual(['ingested', 'ingested']), { timeout: 5000, interval: 50 });
+  expect(jobs.detail(b).duplicateOf).toBeNull();
+  const [c, d] = jobs.create(['https://c.com/j/3', 'https://d.com/j/4'], false).created.map((x) => x.id);
+  for (const id of [c, d]) await jobs.setSource(id, { text: 'Title: Platform Engineer\nCompany: Initech\nBuild things.' });
+  await vi.waitFor(() => expect(jobs.detail(c).status).toBe('ingested'), { timeout: 5000, interval: 50 });
+  await vi.waitFor(() => expect(jobs.detail(d).duplicateOf).toEqual({ id: c, company: 'Initech', title: 'Platform Engineer' }), { timeout: 5000, interval: 50 });
+  expect(jobs.detail(d)).toMatchObject({ status: 'initialized', score: null });
+  await app.close();
+});
+
 it('shutdown stops the pipeline before the database closes, and closes the reader', async () => {
   const app = await boot();
   const order: string[] = [];

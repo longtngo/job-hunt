@@ -1,14 +1,16 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
-import { copy, ErrorKind, errorMessage, type RunKind, type ScoreOutput } from '@jh/shared';
-import { and, desc, eq, gte, inArray, isNull, lt } from 'drizzle-orm';
+import { copy, ErrorKind, errorMessage, roleKey, type ParseOutput, type RunKind, type ScoreOutput, type ScreenOutput } from '@jh/shared';
+import { and, asc, desc, eq, gte, inArray, isNull, lt, ne } from 'drizzle-orm';
 import type { DbHandle } from '../db/db';
 import { jobs, profile, rounds, runs } from '../db/schema';
 import { DB } from '../db/tokens';
 import type { Enqueuer } from '../jobs/enqueuer';
-import type { RunRow } from '../jobs/jobs.service';
+import { PREREQ } from './prereq';
+import { dismissedOf, onBoard, researchSinceRead, researchSkip, type RunRow } from '../jobs/jobs.service';
 import type { LinkedinLane } from '../reader/linkedin-lane';
 import { ReaderError } from '../reader/page-reader';
 import { AiTimeout } from '../ai/tasks';
+import { AI_PAUSE } from '../ai/classify';
 import { needsLinkedinLane } from './handlers';
 
 type JobRow = typeof jobs.$inferSelect;
@@ -30,10 +32,11 @@ export class Superseded extends Error {
   }
 }
 
-const PREREQ: Record<RunKind, RunKind[]> = { read: [], research: ['read'], score: ['read', 'research'], round: [] };
-const SUPERSEDES: Record<RunKind, RunKind[]> = { read: ['research', 'score'], research: ['score'], score: [], round: [] };
-const NEXT: Partial<Record<RunKind, RunKind>> = { read: 'research', research: 'score' };
-const AI_PAUSE: ErrorKind[] = ['ai_auth', 'ai_quota', 'ai_billing', 'ai_config', 'ai_cli_missing'];
+// Research neither waits for nor is cancelled by the quick check (screen): a re-run research proceeds regardless of it. A research
+// the check skipped counts as done for the score (prereqState).
+const SUPERSEDES: Record<RunKind, RunKind[]> = { read: ['screen', 'research', 'score'], screen: [], research: ['score'], score: [], round: [] };
+/** An obvious misfit from the screen goes to score instead (complete). */
+const NEXT: Partial<Record<RunKind, RunKind>> = { read: 'screen', screen: 'research', research: 'score' };
 const HARD_FAIL: ErrorKind[] = ['needs_login', 'removed', 'too_little_text', 'chrome_locked', 'site_blocked'];
 /** Ruling R7: failures that show the AI call ran (it timed out, or failed some way we cannot name). Every other kind keeps probe mode. */
 const ENDS_PROBE: ErrorKind[] = ['ai_timeout', 'unknown'];
@@ -74,6 +77,16 @@ export class PipelineService implements Enqueuer {
     return this.db.select().from(runs).where(and(eq(runs.jobId, jobId), eq(runs.kind, kind))).orderBy(desc(runs.id)).limit(1).get();
   }
 
+  private jobRuns(jobId: number): RunRow[] {
+    return this.db.select().from(runs).where(eq(runs.jobId, jobId)).orderBy(asc(runs.id)).all();
+  }
+
+  /** A prerequisite's state as the queue sees it: a research the quick check skipped is done, whatever an older research run did. */
+  private prereqState(jobId: number, kind: RunKind): string | undefined {
+    if (kind === 'research' && researchSkip(this.jobRuns(jobId))) return 'done';
+    return this.latest(jobId, kind)?.state;
+  }
+
   /** Synchronous; safe inside an outer transaction (better-sqlite3 nests it as a savepoint). */
   enqueue(jobId: number, kind: RunKind, roundId?: number): number {
     const superseded: number[] = [];
@@ -111,9 +124,11 @@ export class PipelineService implements Enqueuer {
   }
 
   /** Restore: re-enqueue what archive cut. Only archive leaves a kind's newest run superseded (a re-run supersedes older ones), so
-   * that is the cut step; the pipeline chain carries on from the earliest one, and each round whose newest run was cut runs again. */
+   * that is the cut step; the pipeline chain carries on from the earliest one, and each round whose newest run was cut runs again.
+   * The exception is a research the quick check skipped: its newest run was superseded by a re-read, so it is no cut step. */
   resumeJob(jobId: number): void {
-    const cut = (['read', 'research', 'score'] as const).find((k) => this.latest(jobId, k)?.state === 'superseded');
+    const skipped = researchSkip(this.jobRuns(jobId));
+    const cut = (['read', 'screen', 'research', 'score'] as const).find((k) => !(k === 'research' && skipped) && this.latest(jobId, k)?.state === 'superseded');
     if (cut) this.enqueue(jobId, cut);
     const roundRuns = this.db.select().from(runs).where(and(eq(runs.jobId, jobId), eq(runs.kind, 'round'))).orderBy(desc(runs.id)).all();
     for (const rid of new Set(roundRuns.map((r) => r.roundId))) {
@@ -194,21 +209,34 @@ export class PipelineService implements Enqueuer {
     return this.gate.busy ? copy.waiting.linkedinBusy : undefined;
   }
 
+  /** Another queued or running run of the job: it may still lead to a prerequisite that has no run yet (a screen to research). */
+  private otherLive(run: RunRow): boolean {
+    return !!this.db.select({ id: runs.id }).from(runs)
+      .where(and(eq(runs.jobId, run.jobId), ne(runs.id, run.id), inArray(runs.state, ['queued', 'running'])))
+      .get();
+  }
+
   /** Claims every queued run whose gates hold, oldest first. */
   tick(): void {
     if (!this.running) return;
     for (const r of this.db.select().from(runs).where(eq(runs.state, 'queued')).orderBy(runs.id).all()) {
       const kind = r.kind as RunKind;
-      const failedPrereq = PREREQ[kind].find((k) => this.latest(r.jobId, k)?.state === 'failed');
-      if (failedPrereq) {
+      const states = PREREQ[kind].map((k) => [k, this.prereqState(r.jobId, k)] as const);
+      // A failed prerequisite blocks at once; one that never ran (or archive cut it) blocks once nothing of the job is live to lead to
+      // it, so no run waits forever.
+      const failed = states.find(([, st]) => st === 'failed');
+      const notRun = failed ? undefined : states.find(([, st]) => st === undefined || st === 'superseded');
+      const blocker = failed ?? (notRun && !this.otherLive(r) ? notRun : undefined);
+      if (blocker) {
+        const ctx = { prerequisite: blocker[0], ...(blocker === notRun && { notRun: true }) };
         this.db.update(runs)
-          .set({ state: 'failed', errorKind: 'blocked', error: errorMessage('blocked', { prerequisite: failedPrereq }), finishedAt: new Date() })
+          .set({ state: 'failed', errorKind: 'blocked', error: errorMessage('blocked', ctx), finishedAt: new Date() })
           .where(and(eq(runs.id, r.id), eq(runs.state, 'queued')))
           .run();
         continue;
       }
       if (this.inFlightAi >= MAX_AI || this.aiPaused || this.probe instanceof AbortController) continue;
-      if (!PREREQ[kind].every((k) => this.latest(r.jobId, k)?.state === 'done')) continue;
+      if (!PREREQ[kind].every((k) => this.prereqState(r.jobId, k) === 'done')) continue;
       const round = this.roundOf(r);
       if (kind === 'round' && !round) continue;
       const lane = this.laneOf(r, round?.peopleJson ?? null);
@@ -231,7 +259,7 @@ export class PipelineService implements Enqueuer {
 
   private claim(queued: RunRow, lane: 'headless' | 'linkedin' | null): void {
     const claimed = this.db.transaction((tx) => {
-      const snap: ProfileSnapshot | undefined = queued.kind === 'score'
+      const snap: ProfileSnapshot | undefined = queued.kind === 'score' || queued.kind === 'screen'
         ? tx.select({ version: profile.version, prefsJson: profile.prefsJson, resumeText: profile.resumeText, linkedinText: profile.linkedinText })
           .from(profile).where(eq(profile.id, 1)).get()
         : undefined;
@@ -293,7 +321,18 @@ export class PipelineService implements Enqueuer {
         .where(this.current(run))
         .run();
       if (changes === 0) return false; // superseded: discard (I14)
-      const next = NEXT[run.kind as RunKind];
+      let next = NEXT[run.kind as RunKind];
+      if (run.kind === 'read') {
+        // The same role already on the board: stop before any AI is spent on this copy ("Not a duplicate" carries it on).
+        const original = this.sameRole(run.jobId, res.output as ParseOutput);
+        tx.update(jobs).set({ duplicateOf: original ?? null }).where(eq(jobs.id, run.jobId)).run();
+        if (original !== undefined) next = undefined;
+      }
+      if (run.kind === 'screen') {
+        // Research the user asked for while the check ran carries on to the score itself; an obvious misfit skips research.
+        if (researchSinceRead(this.jobRuns(run.jobId))) next = undefined;
+        else if ((res.output as ScreenOutput | null)?.obviousMisfit === true) next = 'score';
+      }
       if (next) this.enqueue(run.jobId, next);
       if (run.kind === 'score') {
         const score = (res.output as ScoreOutput | null)?.score ?? null; // this run's own score: null for an output-less run
@@ -301,6 +340,31 @@ export class PipelineService implements Enqueuer {
       }
       return res.output !== null;
     });
+  }
+
+  /** The first other job read and open on the board (onBoard) whose newest finished read names the same role (roleKey). Only a job not
+   * on the board yet (initialized) is checked; a pair the user said differ (either way round) and a job flagged as a copy of this one
+   * never match. */
+  private sameRole(jobId: number, post: ParseOutput): number | undefined {
+    const key = roleKey(post.companyName, post.positionTitle);
+    const me = this.db.select().from(jobs).where(eq(jobs.id, jobId)).get();
+    if (!key || me?.status !== 'initialized') return undefined;
+    const reads = this.db
+      .select({ out: runs.outputJson, job: jobs })
+      .from(runs)
+      .innerJoin(jobs, eq(jobs.id, runs.jobId))
+      .where(and(eq(runs.kind, 'read'), eq(runs.state, 'done'), ne(jobs.id, jobId)))
+      .orderBy(asc(runs.id))
+      .all();
+    const newest = new Map(reads.map((r) => [r.job.id, { ...r.job, out: r.out }])); // later rows overwrite: each job's newest done read
+    const mine = dismissedOf(me);
+    return [...newest.values()]
+      .filter((o) => onBoard(o) && o.duplicateOf !== jobId && !dismissedOf(o).includes(jobId) && !mine.includes(o.id))
+      .filter((o) => {
+        const p = JSON.parse(o.out ?? '{}') as Partial<ParseOutput>;
+        return roleKey(p.companyName, p.positionTitle) === key;
+      })
+      .at(0)?.id;
   }
 
   /** The row is still running THIS attempt: not superseded, not re-claimed after a stop/start (I14). */

@@ -51,12 +51,12 @@ describe('JobCard', () => {
   it('a scored job past Ingested with a failed re-run keeps its score on the tile', () => {
     renderWithClient(<JobCard job={job(1, { status: 'applied', score: 7, error: { run: 'research', kind: 'ai_quota', message: 'x' } })} onOpen={vi.fn()} draggable />);
     expect(screen.getByTestId('score').textContent).toContain('7.0');
-    expect(screen.getByTestId('score').getAttribute('title')).not.toBe('Ingest failed');
+    expect(screen.getByTestId('score').getAttribute('title')).not.toBe("Couldn't read this post");
   });
 
   it('an Initialized job whose read failed shows the failed tile', () => {
     renderWithClient(<JobCard job={job(1, { status: 'initialized', score: null, error: { run: 'read', kind: 'removed', message: 'x' } })} onOpen={vi.fn()} draggable={false} />);
-    expect(screen.getByTestId('score').getAttribute('title')).toBe('Ingest failed');
+    expect(screen.getByTestId('score').getAttribute('title')).toBe("Couldn't read this post");
   });
 
   it('omits optional badges when absent', () => {
@@ -91,9 +91,9 @@ describe('JobCard', () => {
   });
 
   it('a past-Ingested card mid re-run keeps its score and meta and adds the step', () => {
-    view(job(1, { status: 'applied', score: 8, progress: { step: 3, label: 'Scoring fit' } }));
+    view(job(1, { status: 'applied', score: 8, progress: { step: 4, label: 'Scoring fit' } }));
     expect(screen.getByTestId('score').textContent).toContain('8.0');
-    expect(screen.getByText('Step 3 of 3: Scoring fit')).toBeTruthy();
+    expect(screen.getByText('Step 4 of 4: Scoring fit')).toBeTruthy();
     expect(screen.getByText(/ in Applied$/)).toBeTruthy();
   });
 
@@ -111,9 +111,31 @@ describe('JobCard', () => {
     expect(screen.getByRole('button', { name: 'Give PDF or text' })).toBeTruthy();
   });
 
+  it('the Retry row wraps, so Give PDF or text drops below Retry in a narrow column instead of being clipped', () => {
+    // jsdom cannot lay out: at a 184 px column the two buttons need 196 px on one line (measured in Chrome, walk-3 re-review).
+    view(job(1, { status: 'initialized', score: null, error: { run: 'read', kind: 'unknown', message: 'boom' } }));
+    expect(screen.getByRole('button', { name: 'Retry' }).parentElement!.className.split(' ')).toContain('flex-wrap');
+  });
+
   it('ingesting card shows progress and no meta', () => {
-    view(job(1, { status: 'initialized', score: null, progress: { step: 2, label: 'Researching company' } }));
-    expect(screen.getByText('Step 2 of 3: Researching company')).toBeTruthy();
+    view(job(1, { status: 'initialized', score: null, progress: { step: 3, label: 'Researching company' } }));
+    expect(screen.getByText('Step 3 of 4: Researching company')).toBeTruthy();
     expect(screen.queryByText('Not listed')).toBeNull();
+  });
+});
+
+describe('JobCard follow-up badge', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 10, 22, 12));
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it('shows the follow-up day, red when overdue, and nothing without one', () => {
+    const { unmount } = renderWithClient(<JobCard job={job(1, { status: 'applied', followUpOn: '2026-11-20' })} onOpen={() => undefined} draggable />);
+    expect(screen.getByText('Follow up Nov 20').className).toMatch(/text-lo/);
+    unmount();
+    renderWithClient(<JobCard job={job(1, { status: 'applied' })} onOpen={() => undefined} draggable />);
+    expect(screen.queryByText(/^Follow up /)).toBeNull();
   });
 });

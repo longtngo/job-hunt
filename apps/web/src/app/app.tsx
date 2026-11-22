@@ -14,7 +14,7 @@ import { TopBar } from '@/features/shell/TopBar';
 
 type Tab = 'inbox' | 'board' | 'profile';
 
-const matches = (j: JobSummary, q: string) => [j.company, j.title, j.url, ...j.techs].some((s) => s?.toLowerCase().includes(q));
+const matches = (j: JobSummary, q: string) => [j.company, j.title, j.url, j.location, j.workMode, j.salary, ...j.techs].some((s) => s?.toLowerCase().includes(q));
 
 export function App() {
   const [tab, setTab] = useState<Tab>('inbox');
@@ -55,7 +55,7 @@ export function App() {
       <TopBar inboxCount={inboxCount} filter={filter} onFilter={setFilter} onProfile={toProfile} profileOpen={tab === 'profile'} onAdd={() => setAdding(true)} />
       {body}
       {adding && <AddJobsDialog onClose={() => setAdding(false)} onOpen={(id) => { setSelectedId(id); setAdding(false); }} onAdded={() => { setAdding(false); setTab('inbox'); }} />}
-      <DetailSheet id={selectedId} onClose={() => setSelectedId(null)} />
+      <DetailSheet id={selectedId} onClose={() => setSelectedId(null)} onOpen={setSelectedId} />
       <Toaster />
     </Tabs>
   );

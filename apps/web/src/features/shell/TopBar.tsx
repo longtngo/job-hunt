@@ -11,7 +11,7 @@ export const TopBar = ({ inboxCount, filter, onFilter, onProfile, profileOpen = 
       <TabsTrigger value="inbox">Inbox ({inboxCount})</TabsTrigger>
       <TabsTrigger value="board">Board</TabsTrigger>
     </TabsList>
-    <Input type="search" className="order-last w-full md:order-none md:w-auto md:min-w-56 md:max-w-xs md:flex-1" placeholder="Filter by company, title, tech" aria-label="Filter" value={filter} onChange={(e) => onFilter(e.target.value)} />
+    <Input type="search" className="order-last w-full md:order-none md:w-auto md:min-w-56 md:max-w-xs md:flex-1" placeholder="Filter by company, title, tech, place" aria-label="Filter" value={filter} onChange={(e) => onFilter(e.target.value)} />
     <div className="ml-auto flex gap-2">
       <Button variant={profileOpen ? 'secondary' : 'ghost'} aria-current={profileOpen ? 'page' : undefined} onClick={onProfile}>Profile &amp; settings</Button>
       <Button onClick={onAdd}>Add jobs</Button>

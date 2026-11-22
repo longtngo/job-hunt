@@ -80,6 +80,27 @@ describe('hooks', () => {
     await waitFor(() => expect(list + one).toBe(4));
   });
 
+  it('a move to Applied sends the browser\'s calendar day as today; other moves send none', async () => {
+    const bodies: unknown[] = [];
+    server.use(http.patch('*/api/jobs/1/status', async ({ request }) => { bodies.push(await request.json()); return HttpResponse.json({}); }));
+    const { result } = renderHook(() => useSetStatus(), { wrapper: wrap(new QueryClient()) });
+    const TZ = process.env.TZ;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-11-22T03:30:00Z'));
+      process.env.TZ = 'America/Los_Angeles'; // still the 21st there
+      await act(() => result.current.mutateAsync({ id: 1, status: 'applied' }));
+      process.env.TZ = 'Asia/Tokyo';
+      await act(() => result.current.mutateAsync({ id: 1, status: 'applied' }));
+      await act(() => result.current.mutateAsync({ id: 1, status: 'screening' }));
+    } finally {
+      vi.useRealTimers();
+      if (TZ === undefined) delete process.env.TZ;
+      else process.env.TZ = TZ;
+    }
+    expect(bodies).toEqual([{ status: 'applied', today: '2026-11-21' }, { status: 'applied', today: '2026-11-22' }, { status: 'screening' }]);
+  });
+
   it('useRun also refreshes the run index', async () => {
     let runs = 0;
     server.use(

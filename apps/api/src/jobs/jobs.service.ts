@@ -1,8 +1,8 @@
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException, type OnModuleInit } from '@nestjs/common';
 import {
-  autoDismissNote, belowLine, copy, errorMessage, isSystemStatus, urlKey,
+  addDays, autoDismissNote, localDay, belowLine, copy, errorMessage, isSystemStatus, urlKey,
   type CreateJobsResult, type ErrorKind, type JobDetail, type JobSummary, type JobsData, type Outcome, type ParseOutput,
-  type PipelineKind, type ResearchOutput, type RunKind, type RunRow as RunDto, type ScoreOutput, type Status,
+  type PipelineKind, type ResearchOutput, type RunKind, type RunRow as RunDto, type ScoreOutput, type ScreenOutput, type Status,
 } from '@jh/shared';
 import { and, asc, desc, eq } from 'drizzle-orm';
 import { readFile } from 'node:fs/promises';
@@ -12,6 +12,7 @@ import { jobs, profile, rounds, runs, statusEvents } from '../db/schema';
 import { DB } from '../db/tokens';
 import { toRound } from '../rounds/to-round';
 import { profileIsEmpty } from '../profile/empty';
+import { PREREQ } from '../pipeline/prereq';
 import { ENQUEUER, type Enqueuer } from './enqueuer';
 
 export const CLOCK = Symbol('CLOCK');
@@ -23,11 +24,35 @@ const DAY = 86_400_000;
 const UNDO_WINDOW = 60_000;
 /** Round outcomes that close a round; a null or Pending round is still upcoming. */
 const SETTLED = ['Passed', 'Failed'];
-const STEP = { read: [1, 'Reading the post'], research: [2, 'Researching company'], score: [3, 'Scoring fit'] } as const;
+const STEP = { read: [1, 'Reading the post'], screen: [2, 'Quick check'], research: [3, 'Researching company'], score: [4, 'Scoring fit'] } as const;
 const isPipelineKind = (k: string): k is PipelineKind => Object.keys(STEP).includes(k);
 const out = <T>(r?: RunRow): T | null => (r?.outputJson ? (JSON.parse(r.outputJson) as T) : null);
 /** The newest done run of a kind in `rs` (oldest first), the one every consumer reads its output from. */
 export const newestDone = (rs: RunRow[], kind: RunKind): RunRow | undefined => rs.filter((r) => r.kind === kind && r.state === 'done').at(-1);
+/** A live research run asked for since the newest finished read ("Research now", or a re-run while the read or check ran). */
+export const researchSinceRead = (rs: RunRow[]): boolean => {
+  const read = newestDone(rs, 'read');
+  return !!read && rs.some((r) => r.kind === 'research' && r.id > read.id && r.state !== 'superseded');
+};
+/** The quick check's verdict to skip research: the newest done screen checked the newest finished read, said obvious misfit, and no
+ * research was asked for since that read. */
+export const researchSkip = (rs: RunRow[]): { reason: string } | null => {
+  const read = newestDone(rs, 'read');
+  const screen = newestDone(rs, 'screen');
+  const verdict = out<ScreenOutput>(screen);
+  if (!read || !screen || screen.id < read.id || verdict?.obviousMisfit !== true || researchSinceRead(rs)) return null;
+  return { reason: verdict.reason };
+};
+/** Nothing ran after the job's newest pipeline run, a finished read: where a job flagged as the same role as another stops. */
+/** A job a copy can be flagged against: open on the board, so not archived and not Done. */
+export const onBoard = (j: Pick<JobRow, 'archivedAt' | 'status'>): boolean => j.archivedAt === null && j.status !== 'done';
+const stoppedAtRead = (pipeline: RunRow[]): boolean => {
+  const last = pipeline.at(-1);
+  return last?.kind === 'read' && last.state === 'done';
+};
+/** The jobs the user said this one is not a duplicate of, the one from before the list included. */
+export const dismissedOf = (j: Pick<JobRow, 'notDuplicates' | 'notDuplicateOf'>): number[] =>
+  [...(j.notDuplicates ?? []), ...(j.notDuplicateOf === null ? [] : [j.notDuplicateOf])];
 /** The score a job shows: its newest done score run with real output; an output-less (empty-profile) run never hides it. */
 const newestRealScore = (rs: RunRow[]): RunRow | undefined => rs.filter((r) => r.kind === 'score' && r.state === 'done' && out(r) !== null).at(-1);
 
@@ -135,7 +160,8 @@ export class JobsService implements OnModuleInit {
     return res;
   }
 
-  setStatus(jobId: number, to: Status, by: 'user' | 'system', opts: { outcome?: Outcome; note?: string } = {}): void {
+  /** `today` is the user's calendar day (the browser's), for the follow-up a move to Applied sets; else the server's local day. */
+  setStatus(jobId: number, to: Status, by: 'user' | 'system', opts: { outcome?: Outcome; note?: string; today?: string } = {}): void {
     // The one user move to a system status: undoing "I applied" (ingested -> applied), checked against the newest event below.
     const undoApplied = by === 'user' && to === 'ingested';
     if (by === 'user' && isSystemStatus(to) && !undoApplied) {
@@ -156,7 +182,9 @@ export class JobsService implements OnModuleInit {
         // The toast lasts about 6 s; this bounds an Undo from a stale second tab.
         if (this.now() - last.at.getTime() > UNDO_WINDOW) throw new BadRequestException('Too late to undo that move');
         tx.delete(statusEvents).where(eq(statusEvents.id, last.id)).run();
-        tx.update(jobs).set({ status: 'ingested', statusChangedAt: prior.at }).where(eq(jobs.id, jobId)).run();
+        // The job had no follow-up before the move set one, so none is put back; one the user changed since (patch) stays.
+        const followUp = last.followUpSet ? { followUpOn: null, followUpReason: null } : {};
+        tx.update(jobs).set({ status: 'ingested', statusChangedAt: prior.at, ...followUp }).where(eq(jobs.id, jobId)).run();
         return;
       }
       if (j.status === to) {
@@ -165,10 +193,15 @@ export class JobsService implements OnModuleInit {
         return;
       }
       const at = new Date(this.now());
-      tx.update(jobs).set({ status: to, outcome: opts.outcome ?? null, statusChangedAt: at }).where(eq(jobs.id, jobId)).run();
+      // Applied with no follow-up gets one a week out; Done needs none.
+      const followUpSet = to === 'applied' && j.followUpOn === null;
+      const followUp = followUpSet ? { followUpOn: addDays(opts.today ?? localDay(at), 7), followUpReason: copy.followUpDefault }
+        : to === 'done' ? { followUpOn: null, followUpReason: null } : {};
+      tx.update(jobs).set({ status: to, outcome: opts.outcome ?? null, statusChangedAt: at, ...followUp }).where(eq(jobs.id, jobId)).run();
       tx.insert(statusEvents)
-        .values({ jobId, fromStatus: j.status, toStatus: to, outcome: opts.outcome ?? null, note: opts.note ?? null, at })
+        .values({ jobId, fromStatus: j.status, toStatus: to, outcome: opts.outcome ?? null, note: opts.note ?? null, at, followUpSet })
         .run();
+      if (to === 'done') this.carryOnCopies(jobId);
     });
   }
 
@@ -177,17 +210,67 @@ export class JobsService implements OnModuleInit {
     if (this.job(jobId).status === 'initialized') this.setStatus(jobId, 'ingested', 'system');
   }
 
-  patch(jobId: number, p: { notes?: string; archived?: boolean }): void {
+  patch(jobId: number, p: { notes?: string; archived?: boolean; followUpOn?: string | null; followUpReason?: string }): void {
     const j = this.job(jobId);
     const set: Partial<JobRow> = {};
     if (p.notes !== undefined) set.notes = p.notes;
+    if (p.followUpOn !== undefined) set.followUpOn = p.followUpOn;
+    // A reason belongs to a date: clearing the date drops it, and there is none to give without one.
+    const on = p.followUpOn === undefined ? j.followUpOn : p.followUpOn;
+    if (p.followUpReason !== undefined && on === null) throw new BadRequestException('Set a follow-up date first');
+    if (p.followUpReason !== undefined || on === null) set.followUpReason = p.followUpReason || null;
     if (p.archived !== undefined) set.archivedAt = p.archived ? (j.archivedAt ?? new Date(this.now())) : null;
     this.db.transaction(() => {
       if (Object.keys(set).length) this.db.update(jobs).set(set).where(eq(jobs.id, jobId)).run();
+      // A follow-up the user changed is theirs: undoing "I applied" no longer takes it back with the move.
+      if (p.followUpOn !== undefined || p.followUpReason !== undefined) {
+        this.db.update(statusEvents).set({ followUpSet: false }).where(and(eq(statusEvents.jobId, jobId), eq(statusEvents.followUpSet, true))).run();
+      }
       // An archived job must never hold an AI slot; restoring resumes what archive cut.
-      if (p.archived) this.enqueuer.cancelJob(jobId);
-      else if (p.archived === false && j.archivedAt) this.enqueuer.resumeJob(jobId);
+      if (p.archived) {
+        this.enqueuer.cancelJob(jobId);
+        this.carryOnCopies(jobId);
+      } else if (p.archived === false && j.archivedAt) {
+        this.enqueuer.resumeJob(jobId);
+        this.carryOn(jobId);
+      }
     });
+  }
+
+  /** "Not a duplicate": clears the flag, remembers the pair so a re-read does not flag it again, and runs the quick check, research and score. */
+  notDuplicate(jobId: number): void {
+    const j = this.job(jobId);
+    if (j.archivedAt) throw new BadRequestException('Restore the job first');
+    const other = this.duplicateOf(j, this.pipelineRuns(jobId));
+    if (!other) throw new BadRequestException('This job is not marked as a possible duplicate');
+    this.db.transaction(() => {
+      this.db.update(jobs).set({ duplicateOf: null, notDuplicates: [...dismissedOf(j), other.id], notDuplicateOf: null }).where(eq(jobs.id, jobId)).run();
+      this.enqueuer.enqueue(jobId, 'screen');
+    });
+  }
+
+  private carryOnCopies(jobId: number): void {
+    for (const c of this.db.select({ id: jobs.id }).from(jobs).where(eq(jobs.duplicateOf, jobId)).all()) this.carryOn(c.id);
+  }
+
+  /** A flagged job whose other job has left the board (archived or Done) carries on from its read, as after "Not a duplicate". An
+   * archived job waits for its restore. */
+  private carryOn(jobId: number): void {
+    const j = this.job(jobId);
+    const pipeline = this.pipelineRuns(jobId);
+    if (j.duplicateOf !== null && !j.archivedAt && stoppedAtRead(pipeline) && !this.duplicateOf(j, pipeline)) this.enqueuer.enqueue(jobId, 'screen');
+  }
+
+  /** What a flagged job shows: the other job, while it is open on the board (onBoard) and nothing ran after the flagging read. */
+  private duplicateOf(j: JobRow, pipeline: RunRow[]): JobSummary['duplicateOf'] {
+    if (j.duplicateOf === null || !stoppedAtRead(pipeline)) return null;
+    const o = this.db.select().from(jobs).where(eq(jobs.id, j.duplicateOf)).get();
+    const post = o && onBoard(o) ? out<ParseOutput>(newestDone(this.pipelineRuns(o.id), 'read')) : null;
+    return o && post ? { id: o.id, company: post.companyName, title: post.positionTitle } : null;
+  }
+
+  private pipelineRuns(jobId: number): RunRow[] {
+    return this.db.select().from(runs).where(eq(runs.jobId, jobId)).orderBy(asc(runs.id)).all().filter((r) => isPipelineKind(r.kind));
   }
 
   async setSource(jobId: number, src: { pdfPath: string } | { text: string }): Promise<void> {
@@ -243,6 +326,7 @@ export class JobsService implements OnModuleInit {
     return {
       ...summary,
       parse,
+      // Research from an earlier read still shows after a re-read the quick check skipped (the note says so); the score did not use it.
       research: out<ResearchOutput>(newestDone(runList, 'research')),
       scoreDetail: score,
       rounds: roundRows.map(toRound),
@@ -252,6 +336,7 @@ export class JobsService implements OnModuleInit {
       })),
       noProfile,
       notes: j.notes ?? '',
+      pasted: j.sourceText !== null,
       profileVersion: scoreRun?.profileVersion ?? null,
       scoredAt: scoreRun?.finishedAt?.toISOString() ?? null,
     };
@@ -264,8 +349,9 @@ export class JobsService implements OnModuleInit {
     const scoreRun = newestRealScore(pipeline);
     const score = out<ScoreOutput>(scoreRun);
     const active = pipeline.filter((r) => r.state === 'queued' || r.state === 'running').at(-1);
-    // A failure counts only while it is the newest run of its kind (a later run of that kind replaces it).
-    const failures = pipeline.filter((r) => r.state === 'failed' && r === pipeline.filter((x) => x.kind === r.kind).at(-1));
+    const skip = researchSkip(pipeline);
+    // A failure counts only while it is the newest run of its kind (a later run of that kind replaces it), and never for a skipped research.
+    const failures = pipeline.filter((r) => r.state === 'failed' && r === pipeline.filter((x) => x.kind === r.kind).at(-1) && !(skip && r.kind === 'research'));
     // A `blocked` run only says an earlier step failed; show that root failure so Retry re-runs it, not the blocked step again.
     const failed = failures.filter((r) => r.errorKind !== 'blocked').at(-1) ?? failures.at(-1);
     const roundRows = this.db.select().from(rounds).where(eq(rounds.jobId, j.id)).orderBy(asc(rounds.n)).all();
@@ -284,7 +370,9 @@ export class JobsService implements OnModuleInit {
       dealbreakerHit: (score?.dealbreakersHit.length ?? 0) > 0,
       daysInStatus: Math.floor((t - j.statusChangedAt.getTime()) / DAY),
       statusChangedAt: j.statusChangedAt.toISOString(),
-      roundCount: roundRows.length, why: score?.rationale ?? null, archived: j.archivedAt !== null,
+      roundCount: roundRows.length, why: score?.rationale ?? null, archived: j.archivedAt !== null, researchSkipped: skip,
+      duplicateOf: this.duplicateOf(j, pipeline),
+      followUpOn: j.followUpOn, followUpReason: j.followUpReason,
     };
     if (next) summary.nextRound = { n: next.n, kind: next.kind, scheduledAt: next.scheduledAt?.toISOString() ?? null };
     if (active) {
@@ -297,8 +385,10 @@ export class JobsService implements OnModuleInit {
     if (failed && (!active || active.id < failed.id)) {
       const kind = failed.errorKind as ErrorKind;
       // Line 1 of the stored error is already the user-facing text (Ruling R4).
-      summary.error = { run: failed.kind as PipelineKind, kind, message: failed.error?.split('\n')[0] || errorMessage(kind) };
+      // Blocked on a step that never ran (no root failure above): Retry runs that step, since re-queuing this one would block again.
+      const missing = kind === 'blocked' ? PREREQ[failed.kind as RunKind].find((k) => !newestDone(pipeline, k)) : undefined;
+      summary.error = { run: (missing ?? failed.kind) as PipelineKind, kind, message: failed.error?.split('\n')[0] || errorMessage(kind) };
     }
-    return { summary, runList, parse, score, scoreRun };
+    return { summary, runList, parse, score, scoreRun, skip };
   }
 }

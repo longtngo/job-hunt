@@ -1,9 +1,12 @@
 import { ParseOutput } from '@jh/shared';
+import { APICallError, LoadAPIKeyError } from 'ai';
 import { MockLanguageModelV4 } from 'ai/test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Logger } from '@nestjs/common';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { classify } from '../ai/classify';
 import { fakeModels, type Models, type Task } from '../ai/models';
 import { openDb, type DbHandle } from '../db/db';
 import { jobs, rounds, runs } from '../db/schema';
@@ -33,7 +36,7 @@ const PARSE: ParseOutput = {
 
 /** Models whose task outputs are scripted (an Error throws); every prompt is recorded per task. */
 function scripted(outputs: Partial<Record<Task, unknown>> = {}) {
-  const prompts: Record<Task, string[]> = { parse: [], research: [], score: [], round: [] };
+  const prompts: Record<Task, string[]> = { parse: [], screen: [], research: [], score: [], round: [] };
   const base = fakeModels();
   const models = { ...base } as Models;
   for (const task of Object.keys(outputs) as Task[]) {
@@ -152,7 +155,7 @@ describe('research and score', () => {
   });
 
   const scoreSetup = (out: object) => {
-    const s = scripted({ score: { score: 8, rationale: 'r', strengths: [], gaps: [], ...out } });
+    const s = scripted({ score: { score: 8, rationale: 'r', strengths: [], gaps: [], breakdown: { skills: 8, level: 7, location: 9, pay: 6, culture: 8 }, ...out } });
     const j = addJob();
     addRun(j.id, 'read', { state: 'done', outputJson: JSON.stringify(PARSE) });
     addRun(j.id, 'research', { state: 'done', outputJson: JSON.stringify({ facts: [] }) });
@@ -189,9 +192,114 @@ describe('research and score', () => {
     expect(prompts.score).toHaveLength(1);
   });
 
+  it('a score reply without a breakdown scores normally, with none', async () => {
+    const { models, run } = scoreSetup({ dealbreakersHit: [], breakdown: undefined });
+    const res = await handlers({ handle, reader: new FakeReader(), models }).score(run, { signal: live(), profile: PROFILE({}) });
+    expect(res.output).toMatchObject({ score: 8, rationale: 'r' });
+    expect(res.output).not.toHaveProperty('breakdown');
+  });
+
+  it('score keeps the breakdown', async () => {
+    const ok = scoreSetup({ dealbreakersHit: [] });
+    expect((await handlers({ handle, reader: new FakeReader(), models: ok.models }).score(ok.run, { signal: live(), profile: PROFILE({}) })).output)
+      .toMatchObject({ breakdown: { skills: 8, level: 7, location: 9, pay: 6, culture: 8 } });
+  });
+
   it('score without a profile snapshot throws', async () => {
     const { models, run } = scoreSetup({ dealbreakersHit: [] });
     await expect(handlers({ handle, reader: new FakeReader(), models }).score(run, { signal: live() })).rejects.toThrow(/profile/);
+  });
+});
+
+describe('screen', () => {
+  const FULL = PROFILE({ dealbreakers: ['Onsite 5 days'] });
+  const withRead = () => {
+    const j = addJob();
+    addRun(j.id, 'read', { state: 'done', outputJson: JSON.stringify({ ...PARSE, companyName: 'Old Co' }) });
+    addRun(j.id, 'read', { state: 'done', outputJson: JSON.stringify(PARSE) });
+    return j;
+  };
+
+  it('prompts with the newest done read and the profile, and returns the verdict', async () => {
+    const { models, prompts } = scripted({ screen: { obviousMisfit: true, reason: 'Sales role.' } });
+    const j = withRead();
+    const res = await handlers({ handle, reader: new FakeReader(), models }).screen(addRun(j.id, 'screen'), { signal: live(), profile: FULL });
+    expect(res).toMatchObject({ output: { obviousMisfit: true, reason: 'Sales role.' }, model: 'scripted' });
+    for (const s of ['Initech', 'cv', 'Onsite 5 days']) expect(prompts.screen[0]).toContain(s);
+    expect(prompts.screen[0]).not.toContain('Old Co');
+  });
+
+  it.each([
+    ['empty', { version: 1, prefsJson: '{}', resumeText: null, linkedinText: null }],
+    ['missing', undefined],
+  ])('a %s profile makes no AI call and finishes with no verdict (research follows)', async (_l, profile) => {
+    const { models, prompts } = scripted();
+    const j = withRead();
+    expect(await handlers({ handle, reader: new FakeReader(), models }).screen(addRun(j.id, 'screen'), { signal: live(), profile })).toEqual({ output: null });
+    expect(prompts.screen).toEqual([]);
+  });
+
+  it('a failing AI call is logged and finishes with no verdict, never failing the job', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const { models } = scripted({ screen: new Error('claude exited 1') });
+    const j = withRead();
+    expect(await handlers({ handle, reader: new FakeReader(), models }).screen(addRun(j.id, 'screen'), { signal: live(), profile: FULL })).toEqual({ output: null });
+    expect(warn.mock.calls[0][0]).toMatch(new RegExp(`job ${j.id}.*claude exited 1`));
+    warn.mockRestore();
+  });
+
+  // The queue pauses Claude on these kinds (AI_PAUSE), as for every other step; swallowing them would mark each queued check done with
+  // no verdict, so a probe never re-paused.
+  it.each([
+    ['ai_auth', new LoadAPIKeyError({ message: 'not logged in' })],
+    ['ai_quota', new APICallError({ message: 'm', url: 'u', requestBodyValues: {}, data: { errorKind: 'rate_limit' } })],
+    ['ai_billing', new APICallError({ message: 'm', url: 'u', requestBodyValues: {}, data: { errorKind: 'billing_error' } })],
+    ['ai_config', new APICallError({ message: 'm', url: 'u', requestBodyValues: {}, data: { errorKind: 'model_not_found' } })],
+    ['ai_cli_missing', new APICallError({ message: 'm', url: 'u', requestBodyValues: {}, data: { code: 'ENOENT' } })],
+  ])('a failure that pauses Claude (%s) is rethrown, not swallowed', async (kind, e) => {
+    expect(classify(e)).toBe(kind);
+    const { models } = scripted({ screen: e });
+    const j = withRead();
+    await expect(handlers({ handle, reader: new FakeReader(), models }).screen(addRun(j.id, 'screen'), { signal: live(), profile: FULL })).rejects.toBe(e);
+  });
+
+  it('a missing read is also no verdict, not a failure', async () => {
+    const { models, prompts } = scripted();
+    const j = addJob();
+    expect(await handlers({ handle, reader: new FakeReader(), models }).screen(addRun(j.id, 'screen'), { signal: live(), profile: FULL })).toEqual({ output: null });
+    expect(prompts.screen).toEqual([]);
+  });
+
+  it('an aborted run (superseded) rethrows its reason so the queue sees the abort', async () => {
+    const slow = { ...fakeModels(), screen: () => new MockLanguageModelV4({ doGenerate: ({ abortSignal }) => new Promise((_, rej) => abortSignal?.addEventListener('abort', () => rej(abortSignal.reason))) }) } as Models;
+    const j = withRead();
+    const ctl = new AbortController();
+    const p = handlers({ handle, reader: new FakeReader(), models: slow }).screen(addRun(j.id, 'screen'), { signal: ctl.signal, profile: FULL });
+    const reason = new Error('Superseded');
+    setTimeout(() => ctl.abort(reason), 5);
+    await expect(p).rejects.toBe(reason);
+  });
+
+  it('score after an obvious misfit: no research needed, and the prompt says research was skipped', async () => {
+    const { models, prompts } = scripted({ score: { score: 2, rationale: 'r', strengths: [], gaps: [], dealbreakersHit: [], breakdown: { skills: 1, level: 1, location: 1, pay: 1, culture: 1 } } });
+    const j = addJob();
+    addRun(j.id, 'research', { state: 'done', outputJson: JSON.stringify({ facts: [{ key: 'news', value: 'OLD FACT', sources: [], vsPost: 'not_in_post' }] }) });
+    addRun(j.id, 'read', { state: 'done', outputJson: JSON.stringify(PARSE) }); // a re-read whose check found a misfit
+    addRun(j.id, 'screen', { state: 'done', outputJson: JSON.stringify({ obviousMisfit: true, reason: 'Sales role.' }) });
+    const res = await handlers({ handle, reader: new FakeReader(), models }).score(addRun(j.id, 'score'), { signal: live(), profile: FULL });
+    expect(res.output).toMatchObject({ score: 2 });
+    expect(prompts.score[0]).toContain('Research was skipped');
+    expect(prompts.score[0]).not.toContain('OLD FACT');
+  });
+
+  it('score after "Research now" on a skipped job uses that research', async () => {
+    const { models, prompts } = scripted({ score: { score: 6, rationale: 'r', strengths: [], gaps: [], dealbreakersHit: [], breakdown: { skills: 6, level: 6, location: 6, pay: 6, culture: 6 } } });
+    const j = withRead();
+    addRun(j.id, 'screen', { state: 'done', outputJson: JSON.stringify({ obviousMisfit: true, reason: 'Sales role.' }) });
+    addRun(j.id, 'research', { state: 'done', outputJson: JSON.stringify({ facts: [{ key: 'news', value: 'NEW FACT', sources: [], vsPost: 'not_in_post' }] }) });
+    await handlers({ handle, reader: new FakeReader(), models }).score(addRun(j.id, 'score'), { signal: live(), profile: FULL });
+    expect(prompts.score[0]).toContain('NEW FACT');
+    expect(prompts.score[0]).not.toContain('Research was skipped');
   });
 });
 
@@ -344,6 +452,7 @@ describe('needsLinkedinLane', () => {
     ['read', job('https://www.linkedin.com/jobs/view/1/', 'pasted'), null, false],
     ['read', job('https://evillinkedin.com/jobs/view/1/'), null, false],
     ['read', job('https://a.com/j'), null, false],
+    ['screen', job('https://www.linkedin.com/jobs/view/1/'), null, false],
     ['research', job('https://www.linkedin.com/jobs/view/1/'), null, false],
     ['score', job('https://www.linkedin.com/jobs/view/1/'), null, false],
     ['round', job('https://a.com/j'), JSON.stringify([{ name: 'A', linkedinUrl: 'https://www.linkedin.com/in/a' }]), true],

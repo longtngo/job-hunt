@@ -11,7 +11,8 @@ import { FailureTail } from './RunHistory';
 const sentence = (m: string) => m.trimEnd().replace(/(?<![.!?])$/, '.');
 
 // A failed read: the reason, then three ways out. The typed path and text stay when the server refuses them.
-export function FailedSource({ job: j, onClose }: { job: JobDetail; onClose: () => void }) {
+// `inline`: a failed re-read above the sections of a job past the Inbox, whose action row already has Archive.
+export function FailedSource({ job: j, onClose, inline = false }: { job: JobDetail; onClose: () => void; inline?: boolean }) {
   const [pdf, setPdf] = useState('');
   const [text, setText] = useState('');
   const setSource = useSetSource();
@@ -21,7 +22,7 @@ export function FailedSource({ job: j, onClose }: { job: JobDetail; onClose: () 
   const read = () => setSource.mutate({ id: j.id, ...(path ? { pdfPath: path } : { text }) }); // a path wins over pasted text
   const err = j.error;
   return (
-    <div className="px-5 pb-6">
+    <div className={inline ? undefined : 'px-5 pb-6'}>
       <p className="mt-3 text-sm">{err && sentence(err.message)} Give the app the post another way and it will parse, research and score it from that.</p>
       {err?.kind === 'unknown' && <FailureTail id={j.id} run={err.run} />}
       <div className="mt-3 grid gap-1.5">
@@ -38,7 +39,7 @@ export function FailedSource({ job: j, onClose }: { job: JobDetail; onClose: () 
       <div className="mt-3 flex gap-1.5">
         <Button disabled={setSource.isPending || !(path || text.trim())} onClick={read}>Read it</Button>
         {err?.kind !== 'site_blocked' && <Button variant="outline" disabled={run.isPending} onClick={() => run.mutate({ id: j.id, kind: 'read', fromLink: true })}>Retry the link</Button>}
-        <Button variant="ghost" onClick={() => patch.mutate({ id: j.id, archived: true }, { onSuccess: onClose })}>Archive</Button>
+        {!inline && <Button variant="ghost" onClick={() => patch.mutate({ id: j.id, archived: true }, { onSuccess: onClose })}>Archive</Button>}
       </div>
     </div>
   );

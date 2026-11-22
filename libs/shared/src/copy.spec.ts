@@ -1,6 +1,21 @@
 import { copy } from './copy';
 import { ErrorKind } from './schemas';
 
+describe('quick check copy', () => {
+  it('names a skipped research with its reason, once-punctuated; a blank reason still reads', () => {
+    expect(copy.researchSkipped('Sales role, not engineering.')).toBe('Quick check: Sales role, not engineering. Research skipped.');
+    expect(copy.researchSkipped('Needs 10 years of Go')).toBe('Quick check: Needs 10 years of Go. Research skipped.');
+    expect(copy.researchSkipped('  ')).toBe('Quick check: clear misfit. Research skipped.');
+  });
+  it('a failed quick check and a queued one have their own words', () => {
+    expect(copy.runFailed('screen', 'Interrupted by restart.')).toBe('Quick check failed: Interrupted by restart.');
+    expect(copy.runFailed('research', 'x')).toBe('Research failed: x');
+    expect(copy.runFailed('score', 'x')).toBe('Scoring failed: x');
+    expect(copy.runFailed('read', 'x')).toBe('x');
+    expect(copy.waiting.queued.screen).toBe('Waiting for the quick check');
+  });
+});
+
 describe('copy.errorMessage', () => {
   it.each(ErrorKind.options)('%s has a clean message, with and without ctx', (kind) => {
     for (const ctx of [undefined, { host: 'h.com', chars: 5, status: 404, prerequisite: 'read', message: 'm' }]) {

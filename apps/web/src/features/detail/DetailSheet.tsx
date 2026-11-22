@@ -9,12 +9,14 @@ import { OutcomeDialog } from '@/features/shared/OutcomeDialog';
 import { Progress } from '@/features/shared/Progress';
 import { ScoreTile } from '@/features/shared/ScoreTile';
 import { linkLabel, plural } from '@/lib/format';
+import { DuplicateNote } from '@/features/shared/DuplicateNote';
 import { FailedSource } from './FailedSource';
+import { FollowUp } from './FollowUp';
 import { FailureTail } from './RunHistory';
 import { Rounds } from './Rounds';
 import { Company, companySummary, Description, Notes, Section, SECTIONS, Timeline, Why, type SectionKey } from './Sections';
 
-function Body({ d, onClose }: { d: JobDetail; onClose: () => void }) {
+function Body({ d, onClose, onOpen }: { d: JobDetail; onClose: () => void; onOpen: (id: number) => void }) {
   const [closed, setClosed] = useState<Set<SectionKey>>(new Set());
   const [pending, setPending] = useState(false);
   const run = useRun();
@@ -28,14 +30,16 @@ function Body({ d, onClose }: { d: JobDetail; onClose: () => void }) {
   const readFailed = working && d.error?.run === 'read';
 
   const head = (
-    <div className="sticky top-0 z-10 grid grid-cols-[64px_1fr_auto] items-start gap-3.5 border-b bg-popover px-5 pt-4 pb-3">
-      <ScoreTile className="size-16 rounded-xl text-[26px]" score={d.score} stale={d.stale} noProfile={d.noProfile && d.score == null} error={working && !!d.error} ingest={working && !!d.progress && !d.error} />
-      <div className="min-w-0">
+    // A wrapping row, not a grid: on a narrow screen the status menu and Close drop under the title instead of squeezing it letter by letter.
+    <div className="sticky top-0 z-10 flex flex-wrap items-start gap-x-3.5 gap-y-2 border-b bg-popover px-5 pt-4 pb-3">
+      {/* A possible duplicate stopped before it was scored (only a job not on the board yet is flagged): a "-" tile says nothing. */}
+      {!d.duplicateOf && <ScoreTile className="size-16 shrink-0 rounded-xl text-[26px]" score={d.score} stale={d.stale} noProfile={d.noProfile && d.score == null} error={working && !!d.error} ingest={working && !!d.progress && !d.error} />}
+      <div className="min-w-0 flex-1 basis-48">
         <SheetTitle className="text-lg leading-tight">{readFailed ? "Couldn't read this job post" : (d.title ?? (d.company ? 'Job' : linkLabel(d.url)))}</SheetTitle>
         <SheetDescription className={readFailed ? 'break-all' : 'break-words'}>{readFailed ? d.url : d.company}</SheetDescription>
-        {!working && <MetaLine job={d} />}
+        {!working && <MetaLine job={d} followUp={false} />}
       </div>
-      <div className="flex items-center gap-1.5">
+      <div className="ml-auto flex shrink-0 items-center gap-1.5">
         {!working && (
           <Select value={d.status} onValueChange={(v) => (v === 'done' ? setPending(true) : setStatus.mutate({ id: d.id, status: Status.parse(v) }))}>
             <SelectTrigger size="sm" aria-label="Status"><SelectValue /></SelectTrigger>
@@ -54,15 +58,26 @@ function Body({ d, onClose }: { d: JobDetail; onClose: () => void }) {
   return (
     <>
       {head}
+      <FollowUp d={d} />
       <div className="flex flex-wrap gap-1.5 border-b px-5 py-2.5">
         <Button size="sm" variant="outline" asChild><a href={d.url} target="_blank" rel="noopener noreferrer">Open original post</a></Button>
-        <Button size="sm" variant="outline" disabled={run.isPending} onClick={() => run.mutate({ id: d.id, kind: 'research' })}>Re-run research</Button>
-        <Button size="sm" variant="outline" disabled={run.isPending} onClick={rescore}>Re-score</Button>
+        {/* A possible duplicate is carried on only from its note (Not a duplicate): these would skip that decision. */}
+        {!d.duplicateOf && (
+          <>
+            {/* Reads the post again (pasted text if there is any, else the link); research and score follow. Not while a run is queued or running (`progress`). */}
+            <Button size="sm" variant="outline" disabled={run.isPending || !!d.progress} onClick={() => run.mutate({ id: d.id, kind: 'read' })}>Re-read the post</Button>
+            {/* Research then re-scores (NEXT); after a quick check skipped it, this is the way to research anyway. */}
+            <Button size="sm" variant="outline" disabled={run.isPending} onClick={() => run.mutate({ id: d.id, kind: 'research' })}>{d.researchSkipped ? 'Research now' : 'Re-run research'}</Button>
+            <Button size="sm" variant="outline" disabled={run.isPending} onClick={rescore}>Re-score</Button>
+          </>
+        )}
         <Button size="sm" variant="ghost" onClick={() => patch.mutate({ id: d.id, archived: true }, { onSuccess: onClose })}>Archive</Button>
         <Button size="sm" variant="ghost" className="ml-auto" onClick={() => setClosed(closed.size ? new Set() : new Set(SECTIONS))}>{closed.size ? 'Expand all' : 'Collapse all'}</Button>
       </div>
       <div className="px-5 pb-6">
-        {(d.error || d.progress) && <div className="mt-3"><Progress job={d} onFix={() => undefined} />{d.error?.kind === 'unknown' && <FailureTail id={d.id} run={d.error.run} />}</div>}
+        {d.duplicateOf && <div className="mt-3"><DuplicateNote job={d} onOpen={onOpen} /></div>}
+        {d.researchSkipped && <p className="mt-3 rounded-md bg-muted px-3 py-2 text-[13px] text-muted-foreground">{copy.researchSkipped(d.researchSkipped.reason)}</p>}
+        {d.error?.run === 'read' ? <FailedSource job={d} onClose={onClose} inline /> : (d.error || d.progress) && <div className="mt-3"><Progress job={d} onFix={() => undefined} />{d.error?.kind === 'unknown' && <FailureTail id={d.id} run={d.error.run} />}</div>}
         {d.stale && (
           <div className="mt-3 flex items-center gap-2 rounded-md bg-mid-soft px-3 py-2 text-[13px] text-mid">
             <span>{copy.staleProfile}</span>
@@ -90,12 +105,13 @@ function Body({ d, onClose }: { d: JobDetail; onClose: () => void }) {
   );
 }
 
-export function DetailSheet({ id, onClose }: { id: number | null; onClose: () => void }) {
+/** `onOpen` switches the panel to another job (a possible duplicate's other job). */
+export function DetailSheet({ id, onClose, onOpen = () => undefined }: { id: number | null; onClose: () => void; onOpen?: (id: number) => void }) {
   const { data, isError } = useJob(id);
   return (
     <Sheet open={id != null} onOpenChange={(o) => !o && onClose()}>
       <SheetContent showCloseButton={false} aria-describedby={undefined} className="gap-0 overflow-y-auto overscroll-contain p-0 data-[side=right]:w-full data-[side=right]:max-w-full data-[side=right]:sm:w-[600px] data-[side=right]:sm:max-w-[600px]">
-        {data && data.id === id ? <Body key={data.id} d={data} onClose={onClose} /> : (
+        {data && data.id === id ? <Body key={data.id} d={data} onClose={onClose} onOpen={onOpen} /> : (
           <>
             <SheetTitle className="sr-only">Job detail</SheetTitle>
             <p className="p-5 text-sm text-muted-foreground">{isError ? "Couldn't load this job." : 'Loading'}</p>

@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { toast } from 'sonner';
 import { copy, ErrorKind, type JobDetail } from '@jh/shared';
@@ -10,7 +10,7 @@ vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
 
 export const detail = (id: number, o: Partial<JobDetail> = {}): JobDetail => ({
   ...job(id), notes: '', timeline: [{ fromStatus: null, toStatus: 'initialized', outcome: null, note: null, at: '2026-11-19T10:00:00.000Z' }],
-  noProfile: false, rounds: [], profileVersion: null, scoredAt: null,
+  noProfile: false, rounds: [], profileVersion: null, scoredAt: null, pasted: false,
   parse: { companyName: 'Acme', positionTitle: 'Engineer', location: 'Berlin', workMode: 'Remote', salary: null, technologies: ['Go'], description: 'Build things.', benefits: [], companyClaims: [] },
   research: { facts: [
     { key: 'size', value: '~1,000 employees', sources: ['https://linkedin.com/company/acme'], vsPost: 'confirmed' },
@@ -52,6 +52,21 @@ describe('DetailSheet', () => {
   it('renders nothing when id is null', () => {
     renderWithClient(<DetailSheet id={null} onClose={vi.fn()} />);
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('header wraps by whole blocks, not inside words: a wrapping row whose title block keeps a minimum width and whose actions never shrink', async () => {
+    // jsdom cannot measure; the 360 px reflow is measured in real Chrome (see the walk-3 batch-5 report).
+    await open(detail(1, { company: 'Northwind Traders International' }));
+    const up = (e: Element) => { if (!e.parentElement) throw new Error('no parent'); return e.parentElement; };
+    const block = up(screen.getByText('Northwind Traders International'));
+    const head = up(block);
+    const actions = up(within(head).getByRole('button', { name: 'Close' }));
+    expect(head.className).toMatch(/\bflex-wrap\b/);
+    expect(head.className).not.toMatch(/\bgrid\b/);
+    expect(block.className).toMatch(/\bbasis-48\b/);
+    expect(block.className).toMatch(/\bflex-1\b/);
+    expect(actions.className).toMatch(/\bshrink-0\b/);
+    expect(actions.className).toMatch(/\bml-auto\b/);
   });
 
   it('sections appear in order Why, Interview rounds, Job description, Company, Timeline, Notes', async () => {
@@ -124,6 +139,52 @@ describe('DetailSheet', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Archive' }));
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(calls.at(-1)).toEqual({ method: 'PATCH', url: '/api/jobs/1', body: { archived: true } });
+  });
+
+  it('a skipped research: the note shows and "Research now" (not "Re-run research") runs research', async () => {
+    await open(detail(1, { research: null, researchSkipped: { reason: 'Sales role.' } }));
+    expect(screen.getByText('Quick check: Sales role. Research skipped.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Re-run research' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Research now' }));
+    await waitFor(() => expect(calls).toEqual([{ method: 'POST', url: '/api/jobs/1/run', body: { kind: 'research' } }]));
+  });
+
+  it('a researched job has no quick-check note and keeps "Re-run research"', async () => {
+    await open(detail(1));
+    expect(screen.queryByText(/Quick check/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Research now' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Re-run research' })).toBeTruthy();
+  });
+
+  it('Re-read the post runs read again, keeping any pasted text (the server reads that text, else the link)', async () => {
+    await open(detail(1, { status: 'applied' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Re-read the post' }));
+    await waitFor(() => expect(calls).toEqual([{ method: 'POST', url: '/api/jobs/1/run', body: { kind: 'read' } }]));
+  });
+
+  it('a failed re-read past Inbox offers the PDF or text fallback above the sections, with Retry the link and no second Archive', async () => {
+    server.use(http.post('*/api/jobs/:id/source', rec('POST')));
+    await open(detail(3, { status: 'screening', error: { run: 'read', kind: 'needs_login', message: 'The page needs a login.' } }));
+    expect(screen.getAllByTestId('section-title')).toHaveLength(6);
+    expect(screen.getAllByRole('button', { name: 'Archive' })).toHaveLength(1);
+    fireEvent.change(screen.getByLabelText('Paste the job post text'), { target: { value: 'Senior dev at X' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Read it' }));
+    await waitFor(() => expect(calls).toEqual([{ method: 'POST', url: '/api/jobs/3/source', body: { text: 'Senior dev at X' } }]));
+    fireEvent.click(screen.getByRole('button', { name: 'Retry the link' }));
+    await waitFor(() => expect(calls.at(-1)).toEqual({ method: 'POST', url: '/api/jobs/3/run', body: { kind: 'read', fromLink: true } }));
+  });
+
+  it.each([
+    ['queued', { step: 3 as const, label: 'Researching company', waiting: 'Waiting its turn' }],
+    ['running', { step: 4 as const, label: 'Scoring' }],
+  ])('Re-read the post is disabled while a pipeline run is %s', async (_, progress) => {
+    await open(detail(1, { status: 'ingested', progress }));
+    expect((screen.getByRole('button', { name: 'Re-read the post' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('Re-read the post is enabled when nothing runs, even after a failed re-run', async () => {
+    await open(detail(1, { status: 'ingested', error: { run: 'research', kind: 'ai_quota', message: 'x' } }));
+    expect((screen.getByRole('button', { name: 'Re-read the post' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it('a failed Archive keeps the sheet open', async () => {
@@ -200,6 +261,22 @@ describe('DetailSheet', () => {
     expect(screen.queryByText(/Dealbreaker hit/)).toBeNull();
   });
 
+  it('Why shows the five sub-scores as labelled bars with the number, banded like the score tile', async () => {
+    const breakdown = { skills: 8.5, level: 6.96, location: 10, pay: 3.9, culture: 4 };
+    await open(detail(1, { scoreDetail: { score: 7, rationale: 'r', strengths: [], gaps: [], dealbreakersHit: [], breakdown } }));
+    const rows = within(screen.getByRole('list', { name: 'Fit breakdown' })).getAllByRole('listitem');
+    expect(rows.map((r) => r.textContent)).toEqual(['Skills8.5', 'Level7.0', 'Location10.0', 'Pay3.9', 'Culture4.0']);
+    const fill = (i: number) => rows[i].querySelector('[data-testid="bar"]') as HTMLElement;
+    expect([0, 1, 2, 3, 4].map((i) => fill(i).style.width)).toEqual(['85%', '70%', '100%', '39%', '40%']);
+    expect([0, 1, 2, 3, 4].map((i) => fill(i).className.match(/bg-(hi|mid|lo)\b/)?.[1])).toEqual(['hi', 'hi', 'hi', 'lo', 'mid']);
+  });
+
+  it('Why has no breakdown for a run scored before it existed', async () => {
+    await open(detail(1));
+    expect(screen.getByText('Strong match.')).toBeTruthy();
+    expect(screen.queryByRole('list', { name: 'Fit breakdown' })).toBeNull();
+  });
+
   it('Why says which profile version the score used', async () => {
     await open(detail(1, { profileVersion: 4, scoredAt: '2026-11-19T10:00:00.000Z' }));
     expect(screen.getByText('Scored Nov 19 against profile v4.')).toBeTruthy();
@@ -220,7 +297,10 @@ describe('DetailSheet', () => {
     expect(screen.getByText('5 facts, 1 conflict'.replace('5', '3'))).toBeTruthy();
     expect(screen.getByText('matches post')).toBeTruthy();
     expect(screen.getByText('conflicts with post').className).toContain('bg-mid-soft');
-    expect(screen.getByText('not in post')).toBeTruthy();
+    const notInPost = screen.getByText('not in post').closest<HTMLElement>('span[title]');
+    expect(notInPost?.getAttribute('title')).toBe('This fact came from research, not from the job post.');
+    expect(within(notInPost ?? document.body).getByText(/This fact came from research, not from the job post\./).className).toContain('sr-only');
+    expect(screen.getByText('matches post').getAttribute('title')).toBeNull();
     expect(screen.getByText('Employee sentiment')).toBeTruthy();
     const a = screen.getByRole('link', { name: 'linkedin.com/company/acme' });
     expect(a.getAttribute('href')).toBe('https://linkedin.com/company/acme');
@@ -603,8 +683,8 @@ describe('DetailSheet', () => {
     });
 
     it('an ingesting job shows its progress and no sections', async () => {
-      await open(detail(3, { status: 'initialized', score: null, progress: { step: 2, label: 'Researching company' } }));
-      expect(screen.getByText('Step 2 of 3: Researching company')).toBeTruthy();
+      await open(detail(3, { status: 'initialized', score: null, progress: { step: 3, label: 'Researching company' } }));
+      expect(screen.getByText('Step 3 of 4: Researching company')).toBeTruthy();
       expect(screen.queryByTestId('section-title')).toBeNull();
     });
 
@@ -639,10 +719,138 @@ describe('DetailSheet', () => {
     });
 
     it('a re-run in flight shows its progress and keeps the sections and the score', async () => {
-      await open(detail(6, { status: 'applied', progress: { step: 3, label: 'Scoring fit' } }));
-      expect(screen.getByText('Step 3 of 3: Scoring fit')).toBeTruthy();
+      await open(detail(6, { status: 'applied', progress: { step: 4, label: 'Scoring fit' } }));
+      expect(screen.getByText('Step 4 of 4: Scoring fit')).toBeTruthy();
       expect(screen.getAllByTestId('section-title')).toHaveLength(6);
       expect(screen.getByTestId('score').textContent).toContain('7.0');
     });
+  });
+
+  describe('follow-up', () => {
+    // The browser's calendar day is Sat, Nov 28 2026 (local noon).
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date(2026, 10, 28, 12));
+    });
+    afterEach(() => vi.useRealTimers());
+    const row = () => within(screen.getByRole('group', { name: 'Follow up' }));
+    const patches = () => calls.filter((c) => c.url === '/api/jobs/1').map((c) => c.body);
+
+    it('with none set: says so, offers a date and the quick buttons, no Clear and no reason', async () => {
+      await open(detail(1, { status: 'applied' }));
+      expect(row().getByText('No follow-up set')).toBeTruthy();
+      expect((row().getByLabelText('Follow-up date') as HTMLInputElement).value).toBe('');
+      expect(row().queryByRole('button', { name: 'Clear' })).toBeNull();
+      expect(row().queryByLabelText('Reason')).toBeNull();
+    });
+
+    it('quick buttons count from today across the month and year; each saves at once', async () => {
+      await open(detail(1, { status: 'applied' }));
+      fireEvent.click(row().getByRole('button', { name: '+3 days' }));
+      fireEvent.click(row().getByRole('button', { name: '+1 week' }));
+      fireEvent.click(row().getByRole('button', { name: '+2 weeks' }));
+      await waitFor(() => expect(patches()).toEqual([{ followUpOn: '2026-12-01' }, { followUpOn: '2026-12-05' }, { followUpOn: '2026-12-12' }]));
+    });
+
+    it('with a date: "Follow up on <day>", the date input, Clear, and a reason that saves when you leave it', async () => {
+      await open(detail(1, { status: 'applied', followUpOn: '2026-12-01', followUpReason: 'No reply yet?' }));
+      expect(row().getByText('Follow up on Tue, Dec 1')).toBeTruthy();
+      expect(screen.queryByText(/^Follow up Dec/)).toBeNull(); // no header badge: the row says it
+      const date = row().getByLabelText('Follow-up date') as HTMLInputElement;
+      expect(date.value).toBe('2026-12-01');
+      fireEvent.change(date, { target: { value: '' } }); // a half-typed date: nothing to save
+      fireEvent.blur(date);
+      fireEvent.change(date, { target: { value: '2027-01-15' } });
+      fireEvent.blur(date);
+      fireEvent.click(row().getByRole('button', { name: '+3 days' })); // from today, not from the set day
+      const reason = row().getByLabelText('Reason') as HTMLInputElement;
+      expect([reason.value, reason.maxLength]).toEqual(['No reply yet?', 120]);
+      fireEvent.change(reason, { target: { value: 'Ask about the team' } });
+      fireEvent.blur(reason);
+      fireEvent.blur(reason); // nothing changed since: no second save
+      fireEvent.click(row().getByRole('button', { name: 'Clear' }));
+      await waitFor(() => expect(patches()).toEqual([{ followUpOn: '2027-01-15' }, { followUpOn: '2026-12-01' }, { followUpReason: 'Ask about the team' }, { followUpOn: null }]));
+    });
+
+    it('a typed date saves only when you leave the field or press Enter, never part-way through the year', async () => {
+      await open(detail(1, { status: 'applied', followUpOn: '2026-12-01' }));
+      const date = row().getByLabelText('Follow-up date') as HTMLInputElement;
+      expect([date.min, date.max]).toEqual(['2000-01-01', '2100-12-31']);
+      for (const v of ['0002-12-15', '0020-12-15', '0202-12-15', '2026-12-15']) fireEvent.change(date, { target: { value: v } });
+      await settle(50);
+      expect(patches()).toEqual([]);
+      expect(date.value).toBe('2026-12-15'); // the typed value stays while the server value has not changed
+      fireEvent.blur(date);
+      fireEvent.blur(date); // unchanged since: no second save
+      fireEvent.change(date, { target: { value: '2026-12-20' } });
+      fireEvent.keyDown(date, { key: 'Enter' });
+      await waitFor(() => expect(patches()).toEqual([{ followUpOn: '2026-12-15' }, { followUpOn: '2026-12-20' }]));
+    });
+
+    it('a new saved day (a quick button) replaces the date shown, and Enter keeps focus in the field', async () => {
+      await open(detail(1, { status: 'applied', followUpOn: '2026-12-01' }));
+      const date = row().getByLabelText('Follow-up date') as HTMLInputElement;
+      date.focus();
+      fireEvent.change(date, { target: { value: '2026-12-20' } });
+      fireEvent.keyDown(date, { key: 'Enter' });
+      serve(detail(1, { status: 'applied', followUpOn: '2026-12-20' }));
+      await waitFor(() => expect(row().getByText('Follow up on Sun, Dec 20')).toBeTruthy());
+      expect(document.activeElement).toBe(row().getByLabelText('Follow-up date'));
+      serve(detail(1, { status: 'applied', followUpOn: '2026-12-05' }));
+      fireEvent.click(row().getByRole('button', { name: '+1 week' }));
+      await waitFor(() => expect((row().getByLabelText('Follow-up date') as HTMLInputElement).value).toBe('2026-12-05'));
+      fireEvent.change(row().getByLabelText('Follow-up date'), { target: { value: '2026-12-20' } }); // the day sent before, now not the saved one
+      fireEvent.blur(row().getByLabelText('Follow-up date'));
+      await waitFor(() => expect(patches()).toEqual([{ followUpOn: '2026-12-20' }, { followUpOn: '2026-12-05' }, { followUpOn: '2026-12-20' }]));
+    });
+
+    it('an edited reason still saves when the panel closes before you leave the field', async () => {
+      await open(detail(1, { status: 'applied', followUpOn: '2026-12-01' }));
+      fireEvent.change(row().getByLabelText('Reason'), { target: { value: 'Call Priya' } });
+      cleanup();
+      await waitFor(() => expect(patches()).toEqual([{ followUpReason: 'Call Priya' }]));
+    });
+
+    it('Applied from the status menu sends today', async () => {
+      await open(detail(1, { status: 'screening' }));
+      fireEvent.click(screen.getByRole('combobox', { name: 'Status' }));
+      fireEvent.click(screen.getByRole('option', { name: 'Applied' }));
+      await waitFor(() => expect(calls).toEqual([{ method: 'PATCH', url: '/api/jobs/1/status', body: { status: 'applied', today: '2026-11-28' } }]));
+    });
+  });
+
+  it('a possible duplicate shows the note with Open the other and Not a duplicate', async () => {
+    const onOpen = vi.fn();
+    server.use(http.post('*/api/jobs/:id/not-duplicate', rec('POST')));
+    serve(detail(2, { status: 'initialized', duplicateOf: { id: 1, company: 'Acme', title: 'Engineer' } }));
+    renderWithClient(<DetailSheet id={2} onClose={vi.fn()} onOpen={onOpen} />);
+    expect(await screen.findByText(copy.duplicateOf('Acme', 'Engineer'))).toBeTruthy();
+    // Re-score, research and re-read would skip the decision (or wait on a research that never ran): only the note's buttons carry it on.
+    for (const name of ['Re-score', 'Re-run research', 'Research now', 'Re-read the post']) expect(screen.queryByRole('button', { name })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Archive' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Open the other' }));
+    expect(onOpen).toHaveBeenCalledWith(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Not a duplicate' }));
+    await waitFor(() => expect(calls).toEqual([{ method: 'POST', url: '/api/jobs/2/not-duplicate', body: undefined }]));
+  });
+
+  it('a possible duplicate with no score shows no "-" score tile; a pasted post\'s source reads "Pasted text", not its link', async () => {
+    await open(detail(2, { status: 'initialized', score: null, scoreDetail: null, research: null, pasted: true, url: 'https://www.linkedin.com/login', duplicateOf: { id: 1, company: 'Acme', title: 'Engineer' } }));
+    expect(screen.queryByTestId('score')).toBeNull();
+    const jd = within(screen.getByText('Source').closest('dl') as HTMLElement);
+    expect(jd.getByText('Pasted text')).toBeTruthy();
+    expect(jd.queryByText('https://www.linkedin.com/login')).toBeNull();
+  });
+
+  it('a job read from its link shows the link as its source, and its score tile', async () => {
+    await open(detail(1));
+    expect(screen.getByTestId('score')).toBeTruthy();
+    expect(within(screen.getByText('Link').closest('dl') as HTMLElement).getByRole('link', { name: 'https://x.test/1' })).toBeTruthy();
+  });
+
+  it('a job not flagged has no duplicate note', async () => {
+    await open(detail(1));
+    expect(screen.queryByRole('button', { name: 'Not a duplicate' })).toBeNull();
+    for (const name of ['Re-score', 'Re-run research', 'Re-read the post']) expect(screen.getByRole('button', { name })).toBeTruthy();
   });
 });

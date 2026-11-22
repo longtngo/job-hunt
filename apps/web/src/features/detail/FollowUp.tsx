@@ -1,0 +1,60 @@
+import { useEffect, useRef, useState } from 'react';
+import { addDays, localDay, MAX_DAY, MIN_DAY, type JobDetail } from '@jh/shared';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { usePatchJob } from '@/api/hooks';
+import { dayLabel } from '@/lib/follow-up';
+
+const QUICK = [['+3 days', 3], ['+1 week', 7], ['+2 weeks', 14]] as const;
+
+/** Saved when the field is left, or when the panel closes with an edit not yet saved. */
+function Reason({ id, initial }: { id: number; initial: string }) {
+  const [text, setText] = useState(initial);
+  const patch = usePatchJob();
+  const dirty = useRef<string | null>(null);
+  const save = useRef(() => undefined as void);
+  save.current = () => { if (dirty.current !== null) patch.mutate({ id, followUpReason: dirty.current }); dirty.current = null; };
+  useEffect(() => () => save.current(), []);
+  return (
+    <Input
+      aria-label="Reason" maxLength={120} value={text} placeholder="Why follow up? (optional)" className="h-8 sm:max-w-xs"
+      onChange={(e) => { setText(e.target.value); dirty.current = e.target.value; }} onBlur={() => save.current()}
+    />
+  );
+}
+
+/** Saved when the field is left or on Enter, never on each keystroke: a year typed digit by digit passes through 0002, 0020 and 0202.
+ * A new saved day replaces what is shown, without remounting the input (which would drop focus after Enter). */
+function DateField({ saved, onSave }: { saved: string | null; onSave: (day: string) => void }) {
+  const [value, setValue] = useState(saved ?? '');
+  const [shown, setShown] = useState(saved);
+  const [sent, setSent] = useState(saved);
+  if (saved !== shown) {
+    setShown(saved);
+    setSent(saved);
+    setValue(saved ?? '');
+  }
+  // An empty or half-typed date has nothing to save, and a day already sent (or saved) is not sent again.
+  const save = () => { if (value && value !== sent) { setSent(value); onSave(value); } };
+  return (
+    <Input
+      type="date" aria-label="Follow-up date" className="h-8 w-auto" min={MIN_DAY} max={MAX_DAY} value={value}
+      onChange={(e) => setValue(e.target.value)} onBlur={save} onKeyDown={(e) => e.key === 'Enter' && save()}
+    />
+  );
+}
+
+/** The job's follow-up day: set by date or a quick button (counted from the browser's today), cleared, and a short reason. */
+export function FollowUp({ d }: { d: JobDetail }) {
+  const patch = usePatchJob();
+  const set = (followUpOn: string | null) => patch.mutate({ id: d.id, followUpOn });
+  return (
+    <div role="group" aria-label="Follow up" className="flex flex-wrap items-center gap-1.5 border-b px-5 py-2.5 text-[13px] max-sm:[&_button]:min-h-10">
+      <span className="mr-1 font-medium">{d.followUpOn ? `Follow up on ${dayLabel(d.followUpOn)}` : 'No follow-up set'}</span>
+      <DateField saved={d.followUpOn} onSave={set} />
+      {QUICK.map(([label, n]) => <Button key={label} size="sm" variant="outline" onClick={() => set(addDays(localDay(), n))}>{label}</Button>)}
+      {d.followUpOn && <Button size="sm" variant="ghost" onClick={() => set(null)}>Clear</Button>}
+      {d.followUpOn && <Reason id={d.id} initial={d.followUpReason ?? ''} />}
+    </div>
+  );
+}

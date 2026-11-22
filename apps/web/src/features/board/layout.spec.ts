@@ -1,0 +1,48 @@
+import type { ClientRect, CollisionDetection } from '@dnd-kit/core';
+import { collapses, collision, phoneColumn, savePhoneColumn } from './layout';
+
+const base = { phone: false, count: 0, footer: false, dragging: false, system: false };
+
+describe('collapses', () => {
+  it('an empty column on a wide screen collapses', () => expect(collapses(base)).toBe(true));
+  it('a column with cards keeps its width', () => expect(collapses({ ...base, count: 1 })).toBe(false));
+  it('a footer (Done with only old jobs hidden) keeps the column open so Show stays reachable', () => expect(collapses({ ...base, footer: true })).toBe(false));
+  it('every drop target opens while any card is dragged, so no column moves under the pointer mid-drag', () => expect(collapses({ ...base, dragging: true })).toBe(false));
+  it('an automatic column (no drop target) stays a strip during a drag', () => expect(collapses({ ...base, dragging: true, system: true })).toBe(true));
+  it('a phone never collapses: it shows one column, full width', () => expect(collapses({ ...base, phone: true })).toBe(false));
+});
+
+describe('phone column memory', () => {
+  afterEach(() => { sessionStorage.clear(); vi.restoreAllMocks(); });
+  it('defaults to the Inbox', () => expect(phoneColumn()).toBe('ingested'));
+  it('remembers the picked column in sessionStorage', () => {
+    savePhoneColumn('applied');
+    expect(sessionStorage.getItem('jh.boardColumn')).toBe('applied');
+    expect(phoneColumn()).toBe('applied');
+  });
+  it('an unknown stored value falls back to the Inbox', () => {
+    sessionStorage.setItem('jh.boardColumn', 'nope');
+    expect(phoneColumn()).toBe('ingested');
+  });
+  it('storage that throws falls back to the Inbox and saving does not throw', () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('blocked'); });
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('blocked'); });
+    expect(phoneColumn()).toBe('ingested');
+    expect(() => savePhoneColumn('applied')).not.toThrow();
+  });
+});
+
+describe('collision', () => {
+  const rect = (left: number, width: number, top = 0, height = 600): ClientRect => ({ left, width, top, height, right: left + width, bottom: top + height });
+  // A wide column at 0-256, a collapsed strip at 264-304, a wide column at 312-568 (a gap at 304-312).
+  const rects = new Map<string, ClientRect>([['wide', rect(0, 256)], ['strip', rect(264, 40)], ['next', rect(312, 256)]]);
+  const hit = (collisionRect: ClientRect, pointerCoordinates: { x: number; y: number } | null) =>
+    collision({ active: {} as never, collisionRect, droppableRects: rects, droppableContainers: [...rects.keys()].map((id) => ({ id })) as never, pointerCoordinates } as Parameters<CollisionDetection>[0]).map((c) => c.id);
+  // The dragged card overlaps the wide neighbour far more than the strip.
+  const card = rect(200, 240, 100, 100);
+
+  it('a pointer over the strip drops on the strip, though the card mostly covers the next column', () => expect(hit(card, { x: 284, y: 150 })).toEqual(['strip']));
+  it('a pointer in a gap drops nowhere', () => expect(hit(card, { x: 308, y: 150 })).toEqual([]));
+  it('the keyboard uses the card centre', () => expect(hit(rect(220, 240, 100, 100), null)).toEqual(['next']));
+  it('the keyboard with the centre on no column (here the gap) falls back to the most-overlapped column', () => expect(hit(rect(188, 240, 100, 100), null)[0]).toBe('strip'));
+});

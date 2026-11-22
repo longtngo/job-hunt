@@ -5,17 +5,20 @@ import type { DragEndEvent } from '@dnd-kit/core';
 import { server } from '../../test/setup';
 import { job, renderWithClient } from '../../test/fixtures';
 import { toast } from 'sonner';
-import type { JobsData } from '@jh/shared';
+import { localDay, type JobsData } from '@jh/shared';
 import { useJobs } from '../../api/hooks';
 import { Board } from './Board';
 
 let onDragEnd: (e: DragEndEvent) => void;
+let onDragStart: (e: { active: { id: number } }) => void;
 vi.mock('@dnd-kit/core', async (orig) => {
   const m = await orig<typeof import('@dnd-kit/core')>();
-  return { ...m, DndContext: (p: React.ComponentProps<typeof m.DndContext>) => { onDragEnd = p.onDragEnd as never; return <m.DndContext {...p} />; } };
+  return { ...m, DndContext: (p: React.ComponentProps<typeof m.DndContext>) => { onDragEnd = p.onDragEnd as never; onDragStart = p.onDragStart as never; return <m.DndContext {...p} />; } };
 });
 vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
 
+// dnd-kit's live region shows the latest announcement: in jsdom every rect is zero-size, so the card is "moved over" a column at once.
+const LIFTED = /Picked up|was moved over/;
 const DAY = 86_400_000;
 const ago = (d: number) => new Date(Date.now() - d * DAY).toISOString();
 let store: ReturnType<typeof job>[];
@@ -30,7 +33,7 @@ function Harness({ onOpen = () => undefined }: { onOpen?: (id: number) => void }
 const view = async (jobs: typeof store, onOpen?: (id: number) => void) => {
   store = jobs;
   renderWithClient(<Harness onOpen={onOpen} />);
-  await screen.findByText('Applied');
+  await screen.findAllByText('Applied');
 };
 const col = (name: string) => screen.getByRole('region', { name, hidden: true });
 const drop = (id: number, over: string | null) => act(async () => onDragEnd({ active: { id }, over: over ? { id: over } : null } as never));
@@ -57,18 +60,207 @@ describe('Board', () => {
     expect(screen.getAllByRole('region').map((r) => r.getAttribute('aria-label'))).toEqual(names);
     expect(within(col('Inbox')).getByText('2')).toBeTruthy();
     expect(within(col('Being read')).getByText('0')).toBeTruthy();
-    expect(within(col('Being read')).getByText('Links you add appear here while they are read and researched.')).toBeTruthy();
-    expect(within(col('Applied')).getByText('Drag a card here after you apply.')).toBeTruthy();
-    expect(within(col('Screening')).getByText('Nothing here.')).toBeTruthy();
-    expect(screen.getAllByText('automatic')).toHaveLength(2);
+    // Empty columns collapse on a wide screen; their copy is the strip's tooltip.
+    expect(col('Being read').title).toBe('Links you add appear here while they are read and researched.');
+    expect(col('Applied').title).toBe('Drag a card here after you apply.');
+    expect(col('Screening').title).toBe('Nothing here.');
+    expect(within(col('Inbox')).getByText('automatic')).toBeTruthy();
     expect(within(col('Applied')).queryByText('automatic')).toBeNull();
+  });
+
+  describe('wide screen: empty columns collapse', () => {
+    it('empty columns are narrow strips with name and 0 that stay drop targets; columns with cards keep their width', async () => {
+      await view([job(1, { status: 'ingested' }), job(2, { status: 'interviewing' })]);
+      const collapsed = screen.getAllByRole('region').filter((r) => r.hasAttribute('data-collapsed')).map((r) => r.getAttribute('aria-label'));
+      expect(collapsed).toEqual(['Being read', 'Applied', 'Screening', 'Offered', 'Negotiation', 'Done']);
+      expect(col('Inbox').className).toContain('w-64');
+      expect(col('Applied').className).not.toContain('w-64');
+      expect(within(col('Applied')).getByText('Applied')).toBeTruthy();
+      expect(within(col('Applied')).getByText('0')).toBeTruthy();
+      await drop(1, 'screening');
+      await waitFor(() => expect(patches).toEqual([{ id: '1', body: { status: 'screening' } }]));
+      expect(within(col('Screening')).getByText('Co1')).toBeTruthy();
+      expect(col('Screening').hasAttribute('data-collapsed')).toBe(false);
+    });
+    it('a drag opens every collapsed drop target at its start, all at once, and they collapse again when it ends; Being read stays a strip', async () => {
+      await view([job(1, { status: 'ingested' }), job(2, { status: 'interviewing' })]);
+      const collapsed = () => screen.getAllByRole('region', { hidden: true }).filter((r) => r.hasAttribute('data-collapsed')).map((r) => r.getAttribute('aria-label'));
+      act(() => onDragStart({ active: { id: 1 } }));
+      expect(collapsed()).toEqual(['Being read']);
+      expect(col('Done').className).toContain('w-64');
+      await drop(1, 'done'); // Done still asks for the outcome
+      expect(screen.getByRole('dialog')).toBeTruthy();
+      expect(collapsed()).toEqual(['Being read', 'Applied', 'Screening', 'Offered', 'Negotiation', 'Done']);
+    });
+    it('strips opening left of the dragged card\'s column scroll the board by as far as that column moved, so it stays under the pointer', async () => {
+      await view([job(1, { status: 'ingested' }), job(2, { status: 'interviewing' })]);
+      // jsdom has no layout: each column's left edge is 100 px per open column before it (the real move is measured in Chrome).
+      const spy = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+        const all = [...document.querySelectorAll('section[data-status]')];
+        const left = all.slice(0, all.indexOf(this)).filter((c) => !c.hasAttribute('data-collapsed')).length * 100;
+        return { left, right: left, top: 0, bottom: 0, width: 0, height: 0, x: left, y: 0, toJSON: () => undefined };
+      });
+      const scroller = col('Inbox').parentElement as HTMLElement;
+      let scrolled = 0;
+      Object.defineProperty(scroller, 'scrollLeft', { configurable: true, get: () => scrolled, set: (v: number) => { scrolled = v; } });
+      act(() => onDragStart({ active: { id: 2 } })); // Interviewing: Applied and Screening open before it
+      expect(scrolled).toBe(200);
+      await drop(2, null);
+      scrolled = 0;
+      act(() => onDragStart({ active: { id: 1 } })); // Inbox: only Being read is before it, and it stays a strip
+      expect(scrolled).toBe(0);
+      spy.mockRestore();
+    });
+    it('open columns may shrink to 184 px (6 open columns fit at 1280) before the board scrolls sideways, but not during a drag (no column narrows under the pointer)', async () => {
+      // jsdom cannot lay out: the widths at 1280 with 5 and 6 open columns are measured in Chrome (walk-3 batch-6 report).
+      await view([job(1, { status: 'ingested' }), job(2, { status: 'interviewing' })]);
+      for (const c of [col('Inbox'), col('Interviewing')]) expect(c.className.split(' ')).toEqual(expect.arrayContaining(['w-64', 'shrink', 'min-w-46']));
+      expect(col('Applied').className.split(' ')).toEqual(expect.arrayContaining(['w-10', 'shrink-0']));
+      act(() => onDragStart({ active: { id: 1 } }));
+      for (const c of [col('Inbox'), col('Applied')]) {
+        expect(c.className.split(' ')).toContain('shrink-0');
+        expect(c.className.split(' ')).not.toContain('shrink');
+      }
+    });
+    it('Done holding only hidden old jobs stays open, so Show is reachable', async () => {
+      await view([job(1, { status: 'done', statusChangedAt: ago(30) })]);
+      expect(col('Done').hasAttribute('data-collapsed')).toBe(false);
+      expect(within(col('Done')).getByRole('button', { name: 'Show' })).toBeTruthy();
+    });
+    it('no column picker on a wide screen', async () => {
+      await view([job(1, { status: 'ingested' })]);
+      expect(screen.queryByRole('group', { name: 'Column' })).toBeNull();
+    });
+  });
+
+  describe('phone: one column at a time', () => {
+    const real = window.matchMedia;
+    beforeEach(() => { window.matchMedia = ((q: string) => ({ matches: q === '(width < 640px)', media: q, addEventListener: () => undefined, removeEventListener: () => undefined })) as never; });
+    afterEach(() => { window.matchMedia = real; sessionStorage.clear(); vi.restoreAllMocks(); });
+    const chips = () => within(screen.getByRole('group', { name: 'Column' })).getAllByRole('button');
+    const jobs = () => [job(1, { status: 'initialized', score: null, progress: { step: 1, label: 'Reading' } }), job(2, { status: 'ingested' }), job(3, { status: 'ingested' }), job(4, { status: 'applied' }), job(5, { status: 'initialized', score: null, error: { run: 'read', kind: 'removed', message: 'gone' } })];
+
+    it('a chip per column with its count; the Inbox is picked by default and is the only column shown', async () => {
+      await view(jobs());
+      expect(chips().map((c) => c.textContent)).toEqual(['Being read 1', 'Inbox 3', 'Applied 1', 'Screening 0', 'Interviewing 0', 'Offered 0', 'Negotiation 0', 'Done 0']);
+      expect(chips().filter((c) => c.getAttribute('aria-pressed') === 'true').map((c) => c.textContent)).toEqual(['Inbox 3']);
+      expect(screen.getAllByRole('region').map((r) => r.getAttribute('aria-label'))).toEqual(['Inbox']);
+      expect(col('Inbox').className).toContain('w-full');
+    });
+    it('picking a chip shows that column, even when empty, with its copy; the pick is remembered for the session', async () => {
+      await view(jobs());
+      fireEvent.click(chips()[3]);
+      expect(screen.getAllByRole('region').map((r) => r.getAttribute('aria-label'))).toEqual(['Screening']);
+      expect(within(col('Screening')).getByText('Nothing here.')).toBeTruthy();
+      expect(col('Screening').hasAttribute('data-collapsed')).toBe(false);
+      expect(sessionStorage.getItem('jh.boardColumn')).toBe('screening');
+    });
+    it('opens on the column remembered this session', async () => {
+      sessionStorage.setItem('jh.boardColumn', 'applied');
+      await view(jobs());
+      expect(screen.getAllByRole('region').map((r) => r.getAttribute('aria-label'))).toEqual(['Applied']);
+    });
+    it('blocked storage still shows the Inbox and a pick still works', async () => {
+      vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('blocked'); });
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('blocked'); });
+      await view(jobs());
+      expect(screen.getAllByRole('region').map((r) => r.getAttribute('aria-label'))).toEqual(['Inbox']);
+      fireEvent.click(chips()[2]);
+      expect(screen.getAllByRole('region').map((r) => r.getAttribute('aria-label'))).toEqual(['Applied']);
+    });
+    it('cards are not draggable, so touch scrolling is left alone: no drag attributes, no touch-none, Space does not lift, Enter opens', async () => {
+      const onOpen = vi.fn();
+      sessionStorage.setItem('jh.boardColumn', 'applied');
+      await view(jobs(), onOpen);
+      const card = within(col('Applied')).getByRole('article');
+      expect(card.closest('[aria-roledescription]')).toBeNull();
+      expect(card.closest('.touch-none')).toBeNull();
+      expect(card.className).not.toContain('cursor-grab');
+      fireEvent.keyDown(card, { key: ' ', code: 'Space' });
+      fireEvent.pointerDown(card, { isPrimary: true, button: 0, clientX: 0, clientY: 0 });
+      fireEvent.pointerMove(document, { isPrimary: true, clientX: 0, clientY: 40 });
+      expect(document.body.textContent).not.toMatch(LIFTED);
+      fireEvent.pointerUp(document);
+      fireEvent.keyDown(card, { key: 'Enter', code: 'Enter' });
+      expect(onOpen).toHaveBeenCalledWith(4);
+    });
+    it('an empty Applied column on a phone does not say to drag', async () => {
+      sessionStorage.setItem('jh.boardColumn', 'applied');
+      await view([job(2, { status: 'ingested' })]);
+      expect(within(col('Applied')).queryByText(/Drag/)).toBeNull();
+      expect(within(col('Applied')).getByText('Jobs you mark as applied appear here.')).toBeTruthy();
+    });
+  });
+
+  it('the Inbox column sorts best fit first, unscored last, like the Inbox page', async () => {
+    await view([job(1, { status: 'ingested', score: 1 }), job(2, { status: 'ingested', score: null }), job(3, { status: 'ingested', score: 7 }), job(4, { status: 'ingested', score: 3 })]);
+    expect(within(col('Inbox')).getAllByRole('article').map((a) => within(a).getByText(/^Co\d$/).textContent)).toEqual(['Co3', 'Co4', 'Co1', 'Co2']);
+  });
+
+  it('a failed job leaves Being read for the Inbox column\'s "Needs your attention" section at the top; a re-run in flight stays', async () => {
+    await view([
+      job(1, { status: 'initialized', score: null, progress: { step: 1, label: 'Reading' } }),
+      job(2, { status: 'initialized', score: null, error: { run: 'read', kind: 'removed', message: 'gone' } }),
+      job(3, { status: 'ingested', score: 5 }),
+      job(4, { status: 'initialized', score: null, progress: { step: 1, label: 'Reading' }, error: { run: 'read', kind: 'removed', message: 'old' } }),
+    ]);
+    const names = (c: HTMLElement) => within(c).getAllByRole('article').map((a) => within(a).getByText(/^Co\d$/).textContent);
+    expect(names(col('Being read'))).toEqual(['Co1', 'Co4']);
+    expect(within(col('Being read')).getByText('2')).toBeTruthy();
+    expect(names(col('Inbox'))).toEqual(['Co2', 'Co3']);
+    expect(within(col('Inbox')).getByText('2')).toBeTruthy();
+    const heading = within(col('Inbox')).getByText('Needs your attention (1)');
+    expect(heading.compareDocumentPosition(screen.getByText('Co2')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(col('Inbox')).getByText('To decide (1)')).toBeTruthy();
+    expect(screen.getByText('Co2').closest('article')?.className).not.toContain('cursor-grab');
+  });
+
+  it('an Inbox column holding only a failed job shows the section, no empty copy and no To decide heading', async () => {
+    await view([job(2, { status: 'initialized', score: null, error: { run: 'read', kind: 'removed', message: 'gone' } })]);
+    expect(within(col('Inbox')).getByText('Needs your attention (1)')).toBeTruthy();
+    expect(within(col('Inbox')).queryByText('Researched jobs wait in your Inbox.')).toBeNull();
+    expect(within(col('Inbox')).queryByText(/To decide/)).toBeNull();
+    expect(col('Being read').title).toBe('Links you add appear here while they are read and researched.');
+  });
+
+  it('a possible duplicate sits in the Inbox column\'s "Needs your attention" section with its note and both buttons', async () => {
+    await view([
+      job(1, { status: 'ingested', score: 5 }),
+      job(2, { status: 'initialized', score: null, duplicateOf: { id: 1, company: 'Co1', title: 'Engineer' } }),
+    ]);
+    const names = (c: HTMLElement) => within(c).getAllByRole('article').map((a) => within(a).getByText(/^Co\d$/).textContent);
+    expect(names(col('Inbox'))).toEqual(['Co2', 'Co1']);
+    expect(within(col('Inbox')).getByText('Needs your attention (1)')).toBeTruthy();
+    expect(within(col('Being read')).queryAllByRole('article')).toEqual([]);
+    const card = screen.getAllByRole('article').find((a) => within(a).queryByText('Co2'));
+    if (!card) throw new Error('no Co2 card');
+    expect(within(card).getByText('Looks like the same role as Co1 - Engineer (already on your board).')).toBeTruthy();
+    expect(within(card).getByRole('button', { name: 'Open the other' })).toBeTruthy();
+    expect(within(card).getByRole('button', { name: 'Not a duplicate' })).toBeTruthy();
+  });
+
+  it('no attention section when nothing failed', async () => {
+    await view([job(1, { status: 'ingested' })]);
+    expect(screen.queryByText(/Needs your attention/)).toBeNull();
+    expect(screen.queryByText(/To decide/)).toBeNull();
+  });
+
+  it('a non-draggable card carries no aria-disabled, so its Retry button is not announced disabled; a draggable card keeps the drag attributes', async () => {
+    await view([
+      job(1, { status: 'initialized', score: null, progress: { step: 1, label: 'Reading' } }),
+      job(2, { status: 'initialized', score: null, error: { run: 'read', kind: 'unknown', message: 'slow' } }),
+      job(3, { status: 'applied' }),
+    ]);
+    expect(screen.getByText('Co1').closest('[aria-disabled]')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Retry' }).closest('[aria-disabled]')).toBeNull();
+    expect(screen.getByText('Co3').closest('[aria-roledescription]')).not.toBeNull();
   });
 
   it('only Initialized cards are not draggable; a re-run in flight does not freeze an Ingested card', async () => {
     await view([
       job(1, { status: 'initialized', score: null, progress: { step: 1, label: 'Reading' } }),
       job(2, { status: 'initialized', score: null, error: { run: 'read', kind: 'removed', message: 'gone' } }),
-      job(3, { status: 'ingested', progress: { step: 2, label: 'Scoring' } }),
+      job(3, { status: 'ingested', progress: { step: 4, label: 'Scoring' } }),
       job(4, { status: 'applied' }),
     ]);
     const cls = (c: string) => screen.getByText(c).closest('article')!.className;
@@ -91,9 +283,9 @@ describe('Board', () => {
     const card = screen.getByText('Co4').closest('article')!;
     fireEvent.keyDown(card, { key: 'Enter', code: 'Enter' });
     expect(onOpen).toHaveBeenCalledWith(4);
-    expect(document.body.textContent).not.toMatch(/Picked up/);
+    expect(document.body.textContent).not.toMatch(LIFTED);
     fireEvent.keyDown(card, { key: ' ', code: 'Space' });
-    await waitFor(() => expect(document.body.textContent).toMatch(/Picked up/));
+    await waitFor(() => expect(document.body.textContent).toMatch(LIFTED));
   });
 
   it('a pointer press that moves under 5 px does not lift the card; 10 px does', async () => {
@@ -101,9 +293,9 @@ describe('Board', () => {
     const card = screen.getByText('Co4').closest('article')!;
     fireEvent.pointerDown(card, { isPrimary: true, button: 0, clientX: 0, clientY: 0 });
     fireEvent.pointerMove(document, { isPrimary: true, clientX: 3, clientY: 0 });
-    expect(document.body.textContent).not.toMatch(/Picked up/);
+    expect(document.body.textContent).not.toMatch(LIFTED);
     fireEvent.pointerMove(document, { isPrimary: true, clientX: 10, clientY: 0 });
-    await waitFor(() => expect(document.body.textContent).toMatch(/Picked up/));
+    await waitFor(() => expect(document.body.textContent).toMatch(LIFTED));
     fireEvent.pointerUp(document);
     // dnd-kit swallows clicks (document capture listener) for 50 ms after a drag ends; wait it out so the next test's clicks are not eaten.
     await act(() => new Promise((r) => setTimeout(r, 60)));
@@ -128,7 +320,7 @@ describe('Board', () => {
     await drop(1, 'applied');
     expect(patches).toEqual([]);
     await drop(2, 'applied');
-    await waitFor(() => expect(patches).toEqual([{ id: '2', body: { status: 'applied' } }]));
+    await waitFor(() => expect(patches).toEqual([{ id: '2', body: { status: 'applied', today: localDay() } }]));
   });
 
   it('drop on Done opens the dialog; the card stays until confirmed; Cancel sends nothing', async () => {
