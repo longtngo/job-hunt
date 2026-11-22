@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { DndContext, KeyboardSensor, PointerSensor, useSensor, useSensors, type DragEndEvent, type DragStartEvent } from '@dnd-kit/core';
+import { createPortal } from 'react-dom';
+import { DndContext, DragOverlay, KeyboardSensor, PointerSensor, useSensor, useSensors, type DragEndEvent, type DragStartEvent } from '@dnd-kit/core';
 import { isSystemStatus, Outcome, STATUSES, Status, type JobSummary } from '@jh/shared';
 import { useSetStatus } from '@/api/hooks';
 import { plural } from '@/lib/format';
@@ -7,6 +8,7 @@ import { cn } from '@/lib/utils';
 import { statusLabel } from '@/features/shared/MetaLine';
 import { OutcomeDialog } from '@/features/shared/OutcomeDialog';
 import { Column, canDrag } from './Column';
+import { JobCard } from './JobCard';
 import { inboxGroups } from '@/features/inbox/groups';
 import { doneHideDays, isOld, visibleDone } from './doneFilter';
 import { collision, phoneColumn, savePhoneColumn, usePhone } from './layout';
@@ -15,6 +17,7 @@ export function Board({ jobs, onOpen, noProfile }: { jobs: JobSummary[]; onOpen:
   const setStatus = useSetStatus();
   const [showOld, setShowOld] = useState(false);
   const [dragging, setDragging] = useState(false);
+  const [held, setHeld] = useState<JobSummary | null>(null);
   const [pending, setPending] = useState<JobSummary | null>(null);
   const phone = usePhone();
   const [picked, setPicked] = useState(phoneColumn);
@@ -33,6 +36,7 @@ export function Board({ jobs, onOpen, noProfile }: { jobs: JobSummary[]; onOpen:
     const status = jobs.find((x) => x.id === active.id)?.status;
     const el = status && board.current?.querySelector(`[data-status="${status}"]`);
     anchor.current = el ? { el, left: el.getBoundingClientRect().left } : null;
+    setHeld(jobs.find((x) => x.id === active.id) ?? null);
     setDragging(true);
   };
   useLayoutEffect(() => {
@@ -42,6 +46,7 @@ export function Board({ jobs, onOpen, noProfile }: { jobs: JobSummary[]; onOpen:
 
   const onDragEnd = ({ active, over }: DragEndEvent) => {
     setDragging(false);
+    setHeld(null);
     const to = Status.safeParse(over?.id);
     const j = jobs.find((x) => x.id === active.id);
     // Only a known, user-reachable column, a real move, and a draggable card go through.
@@ -64,7 +69,7 @@ export function Board({ jobs, onOpen, noProfile }: { jobs: JobSummary[]; onOpen:
   });
   return (
     <>
-      <DndContext sensors={sensors} collisionDetection={collision} onDragStart={onDragStart} onDragEnd={onDragEnd} onDragCancel={() => setDragging(false)}>
+      <DndContext sensors={sensors} collisionDetection={collision} onDragStart={onDragStart} onDragEnd={onDragEnd} onDragCancel={() => { setDragging(false); setHeld(null); }}>
         <div className="flex h-full min-h-0 flex-col">
           {phone && (
             <div role="group" aria-label="Column" className="flex gap-1.5 overflow-x-auto px-4 pt-3 pb-1">
@@ -103,6 +108,11 @@ export function Board({ jobs, onOpen, noProfile }: { jobs: JobSummary[]; onOpen:
             ))}
           </div>
         </div>
+        {/* In <body>, so the moving card shows above every column instead of being clipped by its own column's scroll box. */}
+        {createPortal(
+          <DragOverlay dropAnimation={null}>{held && <div aria-hidden className="rotate-1 shadow-lg"><JobCard job={held} onOpen={() => undefined} draggable noProfile={noProfile} /></div>}</DragOverlay>,
+          document.body,
+        )}
       </DndContext>
       {pending && (
         <OutcomeDialog

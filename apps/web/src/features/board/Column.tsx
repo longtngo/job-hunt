@@ -18,7 +18,7 @@ export const canDrag = (j: JobSummary) => j.status !== 'initialized';
 // A phone moves cards through the detail status menu instead, so its cards leave touch scrolling to the browser.
 function DraggableCard({ job, onOpen, selectedId, noProfile, phone }: { job: JobSummary; onOpen: (id: number) => void; selectedId?: number | null; noProfile?: boolean; phone: boolean }) {
   const drag = canDrag(job) && !phone;
-  const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({ id: job.id, disabled: !drag });
+  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({ id: job.id, disabled: !drag });
   // The article inside is the focus target and opens on Enter; the wrapper only carries the drag listeners.
   // A frozen card gets no drag attributes: their aria-disabled would announce its Retry and Give PDF or text buttons as disabled.
   // A key or pointer press that lands on an inner button/link (Retry, Give PDF or text) belongs to that control, not to the drag.
@@ -32,8 +32,8 @@ function DraggableCard({ job, onOpen, selectedId, noProfile, phone }: { job: Job
       {...guarded}
       role={undefined}
       tabIndex={undefined}
-      style={transform ? { transform: `translate3d(${transform.x}px, ${transform.y}px, 0)` } : undefined}
-      className={cn(drag && 'touch-none', isDragging && 'relative z-10 opacity-80 shadow-lg')}
+      // The moving copy is the Board's drag overlay (above every column); the card left behind is dimmed.
+      className={cn(drag && 'touch-none', isDragging && 'opacity-40')}
     >
       <JobCard job={job} onOpen={onOpen} draggable={drag} selected={selectedId === job.id} noProfile={noProfile} />
     </div>

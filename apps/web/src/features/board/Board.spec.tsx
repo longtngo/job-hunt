@@ -288,6 +288,21 @@ describe('Board', () => {
     await waitFor(() => expect(document.body.textContent).toMatch(LIFTED));
   });
 
+  it('a lifted card moves as a copy in <body>, outside every column, so no column scroll box clips it', async () => {
+    await view([job(4, { status: 'applied' })]);
+    const card = screen.getByText('Co4').closest('article')!;
+    fireEvent.keyDown(card, { key: ' ', code: 'Space' });
+    await waitFor(() => expect(document.body.textContent).toMatch(LIFTED));
+    const copies = [...document.querySelectorAll('article')].filter((a) => a.textContent?.includes('Co4'));
+    expect(copies).toHaveLength(2);
+    const moving = copies.find((a) => !a.closest('section, [role="region"]'))!;
+    expect(moving).toBeTruthy();
+    expect(moving.closest('[aria-hidden]')).toBeTruthy(); // screen readers hear the drag announcements, not a second card
+    expect(card.parentElement!.className).toContain('opacity-40');
+    fireEvent.keyDown(card, { key: 'Escape', code: 'Escape' });
+    await waitFor(() => expect([...document.querySelectorAll('article')].filter((a) => a.textContent?.includes('Co4'))).toHaveLength(1));
+  });
+
   it('a pointer press that moves under 5 px does not lift the card; 10 px does', async () => {
     await view([job(4, { status: 'applied' })]);
     const card = screen.getByText('Co4').closest('article')!;
