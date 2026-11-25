@@ -277,7 +277,7 @@ describe('IntegrationsPage', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Remove' }));
     const dialog = screen.getByRole('dialog');
     expect(dialog.textContent).toContain('Remove LinkedIn?');
-    expect(dialog.textContent).toContain("Logs the app's browser out of LinkedIn and deletes your LinkedIn profile text (2140 characters) from this server. Fit scores using it become out of date. LinkedIn job links are then read without a login.");
+    expect(dialog.textContent).toContain("Logs the app's browser out of LinkedIn and removes your LinkedIn profile text (2140 characters) from the app. Earlier database backups on this server still hold a copy. Fit scores using it become out of date. LinkedIn job links are then read without a login.");
     fireEvent.click(btn('Cancel'));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     await new Promise((r) => setTimeout(r, 50));
