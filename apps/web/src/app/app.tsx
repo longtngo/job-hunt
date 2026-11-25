@@ -6,7 +6,7 @@ import { useJobs } from '@/api/hooks';
 import { AiPausedBanner, NoMatchBanner, NoProfileBanner } from '@/features/shell/Banners';
 import { EmptyScreen, ErrorScreen, LoadingScreen } from '@/features/shell/StateScreens';
 import { AddJobsDialog } from '@/features/add-jobs/AddJobsDialog';
-import { ProfilePage } from '@/features/profile/ProfilePage';
+import { SettingsPage } from '@/features/profile/SettingsPage';
 import { Board } from '@/features/board/Board';
 import { DetailSheet } from '@/features/detail/DetailSheet';
 import { Inbox } from '@/features/inbox/Inbox';
@@ -45,7 +45,7 @@ export function App() {
           <TabsContent value="board" className="min-h-0 overflow-auto"><Board jobs={shown} onOpen={setSelectedId} noProfile={data.noProfile} /></TabsContent>
         </>
       )}
-      <TabsContent value="profile" className="min-h-0 overflow-auto"><ProfilePage /></TabsContent>
+      <TabsContent value="profile" className="min-h-0 overflow-auto"><SettingsPage /></TabsContent>
     </>
   );
 

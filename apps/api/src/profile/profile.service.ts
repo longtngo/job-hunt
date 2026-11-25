@@ -1,5 +1,5 @@
-import { BadRequestException, Inject, Injectable } from '@nestjs/common';
-import { LINKEDIN_MAX, Preferences, type AutoDismiss, type ProfileData } from '@jh/shared';
+import { BadRequestException, Inject, Injectable, Logger } from '@nestjs/common';
+import { LINKEDIN_MAX, Preferences, type AutoDismiss, type LinkedinIntegration, type LinkedinLoginState, type LinkedinSource, type ProfileData } from '@jh/shared';
 import { eq, sql } from 'drizzle-orm';
 import { mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -7,6 +7,7 @@ import type { DbHandle } from '../db/db';
 import { profile } from '../db/schema';
 import { DB } from '../db/tokens';
 import { PipelineService } from '../pipeline/pipeline.service';
+import type { ReadOutcome } from '../reader/linkedin-browser';
 import { profileIsEmpty } from './empty';
 import { readResume } from './extract';
 
@@ -22,6 +23,7 @@ const SCORES = `SELECT j.id AS jobId, r.id AS realId, r.profile_version AS versi
 
 @Injectable()
 export class ProfileService {
+  private readonly log = new Logger('profile');
   constructor(
     @Inject(DB) private readonly handle: DbHandle,
     private readonly pipeline: PipelineService,
@@ -60,8 +62,6 @@ export class ProfileService {
       preferences: JSON.parse(p.prefsJson) as Partial<Preferences>,
       resumeFile: p.resumeFile,
       resumeImportedAt,
-      linkedinImportedAt: p.linkedinImportedAt?.getTime() ?? null,
-      linkedinChars: p.linkedinText?.length ?? 0,
       version: p.version,
       staleCount: stale.length,
       unscoredCount: unscored.length,
@@ -71,6 +71,42 @@ export class ProfileService {
 
   linkedinText(): { text: string | null } {
     return { text: this.row().linkedinText ?? null };
+  }
+
+  /** Added = a login state or text exists. The state columns stay out of store()'s `changed`: they never bump the version. */
+  linkedin(): Omit<LinkedinIntegration, 'task' | 'view'> {
+    const p = this.row();
+    return {
+      added: p.linkedinLogin != null || p.linkedinText != null,
+      login: { state: (p.linkedinLogin as LinkedinLoginState | null) ?? 'none', at: p.linkedinLoginAt?.getTime() ?? null, readOkAt: p.linkedinReadOkAt?.getTime() ?? null },
+      profile: p.linkedinText == null ? null : { chars: p.linkedinText.length, source: p.linkedinSource as LinkedinSource | null, addedAt: p.linkedinImportedAt?.getTime() ?? null },
+    };
+  }
+
+  addLinkedin(): void {
+    this.store({ linkedinLogin: this.row().linkedinLogin ?? 'none' });
+  }
+
+  /** `cause` and `extra` only feed the linkedin-state log line (never the row); `liAt` is left out when unknown. */
+  setLinkedinLogin(state: LinkedinLoginState, cause = 'other', extra: { wall?: string; liAt?: boolean } = {}): void {
+    const from = this.linkedin().login.state;
+    this.store({ linkedinLogin: state, linkedinLoginAt: new Date() });
+    if (from !== state) this.log.log({ event: 'linkedin-state', from, to: state, cause, ...extra });
+  }
+
+  /** I4: a read that works while `ok` stamps read_ok_at; a wall while `ok` expires the login; anything else changes nothing. */
+  linkedinReadOutcome(o: ReadOutcome): void {
+    if (this.row().linkedinLogin !== 'ok') return;
+    if (o.kind === 'ok') this.store({ linkedinReadOkAt: new Date() });
+    else if (o.kind === 'wall') this.setLinkedinLogin('expired', 'read', { ...(o.wall && { wall: o.wall }), liAt: o.session });
+  }
+
+  setLinkedinProfile(text: string, source: LinkedinSource): void {
+    this.store({ linkedinText: text, linkedinImportedAt: new Date(), linkedinSource: source, linkedinLogin: this.row().linkedinLogin ?? 'none' });
+  }
+
+  removeLinkedin(): void {
+    this.store({ linkedinLogin: null, linkedinLoginAt: null, linkedinReadOkAt: null, linkedinSource: null, linkedinText: null, linkedinImportedAt: null });
   }
 
   /** Bumps the profile version once, and only if `set` changes stored content (I11). */
@@ -87,7 +123,7 @@ export class ProfileService {
     // Pasted LinkedIn text; blank or null removes it.
     const li = b.linkedinText === undefined ? undefined : b.linkedinText?.trim() || null;
     // Typed text replaces the uploaded file as the resume source, so the file name must not linger.
-    this.store({ ...(b.preferences && { prefsJson: canon(b.preferences) }), ...(b.resumeText !== undefined && { resumeText: b.resumeText, resumeFile: null }), ...(li !== undefined && { linkedinText: li, linkedinImportedAt: li ? new Date() : null }), ...(b.autoDismiss && { autoDismissOn: b.autoDismiss.enabled, autoDismissBelow: b.autoDismiss.below }) }); // autoDismiss columns stay out of store()'s `changed`: the line never bumps the profile version
+    this.store({ ...(b.preferences && { prefsJson: canon(b.preferences) }), ...(b.resumeText !== undefined && { resumeText: b.resumeText, resumeFile: null }), ...(li !== undefined && { linkedinText: li, linkedinImportedAt: li ? new Date() : null, linkedinSource: li ? 'paste' : null, ...(li && { linkedinLogin: this.row().linkedinLogin ?? 'none' }) }), ...(b.autoDismiss && { autoDismissOn: b.autoDismiss.enabled, autoDismissBelow: b.autoDismiss.below }) }); // autoDismiss columns stay out of store()'s `changed`: the line never bumps the profile version
     return this.get();
   }
 
@@ -104,7 +140,7 @@ export class ProfileService {
   async uploadLinkedin(originalName: string, bytes: Buffer) {
     const text = (await readResume(originalName, bytes)).text.trim(); // trimmed like a paste, so both share one limit
     if (text.length > LINKEDIN_MAX) throw new BadRequestException('That file has more than 50,000 characters of text; is it your LinkedIn profile?');
-    this.store({ linkedinText: text, linkedinImportedAt: new Date() });
+    this.setLinkedinProfile(text, 'pdf');
     return this.get();
   }
 

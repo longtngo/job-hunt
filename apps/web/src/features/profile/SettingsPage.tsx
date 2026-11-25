@@ -1,0 +1,33 @@
+import { useEffect, useState } from 'react';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { IntegrationsPage } from '@/features/integrations/IntegrationsPage';
+import { ProfilePage } from './ProfilePage';
+
+const NARROW = '(max-width: 639px)';
+// Radix needs the real orientation for aria and arrow keys; CSS alone would leave it vertical on a phone.
+const useNarrow = () => {
+  const [narrow, setNarrow] = useState(() => !!window.matchMedia?.(NARROW).matches);
+  useEffect(() => {
+    const m = window.matchMedia?.(NARROW);
+    if (!m) return;
+    const on = () => setNarrow(m.matches);
+    m.addEventListener('change', on);
+    return () => m.removeEventListener('change', on);
+  }, []);
+  return narrow;
+};
+
+// Under 640 px the tab list is a row above the content; from sm up it is a column on the left.
+export function SettingsPage() {
+  const narrow = useNarrow();
+  return (
+    <Tabs defaultValue="profile" orientation={narrow ? 'horizontal' : 'vertical'} className="mx-auto w-full max-w-4xl flex-col gap-0 p-4 sm:flex-row sm:gap-6">
+      <TabsList className="w-full group-data-vertical/tabs:flex-row sm:w-40 sm:group-data-vertical/tabs:flex-col">
+        <TabsTrigger value="profile">Profile</TabsTrigger>
+        <TabsTrigger value="integrations">Integrations</TabsTrigger>
+      </TabsList>
+      <TabsContent value="profile" className="min-w-0"><ProfilePage /></TabsContent>
+      <TabsContent value="integrations" className="min-w-0"><IntegrationsPage /></TabsContent>
+    </Tabs>
+  );
+}

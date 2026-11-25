@@ -37,7 +37,8 @@ export class Superseded extends Error {
 const SUPERSEDES: Record<RunKind, RunKind[]> = { read: ['screen', 'research', 'score'], screen: [], research: ['score'], score: [], round: [] };
 /** An obvious misfit from the screen goes to score instead (complete). */
 const NEXT: Partial<Record<RunKind, RunKind>> = { read: 'screen', screen: 'research', research: 'score' };
-// linkedin_login fails just that post: the user may have no way to log in to the server's browser, so it never pauses the rest.
+// linkedin_login fails just that post and never pauses the rest: the read reports the wall to the LinkedIn integration,
+// whose state then asks the user to log in again in the app's browser (Integrations).
 const HARD_FAIL: ErrorKind[] = ['needs_login', 'linkedin_login', 'removed', 'too_little_text', 'chrome_locked', 'site_blocked'];
 /** Ruling R7: failures that show the AI call ran (it timed out, or failed some way we cannot name). Every other kind keeps probe mode. */
 const ENDS_PROBE: ErrorKind[] = ['ai_timeout', 'unknown'];
@@ -270,7 +271,7 @@ export class PipelineService implements Enqueuer {
     if (this.probe === 'waiting') this.probe = ctl;
     this.inFlightAi++;
     if (lane === 'headless') this.headlessBusy = true;
-    const releaseLinkedin = lane === 'linkedin' ? this.gate.hold() : undefined;
+    const releaseLinkedin = lane === 'linkedin' ? this.gate.hold(`run ${run.id}`) : undefined;
     /** `fn` reports whether the call settled a current row in a way that ends probe mode (Rulings R6, R7). */
     const settle = (fn: () => boolean) => {
       // The AI slot and lane are released only when the call itself settles, superseded or not (I13).

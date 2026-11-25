@@ -41,14 +41,14 @@ afterEach(async () => {
 });
 
 const json = async (method: string, path: string, body?: unknown) => {
-  const r = await fetch(base + path, { method, headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const r = await fetch(base + path, { method, headers: { 'content-type': 'application/json', 'x-job-hunt': '1' }, body: body === undefined ? undefined : JSON.stringify(body) });
   const t = await r.text();
   return { status: r.status, body: t ? JSON.parse(t) : undefined };
 };
 const upload = async (name: string, bytes: Buffer, field = 'file', path = 'profile/resume') => {
   const f = new FormData();
   f.append(field, new Blob([new Uint8Array(bytes)]), name);
-  const r = await fetch(`${base}/${path}`, { method: 'POST', body: f });
+  const r = await fetch(`${base}/${path}`, { method: 'POST', headers: { 'x-job-hunt': '1' }, body: f });
   const t = await r.text();
   return { status: r.status, body: t ? JSON.parse(t) : undefined };
 };
@@ -56,7 +56,7 @@ const PDF = readFileSync(join(__dirname, '../test/fixtures/job.pdf'));
 
 describe('routes', () => {
   it('GET /profile', async () => {
-    expect((await json('GET', '/profile')).body).toMatchObject({ preferences: {}, version: 1, staleCount: 0, linkedinChars: 0 });
+    expect((await json('GET', '/profile')).body).toMatchObject({ preferences: {}, version: 1, staleCount: 0 });
   });
 
   it('PUT /profile validates: bad preferences and non-string resumeText -> 400; good -> new GET', async () => {
@@ -94,8 +94,6 @@ describe('routes', () => {
     const ok = await upload('Profile.pdf', PDF, 'file', 'profile/linkedin');
     expect(ok.status).toBe(201);
     expect(ok.body).toMatchObject({ version: 2, resumeFile: null });
-    expect(ok.body.linkedinChars).toBeGreaterThan(0);
-    expect(typeof ok.body.linkedinImportedAt).toBe('number');
     expect((await json('GET', '/profile/linkedin-text')).body.text).toContain('Engineer');
     expect(existsSync(join(home, 'resume'))).toBe(false);
     expect(await upload('p.txt', Buffer.from('hello'), 'file', 'profile/linkedin')).toMatchObject({ status: 400, body: { message: 'Upload a PDF or Word file.' } });
@@ -104,17 +102,19 @@ describe('routes', () => {
 
   it('PUT /profile linkedinText: pasted text is stored and trimmed; blank or null removes it; non-string -> 400', async () => {
     const put = await json('PUT', '/profile', { linkedinText: '  Staff engineer at Acme  ' });
-    expect(put.body).toMatchObject({ linkedinChars: 22, version: 2 });
-    expect(typeof put.body.linkedinImportedAt).toBe('number');
+    expect(put.body).toMatchObject({ version: 2 });
     expect((await json('GET', '/profile/linkedin-text')).body).toEqual({ text: 'Staff engineer at Acme' });
-    expect((await json('PUT', '/profile', { linkedinText: '   ' })).body).toMatchObject({ linkedinChars: 0, linkedinImportedAt: null, version: 3 });
+    expect((await json('PUT', '/profile', { linkedinText: '   ' })).body).toMatchObject({ version: 3 });
+    expect((await json('GET', '/profile/linkedin-text')).body).toEqual({ text: null });
     await json('PUT', '/profile', { linkedinText: 'x' });
-    expect((await json('PUT', '/profile', { linkedinText: null })).body).toMatchObject({ linkedinChars: 0, linkedinImportedAt: null });
+    await json('PUT', '/profile', { linkedinText: null });
+    expect((await json('GET', '/profile/linkedin-text')).body).toEqual({ text: null });
     expect((await json('PUT', '/profile', { linkedinText: 5 })).status).toBe(400);
   });
 
   it('LinkedIn text up to 50,000 characters saves even as 3-byte characters (over the 100 KB default body); 50,001 -> 400 with the limit', async () => {
-    expect((await json('PUT', '/profile', { linkedinText: '€'.repeat(50_000) })).body).toMatchObject({ linkedinChars: 50_000 });
+    expect((await json('PUT', '/profile', { linkedinText: '€'.repeat(50_000) })).status).toBe(200);
+    expect((await json('GET', '/profile/linkedin-text')).body.text).toHaveLength(50_000);
     expect(await json('PUT', '/profile', { linkedinText: 'a'.repeat(50_001) })).toMatchObject({ status: 400, body: { message: 'linkedinText: LinkedIn text can be at most 50,000 characters.' } });
   });
 
@@ -129,7 +129,7 @@ describe('routes', () => {
     expect(r.status).toBe(200);
     expect(typeof r.body.text).toBe('string');
     expect(r.body.text.length).toBeGreaterThan(0);
-    expect(r.body.text.length).toBe((await json('GET', '/profile')).body.linkedinChars);
+    expect(r.body.text).toBe('Ada Lovelace profile text');
   });
 
   it('POST /jobs/rescore-stale -> {queued}; POST /ai/resume -> resumeAi', async () => {

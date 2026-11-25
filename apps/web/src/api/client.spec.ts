@@ -30,3 +30,16 @@ describe('api errors', () => {
     expect((await err())?.message).toBe('{"message":{"a":1}}');
   });
 });
+
+describe('api request header', () => {
+  it('sends x-job-hunt: 1 on every method, multipart included', async () => {
+    const seen: string[] = [];
+    server.use(http.all('*/api/h', ({ request }) => { seen.push(`${request.method}:${request.headers.get('x-job-hunt')}`); return HttpResponse.json({}); }));
+    await api('GET', 'h');
+    await api('POST', 'h', { a: 1 });
+    await api('PUT', 'h', { a: 1 });
+    await api('DELETE', 'h');
+    await api('POST', 'h', new FormData());
+    expect(seen).toEqual(['GET:1', 'POST:1', 'PUT:1', 'DELETE:1', 'POST:1']);
+  });
+});

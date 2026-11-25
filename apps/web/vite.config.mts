@@ -10,8 +10,10 @@ export default defineConfig(() => ({
   server: {
     port: 4200,
     host: 'localhost',
+    cors: false,
     proxy: {
-      '/api': 'http://127.0.0.1:' + (process.env.API_PORT ?? 3333),
+      // changeOrigin: the API accepts only Host 127.0.0.1:<its port>.
+      '/api': { target: 'http://127.0.0.1:' + (process.env.API_PORT ?? 3333), changeOrigin: true },
     },
   },
   preview: {

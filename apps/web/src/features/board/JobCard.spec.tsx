@@ -1,4 +1,5 @@
 import { fireEvent, screen } from '@testing-library/react';
+import { copy } from '@jh/shared';
 import { job, renderWithClient } from '../../test/fixtures';
 import { JobCard } from './JobCard';
 
@@ -105,9 +106,16 @@ describe('JobCard', () => {
     expect(screen.queryByRole('button', { name: 'Give PDF or text' })).toBeNull();
   });
 
-  it.each(['site_blocked', 'linkedin_login'] as const)('a %s card offers Give PDF or text but no Retry, which would fail the same way', (kind) => {
-    view(job(1, { status: 'initialized', score: null, error: { run: 'read', kind, message: 'x' } }));
+  it('a site_blocked card offers Give PDF or text but no Retry, which would fail the same way', () => {
+    view(job(1, { status: 'initialized', score: null, error: { run: 'read', kind: 'site_blocked', message: 'x' } }));
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Give PDF or text' })).toBeTruthy();
+  });
+
+  it('a linkedin_login card shows its message with Retry and Give PDF or text', () => {
+    view(job(1, { status: 'initialized', score: null, error: { run: 'read', kind: 'linkedin_login', message: copy.errorMessage('linkedin_login') } }));
+    expect(screen.getByText(/Integrations, then Retry/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Give PDF or text' })).toBeTruthy();
   });
 

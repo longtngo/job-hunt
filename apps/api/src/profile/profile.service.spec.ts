@@ -191,15 +191,17 @@ describe('PUT resumeText vs the uploaded file', () => {
 
 describe('GET', () => {
   it('shape: defaults, then filled', async () => {
-    expect(svc.get()).toEqual({ preferences: {}, resumeFile: null, resumeImportedAt: null, linkedinImportedAt: null, linkedinChars: 0, version: 1, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 5 } });
+    expect(svc.get()).toEqual({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 5 } });
     svc.update({ preferences: PREFS });
     await svc.uploadResume('cv.pdf', JOB_PDF);
     svc.update({ linkedinText: 'Ada Lovelace profile text' });
     const g = svc.get();
-    expect(g).toMatchObject({ preferences: PREFS, resumeFile: 'cv.pdf', linkedinChars: row().linkedinText!.length });
-    expect(g.linkedinChars).toBeGreaterThan(0);
+    expect(g).toMatchObject({ preferences: PREFS, resumeFile: 'cv.pdf' });
     expect(typeof g.resumeImportedAt).toBe('number');
-    expect(typeof g.linkedinImportedAt).toBe('number');
+    // The LinkedIn text is reported by the integration, not the profile.
+    expect(Object.keys(g).filter((k) => k.startsWith('linkedin'))).toEqual([]);
+    expect(svc.linkedin().profile).toMatchObject({ chars: 'Ada Lovelace profile text'.length, source: 'paste' });
+    expect(typeof svc.linkedin().profile?.addedAt).toBe('number');
   });
 });
 
@@ -347,5 +349,90 @@ describe('rescore-stale multi-unit', () => {
     await flush();
     expect(held.filter((h) => h.run.jobId === c)).toHaveLength(1); // c's own held ingest score, no rescore
     expect(handle.db.select().from(jobs).all()).toHaveLength(3);
+  });
+});
+
+describe('LinkedIn login state (I4)', () => {
+  const ver = () => row().version;
+  it('fresh db: linkedin() added false, login none, no profile', () => {
+    expect(svc.linkedin()).toEqual({ added: false, login: { state: 'none', at: null, readOkAt: null }, profile: null });
+  });
+  it('existing linkedin_text only: added true, login none (carry-over)', () => {
+    handle.db.update(profile).set({ linkedinText: 'old text', linkedinImportedAt: new Date(5) }).where(eq(profile.id, 1)).run();
+    expect(svc.linkedin()).toEqual({ added: true, login: { state: 'none', at: null, readOkAt: null }, profile: { chars: 8, source: null, addedAt: 5 } });
+  });
+  it('addLinkedin: null -> none, and keeps an existing state', () => {
+    svc.addLinkedin();
+    expect(row().linkedinLogin).toBe('none');
+    svc.setLinkedinLogin('ok');
+    svc.addLinkedin();
+    expect(row().linkedinLogin).toBe('ok');
+  });
+  it('none + wall -> none; ok + wall -> expired; expired + ok read -> expired', () => {
+    svc.setLinkedinLogin('none');
+    svc.linkedinReadOutcome({ kind: 'wall', session: true });
+    expect(row().linkedinLogin).toBe('none');
+    svc.setLinkedinLogin('ok');
+    svc.linkedinReadOutcome({ kind: 'wall', session: true });
+    expect(row().linkedinLogin).toBe('expired');
+    svc.linkedinReadOutcome({ kind: 'ok', session: true });
+    expect(row().linkedinLogin).toBe('expired');
+    expect(row().linkedinReadOkAt).toBeNull();
+  });
+  it('never added + any outcome: nothing written', () => {
+    svc.linkedinReadOutcome({ kind: 'ok', session: true });
+    svc.linkedinReadOutcome({ kind: 'wall', session: true });
+    expect(row().linkedinLogin).toBeNull();
+    expect(row().linkedinReadOkAt).toBeNull();
+  });
+  it('ok + ok read -> read_ok_at set; setLinkedinLogin sets login_at', () => {
+    svc.setLinkedinLogin('ok');
+    expect(svc.linkedin().login).toEqual({ state: 'ok', at: expect.any(Number), readOkAt: null });
+    svc.linkedinReadOutcome({ kind: 'ok', session: true });
+    expect(svc.linkedin().login.readOkAt).toEqual(expect.any(Number));
+    expect(row().linkedinLogin).toBe('ok');
+  });
+  it('state writes never bump the profile version', () => {
+    const v = ver();
+    svc.addLinkedin();
+    svc.setLinkedinLogin('ok');
+    svc.linkedinReadOutcome({ kind: 'ok', session: true });
+    svc.linkedinReadOutcome({ kind: 'wall', session: true });
+    expect(ver()).toBe(v);
+  });
+  it('removeLinkedin with text: added false, columns null, version +1', () => {
+    svc.update({ linkedinText: 'some text' });
+    svc.setLinkedinLogin('ok');
+    const v = ver();
+    svc.removeLinkedin();
+    expect(svc.linkedin()).toEqual({ added: false, login: { state: 'none', at: null, readOkAt: null }, profile: null });
+    expect(row()).toMatchObject({ linkedinLogin: null, linkedinLoginAt: null, linkedinReadOkAt: null, linkedinSource: null, linkedinText: null, linkedinImportedAt: null });
+    expect(ver()).toBe(v + 1);
+  });
+  it('removeLinkedin without text: version unchanged', () => {
+    svc.setLinkedinLogin('expired');
+    const v = ver();
+    svc.removeLinkedin();
+    expect(row().linkedinLogin).toBeNull();
+    expect(ver()).toBe(v);
+  });
+  it('upload sets source pdf, paste sets paste; both set login none when null, keep an existing state', async () => {
+    await svc.uploadLinkedin('Profile.pdf', JOB_PDF);
+    expect(row()).toMatchObject({ linkedinSource: 'pdf', linkedinLogin: 'none' });
+    svc.removeLinkedin();
+    svc.update({ linkedinText: 'pasted' });
+    expect(row()).toMatchObject({ linkedinSource: 'paste', linkedinLogin: 'none' });
+    svc.setLinkedinLogin('ok');
+    svc.update({ linkedinText: 'pasted again' });
+    expect(row().linkedinLogin).toBe('ok');
+    svc.update({ linkedinText: '  ' });
+    expect(row()).toMatchObject({ linkedinSource: null, linkedinText: null, linkedinLogin: 'ok' });
+  });
+  it('setLinkedinProfile(linkedin) records the source', () => {
+    svc.setLinkedinProfile('from the browser', 'linkedin');
+    expect(svc.linkedin().profile).toMatchObject({ chars: 16, source: 'linkedin' });
+    svc.setLinkedinLogin('ok');
+    svc.setLinkedinProfile('again', 'linkedin');
+    expect(row().linkedinLogin).toBe('ok');
   });
 });

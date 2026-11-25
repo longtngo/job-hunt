@@ -1,0 +1,323 @@
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { http, HttpResponse } from 'msw';
+import type { LinkedinIntegration } from '@jh/shared';
+import { server } from '../../test/setup';
+import { renderWithClient, testQueryClient } from '../../test/fixtures';
+import { IntegrationsPage } from './IntegrationsPage';
+
+const NOW = Date.now();
+const li = (o: Partial<LinkedinIntegration> = {}): LinkedinIntegration => ({
+  added: true, login: { state: 'ok', at: NOW - 3_600_000, readOkAt: NOW - 600_000 }, profile: null, task: null, view: 'none', ...o,
+});
+const read = (): LinkedinIntegration['profile'] => ({ chars: 2140, source: 'linkedin', addedAt: Date.parse('2026-11-22T12:00:00') });
+const serve = (o: Partial<LinkedinIntegration> = {}) => server.use(http.get('*/api/integrations', () => HttpResponse.json({ linkedin: li(o) })));
+const btn = (name: string) => screen.getByRole('button', { name });
+const has = (name: string) => screen.queryByRole('button', { name }) != null;
+const login = (state: 'none' | 'ok' | 'expired', at: number | null = NOW) => ({ login: { state, at, readOkAt: state === 'ok' ? NOW - 600_000 : null } });
+
+/** Records every request to the path; answers with the given status and body. */
+const spy = (method: 'post' | 'delete' | 'put', path: string, status = 202, body: object = {}) => {
+  const hits: unknown[] = [];
+  server.use(http[method](path, async ({ request }) => { hits.push(request.headers.get('x-job-hunt') === '1' ? (await request.text()) || 'sent' : 'NO HEADER'); return HttpResponse.json(body, { status }); }));
+  return hits;
+};
+
+// Log in opens the wizard at step 2, which starts the view: refused here so no poll runs.
+const view409 = () => spy('post', '*/api/integrations/linkedin/view', 409, { message: 'The LinkedIn browser is already open in another window.' });
+
+describe('IntegrationsPage', () => {
+  it('empty: text and a primary Add integration that opens the wizard at step 1', async () => {
+    serve({ added: false });
+    renderWithClient(<IntegrationsPage />);
+    expect(await screen.findByText('No integrations yet')).toBeTruthy();
+    expect(screen.getByText('Connect a service so the app can read it as you. LinkedIn is the first one.')).toBeTruthy();
+    expect(btn('Add integration').className).toMatch(/bg-primary/);
+    expect(screen.queryByText('LinkedIn')).toBeNull();
+    fireEvent.click(btn('Add integration'));
+    expect(within(screen.getByRole('dialog')).getByText('Step 1 of 2: choose a service')).toBeTruthy();
+  });
+
+  it('with LinkedIn added, Add integration is an outline button', async () => {
+    serve();
+    renderWithClient(<IntegrationsPage />);
+    await screen.findByText('LinkedIn');
+    expect(btn('Add integration').className).not.toMatch(/bg-primary/);
+    expect(screen.queryByText('No integrations yet')).toBeNull();
+    fireEvent.click(btn('Add integration'));
+    expect(within(screen.getByRole('dialog')).getByText('Already added.')).toBeTruthy();
+  });
+
+  it('logged in: chip, checked time, last read ago; Log in again / Check now / Log out', async () => {
+    serve({ ...login('ok') });
+    const started = view409();
+    renderWithClient(<IntegrationsPage />);
+    expect(await screen.findByText('Logged in')).toBeTruthy();
+    expect(screen.getByText(/Logged in, in the app's own browser\. Checked .*; last LinkedIn read worked 10 minutes ago\./)).toBeTruthy();
+    expect(has('Log in again') && has('Check now') && has('Log out')).toBe(true);
+    expect(has('Log in')).toBe(false);
+    fireEvent.click(btn('Log in again'));
+    expect(within(screen.getByRole('dialog')).getByText('Step 2 of 2: log in inside the app\'s own browser')).toBeTruthy();
+    await waitFor(() => expect(started).toHaveLength(1));
+  });
+
+  it('expired: red callout with the time, Log in again is primary', async () => {
+    serve({ ...login('expired') });
+    renderWithClient(<IntegrationsPage />);
+    expect(await screen.findByText('Login expired')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toMatch(/LinkedIn signed the app's browser out \(it asked to sign in at .+\)\. LinkedIn job links fail until you log in again\./);
+    expect(btn('Log in again').className).toMatch(/bg-primary/);
+    expect(has('Check now') && has('Log out')).toBe(true);
+    expect(has('Read my profile')).toBe(false); // not logged in
+  });
+
+  it('no login: chip, Log in only, and the PDF hint', async () => {
+    serve({ ...login('none', null) });
+    const started = view409();
+    renderWithClient(<IntegrationsPage />);
+    expect(await screen.findByText('No login')).toBeTruthy();
+    expect(screen.getByText(/No login: LinkedIn job links are read without one/)).toBeTruthy();
+    expect(has('Log in again') || has('Check now') || has('Log out') || has('Read my profile')).toBe(false);
+    expect(screen.getByText(/More, then Save to PDF/)).toBeTruthy();
+    fireEvent.click(btn('Log in'));
+    expect(within(screen.getByRole('dialog')).getByText('Step 2 of 2: log in inside the app\'s own browser')).toBeTruthy();
+    await waitFor(() => expect(started).toHaveLength(1));
+  });
+
+  it('a failed check shows its message; a running check disables Check now', async () => {
+    serve({ task: { kind: 'check', running: false, error: 'The check could not reach LinkedIn (network error). It will be checked on the next LinkedIn read, or click Check now.' } });
+    const { unmount } = renderWithClient(<IntegrationsPage />);
+    expect(await screen.findByText(/The check could not reach LinkedIn \(network error\)/)).toBeTruthy();
+    unmount();
+    serve({ task: { kind: 'check', running: true } });
+    renderWithClient(<IntegrationsPage />);
+    expect(((await screen.findByRole('button', { name: 'Checking…' })) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('a profile error belongs to the profile part, not the login part', async () => {
+    serve({ task: { kind: 'profile', running: false, error: 'Could not read your profile: LinkedIn asked to sign in. Log in again, or upload a PDF instead.' } });
+    renderWithClient(<IntegrationsPage />);
+    const msg = await screen.findByText(/Could not read your profile/);
+    expect(msg.closest('div')?.textContent).toContain('Your profile');
+    expect(screen.queryByText(/The check could not/)).toBeNull();
+  });
+
+  it('profile none: not added, Read my profile (logged in), Upload PDF, Paste text, Remove; no View text', async () => {
+    serve();
+    renderWithClient(<IntegrationsPage />);
+    expect(await screen.findByText('Not added. Your resume is enough; this adds detail for fit scoring.')).toBeTruthy();
+    expect(has('Read my profile') && has('Upload PDF') && has('Paste text') && has('Remove')).toBe(true);
+    expect(has('View text') || has('Read again')).toBe(false);
+  });
+
+  it('Remove without profile text: the dialog drops the profile-text clause; Remove sends DELETE', async () => {
+    serve({ ...login('none', null) });
+    const del = spy('delete', '*/api/integrations/linkedin', 200);
+    renderWithClient(<IntegrationsPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove' }));
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.textContent).toContain("Logs the app's browser out of LinkedIn. LinkedIn job links are then read without a login.");
+    expect(dialog.textContent).not.toMatch(/profile text|characters|Fit scores/);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }));
+    await waitFor(() => expect(del).toEqual(['sent']));
+  });
+
+  it.each([['linkedin', 'Read from LinkedIn'], ['pdf', 'Added from a PDF'], ['paste', 'Pasted']] as const)('profile added from %s says "%s" with the date and count', async (source, words) => {
+    serve({ profile: { chars: 2140, source, addedAt: Date.parse('2026-11-22T12:00:00') } });
+    renderWithClient(<IntegrationsPage />);
+    expect(await screen.findByText(new RegExp(`^${words} Nov 22, 2026 \\(2140 characters\\)\\. Used for fit scoring\\.$`))).toBeTruthy();
+    expect(has('Read again') && has('View text') && has('Upload PDF') && has('Paste text') && has('Remove')).toBe(true);
+  });
+
+  it('Read my profile and Read again appear only when logged in', async () => {
+    serve({ ...login('expired'), profile: read() });
+    renderWithClient(<IntegrationsPage />);
+    await screen.findByText('Login expired');
+    expect(has('Read again') || has('Read my profile')).toBe(false);
+    expect(has('View text') && has('Remove')).toBe(true);
+  });
+
+  it('reading: message, disabled Reading… button', async () => {
+    serve({ task: { kind: 'profile', running: true } });
+    renderWithClient(<IntegrationsPage />);
+    expect(await screen.findByText('Reading your LinkedIn profile. This can take a few minutes because of the pause between LinkedIn visits.')).toBeTruthy();
+    expect((btn('Reading…') as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('Check now, Read my profile and Log out POST with the x-job-hunt header', async () => {
+    serve();
+    const check = spy('post', '*/api/integrations/linkedin/check');
+    const prof = spy('post', '*/api/integrations/linkedin/profile/read');
+    const out = spy('post', '*/api/integrations/linkedin/logout', 200);
+    renderWithClient(<IntegrationsPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Check now' }));
+    fireEvent.click(btn('Read my profile'));
+    fireEvent.click(btn('Log out'));
+    await waitFor(() => expect([check, prof, out].map((h) => h.length)).toEqual([1, 1, 1]));
+    expect([check[0], prof[0], out[0]]).toEqual(['sent', 'sent', 'sent']);
+  });
+
+  it('Check now while a view is open shows the 409 message', async () => {
+    serve();
+    spy('post', '*/api/integrations/linkedin/check', 409, { message: 'Close the LinkedIn login first.' });
+    renderWithClient(<IntegrationsPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Check now' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('Close the LinkedIn login first.');
+  });
+
+  it('Read my profile 409 shows its message in the profile part', async () => {
+    serve();
+    spy('post', '*/api/integrations/linkedin/profile/read', 409, { message: 'LinkedIn is busy; try again when the current check finishes.' });
+    renderWithClient(<IntegrationsPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Read my profile' }));
+    expect(await screen.findByText('LinkedIn is busy; try again when the current check finishes.')).toBeTruthy();
+  });
+
+  it('polls every 2 s while a task runs and stops when it ends', async () => {
+    let n = 0;
+    server.use(http.get('*/api/integrations', () => HttpResponse.json({ linkedin: li(++n < 2 ? { task: { kind: 'check', running: true } } : {}) })));
+    renderWithClient(<IntegrationsPage />);
+    expect(await screen.findByRole('button', { name: 'Checking…' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Check now' }, { timeout: 4000 })).toBeTruthy();
+    const seen = n;
+    await new Promise((r) => setTimeout(r, 2500));
+    expect(n).toBe(seen); // no running task: no more polling
+  }, 10_000);
+
+  it('Paste text opens a textarea; Save text sends linkedinText; Cancel sends nothing; blank cannot be saved', async () => {
+    serve();
+    const sent = spy('put', '*/api/profile', 200);
+    renderWithClient(<IntegrationsPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Paste text' }));
+    fireEvent.click(btn('Cancel'));
+    expect(screen.queryByLabelText('LinkedIn profile text')).toBeNull();
+    fireEvent.click(btn('Paste text'));
+    const box = screen.getByLabelText('LinkedIn profile text');
+    fireEvent.change(box, { target: { value: '   ' } });
+    expect((btn('Save text') as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(box, { target: { value: 'Staff engineer at Acme' } });
+    fireEvent.click(btn('Save text'));
+    await waitFor(() => expect(sent).toEqual([JSON.stringify({ linkedinText: 'Staff engineer at Acme' })]));
+    await waitFor(() => expect(screen.queryByLabelText('LinkedIn profile text')).toBeNull());
+  });
+
+  it('a paste over 50,000 characters cannot be saved and says why', async () => {
+    serve();
+    renderWithClient(<IntegrationsPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Paste text' }));
+    fireEvent.change(screen.getByLabelText('LinkedIn profile text'), { target: { value: 'a'.repeat(50_001) } });
+    expect((btn('Save text') as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText('Too long: at most 50,000 characters.')).toBeTruthy();
+  });
+
+  it('Upload PDF sends the file to profile/linkedin; an error shows inline', async () => {
+    serve();
+    renderWithClient(<IntegrationsPage />);
+    const input = (await screen.findByLabelText('LinkedIn PDF')) as HTMLInputElement;
+    expect(input.getAttribute('accept')).toBe('.pdf,.docx');
+    // jsdom's FormData is not Node's, so msw cannot parse the multipart body: capture what fetch is given instead.
+    const real = globalThis.fetch;
+    let got: FormData | undefined;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (u, init) => {
+      if (String(u).endsWith('/api/profile/linkedin')) { got = init?.body as FormData; return new Response(JSON.stringify({ message: 'Could not read that file.' }), { status: 400 }); }
+      return real(u, init);
+    });
+    fireEvent.change(input, { target: { files: [new File(['x'], 'Profile.pdf')] } });
+    expect(await screen.findByText('Could not read that file.')).toBeTruthy();
+    expect((got?.get('file') as File).name).toBe('Profile.pdf');
+    fetchSpy.mockRestore();
+  });
+
+  it('View text expands the text (fetched only when asked) and Hide text collapses it', async () => {
+    serve({ profile: read() });
+    let hits = 0;
+    server.use(http.get('*/api/profile/linkedin-text', () => { hits++; return HttpResponse.json({ text: 'Senior engineer at Acme' }); }));
+    renderWithClient(<IntegrationsPage />);
+    const view = await screen.findByRole('button', { name: 'View text' });
+    expect(hits).toBe(0);
+    fireEvent.click(view);
+    expect((await screen.findByText('Senior engineer at Acme')).closest('[data-testid="linkedin-text"]')).toBeTruthy();
+    fireEvent.click(btn('Hide text'));
+    expect(screen.queryByText('Senior engineer at Acme')).toBeNull();
+  });
+
+  it.each([
+    ['a profile read', 'profile', 'Fresh profile text'],
+    ['a check', 'check', 'Old profile text'],
+  ] as const)('open View text: %s ending refetches the text only if it was the profile read', async (_n, kind, shown) => {
+    let gets = 0;
+    let texts = 0;
+    server.use(
+      http.get('*/api/integrations', () => HttpResponse.json({ linkedin: li({ profile: read(), task: { kind, running: ++gets < 3 } }) })),
+      http.get('*/api/profile/linkedin-text', () => HttpResponse.json({ text: ++texts === 1 ? 'Old profile text' : 'Fresh profile text' })),
+    );
+    renderWithClient(<IntegrationsPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'View text' }));
+    expect(await screen.findByText('Old profile text')).toBeTruthy();
+    await waitFor(() => expect(gets).toBeGreaterThanOrEqual(3), { timeout: 6000 });
+    await new Promise((r) => setTimeout(r, 300));
+    expect(await screen.findByText(shown)).toBeTruthy();
+    expect(texts).toBe(kind === 'profile' ? 2 : 1);
+  }, 10_000);
+
+  it('a row that shows no task change never refetches the profile (mount included)', async () => {
+    serve({ profile: read() });
+    const qc = testQueryClient();
+    const inv = vi.spyOn(qc, 'invalidateQueries');
+    render(<QueryClientProvider client={qc}><IntegrationsPage /></QueryClientProvider>);
+    expect(await screen.findByRole('button', { name: 'View text' })).toBeTruthy();
+    await new Promise((r) => setTimeout(r, 100));
+    expect(inv).not.toHaveBeenCalled();
+  });
+
+  it('Remove opens a dialog with the character count; Cancel sends nothing', async () => {
+    serve({ profile: read() });
+    const del = spy('delete', '*/api/integrations/linkedin', 200);
+    renderWithClient(<IntegrationsPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove' }));
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.textContent).toContain('Remove LinkedIn?');
+    expect(dialog.textContent).toContain("Logs the app's browser out of LinkedIn and deletes your LinkedIn profile text (2140 characters) from this server. Fit scores using it become out of date. LinkedIn job links are then read without a login.");
+    fireEvent.click(btn('Cancel'));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await new Promise((r) => setTimeout(r, 50));
+    expect(del).toEqual([]);
+  });
+
+  it('Remove in the dialog sends DELETE, closes, and the page shows the empty state', async () => {
+    let gone = false;
+    server.use(
+      http.get('*/api/integrations', () => HttpResponse.json({ linkedin: li(gone ? { added: false, profile: null } : { profile: read() }) })),
+      http.delete('*/api/integrations/linkedin', ({ request }) => { gone = request.headers.get('x-job-hunt') === '1'; return new HttpResponse(null, { status: 204 }); }),
+    );
+    renderWithClient(<IntegrationsPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove' }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Remove' }));
+    expect(await screen.findByText('No integrations yet')).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('Remove refused with a 409 keeps the dialog open and shows the message', async () => {
+    serve({ profile: read() });
+    spy('delete', '*/api/integrations/linkedin', 409, { message: 'Close the LinkedIn login first.' });
+    renderWithClient(<IntegrationsPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove' }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Remove' }));
+    expect((await within(screen.getByRole('dialog')).findByRole('alert')).textContent).toBe('Close the LinkedIn login first.');
+    expect(screen.getByRole('dialog')).toBeTruthy();
+  });
+
+  it('Log in through the wizard: on logged-in the page refetches and shows the read offer', async () => {
+    let gets = 0;
+    server.use(
+      http.get('*/api/integrations', () => { gets++; return HttpResponse.json({ linkedin: li(login('none', null)) }); }),
+      http.post('*/api/integrations/linkedin/view', () => HttpResponse.json({})),
+      http.get('*/api/integrations/linkedin/view/frame', () => HttpResponse.json({ seq: 1, viewId: 'v', state: 'logged-in', name: 'Long Ngo' })),
+    );
+    renderWithClient(<IntegrationsPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Log in' }));
+    const before = gets;
+    expect(await within(screen.getByRole('dialog')).findByText('LinkedIn connected')).toBeTruthy();
+    await waitFor(() => expect(gets).toBeGreaterThan(before));
+  });
+});

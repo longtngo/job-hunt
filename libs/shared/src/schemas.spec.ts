@@ -1,4 +1,4 @@
-import { Outcome, ParseOutput, RunKind, ScoreCall, ScreenOutput, ScoreOutput, SYSTEM_STATUSES, Status } from './schemas';
+import { Outcome, ParseOutput, RunKind, ScoreCall, ScreenOutput, ScoreOutput, SYSTEM_STATUSES, Status, ViewInput } from './schemas';
 
 describe('schemas', () => {
   it('Outcome values are capitalised', () => {
@@ -25,5 +25,34 @@ describe('schemas', () => {
     expect(RunKind.options).toEqual(['read', 'screen', 'research', 'score', 'round']);
     expect(ScreenOutput.safeParse({ obviousMisfit: true, reason: 'Sales role.' }).success).toBe(true);
     expect(ScreenOutput.safeParse({ obviousMisfit: 'yes', reason: '' }).success).toBe(false);
+  });
+  it('ViewInput takes the six input kinds and rejects button/modifier fields, unknown keys and out-of-range values', () => {
+    const ok = [
+      { type: 'click', x: 0, y: 900, clickCount: 2 },
+      { type: 'wheel', x: 1366, y: 0, dx: 0, dy: -120 },
+      { type: 'key', key: 'Enter' },
+      { type: 'text', text: 'a'.repeat(2000) },
+      { type: 'back' },
+      { type: 'reload' },
+    ];
+    for (const e of ok) expect(ViewInput.safeParse(e).success, JSON.stringify(e)).toBe(true);
+    const bad = [
+      { type: 'click', x: 1, y: 1, clickCount: 1, button: 'middle' },
+      { type: 'click', x: 1, y: 1, clickCount: 1, modifiers: 2 },
+      { type: 'key', key: 'Enter', modifiers: 4 },
+      { type: 'wheel', x: 1, y: 1, dx: 0, dy: 120, modifiers: 2 },
+      { type: 'key', key: 'a' },
+      { type: 'key', key: 'F5' },
+      { type: 'click', x: 1, y: 1, clickCount: 3 },
+      { type: 'click', x: -1, y: 1, clickCount: 1 },
+      { type: 'click', x: 1, y: 901, clickCount: 1 },
+      { type: 'click', x: Number.NaN, y: 1, clickCount: 1 },
+      { type: 'wheel', x: 1, y: 1, dx: 0, dy: Infinity },
+      { type: 'text', text: '' },
+      { type: 'text', text: 'a'.repeat(2001) },
+      { type: 'back', url: 'https://evil.example' },
+      { type: 'move', x: 1, y: 1 },
+    ];
+    for (const e of bad) expect(ViewInput.safeParse(e).success, JSON.stringify(e)).toBe(false);
   });
 });

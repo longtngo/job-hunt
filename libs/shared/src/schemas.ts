@@ -193,12 +193,56 @@ export interface RunRow {
   roundId: number | null;
 }
 
+export const LinkedinLoginState = z.enum(['none', 'ok', 'expired']);
+export type LinkedinLoginState = z.infer<typeof LinkedinLoginState>;
+export const LinkedinSource = z.enum(['linkedin', 'pdf', 'paste']);
+export type LinkedinSource = z.infer<typeof LinkedinSource>;
+export const LinkedinIntegration = z.object({
+  added: z.boolean(),
+  login: z.object({ state: LinkedinLoginState, at: z.number().nullable(), readOkAt: z.number().nullable() }),
+  profile: z.object({ chars: z.number(), source: LinkedinSource.nullable(), addedAt: z.number().nullable() }).nullable(),
+  task: z.object({ kind: z.enum(['check', 'profile']), running: z.boolean(), error: z.string().optional() }).nullable(),
+  view: z.enum(['none', 'starting', 'open']),
+});
+export type LinkedinIntegration = z.infer<typeof LinkedinIntegration>;
+
+/**
+ * One input to the live LinkedIn view (I5). Strict: no button or modifier fields (the server always sends a left button
+ * and no modifiers, so a client cannot middle- or ctrl-click a link into a page outside the view). Coordinates are page
+ * pixels inside the 1366x900 viewport.
+ */
+export const ViewKey = z.enum(['Enter', 'Backspace', 'Tab', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Delete', 'Home', 'End']);
+export type ViewKey = z.infer<typeof ViewKey>;
+const coord = { x: z.number().min(0).max(1366), y: z.number().min(0).max(900) };
+export const ViewInput = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('click'), ...coord, clickCount: z.union([z.literal(1), z.literal(2)]) }),
+  z.strictObject({ type: z.literal('wheel'), ...coord, dx: z.number().min(-10_000).max(10_000), dy: z.number().min(-10_000).max(10_000) }),
+  z.strictObject({ type: z.literal('key'), key: ViewKey }),
+  z.strictObject({ type: z.literal('text'), text: z.string().min(1).max(2000) }),
+  z.strictObject({ type: z.literal('back') }),
+  z.strictObject({ type: z.literal('reload') }),
+]);
+export type ViewInput = z.infer<typeof ViewInput>;
+
+/** Why the live LinkedIn view closed. */
+export type ViewCloseReason = 'login' | 'delete' | 'idle' | 'no-poll' | 'shutdown' | 'launch-failed' | 'error';
+/** One answer from the live LinkedIn view's frame poll (no answer: nothing changed within 15 s, a 204). */
+export type ViewFrame = {
+  seq: number;
+  jpeg?: string;
+  path?: string;
+  state: 'starting' | 'open' | 'logged-in' | 'closed';
+  /** Starting, queued on the lane behind another holder (a pipeline read, Check now): until the grant. */
+  waiting?: true;
+  name?: string;
+  reason?: ViewCloseReason;
+  viewId: string;
+};
+
 export interface ProfileData {
   preferences: Partial<Preferences>;
   resumeFile: string | null;
   resumeImportedAt: number | null;
-  linkedinImportedAt: number | null;
-  linkedinChars: number;
   version: number;
   staleCount: number;
   unscoredCount: number;

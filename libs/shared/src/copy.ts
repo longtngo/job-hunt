@@ -15,7 +15,7 @@ const banner = {
 
 const waiting = {
   linkedinPacing: (min: number) => `Waiting for LinkedIn pacing (about ${min} min)`,
-  linkedinBusy: 'Waiting for LinkedIn (another page is loading)',
+  linkedinBusy: 'Waiting for the LinkedIn browser',
   claudePaused: 'Waiting: Claude paused',
   /** A queued run nothing user-visible holds: it waits its turn behind the runs ahead of it. */
   queued: { read: 'Waiting to read the post', screen: 'Waiting for the quick check', research: 'Waiting to research the company', score: 'Waiting to score the fit' },
@@ -26,8 +26,8 @@ export function errorMessage(kind: ErrorKind, ctx: ErrorCtx = {}): string {
     case 'needs_login': return ctx.host ? `The page needs a login (${ctx.host}).` : 'The page needs a login.';
     case 'too_little_text': return `Page showed only ${ctx.chars ?? 0} characters.`;
     case 'removed': return ctx.status ? `This posting looks removed (HTTP ${ctx.status}).` : 'This link shows no job posting; it may be closed.';
-    case 'linkedin_login': return 'This LinkedIn post needs a login.';
-    case 'chrome_locked': return 'Close the job-hunt Chrome window, then Retry.';
+    case 'linkedin_login': return 'LinkedIn asked to sign in. Log in to LinkedIn under Profile & settings, Integrations, then Retry.';
+    case 'chrome_locked': return "The app's LinkedIn browser is busy. Try again in a moment.";
     case 'site_blocked': return 'This site blocks automated reading.';
     case 'blocked': return `${cap(ctx.prerequisite ?? 'previous step')} ${ctx.notRun ? 'has not run yet; run it first.' : 'failed earlier; re-run it first.'}`;
     case 'interrupted': return 'Interrupted by restart.';

@@ -2,10 +2,11 @@ import { chromium } from 'playwright';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { startFixtureServer } from '../test/fixture-server';
+import { LinkedinBrowser, type PersistentLauncher } from './linkedin-browser';
 import { LinkedinLane } from './linkedin-lane';
-import { FakeReader, PlaywrightReader, ReaderError, type PersistentLauncher } from './page-reader';
+import { FakeReader, PlaywrightReader, ReaderError } from './page-reader';
 
 const live = () => new AbortController().signal;
 const DESC = 'We build tools for people who build things. '.repeat(46).slice(0, 2000);
@@ -18,6 +19,16 @@ const fails = async (p: Promise<unknown>) => {
   }
   throw new Error('expected a rejection');
 };
+/** Drives a promise under fake timers until it settles (the settle rule polls on timers). */
+async function drive<T>(p: Promise<T>): Promise<T> {
+  let done = false;
+  p.then(
+    () => (done = true),
+    () => (done = true),
+  );
+  while (!done) await vi.advanceTimersByTimeAsync(250);
+  return p;
+}
 /** Routes through like the lane but never paces (pacing is lane-tested with a fake clock); counts navigations. */
 const passLane = () => {
   const l = {
@@ -55,8 +66,7 @@ describe('PlaywrightReader headless (real system Chrome, local fixture server)',
       '/poll': { hang: true },
     });
     reader = new PlaywrightReader({
-      home: '/nonexistent-never-used',
-      lane: passLane(),
+      linkedin: new LinkedinBrowser({ home: '/nonexistent-never-used', lane: passLane(), launch: () => Promise.reject(new Error('LinkedIn must not launch')) }),
       idleCapMs: 1500,
       launchHeadless: (o) => (launches++, chromium.launch(o)),
     });
@@ -159,11 +169,10 @@ describe('PlaywrightReader headless (real system Chrome, local fixture server)',
 });
 
 // ---- LinkedIn lane: never a real profile; a fake persistent context ------------------------------
-function fakeChrome(opts: { password?: boolean; finalUrl?: (url: string) => string; status?: number; body?: string; fail?: string[]; slowMs?: number } = {}) {
+function fakeChrome(opts: { password?: boolean; finalUrl?: (url: string) => string; status?: number; body?: string; fail?: string[]; slowMs?: number; measure?: { length: number; descChars: number } } = {}) {
   const s = {
     launches: [] as { dir: string; o: Record<string, unknown> }[],
     gotos: [] as { url: string; timeout?: number; at: number }[],
-    waits: [] as number[],
     closeHandlers: [] as (() => void)[],
     fail: opts.fail ?? [],
     opened: 0,
@@ -181,7 +190,7 @@ function fakeChrome(opts: { password?: boolean; finalUrl?: (url: string) => stri
         return { status: () => opts.status ?? 200 };
       },
       url: () => current,
-      waitForTimeout: async (ms: number) => void s.waits.push(ms),
+      evaluate: async () => opts.measure ?? { length: (opts.body ?? DESC).length, descChars: (opts.body ?? DESC).length },
       innerText: async () => opts.body ?? DESC,
       $: async () => (opts.password ? {} : null),
       close: async () => void s.closed++,
@@ -192,7 +201,7 @@ function fakeChrome(opts: { password?: boolean; finalUrl?: (url: string) => stri
     s.userTabTouched++;
     throw new Error('the user tab was used');
   };
-  const userTab = { goto: touch, url: touch, waitForTimeout: touch, innerText: touch, $: touch, close: touch };
+  const userTab = { goto: touch, url: touch, evaluate: touch, innerText: touch, $: touch, close: touch };
   const launch: PersistentLauncher = async (dir, o) => {
     s.launches.push({ dir, o: o as Record<string, unknown> });
     const t = Date.now();
@@ -203,6 +212,7 @@ function fakeChrome(opts: { password?: boolean; finalUrl?: (url: string) => stri
     return {
       pages: () => [userTab],
       newPage: async () => newFakePage(),
+      cookies: async () => [],
       on: (_ev: 'close', fn: () => void) => void s.closeHandlers.push(fn),
       close: async () => undefined,
     } as never;
@@ -210,17 +220,23 @@ function fakeChrome(opts: { password?: boolean; finalUrl?: (url: string) => stri
   return Object.assign(s, { launch });
 }
 
-describe('PlaywrightReader LinkedIn lane (fake persistent context)', () => {
+describe('PlaywrightReader LinkedIn pages through LinkedinBrowser (fake persistent context, fake clock)', () => {
   let home: string;
   beforeAll(() => {
     home = mkdtempSync(join(tmpdir(), 'jh-rd $|[*-x\n'));
   });
   afterAll(() => rmSync(home, { recursive: true, force: true }));
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
   const JOB = 'https://www.linkedin.com/jobs/view/123/';
-  const mk = (c: ReturnType<typeof fakeChrome>, lane: LinkedinLane = passLane()) =>
-    new PlaywrightReader({ home, lane, launchPersistent: c.launch, launchHeadless: () => Promise.reject(new Error('headless must not launch')) });
+  const UA = 'Mozilla/5.0 HeadlessChrome/150.0.0.0';
+  const mk = (c: ReturnType<typeof fakeChrome>, lane: LinkedinLane = passLane()) => {
+    const linkedin = new LinkedinBrowser({ home, lane, launch: c.launch, userAgent: async () => UA });
+    const r = new PlaywrightReader({ linkedin, launchHeadless: () => Promise.reject(new Error('headless must not launch')) });
+    return { read: (url: string, signal: AbortSignal) => drive(r.read(url, signal)) };
+  };
 
-  it('launches lazily, headed, system Chrome, at <home>/chrome-profile; reuses it; waits 2 s after load', async () => {
+  it('launches lazily, headless, system Chrome, at <home>/chrome-profile; reuses it', async () => {
     const c = fakeChrome();
     const r = mk(c);
     expect(c.launches).toHaveLength(0);
@@ -228,9 +244,15 @@ describe('PlaywrightReader LinkedIn lane (fake persistent context)', () => {
     await r.read(JOB, live());
     expect(c.launches).toHaveLength(1);
     expect(c.launches[0].dir).toBe(join(home, 'chrome-profile'));
-    expect(c.launches[0].o).toMatchObject({ headless: false, channel: 'chrome' });
+    expect(c.launches[0].o).toMatchObject({ headless: true, channel: 'chrome' });
     expect(c.gotos.map((g) => g.url)).toEqual([JOB, JOB]);
-    expect(c.waits).toEqual([2000, 2000]);
+  });
+
+  it('a job page whose description never loads -> too_little_text at the 15 s settle cap', async () => {
+    const c = fakeChrome({ measure: { length: 3000, descChars: 0 } });
+    const t = Date.now();
+    expect(await fails(mk(c).read(JOB, live()))).toMatchObject({ kind: 'too_little_text', ctx: { chars: 0 } });
+    expect(Date.now() - t).toBeGreaterThanOrEqual(15_000);
   });
 
   it('opens a new page per navigation and closes it after, success or failure; never the tab the user may log in with', async () => {
@@ -284,7 +306,7 @@ describe('PlaywrightReader LinkedIn lane (fake persistent context)', () => {
     async (msg) => {
       const c = fakeChrome({ fail: [msg] });
       const r = mk(c);
-      expect(await fails(r.read(JOB, live()))).toMatchObject({ kind: 'chrome_locked', message: 'Close the job-hunt Chrome window, then Retry.' });
+      expect(await fails(r.read(JOB, live()))).toMatchObject({ kind: 'chrome_locked', message: "The app's LinkedIn browser is busy. Try again in a moment." });
       expect((await r.read(JOB, live())).text).toBe(DESC);
       expect(c.launches).toHaveLength(2);
     },
@@ -296,30 +318,22 @@ describe('PlaywrightReader LinkedIn lane (fake persistent context)', () => {
     expect(e).not.toBeInstanceOf(ReaderError);
   });
 
-  it('launch + navigation share one 2-minute bound (slow launch leaves less for goto)', async () => {
-    const c = fakeChrome({ slowMs: 300 });
+  it('launch + navigation share one 2-minute bound (slow launch leaves less for goto); the launch alone is bounded at 60 s', async () => {
+    const c = fakeChrome({ slowMs: 30_000 });
     await mk(c).read(JOB, live());
-    expect(c.launches[0].o.timeout).toBeLessThanOrEqual(120_000);
-    // measured, not the nominal 300: a Node timer can fire 1 ms early by Date.now()
-    expect(c.launchMs).toBeGreaterThanOrEqual(250);
+    expect(c.launches[0].o.timeout).toBe(60_000);
+    expect(c.launchMs).toBeGreaterThanOrEqual(30_000);
     expect(c.gotos[0].timeout).toBeLessThanOrEqual(120_000 - c.launchMs);
-    expect(c.gotos[0].timeout).toBeGreaterThan(110_000);
+    expect(c.gotos[0].timeout).toBeGreaterThan(80_000);
   });
 
-  it('I8: a slow Chrome launch never shortens the next gap; it counts from the previous goto, not the lane slot', async () => {
-    vi.useFakeTimers();
-    try {
-      const c = fakeChrome({ slowMs: 10_000 });
-      const r = mk(c, new LinkedinLane(() => Date.now(), () => 0)); // booted now, every gap 30 s
-      const both = Promise.all([r.read(JOB, live()), r.read(JOB, live())]);
-      await vi.advanceTimersByTimeAsync(5 * 60_000);
-      await both;
-      expect(c.launches).toHaveLength(1);
-      expect(c.gotos).toHaveLength(2);
-      expect(c.gotos[1].at - c.gotos[0].at).toBeGreaterThanOrEqual(30_000);
-    } finally {
-      vi.useRealTimers();
-    }
+  it('a slow Chrome launch never shortens the next gap; it counts from the previous goto, not the lane slot', async () => {
+    const c = fakeChrome({ slowMs: 10_000 });
+    const r = mk(c, new LinkedinLane(() => Date.now(), () => 0)); // booted now, every gap 30 s
+    await Promise.all([r.read(JOB, live()), r.read(JOB, live())]);
+    expect(c.launches).toHaveLength(1);
+    expect(c.gotos).toHaveLength(2);
+    expect(c.gotos[1].at - c.gotos[0].at).toBeGreaterThanOrEqual(30_000);
   });
 
   it('LinkedIn pages get the same removed / tiny checks', async () => {

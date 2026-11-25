@@ -186,4 +186,155 @@ describe('I8 LinkedIn lane', () => {
     await s.done;
     expect(l.busy).toBe(false);
   });
+
+  describe('acquire', () => {
+    const sig = () => new AbortController().signal;
+    /** Resolves to the release once granted; `got.release` is set at that moment. */
+    const take = (l: LinkedinLane, label: string, signal = sig()) => {
+      const got: { release?: (o?: { stamp?: boolean }) => void } = {};
+      const p = l.acquire(label, signal).then((r) => (got.release = r));
+      return Object.assign(got, { p });
+    };
+
+    it("view waits behind a run; run's page 2 still navigates; release grants the view before any code after it", async () => {
+      const l = lane(0, 0, 0);
+      const log: string[] = [];
+      const page = (name: string) =>
+        l.withNavigation(async (mark) => {
+          mark();
+          log.push(`${name}@${(Date.now() - T0) / S}`);
+        }, sig());
+      const release = l.hold('run 1');
+      const p1 = page('p1');
+      const view = take(l, 'view');
+      await vi.advanceTimersByTimeAsync(30 * S);
+      await p1;
+      const p2 = page('p2'); // the run's own second page is not blocked by the waiting view
+      await vi.advanceTimersByTimeAsync(60 * S);
+      await p2;
+      expect(log).toEqual(['p1@30', 'p2@60']);
+      expect(view.release).toBeUndefined();
+      expect(l.holderLabels()).toEqual(['run 1']);
+      release();
+      // no await: the grant happened inside release, so a queued run's claim right after it already sees the lane busy
+      expect(l.holderLabels()).toEqual(['view']);
+      expect(l.canStart(Date.now() + 10 * 60 * S)).toBe(false);
+      await view.p;
+      view.release!();
+      expect(l.busy).toBe(false);
+    });
+
+    it('queued run cannot claim while an acquirer waits or holds; true again 30-90 s after release({stamp:true})', async () => {
+      const l = lane(0, 0.999);
+      await vi.advanceTimersByTimeAsync(60 * S);
+      const run = l.hold('run 1');
+      const view = take(l, 'view');
+      expect(l.canStart(Date.now())).toBe(false); // run holds, view waits
+      run();
+      await view.p;
+      expect(l.canStart(Date.now())).toBe(false); // view holds
+      view.release!({ stamp: true });
+      expect(l.canStart(Date.now() + 30 * S - 1)).toBe(false);
+      expect(l.canStart(Date.now() + 89 * S)).toBe(false); // second draw 0.999 -> just under 90 s
+      expect(l.canStart(Date.now() + 90 * S)).toBe(true);
+    });
+
+    it('release without stamp leaves the gap alone', async () => {
+      const l = lane(0, 0);
+      await vi.advanceTimersByTimeAsync(60 * S);
+      (await l.acquire('view', sig()))();
+      expect(l.canStart(Date.now())).toBe(true);
+    });
+
+    it('check + profile read + view acquiring together run one at a time, in order, and all finish', async () => {
+      const l = lane(0, 0, 0, 0, 0, 0);
+      const order: string[] = [];
+      let inFlight = 0;
+      let max = 0;
+      const task = async (label: string, pages: number) => {
+        const release = await l.acquire(label, sig());
+        try {
+          for (let i = 0; i < pages; i++) {
+            await l.withNavigation(async (mark) => {
+              mark();
+              max = Math.max(max, ++inFlight);
+              order.push(`${label}${i}`);
+              await new Promise((r) => setTimeout(r, S));
+              inFlight--;
+            }, sig());
+          }
+        } finally {
+          release();
+        }
+      };
+      const all = Promise.all([task('check', 1), task('profile', 2), task('view', 1)]);
+      await vi.advanceTimersByTimeAsync(10 * 60 * S);
+      await all;
+      expect(order).toEqual(['check0', 'profile0', 'profile1', 'view0']);
+      expect(max).toBe(1);
+      expect(l.busy).toBe(false);
+      expect(l.holderLabels()).toEqual([]);
+    });
+
+    it('abort while waiting leaves no hold and grants the next waiter; the other waiter is untouched', async () => {
+      const l = lane();
+      const ctl = new AbortController();
+      const release = l.hold();
+      expect(l.holderLabels()).toEqual(['run']);
+      const a = take(l, 'a', ctl.signal);
+      const rejected = expect(a.p).rejects.toThrow('gone');
+      const b = take(l, 'b');
+      const c = take(l, 'c');
+      ctl.abort(new Error('gone'));
+      await rejected;
+      expect(l.holderLabels()).toEqual(['run']);
+      release();
+      expect(l.holderLabels()).toEqual(['b']);
+      await b.p;
+      expect(c.release).toBeUndefined();
+      b.release!();
+      expect(l.holderLabels()).toEqual(['c']);
+      await c.p;
+      c.release!();
+      expect(l.busy).toBe(false);
+    });
+
+    it('abort after the grant does not drop a later waiter from the queue', async () => {
+      const l = lane();
+      const ctl = new AbortController();
+      const release = l.hold();
+      const a = take(l, 'a', ctl.signal);
+      const b = take(l, 'b');
+      release();
+      await a.p;
+      ctl.abort(new Error('late')); // DELETE right after the grant: a still holds, b must still be next
+      a.release!();
+      expect(l.holderLabels()).toEqual(['b']);
+      await b.p;
+    });
+
+    it('an already-aborted signal rejects at once, even on an idle lane, and holds nothing', async () => {
+      const l = lane();
+      const ctl = new AbortController();
+      ctl.abort(new Error('gone'));
+      await expect(l.acquire('view', ctl.signal)).rejects.toThrow('gone');
+      expect(l.busy).toBe(false);
+    });
+
+    it('release twice is a no-op: it does not grant the second waiter while the first holds', async () => {
+      const l = lane();
+      const release = l.hold();
+      const a = take(l, 'a');
+      const b = take(l, 'b');
+      release();
+      release();
+      await a.p;
+      expect(l.holderLabels()).toEqual(['a']);
+      expect(b.release).toBeUndefined();
+      a.release!();
+      a.release!();
+      expect(l.holderLabels()).toEqual(['b']);
+      await b.p;
+    });
+  });
 });

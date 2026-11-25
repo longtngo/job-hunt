@@ -13,11 +13,13 @@ function errorText(raw: string): string {
 }
 
 // Resolved against the page origin so relative paths also work under Node's fetch (tests).
-export async function api<T = unknown>(method: string, path: string, body?: unknown): Promise<T> {
+export async function api<T = unknown>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const isForm = body instanceof FormData;
   const res = await fetch(new URL(`/api/${path}`, window.location.origin), {
     method,
-    ...(body !== undefined && { body: isForm ? body : JSON.stringify(body), ...(!isForm && { headers: { 'content-type': 'application/json' } }) }),
+    signal,
+    headers: { 'x-job-hunt': '1', ...(body !== undefined && !isForm && { 'content-type': 'application/json' }) },
+    ...(body !== undefined && { body: isForm ? body : JSON.stringify(body) }),
   });
   if (!res.ok) throw new ApiError(res.status, errorText(await res.text().catch(() => '')) || `HTTP ${res.status}`);
   const text = await res.text();

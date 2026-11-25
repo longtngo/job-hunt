@@ -54,6 +54,7 @@ export async function openDb(
   try {
     sqlite.pragma('journal_mode = WAL');
     sqlite.pragma('foreign_keys = ON');
+    sqlite.pragma('secure_delete = ON'); // deleted rows (profile text, job posts) are overwritten, not left in free pages
     if (existed) {
       const names = readdirSync(backups).filter((f) => BACKUP_RE.test(f)).sort();
       // Start after the newest existing backup so names stay chronological even if the clock went back (and never collide).

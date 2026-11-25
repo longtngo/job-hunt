@@ -34,7 +34,7 @@ it('the real AppModule boots (every module wired) and serves profile and jobs ov
   expect(jobs.status).toBe(200);
   expect(await jobs.json()).toMatchObject({ jobs: [] });
   // A 50,000-character LinkedIn paste of 3-byte characters is a ~150 KB body: over the 100 KB default, under the 1 MB limit.
-  const put = await fetch(`${base}/profile`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ linkedinText: '€'.repeat(50_000) }) });
+  const put = await fetch(`${base}/profile`, { method: 'PUT', headers: { 'content-type': 'application/json', 'x-job-hunt': '1' }, body: JSON.stringify({ linkedinText: '€'.repeat(50_000) }) });
   expect(put.status).toBe(200);
 });
 
@@ -45,7 +45,7 @@ it('JOB_HUNT_AI=fake drives both quick-check paths end to end: a "Misfit:" post 
   await app.listen(0, '127.0.0.1');
   const base = `${await app.getUrl()}/api`;
   const send = (method: string, path: string, body: unknown) =>
-    fetch(`${base}${path}`, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    fetch(`${base}${path}`, { method, headers: { 'content-type': 'application/json', 'x-job-hunt': '1' }, body: JSON.stringify(body) });
   const get = async (path: string) => (await fetch(`${base}${path}`)).json();
   const settled = async (id: number, done: (j: { score: number | null; progress?: unknown; researchSkipped: unknown }) => boolean) => {
     for (let i = 0; i < 80; i++) {

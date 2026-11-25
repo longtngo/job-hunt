@@ -593,10 +593,16 @@ describe('DetailSheet', () => {
       expect(visible).toHaveLength(1);
     });
 
-    it.each(['site_blocked', 'linkedin_login'] as const)('%s: no Retry the link, which would fail the same way', async (kind) => {
-      await open(failed({ error: { run: 'read', kind, message: copy.errorMessage(kind) } }));
+    it('site_blocked: no Retry the link, which would fail the same way', async () => {
+      await open(failed({ error: { run: 'read', kind: 'site_blocked', message: copy.errorMessage('site_blocked') } }));
       expect(screen.getByLabelText('Paste the job post text')).toBeTruthy();
       expect(screen.queryByRole('button', { name: 'Retry the link' })).toBeNull();
+    });
+
+    it('linkedin_login: Retry the link is offered again, beside the paste fallback', async () => {
+      await open(failed({ error: { run: 'read', kind: 'linkedin_login', message: copy.errorMessage('linkedin_login') } }));
+      expect(screen.getByLabelText('Paste the job post text')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Retry the link' })).toBeTruthy();
     });
 
     it('a site that blocks automated reading offers the paste and PDF fallback with one clean message', async () => {

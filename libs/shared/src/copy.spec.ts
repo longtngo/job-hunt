@@ -48,9 +48,10 @@ describe('copy.errorMessage', () => {
     expect(b.ai_billing('card')).toBe('Claude billing problem: card. Fix it, then Resume.');
     expect(b.ai_config('bad')).toBe('Claude configuration problem: bad. Fix it, then Resume.');
     expect(b.ai_cli_missing()).toBe('Claude CLI not found. Install Claude Code, then Resume.');
-    // A LinkedIn post that needs a login fails on its own (no browser import to log in with): its card offers Give PDF or text.
-    expect(copy.errorMessage('linkedin_login')).toBe('This LinkedIn post needs a login.');
-    expect(copy.waiting.linkedinBusy).toBe('Waiting for LinkedIn (another page is loading)');
+    // The app's own LinkedIn browser is logged out: the way back is the Integrations tab.
+    expect(copy.errorMessage('linkedin_login')).toBe('LinkedIn asked to sign in. Log in to LinkedIn under Profile & settings, Integrations, then Retry.');
+    expect(copy.errorMessage('chrome_locked')).toBe("The app's LinkedIn browser is busy. Try again in a moment.");
+    expect(copy.waiting.linkedinBusy).toBe('Waiting for the LinkedIn browser');
     expect(copy.waiting.claudePaused).toBe('Waiting: Claude paused');
   });
 

@@ -1,7 +1,6 @@
 import { errorMessage, isLinkedinUrl, type ErrorCtx } from '@jh/shared';
-import { join } from 'node:path';
-import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
-import type { LinkedinLane } from './linkedin-lane';
+import { chromium, type Browser, type Page } from 'playwright';
+import type { LinkedinBrowser } from './linkedin-browser';
 
 export type ReaderKind = 'needs_login' | 'linkedin_login' | 'removed' | 'too_little_text' | 'chrome_locked' | 'site_blocked';
 
@@ -14,41 +13,39 @@ export class ReaderError extends Error {
   }
 }
 
+/** A plain failure (normal retry) whose message carries only a host or an HTTP status, never a URL: safe to store (I13). */
+export class PlainReadError extends Error {}
+
 export interface PageReader {
   read(url: string, signal: AbortSignal): Promise<{ text: string }>;
 }
 
 type HeadlessLauncher = (opts: Parameters<typeof chromium.launch>[0]) => Promise<Browser>;
-export type PersistentLauncher = (dir: string, opts: Parameters<typeof chromium.launchPersistentContext>[1]) => Promise<BrowserContext>;
 
 const MIN_CHARS = 400;
 const IDLE_CAP_MS = 20_000;
-const LINKEDIN_BOUND_MS = 120_000; // launch + navigation, not the pacing wait
-const LINKEDIN_SETTLE_MS = 2_000;
-const LINKEDIN_AUTH = /\/(authwall|login|checkpoint)(\/|$)/;
 const SIGN_IN = /\/(log-?in|sign-?in|sign_in|sso|auth|oauth)(\/|$)/i;
-const LOCKED = /ProcessSingleton|profile is already in use/;
 
 type ReadablePage = Pick<Page, 'url' | 'innerText' | '$'>;
 
 /** Ordered checks: removed, then login, then a bot wall (401/403), then other HTTP errors, a 429 rate limit included (plain Error: normal retry), then too little text. */
-async function extract(page: ReadablePage, status: number | undefined, host: string, login: 'needs_login' | 'linkedin_login', signInUrl: boolean) {
+export async function extract(page: ReadablePage, status: number | undefined, host: string, login: 'needs_login' | 'linkedin_login', signInUrl: boolean) {
   if (status === 404 || status === 410) throw new ReaderError('removed', { status });
   if (signInUrl || (await page.$('input[type=password]'))) throw new ReaderError(login, { host });
   if (status === 401 || status === 403) throw new ReaderError('site_blocked', { status });
-  if (status !== undefined && status >= 400) throw new Error(`HTTP ${status} from ${host}`);
+  if (status !== undefined && status >= 400) throw new PlainReadError(`HTTP ${status} from ${host}`);
   const text = (await page.innerText('body')).trim();
   if (text.length < MIN_CHARS) throw new ReaderError('too_little_text', { chars: text.length });
   return { text };
 }
 
 /** Lazily launched, reset when it dies so the next call relaunches. */
-function lazy<T>(launch: (timeoutMs: number) => Promise<T>, onDeath: (t: T, reset: () => void) => void) {
+export function lazy<T>(launch: () => Promise<T>, onDeath: (t: T, reset: () => void) => void) {
   let p: Promise<T> | undefined;
   return {
-    get: (timeoutMs = 0) => {
+    get: () => {
       if (!p) {
-        const mine = launch(timeoutMs);
+        const mine = launch();
         const reset = () => {
           if (p === mine) p = undefined;
         };
@@ -67,34 +64,17 @@ function lazy<T>(launch: (timeoutMs: number) => Promise<T>, onDeath: (t: T, rese
 
 export class PlaywrightReader implements PageReader {
   private readonly browser;
-  private readonly context;
 
-  constructor(
-    private readonly opts: {
-      home: string;
-      lane: LinkedinLane;
-      idleCapMs?: number;
-      launchHeadless?: HeadlessLauncher;
-      launchPersistent?: PersistentLauncher;
-    },
-  ) {
+  constructor(private readonly opts: { linkedin: LinkedinBrowser; idleCapMs?: number; launchHeadless?: HeadlessLauncher }) {
     const headless = opts.launchHeadless ?? ((o) => chromium.launch(o));
-    const persistent = opts.launchPersistent ?? ((dir, o) => chromium.launchPersistentContext(dir, o));
     this.browser = lazy(
       () => headless({ channel: 'chrome', headless: true }),
       (b, reset) => b.on('disconnected', reset),
     );
-    this.context = lazy(
-      (timeout) =>
-        persistent(join(opts.home, 'chrome-profile'), { channel: 'chrome', headless: false, timeout }).catch((e: unknown) => {
-          throw LOCKED.test(e instanceof Error ? e.message : String(e)) ? new ReaderError('chrome_locked') : e;
-        }),
-      (c, reset) => c.on('close', reset),
-    );
   }
 
   read(url: string, signal: AbortSignal): Promise<{ text: string }> {
-    return isLinkedinUrl(url) ? this.readLinkedin(url, signal) : this.readHeadless(url, signal);
+    return isLinkedinUrl(url) ? this.opts.linkedin.read(url, signal) : this.readHeadless(url, signal);
   }
 
   private async readHeadless(url: string, signal: AbortSignal) {
@@ -119,30 +99,12 @@ export class PlaywrightReader implements PageReader {
     }
   }
 
-  private readLinkedin(url: string, signal: AbortSignal) {
-    return this.opts.lane.withNavigation(async (markStart) => {
-      const deadline = Date.now() + LINKEDIN_BOUND_MS;
-      const left = () => Math.max(1, deadline - Date.now());
-      const ctx = await this.context.get(left());
-      // Our own tab per navigation: the window's existing tabs may be the one the user is logging in with.
-      const page = await ctx.newPage();
-      try {
-        markStart();
-        const res = await page.goto(url, { waitUntil: 'load', timeout: left() });
-        await page.waitForTimeout(LINKEDIN_SETTLE_MS);
-        const auth = LINKEDIN_AUTH.test(new URL(page.url()).pathname);
-        return await extract(page, res?.status(), new URL(url).hostname, 'linkedin_login', auth);
-      } finally {
-        await page.close().catch(() => undefined);
-      }
-    }, signal);
-  }
-
-  /** Shutdown: closes the headless browser and the LinkedIn window if they were ever launched. */
+  /** Shutdown: closes the headless browser if it was ever launched (the LinkedIn browser is closed by its owner). */
   async close(): Promise<void> {
-    const b = this.browser.take();
-    const c = this.context.take();
-    await Promise.allSettled([b?.then((x) => x.close()), c?.then((x) => x.close())]);
+    await this.browser
+      .take()
+      ?.then((x) => x.close())
+      .catch(() => undefined);
   }
 }
 

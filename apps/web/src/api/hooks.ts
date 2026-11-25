@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { localDay, type AutoDismiss, type CreateJobsResult, type JobDetail, type JobsData, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, type Status } from '@jh/shared';
+import { localDay, type AutoDismiss, type CreateJobsResult, type JobDetail, type JobsData, type LinkedinIntegration, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, type Status, type ViewFrame } from '@jh/shared';
 import { api } from './client';
 
 export const hasPending = (d?: JobsData) => !!d && (!!d.aiPaused || d.jobs.some((j) => j.progress));
@@ -15,6 +15,9 @@ export const useRuns = (id: number, kind: RunKind, enabled = true) =>
     queryKey: ['runs', id, kind], enabled, queryFn: () => api<RunRow[]>('GET', `jobs/${id}/runs?kind=${kind}`),
     refetchInterval: (q) => (q.state.data?.some((r) => r.state === 'queued' || r.state === 'running') ? 2000 : false),
   });
+
+export const useIntegrations = () =>
+  useQuery({ queryKey: ['integrations'], queryFn: () => api<{ linkedin: LinkedinIntegration }>('GET', 'integrations'), refetchInterval: (q) => (q.state.data?.linkedin.task?.running ? 2000 : false) });
 
 export const useProfile = () => useQuery({ queryKey: ['profile'], queryFn: () => api<ProfileData>('GET', 'profile') });
 
@@ -64,9 +67,18 @@ export const useSetSource = () => useApi(({ id, ...b }: { id: number } & ({ pdfP
 export const useAddRound = () => useApi(({ id, input }: { id: number; input: RoundInput }) => api('POST', `jobs/${id}/rounds`, input), [], { silent: true }); // RoundForm shows the error inline
 export const usePatchRound = () => useApi(({ id, ...b }: { id: number } & RoundPatch) => api('PATCH', `rounds/${id}`, b), [], { silent: true }); // RoundForm and RoundCard show the error inline
 export const useResearchRound = () => useApi((roundId: number) => api('POST', `rounds/${roundId}/research`), ['runs']);
-export const usePutProfile = () => useApi((b: { preferences?: Preferences; resumeText?: string; linkedinText?: string | null; autoDismiss?: AutoDismiss }) => api('PUT', 'profile', b), ['profile'], { silent: true }); // PrefsForm shows the error inline
+export const usePutProfile = () => useApi((b: { preferences?: Preferences; resumeText?: string; linkedinText?: string | null; autoDismiss?: AutoDismiss }) => api('PUT', 'profile', b), ['profile', 'integrations'], { silent: true }); // PrefsForm shows the error inline
 export const useUploadResume = () => useApi((file: File) => { const f = new FormData(); f.append('file', file); return api('POST', 'profile/resume', f); }, ['profile'], { silent: true }); // ProfilePage shows the error inline
-export const useUploadLinkedin = () => useApi((file: File) => { const f = new FormData(); f.append('file', file); return api('POST', 'profile/linkedin', f); }, ['profile'], { silent: true }); // the LinkedIn card shows the error inline
+export const useUploadLinkedin = () => useApi((file: File) => { const f = new FormData(); f.append('file', file); return api('POST', 'profile/linkedin', f); }, ['profile', 'integrations'], { silent: true }); // the LinkedIn row shows the error inline
 export const useResumeAi = () => useApi(() => api('POST', 'ai/resume'));
 export const useRescoreStale = () => useApi(() => api('POST', 'jobs/rescore-stale'), ['profile']);
 export const useAutoDismissNow = () => useApi((below: number) => api<{ moved: number }>('POST', 'jobs/auto-dismiss', { below }), ['profile'], { silent: true }); // the Auto-dismiss card shows the error inline
+
+// The LinkedIn row shows these errors (a 409 carries the reason) inline.
+export const useAddLinkedin = () => useApi(() => api('POST', 'integrations/linkedin'), ['integrations'], { silent: true });
+export const useRemoveLinkedin = () => useApi(() => api('DELETE', 'integrations/linkedin'), ['integrations', 'profile'], { silent: true });
+export const useLinkedinTask = (kind: 'check' | 'profile') => useApi(() => api('POST', kind === 'check' ? 'integrations/linkedin/check' : 'integrations/linkedin/profile/read'), ['integrations'], { silent: true });
+export const useLinkedinLogout = () => useApi(() => api('POST', 'integrations/linkedin/logout'), ['integrations'], { silent: true });
+
+/** One answer from the live LinkedIn view; undefined when nothing changed within 15 s (204). */
+export const pollFrames = (after: number, signal?: AbortSignal) => api<ViewFrame | undefined>('GET', `integrations/linkedin/view/frame?after=${after}`, undefined, signal);

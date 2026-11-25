@@ -8,9 +8,12 @@ import type { DbHandle } from '../db/db';
 import { DB } from '../db/tokens';
 import { JobsService } from '../jobs/jobs.service';
 import { PIPELINE_LINKEDIN_GATE, PipelineService } from '../pipeline/pipeline.service';
+import { LinkedinBrowser } from '../reader/linkedin-browser';
 import { LinkedinLane } from '../reader/linkedin-lane';
 import { FakeReader, PlaywrightReader } from '../reader/page-reader';
 import type { Models } from '../ai/models';
+import { IntegrationsService } from '../integrations/integrations.service';
+import { LinkedinViewer } from '../integrations/linkedin-viewer';
 import { AppModule } from './app.module';
 
 let home: string;
@@ -44,9 +47,27 @@ it('real config: Playwright reader on the shared LinkedIn lane, real AI models; 
   const lane = app.get(LinkedinLane);
   expect(reader).toBeInstanceOf(PlaywrightReader);
   expect(app.get(PIPELINE_LINKEDIN_GATE)).toBe(lane);
-  expect((reader as unknown as { opts: { lane: unknown } }).opts.lane).toBe(lane);
+  const linkedin = app.get(LinkedinBrowser);
+  expect((reader as unknown as { opts: { linkedin: unknown } }).opts.linkedin).toBe(linkedin);
+  expect((linkedin as unknown as { opts: { lane: unknown } }).opts.lane).toBe(lane);
   expect((app.get<Models>(AI_MODELS).parse() as { modelId: string }).modelId).not.toBe('fake');
+  // Integrations work on the same lane and browser, and route read outcomes to the login state.
+  const integ = app.get(IntegrationsService) as unknown as { lane: unknown; browser: unknown };
+  expect([integ.lane, integ.browser]).toEqual([lane, linkedin]);
+  expect(linkedin.onReadOutcome).toBeTypeOf('function');
+  // The live view gates tasks, and closes on shutdown before the browser context does.
+  const viewer = app.get(LinkedinViewer);
+  vi.spyOn(viewer, 'state', 'get').mockReturnValue('open');
+  expect(app.get(IntegrationsService).get().linkedin.view).toBe('open');
+  // A view login drops a finished task's error.
+  (app.get(IntegrationsService) as unknown as { task: unknown }).task = { kind: 'check', running: false, error: 'old' };
+  viewer.onLogin();
+  expect(app.get(IntegrationsService).get().linkedin.task).toBeNull();
+  const order: string[] = [];
+  vi.spyOn(viewer, 'close').mockImplementation(async (r) => void order.push(`view ${r}`));
+  vi.spyOn(linkedin, 'close').mockImplementation(async () => void order.push('browser'));
   await app.close();
+  expect(order).toEqual(['view shutdown', 'browser']);
 });
 
 it('fake config: FakeReader + fake models; pipeline starts on bootstrap and a job reaches ingested', async () => {
@@ -88,8 +109,9 @@ it('shutdown stops the pipeline before the database closes, and closes the reade
   const close = handle.close.bind(handle);
   vi.spyOn(handle, 'close').mockImplementation(() => (order.push('db'), close()));
   vi.spyOn(reader, 'close').mockImplementation(async () => void order.push('reader'));
+  vi.spyOn(app.get(LinkedinBrowser), 'close').mockImplementation(async () => void order.push('linkedin'));
   await app.close();
   expect(order[0]).toBe('stop');
-  expect(order).toContain('reader');
+  expect(order).toEqual(expect.arrayContaining(['reader', 'linkedin']));
   expect(order.indexOf('db')).toBeGreaterThan(order.indexOf('stop'));
 });

@@ -18,6 +18,7 @@ import {
   type Classify, type Handler,
 } from './pipeline.service';
 import { LinkedinLane } from '../reader/linkedin-lane';
+import { LinkedinBrowser } from '../reader/linkedin-browser';
 import { ReaderError } from '../reader/page-reader';
 import { AiTimeout } from '../ai/tasks';
 import { copy } from '@jh/shared';
@@ -1460,7 +1461,7 @@ describe('R2 list() pause flag and waiting labels', () => {
     expect(summary(s, A)?.progress).toEqual({ step: 1, label: 'Reading the post' });
   });
 
-  it('gap elapsed but another lane run holds the lane -> "Waiting for LinkedIn (another page is loading)"', async () => {
+  it('gap elapsed but another lane run holds the lane -> "Waiting for the LinkedIn browser"', async () => {
     let L1 = 0;
     const f = fakes((r) => (r.jobId === L1 ? 'hold' : 'ok'));
     const s = system(f); // open lane: gap long elapsed
@@ -1471,7 +1472,7 @@ describe('R2 list() pause flag and waiting labels', () => {
     L1 = a.id;
     await flush();
     expect(f.held().map((c) => c.run.jobId)).toEqual([L1]);
-    expect(summary(s, b.id)?.progress?.waiting).toBe('Waiting for LinkedIn (another page is loading)');
+    expect(summary(s, b.id)?.progress?.waiting).toBe('Waiting for the LinkedIn browser');
     expect(summary(s, L1)?.progress?.waiting).toBeUndefined(); // the holder is running, not waiting
     const [H] = mkJobs(s.svc, 1); // a non-LinkedIn run never gets a LinkedIn label
     expect(summary(s, H)?.progress?.waiting).toBe(copy.waiting.queued.read);
@@ -1499,7 +1500,7 @@ describe('R2 list() pause flag and waiting labels', () => {
     const open = openLane();
     const s2 = system(f, { gate: open });
     open.hold();
-    expect(s2.svc.list().jobs.find((j) => j.id === L)?.progress?.waiting).toBe('Waiting for LinkedIn (another page is loading)');
+    expect(s2.svc.list().jobs.find((j) => j.id === L)?.progress?.waiting).toBe('Waiting for the LinkedIn browser');
   });
 
   it.each([[0, 1], [0.5, 1], [1, 2]])('pacing gap fraction %s -> "about %s min" (rounded up)', async (r, min) => {
@@ -1802,5 +1803,24 @@ describe('same role on two sites', () => {
     expect(kinds(B)).toEqual(FULL);
     expect(statusOf(B)).toBe('done');
     expect(s.svc.detail(B).duplicateOf).toBeNull();
+  });
+});
+
+describe('I13 a LinkedIn read that fails to navigate', () => {
+  it('stores and shows a fixed message: the Playwright error text (URL, query) never reaches the run row', async () => {
+    const goto = () => Promise.reject(new Error('page.goto: net::ERR_CONNECTION_REFUSED at http://127.0.0.1:3530/x?token=SECRET-QUERY\nCall log:\n  - navigating to "http://127.0.0.1:3530/x?token=SECRET-QUERY"'));
+    const page = { goto, close: async () => undefined };
+    const lane = { withNavigation: (fn: (m: () => void) => Promise<unknown>) => fn(() => undefined) } as unknown as LinkedinLane;
+    const browser = new LinkedinBrowser({ home, lane, launch: async () => ({ on: () => undefined, cookies: async () => [], newPage: async () => page }) as never, userAgent: async () => 'Chrome/1' });
+    const thrown = await browser.read('https://www.linkedin.com/jobs/view/1', new AbortController().signal).catch((e: unknown) => e);
+    const f = fakes(() => thrown as Error);
+    const s = system(f);
+    const [A] = mkJobs(s.svc, 1);
+    s.start();
+    await flush();
+    const [row] = runsOf(A, 'read');
+    expect(row).toMatchObject({ state: 'failed', errorKind: 'unknown' });
+    expect(row.error).toContain('LinkedIn page could not be read');
+    expect(JSON.stringify([row, s.svc.list().jobs[0].error])).not.toContain('SECRET');
   });
 });
