@@ -5,6 +5,8 @@ import { workspaceRoot } from '@nx/devkit';
 // e2e ports (dev uses 3333/4200).
 const API_PORT = 3390;
 const WEB_PORT = 4290;
+// Specs that write the profile through the real API, or read it as empty.
+const SHARED_PROFILE = /(tracker|integrations)\.spec\.ts$/;
 
 export default defineConfig({
   ...nxE2EPreset(import.meta.dirname, { testDir: './src' }),
@@ -44,6 +46,15 @@ export default defineConfig({
       name: 'chromium',
       // System Chrome; bundled browsers are not installed.
       use: { ...devices['Desktop Chrome'], channel: 'chrome' },
+      testIgnore: SHARED_PROFILE,
+    },
+    {
+      // Files run in parallel on one API and one database, and the profile is one row. These files change it or need it
+      // empty (a LinkedIn text pasted while the tracker adds its jobs gets them scored), so they run one at a time.
+      name: 'shared-profile',
+      use: { ...devices['Desktop Chrome'], channel: 'chrome' },
+      testMatch: SHARED_PROFILE,
+      workers: 1,
     },
   ],
 });
