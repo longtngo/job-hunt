@@ -43,3 +43,18 @@ export function urlKey(raw: string): { key: string; canonicalUrl: string } | { i
   const rest = `${host}${path}${q.size ? `?${q}` : ''}`;
   return { key: rest, canonicalUrl: orig };
 }
+
+/** The http(s) URL that leads an entry ("<url> (what the page shows)"), or undefined when none does. One leading "<" or "(" may wrap it;
+ * punctuation that ends a sentence or closes a wrapper is not part of it ("https://acme.co.uk," is https://acme.co.uk), except a ")"
+ * that closes a "(" inside the URL (https://en.wikipedia.org/wiki/Foo_(bar)). */
+export function leadingUrl(entry: string): string | undefined {
+  const url = /^[<(]?(https?:\/\/\S+)/i.exec(entry.trimStart())?.[1];
+  if (!url) return undefined;
+  // One pass from the end, so a long run of closing punctuation is cut in linear time.
+  const open = url.split('(').length - 1;
+  let close = url.split(')').length - 1;
+  let end = url.length;
+  for (; '.,;:!?)]>'.includes(url[end - 1]) && !(url[end - 1] === ')' && open >= close); end--) if (url[end - 1] === ')') close--;
+  const cut = url.slice(0, end);
+  return /^https?:\/\/./i.test(cut) ? cut : undefined;
+}

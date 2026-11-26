@@ -2,7 +2,7 @@ import { addDays, localDay, type JobSummary } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { usePatchJob } from '@/api/hooks';
 import { dueLabel, upNext } from '@/lib/follow-up';
-import { linkLabel } from '@/lib/format';
+import { companyLabel } from '@/lib/format';
 import { statusLabel } from '@/features/shared/MetaLine';
 
 /** Jobs whose follow-up day has come, oldest first; hidden when none has. */
@@ -19,7 +19,7 @@ export function UpNext({ jobs, onOpen }: { jobs: JobSummary[]; onOpen: (id: numb
         {due.map((j) => (
           <li key={j.id} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3.5 py-2.5">
             <div className="min-w-0 flex-1 basis-60">
-              <div className="truncate font-semibold" data-testid="up-next-name">{j.company ?? linkLabel(j.url)}{j.title && ` - ${j.title}`}</div>
+              <div className="truncate font-semibold" data-testid="up-next-name">{companyLabel(j)}{j.title && ` - ${j.title}`}</div>
               <div className="flex flex-wrap gap-x-2.5 text-xs text-muted-foreground">
                 <span>{statusLabel(j.status)}</span>
                 <span className={j.followUpOn === today ? 'text-mid' : 'text-lo'}>{j.followUpOn && dueLabel(j.followUpOn, today)}</span>

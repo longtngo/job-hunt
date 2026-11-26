@@ -1,4 +1,4 @@
-import { isLinkedinUrl, urlKey } from './url-key';
+import { isLinkedinUrl, leadingUrl, urlKey } from './url-key';
 
 const LI = { key: 'linkedin:4087731266', canonicalUrl: 'https://www.linkedin.com/jobs/view/4087731266/' };
 const same: [string, string | typeof LI][] = [
@@ -84,5 +84,34 @@ describe('isLinkedinUrl', () => {
     ['not a url', false],
   ])('%s -> %s', (url, want) => {
     expect(isLinkedinUrl(url)).toBe(want);
+  });
+});
+
+describe('leadingUrl', () => {
+  it.each([
+    ['https://acme.co.uk', 'https://acme.co.uk'],
+    ['  HTTP://X.COM/a (what the page shows)', 'HTTP://X.COM/a'],
+    ['https://acme.co.uk,', 'https://acme.co.uk'],
+    ['https://x.com/a).', 'https://x.com/a'],
+    ['https://x.com/a;:!?', 'https://x.com/a'],
+    ['https://x.com/a]', 'https://x.com/a'],
+    ['https://en.wikipedia.org/wiki/Foo_(bar)', 'https://en.wikipedia.org/wiki/Foo_(bar)'],
+    ['https://en.wikipedia.org/wiki/Foo_(bar)).', 'https://en.wikipedia.org/wiki/Foo_(bar)'],
+    ['<https://y.com>', 'https://y.com'],
+    ['(https://z.com)', 'https://z.com'],
+    ['(https://en.wikipedia.org/wiki/Foo_(bar))', 'https://en.wikipedia.org/wiki/Foo_(bar)'],
+    ['https://x.com/$HOME|[x]*-y', 'https://x.com/$HOME|[x]*-y'],
+    ['https://x.com/a\nsecond line', 'https://x.com/a'],
+  ])('%j leads with %j', (entry, url) => expect(leadingUrl(entry)).toBe(url));
+
+  it.each([
+    'javascript:alert(1)', 'see https://x.com', '-https://x.com', '((https://x.com)', '<<https://x.com>', '[https://md.com](https://md.com)',
+    'https://', 'https://.', 'https://),', 'ftp://x.com', '', '$ | [ * -',
+  ])('%j has no leading URL', (entry) => expect(leadingUrl(entry)).toBeUndefined());
+
+  it.each([['dots', '.'], ['closing parens', ')'], ['angle brackets', '>']])('a URL ending in 100,000 %s is cut in under 50 ms', (_l, c) => {
+    const t = performance.now();
+    expect(leadingUrl(`https://x.com/a${c.repeat(100_000)}`)).toBe('https://x.com/a');
+    expect(performance.now() - t).toBeLessThan(50);
   });
 });

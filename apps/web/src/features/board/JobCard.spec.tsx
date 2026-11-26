@@ -1,6 +1,6 @@
 import { fireEvent, screen } from '@testing-library/react';
 import { copy } from '@jh/shared';
-import { job, renderWithClient } from '../../test/fixtures';
+import { job, POSTED_BY, posterStates, renderWithClient } from '../../test/fixtures';
 import { JobCard } from './JobCard';
 
 const view = (j: ReturnType<typeof job>, onOpen = vi.fn(), draggable = true) => {
@@ -12,6 +12,32 @@ describe('JobCard', () => {
   it('a job with no company yet shows its link (host and path) in place of the name', () => {
     view(job(1, { company: null, title: null, score: null, url: 'https://boards.example.com/acme/jobs/9' }));
     expect(screen.getByText('boards.example.com/acme/jobs/9')).toBeTruthy();
+  });
+
+  it('only a client not named by research adds the posters: a post whose own company reads "Client not named" shows just that', () => {
+    view(job(1, { company: copy.clientNotNamed, companySource: 'post', via: ['Ladders'] }));
+    expect(screen.getByText(copy.clientNotNamed)).toBeTruthy();
+    expect(screen.queryByText(/· via/)).toBeNull();
+  });
+
+  it('a no-client job via a poster shows its full label in a wrapping, hover-titled element', () => {
+    view(job(1, { company: copy.clientNotNamed, companySource: 'notNamed', via: ['Ladders'] }));
+    const el = screen.getByText(`${copy.clientNotNamed} · via Ladders`);
+    expect(el.getAttribute('title')).toBe(`${copy.clientNotNamed} · via Ladders`);
+    expect(el.classList.contains('truncate')).toBe(false);
+  });
+
+  it.each(posterStates)('F2: a Ladders post with no client %s reads "posted by" its chain, never "Ladders"', (_l, o) => {
+    view(job(1, o));
+    const el = screen.getByText(POSTED_BY);
+    expect(el.getAttribute('title')).toBe(POSTED_BY);
+    expect(screen.queryByText('Ladders')).toBeNull();
+  });
+
+  it('F2 control: a found client via a poster reads its plain name', () => {
+    view(job(1, { company: 'Turing', companySource: 'client', via: ['Ladders'] }));
+    expect(screen.getByText('Turing')).toBeTruthy();
+    expect(screen.queryByText(/posted by/)).toBeNull();
   });
 
   it('a named job shows its company, not its link', () => {
@@ -145,5 +171,14 @@ describe('JobCard follow-up badge', () => {
     unmount();
     renderWithClient(<JobCard job={job(1, { status: 'applied' })} onOpen={() => undefined} draggable />);
     expect(screen.queryByText(/^Follow up /)).toBeNull();
+  });
+
+  it('a client not named reads "Client not named · via <poster>"; a search-found client reads its plain name', () => {
+    const { unmount } = renderWithClient(<JobCard job={job(1, { company: copy.clientNotNamed, companySource: 'notNamed', via: ['Ladders'] })} onOpen={() => undefined} draggable />);
+    expect(screen.getByText('Client not named · via Ladders')).toBeTruthy();
+    unmount();
+    renderWithClient(<JobCard job={job(1, { company: 'Turing', companySource: 'client', via: ['Ladders'] })} onOpen={() => undefined} draggable />);
+    expect(screen.getByText('Turing')).toBeTruthy();
+    expect(screen.queryByText(/via/)).toBeNull();
   });
 });

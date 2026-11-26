@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
-// One shared server and database, so the flow is a single serial story.
+// One shared server and database, so the flow is a single serial story (and the tests in this file run one after another).
+test.describe.configure({ mode: 'serial' });
 const WAIT = { timeout: 60_000 };
 const LONG_COMPANY = `Longname ${'x'.repeat(111)}`; // 120 chars
 const LINKS = ['https://example.com/jobs/1', 'https://example.com/jobs/2', 'https://example.com/jobs/3?login'];
@@ -110,4 +111,35 @@ test('add links, fix a login-gated one, apply, drag through the board, finish as
   expect(box.x + box.width).toBeLessThanOrEqual(360);
   expect(await noXScroll(sheet)).toBe(true);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+});
+
+// An aggregator post with no named client: the employer is unknown, and the company is not researched.
+test('a post by an aggregator with no named client says so on the card and in the detail', async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Add jobs' }).first().click();
+  await page.getByLabel('Job links').fill('https://example.com/jobs/ladders?login');
+  await page.getByRole('button', { name: 'Check 1 link' }).click();
+  await page.getByRole('button', { name: 'Add 1 new job' }).click();
+  const failed = page.getByRole('article').filter({ hasText: 'The page needs a login' });
+  await expect(failed).toHaveCount(1, WAIT);
+  await failed.getByRole('button', { name: 'Give PDF or text' }).click();
+  await page.getByLabel('Paste the job post text').fill('Staff Engineer\nVia: Ladders\nBuild and run TypeScript services for a confidential client.');
+  await page.getByRole('button', { name: 'Read it' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
+
+  const card = page.getByRole('article').filter({ hasText: 'Client not named · via Ladders' });
+  await expect(card).toHaveCount(1, WAIT);
+  await card.click();
+  const sheet = page.getByRole('dialog');
+  await expect(sheet.getByText('Client not named · posted by Ladders')).toBeVisible(WAIT);
+  await expect(sheet.getByText('Not enough info:')).toBeVisible(WAIT);
+
+  // The Board card names it the same way, in the Inbox column.
+  await sheet.getByRole('button', { name: 'Close' }).click();
+  await page.getByRole('tab', { name: 'Board' }).click();
+  const boardCard = page.getByRole('region', { name: 'Inbox' }).getByRole('article').filter({ hasText: 'Client not named' });
+  await expect(boardCard).toHaveCount(1, WAIT);
+  await expect(boardCard.locator('.font-semibold').first()).toHaveText('Client not named · via Ladders');
 });

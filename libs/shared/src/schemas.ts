@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { AutoDismiss } from './auto-dismiss';
+import { DAY } from './dates';
 
 export const STATUSES = ['initialized', 'ingested', 'applied', 'screening', 'interviewing', 'offered', 'negotiation', 'done'] as const;
 export const Status = z.enum(STATUSES);
@@ -23,6 +24,7 @@ export const ErrorKind = z.enum([
 ]);
 export type ErrorKind = z.infer<typeof ErrorKind>;
 
+const PostedBy = z.object({ name: z.string(), kind: z.enum(['aggregator', 'agency', 'recruiter', 'other']) });
 export const ParseOutput = z.object({
   companyName: z.string(),
   positionTitle: z.string(),
@@ -33,20 +35,73 @@ export const ParseOutput = z.object({
   description: z.string(),
   benefits: z.array(z.string()),
   companyClaims: z.array(z.string()),
+  /** The intermediaries in the posting chain, poster first; [] is a direct post. Absent on a parse made before the chain was asked for. */
+  postedBy: z.array(PostedBy).optional(),
+  /** The employer when the post names it, else null. Absent on an old parse. */
+  employer: z.string().nullable().optional(),
 });
 export type ParseOutput = z.infer<typeof ParseOutput>;
-/** What the parse step asks for: the stored fields plus whether the page is one open posting at all. */
-export const ParseCall = ParseOutput.extend({ isJobPosting: z.boolean() });
+/** What the parse step asks for: the stored fields (the chain and employer required) plus whether the page is one open posting at all. */
+export const ParseCall = ParseOutput.extend({ postedBy: z.array(PostedBy), employer: z.string().nullable(), isJobPosting: z.boolean() });
 
+/** How long a company's research is reused before it is refreshed. */
+export const RESEARCH_TTL_DAYS = 30;
+/** When research finished at `t` (epoch ms) expires: reused before this instant, stale from it on. */
+export const researchExpiresAt = (t: number): number => t + RESEARCH_TTL_DAYS * DAY;
+export const TOPICS = [
+  'financial_health', 'funding', 'layoffs', 'culture', 'turnover', 'employee_sentiment', 'interview_process', 'benefits', 'size', 'stage',
+  'customer_sentiment', 'news',
+] as const;
+export const TOPIC_GROUPS = [
+  { name: 'Money', topics: ['financial_health', 'funding', 'layoffs'] },
+  { name: 'People', topics: ['culture', 'turnover', 'employee_sentiment', 'interview_process', 'benefits'] },
+  { name: 'Company', topics: ['size', 'stage', 'customer_sentiment', 'news'] },
+] as const;
+
+const FactFields = {
+  key: z.enum(TOPICS),
+  /** Null: nothing found for this topic. */
+  value: z.string().nullable(),
+  sources: z.array(z.string()),
+  vsPost: z.enum(['confirmed', 'conflicting', 'not_in_post']),
+};
+/** Stored: research made before the topics were dated has no asOf. */
+export const Fact = z.object({ ...FactFields, asOf: z.string().nullable().optional() });
+export type Fact = z.infer<typeof Fact>;
+/** What the research call asks for: every fact dated. */
+export const ResearchCall = z.object({ facts: z.array(z.object({ ...FactFields, asOf: z.string().nullable() })) });
+
+const Confidence = z.enum(['high', 'medium', 'low']);
+/** The employer a research run settled on. */
+export const Client = z.object({
+  name: z.string(),
+  how: z.enum(['post', 'user', 'search']),
+  sure: Confidence.optional(),
+  why: z.string().optional(),
+  evidence: z.array(z.string()).optional(),
+});
+export type Client = z.infer<typeof Client>;
+/** The web search for the employer behind an intermediary's post. `direct`: the employer posted the job itself. */
+export const ClientCall = z.object({
+  client: z.string().nullable(),
+  poster: z.string().nullable(),
+  direct: z.boolean(),
+  confidence: Confidence,
+  how: z.string(),
+  evidence: z.array(z.string()),
+});
+export type ClientCall = z.infer<typeof ClientCall>;
+
+/** Stored, lenient: an output with no `client` field is the old shape ({facts} only); a null client means "not enough info". */
 export const ResearchOutput = z.object({
-  facts: z.array(z.object({
-    key: z.enum(['size', 'stage', 'employee_sentiment', 'customer_sentiment', 'interview_process', 'benefits', 'news']),
-    value: z.string(),
-    sources: z.array(z.string()),
-    vsPost: z.enum(['confirmed', 'conflicting', 'not_in_post']),
-  })),
+  client: Client.nullable().optional(),
+  why: z.string().optional(),
+  companyKey: z.string().optional(),
+  facts: z.array(Fact).optional(),
 });
 export type ResearchOutput = z.infer<typeof ResearchOutput>;
+export const isOldResearch = (o: unknown): o is { facts: Fact[] } =>
+  o !== null && typeof o === 'object' && !('client' in o) && Array.isArray((o as { facts?: unknown }).facts);
 
 /** The quick check before research: an obvious misfit skips research and goes straight to the score. */
 export const ScreenOutput = z.object({ obviousMisfit: z.boolean(), reason: z.string() });
@@ -122,6 +177,11 @@ export interface JobSummary {
   status: Status;
   outcome: Outcome | null;
   company: string | null;
+  /** Which branch `company` came from: the client research since the read found; that research found none ("Client not named"); the post
+   * (its employer, or its own company); or the post's own company that is one of its posters by companyKey. Null with no read. */
+  companySource: 'client' | 'notNamed' | 'post' | 'poster' | null;
+  /** The intermediaries the post came through, poster first; [] for a direct post or an old parse. */
+  via: string[];
   title: string | null;
   workMode: ParseOutput['workMode'];
   location: string | null;
@@ -138,12 +198,13 @@ export interface JobSummary {
   nextRound?: { n: number; kind: string; scheduledAt: string | null };
   roundCount: number;
   why: string | null;
-  progress?: { step: 1 | 2 | 3 | 4; label: string; waiting?: string };
+  /** `phase`, on a research run only: finding the client behind a poster, or researching a known company. */
+  progress?: { step: 1 | 2 | 3 | 4; label: string; waiting?: string; phase?: 'finding' | 'researching' };
   /** The quick check found an obvious misfit, so research was skipped; null once research is asked for, or when it was not skipped. */
   researchSkipped: { reason: string } | null;
   /** Another job on the board whose post is the same role (company and title): this one stopped after its read. Null once "Not a duplicate",
    * once anything ran after that read, or while the other job is archived. */
-  duplicateOf: { id: number; company: string; title: string } | null;
+  duplicateOf: JobRef | null;
   /** The calendar day (YYYY-MM-DD, the user's local day) to follow up on, and why; null for none. */
   followUpOn: string | null;
   followUpReason: string | null;
@@ -152,9 +213,40 @@ export interface JobSummary {
   archived: boolean;
 }
 
+/** Another job as a sentence names it: its company with the source and posters the web needs to name a job with no client found by its
+ * post ("the Ladders → Dice post"), and its title. */
+export type JobRef = Pick<JobSummary, 'id' | 'company' | 'companySource' | 'via' | 'url'> & { title: string };
+
+/** The job's company section (design section 4, View and DTO); the `JobDetail.companyResearch` field. Null means no research yet. */
+export interface CompanyView {
+  client: Client | null;
+  /** The research `client` comes from ran since the newest read. False after a re-read whose research has not run (the quick check
+   * skipped it, or it failed or waits): the client was found for the earlier post, so the view does not pair it with this post's posters. */
+  sinceRead: boolean;
+  why?: string;
+  /** finishedAt of a run that found no client. */
+  searchedAt?: string;
+  research: {
+    name: string;
+    researchedAt: string;
+    /** researchExpiresAt(researchedAt), by the server: the research is kept until this instant. */
+    keptUntil: string;
+    /** The server clock is at or past keptUntil. */
+    stale: boolean;
+    forJob: JobRef | null;
+    own: boolean;
+    old: boolean;
+    facts: Fact[];
+  } | null;
+  /** A research run with intent refresh is live. */
+  refreshing: boolean;
+  refreshError?: { message: string; at: string };
+}
+
 export interface JobDetail extends JobSummary {
   parse: ParseOutput | null;
-  research: ResearchOutput | null;
+  /** Named companyResearch because JobSummary.company is already the company's name. */
+  companyResearch: CompanyView | null;
   scoreDetail: ScoreOutput | null;
   rounds: Round[];
   timeline: { fromStatus: Status | null; toStatus: Status; outcome: Outcome | null; note: string | null; at: string }[];
@@ -181,6 +273,8 @@ export interface JobsData {
   aiPaused?: { kind: ErrorKind; message: string };
   /** No resume, LinkedIn text or preferences yet, so jobs are not scored. */
   noProfile: boolean;
+  /** Jobs whose score fell below the line after a research refresh, for the Inbox note. */
+  refreshDismissed: ({ eventId: number; jobId: number; score: number; below: number } & Pick<JobSummary, 'company' | 'companySource' | 'via' | 'url'>)[];
 }
 
 export interface RunRow {

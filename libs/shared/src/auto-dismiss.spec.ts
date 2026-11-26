@@ -1,4 +1,4 @@
-import { AutoDismiss, autoDismissNote, belowLine } from './auto-dismiss';
+import { AutoDismiss, autoDismissAfterRefreshNote, autoDismissNote, belowLine, readRefreshNote } from './auto-dismiss';
 
 const on = { enabled: true, below: 5 };
 const job = { status: 'ingested' as const, archived: false, progress: undefined, score: 3 };
@@ -30,3 +30,17 @@ describe('AutoDismiss', () => {
 
 it('note formats one decimal', () =>
   expect(autoDismissNote(3, 5)).toBe('Auto-dismissed: fit score 3.0 is below your line of 5.'));
+
+it('the note after a research refresh formats one decimal', () =>
+  expect(autoDismissAfterRefreshNote(6.5, 7)).toBe('Auto-dismissed after a research refresh: fit score 6.5 is below your line of 7.'));
+
+describe('readRefreshNote', () => {
+  it('reads score and line back from the note it pairs with', () => {
+    expect(readRefreshNote(autoDismissAfterRefreshNote(6.5, 7))).toEqual({ score: 6.5, below: 7 });
+    expect(readRefreshNote(autoDismissAfterRefreshNote(0, 10))).toEqual({ score: 0, below: 10 });
+  });
+  it.each([
+    null, '', autoDismissNote(3, 5), `x ${autoDismissAfterRefreshNote(3, 5)}`, `${autoDismissAfterRefreshNote(3, 5)} and more`,
+    'Auto-dismissed after a research refresh: fit score 3 is below your line of 5.',
+  ])('anything else is no refresh note: %j', (n) => expect(readRefreshNote(n)).toBeNull());
+});

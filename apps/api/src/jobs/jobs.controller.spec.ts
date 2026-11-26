@@ -20,7 +20,7 @@ beforeEach(async () => {
     providers: [
       JobsService,
       { provide: DB, useValue: f.handle },
-      { provide: ENQUEUER, useValue: { enqueue: (jobId: number, kind: string) => f.calls.push({ jobId, kind } as never), cancelJob: () => undefined, onScoreDone: () => undefined, state: () => ({}), waiting: () => undefined } },
+      { provide: ENQUEUER, useValue: { enqueue: (jobId: number, kind: string, _r?: number, intent?: string) => f.calls.push({ jobId, kind, ...(intent && { intent }) } as never), cancelJob: () => undefined, onScoreDone: () => undefined, state: () => ({}), waiting: () => undefined } },
       { provide: CLOCK, useValue: () => f.clock.t },
     ],
   }).compile();
@@ -130,12 +130,44 @@ describe('routes', () => {
     expect(f.handle.sqlite.prepare('SELECT source_text AS t FROM jobs WHERE id = ?').get(id)).toEqual({ t: null });
   });
 
+  it('POST run: intent and client are research only, one at a time; client is trimmed, 1-120 characters, and not all generic', async () => {
+    const id = (await call('POST', '/jobs', { urls: ['https://a.com/j/1'] })).body.created[0].id;
+    f.calls.length = 0;
+    const run = (body: object) => call('POST', `/jobs/${id}/run`, { kind: 'research', ...body });
+    for (const bad of [
+      { kind: 'score', intent: 'refresh' }, { kind: 'read', client: 'Stripe' }, { intent: 'refresh', client: 'Stripe' }, { intent: 'search' },
+      { client: '   ' }, { client: 'x'.repeat(121) }, { client: 7 },
+    ]) expect([bad, (await run(bad)).status]).toEqual([bad, 400]);
+    const generic = await run({ client: ' Confidential ' });
+    expect([generic.status, generic.body.message]).toEqual([400, "Type the company's name."]);
+    expect(f.calls).toEqual([]);
+    expect((await run({ intent: 'refresh' })).status).toBe(202);
+    expect((await run({ intent: 'stale' })).status).toBe(202); // the guard refuses (nothing researched): 202, nothing written
+    expect((await run({ client: ` ${'y'.repeat(120)} ` })).status).toBe(202);
+    expect(f.handle.sqlite.prepare('SELECT client_override AS c FROM jobs WHERE id = ?').get(id)).toEqual({ c: 'y'.repeat(120) });
+    expect(f.calls).toEqual([{ jobId: id, kind: 'research', intent: 'refresh' }, { jobId: id, kind: 'research' }]);
+  });
+
+  it('POST run: a typed client has each run of whitespace collapsed to one space and is trimmed before the length check and storage', async () => {
+    const id = (await call('POST', '/jobs', { urls: ['https://a.com/j/1'] })).body.created[0].id;
+    f.calls.length = 0;
+    const run = (client: string) => call('POST', `/jobs/${id}/run`, { kind: 'research', client });
+    const stored = () => (f.handle.sqlite.prepare('SELECT client_override AS c FROM jobs WHERE id = ?').get(id) as { c: string | null }).c;
+    expect((await run('  Acme \n\t Corp  ')).status).toBe(202);
+    expect(stored()).toBe('Acme Corp');
+    for (const bad of [' \n\t ', `${'a'.repeat(60)} ${'b'.repeat(60)}`]) expect([bad.length, (await run(bad)).status]).toEqual([bad.length, 400]);
+    const spaced = `${'a'.repeat(60)}${' '.repeat(30)}${'b'.repeat(59)}`; // 149 sent, 120 after collapsing
+    expect((await run(spaced)).status).toBe(202);
+    expect(stored()).toBe(`${'a'.repeat(60)} ${'b'.repeat(59)}`);
+    expect(f.calls).toEqual([{ jobId: id, kind: 'research' }, { jobId: id, kind: 'research' }]);
+  });
+
   it('POST not-duplicate: clears the flag and enqueues the quick check; an unflagged or unknown job is refused', async () => {
     const [a, b] = (await call('POST', '/jobs', { urls: ['https://a.com/j/1', 'https://b.com/j/2'] })).body.created.map((c: { id: number }) => c.id);
     const post = { companyName: 'Acme', positionTitle: 'Eng', location: null, workMode: null, salary: null, technologies: [], description: 'd', benefits: [], companyClaims: [] };
     for (const jobId of [a, b]) seedRun(f, { jobId, kind: 'read', state: 'done', output: post });
     f.handle.db.update(jobs).set({ duplicateOf: a }).where(eq(jobs.id, b)).run();
-    expect((await call('GET', `/jobs/${b}`)).body.duplicateOf).toEqual({ id: a, company: 'Acme', title: 'Eng' });
+    expect((await call('GET', `/jobs/${b}`)).body.duplicateOf).toEqual({ id: a, company: 'Acme', companySource: 'post', via: [], url: 'https://a.com/j/1', title: 'Eng' });
     f.calls.length = 0;
     expect((await call('POST', `/jobs/${b}/not-duplicate`)).status).toBe(202);
     expect(f.calls).toEqual([{ jobId: b, kind: 'screen' }]);

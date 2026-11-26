@@ -23,6 +23,8 @@ export const jobs = sqliteTable('jobs', {
   followUpOn: text('follow_up_on'),
   /** Why to follow up, at most 120 characters; only kept while a date is set. */
   followUpReason: text('follow_up_reason'),
+  /** The employer the user typed ("I know the client"); it wins over the post and the search. Null for none. */
+  clientOverride: text('client_override'),
 });
 
 export const statusEvents = sqliteTable('status_events', {
@@ -72,6 +74,8 @@ export const runs = sqliteTable(
     outputJson: text('output_json'),
     profileVersion: integer('profile_version'),
     model: text('model'),
+    /** 'refresh' (research only): re-research the job's company even when its record is fresh. Null for a plain run. */
+    intent: text('intent').$type<'refresh'>(),
     createdAt: ts('created_at').notNull(),
     startedAt: ts('started_at'),
     finishedAt: ts('finished_at'),

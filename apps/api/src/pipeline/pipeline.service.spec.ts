@@ -11,7 +11,7 @@ import { DbModule } from '../db/db.module';
 import { jobs, profile, rounds, runs, statusEvents } from '../db/schema';
 import { DB } from '../db/tokens';
 import { JobsModule } from '../jobs/jobs.module';
-import { JobsService, type RunRow } from '../jobs/jobs.service';
+import { companyRecord, JobsService, type RunRow } from '../jobs/jobs.service';
 import { defaultClassify } from '../jobs/test-helpers';
 import {
   PIPELINE_HANDLERS, PipelineService, Superseded,
@@ -1551,7 +1551,7 @@ describe('same role on two sites', () => {
     expect(b).toMatchObject({ status: 'initialized', score: null, duplicateOf: { id: A, company: 'Acme, Inc.', title: 'Senior Engineer' } });
     expect(b?.progress).toBeUndefined();
     expect(b?.error).toBeUndefined();
-    expect(s.svc.detail(B).duplicateOf).toEqual({ id: A, company: 'Acme, Inc.', title: 'Senior Engineer' });
+    expect(s.svc.detail(B).duplicateOf).toEqual({ id: A, company: 'Acme, Inc.', companySource: 'post', via: [], url: s.svc.detail(A).url, title: 'Senior Engineer' });
     expect(s.svc.detail(A).duplicateOf).toBeNull();
     expect(flagOf(B)?.duplicateOf).toBe(A);
     // Survives a restart: the flag is stored, and the boot rule finds nothing to resume.
@@ -1822,5 +1822,312 @@ describe('I13 a LinkedIn read that fails to navigate', () => {
     expect(row).toMatchObject({ state: 'failed', errorKind: 'unknown' });
     expect(row.error).toContain('LinkedIn page could not be read');
     expect(JSON.stringify([row, s.svc.list().jobs[0].error])).not.toContain('SECRET');
+  });
+});
+
+describe('company research in the queue', () => {
+  const hit = { client: { name: 'Stripe', how: 'post' }, companyKey: 'stripe' };
+  const record = { ...hit, facts: [] };
+
+  it('enqueue stores the refresh intent on the new row; a plain enqueue stores none', () => {
+    const s = system(fakes());
+    const [A] = mkJobs(s.svc, 1);
+    const refresh = s.pipe.enqueue(A, 'research', undefined, 'refresh');
+    const plain = s.pipe.enqueue(A, 'score');
+    expect(db().select().from(runs).where(eq(runs.id, refresh)).get()).toMatchObject({ kind: 'research', intent: 'refresh' });
+    expect(db().select().from(runs).where(eq(runs.id, plain)).get()).toMatchObject({ kind: 'score', intent: null });
+  });
+
+  it.each([
+    ['a cache hit (no AI call) leaves the probe waiting', {}, 1],
+    ['a search followed by a cache hit ends it', { model: 'fake' }, 2],
+  ])('I4: %s', async (_l, model, want) => {
+    const f = fakes((r) => (r.jobId === 1 ? 'ok' : 'hold'));
+    const s = system(f);
+    mkJobs(s.svc, 1);
+    s.start();
+    await flush();
+    s.pipe.pauseAi('ai_quota', 'limit');
+    const [B, C] = mkJobs(s.svc, 2);
+    const held = f.handlers.research; // B's and C's research hold
+    f.handlers.research = (run, ctx) => (run.jobId === 1 ? Promise.resolve({ output: hit, ...model }) : held(run, ctx));
+    s.svc.run(1, 'research');
+    for (const id of [B, C]) {
+      db().update(runs).set({ state: 'done', outputJson: JSON.stringify(OUT.read) }).where(eq(runs.jobId, id)).run();
+      db().insert(runs).values({ jobId: id, kind: 'research', state: 'queued', attempts: 0, createdAt: new Date() }).run();
+    }
+    s.pipe.resumeAi();
+    await flush();
+    expect(runsOf(1, 'research').at(-1)).toMatchObject({ state: 'done', outputJson: JSON.stringify(hit) });
+    expect(f.held().map((c) => c.run.kind)).toEqual(Array(want).fill('research')); // B's research alone is the probe, or B and C
+  });
+
+  it('I1: a research superseded mid-call that resolves late is not the record', async () => {
+    const f = fakes((r) => (r.kind === 'research' ? 'hold' : 'ok'), { research: record });
+    const s = system(f);
+    const [A] = mkJobs(s.svc, 1);
+    s.start();
+    await flush();
+    const [first] = f.of(A, 'research');
+    s.svc.run(A, 'research');
+    await flush();
+    first.resolve(); // lands after it was superseded
+    await flush();
+    expect(runsOf(A, 'research')[0]).toMatchObject({ id: first.run.id, state: 'superseded', outputJson: null });
+    expect(companyRecord(handle, 'stripe')).toBeUndefined();
+    const second = f.of(A, 'research')[1];
+    second.resolve();
+    await flush();
+    expect(companyRecord(handle, 'stripe')?.id).toBe(second.run.id);
+  });
+
+  it('I1: a failed refresh is not the record, and both its attempts ran as a refresh', async () => {
+    const f = fakes((r) => (r.kind === 'research' && r.intent === 'refresh' ? err('unknown', 'boom') : 'ok'), { research: record });
+    const s = system(f);
+    const [A] = mkJobs(s.svc, 1);
+    s.start();
+    await flush();
+    const good = runsOf(A, 'research')[0];
+    s.pipe.enqueue(A, 'research', undefined, 'refresh');
+    await flush();
+    expect(runsOf(A, 'research').at(-1)).toMatchObject({ state: 'failed', attempts: 2, intent: 'refresh' });
+    expect(f.of(A, 'research').slice(1).map((c) => c.run.intent)).toEqual(['refresh', 'refresh']);
+    expect(companyRecord(handle, 'stripe')?.id).toBe(good.id);
+  });
+});
+
+describe('company research: a covered refresh failure (I12, I14) and Restore (I8)', () => {
+  const rec = { client: { name: 'Stripe', how: 'post' }, companyKey: 'stripe', facts: [] };
+  const hit = { client: { name: 'Stripe', how: 'post' }, companyKey: 'stripe' };
+  const refreshFails = (r: RunRow): Behaviour => (r.kind === 'research' && r.intent === 'refresh' ? err('unknown', 'boom') : 'ok');
+  const refresh = (s: ReturnType<typeof system>, id: number) => s.svc.run(id, 'research', false, { intent: 'refresh' });
+  const summary = (s: ReturnType<typeof system>, id: number) => s.svc.list().jobs.find((j) => j.id === id)!;
+  /** Flushes, then settles every aborted held call as a real handler does on abort (freeing its AI slot), and flushes again. */
+  const cut = async (f: ReturnType<typeof fakes>) => {
+    await flush();
+    for (const c of f.held().filter((x) => x.signal.aborted)) c.reject(c.signal.reason);
+    await flush();
+  };
+
+  it.each([
+    ['own record', rec],
+    ['a record reused from another job', hit],
+    ['old shape', { facts: [] }],
+  ])('I12 covered (%s): Re-score runs, no generic error', async (_l, research) => {
+    const f = fakes(refreshFails, { research });
+    const s = system(f);
+    const [A, B] = mkJobs(s.svc, 2);
+    s.start();
+    await cut(f);
+    refresh(s, A);
+    await cut(f);
+    expect(runsOf(A, 'research').at(-1)).toMatchObject({ state: 'failed', attempts: 2, intent: 'refresh' });
+    s.svc.run(A, 'score');
+    await cut(f);
+    expect(runsOf(A, 'score').map((r) => r.state)).toEqual(['done', 'done']);
+    expect(summary(s, A).error).toBeUndefined();
+    expect(runsOf(B, 'research').map((r) => r.state)).toEqual(['done']); // the other job is untouched
+  });
+
+  it('I12: a live refresh is not a covered failure: a Re-score waits for it', async () => {
+    let hold = false;
+    const f = fakes((r) => (r.kind === 'research' && hold ? 'hold' : 'ok'), { research: rec });
+    const s = system(f);
+    const [A] = mkJobs(s.svc, 1);
+    s.start();
+    await cut(f);
+    hold = true;
+    refresh(s, A);
+    await cut(f);
+    s.svc.run(A, 'score');
+    await cut(f);
+    expect(runsOf(A, 'score').at(-1)).toMatchObject({ state: 'queued' });
+    f.held()[0].resolve();
+    await cut(f);
+    const [research, score] = [runsOf(A, 'research').at(-1)!, runsOf(A, 'score').at(-1)!];
+    expect([research.state, score.state]).toEqual(['done', 'done']);
+    expect(score.startedAt!.getTime()).toBeGreaterThanOrEqual(research.finishedAt!.getTime());
+  });
+
+  it.each([
+    ['a plain research (Search again)', (s: ReturnType<typeof system>, id: number) => s.svc.run(id, 'research')],
+    ['a typed-name research', (s: ReturnType<typeof system>, id: number) => s.svc.run(id, 'research', false, { client: 'Turing' })],
+  ])('not covered: %s that fails blocks the score; the other job is untouched', async (_l, again) => {
+    let fail = false;
+    const f = fakes((r) => (fail && r.kind === 'research' ? err('unknown', 'boom') : 'ok'), { research: rec });
+    const s = system(f);
+    const [A, B] = mkJobs(s.svc, 2);
+    s.start();
+    await cut(f);
+    fail = true;
+    again(s, A);
+    await cut(f);
+    expect(runsOf(A, 'research').at(-1)).toMatchObject({ state: 'failed', intent: null });
+    s.svc.run(A, 'score');
+    await cut(f);
+    expect(runsOf(A, 'score').at(-1)).toMatchObject({ state: 'failed', errorKind: 'blocked' });
+    expect(summary(s, A).error).toMatchObject({ run: 'research', message: 'boom' });
+    expect(runsOf(B).map((r) => `${r.kind}:${r.state}`)).toEqual(['read:done', 'screen:done', 'research:done', 'score:done']);
+  });
+
+  it('I12 not covered: after a re-read with no research since, the failed refresh blocks the score', async () => {
+    const f = fakes(refreshFails, { research: rec });
+    const s = system(f);
+    const [A] = mkJobs(s.svc, 1);
+    s.start();
+    await cut(f);
+    db().insert(runs).values({ jobId: A, kind: 'read', state: 'done', outputJson: JSON.stringify(OUT.read), attempts: 1, createdAt: new Date() }).run();
+    refresh(s, A);
+    await cut(f);
+    s.svc.run(A, 'score');
+    await cut(f);
+    expect(runsOf(A, 'score').at(-1)).toMatchObject({ state: 'failed', errorKind: 'blocked' });
+    expect(summary(s, A).error).toMatchObject({ run: 'research', message: 'boom' });
+  });
+
+  it('I14: a refresh that cuts a running score and fails twice re-queues the score, which completes; another job is untouched', async () => {
+    let holdScore = false;
+    const f = fakes((r) => (r.kind === 'score' && holdScore ? 'hold' : refreshFails(r)), { research: rec });
+    const s = system(f);
+    const [A, B] = mkJobs(s.svc, 2);
+    s.start();
+    await cut(f);
+    holdScore = true;
+    s.svc.run(A, 'score');
+    s.svc.run(B, 'score');
+    await cut(f);
+    holdScore = false;
+    refresh(s, A);
+    await cut(f);
+    const failed = runsOf(A, 'research').at(-1)!;
+    expect(failed).toMatchObject({ state: 'failed', intent: 'refresh' });
+    const scores = runsOf(A, 'score');
+    expect(scores.map((r) => r.state)).toEqual(['done', 'superseded', 'done']);
+    expect(scores[2].id).toBeGreaterThan(failed.id);
+    expect(runsOf(B, 'score').map((r) => r.state)).toEqual(['done', 'running']);
+  });
+
+  it('I14 not: a plain research that cuts a running score and fails leaves the score cut', async () => {
+    let holdScore = false;
+    let researchFails = false;
+    const f = fakes((r) => (r.kind === 'score' && holdScore ? 'hold' : r.kind === 'research' && researchFails ? err('unknown') : 'ok'), { research: rec });
+    const s = system(f);
+    const [A] = mkJobs(s.svc, 1);
+    s.start();
+    await cut(f);
+    holdScore = true;
+    s.svc.run(A, 'score');
+    await cut(f);
+    researchFails = true;
+    s.svc.run(A, 'research');
+    await cut(f);
+    expect(runsOf(A, 'research').at(-1)).toMatchObject({ state: 'failed', intent: null });
+    expect(runsOf(A, 'score').map((r) => r.state)).toEqual(['done', 'superseded']);
+  });
+
+  it('I14 not: a read that fails for good while a covered failure stands queues no score', async () => {
+    let holdScore = false;
+    let readFails = false;
+    const f = fakes((r) => (r.kind === 'score' && holdScore ? 'hold' : r.kind === 'read' && readFails ? err('unknown') : refreshFails(r)), { research: rec });
+    const s = system(f);
+    const [A] = mkJobs(s.svc, 1);
+    s.start();
+    await cut(f);
+    refresh(s, A);
+    await cut(f);
+    holdScore = true;
+    s.svc.run(A, 'score');
+    await cut(f);
+    readFails = true;
+    s.svc.run(A, 'read');
+    await cut(f);
+    expect(runsOf(A, 'read').at(-1)).toMatchObject({ state: 'failed' });
+    expect(runsOf(A, 'score').map((r) => r.state)).toEqual(['done', 'superseded']);
+  });
+
+  describe('I14 at boot: a covered refresh the boot rule fails re-queues the score it cut (real restarts)', () => {
+    /** Two jobs ingested, both scores live; a Refresh cuts A's. With `both` a Refresh cuts B's too, else a plain research does (two AI slots). */
+    const scenario = async (transient: boolean, both: boolean) => {
+      let phase: 'ingest' | 'hold' = 'ingest';
+      const errs = new Map<number, number>();
+      const beh = (r: RunRow): Behaviour => {
+        if (phase === 'ingest') return 'ok';
+        if (r.kind === 'score') return 'hold';
+        if (r.kind !== 'research') return 'ok';
+        const n = (errs.get(r.jobId) ?? 0) + 1;
+        errs.set(r.jobId, n);
+        return transient && n === 1 ? err('unknown', 'boom') : 'hold';
+      };
+      const f1 = fakes(beh, { research: rec });
+      const s1 = system(f1);
+      const [A, B] = mkJobs(s1.svc, 2);
+      s1.start();
+      await cut(f1);
+      phase = 'hold';
+      const refreshed = both ? [A, B] : [A];
+      for (const id of [A, B]) s1.svc.run(id, 'score');
+      await cut(f1);
+      for (const id of refreshed) refresh(s1, id);
+      if (!both) s1.svc.run(B, 'research'); // a plain research: no cover, its cut score stays cut
+      await cut(f1);
+      if (!transient) { // restart 1: attempt 1 is re-queued and claimed again as attempt 2
+        s1.pipe.stop();
+        await cut(f1);
+        const s2 = system(fakes(beh, { research: rec }));
+        s2.start();
+        await flush();
+      }
+      // A restart probes with one AI call, so after restart 1 only A's research is claimed again.
+      for (const id of transient ? [A, B] : [A]) expect(runsOf(id, 'research').at(-1)).toMatchObject({ state: 'running', attempts: 2 });
+      for (const p of started) p.stop();
+      await flush();
+      const f3 = fakes(() => 'ok', { research: rec });
+      const s3 = system(f3); // the last restart: the boot rule fails attempt 2 as interrupted
+      s3.start();
+      await cut(f3);
+      return { A, B, refreshed, s3 };
+    };
+
+    it.each([['two restarts mid-refresh', false], ['a transient error then one restart', true]])('%s: the cut score is re-queued and the job ends scored', async (_l, transient) => {
+      const { A, B, s3 } = await scenario(transient, false);
+      expect(runsOf(A, 'research').at(-1)).toMatchObject({ state: 'failed', errorKind: 'interrupted', intent: 'refresh' });
+      expect(runsOf(A, 'score').map((r) => r.state)).toEqual(['done', 'superseded', 'done']);
+      expect(summary(s3, A).score).not.toBeNull();
+      if (transient) { // control: a plain research is not covered, so the boot rule leaves its cut score cut
+        expect(runsOf(B, 'research').at(-1)).toMatchObject({ state: 'failed', errorKind: 'interrupted', intent: null });
+        expect(runsOf(B, 'score').map((r) => r.state)).toEqual(['done', 'superseded']);
+      }
+    });
+
+    it('two jobs, each with a cut score: both are re-queued', async () => {
+      const { refreshed } = await scenario(true, true);
+      expect(refreshed).toHaveLength(2);
+      for (const id of refreshed) {
+        expect(runsOf(id, 'research').at(-1)).toMatchObject({ state: 'failed', errorKind: 'interrupted', intent: 'refresh' });
+        expect(runsOf(id, 'score').map((r) => r.state)).toEqual(['done', 'superseded', 'done']);
+      }
+    });
+  });
+
+  it('I8: Archive mid-refresh then Restore re-runs the research as a refresh; a cut plain research stays plain', async () => {
+    let hold = false;
+    const f = fakes((r) => (r.kind === 'research' && hold ? 'hold' : 'ok'), { research: rec });
+    const s = system(f);
+    const [A] = mkJobs(s.svc, 1);
+    s.start();
+    await cut(f);
+    hold = true;
+    const [B] = mkJobs(s.svc, 1); // its first research holds
+    await cut(f);
+    refresh(s, A);
+    await cut(f);
+    hold = false;
+    await cut(f);
+    for (const id of [A, B]) s.svc.patch(id, { archived: true });
+    await cut(f);
+    for (const id of [A, B]) s.svc.patch(id, { archived: false });
+    await cut(f);
+    expect(runsOf(A, 'research').map((r) => [r.state, r.intent])).toEqual([['done', null], ['superseded', 'refresh'], ['done', 'refresh']]);
+    expect(runsOf(B, 'research').map((r) => [r.state, r.intent])).toEqual([['superseded', null], ['done', null]]);
   });
 });

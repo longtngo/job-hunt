@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 // Calendar days as `YYYY-MM-DD`, worked in UTC so a daylight-saving change never adds or drops a day.
-const DAY = 86_400_000;
+export const DAY = 86_400_000;
 const pad = (n: number) => String(n).padStart(2, '0');
 /** The UTC midnight of y-m-d; setUTCFullYear, not Date.UTC, which reads years 0-99 as 1900-1999. Out-of-range days roll over. */
 const utc = (y: number, m: number, d: number) => {

@@ -5,6 +5,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '
 import { Label } from '@/components/ui/label';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Textarea } from '@/components/ui/textarea';
+import { jobInSentence } from '@/lib/format';
 import { statusLabel } from './MetaLine';
 
 export interface OutcomeDialogProps { job: JobSummary; preset: Outcome; onConfirm: (outcome: Outcome, note: string) => void; onCancel: () => void }
@@ -14,7 +15,7 @@ export function OutcomeDialog({ job, preset, onConfirm, onCancel }: OutcomeDialo
   const [note, setNote] = useState('');
   // A job still in the Inbox was never applied to, so passing on it can only be Abandoned.
   const inbox = isSystemStatus(job.status);
-  const name = job.company ?? 'this job';
+  const name = job.company ? jobInSentence(job) : 'this job';
   return (
     <Dialog open onOpenChange={(o) => !o && onCancel()}>
       <DialogContent>

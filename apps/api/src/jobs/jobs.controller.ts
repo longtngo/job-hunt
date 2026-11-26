@@ -10,7 +10,14 @@ const PatchBody = z.object({
 });
 // `today`: the browser's calendar day, for the follow-up a move to Applied sets.
 const StatusBody = z.object({ status: Status, outcome: Outcome.optional(), note: z.string().optional(), today: IsoDate.optional() });
-const RunBody = z.object({ kind: z.enum(['read', 'screen', 'research', 'score']), fromLink: z.boolean().optional() });
+// `intent` and `client` (the employer the user typed) are research only, and one at a time. `client` has each run of whitespace
+// collapsed to one space and is trimmed before its length check, so what is stored and researched is one line.
+const RunBody = z.object({
+  kind: z.enum(['read', 'screen', 'research', 'score']), fromLink: z.boolean().optional(),
+  intent: z.enum(['refresh', 'stale']).optional(), client: z.string().transform((s) => s.replace(/\s+/g, ' ').trim()).pipe(z.string().min(1).max(120)).optional(),
+}).refine((b) => (b.intent === undefined && b.client === undefined) || (b.kind === 'research' && (b.intent === undefined || b.client === undefined)), {
+  message: 'intent and client go with a research run, one at a time',
+});
 const AutoDismissBody = z.strictObject({ below: z.int().min(1).max(10) });
 const SourceBody = z.union([z.strictObject({ pdfPath: z.string().min(1) }), z.strictObject({ text: z.string().min(1) })]);
 
@@ -51,8 +58,8 @@ export class JobsController {
   }
 
   @Post(':id/run') @HttpCode(202) run(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
-    const { kind, fromLink } = parse(RunBody, body);
-    this.jobs.run(id, kind, fromLink);
+    const { kind, fromLink, intent, client } = parse(RunBody, body);
+    this.jobs.run(id, kind, fromLink, { intent, client });
   }
 
   @Post(':id/not-duplicate') @HttpCode(202) notDuplicate(@Param('id', ParseIntPipe) id: number) {

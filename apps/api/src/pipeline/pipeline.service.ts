@@ -6,7 +6,7 @@ import { jobs, profile, rounds, runs } from '../db/schema';
 import { DB } from '../db/tokens';
 import type { Enqueuer } from '../jobs/enqueuer';
 import { PREREQ } from './prereq';
-import { dismissedOf, onBoard, researchSinceRead, researchSkip, type RunRow } from '../jobs/jobs.service';
+import { dismissedOf, onBoard, refreshCovered, researchSinceRead, researchSkip, type RunRow } from '../jobs/jobs.service';
 import type { LinkedinLane } from '../reader/linkedin-lane';
 import { ReaderError } from '../reader/page-reader';
 import { AiTimeout } from '../ai/tasks';
@@ -83,14 +83,18 @@ export class PipelineService implements Enqueuer {
     return this.db.select().from(runs).where(eq(runs.jobId, jobId)).orderBy(asc(runs.id)).all();
   }
 
-  /** A prerequisite's state as the queue sees it: a research the quick check skipped is done, whatever an older research run did. */
+  /** A prerequisite's state as the queue sees it: a research the quick check skipped, or whose failed refresh is covered by the research
+   * since the read (I12), is done, whatever its newest run did. */
   private prereqState(jobId: number, kind: RunKind): string | undefined {
-    if (kind === 'research' && researchSkip(this.jobRuns(jobId))) return 'done';
+    if (kind === 'research') {
+      const rs = this.jobRuns(jobId);
+      if (researchSkip(rs) || refreshCovered(rs)) return 'done';
+    }
     return this.latest(jobId, kind)?.state;
   }
 
   /** Synchronous; safe inside an outer transaction (better-sqlite3 nests it as a savepoint). */
-  enqueue(jobId: number, kind: RunKind, roundId?: number): number {
+  enqueue(jobId: number, kind: RunKind, roundId?: number, intent?: 'refresh'): number {
     const superseded: number[] = [];
     const id = this.db.transaction(() => {
       const supersede = (k: RunKind, round: number | null) => {
@@ -109,7 +113,7 @@ export class PipelineService implements Enqueuer {
       for (const k of SUPERSEDES[kind]) supersede(k, null);
       return this.db
         .insert(runs)
-        .values({ jobId, kind, roundId: roundId ?? null, state: 'queued', attempts: 0, createdAt: new Date() })
+        .values({ jobId, kind, roundId: roundId ?? null, intent: intent ?? null, state: 'queued', attempts: 0, createdAt: new Date() })
         .returning({ id: runs.id })
         .get().id;
     });
@@ -131,7 +135,8 @@ export class PipelineService implements Enqueuer {
   resumeJob(jobId: number): void {
     const skipped = researchSkip(this.jobRuns(jobId));
     const cut = (['read', 'screen', 'research', 'score'] as const).find((k) => !(k === 'research' && skipped) && this.latest(jobId, k)?.state === 'superseded');
-    if (cut) this.enqueue(jobId, cut);
+    // A cut refresh resumes as a refresh (I8).
+    if (cut) this.enqueue(jobId, cut, undefined, this.latest(jobId, cut)?.intent === 'refresh' ? 'refresh' : undefined);
     const roundRuns = this.db.select().from(runs).where(and(eq(runs.jobId, jobId), eq(runs.kind, 'round'))).orderBy(desc(runs.id)).all();
     for (const rid of new Set(roundRuns.map((r) => r.roundId))) {
       if (rid !== null && roundRuns.find((r) => r.roundId === rid)?.state === 'superseded') this.enqueue(jobId, 'round', rid);
@@ -160,10 +165,12 @@ export class PipelineService implements Enqueuer {
   start(): void {
     this.db.transaction((tx) => {
       tx.update(runs).set({ state: 'queued' }).where(and(eq(runs.state, 'running'), lt(runs.attempts, MAX_ATTEMPTS))).run();
-      tx.update(runs)
+      const failed = tx.update(runs)
         .set({ state: 'failed', errorKind: 'interrupted', error: errorMessage('interrupted'), finishedAt: new Date() })
         .where(and(eq(runs.state, 'running'), gte(runs.attempts, MAX_ATTEMPTS)))
-        .run();
+        .returning({ jobId: runs.jobId, kind: runs.kind })
+        .all();
+      for (const run of failed) this.requeueCutScore(run);
     });
     this.running = true;
     this.probe = 'waiting';
@@ -307,7 +314,8 @@ export class PipelineService implements Enqueuer {
       );
   }
 
-  /** True when the row was still current and is now done after a real AI call (an output-less score made none). */
+  /** True when the row was still current and is now done after a real AI call: a handler that made none (an output-less score, a
+   * research cache hit) returns no model. */
   private complete(run: RunRow, res: { output: unknown; model?: string }): boolean {
     return this.db.transaction((tx) => {
       const { changes } = tx.update(runs)
@@ -332,7 +340,7 @@ export class PipelineService implements Enqueuer {
         const score = (res.output as ScoreOutput | null)?.score ?? null; // this run's own score: null for an output-less run
         for (const fn of this.scoreDone) fn(run.jobId, score);
       }
-      return res.output !== null;
+      return res.model !== undefined;
     });
   }
 
@@ -366,6 +374,13 @@ export class PipelineService implements Enqueuer {
     return and(eq(runs.id, run.id), eq(runs.state, 'running'), eq(runs.attempts, run.attempts));
   }
 
+  /** I14: a research that failed for good while a refresh covers it re-queues the score the refresh cut (fail() and the boot rule). */
+  private requeueCutScore(run: Pick<RunRow, 'jobId' | 'kind'>): void {
+    if (run.kind === 'research' && refreshCovered(this.jobRuns(run.jobId)) && this.latest(run.jobId, 'score')?.state === 'superseded') {
+      this.enqueue(run.jobId, 'score');
+    }
+  }
+
   /** True only for a current row that failed with a kind in ENDS_PROBE (Ruling R7), or after a reader error the AI itself raised. */
   private fail(run: RunRow, err: unknown): boolean {
     // A superseded row is already protected by the guarded writes below (I14).
@@ -385,7 +400,11 @@ export class PipelineService implements Enqueuer {
       return false;
     }
     const written = HARD_FAIL.includes(kind) || run.attempts >= MAX_ATTEMPTS
-      ? write({ state: 'failed', errorKind: kind, error, finishedAt: new Date() })
+      ? this.db.transaction(() => {
+        const failed = write({ state: 'failed', errorKind: kind, error, finishedAt: new Date() });
+        if (failed) this.requeueCutScore(run);
+        return failed;
+      })
       : write({ state: 'queued', errorKind: kind, error });
     return written && (ENDS_PROBE.includes(kind) || (err instanceof ReaderError && err.reachedAi));
   }

@@ -3,7 +3,7 @@ import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { autoDismissNote, copy } from '@jh/shared';
+import { autoDismissAfterRefreshNote, autoDismissNote, companyKey, copy, DAY, RESEARCH_TTL_DAYS } from '@jh/shared';
 import { jobs, profile, rounds, statusEvents } from '../db/schema';
 import { dismissedOf } from './jobs.service';
 import { makeFixture, seedRun, type Fixture } from './test-helpers';
@@ -435,7 +435,7 @@ describe('list and detail', () => {
     seedRun(f, { jobId: id, kind: 'research', state: 'running' });
     const j = f.svc.list().jobs[0];
     expect(j).toMatchObject({ score: 7, why: 'good fit', daysInStatus: 3, stale: true, archived: false });
-    expect(j.progress).toEqual({ step: 3, label: 'Researching company' });
+    expect(j.progress).toEqual({ step: 3, label: 'Researching the company', phase: 'researching' });
   });
 
   it('error comes from the newest failed run only when nothing newer is active', () => {
@@ -552,7 +552,7 @@ describe('list and detail', () => {
       seedRun(f, { jobId: id, kind: 'score', state: 'done', output: score });
       expect(f.svc.list().jobs[0]).toMatchObject({ researchSkipped: { reason: 'Sales role.' }, score: 7 });
       expect(f.svc.list().jobs[0].error).toBeUndefined();
-      expect(f.svc.detail(id)).toMatchObject({ researchSkipped: { reason: 'Sales role.' }, research: facts });
+      expect(f.svc.detail(id)).toMatchObject({ researchSkipped: { reason: 'Sales role.' }, companyResearch: { research: { facts: facts.facts } } });
     });
 
     it('"Research now" (a research run after the screen) or a newer finished read ends the skip', () => {
@@ -595,7 +595,8 @@ describe('list and detail', () => {
     expect(f.svc.detail(id).scoreDetail?.score).toBe(9);
     expect(f.svc.runs(id, 'score').map((r) => JSON.parse(r.outputJson ?? 'null').score)).toEqual([3, 9]);
     expect(f.svc.runs(id, 'read')).toHaveLength(1);
-    expect(f.svc.detail(id)).toMatchObject({ parse: { companyName: 'Acme' }, research: null, rounds: [], notes: '', pasted: false });
+    expect(f.svc.detail(id)).toMatchObject({ parse: { companyName: 'Acme' }, companyResearch: null, rounds: [], notes: '', pasted: false });
+    expect(f.svc.detail(id)).not.toHaveProperty('research');
     f.handle.db.update(jobs).set({ sourceText: 'pasted post' }).where(eq(jobs.id, id)).run();
     expect(f.svc.detail(id).pasted).toBe(true);
     expect(f.svc.detail(id)).not.toHaveProperty('runCounts');
@@ -603,7 +604,7 @@ describe('list and detail', () => {
     expect(() => f.svc.runs(999, 'read')).toThrow(NotFoundException);
   });
 
-  it('detail timeline lists events oldest first; research is the newest done run', () => {
+  it('detail timeline lists events oldest first; the company section shows the newest done research', () => {
     const id = mk();
     f.svc.setStatus(id, 'applied', 'user', { note: 'hi' });
     f.svc.setStatus(id, 'screening', 'user');
@@ -614,7 +615,7 @@ describe('list and detail', () => {
     ]);
     seedRun(f, { jobId: id, kind: 'research', state: 'done', output: { facts: [] } });
     seedRun(f, { jobId: id, kind: 'research', state: 'done', output: { facts: [{ key: 'size' }] } });
-    expect(f.svc.detail(id).research).toEqual({ facts: [{ key: 'size' }] });
+    expect(f.svc.detail(id).companyResearch?.research?.facts).toEqual([{ key: 'size' }]);
   });
 
   it('stale only when the score is older than the profile; dealbreakerHit from the score', () => {
@@ -688,7 +689,6 @@ describe('no profile and unscored jobs', () => {
 describe('nextRound', () => {
   const addRound = (jobId: number, n: number, atMs: number | null, outcome: string | null = null) =>
     f.handle.db.insert(rounds).values({ jobId, n, kind: `r${n}`, scheduledAt: atMs === null ? null : new Date(atMs), outcome }).run();
-  const DAY = 86_400_000;
 
   it('is the soonest unsettled future round by date, not the lowest number', () => {
     const id = mk();
@@ -934,5 +934,596 @@ describe('follow-up', () => {
     f.svc.patch(id, { followUpOn: null });
     expect(fu(id)).toEqual({ on: null, reason: null });
     expect(f.svc.list().jobs[0]).toMatchObject({ followUpOn: null, followUpReason: null });
+  });
+});
+
+describe('run: research intents, the stale guard and a typed client', () => {
+  const post = { companyName: 'Ladders', positionTitle: 'Eng' };
+  const facts = [{ key: 'news', value: 'x', sources: [], vsPost: 'not_in_post' }];
+  const rec = (name = 'Stripe') => ({ client: { name, how: 'post' }, companyKey: companyKey(name), facts });
+  const hit = (name = 'Stripe') => ({ client: { name, how: 'post' }, companyKey: companyKey(name) });
+  const old = { facts };
+  const misfit = { obviousMisfit: true, reason: 'Sales role.' };
+  const row = (id: number) => f.handle.db.select().from(jobs).where(eq(jobs.id, id)).get()!;
+  /** A job read and then researched `ago` ms before the clock; the enqueue log starts empty. */
+  const researched = (output: unknown, ago = 40 * DAY, url = 'https://a.com/j/1') => {
+    const id = mk(url);
+    seedRun(f, { jobId: id, kind: 'read', state: 'done', output: post });
+    const t = f.clock.t - ago;
+    seedRun(f, { jobId: id, kind: 'research', state: 'done', output, startedAt: t, finishedAt: t });
+    f.calls.length = 0;
+    return id;
+  };
+  const stale = (id: number) => f.svc.run(id, 'research', false, { intent: 'stale' });
+
+  describe('I13 the stale guard: each arm writes nothing', () => {
+    it.each([
+      ['a read is live', (id: number) => seedRun(f, { jobId: id, kind: 'read', state: 'queued' })],
+      ['a quick check is live', (id: number) => seedRun(f, { jobId: id, kind: 'screen', state: 'running' })],
+      ['a research is live', (id: number) => seedRun(f, { jobId: id, kind: 'research', state: 'queued' })],
+      ['the newest research failed', (id: number) => seedRun(f, { jobId: id, kind: 'research', state: 'failed', errorKind: 'unknown', intent: 'refresh' })],
+      ['the newest research was cut (archive)', (id: number) => seedRun(f, { jobId: id, kind: 'research', state: 'superseded' })],
+      ['the quick check skipped research after a re-read', (id: number) => {
+        seedRun(f, { jobId: id, kind: 'read', state: 'done', output: post });
+        seedRun(f, { jobId: id, kind: 'screen', state: 'done', output: misfit });
+      }],
+      ['the job is Done', (id: number) => f.svc.setStatus(id, 'done', 'user', { outcome: 'Abandoned' })],
+      ['the job is archived', (id: number) => f.handle.db.update(jobs).set({ archivedAt: new Date(f.clock.t) }).where(eq(jobs.id, id)).run()],
+    ])('%s', (_l, arrange) => {
+      const id = researched(rec());
+      arrange(id);
+      f.calls.length = 0;
+      stale(id);
+      expect(f.calls).toEqual([]);
+    });
+
+    it.each([
+      ['fresh: researched 30 days less 1 ms ago', rec(), 30 * DAY - 1],
+      ['nothing shown: the research found no client', { client: null, why: 'Low confidence.' }, 40 * DAY],
+      ['nothing shown: a malformed output', 'not json', 40 * DAY],
+    ])('%s', (_l, output, ago) => {
+      const id = researched(output, ago);
+      if (output === 'not json') f.handle.sqlite.prepare("UPDATE runs SET output_json = '{bad' WHERE kind = 'research'").run();
+      stale(id);
+      expect(f.calls).toEqual([]);
+    });
+
+    it("a reused record another job refreshed yesterday is fresh, though this job's own run is 40 days old", () => {
+      const a = researched(rec(), 40 * DAY);
+      const b = researched(hit(), 40 * DAY, 'https://b.com/j/2');
+      const t = f.clock.t - DAY;
+      seedRun(f, { jobId: a, kind: 'research', state: 'done', output: rec(), startedAt: t, finishedAt: t });
+      f.calls.length = 0;
+      stale(b);
+      expect(f.calls).toEqual([]);
+    });
+  });
+
+  describe('I13 a stale request that passes runs research stored as refresh', () => {
+    const refresh = (id: number) => [{ jobId: id, kind: 'research', roundId: undefined, intent: 'refresh' }];
+    it('a live score does not block it', () => {
+      const id = researched(rec());
+      seedRun(f, { jobId: id, kind: 'score', state: 'running' });
+      stale(id);
+      expect(f.calls).toEqual(refresh(id));
+    });
+    it('a record exactly 30 days old', () => {
+      const id = researched(rec(), 30 * DAY);
+      stale(id);
+      expect(f.calls).toEqual(refresh(id));
+    });
+    it('an old-shape job researched 40 days ago', () => {
+      const id = researched(old);
+      stale(id);
+      expect(f.calls).toEqual(refresh(id));
+    });
+    it("a cache hit dated by the record it reused (40 days), not by this job's run (1 day)", () => {
+      researched(rec(), 40 * DAY);
+      const b = researched(hit(), DAY, 'https://b.com/j/2');
+      stale(b);
+      expect(f.calls).toEqual(refresh(b));
+    });
+    it('an explicit refresh needs no guard (fresh record)', () => {
+      const id = researched(rec(), DAY);
+      f.svc.run(id, 'research', false, { intent: 'refresh' });
+      expect(f.calls).toEqual(refresh(id));
+    });
+  });
+
+  describe('I8 a request with neither intent nor client', () => {
+    it('Retry after a failed refresh stores refresh; after a failed plain research it stays plain', () => {
+      const id = researched(rec(), DAY);
+      seedRun(f, { jobId: id, kind: 'research', state: 'failed', errorKind: 'unknown', intent: 'refresh' });
+      f.svc.run(id, 'research');
+      expect(f.calls).toEqual([{ jobId: id, kind: 'research', roundId: undefined, intent: 'refresh' }]);
+      seedRun(f, { jobId: id, kind: 'research', state: 'failed', errorKind: 'unknown' });
+      f.calls.length = 0;
+      f.svc.run(id, 'research');
+      expect(f.calls).toEqual([{ jobId: id, kind: 'research', roundId: undefined }]);
+    });
+    it('a cut (superseded) refresh is not inherited; Restore passes it instead', () => {
+      const id = researched(rec(), DAY);
+      seedRun(f, { jobId: id, kind: 'research', state: 'superseded', intent: 'refresh' });
+      f.svc.run(id, 'research');
+      expect(f.calls).toEqual([{ jobId: id, kind: 'research', roundId: undefined }]);
+    });
+    it('"Research now" after a re-read whose research the quick check skipped stays plain', () => {
+      const id = researched(rec(), DAY);
+      seedRun(f, { jobId: id, kind: 'research', state: 'failed', errorKind: 'unknown', intent: 'refresh' });
+      seedRun(f, { jobId: id, kind: 'read', state: 'done', output: post });
+      seedRun(f, { jobId: id, kind: 'screen', state: 'done', output: misfit });
+      f.svc.run(id, 'research');
+      expect(f.calls).toEqual([{ jobId: id, kind: 'research', roundId: undefined }]);
+    });
+    it('an intent sent with another kind is never stored, and the stale guard (it would refuse: fresh record) never stops it', () => {
+      const id = researched(rec(), DAY);
+      f.svc.run(id, 'score', false, { intent: 'refresh' });
+      f.svc.run(id, 'score', false, { intent: 'stale' });
+      expect(f.calls).toEqual([{ jobId: id, kind: 'score', roundId: undefined }, { jobId: id, kind: 'score', roundId: undefined }]);
+    });
+    it('a score Retry never carries the refresh', () => {
+      const id = researched(rec(), DAY);
+      seedRun(f, { jobId: id, kind: 'research', state: 'failed', errorKind: 'unknown', intent: 'refresh' });
+      f.svc.run(id, 'score');
+      expect(f.calls).toEqual([{ jobId: id, kind: 'score', roundId: undefined }]);
+    });
+  });
+
+  describe('I12 a covered refresh failure shows no generic error', () => {
+    it.each([
+      ['own record', rec()],
+      ['a record reused from another job', hit()],
+      ['old shape', old],
+    ])('%s', (_l, output) => {
+      const id = researched(output, DAY);
+      seedRun(f, { jobId: id, kind: 'research', state: 'failed', errorKind: 'unknown', error: 'boom', intent: 'refresh' });
+      expect(f.svc.list().jobs[0].error).toBeUndefined();
+    });
+    it.each([
+      ['after a re-read with no research since', (id: number) => seedRun(f, { jobId: id, kind: 'read', state: 'done', output: post })],
+      ['a plain research failure', (id: number) => f.handle.sqlite.prepare('UPDATE runs SET intent = NULL WHERE job_id = ?').run(id)],
+      ['the research since the read found no client', (id: number) =>
+        f.handle.sqlite.prepare("UPDATE runs SET output_json = ? WHERE job_id = ? AND state = 'done' AND kind = 'research'").run(JSON.stringify({ client: null }), id)],
+    ])('not covered: %s', (_l, arrange) => {
+      const id = researched(rec(), DAY);
+      seedRun(f, { jobId: id, kind: 'research', state: 'failed', errorKind: 'unknown', error: 'boom', intent: 'refresh' });
+      arrange(id);
+      expect(f.svc.list().jobs[0].error).toMatchObject({ run: 'research', message: 'boom' });
+    });
+  });
+
+  describe('I7 and I16 a typed client', () => {
+    const typed = (id: number, client: string) => f.svc.run(id, 'research', false, { client });
+    it('an all-generic name is refused with nothing stored or run', () => {
+      const id = researched(rec(), DAY);
+      for (const n of ['Confidential', 'Confidential Client, Inc.', 'The Company']) {
+        expect(() => typed(id, n)).toThrow("Type the company's name.");
+      }
+      expect(row(id).clientOverride).toBeNull();
+      expect(f.calls).toEqual([]);
+    });
+    it('"Unknown Worlds Entertainment" is stored and runs a plain research', () => {
+      const id = researched(rec(), DAY);
+      typed(id, 'Unknown Worlds Entertainment');
+      expect(row(id).clientOverride).toBe('Unknown Worlds Entertainment');
+      expect(f.calls).toEqual([{ jobId: id, kind: 'research', roundId: undefined }]);
+    });
+    it.each(['-Acme $HOME | [x] *', 'Acme Corp'])('a hostile name (whitespace already collapsed by the route) is stored as sent: %j', (n) => {
+      const id = researched(rec(), DAY);
+      typed(id, n);
+      expect(row(id).clientOverride).toBe(n);
+      expect(f.calls).toHaveLength(1);
+    });
+    it('after a covered refresh failure it is a plain run (it inherits nothing), and its own failure is not covered', () => {
+      const id = researched(rec(), DAY);
+      seedRun(f, { jobId: id, kind: 'research', state: 'failed', errorKind: 'unknown', error: 'boom', intent: 'refresh' });
+      typed(id, 'Turing');
+      expect(f.calls).toEqual([{ jobId: id, kind: 'research', roundId: undefined }]);
+      seedRun(f, { jobId: id, kind: 'research', state: 'failed', errorKind: 'unknown', error: 'typed boom' });
+      expect(f.svc.list().jobs[0].error).toMatchObject({ run: 'research', message: 'typed boom' });
+    });
+    it('the same company as the research done since the read: stored, nothing runs', () => {
+      const id = researched(rec('Stripe'), DAY);
+      typed(id, 'Stripe, Inc.');
+      expect(row(id).clientOverride).toBe('Stripe, Inc.');
+      expect(f.calls).toEqual([]);
+    });
+    it.each([
+      ['after a failed typed run', (id: number) => seedRun(f, { jobId: id, kind: 'research', state: 'failed', errorKind: 'unknown' })],
+      ['after a re-read', (id: number) => seedRun(f, { jobId: id, kind: 'read', state: 'done', output: post })],
+      ['while a research is live', (id: number) => seedRun(f, { jobId: id, kind: 'research', state: 'queued' })],
+    ])('the same company %s runs', (_l, arrange) => {
+      const id = researched(rec('Stripe'), DAY);
+      arrange(id);
+      f.calls.length = 0;
+      typed(id, 'Stripe');
+      expect(f.calls).toEqual([{ jobId: id, kind: 'research', roundId: undefined }]);
+    });
+    it("a failed run's leftover output is not a settled company", () => {
+      const id = researched(rec('Stripe'), DAY);
+      seedRun(f, { jobId: id, kind: 'research', state: 'failed', errorKind: 'unknown', output: rec('Stripe') });
+      typed(id, 'Stripe');
+      expect(f.calls).toHaveLength(1);
+    });
+    it('another company runs; a research that found no client matches nothing', () => {
+      const a = researched(rec('Stripe'), DAY);
+      const b = researched({ client: null, why: 'x' }, DAY, 'https://b.com/j/2');
+      typed(a, 'Turing');
+      typed(b, 'Stripe');
+      expect(f.calls.map((c) => c.jobId)).toEqual([a, b]);
+    });
+    it.each(['score', 'read', 'screen'] as const)('a client sent with a %s run is not stored and the run still queues', (kind) => {
+      const id = researched(rec('Stripe'), DAY);
+      f.svc.run(id, kind, false, { client: 'Stripe' });
+      expect(row(id).clientOverride).toBeNull();
+      expect(f.calls).toEqual([{ jobId: id, kind, roundId: undefined }]);
+    });
+    it('an enqueue that throws leaves client_override unchanged', () => {
+      const id = researched(rec(), DAY);
+      f.svc.run(id, 'research', false, { client: 'Turing' });
+      f.enq.enqueue = () => {
+        throw new Error('queue down');
+      };
+      expect(() => typed(id, 'Robert Half')).toThrow('queue down');
+      expect(row(id).clientOverride).toBe('Turing');
+    });
+  });
+});
+
+describe('job view: the resolved company, labels, the company section and refresh dismissals', () => {
+  const legacy = { companyName: 'Acme Corp', positionTitle: 'Eng' };
+  const ladders = { companyName: 'Ladders', positionTitle: 'Eng', postedBy: [{ name: 'Ladders', kind: 'aggregator' }], employer: null };
+  const facts = [{ key: 'news', value: 'x', sources: [], vsPost: 'confirmed' }];
+  const found = (name = 'Turing') => ({ client: { name, how: 'search' }, companyKey: companyKey(name), facts });
+  const hit = (name = 'Turing') => ({ client: { name, how: 'search' }, companyKey: companyKey(name) });
+  const old = { facts };
+  const none = { client: null, why: 'Nobody says.' };
+  const iso = (t: number) => new Date(t).toISOString();
+  /** A job read with `post`, then researched with `output` (when given) `ago` ms before the clock. */
+  const job = (post: object, output?: unknown, ago = DAY, url = 'https://a.com/j/1') => {
+    const id = mk(url);
+    seedRun(f, { jobId: id, kind: 'read', state: 'done', output: post });
+    const t = f.clock.t - ago;
+    if (output !== undefined) seedRun(f, { jobId: id, kind: 'research', state: 'done', output, startedAt: t, finishedAt: t });
+    return id;
+  };
+  const summary = (id: number) => f.svc.list().jobs.find((j) => j.id === id)!;
+  const section = (id: number) => f.svc.detail(id).companyResearch;
+
+  describe('I15 JobSummary.company is never null after a read', () => {
+    it.each([
+      ['old-shape research on a legacy parse', legacy, old, 'Acme Corp', 'post'],
+      ['research that found no client', ladders, none, 'Client not named', 'notNamed'],
+      ['a found client', ladders, found(), 'Turing', 'client'],
+      ['a typed client that is the poster (Ladders via Ladders) reads "posted by"', ladders, { ...found('Ladders'), client: { name: 'Ladders', how: 'user' } }, 'Ladders', 'poster'],
+      ['a found client that is the poster by key (Ladders Inc via Ladders) reads "posted by"', ladders, found('Ladders Inc'), 'Ladders Inc', 'poster'],
+      ['no research yet: a named employer', { ...ladders, employer: 'Turing' }, undefined, 'Turing', 'post'],
+      ['no research yet: an employer that is the poster', { ...ladders, employer: 'Ladders Inc.' }, undefined, 'Ladders', 'poster'],
+      ['no research yet: the post\'s company "Ladders Inc" is the poster "Ladders" by key', { ...ladders, companyName: 'Ladders Inc' }, undefined, 'Ladders Inc', 'poster'],
+      ['no research yet: a direct post', { ...ladders, postedBy: [] }, undefined, 'Ladders', 'post'],
+    ])('%s', (_l, post, output, want, source) => {
+      const id = job(post, output);
+      expect(summary(id)).toMatchObject({ company: want, companySource: source });
+    });
+    it('no read: no company and no source', () => {
+      const id = mk('https://z.com/j/9');
+      expect(summary(id)).toMatchObject({ company: null, companySource: null });
+    });
+    it('a re-read drops the client the earlier research found', () => {
+      const id = job(ladders, found());
+      seedRun(f, { jobId: id, kind: 'read', state: 'done', output: { ...ladders, employer: 'Stripe' } });
+      expect(summary(id).company).toBe('Stripe');
+    });
+    it('list() survives malformed read and research rows on another job (2-job fixture)', () => {
+      const a = job(ladders, found(), DAY, 'https://a.com/j/1');
+      const b = job(ladders, found(), DAY, 'https://b.com/j/2');
+      f.handle.sqlite.prepare("UPDATE runs SET output_json = '{bad' WHERE job_id = ?").run(b);
+      const l = f.svc.list().jobs;
+      expect(l.find((j) => j.id === a)?.company).toBe('Turing');
+      expect(l.find((j) => j.id === b)?.company).toBeNull();
+      expect(section(a)?.research?.name).toBe('Turing');
+      expect(section(b)).toBeNull();
+    });
+    it('the duplicateOf job carries the resolved company, its source, posters and link', () => {
+      const a = job(ladders, found(), DAY, 'https://a.com/j/1');
+      const b = job(ladders, undefined, DAY, 'https://b.com/j/2');
+      f.handle.db.update(jobs).set({ duplicateOf: a }).where(eq(jobs.id, b)).run();
+      expect(summary(b).duplicateOf).toEqual({ id: a, company: 'Turing', companySource: 'client', via: ['Ladders'], url: 'https://a.com/j/1', title: 'Eng' });
+    });
+    // The duplicate note and "Researched for another job (…)" name the other job in a sentence: the web names a job with no client found by
+    // its post, so the server sends the other job's company source and posters, as it does for the job itself.
+    it.each([
+      ['while the client search runs', (id: number) => seedRun(f, { jobId: id, kind: 'research', state: 'running' })],
+      ['after the client search failed', (id: number) => seedRun(f, { jobId: id, kind: 'research', state: 'failed', errorKind: 'unknown' })],
+      ['after the quick check skipped research', (id: number) => seedRun(f, { jobId: id, kind: 'screen', state: 'done', output: { obviousMisfit: true, reason: 'Sales.' } })],
+    ])('the duplicateOf job of a Ladders post with no client %s carries the poster source and its chain', (_l, then) => {
+      const a = job({ ...ladders, postedBy: [{ name: 'Ladders (theladders.com)', kind: 'aggregator' }, { name: 'Dice', kind: 'aggregator' }] }, undefined, DAY, 'https://a.com/j/1');
+      then(a);
+      const b = job(ladders, undefined, DAY, 'https://b.com/j/2');
+      f.handle.db.update(jobs).set({ duplicateOf: a }).where(eq(jobs.id, b)).run();
+      expect(summary(a).companySource).toBe('poster');
+      const { company, companySource, via, url } = summary(a);
+      expect(summary(b).duplicateOf).toEqual({ id: a, company, companySource: 'poster', via: ['Ladders', 'Dice'], url, title: 'Eng' });
+      expect(companySource).toBe('poster');
+    });
+    it('the duplicateOf job of a post whose search found no client carries notNamed and its posters', () => {
+      const a = job(ladders, none, DAY, 'https://a.com/j/1');
+      const b = job(ladders, undefined, DAY, 'https://b.com/j/2');
+      f.handle.db.update(jobs).set({ duplicateOf: a }).where(eq(jobs.id, b)).run();
+      expect(summary(b).duplicateOf).toEqual({ id: a, company: summary(a).company, companySource: 'notNamed', via: ['Ladders'], url: 'https://a.com/j/1', title: 'Eng' });
+    });
+  });
+
+  it('via holds the poster names; [] for a legacy parse', () => {
+    expect(summary(job(ladders)).via).toEqual(['Ladders']);
+    expect(summary(job(legacy, undefined, DAY, 'https://b.com/j/2')).via).toEqual([]);
+  });
+
+  describe('progress.label while research runs', () => {
+    it.each([
+      ['a typed client', ladders, 'Turing', 'Researching Turing', 'researching'],
+      ['a poster and nothing else', ladders, null, 'Looking for the client Ladders is hiring for', 'finding'],
+      ['a legacy parse', legacy, null, 'Researching the company', 'researching'],
+    ])('%s', (_l, post, override, want, phase) => {
+      const id = job(post);
+      f.handle.db.update(jobs).set({ clientOverride: override }).where(eq(jobs.id, id)).run();
+      seedRun(f, { jobId: id, kind: 'research', state: 'running' });
+      expect(summary(id).progress).toEqual({ step: 3, label: want, phase });
+    });
+    it('only a research run has a phase', () => {
+      const id = job(ladders);
+      seedRun(f, { jobId: id, kind: 'score', state: 'running' });
+      expect(summary(id).progress).toEqual({ step: 4, label: 'Scoring fit' });
+    });
+    it('a client the research since the read found by search is kept', () => {
+      const id = job(ladders, found());
+      seedRun(f, { jobId: id, kind: 'research', state: 'running' });
+      expect(summary(id).progress?.label).toBe('Researching Turing');
+    });
+  });
+
+  describe('a poster the parse describes ("Ladders (theladders.com)") shows and keys as its name', () => {
+    const DL = 'Ladders (theladders.com)';
+    const described = { ...ladders, employer: DL, postedBy: [{ name: DL, kind: 'aggregator' }] };
+    it('the research label looks for the client behind Ladders, not "Researching Ladders"', () => {
+      const id = job(described);
+      seedRun(f, { jobId: id, kind: 'research', state: 'running' });
+      expect(summary(id).progress?.label).toBe('Looking for the client Ladders is hiring for');
+    });
+    it('via and the detail parse (which the section chain reads) name Ladders', () => {
+      const id = job(described, found());
+      expect(summary(id).via).toEqual(['Ladders']);
+      expect(f.svc.detail(id).parse?.postedBy).toEqual([{ name: 'Ladders', kind: 'aggregator' }]);
+    });
+    it('a hostile described poster is cut the same way on a 2-job fixture', () => {
+      const a = job({ ...ladders, postedBy: [{ name: '-Evil $HOME | [x] *', kind: 'agency' }] }, undefined, DAY, 'https://a.com/j/1');
+      const b = job(described, undefined, DAY, 'https://b.com/j/2');
+      expect(summary(a).via).toEqual(['-Evil $HOME |']);
+      expect(summary(b).via).toEqual(['Ladders']);
+    });
+  });
+
+  describe('detail companyResearch', () => {
+    // F4: the chain pairs the client with the post it came from, so the view says whether that research ran since the newest read.
+    it('sinceRead: true for research done since the newest read, also when it reused another job\'s record', () => {
+      const a = job(ladders, found(), 2 * DAY, 'https://a.com/j/1');
+      const b = job({ ...ladders, positionTitle: 'Staff Eng' }, hit(), DAY, 'https://b.com/j/2');
+      expect(section(a)).toMatchObject({ sinceRead: true, research: { own: true } });
+      expect(section(b)).toMatchObject({ sinceRead: true, research: { own: false } });
+    });
+    it('sinceRead: false after a re-read the quick check skipped: the shown research is from the earlier read', () => {
+      const id = job(ladders, found(), 2 * DAY);
+      seedRun(f, { jobId: id, kind: 'read', state: 'done', output: ladders });
+      seedRun(f, { jobId: id, kind: 'screen', state: 'done', output: { obviousMisfit: true, reason: 'Sales role.' } });
+      expect(summary(id).researchSkipped).toEqual({ reason: 'Sales role.' });
+      expect(section(id)).toMatchObject({ sinceRead: false, client: { name: 'Turing' } });
+    });
+    it.each(['failed', 'queued', 'running'] as const)('sinceRead: false after a re-read whose research is %s: the shown research is from the earlier read', (state) => {
+      const id = job(ladders, found(), 2 * DAY);
+      seedRun(f, { jobId: id, kind: 'read', state: 'done', output: ladders });
+      seedRun(f, { jobId: id, kind: 'research', state });
+      expect(section(id)).toMatchObject({ sinceRead: false, client: { name: 'Turing' } });
+    });
+    it('is null before any research is done', () => {
+      const id = job(ladders);
+      seedRun(f, { jobId: id, kind: 'research', state: 'running' });
+      expect(section(id)).toBeNull();
+    });
+    it('two jobs on one company: the second shows the first job\'s record, not own', () => {
+      const a = job(ladders, found(), 2 * DAY, 'https://a.com/j/1');
+      const b = job({ ...ladders, positionTitle: 'Staff Eng' }, hit(), DAY, 'https://b.com/j/2');
+      expect(section(a)?.research).toEqual({ name: 'Turing', researchedAt: iso(f.clock.t - 2 * DAY), keptUntil: iso(f.clock.t + 28 * DAY), stale: false, forJob: null, own: true, old: false, facts });
+      expect(section(b)).toMatchObject({
+        client: { name: 'Turing', how: 'search' },
+        research: { name: 'Turing', researchedAt: iso(f.clock.t - 2 * DAY), forJob: { id: a, company: 'Turing', companySource: 'client', via: ['Ladders'], url: 'https://a.com/j/1', title: 'Eng' }, own: false, facts },
+        refreshing: false,
+      });
+    });
+    it('F2: a record another job found under its poster\'s name carries that job\'s poster source and chain', () => {
+      const a = job(ladders, found('Ladders Inc'), 2 * DAY, 'https://a.com/j/1');
+      const b = job({ ...ladders, positionTitle: 'Staff Eng' }, hit('Ladders Inc'), DAY, 'https://b.com/j/2');
+      expect(section(b)?.research).toMatchObject({ forJob: { id: a, company: 'Ladders Inc', companySource: 'poster', via: ['Ladders'], url: 'https://a.com/j/1', title: 'Eng' }, own: false });
+    });
+    it("a record another job refreshed after this job's read is still not own", () => {
+      const a = job(ladders, found(), 2 * DAY, 'https://a.com/j/1');
+      const b = job({ ...ladders, positionTitle: 'Staff Eng' }, hit(), 2 * DAY, 'https://b.com/j/2');
+      seedRun(f, { jobId: a, kind: 'research', state: 'done', output: found(), intent: 'refresh' });
+      expect(section(b)?.research).toMatchObject({ researchedAt: iso(f.clock.t), forJob: { id: a }, own: false });
+    });
+    it('own research from before a re-read is not own', () => {
+      const id = job(ladders, found());
+      seedRun(f, { jobId: id, kind: 'read', state: 'done', output: ladders });
+      expect(section(id)?.research).toMatchObject({ own: false, forJob: null });
+    });
+    it('old research is old and own, with its facts, dated by its finishedAt; a legacy parse has no chain', () => {
+      const id = job(legacy, old, 40 * DAY);
+      expect(section(id)).toEqual({
+        client: null, sinceRead: true, refreshing: false,
+        research: { name: 'Acme Corp', researchedAt: iso(f.clock.t - 40 * DAY), keptUntil: iso(f.clock.t - 10 * DAY), stale: true, forJob: null, own: true, old: true, facts },
+      });
+    });
+    it('stale and keptUntil follow the server clock: stale from the instant the research expires, as the stale guard refreshes', () => {
+      const at = job(ladders, found(), RESEARCH_TTL_DAYS * DAY, 'https://a.com/j/1');
+      const before = job(ladders, found('Datadog'), RESEARCH_TTL_DAYS * DAY - 1, 'https://b.com/j/2');
+      expect(section(at)?.research).toMatchObject({ keptUntil: iso(f.clock.t), stale: true });
+      expect(section(before)?.research).toMatchObject({ keptUntil: iso(f.clock.t + 1), stale: false });
+    });
+    it("old research on a job whose read became unreadable is named by the link's host", () => {
+      const id = job(legacy, old);
+      f.handle.sqlite.prepare("UPDATE runs SET output_json = '{bad' WHERE kind = 'read'").run();
+      expect(section(id)?.research).toMatchObject({ name: 'a.com', old: true });
+    });
+    it('no client found: searchedAt is that run\'s finishedAt, with its why and no research', () => {
+      const id = job(ladders, none, 3 * DAY);
+      expect(section(id)).toEqual({
+        client: null, sinceRead: true, why: 'Nobody says.', searchedAt: iso(f.clock.t - 3 * DAY), research: null, refreshing: false,
+      });
+      expect(section(job(ladders, found(), DAY, 'https://b.com/j/2'))?.searchedAt).toBeUndefined();
+    });
+    it('refreshing only while a research run with intent refresh is live', () => {
+      const id = job(ladders, found());
+      seedRun(f, { jobId: id, kind: 'research', state: 'running' });
+      expect(section(id)?.refreshing).toBe(false);
+      f.handle.sqlite.prepare("UPDATE runs SET state = 'superseded' WHERE state = 'running'").run();
+      for (const state of ['queued', 'running']) {
+        seedRun(f, { jobId: id, kind: 'research', state, intent: 'refresh' });
+        expect(section(id)?.refreshing).toBe(true);
+        f.handle.sqlite.prepare("UPDATE runs SET state = 'superseded' WHERE state = ?").run(state);
+        expect(section(id)?.refreshing).toBe(false);
+      }
+    });
+    describe('I12 refreshError', () => {
+      const fail = (id: number) =>
+        seedRun(f, { jobId: id, kind: 'research', state: 'failed', errorKind: 'unknown', error: 'boom\nstack', intent: 'refresh', finishedAt: f.clock.t - 1000 });
+      it.each([
+        ['own record', found()],
+        ['a record reused from another job', hit()],
+        ['old shape', old],
+      ])('a covered failure sets it: %s', (_l, output) => {
+        if (output === old) job(legacy, found(), DAY, 'https://z.com/j/9'); // unrelated record on another job
+        else job({ ...ladders, positionTitle: 'Other' }, found(), 2 * DAY, 'https://z.com/j/9');
+        const id = job(output === old ? legacy : ladders, output);
+        fail(id);
+        expect(section(id)?.refreshError).toEqual({ message: 'boom', at: iso(f.clock.t - 1000) });
+        expect(section(id)?.research).not.toBeNull();
+      });
+      it("with no stored error text or finish time: the kind's message, at the run's creation", () => {
+        const id = job(ladders, found());
+        seedRun(f, { jobId: id, kind: 'research', state: 'failed', errorKind: 'unknown', intent: 'refresh' });
+        expect(section(id)?.refreshError).toEqual({ message: 'Something went wrong.', at: iso(f.clock.t) });
+      });
+      it('not after a re-read with no research since', () => {
+        const id = job(ladders, found());
+        fail(id);
+        seedRun(f, { jobId: id, kind: 'read', state: 'done', output: ladders });
+        expect(section(id)?.refreshError).toBeUndefined();
+        expect(summary(id).error).toMatchObject({ run: 'research', message: 'boom' });
+      });
+    });
+  });
+
+  describe('I17 auto-dismiss after a research refresh', () => {
+    const refreshed = (url: string, intent?: 'refresh') => {
+      const id = job(ladders, found(), DAY, url);
+      seedRun(f, { jobId: id, kind: 'research', state: 'done', output: hit(), intent });
+      return id;
+    };
+    /** A score run finishing, as the queue does it: the run is done before the hook runs. */
+    const scored = (id: number, score: number) => {
+      seedRun(f, { jobId: id, kind: 'score', state: 'done', output: { score, rationale: 'r', strengths: [], gaps: [], dealbreakersHit: [] } });
+      f.scoreDone(id, score);
+    };
+    it('a rescore after the refresh\'s own score (a profile edit) gets the plain note and is not listed', () => {
+      line(true, 7);
+      const id = refreshed('https://a.com/j/1', 'refresh');
+      scored(id, 8);
+      expect(status(id).status).toBe('ingested');
+      scored(id, 6.5);
+      expect(status(id).status).toBe('done');
+      expect(f.svc.detail(id).timeline.at(-1)?.note).toBe(autoDismissNote(6.5, 7));
+      expect(f.svc.list().refreshDismissed).toEqual([]);
+    });
+    it('a score from before the refresh does not count: the first score after it gets the refresh note', () => {
+      line(true, 7);
+      const id = job(ladders, found());
+      scored(id, 8);
+      seedRun(f, { jobId: id, kind: 'research', state: 'done', output: hit(), intent: 'refresh' });
+      scored(id, 6.5);
+      expect(f.svc.detail(id).timeline.at(-1)?.note).toBe(autoDismissAfterRefreshNote(6.5, 7));
+      expect(f.svc.list().refreshDismissed).toHaveLength(1);
+    });
+    it('a refresh then a low score: Done with the refresh note, listed; a plain score keeps the old note, not listed (2-job fixture)', () => {
+      line(true, 7);
+      const a = refreshed('https://a.com/j/1', 'refresh');
+      const b = refreshed('https://b.com/j/2');
+      scored(a, 6.5);
+      scored(b, 6.5);
+      expect(status(a).status).toBe('done');
+      expect(status(b).status).toBe('done');
+      expect(f.svc.detail(a).timeline.at(-1)?.note).toBe('Auto-dismissed after a research refresh: fit score 6.5 is below your line of 7.');
+      expect(f.svc.detail(b).timeline.at(-1)?.note).toBe(autoDismissNote(6.5, 7));
+      const ev = allEvents(a).at(-1)!;
+      expect(f.svc.list().refreshDismissed).toEqual([{ eventId: ev.id, jobId: a, company: 'Turing', companySource: 'client', via: ['Ladders'], url: 'https://a.com/j/1', score: 6.5, below: 7 }]);
+    });
+    it('a refresh from before a re-read is not this score\'s research: the old note', () => {
+      line(true, 7);
+      const id = refreshed('https://a.com/j/1', 'refresh');
+      seedRun(f, { jobId: id, kind: 'read', state: 'done', output: ladders });
+      scored(id, 6.5);
+      expect(f.svc.detail(id).timeline.at(-1)?.note).toBe(autoDismissNote(6.5, 7));
+      expect(f.svc.list().refreshDismissed).toEqual([]);
+    });
+    it('moved back out of Done: no longer listed', () => {
+      line(true, 7);
+      const id = refreshed('https://a.com/j/1', 'refresh');
+      scored(id, 6.5);
+      expect(f.svc.list().refreshDismissed).toHaveLength(1);
+      f.svc.setStatus(id, 'applied', 'user');
+      expect(status(id).status).toBe('applied');
+      expect(f.svc.list().refreshDismissed).toEqual([]);
+    });
+    it('dismissed twice in 14 days: listed once, by the newest event', () => {
+      line(true, 7);
+      const id = refreshed('https://a.com/j/1', 'refresh');
+      scored(id, 6.5);
+      // The job went back to the Inbox (no user move does that) and a second refresh dismissed it again.
+      const first = allEvents(id).at(-1)!;
+      f.handle.db.insert(statusEvents).values({ jobId: id, fromStatus: 'done', toStatus: 'ingested', at: first.at }).run();
+      f.handle.db.insert(statusEvents).values({ jobId: id, fromStatus: 'ingested', toStatus: 'done', outcome: first.outcome, note: first.note!.replace('6.5', '6.0'), at: first.at }).run();
+      const ev = allEvents(id).at(-1)!;
+      expect(f.svc.list().refreshDismissed).toMatchObject([{ eventId: ev.id, score: 6 }]);
+    });
+    it('a client not named carries the posters, so the note can say "Client not named · via Ladders"', () => {
+      line(true, 7);
+      const id = job(ladders, found(), DAY);
+      seedRun(f, { jobId: id, kind: 'research', state: 'done', output: none, intent: 'refresh' });
+      scored(id, 6.5);
+      expect(f.svc.list().refreshDismissed).toMatchObject([{ jobId: id, company: copy.clientNotNamed, companySource: 'notNamed', via: ['Ladders'] }]);
+    });
+    it('is listed for 14 days', () => {
+      line(true, 7);
+      const id = refreshed('https://a.com/j/1', 'refresh');
+      scored(id, 6.5);
+      f.clock.t += 14 * DAY;
+      expect(f.svc.list().refreshDismissed).toHaveLength(1);
+      f.clock.t += 1;
+      expect(f.svc.list().refreshDismissed).toEqual([]);
+    });
+    it('a job whose read became unreadable is listed by its link', () => {
+      line(true, 7);
+      const id = refreshed('https://a.com/j/1', 'refresh');
+      scored(id, 6.5);
+      f.handle.sqlite.prepare("UPDATE runs SET output_json = '{bad' WHERE kind = 'read'").run();
+      expect(f.svc.list().refreshDismissed).toMatchObject([{ jobId: id, company: null, via: [], url: 'https://a.com/j/1' }]);
+    });
+    it.each([
+      'Auto-dismissed after a research refresh: I gave up.',
+      'Auto-dismissed after a research refresh: fit score 6.5 is below your line of 7. Not for me anyway.',
+      'Note: Auto-dismissed after a research refresh: fit score 6.5 is below your line of 7.',
+    ])('a user note that only looks like it is not listed: %j', (note) => {
+      const id = job(ladders, found());
+      f.svc.setStatus(id, 'done', 'user', { outcome: 'Abandoned', note });
+      expect(f.svc.list().refreshDismissed).toEqual([]);
+    });
   });
 });

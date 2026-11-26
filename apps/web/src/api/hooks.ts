@@ -10,9 +10,9 @@ export const useJobs = () =>
 export const useJob = (id: number | null) =>
   useQuery({ queryKey: ['job', id], enabled: id != null, queryFn: () => api<JobDetail>('GET', `jobs/${id}`), refetchInterval: (q) => (q.state.data?.progress ? 2000 : false), refetchOnWindowFocus: true });
 
-export const useRuns = (id: number, kind: RunKind, enabled = true) =>
+export const useRuns = (id: number, kind: RunKind) =>
   useQuery({
-    queryKey: ['runs', id, kind], enabled, queryFn: () => api<RunRow[]>('GET', `jobs/${id}/runs?kind=${kind}`),
+    queryKey: ['runs', id, kind], queryFn: () => api<RunRow[]>('GET', `jobs/${id}/runs?kind=${kind}`),
     refetchInterval: (q) => (q.state.data?.some((r) => r.state === 'queued' || r.state === 'running') ? 2000 : false),
   });
 
@@ -60,7 +60,9 @@ export function useSetStatus() {
   });
 }
 export const useCreateJobs = () => useApi((b: { urls: string[]; dryRun?: boolean }) => api<CreateJobsResult>('POST', 'jobs', b));
-export const useRun = () => useApi(({ id, kind, fromLink }: { id: number; kind: RunKind; fromLink?: boolean }) => api('POST', `jobs/${id}/run`, { kind, fromLink }), ['runs']);
+// `intent` and `client` go with a research run, one at a time (the server answers 400 to both). `silent`: the caller shows the error itself.
+type RunBody = { id: number; kind: RunKind; fromLink?: boolean } & ({ intent?: 'refresh' | 'stale'; client?: never } | { client: string; intent?: never });
+export const useRun = (meta?: { silent: true }) => useApi(({ id, ...b }: RunBody) => api('POST', `jobs/${id}/run`, b), ['runs'], meta);
 export const useNotDuplicate = () => useApi((id: number) => api('POST', `jobs/${id}/not-duplicate`), ['runs']);
 export const usePatchJob = () => useApi(({ id, ...b }: { id: number; notes?: string; archived?: boolean; followUpOn?: string | null; followUpReason?: string }) => api('PATCH', `jobs/${id}`, b));
 export const useSetSource = () => useApi(({ id, ...b }: { id: number } & ({ pdfPath: string } | { text: string })) => api('POST', `jobs/${id}/source`, b), [], { silent: true }); // FailedSource shows the error inline

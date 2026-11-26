@@ -2,8 +2,8 @@ import type { ErrorKind, RunKind } from '@jh/shared';
 import type { RunRow } from './jobs.service';
 
 export interface Enqueuer {
-  /** Returns the new run's id. */
-  enqueue(jobId: number, kind: RunKind, roundId?: number): number;
+  /** Returns the new run's id. `intent` 'refresh' re-researches a fresh company record (research only). */
+  enqueue(jobId: number, kind: RunKind, roundId?: number, intent?: 'refresh'): number;
   /** Supersedes every queued or running run of the job and aborts the live ones (archive). Enqueues nothing. */
   cancelJob(jobId: number): void;
   /** Re-enqueues the steps archive cut (restore). */

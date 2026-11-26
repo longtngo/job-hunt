@@ -202,6 +202,35 @@ describe('openDb', () => {
     h.close();
   });
 
+  it('a 0007 database with old research runs upgrades through 0008: rows kept, intent and client_override null, a premigrate backup taken', async () => {
+    const old = join(home, 'old-migrations');
+    cpSync(resolve(__dirname, '../../drizzle'), old, { recursive: true });
+    const jp = join(old, 'meta/_journal.json');
+    const j = JSON.parse(readFileSync(jp, 'utf8'));
+    j.entries = j.entries.filter((e: { tag: string }) => e.tag < '0008'); // up to 0007: before intent and client_override
+    writeFileSync(jp, JSON.stringify(j));
+    const before = new Database(join(home, 'jobs.sqlite'));
+    migrate(drizzle(before), { migrationsFolder: old });
+    expect(before.prepare("select count(*) from pragma_table_info('runs') where name = 'intent'").pluck().get()).toBe(0);
+    before.prepare("insert into jobs(id, url, url_key, status, status_changed_at, created_at) values (1, 'https://a.com/j', 'a.com/j', 'ingested', 1, 1)").run();
+    before.prepare(`insert into runs(job_id, kind, state, attempts, output_json, created_at, started_at, finished_at) values
+      (1, 'read', 'done', 1, '{"companyName":"Acme"}', 1, 1, 2), (1, 'research', 'done', 1, '{"facts":[]}', 3, 3, 4)`).run();
+    before.close();
+    const h = await openDb(home);
+    expect(h.sqlite.prepare('select kind, output_json, intent from runs order by id').all()).toEqual([
+      { kind: 'read', output_json: '{"companyName":"Acme"}', intent: null },
+      { kind: 'research', output_json: '{"facts":[]}', intent: null },
+    ]);
+    expect(h.sqlite.prepare('select id, client_override from jobs').all()).toEqual([{ id: 1, client_override: null }]);
+    h.close();
+    const pre = backups().filter((f) => f.startsWith('premigrate-'));
+    expect(pre).toHaveLength(1);
+    const b = new Database(join(home, 'backups', pre[0]), { readonly: true });
+    expect(b.prepare("select count(*) from pragma_table_info('runs') where name = 'intent'").pluck().get()).toBe(0); // taken before 0008
+    expect(b.prepare('select count(*) from runs').pluck().get()).toBe(2);
+    b.close();
+  });
+
   it('profile row is not reset on reopen', async () => {
     const h = await openDb(home);
     h.sqlite.prepare('update profile set version = 7').run();

@@ -1,7 +1,7 @@
-import { ParseOutput } from '@jh/shared';
+import { companyKey, DAY, ParseOutput } from '@jh/shared';
 import { APICallError, LoadAPIKeyError } from 'ai';
 import { MockLanguageModelV4 } from 'ai/test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Logger } from '@nestjs/common';
@@ -9,11 +9,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { classify } from '../ai/classify';
 import { fakeModels, type Models, type Task } from '../ai/models';
 import { openDb, type DbHandle } from '../db/db';
+import { eq } from 'drizzle-orm';
 import { jobs, rounds, runs } from '../db/schema';
+import type { Enqueuer } from '../jobs/enqueuer';
 import type { RunRow } from '../jobs/jobs.service';
 import { LinkedinLane } from '../reader/linkedin-lane';
 import { FakeReader, ReaderError, type PageReader } from '../reader/page-reader';
 import { handlers, needsLinkedinLane } from './handlers';
+import { companyRecord, JobsService } from '../jobs/jobs.service';
 import type { ProfileSnapshot } from './pipeline.service';
 
 let home: string;
@@ -31,12 +34,12 @@ afterEach(() => {
 const live = () => new AbortController().signal;
 const PARSE: ParseOutput = {
   companyName: 'Initech', positionTitle: 'Staff Eng', location: null, workMode: 'Remote', salary: null,
-  technologies: [], description: 'd', benefits: [], companyClaims: ['500 people'],
+  technologies: [], description: 'd', benefits: [], companyClaims: ['500 people'], postedBy: [], employer: null,
 };
 
 /** Models whose task outputs are scripted (an Error throws); every prompt is recorded per task. */
 function scripted(outputs: Partial<Record<Task, unknown>> = {}) {
-  const prompts: Record<Task, string[]> = { parse: [], screen: [], research: [], score: [], round: [] };
+  const prompts: Record<Task, string[]> = { parse: [], screen: [], client: [], research: [], score: [], round: [] };
   const base = fakeModels();
   const models = { ...base } as Models;
   for (const task of Object.keys(outputs) as Task[]) {
@@ -88,7 +91,7 @@ describe('read', () => {
     const { reader, urls } = spyReader();
     const { models, prompts } = scripted();
     const j = addJob('https://a.com/j/1', 'PASTED POST TEXT');
-    const res = await handlers({ handle, reader, models }).read(addRun(j.id, 'read'), { signal: live() });
+    const res = await handlers({ handle, now: Date.now, reader, models }).read(addRun(j.id, 'read'), { signal: live() });
     expect(urls).toEqual([]);
     expect(prompts.parse[0]).toContain('PASTED POST TEXT');
     expect(res).toMatchObject({ output: { companyName: 'Acme' }, model: 'fake' });
@@ -98,7 +101,7 @@ describe('read', () => {
     const { reader, urls } = spyReader(new FakeReader({ 'https://a.com/j/1': 'POST FROM THE PAGE '.repeat(30) }));
     const { models, prompts } = scripted();
     const j = addJob();
-    await handlers({ handle, reader, models }).read(addRun(j.id, 'read'), { signal: live() });
+    await handlers({ handle, now: Date.now, reader, models }).read(addRun(j.id, 'read'), { signal: live() });
     expect(urls).toEqual(['https://a.com/j/1']);
     expect(prompts.parse[0]).toContain('POST FROM THE PAGE');
   });
@@ -106,28 +109,28 @@ describe('read', () => {
   it('a linked page the parse step says is no job posting (a careers listing) fails as removed, with no status', async () => {
     const { models } = scripted({ parse: { ...PARSE, isJobPosting: false } });
     const j = addJob('https://a.com/j/1');
-    await expect(handlers({ handle, reader: new FakeReader(), models }).read(addRun(j.id, 'read'), { signal: live() }))
+    await expect(handlers({ handle, now: Date.now, reader: new FakeReader(), models }).read(addRun(j.id, 'read'), { signal: live() }))
       .rejects.toMatchObject({ kind: 'removed', message: 'This link shows no job posting; it may be closed.', reachedAi: true });
   });
 
   it('pasted or uploaded text is never refused as no job posting', async () => {
     const { models } = scripted({ parse: { ...PARSE, isJobPosting: false } });
     const j = addJob('https://a.com/j/1', 'No longer accepting applications. The role: build things.');
-    const res = await handlers({ handle, reader: new FakeReader(), models }).read(addRun(j.id, 'read'), { signal: live() });
+    const res = await handlers({ handle, now: Date.now, reader: new FakeReader(), models }).read(addRun(j.id, 'read'), { signal: live() });
     expect(res.output).toEqual(PARSE);
   });
 
   it('a job posting is stored without the isJobPosting flag', async () => {
     const { models } = scripted({ parse: { ...PARSE, isJobPosting: true } });
     const j = addJob('https://a.com/j/1', 'A real post');
-    const res = await handlers({ handle, reader: new FakeReader(), models }).read(addRun(j.id, 'read'), { signal: live() });
+    const res = await handlers({ handle, now: Date.now, reader: new FakeReader(), models }).read(addRun(j.id, 'read'), { signal: live() });
     expect(res.output).toEqual(PARSE);
   });
 
   it('a reader error propagates and no AI call is made', async () => {
     const { models, prompts } = scripted();
     const j = addJob('https://a.com/j/1?login');
-    await expect(handlers({ handle, reader: new FakeReader(), models }).read(addRun(j.id, 'read'), { signal: live() }))
+    await expect(handlers({ handle, now: Date.now, reader: new FakeReader(), models }).read(addRun(j.id, 'read'), { signal: live() }))
       .rejects.toMatchObject({ kind: 'needs_login' });
     expect(prompts.parse).toEqual([]);
   });
@@ -140,16 +143,16 @@ describe('research and score', () => {
     addRun(j.id, 'read', { state: 'done', outputJson: JSON.stringify({ ...PARSE, companyName: 'Old Co' }) });
     addRun(j.id, 'read', { state: 'done', outputJson: JSON.stringify(PARSE) });
     addRun(j.id, 'read', { state: 'failed' });
-    const res = await handlers({ handle, reader: new FakeReader(), models }).research(addRun(j.id, 'research'), { signal: live() });
+    const res = await handlers({ handle, now: Date.now, reader: new FakeReader(), models }).research(addRun(j.id, 'research'), { signal: live() });
     expect(prompts.research[0]).toContain('Initech');
     expect(prompts.research[0]).not.toContain('Old Co');
-    expect(res.output).toEqual({ facts: [] });
+    expect((res.output as { facts: unknown[] }).facts).toHaveLength(12);
   });
 
   it('research without a done read throws (never prompts on nothing)', async () => {
     const { models, prompts } = scripted();
     const j = addJob();
-    await expect(handlers({ handle, reader: new FakeReader(), models }).research(addRun(j.id, 'research'), { signal: live() }))
+    await expect(handlers({ handle, now: Date.now, reader: new FakeReader(), models }).research(addRun(j.id, 'research'), { signal: live() }))
       .rejects.toThrow(`No finished read for job ${j.id}`);
     expect(prompts.research).toEqual([]);
   });
@@ -164,7 +167,7 @@ describe('research and score', () => {
 
   it('I5: score uses the profile snapshot and normalizes: a kept dealbreaker clamps to 2', async () => {
     const { models, prompts, run } = scoreSetup({ dealbreakersHit: ['onsite 5 days'] });
-    const res = await handlers({ handle, reader: new FakeReader(), models }).score(run, { signal: live(), profile: PROFILE({ dealbreakers: ['Onsite 5 days'] }) });
+    const res = await handlers({ handle, now: Date.now, reader: new FakeReader(), models }).score(run, { signal: live(), profile: PROFILE({ dealbreakers: ['Onsite 5 days'] }) });
     expect(res.output).toMatchObject({ score: 2, dealbreakersHit: ['onsite 5 days'] });
     expect(prompts.score[0]).toContain('Onsite 5 days');
     expect(prompts.score[0]).toContain('Initech');
@@ -172,14 +175,14 @@ describe('research and score', () => {
 
   it('I5: a non-matching dealbreaker ("None") never clamps; empty prefs mean no chips', async () => {
     const a = scoreSetup({ dealbreakersHit: ['None'] });
-    expect((await handlers({ handle, reader: new FakeReader(), models: a.models }).score(a.run, { signal: live(), profile: PROFILE({}) })).output)
+    expect((await handlers({ handle, now: Date.now, reader: new FakeReader(), models: a.models }).score(a.run, { signal: live(), profile: PROFILE({}) })).output)
       .toMatchObject({ score: 8, dealbreakersHit: [] });
   });
 
   it('an empty profile makes no AI call and finishes with no score', async () => {
     const { models, prompts, run } = scoreSetup({ dealbreakersHit: [] });
     const empty: ProfileSnapshot = { version: 1, prefsJson: '{}', resumeText: null, linkedinText: null };
-    const res = await handlers({ handle, reader: new FakeReader(), models }).score(run, { signal: live(), profile: empty });
+    const res = await handlers({ handle, now: Date.now, reader: new FakeReader(), models }).score(run, { signal: live(), profile: empty });
     expect(res.output).toBeNull();
     expect(prompts.score).toEqual([]);
   });
@@ -187,27 +190,27 @@ describe('research and score', () => {
   it('a profile with only a resume is scored', async () => {
     const { models, prompts, run } = scoreSetup({ dealbreakersHit: [] });
     const snap: ProfileSnapshot = { version: 2, prefsJson: '{}', resumeText: 'Ten years of TypeScript', linkedinText: null };
-    const res = await handlers({ handle, reader: new FakeReader(), models }).score(run, { signal: live(), profile: snap });
+    const res = await handlers({ handle, now: Date.now, reader: new FakeReader(), models }).score(run, { signal: live(), profile: snap });
     expect(res.output).toMatchObject({ score: 8 });
     expect(prompts.score).toHaveLength(1);
   });
 
   it('a score reply without a breakdown scores normally, with none', async () => {
     const { models, run } = scoreSetup({ dealbreakersHit: [], breakdown: undefined });
-    const res = await handlers({ handle, reader: new FakeReader(), models }).score(run, { signal: live(), profile: PROFILE({}) });
+    const res = await handlers({ handle, now: Date.now, reader: new FakeReader(), models }).score(run, { signal: live(), profile: PROFILE({}) });
     expect(res.output).toMatchObject({ score: 8, rationale: 'r' });
     expect(res.output).not.toHaveProperty('breakdown');
   });
 
   it('score keeps the breakdown', async () => {
     const ok = scoreSetup({ dealbreakersHit: [] });
-    expect((await handlers({ handle, reader: new FakeReader(), models: ok.models }).score(ok.run, { signal: live(), profile: PROFILE({}) })).output)
+    expect((await handlers({ handle, now: Date.now, reader: new FakeReader(), models: ok.models }).score(ok.run, { signal: live(), profile: PROFILE({}) })).output)
       .toMatchObject({ breakdown: { skills: 8, level: 7, location: 9, pay: 6, culture: 8 } });
   });
 
   it('score without a profile snapshot throws', async () => {
     const { models, run } = scoreSetup({ dealbreakersHit: [] });
-    await expect(handlers({ handle, reader: new FakeReader(), models }).score(run, { signal: live() })).rejects.toThrow(/profile/);
+    await expect(handlers({ handle, now: Date.now, reader: new FakeReader(), models }).score(run, { signal: live() })).rejects.toThrow(/profile/);
   });
 });
 
@@ -223,7 +226,7 @@ describe('screen', () => {
   it('prompts with the newest done read and the profile, and returns the verdict', async () => {
     const { models, prompts } = scripted({ screen: { obviousMisfit: true, reason: 'Sales role.' } });
     const j = withRead();
-    const res = await handlers({ handle, reader: new FakeReader(), models }).screen(addRun(j.id, 'screen'), { signal: live(), profile: FULL });
+    const res = await handlers({ handle, now: Date.now, reader: new FakeReader(), models }).screen(addRun(j.id, 'screen'), { signal: live(), profile: FULL });
     expect(res).toMatchObject({ output: { obviousMisfit: true, reason: 'Sales role.' }, model: 'scripted' });
     for (const s of ['Initech', 'cv', 'Onsite 5 days']) expect(prompts.screen[0]).toContain(s);
     expect(prompts.screen[0]).not.toContain('Old Co');
@@ -235,7 +238,7 @@ describe('screen', () => {
   ])('a %s profile makes no AI call and finishes with no verdict (research follows)', async (_l, profile) => {
     const { models, prompts } = scripted();
     const j = withRead();
-    expect(await handlers({ handle, reader: new FakeReader(), models }).screen(addRun(j.id, 'screen'), { signal: live(), profile })).toEqual({ output: null });
+    expect(await handlers({ handle, now: Date.now, reader: new FakeReader(), models }).screen(addRun(j.id, 'screen'), { signal: live(), profile })).toEqual({ output: null });
     expect(prompts.screen).toEqual([]);
   });
 
@@ -243,7 +246,7 @@ describe('screen', () => {
     const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     const { models } = scripted({ screen: new Error('claude exited 1') });
     const j = withRead();
-    expect(await handlers({ handle, reader: new FakeReader(), models }).screen(addRun(j.id, 'screen'), { signal: live(), profile: FULL })).toEqual({ output: null });
+    expect(await handlers({ handle, now: Date.now, reader: new FakeReader(), models }).screen(addRun(j.id, 'screen'), { signal: live(), profile: FULL })).toEqual({ output: null });
     expect(warn.mock.calls[0][0]).toMatch(new RegExp(`job ${j.id}.*claude exited 1`));
     warn.mockRestore();
   });
@@ -260,13 +263,13 @@ describe('screen', () => {
     expect(classify(e)).toBe(kind);
     const { models } = scripted({ screen: e });
     const j = withRead();
-    await expect(handlers({ handle, reader: new FakeReader(), models }).screen(addRun(j.id, 'screen'), { signal: live(), profile: FULL })).rejects.toBe(e);
+    await expect(handlers({ handle, now: Date.now, reader: new FakeReader(), models }).screen(addRun(j.id, 'screen'), { signal: live(), profile: FULL })).rejects.toBe(e);
   });
 
   it('a missing read is also no verdict, not a failure', async () => {
     const { models, prompts } = scripted();
     const j = addJob();
-    expect(await handlers({ handle, reader: new FakeReader(), models }).screen(addRun(j.id, 'screen'), { signal: live(), profile: FULL })).toEqual({ output: null });
+    expect(await handlers({ handle, now: Date.now, reader: new FakeReader(), models }).screen(addRun(j.id, 'screen'), { signal: live(), profile: FULL })).toEqual({ output: null });
     expect(prompts.screen).toEqual([]);
   });
 
@@ -274,10 +277,56 @@ describe('screen', () => {
     const slow = { ...fakeModels(), screen: () => new MockLanguageModelV4({ doGenerate: ({ abortSignal }) => new Promise((_, rej) => abortSignal?.addEventListener('abort', () => rej(abortSignal.reason))) }) } as Models;
     const j = withRead();
     const ctl = new AbortController();
-    const p = handlers({ handle, reader: new FakeReader(), models: slow }).screen(addRun(j.id, 'screen'), { signal: ctl.signal, profile: FULL });
+    const p = handlers({ handle, now: Date.now, reader: new FakeReader(), models: slow }).screen(addRun(j.id, 'screen'), { signal: ctl.signal, profile: FULL });
     const reason = new Error('Superseded');
     setTimeout(() => ctl.abort(reason), 5);
     await expect(p).rejects.toBe(reason);
+  });
+
+  it.each([
+    ['a client that is not an object', { client: 5, companyKey: 'x' }],
+    ['facts that are not a list', { client: null, facts: 'many' }],
+    ['an old shape with a fact of no known topic', { facts: [{ key: 'bogus', value: 'v', sources: [], vsPost: 'confirmed' }] }],
+    ['an old shape whose facts are not objects', { facts: [1, 2] }],
+    ['a list', []],
+    ['a string', 'research'],
+    ['null', null],
+  ])('score with valid JSON of the wrong shape (%s) fails with the same plain message', async (_l, output) => {
+    const { models, prompts } = scripted();
+    const j = addJob();
+    addRun(j.id, 'read', { state: 'done', outputJson: JSON.stringify(PARSE) });
+    addRun(j.id, 'research', { state: 'done', outputJson: JSON.stringify(output) });
+    await expect(handlers({ handle, now: Date.now, reader: new FakeReader(), models }).score(addRun(j.id, 'score'), { signal: live(), profile: FULL }))
+      .rejects.toThrow(/^Research data unreadable\. Re-run research\.$/);
+    expect(prompts.score).toEqual([]);
+  });
+
+  it('score whose company record has wrong-shape facts fails with the same plain message; a good record on another job still scores', async () => {
+    const SCORE = { score: 6, rationale: 'r', strengths: [], gaps: [], dealbreakersHit: [], breakdown: { skills: 6, level: 6, location: 6, pay: 6, culture: 6 } };
+    const { models, prompts } = scripted({ score: SCORE });
+    const h = handlers({ handle, now: Date.now, reader: new FakeReader(), models });
+    // Each job's own research is a good reuse of a record (client, key, no facts); only the record another job holds differs.
+    const [holder, bad, good] = [addJob('https://a.com/r/0'), addJob('https://a.com/r/1'), addJob('https://a.com/r/2')];
+    const hit = (key: string, facts?: unknown) => JSON.stringify({ client: { name: key, how: 'post' }, companyKey: key, ...(facts !== undefined && { facts }) });
+    addRun(holder.id, 'research', { state: 'done', outputJson: hit('badco', [{ key: 'size' }]), startedAt: new Date() });
+    addRun(holder.id, 'research', { state: 'done', outputJson: hit('goodco', [{ key: 'size', value: 'GOOD', sources: [], vsPost: 'confirmed' }]), startedAt: new Date() });
+    for (const [j, key] of [[bad, 'badco'], [good, 'goodco']] as const) {
+      addRun(j.id, 'read', { state: 'done', outputJson: JSON.stringify(PARSE) });
+      addRun(j.id, 'research', { state: 'done', outputJson: hit(key), startedAt: new Date() });
+    }
+    await expect(h.score(addRun(bad.id, 'score'), { signal: live(), profile: FULL })).rejects.toThrow(/^Research data unreadable\. Re-run research\.$/);
+    await h.score(addRun(good.id, 'score'), { signal: live(), profile: FULL });
+    expect(prompts.score).toHaveLength(1);
+    expect(prompts.score[0]).toContain('GOOD');
+  });
+
+  it('score with a corrupted research row fails with a plain message, not the parser text', async () => {
+    const { models } = scripted();
+    const j = addJob();
+    addRun(j.id, 'read', { state: 'done', outputJson: JSON.stringify(PARSE) });
+    addRun(j.id, 'research', { state: 'done', outputJson: '{not json' });
+    await expect(handlers({ handle, now: Date.now, reader: new FakeReader(), models }).score(addRun(j.id, 'score'), { signal: live(), profile: FULL }))
+      .rejects.toThrow(/^Research data unreadable\. Re-run research\.$/);
   });
 
   it('score after an obvious misfit: no research needed, and the prompt says research was skipped', async () => {
@@ -286,7 +335,7 @@ describe('screen', () => {
     addRun(j.id, 'research', { state: 'done', outputJson: JSON.stringify({ facts: [{ key: 'news', value: 'OLD FACT', sources: [], vsPost: 'not_in_post' }] }) });
     addRun(j.id, 'read', { state: 'done', outputJson: JSON.stringify(PARSE) }); // a re-read whose check found a misfit
     addRun(j.id, 'screen', { state: 'done', outputJson: JSON.stringify({ obviousMisfit: true, reason: 'Sales role.' }) });
-    const res = await handlers({ handle, reader: new FakeReader(), models }).score(addRun(j.id, 'score'), { signal: live(), profile: FULL });
+    const res = await handlers({ handle, now: Date.now, reader: new FakeReader(), models }).score(addRun(j.id, 'score'), { signal: live(), profile: FULL });
     expect(res.output).toMatchObject({ score: 2 });
     expect(prompts.score[0]).toContain('Research was skipped');
     expect(prompts.score[0]).not.toContain('OLD FACT');
@@ -297,7 +346,7 @@ describe('screen', () => {
     const j = withRead();
     addRun(j.id, 'screen', { state: 'done', outputJson: JSON.stringify({ obviousMisfit: true, reason: 'Sales role.' }) });
     addRun(j.id, 'research', { state: 'done', outputJson: JSON.stringify({ facts: [{ key: 'news', value: 'NEW FACT', sources: [], vsPost: 'not_in_post' }] }) });
-    await handlers({ handle, reader: new FakeReader(), models }).score(addRun(j.id, 'score'), { signal: live(), profile: FULL });
+    await handlers({ handle, now: Date.now, reader: new FakeReader(), models }).score(addRun(j.id, 'score'), { signal: live(), profile: FULL });
     expect(prompts.score[0]).toContain('NEW FACT');
     expect(prompts.score[0]).not.toContain('Research was skipped');
   });
@@ -315,7 +364,7 @@ describe('round', () => {
     const j = addJob();
     addRun(j.id, 'read', { state: 'done', outputJson: JSON.stringify(PARSE) });
     const r = addRound(j.id, people);
-    const res = await handlers({ handle, reader, models }).round(addRun(j.id, 'round', { roundId: r.id }), { signal: live() });
+    const res = await handlers({ handle, now: Date.now, reader, models }).round(addRun(j.id, 'round', { roundId: r.id }), { signal: live() });
     expect(urls).toEqual([ANN, BOB]);
     expect(prompts.round).toHaveLength(1);
     for (const s of ['ANN PAGE', 'BOB PAGE', 'Initech', 'Staff Eng', 'Cy']) expect(prompts.round[0]).toContain(s);
@@ -329,7 +378,7 @@ describe('round', () => {
     const ok = scripted();
     const paused = scripted({ round: new Error('logged out') });
     const models = { ...ok.models, round: () => (++calls === 1 ? paused.models.round() : ok.models.round()) } as Models;
-    const h = handlers({ handle, reader, models }); // built once at boot, so its cache spans runs
+    const h = handlers({ handle, now: Date.now, reader, models }); // built once at boot, so its cache spans runs
     const j = addJob();
     const r = addRound(j.id, people);
     await expect(h.round(addRun(j.id, 'round', { roundId: r.id }), { signal: live() })).rejects.toThrow();
@@ -351,7 +400,7 @@ describe('round', () => {
     const base = scripted();
     const flaky = scripted({ round: new Error('logged out') });
     const models = { ...base.models, round: () => (failAi ? flaky.models.round() : base.models.round()) } as Models;
-    const h = handlers({ handle, reader, models });
+    const h = handlers({ handle, now: Date.now, reader, models });
     const j = addJob();
     const r1 = addRound(j.id, people);
     const r2 = addRound(j.id, people);
@@ -378,7 +427,7 @@ describe('round', () => {
     const j = addJob();
     const r = addRound(j.id, people.slice(0, 2));
     const ctl = new AbortController();
-    const p = handlers({ handle, reader, models }).round(addRun(j.id, 'round', { roundId: r.id }), { signal: ctl.signal });
+    const p = handlers({ handle, now: Date.now, reader, models }).round(addRun(j.id, 'round', { roundId: r.id }), { signal: ctl.signal });
     const settled = p.then(() => 'resolved', (e) => e);
     await vi.advanceTimersByTimeAsync(31_000);
     expect(navs).toEqual([ANN]);
@@ -401,7 +450,7 @@ describe('round', () => {
     const BAD = `https://www.linkedin.com/in/bob/${q}`;
     const { reader, urls } = spyReader(new FakeReader({ [ANN]: 'ANN PAGE', [CY]: 'CY PAGE' }));
     const { models, prompts } = scripted();
-    const h = handlers({ handle, reader, models });
+    const h = handlers({ handle, now: Date.now, reader, models });
     const j = addJob();
     const r = addRound(j.id, [{ name: 'Ann', linkedinUrl: ANN }, { name: HOSTILE, linkedinUrl: BAD }, { name: 'Cy', role: 'CTO', linkedinUrl: CY }]);
     const res = await h.round(addRun(j.id, 'round', { roundId: r.id }), { signal: live() });
@@ -429,7 +478,7 @@ describe('round', () => {
     const { models, prompts } = scripted();
     const j = addJob();
     const r = addRound(j.id, [{ name: 'Ann', linkedinUrl: ANN }, { name: 'Bob', linkedinUrl: BOB }, { name: 'Cy', linkedinUrl: CY }]);
-    await expect(handlers({ handle, reader, models }).round(addRun(j.id, 'round', { roundId: r.id }), { signal: live() })).rejects.toBe(e);
+    await expect(handlers({ handle, now: Date.now, reader, models }).round(addRun(j.id, 'round', { roundId: r.id }), { signal: live() })).rejects.toBe(e);
     expect(urls).toEqual([ANN, BOB]);
     expect(prompts.round).toEqual([]);
   });
@@ -438,7 +487,7 @@ describe('round', () => {
     const { reader, urls } = spyReader();
     const j = addJob();
     const r = db().insert(rounds).values({ jobId: j.id, n: 1, kind: 'tech', peopleJson: '{nope' }).returning().get();
-    await expect(handlers({ handle, reader, models: fakeModels() }).round(addRun(j.id, 'round', { roundId: r.id }), { signal: live() }))
+    await expect(handlers({ handle, now: Date.now, reader, models: fakeModels() }).round(addRun(j.id, 'round', { roundId: r.id }), { signal: live() }))
       .rejects.toThrow('unreadable interviewer data');
     expect(urls).toEqual([]);
   });
@@ -462,5 +511,614 @@ describe('needsLinkedinLane', () => {
     ['round', job('https://a.com/j'), null, false],
   ] as const)('%s %s people=%s -> %s', (kind, j, peopleJson, want) => {
     expect(needsLinkedinLane(run(kind), j, peopleJson)).toBe(want);
+  });
+});
+
+describe('company research (client, record, refresh)', () => {
+  const NOW = 1_800_000_000_000;
+  const LADDERS: ParseOutput = { ...PARSE, companyName: 'Ladders', postedBy: [{ name: 'Ladders', kind: 'aggregator' }], employer: null };
+  /** Job 1's real stored parse (made before postedBy/employer existed); its description is shortened. */
+  const JOB1 = {
+    companyName: 'Ladders (posting for a client company)', positionTitle: 'Forward Deployed Engineer', location: 'United States', workMode: 'Remote',
+    salary: '$180K/yr - $240K/yr', technologies: ['AI/ML', 'APIs', 'Backend'], description: 'posted by Ladders on behalf of one of our clients',
+    benefits: ['Unlimited PTO with management approval', 'Mental health benefits through Tara Mind'],
+    companyClaims: ['Equal opportunity employer'],
+  } as ParseOutput;
+  const search = (o: object) => ({ client: null, poster: null, direct: false, confidence: 'high', how: 'searched the web', evidence: ['https://e.com'], ...o });
+  const facts = (value: string) => [{ key: 'news', value, sources: [], asOf: '2026-01', vsPost: 'conflicting' }];
+  let n = 0;
+  /** A job whose newest done read is `post` (the read started and finished at `at`). */
+  const jobWith = (post: object, opts: { clientOverride?: string; at?: number } = {}) => {
+    const j = addJob(`https://a.com/cr/${++n}`);
+    if (opts.clientOverride) db().update(jobs).set({ clientOverride: opts.clientOverride }).where(eq(jobs.id, j.id)).run();
+    const at = new Date(opts.at ?? NOW - 2 * 3600_000);
+    addRun(j.id, 'read', { state: 'done', outputJson: JSON.stringify(post), startedAt: at, finishedAt: at });
+    return j;
+  };
+  /** A done research run of `jobId` with `output`, started and finished at `at`. */
+  const doneResearch = (jobId: number, output: unknown, at: number, extra: Partial<RunRow> = {}) =>
+    addRun(jobId, 'research', { state: 'done', outputJson: JSON.stringify(output), startedAt: new Date(at), finishedAt: new Date(at), ...extra });
+  const research = async (models: Models, jobId: number, opts: { intent?: 'refresh'; now?: number } = {}) => {
+    const run = addRun(jobId, 'research', { intent: opts.intent ?? null, startedAt: new Date(opts.now ?? NOW) });
+    const res = await handlers({ handle, reader: new FakeReader(), models, now: () => opts.now ?? NOW }).research(run, { signal: live() });
+    return { run, res, out: res.output as { client: { name: string; how: string; why?: string; evidence?: string[] } | null; companyKey?: string; facts?: unknown[]; why?: string } };
+  };
+  /** Writes a handler result back as the run's done output, as the queue's complete() would. */
+  const finish = (run: RunRow, output: unknown, at = NOW) =>
+    db().update(runs).set({ state: 'done', outputJson: JSON.stringify(output), finishedAt: new Date(at) }).where(eq(runs.id, run.id)).run();
+
+  describe('I2: never researches a poster, a placeholder or an empty name', () => {
+    it.each([
+      ['client null', search({})],
+      ['low confidence', search({ client: 'Acme Robotics', confidence: 'low' })],
+      ['"Confidential Client, Inc."', search({ client: 'Confidential Client, Inc.' })],
+      ['"Confidential Client"', search({ client: 'Confidential Client' })],
+      ['"Stealth, Inc."', search({ client: 'Stealth, Inc.' })],
+      ['"Stealth Startup"', search({ client: 'Stealth Startup' })],
+      ['"Our client"', search({ client: 'Our client' })],
+      ['"The Company"', search({ client: 'The Company' })],
+      ['"Hiring Company"', search({ client: 'Hiring Company' })],
+      ['"a client company Ladders"', search({ client: 'a client company Ladders' })],
+      ['"Ladders"', search({ client: 'Ladders' })],
+      ['"Ladders, Inc."', search({ client: 'Ladders, Inc.' })],
+      ['an empty name', search({ client: '  ' })],
+    ])('postedBy Ladders, employer null, search gives %s: one client call, no research, client null', async (_l, s) => {
+      const { models, prompts } = scripted({ client: s });
+      const { out, res } = await research(models, jobWith(LADDERS).id);
+      expect(prompts.client).toHaveLength(1);
+      expect(prompts.research).toEqual([]);
+      expect(out).toEqual({ client: null, why: 'searched the web' });
+      expect(res.model).toBe('scripted'); // the search reached the AI
+    });
+
+    it.each([
+      ['client null', search({})],
+      ['client "Ladders, Inc." posted by "Ladders"', search({ client: 'Ladders, Inc.', poster: 'Ladders', direct: false })],
+    ])('job 1\'s legacy parse, search gives %s: no research, client null', async (_l, s) => {
+      const { models, prompts } = scripted({ client: s });
+      const { out } = await research(models, jobWith(JOB1).id);
+      expect(prompts.client).toHaveLength(1);
+      expect(prompts.research).toEqual([]);
+      expect(out.client).toBeNull();
+    });
+
+    it('a legacy direct post whose search says direct researches the employer ("Stripe" posted by "Stripe")', async () => {
+      const { postedBy: _p, employer: _e, ...legacy } = { ...PARSE, companyName: 'Stripe' };
+      const { models, prompts } = scripted({ client: search({ client: 'Stripe', poster: 'Stripe', direct: true }) });
+      const { out } = await research(models, jobWith(legacy).id);
+      expect(prompts.research).toHaveLength(1);
+      expect(prompts.research[0]).toContain('Research the company \\"Stripe\\"');
+      expect(out).toMatchObject({ client: { name: 'Stripe', how: 'search', sure: 'high' }, companyKey: 'stripe' });
+    });
+
+    it('poster "Dice" does not reject client "Dicerna"', async () => {
+      const { models, prompts } = scripted({ client: search({ client: 'Dicerna' }) });
+      await research(models, jobWith({ ...LADDERS, postedBy: [{ name: 'Dice', kind: 'aggregator' }] }).id);
+      expect(prompts.research).toHaveLength(1);
+    });
+
+    it.each(['The Company', 'Ladders Inc.'])('post employer "%s" (posted by Ladders) falls through to the client search', async (employer) => {
+      const { models, prompts } = scripted({ client: search({ client: 'Trase Systems' }) });
+      const { out } = await research(models, jobWith({ ...LADDERS, employer }).id);
+      expect(prompts.client).toHaveLength(1);
+      expect(out.client).toMatchObject({ name: 'Trase Systems', how: 'search' });
+    });
+
+    it('a post employer with a description is researched by its name', async () => {
+      const { models, prompts } = scripted({ research: { facts: [] } });
+      const { out } = await research(models, jobWith({ ...LADDERS, employer: 'Trase Systems (a Red Cell Partners portfolio company)' }).id);
+      expect(prompts.client).toEqual([]);
+      expect(out).toMatchObject({ client: { name: 'Trase Systems', how: 'post' }, companyKey: 'trase systems' });
+    });
+
+    it('a real post employer is researched with no client search', async () => {
+      const { models, prompts } = scripted();
+      const { out } = await research(models, jobWith({ ...LADDERS, employer: 'Trase Systems' }).id);
+      expect(prompts.client).toEqual([]);
+      expect(out.client).toEqual({ name: 'Trase Systems', how: 'post' });
+    });
+
+    it('a placeholder companyName on a direct post is not researched', async () => {
+      const { models, prompts } = scripted();
+      const { out } = await research(models, jobWith({ ...PARSE, companyName: 'Confidential' }).id);
+      expect(prompts.research).toEqual([]);
+      expect(out.client).toBeNull();
+    });
+  });
+
+  describe('the search answer is stored short: evidence as bare http(s) URLs, why cut to 300 characters', () => {
+    /** Live client-search answers (2026-11-25): evidence as "<url> (what the page shows)" or a search snippet, how up to 1,869 characters. */
+    const live = (f: string) => JSON.parse(readFileSync(join(__dirname, '../test/fixtures', f), 'utf8')) as { how: string; evidence: string[] };
+    const ladders = live('client-search-ladders.json');
+    const legacy = live('client-search-legacy-job1.json');
+    const cut300 = (how: string) => `${how.slice(0, 299)}…`;
+
+    it('job 1\'s live answer: the snippet entry is dropped, each URL kept without its description, why cut', async () => {
+      const { models } = scripted({ client: legacy, research: { facts: [] } });
+      const { out } = await research(models, jobWith(JOB1).id);
+      const c = out.client!;
+      expect(c.evidence).toEqual([
+        'https://freehire.me/jobs/forward-deployed-engineer-trase-systems-uqsfuqhz',
+        'https://workopia.io/jobs/fd6828f82c18991f6d2aa4516c6ce0b7',
+        'https://startup.jobs/forward-deployed-engineer-federal-national-security-red-cell-partners-8779926',
+        'https://www.dreamworkhq.com/job/8a030b91-9019-46cd-a453-87f5c46e1431',
+      ]);
+      expect(legacy.how.length).toBeGreaterThan(300);
+      expect(c.why).toBe(cut300(legacy.how));
+      expect(c.why).toHaveLength(300);
+    });
+
+    it('the Ladders live answer with a bare client: every URL kept, descriptions dropped', async () => {
+      const { models } = scripted({ client: { ...ladders, client: 'Trase Systems' }, research: { facts: [] } });
+      const { out } = await research(models, jobWith(LADDERS).id);
+      expect(out.client!.evidence).toEqual([
+        'https://www.theladders.com/job/global-business-development-representative-manager-maya-htt-montreal-qc_89696874',
+        'https://freehire.me/jobs/forward-deployed-engineer-red-cell-partners-spnufcxl',
+        'https://freehire.me/jobs/forward-deployed-engineer-trase-systems-uqsfuqhz',
+        'https://www.dreamworkhq.com/job/8a030b91-9019-46cd-a453-87f5c46e1431',
+        'https://job-boards.greenhouse.io/redcellpartners',
+      ]);
+    });
+
+    it('the Ladders live answer as given: its client\'s description (naming the poster Red Cell Partners) is cut, and Trase Systems is researched', async () => {
+      expect(ladders).toMatchObject({ client: 'Trase Systems (an incubated portfolio company of Red Cell Partners)', poster: 'Red Cell Partners' });
+      const { models, prompts } = scripted({ client: ladders, research: { facts: [] } });
+      const { out } = await research(models, jobWith(LADDERS).id);
+      expect(prompts.research).toHaveLength(1);
+      expect(prompts.research[0]).toContain('Research the company \\"Trase Systems\\" with');
+      expect(out).toMatchObject({ client: { name: 'Trase Systems', how: 'search', why: cut300(ladders.how) }, companyKey: 'trase systems' });
+    });
+
+    it('job 1\'s live answer: client and poster are cut to their names, so the client is keyed "trase systems"', async () => {
+      const { models } = scripted({ client: legacy, research: { facts: [] } });
+      const { out } = await research(models, jobWith(JOB1).id);
+      expect(out).toMatchObject({ client: { name: 'Trase Systems' }, companyKey: 'trase systems' });
+    });
+
+    it('a described poster still rejects the poster as client: client "Ladders", poster "Ladders (theladders.com), aggregating…"', async () => {
+      const { models, prompts } = scripted({ client: { ...legacy, client: 'Ladders' } });
+      const { out } = await research(models, jobWith(JOB1).id);
+      expect(prompts.research).toEqual([]);
+      expect(out.client).toBeNull();
+    });
+
+    it('a client that would cut to nothing is kept whole: "[Initech]" is researched, "(Stealth)" is still a placeholder', async () => {
+      const one = scripted({ client: search({ client: '[Initech]' }), research: { facts: [] } });
+      expect((await research(one.models, jobWith(LADDERS).id)).out).toMatchObject({ client: { name: '[Initech]' }, companyKey: 'initech' });
+      const two = scripted({ client: search({ client: '(Stealth)' }) });
+      expect((await research(two.models, jobWith(LADDERS).id)).out.client).toBeNull();
+    });
+
+    it.each([
+      ['-Acme $HOME | [x] *', '-Acme $HOME |', 'acme home'],
+      ['Acme\nCorp (a firm)', 'Acme\nCorp', 'acme'],
+    ])('hostile client %j is stored as %j', async (raw, name, key) => {
+      const { models } = scripted({ client: search({ client: raw }), research: { facts: [] } });
+      expect((await research(models, jobWith(LADDERS).id)).out).toMatchObject({ client: { name }, companyKey: key });
+    });
+
+    it.each([
+      ['a low-confidence answer', { client: 'Acme', confidence: 'low' }],
+      ['no client', { client: null }],
+    ])('%s stores a cut why too', async (_l, o) => {
+      const { models } = scripted({ client: search({ ...o, how: 'h'.repeat(301) }) });
+      expect((await research(models, jobWith(LADDERS).id)).out).toEqual({ client: null, why: cut300('h'.repeat(301)) });
+    });
+
+    it('a why of 300 characters or less is kept whole', async () => {
+      for (const how of ['h'.repeat(300), 'Found on the careers page.']) {
+        const { models } = scripted({ client: search({ client: 'Acme Robotics', how }), research: { facts: [] } });
+        expect((await research(models, jobWith(LADDERS).id)).out.client).toMatchObject({ why: how });
+      }
+    });
+
+    it('only an entry led by an http(s) URL is kept, as that URL, once', async () => {
+      const evidence = [
+        'https://a.com/x', '  HTTPS://B.com/y (a page)', 'https://a.com/x — again', 'https://c.com/$p|[q]*?-r\nline two', 'http://d.com',
+        'see https://e.com', '-https://f.com', 'javascript:alert(1)', 'ftp://g.com', 'https://', 'www.h.com', '', 'Search snippet: "x"',
+      ];
+      const { models } = scripted({ client: search({ client: 'Acme Robotics', evidence }), research: { facts: [] } });
+      const { out } = await research(models, jobWith(LADDERS).id);
+      expect(out.client!.evidence).toEqual(['https://a.com/x', 'HTTPS://B.com/y', 'https://c.com/$p|[q]*?-r', 'http://d.com']);
+    });
+  });
+
+  describe('a described poster, punctuated evidence and a client kept from before the cut', () => {
+    const D = 'Ladders (theladders.com)';
+    const DESCRIBED = { ...LADDERS, employer: D, postedBy: [{ name: D, kind: 'aggregator' }] };
+
+    it('employer and postedBy both "Ladders (theladders.com)": Ladders is not researched, the client search runs', async () => {
+      const { models, prompts } = scripted({ client: search({ client: 'Trase Systems' }), research: { facts: [] } });
+      const { out } = await research(models, jobWith(DESCRIBED).id);
+      expect(prompts.client).toHaveLength(1);
+      expect(out).toMatchObject({ client: { name: 'Trase Systems', how: 'search' }, companyKey: 'trase systems' });
+    });
+
+    it('a search that answers the described poster\'s name finds no client', async () => {
+      const { models, prompts } = scripted({ client: search({ client: 'Ladders' }) });
+      const { out } = await research(models, jobWith(DESCRIBED).id);
+      expect(prompts.research).toEqual([]);
+      expect(out.client).toBeNull();
+    });
+
+    it('evidence keeps the URL without the punctuation after it or the "<" or "(" around it', async () => {
+      const evidence = ['https://acme.co.uk,', 'https://x.com/a).', '<https://y.com>', '(https://z.com)', 'https://en.wikipedia.org/wiki/Foo_(bar)', 'https://acme.co.uk'];
+      const { models } = scripted({ client: search({ client: 'Acme', evidence }), research: { facts: [] } });
+      const { out } = await research(models, jobWith(LADDERS).id);
+      expect(out.client!.evidence).toEqual(['https://acme.co.uk', 'https://x.com/a', 'https://y.com', 'https://z.com', 'https://en.wikipedia.org/wiki/Foo_(bar)']);
+    });
+
+    /** Research job 2 stored before the server cut names, why and evidence (2026-11-25). */
+    const LONG = 'Trase Systems (an incubated portfolio company of Red Cell Partners)';
+    const kept = (name = LONG) => ({
+      client: { name, how: 'search', sure: 'high', why: 'w'.repeat(1_900), evidence: ['https://freehire.me/x (the Trase listing)', 'https://e.com,', 'a search snippet'] },
+      companyKey: companyKey(name), facts: facts('OLD'),
+    });
+
+    it('a refresh of a kept long client researches its bare name, stores it short, and a second job shares that record', async () => {
+      const a = jobWith(LADDERS);
+      doneResearch(a.id, kept(), NOW - 40 * DAY);
+      const one = scripted();
+      const { run, out } = await research(one.models, a.id, { intent: 'refresh' });
+      expect(one.prompts.client).toEqual([]); // the kept client is reused, not searched again
+      expect(one.prompts.research[0]).toContain('Research the company \\"Trase Systems\\" with');
+      expect(out).toMatchObject({
+        client: { name: 'Trase Systems', how: 'search', sure: 'high', why: `${'w'.repeat(299)}…`, evidence: ['https://freehire.me/x', 'https://e.com'] },
+        companyKey: 'trase systems',
+      });
+      finish(run, out);
+      const two = scripted({ client: search({ client: 'Trase Systems' }) });
+      const b = await research(two.models, jobWith(LADDERS).id);
+      expect(two.prompts.research).toEqual([]);
+      expect(b.out).toEqual({ client: expect.objectContaining({ name: 'Trase Systems' }), companyKey: 'trase systems' });
+    });
+
+    it('a refresh of a kept long client researches again even when another job holds a fresh record of its bare name', async () => {
+      doneResearch(jobWith(LADDERS).id, { client: { name: 'Trase Systems', how: 'search' }, companyKey: 'trase systems', facts: facts('B') }, NOW - DAY);
+      const a = jobWith(LADDERS);
+      doneResearch(a.id, kept(), NOW - 2 * DAY);
+      const plain = scripted();
+      expect((await research(plain.models, a.id)).out).toMatchObject({ companyKey: 'trase systems' });
+      expect(plain.prompts.research).toEqual([]); // control: without the intent the fresh record is reused
+      const { models, prompts } = scripted();
+      await research(models, a.id, { intent: 'refresh' });
+      expect(prompts.research).toHaveLength(1);
+    });
+
+    it('a kept hostile name is cut and keyed like a new one', async () => {
+      const a = jobWith(LADDERS);
+      doneResearch(a.id, kept('-Acme $HOME | [x] *'), NOW - 40 * DAY);
+      const { out } = await research(scripted().models, a.id, { intent: 'refresh' });
+      expect(out).toMatchObject({ client: { name: '-Acme $HOME |' }, companyKey: 'acme home' });
+    });
+  });
+
+  describe('I3/I4: the company record is reused for 30 days', () => {
+    const STRIPE = { ...PARSE, companyName: 'Stripe' };
+    const record = (at: number) => doneResearch(jobWith(STRIPE).id, { client: { name: 'Stripe', how: 'post' }, companyKey: 'stripe', facts: facts('F') }, at);
+
+    it('a record finished 29 d 23 h ago is reused: no AI call, no facts, no model', async () => {
+      record(NOW - 30 * DAY + 3600_000);
+      const { models, prompts } = scripted();
+      const { out, res } = await research(models, jobWith(STRIPE).id);
+      expect(prompts.research).toEqual([]);
+      expect(prompts.client).toEqual([]);
+      expect(out).toEqual({ client: { name: 'Stripe', how: 'post' }, companyKey: 'stripe' });
+      expect(res.model).toBeUndefined();
+    });
+
+    it('at exactly 30 d (the instant the stale guard refreshes) it researches again', async () => {
+      record(NOW - 30 * DAY);
+      const { models, prompts } = scripted();
+      await research(models, jobWith(STRIPE).id);
+      expect(prompts.research).toHaveLength(1);
+    });
+
+    it('at 30 d + 1 ms it researches again', async () => {
+      record(NOW - 30 * DAY - 1);
+      const { models, prompts } = scripted();
+      const { out } = await research(models, jobWith(STRIPE).id);
+      expect(prompts.research).toHaveLength(1);
+      expect(out.facts).toHaveLength(12);
+    });
+
+    it('"Stripe, Inc." on another job shares the record ("Stripe")', async () => {
+      record(NOW - DAY);
+      const { models, prompts } = scripted();
+      await research(models, jobWith({ ...PARSE, companyName: 'Stripe, Inc.' }).id);
+      expect(prompts.research).toEqual([]);
+    });
+
+    it('a refresh 1 h after the job\'s own research on the same key researches again', async () => {
+      const j = jobWith(STRIPE);
+      doneResearch(j.id, { client: { name: 'Stripe', how: 'post' }, companyKey: 'stripe', facts: facts('F') }, NOW - 3600_000);
+      const plain = scripted();
+      await research(plain.models, j.id);
+      expect(plain.prompts.research).toEqual([]); // control: without the intent it is reused
+      const { models, prompts } = scripted();
+      const { out } = await research(models, j.id, { intent: 'refresh' });
+      expect(prompts.research).toHaveLength(1);
+      expect(out.facts).toHaveLength(12);
+    });
+
+    // The client is kept as named, so its key may carry a tail the bare name drops: the refresh still forces it.
+    it.each([
+      ['a direct post "Stripe (US)"', { ...PARSE, companyName: 'Stripe (US)' }, undefined],
+      ['a typed "Acme (Europe)"', LADDERS, 'Acme (Europe)'],
+      ['a typed "Acme - europe"', LADDERS, 'Acme - europe'],
+      ['a direct post "Stripe" (control)', { ...PARSE, companyName: 'Stripe' }, undefined],
+    ])('a refresh 1 h after the job\'s own research on %s researches again', async (_l, post, typed) => {
+      const j = jobWith(post, typed ? { clientOverride: typed } : {});
+      const first = scripted();
+      const r1 = await research(first.models, j.id, { now: NOW - 3600_000 });
+      expect(first.prompts.research).toHaveLength(1);
+      finish(r1.run, r1.out, NOW - 3600_000);
+      const { models, prompts } = scripted();
+      await research(models, j.id, { intent: 'refresh' });
+      expect(prompts.research).toHaveLength(1);
+    });
+
+    it('a refresh of a job whose client is now typed as another company reuses that company\'s fresh record', async () => {
+      record(NOW - DAY);
+      const j = jobWith(LADDERS, { clientOverride: 'Stripe' });
+      doneResearch(j.id, { client: { name: 'Acme (Europe)', how: 'search', sure: 'high' }, companyKey: 'acme europe', facts: facts('OLD') }, NOW - 3600_000);
+      const { models, prompts } = scripted();
+      const { out } = await research(models, j.id, { intent: 'refresh' });
+      expect(out).toMatchObject({ client: { name: 'Stripe', how: 'user' }, companyKey: 'stripe' });
+      expect(prompts.research).toEqual([]);
+    });
+
+    it('a refresh whose search lands on another key with a fresh record reuses that record', async () => {
+      record(NOW - DAY);
+      const { postedBy: _p, employer: _e, ...legacy } = LADDERS;
+      const j = jobWith(legacy);
+      doneResearch(j.id, { facts: facts('OLD') }, NOW - 40 * DAY + 1); // old shape, since the read
+      const { models, prompts } = scripted({ client: search({ client: 'Stripe', poster: 'Ladders' }) });
+      const { out, res } = await research(models, j.id, { intent: 'refresh' });
+      expect(prompts.client).toHaveLength(1);
+      expect(prompts.research).toEqual([]);
+      expect(out).toMatchObject({ client: { name: 'Stripe', how: 'search' }, companyKey: 'stripe' });
+      expect(out).not.toHaveProperty('facts');
+      expect(res.model).toBe('scripted'); // I4: the search reached the AI
+    });
+
+    it('a malformed, null, factless or failed run is never the record', async () => {
+      const j = jobWith(STRIPE);
+      addRun(j.id, 'research', { state: 'done', outputJson: '{not json', startedAt: new Date(NOW), finishedAt: new Date(NOW) });
+      addRun(j.id, 'research', { state: 'done', outputJson: 'null', startedAt: new Date(NOW), finishedAt: new Date(NOW) });
+      doneResearch(j.id, { client: { name: 'Stripe', how: 'post' }, companyKey: 'stripe' }, NOW); // a cache hit carries no facts
+      doneResearch(j.id, { client: { name: 'Stripe', how: 'post' }, companyKey: 'stripe', facts: 'x' }, NOW);
+      doneResearch(j.id, { client: { name: 'Stripe', how: 'post' }, companyKey: 'stripe', facts: facts('F') }, NOW, { state: 'failed' });
+      expect(companyRecord(handle, 'stripe')).toBeUndefined();
+      const good = doneResearch(j.id, { client: { name: 'Stripe', how: 'post' }, companyKey: 'stripe', facts: [] }, NOW - DAY);
+      expect(companyRecord(handle, 'stripe')?.id).toBe(good.id);
+    });
+  });
+
+  // F4: after a re-read the quick check skipped, the Company section still shows the job's older research; Refresh must redo that company.
+  describe('Refresh on a job whose re-read the quick check skipped', () => {
+    const STRIPE = { ...PARSE, companyName: 'Stripe' };
+    const skippedReread = (post: object, shown: { key: string; name: string }) => {
+      const j = jobWith(post, { at: NOW - 3 * DAY });
+      doneResearch(j.id, { client: { name: shown.name, how: 'post' }, companyKey: shown.key, facts: facts('OLD') }, NOW - 2 * DAY); // what the section shows
+      addRun(j.id, 'read', { state: 'done', outputJson: JSON.stringify(post), startedAt: new Date(NOW - DAY), finishedAt: new Date(NOW - DAY) }); // re-read
+      addRun(j.id, 'screen', { state: 'done', outputJson: JSON.stringify({ obviousMisfit: true, reason: 'Sales role.' }), startedAt: new Date(NOW - DAY), finishedAt: new Date(NOW - DAY) });
+      return j;
+    };
+
+    it('Refresh researches the shown company again and stores the facts; "Research now" still reuses the 2-day-old record', async () => {
+      const j = skippedReread(STRIPE, { name: 'Stripe', key: 'stripe' });
+      const plain = scripted();
+      await research(plain.models, j.id);
+      expect(plain.prompts.research).toEqual([]); // control: not a refresh
+      const { models, prompts } = scripted();
+      const { out } = await research(models, j.id, { intent: 'refresh' });
+      expect(prompts.research).toHaveLength(1);
+      expect(out).toMatchObject({ client: { name: 'Stripe' }, companyKey: 'stripe' });
+      expect(out.facts).toHaveLength(12);
+    });
+
+    it('control: a Refresh whose post now names another company with a fresh record reuses that record', async () => {
+      doneResearch(jobWith({ ...PARSE, companyName: 'Acme' }).id, { client: { name: 'Acme', how: 'post' }, companyKey: 'acme', facts: facts('A') }, NOW - DAY);
+      const j = skippedReread({ ...PARSE, companyName: 'Acme' }, { name: 'Stripe', key: 'stripe' });
+      const { models, prompts } = scripted();
+      const { out } = await research(models, j.id, { intent: 'refresh' });
+      expect(prompts.research).toEqual([]);
+      expect(out).toEqual({ client: { name: 'Acme', how: 'post' }, companyKey: 'acme' });
+    });
+
+    it('the shown research keyed by a long name from before the cut: a Refresh whose search lands on its bare name researches again', async () => {
+      const LONG = 'Trase Systems (an incubated portfolio company of Foo)';
+      doneResearch(jobWith(LADDERS).id, { client: { name: 'Trase Systems', how: 'search', sure: 'high' }, companyKey: 'trase systems', facts: facts('OTHER') }, NOW - DAY);
+      const j = jobWith(LADDERS, { at: NOW - 3 * DAY });
+      doneResearch(j.id, { client: { name: LONG, how: 'search', sure: 'high', why: 'w' }, companyKey: companyKey(LONG), facts: facts('OLD') }, NOW - 2 * DAY);
+      addRun(j.id, 'read', { state: 'done', outputJson: JSON.stringify(LADDERS), startedAt: new Date(NOW - DAY), finishedAt: new Date(NOW - DAY) });
+      addRun(j.id, 'screen', { state: 'done', outputJson: JSON.stringify({ obviousMisfit: true, reason: 'Sales role.' }), startedAt: new Date(NOW - DAY), finishedAt: new Date(NOW - DAY) });
+      const plain = scripted({ client: search({ client: 'Trase Systems' }) });
+      await research(plain.models, j.id);
+      expect(plain.prompts.research).toEqual([]); // control: not a refresh, the fresh record is reused
+      const { models, prompts } = scripted({ client: search({ client: 'Trase Systems' }) });
+      const { out } = await research(models, j.id, { intent: 'refresh' });
+      expect(prompts.client).toHaveLength(1);
+      expect(prompts.research).toHaveLength(1);
+      expect(out).toMatchObject({ client: { name: 'Trase Systems' }, companyKey: 'trase systems', facts: expect.any(Array) });
+    });
+  });
+
+  describe('I8: the record is the newest started research', () => {
+    const out = (v: string) => ({ client: { name: 'Stripe', how: 'post' }, companyKey: 'stripe', facts: facts(v) });
+    it('B starts, A\'s refresh starts after it and lands first, B lands later: the record is A', () => {
+      const [a, b] = [jobWith(PARSE), jobWith(PARSE)];
+      const B = doneResearch(b.id, out('B'), 0, { startedAt: new Date(NOW - 10_000), finishedAt: new Date(NOW) });
+      const A = doneResearch(a.id, out('A'), 0, { startedAt: new Date(NOW - 5_000), finishedAt: new Date(NOW - 1_000), intent: 'refresh' });
+      expect(B.id).toBeLessThan(A.id);
+      expect(companyRecord(handle, 'stripe')?.id).toBe(A.id);
+    });
+    it('start time wins over row order', () => {
+      const [a, b] = [jobWith(PARSE), jobWith(PARSE)];
+      const A = doneResearch(a.id, out('A'), 0, { startedAt: new Date(NOW - 5_000), finishedAt: new Date(NOW - 1_000) });
+      doneResearch(b.id, out('B'), 0, { startedAt: new Date(NOW - 10_000), finishedAt: new Date(NOW) });
+      expect(companyRecord(handle, 'stripe')?.id).toBe(A.id);
+    });
+  });
+
+  describe('I9: the typed name wins and skips the poster check', () => {
+    it('override "Turing" beats employer "Ladders"', async () => {
+      const { models, prompts } = scripted();
+      const { out } = await research(models, jobWith({ ...LADDERS, employer: 'Ladders' }, { clientOverride: 'Turing' }).id);
+      expect(prompts.client).toEqual([]);
+      expect(prompts.research[0]).toContain('\\"Turing\\"');
+      expect(out.client).toEqual({ name: 'Turing', how: 'user' });
+    });
+    // The employer here is valid (not a poster), so only the order makes Turing win (mutation walk: typed check moved below the employer stayed green).
+    it('override "Turing" beats a valid employer "Acme Robotics" on a direct post', async () => {
+      const { models, prompts } = scripted();
+      const { out } = await research(models, jobWith({ ...LADDERS, postedBy: [], employer: 'Acme Robotics' }, { clientOverride: 'Turing' }).id);
+      expect(prompts.client).toEqual([]);
+      expect(prompts.research[0]).toContain('\\"Turing\\"');
+      expect(prompts.research[0]).not.toContain('Acme Robotics');
+      expect(out.client).toEqual({ name: 'Turing', how: 'user' });
+    });
+    it('override "Robert Half" posted by "Robert Half" researches "Robert Half"', async () => {
+      const { models, prompts } = scripted();
+      const { out } = await research(models, jobWith({ ...LADDERS, postedBy: [{ name: 'Robert Half', kind: 'agency' }] }, { clientOverride: 'Robert Half' }).id);
+      expect(prompts.research[0]).toContain('\\"Robert Half\\"');
+      expect(out.client).toEqual({ name: 'Robert Half', how: 'user' });
+    });
+    it('a hostile typed name is researched as typed, and a second job with it reuses that record', async () => {
+      const HOSTILE = "-Zoë $x | [a] *\nnew 'O''Reilly'; --";
+      const first = scripted();
+      const a = await research(first.models, jobWith(LADDERS, { clientOverride: HOSTILE }).id);
+      finish(a.run, a.out);
+      expect(JSON.parse(first.prompts.research[0])[0].content[0].text).toContain(`"${HOSTILE}"`);
+      expect(a.out.companyKey).toBe('zoë xa new o reilly'); // single letters x and a are joined (companyKey)
+      const second = scripted();
+      await research(second.models, jobWith(LADDERS, { clientOverride: HOSTILE }).id);
+      expect(second.prompts.research).toEqual([]);
+    });
+  });
+
+  it('only a client the search found is kept from the research since the read (step 4)', async () => {
+    const j = jobWith(LADDERS);
+    doneResearch(j.id, { client: { name: 'Turing', how: 'user' }, companyKey: 'turing', facts: facts('F') }, NOW - 3600_000);
+    const { models, prompts } = scripted({ client: search({ client: 'Trase Systems' }) });
+    const { out } = await research(models, j.id);
+    expect(prompts.client).toHaveLength(1);
+    expect(out.client).toMatchObject({ name: 'Trase Systems', how: 'search' });
+  });
+
+  it('I11: a search then a refresh makes 1 client call; a re-read then research makes 2', async () => {
+    const j = jobWith(LADDERS);
+    const { models, prompts } = scripted({ client: search({ client: 'Trase Systems', poster: 'Ladders' }) });
+    const first = await research(models, j.id);
+    finish(first.run, first.out);
+    const refresh = await research(models, j.id, { intent: 'refresh' });
+    expect(prompts.client).toHaveLength(1);
+    expect(prompts.research).toHaveLength(2); // the refresh re-researched the search-found client
+    expect(refresh.out.client).toMatchObject({ name: 'Trase Systems', how: 'search' });
+    finish(refresh.run, refresh.out);
+    addRun(j.id, 'read', { state: 'done', outputJson: JSON.stringify(LADDERS) });
+    await research(models, j.id);
+    expect(prompts.client).toHaveLength(2);
+  });
+
+  describe('I5/I10: the score input', () => {
+    const SCORE = { score: 6, rationale: 'r', strengths: [], gaps: [], dealbreakersHit: [], breakdown: { skills: 6, level: 6, location: 6, pay: 6, culture: 6 } };
+    const score = async (jobId: number) => {
+      const { models, prompts } = scripted({ score: SCORE });
+      await handlers({ handle, reader: new FakeReader(), models, now: () => NOW }).score(addRun(jobId, 'score'), { signal: live(), profile: PROFILE({}) });
+      return prompts.score[0];
+    };
+    const hit = { client: { name: 'Stripe', how: 'post' }, companyKey: 'stripe' };
+    const full = (v: string) => ({ ...hit, facts: facts(v) });
+
+    it('own research: facts with vsPost', async () => {
+      const j = jobWith(PARSE);
+      doneResearch(j.id, full('OWN FACT'), NOW);
+      const p = await score(j.id);
+      expect(p).toContain('OWN FACT');
+      expect(p).toContain('vsPost');
+    });
+
+    it('a record reused from another job: its facts, no vsPost', async () => {
+      doneResearch(jobWith(PARSE).id, full('B FACT'), NOW - DAY);
+      const a = jobWith(PARSE);
+      doneResearch(a.id, hit, NOW);
+      const p = await score(a.id);
+      expect(p).toContain('B FACT');
+      expect(p).not.toContain('vsPost');
+    });
+
+    it('after job B refreshes the record, job A\'s score has B\'s facts and no vsPost', async () => {
+      const a = jobWith(PARSE);
+      doneResearch(a.id, full('A FACT'), NOW - DAY);
+      doneResearch(jobWith(PARSE).id, full('B FACT'), NOW);
+      const p = await score(a.id);
+      expect(p).toContain('B FACT');
+      expect(p).not.toContain('A FACT');
+      expect(p).not.toContain('vsPost');
+    });
+
+    it('a cache hit on the job\'s own pre-read run: no vsPost', async () => {
+      const j = addJob('https://a.com/cr/pre');
+      addRun(j.id, 'read', { state: 'done', outputJson: JSON.stringify(PARSE) });
+      doneResearch(j.id, full('PRE FACT'), NOW - DAY);
+      addRun(j.id, 'read', { state: 'done', outputJson: JSON.stringify(PARSE) }); // re-read
+      doneResearch(j.id, hit, NOW);
+      const p = await score(j.id);
+      expect(p).toContain('PRE FACT');
+      expect(p).not.toContain('vsPost');
+    });
+
+    it.each([
+      ['from another job', () => { doneResearch(jobWith(PARSE).id, full('B FACT'), NOW - DAY); const a = jobWith(PARSE); doneResearch(a.id, hit, NOW); return a.id; }],
+      ['the job\'s own pre-read run', () => {
+        const j = jobWith(PARSE, { at: NOW - 3 * DAY });
+        doneResearch(j.id, full('PRE FACT'), NOW - 2 * DAY);
+        addRun(j.id, 'read', { state: 'done', outputJson: JSON.stringify(PARSE), startedAt: new Date(NOW - DAY), finishedAt: new Date(NOW - DAY) });
+        doneResearch(j.id, hit, NOW);
+        return j.id;
+      }],
+    ])('a reused record (%s): the score input and the Company section agree it is not the job\'s own', async (_l, seed) => {
+      const id = seed();
+      const enq: Enqueuer = { enqueue: () => 0, cancelJob: () => undefined, resumeJob: () => undefined, onScoreDone: () => undefined, state: () => ({}), waiting: () => undefined };
+      const own = new JobsService(handle, enq, () => NOW).detail(id).companyResearch?.research?.own;
+      expect(own).toBe(false);
+      expect((await score(id)).includes('vsPost')).toBe(own);
+    });
+
+    it('client null: "none (employer unknown)"', async () => {
+      const j = jobWith(LADDERS);
+      doneResearch(j.id, { client: null, why: 'w' }, NOW);
+      expect(await score(j.id)).toContain('Research: none (employer unknown)');
+    });
+
+    it('skipped: "none (skipped)"', async () => {
+      const j = jobWith(PARSE);
+      addRun(j.id, 'screen', { state: 'done', outputJson: JSON.stringify({ obviousMisfit: true, reason: 'Sales role.' }) });
+      expect(await score(j.id)).toContain('Research: none (skipped)');
+    });
+
+    it('an old {facts} research scores with its facts and does not throw', async () => {
+      const j = jobWith(PARSE);
+      doneResearch(j.id, { facts: [{ key: 'size', value: 'OLD FACT', sources: [], vsPost: 'confirmed' }] }, NOW);
+      const p = await score(j.id);
+      expect(p).toContain('OLD FACT');
+      expect(p).toContain('vsPost'); // its own research since the read
+    });
+
+    it('a research run with a client but no record fails the score rather than scoring on nothing', async () => {
+      const j = jobWith(PARSE);
+      doneResearch(j.id, hit, NOW);
+      await expect(score(j.id)).rejects.toThrow(/No research record/);
+    });
+  });
+
+  it('the round prompt names the resolved client, not the poster', async () => {
+    const j = jobWith({ ...LADDERS, employer: 'Trase Systems' });
+    const r = addRound(j.id, [{ name: 'Ann' }]);
+    const { models, prompts } = scripted();
+    await handlers({ handle, reader: new FakeReader(), models, now: () => NOW }).round(addRun(j.id, 'round', { roundId: r.id }), { signal: live() });
+    expect(prompts.round[0]).toContain('at Trase Systems');
   });
 });

@@ -18,3 +18,13 @@ export function belowLine(job: Pick<JobSummary, 'status' | 'archived' | 'progres
 
 export const autoDismissNote = (score: number, below: number): string =>
   `Auto-dismissed: fit score ${score.toFixed(1)} is below your line of ${below}.`;
+/** The note when the score that follows a research refresh dismissed the job; the list reads score and line back from it (refreshDismissed). */
+export const autoDismissAfterRefreshNote = (score: number, below: number): string =>
+  `Auto-dismissed after a research refresh: fit score ${score.toFixed(1)} is below your line of ${below}.`;
+/** autoDismissAfterRefreshNote's text, anchored: any other note (a user's own, the plain auto-dismiss) is not a refresh dismissal. */
+const REFRESH_NOTE = /^Auto-dismissed after a research refresh: fit score (\d+\.\d) is below your line of (\d+)\.$/;
+/** The score and line an autoDismissAfterRefreshNote carries; null for any other note. */
+export function readRefreshNote(note: string | null): { score: number; below: number } | null {
+  const m = note?.match(REFRESH_NOTE);
+  return m ? { score: Number(m[1]), below: Number(m[2]) } : null;
+}

@@ -1,4 +1,4 @@
-import { dateTime, linkLabel, plural, shortDate } from './format';
+import { companyLabel, dateTime, jobInSentence, linkLabel, plural, shortDate } from './format';
 
 describe('format', () => {
   it('plural counts with the word', () => {
@@ -22,5 +22,12 @@ describe('format', () => {
     ['not a url', 'not a url'],
   ])('linkLabel %s', (url, want) => {
     expect(linkLabel(url)).toBe(want);
+  });
+
+  it('jobInSentence: a direct post with no posters whose search found no client keeps its label, never "the  post"', () => {
+    const j = { company: 'Client not named', companySource: 'notNamed' as const, via: [], url: 'https://acme.com/j/1' };
+    expect(jobInSentence(j)).toBe(companyLabel(j));
+    expect(jobInSentence(j)).toBe('Client not named');
+    expect(jobInSentence(j, true)).toBe('Client not named');
   });
 });

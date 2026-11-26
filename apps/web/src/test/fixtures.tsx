@@ -1,12 +1,44 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createQueryClient } from '../api/query-client';
 import { render } from '@testing-library/react';
-import type { JobSummary } from '@jh/shared';
+import { DAY, type CompanyView, type JobDetail, type JobSummary } from '@jh/shared';
 
 export const job = (id: number, o: Partial<JobSummary> = {}): JobSummary => ({
-  id, url: `https://x.test/${id}`, status: 'ingested', outcome: null, company: `Co${id}`, title: 'Engineer',
+  id, url: `https://x.test/${id}`, status: 'ingested', outcome: null, company: `Co${id}`, companySource: 'post', via: [], title: 'Engineer',
   workMode: 'Remote', location: 'Berlin', salary: '$100k', techs: ['Go'], score: 7, stale: false, unscored: false, dealbreakerHit: false,
   daysInStatus: 1, statusChangedAt: '2026-11-01', roundCount: 0, why: null, archived: false, researchSkipped: null, duplicateOf: null, followUpOn: null, followUpReason: null, ...o,
+});
+
+/** F2: a Ladders post with no client, so the API shows the poster as its company (companySource 'poster'), in each state that holds it. */
+export const posterJob = { company: 'Ladders', companySource: 'poster', via: ['Ladders', 'Dice'] } as const satisfies Partial<JobSummary>;
+export const POSTED_BY = 'posted by Ladders → Dice';
+export const posterStates: [string, Partial<JobSummary>][] = [
+  ['while the client search runs', { ...posterJob, progress: { step: 3, label: 'Looking for the client Ladders is hiring for', phase: 'finding' } }],
+  ['after the client search failed', { ...posterJob, error: { run: 'research', kind: 'unknown', message: 'boom' } }],
+  ['after the quick check skipped research', { ...posterJob, researchSkipped: { reason: 'Sales role.' } }],
+];
+
+/** A direct post's company section: research done for this job two days ago (fresh, so opening it asks for no stale refresh). */
+export const company = (o: Partial<CompanyView> = {}): CompanyView => ({
+  client: { name: 'Co1', how: 'post' }, sinceRead: true, refreshing: false,
+  research: { name: 'Co1', researchedAt: new Date(Date.now() - 2 * DAY).toISOString(), keptUntil: new Date(Date.now() + 28 * DAY).toISOString(), stale: false, forJob: null, own: true, old: false, facts: [
+    { key: 'size', value: '~1,000 employees', sources: ['https://linkedin.com/company/acme'], vsPost: 'confirmed' },
+    { key: 'employee_sentiment', value: 'Mostly positive', sources: [], vsPost: 'not_in_post' },
+    { key: 'benefits', value: 'Soft PTO cap', sources: ['https://reddit.com/r/x'], vsPost: 'conflicting' },
+  ] },
+  ...o,
+});
+
+/** The default detail's parse: a direct post (no posters). */
+export const parse: NonNullable<JobDetail['parse']> = { companyName: 'Acme', positionTitle: 'Engineer', location: 'Berlin', workMode: 'Remote', salary: null, technologies: ['Go'], description: 'Build things.', benefits: [], companyClaims: [], postedBy: [] };
+
+export const detail = (id: number, o: Partial<JobDetail> = {}): JobDetail => ({
+  ...job(id), notes: '', timeline: [{ fromStatus: null, toStatus: 'initialized', outcome: null, note: null, at: '2026-11-19T10:00:00.000Z' }],
+  noProfile: false, rounds: [], profileVersion: null, scoredAt: null, pasted: false,
+  parse,
+  companyResearch: company(),
+  scoreDetail: { score: 7, rationale: 'Strong match.', strengths: ['TS'], gaps: ['Go'], dealbreakersHit: [] },
+  ...o,
 });
 
 // The production client (MutationCache toast included); only query retry is switched off so failures show at once.

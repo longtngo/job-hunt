@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { toast } from 'sonner';
-import { copy, type JobSummary, type Outcome } from '@jh/shared';
+import { copy, type JobsData, type JobSummary, type Outcome } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { useSetStatus } from '@/api/hooks';
-import { linkLabel } from '@/lib/format';
+import { companyLabel, jobInSentence } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { MetaLine } from '@/features/shared/MetaLine';
 import { OutcomeDialog } from '@/features/shared/OutcomeDialog';
@@ -13,13 +13,54 @@ import { ScoreTile } from '@/features/shared/ScoreTile';
 import { inboxGroups } from './groups';
 import { UpNext } from './UpNext';
 
-export interface InboxProps { jobs: JobSummary[]; selectedId: number | null; onOpen: (id: number) => void; onAdd: () => void; onBoard: () => void; noProfile?: boolean }
+export interface InboxProps {
+  jobs: JobSummary[]; selectedId: number | null; onOpen: (id: number) => void; onAdd: () => void; onBoard: () => void; noProfile?: boolean;
+  refreshDismissed?: JobsData['refreshDismissed'];
+}
 
-export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile }: InboxProps) {
+const DISMISSED_KEY = 'jh.refreshDismissed';
+/** Event ids of the refresh notes the user dismissed; anything unreadable counts as none dismissed. */
+function readDismissed(): unknown[] {
+  try {
+    const v: unknown = JSON.parse(localStorage.getItem(DISMISSED_KEY) ?? '[]');
+    return Array.isArray(v) ? v : []; // a stray entry matches no event id
+  } catch {
+    return [];
+  }
+}
+
+// A job the score after a research refresh moved to Done, until dismissed (the server lists it for 14 days).
+function RefreshNotes({ items, onOpen }: { items: JobsData['refreshDismissed']; onOpen: (id: number) => void }) {
+  const [gone, setGone] = useState(readDismissed);
+  const shown = items.filter((n) => !gone.includes(n.eventId));
+  if (!shown.length) return null;
+  const dismiss = (id: number) => {
+    // Only ids still listed are kept, so the stored list never outgrows the server's 14 days.
+    const next = [...gone.filter((g) => items.some((n) => n.eventId === g)), id];
+    setGone(next);
+    try { localStorage.setItem(DISMISSED_KEY, JSON.stringify(next)); } catch { /* storage unavailable: hidden for this visit only */ }
+  };
+  return (
+    <ul className="mb-4 grid gap-1.5 max-sm:[&_button]:min-h-10">
+      {shown.map((n) => (
+        // The dismiss × keeps the first line's end at any width: text and Open wrap in their own column beside it.
+        <li key={n.eventId} className="flex items-start gap-2 rounded-md bg-mid-soft px-3 py-2 text-[13px] text-mid">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+            <span className="min-w-0 flex-1 basis-60 wrap-anywhere">{jobInSentence(n, true)} moved to Done: its research refresh lowered the fit score to {n.score.toFixed(1)} (below {n.below}).</span>
+            <Button size="sm" variant="outline" onClick={() => onOpen(n.jobId)}>Open</Button>
+          </div>
+          <Button size="sm" variant="ghost" aria-label="Dismiss" onClick={() => dismiss(n.eventId)}>×</Button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, refreshDismissed = [] }: InboxProps) {
   const setStatus = useSetStatus();
   const [passing, setPassing] = useState<JobSummary | null>(null);
   const { ready, initial, failed, working } = inboxGroups(jobs);
-  const upNext = <UpNext jobs={jobs} onOpen={onOpen} />;
+  const upNext = <><RefreshNotes items={refreshDismissed} onOpen={onOpen} /><UpNext jobs={jobs} onOpen={onOpen} /></>;
 
   if (!ready.length && !initial.length) {
     return (
@@ -40,7 +81,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile }: I
   // mutateAsync, not mutate's callbacks: a second click before the first settles would drop the first toast. Errors toast from the MutationCache.
   const applied = (j: JobSummary) =>
     setStatus.mutateAsync({ id: j.id, status: 'applied' }).then(
-      () => toast(`Moved ${j.company ?? linkLabel(j.url)} to Applied.`, { duration: 6000, action: { label: 'Undo', onClick: () => setStatus.mutate({ id: j.id, status: 'ingested' }) } }),
+      () => toast(`Moved ${jobInSentence(j)} to Applied.`, { duration: 6000, action: { label: 'Undo', onClick: () => setStatus.mutate({ id: j.id, status: 'ingested' }) } }),
       () => undefined,
     );
 
@@ -55,7 +96,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile }: I
     >
       <ScoreTile score={j.score} stale={j.stale} noProfile={!!noProfile && j.score == null} ingest={!!j.progress && !j.error && j.status === 'initialized'} error={!!j.error && j.status === 'initialized'} className="text-[21px]" />
       <div className="min-w-0 px-3.5 py-2.5">
-        <div className="truncate font-semibold">{j.company ?? linkLabel(j.url)}</div>
+        <div className="truncate font-semibold">{companyLabel(j)}</div>
         <div className="text-[13px]">{j.title}</div>
         {j.status === 'initialized' ? <Progress job={j} onFix={onOpen} /> : (
           <>

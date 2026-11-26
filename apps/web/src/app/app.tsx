@@ -14,7 +14,7 @@ import { TopBar } from '@/features/shell/TopBar';
 
 type Tab = 'inbox' | 'board' | 'profile';
 
-const matches = (j: JobSummary, q: string) => [j.company, j.title, j.url, j.location, j.workMode, j.salary, ...j.techs].some((s) => s?.toLowerCase().includes(q));
+const matches = (j: JobSummary, q: string) => [j.company, j.title, j.url, j.location, j.workMode, j.salary, ...j.techs, ...j.via].some((s) => s?.toLowerCase().includes(q));
 
 export function App() {
   const [tab, setTab] = useState<Tab>('inbox');
@@ -41,7 +41,7 @@ export function App() {
       {!live.length ? (tab !== 'profile' && <EmptyScreen onAdd={() => setAdding(true)} onProfile={toProfile} />) : (
         <>
           {(!shown.length || (tab === 'inbox' && inboxHidden)) && <NoMatchBanner filter={filter.trim()} onClear={() => setFilter('')} />}
-          <TabsContent value="inbox" className="min-h-0 overflow-auto">{!inboxHidden && <Inbox jobs={shown} selectedId={selectedId} onOpen={setSelectedId} onAdd={() => setAdding(true)} onBoard={() => setTab('board')} noProfile={data.noProfile} />}</TabsContent>
+          <TabsContent value="inbox" className="min-h-0 overflow-auto">{!inboxHidden && <Inbox jobs={shown} refreshDismissed={data.refreshDismissed} selectedId={selectedId} onOpen={setSelectedId} onAdd={() => setAdding(true)} onBoard={() => setTab('board')} noProfile={data.noProfile} />}</TabsContent>
           <TabsContent value="board" className="min-h-0 overflow-auto"><Board jobs={shown} onOpen={setSelectedId} noProfile={data.noProfile} /></TabsContent>
         </>
       )}

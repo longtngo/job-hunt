@@ -50,6 +50,16 @@ export const copy = {
   duplicateOf: (company: string, title: string) => `Looks like the same role as ${company} - ${title} (already on your board).`,
   /** The reason on the follow-up a move to Applied sets. */
   followUpDefault: 'No reply yet?',
+  /** JobSummary.company when the research done since the read found no client (the card adds "· via <poster>"). */
+  clientNotNamed: 'Client not named',
+  /** A company that is one of the post's posters (companySource 'poster'), wherever the job is named: the posters it came through. */
+  postedBy: (chain: string[]) => `posted by ${chain.join(' → ')}`,
+  /** The research step's running label: the employer it settled on, else the poster it searches behind, else neither known. */
+  researching: {
+    client: (name: string) => `Researching ${name}`,
+    finding: (poster: string) => `Looking for the client ${poster} is hiring for`,
+    company: 'Researching the company',
+  },
   staleProfile: 'This score used an older version of your profile.',
   fitNeedsProfile: 'Fit scores need a profile',
   errorMessage,

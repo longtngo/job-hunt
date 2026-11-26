@@ -57,6 +57,13 @@
       "when": 1795397597703,
       "tag": "0007_fluffy_wonder_man",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1795632099137,
+      "tag": "0008_friendly_supernaut",
+      "breakpoints": true
     }
   ]
 }

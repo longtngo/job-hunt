@@ -1,4 +1,4 @@
-import { ParseOutput, ResearchOutput, RoundOutput, ScoreCall, ScreenOutput } from '@jh/shared';
+import { ClientCall, ParseCall, ParseOutput, ResearchCall, RoundOutput, TOPICS, ScoreCall, ScreenOutput } from '@jh/shared';
 import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,7 +22,7 @@ const reply = (text: string) => ({
   warnings: [],
 });
 const modelsOf = (m: MockLanguageModelV4) =>
-  ({ parse: () => m, screen: () => m, research: () => m, score: () => m, round: () => m });
+  ({ parse: () => m, screen: () => m, client: () => m, research: () => m, score: () => m, round: () => m });
 
 describe('runTask', () => {
   it('returns the parsed output, the model id, and sends maxRetries 0 plus an abort signal', async () => {
@@ -118,7 +118,7 @@ describe('runTask', () => {
   it('uses the model of the requested task only', async () => {
     const a = new MockLanguageModelV4({ modelId: 'a', doGenerate: reply('{"a":"1"}') });
     const b = new MockLanguageModelV4({ modelId: 'b', doGenerate: reply('{"a":"2"}') });
-    const models = { parse: () => a, screen: () => a, research: () => b, score: () => a, round: () => a };
+    const models = { parse: () => a, screen: () => a, client: () => a, research: () => b, score: () => a, round: () => a };
     expect((await runTask(models, 'research', 'p', schema, live())).model).toBe('b');
     expect(a.doGenerateCalls).toHaveLength(0);
   });
@@ -129,6 +129,7 @@ describe('models', () => {
     expect(TOOLS).toEqual({
       parse: [],
       screen: [],
+      client: ['WebSearch', 'WebFetch'],
       research: ['WebSearch', 'WebFetch'],
       score: [],
       round: ['WebSearch'],
@@ -159,7 +160,7 @@ describe('models', () => {
 
   it('fakeModels emit output valid for each task schema', async () => {
     const f = fakeModels();
-    const schemas = { parse: ParseOutput, screen: ScreenOutput, research: ResearchOutput, score: ScoreCall, round: RoundOutput };
+    const schemas = { parse: ParseCall, screen: ScreenOutput, client: ClientCall, research: ResearchCall, score: ScoreCall, round: RoundOutput };
     for (const t of Object.keys(schemas) as Task[]) {
       const res = await runTask(f, t, 'p', schemas[t], live());
       expect(schemas[t].safeParse(res.output).success).toBe(true);
@@ -183,5 +184,31 @@ describe('models', () => {
     expect(misfit.output.description).toContain('Misfit: Sales role, not engineering.');
     expect((await runTask(f, 'screen', `Check.\nJob: ${JSON.stringify(misfit.output)}`, ScreenOutput, live())).output)
       .toEqual({ obviousMisfit: true, reason: 'Sales role, not engineering.' });
+  });
+
+  it('fake parse reads Via and Employer lines (poster first); no line: direct post, no employer', async () => {
+    const f = fakeModels();
+    const via = await runTask(f, 'parse', 'Extract.\n\n---\nA post\nVia: Ladders\nEmployer: Initech\nmore', ParseCall, live());
+    expect(via.output).toMatchObject({ postedBy: [{ name: 'Ladders', kind: 'aggregator' }], employer: 'Initech' });
+    const plain = await runTask(f, 'parse', 'Extract.\n\n---\nA post', ParseCall, live());
+    expect(plain.output).toMatchObject({ postedBy: [], employer: null });
+  });
+
+  it('fake client answers the "Client:" name from the parsed post (with the Via poster), else null', async () => {
+    const f = fakeModels();
+    const post = await runTask(f, 'parse', 'Extract.\n\n---\nA post\nVia: Ladders\nClient: Initech\nmore', ParseCall, live());
+    expect(post.output.description).toContain('Client: Initech');
+    const hit = await runTask(f, 'client', `Find.\nPost: ${JSON.stringify(post.output)}`, ClientCall, live());
+    expect(hit.output).toEqual({ client: 'Initech', poster: 'Ladders', direct: false, confidence: 'high', how: 'fake', evidence: [] });
+    const none = await runTask(f, 'parse', 'Extract.\n\n---\nA post\nVia: Ladders', ParseCall, live());
+    expect((await runTask(f, 'client', `Find.\nPost: ${JSON.stringify(none.output)}`, ClientCall, live())).output)
+      .toEqual({ client: null, poster: null, direct: false, confidence: 'low', how: 'fake: no client line', evidence: [] });
+  });
+
+  it('fake research gives one dated fact per topic, and the client task has its own timeout and tools', async () => {
+    const r = await runTask(fakeModels(), 'research', 'p', ResearchCall, live());
+    expect(r.output.facts.map((x) => x.key)).toEqual([...TOPICS]);
+    expect(r.output.facts.every((x) => x.asOf)).toBe(true);
+    expect(TIMEOUT_MS.client).toBe(300_000);
   });
 });

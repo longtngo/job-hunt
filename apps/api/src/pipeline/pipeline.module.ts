@@ -5,6 +5,7 @@ import { readConfig, type Config } from '../config';
 import type { DbHandle } from '../db/db';
 import { DB } from '../db/tokens';
 import { ENQUEUER } from '../jobs/enqueuer';
+import { CLOCK } from '../jobs/jobs.service';
 import { LinkedinBrowser, type LinkedinBrowserOptions } from '../reader/linkedin-browser';
 import { LinkedinLane } from '../reader/linkedin-lane';
 import { FakeReader, PlaywrightReader, type PageReader } from '../reader/page-reader';
@@ -21,6 +22,8 @@ export const linkedinBrowserFor = (cfg: Pick<Config, 'home' | 'fakeReader'>, lan
 @Module({
   providers: [
     PipelineService,
+    // The one server clock: the research handler dates its company record by it, and JobsService (which imports this module) by the same.
+    { provide: CLOCK, useValue: Date.now },
     { provide: ENQUEUER, useExisting: PipelineService },
     { provide: LinkedinLane, useFactory: () => new LinkedinLane() },
     { provide: PIPELINE_LINKEDIN_GATE, useExisting: LinkedinLane },
@@ -39,12 +42,12 @@ export const linkedinBrowserFor = (cfg: Pick<Config, 'home' | 'fakeReader'>, lan
     },
     {
       provide: PIPELINE_HANDLERS,
-      inject: [DB, PAGE_READER, AI_MODELS],
-      useFactory: (handle: DbHandle, reader: PageReader, models: Models) => handlers({ handle, reader, models }),
+      inject: [DB, PAGE_READER, AI_MODELS, CLOCK],
+      useFactory: (handle: DbHandle, reader: PageReader, models: Models, now: () => number) => handlers({ handle, reader, models, now }),
     },
     { provide: PIPELINE_CLASSIFY, useValue: classify },
   ],
-  exports: [PipelineService, ENQUEUER, LinkedinLane, LinkedinBrowser, PAGE_READER],
+  exports: [PipelineService, ENQUEUER, CLOCK, LinkedinLane, LinkedinBrowser, PAGE_READER],
 })
 export class PipelineModule implements OnApplicationBootstrap, OnModuleDestroy {
   constructor(

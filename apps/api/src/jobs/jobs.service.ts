@@ -1,10 +1,10 @@
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException, type OnModuleInit } from '@nestjs/common';
 import {
-  addDays, autoDismissNote, localDay, belowLine, copy, errorMessage, isSystemStatus, urlKey,
-  type CreateJobsResult, type ErrorKind, type JobDetail, type JobSummary, type JobsData, type Outcome, type ParseOutput,
+  addDays, autoDismissAfterRefreshNote, bareName, leadingUrl, autoDismissNote, companyKey, isOldResearch, DAY, localDay, readRefreshNote, rejectName, researchExpiresAt, belowLine, copy, errorMessage, isSystemStatus, urlKey,
+  type Client, type CompanyView, type CreateJobsResult, type ErrorKind, type JobDetail, type JobRef, type JobSummary, type JobsData, type Outcome, type ParseOutput,
   type PipelineKind, type ResearchOutput, type RunKind, type RunRow as RunDto, type ScoreOutput, type ScreenOutput, type Status,
 } from '@jh/shared';
-import { and, asc, desc, eq } from 'drizzle-orm';
+import { and, asc, desc, eq, sql } from 'drizzle-orm';
 import { readFile } from 'node:fs/promises';
 import { extractText } from 'unpdf';
 import type { DbHandle } from '../db/db';
@@ -19,16 +19,113 @@ export const CLOCK = Symbol('CLOCK');
 export type RunRow = typeof runs.$inferSelect;
 type JobRow = typeof jobs.$inferSelect;
 
-const DAY = 86_400_000;
 /** How long after "I applied" its Undo is still taken. */
 const UNDO_WINDOW = 60_000;
 /** Round outcomes that close a round; a null or Pending round is still upcoming. */
 const SETTLED = ['Passed', 'Failed'];
-const STEP = { read: [1, 'Reading the post'], screen: [2, 'Quick check'], research: [3, 'Researching company'], score: [4, 'Scoring fit'] } as const;
+const STEP = { read: [1, 'Reading the post'], screen: [2, 'Quick check'], research: [3, copy.researching.company], score: [4, 'Scoring fit'] } as const;
 const isPipelineKind = (k: string): k is PipelineKind => Object.keys(STEP).includes(k);
-const out = <T>(r?: RunRow): T | null => (r?.outputJson ? (JSON.parse(r.outputJson) as T) : null);
+/** A run's stored output; null when it has none or it is not JSON (a malformed row never breaks a reader). */
+export const out = <T>(r?: RunRow): T | null => {
+  try {
+    return r?.outputJson ? (JSON.parse(r.outputJson) as T) : null;
+  } catch {
+    return null;
+  }
+};
 /** The newest done run of a kind in `rs` (oldest first), the one every consumer reads its output from. */
 export const newestDone = (rs: RunRow[], kind: RunKind): RunRow | undefined => rs.filter((r) => r.kind === kind && r.state === 'done').at(-1);
+/** The newest run of a kind in `rs` (oldest first), in any state. */
+const newestRun = (rs: RunRow[], kind: RunKind): RunRow | undefined => rs.filter((r) => r.kind === kind).at(-1);
+/** The newest done run of `kind` (with `anyState`, the newest in any state) when it ran after the newest done read (by id); undefined
+ * with no read. */
+export const sinceRead = (rs: RunRow[], kind: RunKind, anyState = false): RunRow | undefined => {
+  const read = newestDone(rs, 'read');
+  const r = anyState ? newestRun(rs, kind) : newestDone(rs, kind);
+  return read && r && r.id > read.id ? r : undefined;
+};
+/** A live search gave evidence as "<url> (what the page shows)" and search snippets: an entry is kept only when an http(s) URL leads it,
+ * and only that URL, once. */
+export const bareUrls = (evidence: string[]): string[] => [...new Set(evidence.flatMap((e) => leadingUrl(e) ?? []))];
+const WHY_MAX = 300;
+/** A live search's how ran to 1,869 characters; what is stored as why is cut to WHY_MAX, the last one an ellipsis. */
+export const clip = (s: string): string => {
+  const cs = [...s]; // by code point, so a cut never splits a surrogate pair
+  return cs.length <= WHY_MAX ? s : `${cs.slice(0, WHY_MAX - 1).join('')}…`;
+};
+/** The employer to research, the first that holds: the name the user typed; the post's employer unless it is a placeholder or the
+ * poster; a direct post's company; the client this job's research since the read found by search, cut as a new answer is (research
+ * stored before the cut kept "Trase Systems (an incubated portfolio company of …)" and a 1,900-character why). Null: run the client search. */
+export function pickClient(job: { clientOverride: string | null }, post: ParseOutput, sinceReadResearch: ResearchOutput | null): Client | null {
+  if (job.clientOverride) return { name: job.clientOverride, how: 'user' };
+  const employer = post.employer && bareName(post.employer); // the parse may describe it too
+  if (employer && !rejectName(employer, (post.postedBy ?? []).map((p) => p.name), false)) return { name: employer, how: 'post' };
+  if (post.postedBy?.length === 0) return { name: post.companyName, how: 'post' };
+  const kept = sinceReadResearch?.client;
+  if (kept?.how !== 'search') return null;
+  return { ...kept, name: bareName(kept.name), ...(kept.why !== undefined && { why: clip(kept.why) }), ...(kept.evidence && { evidence: bareUrls(kept.evidence) }) };
+}
+/** The company record for key `k`: the done research run, on any job, whose output has that key and a facts array, newest started first
+ * (a refresh that started later wins over an older run that lands after it, I8). A malformed or null output never matches.
+ * ponytail: scans every done research row's JSON (no index); one user's tracker holds hundreds. Upgrade path: an expression index on
+ * the CASE companyKey term, or a stored company_key column. */
+export const companyRecord = (handle: DbHandle, k: string): RunRow | undefined =>
+  handle.db.select().from(runs)
+    .where(and(
+      eq(runs.kind, 'research'), eq(runs.state, 'done'),
+      sql`CASE WHEN json_valid(${runs.outputJson}) THEN json_extract(${runs.outputJson}, '$.companyKey') END = ${k}`,
+      sql`(CASE WHEN json_valid(${runs.outputJson}) THEN json_type(${runs.outputJson}, '$.facts') END) = 'array'`,
+    ))
+    .orderBy(desc(runs.startedAt), desc(runs.id))
+    .limit(1)
+    .get();
+/** The run whose research the job shows (design §2): the company record for the key of the job's newest done research, or that run
+ * itself when its output is the old shape ({facts}). None when that output found no client, is null or is malformed. `rs`: the job's runs. */
+export const shownResearch = (handle: DbHandle, rs: RunRow[]): RunRow | undefined => {
+  const r = newestDone(rs, 'research');
+  const o = out<ResearchOutput>(r);
+  if (isOldResearch(o)) return r;
+  return o?.client && o.companyKey ? companyRecord(handle, o.companyKey) : undefined;
+};
+/** Research run `r` (shown for job `jobId`, whose runs are `rs`) is that job's own, done since its newest read: the score gives its facts
+ * vsPost (I5, I10) and the Company section shows it as the job's own. */
+export const isOwnResearch = (r: RunRow, jobId: number, rs: RunRow[]): boolean => {
+  const read = newestDone(rs, 'read');
+  return r.jobId === jobId && !!read && r.id > read.id;
+};
+/** A failed run's user-facing text: line 1 of its stored error is already that text (Ruling R4), else its error kind's message. */
+const runMessage = (r: RunRow): string => r.error?.split('\n')[0] || errorMessage(r.errorKind as ErrorKind);
+/** I12: the newest research run is a failed refresh and the research done since the newest read still stands (it has a client, so a
+ * record, or is old-shape research). Such a failure never blocks the score and shows only as the Company section's note. */
+export const refreshCovered = (rs: RunRow[]): boolean => {
+  const last = newestRun(rs, 'research');
+  if (last?.state !== 'failed' || last.intent !== 'refresh') return false;
+  const o = out<ResearchOutput>(sinceRead(rs, 'research'));
+  return !!o?.client || isOldResearch(o);
+};
+/** JobSummary.company (design §2) and its source: the client of the research done since the read; "Client not named" when that research
+ * found none; else the post's employer unless it is a placeholder or the poster (pickClient with nothing typed or kept); else the post's
+ * company. Whatever its source, a company whose companyKey is a poster's is 'poster' ("Ladders Inc" posted by Ladders, found or typed). */
+const companyOf = (parse: ParseOutput, rs: RunRow[]): { name: string; source: NonNullable<JobSummary['companySource']> } => {
+  const o = out<ResearchOutput>(sinceRead(rs, 'research'));
+  if (o?.client === null) return { name: copy.clientNotNamed, source: 'notNamed' };
+  const name = o?.client?.name ?? pickClient({ clientOverride: null }, parse, null)?.name;
+  const shown = name ?? parse.companyName;
+  const k = companyKey(shown);
+  if (k && (parse.postedBy ?? []).some((p) => companyKey(p.name) === k)) return { name: shown, source: 'poster' };
+  return { name: shown, source: o?.client ? 'client' : 'post' };
+};
+/** The parse with each poster cut to its bare name ("Ladders (theladders.com)" is Ladders), as the view shows and labels it. */
+const barePosters = (p: ParseOutput | null): ParseOutput | null => p?.postedBy ? { ...p, postedBy: p.postedBy.map((x) => ({ ...x, name: bareName(x.name) })) } : p;
+/** The research step's label (design §2 UI) and phase: the employer pickClient settles on, else the poster the client search looks behind. */
+const researchLabel = (j: JobRow, parse: ParseOutput | null, rs: RunRow[]): { label: string; phase: 'finding' | 'researching' } => {
+  const c = parse && pickClient(j, parse, out<ResearchOutput>(sinceRead(rs, 'research')));
+  const poster = parse?.postedBy?.[0]?.name;
+  if (!c && poster) return { label: copy.researching.finding(poster), phase: 'finding' };
+  return { label: c ? copy.researching.client(c.name) : copy.researching.company, phase: 'researching' };
+};
+/** How long the Inbox lists a job the score after a research refresh dismissed. */
+const REFRESH_DISMISS_DAYS = 14;
 /** A live research run asked for since the newest finished read ("Research now", or a re-run while the read or check ran). */
 export const researchSinceRead = (rs: RunRow[]): boolean => {
   const read = newestDone(rs, 'read');
@@ -78,11 +175,17 @@ export class JobsService implements OnModuleInit {
     const j = this.job(jobId);
     // progress: undefined: a later read or research supersedes a running score (SUPERSEDES), so a score that completes is the newest step.
     const job = { status: j.status as Status, archived: j.archivedAt !== null, progress: undefined, score };
-    if (belowLine(job, { enabled: p.autoDismissOn, below: p.autoDismissBelow })) this.dismiss(jobId, score, p.autoDismissBelow);
+    if (!belowLine(job, { enabled: p.autoDismissOn, below: p.autoDismissBelow })) return;
+    // The first score after a refresh (the research since the read is one) says so, and the Inbox lists it (I17). The hook runs after
+    // this score run is done, so it is the only done score after the refresh; a later rescore (a profile edit) gets the plain note.
+    const rs = this.pipelineRuns(jobId);
+    const r = sinceRead(rs, 'research');
+    const refresh = r?.intent === 'refresh' && rs.filter((x) => x.kind === 'score' && x.state === 'done' && x.id > r.id).length <= 1;
+    this.dismiss(jobId, score, p.autoDismissBelow, refresh ? autoDismissAfterRefreshNote : autoDismissNote);
   }
 
-  private dismiss(jobId: number, score: number, below: number): void {
-    this.setStatus(jobId, 'done', 'system', { outcome: 'Abandoned', note: autoDismissNote(score, below) });
+  private dismiss(jobId: number, score: number, below: number, note = autoDismissNote): void {
+    this.setStatus(jobId, 'done', 'system', { outcome: 'Abandoned', note: note(score, below) });
   }
 
   /** Dismisses every job `belowLine` picks from its list summary, all or nothing. `below` is the line the user saw. */
@@ -265,8 +368,17 @@ export class JobsService implements OnModuleInit {
   private duplicateOf(j: JobRow, pipeline: RunRow[]): JobSummary['duplicateOf'] {
     if (j.duplicateOf === null || !stoppedAtRead(pipeline)) return null;
     const o = this.db.select().from(jobs).where(eq(jobs.id, j.duplicateOf)).get();
-    const post = o && onBoard(o) ? out<ParseOutput>(newestDone(this.pipelineRuns(o.id), 'read')) : null;
-    return o && post ? { id: o.id, company: post.companyName, title: post.positionTitle } : null;
+    return o && onBoard(o) ? this.jobRef(o) : null;
+  }
+
+  /** Another job as the user knows it: its resolved company, that company's source and the posters, as the job's own summary has them (the
+   * web names it in a sentence from these), and its title; null while it has no readable read. */
+  private jobRef(o: JobRow): JobRef | null {
+    const rs = this.pipelineRuns(o.id);
+    const post = barePosters(out<ParseOutput>(newestDone(rs, 'read')));
+    if (!post) return null;
+    const c = companyOf(post, rs);
+    return { id: o.id, company: c.name, companySource: c.source, via: (post.postedBy ?? []).map((p) => p.name), url: o.url, title: post.positionTitle };
   }
 
   private pipelineRuns(jobId: number): RunRow[] {
@@ -292,13 +404,39 @@ export class JobsService implements OnModuleInit {
     });
   }
 
-  /** `fromLink` (a read only) drops pasted text first, so the read goes back to the URL. */
-  run(jobId: number, kind: RunKind, fromLink = false): void {
-    this.job(jobId);
+  /** `fromLink` (a read only) drops pasted text first, so the read goes back to the URL. Research only (design §4 "Runs and intent"):
+   * `stale` runs as a refresh only when the stale guard passes, else nothing is written; a request with neither intent nor client takes
+   * the refresh of a research that failed since the newest read (Retry); `client` is stored with its plain run in one transaction. */
+  run(jobId: number, kind: RunKind, fromLink = false, opts: { intent?: 'refresh' | 'stale'; client?: string } = {}): void {
+    const j = this.job(jobId);
+    const rs = this.pipelineRuns(jobId);
+    const research = kind === 'research'; // an intent and a typed client belong to a research run only
+    const client = research ? opts.client : undefined;
+    if (research && opts.intent === 'stale' && !this.staleGuard(j, rs)) return;
+    // Only one intent is ever stored: a stale request that passed the guard is a refresh like any other (I13).
+    let intent = research && opts.intent ? ('refresh' as const) : undefined;
+    const last = sinceRead(rs, 'research', true);
+    if (research && !opts.intent && client === undefined && last?.state === 'failed' && last.intent === 'refresh') intent = 'refresh';
+    if (client !== undefined && rejectName(client, [], true)) throw new BadRequestException("Type the company's name.");
+    // The company the research done since the read already settled on: the name is kept and nothing runs (I16).
+    const settled = last?.state === 'done' ? out<ResearchOutput>(last)?.client : undefined;
+    const same = client !== undefined && !!settled && companyKey(settled.name) === companyKey(client);
     this.db.transaction(() => {
       if (kind === 'read' && fromLink) this.db.update(jobs).set({ sourceText: null }).where(eq(jobs.id, jobId)).run();
-      this.enqueuer.enqueue(jobId, kind);
+      if (client !== undefined) this.db.update(jobs).set({ clientOverride: client }).where(eq(jobs.id, jobId)).run();
+      if (!same) this.enqueuer.enqueue(jobId, kind, undefined, intent);
     });
+  }
+
+  /** I13: an automatic refresh runs only on an open job with nothing but a score or round live, whose newest research run is done since
+   * the newest read, and whose shown research has expired by the server clock (researchExpiresAt; the view's `stale` is the same test). */
+  private staleGuard(j: JobRow, rs: RunRow[]): boolean {
+    if (!onBoard(j)) return false;
+    // A live research is the newest research run, so the second check refuses it.
+    if (rs.some((r) => (r.kind === 'read' || r.kind === 'screen') && (r.state === 'queued' || r.state === 'running'))) return false;
+    if (sinceRead(rs, 'research', true)?.state !== 'done') return false;
+    const shown = shownResearch(this.handle, rs);
+    return !!shown?.finishedAt && this.expiry(shown.finishedAt).stale;
   }
 
   runs(jobId: number, kind: RunKind): RunDto[] {
@@ -313,21 +451,33 @@ export class JobsService implements OnModuleInit {
     const noProfile = profileIsEmpty(p);
     const all = this.db.select().from(jobs).orderBy(desc(jobs.id)).all();
     const { aiPaused } = this.enqueuer.state();
-    return { jobs: all.map((j) => this.view(j, p.version, noProfile).summary), ...(aiPaused && { aiPaused }), noProfile };
+    const summaries = all.map((j) => this.view(j, p.version, noProfile).summary);
+    const byId = new Map(summaries.map((s) => [s.id, s]));
+    const since = new Date(this.now() - REFRESH_DISMISS_DAYS * DAY);
+    // Listed only while the event is the job's newest: moving it out of Done, or a second dismissal, retires the older note.
+    // ponytail: reads every status event to find each job's newest; fine for one user. Upgrade path: max(id) grouped by job.
+    const events = this.db.select().from(statusEvents).orderBy(asc(statusEvents.id)).all();
+    const newest = new Map(events.map((e) => [e.jobId, e.id]));
+    const refreshDismissed = events.filter((e) => e.at >= since && newest.get(e.jobId) === e.id)
+      .flatMap((e) => {
+        const m = readRefreshNote(e.note);
+        const s = byId.get(e.jobId);
+        return m && s ? [{ eventId: e.id, jobId: e.jobId, company: s.company, companySource: s.companySource, via: s.via, url: s.url, ...m }] : [];
+      });
+    return { jobs: summaries, ...(aiPaused && { aiPaused }), noProfile, refreshDismissed };
   }
 
   detail(id: number): JobDetail {
     const j = this.job(id);
     const p = this.profileRow();
     const noProfile = profileIsEmpty(p);
-    const { summary, runList, parse, score, scoreRun } = this.view(j, p.version, noProfile);
+    const { summary, pipeline, parse, score, scoreRun } = this.view(j, p.version, noProfile);
     const roundRows = this.db.select().from(rounds).where(eq(rounds.jobId, id)).orderBy(asc(rounds.n)).all();
     const events = this.db.select().from(statusEvents).where(eq(statusEvents.jobId, id)).orderBy(asc(statusEvents.id)).all();
     return {
       ...summary,
       parse,
-      // Research from an earlier read still shows after a re-read the quick check skipped (the note says so); the score did not use it.
-      research: out<ResearchOutput>(newestDone(runList, 'research')),
+      companyResearch: this.companySection(j, pipeline, summary.company),
       scoreDetail: score,
       rounds: roundRows.map(toRound),
       timeline: events.map((e) => ({
@@ -342,16 +492,56 @@ export class JobsService implements OnModuleInit {
     };
   }
 
+  /** The Company section (design §4 View and DTO). Null while no research is done, or its output is malformed (counts as none). */
+  private companySection(j: JobRow, pipeline: RunRow[], company: string | null): CompanyView | null {
+    const r = newestDone(pipeline, 'research');
+    const o = out<ResearchOutput>(r);
+    if (!r || !o) return null;
+    const s = shownResearch(this.handle, pipeline);
+    const so = out<ResearchOutput>(s);
+    const last = newestRun(pipeline, 'research')!; // r is a research run
+    const read = newestDone(pipeline, 'read');
+    return {
+      client: o.client ?? null,
+      sinceRead: !!read && r.id > read.id,
+      ...(o.why !== undefined && { why: o.why }),
+      ...(o.client === null && r.finishedAt && { searchedAt: r.finishedAt.toISOString() }),
+      research: s?.finishedAt && so?.facts ? {
+        // An old-shape output names no client: it is the job's own research of the company its view shows.
+        name: so.client?.name ?? company ?? new URL(j.url).hostname,
+        researchedAt: s.finishedAt.toISOString(),
+        ...this.expiry(s.finishedAt),
+        // ponytail: a record whose job has no readable read shows as no other job; research needs a read, so only a corrupted row does this.
+        forJob: s.jobId === j.id ? null : this.jobRef(this.job(s.jobId)),
+        own: isOwnResearch(s, j.id, pipeline),
+        old: isOldResearch(so),
+        facts: so.facts,
+      } : null,
+      refreshing: pipeline.some((x) => x.kind === 'research' && x.intent === 'refresh' && (x.state === 'queued' || x.state === 'running')),
+      ...(refreshCovered(pipeline) && {
+        refreshError: { message: runMessage(last), at: (last.finishedAt ?? last.createdAt).toISOString() },
+      }),
+    };
+  }
+
+  /** Research that finished at `finished` is kept until it expires, and is stale from that instant on (the stale guard's own test). */
+  private expiry(finished: Date): { keptUntil: string; stale: boolean } {
+    const t = researchExpiresAt(finished.getTime());
+    return { keptUntil: new Date(t).toISOString(), stale: this.now() >= t };
+  }
+
   private view(j: JobRow, profileVersion: number, noProfile: boolean) {
     const runList = this.db.select().from(runs).where(eq(runs.jobId, j.id)).orderBy(asc(runs.id)).all();
     const pipeline = runList.filter((r) => isPipelineKind(r.kind));
-    const parse = out<ParseOutput>(newestDone(pipeline, 'read'));
+    const parse = barePosters(out<ParseOutput>(newestDone(pipeline, 'read')));
     const scoreRun = newestRealScore(pipeline);
     const score = out<ScoreOutput>(scoreRun);
     const active = pipeline.filter((r) => r.state === 'queued' || r.state === 'running').at(-1);
     const skip = researchSkip(pipeline);
-    // A failure counts only while it is the newest run of its kind (a later run of that kind replaces it), and never for a skipped research.
-    const failures = pipeline.filter((r) => r.state === 'failed' && r === pipeline.filter((x) => x.kind === r.kind).at(-1) && !(skip && r.kind === 'research'));
+    const covered = refreshCovered(pipeline);
+    // A failure counts only while it is the newest run of its kind (a later run of that kind replaces it), and never for a skipped research
+    // or a covered refresh failure (I12: the Company section's note shows that one).
+    const failures = pipeline.filter((r) => r.state === 'failed' && r === pipeline.filter((x) => x.kind === r.kind).at(-1) && !((skip || covered) && r.kind === 'research'));
     // A `blocked` run only says an earlier step failed; show that root failure so Retry re-runs it, not the blocked step again.
     const failed = failures.filter((r) => r.errorKind !== 'blocked').at(-1) ?? failures.at(-1);
     const roundRows = this.db.select().from(rounds).where(eq(rounds.jobId, j.id)).orderBy(asc(rounds.n)).all();
@@ -359,9 +549,10 @@ export class JobsService implements OnModuleInit {
     const next = roundRows
       .filter((r) => !SETTLED.includes(r.outcome ?? '') && r.scheduledAt && r.scheduledAt.getTime() >= t)
       .sort((a, b) => a.scheduledAt!.getTime() - b.scheduledAt!.getTime())[0];
+    const company = parse && companyOf(parse, pipeline);
     const summary: JobSummary = {
       id: j.id, url: j.url, status: j.status as Status, outcome: j.outcome as Outcome | null,
-      company: parse?.companyName ?? null, title: parse?.positionTitle ?? null, workMode: parse?.workMode ?? null,
+      company: company?.name ?? null, companySource: company?.source ?? null, via: (parse?.postedBy ?? []).map((x) => x.name), title: parse?.positionTitle ?? null, workMode: parse?.workMode ?? null,
       location: parse ? (parse.location ?? copy.notListed) : null, salary: parse ? (parse.salary ?? copy.notListed) : null,
       techs: parse?.technologies ?? [], score: score?.score ?? null,
       // Stale only for a real score under a non-empty profile; no recorded version: not stale (same rules as ProfileService's counts).
@@ -377,18 +568,18 @@ export class JobsService implements OnModuleInit {
     if (next) summary.nextRound = { n: next.n, kind: next.kind, scheduledAt: next.scheduledAt?.toISOString() ?? null };
     if (active) {
       const kind = active.kind as PipelineKind;
-      const [step, label] = STEP[kind];
+      const [step, plain] = STEP[kind];
+      const shown = kind === 'research' ? researchLabel(j, parse, pipeline) : { label: plain };
       // Only a running run is on its step; a queued one says what holds it (a pause) or that it waits its turn.
       const waiting = this.enqueuer.waiting(active) ?? (active.state === 'queued' ? copy.waiting.queued[kind] : undefined);
-      summary.progress = { step, label, ...(waiting && { waiting }) };
+      summary.progress = { step, ...shown, ...(waiting && { waiting }) };
     }
     if (failed && (!active || active.id < failed.id)) {
       const kind = failed.errorKind as ErrorKind;
-      // Line 1 of the stored error is already the user-facing text (Ruling R4).
       // Blocked on a step that never ran (no root failure above): Retry runs that step, since re-queuing this one would block again.
       const missing = kind === 'blocked' ? PREREQ[failed.kind as RunKind].find((k) => !newestDone(pipeline, k)) : undefined;
-      summary.error = { run: (missing ?? failed.kind) as PipelineKind, kind, message: failed.error?.split('\n')[0] || errorMessage(kind) };
+      summary.error = { run: (missing ?? failed.kind) as PipelineKind, kind, message: runMessage(failed) };
     }
-    return { summary, runList, parse, score, scoreRun, skip };
+    return { summary, pipeline, parse, score, scoreRun, skip };
   }
 }

@@ -4,7 +4,7 @@ import type { z } from 'zod';
 import type { Models, Task } from './models';
 
 /** Per-task bound: tool-using runs (web research, interview rounds) get 10 minutes. */
-export const TIMEOUT_MS: Record<Task, number> = { parse: 300_000, screen: 300_000, research: 600_000, score: 300_000, round: 600_000 };
+export const TIMEOUT_MS: Record<Task, number> = { parse: 300_000, screen: 300_000, client: 300_000, research: 600_000, score: 300_000, round: 600_000 };
 
 /** runTask's own per-task bound fired (not the run's signal): classify recognises it by class, never by message or name. */
 export class AiTimeout extends Error {

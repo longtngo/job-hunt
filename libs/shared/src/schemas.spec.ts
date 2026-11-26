@@ -1,6 +1,15 @@
-import { Outcome, ParseOutput, RunKind, ScoreCall, ScreenOutput, ScoreOutput, SYSTEM_STATUSES, Status, ViewInput } from './schemas';
+import { asSchema } from 'ai';
+import type { CompanyView, JobDetail } from './schemas';
+import { DAY } from './dates';
+import { isOldResearch, Outcome, RESEARCH_TTL_DAYS, researchExpiresAt, ParseCall, ParseOutput, ResearchCall, ResearchOutput, TOPICS, TOPIC_GROUPS, RunKind, ScoreCall, ScreenOutput, ScoreOutput, SYSTEM_STATUSES, Status, ViewInput } from './schemas';
+
+const JOB1 = {"companyName":"Ladders (posting for a client company)","positionTitle":"Forward Deployed Engineer","location":"United States","workMode":"Remote","salary":"$180K/yr - $240K/yr","technologies":["AI/ML","LLM-based methods","APIs","Distributed systems","Backend","Frontend","Infrastructure"],"description":"A Forward Deployed Engineer role at the intersection of software engineering, customer delivery, and applied AI, for a client in the Enterprise Technology space. Responsibilities include engaging directly with customers to identify workflows and pain points, developing core platform features and customer-specific integrations, building and deploying AI-enabled applications and workflow automation, translating customer needs into technical requirements, overseeing delivery from prototype to production, integrating with customer systems and data sources, collaborating with cross-functional teams, and debugging deployed environments. Requires 8+ years of software engineering experience, proficiency in applying AI/ML techniques (especially LLM-based methods), scalable system design experience, strong backend/distributed systems/API background, full-stack comfort, ability to navigate ambiguous customer environments, and strong communication and debugging skills.","benefits":["Career advancement opportunities with strong performance","100% employer-paid comprehensive health care for employees and families","14 weeks of paid maternity and paternity leave at normal pay","Unlimited PTO with management approval","Professional development and continued learning opportunities","Optional 401K, FSA, and equity incentives available","Mental health benefits through Tara Mind"],"companyClaims":["Equal opportunity employer","Encourages applicants even if they don't meet every qualification"]};
 
 describe('schemas', () => {
+  it('research expires RESEARCH_TTL_DAYS after it finished', () => {
+    expect(DAY).toBe(86_400_000);
+    expect(researchExpiresAt(1_000)).toBe(1_000 + RESEARCH_TTL_DAYS * 86_400_000);
+  });
   it('Outcome values are capitalised', () => {
     expect(Outcome.options).toEqual(['Accepted', 'Rejected', 'Abandoned']);
   });
@@ -54,5 +63,40 @@ describe('schemas', () => {
       { type: 'move', x: 1, y: 1 },
     ];
     for (const e of bad) expect(ViewInput.safeParse(e).success, JSON.stringify(e)).toBe(false);
+  });
+  it('ParseCall requires postedBy and employer (in the JSON schema too); the stored ParseOutput does not', async () => {
+    const old = { companyName: 'A', positionTitle: 'B', location: null, workMode: null, salary: null, technologies: [], description: '', benefits: [], companyClaims: [] };
+    const call = { ...old, isJobPosting: true };
+    expect(ParseCall.safeParse(call).success).toBe(false);
+    expect(ParseCall.safeParse({ ...call, postedBy: [] }).success).toBe(false);
+    expect(ParseCall.safeParse({ ...call, employer: null }).success).toBe(false);
+    expect(ParseCall.safeParse({ ...call, postedBy: [], employer: null }).success).toBe(true);
+    expect(ParseOutput.safeParse(old).success).toBe(true);
+    const json = (await asSchema(ParseCall).jsonSchema) as { required: string[] };
+    expect(json.required).toEqual(expect.arrayContaining(['postedBy', 'employer']));
+  });
+  it("ParseOutput accepts job 1's stored parse", () => {
+    expect(ParseOutput.safeParse(JOB1).success).toBe(true);
+  });
+  it('ResearchOutput is lenient: old shape, no client, a client, and the full new shape; isOldResearch is true only for the old one', () => {
+    const old = { facts: [{ key: 'size', value: 'x', sources: [], vsPost: 'not_in_post' }] };
+    const none = { client: null, why: 'w' };
+    const named = { client: { name: 'T', how: 'search' }, companyKey: 't' };
+    const full = { client: { name: 'T', how: 'search', sure: 'high', why: 'w', evidence: ['u'] }, companyKey: 't', facts: [{ key: 'funding', value: null, sources: [], asOf: '2026-01', vsPost: 'confirmed' }] };
+    for (const o of [old, none, named, full]) expect(ResearchOutput.safeParse(o).success, JSON.stringify(o)).toBe(true);
+    expect(isOldResearch(old)).toBe(true);
+    for (const o of [none, named, full, null, undefined, 'x', { facts: 'no' }, {}]) expect(isOldResearch(o), JSON.stringify(o)).toBe(false);
+    expect(ResearchOutput.safeParse({ facts: [{ ...old.facts[0], key: 'salary' }] }).success).toBe(false);
+  });
+  it('ResearchCall wants every fact dated; the 12 topics are each in exactly one group', () => {
+    const f = { key: 'news', value: null, sources: [], vsPost: 'not_in_post' };
+    expect(ResearchCall.safeParse({ facts: [f] }).success).toBe(false);
+    expect(ResearchCall.safeParse({ facts: [{ ...f, asOf: null }] }).success).toBe(true);
+    expect(TOPICS).toHaveLength(12);
+    expect(TOPIC_GROUPS.flatMap((g) => g.topics).sort()).toEqual([...TOPICS].sort());
+  });
+  it('JobDetail carries companyResearch (a CompanyView or null)', () => {
+    expectTypeOf<JobDetail['companyResearch']>().toEqualTypeOf<CompanyView | null>();
+    expectTypeOf<JobDetail['company']>().toEqualTypeOf<string | null>();
   });
 });

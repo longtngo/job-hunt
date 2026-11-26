@@ -11,7 +11,7 @@ import { JobsService } from './jobs.service';
 export interface Fixture {
   home: string;
   handle: DbHandle;
-  calls: { jobId: number; kind: RunKind; roundId?: number }[];
+  calls: { jobId: number; kind: RunKind; roundId?: number; intent?: 'refresh' }[];
   /** Job ids the enqueuer was told to cancel (archive). */
   cancelled: number[];
   /** Job ids the enqueuer was told to resume (restore). */
@@ -32,7 +32,7 @@ export async function makeFixture(): Promise<Fixture> {
   const resumed: number[] = [];
   const hooks: ((jobId: number, score: number | null) => void)[] = [];
   const enq: Enqueuer = {
-    enqueue: (jobId, kind, roundId) => calls.push({ jobId, kind, roundId }),
+    enqueue: (jobId, kind, roundId, intent) => calls.push({ jobId, kind, roundId, ...(intent && { intent }) }),
     cancelJob: (jobId) => void cancelled.push(jobId),
     resumeJob: (jobId) => void resumed.push(jobId),
     onScoreDone: (fn) => void hooks.push(fn),
@@ -54,14 +54,16 @@ export async function makeFixture(): Promise<Fixture> {
 
 export function seedRun(
   f: Fixture,
-  v: { jobId: number; kind: RunKind; state: string; output?: unknown; errorKind?: string; error?: string; profileVersion?: number; finishedAt?: number },
+  v: { jobId: number; kind: RunKind; state: string; output?: unknown; errorKind?: string; error?: string; profileVersion?: number; startedAt?: number; finishedAt?: number; intent?: 'refresh' },
 ) {
+  // A done row started and finished (at the fixture clock unless given): the company record is ordered and dated by these.
+  const at = (t: number | undefined) => (t === undefined ? (v.state === 'done' ? new Date(f.clock.t) : null) : new Date(t));
   f.handle.db
     .insert(runs)
     .values({
       jobId: v.jobId, kind: v.kind, state: v.state, outputJson: v.output === undefined ? null : JSON.stringify(v.output),
       errorKind: v.errorKind ?? null, error: v.error ?? null, profileVersion: v.profileVersion ?? null, createdAt: new Date(f.clock.t),
-      finishedAt: v.finishedAt === undefined ? null : new Date(v.finishedAt),
+      startedAt: at(v.startedAt), finishedAt: at(v.finishedAt), intent: v.intent ?? null,
     })
     .run();
 }

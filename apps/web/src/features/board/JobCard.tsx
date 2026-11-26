@@ -1,5 +1,5 @@
 import type { JobSummary } from '@jh/shared';
-import { linkLabel } from '@/lib/format';
+import { companyLabel } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { MetaLine } from '@/features/shared/MetaLine';
 import { DuplicateNote } from '@/features/shared/DuplicateNote';
@@ -21,7 +21,7 @@ export function JobCard({ job: j, onOpen, draggable, selected, noProfile }: JobC
     >
       <ScoreTile score={j.score} stale={j.stale} noProfile={!!noProfile && j.score == null} ingest={!!j.progress && !j.error && initial} error={!!j.error && initial} className="text-[19px]" />
       <div className="min-w-0 px-2.5 py-2">
-        <div className="truncate font-semibold">{j.company ?? linkLabel(j.url)}</div>
+        <div className="line-clamp-2 break-words font-semibold" title={companyLabel(j)}>{companyLabel(j)}</div>
         <div className="line-clamp-2 text-[13px]">{j.title}</div>
         {!(working && initial) && <MetaLine job={j} />}
         {working && <Progress job={j} onFix={onOpen} />}

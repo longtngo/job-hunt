@@ -1,8 +1,8 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { copy, localDay } from '@jh/shared';
+import { copy, localDay, type JobSummary } from '@jh/shared';
 import { server } from '../../test/setup';
-import { job, renderWithClient } from '../../test/fixtures';
+import { job, POSTED_BY, posterStates, renderWithClient } from '../../test/fixtures';
 import { Toaster } from '@/components/ui/sonner';
 import { Inbox } from './Inbox';
 
@@ -206,7 +206,7 @@ describe('Inbox', () => {
     const onOpen = vi.fn();
     view([
       job(1, { status: 'ingested', company: 'Acme, Inc.', title: 'Senior Engineer' }),
-      job(2, { status: 'initialized', score: null, company: 'ACME inc', duplicateOf: { id: 1, company: 'Acme, Inc.', title: 'Senior Engineer' } }),
+      job(2, { status: 'initialized', score: null, company: 'ACME inc', duplicateOf: { id: 1, company: 'Acme, Inc.', companySource: 'post', via: [], url: 'https://x.com/1', title: 'Senior Engineer' } }),
       job(3, { status: 'initialized', score: null }),
     ], { onOpen });
     const headings = screen.getAllByText(/^(To decide|Needs your attention \(\d\)|Being read and researched \(\d\))$/).map((h) => h.textContent);
@@ -219,6 +219,16 @@ describe('Inbox', () => {
     fireEvent.click(within(dup).getByRole('button', { name: 'Not a duplicate' }));
     await waitFor(() => expect(calls).toEqual([{ method: 'POST', url: '/api/jobs/2/not-duplicate', body: null }]));
     expect(onOpen.mock.calls).toEqual([[1]]); // neither button opens the row itself
+  });
+
+  // The note is a sentence: a job with no client found is named by its post, never by a label ("posted by …", "Client not named").
+  it.each([
+    ['a poster', { company: 'Ladders', companySource: 'poster', via: ['Ladders', 'Dice'] }, 'the Ladders → Dice post'],
+    ['a client not named', { company: 'Client not named', companySource: 'notNamed', via: ['Ladders'] }, 'the Ladders post'],
+    ['a found client', { company: 'Turing', companySource: 'client', via: ['Ladders'] }, 'Turing'],
+  ] as const)('the duplicate note names another job whose company is %s by its post, or a found client by its name', (_l, other, name) => {
+    view([job(2, { status: 'initialized', score: null, duplicateOf: { id: 1, url: 'https://x.com/1', title: 'Eng', ...other, via: [...other.via] } })]);
+    expect(screen.getByText(`Looks like the same role as ${name} - Eng (already on your board).`)).toBeTruthy();
   });
 
   it('the quick check is step 2 of 4, with its bar at that step', () => {
@@ -293,6 +303,130 @@ describe('Inbox', () => {
   });
 });
 
+describe('refresh dismissal notes', () => {
+  const KEY = 'jh.refreshDismissed';
+  const NAME = '-Acme $x | [y] *z';
+  const note = (eventId: number, jobId: number, company: string | null = NAME, via: string[] = [], companySource: JobSummary['companySource'] = 'client') =>
+    ({ eventId, jobId, company, companySource, via, url: `https://x.test/${jobId}`, score: 3.04, below: 5 });
+  const TEXT = `${NAME} moved to Done: its research refresh lowered the fit score to 3.0 (below 5).`;
+  beforeEach(() => localStorage.clear());
+  afterEach(() => vi.restoreAllMocks());
+
+  it('shows each note; Open opens the job; dismissing one hides it, and it stays hidden after a reload', async () => {
+    const onOpen = vi.fn();
+    const items = [note(7, 3), note(8, 4, 'Initech')];
+    const first = view([job(1)], { onOpen, refreshDismissed: items });
+    expect(screen.getByText(TEXT)).toBeTruthy();
+    expect(screen.getByText('Initech moved to Done: its research refresh lowered the fit score to 3.0 (below 5).')).toBeTruthy();
+    fireEvent.click(within(screen.getByText(TEXT).closest('li')!).getByRole('button', { name: 'Open' }));
+    expect(onOpen).toHaveBeenCalledWith(3);
+    fireEvent.click(within(screen.getByText(TEXT).closest('li')!).getByRole('button', { name: 'Dismiss' }));
+    expect(screen.queryByText(TEXT)).toBeNull();
+    expect(JSON.parse(localStorage.getItem(KEY)!)).toEqual([7]);
+    first.unmount();
+    view([job(1)], { refreshDismissed: items }); // a reload
+    expect(screen.queryByText(TEXT)).toBeNull();
+    expect(screen.getByText(/^Initech moved to Done/)).toBeTruthy();
+  });
+
+  it('dismissing keeps only ids still listed, so the stored list stays bounded', () => {
+    localStorage.setItem(KEY, JSON.stringify([99, 8]));
+    view([job(1)], { refreshDismissed: [note(7, 3), note(8, 4)] });
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(JSON.parse(localStorage.getItem(KEY) ?? 'null')).toEqual([8, 7]);
+  });
+
+  it('names a job with no client found by its post, starting the sentence; no company reads the link', () => {
+    view([job(1)], { refreshDismissed: [note(7, 3, copy.clientNotNamed, ['Ladders', 'Dice'], 'notNamed'), note(8, 4, null, [], null)] });
+    expect(screen.getByText('The Ladders → Dice post moved to Done: its research refresh lowered the fit score to 3.0 (below 5).')).toBeTruthy();
+    expect(screen.getByText('x.test/4 moved to Done: its research refresh lowered the fit score to 3.0 (below 5).')).toBeTruthy();
+  });
+
+  it('the dismiss button sits beside the text, not under it: the text and Open wrap in their own column', () => {
+    view([job(1)], { refreshDismissed: [note(7, 3)] });
+    const li = screen.getByText(TEXT).closest('li')!;
+    const dismiss = within(li).getByRole('button', { name: 'Dismiss' });
+    expect(dismiss.parentElement).toBe(li);
+    expect(li.className).not.toMatch(/\bflex-wrap\b/);
+    expect(within(li).getByRole('button', { name: 'Open' }).parentElement).toBe(screen.getByText(TEXT).parentElement);
+  });
+
+  it('a long unbreakable label may break anywhere, so the text never pushes × and Open off a 360 px screen', () => {
+    const long = `Trase${'Systems'.repeat(12)}`;
+    view([job(1)], { refreshDismissed: [note(7, 3, long)] });
+    expect(screen.getByText(/moved to Done/).className).toMatch(/\bwrap-anywhere\b/);
+  });
+
+  it('shows on a clear Inbox too', () => {
+    view([], { refreshDismissed: [note(7, 3)] });
+    expect(screen.getByText(TEXT)).toBeTruthy();
+    expect(screen.getByText('Inbox clear')).toBeTruthy();
+  });
+
+  it('junk in storage counts as nothing dismissed', () => {
+    for (const junk of ['{', '"7"', '{"7":1}', '["7"]']) {
+      localStorage.setItem(KEY, junk);
+      const r = view([job(1)], { refreshDismissed: [note(7, 3)] });
+      expect(screen.getByText(TEXT)).toBeTruthy();
+      r.unmount();
+    }
+  });
+
+  it('storage that throws: the notes still show and Dismiss still hides for this visit', () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('denied'); });
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('denied'); });
+    view([job(1)], { refreshDismissed: [note(7, 3)] });
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(screen.queryByText(TEXT)).toBeNull();
+  });
+});
+
+describe('client not named', () => {
+  it('an inbox row reads "Client not named · via <poster chain>"; a found client reads its plain name', () => {
+    view([job(1, { company: copy.clientNotNamed, companySource: 'notNamed', via: ['Ladders', 'Dice'], score: 9 }), job(2, { company: 'Turing', via: ['Ladders'] })]);
+    const [a, b] = screen.getAllByRole('article');
+    expect(within(a).getByText('Client not named · via Ladders → Dice')).toBeTruthy();
+    expect(within(b).getByText('Turing')).toBeTruthy();
+  });
+});
+
+describe('F2: a poster shown as the company reads "posted by" its chain', () => {
+  it.each(posterStates)('the inbox row %s', (_l, o) => {
+    view([job(1, o), job(2, { company: 'Turing', companySource: 'client', via: ['Ladders'] })]);
+    const rows = screen.getAllByRole('article');
+    expect(rows.flatMap((r) => within(r).queryAllByText(POSTED_BY))).toHaveLength(1);
+    expect(screen.getByText('Turing')).toBeTruthy(); // control: a found client keeps its plain name
+    expect(screen.queryByText('Ladders')).toBeNull();
+  });
+
+  it.each(posterStates)('the Applied toast %s', async (_l, o) => {
+    renderWithClient(<><Inbox jobs={[job(5, { ...o, error: undefined, progress: undefined })]} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} /><Toaster /></>);
+    fireEvent.click(screen.getByRole('button', { name: 'I applied' }));
+    expect(await screen.findByText('Moved the Ladders → Dice post to Applied.')).toBeTruthy(); // a sentence names the post, never "Moved posted by …"
+  });
+
+  it.each(posterStates)('the Pass dialog %s', async (_l, o) => {
+    view([job(5, { ...o, error: undefined, progress: undefined })]);
+    fireEvent.click(screen.getByRole('button', { name: 'Pass' }));
+    const dlg = await screen.findByRole('dialog');
+    expect(within(dlg).getByRole('heading', { name: 'Pass on the Ladders → Dice post?' })).toBeTruthy();
+  });
+
+  it('the refresh-dismissed note', () => {
+    view([job(1)], { refreshDismissed: [{ eventId: 7, jobId: 3, company: 'Ladders', companySource: 'poster', via: ['Ladders', 'Dice'], url: 'https://x.test/3', score: 3.04, below: 5 }] });
+    expect(screen.getByText('The Ladders → Dice post moved to Done: its research refresh lowered the fit score to 3.0 (below 5).')).toBeTruthy();
+  });
+});
+
+describe('a sentence names a client-not-named job by its post', () => {
+  it('the Pass dialog reads "Pass on the Ladders post?", not "Pass on Client not named · via Ladders?"', async () => {
+    view([job(5, { company: copy.clientNotNamed, companySource: 'notNamed', via: ['Ladders'], error: undefined, progress: undefined })]);
+    fireEvent.click(screen.getByRole('button', { name: 'Pass' }));
+    const dlg = await screen.findByRole('dialog');
+    expect(within(dlg).getByRole('heading', { name: 'Pass on the Ladders post?' })).toBeTruthy();
+  });
+});
+
 describe('Up next', () => {
   // The browser's calendar day is Sun, Nov 22 2026 (local noon, so no timezone moves it).
   beforeEach(() => {
@@ -322,6 +456,16 @@ describe('Up next', () => {
     expect(within(items[1]).getByText('No reply yet?')).toBeTruthy();
     // Above the attention group.
     expect(region.compareDocumentPosition(screen.getByText('Needs your attention (1)')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('a client not named reads "Client not named · via <poster>"', () => {
+    view([job(1, { followUpOn: '2026-11-22', status: 'applied', company: copy.clientNotNamed, companySource: 'notNamed', via: ['Ladders'], title: 'Engineer' })]);
+    expect(upNextList().getByTestId('up-next-name').textContent).toBe('Client not named · via Ladders - Engineer');
+  });
+
+  it.each(posterStates)('F2: a poster shown as the company %s reads "posted by" its chain', (_l, o) => {
+    view([job(1, { ...o, followUpOn: '2026-11-22', status: 'applied', title: 'Engineer' })]);
+    expect(upNextList().getByTestId('up-next-name').textContent).toBe(`${POSTED_BY} - Engineer`);
   });
 
   it('is hidden when nothing is due', () => {

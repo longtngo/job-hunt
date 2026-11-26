@@ -24,7 +24,7 @@ export function Progress({ job: j, onFix }: { job: JobSummary; onFix: (id: numbe
   if (waiting) return <div className="mt-1.5 text-xs text-muted-foreground">{waiting}</div>;
   return (
     <div className="mt-1.5 text-xs text-muted-foreground">
-      <div>{`Step ${step} of ${PIPELINE_STEPS}: ${label}`}</div>
+      <div className="break-words">{`Step ${step} of ${PIPELINE_STEPS}: ${label}`}</div>
       <div className="mt-1 h-1 overflow-hidden rounded-sm bg-muted"><i className="block h-full bg-primary" style={{ width: `${Math.round((step / PIPELINE_STEPS) * 100) - 15}%` }} /></div>
     </div>
   );

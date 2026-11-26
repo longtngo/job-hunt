@@ -1,4 +1,7 @@
-import { isLinkedinUrl, ParseCall, ParseOutput, Preferences, prompts, ResearchOutput, RoundOutput, RoundPerson, ScoreCall, ScreenOutput, type RunKind } from '@jh/shared';
+import {
+  bareName, ClientCall, companyKey, isLinkedinUrl, ParseCall, ParseOutput, Preferences, prompts, rejectName, ResearchCall, ResearchOutput,
+  researchExpiresAt, RoundOutput, RoundPerson, ScoreCall, ScreenOutput, type Client, type Fact, type RunKind,
+} from '@jh/shared';
 import { Logger } from '@nestjs/common';
 import { asc, eq } from 'drizzle-orm';
 import { z } from 'zod';
@@ -7,7 +10,7 @@ import type { Models } from '../ai/models';
 import { normalizeScore, runTask } from '../ai/tasks';
 import type { DbHandle } from '../db/db';
 import { jobs, rounds, runs } from '../db/schema';
-import { newestDone as newestDoneRun, researchSkip, type RunRow } from '../jobs/jobs.service';
+import { bareUrls, clip, companyRecord, isOwnResearch, newestDone as newestDoneRun, out, pickClient, researchSkip, shownResearch, sinceRead, type RunRow } from '../jobs/jobs.service';
 import { profileIsEmpty } from '../profile/empty';
 import { ReaderError, type PageReader, type ReaderKind } from '../reader/page-reader';
 import type { Handler } from './pipeline.service';
@@ -36,8 +39,19 @@ export function needsLinkedinLane(run: Pick<RunRow, 'kind'>, job: Pick<JobRow, '
   return false;
 }
 
-export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'read'>; models: Models }): Record<RunKind, Handler> {
-  const { handle, reader, models } = deps;
+/** Why a run found no employer when no search ran (the post's name was a placeholder). */
+const NO_NAME = 'The post does not name a company that can be researched.';
+/** The score's error for a research output it cannot use: not JSON, or JSON of the wrong shape. */
+const UNREADABLE = 'Research data unreadable. Re-run research.';
+
+/** A stored research output, or null when it is missing, not JSON or not research-shaped. */
+const researchOf = (r?: RunRow): ResearchOutput | null => {
+  const o = ResearchOutput.safeParse(out(r));
+  return o.success ? o.data : null;
+};
+
+export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'read'>; models: Models; now: () => number }): Record<RunKind, Handler> {
+  const { handle, reader, models, now } = deps;
   const log = new Logger('pipeline');
   const db = () => handle.db;
   const jobRuns = (jobId: number) => db().select().from(runs).where(eq(runs.jobId, jobId)).orderBy(asc(runs.id)).all();
@@ -52,9 +66,26 @@ export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'rea
   };
   /** A prerequisite's newest done output; the queue claims only once it exists (I4), so absence is a bug, not a wait. */
   const newestDone = <S extends z.ZodType>(jobId: number, kind: RunKind, schema: S): z.infer<S> => {
-    const out = doneOutput(jobId, kind);
-    if (out === undefined) throw new Error(`No finished ${kind} for job ${jobId}`);
-    return schema.parse(out);
+    const o = doneOutput(jobId, kind);
+    if (o === undefined) throw new Error(`No finished ${kind} for job ${jobId}`);
+    return schema.parse(o);
+  };
+  /** The score's research (I5, I10): none when skipped or no employer was found; else the facts shown for the job, with vsPost only when
+   * that research is the job's own since its newest read. An old-shape output ({facts}) is the job's own research. */
+  const scoreResearch = (jobId: number): { facts: Fact[]; ownPost: boolean } | { none: 'skipped' | 'unknown' } => {
+    const rs = jobRuns(jobId);
+    if (researchSkip(rs)) return { none: 'skipped' };
+    const r = newestDoneRun(rs, 'research');
+    if (!r?.outputJson) throw new Error(`No finished research for job ${jobId}`);
+    // Not JSON (out gives null) or JSON of the wrong shape: one plain message, never the parser's text.
+    const o = researchOf(r);
+    if (!o) throw new Error(UNREADABLE);
+    if (o.client === null) return { none: 'unknown' };
+    const shown = shownResearch(handle, rs);
+    if (!shown) throw new Error(`No research record for job ${jobId}`);
+    const facts = researchOf(shown)?.facts; // the record query checked JSON and a facts array, not each fact
+    if (!facts) throw new Error(UNREADABLE);
+    return { facts, ownPost: isOwnResearch(shown, jobId, rs) };
   };
   // Interviewer page texts (or the skip kind, R9) per round id, so a pause re-queue or re-run does not reopen pages
   // (design §4 "round"). ponytail: never evicted; one user's rounds are few. Upgrade path: delete on round completion.
@@ -92,8 +123,41 @@ export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'rea
       }
     },
 
-    research: async (run, { signal }) =>
-      runTask(models, 'research', prompts.research(newestDone(run.jobId, 'read', ParseOutput)), ResearchOutput, signal),
+    // Design §4: settle on the employer (pickClient, else a web search), check the name, then reuse its company record for 30 days unless
+    // this is a refresh of that same company. A run with no AI call returns no model, so it never ends probe mode (I4).
+    research: async (run, { signal }) => {
+      const post = newestDone(run.jobId, 'read', ParseOutput);
+      const prev = researchOf(sinceRead(jobRuns(run.jobId), 'research'));
+      let client: Client | null = pickClient(job(run.jobId), post, prev);
+      let s: { output: ClientCall; model: string } | undefined;
+      if (!client) {
+        const res = await runTask(models, 'client', prompts.client(post), ClientCall, signal);
+        // The model is asked for bare names but adds descriptions ("Trase Systems (an incubated portfolio company of …)"): cut them before
+        // keying or comparing, or the name keys differently per answer and a description naming the poster rejects the client.
+        const o = res.output;
+        s = { ...res, output: { ...o, client: o.client && bareName(o.client), how: clip(o.how), evidence: bareUrls(o.evidence) } };
+        const { client: name, confidence, how, evidence } = s.output;
+        if (name === null || confidence === 'low') return { output: { client: null, why: how }, model: s.model };
+        client = { name, how: 'search', sure: confidence, why: how, evidence };
+      }
+      // The poster the search names is a poster only when the employer did not post the job itself.
+      const posters = [...(post.postedBy ?? []).map((p) => p.name), ...(s?.output.poster && !s.output.direct ? [s.output.poster] : [])];
+      if (rejectName(client.name, posters, client.how === 'user')) return { output: { client: null, why: s?.output.how ?? NO_NAME }, model: s?.model };
+      const k = companyKey(client.name);
+      const rec = companyRecord(handle, k);
+      // A refresh forces only the company it was asked for: one whose search lands elsewhere reuses that company's fresh record.
+      // A kept client is keyed as named ("Acme (Europe)") or, if kept from before the cut, as its bare name: either one forces.
+      // With no research since the read (a re-read the quick check skipped), the Company section shows the job's newest research: a
+      // refresh that lands on that company, by its key or its client's name or bare name, forces it too (I8).
+      const shown = prev ?? researchOf(newestDoneRun(jobRuns(run.jobId), 'research'));
+      const forced = run.intent === 'refresh'
+        && ((!!shown?.client && [shown.client.name, bareName(shown.client.name)].some((n) => companyKey(n) === k)) || (!prev && shown?.companyKey === k));
+      if (!forced && rec?.finishedAt && now() < researchExpiresAt(rec.finishedAt.getTime())) {
+        return { output: { client, companyKey: k }, model: s?.model };
+      }
+      const f = await runTask(models, 'research', prompts.research(client.name, post), ResearchCall, signal);
+      return { output: { client, companyKey: k, facts: f.output.facts }, model: f.model };
+    },
 
     score: async (run, { signal, profile }) => {
       if (!profile) throw new Error('Score run has no profile snapshot');
@@ -105,7 +169,7 @@ export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'rea
         { resumeText: profile.resumeText, linkedinText: profile.linkedinText, preferences: { ...preferences, dealbreakers } as Preferences },
         newestDone(run.jobId, 'read', ParseOutput),
         // A research the quick check skipped is none, even when an older read's research exists.
-        researchSkip(jobRuns(run.jobId)) ? null : newestDone(run.jobId, 'research', ResearchOutput),
+        scoreResearch(run.jobId),
       );
       const res = await runTask(models, 'score', prompt, ScoreCall, signal);
       return { ...res, output: normalizeScore(res.output, dealbreakers) };
@@ -133,6 +197,8 @@ export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'rea
       const j = job(run.jobId);
       const post = ParseOutput.safeParse(doneOutput(j.id, 'read')); // a round may come before any read finished
       const host = new URL(j.url).hostname;
+      // The employer when it is known (typed, named by the post, a direct post, or found by search), not the poster.
+      const employer = post.success ? pickClient(j, post.data, researchOf(sinceRead(jobRuns(j.id), 'research')))?.name : undefined;
       const texts = people.map((p) => {
         const page = p.linkedinUrl ? cache.get(p.linkedinUrl) : undefined;
         const who = `${p.name}${p.role ? ` (${p.role})` : ''}`;
@@ -143,7 +209,7 @@ export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'rea
         models,
         'round',
         prompts.round(
-          { companyName: post.data?.companyName ?? host, positionTitle: post.data?.positionTitle ?? 'the role' },
+          { companyName: employer ?? post.data?.companyName ?? host, positionTitle: post.data?.positionTitle ?? 'the role' },
           { n: r.n, kind: r.kind },
           texts,
         ),

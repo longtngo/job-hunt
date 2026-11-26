@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { copy, isSystemStatus, STATUSES, Status, type JobDetail, type Outcome } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -14,12 +14,40 @@ import { FailedSource } from './FailedSource';
 import { FollowUp } from './FollowUp';
 import { FailureTail } from './RunHistory';
 import { Rounds } from './Rounds';
-import { Company, companySummary, Description, Notes, Section, SECTIONS, Timeline, Why, type SectionKey } from './Sections';
+import { Company, companySummary, Description, KnowClient, Loading, Notes, Section, SECTIONS, Timeline, Why, type SectionKey } from './Sections';
+
+// Jobs whose stale research this page load already asked the server to refresh: once per job, however often the panel renders or opens.
+const staleAsked = new Set<number>();
+
+// Under the title: the company, the posters it came through, or that the client is not named (design: header subtitle).
+function Subtitle({ d }: { d: JobDetail }) {
+  const chain = d.via.join(' → ');
+  if (d.progress?.phase === 'finding') return <>{chain} → Finding client…</>;
+  if (d.companySource === 'notNamed') return <><span className="text-mid">{d.company}</span>{d.via[0] && <span className="text-muted-foreground"> · posted by {d.via[0]}</span>}</>;
+  // The company shown is a poster by key, from the post, a found client or a typed one: "posted by", never "Ladders · via Ladders".
+  if (d.companySource === 'poster') return <span className="text-muted-foreground">{copy.postedBy(d.via)}</span>;
+  if (d.company && chain) return <>{d.company}<span className="text-muted-foreground"> · via {chain}</span></>;
+  return d.company;
+}
+
+// A research failure on a post that came through a poster (or whose chain is unknown, an old parse) can be researched under a typed name.
+// `section`: the Company section is shown; when it shows not enough info, its own "I know the client" is the only one.
+const knowClient = (d: JobDetail, section: boolean) =>
+  d.error?.run === 'research' && (d.via.length > 0 || !d.parse?.postedBy) && !(section && d.companyResearch?.searchedAt) && <div className="mt-2"><KnowClient id={d.id} label="I know the client" /></div>;
 
 function Body({ d, onClose, onOpen }: { d: JobDetail; onClose: () => void; onOpen: (id: number) => void }) {
   const [closed, setClosed] = useState<Set<SectionKey>>(new Set());
   const [pending, setPending] = useState(false);
   const run = useRun();
+  // ponytail: silent, the automatic ask is not the user's action; a refused or failed ask shows nothing and is tried again next page load.
+  const { mutate: askStale } = useRun({ silent: true });
+  const stale = !!d.companyResearch?.research?.stale;
+  useEffect(() => {
+    if (stale && !staleAsked.has(d.id)) {
+      staleAsked.add(d.id);
+      askStale({ id: d.id, kind: 'research', intent: 'stale' });
+    }
+  }, [stale, d.id, askStale]);
   const patch = usePatchJob();
   const setStatus = useSetStatus();
   const toggle = (k: SectionKey) => setClosed((c) => { const x = new Set(c); if (!x.delete(k)) x.add(k); return x; });
@@ -36,7 +64,7 @@ function Body({ d, onClose, onOpen }: { d: JobDetail; onClose: () => void; onOpe
       {!d.duplicateOf && <ScoreTile className="size-16 shrink-0 rounded-xl text-[26px]" score={d.score} stale={d.stale} noProfile={d.noProfile && d.score == null} error={working && !!d.error} ingest={working && !!d.progress && !d.error} />}
       <div className="min-w-0 flex-1 basis-48">
         <SheetTitle className="text-lg leading-tight">{readFailed ? "Couldn't read this job post" : (d.title ?? (d.company ? 'Job' : linkLabel(d.url)))}</SheetTitle>
-        <SheetDescription className={readFailed ? 'break-all' : 'break-words'}>{readFailed ? d.url : d.company}</SheetDescription>
+        <SheetDescription className={readFailed ? 'break-all' : 'break-words'}>{readFailed ? d.url : <Subtitle d={d} />}</SheetDescription>
         {!working && <MetaLine job={d} followUp={false} />}
       </div>
       <div className="ml-auto flex shrink-0 items-center gap-1.5">
@@ -52,7 +80,7 @@ function Body({ d, onClose, onOpen }: { d: JobDetail; onClose: () => void; onOpe
   );
 
   if (readFailed) return <>{head}<FailedSource job={d} onClose={onClose} /></>;
-  if (working) return <>{head}<div className="px-5 pb-6">{!d.error && <h3 className="mt-5 mb-2 text-[13.5px] font-semibold">Progress</h3>}<Progress job={d} onFix={() => undefined} />{d.error?.kind === 'unknown' && <FailureTail id={d.id} run={d.error.run} />}</div></>;
+  if (working) return <>{head}<div className="px-5 pb-6">{!d.error && <h3 className="mt-5 mb-2 text-[13.5px] font-semibold">Progress</h3>}<Progress job={d} onFix={() => undefined} />{d.progress?.step === 3 && !d.progress.waiting && !d.error && <div className="mt-4 text-sm"><Loading progress={d.progress} /></div>}{knowClient(d, false)}{d.error?.kind === 'unknown' && <FailureTail id={d.id} run={d.error.run} />}</div></>;
 
   const rounds = d.rounds.length;
   return (
@@ -66,8 +94,9 @@ function Body({ d, onClose, onOpen }: { d: JobDetail; onClose: () => void; onOpe
           <>
             {/* Reads the post again (pasted text if there is any, else the link); research and score follow. Not while a run is queued or running (`progress`). */}
             <Button size="sm" variant="outline" disabled={run.isPending || !!d.progress} onClick={() => run.mutate({ id: d.id, kind: 'read' })}>Re-read the post</Button>
-            {/* Research then re-scores (NEXT); after a quick check skipped it, this is the way to research anyway. */}
-            <Button size="sm" variant="outline" disabled={run.isPending} onClick={() => run.mutate({ id: d.id, kind: 'research' })}>{d.researchSkipped ? 'Research now' : 'Re-run research'}</Button>
+            {/* Research then re-scores (NEXT); after a quick check skipped it, this is the way to research anyway (a plain run). Re-run research
+                is a refresh: it researches the company again rather than reusing its record. Not while a run is queued or running. */}
+            <Button size="sm" variant="outline" disabled={run.isPending || !!d.progress} onClick={() => run.mutate(d.researchSkipped ? { id: d.id, kind: 'research' } : { id: d.id, kind: 'research', intent: 'refresh' })}>{d.researchSkipped ? 'Research now' : 'Re-run research'}</Button>
             <Button size="sm" variant="outline" disabled={run.isPending} onClick={rescore}>Re-score</Button>
           </>
         )}
@@ -77,7 +106,7 @@ function Body({ d, onClose, onOpen }: { d: JobDetail; onClose: () => void; onOpe
       <div className="px-5 pb-6">
         {d.duplicateOf && <div className="mt-3"><DuplicateNote job={d} onOpen={onOpen} /></div>}
         {d.researchSkipped && <p className="mt-3 rounded-md bg-muted px-3 py-2 text-[13px] text-muted-foreground">{copy.researchSkipped(d.researchSkipped.reason)}</p>}
-        {d.error?.run === 'read' ? <FailedSource job={d} onClose={onClose} inline /> : (d.error || d.progress) && <div className="mt-3"><Progress job={d} onFix={() => undefined} />{d.error?.kind === 'unknown' && <FailureTail id={d.id} run={d.error.run} />}</div>}
+        {d.error?.run === 'read' ? <FailedSource job={d} onClose={onClose} inline /> : (d.error || d.progress) && <div className="mt-3"><Progress job={d} onFix={() => undefined} />{knowClient(d, true)}{d.error?.kind === 'unknown' && <FailureTail id={d.id} run={d.error.run} />}</div>}
         {d.stale && (
           <div className="mt-3 flex items-center gap-2 rounded-md bg-mid-soft px-3 py-2 text-[13px] text-mid">
             <span>{copy.staleProfile}</span>
@@ -110,7 +139,11 @@ export function DetailSheet({ id, onClose, onOpen = () => undefined }: { id: num
   const { data, isError } = useJob(id);
   return (
     <Sheet open={id != null} onOpenChange={(o) => !o && onClose()}>
-      <SheetContent showCloseButton={false} aria-describedby={undefined} className="gap-0 overflow-y-auto overscroll-contain p-0 data-[side=right]:w-full data-[side=right]:max-w-full data-[side=right]:sm:w-[600px] data-[side=right]:sm:max-w-[600px]">
+      <SheetContent
+        showCloseButton={false} aria-describedby={undefined}
+        // Radix hears Escape on the document before the focused element does: one inside a box with its own Escape (the client name box) is left to it.
+        onEscapeKeyDown={(e) => { if (e.target instanceof Element && e.target.closest('[data-own-escape]')) e.preventDefault(); }}
+        className="gap-0 overflow-y-auto overscroll-contain p-0 data-[side=right]:w-full data-[side=right]:max-w-full data-[side=right]:sm:w-[600px] data-[side=right]:sm:max-w-[600px]">
         {data && data.id === id ? <Body key={data.id} d={data} onClose={onClose} onOpen={onOpen} /> : (
           <>
             <SheetTitle className="sr-only">Job detail</SheetTitle>

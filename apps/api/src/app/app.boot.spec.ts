@@ -63,11 +63,17 @@ it('JOB_HUNT_AI=fake drives both quick-check paths end to end: a "Misfit:" post 
   const skipped = await settled(misfit, (j) => j.researchSkipped !== null && j.score !== null);
   // research may show from the link's own first read (an earlier read's research is never hidden)
   expect(skipped).toMatchObject({ researchSkipped: { reason: 'Sales role, not engineering.' }, scoreDetail: { breakdown: { skills: 8 } } });
-  expect(await settled(fit, (j) => j.score !== null)).toMatchObject({ researchSkipped: null, research: { facts: [] } });
+  // Both posts are Acme's: whichever researched second reused the first's company record, so its own output names the client only.
+  expect(await settled(fit, (j) => j.score !== null)).toMatchObject({ researchSkipped: null, companyResearch: { client: { name: 'Acme' } } });
 
   expect((await send('POST', `/jobs/${misfit}/run`, { kind: 'research' })).status).toBe(202);
   const researched = await settled(misfit, (j) => j.researchSkipped === null);
-  expect(researched).toMatchObject({ research: { facts: [] }, score: 7 });
+  expect(researched).toMatchObject({ companyResearch: { client: { name: 'Acme' } }, score: 7 });
+  // At least one of the two researched Acme with the AI (12 topics); a later one reuses that record. Both show its facts.
+  const outputs = (await Promise.all([misfit, fit].map((id) => get(`/jobs/${id}/runs?kind=research`)))).flat()
+    .filter((r: { state: string }) => r.state === 'done').map((r: { outputJson: string }) => JSON.parse(r.outputJson));
+  expect(outputs.some((o) => o.facts?.length === 12)).toBe(true);
+  expect(researched.companyResearch.research.facts).toHaveLength(12);
   const scores = await get(`/jobs/${misfit}/runs?kind=score`);
   expect(scores.filter((r: { state: string }) => r.state === 'done').length).toBeGreaterThanOrEqual(2); // re-scored after research
 });

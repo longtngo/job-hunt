@@ -3,23 +3,10 @@ import { http, HttpResponse } from 'msw';
 import { toast } from 'sonner';
 import { copy, ErrorKind, type JobDetail } from '@jh/shared';
 import { server } from '../../test/setup';
-import { job, renderWithClient } from '../../test/fixtures';
+import { company, detail, renderWithClient } from '../../test/fixtures';
 import { DetailSheet } from './DetailSheet';
 
 vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
-
-export const detail = (id: number, o: Partial<JobDetail> = {}): JobDetail => ({
-  ...job(id), notes: '', timeline: [{ fromStatus: null, toStatus: 'initialized', outcome: null, note: null, at: '2026-11-19T10:00:00.000Z' }],
-  noProfile: false, rounds: [], profileVersion: null, scoredAt: null, pasted: false,
-  parse: { companyName: 'Acme', positionTitle: 'Engineer', location: 'Berlin', workMode: 'Remote', salary: null, technologies: ['Go'], description: 'Build things.', benefits: [], companyClaims: [] },
-  research: { facts: [
-    { key: 'size', value: '~1,000 employees', sources: ['https://linkedin.com/company/acme'], vsPost: 'confirmed' },
-    { key: 'employee_sentiment', value: 'Mostly positive', sources: [], vsPost: 'not_in_post' },
-    { key: 'benefits', value: 'Soft PTO cap', sources: ['https://reddit.com/r/x'], vsPost: 'conflicting' },
-  ] },
-  scoreDetail: { score: 7, rationale: 'Strong match.', strengths: ['TS'], gaps: ['Go'], dealbreakersHit: [] },
-  ...o,
-});
 
 const settle = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)); }); // lets in-flight query results land inside act
 const BAD = ['java', 'script:alert(1)'].join(''); // built so lint's script-URL rule does not flag the fixture
@@ -29,7 +16,6 @@ const rec = (method: string, res: () => Response = () => HttpResponse.json({})) 
   calls.push({ method, url: new URL(request.url).pathname + new URL(request.url).search, body: text ? JSON.parse(text) : undefined });
   return res();
 };
-const resRun = (id: number, state: string, o: object = {}) => ({ id, kind: 'research', state, error: null, outputJson: state === 'done' ? JSON.stringify({ facts: [{ key: 'news', value: `fact ${id}`, sources: [], vsPost: 'not_in_post' }] }) : null, createdAt: '2026-11-18T10:00:00.000Z', roundId: null, ...o });
 const serveRuns = (kind: string, rows: object[]) => server.use(http.get('*/api/jobs/:id/runs', ({ request }) => HttpResponse.json(new URL(request.url).searchParams.get('kind') === kind ? rows : [])));
 const serve = (d: JobDetail) => server.use(http.get('*/api/jobs/:id', () => HttpResponse.json(d)));
 const open = async (d: JobDetail, onClose = vi.fn()) => {
@@ -134,7 +120,7 @@ describe('DetailSheet', () => {
     expect(screen.getByRole('link', { name: 'Open original post' }).getAttribute('href')).toBe('https://x.test/1');
     fireEvent.click(screen.getByRole('button', { name: 'Re-run research' }));
     fireEvent.click(screen.getByRole('button', { name: 'Re-score' }));
-    await waitFor(() => expect(calls.filter((c) => c.method === 'POST').map((c) => c.body)).toEqual([{ kind: 'research' }, { kind: 'score' }]));
+    await waitFor(() => expect(calls.filter((c) => c.method === 'POST').map((c) => c.body)).toEqual([{ kind: 'research', intent: 'refresh' }, { kind: 'score' }]));
     expect(onClose).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Archive' }));
     await waitFor(() => expect(onClose).toHaveBeenCalled());
@@ -142,7 +128,7 @@ describe('DetailSheet', () => {
   });
 
   it('a skipped research: the note shows and "Research now" (not "Re-run research") runs research', async () => {
-    await open(detail(1, { research: null, researchSkipped: { reason: 'Sales role.' } }));
+    await open(detail(1, { companyResearch: null, researchSkipped: { reason: 'Sales role.' } }));
     expect(screen.getByText('Quick check: Sales role. Research skipped.')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Re-run research' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Research now' }));
@@ -292,79 +278,22 @@ describe('DetailSheet', () => {
     expect(screen.getByText('Dealbreaker hit: on-call, crypto. Score capped at 2.')).toBeTruthy();
   });
 
-  it('fact badges, labels, links and the summary', async () => {
+  it('fact badges (match and conflict only), labels, links and the summary', async () => {
     await open(detail(1));
-    expect(screen.getByText('5 facts, 1 conflict'.replace('5', '3'))).toBeTruthy();
-    expect(screen.getByText('matches post')).toBeTruthy();
+    expect(screen.getByText(/^Co1 · researched /)).toBeTruthy();
+    expect(screen.getByText('matches post').className).toContain('bg-hi-soft');
     expect(screen.getByText('conflicts with post').className).toContain('bg-mid-soft');
-    const notInPost = screen.getByText('not in post').closest<HTMLElement>('span[title]');
-    expect(notInPost?.getAttribute('title')).toBe('This fact came from research, not from the job post.');
-    expect(within(notInPost ?? document.body).getByText(/This fact came from research, not from the job post\./).className).toContain('sr-only');
-    expect(screen.getByText('matches post').getAttribute('title')).toBeNull();
+    expect(screen.queryByText(/not in post/)).toBeNull();
     expect(screen.getByText('Employee sentiment')).toBeTruthy();
-    const a = screen.getByRole('link', { name: 'linkedin.com/company/acme' });
+    const a = screen.getByRole('link', { name: 'linkedin.com' });
     expect(a.getAttribute('href')).toBe('https://linkedin.com/company/acme');
     expect(a.getAttribute('rel')).toContain('noopener');
   });
 
-  it('research run index counts finished runs only: [done, done, failed] and [done, failed, done] are both 2 of 2', async () => {
-    serveRuns('research', [resRun(1, 'done'), resRun(2, 'done'), resRun(3, 'failed')]);
-    await open(detail(1));
-    expect(await screen.findByText('Research run 2 of 2')).toBeTruthy();
-  });
-
-  it('research run index with a failure in the middle', async () => {
-    serveRuns('research', [resRun(1, 'done'), resRun(2, 'failed'), resRun(3, 'done')]);
-    await open(detail(1));
-    expect(await screen.findByText('Research run 2 of 2')).toBeTruthy();
-  });
-
-  it('one finished research run (others failed) hides the index and View older', async () => {
-    serveRuns('research', [resRun(1, 'failed'), resRun(2, 'done'), resRun(3, 'failed')]);
-    await open(detail(1));
-    await settle(50);
-    expect(screen.queryByText(/Research run/)).toBeNull();
-    expect(screen.queryByRole('button', { name: 'View older' })).toBeNull();
-  });
-
   it('a non-http source is not rendered as a link', async () => {
-    await open(detail(1, { research: { facts: [{ key: 'news', value: 'v', sources: [BAD], vsPost: 'not_in_post' }] } }));
+    await open(detail(1, { companyResearch: company({ research: { ...company().research!, facts: [{ key: 'news', value: 'v', sources: [BAD], vsPost: 'not_in_post' }] } }) }));
     expect(screen.queryByRole('link', { name: /script:/ })).toBeNull();
     expect(screen.getByText(BAD)).toBeTruthy();
-  });
-
-  it('View older lists earlier research runs inline', async () => {
-    server.use(http.get('*/api/jobs/:id/runs', ({ request }) => {
-      calls.push({ method: 'GET', url: new URL(request.url).pathname + new URL(request.url).search, body: undefined });
-      return HttpResponse.json([
-        { id: 5, kind: 'research', state: 'done', createdAt: '2026-11-18T10:00:00.000Z', outputJson: JSON.stringify({ facts: [{ key: 'stage', value: 'Series A', sources: [], vsPost: 'not_in_post' }] }) },
-        { id: 9, kind: 'research', state: 'done', createdAt: '2026-11-19T10:00:00.000Z', outputJson: JSON.stringify({ facts: [{ key: 'news', value: 'Newest run fact', sources: [], vsPost: 'not_in_post' }] }) },
-        { id: 11, kind: 'research', state: 'failed', createdAt: '2026-11-20T10:00:00.000Z', outputJson: null },
-      ]);
-    }));
-    await open(detail(1));
-    fireEvent.click(await screen.findByRole('button', { name: 'View older' }));
-    expect(await screen.findByText('Series A')).toBeTruthy();
-    expect(calls.at(-1)?.url).toBe('/api/jobs/1/runs?kind=research');
-    expect(screen.queryByText('Newest run fact')).toBeNull(); // shown above in the Company section, not repeated as "older"
-  });
-
-  it('View older shows a short message for corrupt run JSON instead of crashing', async () => {
-    serveRuns('research', [
-      { id: 5, kind: 'research', state: 'done', createdAt: '2026-11-18T10:00:00.000Z', outputJson: '{not json' },
-      { id: 9, kind: 'research', state: 'done', createdAt: '2026-11-19T10:00:00.000Z', outputJson: JSON.stringify({ facts: [] }) },
-    ]);
-    await open(detail(1));
-    fireEvent.click(await screen.findByRole('button', { name: 'View older' }));
-    expect(await screen.findByText("This run's output could not be read.")).toBeTruthy();
-  });
-
-  it('a single research run offers no View older', async () => {
-    serveRuns('research', [resRun(1, 'done')]);
-    await open(detail(1));
-    await settle(50);
-    expect(screen.queryByRole('button', { name: 'View older' })).toBeNull();
-    expect(screen.queryByText(/Research run/)).toBeNull();
   });
 
   it('timeline lists status events, naming each status by its label', async () => {
@@ -536,7 +465,7 @@ describe('DetailSheet', () => {
   });
 
   describe('failed and ingesting jobs', () => {
-    const failed = (o: Partial<JobDetail> = {}) => detail(2, { status: 'initialized', score: null, parse: null, research: null, scoreDetail: null, error: { run: 'read', kind: 'removed', message: 'This posting looks removed (HTTP 404).' }, ...o });
+    const failed = (o: Partial<JobDetail> = {}) => detail(2, { status: 'initialized', score: null, parse: null, companyResearch: null, scoreDetail: null, error: { run: 'read', kind: 'removed', message: 'This posting looks removed (HTTP 404).' }, ...o });
 
     it('shows FailedSource, not the sections', async () => {
       await open(failed());
@@ -682,7 +611,7 @@ describe('DetailSheet', () => {
     it('a known research failure does not fetch run history', async () => {
       let hit = false;
       server.use(http.get('*/api/jobs/:id/runs', () => { hit = true; return HttpResponse.json([]); }));
-      await open(detail(4, { status: 'applied', research: null, error: { run: 'research', kind: 'ai_timeout', message: 'Timed out after 5 minutes.' } }));
+      await open(detail(4, { status: 'applied', companyResearch: null, error: { run: 'research', kind: 'ai_timeout', message: 'Timed out after 5 minutes.' } }));
       await settle(30);
       expect(hit).toBe(false);
     });
@@ -835,7 +764,7 @@ describe('DetailSheet', () => {
   it('a possible duplicate shows the note with Open the other and Not a duplicate', async () => {
     const onOpen = vi.fn();
     server.use(http.post('*/api/jobs/:id/not-duplicate', rec('POST')));
-    serve(detail(2, { status: 'initialized', duplicateOf: { id: 1, company: 'Acme', title: 'Engineer' } }));
+    serve(detail(2, { status: 'initialized', duplicateOf: { id: 1, company: 'Acme', companySource: 'post', via: [], url: 'https://x.com/1', title: 'Engineer' } }));
     renderWithClient(<DetailSheet id={2} onClose={vi.fn()} onOpen={onOpen} />);
     expect(await screen.findByText(copy.duplicateOf('Acme', 'Engineer'))).toBeTruthy();
     // Re-score, research and re-read would skip the decision (or wait on a research that never ran): only the note's buttons carry it on.
@@ -848,7 +777,7 @@ describe('DetailSheet', () => {
   });
 
   it('a possible duplicate with no score shows no "-" score tile; a pasted post\'s source reads "Pasted text", not its link', async () => {
-    await open(detail(2, { status: 'initialized', score: null, scoreDetail: null, research: null, pasted: true, url: 'https://www.linkedin.com/login', duplicateOf: { id: 1, company: 'Acme', title: 'Engineer' } }));
+    await open(detail(2, { status: 'initialized', score: null, scoreDetail: null, companyResearch: null, pasted: true, url: 'https://www.linkedin.com/login', duplicateOf: { id: 1, company: 'Acme', companySource: 'post', via: [], url: 'https://x.com/1', title: 'Engineer' } }));
     expect(screen.queryByTestId('score')).toBeNull();
     const jd = within(screen.getByText('Source').closest('dl') as HTMLElement);
     expect(jd.getByText('Pasted text')).toBeTruthy();

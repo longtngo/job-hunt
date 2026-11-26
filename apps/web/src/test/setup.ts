@@ -15,3 +15,6 @@ Element.prototype.hasPointerCapture ??= () => false;
 Element.prototype.setPointerCapture ??= noop;
 Element.prototype.releasePointerCapture ??= noop;
 Element.prototype.scrollIntoView ??= noop;
+
+// jsdom has no ResizeObserver (the Company section's clamp re-measures on resize); a test that needs one firing stubs its own.
+globalThis.ResizeObserver ??= class { observe = noop; unobserve = noop; disconnect = noop; };

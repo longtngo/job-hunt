@@ -1,14 +1,16 @@
 import { createClaudeCode } from 'ai-sdk-provider-claude-code';
 import type { LanguageModel } from 'ai';
+import { TOPICS } from '@jh/shared';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
-export type Task = 'parse' | 'screen' | 'research' | 'score' | 'round';
+export type Task = 'parse' | 'screen' | 'client' | 'research' | 'score' | 'round';
 export type Models = Record<Task, () => LanguageModel>;
 
 export const TOOLS: Record<Task, string[]> = {
   parse: [],
   screen: [],
+  client: ['WebSearch', 'WebFetch'],
   research: ['WebSearch', 'WebFetch'],
   score: [],
   round: ['WebSearch'],
@@ -24,16 +26,17 @@ export function aiModels(home: string): Models {
       // Only the app's own tools: no user/project MCP servers, and no prompts (resume, LinkedIn text) kept in ~/.claude/projects.
       strictMcpConfig: true, persistSession: false,
     });
-  return { parse: make('parse'), screen: make('screen'), research: make('research'), score: make('score'), round: make('round') };
+  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), score: make('score'), round: make('round') };
 }
 
 const FIXED: Record<Task, unknown> = {
   parse: {
     companyName: 'Acme', positionTitle: 'Engineer', location: 'Remote', workMode: 'Remote', salary: null,
-    technologies: ['TypeScript'], description: 'Build things.', benefits: [], companyClaims: [], isJobPosting: true,
+    technologies: ['TypeScript'], description: 'Build things.', benefits: [], companyClaims: [], postedBy: [], employer: null, isJobPosting: true,
   },
   screen: { obviousMisfit: false, reason: '' },
-  research: { facts: [] },
+  client: { client: null, poster: null, direct: false, confidence: 'low', how: 'fake: no client line', evidence: [] },
+  research: { facts: TOPICS.map((key) => ({ key, value: `Fake ${key}.`, sources: [], asOf: '2026-01', vsPost: 'not_in_post' })) },
   score: {
     score: 7, rationale: 'Fake rationale.', strengths: ['Fit'], gaps: [], dealbreakersHit: [],
     breakdown: { skills: 8, level: 7, location: 9, pay: 5, culture: 6 },
@@ -48,11 +51,28 @@ const promptText = (prompt: { content: unknown }[]): string =>
 const COMPANY_LINE = /^Company: (.+)$/m;
 const TITLE_LINE = /^Title: (.+)$/m;
 const MISFIT_LINE = /^Misfit: (.+)$/m;
+const VIA_LINE = /^Via: (.+)$/m;
+const EMPLOYER_LINE = /^Employer: (.+)$/m;
+const CLIENT_LINE = /^Client: (.+)$/m;
 /** In the screen prompt the post is JSON, so its description's line break is `\n`: the reason ends at a backslash or quote. */
 const MISFIT_IN_POST = /Misfit: ([^"\\\n]+)/;
+const CLIENT_IN_POST = /Client: ([^"\\\n]+)/;
+const POSTER_IN_POST = /"postedBy":\[\{"name":"([^"\\]+)"/;
 const fakeParse = (text: string) => {
-  const misfit = MISFIT_LINE.exec(text)?.[1].trim();
-  return { ...(FIXED.parse as object), companyName: COMPANY_LINE.exec(text)?.[1].trim() ?? 'Acme', positionTitle: TITLE_LINE.exec(text)?.[1].trim() ?? 'Engineer', ...(misfit && { description: `Build things.\nMisfit: ${misfit}` }) };
+  const line = (re: RegExp) => re.exec(text)?.[1].trim();
+  const misfit = line(MISFIT_LINE);
+  const via = line(VIA_LINE);
+  const client = line(CLIENT_LINE);
+  return {
+    ...(FIXED.parse as object), companyName: line(COMPANY_LINE) ?? 'Acme', positionTitle: line(TITLE_LINE) ?? 'Engineer',
+    postedBy: via ? [{ name: via, kind: 'aggregator' }] : [], employer: line(EMPLOYER_LINE) ?? null,
+    ...((misfit || client) && { description: `Build things.${misfit ? `\nMisfit: ${misfit}` : ''}${client ? `\nClient: ${client}` : ''}` }),
+  };
+};
+/** The fake client search finds the employer only when the post carries a `Client: <name>` line (kept in the parsed description). */
+const fakeClient = (text: string) => {
+  const client = CLIENT_IN_POST.exec(text)?.[1].trim();
+  return client ? { ...(FIXED.client as object), client, poster: POSTER_IN_POST.exec(text)?.[1] ?? null, confidence: 'high', how: 'fake' } : FIXED.client;
 };
 const fakeScreen = (text: string) => {
   const reason = MISFIT_IN_POST.exec(text)?.[1].trim();
@@ -68,7 +88,7 @@ export function fakeModels(): Models {
     supportedUrls: {},
     doStream: () => Promise.reject(new Error('fake model does not stream')),
     doGenerate: async (options) => ({
-      content: [{ type: 'text', text: JSON.stringify(task === 'parse' ? fakeParse(promptText(options.prompt)) : task === 'screen' ? fakeScreen(promptText(options.prompt)) : FIXED[task]) }],
+      content: [{ type: 'text', text: JSON.stringify(task === 'parse' ? fakeParse(promptText(options.prompt)) : task === 'screen' ? fakeScreen(promptText(options.prompt)) : task === 'client' ? fakeClient(promptText(options.prompt)) : FIXED[task]) }],
       finishReason: { unified: 'stop', raw: 'stop' },
       usage: {
         inputTokens: { total: 0, noCache: 0, cacheRead: 0, cacheWrite: 0 },
@@ -77,5 +97,5 @@ export function fakeModels(): Models {
       warnings: [],
     }),
   });
-  return { parse: make('parse'), screen: make('screen'), research: make('research'), score: make('score'), round: make('round') };
+  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), score: make('score'), round: make('round') };
 }

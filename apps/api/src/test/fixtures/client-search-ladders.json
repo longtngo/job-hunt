@@ -1,0 +1,14 @@
+{
+  "client": "Trase Systems (an incubated portfolio company of Red Cell Partners)",
+  "poster": "Red Cell Partners",
+  "direct": false,
+  "confidence": "high",
+  "how": "Searched the web for the distinctive combination of salary band ($180K-$240K), remote US location, title \"Forward Deployed Engineer\", and phrasing like \"8+ years\", \"customer-specific integrations\", and \"LLM-based\" methods. Multiple independent sources converged on the same posting: Red Cell Partners (an incubation firm) listing a Forward Deployed Engineer role for its portfolio company Trase Systems, in Seattle/McLean/Remote, at exactly $180K-$240K. A Ladders sidebar result ('Enterprise Technology Jobs') explicitly surfaced this same Red Cell Partners posting alongside the exact salary/title/location, matching the 'client in the Enterprise Technology space' description in the scraped post. Cross-site listings (freehire.me, dreamworkhq) independently confirmed the employer as Trase Systems, with Red Cell Partners as the incubator/benefits-provider and the entity actually publishing the listing (including on Ladders).",
+  "evidence": [
+    "https://www.theladders.com/job/global-business-development-representative-manager-maya-htt-montreal-qc_89696874 (Ladders page whose 'Enterprise Technology Jobs' sidebar lists the Red Cell Partners Forward Deployed Engineer postings at $180K-$240K in Seattle/McLean/Remote)",
+    "https://freehire.me/jobs/forward-deployed-engineer-red-cell-partners-spnufcxl",
+    "https://freehire.me/jobs/forward-deployed-engineer-trase-systems-uqsfuqhz",
+    "https://www.dreamworkhq.com/job/8a030b91-9019-46cd-a453-87f5c46e1431",
+    "https://job-boards.greenhouse.io/redcellpartners"
+  ]
+}
