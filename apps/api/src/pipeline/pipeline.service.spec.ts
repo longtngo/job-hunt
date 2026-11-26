@@ -1563,6 +1563,26 @@ describe('same role on two sites', () => {
     expect(again.svc.detail(B).duplicateOf?.id).toBe(A);
   });
 
+  it('a quick check that failed before a re-read flagged the job shows no error or Retry beside the note; before the flag it does', async () => {
+    let B = 0;
+    const t = twoSites((r) => (r.jobId === B && r.kind === 'screen' ? err('unknown', 'boom') : 'ok'));
+    B = t.B;
+    t.roles[B] = { companyName: 'Acme', positionTitle: 'Office Manager' };
+    t.s.start();
+    await flush();
+    expect(runsOf(B, 'screen').at(-1)).toMatchObject({ state: 'failed' });
+    expect(t.s.svc.detail(B)).toMatchObject({ duplicateOf: null, error: { run: 'screen' } });
+    expect(t.s.svc.list().jobs.find((j) => j.id === B)?.error).toMatchObject({ run: 'screen' });
+    t.roles[B] = { companyName: 'ACME inc', positionTitle: 'Senior Engineer' };
+    t.s.svc.run(B, 'read');
+    await flush();
+    expect(runsOf(B, 'screen').at(-1)).toMatchObject({ state: 'failed' });
+    const b = t.s.svc.list().jobs.find((j) => j.id === B);
+    expect(b?.duplicateOf?.id).toBe(t.A);
+    expect(b?.error).toBeUndefined();
+    expect(t.s.svc.detail(B).error).toBeUndefined();
+  });
+
   it('Re-score on a flagged copy fails blocked at once instead of waiting forever for a research that never ran', async () => {
     const { f, s, B } = twoSites();
     s.start();
@@ -1973,6 +1993,166 @@ describe('same role keyed by the known employer', () => {
     expect([c.dupOf, c.kinds]).toEqual([null, FULL]);
     const s = await sites([{ post: direct('Stripe') }], direct('Stripe'));
     expect(s.dupOf).toBe(s.ids[0]);
+  });
+});
+
+describe('same role once research finds the client', () => {
+  let n = 0;
+  let failRefresh = false; // B's research refreshes fail (for good: unknown, twice)
+  beforeEach(() => { failRefresh = false; });
+  const LAD = { companyName: 'Ladders', postedBy: [{ name: 'Ladders', kind: 'aggregator' }] };
+  const found = (name: string) => ({ client: { name, how: 'search', sure: 'high' }, companyKey: name.toLowerCase(), facts: [] });
+  const TRASE = found('Trase Systems');
+  /** Each candidate is read, researched (its stored research replaced by `research`) and set to `status`; then B's read, held until
+   * then, finishes, and B's research returns `bResearch`. */
+  async function afterSearch(cands: { post: object; research?: unknown; status?: string }[], bPost: object, bResearch: unknown, beforeB?: (ids: number[], B: number) => void) {
+    n++;
+    const roles: Record<number, object> = {};
+    const out: Partial<Record<RunKind, unknown>> = {};
+    let B = 0;
+    const f = fakes(
+      (r) => (r.jobId === B && r.kind === 'read' ? 'hold' : r.jobId === B && r.intent === 'refresh' && failRefresh ? err('unknown', 'boom') : 'ok'),
+      out, (r) => ({ ...postOf(r), positionTitle: `Forward Deployed Engineer ${n}`, ...roles[r.jobId] }),
+    );
+    const s = system(f);
+    const ids = mkJobs(s.svc, cands.length + 1);
+    B = ids[cands.length];
+    cands.forEach((c, i) => (roles[ids[i]] = c.post));
+    roles[B] = bPost;
+    s.start();
+    await flush();
+    cands.forEach((c, i) => {
+      if (c.research) db().update(runs).set({ outputJson: JSON.stringify(c.research) }).where(eq(runs.id, runsOf(ids[i], 'research').at(-1)!.id)).run();
+      if (c.status) db().update(jobs).set({ status: c.status as never }).where(eq(jobs.id, ids[i])).run();
+    });
+    beforeB?.(ids, B);
+    out.research = bResearch;
+    f.of(B, 'read')[0].resolve();
+    await flush();
+    const kinds = () => runsOf(B).map((r) => `${r.kind}:${r.state}`);
+    return { f, s, ids, B, out, kinds, flag: () => db().select().from(jobs).where(eq(jobs.id, B)).get()?.duplicateOf ?? null };
+  }
+  const FULL = ['read:done', 'screen:done', 'research:done', 'score:done'];
+  const STOPPED = ['read:done', 'screen:done', 'research:done'];
+
+  it('M1: a Ladders post with no employer whose search finds Trase Systems is flagged as the Applied Trase job, and not scored', async () => {
+    const t = await afterSearch([{ post: LAD, research: TRASE, status: 'applied' }], LAD, TRASE);
+    const A = t.ids[0];
+    expect([t.flag(), t.kinds()]).toEqual([A, STOPPED]);
+    expect(t.f.of(t.B, 'score')).toEqual([]);
+    const b = t.s.svc.list().jobs.find((j) => j.id === t.B);
+    expect(b).toMatchObject({ status: 'initialized', score: null, company: 'Trase Systems', duplicateOf: { id: A, company: 'Trase Systems' } });
+    expect(b?.progress).toBeUndefined();
+    expect(b?.error).toBeUndefined();
+  });
+  it('a reused company record with a client still checks', async () => {
+    const reused = { client: TRASE.client, companyKey: TRASE.companyKey };
+    const t = await afterSearch([{ post: LAD, research: TRASE, status: 'applied' }], LAD, reused);
+    expect([t.flag(), t.kinds()]).toEqual([t.ids[0], STOPPED]);
+  });
+  it('after "Not a duplicate" of that job before the search, the new post is not flagged, and is scored', async () => {
+    const t = await afterSearch([{ post: LAD, research: TRASE, status: 'applied' }], LAD, TRASE, ([A], B) => {
+      db().update(jobs).set({ notDuplicates: [A] }).where(eq(jobs.id, B)).run();
+    });
+    expect([t.flag(), t.kinds()]).toEqual([null, FULL]);
+  });
+  it('a search that finds a different client is not flagged, and is scored', async () => {
+    const t = await afterSearch([{ post: LAD, research: TRASE, status: 'applied' }], LAD, found('Datadog'));
+    expect([t.flag(), t.kinds()]).toEqual([null, FULL]);
+  });
+  it('a search that finds no client is not flagged, and is scored', async () => {
+    const t = await afterSearch([{ post: LAD, research: TRASE, status: 'applied' }], LAD, { client: null, why: 'no source names it' });
+    expect([t.flag(), t.kinds()]).toEqual([null, FULL]);
+  });
+  it('two candidates, only the second a match once researched: the second is chosen', async () => {
+    const t = await afterSearch([{ post: LAD, research: found('Datadog') }, { post: LAD, research: TRASE }], LAD, TRASE);
+    expect(t.flag()).toBe(t.ids[1]);
+  });
+  it('a job flagged at read keeps its flag when research is forced on it, even if the search finds another match', async () => {
+    const t = await afterSearch([{ post: { companyName: 'Trase Systems', postedBy: [] } }, { post: LAD, research: found('Datadog') }], { ...LAD, employer: 'Trase Systems' }, found('Datadog'));
+    expect([t.flag(), t.kinds()]).toEqual([t.ids[0], ['read:done']]);
+    t.s.svc.run(t.B, 'research');
+    await flush();
+    expect(t.flag()).toBe(t.ids[0]);
+    expect(t.kinds()).toEqual(['read:done', 'research:done', 'score:done']);
+  });
+  it('"Not a duplicate" on a job flagged after research carries on to the score alone; the flag is not set again', async () => {
+    const t = await afterSearch([{ post: LAD, research: TRASE, status: 'applied' }], LAD, TRASE);
+    t.s.svc.notDuplicate(t.B);
+    await flush();
+    expect([t.flag(), t.kinds()]).toEqual([null, FULL]);
+    expect(t.f.of(t.B, 'screen')).toHaveLength(1);
+    expect(t.s.svc.detail(t.B).duplicateOf).toBeNull();
+  });
+  const ageResearch = () => db().update(runs).set({ finishedAt: new Date(Date.now() - 40 * 86_400_000) }).where(eq(runs.kind, 'research')).run();
+  it('opening a job flagged after research, its research stale, starts no automatic refresh: it stays flagged and unscored', async () => {
+    const t = await afterSearch([{ post: LAD, research: TRASE, status: 'applied' }], LAD, TRASE);
+    ageResearch();
+    t.s.svc.run(t.B, 'research', false, { intent: 'stale' });
+    await flush();
+    expect([t.flag(), t.kinds()]).toEqual([t.ids[0], STOPPED]);
+    expect(t.s.svc.detail(t.B).duplicateOf?.id).toBe(t.ids[0]);
+  });
+  it('control: an explicit Re-run research on a job flagged after research carries on to the score and keeps the stored flag', async () => {
+    const t = await afterSearch([{ post: LAD, research: TRASE, status: 'applied' }], LAD, TRASE);
+    ageResearch();
+    t.s.svc.run(t.B, 'research');
+    await flush();
+    expect([t.flag(), t.kinds()]).toEqual([t.ids[0], [...STOPPED, 'research:done', 'score:done']]);
+  });
+  it('a quick check is refused while the duplicate note shows, so the job never sticks with the note hidden and nothing scored', async () => {
+    const t = await afterSearch([{ post: LAD, research: TRASE, status: 'applied' }], LAD, TRASE);
+    expect(() => t.s.svc.run(t.B, 'screen')).toThrow('Not a duplicate');
+    await flush();
+    expect(t.kinds()).toEqual(STOPPED);
+    expect(t.s.svc.detail(t.B).duplicateOf?.id).toBe(t.ids[0]);
+    t.s.svc.notDuplicate(t.B);
+    await flush();
+    expect(t.kinds()).toEqual(FULL);
+  });
+  it('a research refresh on a job already on the board is never flagged at the research step', async () => {
+    const t = await afterSearch([{ post: LAD, research: TRASE, status: 'applied' }], LAD, found('Datadog'));
+    expect([t.flag(), t.kinds()]).toEqual([null, FULL]);
+    t.out.research = TRASE;
+    t.s.svc.run(t.B, 'research', false, { intent: 'refresh' });
+    await flush();
+    expect([t.flag(), t.kinds()]).toEqual([null, [...FULL, 'research:done', 'score:done']]);
+  });
+  /** B flagged after research, then a user Refresh of its company that fails for good. */
+  async function failedRefresh() {
+    const t = await afterSearch([{ post: LAD, research: TRASE, status: 'applied' }], LAD, TRASE);
+    failRefresh = true;
+    t.s.svc.run(t.B, 'research', false, { intent: 'refresh' });
+    await flush();
+    expect(t.kinds()).toEqual([...STOPPED, 'research:failed']);
+    return t;
+  }
+  it('a failed Refresh on a job flagged after research keeps the note, and the Company section its Refresh failed', async () => {
+    const t = await failedRefresh();
+    const b = t.s.svc.detail(t.B);
+    expect(b).toMatchObject({ status: 'initialized', score: null, duplicateOf: { id: t.ids[0] } });
+    expect(b.error).toBeUndefined();
+    expect(b.companyResearch?.refreshError).toBeDefined();
+    expect(t.s.svc.list().jobs.find((j) => j.id === t.B)?.duplicateOf?.id).toBe(t.ids[0]);
+  });
+  it('"Not a duplicate" after a failed Refresh carries on to the score alone', async () => {
+    const t = await failedRefresh();
+    t.s.svc.notDuplicate(t.B);
+    await flush();
+    expect([t.flag(), t.kinds()]).toEqual([null, [...STOPPED, 'research:failed', 'score:done']]);
+  });
+  it('after a failed Refresh, the job carries on to the score when the other job leaves the board', async () => {
+    const t = await failedRefresh();
+    t.s.svc.patch(t.ids[0], { archived: true });
+    await flush();
+    expect(t.kinds()).toEqual([...STOPPED, 'research:failed', 'score:done']);
+  });
+  it('a job flagged after research carries on to the score when the other job leaves the board', async () => {
+    const t = await afterSearch([{ post: LAD, research: TRASE, status: 'applied' }], LAD, TRASE);
+    t.s.svc.patch(t.ids[0], { archived: true });
+    await flush();
+    expect(t.kinds()).toEqual(FULL);
+    expect(t.f.of(t.B, 'research')).toHaveLength(1);
   });
 });
 

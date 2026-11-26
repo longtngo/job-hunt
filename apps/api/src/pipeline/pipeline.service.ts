@@ -1,12 +1,12 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
-import { copy, ErrorKind, errorMessage, roleKey, type ParseOutput, type RunKind, type ScoreOutput, type ScreenOutput } from '@jh/shared';
+import { copy, ErrorKind, errorMessage, roleKey, type ParseOutput, type ResearchOutput, type RunKind, type ScoreOutput, type ScreenOutput } from '@jh/shared';
 import { and, asc, desc, eq, gte, inArray, isNull, lt, ne } from 'drizzle-orm';
 import type { DbHandle } from '../db/db';
 import { jobs, profile, rounds, runs } from '../db/schema';
 import { DB } from '../db/tokens';
 import type { Enqueuer } from '../jobs/enqueuer';
 import { PREREQ } from './prereq';
-import { dismissedOf, onBoard, out, refreshCovered, roleCompanyKey, researchSinceRead, researchSkip, type RunRow } from '../jobs/jobs.service';
+import { dismissedOf, newestDone, onBoard, out, refreshCovered, roleCompanyKey, researchSinceRead, researchSkip, type RunRow } from '../jobs/jobs.service';
 import type { LinkedinLane } from '../reader/linkedin-lane';
 import { ReaderError } from '../reader/page-reader';
 import { AiTimeout } from '../ai/tasks';
@@ -326,9 +326,19 @@ export class PipelineService implements Enqueuer {
       let next = NEXT[run.kind as RunKind];
       if (run.kind === 'read') {
         // The same role already on the board: stop before any AI is spent on this copy ("Not a duplicate" carries it on).
-        const original = this.sameRole(run.jobId, res.output as ParseOutput);
+        const original = this.sameRole(run.jobId, res.output as ParseOutput, []);
         tx.update(jobs).set({ duplicateOf: original ?? null }).where(eq(jobs.id, run.jobId)).run();
         if (original !== undefined) next = undefined;
+      }
+      if (run.kind === 'research' && (res.output as ResearchOutput | null)?.client) {
+        // An aggregator post's client may be known only now: the same check, keyed with this research. A flag already set stays.
+        const rs = this.jobRuns(run.jobId);
+        const post = out<ParseOutput>(newestDone(rs, 'read'));
+        const original = post ? this.sameRole(run.jobId, post, rs) : undefined;
+        if (original !== undefined) {
+          const { changes } = tx.update(jobs).set({ duplicateOf: original }).where(and(eq(jobs.id, run.jobId), isNull(jobs.duplicateOf))).run();
+          if (changes > 0) next = undefined;
+        }
       }
       if (run.kind === 'screen') {
         // Research the user asked for while the check ran carries on to the score itself; an obvious misfit skips research.
@@ -346,10 +356,10 @@ export class PipelineService implements Enqueuer {
 
   /** The first other job read and open on the board (onBoard) whose newest finished read names the same role (roleKey). Only a job not
    * on the board yet (initialized) is checked; a pair the user said differ (either way round) and a job flagged as a copy of this one
-   * never match. */
-  private sameRole(jobId: number, post: ParseOutput): number | undefined {
+   * never match. `rs`: this job's runs its key sees (none at the read; at research, the client it found). */
+  private sameRole(jobId: number, post: ParseOutput, rs: RunRow[]): number | undefined {
     const me = this.db.select().from(jobs).where(eq(jobs.id, jobId)).get();
-    const key = roleKey(roleCompanyKey(post, [], me?.clientOverride ?? null), post.positionTitle);
+    const key = roleKey(roleCompanyKey(post, rs, me?.clientOverride ?? null), post.positionTitle);
     if (!key || me?.status !== 'initialized') return undefined;
     const reads = this.db
       .select({ out: runs.outputJson, job: jobs })

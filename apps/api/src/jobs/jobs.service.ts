@@ -149,12 +149,16 @@ export const researchSkip = (rs: RunRow[]): { reason: string } | null => {
   if (!read || !screen || screen.id < read.id || verdict?.obviousMisfit !== true || researchSinceRead(rs)) return null;
   return { reason: verdict.reason };
 };
-/** Nothing ran after the job's newest pipeline run, a finished read: where a job flagged as the same role as another stops. */
 /** A job a copy can be flagged against: open on the board, so not archived and not Done. */
 export const onBoard = (j: Pick<JobRow, 'archivedAt' | 'status'>): boolean => j.archivedAt === null && j.status !== 'done';
-const stoppedAtRead = (pipeline: RunRow[]): boolean => {
-  const last = pipeline.at(-1);
-  return last?.kind === 'read' && last.state === 'done';
+/** Where a job flagged as the same role as another stops: nothing ran after its newest pipeline run, a finished read or (a client found
+ * by search) a finished research. A failed refresh the research still covers (I12) is passed over. The step that carries it on; null
+ * when it did not stop there. */
+const stoppedAt = (pipeline: RunRow[]): 'screen' | 'score' | null => {
+  const covered = refreshCovered(pipeline);
+  const last = pipeline.filter((r) => !(covered && r.kind === 'research' && r.state === 'failed' && r.intent === 'refresh')).at(-1);
+  if (last?.state !== 'done') return null;
+  return last.kind === 'read' ? 'screen' : last.kind === 'research' ? 'score' : null;
 };
 /** The jobs the user said this one is not a duplicate of, the one from before the list included. */
 export const dismissedOf = (j: Pick<JobRow, 'notDuplicates' | 'notDuplicateOf'>): number[] =>
@@ -350,15 +354,17 @@ export class JobsService implements OnModuleInit {
     });
   }
 
-  /** "Not a duplicate": clears the flag, remembers the pair so a re-read does not flag it again, and runs the quick check, research and score. */
+  /** "Not a duplicate": clears the flag, remembers the pair so a re-read does not flag it again, and carries on from where the flag stopped it. */
   notDuplicate(jobId: number): void {
     const j = this.job(jobId);
     if (j.archivedAt) throw new BadRequestException('Restore the job first');
-    const other = this.duplicateOf(j, this.pipelineRuns(jobId));
-    if (!other) throw new BadRequestException('This job is not marked as a possible duplicate');
+    const pipeline = this.pipelineRuns(jobId);
+    const other = this.duplicateOf(j, pipeline);
+    const step = stoppedAt(pipeline);
+    if (!other || !step) throw new BadRequestException('This job is not marked as a possible duplicate');
     this.db.transaction(() => {
       this.db.update(jobs).set({ duplicateOf: null, notDuplicates: [...dismissedOf(j), other.id], notDuplicateOf: null }).where(eq(jobs.id, jobId)).run();
-      this.enqueuer.enqueue(jobId, 'screen');
+      this.enqueuer.enqueue(jobId, step);
     });
   }
 
@@ -366,17 +372,18 @@ export class JobsService implements OnModuleInit {
     for (const c of this.db.select({ id: jobs.id }).from(jobs).where(eq(jobs.duplicateOf, jobId)).all()) this.carryOn(c.id);
   }
 
-  /** A flagged job whose other job has left the board (archived or Done) carries on from its read, as after "Not a duplicate". An
+  /** A flagged job whose other job has left the board (archived or Done) carries on from where it stopped, as after "Not a duplicate". An
    * archived job waits for its restore. */
   private carryOn(jobId: number): void {
     const j = this.job(jobId);
     const pipeline = this.pipelineRuns(jobId);
-    if (j.duplicateOf !== null && !j.archivedAt && stoppedAtRead(pipeline) && !this.duplicateOf(j, pipeline)) this.enqueuer.enqueue(jobId, 'screen');
+    const step = stoppedAt(pipeline);
+    if (j.duplicateOf !== null && !j.archivedAt && step && !this.duplicateOf(j, pipeline)) this.enqueuer.enqueue(jobId, step);
   }
 
-  /** What a flagged job shows: the other job, while it is open on the board (onBoard) and nothing ran after the flagging read. */
+  /** What a flagged job shows: the other job, while it is open on the board (onBoard) and nothing ran after the flagging step. */
   private duplicateOf(j: JobRow, pipeline: RunRow[]): JobSummary['duplicateOf'] {
-    if (j.duplicateOf === null || !stoppedAtRead(pipeline)) return null;
+    if (j.duplicateOf === null || !stoppedAt(pipeline)) return null;
     const o = this.db.select().from(jobs).where(eq(jobs.id, j.duplicateOf)).get();
     return o && onBoard(o) ? this.jobRef(o) : null;
   }
@@ -423,6 +430,8 @@ export class JobsService implements OnModuleInit {
     const research = kind === 'research'; // an intent and a typed client belong to a research run only
     const client = research ? opts.client : undefined;
     if (research && opts.intent === 'stale' && !this.staleGuard(j, rs)) return;
+    // A quick check on a flagged copy would hide its note and stop short of the score.
+    if (kind === 'screen' && this.duplicateOf(j, rs)) throw new BadRequestException('Choose Not a duplicate first.');
     // Only one intent is ever stored: a stale request that passed the guard is a refresh like any other (I13).
     let intent = research && opts.intent ? ('refresh' as const) : undefined;
     const last = sinceRead(rs, 'research', true);
@@ -439,9 +448,10 @@ export class JobsService implements OnModuleInit {
   }
 
   /** I13: an automatic refresh runs only on an open job with nothing but a score or round live, whose newest research run is done since
-   * the newest read, and whose shown research has expired by the server clock (researchExpiresAt; the view's `stale` is the same test). */
+   * the newest read, and whose shown research has expired by the server clock (researchExpiresAt; the view's `stale` is the same test).
+   * Never on a job showing its duplicate note: the refresh would carry it on to the score with the note gone. */
   private staleGuard(j: JobRow, rs: RunRow[]): boolean {
-    if (!onBoard(j)) return false;
+    if (!onBoard(j) || this.duplicateOf(j, rs)) return false;
     // A live research is the newest research run, so the second check refuses it.
     if (rs.some((r) => (r.kind === 'read' || r.kind === 'screen') && (r.state === 'queued' || r.state === 'running'))) return false;
     if (sinceRead(rs, 'research', true)?.state !== 'done') return false;
@@ -585,7 +595,8 @@ export class JobsService implements OnModuleInit {
       const waiting = this.enqueuer.waiting(active) ?? (active.state === 'queued' ? copy.waiting.queued[kind] : undefined);
       summary.progress = { step, ...shown, ...(waiting && { waiting }) };
     }
-    if (failed && (!active || active.id < failed.id)) {
+    // A flagged copy stopped at a finished step, so any failure predates it; its Retry would be refused while the note shows.
+    if (failed && !summary.duplicateOf && (!active || active.id < failed.id)) {
       const kind = failed.errorKind as ErrorKind;
       // Blocked on a step that never ran (no root failure above): Retry runs that step, since re-queuing this one would block again.
       const missing = kind === 'blocked' ? PREREQ[failed.kind as RunKind].find((k) => !newestDone(pipeline, k)) : undefined;
