@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { addDays, daysBetween, IsoDate, localDay } from './dates';
 
-const TZ = process.env.TZ;
+const TZ = process.env['TZ'];
 afterEach(() => {
-  if (TZ === undefined) delete process.env.TZ;
-  else process.env.TZ = TZ;
+  if (TZ === undefined) delete process.env['TZ'];
+  else process.env['TZ'] = TZ;
 });
 
 describe('IsoDate', () => {
@@ -34,7 +34,7 @@ describe('addDays', () => {
   });
 
   it('counts calendar days across a daylight-saving change', () => {
-    process.env.TZ = 'America/New_York';
+    process.env['TZ'] = 'America/New_York';
     expect(addDays('2026-03-07', 1)).toBe('2026-03-08');
     expect(addDays('2026-03-08', 1)).toBe('2026-03-09');
     expect(addDays('2026-10-31', 7)).toBe('2026-11-07');
@@ -47,7 +47,7 @@ describe('daysBetween', () => {
     expect(daysBetween('2026-11-19', '2026-11-22')).toBe(3);
     expect(daysBetween('2026-12-30', '2027-01-02')).toBe(3);
     expect(daysBetween('2026-11-25', '2026-11-22')).toBe(-3);
-    process.env.TZ = 'America/New_York';
+    process.env['TZ'] = 'America/New_York';
     expect(daysBetween('2026-03-07', '2026-03-09')).toBe(2);
   });
 });
@@ -55,13 +55,13 @@ describe('daysBetween', () => {
 describe('localDay', () => {
   it('is the calendar day in the local timezone, not in UTC', () => {
     const instant = new Date('2026-11-22T03:30:00Z');
-    process.env.TZ = 'America/Los_Angeles';
+    process.env['TZ'] = 'America/Los_Angeles';
     expect(localDay(instant)).toBe('2026-11-21');
-    process.env.TZ = 'Asia/Tokyo';
+    process.env['TZ'] = 'Asia/Tokyo';
     expect(localDay(instant)).toBe('2026-11-22');
-    process.env.TZ = 'UTC';
+    process.env['TZ'] = 'UTC';
     expect(localDay(new Date('2026-12-31T23:59:59Z'))).toBe('2026-12-31');
-    process.env.TZ = 'Pacific/Kiritimati';
+    process.env['TZ'] = 'Pacific/Kiritimati';
     expect(localDay(new Date('2026-12-31T23:59:59Z'))).toBe('2027-01-01');
   });
 });

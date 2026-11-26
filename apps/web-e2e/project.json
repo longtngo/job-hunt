@@ -4,7 +4,27 @@
   "projectType": "application",
   "sourceRoot": "apps/web-e2e/src",
   "tags": [],
-  "implicitDependencies": ["web"],
+  "implicitDependencies": [
+    "web"
+  ],
   "// targets": "to see all targets run: nx show project web-e2e --web",
-  "targets": {}
+  "targets": {
+    "typecheck": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": [
+        "default",
+        "^production",
+        {
+          "externalDependencies": [
+            "typescript"
+          ]
+        }
+      ],
+      "options": {
+        "cwd": "apps/web-e2e",
+        "command": "tsc --noEmit"
+      }
+    }
+  }
 }
