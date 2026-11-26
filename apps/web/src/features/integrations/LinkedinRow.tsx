@@ -77,7 +77,7 @@ function Profile({ li }: { li: LinkedinIntegration }) {
   return (
     <Part title="Your profile (optional)">
       <p className={note}>
-        {p ? `${p.source ? SOURCE[p.source] : 'Added'}${p.addedAt != null ? ` ${date(p.addedAt)}` : ''} (${p.chars} characters). Used for fit scoring.` : 'Not added. Your resume is enough; this adds detail for fit scoring.'}
+        {p ? `${p.source ? SOURCE[p.source] : 'Added'}${p.addedAt != null ? ` ${date(p.addedAt)}` : ''} (${p.chars.toLocaleString()} characters). Used for fit scoring.` : 'Not added. Your resume is enough; this adds detail for fit scoring.'}
       </p>
       {reading && <p className={`mt-2 ${note}`}>Reading your LinkedIn profile. This can take a few minutes because of the pause between LinkedIn visits.</p>}
       {failed && <p className="mt-2 text-sm text-destructive">{failed}</p>}

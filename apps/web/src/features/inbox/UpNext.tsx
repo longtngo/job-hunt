@@ -1,8 +1,10 @@
+import { toast } from 'sonner';
 import { addDays, localDay, type JobSummary } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { usePatchJob } from '@/api/hooks';
-import { dueLabel, upNext } from '@/lib/follow-up';
-import { companyLabel } from '@/lib/format';
+import { dayLabel, dueLabel, upNext } from '@/lib/follow-up';
+import { companyLabel, jobAndTitle } from '@/lib/format';
+import { focusAfterUndo } from '@/lib/return-focus';
 import { statusLabel } from '@/features/shared/MetaLine';
 
 /** Jobs whose follow-up day has come, oldest first; hidden when none has. */
@@ -10,6 +12,19 @@ export function UpNext({ jobs, onOpen }: { jobs: JobSummary[]; onOpen: (id: numb
   const patch = usePatchJob();
   const today = localDay();
   const due = upNext(jobs, today);
+  // The row leaves the list, so a toast says what happened and Undo puts back the day and the reason (clearing the day drops the reason).
+  // mutateAsync, as "I applied": a second click before the first settles keeps both toasts. Errors toast from the MutationCache.
+  const move = (j: JobSummary, followUpOn: string | null) =>
+    patch.mutateAsync({ id: j.id, followUpOn }).then(
+      () => toast(`Follow-up for ${jobAndTitle(j)} ${followUpOn ? `moved to ${dayLabel(followUpOn)}` : 'cleared'}.`, {
+        duration: 6000,
+        action: {
+          label: 'Undo',
+          onClick: () => focusAfterUndo(`li[data-job-id="${j.id}"]`, patch.mutateAsync({ id: j.id, followUpOn: j.followUpOn, ...(j.followUpReason && { followUpReason: j.followUpReason }) })),
+        },
+      }),
+      () => undefined,
+    );
   if (!due.length) return null;
   const title = `Up next (${due.length})`;
   return (
@@ -17,7 +32,7 @@ export function UpNext({ jobs, onOpen }: { jobs: JobSummary[]; onOpen: (id: numb
       <h2 className="mb-2 text-lg font-semibold">{title}</h2>
       <ul className="divide-y rounded-lg border bg-card max-sm:[&_button]:min-h-10">
         {due.map((j) => (
-          <li key={j.id} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3.5 py-2.5">
+          <li key={j.id} data-job-id={j.id} tabIndex={-1} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3.5 py-2.5">
             <div className="min-w-0 flex-1 basis-60">
               <div className="truncate font-semibold" data-testid="up-next-name">{companyLabel(j)}{j.title && ` - ${j.title}`}</div>
               <div className="flex flex-wrap gap-x-2.5 text-xs text-muted-foreground">
@@ -28,8 +43,8 @@ export function UpNext({ jobs, onOpen }: { jobs: JobSummary[]; onOpen: (id: numb
             </div>
             <div className="flex gap-1.5">
               <Button size="sm" variant="outline" onClick={() => onOpen(j.id)}>Open</Button>
-              <Button size="sm" variant="outline" disabled={patch.isPending} onClick={() => patch.mutate({ id: j.id, followUpOn: null })}>Done for now</Button>
-              <Button size="sm" variant="outline" disabled={patch.isPending} onClick={() => patch.mutate({ id: j.id, followUpOn: addDays(today, 7) })}>+1 week</Button>
+              <Button size="sm" variant="outline" disabled={patch.isPending} onClick={() => move(j, null)}>Done for now</Button>
+              <Button size="sm" variant="outline" disabled={patch.isPending} onClick={() => move(j, addDays(today, 7))}>+1 week</Button>
             </div>
           </li>
         ))}

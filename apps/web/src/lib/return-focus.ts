@@ -10,6 +10,30 @@ export function focusFallback(jobId?: string | null) {
   else panel()?.querySelector<HTMLElement>('[data-focus-home]')?.focus({ preventScroll: true });
 }
 
+// What had focus when focus went into the toasts: sonner focuses it again once they close (often the heading Archive itself focused).
+let beforeToasts: Element | null = null;
+document.addEventListener('focusin', (e) => {
+  const from = e.relatedTarget instanceof Element ? e.relatedTarget : null;
+  if (e.target instanceof Element && e.target.closest('[data-sonner-toaster]') && !from?.closest('[data-sonner-toaster]')) beforeToasts = from;
+}, true);
+
+/** Call from a toast's Undo with the undo's promise: once the job is back, focus its card or row (`sel`) without scrolling, unless the
+ * user has put focus somewhere since. Not moved: focus on body, on what had it when Undo was pressed, or on what sonner hands it back
+ * to. Waits for that hand-back (up to 2 s), so it cannot take focus from the card afterwards. */
+export function focusAfterUndo(sel: string, undo: Promise<unknown>) {
+  const kept = new Set<Element | null>([null, document.body, document.activeElement, beforeToasts]);
+  void undo.then(() => {
+    let tries = 40;
+    const settle = () => {
+      const a = document.activeElement;
+      const el = (panel() ?? document).querySelector<HTMLElement>(sel);
+      if ((a?.closest('[data-sonner-toaster]') || !el) && --tries > 0) return void setTimeout(settle, 50);
+      if (el && (kept.has(a) || a?.closest('[data-sonner-toaster]'))) el.focus({ preventScroll: true });
+    };
+    settle();
+  }, () => undefined);
+}
+
 type P = { onOpenAutoFocus?: (e: Event) => void; onCloseAutoFocus?: (e: Event) => void };
 
 /** Radix returns focus to its Trigger; panels and dialogs opened from state have none. Give it back to what had focus on open. */

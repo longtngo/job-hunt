@@ -1,12 +1,13 @@
+import { useState } from 'react';
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { toast } from 'sonner';
 import { copy, ErrorKind, type JobDetail } from '@jh/shared';
 import { server } from '../../test/setup';
-import { company, detail, renderWithClient } from '../../test/fixtures';
+import { company, detail, parse, renderWithClient } from '../../test/fixtures';
 import { DetailSheet } from './DetailSheet';
 
-vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
+vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
 
 const settle = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)); }); // lets in-flight query results land inside act
 const BAD = ['java', 'script:alert(1)'].join(''); // built so lint's script-URL rule does not flag the fixture
@@ -27,6 +28,7 @@ const open = async (d: JobDetail, onClose = vi.fn()) => {
 beforeEach(() => {
   calls.length = 0;
   vi.mocked(toast.error).mockClear();
+  vi.mocked(toast).mockClear();
   server.use(
     http.patch('*/api/jobs/:id', rec('PATCH')), http.patch('*/api/jobs/:id/status', rec('PATCH')), http.post('*/api/jobs/:id/run', rec('POST')),
     http.post('*/api/jobs/:id/rounds', rec('POST')), http.patch('*/api/rounds/:id', rec('PATCH')), http.post('*/api/rounds/:id/research', rec('POST')), http.delete('*/api/rounds/:id', rec('DELETE', () => new HttpResponse(null, { status: 204 }))),
@@ -125,6 +127,65 @@ describe('DetailSheet', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Archive' }));
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(calls.at(-1)).toEqual({ method: 'PATCH', url: '/api/jobs/1', body: { archived: true } });
+  });
+
+  // The toast outlives the panel: Undo runs after the sheet has closed and its body unmounted.
+  const archiveUndo = async (d: JobDetail, text: string, then?: () => void) => {
+    serve(d);
+    // The job's card (on the page under the panel) and something else the user may move focus to.
+    const Host = () => { const [id, setId] = useState<number | null>(d.id); return <><article data-job-id={d.id} tabIndex={0}>card</article><button>elsewhere</button><DetailSheet id={id} onClose={() => setId(null)} /></>; };
+    renderWithClient(<Host />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Archive' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Close' })).toBeNull());
+    expect(vi.mocked(toast)).toHaveBeenCalledTimes(1);
+    const [msg, opts] = vi.mocked(toast).mock.calls[0];
+    expect(msg).toBe(text);
+    const action = opts?.action as { label: string; onClick: () => void };
+    expect(action.label).toBe('Undo');
+    (document.activeElement as HTMLElement | null)?.blur(); // the toast's Undo button goes with the toast, leaving focus on body
+    act(() => { action.onClick(); });
+    then?.();
+    await waitFor(() => expect(calls.at(-1)).toEqual({ method: 'PATCH', url: `/api/jobs/${d.id}`, body: { archived: false } }));
+    await settle(50); // the Undo's focus lands in this test, not in the next one's open panel
+  };
+
+  it('Archive Undo focuses the job\'s card once it is back', async () => {
+    await archiveUndo(detail(1), 'Archived Co1 · Engineer.');
+    await waitFor(() => expect(document.activeElement).toBe(document.querySelector('article[data-job-id="1"]')));
+  });
+
+  it('Archive Undo leaves alone a focus the user moved elsewhere meanwhile', async () => {
+    await archiveUndo(detail(1), 'Archived Co1 · Engineer.', () => screen.getByRole('button', { name: 'elsewhere' }).focus());
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'elsewhere' }));
+  });
+
+  it('Archive toasts "Archived <company · title>." with an Undo that restores the job', () => archiveUndo(detail(1), 'Archived Co1 · Engineer.'));
+
+  it('a job with no client found is named by its post in the Archive toast', () =>
+    archiveUndo(detail(1, { company: 'Ladders', companySource: 'poster', via: ['Ladders', 'Dice'] }), 'Archived the Ladders → Dice post · Engineer.'));
+
+  it('a failed read\'s Archive toasts with Undo too', () =>
+    archiveUndo(detail(2, { status: 'initialized', score: null, title: null, parse: null, companyResearch: null, scoreDetail: null, error: { run: 'read', kind: 'removed', message: 'gone' } }), 'Archived Co2.'));
+
+  it('a failed Archive toasts nothing but the error', async () => {
+    server.use(http.patch('*/api/jobs/:id', () => new HttpResponse('{"message":"boom"}', { status: 500 })));
+    await open(detail(1));
+    fireEvent.click(screen.getByRole('button', { name: 'Archive' }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalled());
+    expect(vi.mocked(toast)).not.toHaveBeenCalled();
+  });
+
+  it('Why: a list with nothing in it shows no heading', async () => {
+    await open(detail(1, { scoreDetail: { score: 7, rationale: 'r', strengths: ['TS'], gaps: [], dealbreakersHit: [] } }));
+    expect(screen.getByText('Strengths')).toBeTruthy();
+    expect(screen.queryByText('Gaps')).toBeNull();
+  });
+
+  it('Job description: "Benefits listed" sits a line apart from the description', async () => {
+    await open(detail(1, { parse: { ...parse, benefits: ['Health', 'Pension'] } }));
+    const p = screen.getByText('Benefits listed:').parentElement as HTMLElement;
+    expect(p.textContent).toBe('Benefits listed: Health, Pension');
+    expect(p.className).toMatch(/\bmt-2\b/);
   });
 
   it('a skipped research: the note shows and "Research now" (not "Re-run research") runs research', async () => {

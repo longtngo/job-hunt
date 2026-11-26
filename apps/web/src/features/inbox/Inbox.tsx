@@ -126,7 +126,8 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, ref
         {j.status === 'initialized' ? <Progress job={j} onFix={onOpen} /> : (
           <>
             <MetaLine job={j} />
-            <div className="mt-1 truncate text-[12.5px] text-muted-foreground">{j.score != null ? j.why : j.unscored ? copy.notScored : noProfile ? 'No score yet: set up your profile.' : null}</div>
+            {/* Two lines, and the whole of it on hover; the panel's Why section has it in full. */}
+            <div className="mt-1 line-clamp-2 wrap-anywhere text-[12.5px] text-muted-foreground" title={(j.score != null && j.why) || undefined}>{j.score != null ? j.why : j.unscored ? copy.notScored : noProfile ? 'No score yet: set up your profile.' : null}</div>
             {(j.progress || j.error) && <Progress job={j} onFix={onOpen} />}
           </>
         )}

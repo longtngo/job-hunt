@@ -208,4 +208,45 @@ test.describe('focus returns', () => {
     await page.keyboard.press('Escape');
     await expectFocus(page, page.getByRole('heading', { name: 'To decide' }));
   });
+
+  // Sonner hands focus back to what had it before its toast (Archive's own "To decide" heading) once the toast closes: Undo must wait for
+  // that and still land on the job it restored. Checked after the toast has gone, so a focus the hand-back then takes away fails.
+  const afterToasts = async (page: Page) => {
+    await expect(page.locator('[data-sonner-toast]')).toHaveCount(0);
+    await page.waitForTimeout(300);
+  };
+  const undo = async (page: Page, text: string, how: string) => {
+    const b = page.locator('[data-sonner-toast]').filter({ hasText: text }).getByRole('button', { name: 'Undo' });
+    if (how === 'keyboard') { await b.focus(); await page.keyboard.press('Enter'); } else await b.click();
+  };
+
+  for (const how of ['mouse', 'keyboard']) {
+    test(`Archive's Undo (${how}) focuses the restored card, not the heading the toast hands focus back to`, async ({ page }) => {
+      await serve(page, [job(1, 'Acme'), job(2, 'Beta')]);
+      await page.goto('/');
+      const card = page.getByRole('article').filter({ hasText: 'Acme' });
+      if (how === 'keyboard') { await card.focus(); await page.keyboard.press('Enter'); } else await card.click();
+      const archive = page.getByRole('dialog').getByRole('button', { name: 'Archive', exact: true });
+      if (how === 'keyboard') { await archive.focus(); await page.keyboard.press('Enter'); } else await archive.click();
+      await expect(card).toHaveCount(0);
+      await expectFocus(page, page.getByRole('heading', { name: 'To decide' }));
+      await undo(page, 'Archived Acme · Engineer.', how);
+      await expect(card).toBeVisible();
+      await afterToasts(page);
+      await expectFocus(page, card);
+    });
+
+    test(`Up next's +1 week Undo (${how}) focuses the job's row again`, async ({ page }) => {
+      const today = new Date().toLocaleDateString('en-CA');
+      await serve(page, [job(1, 'Acme'), job(2, 'Beta', { status: 'applied', followUpOn: today })]);
+      await page.goto('/');
+      const region = page.getByRole('region', { name: /Up next/ });
+      await region.getByRole('button', { name: '+1 week' }).click();
+      await expect(region).toHaveCount(0);
+      await undo(page, 'Follow-up for Beta · Engineer moved to', how);
+      await expect(region).toBeVisible();
+      await afterToasts(page);
+      await expectFocus(page, region.getByRole('listitem').filter({ hasText: 'Beta' }));
+    });
+  }
 });

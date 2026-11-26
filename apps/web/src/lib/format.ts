@@ -28,3 +28,6 @@ export const companyLabel = (j: Pick<JobSummary, 'company' | 'companySource' | '
  * post"), since a label such as "posted by Ladders" or "Client not named · posted by Ladders" does not read as a noun. */
 export const jobInSentence = (j: Pick<JobSummary, 'company' | 'companySource' | 'via' | 'url'>, start = false) =>
   (j.companySource === 'poster' || j.companySource === 'notNamed') && j.via.length ? `${start ? 'The' : 'the'} ${j.via.join(' → ')} post` : companyLabel(j);
+
+/** A job and its title inside a sentence ("Archived …", "Follow-up for …"): two jobs at one company read apart. */
+export const jobAndTitle = (j: Pick<JobSummary, 'company' | 'companySource' | 'via' | 'url' | 'title'>) => `${jobInSentence(j)}${j.title ? ` · ${j.title}` : ''}`;

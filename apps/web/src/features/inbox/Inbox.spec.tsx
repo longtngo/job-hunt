@@ -3,6 +3,7 @@ import { http, HttpResponse } from 'msw';
 import { copy, localDay, type JobSummary } from '@jh/shared';
 import { server } from '../../test/setup';
 import { job, POSTED_BY, posterStates, renderWithClient } from '../../test/fixtures';
+import { toast } from 'sonner';
 import { Toaster } from '@/components/ui/sonner';
 import { Inbox } from './Inbox';
 
@@ -245,6 +246,15 @@ describe('Inbox', () => {
     expect(within(researched).queryByText(/Quick check/)).toBeNull();
   });
 
+  it('the why line shows two lines, not one cut short, and its full text is its tooltip', () => {
+    const why = 'Strong TypeScript match, but the role is on-site in Berlin four days a week and the pay band sits below your floor.';
+    view([job(1, { why })]);
+    const line = within(screen.getByRole('article')).getByText(why);
+    expect(line.className).toMatch(/\bline-clamp-2\b/);
+    expect(line.className).not.toMatch(/\btruncate\b/);
+    expect(line.getAttribute('title')).toBe(why);
+  });
+
   it('an ingested job being re-run keeps its score tile and shows the inline progress line', () => {
     view([job(5, { score: 7.5, progress: { step: 4, label: 'Scoring fit' } })]);
     expect(screen.getByText('Step 4 of 4: Scoring fit')).toBeTruthy();
@@ -433,6 +443,7 @@ describe('Up next', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date(2026, 10, 22, 12));
     server.use(http.patch('*/api/jobs/:id', record('PATCH')));
+    toast.dismiss(); // sonner keeps an earlier test's toasts and shows them in the next Toaster
   });
   afterEach(() => vi.useRealTimers());
   const upNextList = () => within(screen.getByRole('region', { name: /Up next/ }));
@@ -491,6 +502,50 @@ describe('Up next', () => {
       { method: 'PATCH', url: '/api/jobs/7', body: { followUpOn: null } },
       { method: 'PATCH', url: '/api/jobs/7', body: { followUpOn: '2027-01-04' } },
     ]));
+  });
+
+  const undoIn = async (text: string) => within((await screen.findByText(text)).closest('li') as HTMLElement).getByRole('button', { name: 'Undo' });
+
+  it('Done for now toasts "Follow-up cleared." and Undo puts back the date and its reason', async () => {
+    renderWithClient(<><Inbox jobs={[job(7, { status: 'applied', followUpOn: '2026-11-20', followUpReason: 'No reply yet?' })]} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} /><Toaster /></>);
+    fireEvent.click(upNextList().getByRole('button', { name: 'Done for now' }));
+    fireEvent.click(await undoIn('Follow-up for Co7 · Engineer cleared.'));
+    await waitFor(() => expect(calls).toEqual([
+      { method: 'PATCH', url: '/api/jobs/7', body: { followUpOn: null } },
+      { method: 'PATCH', url: '/api/jobs/7', body: { followUpOn: '2026-11-20', followUpReason: 'No reply yet?' } },
+    ]));
+  });
+
+  it('+1 week toasts "Follow-up moved to <day>." and Undo puts back the date (a job with no reason sends none)', async () => {
+    renderWithClient(<><Inbox jobs={[job(7, { status: 'applied', followUpOn: '2026-11-20' })]} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} /><Toaster /></>);
+    fireEvent.click(upNextList().getByRole('button', { name: '+1 week' }));
+    fireEvent.click(await undoIn('Follow-up for Co7 · Engineer moved to Sun, Nov 29.'));
+    await waitFor(() => expect(calls).toEqual([
+      { method: 'PATCH', url: '/api/jobs/7', body: { followUpOn: '2026-11-29' } },
+      { method: 'PATCH', url: '/api/jobs/7', body: { followUpOn: '2026-11-20' } },
+    ]));
+  });
+
+  it('a poster job is named by its post in the Up next toast', async () => {
+    renderWithClient(<><Inbox jobs={[job(7, { status: 'applied', followUpOn: '2026-11-20', company: 'Ladders', companySource: 'poster', via: ['Ladders'] })]} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} /><Toaster /></>);
+    fireEvent.click(upNextList().getByRole('button', { name: 'Done for now' }));
+    expect(await screen.findByText('Follow-up for the Ladders post · Engineer cleared.')).toBeTruthy();
+  });
+
+  it('Undo focuses the job\'s Up next row once it is back, unless the user moved focus meanwhile', async () => {
+    renderWithClient(<><Inbox jobs={[job(7, { status: 'applied', followUpOn: '2026-11-20' })]} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} /><Toaster /></>);
+    const row = () => upNextList().getAllByRole('listitem')[0];
+    fireEvent.click(upNextList().getByRole('button', { name: '+1 week' }));
+    fireEvent.click(await undoIn('Follow-up for Co7 · Engineer moved to Sun, Nov 29.'));
+    await waitFor(() => expect(document.activeElement).toBe(row()));
+    toast.dismiss();
+    fireEvent.click(upNextList().getByRole('button', { name: 'Done for now' }));
+    fireEvent.click(await undoIn('Follow-up for Co7 · Engineer cleared.'));
+    const open = upNextList().getByRole('button', { name: 'Open' });
+    open.focus();
+    await waitFor(() => expect(calls).toHaveLength(4));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(document.activeElement).toBe(open);
   });
 
   it('rows carry a follow-up badge: plain when later, amber when due today, red when overdue', () => {

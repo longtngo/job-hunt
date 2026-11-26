@@ -4,8 +4,9 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { usePatchJob, useRun, useSetSource } from '@/api/hooks';
+import { useRun, useSetSource } from '@/api/hooks';
 import { FailureTail } from './RunHistory';
+import { useArchive } from './useArchive';
 
 /** The reason ends its own sentence so the advice after it reads as a second one; a raw error often has no full stop. */
 const sentence = (m: string) => m.trimEnd().replace(/(?<![.!?])$/, '.');
@@ -17,7 +18,7 @@ export function FailedSource({ job: j, onClose, inline = false }: { job: JobDeta
   const [text, setText] = useState('');
   const setSource = useSetSource();
   const run = useRun();
-  const patch = usePatchJob();
+  const archive = useArchive(j, onClose);
   const path = pdf.trim();
   const read = () => setSource.mutate({ id: j.id, ...(path ? { pdfPath: path } : { text }) }); // a path wins over pasted text
   const err = j.error;
@@ -39,7 +40,7 @@ export function FailedSource({ job: j, onClose, inline = false }: { job: JobDeta
       <div className="mt-3 flex gap-1.5">
         <Button disabled={setSource.isPending || !(path || text.trim())} onClick={read}>Read it</Button>
         {err?.kind !== 'site_blocked' && <Button variant="outline" disabled={run.isPending} onClick={() => run.mutate({ id: j.id, kind: 'read', fromLink: true })}>Retry the link</Button>}
-        {!inline && <Button variant="ghost" onClick={() => patch.mutate({ id: j.id, archived: true }, { onSuccess: onClose })}>Archive</Button>}
+        {!inline && <Button variant="ghost" onClick={archive}>Archive</Button>}
       </div>
     </div>
   );

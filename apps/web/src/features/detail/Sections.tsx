@@ -28,7 +28,8 @@ export function Section({ title, summary, closed, onToggle, children }: { title:
   );
 }
 
-const List = ({ title, items }: { title: string; items: string[] }) => (
+// An empty list shows no heading: a bare "Gaps" reads as gaps left out.
+const List = ({ title, items }: { title: string; items: string[] }) => !!items.length && (
   <div><b className="text-xs">{title}</b><ul className="my-1 list-disc pl-[18px]">{items.map((x) => <li key={x}>{x}</li>)}</ul></div>
 );
 
@@ -336,7 +337,7 @@ export function Description({ d }: { d: JobDetail }) {
         <dd className="break-all">{d.pasted ? 'Pasted text' : isWeb(d.url) ? <a href={d.url} target="_blank" rel="noopener noreferrer" className="text-primary underline">{d.url}</a> : d.url}</dd>
       </dl>
       {p ? <p className="mt-2 whitespace-pre-line">{p.description}</p> : <p>Not read yet.</p>}
-      {!!p?.benefits.length && <p><b>Benefits listed:</b> {p.benefits.join(', ')}</p>}
+      {!!p?.benefits.length && <p className="mt-2"><b>Benefits listed:</b> {p.benefits.join(', ')}</p>}
     </>
   );
 }

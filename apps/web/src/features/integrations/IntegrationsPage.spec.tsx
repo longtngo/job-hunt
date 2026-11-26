@@ -10,7 +10,7 @@ const NOW = Date.now();
 const li = (o: Partial<LinkedinIntegration> = {}): LinkedinIntegration => ({
   added: true, login: { state: 'ok', at: NOW - 3_600_000, readOkAt: NOW - 600_000 }, profile: null, task: null, view: 'none', ...o,
 });
-const read = (): LinkedinIntegration['profile'] => ({ chars: 2140, source: 'linkedin', addedAt: Date.parse('2026-11-22T12:00:00') });
+const read = (): LinkedinIntegration['profile'] => ({ chars: 10937, source: 'linkedin', addedAt: Date.parse('2026-11-22T12:00:00') });
 const serve = (o: Partial<LinkedinIntegration> = {}) => server.use(http.get('*/api/integrations', () => HttpResponse.json({ linkedin: li(o) })));
 const btn = (name: string) => screen.getByRole('button', { name });
 const has = (name: string) => screen.queryByRole('button', { name }) != null;
@@ -123,9 +123,9 @@ describe('IntegrationsPage', () => {
   });
 
   it.each([['linkedin', 'Read from LinkedIn'], ['pdf', 'Added from a PDF'], ['paste', 'Pasted']] as const)('profile added from %s says "%s" with the date and count', async (source, words) => {
-    serve({ profile: { chars: 2140, source, addedAt: Date.parse('2026-11-22T12:00:00') } });
+    serve({ profile: { chars: 10937, source, addedAt: Date.parse('2026-11-22T12:00:00') } });
     renderWithClient(<IntegrationsPage />);
-    expect(await screen.findByText(new RegExp(`^${words} Nov 22, 2026 \\(2140 characters\\)\\. Used for fit scoring\\.$`))).toBeTruthy();
+    expect(await screen.findByText(new RegExp(`^${words} Nov 22, 2026 \\(10,937 characters\\)\\. Used for fit scoring\\.$`))).toBeTruthy();
     expect(has('Read again') && has('View text') && has('Upload PDF') && has('Paste text') && has('Remove')).toBe(true);
   });
 
@@ -277,7 +277,7 @@ describe('IntegrationsPage', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Remove' }));
     const dialog = screen.getByRole('dialog');
     expect(dialog.textContent).toContain('Remove LinkedIn?');
-    expect(dialog.textContent).toContain("Logs the app's browser out of LinkedIn and removes your LinkedIn profile text (2140 characters) from the app. Earlier database backups on this server still hold a copy. Fit scores using it become out of date. LinkedIn job links are then read without a login.");
+    expect(dialog.textContent).toContain("Logs the app's browser out of LinkedIn and removes your LinkedIn profile text (10,937 characters) from the app. Earlier database backups on this server still hold a copy. Fit scores using it become out of date. LinkedIn job links are then read without a login.");
     fireEvent.click(btn('Cancel'));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     await new Promise((r) => setTimeout(r, 50));

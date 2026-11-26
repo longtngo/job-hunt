@@ -3,7 +3,7 @@ import { copy, isSystemStatus, STATUSES, Status, type JobDetail, type Outcome } 
 import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet';
-import { useJob, usePatchJob, useRun, useSetStatus } from '@/api/hooks';
+import { useJob, useRun, useSetStatus } from '@/api/hooks';
 import { MetaLine, statusLabel } from '@/features/shared/MetaLine';
 import { OutcomeDialog } from '@/features/shared/OutcomeDialog';
 import { Progress } from '@/features/shared/Progress';
@@ -14,6 +14,7 @@ import { FailedSource } from './FailedSource';
 import { FollowUp } from './FollowUp';
 import { FailureTail } from './RunHistory';
 import { Rounds } from './Rounds';
+import { useArchive } from './useArchive';
 import { Company, companySummary, Description, KnowClient, Loading, Notes, Section, SECTIONS, Timeline, Why, type SectionKey } from './Sections';
 
 // Jobs whose stale research this page load already asked the server to refresh: once per job, however often the panel renders or opens.
@@ -49,7 +50,7 @@ function Body({ d, onClose, onOpen }: { d: JobDetail; onClose: () => void; onOpe
       askStale({ id: d.id, kind: 'research', intent: 'stale' });
     }
   }, [stale, d.id, askStale]);
-  const patch = usePatchJob();
+  const archive = useArchive(d, onClose);
   const setStatus = useSetStatus();
   const toggle = (k: SectionKey) => setClosed((c) => { const x = new Set(c); if (!x.delete(k)) x.add(k); return x; });
   const rescore = () => run.mutate({ id: d.id, kind: 'score' });
@@ -101,7 +102,7 @@ function Body({ d, onClose, onOpen }: { d: JobDetail; onClose: () => void; onOpe
             <Button size="sm" variant="outline" disabled={run.isPending} onClick={rescore}>Re-score</Button>
           </>
         )}
-        <Button size="sm" variant="ghost" onClick={() => patch.mutate({ id: d.id, archived: true }, { onSuccess: onClose })}>Archive</Button>
+        <Button size="sm" variant="ghost" onClick={archive}>Archive</Button>
         <Button size="sm" variant="ghost" className="ml-auto" onClick={() => setClosed(closed.size ? new Set() : new Set(SECTIONS))}>{closed.size ? 'Expand all' : 'Collapse all'}</Button>
       </div>
       <div className="px-5 pb-6">

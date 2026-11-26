@@ -11,7 +11,7 @@ export function RemoveDialog({ chars, onClose }: { chars: number; onClose: () =>
           <DialogTitle>Remove LinkedIn?</DialogTitle>
           <DialogDescription>
             {chars > 0
-              ? `Logs the app's browser out of LinkedIn and removes your LinkedIn profile text (${chars} characters) from the app. Earlier database backups on this server still hold a copy. Fit scores using it become out of date.`
+              ? `Logs the app's browser out of LinkedIn and removes your LinkedIn profile text (${chars.toLocaleString()} characters) from the app. Earlier database backups on this server still hold a copy. Fit scores using it become out of date.`
               : "Logs the app's browser out of LinkedIn."}{' '}
             LinkedIn job links are then read without a login.
           </DialogDescription>
