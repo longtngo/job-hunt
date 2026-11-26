@@ -1,7 +1,7 @@
-import { NotFoundException } from '@nestjs/common';
+import { ConflictException, NotFoundException } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { jobs, statusEvents } from '../db/schema';
+import { jobs, runs, statusEvents } from '../db/schema';
 import { makeFixture, type Fixture } from '../jobs/test-helpers';
 import { RoundsService } from './rounds.service';
 
@@ -87,6 +87,59 @@ describe('research', () => {
   it('404s unknown round and enqueues nothing', () => {
     expect(() => svc.research(9)).toThrow(NotFoundException);
     expect(f.calls).toEqual([]);
+  });
+});
+
+describe('remove', () => {
+  const runFor = (jobId: number, roundId: number | null, state: string) =>
+    f.handle.db.insert(runs).values({ jobId, roundId, kind: roundId === null ? 'score' : 'round', state, createdAt: new Date(f.clock.t) }).returning({ id: runs.id }).get().id;
+  const runIds = () => f.handle.db.select({ id: runs.id }).from(runs).all().map((r) => r.id);
+
+  it('deletes the round and its finished runs; other rounds and the job\'s own runs stay', () => {
+    const id = jobAt('interviewing');
+    const a = svc.add(id, { kind: 'a', people: [] });
+    const b = svc.add(id, { kind: 'b', people: [] });
+    runFor(id, a.id, 'done');
+    runFor(id, a.id, 'failed');
+    const keepB = runFor(id, b.id, 'done');
+    const keepJob = runFor(id, null, 'done');
+    svc.remove(a.id);
+    expect(f.svc.detail(id).rounds.map((r) => r.id)).toEqual([b.id]);
+    expect(runIds()).toEqual([keepB, keepJob]);
+  });
+
+  it.each(['queued', 'running'])('refuses while a %s run researches the round, and deletes nothing', (state) => {
+    const id = jobAt('interviewing');
+    const r = svc.add(id, { kind: 'a', people: [] });
+    const run = runFor(id, r.id, state);
+    expect(() => svc.remove(r.id)).toThrow(ConflictException);
+    expect(f.svc.detail(id).rounds.map((x) => x.id)).toEqual([r.id]);
+    expect(runIds()).toEqual([run]);
+  });
+
+  it('404s unknown round', () => expect(() => svc.remove(9)).toThrow(NotFoundException));
+
+  it('renumbers the job\'s remaining rounds 1..N in order, so the next one is N+1; another job\'s rounds keep theirs', () => {
+    const id = jobAt('interviewing');
+    const other = f.svc.create(['https://b.com/j/2'], false).created[0].id;
+    const soon = new Date(f.clock.t + 86_400_000).toISOString();
+    const [, b] = ['a', 'b', 'c', 'd'].map((kind) => svc.add(id, { kind, people: [], ...(kind === 'c' && { scheduledAt: soon }) }));
+    svc.add(other, { kind: 'x', people: [] });
+    svc.add(other, { kind: 'y', people: [] });
+    svc.remove(b.id);
+    expect(f.svc.detail(id).rounds.map((r) => [r.n, r.kind])).toEqual([[1, 'a'], [2, 'c'], [3, 'd']]);
+    expect(f.svc.list().jobs.find((j) => j.id === id)?.nextRound).toMatchObject({ n: 2, kind: 'c' }); // the board's "Next" chip
+    expect(svc.add(id, { kind: 'e', people: [] }).n).toBe(4);
+    expect(f.svc.detail(other).rounds.map((r) => r.n)).toEqual([1, 2]);
+  });
+
+  it('a refused delete renumbers nothing', () => {
+    const id = jobAt('interviewing');
+    const [a, b] = ['a', 'b', 'c'].map((kind) => svc.add(id, { kind, people: [] }));
+    runFor(id, a.id, 'running');
+    expect(() => svc.remove(a.id)).toThrow(ConflictException);
+    expect(f.svc.detail(id).rounds.map((r) => r.n)).toEqual([1, 2, 3]);
+    expect(b.n).toBe(2);
   });
 });
 

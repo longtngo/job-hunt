@@ -29,7 +29,7 @@ beforeEach(() => {
   vi.mocked(toast.error).mockClear();
   server.use(
     http.patch('*/api/jobs/:id', rec('PATCH')), http.patch('*/api/jobs/:id/status', rec('PATCH')), http.post('*/api/jobs/:id/run', rec('POST')),
-    http.post('*/api/jobs/:id/rounds', rec('POST')), http.patch('*/api/rounds/:id', rec('PATCH')), http.post('*/api/rounds/:id/research', rec('POST')),
+    http.post('*/api/jobs/:id/rounds', rec('POST')), http.patch('*/api/rounds/:id', rec('PATCH')), http.post('*/api/rounds/:id/research', rec('POST')), http.delete('*/api/rounds/:id', rec('DELETE', () => new HttpResponse(null, { status: 204 }))),
     http.get('*/api/jobs/:id/runs', () => HttpResponse.json([])),
   );
 });
@@ -461,6 +461,160 @@ describe('DetailSheet', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Save round' }));
       expect(await screen.findByText('bad person')).toBeTruthy();
       expect((screen.getByLabelText('Kind') as HTMLInputElement).value).toBe('Tech');
+    });
+
+    // m3: two or three side-by-side columns are too narrow on a phone; they stack below sm and sit side by side from sm up.
+    it('round form fields stack on narrow screens and share a row from sm up', async () => {
+      await open(detail(1));
+      fireEvent.click(screen.getByRole('button', { name: 'Add round' }));
+      const cols = (el: Element | null) => [...(el?.classList ?? [])].filter((c) => c.includes('grid-cols'));
+      expect(cols(screen.getByLabelText('Kind').parentElement?.parentElement ?? null)).toEqual(['sm:grid-cols-2']);
+      expect(cols(screen.getByLabelText('Name 1').parentElement)).toEqual(['sm:grid-cols-3']);
+    });
+
+    it('a link without http(s) is caught before the save, in plain words, on the field it belongs to', async () => {
+      await open(detail(1));
+      fireEvent.click(screen.getByRole('button', { name: 'Add round' }));
+      fireEvent.change(screen.getByLabelText('Kind'), { target: { value: 'Tech' } });
+      fireEvent.change(screen.getByLabelText('Name 1'), { target: { value: 'Ann' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Add person' }));
+      fireEvent.change(screen.getByLabelText('Name 2'), { target: { value: 'Bo' } });
+      fireEvent.change(screen.getByLabelText('LinkedIn URL 2'), { target: { value: 'linkedin.com/in/bo' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save round' }));
+      expect((await screen.findByRole('alert')).textContent).toBe("Interviewer 2's LinkedIn link must start with http:// or https://");
+      expect(screen.getByLabelText('LinkedIn URL 2').getAttribute('aria-invalid')).toBe('true');
+      expect(screen.getByLabelText('LinkedIn URL 1').getAttribute('aria-invalid')).toBeNull();
+      expect(document.activeElement).toBe(screen.getByLabelText('LinkedIn URL 2'));
+      await settle(20);
+      expect(calls).toEqual([]);
+      fireEvent.change(screen.getByLabelText('LinkedIn URL 2'), { target: { value: 'https://linkedin.com/in/bo' } });
+      expect(screen.getByLabelText('LinkedIn URL 2').getAttribute('aria-invalid')).toBeNull();
+      expect(screen.queryByRole('alert')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Save round' }));
+      await waitFor(() => expect(calls[0]?.body).toMatchObject({ people: [{ name: 'Ann' }, { name: 'Bo', linkedinUrl: 'https://linkedin.com/in/bo' }] }));
+    });
+
+    const roundForm = async (people: [string, string][]) => {
+      await open(detail(1));
+      fireEvent.click(screen.getByRole('button', { name: 'Add round' }));
+      fireEvent.change(screen.getByLabelText('Kind'), { target: { value: 'Tech' } });
+      people.forEach(([name, link], i) => {
+        if (i > 0) fireEvent.click(screen.getByRole('button', { name: 'Add person' }));
+        fireEvent.change(screen.getByLabelText(`Name ${i + 1}`), { target: { value: name } });
+        fireEvent.change(screen.getByLabelText(`LinkedIn URL ${i + 1}`), { target: { value: link } });
+      });
+    };
+    const save = () => fireEvent.click(screen.getByRole('button', { name: 'Save round' }));
+
+    it.each([
+      ['a space inside the link', ['Ann', 'https://exa mple.com'], "Interviewer 1's LinkedIn link can't contain spaces", 'LinkedIn URL 1'],
+      ['a space after the scheme', ['Ann', 'https:// x.example'], "Interviewer 1's LinkedIn link can't contain spaces", 'LinkedIn URL 1'],
+      // Node's own parser (this test's) accepts this one, so only the no-spaces rule refuses it.
+      ['a space in the path', ['Ann', 'https://x.example/a b'], "Interviewer 1's LinkedIn link can't contain spaces", 'LinkedIn URL 1'],
+      ['a 121-character name', ['a'.repeat(121), ''], "Interviewer 1's name must be at most 120 characters", 'Name 1'],
+    ] as const)('the client refuses %s in plain words and marks the field', async (_n, person, text, field) => {
+      await roundForm([[...person]]);
+      save();
+      expect((await screen.findByRole('alert')).textContent).toBe(text);
+      expect(screen.getByLabelText(field).getAttribute('aria-invalid')).toBe('true');
+      await settle(20);
+      expect(calls).toEqual([]);
+    });
+
+    it('surrounding spaces in a link are trimmed, not refused', async () => {
+      await roundForm([['Ann', '  https://x.test/ann  ']]);
+      save();
+      await waitFor(() => expect(calls[0]?.body).toMatchObject({ people: [{ name: 'Ann', linkedinUrl: 'https://x.test/ann' }] }));
+    });
+
+    it('a row with no name is not sent, so its link is not checked', async () => {
+      await roundForm([['', 'not a link'], ['Bo', '']]);
+      save();
+      await waitFor(() => expect(calls[0]?.body).toMatchObject({ people: [{ name: 'Bo' }] }));
+    });
+
+    it("a server field error names the interviewer as the user counts them, never the raw path", async () => {
+      server.use(http.post('*/api/jobs/:id/rounds', () => new HttpResponse('{"message":"people.0.linkedinUrl: must be an http(s) URL"}', { status: 400 })));
+      await roundForm([['', ''], ['Bo', 'https://x.test/bo']]);
+      save();
+      expect((await screen.findByRole('alert')).textContent).toBe("Interviewer 2's LinkedIn link isn't a valid web address");
+      expect(screen.queryByText(/people\./)).toBeNull();
+    });
+
+    it('a new save or a client block clears the last server error', async () => {
+      server.use(http.post('*/api/jobs/:id/rounds', () => new HttpResponse('{"message":"Job 1 not found"}', { status: 404 })));
+      await roundForm([['Ann', '']]);
+      save();
+      expect(await screen.findByText('Job 1 not found')).toBeTruthy();
+      fireEvent.change(screen.getByLabelText('LinkedIn URL 1'), { target: { value: 'nope' } });
+      save();
+      expect((await screen.findByRole('alert')).textContent).toBe("Interviewer 1's LinkedIn link must start with http:// or https://");
+      expect(screen.queryByText('Job 1 not found')).toBeNull();
+    });
+
+    it('the × on an interviewer row removes that row only', async () => {
+      await open(detail(1));
+      fireEvent.click(screen.getByRole('button', { name: 'Add round' }));
+      fireEvent.change(screen.getByLabelText('Kind'), { target: { value: 'Tech' } });
+      fireEvent.change(screen.getByLabelText('Name 1'), { target: { value: 'Ann' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Add person' }));
+      fireEvent.change(screen.getByLabelText('Name 2'), { target: { value: 'Bo' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Remove interviewer 1' }));
+      expect((screen.getByLabelText('Name 1') as HTMLInputElement).value).toBe('Bo');
+      expect(screen.queryByLabelText('Name 2')).toBeNull();
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Add person' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Save round' }));
+      await waitFor(() => expect(calls[0]?.body).toMatchObject({ people: [{ name: 'Bo' }] }));
+    });
+
+    it('Delete round asks first: Keep sends nothing, Delete sends DELETE', async () => {
+      await open(withRound());
+      fireEvent.click(screen.getByRole('button', { name: 'Delete round' }));
+      expect(screen.getByText('Delete round 1 and its research?')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Keep' }));
+      expect(screen.queryByText('Delete round 1 and its research?')).toBeNull();
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Delete round' }));
+      await settle(20);
+      expect(calls).toEqual([]);
+      fireEvent.click(screen.getByRole('button', { name: 'Delete round' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+      await waitFor(() => expect(calls).toEqual([{ method: 'DELETE', url: '/api/rounds/7', body: undefined }]));
+    });
+
+    it('the confirm takes focus on Keep; Escape cancels the confirm only, not the panel', async () => {
+      const onClose = await open(withRound());
+      fireEvent.click(screen.getByRole('button', { name: 'Delete round' }));
+      const keep = screen.getByRole('button', { name: 'Keep' });
+      expect(document.activeElement).toBe(keep);
+      fireEvent.keyDown(keep, { key: 'Escape' });
+      expect(screen.queryByText('Delete round 1 and its research?')).toBeNull();
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Delete round' }));
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it('Delete round is disabled while research runs for the round', async () => {
+      serveRuns('round', [rr(2, 'running')]);
+      await open(withRound());
+      await screen.findByRole('button', { name: 'Researching…' });
+      expect((screen.getByRole('button', { name: 'Delete round' }) as HTMLButtonElement).disabled).toBe(true);
+    });
+
+    it('a delete while the add form is open sends focus to the form, not the panel', async () => {
+      await open(withRound());
+      fireEvent.click(screen.getByRole('button', { name: 'Add round' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Delete round' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Kind')));
+    });
+
+    it('a refused delete shows the server reason on the card', async () => {
+      server.use(http.delete('*/api/rounds/:id', () => new HttpResponse('{"message":"Research for this round is still running. Delete it once that finishes."}', { status: 409 })));
+      await open(withRound());
+      fireEvent.click(screen.getByRole('button', { name: 'Delete round' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+      expect(await screen.findByText(/still running/)).toBeTruthy();
+      expect(screen.getByText('Round 1')).toBeTruthy();
+      expect(toast.error).not.toHaveBeenCalled();
     });
   });
 

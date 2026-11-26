@@ -1,6 +1,7 @@
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { runs } from '../db/schema';
 import { DB } from '../db/tokens';
 import { ENQUEUER } from '../jobs/enqueuer';
 import { CLOCK, JobsService } from '../jobs/jobs.service';
@@ -74,5 +75,18 @@ describe('routes', () => {
     expect((await call('POST', '/rounds/999/research')).status).toBe(404);
     expect((await call('POST', '/jobs/999/rounds', ok)).status).toBe(404);
     expect((await call('PATCH', '/rounds/abc', {})).status).toBe(400);
+  });
+
+  it('DELETE removes the round (204), 404s a missing one, and 409s while its research runs', async () => {
+    const c = await call('POST', `/jobs/${id}/rounds`, ok);
+    const d = await call('POST', `/jobs/${id}/rounds`, ok);
+    f.handle.db.insert(runs).values({ jobId: id, roundId: d.body.id, kind: 'round', state: 'running', createdAt: new Date() }).run();
+    expect(await call('DELETE', `/rounds/${c.body.id}`)).toEqual({ status: 204, body: undefined });
+    expect(f.svc.detail(id).rounds.map((r) => r.id)).toEqual([d.body.id]);
+    expect((await call('DELETE', `/rounds/${c.body.id}`)).status).toBe(404);
+    const busy = await call('DELETE', `/rounds/${d.body.id}`);
+    expect(busy.status).toBe(409);
+    expect(busy.body.message).toMatch(/still running/);
+    expect(f.svc.detail(id).rounds.map((r) => r.id)).toEqual([d.body.id]);
   });
 });

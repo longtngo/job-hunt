@@ -1,4 +1,4 @@
-import { Body, Controller, HttpCode, Param, ParseIntPipe, Patch, Post } from '@nestjs/common';
+import { Body, Controller, Delete, HttpCode, Param, ParseIntPipe, Patch, Post } from '@nestjs/common';
 import { RoundInput, RoundPatch } from '@jh/shared';
 import { parse } from '../parse';
 import { RoundsService } from './rounds.service';
@@ -13,6 +13,10 @@ export class RoundsController {
 
   @Patch('rounds/:id') patch(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
     return this.rounds.patch(id, parse(RoundPatch, body));
+  }
+
+  @Delete('rounds/:id') @HttpCode(204) remove(@Param('id', ParseIntPipe) id: number) {
+    this.rounds.remove(id);
   }
 
   @Post('rounds/:id/research') @HttpCode(202) research(@Param('id', ParseIntPipe) id: number) {

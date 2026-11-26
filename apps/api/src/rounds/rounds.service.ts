@@ -1,8 +1,8 @@
-import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import type { Round, RoundInput, RoundPatch } from '@jh/shared';
-import { eq, max } from 'drizzle-orm';
+import { and, asc, eq, inArray, max } from 'drizzle-orm';
 import type { DbHandle } from '../db/db';
-import { jobs, rounds } from '../db/schema';
+import { jobs, rounds, runs } from '../db/schema';
 import { DB } from '../db/tokens';
 import { ENQUEUER, type Enqueuer } from '../jobs/enqueuer';
 import { JobsService } from '../jobs/jobs.service';
@@ -59,6 +59,20 @@ export class RoundsService {
     this.round(id);
     if (Object.keys(set).length) this.db.update(rounds).set(set).where(eq(rounds.id, id)).run();
     return toRound(this.round(id));
+  }
+
+  /** Deletes the round with its research runs (they reference it). Refused while one is queued or running: the pipeline holds it.
+   * The job's other rounds are renumbered 1..N in order, so the next one added is N+1. */
+  remove(id: number): void {
+    this.db.transaction((tx) => {
+      const { jobId } = this.round(id);
+      const live = tx.select({ id: runs.id }).from(runs).where(and(eq(runs.roundId, id), inArray(runs.state, ['queued', 'running']))).get();
+      if (live) throw new ConflictException('Research for this round is still running. Delete it once that finishes.');
+      tx.delete(runs).where(eq(runs.roundId, id)).run();
+      tx.delete(rounds).where(eq(rounds.id, id)).run();
+      tx.select({ id: rounds.id, n: rounds.n }).from(rounds).where(eq(rounds.jobId, jobId)).orderBy(asc(rounds.n)).all()
+        .forEach((r, i) => { if (r.n !== i + 1) tx.update(rounds).set({ n: i + 1 }).where(eq(rounds.id, r.id)).run(); });
+    });
   }
 
   research(id: number): { runId: number } {
