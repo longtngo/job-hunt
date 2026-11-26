@@ -6,7 +6,7 @@ import { jobs, profile, rounds, runs } from '../db/schema';
 import { DB } from '../db/tokens';
 import type { Enqueuer } from '../jobs/enqueuer';
 import { PREREQ } from './prereq';
-import { dismissedOf, onBoard, refreshCovered, researchSinceRead, researchSkip, type RunRow } from '../jobs/jobs.service';
+import { dismissedOf, onBoard, out, refreshCovered, roleCompanyKey, researchSinceRead, researchSkip, type RunRow } from '../jobs/jobs.service';
 import type { LinkedinLane } from '../reader/linkedin-lane';
 import { ReaderError } from '../reader/page-reader';
 import { AiTimeout } from '../ai/tasks';
@@ -348,8 +348,8 @@ export class PipelineService implements Enqueuer {
    * on the board yet (initialized) is checked; a pair the user said differ (either way round) and a job flagged as a copy of this one
    * never match. */
   private sameRole(jobId: number, post: ParseOutput): number | undefined {
-    const key = roleKey(post.companyName, post.positionTitle);
     const me = this.db.select().from(jobs).where(eq(jobs.id, jobId)).get();
+    const key = roleKey(roleCompanyKey(post, [], me?.clientOverride ?? null), post.positionTitle);
     if (!key || me?.status !== 'initialized') return undefined;
     const reads = this.db
       .select({ out: runs.outputJson, job: jobs })
@@ -363,8 +363,14 @@ export class PipelineService implements Enqueuer {
     return [...newest.values()]
       .filter((o) => onBoard(o) && o.duplicateOf !== jobId && !dismissedOf(o).includes(jobId) && !mine.includes(o.id))
       .filter((o) => {
-        const p = JSON.parse(o.out ?? '{}') as Partial<ParseOutput>;
-        return roleKey(p.companyName, p.positionTitle) === key;
+        try {
+          const p = out<ParseOutput>({ outputJson: o.out }); // malformed: no key, no match
+          if (!p || roleKey('x', p.positionTitle) !== roleKey('x', post.positionTitle)) return false; // title first: no runs loaded
+          return roleKey(roleCompanyKey(p, this.jobRuns(o.id), o.clientOverride), p.positionTitle) === key;
+        } catch (e) {
+          this.log.warn({ event: 'duplicate-scan', jobId: o.id, error: String(e) });
+          return false; // a row that breaks the schema is no match; the scan goes on
+        }
       })
       .at(0)?.id;
   }

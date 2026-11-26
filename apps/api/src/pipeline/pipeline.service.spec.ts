@@ -1,7 +1,7 @@
 import { ErrorKind as ErrorKindEnum, type ErrorKind, type RunKind } from '@jh/shared';
 import { Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1803,6 +1803,176 @@ describe('same role on two sites', () => {
     expect(kinds(B)).toEqual(FULL);
     expect(statusOf(B)).toBe('done');
     expect(s.svc.detail(B).duplicateOf).toBeNull();
+  });
+});
+
+describe('same role keyed by the known employer', () => {
+  let n = 0; // each call gets its own title, so jobs left on the board by an earlier call in one test never match
+  const LAD = { companyName: 'Ladders', postedBy: [{ name: 'Ladders', kind: 'aggregator' }] };
+  const direct = (name: string) => ({ companyName: name, postedBy: [] });
+  type Cand = { post: object; research?: unknown; readRaw?: string; override?: string; noResearch?: boolean };
+  /** Each candidate is read, researched (its research output replaced by `research` when given) and put on the board; then B's read, held until then, finishes. */
+  async function sites(cands: Cand[], bPost: object, beforeB?: () => void) {
+    n++;
+    const roles: Record<number, object> = {};
+    let B = 0;
+    const f = fakes((r) => (r.jobId === B && r.kind === 'read' ? 'hold' : 'ok'), {}, (r) => ({ ...postOf(r), positionTitle: `Role ${n}`, ...roles[r.jobId] }));
+    const s = system(f);
+    const ids = mkJobs(s.svc, cands.length + 1);
+    B = ids[cands.length];
+    cands.forEach((c, i) => (roles[ids[i]] = c.post));
+    roles[B] = bPost;
+    s.start();
+    await flush();
+    cands.forEach((c, i) => {
+      if ('research' in c) {
+        const r = runsOf(ids[i], 'research').at(-1)!;
+        db().update(runs).set({ outputJson: JSON.stringify(c.research) }).where(eq(runs.id, r.id)).run();
+      }
+      if (c.override) db().update(jobs).set({ clientOverride: c.override }).where(eq(jobs.id, ids[i])).run();
+      if (c.noResearch) db().delete(runs).where(and(eq(runs.jobId, ids[i]), eq(runs.kind, 'research'))).run();
+      if (c.readRaw !== undefined) db().update(runs).set({ outputJson: c.readRaw }).where(eq(runs.id, runsOf(ids[i], 'read')[0].id)).run();
+    });
+    beforeB?.();
+    f.of(B, 'read')[0].resolve();
+    await flush();
+    return { f, s, ids, B, dupOf: s.svc.detail(B).duplicateOf?.id ?? null, kinds: runsOf(B).map((r) => `${r.kind}:${r.state}`) };
+  }
+  const FULL = ['read:done', 'screen:done', 'research:done', 'score:done'];
+  const stripe = { client: { name: 'Stripe', how: 'search' }, facts: [] };
+
+  // PR review round 2: a placeholder with a descriptive tail is checked after the tail is cut, on both branches (I2).
+  it('direct "Confidential (Healthcare)" and "Confidential (Fintech)" are not one role, researched or not', async () => {
+    const a = await sites([{ post: direct('Confidential (Healthcare)'), noResearch: true }], direct('Confidential (Fintech)'));
+    expect([a.dupOf, a.kinds]).toEqual([null, FULL]);
+    const res = { client: { name: 'Confidential (Healthcare)', how: 'post' }, companyKey: 'confidential healthcare', facts: [] };
+    const b = await sites([{ post: direct('Confidential (Healthcare)'), research: res }], direct('Confidential (Fintech)'));
+    expect([b.dupOf, b.kinds]).toEqual([null, FULL]);
+  });
+  it('an identical direct post with a name tail matches its copy once that copy is researched (client stored raw, how post)', async () => {
+    const aws = 'Amazon Web Services (AWS)';
+    const t = await sites([{ post: direct(aws), research: { client: { name: aws, how: 'post' }, companyKey: 'amazon web services aws', facts: [] } }], direct(aws));
+    expect([t.dupOf, t.kinds]).toEqual([t.ids[0], ['read:done']]);
+  });
+  it("the new job's own typed client keys it: a Ladders post typed Stripe matches a direct Stripe post; typed Datadog does not", async () => {
+    const typeOnB = (name: string) => () => { const b = db().select().from(jobs).all().at(-1)!; db().update(jobs).set({ clientOverride: name }).where(eq(jobs.id, b.id)).run(); };
+    const t = await sites([{ post: direct('Stripe') }], LAD, typeOnB('Stripe'));
+    expect([t.dupOf, t.kinds]).toEqual([t.ids[0], ['read:done']]);
+    const c = await sites([{ post: direct('Stripe') }], LAD, typeOnB('Datadog'));
+    expect(c.dupOf).toBeNull();
+  });
+  // PR review round 3: a typed client's tail is cut, and a typed client beats an old parse's own company.
+  it('a Ladders post typed "Stripe (payments)" matches a direct Stripe post', async () => {
+    const t = await sites([{ post: direct('Stripe') }], LAD, () => { const b = db().select().from(jobs).all().at(-1)!; db().update(jobs).set({ clientOverride: 'Stripe (payments)' }).where(eq(jobs.id, b.id)).run(); });
+    expect(t.dupOf).toBe(t.ids[0]);
+  });
+  it('an unresearched old-parse job under "Ladders" typed Stripe is matched by a direct Stripe post', async () => {
+    const t = await sites([{ post: { companyName: 'Ladders', postedBy: undefined, employer: undefined }, override: 'Stripe', noResearch: true }], direct('Stripe'));
+    expect(t.dupOf).toBe(t.ids[0]);
+  });
+
+  it('an aggregator post with no employer is not a duplicate of one researched to another client, and is scored', async () => {
+    const t = await sites([{ post: LAD, research: stripe }], LAD);
+    expect([t.dupOf, t.kinds]).toEqual([null, FULL]);
+  });
+  it('an aggregator post naming Datadog is not a duplicate of one researched to Stripe; naming Stripe it is', async () => {
+    expect((await sites([{ post: LAD, research: stripe }], { ...LAD, employer: 'Datadog' })).dupOf).toBeNull();
+    const t = await sites([{ post: LAD, research: stripe }], { ...LAD, employer: 'Stripe' });
+    expect(t.dupOf).toBe(t.ids[0]);
+  });
+  it('a direct Stripe post is a duplicate of a Ladders post researched to Stripe, whatever the stored client\'s tail', async () => {
+    const t = await sites([{ post: LAD, research: stripe }], direct('Stripe'));
+    expect(t.dupOf).toBe(t.ids[0]);
+    const u = await sites([{ post: LAD, research: { ...stripe, client: { name: 'Stripe (a payments company)', how: 'search' } } }], direct('Stripe'));
+    expect(u.dupOf).toBe(u.ids[0]);
+  });
+  it('control: a direct post and a direct post for one company are duplicates', async () => {
+    const t = await sites([{ post: direct('Stripe') }], direct('Stripe'));
+    expect([t.dupOf === t.ids[0], t.kinds]).toEqual([true, ['read:done']]);
+  });
+  it('two posts through one poster never match on the poster: a suffixed poster, or a spelling that differs from it', async () => {
+    const paren = { companyName: 'Ladders', postedBy: [{ name: 'Ladders (theladders.com)', kind: 'aggregator' }] };
+    expect((await sites([{ post: paren }], paren)).dupOf).toBeNull();
+    const spelled = { companyName: 'TheLadders', postedBy: [{ name: 'Ladders', kind: 'aggregator' }] };
+    expect((await sites([{ post: spelled }], spelled)).dupOf).toBeNull();
+  });
+  it('research that found no client never matches, on an aggregator post or a direct "Confidential" one', async () => {
+    const none = { client: null, facts: [] };
+    expect((await sites([{ post: LAD, research: none }], { ...LAD, employer: 'Stripe' })).dupOf).toBeNull();
+    expect((await sites([{ post: direct('Confidential'), research: none }], direct('Confidential'))).dupOf).toBeNull();
+  });
+  it('F1/F2: direct posts name one company by its key, whatever the spelling or legal suffix', async () => {
+    const aws = await sites([{ post: direct('Amazon Web Services (AWS)') }], direct('Amazon Web Services (AWS)'));
+    expect([aws.dupOf, aws.kinds]).toEqual([aws.ids[0], ['read:done']]);
+    const inc = await sites([{ post: direct('Stripe, Inc.') }], direct('Stripe'));
+    expect(inc.dupOf).toBe(inc.ids[0]);
+    const lad = await sites([{ post: LAD, research: { client: { name: 'Datadog', how: 'search' }, facts: [] } }], direct('Datadog, Inc.'));
+    expect(lad.dupOf).toBe(lad.ids[0]);
+    const sfx = await sites([{ post: LAD, research: { client: { name: 'Datadog, Inc.', how: 'search' }, facts: [] } }], direct('Datadog'));
+    expect(sfx.dupOf).toBe(sfx.ids[0]);
+  });
+  it('F1/F2 control: direct Stripe and direct Datadog are not duplicates', async () => {
+    const t = await sites([{ post: direct('Stripe') }], direct('Datadog'));
+    expect([t.dupOf, t.kinds]).toEqual([null, FULL]);
+  });
+  it('F3: research that found no client stops a pre-branch candidate keying on its own company', async () => {
+    const t = await sites([{ post: { companyName: 'Stripe' }, research: { client: null, why: 'no source names the employer' } }], direct('Stripe'));
+    expect([t.dupOf, t.kinds]).toEqual([null, FULL]);
+  });
+  it('the candidate\'s own typed client counts: a Ladders post typed "Stripe", not yet researched, matches a direct Stripe post', async () => {
+    const t = await sites([{ post: LAD, override: 'Stripe', noResearch: true }], direct('Stripe'));
+    expect(t.dupOf).toBe(t.ids[0]);
+  });
+  it('a schema-breaking candidate is logged, not silent', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    try {
+      const badParse = JSON.stringify({ companyName: 'Stripe', positionTitle: `Role ${n + 1}`, postedBy: 'x', employer: 5 });
+      const t = await sites([{ post: direct('Stripe'), readRaw: badParse }], direct('Stripe'));
+      expect(warn).toHaveBeenCalledWith(expect.objectContaining({ event: 'duplicate-scan', jobId: t.ids[0] }));
+    } finally { warn.mockRestore(); }
+  });
+  it('a pre-branch parse (no postedBy) still matches a direct post by its company and title', async () => {
+    const t = await sites([{ post: { companyName: 'Stripe' } }], direct('Stripe'));
+    expect(t.dupOf).toBe(t.ids[0]);
+  });
+  it('a malformed candidate parse does not fail the new job\'s read, and is no match', async () => {
+    for (const readRaw of ['not json', 'null']) {
+      const t = await sites([{ post: direct('Stripe'), readRaw }], direct('Stripe'));
+      expect([t.dupOf, t.kinds]).toEqual([null, FULL]);
+    }
+  });
+  it('a candidate with no key is passed over: the next candidate that matches is chosen', async () => {
+    const t = await sites([{ post: LAD }, { post: direct('Stripe') }], { ...LAD, employer: 'Stripe' });
+    expect(t.dupOf).toBe(t.ids[1]);
+  });
+  it('compares titles first: a candidate with another title has its runs never loaded; one with the same title has', async () => {
+    const spy = vi.spyOn(PipelineService.prototype as unknown as { jobRuns(id: number): unknown }, 'jobRuns');
+    try {
+      const other = await sites([{ post: direct('Stripe') }], { ...direct('Stripe'), positionTitle: 'Staff Engineer' }, () => spy.mockClear());
+      expect(spy.mock.calls.filter(([id]) => id === other.ids[0])).toHaveLength(0);
+      expect(other.dupOf).toBeNull();
+      const same = await sites([{ post: direct('Stripe') }], direct('Stripe'), () => spy.mockClear());
+      expect(spy.mock.calls.filter(([id]) => id === same.ids[0]).length).toBeGreaterThan(0);
+    } finally { spy.mockRestore(); }
+  });
+  it('a schema-breaking candidate row is no match and does not stop the scan: the next candidate still matches', async () => {
+    const badParse = JSON.stringify({ companyName: 'Stripe', positionTitle: `Role ${n + 1}`, postedBy: 'x', employer: 5 });
+    const nameless = { client: { how: 'search' }, facts: [] }; // research client with no name
+    const t = await sites([{ post: direct('Stripe'), readRaw: badParse }, { post: LAD, research: nameless }, { post: direct('Stripe') }], direct('Stripe'));
+    expect([t.dupOf, t.kinds]).toEqual([t.ids[2], ['read:done']]);
+  });
+  it('research since the read keys the role; a re-read after it drops that research\'s client from the key', async () => {
+    const t = await sites([{ post: LAD, research: stripe }], direct('Stripe'), () => {
+      const A = Math.max(...db().select().from(jobs).all().map((j) => j.id)) - 1;
+      db().insert(runs).values({ ...runsOf(A, 'read')[0], id: undefined, state: 'done' } as never).run();
+    });
+    expect(t.dupOf).toBeNull();
+  });
+  it('a direct post with a generic name ("Confidential") never keys on it; two direct Stripe posts still match', async () => {
+    const c = await sites([{ post: direct('Confidential') }], direct('Confidential'));
+    expect([c.dupOf, c.kinds]).toEqual([null, FULL]);
+    const s = await sites([{ post: direct('Stripe') }], direct('Stripe'));
+    expect(s.dupOf).toBe(s.ids[0]);
   });
 });
 

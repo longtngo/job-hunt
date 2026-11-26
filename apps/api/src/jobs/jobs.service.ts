@@ -26,7 +26,7 @@ const SETTLED = ['Passed', 'Failed'];
 const STEP = { read: [1, 'Reading the post'], screen: [2, 'Quick check'], research: [3, copy.researching.company], score: [4, 'Scoring fit'] } as const;
 const isPipelineKind = (k: string): k is PipelineKind => Object.keys(STEP).includes(k);
 /** A run's stored output; null when it has none or it is not JSON (a malformed row never breaks a reader). */
-export const out = <T>(r?: RunRow): T | null => {
+export const out = <T>(r?: Pick<RunRow, 'outputJson'> | null): T | null => {
   try {
     return r?.outputJson ? (JSON.parse(r.outputJson) as T) : null;
   } catch {
@@ -114,6 +114,15 @@ const companyOf = (parse: ParseOutput, rs: RunRow[]): { name: string; source: No
   const k = companyKey(shown);
   if (k && (parse.postedBy ?? []).some((p) => companyKey(p.name) === k)) return { name: shown, source: 'poster' };
   return { name: shown, source: o?.client ? 'client' : 'post' };
+};
+/** Design §4: the company a role is keyed by, as a companyKey (so "Stripe, Inc." and "Stripe" are one, whichever source named them),
+ * classified positively; null when the employer is unknown or its key is empty. `clientOverride`: the name the user typed on the job. */
+export const roleCompanyKey = (parse: ParseOutput, rs: RunRow[], clientOverride: string | null = null): string | null => {
+  const o = out<ResearchOutput>(sinceRead(rs, 'research'));
+  if (o?.client === null) return null; // "Client not named": nothing keys, not even a direct post's own name
+  const name = o?.client?.name ?? pickClient({ clientOverride }, parse, null)?.name ?? (parse.postedBy === undefined ? parse.companyName : null);
+  const bare = name && bareName(name); // the tail is cut before the placeholder check: "Confidential (Fintech)" is a placeholder
+  return bare && !rejectName(bare, [], true) ? companyKey(bare) || null : null;
 };
 /** The parse with each poster cut to its bare name ("Ladders (theladders.com)" is Ladders), as the view shows and labels it. */
 const barePosters = (p: ParseOutput | null): ParseOutput | null => p?.postedBy ? { ...p, postedBy: p.postedBy.map((x) => ({ ...x, name: bareName(x.name) })) } : p;
