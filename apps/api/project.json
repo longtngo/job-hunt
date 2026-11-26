@@ -69,8 +69,7 @@
       "executor": "nx:run-commands",
       "options": {
         "cwd": "apps/api",
-        "commands": ["tsc -p tsconfig.app.json --noEmit", "tsc -p tsconfig.spec.json --noEmit"],
-        "parallel": false
+        "command": "tsc -p tsconfig.app.json --noEmit {args}; a=$?; tsc -p tsconfig.spec.json --noEmit {args}; b=$?; exit $((a ? a : b))"
       }
     }
   }
