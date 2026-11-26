@@ -18,6 +18,18 @@ describe('visibleDone', () => {
     expect(isOld(bad, now, 7)).toBe(false);
     expect(visibleDone([bad], now, 7, false)).toEqual([bad]);
   });
+  it('counts local calendar days, as the card says: a move at 22:01 is 1 day old at 00:01 and 2 days old the next midnight', () => {
+    const TZ = process.env['TZ'];
+    process.env['TZ'] = 'America/New_York';
+    try {
+      const late = job(5, { status: 'done', statusChangedAt: '2026-11-26T03:01:00Z' }); // 22:01 on Nov 25 in New York
+      expect(isOld(late, Date.parse('2026-11-27T04:59:00Z'), 1)).toBe(false); // 23:59 on Nov 26: 1 day, exactly N
+      expect(isOld(late, Date.parse('2026-11-27T05:01:00Z'), 1)).toBe(true); // 00:01 on Nov 27: 2 days, though only 26 hours
+    } finally {
+      if (TZ === undefined) delete process.env['TZ'];
+      else process.env['TZ'] = TZ;
+    }
+  });
   it('days comes from the argument', () => {
     expect(visibleDone(jobs, now, 3, false)).toEqual([]);
   });

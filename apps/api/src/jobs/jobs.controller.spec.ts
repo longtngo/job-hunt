@@ -139,7 +139,7 @@ describe('routes', () => {
       { client: '   ' }, { client: 'x'.repeat(121) }, { client: 7 },
     ]) expect([bad, (await run(bad)).status]).toEqual([bad, 400]);
     const generic = await run({ client: ' Confidential ' });
-    expect([generic.status, generic.body.message]).toEqual([400, "Type the company's name."]);
+    expect([generic.status, generic.body.message]).toEqual([400, "That is a placeholder, not a company name. Type the employer's name."]);
     expect(f.calls).toEqual([]);
     expect((await run({ intent: 'refresh' })).status).toBe(202);
     expect((await run({ intent: 'stale' })).status).toBe(202); // the guard refuses (nothing researched): 202, nothing written

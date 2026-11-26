@@ -3,13 +3,25 @@ import { job } from '../../test/fixtures';
 import { MetaLine } from './MetaLine';
 
 describe('MetaLine', () => {
+  const TZ = process.env['TZ'];
+  afterEach(() => {
+    vi.useRealTimers();
+    if (TZ === undefined) delete process.env['TZ'];
+    else process.env['TZ'] = TZ;
+  });
+  const moved = '2026-11-26T03:01:00Z'; // 22:01 on Nov 25 in New York
   it.each([
-    [{ status: 'ingested', daysInStatus: 0 }, 'Today in Inbox'],
-    [{ status: 'initialized', daysInStatus: 1 }, '1 day in Inbox'], // a job still being read (or failed reading) is in the Inbox
-    [{ status: 'applied', daysInStatus: 4 }, '4 days in Applied'],
-    [{ status: 'done', daysInStatus: 0 }, 'Today in Done'],
-  ] as const)('days in status reads as words: %o', (o, text) => {
-    render(<MetaLine job={job(1, o)} />);
+    [{ status: 'ingested' }, '2026-11-26T04:59:00Z', 'Today in Inbox'],
+    [{ status: 'initialized' }, '2026-11-26T05:01:00Z', '1 day in Inbox'], // a job still being read (or failed reading) is in the Inbox
+    [{ status: 'applied' }, '2026-11-29T20:00:00Z', '4 days in Applied'],
+    [{ status: 'done' }, '2026-11-26T04:59:00Z', 'Today in Done'],
+    [{ status: 'done' }, '2026-11-26T05:01:00Z', '1 day in Done'], // past local midnight, though under 3 hours later
+    [{ status: 'applied' }, '2026-11-25T04:00:00Z', 'Today in Applied'], // a browser clock behind the server's never reads "-1 days"
+  ] as const)('days in status count local calendar days: %o at %s', (o, now, text) => {
+    process.env['TZ'] = 'America/New_York';
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(now));
+    render(<MetaLine job={job(1, { ...o, statusChangedAt: moved })} />);
     expect(screen.getByText(text)).toBeTruthy();
   });
 

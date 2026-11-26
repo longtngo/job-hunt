@@ -135,11 +135,24 @@ describe('focus return', () => {
     renderApp();
     fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Board' }), { button: 0 });
     fireEvent.click(await screen.findByText('Acme'));
-    const clear = await screen.findByRole('button', { name: 'Clear' });
+    const clear = await screen.findByRole('button', { name: 'Clear follow-up' });
     clear.focus();
     fireEvent.click(clear);
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Clear' })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Clear follow-up' })).toBeNull());
     await waitFor(() => expect(focused()).toBe(screen.getByLabelText('Follow-up date')));
+  });
+
+  it('a Done job\'s Clear follow-up removes the whole row: focus goes to the first action below it', async () => {
+    jobs = [job(1, { company: 'Acme', status: 'done', statusChangedAt: new Date().toISOString(), followUpOn: '2026-12-01' })];
+    details[1] = detail(1, jobs[0]);
+    renderApp();
+    fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Board' }), { button: 0 });
+    fireEvent.click(await screen.findByText('Acme'));
+    const clear = await screen.findByRole('button', { name: 'Clear follow-up' });
+    clear.focus();
+    fireEvent.click(clear);
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'Follow up' })).toBeNull());
+    expect(focused()).toBe(screen.getByRole('link', { name: 'Open original post' }));
   });
 
   it('a card that leaves in the background later does not pull focus to another card (nothing scrolls the page by itself)', async () => {

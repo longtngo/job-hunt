@@ -52,7 +52,7 @@ describe('JobCard', () => {
   });
 
   it('shows days in status, next round, outcome, stale and dealbreaker badges', () => {
-    view(job(1, { status: 'done', outcome: 'Rejected', daysInStatus: 3, stale: true, dealbreakerHit: true, nextRound: { n: 2, kind: 'Technical', scheduledAt: '2026-11-24T13:00:00.000Z' } }));
+    view(job(1, { status: 'done', statusChangedAt: new Date(Date.now() - 3 * 86_400_000).toISOString(), outcome: 'Rejected', stale: true, dealbreakerHit: true, nextRound: { n: 2, kind: 'Technical', scheduledAt: '2026-11-24T13:00:00.000Z' } }));
     expect(screen.getByText('3 days in Done')).toBeTruthy();
     expect(screen.getByText('Rejected')).toBeTruthy();
     expect(screen.getByText('score stale')).toBeTruthy();

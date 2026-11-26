@@ -1,6 +1,5 @@
-import type { JobSummary } from '@jh/shared';
+import { daysSince, type JobSummary } from '@jh/shared';
 
-const DAY = 86_400_000;
 const KEY = 'jh.doneHideDays';
 
 // Days after which a finished job is hidden from Done. Positive integer in localStorage, else 7.
@@ -13,8 +12,8 @@ export function doneHideDays(): number {
   }
 }
 
-// "More than N days ago": exactly N stays visible. An unparseable date compares false, so the job stays visible.
-export const isOld = (j: JobSummary, now: number, days: number) => now - Date.parse(j.statusChangedAt) > days * DAY;
+// "More than N days ago" in calendar days, as the card counts them: exactly N stays visible. An unparseable date compares false, so the job stays visible.
+export const isOld = (j: JobSummary, now: number, days: number) => daysSince(j.statusChangedAt, new Date(now)) > days;
 
 export const visibleDone = (jobs: JobSummary[], now: number, days: number, showOld: boolean) =>
   showOld ? jobs : jobs.filter((j) => !isOld(j, now, days));

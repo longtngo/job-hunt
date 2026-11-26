@@ -836,7 +836,7 @@ describe('DetailSheet', () => {
       await open(detail(1, { status: 'applied' }));
       expect(row().getByText('No follow-up set')).toBeTruthy();
       expect((row().getByLabelText('Follow-up date') as HTMLInputElement).value).toBe('');
-      expect(row().queryByRole('button', { name: 'Clear' })).toBeNull();
+      expect(row().queryByRole('button', { name: 'Clear follow-up' })).toBeNull();
       expect(row().queryByLabelText('Reason')).toBeNull();
     });
 
@@ -848,7 +848,7 @@ describe('DetailSheet', () => {
       await waitFor(() => expect(patches()).toEqual([{ followUpOn: '2026-12-01' }, { followUpOn: '2026-12-05' }, { followUpOn: '2026-12-12' }]));
     });
 
-    it('with a date: "Follow up on <day>", the date input, Clear, and a reason that saves when you leave it', async () => {
+    it('with a date: "Follow up on <day>", the date input, Clear follow-up (it takes the reason too), and a reason that saves when you leave it', async () => {
       await open(detail(1, { status: 'applied', followUpOn: '2026-12-01', followUpReason: 'No reply yet?' }));
       expect(row().getByText('Follow up on Tue, Dec 1')).toBeTruthy();
       expect(screen.queryByText(/^Follow up Dec/)).toBeNull(); // no header badge: the row says it
@@ -864,7 +864,7 @@ describe('DetailSheet', () => {
       fireEvent.change(reason, { target: { value: 'Ask about the team' } });
       fireEvent.blur(reason);
       fireEvent.blur(reason); // nothing changed since: no second save
-      fireEvent.click(row().getByRole('button', { name: 'Clear' }));
+      fireEvent.click(row().getByRole('button', { name: 'Clear follow-up' }));
       await waitFor(() => expect(patches()).toEqual([{ followUpOn: '2027-01-15' }, { followUpOn: '2026-12-01' }, { followUpReason: 'Ask about the team' }, { followUpOn: null }]));
     });
 
@@ -905,6 +905,30 @@ describe('DetailSheet', () => {
       fireEvent.change(row().getByLabelText('Reason'), { target: { value: 'Call Priya' } });
       cleanup();
       await waitFor(() => expect(patches()).toEqual([{ followUpReason: 'Call Priya' }]));
+    });
+
+    it.each([
+      ['a Done job', { status: 'done' as const }],
+      ['an archived job', { status: 'applied' as const, archived: true }],
+    ])('%s: no follow-up row when none is set', async (_l, o) => {
+      await open(detail(1, o));
+      expect(screen.queryByRole('group', { name: 'Follow up' })).toBeNull();
+      expect(screen.queryByLabelText('Follow-up date')).toBeNull();
+    });
+
+    it.each([
+      ['a Done job', { status: 'done' as const }, 'Not in Up next while Done.'],
+      ['an archived job', { status: 'applied' as const, archived: true }, 'Not in Up next while archived.'],
+    ])('%s with a follow-up shows it read-only, says why, and offers only Clear follow-up', async (_l, o, why) => {
+      await open(detail(1, { ...o, followUpOn: '2026-12-01', followUpReason: 'Ask Priya' }));
+      expect(row().getByText('Follow up on Tue, Dec 1')).toBeTruthy();
+      expect(row().getByText('Ask Priya')).toBeTruthy();
+      expect(row().getByText(why)).toBeTruthy();
+      expect(row().queryByLabelText('Follow-up date')).toBeNull();
+      expect(row().queryByLabelText('Reason')).toBeNull();
+      for (const name of ['+3 days', '+1 week', '+2 weeks']) expect(row().queryByRole('button', { name })).toBeNull();
+      fireEvent.click(row().getByRole('button', { name: 'Clear follow-up' }));
+      await waitFor(() => expect(patches()).toEqual([{ followUpOn: null }]));
     });
 
     it('Applied from the status menu sends today', async () => {

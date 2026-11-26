@@ -339,6 +339,11 @@ export class JobsService implements OnModuleInit {
 
   patch(jobId: number, p: { notes?: string; archived?: boolean; followUpOn?: string | null; followUpReason?: string }): void {
     const j = this.job(jobId);
+    // Up next leaves out Done and archived jobs, so a follow-up set there would never remind; clearing one is still allowed.
+    if (p.followUpOn != null || p.followUpReason !== undefined) {
+      if (p.archived ?? j.archivedAt) throw new BadRequestException('Restore the job first.');
+      if (j.status === 'done') throw new BadRequestException('A Done job has no follow-up. Move it out of Done first.');
+    }
     const set: Partial<JobRow> = {};
     if (p.notes !== undefined) set.notes = p.notes;
     if (p.followUpOn !== undefined) set.followUpOn = p.followUpOn;
@@ -446,7 +451,11 @@ export class JobsService implements OnModuleInit {
     let intent = research && opts.intent ? ('refresh' as const) : undefined;
     const last = sinceRead(rs, 'research', true);
     if (research && !opts.intent && client === undefined && last?.state === 'failed' && last.intent === 'refresh') intent = 'refresh';
-    if (client !== undefined && rejectName(client, [], true)) throw new BadRequestException("Type the company's name.");
+    // Words left but all placeholders ("Confidential"): say so, since the user did type something. The tail is cut first, as the role
+    // key cuts it ("Confidential (Fintech)" is a placeholder); a real name keeps its tail as typed.
+    if (client !== undefined && rejectName(bareName(client), [], true)) {
+      throw new BadRequestException(companyKey(client) ? "That is a placeholder, not a company name. Type the employer's name." : "Type the company's name.");
+    }
     // The company the research done since the read already settled on: the name is kept and nothing runs (I16).
     const settled = last?.state === 'done' ? out<ResearchOutput>(last)?.client : undefined;
     const same = client !== undefined && !!settled && companyKey(settled.name) === companyKey(client);
@@ -590,7 +599,6 @@ export class JobsService implements OnModuleInit {
       stale: !noProfile && scoreRun?.profileVersion != null && scoreRun.profileVersion < profileVersion,
       unscored: !noProfile && !scoreRun && !!newestDone(pipeline, 'score'),
       dealbreakerHit: (score?.dealbreakersHit.length ?? 0) > 0,
-      daysInStatus: Math.floor((t - j.statusChangedAt.getTime()) / DAY),
       statusChangedAt: j.statusChangedAt.toISOString(),
       roundCount: roundRows.length, why: score?.rationale ?? null, archived: j.archivedAt !== null, researchSkipped: skip,
       duplicateOf: this.duplicateOf(j, pipeline),

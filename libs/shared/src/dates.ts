@@ -30,3 +30,9 @@ export const addDays = (iso: string, n: number) => {
 
 /** Whole days from `from` to `to`; negative when `to` is earlier. */
 export const daysBetween = (from: string, to: string) => Math.round((utc(...parts(to)).getTime() - utc(...parts(from)).getTime()) / DAY);
+
+/** Calendar days from the instant `iso` to `now`, in this process's timezone: a move at 22:01 is one day old at 00:01. NaN for an unreadable instant. */
+export const daysSince = (iso: string, now = new Date()) => {
+  const at = new Date(iso);
+  return Number.isNaN(at.getTime()) ? NaN : daysBetween(localDay(at), localDay(now));
+};

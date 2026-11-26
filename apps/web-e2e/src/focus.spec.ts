@@ -6,7 +6,7 @@ import { expect, test, type Page } from '@playwright/test';
 const job = (id: number, company: string, o: object = {}) => ({
   id, url: `https://example.com/focus/${id}`, status: 'ingested', outcome: null, company, companySource: 'post', via: [], title: 'Engineer',
   workMode: 'Remote', location: 'Berlin', salary: null, techs: ['Go'], score: 9 - id / 10, stale: false, unscored: false, dealbreakerHit: false,
-  daysInStatus: 1, statusChangedAt: '2026-11-01T10:00:00.000Z', roundCount: 0, why: 'Fits.', archived: false, researchSkipped: null, duplicateOf: null,
+  statusChangedAt: '2026-11-01T10:00:00.000Z', roundCount: 0, why: 'Fits.', archived: false, researchSkipped: null, duplicateOf: null,
   followUpOn: null, followUpReason: null, ...o,
 });
 const detail = (j: ReturnType<typeof job>) => ({
@@ -126,7 +126,7 @@ test.describe('focus returns', () => {
       await expect(page.getByRole('dialog', { name: /How did/ })).toHaveCount(0);
       await expectFocus(page, status);
     });
-    const clear = page.getByRole('group', { name: 'Follow up' }).getByRole('button', { name: 'Clear' });
+    const clear = page.getByRole('group', { name: 'Follow up' }).getByRole('button', { name: 'Clear follow-up' });
     await clear.focus();
     await page.keyboard.press('Enter');
     await expectFocus(page, page.getByLabel('Follow-up date'));

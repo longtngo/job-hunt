@@ -618,6 +618,13 @@ describe('company research (client, record, refresh)', () => {
       expect(out.client).toEqual({ name: 'Trase Systems', how: 'post' });
     });
 
+    it('a direct post named "Confidential (Fintech)" is a placeholder once its tail is cut: client null, no research', async () => {
+      const { models, prompts } = scripted();
+      const { out } = await research(models, jobWith({ ...PARSE, postedBy: [], companyName: 'Confidential (Fintech)' }).id);
+      expect(prompts.research).toEqual([]);
+      expect(out.client).toBeNull();
+    });
+
     it('a placeholder companyName on a direct post is not researched', async () => {
       const { models, prompts } = scripted();
       const { out } = await research(models, jobWith({ ...PARSE, companyName: 'Confidential' }).id);
@@ -984,6 +991,18 @@ describe('company research (client, record, refresh)', () => {
       const { out } = await research(models, jobWith({ ...LADDERS, postedBy: [{ name: 'Robert Half', kind: 'agency' }] }, { clientOverride: 'Robert Half' }).id);
       expect(prompts.research[0]).toContain('\\"Robert Half\\"');
       expect(out.client).toEqual({ name: 'Robert Half', how: 'user' });
+    });
+    it.each(['Confidential (Fintech)', 'Stealth (AI startup)'])('a typed %j is a placeholder once its tail is cut, as the role key reads it: no research', async (typed) => {
+      const { models, prompts } = scripted();
+      const { out } = await research(models, jobWith(LADDERS, { clientOverride: typed }).id);
+      expect(prompts.research).toEqual([]);
+      expect(out.client).toBeNull();
+    });
+    it('a typed "Acme (Europe)" is researched with its tail as typed', async () => {
+      const { models, prompts } = scripted({ research: { facts: [] } });
+      const { out } = await research(models, jobWith(LADDERS, { clientOverride: 'Acme (Europe)' }).id);
+      expect(prompts.research[0]).toContain('Acme (Europe)');
+      expect(out.client).toEqual({ name: 'Acme (Europe)', how: 'user' });
     });
     it('a hostile typed name is researched as typed, and a second job with it reuses that record', async () => {
       const HOSTILE = "-Zoë $x | [a] *\nnew 'O''Reilly'; --";

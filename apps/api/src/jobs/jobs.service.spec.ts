@@ -426,7 +426,7 @@ describe('list and detail', () => {
     expect(j).toMatchObject({ company: 'Acme', salary: 'Not listed', location: 'Not listed', techs: ['ts'] });
   });
 
-  it('summary: score, why, days, stale, progress', () => {
+  it('summary: score, why, status instant, stale, progress', () => {
     const id = mk();
     f.handle.sqlite.prepare("UPDATE profile SET resume_text = 'cv' WHERE id = 1").run(); // a non-empty profile, so scores can be stale
     f.clock.t += 3.5 * 86_400_000;
@@ -434,7 +434,10 @@ describe('list and detail', () => {
     seedRun(f, { jobId: id, kind: 'score', state: 'done', output: score, profileVersion: 0 });
     seedRun(f, { jobId: id, kind: 'research', state: 'running' });
     const j = f.svc.list().jobs[0];
-    expect(j).toMatchObject({ score: 7, why: 'good fit', daysInStatus: 3, stale: true, archived: false });
+    expect(j).toMatchObject({ score: 7, why: 'good fit', stale: true, archived: false });
+    // The instant, not a day count: only the browser knows the user's calendar day (the web counts the days).
+    expect(j.statusChangedAt).toBe(new Date(f.clock.t - 3.5 * 86_400_000).toISOString());
+    expect(j).not.toHaveProperty('daysInStatus');
     expect(j.progress).toEqual({ step: 3, label: 'Researching the company', phase: 'researching' });
   });
 
@@ -935,6 +938,27 @@ describe('follow-up', () => {
     expect(fu(id)).toEqual({ on: null, reason: null });
     expect(f.svc.list().jobs[0]).toMatchObject({ followUpOn: null, followUpReason: null });
   });
+
+  it('a Done or archived job takes no new date or reason (Up next never shows it), but one it has can be cleared', () => {
+    const done = mk('https://a.com/j/1');
+    f.svc.setStatus(done, 'done', 'user', { outcome: 'Rejected' });
+    const archived = mk('https://b.com/j/1');
+    f.svc.patch(archived, { followUpOn: '2026-12-10', followUpReason: 'Ask Priya' });
+    f.svc.patch(archived, { archived: true });
+    expect(() => f.svc.patch(done, { followUpOn: '2026-12-10' })).toThrow('A Done job has no follow-up. Move it out of Done first.');
+    expect(() => f.svc.patch(archived, { followUpOn: '2026-12-11' })).toThrow('Restore the job first.');
+    expect(() => f.svc.patch(archived, { followUpReason: 'x' })).toThrow('Restore the job first.');
+    expect(() => f.svc.patch(mk('https://c.com/j/1'), { archived: true, followUpOn: '2026-12-10' })).toThrow('Restore the job first.');
+    expect([fu(done), fu(archived)]).toEqual([{ on: null, reason: null }, { on: '2026-12-10', reason: 'Ask Priya' }]);
+    // A follow-up saved on a Done job before this rule (or by an older client) can still go.
+    f.handle.sqlite.prepare("UPDATE jobs SET follow_up_on = '2026-12-01', follow_up_reason = 'old' WHERE id = ?").run(done);
+    f.svc.patch(done, { followUpOn: null });
+    f.svc.patch(archived, { followUpOn: null });
+    expect([fu(done), fu(archived)]).toEqual([{ on: null, reason: null }, { on: null, reason: null }]);
+    // Restoring in the same request makes the job live again, so it may set one.
+    f.svc.patch(archived, { archived: false, followUpOn: '2026-12-12' });
+    expect(fu(archived).on).toBe('2026-12-12');
+  });
 });
 
 describe('run: research intents, the stale guard and a typed client', () => {
@@ -1094,13 +1118,19 @@ describe('run: research intents, the stale guard and a typed client', () => {
 
   describe('I7 and I16 a typed client', () => {
     const typed = (id: number, client: string) => f.svc.run(id, 'research', false, { client });
-    it('an all-generic name is refused with nothing stored or run', () => {
+    it('an all-generic name is refused as a placeholder, a name with no letters plainly, with nothing stored or run', () => {
       const id = researched(rec(), DAY);
-      for (const n of ['Confidential', 'Confidential Client, Inc.', 'The Company']) {
-        expect(() => typed(id, n)).toThrow("Type the company's name.");
+      for (const n of ['Confidential', 'Confidential Client, Inc.', 'The Company', 'Confidential (Fintech)', 'Stealth (AI startup)']) {
+        expect(() => typed(id, n)).toThrow("That is a placeholder, not a company name. Type the employer's name.");
       }
+      for (const n of ['!!!', ' - ']) expect(() => typed(id, n)).toThrow(/^Type the company's name\.$/);
       expect(row(id).clientOverride).toBeNull();
       expect(f.calls).toEqual([]);
+    });
+    it('"Acme (Europe)" is accepted and stored with its tail as typed', () => {
+      const id = researched(rec(), DAY);
+      typed(id, 'Acme (Europe)');
+      expect(row(id).clientOverride).toBe('Acme (Europe)');
     });
     it('"Unknown Worlds Entertainment" is stored and runs a plain research', () => {
       const id = researched(rec(), DAY);

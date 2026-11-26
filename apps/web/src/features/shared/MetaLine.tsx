@@ -1,4 +1,4 @@
-import { copy, isSystemStatus, localDay, type JobSummary } from '@jh/shared';
+import { copy, daysSince, isSystemStatus, localDay, type JobSummary } from '@jh/shared';
 import { dayLabel } from '@/lib/follow-up';
 import { shortDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
@@ -8,6 +8,7 @@ const SYSTEM_LABEL: Record<string, string> = { initialized: 'Being read', ingest
 export const statusLabel = (status: string) => SYSTEM_LABEL[status] ?? status.charAt(0).toUpperCase() + status.slice(1);
 /** The column a card says it is in: a job being read sits in the Inbox. */
 export const columnLabel = (status: string) => (isSystemStatus(status) ? 'Inbox' : statusLabel(status));
+// A browser clock behind the server's would give a negative count: read as Today.
 const since = (days: number) => (days === 0 ? 'Today' : days === 1 ? '1 day' : `${days} days`);
 
 const Badge = ({ className, ...p }: React.ComponentProps<'span'>) => (
@@ -32,7 +33,7 @@ export function MetaLine({ job: j, followUp = true }: { job: JobSummary; followU
       {j.workMode && <Badge className="bg-accent text-primary">{j.workMode}</Badge>}
       {!sameText(j.location, j.workMode) && <span>{j.location ?? copy.notListed}</span>}
       <span>{j.salary ?? copy.notListed}</span>
-      <span>{since(j.daysInStatus)} in {columnLabel(j.status)}</span>
+      <span>{since(Math.max(0, daysSince(j.statusChangedAt)))} in {columnLabel(j.status)}</span>
       {followUp && j.followUpOn && <FollowUpBadge on={j.followUpOn} />}
       {j.nextRound && <Badge className="text-foreground">{nextText(j.nextRound)}</Badge>}
       {j.outcome && <Badge className={j.outcome === 'Accepted' ? 'bg-hi-soft text-hi' : j.outcome === 'Rejected' ? 'bg-lo-soft text-lo' : ''}>{j.outcome}</Badge>}

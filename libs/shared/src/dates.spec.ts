@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { addDays, daysBetween, IsoDate, localDay } from './dates';
+import { addDays, daysBetween, daysSince, IsoDate, localDay } from './dates';
 
 const TZ = process.env['TZ'];
 afterEach(() => {
@@ -63,5 +63,28 @@ describe('localDay', () => {
     expect(localDay(new Date('2026-12-31T23:59:59Z'))).toBe('2026-12-31');
     process.env['TZ'] = 'Pacific/Kiritimati';
     expect(localDay(new Date('2026-12-31T23:59:59Z'))).toBe('2027-01-01');
+  });
+});
+
+describe('daysSince', () => {
+  it('counts local calendar days, not elapsed 24-hour periods, on both sides of midnight', () => {
+    process.env['TZ'] = 'America/New_York';
+    const moved = '2026-11-26T03:01:00Z'; // 22:01 on Nov 25 in New York
+    expect(daysSince(moved, new Date('2026-11-26T04:59:00Z'))).toBe(0); // 23:59 the same evening
+    expect(daysSince(moved, new Date('2026-11-26T05:01:00Z'))).toBe(1); // 00:01 on Nov 26, under 3 hours later
+    expect(daysSince(moved, new Date('2026-11-27T04:59:00Z'))).toBe(1); // 23:59 on Nov 26
+    expect(daysSince(moved, new Date('2026-11-28T15:00:00Z'))).toBe(3);
+  });
+
+  it('a daylight-saving change neither adds nor drops a day', () => {
+    process.env['TZ'] = 'America/New_York';
+    // 23:30 on Mar 7, then 00:30 on Mar 9: a 23-hour day lies between them.
+    expect(daysSince('2026-03-08T04:30:00Z', new Date('2026-03-09T04:30:00Z'))).toBe(2);
+    // 00:30 on Nov 1, then 23:30 the same 25-hour day.
+    expect(daysSince('2026-11-01T04:30:00Z', new Date('2026-11-02T04:30:00Z'))).toBe(0);
+  });
+
+  it('an unreadable instant gives NaN, which no comparison passes', () => {
+    expect(daysSince('garbage', new Date())).toBeNaN();
   });
 });

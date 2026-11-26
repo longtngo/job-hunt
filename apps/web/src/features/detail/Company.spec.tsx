@@ -435,13 +435,13 @@ describe('Company section', () => {
 
   it('a 400 shows the server\'s reason inline under the box, keeps it open, and does not toast', async () => {
     runStatus = 400;
-    runBody = { statusCode: 400, message: "Type the company's name." };
+    runBody = { statusCode: 400, message: "That is a placeholder, not a company name. Type the employer's name." };
     await open(detail(28, { companyResearch: company() }));
     const s = within(section());
     fireEvent.click(s.getByRole('button', { name: 'Not the client? Set it' }));
     fireEvent.change(s.getByRole('textbox', { name: 'Client company name' }), { target: { value: 'Company' } });
     fireEvent.click(s.getByRole('button', { name: 'Save' }));
-    expect((await s.findByRole('alert')).textContent).toBe("Type the company's name.");
+    expect((await s.findByRole('alert')).textContent).toBe("That is a placeholder, not a company name. Type the employer's name.");
     expect(s.getByRole('textbox', { name: 'Client company name' })).toBeTruthy();
     expect(toast.error).not.toHaveBeenCalled();
   });

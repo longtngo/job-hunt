@@ -151,7 +151,8 @@ export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'rea
       }
       // The poster the search names is a poster only when the employer did not post the job itself (the kept client was checked when found).
       const posters = [...(post.postedBy ?? []).map((p) => p.name), ...(s?.output.poster && !s.output.direct && !relearn ? [s.output.poster] : [])];
-      if (rejectName(client.name, posters, client.how === 'user')) return { output: { client: null, why: s?.output.how ?? NO_NAME }, model: s?.model };
+      // bareName: a typed name keeps its tail, but "Confidential (Fintech)" is still a placeholder, as the role key reads it.
+      if (rejectName(bareName(client.name), posters, client.how === 'user')) return { output: { client: null, why: s?.output.how ?? NO_NAME }, model: s?.model };
       const k = companyKey(client.name);
       const rec = companyRecord(handle, k);
       // A refresh forces only the company it was asked for: one whose search lands elsewhere reuses that company's fresh record.

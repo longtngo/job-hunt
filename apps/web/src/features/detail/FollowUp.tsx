@@ -44,18 +44,34 @@ function DateField({ saved, onSave }: { saved: string | null; onSave: (day: stri
   );
 }
 
-/** The job's follow-up day: set by date or a quick button (counted from the browser's today), cleared, and a short reason. */
+/** The job's follow-up day: set by date or a quick button (counted from the browser's today), cleared, and a short reason. Up next leaves
+ * out Done and archived jobs, so there the row only shows a follow-up the job already has, read-only, with Clear follow-up. */
 export function FollowUp({ d }: { d: JobDetail }) {
   const patch = usePatchJob();
   const set = (followUpOn: string | null) => patch.mutate({ id: d.id, followUpOn });
+  const off = d.archived ? 'archived' : d.status === 'done' ? 'Done' : null;
+  if (off && !d.followUpOn) return null;
+  // The reason belongs to the date (the API drops it with the date), so the button names the whole follow-up.
+  const clear = (then: HTMLElement | null | undefined) => { then?.focus(); set(null); };
   return (
     <div role="group" aria-label="Follow up" className="flex flex-wrap items-center gap-1.5 border-b px-5 py-2.5 text-[13px] max-sm:[&_button]:min-h-10">
       <span className="mr-1 font-medium">{d.followUpOn ? `Follow up on ${dayLabel(d.followUpOn)}` : 'No follow-up set'}</span>
-      <DateField saved={d.followUpOn} onSave={set} />
-      {QUICK.map(([label, n]) => <Button key={label} size="sm" variant="outline" onClick={() => set(addDays(localDay(), n))}>{label}</Button>)}
-      {/* Clear goes once saved: focus moves to the date first. */}
-      {d.followUpOn && <Button size="sm" variant="ghost" onClick={(e) => { e.currentTarget.parentElement?.querySelector<HTMLElement>('input[type="date"]')?.focus(); set(null); }}>Clear</Button>}
-      {d.followUpOn && <Reason id={d.id} initial={d.followUpReason ?? ''} />}
+      {off ? (
+        <>
+          {d.followUpReason && <span>{d.followUpReason}</span>}
+          <span className="text-muted-foreground">Not in Up next while {off}.</span>
+          {/* The row goes once cleared: focus moves to the first action below it. */}
+          <Button size="sm" variant="ghost" onClick={(e) => clear(e.currentTarget.parentElement?.nextElementSibling?.querySelector<HTMLElement>('a, button'))}>Clear follow-up</Button>
+        </>
+      ) : (
+        <>
+          <DateField saved={d.followUpOn} onSave={set} />
+          {QUICK.map(([label, n]) => <Button key={label} size="sm" variant="outline" onClick={() => set(addDays(localDay(), n))}>{label}</Button>)}
+          {/* Clear goes once saved: focus moves to the date first. */}
+          {d.followUpOn && <Button size="sm" variant="ghost" onClick={(e) => clear(e.currentTarget.parentElement?.querySelector<HTMLElement>('input[type="date"]'))}>Clear follow-up</Button>}
+          {d.followUpOn && <Reason id={d.id} initial={d.followUpReason ?? ''} />}
+        </>
+      )}
     </div>
   );
 }

@@ -35,7 +35,7 @@ function useApi<V, R = unknown>(fn: (v: V) => Promise<R>, extra: string[] = [], 
 
 type SetStatus = { id: number; status: Status; outcome?: Outcome; note?: string };
 const setStatusIn = (d: JobsData | undefined, { id, status, outcome }: SetStatus) =>
-  d && { ...d, jobs: d.jobs.map((j) => (j.id === id ? { ...j, status, outcome: outcome ?? null, daysInStatus: 0, statusChangedAt: new Date().toISOString() } : j)) };
+  d && { ...d, jobs: d.jobs.map((j) => (j.id === id ? { ...j, status, outcome: outcome ?? null, statusChangedAt: new Date().toISOString() } : j)) };
 
 // Optimistic: the card moves at once; on error only THIS job's previous row is restored, so a concurrent successful move is not undone.
 export function useSetStatus() {
