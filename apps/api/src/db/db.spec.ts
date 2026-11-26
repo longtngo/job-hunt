@@ -231,6 +231,43 @@ describe('openDb', () => {
     b.close();
   });
 
+  it('a 0008 database with old refresh notes upgrades through 0009: only notes that are exactly the refresh wording get the columns', async () => {
+    const old = join(home, 'old-migrations');
+    cpSync(resolve(__dirname, '../../drizzle'), old, { recursive: true });
+    const jp = join(old, 'meta/_journal.json');
+    const j = JSON.parse(readFileSync(jp, 'utf8'));
+    j.entries = j.entries.filter((e: { tag: string }) => e.tag < '0009');
+    writeFileSync(jp, JSON.stringify(j));
+    const before = new Database(join(home, 'jobs.sqlite'));
+    migrate(drizzle(before), { migrationsFolder: old });
+    before.prepare("insert into jobs(id, url, url_key, status, status_changed_at, created_at) values (1, 'https://a.com/j', 'a.com/j', 'ingested', 1, 1)").run();
+    const R = 'Auto-dismissed after a research refresh: fit score ';
+    const rows: [string, string | null, string][] = [
+      ['3.0/5', `${R}3.0 is below your line of 5.`, 'done'],
+      ['10.0/10', `${R}10.0 is below your line of 10.`, 'done'],
+      ['plain', 'Auto-dismissed: fit score 3.0 is below your line of 5.', 'done'],
+      ['user', 'I am not interested', 'done'],
+      ['null', null, 'done'],
+      ['gave up', 'Auto-dismissed after a research refresh: I gave up.', 'done'],
+      ['trailing', `${R}6.5 is below your line of 7. Not for me anyway.`, 'done'],
+      ['prefixed', `Note: ${R}6.5 is below your line of 7.`, 'done'],
+      ['one decimal short', `${R}3 is below your line of 5.`, 'done'],
+      ['not done', `${R}3.0 is below your line of 5.`, 'ingested'],
+      ['negative line', `${R}3.0 is below your line of -5.`, 'done'],
+      ['line 11', `${R}3.0 is below your line of 11.`, 'done'],
+    ];
+    rows.forEach(([, note, to], i) => before.prepare("insert into status_events(job_id, from_status, to_status, note, at) values (1, 'ingested', ?, ?, ?)").run(to, note, i + 1));
+    before.close();
+    const h = await openDb(home);
+    const got = h.sqlite.prepare('select note, refresh_score as s, refresh_below as b from status_events order by id').all() as { note: string | null; s: number | null; b: number | null }[];
+    expect(got.map((r, i) => [rows[i][0], r.s, r.b])).toEqual([
+      ['3.0/5', 3, 5], ['10.0/10', 10, 10], ['plain', null, null], ['user', null, null], ['null', null, null],
+      ['gave up', null, null], ['trailing', null, null], ['prefixed', null, null], ['one decimal short', null, null], ['not done', null, null],
+      ['negative line', null, null], ['line 11', null, null],
+    ]);
+    h.close();
+  });
+
   it('profile row is not reset on reopen', async () => {
     const h = await openDb(home);
     h.sqlite.prepare('update profile set version = 7').run();

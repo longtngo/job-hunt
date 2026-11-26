@@ -1489,7 +1489,7 @@ describe('job view: the resolved company, labels, the company section and refres
       // The job went back to the Inbox (no user move does that) and a second refresh dismissed it again.
       const first = allEvents(id).at(-1)!;
       f.handle.db.insert(statusEvents).values({ jobId: id, fromStatus: 'done', toStatus: 'ingested', at: first.at }).run();
-      f.handle.db.insert(statusEvents).values({ jobId: id, fromStatus: 'ingested', toStatus: 'done', outcome: first.outcome, note: first.note!.replace('6.5', '6.0'), at: first.at }).run();
+      f.handle.db.insert(statusEvents).values({ jobId: id, fromStatus: 'ingested', toStatus: 'done', outcome: first.outcome, note: first.note!.replace('6.5', '6.0'), refreshScore: 6, refreshBelow: 7, at: first.at }).run();
       const ev = allEvents(id).at(-1)!;
       expect(f.svc.list().refreshDismissed).toMatchObject([{ eventId: ev.id, score: 6 }]);
     });
@@ -1509,6 +1509,21 @@ describe('job view: the resolved company, labels, the company section and refres
       f.clock.t += 1;
       expect(f.svc.list().refreshDismissed).toEqual([]);
     });
+    it('the listed score is the stored one and the note is display text only: a stored score of 6.449 lists as 6.449', () => {
+      line(true, 7);
+      const id = refreshed('https://a.com/j/1', 'refresh');
+      scored(id, 6.449);
+      expect(f.svc.list().refreshDismissed).toMatchObject([{ jobId: id, score: 6.449, below: 7 }]);
+    });
+    it.each(['refresh_score', 'refresh_below'])('an event with %s null is not listed, its neighbour is (2-job fixture)', (col) => {
+      line(true, 7);
+      const a = refreshed('https://a.com/j/1', 'refresh');
+      const b = refreshed('https://b.com/j/2', 'refresh');
+      scored(a, 6.5);
+      scored(b, 6.5);
+      f.handle.sqlite.prepare(`UPDATE status_events SET ${col} = NULL WHERE job_id = ?`).run(a);
+      expect(f.svc.list().refreshDismissed.map((x) => x.jobId)).toEqual([b]);
+    });
     it('a job whose read became unreadable is listed by its link', () => {
       line(true, 7);
       const id = refreshed('https://a.com/j/1', 'refresh');
@@ -1520,6 +1535,7 @@ describe('job view: the resolved company, labels, the company section and refres
       'Auto-dismissed after a research refresh: I gave up.',
       'Auto-dismissed after a research refresh: fit score 6.5 is below your line of 7. Not for me anyway.',
       'Note: Auto-dismissed after a research refresh: fit score 6.5 is below your line of 7.',
+      'Auto-dismissed after a research refresh: fit score 6.5 is below your line of 7.', // the exact wording, typed by a user
     ])('a user note that only looks like it is not listed: %j', (note) => {
       const id = job(ladders, found());
       f.svc.setStatus(id, 'done', 'user', { outcome: 'Abandoned', note });

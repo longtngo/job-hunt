@@ -1,4 +1,4 @@
-import { index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { index, integer, real, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 
 const ts = (name: string) => integer(name, { mode: 'timestamp_ms' });
 
@@ -39,6 +39,9 @@ export const statusEvents = sqliteTable('status_events', {
   at: ts('at').notNull(),
   /** This move set the job's default follow-up (a move to Applied with none), so undoing it clears that follow-up again. */
   followUpSet: integer('follow_up_set', { mode: 'boolean' }),
+  /** Set only when the score after a research refresh dismissed the job: the score and line the Inbox lists. */
+  refreshScore: real('refresh_score'),
+  refreshBelow: integer('refresh_below'),
 });
 
 export const rounds = sqliteTable(

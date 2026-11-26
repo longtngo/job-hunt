@@ -77,3 +77,17 @@ it('JOB_HUNT_AI=fake drives both quick-check paths end to end: a "Misfit:" post 
   const scores = await get(`/jobs/${misfit}/runs?kind=score`);
   expect(scores.filter((r: { state: string }) => r.state === 'done').length).toBeGreaterThanOrEqual(2); // re-scored after research
 });
+
+it('a status note a user types in the refresh-dismiss wording over HTTP is not listed as a refresh dismissal', async () => {
+  const mod = await Test.createTestingModule({ imports: [AppModule] }).compile();
+  app = mod.createNestApplication<NestExpressApplication>();
+  configureApp(app);
+  await app.listen(0, '127.0.0.1');
+  const base = `${await app.getUrl()}/api`;
+  const send = (method: string, path: string, body: unknown) =>
+    fetch(`${base}${path}`, { method, headers: { 'content-type': 'application/json', 'x-job-hunt': '1' }, body: JSON.stringify(body) });
+  const id = (await (await send('POST', '/jobs', { urls: ['https://a.example.com/j/1?login'] })).json()).created[0].id;
+  const note = 'Auto-dismissed after a research refresh: fit score 3.0 is below your line of 5.';
+  expect((await send('PATCH', `/jobs/${id}/status`, { status: 'done', outcome: 'Abandoned', note, refresh: { score: 3, below: 5 }, refreshScore: 3, refreshBelow: 5 })).status).toBe(200);
+  expect((await (await fetch(`${base}/jobs`)).json()).refreshDismissed).toEqual([]);
+});

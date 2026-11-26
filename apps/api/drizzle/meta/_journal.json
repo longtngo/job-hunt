@@ -64,6 +64,13 @@
       "when": 1795632099137,
       "tag": "0008_friendly_supernaut",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1795700656126,
+      "tag": "0009_thankful_meteorite",
+      "breakpoints": true
     }
   ]
 }

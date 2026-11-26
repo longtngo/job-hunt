@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException, type OnModuleInit } from '@nestjs/common';
 import {
-  addDays, autoDismissAfterRefreshNote, bareName, leadingUrl, autoDismissNote, companyKey, isOldResearch, DAY, localDay, readRefreshNote, rejectName, researchExpiresAt, belowLine, copy, errorMessage, isSystemStatus, urlKey,
+  addDays, autoDismissAfterRefreshNote, bareName, leadingUrl, autoDismissNote, companyKey, isOldResearch, DAY, localDay, rejectName, researchExpiresAt, belowLine, copy, errorMessage, isSystemStatus, urlKey,
   type Client, type CompanyView, type CreateJobsResult, type ErrorKind, type JobDetail, type JobRef, type JobSummary, type JobsData, type Outcome, type ParseOutput,
   type PipelineKind, type ResearchOutput, type RunKind, type RunRow as RunDto, type ScoreOutput, type ScreenOutput, type Status,
 } from '@jh/shared';
@@ -190,11 +190,12 @@ export class JobsService implements OnModuleInit {
     const rs = this.pipelineRuns(jobId);
     const r = sinceRead(rs, 'research');
     const refresh = r?.intent === 'refresh' && rs.filter((x) => x.kind === 'score' && x.state === 'done' && x.id > r.id).length <= 1;
-    this.dismiss(jobId, score, p.autoDismissBelow, refresh ? autoDismissAfterRefreshNote : autoDismissNote);
+    this.dismiss(jobId, score, p.autoDismissBelow, refresh);
   }
 
-  private dismiss(jobId: number, score: number, below: number, note = autoDismissNote): void {
-    this.setStatus(jobId, 'done', 'system', { outcome: 'Abandoned', note: note(score, below) });
+  private dismiss(jobId: number, score: number, below: number, refresh = false): void {
+    const note = (refresh ? autoDismissAfterRefreshNote : autoDismissNote)(score, below);
+    this.setStatus(jobId, 'done', 'system', { outcome: 'Abandoned', note, ...(refresh && { refresh: { score, below } }) });
   }
 
   /** Dismisses every job `belowLine` picks from its list summary, all or nothing. `below` is the line the user saw. */
@@ -273,7 +274,7 @@ export class JobsService implements OnModuleInit {
   }
 
   /** `today` is the user's calendar day (the browser's), for the follow-up a move to Applied sets; else the server's local day. */
-  setStatus(jobId: number, to: Status, by: 'user' | 'system', opts: { outcome?: Outcome; note?: string; today?: string } = {}): void {
+  setStatus(jobId: number, to: Status, by: 'user' | 'system', opts: { outcome?: Outcome; note?: string; today?: string; refresh?: { score: number; below: number } } = {}): void {
     // The one user move to a system status: undoing "I applied" (ingested -> applied), checked against the newest event below.
     const undoApplied = by === 'user' && to === 'ingested';
     if (by === 'user' && isSystemStatus(to) && !undoApplied) {
@@ -311,7 +312,7 @@ export class JobsService implements OnModuleInit {
         : to === 'done' ? { followUpOn: null, followUpReason: null } : {};
       tx.update(jobs).set({ status: to, outcome: opts.outcome ?? null, statusChangedAt: at, ...followUp }).where(eq(jobs.id, jobId)).run();
       tx.insert(statusEvents)
-        .values({ jobId, fromStatus: j.status, toStatus: to, outcome: opts.outcome ?? null, note: opts.note ?? null, at, followUpSet })
+        .values({ jobId, fromStatus: j.status, toStatus: to, outcome: opts.outcome ?? null, note: opts.note ?? null, at, followUpSet, refreshScore: opts.refresh?.score ?? null, refreshBelow: opts.refresh?.below ?? null })
         .run();
       if (to === 'done') this.carryOnCopies(jobId);
     });
@@ -469,9 +470,10 @@ export class JobsService implements OnModuleInit {
     const newest = new Map(events.map((e) => [e.jobId, e.id]));
     const refreshDismissed = events.filter((e) => e.at >= since && newest.get(e.jobId) === e.id)
       .flatMap((e) => {
-        const m = readRefreshNote(e.note);
         const s = byId.get(e.jobId);
-        return m && s ? [{ eventId: e.id, jobId: e.jobId, company: s.company, companySource: s.companySource, via: s.via, url: s.url, ...m }] : [];
+        return e.refreshScore !== null && e.refreshBelow !== null && s
+          ? [{ eventId: e.id, jobId: e.jobId, company: s.company, companySource: s.companySource, via: s.via, url: s.url, score: e.refreshScore, below: e.refreshBelow }]
+          : [];
       });
     return { jobs: summaries, ...(aiPaused && { aiPaused }), noProfile, refreshDismissed };
   }
