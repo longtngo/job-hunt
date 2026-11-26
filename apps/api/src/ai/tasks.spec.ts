@@ -205,6 +205,12 @@ describe('models', () => {
       .toEqual({ client: null, poster: null, direct: false, confidence: 'low', how: 'fake: no client line', evidence: [] });
   });
 
+  it('fake client on a legacy parse (no chain) answers the poster from a "Poster:" line in its description', async () => {
+    const legacy = { companyName: 'Ladders', positionTitle: 'Eng', description: 'Build things.\nClient: Initech\nPoster: Ladders' };
+    const hit = await runTask(fakeModels(), 'client', `Find.\nPost: ${JSON.stringify(legacy)}`, ClientCall, live());
+    expect(hit.output).toMatchObject({ client: 'Initech', poster: 'Ladders', direct: false });
+  });
+
   it('fake research gives one dated fact per topic, and the client task has its own timeout and tools', async () => {
     const r = await runTask(fakeModels(), 'research', 'p', ResearchCall, live());
     expect(r.output.facts.map((x) => x.key)).toEqual([...TOPICS]);

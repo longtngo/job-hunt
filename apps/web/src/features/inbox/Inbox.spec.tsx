@@ -206,7 +206,7 @@ describe('Inbox', () => {
     const onOpen = vi.fn();
     view([
       job(1, { status: 'ingested', company: 'Acme, Inc.', title: 'Senior Engineer' }),
-      job(2, { status: 'initialized', score: null, company: 'ACME inc', duplicateOf: { id: 1, company: 'Acme, Inc.', companySource: 'post', via: [], url: 'https://x.com/1', title: 'Senior Engineer' } }),
+      job(2, { status: 'initialized', score: null, company: 'ACME inc', duplicateOf: { id: 1, company: 'Acme, Inc.', companySource: 'post', via: [], url: 'https://x.com/1', status: 'ingested', archived: false, title: 'Senior Engineer' } }),
       job(3, { status: 'initialized', score: null }),
     ], { onOpen });
     const headings = screen.getAllByText(/^(To decide|Needs your attention \(\d\)|Being read and researched \(\d\))$/).map((h) => h.textContent);
@@ -227,7 +227,7 @@ describe('Inbox', () => {
     ['a client not named', { company: 'Client not named', companySource: 'notNamed', via: ['Ladders'] }, 'the Ladders post'],
     ['a found client', { company: 'Turing', companySource: 'client', via: ['Ladders'] }, 'Turing'],
   ] as const)('the duplicate note names another job whose company is %s by its post, or a found client by its name', (_l, other, name) => {
-    view([job(2, { status: 'initialized', score: null, duplicateOf: { id: 1, url: 'https://x.com/1', title: 'Eng', ...other, via: [...other.via] } })]);
+    view([job(2, { status: 'initialized', score: null, duplicateOf: { id: 1, url: 'https://x.com/1', status: 'ingested', archived: false, title: 'Eng', ...other, via: [...other.via] } })]);
     expect(screen.getByText(`Looks like the same role as ${name} - Eng (already on your board).`)).toBeTruthy();
   });
 
@@ -382,10 +382,10 @@ describe('refresh dismissal notes', () => {
 });
 
 describe('client not named', () => {
-  it('an inbox row reads "Client not named · via <poster chain>"; a found client reads its plain name', () => {
+  it('an inbox row reads "Client not named · posted by <poster chain>"; a found client reads its plain name', () => {
     view([job(1, { company: copy.clientNotNamed, companySource: 'notNamed', via: ['Ladders', 'Dice'], score: 9 }), job(2, { company: 'Turing', via: ['Ladders'] })]);
     const [a, b] = screen.getAllByRole('article');
-    expect(within(a).getByText('Client not named · via Ladders → Dice')).toBeTruthy();
+    expect(within(a).getByText('Client not named · posted by Ladders → Dice')).toBeTruthy();
     expect(within(b).getByText('Turing')).toBeTruthy();
   });
 });
@@ -419,7 +419,7 @@ describe('F2: a poster shown as the company reads "posted by" its chain', () => 
 });
 
 describe('a sentence names a client-not-named job by its post', () => {
-  it('the Pass dialog reads "Pass on the Ladders post?", not "Pass on Client not named · via Ladders?"', async () => {
+  it('the Pass dialog reads "Pass on the Ladders post?", not "Pass on Client not named · posted by Ladders?"', async () => {
     view([job(5, { company: copy.clientNotNamed, companySource: 'notNamed', via: ['Ladders'], error: undefined, progress: undefined })]);
     fireEvent.click(screen.getByRole('button', { name: 'Pass' }));
     const dlg = await screen.findByRole('dialog');
@@ -458,9 +458,9 @@ describe('Up next', () => {
     expect(region.compareDocumentPosition(screen.getByText('Needs your attention (1)')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it('a client not named reads "Client not named · via <poster>"', () => {
+  it('a client not named reads "Client not named · posted by <poster>"', () => {
     view([job(1, { followUpOn: '2026-11-22', status: 'applied', company: copy.clientNotNamed, companySource: 'notNamed', via: ['Ladders'], title: 'Engineer' })]);
-    expect(upNextList().getByTestId('up-next-name').textContent).toBe('Client not named · via Ladders - Engineer');
+    expect(upNextList().getByTestId('up-next-name').textContent).toBe('Client not named · posted by Ladders - Engineer');
   });
 
   it.each(posterStates)('F2: a poster shown as the company %s reads "posted by" its chain', (_l, o) => {

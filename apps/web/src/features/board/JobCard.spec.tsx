@@ -22,8 +22,8 @@ describe('JobCard', () => {
 
   it('a no-client job via a poster shows its full label in a wrapping, hover-titled element', () => {
     view(job(1, { company: copy.clientNotNamed, companySource: 'notNamed', via: ['Ladders'] }));
-    const el = screen.getByText(`${copy.clientNotNamed} · via Ladders`);
-    expect(el.getAttribute('title')).toBe(`${copy.clientNotNamed} · via Ladders`);
+    const el = screen.getByText(`${copy.clientNotNamed} · posted by Ladders`);
+    expect(el.getAttribute('title')).toBe(`${copy.clientNotNamed} · posted by Ladders`);
     expect(el.classList.contains('truncate')).toBe(false);
   });
 
@@ -173,9 +173,9 @@ describe('JobCard follow-up badge', () => {
     expect(screen.queryByText(/^Follow up /)).toBeNull();
   });
 
-  it('a client not named reads "Client not named · via <poster>"; a search-found client reads its plain name', () => {
+  it('a client not named reads "Client not named · posted by <poster>"; a search-found client reads its plain name', () => {
     const { unmount } = renderWithClient(<JobCard job={job(1, { company: copy.clientNotNamed, companySource: 'notNamed', via: ['Ladders'] })} onOpen={() => undefined} draggable />);
-    expect(screen.getByText('Client not named · via Ladders')).toBeTruthy();
+    expect(screen.getByText('Client not named · posted by Ladders')).toBeTruthy();
     unmount();
     renderWithClient(<JobCard job={job(1, { company: 'Turing', companySource: 'client', via: ['Ladders'] })} onOpen={() => undefined} draggable />);
     expect(screen.getByText('Turing')).toBeTruthy();

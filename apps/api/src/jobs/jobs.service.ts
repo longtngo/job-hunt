@@ -103,6 +103,16 @@ export const refreshCovered = (rs: RunRow[]): boolean => {
   const o = out<ResearchOutput>(sinceRead(rs, 'research'));
   return !!o?.client || isOldResearch(o);
 };
+/** JobSummary.via: the post's posters; a parse made before the chain has none, so the poster the newest client search since the read named
+ * (a client typed after that search keeps it). Only a non-empty string stored as poster counts. */
+const viaOf = (parse: ParseOutput, rs: RunRow[]): string[] => {
+  if (parse.postedBy) return parse.postedBy.map((p) => p.name);
+  const read = newestDone(rs, 'read');
+  const posters = rs.filter((r) => read && r.kind === 'research' && r.state === 'done' && r.id > read.id)
+    .map((r) => (out<ResearchOutput>(r)?.client as { poster?: unknown } | null | undefined)?.poster)
+    .filter((p): p is string => typeof p === 'string' && p.trim() !== '');
+  return posters.length ? [posters.at(-1)!] : [];
+};
 /** JobSummary.company (design §2) and its source: the client of the research done since the read; "Client not named" when that research
  * found none; else the post's employer unless it is a placeholder or the poster (pickClient with nothing typed or kept); else the post's
  * company. Whatever its source, a company whose companyKey is a poster's is 'poster' ("Ladders Inc" posted by Ladders, found or typed). */
@@ -112,7 +122,7 @@ const companyOf = (parse: ParseOutput, rs: RunRow[]): { name: string; source: No
   const name = o?.client?.name ?? pickClient({ clientOverride: null }, parse, null)?.name;
   const shown = name ?? parse.companyName;
   const k = companyKey(shown);
-  if (k && (parse.postedBy ?? []).some((p) => companyKey(p.name) === k)) return { name: shown, source: 'poster' };
+  if (k && viaOf(parse, rs).some((p) => companyKey(p) === k)) return { name: shown, source: 'poster' };
   return { name: shown, source: o?.client ? 'client' : 'post' };
 };
 /** Design §4: the company a role is keyed by, as a companyKey (so "Stripe, Inc." and "Stripe" are one, whichever source named them),
@@ -395,7 +405,7 @@ export class JobsService implements OnModuleInit {
     const post = barePosters(out<ParseOutput>(newestDone(rs, 'read')));
     if (!post) return null;
     const c = companyOf(post, rs);
-    return { id: o.id, company: c.name, companySource: c.source, via: (post.postedBy ?? []).map((p) => p.name), url: o.url, title: post.positionTitle };
+    return { id: o.id, company: c.name, companySource: c.source, via: viaOf(post, rs), url: o.url, status: o.status as Status, archived: o.archivedAt !== null, title: post.positionTitle };
   }
 
   private pipelineRuns(jobId: number): RunRow[] {
@@ -573,7 +583,7 @@ export class JobsService implements OnModuleInit {
     const company = parse && companyOf(parse, pipeline);
     const summary: JobSummary = {
       id: j.id, url: j.url, status: j.status as Status, outcome: j.outcome as Outcome | null,
-      company: company?.name ?? null, companySource: company?.source ?? null, via: (parse?.postedBy ?? []).map((x) => x.name), title: parse?.positionTitle ?? null, workMode: parse?.workMode ?? null,
+      company: company?.name ?? null, companySource: company?.source ?? null, via: parse ? viaOf(parse, pipeline) : [], title: parse?.positionTitle ?? null, workMode: parse?.workMode ?? null,
       location: parse ? (parse.location ?? copy.notListed) : null, salary: parse ? (parse.salary ?? copy.notListed) : null,
       techs: parse?.technologies ?? [], score: score?.score ?? null,
       // Stale only for a real score under a non-empty profile; no recorded version: not stale (same rules as ProfileService's counts).

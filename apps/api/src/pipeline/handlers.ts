@@ -129,19 +129,28 @@ export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'rea
       const post = newestDone(run.jobId, 'read', ParseOutput);
       const prev = researchOf(sinceRead(jobRuns(run.jobId), 'research'));
       let client: Client | null = pickClient(job(run.jobId), post, prev);
+      // A parse with no chain names its poster only through the search: a refresh of a client searched before `poster` was kept searches
+      // once more for the poster alone. The client stays as kept whatever that search answers.
+      const relearn = run.intent === 'refresh' && !post.postedBy && client?.how === 'search' && client.poster === undefined;
       let s: { output: ClientCall; model: string } | undefined;
-      if (!client) {
+      if (!client || relearn) {
         const res = await runTask(models, 'client', prompts.client(post), ClientCall, signal);
         // The model is asked for bare names but adds descriptions ("Trase Systems (an incubated portfolio company of …)"): cut them before
         // keying or comparing, or the name keys differently per answer and a description naming the poster rejects the client.
         const o = res.output;
         s = { ...res, output: { ...o, client: o.client && bareName(o.client), how: clip(o.how), evidence: bareUrls(o.evidence) } };
-        const { client: name, confidence, how, evidence } = s.output;
-        if (name === null || confidence === 'low') return { output: { client: null, why: how }, model: s.model };
-        client = { name, how: 'search', sure: confidence, why: how, evidence };
+        const poster = s.output.poster && !s.output.direct ? bareName(s.output.poster) : null;
+        if (client) {
+          // A poster that is the kept client by name is no poster: it would read "posted by" the client.
+          client = { ...client, poster: poster && !rejectName(client.name, [poster], false) ? poster : null };
+        } else {
+          const { client: name, confidence, how, evidence } = s.output;
+          if (name === null || confidence === 'low') return { output: { client: null, why: how }, model: s.model };
+          client = { name, how: 'search', sure: confidence, why: how, evidence, poster };
+        }
       }
-      // The poster the search names is a poster only when the employer did not post the job itself.
-      const posters = [...(post.postedBy ?? []).map((p) => p.name), ...(s?.output.poster && !s.output.direct ? [s.output.poster] : [])];
+      // The poster the search names is a poster only when the employer did not post the job itself (the kept client was checked when found).
+      const posters = [...(post.postedBy ?? []).map((p) => p.name), ...(s?.output.poster && !s.output.direct && !relearn ? [s.output.poster] : [])];
       if (rejectName(client.name, posters, client.how === 'user')) return { output: { client: null, why: s?.output.how ?? NO_NAME }, model: s?.model };
       const k = companyKey(client.name);
       const rec = companyRecord(handle, k);

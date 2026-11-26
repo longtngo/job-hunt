@@ -93,7 +93,7 @@ it('fake config: two links are two roles and both reach ingested; two copies of 
   const [c, d] = jobs.create(['https://c.com/j/3', 'https://d.com/j/4'], false).created.map((x) => x.id);
   for (const id of [c, d]) await jobs.setSource(id, { text: 'Title: Platform Engineer\nCompany: Initech\nBuild things.' });
   await vi.waitFor(() => expect(jobs.detail(c).status).toBe('ingested'), { timeout: 5000, interval: 50 });
-  await vi.waitFor(() => expect(jobs.detail(d).duplicateOf).toEqual({ id: c, company: 'Initech', companySource: 'client', via: [], url: 'https://c.com/j/3', title: 'Platform Engineer' }), { timeout: 5000, interval: 50 });
+  await vi.waitFor(() => expect(jobs.detail(d).duplicateOf).toEqual({ id: c, company: 'Initech', companySource: 'client', via: [], url: 'https://c.com/j/3', status: 'ingested', archived: false, title: 'Platform Engineer' }), { timeout: 5000, interval: 50 });
   expect(jobs.detail(d)).toMatchObject({ status: 'initialized', score: null });
   await app.close();
 });

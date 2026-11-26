@@ -17,14 +17,14 @@ export function linkLabel(url: string): string {
   }
 }
 
-/** A job's company as the board, the inbox and Up next show it: a client not named adds the posters the job came through, and a
- * company that is a poster reads "posted by" them, as the detail header does. */
+/** A job's company as the board, the inbox and Up next show it: a client not named adds "posted by" the posters the job came through
+ * (with no client, "via" would imply one), and a company that is a poster reads "posted by" them, as the detail header does. */
 export const companyLabel = (j: Pick<JobSummary, 'company' | 'companySource' | 'via' | 'url'>) => {
   if (j.companySource === 'poster' && j.via.length) return copy.postedBy(j.via);
-  return j.companySource === 'notNamed' && j.via.length ? `${j.company} · via ${j.via.join(' → ')}` : (j.company ?? linkLabel(j.url));
+  return j.companySource === 'notNamed' && j.via.length ? `${j.company} · ${copy.postedBy(j.via)}` : (j.company ?? linkLabel(j.url));
 };
 
 /** The job inside a sentence ("Moved … to Applied.", "Pass on …?"): a job with no client found is named by its post ("the Ladders → Dice
- * post"), since a label such as "posted by Ladders" or "Client not named · via Ladders" does not read as a noun. */
+ * post"), since a label such as "posted by Ladders" or "Client not named · posted by Ladders" does not read as a noun. */
 export const jobInSentence = (j: Pick<JobSummary, 'company' | 'companySource' | 'via' | 'url'>, start = false) =>
   (j.companySource === 'poster' || j.companySource === 'notNamed') && j.via.length ? `${start ? 'The' : 'the'} ${j.via.join(' → ')} post` : companyLabel(j);

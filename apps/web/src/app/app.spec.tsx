@@ -126,7 +126,7 @@ describe('App shell', () => {
     const box = await screen.findByLabelText('Filter');
     for (const q of ['ladders', 'DICE']) {
       fireEvent.change(box, { target: { value: q } });
-      expect(screen.getAllByRole('article').map((a) => within(a).getByText(/^Client not named/).textContent)).toEqual(['Client not named · via Ladders → Dice']);
+      expect(screen.getAllByRole('article').map((a) => within(a).getByText(/^Client not named/).textContent)).toEqual(['Client not named · posted by Ladders → Dice']);
     }
   });
 
@@ -255,7 +255,7 @@ describe('App shell', () => {
   });
 
   it('Open the other in the detail panel switches the panel to the other job', async () => {
-    const jobs = [job(1, { company: 'Acme' }), job(2, { status: 'initialized', score: null, company: 'Acme copy', duplicateOf: { id: 1, company: 'Acme', companySource: 'post', via: [], url: 'https://x.com/1', title: 'Engineer' } })];
+    const jobs = [job(1, { company: 'Acme' }), job(2, { status: 'initialized', score: null, company: 'Acme copy', duplicateOf: { id: 1, company: 'Acme', companySource: 'post', via: [], url: 'https://x.com/1', status: 'ingested', archived: false, title: 'Engineer' } })];
     serve({ jobs });
     server.use(http.get('*/api/jobs/:id', ({ params }) => {
       const j = jobs.find((x) => x.id === Number(params.id));

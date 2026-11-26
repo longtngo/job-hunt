@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
-import { statusLabel } from '@/features/shared/MetaLine';
+import { columnLabel, statusLabel } from '@/features/shared/MetaLine';
 import { tier } from '@/features/shared/ScoreTile';
-import { BREAKDOWN_KEYS, leadingUrl, RESEARCH_TTL_DAYS, TOPIC_GROUPS, type Client, type CompanyView, type Fact, type JobDetail, type ScoreOutput } from '@jh/shared';
+import { BREAKDOWN_KEYS, leadingUrl, RESEARCH_TTL_DAYS, TOPIC_GROUPS, type Client, type CompanyView, type Fact, type JobDetail, type JobRef, type ScoreOutput } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Input } from '@/components/ui/input';
@@ -226,8 +226,16 @@ export function Loading({ progress: { label, waiting, phase } }: { progress: Non
   );
 }
 
+// Another job named as this one is (same company and title) reads as this job: its column, as its card names it, or that it is archived
+// tells them apart.
+const otherJob = (o: JobRef, d: JobDetail) => {
+  const name = `${jobInSentence(o)} · ${o.title}`;
+  return name === `${jobInSentence(d)} · ${d.title}` ? `${name}, ${o.archived ? 'archived' : `in ${columnLabel(o.status)}`}` : name;
+};
+
 function Chain({ d, client }: { d: JobDetail; client: Client }) {
-  const posters = d.parse?.postedBy ?? [];
+  // A parse from before the chain has no posters; the server names the one the client search found (via).
+  const posters = d.parse?.postedBy ?? d.via.map((name) => ({ name, kind: 'other' as const }));
   const site = siteName(d.url);
   // "Ladders → Ladders (aggregator)" says one thing twice: the site chip goes when it is the first poster. No posters (an old parse has
   // none): no arrows, only how a searched client was found.
@@ -292,7 +300,7 @@ export function Company({ d }: { d: JobDetail }) {
         // Inline flow, not a flex row: Refresh follows the text's last line (as in the prototype) instead of dropping to a line of its own.
         <div className="mb-1 text-xs leading-6 text-muted-foreground">
           <span>
-            Researched {shortDate(r.researchedAt)} for {r.forJob ? `another job (${jobInSentence(r.forJob)} · ${r.forJob.title})` : 'this job'} ·{' '}
+            Researched {shortDate(r.researchedAt)} for {r.forJob ? `another job (${otherJob(r.forJob, d)})` : 'this job'} ·{' '}
             {stale ? <span className="text-mid">{older}</span> : `kept until ${shortDate(r.keptUntil)}`}
           </span>{' '}
           <Button size="sm" variant="outline" className="ml-1 h-6 px-2 align-middle text-xs" disabled={d.progress?.step === 3 || c.refreshing || run.isPending} onClick={() => research('refresh')}>{c.refreshing ? 'Refreshing…' : 'Refresh'}</Button>

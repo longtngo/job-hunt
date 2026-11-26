@@ -50,7 +50,7 @@ export const copy = {
   duplicateOf: (company: string, title: string) => `Looks like the same role as ${company} - ${title} (already on your board).`,
   /** The reason on the follow-up a move to Applied sets. */
   followUpDefault: 'No reply yet?',
-  /** JobSummary.company when the research done since the read found no client (the card adds "· via <poster>"). */
+  /** JobSummary.company when the research done since the read found no client (the card adds "· posted by <posters>"). */
   clientNotNamed: 'Client not named',
   /** A company that is one of the post's posters (companySource 'poster'), wherever the job is named: the posters it came through. */
   postedBy: (chain: string[]) => `posted by ${chain.join(' → ')}`,

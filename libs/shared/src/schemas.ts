@@ -79,6 +79,8 @@ export const Client = z.object({
   sure: Confidence.optional(),
   why: z.string().optional(),
   evidence: z.array(z.string()).optional(),
+  /** A searched client: the poster the search named when the employer did not post the job, else null. Absent: searched before it was kept. */
+  poster: z.string().nullable().optional(),
 });
 export type Client = z.infer<typeof Client>;
 /** The web search for the employer behind an intermediary's post. `direct`: the employer posted the job itself. */
@@ -215,7 +217,7 @@ export interface JobSummary {
 
 /** Another job as a sentence names it: its company with the source and posters the web needs to name a job with no client found by its
  * post ("the Ladders → Dice post"), and its title. */
-export type JobRef = Pick<JobSummary, 'id' | 'company' | 'companySource' | 'via' | 'url'> & { title: string };
+export type JobRef = Pick<JobSummary, 'id' | 'company' | 'companySource' | 'via' | 'url' | 'status' | 'archived'> & { title: string };
 
 /** The job's company section (design section 4, View and DTO); the `JobDetail.companyResearch` field. Null means no research yet. */
 export interface CompanyView {

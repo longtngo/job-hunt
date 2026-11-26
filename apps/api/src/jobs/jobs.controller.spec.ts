@@ -167,7 +167,7 @@ describe('routes', () => {
     const post = { companyName: 'Acme', positionTitle: 'Eng', location: null, workMode: null, salary: null, technologies: [], description: 'd', benefits: [], companyClaims: [] };
     for (const jobId of [a, b]) seedRun(f, { jobId, kind: 'read', state: 'done', output: post });
     f.handle.db.update(jobs).set({ duplicateOf: a }).where(eq(jobs.id, b)).run();
-    expect((await call('GET', `/jobs/${b}`)).body.duplicateOf).toEqual({ id: a, company: 'Acme', companySource: 'post', via: [], url: 'https://a.com/j/1', title: 'Eng' });
+    expect((await call('GET', `/jobs/${b}`)).body.duplicateOf).toEqual({ id: a, company: 'Acme', companySource: 'post', via: [], url: 'https://a.com/j/1', status: 'initialized', archived: false, title: 'Eng' });
     f.calls.length = 0;
     expect((await call('POST', `/jobs/${b}/not-duplicate`)).status).toBe(202);
     expect(f.calls).toEqual([{ jobId: b, kind: 'screen' }]);

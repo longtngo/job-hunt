@@ -1228,7 +1228,7 @@ describe('job view: the resolved company, labels, the company section and refres
       const a = job(ladders, found(), DAY, 'https://a.com/j/1');
       const b = job(ladders, undefined, DAY, 'https://b.com/j/2');
       f.handle.db.update(jobs).set({ duplicateOf: a }).where(eq(jobs.id, b)).run();
-      expect(summary(b).duplicateOf).toEqual({ id: a, company: 'Turing', companySource: 'client', via: ['Ladders'], url: 'https://a.com/j/1', title: 'Eng' });
+      expect(summary(b).duplicateOf).toEqual({ id: a, company: 'Turing', companySource: 'client', via: ['Ladders'], url: 'https://a.com/j/1', status: summary(a).status, archived: false, title: 'Eng' });
     });
     // The duplicate note and "Researched for another job (…)" name the other job in a sentence: the web names a job with no client found by
     // its post, so the server sends the other job's company source and posters, as it does for the job itself.
@@ -1243,20 +1243,61 @@ describe('job view: the resolved company, labels, the company section and refres
       f.handle.db.update(jobs).set({ duplicateOf: a }).where(eq(jobs.id, b)).run();
       expect(summary(a).companySource).toBe('poster');
       const { company, companySource, via, url } = summary(a);
-      expect(summary(b).duplicateOf).toEqual({ id: a, company, companySource: 'poster', via: ['Ladders', 'Dice'], url, title: 'Eng' });
+      expect(summary(b).duplicateOf).toEqual({ id: a, company, companySource: 'poster', via: ['Ladders', 'Dice'], url, status: summary(a).status, archived: false, title: 'Eng' });
       expect(companySource).toBe('poster');
     });
     it('the duplicateOf job of a post whose search found no client carries notNamed and its posters', () => {
       const a = job(ladders, none, DAY, 'https://a.com/j/1');
       const b = job(ladders, undefined, DAY, 'https://b.com/j/2');
       f.handle.db.update(jobs).set({ duplicateOf: a }).where(eq(jobs.id, b)).run();
-      expect(summary(b).duplicateOf).toEqual({ id: a, company: summary(a).company, companySource: 'notNamed', via: ['Ladders'], url: 'https://a.com/j/1', title: 'Eng' });
+      expect(summary(b).duplicateOf).toEqual({ id: a, company: summary(a).company, companySource: 'notNamed', via: ['Ladders'], url: 'https://a.com/j/1', status: summary(a).status, archived: false, title: 'Eng' });
     });
   });
 
   it('via holds the poster names; [] for a legacy parse', () => {
     expect(summary(job(ladders)).via).toEqual(['Ladders']);
     expect(summary(job(legacy, undefined, DAY, 'https://b.com/j/2')).via).toEqual([]);
+  });
+
+  describe('a legacy parse names the poster the client search found since the read', () => {
+    const searched = (name: string, poster?: string | null) => ({ ...found(name), client: { name, how: 'search', poster } });
+    it.each([
+      ['a legacy parse with a searched poster', legacy, searched('Trase Systems', 'Ladders'), ['Ladders'], 'client'],
+      ['a direct search result (no poster stored)', legacy, searched('Trase Systems', null), [], 'client'],
+      ['a client searched before the poster was kept', legacy, searched('Trase Systems'), [], 'client'],
+      ['a parse with the chain ignores the client\'s poster', { ...ladders, postedBy: [{ name: 'Dice', kind: 'aggregator' }] }, searched('Trase Systems', 'Ladders'), ['Dice'], 'client'],
+      ['a direct post never gains a via', { ...ladders, postedBy: [] }, searched('Trase Systems', 'Ladders'), [], 'client'],
+      ['a client that is the poster by key reads "posted by"', legacy, searched('Ladders Inc', 'Ladders'), ['Ladders'], 'poster'],
+    ])('%s', (_l, post, output, via, source) => {
+      const id = job(post, output);
+      expect(summary(id)).toMatchObject({ via, companySource: source });
+      expect(f.svc.detail(id)).toMatchObject({ via, companySource: source });
+    });
+
+    it.each([
+      ['a typed client keeps the via', 'Turing', 'client'],
+      ['typing the poster\'s name reads "posted by"', 'Ladders', 'poster'],
+    ])('the searched poster survives a client typed after it: %s', (_l, typed, source) => {
+      const id = job(legacy, searched('Trase Systems', 'Ladders'), 2 * DAY);
+      seedRun(f, { jobId: id, kind: 'research', state: 'done', output: { ...found(typed), client: { name: typed, how: 'user' } }, startedAt: f.clock.t - DAY, finishedAt: f.clock.t - DAY });
+      expect(summary(id)).toMatchObject({ company: typed, via: ['Ladders'], companySource: source });
+    });
+
+    it.each([5, {}, ['Ladders'], true, '', '  '])('a malformed stored poster (%j) is no poster and never breaks the list', (poster) => {
+      const id = job(legacy, { ...found('Trase Systems'), client: { name: 'Trase Systems', how: 'search', poster } });
+      expect(summary(id)).toMatchObject({ company: 'Trase Systems', via: [], companySource: 'client' });
+      expect(f.svc.detail(id).via).toEqual([]);
+    });
+
+    it('research from before a re-read gives no via; another job\'s ref to it names the poster', () => {
+      const a = job(legacy, searched('Trase Systems', 'Ladders'));
+      seedRun(f, { jobId: a, kind: 'read', state: 'done', output: legacy });
+      expect(summary(a).via).toEqual([]);
+      const b = job(legacy, searched('Trase Systems', 'Ladders'), DAY, 'https://b.com/j/2');
+      const c = job(legacy, undefined, DAY, 'https://c.com/j/3');
+      f.handle.db.update(jobs).set({ duplicateOf: b }).where(eq(jobs.id, c)).run();
+      expect(summary(c).duplicateOf).toMatchObject({ id: b, company: 'Trase Systems', via: ['Ladders'] });
+    });
   });
 
   describe('progress.label while research runs', () => {
@@ -1335,7 +1376,7 @@ describe('job view: the resolved company, labels, the company section and refres
       expect(section(a)?.research).toEqual({ name: 'Turing', researchedAt: iso(f.clock.t - 2 * DAY), keptUntil: iso(f.clock.t + 28 * DAY), stale: false, forJob: null, own: true, old: false, facts });
       expect(section(b)).toMatchObject({
         client: { name: 'Turing', how: 'search' },
-        research: { name: 'Turing', researchedAt: iso(f.clock.t - 2 * DAY), forJob: { id: a, company: 'Turing', companySource: 'client', via: ['Ladders'], url: 'https://a.com/j/1', title: 'Eng' }, own: false, facts },
+        research: { name: 'Turing', researchedAt: iso(f.clock.t - 2 * DAY), forJob: { id: a, company: 'Turing', companySource: 'client', via: ['Ladders'], url: 'https://a.com/j/1', status: summary(a).status, archived: false, title: 'Eng' }, own: false, facts },
         refreshing: false,
       });
     });
@@ -1343,6 +1384,13 @@ describe('job view: the resolved company, labels, the company section and refres
       const a = job(ladders, found('Ladders Inc'), 2 * DAY, 'https://a.com/j/1');
       const b = job({ ...ladders, positionTitle: 'Staff Eng' }, hit('Ladders Inc'), DAY, 'https://b.com/j/2');
       expect(section(b)?.research).toMatchObject({ forJob: { id: a, company: 'Ladders Inc', companySource: 'poster', via: ['Ladders'], url: 'https://a.com/j/1', title: 'Eng' }, own: false });
+    });
+    it('n6: the other job carries its status, and archived once it is archived', () => {
+      const a = job(ladders, found(), 2 * DAY, 'https://a.com/j/1');
+      const b = job({ ...ladders, positionTitle: 'Staff Eng' }, hit(), DAY, 'https://b.com/j/2');
+      expect(section(b)?.research?.forJob).toMatchObject({ id: a, status: summary(a).status, archived: false });
+      f.handle.db.update(jobs).set({ archivedAt: new Date(f.clock.t) }).where(eq(jobs.id, a)).run();
+      expect(section(b)?.research?.forJob).toMatchObject({ id: a, archived: true });
     });
     it("a record another job refreshed after this job's read is still not own", () => {
       const a = job(ladders, found(), 2 * DAY, 'https://a.com/j/1');

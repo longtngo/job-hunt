@@ -6,6 +6,8 @@ import { cn } from '@/lib/utils';
 const SYSTEM_LABEL: Record<string, string> = { initialized: 'Being read', ingested: 'Inbox' };
 /** A status in the user's words, everywhere one is shown: the system statuses are "Being read" and "Inbox". */
 export const statusLabel = (status: string) => SYSTEM_LABEL[status] ?? status.charAt(0).toUpperCase() + status.slice(1);
+/** The column a card says it is in: a job being read sits in the Inbox. */
+export const columnLabel = (status: string) => (isSystemStatus(status) ? 'Inbox' : statusLabel(status));
 const since = (days: number) => (days === 0 ? 'Today' : days === 1 ? '1 day' : `${days} days`);
 
 const Badge = ({ className, ...p }: React.ComponentProps<'span'>) => (
@@ -27,7 +29,7 @@ export function MetaLine({ job: j, followUp = true }: { job: JobSummary; followU
       {j.workMode && <Badge className="bg-accent text-primary">{j.workMode}</Badge>}
       <span>{j.location ?? copy.notListed}</span>
       <span>{j.salary ?? copy.notListed}</span>
-      <span>{since(j.daysInStatus)} in {isSystemStatus(j.status) ? 'Inbox' : statusLabel(j.status)}</span>{/* a job being read sits in the Inbox */}
+      <span>{since(j.daysInStatus)} in {columnLabel(j.status)}</span>
       {followUp && j.followUpOn && <FollowUpBadge on={j.followUpOn} />}
       {j.nextRound && <Badge className="text-foreground">{nextText(j.nextRound)}</Badge>}
       {j.outcome && <Badge className={j.outcome === 'Accepted' ? 'bg-hi-soft text-hi' : j.outcome === 'Rejected' ? 'bg-lo-soft text-lo' : ''}>{j.outcome}</Badge>}

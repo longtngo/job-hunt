@@ -23,7 +23,7 @@ const staleAsked = new Set<number>();
 function Subtitle({ d }: { d: JobDetail }) {
   const chain = d.via.join(' → ');
   if (d.progress?.phase === 'finding') return <>{chain} → Finding client…</>;
-  if (d.companySource === 'notNamed') return <><span className="text-mid">{d.company}</span>{d.via[0] && <span className="text-muted-foreground"> · posted by {d.via[0]}</span>}</>;
+  if (d.companySource === 'notNamed') return <><span className="text-mid">{d.company}</span>{!!d.via.length && <span className="text-muted-foreground"> · {copy.postedBy(d.via)}</span>}</>;
   // The company shown is a poster by key, from the post, a found client or a typed one: "posted by", never "Ladders · via Ladders".
   if (d.companySource === 'poster') return <span className="text-muted-foreground">{copy.postedBy(d.via)}</span>;
   if (d.company && chain) return <>{d.company}<span className="text-muted-foreground"> · via {chain}</span></>;

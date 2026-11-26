@@ -129,7 +129,7 @@ test('a post by an aggregator with no named client says so on the card and in th
   await page.getByRole('button', { name: 'Read it' }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
 
-  const card = page.getByRole('article').filter({ hasText: 'Client not named · via Ladders' });
+  const card = page.getByRole('article').filter({ hasText: 'Client not named · posted by Ladders' });
   await expect(card).toHaveCount(1, WAIT);
   await card.click();
   const sheet = page.getByRole('dialog');
@@ -141,5 +141,5 @@ test('a post by an aggregator with no named client says so on the card and in th
   await page.getByRole('tab', { name: 'Board' }).click();
   const boardCard = page.getByRole('region', { name: 'Inbox' }).getByRole('article').filter({ hasText: 'Client not named' });
   await expect(boardCard).toHaveCount(1, WAIT);
-  await expect(boardCard.locator('.font-semibold').first()).toHaveText('Client not named · via Ladders');
+  await expect(boardCard.locator('.font-semibold').first()).toHaveText('Client not named · posted by Ladders');
 });

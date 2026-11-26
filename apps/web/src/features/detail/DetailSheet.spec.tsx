@@ -764,7 +764,7 @@ describe('DetailSheet', () => {
   it('a possible duplicate shows the note with Open the other and Not a duplicate', async () => {
     const onOpen = vi.fn();
     server.use(http.post('*/api/jobs/:id/not-duplicate', rec('POST')));
-    serve(detail(2, { status: 'initialized', duplicateOf: { id: 1, company: 'Acme', companySource: 'post', via: [], url: 'https://x.com/1', title: 'Engineer' } }));
+    serve(detail(2, { status: 'initialized', duplicateOf: { id: 1, company: 'Acme', companySource: 'post', via: [], url: 'https://x.com/1', status: 'ingested', archived: false, title: 'Engineer' } }));
     renderWithClient(<DetailSheet id={2} onClose={vi.fn()} onOpen={onOpen} />);
     expect(await screen.findByText(copy.duplicateOf('Acme', 'Engineer'))).toBeTruthy();
     // Re-score, research and re-read would skip the decision (or wait on a research that never ran): only the note's buttons carry it on.
@@ -777,7 +777,7 @@ describe('DetailSheet', () => {
   });
 
   it('a possible duplicate with no score shows no "-" score tile; a pasted post\'s source reads "Pasted text", not its link', async () => {
-    await open(detail(2, { status: 'initialized', score: null, scoreDetail: null, companyResearch: null, pasted: true, url: 'https://www.linkedin.com/login', duplicateOf: { id: 1, company: 'Acme', companySource: 'post', via: [], url: 'https://x.com/1', title: 'Engineer' } }));
+    await open(detail(2, { status: 'initialized', score: null, scoreDetail: null, companyResearch: null, pasted: true, url: 'https://www.linkedin.com/login', duplicateOf: { id: 1, company: 'Acme', companySource: 'post', via: [], url: 'https://x.com/1', status: 'ingested', archived: false, title: 'Engineer' } }));
     expect(screen.queryByTestId('score')).toBeNull();
     const jd = within(screen.getByText('Source').closest('dl') as HTMLElement);
     expect(jd.getByText('Pasted text')).toBeTruthy();

@@ -1551,7 +1551,7 @@ describe('same role on two sites', () => {
     expect(b).toMatchObject({ status: 'initialized', score: null, duplicateOf: { id: A, company: 'Acme, Inc.', title: 'Senior Engineer' } });
     expect(b?.progress).toBeUndefined();
     expect(b?.error).toBeUndefined();
-    expect(s.svc.detail(B).duplicateOf).toEqual({ id: A, company: 'Acme, Inc.', companySource: 'post', via: [], url: s.svc.detail(A).url, title: 'Senior Engineer' });
+    expect(s.svc.detail(B).duplicateOf).toEqual({ id: A, company: 'Acme, Inc.', companySource: 'post', via: [], url: s.svc.detail(A).url, status: 'ingested', archived: false, title: 'Senior Engineer' });
     expect(s.svc.detail(A).duplicateOf).toBeNull();
     expect(flagOf(B)?.duplicateOf).toBe(A);
     // Survives a restart: the flag is stored, and the boot rule finds nothing to resume.

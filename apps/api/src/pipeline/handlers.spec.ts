@@ -1022,6 +1022,73 @@ describe('company research (client, record, refresh)', () => {
     expect(prompts.client).toHaveLength(2);
   });
 
+  describe('the search\'s poster is kept on the client, so a legacy parse can name it', () => {
+    it.each([
+      ['a poster on a post the employer did not post', search({ client: 'Trase Systems', poster: 'Ladders (theladders.com)' }), 'Ladders'],
+      ['a direct post', search({ client: 'Trase Systems', poster: 'Trase Systems', direct: true }), null],
+      ['no poster named', search({ client: 'Trase Systems' }), null],
+    ])('%s', async (_l, s, poster) => {
+      const { models } = scripted({ client: s });
+      const { out } = await research(models, jobWith(JOB1).id);
+      expect(out.client).toMatchObject({ name: 'Trase Systems', how: 'search', poster });
+    });
+
+    it('a refresh of a legacy job whose kept client has no poster searches once more, lands on the same record and forces it', async () => {
+      const j = jobWith(JOB1);
+      doneResearch(j.id, { client: { name: 'Trase Systems', how: 'search', sure: 'high' }, companyKey: 'trase systems', facts: facts('OLD') }, NOW - DAY);
+      const { models, prompts } = scripted({ client: search({ client: 'Trase Systems', poster: 'Ladders' }) });
+      const first = await research(models, j.id, { intent: 'refresh' });
+      expect(prompts.client).toHaveLength(1);
+      expect(prompts.research).toHaveLength(1); // the same company: the refresh still forces it
+      expect(first.out).toMatchObject({ client: { name: 'Trase Systems', poster: 'Ladders' }, companyKey: 'trase systems' });
+      finish(first.run, first.out);
+      const second = await research(models, j.id, { intent: 'refresh' });
+      expect(prompts.client).toHaveLength(1);
+      expect(prompts.research).toHaveLength(2);
+      expect(second.out.client).toMatchObject({ poster: 'Ladders' });
+    });
+
+    // The re-search only learns the poster: whatever it answers, the kept client stays, and the next refresh does not search again.
+    it.each([
+      ['a miss', search({}), null],
+      ['a low-confidence answer', search({ client: 'Acme Robotics', poster: 'Ladders', confidence: 'low' }), 'Ladders'],
+      ['a different client', search({ client: 'Initech', poster: 'Ladders (theladders.com)' }), 'Ladders'],
+      ['a direct result', search({ client: 'Trase Systems', poster: 'Trase Systems', direct: true }), null],
+      ['a poster that is the kept client', search({ client: 'Trase Systems', poster: 'Trase Systems' }), null],
+    ])('a legacy refresh re-search gives %s: the kept client stays and takes only the poster', async (_l, s, poster) => {
+      const j = jobWith(JOB1);
+      const kept = { name: 'Trase Systems', how: 'search', sure: 'high', why: 'w', evidence: ['https://e.com/t'] };
+      doneResearch(j.id, { client: kept, companyKey: 'trase systems', facts: facts('OLD') }, NOW - DAY);
+      const { models, prompts } = scripted({ client: s });
+      const first = await research(models, j.id, { intent: 'refresh' });
+      expect(prompts.client).toHaveLength(1);
+      expect(first.out).toMatchObject({ client: { ...kept, poster }, companyKey: 'trase systems' });
+      expect(prompts.research).toHaveLength(1);
+      finish(first.run, first.out);
+      await research(models, j.id, { intent: 'refresh' });
+      expect(prompts.client).toHaveLength(1);
+    });
+
+    it('a search that found no poster is not searched again on the next refresh', async () => {
+      const j = jobWith(JOB1);
+      doneResearch(j.id, { client: { name: 'Trase Systems', how: 'search', sure: 'high', poster: null }, companyKey: 'trase systems', facts: facts('OLD') }, NOW - DAY);
+      const { models, prompts } = scripted({ client: search({ client: 'Trase Systems' }) });
+      await research(models, j.id, { intent: 'refresh' });
+      expect(prompts.client).toEqual([]);
+    });
+
+    it.each([
+      ['a parse with the chain', LADDERS],
+      ['a plain research run (not a refresh)', JOB1],
+    ])('control: %s keeps a client with no poster and makes no search', async (_l, post) => {
+      const j = jobWith(post);
+      doneResearch(j.id, { client: { name: 'Trase Systems', how: 'search', sure: 'high' }, companyKey: 'trase systems', facts: facts('OLD') }, NOW - DAY);
+      const { models, prompts } = scripted({ client: search({ client: 'Trase Systems', poster: 'Ladders' }) });
+      await research(models, j.id, post === LADDERS ? { intent: 'refresh' } : {});
+      expect(prompts.client).toEqual([]);
+    });
+  });
+
   describe('I5/I10: the score input', () => {
     const SCORE = { score: 6, rationale: 'r', strengths: [], gaps: [], dealbreakersHit: [], breakdown: { skills: 6, level: 6, location: 6, pay: 6, culture: 6 } };
     const score = async (jobId: number) => {

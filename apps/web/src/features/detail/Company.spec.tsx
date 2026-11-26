@@ -86,7 +86,7 @@ describe('Company section', () => {
       company: 'Turing', via: ['Ladders', 'Dice'], url: 'https://www.linkedin.com/jobs/view/1',
       ...posted([{ name: 'Ladders', kind: 'aggregator' }, { name: 'Dice', kind: 'other' }]), companyResearch: company({
         client: { name: 'Turing', how: 'search', sure: 'medium', why: 'Found on Ladders’ own listing.', evidence: ['https://theladders.com/job/1', BAD] },
-        research: research({ name: 'Turing', facts: ALL, own: false, forJob: { id: 9, company: 'Turing', companySource: 'client', via: ['Ladders'], url: 'https://a.com/j/9', title: 'AI Trainer' } }),
+        research: research({ name: 'Turing', facts: ALL, own: false, forJob: { id: 9, company: 'Turing', companySource: 'client', via: ['Ladders'], url: 'https://a.com/j/9', status: 'ingested', archived: false, title: 'AI Trainer' } }),
       }),
     }));
     expect(subtitle().textContent).toBe('Turing · via Ladders → Dice');
@@ -109,8 +109,22 @@ describe('Company section', () => {
     ['a client not named', { company: 'Client not named', companySource: 'notNamed', via: ['Ladders'] }, 'the Ladders post'],
     ['a found client', { company: 'Turing', companySource: 'client', via: ['Ladders'] }, 'Turing'],
   ] as const)('research from another job whose company is %s names that job by its post, or a found client by its name', async (_l, other, name) => {
-    await open(detail(16, { companyResearch: company({ research: research({ own: false, forJob: { id: 9, url: 'https://a.com/j/9', title: 'AI Trainer', ...other, via: [...other.via] } }) }) }));
+    await open(detail(16, { companyResearch: company({ research: research({ own: false, forJob: { id: 9, url: 'https://a.com/j/9', status: 'ingested', archived: false, title: 'AI Trainer', ...other, via: [...other.via] } }) }) }));
     expect(within(section()).getByText(`Researched Nov 19 for another job (${name} · AI Trainer) · kept until Dec 19`)).toBeTruthy();
+  });
+
+  // App walk n6: the same company and title would read as this job; its column (as its card names it) tells them apart.
+  it.each([
+    ['the same company and title adds its column', 'Forward Deployed Engineer', { status: 'applied' }, 'Trase Systems · Forward Deployed Engineer, in Applied'],
+    ['a job still being read is in the Inbox, as its card says', 'Forward Deployed Engineer', { status: 'initialized' }, 'Trase Systems · Forward Deployed Engineer, in Inbox'],
+    ['an archived job says so, not its column', 'Forward Deployed Engineer', { status: 'applied', archived: true }, 'Trase Systems · Forward Deployed Engineer, archived'],
+    ['another title stays as it was', 'AI Trainer', { status: 'applied' }, 'Trase Systems · AI Trainer'],
+  ] as const)('research from another job: %s', async (_l, title, o, text) => {
+    await open(detail(17, {
+      company: 'Trase Systems', companySource: 'client', title: 'Forward Deployed Engineer',
+      companyResearch: company({ research: research({ own: false, forJob: { id: 9, company: 'Trase Systems', companySource: 'client', via: ['Ladders'], url: 'https://a.com/j/9', title, archived: false, ...o } }) }),
+    }));
+    expect(within(section()).getByText(`Researched Nov 19 for another job (${text}) · kept until Dec 19`)).toBeTruthy();
   });
 
   it('a poster shown as the company (first research failed) reads "posted by", not "via"', async () => {
@@ -122,6 +136,11 @@ describe('Company section', () => {
   it('the post\'s own company "Ladders Inc" is its poster "Ladders" by key (server companySource): "posted by Ladders"', async () => {
     await open(detail(19, { company: 'Ladders Inc', companySource: 'poster', via: ['Ladders'], companyResearch: null }));
     expect(subtitle().textContent).toBe('posted by Ladders');
+  });
+
+  it('a client not named with two posters reads "posted by" the whole chain, as its card does', async () => {
+    await open(detail(18, { company: copy.clientNotNamed, companySource: 'notNamed', via: ['Ladders', 'Dice'], companyResearch: null }));
+    expect(subtitle().textContent).toBe('Client not named · posted by Ladders → Dice');
   });
 
   it('a found client that came via a poster keeps "<client> · via <poster>"', async () => {
@@ -153,6 +172,18 @@ describe('Company section', () => {
     expect(box.getByRole('link', { name: 'theladders.com' }).getAttribute('href')).toBe('https://theladders.com/job/1');
     expect(box.queryAllByTestId('chip')).toEqual([]);
     expect(box.queryByText('→')).toBeNull();
+  });
+
+  // App walk I1: the server names a legacy parse's poster from the client search (via), so it reads as a new parse does.
+  it('a legacy parse whose search named the poster: "<client> · via Ladders" and the chain site → Ladders → client', async () => {
+    const d = JSON.parse(legacyDetail) as JobDetail;
+    await open({
+      ...d, company: 'Trase Systems', companySource: 'client', via: ['Ladders'], url: 'https://www.linkedin.com/jobs/view/1',
+      companyResearch: { ...d.companyResearch!, client: { name: 'Trase Systems', how: 'search', sure: 'high', poster: 'Ladders' }, sinceRead: true },
+    });
+    expect(d.parse?.postedBy).toBeUndefined();
+    expect(subtitle().textContent).toBe('Trase Systems · via Ladders');
+    expect(within(within(section()).getByTestId('chain')).getAllByTestId('chip').map((c) => c.textContent)).toEqual(['LinkedIn', 'Ladders', 'Trase Systems']);
   });
 
   it('control: a client named in a legacy post shows no chain box', async () => {

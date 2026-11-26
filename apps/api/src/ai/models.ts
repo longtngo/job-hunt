@@ -58,6 +58,8 @@ const CLIENT_LINE = /^Client: (.+)$/m;
 const MISFIT_IN_POST = /Misfit: ([^"\\\n]+)/;
 const CLIENT_IN_POST = /Client: ([^"\\\n]+)/;
 const POSTER_IN_POST = /"postedBy":\[\{"name":"([^"\\]+)"/;
+/** A legacy parse has no chain: a `Poster: <name>` line in its description stands in for it. */
+const POSTER_LINE_IN_POST = /Poster: ([^"\\\n]+)/;
 const fakeParse = (text: string) => {
   const line = (re: RegExp) => re.exec(text)?.[1].trim();
   const misfit = line(MISFIT_LINE);
@@ -69,10 +71,11 @@ const fakeParse = (text: string) => {
     ...((misfit || client) && { description: `Build things.${misfit ? `\nMisfit: ${misfit}` : ''}${client ? `\nClient: ${client}` : ''}` }),
   };
 };
-/** The fake client search finds the employer only when the post carries a `Client: <name>` line (kept in the parsed description). */
+/** The fake client search finds the employer only when the post carries a `Client: <name>` line (kept in the parsed description), and
+ * names the poster from the chain or a `Poster: <name>` line. */
 const fakeClient = (text: string) => {
   const client = CLIENT_IN_POST.exec(text)?.[1].trim();
-  return client ? { ...(FIXED.client as object), client, poster: POSTER_IN_POST.exec(text)?.[1] ?? null, confidence: 'high', how: 'fake' } : FIXED.client;
+  return client ? { ...(FIXED.client as object), client, poster: (POSTER_IN_POST.exec(text) ?? POSTER_LINE_IN_POST.exec(text))?.[1].trim() ?? null, confidence: 'high', how: 'fake' } : FIXED.client;
 };
 const fakeScreen = (text: string) => {
   const reason = MISFIT_IN_POST.exec(text)?.[1].trim();

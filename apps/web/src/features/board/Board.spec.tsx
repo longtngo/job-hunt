@@ -226,7 +226,7 @@ describe('Board', () => {
   it('a possible duplicate sits in the Inbox column\'s "Needs your attention" section with its note and both buttons', async () => {
     await view([
       job(1, { status: 'ingested', score: 5 }),
-      job(2, { status: 'initialized', score: null, duplicateOf: { id: 1, company: 'Co1', companySource: 'post', via: [], url: 'https://x.com/1', title: 'Engineer' } }),
+      job(2, { status: 'initialized', score: null, duplicateOf: { id: 1, company: 'Co1', companySource: 'post', via: [], url: 'https://x.com/1', status: 'ingested', archived: false, title: 'Engineer' } }),
     ]);
     const names = (c: HTMLElement) => within(c).getAllByRole('article').map((a) => within(a).getByText(/^Co\d$/).textContent);
     expect(names(col('Inbox'))).toEqual(['Co2', 'Co1']);
