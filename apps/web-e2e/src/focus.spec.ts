@@ -140,11 +140,29 @@ test.describe('focus returns', () => {
     await page.getByRole('region', { name: 'Applied' }).getByRole('article').focus();
     await page.keyboard.press('Space');
     await expect(page.locator('[aria-hidden="true"] article')).toHaveCount(1); // lifted: the drag overlay shows a copy of the card
-    // The keyboard sensor moves 25 px a press: enough to cross into the next column.
-    for (let i = 0; i < 12; i++) await page.keyboard.press('ArrowRight');
+    // The keyboard sensor moves 25 px a press, so at least one press lands on Screening, an empty 40 px strip that stays a strip.
+    const screening = page.getByRole('region', { name: 'Screening' });
+    for (let i = 0; i < 20 && !/outline-dashed/.test((await screening.getAttribute('class')) ?? ''); i++) await page.keyboard.press('ArrowRight');
+    await expect(screening).toHaveClass(/outline-dashed/);
     await page.keyboard.press('Space');
     await expect.poll(() => jobs[0].status).toBe('screening');
     await expectFocus(page, page.getByRole('region', { name: 'Screening' }).getByRole('article'));
+  });
+
+  test('at 1280, 22 ArrowRight presses from Applied move the drop target only rightwards, ending on Done', async ({ page }) => {
+    await serve(page, [job(1, 'Acme', { status: 'applied' })]);
+    await page.goto('/');
+    await page.getByRole('tab', { name: 'Board' }).click();
+    await page.getByRole('region', { name: 'Applied' }).getByRole('article').focus();
+    await page.keyboard.press('Space');
+    const order = ['Applied', 'Screening', 'Interviewing', 'Offered', 'Negotiation', 'Done'];
+    const target = () => page.evaluate(() => document.querySelector('section.outline-dashed')?.getAttribute('aria-label'));
+    const seen: string[] = [];
+    for (let i = 0; i < 22; i++) { await page.keyboard.press('ArrowRight'); seen.push((await target()) ?? ''); }
+    await page.keyboard.press('Escape');
+    const idx = seen.map((s) => order.indexOf(s));
+    expect(idx.every((v, i) => v >= 0 && (i === 0 || v >= idx[i - 1])), seen.join(' > ')).toBe(true);
+    expect(seen.at(-1)).toBe('Done');
   });
 
   test('at 360 the panel returns focus to the card that opened it', async ({ page }) => {

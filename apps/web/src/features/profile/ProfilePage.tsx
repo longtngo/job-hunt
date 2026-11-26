@@ -169,15 +169,22 @@ function AutoDismissCard({ saved }: { saved: AutoDismiss }) {
 
 function Board() {
   const [days, setDays] = useState(() => String(doneHideDays()));
+  // A whole number of 1 or more ("007" and "10.0" too) is stored plainly, as doneHideDays reads it; anything else says so
+  // and leaves the stored value alone.
+  const whole = (v: string) => (v.trim() !== '' && Number.isSafeInteger(Number(v)) && Number(v) >= 1 ? String(Number(v)) : null);
+  const valid = whole(days) !== null;
   const change = (v: string) => {
     setDays(v);
-    // Only a positive integer is stored (what doneHideDays accepts); anything else leaves the stored value alone.
-    if (/^[1-9]\d*$/.test(v)) try { localStorage.setItem(DAYS_KEY, v); } catch { /* storage unavailable: the setting just does not persist */ }
+    const n = whole(v);
+    if (n) try { localStorage.setItem(DAYS_KEY, n); } catch { /* storage unavailable: the setting just does not persist */ }
   };
   return (
     <Box title="Board">
       <Label htmlFor="days" className="mb-1.5">Hide finished jobs after this many days in Done</Label>
-      <Input id="days" type="number" min={1} className="w-28" value={days} onChange={(e) => change(e.target.value)} />
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm">
+        <Input id="days" type="number" min={1} className="w-28" aria-invalid={!valid} value={days} onChange={(e) => change(e.target.value)} />
+        {!valid && <span role="status" className="text-destructive">Enter a whole number of 1 or more. Still hiding after {plural(doneHideDays(), 'day')}.</span>}
+      </div>
     </Box>
   );
 }

@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { pointerWithin, rectIntersection, type CollisionDetection } from '@dnd-kit/core';
+import { closestCenter, pointerWithin, type CollisionDetection } from '@dnd-kit/core';
 import { Status } from '@jh/shared';
 
 // Tailwind's `sm` breakpoint: below it the board shows one column at a time.
@@ -11,21 +11,20 @@ const subscribe = (cb: () => void) => {
 };
 export const usePhone = () => useSyncExternalStore(subscribe, () => window.matchMedia(PHONE).matches);
 
-// On a wide screen an empty column shrinks to a strip, so all eight fit. While a card is dragged every strip that takes drops opens, all
-// at the drag's start, so no column moves under the pointer as it travels; an automatic column takes no drop and stays a strip.
+// On a wide screen an empty column shrinks to a strip, so all eight fit. It stays a strip while a card is dragged, still a drop
+// target: opening every strip at once pushed Done, the usual drop, off a 1280 screen, and opening one moves its neighbours.
 // A footer (Done with only old jobs hidden) keeps it open so its Show button stays reachable.
-export const collapses = ({ phone, count, footer, dragging, system }: { phone: boolean; count: number; footer: boolean; dragging: boolean; system: boolean }) =>
-  !phone && count === 0 && !footer && !(dragging && !system);
+export const collapses = ({ phone, count, footer }: { phone: boolean; count: number; footer: boolean }) => !phone && count === 0 && !footer;
 
 // A drop goes to the column under the pointer, so a narrow strip can take it and the column that opens under it keeps it;
 // overlap alone flips between a strip and its wide neighbour. The keyboard has no pointer: the card's centre stands in,
-// and off every column (still over the Inbox it left) the most-overlapped one, since with nothing over it the keyboard
-// sensor scrolls the card's own list instead of moving the card.
+// and off every column (in a gap) the column whose centre is nearest, so each step moves the target only the arrow's way
+// (the most-overlapped column jumped back a strip from a gap).
 export const collision: CollisionDetection = (a) => {
   if (a.pointerCoordinates) return pointerWithin(a);
   const r = a.collisionRect;
   const hits = pointerWithin({ ...a, pointerCoordinates: { x: r.left + r.width / 2, y: r.top + r.height / 2 } });
-  return hits.length ? hits : rectIntersection(a);
+  return hits.length ? hits : closestCenter(a);
 };
 
 const KEY = 'jh.boardColumn';

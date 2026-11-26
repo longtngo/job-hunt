@@ -183,6 +183,48 @@ describe('ProfilePage', () => {
     expect(localStorage.getItem('jh.doneHideDays')).toBe('30');
   });
 
+  it('an invalid Done-hide days says so inline and what still applies, never reverting silently; a valid one clears it', async () => {
+    localStorage.setItem('jh.doneHideDays', '14');
+    serve();
+    renderWithClient(<ProfilePage />);
+    const days = (await screen.findByLabelText(/Hide finished jobs/)) as HTMLInputElement;
+    for (const v of ['0', '', '2.5', '-3']) {
+      fireEvent.change(days, { target: { value: v } });
+      expect(days.value).toBe(v);
+      expect(days.getAttribute('aria-invalid')).toBe('true');
+      expect(screen.getByRole('status').textContent).toBe('Enter a whole number of 1 or more. Still hiding after 14 days.');
+    }
+    fireEvent.change(days, { target: { value: '1' } });
+    expect(days.getAttribute('aria-invalid')).toBe('false');
+    expect(screen.queryByText(/Enter a whole number/)).toBeNull();
+    fireEvent.change(days, { target: { value: '0' } });
+    expect(screen.getByRole('status').textContent).toBe('Enter a whole number of 1 or more. Still hiding after 1 day.');
+  });
+
+  it('a whole number written with leading zeros or a zero decimal is accepted and stored plainly', async () => {
+    serve();
+    renderWithClient(<ProfilePage />);
+    const days = (await screen.findByLabelText(/Hide finished jobs/)) as HTMLInputElement;
+    for (const [v, stored] of [['007', '7'], ['10.0', '10']]) {
+      fireEvent.change(days, { target: { value: v } });
+      expect(days.getAttribute('aria-invalid')).toBe('false');
+      expect(screen.queryByText(/Enter a whole number/)).toBeNull();
+      expect(localStorage.getItem('jh.doneHideDays')).toBe(stored);
+    }
+  });
+
+  it('a number too large to store exactly is refused, not stored as "1e+21"', async () => {
+    serve();
+    renderWithClient(<ProfilePage />);
+    const days = (await screen.findByLabelText(/Hide finished jobs/)) as HTMLInputElement;
+    fireEvent.change(days, { target: { value: '5' } });
+    for (const v of ['1e21', '1234567890123456789012']) {
+      fireEvent.change(days, { target: { value: v } });
+      expect(days.getAttribute('aria-invalid')).toBe('true');
+      expect(localStorage.getItem('jh.doneHideDays')).toBe('5');
+    }
+  });
+
   it('a throwing localStorage does not break the page', async () => {
     serve();
     const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota'); });

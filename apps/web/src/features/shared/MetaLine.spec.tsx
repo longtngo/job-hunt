@@ -12,4 +12,18 @@ describe('MetaLine', () => {
     render(<MetaLine job={job(1, o)} />);
     expect(screen.getByText(text)).toBeTruthy();
   });
+
+  it.each([['Remote', 'Remote'], ['remote ', 'Remote'], [' HYBRID', 'Hybrid']] as const)('a location %j that only repeats the work mode %j shows once', (location, workMode) => {
+    render(<MetaLine job={job(1, { location, workMode })} />);
+    expect(screen.getAllByText((t) => t.trim().toLowerCase() === workMode.toLowerCase())).toHaveLength(1);
+  });
+  it('a location that only contains the work mode still shows', () => {
+    render(<MetaLine job={job(1, { location: 'Remote (US)', workMode: 'Remote' })} />);
+    expect(screen.getByText('Remote (US)')).toBeTruthy();
+  });
+  it('a real place shows beside the work mode', () => {
+    render(<MetaLine job={job(1, { location: 'Berlin', workMode: 'Remote' })} />);
+    expect(screen.getByText('Remote')).toBeTruthy();
+    expect(screen.getByText('Berlin')).toBeTruthy();
+  });
 });

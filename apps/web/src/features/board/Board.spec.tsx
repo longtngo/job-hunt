@@ -82,45 +82,22 @@ describe('Board', () => {
       expect(within(col('Screening')).getByText('Co1')).toBeTruthy();
       expect(col('Screening').hasAttribute('data-collapsed')).toBe(false);
     });
-    it('a drag opens every collapsed drop target at its start, all at once, and they collapse again when it ends; Being read stays a strip', async () => {
+    // m6: opening every strip at a drag's start pushed Done past the right edge at 1280. Nothing changes width mid-drag now,
+    // so Done stays where it was (its live rect is measured in Chrome: the b5 report's m6 script).
+    it('a drag changes no column: strips stay strips that take the drop, open columns keep their classes', async () => {
       await view([job(1, { status: 'ingested' }), job(2, { status: 'interviewing' })]);
-      const collapsed = () => screen.getAllByRole('region', { hidden: true }).filter((r) => r.hasAttribute('data-collapsed')).map((r) => r.getAttribute('aria-label'));
+      const classes = () => screen.getAllByRole('region', { hidden: true }).map((r) => [r.getAttribute('aria-label'), r.hasAttribute('data-collapsed'), r.className.replace(/ ?opacity-55/, '')]);
+      const before = classes();
       act(() => onDragStart({ active: { id: 1 } }));
-      expect(collapsed()).toEqual(['Being read']);
-      expect(col('Done').className).toContain('w-64');
-      await drop(1, 'done'); // Done still asks for the outcome
+      expect(classes()).toEqual(before);
+      await drop(1, 'done'); // Done, still a strip, asks for the outcome
       expect(screen.getByRole('dialog')).toBeTruthy();
-      expect(collapsed()).toEqual(['Being read', 'Applied', 'Screening', 'Offered', 'Negotiation', 'Done']);
     });
-    it('strips opening left of the dragged card\'s column scroll the board by as far as that column moved, so it stays under the pointer', async () => {
-      await view([job(1, { status: 'ingested' }), job(2, { status: 'interviewing' })]);
-      // jsdom has no layout: each column's left edge is 100 px per open column before it (the real move is measured in Chrome).
-      const spy = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
-        const all = [...document.querySelectorAll('section[data-status]')];
-        const left = all.slice(0, all.indexOf(this)).filter((c) => !c.hasAttribute('data-collapsed')).length * 100;
-        return { left, right: left, top: 0, bottom: 0, width: 0, height: 0, x: left, y: 0, toJSON: () => undefined };
-      });
-      const scroller = col('Inbox').parentElement as HTMLElement;
-      let scrolled = 0;
-      Object.defineProperty(scroller, 'scrollLeft', { configurable: true, get: () => scrolled, set: (v: number) => { scrolled = v; } });
-      act(() => onDragStart({ active: { id: 2 } })); // Interviewing: Applied and Screening open before it
-      expect(scrolled).toBe(200);
-      await drop(2, null);
-      scrolled = 0;
-      act(() => onDragStart({ active: { id: 1 } })); // Inbox: only Being read is before it, and it stays a strip
-      expect(scrolled).toBe(0);
-      spy.mockRestore();
-    });
-    it('open columns may shrink to 184 px (6 open columns fit at 1280) before the board scrolls sideways, but not during a drag (no column narrows under the pointer)', async () => {
+    it('open columns may shrink to 184 px (6 open columns fit at 1280) before the board scrolls sideways', async () => {
       // jsdom cannot lay out: the widths at 1280 with 5 and 6 open columns are measured in Chrome (walk-3 batch-6 report).
       await view([job(1, { status: 'ingested' }), job(2, { status: 'interviewing' })]);
       for (const c of [col('Inbox'), col('Interviewing')]) expect(c.className.split(' ')).toEqual(expect.arrayContaining(['w-64', 'shrink', 'min-w-46']));
       expect(col('Applied').className.split(' ')).toEqual(expect.arrayContaining(['w-10', 'shrink-0']));
-      act(() => onDragStart({ active: { id: 1 } }));
-      for (const c of [col('Inbox'), col('Applied')]) {
-        expect(c.className.split(' ')).toContain('shrink-0');
-        expect(c.className.split(' ')).not.toContain('shrink');
-      }
     });
     it('Done holding only hidden old jobs stays open, so Show is reachable', async () => {
       await view([job(1, { status: 'done', statusChangedAt: ago(30) })]);
@@ -154,6 +131,17 @@ describe('Board', () => {
       expect(within(col('Screening')).getByText('Nothing here.')).toBeTruthy();
       expect(col('Screening').hasAttribute('data-collapsed')).toBe(false);
       expect(sessionStorage.getItem('jh.boardColumn')).toBe('screening');
+    });
+    it('the picked chip is scrolled into view sideways on mount and on each pick, never the page vertically', async () => {
+      sessionStorage.setItem('jh.boardColumn', 'done');
+      const into = vi.spyOn(Element.prototype, 'scrollIntoView');
+      await view(jobs());
+      const calls = () => into.mock.contexts.map((el, i) => [(el as Element).textContent, into.mock.calls[i][0]]);
+      const opts = { inline: 'nearest', block: 'nearest' };
+      expect(calls()).toEqual([['Done 0', opts]]);
+      into.mockClear();
+      fireEvent.click(chips()[3]);
+      expect(calls()).toEqual([['Screening 0', opts]]);
     });
     it('opens on the column remembered this session', async () => {
       sessionStorage.setItem('jh.boardColumn', 'applied');

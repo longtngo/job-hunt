@@ -12,8 +12,10 @@ async function drag(page: Page, from: Locator, to: Locator) {
   await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
   await page.mouse.down();
   await page.mouse.move(a.x + a.width / 2 + 10, a.y + a.height / 2 + 10, { steps: 5 });
-  // Measure the target only once the drag has started: empty columns open from strips then, so they move.
   const b = (await to.boundingBox())!;
+  // No column opens or moves mid-drag, so the target (Done, at 1280) is still on screen.
+  expect(b.x).toBeGreaterThanOrEqual(0);
+  expect(b.x + b.width).toBeLessThanOrEqual(page.viewportSize()!.width);
   await page.mouse.move(b.x + b.width / 2, b.y + 60, { steps: 20 });
   await page.mouse.up();
 }
@@ -78,11 +80,10 @@ test('add links, fix a login-gated one, apply, drag through the board, finish as
   expect(await fits(applied, col('Applied'))).toBe(true);
   expect(await noXScroll(applied)).toBe(true);
 
-  // Drag Applied -> Screening, then (wide viewport so Done is on screen) -> Done as Rejected.
+  // Drag Applied -> Screening, then -> Done as Rejected, all at 1280.
   const card = () => page.getByRole('article').filter({ hasText: LONG_COMPANY });
   await drag(page, card(), col('Screening'));
   await expect(col('Screening').getByRole('article').filter({ hasText: LONG_COMPANY })).toHaveCount(1, WAIT);
-  await page.setViewportSize({ width: 2400, height: 800 });
   await drag(page, card(), col('Done'));
   await page.getByRole('dialog').getByLabel('Rejected').check();
   await page.getByRole('button', { name: 'Move to Done' }).click();
@@ -91,7 +92,6 @@ test('add links, fix a login-gated one, apply, drag through the board, finish as
   await expect(done).toContainText('Rejected');
 
   // Detail: Collapse all flips to Expand all.
-  await page.setViewportSize({ width: 1280, height: 800 });
   await done.click();
   await page.getByRole('button', { name: 'Collapse all' }).click();
   await expect(page.getByRole('button', { name: 'Expand all' })).toBeVisible();

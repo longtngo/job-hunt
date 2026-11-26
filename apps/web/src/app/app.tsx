@@ -28,7 +28,9 @@ export function App() {
   const shown = q ? live.filter((j) => matches(j, q)) : live;
   const isInbox = (j: JobSummary) => isSystemStatus(j.status);
   const inboxCount = live.filter(isInbox).length;
-  const inboxHidden = !!q && live.some(isInbox) && !shown.some(isInbox); // the filter hides every inbox job
+  // As on the Board, a filter applies to the refresh notes too: only those whose job it matches. The Inbox shows its own
+  // "No jobs match" when nothing in it matches.
+  const notes = q ? data?.refreshDismissed?.filter((n) => shown.some((j) => j.id === n.jobId)) : data?.refreshDismissed;
   const toProfile = () => setTab('profile');
 
   let body: React.ReactNode;
@@ -40,8 +42,8 @@ export function App() {
       {data.noProfile && <NoProfileBanner onProfile={toProfile} />}
       {!live.length ? (tab !== 'profile' && <EmptyScreen onAdd={() => setAdding(true)} onProfile={toProfile} />) : (
         <>
-          {(!shown.length || (tab === 'inbox' && inboxHidden)) && <NoMatchBanner filter={filter.trim()} onClear={() => setFilter('')} />}
-          <TabsContent value="inbox" className="min-h-0 overflow-auto">{!inboxHidden && <Inbox jobs={shown} refreshDismissed={data.refreshDismissed} selectedId={selectedId} onOpen={setSelectedId} onAdd={() => setAdding(true)} onBoard={() => setTab('board')} noProfile={data.noProfile} />}</TabsContent>
+          {tab !== 'inbox' && !shown.length && <NoMatchBanner filter={filter.trim()} onClear={() => setFilter('')} />}
+          <TabsContent value="inbox" className="min-h-0 overflow-auto"><Inbox jobs={shown} refreshDismissed={notes} filter={filter.trim()} onClearFilter={() => setFilter('')} selectedId={selectedId} onOpen={setSelectedId} onAdd={() => setAdding(true)} onBoard={() => setTab('board')} noProfile={data.noProfile} /></TabsContent>
           <TabsContent value="board" className="min-h-0 overflow-auto"><Board jobs={shown} onOpen={setSelectedId} noProfile={data.noProfile} /></TabsContent>
         </>
       )}

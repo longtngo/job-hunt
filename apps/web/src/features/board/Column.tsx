@@ -1,6 +1,5 @@
-import { useLayoutEffect } from 'react';
-import { useDndContext, useDraggable, useDroppable } from '@dnd-kit/core';
-import { STATUSES, type JobSummary, type Status } from '@jh/shared';
+import { useDraggable, useDroppable } from '@dnd-kit/core';
+import type { JobSummary, Status } from '@jh/shared';
 import { cn } from '@/lib/utils';
 import { statusLabel } from '@/features/shared/MetaLine';
 import { JobCard } from './JobCard';
@@ -60,10 +59,7 @@ export function Column({ status, jobs, system, dragging, onOpen, footer, noProfi
   const { setNodeRef, isOver } = useDroppable({ id: status, disabled: system });
   const count = attention.length + jobs.length;
   const empty = phone && status === 'applied' ? 'Jobs you mark as applied appear here.' : (EMPTY[status] ?? 'Nothing here.');
-  const shut = collapses({ phone, count, footer: !!footer, dragging, system });
-  // The strips open as the drag starts, moving the columns after them: re-measure the drop targets so hit tests see where they now are.
-  const { measureDroppableContainers } = useDndContext();
-  useLayoutEffect(() => { if (dragging) measureDroppableContainers([...STATUSES]); }, [shut, dragging, measureDroppableContainers]);
+  const shut = collapses({ phone, count, footer: !!footer });
   const card = (j: JobSummary) => <DraggableCard key={j.id} job={j} onOpen={onOpen} noProfile={noProfile} phone={phone} />;
   return (
     <section
@@ -74,8 +70,8 @@ export function Column({ status, jobs, system, dragging, onOpen, footer, noProfi
       data-collapsed={shut || undefined}
       className={cn(
         'flex min-h-0 flex-col rounded-lg bg-muted',
-        // An open column gives up to 56 px before the board scrolls sideways; not mid-drag, where narrowing would move columns under the pointer.
-        shut ? 'w-10 shrink-0 items-center gap-2 py-2.5' : phone ? 'w-full shrink-0' : dragging ? 'w-64 shrink-0' : 'w-64 shrink min-w-46',
+        // An open column gives up to 56 px before the board scrolls sideways.
+        shut ? 'w-10 shrink-0 items-center gap-2 py-2.5' : phone ? 'w-full shrink-0' : 'w-64 shrink min-w-46',
         isOver && 'outline-2 -outline-offset-2 outline-primary outline-dashed',
         dragging && system && 'opacity-55',
       )}

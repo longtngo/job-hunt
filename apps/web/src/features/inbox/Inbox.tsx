@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { toast } from 'sonner';
-import { copy, type JobsData, type JobSummary, type Outcome } from '@jh/shared';
+import { copy, localDay, type JobsData, type JobSummary, type Outcome } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { useSetStatus } from '@/api/hooks';
 import { companyLabel, jobInSentence } from '@/lib/format';
@@ -14,10 +14,14 @@ import { Progress } from '@/features/shared/Progress';
 import { ScoreTile } from '@/features/shared/ScoreTile';
 import { inboxGroups } from './groups';
 import { UpNext } from './UpNext';
+import { upNext as upNextDue } from '@/lib/follow-up';
+import { NoMatchBanner } from '@/features/shell/Banners';
 
 export interface InboxProps {
   jobs: JobSummary[]; selectedId: number | null; onOpen: (id: number) => void; onAdd: () => void; onBoard: () => void; noProfile?: boolean;
   refreshDismissed?: JobsData['refreshDismissed'];
+  /** The active filter (trimmed): `jobs` and `refreshDismissed` already follow it. */
+  filter?: string; onClearFilter?: () => void;
 }
 
 const DISMISSED_KEY = 'jh.refreshDismissed';
@@ -32,8 +36,7 @@ function readDismissed(): unknown[] {
 }
 
 // A job the score after a research refresh moved to Done, until dismissed (the server lists it for 14 days).
-function RefreshNotes({ items, onOpen }: { items: JobsData['refreshDismissed']; onOpen: (id: number) => void }) {
-  const [gone, setGone] = useState(readDismissed);
+function RefreshNotes({ items, gone, setGone, onOpen }: { items: JobsData['refreshDismissed']; gone: unknown[]; setGone: (g: unknown[]) => void; onOpen: (id: number) => void }) {
   const shown = items.filter((n) => !gone.includes(n.eventId));
   if (!shown.length) return null;
   const dismiss = (id: number, x: HTMLElement) => {
@@ -65,16 +68,22 @@ function RefreshNotes({ items, onOpen }: { items: JobsData['refreshDismissed']; 
   );
 }
 
-export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, refreshDismissed = [] }: InboxProps) {
+export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, refreshDismissed = [], filter = '', onClearFilter = () => undefined }: InboxProps) {
   const setStatus = useSetStatus();
   const [passing, setPassing] = useState<JobSummary | null>(null);
   // After a confirmed pass, focus goes to the card taking its place, else the heading; "Inbox clear" takes it when the last one goes.
   const passTo = useRef<HTMLElement | null>(null);
   const clearTakesFocus = useRef(false);
   const { ready, initial, failed, working } = inboxGroups(jobs);
-  const upNext = <><RefreshNotes items={refreshDismissed} onOpen={onOpen} /><UpNext jobs={jobs} onOpen={onOpen} /></>;
+  const [gone, setGone] = useState(readDismissed);
+  const upNext = <><RefreshNotes items={refreshDismissed} gone={gone} setGone={setGone} onOpen={onOpen} /><UpNext jobs={jobs} onOpen={onOpen} /></>;
 
   if (!ready.length && !initial.length) {
+    // Under a filter the notes and Up next it matches still show; "No jobs match" only when nothing here does, never "Inbox clear".
+    if (filter) {
+      const any = refreshDismissed.some((n) => !gone.includes(n.eventId)) || upNextDue(jobs, localDay()).length > 0;
+      return any ? <div className="mx-auto max-w-4xl px-4 pt-4">{upNext}</div> : <NoMatchBanner filter={filter} onClear={onClearFilter} />;
+    }
     return (
       <>
         <div className="mx-auto max-w-4xl px-4 pt-4 empty:hidden">{upNext}</div>

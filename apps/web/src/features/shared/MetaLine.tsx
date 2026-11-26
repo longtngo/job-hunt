@@ -22,12 +22,15 @@ function FollowUpBadge({ on }: { on: string }) {
   return <Badge className={on === today ? 'bg-mid-soft text-mid' : on < today ? 'bg-lo-soft text-lo' : 'text-foreground'}>Follow up {dayLabel(on, false)}</Badge>;
 }
 
+// A location that only repeats the work mode ("Remote" twice) shows once, as the badge.
+const sameText = (a: string | null, b: string | null) => !!a && !!b && a.trim().toLowerCase() === b.trim().toLowerCase();
+
 /** `followUp: false` where the follow-up has its own row (the detail panel). */
 export function MetaLine({ job: j, followUp = true }: { job: JobSummary; followUp?: boolean }) {
   return (
     <div className="mt-1 flex flex-wrap gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
       {j.workMode && <Badge className="bg-accent text-primary">{j.workMode}</Badge>}
-      <span>{j.location ?? copy.notListed}</span>
+      {!sameText(j.location, j.workMode) && <span>{j.location ?? copy.notListed}</span>}
       <span>{j.salary ?? copy.notListed}</span>
       <span>{since(j.daysInStatus)} in {columnLabel(j.status)}</span>
       {followUp && j.followUpOn && <FollowUpBadge on={j.followUpOn} />}

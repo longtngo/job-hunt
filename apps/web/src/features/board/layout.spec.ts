@@ -1,14 +1,12 @@
 import type { ClientRect, CollisionDetection } from '@dnd-kit/core';
 import { collapses, collision, phoneColumn, savePhoneColumn } from './layout';
 
-const base = { phone: false, count: 0, footer: false, dragging: false, system: false };
+const base = { phone: false, count: 0, footer: false };
 
 describe('collapses', () => {
   it('an empty column on a wide screen collapses', () => expect(collapses(base)).toBe(true));
   it('a column with cards keeps its width', () => expect(collapses({ ...base, count: 1 })).toBe(false));
   it('a footer (Done with only old jobs hidden) keeps the column open so Show stays reachable', () => expect(collapses({ ...base, footer: true })).toBe(false));
-  it('every drop target opens while any card is dragged, so no column moves under the pointer mid-drag', () => expect(collapses({ ...base, dragging: true })).toBe(false));
-  it('an automatic column (no drop target) stays a strip during a drag', () => expect(collapses({ ...base, dragging: true, system: true })).toBe(true));
   it('a phone never collapses: it shows one column, full width', () => expect(collapses({ ...base, phone: true })).toBe(false));
 });
 
@@ -44,5 +42,18 @@ describe('collision', () => {
   it('a pointer over the strip drops on the strip, though the card mostly covers the next column', () => expect(hit(card, { x: 284, y: 150 })).toEqual(['strip']));
   it('a pointer in a gap drops nowhere', () => expect(hit(card, { x: 308, y: 150 })).toEqual([]));
   it('the keyboard uses the card centre', () => expect(hit(rect(220, 240, 100, 100), null)).toEqual(['next']));
-  it('the keyboard with the centre on no column (here the gap) falls back to the most-overlapped column', () => expect(hit(rect(188, 240, 100, 100), null)[0]).toBe('strip'));
+  it('the keyboard with the centre on no column (here the gap) falls back to the nearest column centre', () => expect(hit(rect(188, 240, 100, 100), null)[0]).toBe('strip'));
+  it('22 keyboard steps of 25 px across 40 px strips with 8 px gaps only ever move the target right', () => {
+    // Applied open at 0-256, four strips, then Done: the 1280 layout with one card.
+    const ids = ['applied', 's1', 's2', 's3', 's4', 'done'];
+    const lay = new Map<string, ClientRect>([['applied', rect(0, 256)], ...[0, 1, 2, 3].map((i): [string, ClientRect] => [`s${i + 1}`, rect(264 + i * 48, 40)]), ['done', rect(456, 256)]]);
+    const seen: string[] = [];
+    for (let i = 0; i <= 22; i++) {
+      const c = rect(8 + i * 25, 240, 100, 100);
+      seen.push(String(collision({ active: {} as never, collisionRect: c, droppableRects: lay, droppableContainers: ids.map((id) => ({ id })) as never, pointerCoordinates: null } as Parameters<CollisionDetection>[0])[0]?.id));
+    }
+    const idx = seen.map((s) => ids.indexOf(s));
+    expect(idx.every((v, i) => v >= 0 && (i === 0 || v >= idx[i - 1]))).toBe(true);
+    expect(new Set(seen)).toEqual(new Set(ids));
+  });
 });

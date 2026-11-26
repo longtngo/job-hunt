@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { DndContext, DragOverlay, KeyboardSensor, PointerSensor, useSensor, useSensors, type DragEndEvent, type DragStartEvent } from '@dnd-kit/core';
 import { isSystemStatus, Outcome, STATUSES, Status, type JobSummary } from '@jh/shared';
@@ -22,27 +22,20 @@ export function Board({ jobs, onOpen, noProfile }: { jobs: JobSummary[]; onOpen:
   const phone = usePhone();
   const [picked, setPicked] = useState(phoneColumn);
   const pick = (s: Status) => { setPicked(s); savePhoneColumn(s); };
+  // The strip remounts at its start when the tab comes back: bring the picked chip into view, sideways only.
+  const chipStrip = useRef<HTMLDivElement>(null);
+  useEffect(() => { chipStrip.current?.querySelector('[aria-pressed="true"]')?.scrollIntoView({ inline: 'nearest', block: 'nearest' }); }, [picked, phone]);
   // 5 px before a pointer drag starts, so a click still opens the card; only Space lifts by keyboard (Enter opens).
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
     useSensor(KeyboardSensor, { keyboardCodes: { start: ['Space'], cancel: ['Escape'], end: ['Space'] } }),
   );
   const move = setStatus.mutate;
-  // The strips open as a drag starts; any left of the card's column would push it, and the card, out from under the pointer. Its
-  // column's left edge is noted before they open and the board scrolls by however far it moved.
   const board = useRef<HTMLDivElement>(null);
-  const anchor = useRef<{ el: Element; left: number } | null>(null);
   const onDragStart = ({ active }: DragStartEvent) => {
-    const status = jobs.find((x) => x.id === active.id)?.status;
-    const el = status && board.current?.querySelector(`[data-status="${status}"]`);
-    anchor.current = el ? { el, left: el.getBoundingClientRect().left } : null;
     setHeld(jobs.find((x) => x.id === active.id) ?? null);
     setDragging(true);
   };
-  useLayoutEffect(() => {
-    const a = anchor.current;
-    if (dragging && a && board.current) board.current.scrollLeft += a.el.getBoundingClientRect().left - a.left;
-  }, [dragging]);
 
   // A keyboard drop keeps focus on the card, re-rendered in its new column once the move shows.
   const dropped = useRef<{ id: number; to: Status } | null>(null);
@@ -83,7 +76,7 @@ export function Board({ jobs, onOpen, noProfile }: { jobs: JobSummary[]; onOpen:
       <DndContext sensors={sensors} collisionDetection={collision} onDragStart={onDragStart} onDragEnd={onDragEnd} onDragCancel={() => { setDragging(false); setHeld(null); }}>
         <div className="flex h-full min-h-0 flex-col">
           {phone && (
-            <div role="group" aria-label="Column" className="flex gap-1.5 overflow-x-auto px-4 pt-3 pb-1">
+            <div ref={chipStrip} role="group" aria-label="Column" className="flex scroll-px-4 gap-1.5 overflow-x-auto px-4 pt-3 pb-1">
               {columns.map((c) => (
                 <button
                   key={c.status}

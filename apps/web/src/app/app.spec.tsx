@@ -277,6 +277,52 @@ describe('App shell', () => {
     expect(screen.queryByText('Inbox clear')).toBeNull();
   });
 
+  // As on the Board, a filter applies to everything listed: the refresh notes follow it, and "Inbox clear" never shows under it.
+  it('a filter with no inbox match shows the banner alone, even with no inbox jobs at all: no refresh notes, no "Inbox clear"', async () => {
+    const note = { eventId: 9, jobId: 2, company: 'Zed', companySource: 'client', via: [], url: 'https://x.test/2', score: 3, below: 5 };
+    serve({ jobs: [job(1, { status: 'applied', company: 'Acme' }), job(2, { status: 'done', company: 'Zed' })], refreshDismissed: [note] });
+    renderApp();
+    expect(await screen.findByText(/Zed moved to Done/)).toBeTruthy();
+    expect(screen.getByText('Inbox clear')).toBeTruthy(); // unfiltered, the empty Inbox is clear
+    const box = screen.getByLabelText('Filter');
+    for (const q of ['zzzz', 'acme']) {
+      fireEvent.change(box, { target: { value: q } });
+      expect(screen.getByText(`No jobs match "${q}".`, { exact: false })).toBeTruthy();
+      expect(screen.queryByText(/moved to Done/)).toBeNull();
+      expect(screen.queryByText('Inbox clear')).toBeNull();
+    }
+  });
+
+  it('a filter matching no inbox job still shows the refresh notes and Up next items it matches, without the banner or "Inbox clear"', async () => {
+    const today = localDay();
+    const note = { eventId: 9, jobId: 2, company: 'Stripe', companySource: 'client', via: [], url: 'https://x.test/2', score: 3, below: 5 };
+    serve({ jobs: [job(1), job(2, { status: 'done', company: 'Stripe', techs: ['Payments'] }), job(3, { status: 'applied', company: 'Trase', title: 'Forward Engineer', followUpOn: today })], refreshDismissed: [note] });
+    renderApp();
+    await screen.findByText(/Stripe moved to Done/);
+    const box = screen.getByLabelText('Filter');
+    fireEvent.change(box, { target: { value: 'payments' } });
+    expect(screen.getByText(/Stripe moved to Done/)).toBeTruthy();
+    expect(screen.queryByText(/Up next/)).toBeNull();
+    fireEvent.change(box, { target: { value: 'forward' } });
+    expect(screen.getByRole('region', { name: 'Up next (1)' })).toBeTruthy();
+    expect(screen.queryByText(/moved to Done/)).toBeNull();
+    for (const q of ['payments', 'forward']) {
+      fireEvent.change(box, { target: { value: q } });
+      expect(screen.queryByText(/No jobs match/)).toBeNull();
+      expect(screen.queryByText('Inbox clear')).toBeNull();
+    }
+  });
+
+  it('a filter matching inbox jobs lists only the refresh notes whose job it matches', async () => {
+    const note = (eventId: number, jobId: number, company: string) => ({ eventId, jobId, company, companySource: 'client', via: [], url: `https://x.test/${jobId}`, score: 3, below: 5 });
+    serve({ jobs: [job(1, { company: 'Acme' }), job(2, { status: 'done', company: 'Zed' }), job(3, { status: 'done', company: 'Acme two' })], refreshDismissed: [note(8, 2, 'Zed'), note(9, 3, 'Acme two')] });
+    renderApp();
+    expect(await screen.findByText(/Zed moved to Done/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('Filter'), { target: { value: 'acme' } });
+    expect(screen.queryByText(/Zed moved to Done/)).toBeNull();
+    expect(screen.getByText(/Acme two moved to Done/)).toBeTruthy();
+  });
+
   it('Add jobs opens the dialog from the empty screen (Board tab); adding switches to Inbox', async () => {
     serve({ jobs: [] });
     server.use(http.post('*/api/jobs', () => HttpResponse.json({ created: [{ url: 'https://a.test/1', id: 1 }], new: ['https://a.test/1'], duplicates: [], archived: [], invalid: [], repeatedInBatch: [] })));
