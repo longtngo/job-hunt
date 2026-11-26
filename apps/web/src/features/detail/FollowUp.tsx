@@ -53,7 +53,8 @@ export function FollowUp({ d }: { d: JobDetail }) {
       <span className="mr-1 font-medium">{d.followUpOn ? `Follow up on ${dayLabel(d.followUpOn)}` : 'No follow-up set'}</span>
       <DateField saved={d.followUpOn} onSave={set} />
       {QUICK.map(([label, n]) => <Button key={label} size="sm" variant="outline" onClick={() => set(addDays(localDay(), n))}>{label}</Button>)}
-      {d.followUpOn && <Button size="sm" variant="ghost" onClick={() => set(null)}>Clear</Button>}
+      {/* Clear goes once saved: focus moves to the date first. */}
+      {d.followUpOn && <Button size="sm" variant="ghost" onClick={(e) => { e.currentTarget.parentElement?.querySelector<HTMLElement>('input[type="date"]')?.focus(); set(null); }}>Clear</Button>}
       {d.followUpOn && <Reason id={d.id} initial={d.followUpReason ?? ''} />}
     </div>
   );

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { copy, isSystemStatus, STATUSES, Status, type JobDetail, type Outcome } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -38,6 +38,7 @@ const knowClient = (d: JobDetail, section: boolean) =>
 function Body({ d, onClose, onOpen }: { d: JobDetail; onClose: () => void; onOpen: (id: number) => void }) {
   const [closed, setClosed] = useState<Set<SectionKey>>(new Set());
   const [pending, setPending] = useState(false);
+  const statusRef = useRef<HTMLButtonElement>(null);
   const run = useRun();
   // ponytail: silent, the automatic ask is not the user's action; a refused or failed ask shows nothing and is tried again next page load.
   const { mutate: askStale } = useRun({ silent: true });
@@ -70,7 +71,7 @@ function Body({ d, onClose, onOpen }: { d: JobDetail; onClose: () => void; onOpe
       <div className="ml-auto flex shrink-0 items-center gap-1.5">
         {!working && (
           <Select value={d.status} onValueChange={(v) => (v === 'done' ? setPending(true) : setStatus.mutate({ id: d.id, status: Status.parse(v) }))}>
-            <SelectTrigger size="sm" aria-label="Status"><SelectValue /></SelectTrigger>
+            <SelectTrigger ref={statusRef} size="sm" aria-label="Status"><SelectValue /></SelectTrigger>
             <SelectContent>{STATUSES.map((s) => <SelectItem key={s} value={s} disabled={isSystemStatus(s) && s !== d.status}>{statusLabel(s)}</SelectItem>)}</SelectContent>
           </Select>
         )}
@@ -126,6 +127,7 @@ function Body({ d, onClose, onOpen }: { d: JobDetail; onClose: () => void; onOpe
         <OutcomeDialog
           job={d}
           preset="Rejected"
+          returnTo={statusRef}
           onCancel={() => setPending(false)}
           onConfirm={(outcome: Outcome, note) => { setStatus.mutate({ id: d.id, status: 'done', outcome, ...(note && { note }) }); setPending(false); }}
         />

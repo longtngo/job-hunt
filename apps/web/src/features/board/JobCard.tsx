@@ -14,9 +14,13 @@ export function JobCard({ job: j, onOpen, draggable, selected, noProfile }: JobC
   const initial = j.status === 'initialized';
   return (
     <article
+      data-job-id={j.id}
       tabIndex={0}
       onClick={() => onOpen(j.id)}
-      onKeyDown={(e) => e.target === e.currentTarget && e.key === 'Enter' && onOpen(j.id)}
+      onKeyDown={(e) => {
+        // preventDefault: the panel opens and focuses its status menu within this keydown, and the Enter's keypress would click it open.
+        if (e.target === e.currentTarget && e.key === 'Enter') { e.preventDefault(); onOpen(j.id); }
+      }}
       className={cn('grid grid-cols-[46px_1fr] overflow-hidden rounded-lg border bg-card hover:border-primary/45', draggable ? 'cursor-grab' : 'cursor-pointer', selected && 'border-primary ring-1 ring-primary')}
     >
       <ScoreTile score={j.score} stale={j.stale} noProfile={!!noProfile && j.score == null} ingest={!!j.progress && !j.error && initial} error={!!j.error && initial} className="text-[19px]" />

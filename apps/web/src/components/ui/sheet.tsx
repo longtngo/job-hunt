@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { cn } from 'cn';
+import { useReturnFocus } from '@/lib/return-focus';
 import { Dialog as SheetPrimitive } from 'radix-ui';
 
 import { Button } from '@/components/ui/button';
@@ -64,6 +65,7 @@ function SheetContent({
           className,
         )}
         {...props}
+        {...useReturnFocus(props)}
       >
         {children}
         {showCloseButton && (

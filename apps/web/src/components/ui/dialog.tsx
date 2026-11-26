@@ -2,6 +2,7 @@
 
 import * as React from 'react';
 import { cn } from 'cn';
+import { useReturnFocus } from '@/lib/return-focus';
 import { Dialog as DialogPrimitive } from 'radix-ui';
 
 import { Button } from '@/components/ui/button';
@@ -66,6 +67,7 @@ function DialogContent({
           className,
         )}
         {...props}
+        {...useReturnFocus(props)}
       >
         {children}
         {showCloseButton && (

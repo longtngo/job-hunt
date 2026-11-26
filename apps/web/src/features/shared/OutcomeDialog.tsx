@@ -8,9 +8,9 @@ import { Textarea } from '@/components/ui/textarea';
 import { jobInSentence } from '@/lib/format';
 import { statusLabel } from './MetaLine';
 
-export interface OutcomeDialogProps { job: JobSummary; preset: Outcome; onConfirm: (outcome: Outcome, note: string) => void; onCancel: () => void }
+export interface OutcomeDialogProps { job: JobSummary; preset: Outcome; onConfirm: (outcome: Outcome, note: string) => void; onCancel: () => void; returnTo?: React.RefObject<HTMLElement | null> }
 
-export function OutcomeDialog({ job, preset, onConfirm, onCancel }: OutcomeDialogProps) {
+export function OutcomeDialog({ job, preset, onConfirm, onCancel, returnTo }: OutcomeDialogProps) {
   const [outcome, setOutcome] = useState<Outcome>(preset);
   const [note, setNote] = useState('');
   // A job still in the Inbox was never applied to, so passing on it can only be Abandoned.
@@ -18,7 +18,8 @@ export function OutcomeDialog({ job, preset, onConfirm, onCancel }: OutcomeDialo
   const name = job.company ? jobInSentence(job) : 'this job';
   return (
     <Dialog open onOpenChange={(o) => !o && onCancel()}>
-      <DialogContent>
+      {/* `returnTo`: where focus goes on close instead of what had it on open (gone, or never focused: a status menu choice). */}
+      <DialogContent onCloseAutoFocus={(e) => { if (returnTo?.current) { e.preventDefault(); if (returnTo.current.isConnected) returnTo.current.focus(); } }}>
         <DialogHeader><DialogTitle>{inbox ? `Pass on ${name}?` : `How did ${name} end?`}</DialogTitle></DialogHeader>
         {!inbox && (
           <RadioGroup value={outcome} onValueChange={(v) => setOutcome(Outcome.parse(v))} className="flex-row gap-4">

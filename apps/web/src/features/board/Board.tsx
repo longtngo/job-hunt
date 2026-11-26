@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { DndContext, DragOverlay, KeyboardSensor, PointerSensor, useSensor, useSensors, type DragEndEvent, type DragStartEvent } from '@dnd-kit/core';
 import { isSystemStatus, Outcome, STATUSES, Status, type JobSummary } from '@jh/shared';
@@ -44,7 +44,15 @@ export function Board({ jobs, onOpen, noProfile }: { jobs: JobSummary[]; onOpen:
     if (dragging && a && board.current) board.current.scrollLeft += a.el.getBoundingClientRect().left - a.left;
   }, [dragging]);
 
-  const onDragEnd = ({ active, over }: DragEndEvent) => {
+  // A keyboard drop keeps focus on the card, re-rendered in its new column once the move shows.
+  const dropped = useRef<{ id: number; to: Status } | null>(null);
+  useEffect(() => {
+    const d = dropped.current;
+    const card = d && board.current?.querySelector<HTMLElement>(`[data-status="${d.to}"] article[data-job-id="${d.id}"]`);
+    if (card) { dropped.current = null; card.focus(); }
+  });
+
+  const onDragEnd = ({ active, over, activatorEvent }: DragEndEvent) => {
     setDragging(false);
     setHeld(null);
     const to = Status.safeParse(over?.id);
@@ -52,7 +60,10 @@ export function Board({ jobs, onOpen, noProfile }: { jobs: JobSummary[]; onOpen:
     // Only a known, user-reachable column, a real move, and a draggable card go through.
     if (!to.success || !j || isSystemStatus(to.data) || to.data === j.status || !canDrag(j)) return;
     if (to.data === 'done') setPending(j);
-    else move({ id: j.id, status: to.data });
+    else {
+      if (activatorEvent instanceof KeyboardEvent) dropped.current = { id: j.id, to: to.data };
+      move({ id: j.id, status: to.data });
+    }
   };
 
   // As on the Inbox page: a failed job is not being read, so it waits at the top of the Inbox column.
@@ -78,6 +89,7 @@ export function Board({ jobs, onOpen, noProfile }: { jobs: JobSummary[]; onOpen:
                   key={c.status}
                   type="button"
                   aria-pressed={c.status === picked}
+                  data-focus-home={c.status === picked || undefined}
                   onClick={() => pick(c.status)}
                   className={cn('shrink-0 cursor-pointer rounded-full border px-3 py-1 text-[13px] whitespace-nowrap', c.status === picked ? 'border-primary bg-primary text-primary-foreground' : 'bg-card')}
                 >

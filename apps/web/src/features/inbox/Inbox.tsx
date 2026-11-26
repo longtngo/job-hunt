@@ -1,10 +1,12 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { toast } from 'sonner';
 import { copy, type JobsData, type JobSummary, type Outcome } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { useSetStatus } from '@/api/hooks';
 import { companyLabel, jobInSentence } from '@/lib/format';
 import { cn } from '@/lib/utils';
+import { focusFallback } from '@/lib/return-focus';
 import { MetaLine } from '@/features/shared/MetaLine';
 import { OutcomeDialog } from '@/features/shared/OutcomeDialog';
 import { DuplicateNote } from '@/features/shared/DuplicateNote';
@@ -34,10 +36,17 @@ function RefreshNotes({ items, onOpen }: { items: JobsData['refreshDismissed']; 
   const [gone, setGone] = useState(readDismissed);
   const shown = items.filter((n) => !gone.includes(n.eventId));
   if (!shown.length) return null;
-  const dismiss = (id: number) => {
+  const dismiss = (id: number, x: HTMLElement) => {
     // Only ids still listed are kept, so the stored list never outgrows the server's 14 days.
     const next = [...gone.filter((g) => items.some((n) => n.eventId === g)), id];
-    setGone(next);
+    // Focus goes to the next note's Open (or the one before), else the first card, never <body>.
+    const li = x.closest('li');
+    const to = (li?.nextElementSibling ?? li?.previousElementSibling)?.querySelector('button');
+    flushSync(() => setGone(next));
+    const card = document.querySelector<HTMLElement>('[role="tabpanel"][data-state="active"] article');
+    if (to?.isConnected) to.focus();
+    else if (card) card.focus();
+    else focusFallback();
     try { localStorage.setItem(DISMISSED_KEY, JSON.stringify(next)); } catch { /* storage unavailable: hidden for this visit only */ }
   };
   return (
@@ -49,7 +58,7 @@ function RefreshNotes({ items, onOpen }: { items: JobsData['refreshDismissed']; 
             <span className="min-w-0 flex-1 basis-60 wrap-anywhere">{jobInSentence(n, true)} moved to Done: its research refresh lowered the fit score to {n.score.toFixed(1)} (below {n.below}).</span>
             <Button size="sm" variant="outline" onClick={() => onOpen(n.jobId)}>Open</Button>
           </div>
-          <Button size="sm" variant="ghost" aria-label="Dismiss" onClick={() => dismiss(n.eventId)}>×</Button>
+          <Button size="sm" variant="ghost" aria-label="Dismiss" onClick={(e) => dismiss(n.eventId, e.currentTarget)}>×</Button>
         </li>
       ))}
     </ul>
@@ -59,6 +68,9 @@ function RefreshNotes({ items, onOpen }: { items: JobsData['refreshDismissed']; 
 export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, refreshDismissed = [] }: InboxProps) {
   const setStatus = useSetStatus();
   const [passing, setPassing] = useState<JobSummary | null>(null);
+  // After a confirmed pass, focus goes to the card taking its place, else the heading; "Inbox clear" takes it when the last one goes.
+  const passTo = useRef<HTMLElement | null>(null);
+  const clearTakesFocus = useRef(false);
   const { ready, initial, failed, working } = inboxGroups(jobs);
   const upNext = <><RefreshNotes items={refreshDismissed} onOpen={onOpen} /><UpNext jobs={jobs} onOpen={onOpen} /></>;
 
@@ -68,7 +80,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, ref
         <div className="mx-auto max-w-4xl px-4 pt-4 empty:hidden">{upNext}</div>
         <div className="flex justify-center p-16">
           <div className="max-w-md rounded-xl border bg-card p-6 text-center shadow-sm">
-            <h2 className="mb-2 text-lg font-semibold">Inbox clear</h2>
+            <h2 ref={(h) => { if (h && clearTakesFocus.current) { clearTakesFocus.current = false; h.focus(); } }} data-focus-home tabIndex={-1} className="mb-2 text-lg font-semibold outline-none">Inbox clear</h2>
             <p className="mb-4 text-sm text-muted-foreground">Every researched job has a decision. New links you add show up here, best fit first.</p>
             <div className="flex justify-center gap-2"><Button onClick={onAdd}>Add jobs</Button><Button variant="outline" onClick={onBoard}>Go to Board</Button></div>
           </div>
@@ -89,9 +101,13 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, ref
   const row = (j: JobSummary) => (
     <article
       key={j.id}
+      data-job-id={j.id}
       tabIndex={0}
       onClick={() => onOpen(j.id)}
-      onKeyDown={(e) => e.target === e.currentTarget && e.key === 'Enter' && onOpen(j.id)}
+      onKeyDown={(e) => {
+        // preventDefault: the panel opens and focuses its status menu within this keydown, and the Enter's keypress would click it open.
+        if (e.target === e.currentTarget && e.key === 'Enter') { e.preventDefault(); onOpen(j.id); }
+      }}
       className={cn('mb-2 grid cursor-pointer grid-cols-[60px_minmax(0,1fr)_auto] overflow-hidden rounded-lg border bg-card hover:border-primary/45 max-[700px]:grid-cols-[52px_minmax(0,1fr)] max-sm:[&_button]:min-h-10', selectedId === j.id && 'border-primary ring-1 ring-primary')}
     >
       <ScoreTile score={j.score} stale={j.stale} noProfile={!!noProfile && j.score == null} ingest={!!j.progress && !j.error && j.status === 'initialized'} error={!!j.error && j.status === 'initialized'} className="text-[21px]" />
@@ -122,7 +138,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, ref
       {upNext}
       {failed.length > 0 && <div className="mb-2 text-sm font-semibold text-muted-foreground">Needs your attention ({failed.length})</div>}
       {failed.map(row)}
-      <div className={cn('mb-3 flex items-baseline gap-3', failed.length > 0 && 'mt-5')}><h2 className="text-lg font-semibold">To decide</h2><span className="text-sm text-muted-foreground">{ready.length} researched, best fit first</span></div>
+      <div className={cn('mb-3 flex items-baseline gap-3', failed.length > 0 && 'mt-5')}><h2 data-focus-home tabIndex={-1} className="text-lg font-semibold outline-none">To decide</h2><span className="text-sm text-muted-foreground">{ready.length} researched, best fit first</span></div>
       {ready.length ? ready.map(row) : <p className="text-sm text-muted-foreground">Nothing researched yet.</p>}
       {working.length > 0 && <div className="mt-5 mb-2 text-sm font-semibold text-muted-foreground">Being read and researched ({working.length})</div>}
       {working.map(row)}
@@ -130,8 +146,14 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, ref
         <OutcomeDialog
           job={passing}
           preset="Abandoned"
-          onCancel={() => setPassing(null)}
-          onConfirm={(outcome: Outcome, note) => { setStatus.mutate({ id: passing.id, status: 'done', outcome, ...(note && { note }) }); setPassing(null); }}
+          returnTo={passTo}
+          onCancel={() => { passTo.current = null; setPassing(null); }}
+          onConfirm={(outcome: Outcome, note) => {
+            const i = ready.findIndex((j) => j.id === passing.id);
+            const to = ready[i + 1] ?? ready[i - 1];
+            clearTakesFocus.current = !to && !initial.length;
+            passTo.current = (to && document.querySelector<HTMLElement>(`article[data-job-id="${to.id}"]`)) || document.querySelector<HTMLElement>('[role="tabpanel"][data-state="active"] [data-focus-home]');
+            setStatus.mutate({ id: passing.id, status: 'done', outcome, ...(note && { note }) }); setPassing(null); }}
         />
       )}
     </div>
