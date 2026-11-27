@@ -9,7 +9,7 @@ import App from './app';
 const job = (id: number, o: Partial<JobSummary> = {}): JobSummary => ({
   id, url: `https://x.test/${id}`, status: 'ingested', outcome: null, company: `Co${id}`, companySource: 'post', via: [], title: 'Engineer',
   workMode: 'Remote', location: null, salary: null, salaryShort: null, techs: ['Go'], score: 7, stale: false, unscored: false, dealbreakerHit: false,
-  statusChangedAt: '2026-11-01', roundCount: 0, why: null, archived: false, isNew: false, researchSkipped: null, duplicateOf: null, followUpOn: null, followUpReason: null, ...o,
+  statusChangedAt: '2026-11-01', roundCount: 0, why: null, archived: false, isNew: false, byHand: false, researchSkipped: null, duplicateOf: null, followUpOn: null, followUpReason: null, ...o,
 });
 const serve = (body: object) => server.use(http.get('*/api/jobs', () => HttpResponse.json(body)));
 const profileButton = () => screen.getByRole('button', { name: 'Profile & settings' });
@@ -392,6 +392,156 @@ describe('App shell', () => {
     await waitFor(() => expect(screen.getByRole('tab', { name: /^Inbox/ }).getAttribute('aria-selected')).toBe('true'));
     fireEvent.click(screen.getByRole('button', { name: 'Add jobs' }));
     expect((await screen.findByLabelText('Job links') as HTMLTextAreaElement).value).toBe('');
+  });
+
+  describe('Enter by hand', () => {
+    const hand = () => fireEvent.mouseDown(screen.getByRole('tab', { name: 'Enter by hand' }), { button: 0 });
+    const company = () => screen.getByLabelText('Company') as HTMLInputElement;
+    const openAdd = async () => fireEvent.click(await screen.findByRole('button', { name: 'Add jobs' }));
+    const activeRow = (id: number) => document.querySelector(`[role="tabpanel"][data-state="active"] article[data-job-id="${id}"]`);
+    let jobs: JobSummary[];
+    let viewed: number;
+    let gets: number;
+    // The list after the save holds the new job from the `listsFrom`-th GET on; the first GET is the page load.
+    const serveSave = (listsFrom = 2) => {
+      jobs = [job(1, { score: 9 })];
+      viewed = 0;
+      gets = 0;
+      server.use(
+        http.get('*/api/jobs', () => HttpResponse.json({ jobs: ++gets >= listsFrom ? jobs : jobs.filter((j) => j.id !== 99) })),
+        http.post('*/api/jobs/manual', () => { jobs = [...jobs, job(99, { company: 'Acme', title: 'Hand Engineer', byHand: true, isNew: true, score: null, url: '' })]; return HttpResponse.json({ created: { id: 99 } }, { status: 201 }); }),
+        http.post('*/api/jobs/viewed', () => { viewed++; return HttpResponse.json({}); }),
+      );
+    };
+    const saveAcme = async () => {
+      await openAdd();
+      hand();
+      fireEvent.change(company(), { target: { value: 'Acme' } });
+      fireEvent.change(screen.getByLabelText('Job title'), { target: { value: 'Hand Engineer' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save job' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    };
+    const frames = (n: number) => act(() => new Promise((r) => setTimeout(r, n * 20)));
+
+    it('the typed draft survives a tab switch and Esc; Cancel drops it (I15)', async () => {
+      serve({ jobs: [job(1)] });
+      renderApp();
+      await openAdd();
+      hand();
+      fireEvent.change(company(), { target: { value: 'Typed Co' } });
+      fireEvent.mouseDown(screen.getByRole('tab', { name: 'Paste links' }), { button: 0 });
+      hand();
+      expect(company().value).toBe('Typed Co');
+      fireEvent.keyDown(company(), { key: 'Escape' });
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      await openAdd();
+      expect(screen.getByRole('tab', { name: 'Enter by hand' }).getAttribute('aria-selected')).toBe('true');
+      expect(company().value).toBe('Typed Co');
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      await openAdd();
+      expect(screen.getByRole('tab', { name: 'Paste links' }).getAttribute('aria-selected')).toBe('true');
+      hand();
+      expect(company().value).toBe('');
+    });
+
+    it('Open it on a duplicate opens that job and keeps the draft', async () => {
+      serve({ jobs: [job(1)] });
+      server.use(
+        http.post('*/api/jobs/manual', () => HttpResponse.json({ duplicate: job(1), sameLink: false }, { status: 201 })),
+        http.get('*/api/jobs/1', () => HttpResponse.json({ ...job(1), notes: '', parse: null, companyResearch: null, scoreDetail: null, rounds: [], timeline: [], noProfile: false })),
+        http.get('*/api/jobs/1/runs', () => HttpResponse.json([])),
+        http.post('*/api/jobs/viewed', () => HttpResponse.json({})),
+      );
+      renderApp();
+      await openAdd();
+      hand();
+      fireEvent.change(company(), { target: { value: 'Co1' } });
+      fireEvent.change(screen.getByLabelText('Job title'), { target: { value: 'Engineer' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save job' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Open it' }));
+      await waitFor(() => expect(screen.queryByLabelText('Company')).toBeNull());
+      fireEvent.click(await screen.findByRole('button', { name: 'Close' }));
+      await openAdd();
+      expect(company().value).toBe('Co1');
+    });
+
+    it('after a save the new Inbox row has focus and stays focused; the job is not opened, so it stays new (R9, I16)', async () => {
+      serveSave();
+      renderApp();
+      await screen.findByRole('tab', { name: 'Inbox (1)' });
+      const scroll = vi.fn();
+      const orig = Element.prototype.scrollIntoView;
+      Element.prototype.scrollIntoView = scroll; // jsdom has no layout, so it has none to stub
+      try {
+        const opener = screen.getByRole('button', { name: 'Add jobs' });
+        opener.focus();
+        await saveAcme();
+        await waitFor(() => expect(document.activeElement).toBe(activeRow(99)));
+        expect(scroll).toHaveBeenCalledTimes(1);
+        expect(scroll.mock.instances[0]).toBe(activeRow(99));
+        expect(scroll).toHaveBeenCalledWith({ block: 'center' });
+      } finally { Element.prototype.scrollIntoView = orig; }
+      await frames(5); // Radix hands focus back to Add jobs after closing unless told not to
+      expect(document.activeElement).toBe(activeRow(99));
+      expect(screen.getByRole('tab', { name: /^Inbox/ }).getAttribute('aria-selected')).toBe('true');
+      expect(viewed).toBe(0);
+      expect(screen.queryByRole('button', { name: 'Close' })).toBeNull();
+      await openAdd(); // the saved draft is gone
+      expect(screen.getByRole('tab', { name: 'Paste links' }).getAttribute('aria-selected')).toBe('true');
+      hand();
+      expect(company().value).toBe('');
+    });
+
+    it('adding pasted links keeps a typed hand draft', async () => {
+      serve({ jobs: [job(1)] });
+      server.use(http.post('*/api/jobs', () => HttpResponse.json({ created: [], new: ['https://a.test/1'], duplicates: [], archived: [], invalid: [], repeatedInBatch: [] })));
+      renderApp();
+      await openAdd();
+      hand();
+      fireEvent.change(company(), { target: { value: 'Typed Co' } });
+      fireEvent.mouseDown(screen.getByRole('tab', { name: 'Paste links' }), { button: 0 });
+      fireEvent.change(screen.getByLabelText('Job links'), { target: { value: 'https://a.test/1' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Check 1 link' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Add 1 new job' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      await openAdd();
+      expect(company().value).toBe('Typed Co');
+    });
+
+    it('saving from the Board switches to the Inbox and focuses the row once it renders', async () => {
+      serveSave();
+      renderApp();
+      fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Board' }), { button: 0 });
+      await waitFor(() => expect(screen.getByRole('tab', { name: 'Board' }).getAttribute('aria-selected')).toBe('true'));
+      await saveAcme();
+      expect(screen.getByRole('tab', { name: /^Inbox/ }).getAttribute('aria-selected')).toBe('true');
+      await waitFor(() => expect(document.activeElement).toBe(activeRow(99)));
+      expect(viewed).toBe(0);
+    });
+
+    it('keeps looking for the row, frame by frame, until a later list holds it', async () => {
+      serveSave(3); // the refetch right after the save still lacks the job
+      renderApp();
+      await saveAcme();
+      await frames(3);
+      expect(activeRow(99)).toBeNull();
+      act(() => { window.dispatchEvent(new Event('focus')); }); // refetch on window focus
+      await waitFor(() => expect(document.activeElement).toBe(activeRow(99)));
+    });
+
+    it('stops looking after about a second, so a row a filter hid does not take focus when the filter is cleared', async () => {
+      serveSave();
+      renderApp();
+      await screen.findByRole('tab', { name: 'Inbox (1)' });
+      fireEvent.change(screen.getByLabelText('Filter'), { target: { value: 'Co1' } });
+      await saveAcme();
+      await frames(80);
+      fireEvent.change(screen.getByLabelText('Filter'), { target: { value: '' } });
+      await waitFor(() => expect(activeRow(99)).toBeTruthy());
+      await frames(5);
+      expect(document.activeElement).not.toBe(activeRow(99));
+    });
   });
 
   it('Open on a duplicate row selects that job and closes the dialog', async () => {

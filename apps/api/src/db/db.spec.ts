@@ -289,6 +289,22 @@ describe('openDb', () => {
     again.close();
   });
 
+  it('a 0011 database with a job upgrades through 0012: the row stays and by_hand is 0', async () => {
+    const old = join(home, 'old-migrations');
+    cpSync(resolve(__dirname, '../../drizzle'), old, { recursive: true });
+    const jp = join(old, 'meta/_journal.json');
+    const j = JSON.parse(readFileSync(jp, 'utf8'));
+    j.entries = j.entries.filter((e: { tag: string }) => e.tag < '0012');
+    writeFileSync(jp, JSON.stringify(j));
+    const before = new Database(join(home, 'jobs.sqlite'));
+    migrate(drizzle(before), { migrationsFolder: old });
+    before.prepare("insert into jobs(url, url_key, status, status_changed_at, created_at) values ('https://a.com/j','a.com/j','ingested',1,1000)").run();
+    before.close();
+    const h = await openDb(home);
+    expect(h.sqlite.prepare('select id, by_hand from jobs').all()).toEqual([{ id: 1, by_hand: 0 }]);
+    h.close();
+  });
+
   it('profile row is not reset on reopen', async () => {
     const h = await openDb(home);
     h.sqlite.prepare('update profile set version = 7').run();

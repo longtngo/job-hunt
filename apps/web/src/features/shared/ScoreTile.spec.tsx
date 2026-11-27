@@ -11,6 +11,16 @@ describe('ScoreTile', () => {
     expect(band(3.9)).toContain('bg-lo-soft');
     expect(band(0)).toContain('bg-lo-soft');
   });
+  it('label shows under "-" only for a null score that is not working or failed', () => {
+    const r = render(<ScoreTile score={null} label="no score" />);
+    expect(screen.getByTestId('score').textContent).toBe('-no score');
+    r.rerender(<ScoreTile score={null} label="no score" ingest />);
+    expect(screen.getByTestId('score').textContent).toBe('');
+    r.rerender(<ScoreTile score={null} label="no score" error />);
+    expect(screen.getByTestId('score').textContent).toBe('!');
+    r.rerender(<ScoreTile score={7} label="no score" />);
+    expect(screen.getByTestId('score').textContent).toBe('7.0fit');
+  });
   it('formats one decimal', () => { render(<ScoreTile score={8} />); expect(screen.getByTestId('score').textContent).toContain('8.0'); });
   it('noProfile shows "-" neutral, error shows "!", ingest shows spinner', () => {
     const r = render(<ScoreTile score={null} noProfile />);

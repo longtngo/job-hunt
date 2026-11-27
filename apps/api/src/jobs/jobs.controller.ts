@@ -1,5 +1,5 @@
 import { Body, Controller, Get, HttpCode, Param, ParseIntPipe, Patch, Post, Query } from '@nestjs/common';
-import { IsoDate, Outcome, RunKind, Status } from '@jh/shared';
+import { IsoDate, ManualJobInput, Outcome, RunKind, Status } from '@jh/shared';
 import { z } from 'zod';
 import { parse } from '../parse';
 import { JobsService } from './jobs.service';
@@ -49,6 +49,10 @@ export class JobsController {
   @Post() create(@Body() body: unknown) {
     const b = parse(CreateBody, body);
     return this.jobs.create(b.urls, b.dryRun ?? false);
+  }
+
+  @Post('manual') createManual(@Body() body: unknown) {
+    return this.jobs.createManual(parse(ManualJobInput, body));
   }
 
   @Patch(':id') patch(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {

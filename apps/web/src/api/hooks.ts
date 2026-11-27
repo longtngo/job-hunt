@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { localDay, type AutoDismiss, type CreateJobsResult, type JobDetail, type JobsData, type LinkedinIntegration, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, type Status, type ViewFrame } from '@jh/shared';
+import { localDay, type AutoDismiss, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobsData, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, type Status, type ViewFrame } from '@jh/shared';
 import { api } from './client';
 
 export const hasPending = (d?: JobsData) => !!d && (!!d.aiPaused || d.jobs.some((j) => j.progress));
@@ -61,6 +61,7 @@ export function useSetStatus() {
   });
 }
 export const useCreateJobs = () => useApi((b: { urls: string[]; dryRun?: boolean }) => api<CreateJobsResult>('POST', 'jobs', b));
+export const useCreateManual = () => useApi((b: ManualJobInput) => api<CreateManualResult>('POST', 'jobs/manual', b), [], { silent: true }); // HandForm shows the error inline
 // `intent` and `client` go with a research run, one at a time (the server answers 400 to both). `silent`: the caller shows the error itself.
 type RunBody = { id: number; kind: RunKind; fromLink?: boolean } & ({ intent?: 'refresh' | 'stale'; client?: never } | { client: string; intent?: never });
 export const useMarkViewed = (meta?: { silent: true }) => useApi((b: { ids: number[] }) => api('POST', 'jobs/viewed', b), [], meta);

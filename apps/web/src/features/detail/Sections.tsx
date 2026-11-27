@@ -237,11 +237,11 @@ const otherJob = (o: JobRef, d: JobDetail) => {
 function Chain({ d, client }: { d: JobDetail; client: Client }) {
   // A parse from before the chain has no posters; the server names the one the client search found (via).
   const posters = d.parse?.postedBy ?? d.via.map((name) => ({ name, kind: 'other' as const }));
-  const site = siteName(d.url);
+  const site = siteName(d.url); // '' for a hand job with no link: no site chip
   // "Ladders → Ladders (aggregator)" says one thing twice: the site chip goes when it is the first poster. No posters (an old parse has
   // none): no arrows, only how a searched client was found.
   const chips = !posters.length ? [] : [
-    ...(site.toLowerCase() === posters[0]?.name.toLowerCase() ? [] : [site]),
+    ...(!site || site.toLowerCase() === posters[0]?.name.toLowerCase() ? [] : [site]),
     ...posters.map((p) => (KIND[p.kind] ? `${p.name} (${KIND[p.kind]})` : p.name)), client.name,
   ];
   const sure = sureOf(client);
@@ -331,14 +331,18 @@ export function Description({ d }: { d: JobDetail }) {
     <>
       <dl className="grid grid-cols-[110px_1fr] gap-x-3 gap-y-1.5 text-[13px]">
         <dt className="text-muted-foreground">Technologies</dt>
-        <dd className="flex flex-wrap gap-1">{(p?.technologies ?? []).map((t) => <span key={t} className="rounded-full bg-muted px-2 py-px text-xs">{t}</span>)}</dd>
+        <dd className="flex flex-wrap gap-1">{p?.technologies?.length ? p.technologies.map((t) => <span key={t} className="rounded-full bg-muted px-2 py-px text-xs">{t}</span>) : p ? copy.notListed : null}</dd>
         <dt className="text-muted-foreground">Salary as posted</dt>
         <dd className="break-words">{d.salary ?? (p ? copy.notListed : null)}</dd>
         {/* Text the user pasted was read, not the link (often a login page); Open original post still opens the link. */}
-        <dt className="text-muted-foreground">{d.pasted ? 'Source' : 'Link'}</dt>
-        <dd className="break-all">{d.pasted ? 'Pasted text' : isWeb(d.url) ? <a href={d.url} target="_blank" rel="noopener noreferrer" className="text-primary underline">{d.url}</a> : d.url}</dd>
+        {(d.pasted || d.url !== '') && (
+          <>
+            <dt className="text-muted-foreground">{d.pasted ? 'Source' : 'Link'}</dt>
+            <dd className="break-all">{d.pasted ? 'Pasted text' : isWeb(d.url) ? <a href={d.url} target="_blank" rel="noopener noreferrer" className="text-primary underline">{d.url}</a> : d.url}</dd>
+          </>
+        )}
       </dl>
-      {p ? <p className="mt-2 whitespace-pre-line">{p.description}</p> : <p>Not read yet.</p>}
+      {p ? <p className="mt-2 whitespace-pre-line">{(p.description ?? '').trim() ? p.description : copy.notListed}</p> : <p>Not read yet.</p>}
       {!!p?.benefits.length && <p className="mt-2"><b>Benefits listed:</b> {p.benefits.join(', ')}</p>}
     </>
   );
@@ -350,7 +354,7 @@ export function Timeline({ d }: { d: JobDetail }) {
       {d.timeline.map((e, i) => (
         <li key={i} className="py-0.5 pl-3 text-[13px]">
           <time className="mr-2 text-muted-foreground">{shortDate(e.at)}</time>
-          {e.fromStatus ? `Moved to ${statusLabel(e.toStatus)}` : 'Link added'}{e.outcome && ` (${e.outcome})`}{e.note && `: ${e.note}`}
+          {e.fromStatus ? `Moved to ${statusLabel(e.toStatus)}` : d.byHand ? 'Added by hand' : 'Link added'}{e.outcome && ` (${e.outcome})`}{e.note && `: ${e.note}`}
         </li>
       ))}
     </ul>

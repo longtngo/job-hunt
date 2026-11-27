@@ -206,7 +206,6 @@ export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'rea
       }
       const j = job(run.jobId);
       const post = ParseOutput.safeParse(doneOutput(j.id, 'read')); // a round may come before any read finished
-      const host = new URL(j.url).hostname;
       // The employer when it is known (typed, named by the post, a direct post, or found by search), not the poster.
       const employer = post.success ? pickClient(j, post.data, researchOf(sinceRead(jobRuns(j.id), 'research')))?.name : undefined;
       const texts = people.map((p) => {
@@ -219,7 +218,7 @@ export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'rea
         models,
         'round',
         prompts.round(
-          { companyName: employer ?? post.data?.companyName ?? host, positionTitle: post.data?.positionTitle ?? 'the role' },
+          { companyName: employer ?? post.data?.companyName ?? (j.url ? new URL(j.url).hostname : ''), positionTitle: post.data?.positionTitle ?? 'the role' },
           { n: r.n, kind: r.kind },
           texts,
         ),

@@ -1,4 +1,6 @@
-import { cleanup, fireEvent, screen } from '@testing-library/react';
+import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
+import { http, HttpResponse } from 'msw';
+import { server } from '../../test/setup';
 import { copy } from '@jh/shared';
 import { job, POSTED_BY, posterStates, renderWithClient } from '../../test/fixtures';
 import { JobCard } from './JobCard';
@@ -189,5 +191,56 @@ describe('JobCard follow-up badge', () => {
     renderWithClient(<JobCard job={job(1, { company: 'Turing', companySource: 'client', via: ['Ladders'] })} onOpen={() => undefined} draggable />);
     expect(screen.getByText('Turing')).toBeTruthy();
     expect(screen.queryByText(/via/)).toBeNull();
+  });
+
+  describe('a job added by hand', () => {
+    const hand = (o: Partial<ReturnType<typeof job>> = {}) => job(1, { byHand: true, score: null, ...o });
+    it('says so, offers Score it, and the tile reads "no score"', () => {
+      view(hand());
+      expect(screen.getByText('Added by hand')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Score it' }).className).toMatch(/(^|\s)underline(\s|$)/); // the link variant underlines only on hover
+      expect(screen.getByText(/No score yet\./)).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Score it' })).toBeTruthy();
+      expect(screen.getByTestId('score').textContent).toBe('-no score');
+    });
+    it('Score it posts a score run and does not open the card', async () => {
+      const posts: unknown[] = [];
+      server.use(http.post('*/api/jobs/1/run', async ({ request }) => { posts.push(await request.json()); return HttpResponse.json({}); }));
+      const onOpen = view(hand());
+      fireEvent.click(screen.getByRole('button', { name: 'Score it' }));
+      await waitFor(() => expect(posts).toEqual([{ kind: 'score' }]));
+      expect(onOpen).not.toHaveBeenCalled();
+    });
+    it('Score it pressed twice while the run is held posts once', async () => {
+      let release!: () => void;
+      const held = new Promise<void>((r) => { release = r; });
+      let posts = 0;
+      server.use(http.post('*/api/jobs/1/run', async () => { posts++; await held; return HttpResponse.json({}); }));
+      view(hand());
+      fireEvent.click(screen.getByRole('button', { name: 'Score it' }));
+      await waitFor(() => expect((screen.getByRole('button', { name: 'Score it' }) as HTMLButtonElement).disabled).toBe(true));
+      fireEvent.click(screen.getByRole('button', { name: 'Score it' }));
+      release();
+      await waitFor(() => expect(posts).toBe(1));
+      expect(posts).toBe(1);
+    });
+    it.each([
+      ['scored', { score: 7 }],
+      ['working', { progress: { step: 1, label: 'Reading' } }],
+      ['failed', { error: { run: 'score', kind: 'unknown', message: 'x' } }],
+    ] as const)('a %s hand job has no hand line', (_l, o) => {
+      view(hand(o as never));
+      expect(screen.queryByText('Added by hand')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Score it' })).toBeNull();
+    });
+    it('with no profile it points to the profile and has no Score it', () => {
+      renderWithClient(<JobCard job={hand()} onOpen={() => undefined} draggable noProfile />);
+      expect(screen.getByText('No score yet: set up your profile.')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Score it' })).toBeNull();
+    });
+    it('a job read from a link has no hand line', () => {
+      view(job(1, { byHand: false, score: null }));
+      expect(screen.queryByText('Added by hand')).toBeNull();
+    });
   });
 });

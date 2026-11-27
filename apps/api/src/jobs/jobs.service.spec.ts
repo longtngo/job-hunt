@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { autoDismissAfterRefreshNote, autoDismissNote, companyKey, copy, DAY, RESEARCH_TTL_DAYS } from '@jh/shared';
-import { jobs, profile, rounds, statusEvents } from '../db/schema';
+import { jobs, profile, rounds, runs, statusEvents } from '../db/schema';
 import { dismissedOf } from './jobs.service';
 import { makeFixture, seedRun, type Fixture } from './test-helpers';
 
@@ -1637,6 +1637,13 @@ describe('job view: the resolved company, labels, the company section and refres
   });
 });
 
+describe('byHand', () => {
+  it('a job from create is not by hand', () => {
+    f.svc.create(['https://a.com/1'], false);
+    expect(f.svc.list().jobs[0].byHand).toBe(false);
+  });
+});
+
 describe('markViewed', () => {
   const viewedAt = (id: number) => status(id).viewedAt?.getTime() ?? null;
   it('a created job is new; markViewed clears it once and keeps the first time', () => {
@@ -1658,5 +1665,245 @@ describe('markViewed', () => {
     f.svc.markViewed([id]);
     expect({ ...status(id), viewedAt: null }).toEqual({ ...before, viewedAt: null });
     expect(status(id).viewedAt).not.toBeNull();
+  });
+});
+
+describe('createManual', () => {
+  const base = { company: 'Linear', title: 'Senior Product Engineer', location: 'North America', workMode: 'Remote' as const };
+  const made = (r: ReturnType<typeof f.svc.createManual>) => ('created' in r ? r.created.id : expect.unreachable('no job was created'));
+  const runsOf = (id: number) => f.handle.db.select().from(runs).where(eq(runs.jobId, id)).all();
+  const summary = (id: number) => f.svc.list().jobs.find((j) => j.id === id)!;
+
+  it('saves without enqueuing (I1)', () => {
+    const id = made(f.svc.createManual(base));
+    expect(f.calls).toEqual([]);
+    expect(runsOf(id).map((r) => ({ kind: r.kind, state: r.state }))).toEqual([{ kind: 'read', state: 'done' }]);
+    expect(status(id)).toMatchObject({ status: 'ingested', byHand: true, viewedAt: null });
+    expect(allEvents(id)).toMatchObject([{ fromStatus: null, toStatus: 'ingested' }]);
+    expect(summary(id)).toMatchObject({ company: 'Linear', title: 'Senior Product Engineer', location: 'North America', workMode: 'Remote', isNew: true, score: null, byHand: true });
+  });
+
+  it('typed salary is short (I9)', () => {
+    const id = made(f.svc.createManual({ ...base, salary: 'USD $127,800.00 - USD $339,000.00 /Yr' }));
+    expect(summary(id)).toMatchObject({ salaryShort: '$128K/yr - $339K/yr', salary: 'USD $127,800.00 - USD $339,000.00 /Yr' });
+  });
+
+  it('blank optional fields read as Not listed', () => {
+    const id = made(f.svc.createManual({ company: 'Linear', title: 'Engineer', location: '', salary: '' }));
+    expect(summary(id)).toMatchObject({ location: copy.notListed, salary: copy.notListed });
+    expect(JSON.parse(runsOf(id)[0].outputJson!)).toMatchObject({ description: '', location: null, salary: null });
+  });
+
+  it('stores notes, and null for blank notes', () => {
+    expect(status(made(f.svc.createManual({ ...base, notes: 'call Sam' }))).notes).toBe('call Sam');
+    expect(status(made(f.svc.createManual({ ...base, title: 'Other', notes: '' }))).notes).toBeNull();
+  });
+
+  it('rolls back whole (I2)', () => {
+    // The run insert itself fails, after the job and event rows went in: only the transaction removes them.
+    f.handle.sqlite.exec("create trigger boom before insert on runs begin select raise(abort, 'boom'); end");
+    expect(() => f.svc.createManual(base)).toThrow();
+    expect(f.handle.db.select().from(jobs).all()).toEqual([]);
+    expect(f.handle.db.select().from(statusEvents).all()).toEqual([]);
+  });
+
+  it('no link gets a #hand: key (I5)', () => {
+    const a = made(f.svc.createManual(base));
+    const b = made(f.svc.createManual({ ...base, title: 'Designer' }));
+    expect(status(a).url).toBe('');
+    expect(status(a).urlKey).toMatch(/^#hand:[0-9a-f-]{36}$/);
+    expect(status(b).urlKey).not.toBe(status(a).urlKey);
+  });
+
+  it('a link is saved canonical', () => {
+    const id = made(f.svc.createManual({ ...base, url: 'https://www.a.com/j/1' }));
+    expect(status(id)).toMatchObject({ url: 'https://www.a.com/j/1', urlKey: 'a.com/j/1' });
+    expect(status(id)).toMatchObject({ urlKey: expect.not.stringMatching(/^#/) });
+  });
+
+  it('a link whose canonical form differs is stored canonical', () => {
+    const id = made(f.svc.createManual({ ...base, url: 'https://www.linkedin.com/jobs/view/1' }));
+    expect(status(id).url).toBe('https://www.linkedin.com/jobs/view/1/');
+  });
+
+  it('hostile names are stored and listed as typed', () => {
+    const company = '-Acme [x] $HOME | *\nCo';
+    const title = '- Lead *dev* | $PATH [a]\nb';
+    const id = made(f.svc.createManual({ company, title }));
+    expect(summary(id)).toMatchObject({ company, title });
+    expect(JSON.parse(runsOf(id)[0].outputJson!)).toMatchObject({ companyName: company, positionTitle: title });
+  });
+
+  it('a company with a tail lists and shows as typed, and its bare name is still a duplicate', () => {
+    const id = made(f.svc.createManual({ company: 'Acme (Europe)', title: 'Designer' }));
+    expect(summary(id).company).toBe('Acme (Europe)');
+    expect(f.svc.detail(id).company).toBe('Acme (Europe)');
+    expect(f.svc.createManual({ company: 'acme', title: 'Designer' })).toMatchObject({ duplicate: { id } });
+  });
+
+  it('invalid link', () => {
+    expect(() => f.svc.createManual({ ...base, url: 'nope' })).toThrow(new BadRequestException('Not a job link'));
+    expect(f.handle.db.select().from(jobs).all()).toEqual([]);
+  });
+
+  describe('duplicates (I3)', () => {
+    const typedRole = { company: 'linear inc', title: 'senior  product engineer' };
+    let first: number;
+    beforeEach(() => {
+      first = made(f.svc.createManual(base));
+    });
+    const count = () => f.handle.db.select().from(jobs).all().length;
+
+    it('names the same role and inserts nothing', () => {
+      expect(f.svc.createManual(typedRole)).toMatchObject({ duplicate: { id: first }, sameLink: false });
+      expect(count()).toBe(1);
+    });
+    it('also when the other job is Done or archived', () => {
+      f.svc.setStatus(first, 'applied', 'user');
+      f.svc.setStatus(first, 'done', 'user', { outcome: 'Abandoned' });
+      expect(f.svc.createManual(typedRole)).toMatchObject({ duplicate: { id: first } });
+      f.svc.patch(first, { archived: true });
+      expect(f.svc.createManual(typedRole)).toMatchObject({ duplicate: { id: first } });
+      expect(count()).toBe(1);
+    });
+    it('anyway saves it', () => {
+      expect(f.svc.createManual({ ...typedRole, anyway: true })).toMatchObject({ created: {} });
+      expect(count()).toBe(2);
+    });
+    it('a client override keys the pasted job', () => {
+      const id = f.svc.create(['https://a.com/j/9'], false).created[0].id;
+      seedRun(f, { jobId: id, kind: 'read', state: 'done', output: { companyName: 'Ladders', positionTitle: 'Staff Designer', location: null, workMode: null, salary: null, technologies: [], description: '', benefits: [], companyClaims: [], postedBy: [{ name: 'Ladders', role: 'job board' }] } });
+      f.handle.db.update(jobs).set({ clientOverride: 'Acme' }).where(eq(jobs.id, id)).run();
+      expect(f.svc.createManual({ company: 'Acme', title: 'Staff Designer' })).toMatchObject({ duplicate: { id } });
+      expect(f.svc.createManual({ company: 'Ladders', title: 'Staff Designer' })).toMatchObject({ created: {} });
+    });
+    it('a client found by research since the read keys the job', () => {
+      const id = f.svc.create(['https://a.com/j/7'], false).created[0].id;
+      seedRun(f, { jobId: id, kind: 'read', state: 'done', output: { companyName: 'Ladders', positionTitle: 'Staff Designer', location: null, workMode: null, salary: null, technologies: [], description: '', benefits: [], companyClaims: [], postedBy: [{ name: 'Ladders', kind: 'aggregator' }] } });
+      seedRun(f, { jobId: id, kind: 'research', state: 'done', output: { client: { name: 'Acme Corp', how: 'search' }, companyKey: 'acme corp' } });
+      expect(f.svc.createManual({ company: 'Acme Corp', title: 'Staff Designer' })).toMatchObject({ duplicate: { id } });
+      expect(f.svc.createManual({ company: 'Ladders', title: 'Staff Designer' })).toMatchObject({ created: {} });
+    });
+    it('a placeholder company never matches', () => {
+      made(f.svc.createManual({ company: 'Confidential', title: 'Designer' }));
+      expect(f.svc.createManual({ company: 'Stealth startup', title: 'Designer' })).toMatchObject({ created: {} });
+      expect(f.svc.createManual({ company: 'Confidential', title: 'Designer' })).toMatchObject({ created: {} });
+    });
+    it('names the open match over an older archived one', () => {
+      f.svc.patch(first, { archived: true });
+      const open = made(f.svc.createManual({ ...base, anyway: true }));
+      f.svc.setStatus(open, 'applied', 'user');
+      f.svc.setStatus(open, 'done', 'user', { outcome: 'Abandoned' });
+      expect(f.svc.createManual(typedRole)).toMatchObject({ duplicate: { id: open } });
+    });
+    it('names the older job when its read finished after a newer job\'s', () => {
+      const role = { companyName: 'Acme', positionTitle: 'Staff Designer', location: null, workMode: null, salary: null, technologies: [], description: '', benefits: [], companyClaims: [], postedBy: [] };
+      const a = f.svc.create(['https://a.com/j/21'], false).created[0].id;
+      const b = f.svc.create(['https://a.com/j/22'], false).created[0].id;
+      seedRun(f, { jobId: a, kind: 'read', state: 'failed' });
+      seedRun(f, { jobId: b, kind: 'read', state: 'done', output: role });
+      seedRun(f, { jobId: a, kind: 'read', state: 'done', output: role }); // a re-read, so a's first done read is after b's
+      expect(a).toBeLessThan(b);
+      expect(f.svc.createManual({ company: 'Acme', title: 'Staff Designer' })).toMatchObject({ duplicate: { id: a } });
+    });
+    it('a done read followed by a failed re-read still names the job', () => {
+      const role = { companyName: 'Acme', positionTitle: 'Staff Designer', location: null, workMode: null, salary: null, technologies: [], description: '', benefits: [], companyClaims: [], postedBy: [] };
+      const a = f.svc.create(['https://a.com/j/21'], false).created[0].id;
+      seedRun(f, { jobId: a, kind: 'read', state: 'done', output: role });
+      seedRun(f, { jobId: a, kind: 'read', state: 'failed' });
+      expect(f.svc.createManual({ company: 'Acme', title: 'Staff Designer' })).toMatchObject({ duplicate: { id: a } });
+    });
+    it('a malformed read is skipped and the scan goes on', () => {
+      const bad = f.svc.create(['https://a.com/j/9'], false).created[0].id;
+      seedRun(f, { jobId: bad, kind: 'read', state: 'done', output: 'x' });
+      f.handle.db.update(runs).set({ outputJson: '{"positionTitle": 5' }).where(eq(runs.jobId, bad)).run();
+      const bad2 = f.svc.create(['https://a.com/j/8'], false).created[0].id;
+      seedRun(f, { jobId: bad2, kind: 'read', state: 'done', output: { positionTitle: ['x'], companyName: {}, postedBy: 3 } });
+      expect(f.svc.createManual(typedRole)).toMatchObject({ duplicate: { id: first } });
+    });
+  });
+
+  it('same link names the job even with anyway (I4)', () => {
+    const id = f.svc.create(['https://a.com/j/1'], false).created[0].id;
+    const r = f.svc.createManual({ ...base, url: 'https://a.com/j/1?utm_source=x', anyway: true });
+    expect(r).toMatchObject({ duplicate: { id }, sameLink: true });
+    expect(f.handle.db.select().from(jobs).all()).toHaveLength(1);
+  });
+});
+
+describe('run rules for a job with no link (I6, I8, I14)', () => {
+  const hand = (title = 'Eng') => {
+    const r = f.svc.createManual({ company: 'Linear', title, location: '', salary: '' });
+    return 'created' in r ? r.created.id : expect.unreachable('no job was created');
+  };
+  const parse = { companyName: 'Acme', positionTitle: 'Eng', postedBy: [], employer: null };
+
+  it('read refused with no link to read (I6)', async () => {
+    const id = hand();
+    expect(() => f.svc.run(id, 'read')).toThrow(new BadRequestException('This job has no link to read.'));
+    expect(f.calls).toEqual([]);
+    await f.svc.setSource(id, { text: 'Title: X' });
+    f.calls.length = 0;
+    expect(() => f.svc.run(id, 'read', true)).toThrow('This job has no link to read.');
+    expect(status(id).sourceText).toBe('Title: X');
+    expect(f.calls).toEqual([]);
+    f.svc.run(id, 'read');
+    expect(f.calls).toMatchObject([{ jobId: id, kind: 'read' }]);
+  });
+
+  it('a hand job with a link reads (I6)', () => {
+    const id = hand();
+    f.handle.db.update(jobs).set({ url: 'https://a.com/j/1' }).where(eq(jobs.id, id)).run();
+    f.svc.run(id, 'read');
+    expect(f.calls).toMatchObject([{ jobId: id, kind: 'read' }]);
+  });
+
+  describe('score asks for its chain (I14)', () => {
+    const ask = (id: number) => {
+      f.calls.length = 0;
+      f.svc.run(id, 'score');
+      return f.calls.map((c) => c.kind);
+    };
+    it('no research since the read -> screen', () => {
+      const id = hand();
+      expect(ask(id)).toEqual(['screen']);
+    });
+    it('a done research since the read -> score', () => {
+      const id = hand();
+      seedRun(f, { jobId: id, kind: 'research', state: 'done', output: { client: null, facts: [] } });
+      expect(ask(id)).toEqual(['score']);
+    });
+    it('a failed research since the read -> score', () => {
+      const id = mk();
+      seedRun(f, { jobId: id, kind: 'read', state: 'done', output: parse });
+      seedRun(f, { jobId: id, kind: 'research', state: 'failed', errorKind: 'ai_timeout', error: 'slow' });
+      expect(ask(id)).toEqual(['score']);
+    });
+    it('a flagged duplicate -> score', () => {
+      const a = hand();
+      const b = hand('Other');
+      f.handle.db.update(jobs).set({ duplicateOf: a }).where(eq(jobs.id, b)).run();
+      expect(ask(b)).toEqual(['score']);
+    });
+    it('a live screen -> score', () => {
+      const id = hand();
+      seedRun(f, { jobId: id, kind: 'screen', state: 'queued' });
+      expect(ask(id)).toEqual(['score']);
+    });
+    it('a research skip -> score', () => {
+      const id = hand();
+      seedRun(f, { jobId: id, kind: 'screen', state: 'done', output: { obviousMisfit: true, reason: 'no' } });
+      expect(ask(id)).toEqual(['score']);
+    });
+    it('no read at all -> score (the blocked path is unchanged)', () => {
+      const id = mk();
+      expect(ask(id)).toEqual(['score']);
+    });
+  });
+
+  it('detail of a hand job with old-shape research names the typed company (I8)', () => {
+    const id = hand();
+    seedRun(f, { jobId: id, kind: 'research', state: 'done', output: { facts: [{ text: 'f', source: 's' }] } });
+    expect(f.svc.detail(id).companyResearch?.research?.name).toBe('Linear');
   });
 });

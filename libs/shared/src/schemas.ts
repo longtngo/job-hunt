@@ -199,6 +199,8 @@ export interface JobSummary {
   dealbreakerHit: boolean;
   /** Never had its detail opened (viewed_at null); a job is never made new again. */
   isNew: boolean;
+  /** Entered by the user, not read from a link. */
+  byHand: boolean;
   statusChangedAt: string;
   nextRound?: { n: number; kind: string; scheduledAt: string | null };
   roundCount: number;
@@ -348,3 +350,20 @@ export interface ProfileData {
   autoDismiss: AutoDismiss;
   homeCity: string | null;
 }
+
+/** Per-field bounds for a job entered by hand. */
+export const MANUAL_MAX = { company: 200, title: 200, url: 2000, location: 200, salary: 500, description: 50_000, notes: 50_000 } as const;
+const trimmed = (max: number) => z.string().transform((s) => s.trim()).pipe(z.string().max(max));
+export const ManualJobInput = z.strictObject({
+  company: trimmed(MANUAL_MAX.company).pipe(z.string().min(1)),
+  title: trimmed(MANUAL_MAX.title).pipe(z.string().min(1)),
+  url: trimmed(MANUAL_MAX.url).optional(),
+  location: trimmed(MANUAL_MAX.location).optional(),
+  workMode: z.enum(['Remote', 'Hybrid', 'Onsite']).optional(),
+  salary: trimmed(MANUAL_MAX.salary).optional(),
+  description: z.string().max(MANUAL_MAX.description).optional(),
+  notes: z.string().max(MANUAL_MAX.notes).optional(),
+  anyway: z.boolean().optional(),
+});
+export type ManualJobInput = z.input<typeof ManualJobInput>;
+export type CreateManualResult = { created: { id: number } } | { duplicate: JobSummary; sameLink: boolean };

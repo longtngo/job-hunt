@@ -1,10 +1,12 @@
-import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException, type OnModuleInit } from '@nestjs/common';
+import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, type OnModuleInit } from '@nestjs/common';
 import {
-  addDays, autoDismissAfterRefreshNote, bareName, leadingUrl, autoDismissNote, companyKey, isOldResearch, DAY, localDay, rejectName, researchExpiresAt, belowLine, copy, shortSalary, errorMessage, isSystemStatus, urlKey,
-  type Client, type CompanyView, type CreateJobsResult, type ErrorKind, type JobDetail, type JobRef, type JobSummary, type JobsData, type Outcome, type ParseOutput,
+  addDays, roleKey, autoDismissAfterRefreshNote, bareName, leadingUrl, autoDismissNote, companyKey, isOldResearch, DAY, localDay, rejectName, researchExpiresAt, belowLine, copy, shortSalary, errorMessage, isSystemStatus, urlKey,
+  type Client, type CompanyView, type CreateJobsResult, type CreateManualResult, type ManualJobInput, type ErrorKind, type JobDetail, type JobRef, type JobSummary, type JobsData, type Outcome, type ParseOutput,
   type PipelineKind, type ResearchOutput, type RunKind, type RunRow as RunDto, type ScoreOutput, type ScreenOutput, type Status,
 } from '@jh/shared';
+import type { z } from 'zod';
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { extractText } from 'unpdf';
 import type { DbHandle } from '../db/db';
@@ -159,6 +161,24 @@ export const researchSkip = (rs: RunRow[]): { reason: string } | null => {
   if (!read || !screen || screen.id < read.id || verdict?.obviousMisfit !== true || researchSinceRead(rs)) return null;
   return { reason: verdict.reason };
 };
+/** The jobs whose newest done read names the role `key` (roleKey) for `title`, in the order of each job's first done read. `skip` drops a
+ * job before its runs load. A row that breaks the schema is no match and the scan goes on (a `duplicate-scan` warning). */
+export function sameRoleJobs(db: DbHandle['db'], title: string, key: string, runsOf: (jobId: number) => RunRow[], log: Logger, skip: (j: JobRow) => boolean = () => false): JobRow[] {
+  const reads = db.select({ out: runs.outputJson, job: jobs }).from(runs).innerJoin(jobs, eq(jobs.id, runs.jobId))
+    .where(and(eq(runs.kind, 'read'), eq(runs.state, 'done'))).orderBy(asc(runs.id)).all();
+  const newest = new Map(reads.map((r) => [r.job.id, r])); // later rows overwrite: each job's newest done read
+  return [...newest.values()].filter(({ out: o, job }) => {
+    if (skip(job)) return false;
+    try {
+      const p = out<ParseOutput>({ outputJson: o }); // malformed: no key, no match
+      if (!p || roleKey('x', p.positionTitle) !== roleKey('x', title)) return false; // title first: no runs loaded
+      return roleKey(roleCompanyKey(p, runsOf(job.id), job.clientOverride), p.positionTitle) === key;
+    } catch (e) {
+      log.warn({ event: 'duplicate-scan', jobId: job.id, error: String(e) });
+      return false;
+    }
+  }).map((r) => r.job);
+}
 /** A job a copy can be flagged against: open on the board, so not archived and not Done. */
 export const onBoard = (j: Pick<JobRow, 'archivedAt' | 'status'>): boolean => j.archivedAt === null && j.status !== 'done';
 /** Where a job flagged as the same role as another stops: nothing ran after its newest pipeline run, a finished read or (a client found
@@ -237,6 +257,8 @@ export class JobsService implements OnModuleInit {
     return this.db.select().from(profile).where(eq(profile.id, 1)).get()!; // row 1 always exists (db.ts)
   }
 
+  private readonly log = new Logger('jobs');
+
   private get db() {
     return this.handle.db;
   }
@@ -291,6 +313,44 @@ export class JobsService implements OnModuleInit {
       }
     }
     return res;
+  }
+
+  /** Saves a job typed by hand: a finished read of what was typed, no pipeline run (nothing to read). Warns instead of saving when the
+   * link is already a job (even with `anyway`) or the role is (company and title, unless `anyway`). */
+  createManual(input: z.output<typeof ManualJobInput>): CreateManualResult {
+    const { company, title, url, anyway } = input;
+    const k = url ? urlKey(url) : null;
+    if (k && 'invalid' in k) throw new BadRequestException(copy.notAJobLink);
+    // employer null: a direct post's company shows uncut ("Acme (Europe)"); the role key still cuts it.
+    const typed: ParseOutput = {
+      companyName: company, employer: null, positionTitle: title, location: input.location || null, workMode: input.workMode ?? null,
+      salary: input.salary || null, description: input.description ?? '', technologies: [], benefits: [], companyClaims: [], postedBy: [],
+    };
+    const p = this.profileRow();
+    const summary = (j: JobRow) => this.view(j, p.version, profileIsEmpty(p), p.homeCity).summary;
+    return this.db.transaction((): CreateManualResult => {
+      if (k) {
+        const row = this.db.select().from(jobs).where(eq(jobs.urlKey, k.key)).get();
+        if (row) return { duplicate: summary(row), sameLink: true };
+      }
+      const want = roleKey(roleCompanyKey(typed, [], null), title);
+      if (!anyway && want !== null) {
+        // ponytail: reads every finished read, then the runs of each job with the same title; fine for one user's tracker. Upgrade path: a stored role key column.
+        const matches = sameRoleJobs(this.db, title, want, (id) => this.pipelineRuns(id), this.log).sort((a, b) => a.id - b.id); // by id, not by first read
+        const match = matches.find((m) => m.archivedAt === null) ?? matches[0];
+        if (match) return { duplicate: summary(match), sameLink: false };
+      }
+      const at = new Date(this.now());
+      const { id } = this.db.insert(jobs).values({
+        url: k?.canonicalUrl ?? '', urlKey: k?.key ?? `#hand:${randomUUID()}`, status: 'ingested', byHand: true, notes: input.notes || null,
+        statusChangedAt: at, createdAt: at,
+      }).returning({ id: jobs.id }).get();
+      this.db.insert(statusEvents).values({ jobId: id, fromStatus: null, toStatus: 'ingested', at }).run();
+      this.db.insert(runs).values({
+        jobId: id, kind: 'read', state: 'done', attempts: 0, outputJson: JSON.stringify(typed), model: null, createdAt: at, startedAt: at, finishedAt: at,
+      }).run();
+      return { created: { id } };
+    });
   }
 
   /** `today` is the user's calendar day (the browser's), for the follow-up a move to Applied sets; else the server's local day. */
@@ -448,6 +508,11 @@ export class JobsService implements OnModuleInit {
   run(jobId: number, kind: RunKind, fromLink = false, opts: { intent?: 'refresh' | 'stale'; client?: string } = {}): void {
     const j = this.job(jobId);
     const rs = this.pipelineRuns(jobId);
+    // A hand job without a link has nothing to read but pasted text; a read from the link would also wipe that text.
+    if (kind === 'read' && j.url === '' && (fromLink || j.sourceText === null)) throw new BadRequestException('This job has no link to read.');
+    // A score with no research since the read and nothing already deciding the chain asks for the chain, from its screen (I14).
+    if (kind === 'score' && newestDone(rs, 'read') && !sinceRead(rs, 'research', true) && !researchSkip(rs) && !this.duplicateOf(j, rs)
+      && !rs.some((r) => r.state === 'queued' || r.state === 'running')) kind = 'screen';
     const research = kind === 'research'; // an intent and a typed client belong to a research run only
     const client = research ? opts.client : undefined;
     if (research && opts.intent === 'stale' && !this.staleGuard(j, rs)) return;
@@ -554,7 +619,7 @@ export class JobsService implements OnModuleInit {
       ...(o.client === null && r.finishedAt && { searchedAt: r.finishedAt.toISOString() }),
       research: s?.finishedAt && so?.facts ? {
         // An old-shape output names no client: it is the job's own research of the company its view shows.
-        name: so.client?.name ?? company ?? new URL(j.url).hostname,
+        name: so.client?.name ?? company ?? (j.url ? new URL(j.url).hostname : ''),
         researchedAt: s.finishedAt.toISOString(),
         ...this.expiry(s.finishedAt),
         // ponytail: a record whose job has no readable read shows as no other job; research needs a read, so only a corrupted row does this.
@@ -607,6 +672,7 @@ export class JobsService implements OnModuleInit {
       unscored: !noProfile && !scoreRun && !!newestDone(pipeline, 'score'),
       dealbreakerHit: (score?.dealbreakersHit.length ?? 0) > 0,
       isNew: j.viewedAt === null,
+      byHand: j.byHand,
       statusChangedAt: j.statusChangedAt.toISOString(),
       roundCount: roundRows.length, why: score?.rationale ?? null, archived: j.archivedAt !== null, researchSkipped: skip,
       duplicateOf: this.duplicateOf(j, pipeline),

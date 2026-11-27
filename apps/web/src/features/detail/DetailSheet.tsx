@@ -7,6 +7,7 @@ import { useJob, useMarkViewed, useRun, useSetStatus } from '@/api/hooks';
 import { MetaLine, statusLabel } from '@/features/shared/MetaLine';
 import { OutcomeDialog } from '@/features/shared/OutcomeDialog';
 import { Progress } from '@/features/shared/Progress';
+import { handLineShown } from '@/features/shared/HandLine';
 import { ScoreTile } from '@/features/shared/ScoreTile';
 import { linkLabel, plural } from '@/lib/format';
 import { DuplicateNote } from '@/features/shared/DuplicateNote';
@@ -95,12 +96,12 @@ function Body({ d, onClose, onOpen }: { d: JobDetail; onClose: () => void; onOpe
       {head}
       <FollowUp d={d} />
       <div className="flex flex-wrap gap-1.5 border-b px-5 py-2.5">
-        <Button size="sm" variant="outline" asChild><a href={d.url} target="_blank" rel="noopener noreferrer">Open original post</a></Button>
+        {d.url !== '' && <Button size="sm" variant="outline" asChild><a href={d.url} target="_blank" rel="noopener noreferrer">Open original post</a></Button>}
         {/* A possible duplicate is carried on only from its note (Not a duplicate): these would skip that decision. */}
         {!d.duplicateOf && (
           <>
             {/* Reads the post again (pasted text if there is any, else the link); research and score follow. Not while a run is queued or running (`progress`). */}
-            <Button size="sm" variant="outline" disabled={run.isPending || !!d.progress} onClick={() => run.mutate({ id: d.id, kind: 'read' })}>Re-read the post</Button>
+            <Button size="sm" variant="outline" disabled={run.isPending || !!d.progress || d.url === ''} onClick={() => run.mutate({ id: d.id, kind: 'read' })}>Re-read the post</Button>
             {/* Research then re-scores (NEXT); after a quick check skipped it, this is the way to research anyway (a plain run). Re-run research
                 is a refresh: it researches the company again rather than reusing its record. Not while a run is queued or running. */}
             <Button size="sm" variant="outline" disabled={run.isPending || !!d.progress} onClick={() => run.mutate(d.researchSkipped ? { id: d.id, kind: 'research' } : { id: d.id, kind: 'research', intent: 'refresh' })}>{d.researchSkipped ? 'Research now' : 'Re-run research'}</Button>
@@ -122,6 +123,11 @@ function Body({ d, onClose, onOpen }: { d: JobDetail; onClose: () => void; onOpe
         )}
         {(d.scoreDetail || d.unscored || d.noProfile) && (
           <Section title={d.scoreDetail ? `Why ${d.scoreDetail.score.toFixed(1)}` : d.unscored ? 'Score' : 'Why no score yet'} summary="strengths and gaps" {...sec('why')}><Why d={d} /></Section>
+        )}
+        {handLineShown(d) && !d.scoreDetail && !d.unscored && !d.noProfile && (
+          <Section title="Score" summary="not scored yet" {...sec('why')}>
+            <p>No score yet. <Button variant="link" size="sm" className="h-auto p-0 underline" disabled={run.isPending} onClick={rescore}>Score it</Button> to get one.</p>
+          </Section>
         )}
         <Section title="Interview rounds" summary={rounds ? plural(rounds, 'round') : 'none yet'} {...sec('rounds')}><Rounds d={d} /></Section>
         <Section title="Job description" {...sec('jd')}><Description d={d} /></Section>

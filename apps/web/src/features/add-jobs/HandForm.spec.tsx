@@ -1,0 +1,281 @@
+import { useState } from 'react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { http, HttpResponse } from 'msw';
+import { toast } from 'sonner';
+import type { CreateManualResult, ManualJobInput } from '@jh/shared';
+import { useCreateManual } from '../../api/hooks';
+import { server } from '../../test/setup';
+import { job, renderWithClient } from '../../test/fixtures';
+import { EMPTY_DRAFT, HandForm, type HandDraft } from './HandForm';
+
+const DATADOG = job(5, { company: 'Datadog', title: 'Senior Software Engineer', status: 'done', outcome: 'Abandoned', statusChangedAt: new Date(2026, 10, 20, 12).toISOString() });
+
+const setup = (answer: (b: ManualJobInput) => CreateManualResult | Response | Promise<Response> = () => ({ created: { id: 42 } }), homeCity: string | null = null) => {
+  const posts: ManualJobInput[] = [];
+  server.use(
+    http.post('*/api/jobs/manual', async ({ request }) => {
+      const b = (await request.json()) as ManualJobInput;
+      posts.push(b);
+      const r = answer(b);
+      return r instanceof Response || r instanceof Promise ? r : HttpResponse.json(r, { status: 201 });
+    }),
+    http.get('*/api/jobs', () => HttpResponse.json({ jobs: [] })),
+  );
+  const props = { onOpen: vi.fn(), onAdded: vi.fn(), onCancel: vi.fn() };
+  function Host() {
+    const [draft, setDraft] = useState<HandDraft>(EMPTY_DRAFT);
+    return <HandForm create={useCreateManual()} draft={draft} onDraft={setDraft} homeCity={homeCity} {...props} />;
+  }
+  renderWithClient(<Host />);
+  return { posts, ...props };
+};
+const field = (label: string) => screen.getByLabelText(new RegExp(`^${label}`)) as HTMLInputElement;
+const fill = (label: string, value: string) => fireEvent.change(field(label), { target: { value } });
+const save = () => fireEvent.click(screen.getByRole('button', { name: /^(Save job|Try again)$/ }));
+const saveBtn = () => screen.getByRole('button', { name: /^(Save job|Try again|Saving…)$/ }) as HTMLButtonElement;
+const fillLinear = () => { fill('Company', 'Linear'); fill('Job title', 'Senior Product Engineer'); };
+const sentence = () => screen.getByRole('alert').querySelector('p')!.textContent;
+
+describe('HandForm', () => {
+  it('Company and Job title are announced as required; the optional fields are not', () => {
+    setup();
+    expect(['Company', 'Job title'].map((l) => field(l).getAttribute('aria-required'))).toEqual(['true', 'true']);
+    expect(['Company', 'Job title'].map((l) => field(l).required)).toEqual([false, false]);
+    expect(field('Location').hasAttribute('aria-required')).toBe(false);
+    expect(field('Link to the post').hasAttribute('aria-required')).toBe(false);
+  });
+
+  it('blank company: says so under Company, focuses it, posts nothing', async () => {
+    const { posts } = setup();
+    fill('Job title', 'Senior Product Engineer');
+    save();
+    expect(field('Company').getAttribute('aria-invalid')).toBe('true');
+    expect(screen.getByText('Enter the company.').id).toBe(field('Company').getAttribute('aria-describedby'));
+    expect(document.activeElement).toBe(field('Company'));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(posts).toHaveLength(0);
+  });
+
+  it('blank (spaces only) title: says so under Job title, focuses it, posts nothing', async () => {
+    const { posts } = setup();
+    fill('Company', 'Linear');
+    fill('Job title', '   ');
+    save();
+    expect(screen.getByText('Enter the job title. It is how you find this job later.').id).toBe(field('Job title').getAttribute('aria-describedby'));
+    expect(document.activeElement).toBe(field('Job title'));
+    expect(screen.queryByText('Enter the company.')).toBeNull();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(posts).toHaveLength(0);
+  });
+
+  it('a link that is not a job link says so under Link, posts nothing', async () => {
+    const { posts } = setup();
+    fillLinear();
+    fill('Link to the post', 'not a url');
+    save();
+    expect(screen.getByText('Not a job link').id).toBe(field('Link to the post').getAttribute('aria-describedby'));
+    expect(document.activeElement).toBe(field('Link to the post'));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(posts).toHaveLength(0);
+  });
+
+  it('typing in a field with an error clears that error', () => {
+    setup();
+    save();
+    fill('Company', 'L');
+    expect(screen.queryByText('Enter the company.')).toBeNull();
+    expect(screen.getByText('Enter the job title. It is how you find this job later.')).toBeTruthy();
+  });
+
+  it('posts what was typed, trimmed, without a work mode when Not listed; reports the id and never opens it (I10)', async () => {
+    const { posts, onAdded, onOpen } = setup();
+    fill('Company', '  Linear ');
+    fill('Job title', 'Senior Product Engineer');
+    fill('Link to the post', 'https://linear.app/careers/x');
+    fill('Location', 'North America');
+    fill('Salary', '$150,000');
+    fill('Description', 'Build Linear.');
+    fill('Notes', 'Referral from Maya.');
+    save();
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith(42));
+    expect(posts).toEqual([{ company: 'Linear', title: 'Senior Product Engineer', url: 'https://linear.app/careers/x', location: 'North America', salary: '$150,000', description: 'Build Linear.', notes: 'Referral from Maya.' }]);
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it('blank optional fields are left out; a picked work mode is sent', async () => {
+    const { posts, onAdded } = setup();
+    fillLinear();
+    fill('Work mode', 'Remote');
+    save();
+    await waitFor(() => expect(onAdded).toHaveBeenCalled());
+    expect(posts).toEqual([{ company: 'Linear', title: 'Senior Product Engineer', workMode: 'Remote' }]);
+  });
+
+  it('On-site posts Onsite', async () => {
+    const { posts, onAdded } = setup();
+    fillLinear();
+    expect(within(field('Work mode')).getByRole('option', { name: 'On-site' })).toBeTruthy();
+    fill('Work mode', 'Onsite');
+    save();
+    await waitFor(() => expect(onAdded).toHaveBeenCalled());
+    expect(posts[0].workMode).toBe('Onsite');
+  });
+
+  it('saving: Saving…, every field disabled; a second press before the answer sends nothing (I12)', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const { posts, onAdded } = setup(() => gate.then(() => HttpResponse.json({ created: { id: 42 } }, { status: 201 })));
+    fillLinear();
+    const btn = saveBtn();
+    act(() => { btn.click(); btn.click(); }); // one batch: the second press lands before a render could disable the button
+    await screen.findByRole('button', { name: 'Saving…' });
+    for (const l of ['Company', 'Job title', 'Link to the post', 'Location', 'Work mode', 'Salary', 'Description', 'Notes']) expect(field(l).matches(':disabled')).toBe(true);
+    expect((screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).matches(':disabled')).toBe(true);
+    release();
+    await waitFor(() => expect(onAdded).toHaveBeenCalledTimes(1));
+    expect(posts).toHaveLength(1);
+  });
+
+  describe('duplicate', () => {
+    it('names the job, its column, outcome and date; Save job stays disabled until a field changes', async () => {
+      setup(() => ({ duplicate: DATADOG, sameLink: false }));
+      fill('Company', 'Datadog'); fill('Job title', 'Senior Software Engineer');
+      save();
+      await screen.findByRole('alert');
+      expect(sentence()).toBe('Already on your board: Datadog · Senior Software Engineer, in Done (Abandoned) since Nov 20.');
+      expect(screen.getByText('Already on your board:').tagName).toBe('STRONG');
+      expect(document.activeElement).toBe(screen.getByRole('alert')); // the fields were disabled while saving, so focus had dropped
+      expect(saveBtn().disabled).toBe(true);
+      fill('Notes', 'x');
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(saveBtn().disabled).toBe(false);
+    });
+
+    it('Add anyway posts again with anyway: true and reports the id', async () => {
+      const { posts, onAdded } = setup((b) => (b.anyway ? { created: { id: 43 } } : { duplicate: DATADOG, sameLink: false }));
+      fill('Company', 'Datadog'); fill('Job title', 'Senior Software Engineer');
+      save();
+      fireEvent.click(await screen.findByRole('button', { name: 'Add anyway' }));
+      await waitFor(() => expect(onAdded).toHaveBeenCalledWith(43));
+      expect(posts[1]).toEqual({ ...posts[0], anyway: true });
+      expect(posts[0].anyway).toBeUndefined();
+    });
+
+    it('Open it opens the matched job', async () => {
+      const { onOpen, onAdded } = setup(() => ({ duplicate: DATADOG, sameLink: false }));
+      fill('Company', 'Datadog'); fill('Job title', 'Senior Software Engineer');
+      save();
+      fireEvent.click(await screen.findByRole('button', { name: 'Open it' }));
+      expect(onOpen).toHaveBeenCalledWith(5);
+      expect(onAdded).not.toHaveBeenCalled();
+    });
+
+    it('the same link offers no Add anyway', async () => {
+      setup(() => ({ duplicate: DATADOG, sameLink: true }));
+      fillLinear();
+      save();
+      await screen.findByRole('button', { name: 'Open it' });
+      expect(screen.queryByRole('button', { name: 'Add anyway' })).toBeNull();
+    });
+
+    it('a hostile company and title read as typed', async () => {
+      setup(() => ({ duplicate: { ...DATADOG, company: '-<b>A</b> $x | [y] *', title: 'Eng\nineer' }, sameLink: false }));
+      fillLinear();
+      save();
+      await screen.findByRole('alert');
+      expect(sentence()).toBe('Already on your board: -<b>A</b> $x | [y] * · Eng\nineer, in Done (Abandoned) since Nov 20.');
+      expect(screen.getByRole('alert').querySelector('b')).toBeNull();
+    });
+
+    it('an archived match reads archived', async () => {
+      setup(() => ({ duplicate: { ...DATADOG, archived: true }, sameLink: false }));
+      fillLinear();
+      save();
+      await screen.findByRole('alert');
+      expect(sentence()).toBe('Already on your board: Datadog · Senior Software Engineer, archived.');
+    });
+
+    it('a match with no company or title yet reads by its link', async () => {
+      setup(() => ({ duplicate: { ...DATADOG, company: null, title: null, url: 'https://jobs.test/a?x=1', status: 'ingested', outcome: null }, sameLink: true }));
+      fillLinear();
+      save();
+      await screen.findByRole('alert');
+      expect(sentence()).toBe('Already on your board: jobs.test/a, in Inbox since Nov 20.');
+    });
+  });
+
+  describe('errors', () => {
+    it('no answer from the server: the agreed copy, Try again, what was typed kept', async () => {
+      const { onAdded } = setup(() => HttpResponse.error());
+      fillLinear();
+      fill('Notes', 'keep me');
+      save();
+      expect((await screen.findByRole('alert')).textContent).toBe("Couldn't save the job: the server did not answer. What you typed is kept.");
+      expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+      expect(field('Company').value).toBe('Linear');
+      expect(document.activeElement).toBe(screen.getByRole('alert'));
+      expect(field('Notes').value).toBe('keep me');
+      expect(onAdded).not.toHaveBeenCalled();
+    });
+
+    it('a 500 is not a reason the server gave: the agreed copy', async () => {
+      setup(() => HttpResponse.json({ message: 'Internal server error' }, { status: 500 }));
+      fillLinear();
+      save();
+      expect((await screen.findByRole('alert')).textContent).toBe("Couldn't save the job: the server did not answer. What you typed is kept.");
+    });
+
+    it('a 400 shows the inline error and no toast', async () => {
+      const toasted = vi.spyOn(toast, 'error');
+      setup(() => HttpResponse.json({ message: 'title: Too big.' }, { status: 400 }));
+      fillLinear();
+      save();
+      await screen.findByRole('alert');
+      expect(toasted).not.toHaveBeenCalled();
+    });
+
+    it('a 400 shows the server message, its full stop dropped', async () => {
+      setup(() => HttpResponse.json({ message: 'title: Too big.' }, { status: 400 }));
+      fillLinear();
+      save();
+      expect((await screen.findByRole('alert')).textContent).toBe("Couldn't save the job: title: Too big. What you typed is kept.");
+      expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+      expect(field('Job title').value).toBe('Senior Product Engineer');
+    });
+
+    it('Try again posts again', async () => {
+      let n = 0;
+      const { onAdded } = setup(() => (n++ ? HttpResponse.json({ created: { id: 7 } }, { status: 201 }) : HttpResponse.error()));
+      fillLinear();
+      save();
+      fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+      await waitFor(() => expect(onAdded).toHaveBeenCalledWith(7));
+    });
+  });
+
+  describe('salary', () => {
+    it('shows the hint until the typed salary reads differently on the card', () => {
+      setup();
+      const hint = 'Type it as posted; the card shows it short, like $177K/yr - $284K/yr.';
+      expect(screen.getByText(hint)).toBeTruthy();
+      fill('Salary', 'USD $127,800.00 - USD $339,000.00 /Yr');
+      expect(screen.getByText('On the card: $128K/yr - $339K/yr').id).toBe(field('Salary').getAttribute('aria-describedby'));
+      fill('Salary', 'Competitive');
+      expect(screen.getByText(hint)).toBeTruthy();
+    });
+  });
+
+  it('Cancel reports cancel', () => {
+    const { onCancel } = setup();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(onCancel).toHaveBeenCalled();
+  });
+
+  it('inputs are bounded by the shared limits', () => {
+    setup();
+    expect(field('Company').maxLength).toBe(200);
+    expect(field('Link to the post').maxLength).toBe(2000);
+    expect(field('Salary').maxLength).toBe(500);
+    expect(field('Notes').maxLength).toBe(50_000);
+  });
+});

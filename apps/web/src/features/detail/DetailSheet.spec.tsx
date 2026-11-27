@@ -238,6 +238,26 @@ describe('DetailSheet', () => {
     expect((screen.getByText('Salary as posted').nextElementSibling as HTMLElement).textContent).toBe(copy.notListed);
   });
 
+  it('Job description: no technologies and an empty description say Not listed, not a blank', async () => {
+    await open(detail(1, { parse: { ...parse, technologies: [], description: '' } }));
+    expect(screen.getByText('Technologies').nextElementSibling!.textContent).toBe(copy.notListed);
+    expect(screen.getByText('Salary as posted').parentElement!.nextElementSibling!.textContent).toBe(copy.notListed);
+  });
+
+  it('Job description: listed technologies and a written description show as they are', async () => {
+    await open(detail(1, { parse: { ...parse, technologies: ['React'], description: 'Build things.' } }));
+    expect(screen.getByText('Technologies').nextElementSibling!.textContent).toBe('React');
+    expect(screen.getByText('Build things.')).toBeTruthy();
+    expect(screen.queryByText(copy.notListed, { selector: 'p' })).toBeNull();
+  });
+
+  it('Job description: a stored parse with no technologies or description still renders', async () => {
+    const { technologies: _t, description: _d, ...bare } = parse as Record<string, unknown>;
+    await open(detail(1, { parse: bare as unknown as typeof parse }));
+    expect(screen.getByText('Technologies').nextElementSibling!.textContent).toBe(copy.notListed);
+    expect(screen.getByText('Salary as posted').parentElement!.nextElementSibling!.textContent).toBe(copy.notListed);
+  });
+
   it('Job description: a job not read yet leaves Salary as posted empty, not Not listed', async () => {
     await open(detail(1, { parse: null, salary: null, salaryShort: null }));
     expect(screen.getByText('Not read yet.')).toBeTruthy();
@@ -1089,5 +1109,59 @@ describe('DetailSheet', () => {
     await open(detail(1));
     expect(screen.queryByRole('button', { name: 'Not a duplicate' })).toBeNull();
     for (const name of ['Re-score', 'Re-run research', 'Re-read the post']) expect(screen.getByRole('button', { name })).toBeTruthy();
+  });
+
+  describe('a job added by hand', () => {
+    const hand = (o: Partial<JobDetail> = {}) => detail(1, { byHand: true, score: null, scoreDetail: null, url: '', status: 'ingested', ...o });
+    it('with no link: no Open original post, Re-read disabled, no Link row, Timeline starts "Added by hand"', async () => {
+      await open(hand());
+      expect(screen.queryByText('Open original post')).toBeNull(); // not a role query: React drops an empty href, so the link role would be absent anyway
+      expect((screen.getByRole('button', { name: 'Re-read the post' }) as HTMLButtonElement).disabled).toBe(true);
+      expect(screen.queryByText('Link', { selector: 'dt' })).toBeNull();
+      expect(screen.getByText(/Added by hand/)).toBeTruthy();
+      expect(screen.queryByText(/Link added/)).toBeNull();
+    });
+    it('pasted text with no link still shows its Source row', async () => {
+      await open(hand({ pasted: true }));
+      expect(screen.getByText('Source', { selector: 'dt' })).toBeTruthy();
+    });
+    it('with a link it keeps Open original post and Re-read', async () => {
+      await open(hand({ url: 'https://x.test/j' }));
+      expect(screen.getByRole('link', { name: 'Open original post' })).toBeTruthy();
+      expect((screen.getByRole('button', { name: 'Re-read the post' }) as HTMLButtonElement).disabled).toBe(false);
+      expect(screen.getByText(/Added by hand/)).toBeTruthy();
+    });
+    it('a job read from a link says "Link added"', async () => {
+      await open(detail(1));
+      expect(screen.getByText(/Link added/)).toBeTruthy();
+    });
+    it('unscored: one Score section says so and its Score it posts a score run', async () => {
+      await open(hand());
+      expect(screen.getAllByTestId('section-title').map((e) => e.textContent).filter((t) => t === 'Score' || t?.startsWith('Why'))).toEqual(['Score']);
+      expect(screen.getByText(/No score yet\./).textContent).toBe('No score yet. Score it to get one.');
+      expect(screen.getByRole('button', { name: 'Score it' }).className).toMatch(/(^|\s)underline(\s|$)/);
+      fireEvent.click(screen.getByRole('button', { name: 'Score it' }));
+      await waitFor(() => expect(calls).toEqual([{ method: 'POST', url: '/api/jobs/1/run', body: { kind: 'score' } }]));
+    });
+    it('with no profile only "Why no score yet" shows, with no Score it', async () => {
+      await open(hand({ noProfile: true }));
+      expect(screen.getAllByText(/Why no score yet/)).toHaveLength(1);
+      expect(screen.queryByRole('button', { name: 'Score it' })).toBeNull();
+    });
+    it('a hand job whose score ran empty shows one Score section, the existing one', async () => {
+      await open(hand({ unscored: true }));
+      expect(screen.getAllByTestId('section-title').map((e) => e.textContent).filter((t) => t === 'Score')).toHaveLength(1);
+      expect(screen.queryByRole('button', { name: 'Score it' })).toBeNull();
+    });
+    it('while a run is queued there is no Score it', async () => {
+      await open(hand({ progress: { step: 2, label: 'Researching' } }));
+      expect(screen.queryByRole('button', { name: 'Score it' })).toBeNull();
+    });
+    it('a failed read with no link offers no Retry the link', async () => {
+      server.use(http.post('*/api/jobs/:id/source', rec('POST')));
+      await open(hand({ status: 'initialized', error: { run: 'read', kind: 'needs_login', message: 'x' } }));
+      expect(screen.getByRole('button', { name: 'Read it' })).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Retry the link' })).toBeNull();
+    });
   });
 });

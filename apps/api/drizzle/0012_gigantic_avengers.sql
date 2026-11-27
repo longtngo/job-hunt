@@ -1,0 +1,1 @@
+ALTER TABLE `jobs` ADD `by_hand` integer DEFAULT false NOT NULL;

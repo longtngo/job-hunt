@@ -4,6 +4,7 @@ import { cn } from '@/lib/utils';
 import { MetaLine, NewChip } from '@/features/shared/MetaLine';
 import { DuplicateNote } from '@/features/shared/DuplicateNote';
 import { Progress } from '@/features/shared/Progress';
+import { HandLine, handLineShown } from '@/features/shared/HandLine';
 import { ScoreTile } from '@/features/shared/ScoreTile';
 
 // `draggable` only styles the cursor; Column's dnd-kit wrapper does the dragging.
@@ -23,7 +24,7 @@ export function JobCard({ job: j, onOpen, draggable, selected, noProfile }: JobC
       }}
       className={cn('grid grid-cols-[46px_1fr] overflow-hidden rounded-lg border bg-card hover:border-primary/45', draggable ? 'cursor-grab' : 'cursor-pointer', selected && 'border-primary ring-1 ring-primary')}
     >
-      <ScoreTile score={j.score} stale={j.stale} noProfile={!!noProfile && j.score == null} ingest={!!j.progress && !j.error && initial} error={!!j.error && initial} className="text-[19px]" />
+      <ScoreTile score={j.score} stale={j.stale} noProfile={!!noProfile && j.score == null} ingest={!!j.progress && !j.error && initial} error={!!j.error && initial} label={handLineShown(j) ? 'no score' : undefined} className="text-[19px]" />
       <div className="min-w-0 px-2.5 py-2">
         <div className="flex items-start gap-1.5">
           <div className="line-clamp-2 min-w-0 break-words font-semibold" title={companyLabel(j)}>{companyLabel(j)}</div>
@@ -31,6 +32,7 @@ export function JobCard({ job: j, onOpen, draggable, selected, noProfile }: JobC
         </div>
         <div className="line-clamp-2 text-[13px]">{j.title}</div>
         {!(working && initial) && <MetaLine job={j} />}
+        <HandLine job={j} noProfile={noProfile} />
         {working && <Progress job={j} onFix={onOpen} />}
         <DuplicateNote job={j} onOpen={onOpen} />
       </div>

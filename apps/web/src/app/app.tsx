@@ -1,11 +1,12 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { isSystemStatus, type JobSummary } from '@jh/shared';
 import { Tabs, TabsContent } from '@/components/ui/tabs';
 import { Toaster } from '@/components/ui/sonner';
-import { useJobs } from '@/api/hooks';
+import { useJobs, useProfile } from '@/api/hooks';
 import { AiPausedBanner, NoMatchBanner, NoProfileBanner } from '@/features/shell/Banners';
 import { EmptyScreen, ErrorScreen, LoadingScreen } from '@/features/shell/StateScreens';
 import { AddJobsDialog } from '@/features/add-jobs/AddJobsDialog';
+import { EMPTY_DRAFT } from '@/features/add-jobs/HandForm';
 import { SettingsPage } from '@/features/profile/SettingsPage';
 import { Board } from '@/features/board/Board';
 import { DetailSheet } from '@/features/detail/DetailSheet';
@@ -21,7 +22,27 @@ export function App() {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [filter, setFilter] = useState('');
   const [adding, setAdding] = useState(false);
+  const [draft, setDraft] = useState(EMPTY_DRAFT);
+  const [savedId, setSavedId] = useState<number | null>(null);
   const { data, isError, refetch } = useJobs();
+  const homeCity = useProfile().data?.homeCity ?? null;
+
+  // A job saved by hand sorts last, often below the fold, and the Inbox row renders a frame after the switch from the Board: look
+  // for it frame by frame, then bring it into view and focus it (focus only, so it stays new).
+  useEffect(() => {
+    if (savedId == null) return;
+    // ponytail: a frame cap, not a timer; the row needs a frame or two once the list holds it (it is refetched before the save
+    // reports), so 60 frames only runs out when a filter hides the row, and a row shown later must not take focus.
+    let frame = 0, left = 60;
+    const look = () => {
+      const row = document.querySelector<HTMLElement>(`[role="tabpanel"][data-state="active"] article[data-job-id="${savedId}"]`);
+      if (row) { row.scrollIntoView({ block: 'center' }); row.focus(); }
+      if (row || !--left) return setSavedId(null);
+      frame = requestAnimationFrame(look);
+    };
+    frame = requestAnimationFrame(look);
+    return () => cancelAnimationFrame(frame);
+  }, [savedId]);
 
   const live = (data?.jobs ?? []).filter((j) => !j.archived);
   const q = filter.trim().toLowerCase();
@@ -56,7 +77,10 @@ export function App() {
     <Tabs value={tab} onValueChange={(v) => setTab(v as Tab)} className="h-screen gap-0">
       <TopBar inboxCount={inboxCount} inboxNew={inboxNew} filter={filter} onFilter={setFilter} onProfile={toProfile} profileOpen={tab === 'profile'} onAdd={() => setAdding(true)} />
       {body}
-      {adding && <AddJobsDialog onClose={() => setAdding(false)} onOpen={(id) => { setSelectedId(id); setAdding(false); }} onAdded={() => { setAdding(false); setTab('inbox'); }} />}
+      {adding && (
+        <AddJobsDialog draft={draft} onDraft={setDraft} homeCity={homeCity} onClose={() => setAdding(false)} onOpen={(id) => { setSelectedId(id); setAdding(false); }}
+          onAdded={(id) => { setAdding(false); setTab('inbox'); if (id != null) { setDraft(EMPTY_DRAFT); setSavedId(id); } }} />
+      )}
       <DetailSheet id={selectedId} onClose={() => setSelectedId(null)} onOpen={setSelectedId} />
       <Toaster />
     </Tabs>

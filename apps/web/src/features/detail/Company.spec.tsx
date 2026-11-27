@@ -81,6 +81,14 @@ describe('Company section', () => {
     await waitFor(() => expect(posts()).toEqual([{ kind: 'research', intent: 'refresh' }]));
   });
 
+  it('a hand job with no link: the chain has no site chip', async () => {
+    await open(detail(12, {
+      company: 'Turing', via: ['Ladders'], url: '', byHand: true, ...posted([{ name: 'Ladders', kind: 'aggregator' }]),
+      companyResearch: company({ client: { name: 'Turing', how: 'search', sure: 'medium', why: 'Found.', evidence: [] }, research: research({ name: 'Turing', facts: ALL }) }),
+    }));
+    expect(within(within(section()).getByTestId('chain')).getAllByTestId('chip').map((c) => c.textContent)).toEqual(['Ladders (aggregator)', 'Turing']);
+  });
+
   it('found via a poster: "<client> · via <poster>", the chain box with how, "Likely." and http evidence only; no badges on research from another job', async () => {
     await open(detail(11, {
       company: 'Turing', via: ['Ladders', 'Dice'], url: 'https://www.linkedin.com/jobs/view/1',

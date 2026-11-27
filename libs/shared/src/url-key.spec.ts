@@ -115,3 +115,10 @@ describe('leadingUrl', () => {
     expect(performance.now() - t).toBeLessThan(50);
   });
 });
+
+describe('urlKey never collides with a hand key', () => {
+  it.each(['http://hand:1', 'http://x/#hand', 'https://www.linkedin.com/jobs/view/1', 'https://bücher.de/j', 'HTTP://A.COM/%23'])('%s', (u) => {
+    const k = urlKey(u);
+    if (!('invalid' in k)) expect(k.key.startsWith('#')).toBe(false);
+  });
+});

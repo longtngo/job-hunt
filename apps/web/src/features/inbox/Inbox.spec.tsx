@@ -682,4 +682,38 @@ describe('Up next', () => {
     expect(badge(2).className).toMatch(/text-mid/);
     expect(badge(3).className).toMatch(/text-lo/);
   });
+
+  describe('a job added by hand', () => {
+    const hand = (o: Partial<JobSummary> = {}) => job(1, { byHand: true, score: null, why: 'A reason', status: 'ingested', ...o });
+    it('shows badge, "No score yet." and Score it in place of the why line; Score it posts a score run and does not open the row', async () => {
+      const onOpen = vi.fn();
+      view([hand()], { onOpen });
+      expect(screen.getByText('Added by hand').parentElement?.textContent).toContain('No score yet.'); // one line on the row
+      expect(screen.getByText(/No score yet\./)).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Score it' }).className).toMatch(/(^|\s)underline(\s|$)/);
+      expect(screen.queryByText('A reason')).toBeNull();
+      expect(screen.getByTestId('score').textContent).toBe('-no score');
+      fireEvent.click(screen.getByRole('button', { name: 'Score it' }));
+      await waitFor(() => expect(calls).toEqual([{ method: 'POST', url: '/api/jobs/1/run', body: { kind: 'score' } }]));
+      expect(onOpen).not.toHaveBeenCalled();
+    });
+    it.each([
+      ['scored', { score: 7 }],
+      ['working', { progress: { step: 1, label: 'Reading' } }],
+      ['failed', { error: { run: 'score', kind: 'unknown', message: 'x' } }],
+    ] as const)('a %s hand job has no hand line', (_l, o) => {
+      view([hand(o as never)]);
+      expect(screen.queryByText('Added by hand')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Score it' })).toBeNull();
+    });
+    it('with no profile: "No score yet: set up your profile." and no Score it', () => {
+      view([hand()], { noProfile: true });
+      expect(screen.getByText('No score yet: set up your profile.')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Score it' })).toBeNull();
+    });
+    it('I11: an unscored hand job lists after the scored ones', () => {
+      view([hand({ id: 1 }), job(2, { status: 'ingested', score: 3 }), job(3, { status: 'ingested', score: 8 })]);
+      expect([...document.querySelectorAll('article')].map((a) => a.getAttribute('data-job-id'))).toEqual(['3', '2', '1']);
+    });
+  });
 });

@@ -13,6 +13,8 @@ export const jobs = sqliteTable('jobs', {
   createdAt: ts('created_at').notNull(),
   /** When the detail was first opened; null = new. No default, so every insert starts new. */
   viewedAt: ts('viewed_at'),
+  /** Entered by the user: saved with its typed fields as a done read, so nothing is read on save; Score it runs the rest. */
+  byHand: integer('by_hand', { mode: 'boolean' }).notNull().default(false),
   sourceText: text('source_text'),
   notes: text('notes'),
   /** The job this one looks like the same role as (set when its read finished); cleared by "Not a duplicate". */

@@ -8,6 +8,7 @@ import { companyLabel, jobInSentence } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { focusFallback } from '@/lib/return-focus';
 import { MetaLine, NewChip } from '@/features/shared/MetaLine';
+import { HandLine, handLineShown } from '@/features/shared/HandLine';
 import { OutcomeDialog } from '@/features/shared/OutcomeDialog';
 import { DuplicateNote } from '@/features/shared/DuplicateNote';
 import { Progress } from '@/features/shared/Progress';
@@ -139,7 +140,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, ref
       }}
       className={cn('mb-2 grid cursor-pointer grid-cols-[60px_minmax(0,1fr)_auto] overflow-hidden rounded-lg border bg-card hover:border-primary/45 max-[700px]:grid-cols-[52px_minmax(0,1fr)] max-sm:[&_button]:min-h-10', selectedId === j.id && 'border-primary ring-1 ring-primary')}
     >
-      <ScoreTile score={j.score} stale={j.stale} noProfile={!!noProfile && j.score == null} ingest={!!j.progress && !j.error && j.status === 'initialized'} error={!!j.error && j.status === 'initialized'} className="text-[21px]" />
+      <ScoreTile score={j.score} stale={j.stale} noProfile={!!noProfile && j.score == null} ingest={!!j.progress && !j.error && j.status === 'initialized'} error={!!j.error && j.status === 'initialized'} label={handLineShown(j) ? 'no score' : undefined} className="text-[21px]" />
       <div className="min-w-0 px-3.5 py-2.5">
         <div className="flex items-center gap-1.5">
           <div className="min-w-0 truncate font-semibold">{companyLabel(j)}</div>
@@ -150,7 +151,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, ref
           <>
             <MetaLine job={j} />
             {/* Two lines, and the whole of it on hover; the panel's Why section has it in full. */}
-            <div className="mt-1 line-clamp-2 wrap-anywhere text-[12.5px] text-muted-foreground" title={(j.score != null && j.why) || undefined}>{j.score != null ? j.why : j.unscored ? copy.notScored : noProfile ? 'No score yet: set up your profile.' : null}</div>
+            {handLineShown(j) ? <HandLine job={j} noProfile={noProfile} /> : <div className="mt-1 line-clamp-2 wrap-anywhere text-[12.5px] text-muted-foreground" title={(j.score != null && j.why) || undefined}>{j.score != null ? j.why : j.unscored ? copy.notScored : noProfile ? 'No score yet: set up your profile.' : null}</div>}
             {(j.progress || j.error) && <Progress job={j} onFix={onOpen} />}
           </>
         )}

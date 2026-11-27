@@ -11,7 +11,7 @@ export const columnLabel = (status: string) => (isSystemStatus(status) ? 'Inbox'
 // A browser clock behind the server's would give a negative count: read as Today.
 const since = (days: number) => (days === 0 ? 'Today' : days === 1 ? '1 day' : `${days} days`);
 
-const Badge = ({ className, ...p }: React.ComponentProps<'span'>) => (
+export const Badge = ({ className, ...p }: React.ComponentProps<'span'>) => (
   <span className={cn('inline-block rounded-full border border-transparent bg-muted px-[7px] py-px text-[11.5px] text-muted-foreground', className)} {...p} />
 );
 /** The mark for jobs whose detail has not been opened yet: "New" on a card, "<k> new" on the Inbox tab. */

@@ -1208,3 +1208,23 @@ describe('company research (client, record, refresh)', () => {
     expect(prompts.round[0]).toContain('at Trase Systems');
   });
 });
+
+describe('round on a no-link job (I8)', () => {
+  it('names the typed company and never reads a link', async () => {
+    const { reader, urls } = spyReader();
+    const { models, prompts } = scripted();
+    const j = addJob('');
+    addRun(j.id, 'read', { state: 'done', outputJson: JSON.stringify({ ...PARSE, companyName: 'Linear' }) });
+    const r = addRound(j.id, [{ name: 'Ann' }]);
+    await handlers({ handle, now: Date.now, reader, models }).round(addRun(j.id, 'round', { roundId: r.id }), { signal: live() });
+    expect(prompts.round[0]).toContain('Linear');
+    expect(urls).toEqual([]);
+  });
+  it('with no read and no link, still no throw', async () => {
+    const { models, prompts } = scripted();
+    const j = addJob('');
+    const r = addRound(j.id, []);
+    await handlers({ handle, now: Date.now, reader: spyReader().reader, models }).round(addRun(j.id, 'round', { roundId: r.id }), { signal: live() });
+    expect(prompts.round).toHaveLength(1);
+  });
+});

@@ -214,3 +214,43 @@ describe('routes', () => {
     expect((await call('GET', `/jobs/${id}`)).body).toMatchObject({ status: 'done', outcome: 'Abandoned' });
   });
 });
+
+describe('POST /jobs/manual', () => {
+  const ok = { company: 'Linear', title: 'Engineer' };
+  it('saves and returns 201 with the id, flagged byHand', async () => {
+    const r = await call('POST', '/jobs/manual', { ...ok, company: ' Linear ' });
+    expect(r.status).toBe(201);
+    expect(r.body).toEqual({ created: { id: expect.any(Number) } });
+    expect(f.calls).toEqual([]);
+    const j = (await call('GET', '/jobs')).body.jobs[0];
+    expect(j).toMatchObject({ company: 'Linear', byHand: true });
+  });
+  it('a duplicate is 201 with the other job', async () => {
+    await call('POST', '/jobs/manual', ok);
+    const r = await call('POST', '/jobs/manual', ok);
+    expect(r).toMatchObject({ status: 201, body: { duplicate: { company: 'Linear' }, sameLink: false } });
+  });
+  it.each([
+    ['an unknown key', { ...ok, extra: 1 }],
+    ['a whitespace-only company', { ...ok, company: '  \n ' }],
+    ['a 201-char company', { ...ok, company: 'x'.repeat(201) }],
+    ['a 201-char title', { ...ok, title: 'x'.repeat(201) }],
+    ['a missing title', { company: 'Linear' }],
+    ['a whitespace-only title', { ...ok, title: '  ' }],
+    ['a 50,001-char description', { ...ok, description: 'x'.repeat(50_001) }],
+    ['a 50,001-char notes', { ...ok, notes: 'x'.repeat(50_001) }],
+    ['a bad workMode', { ...ok, workMode: 'Moon' }],
+  ])('rejects %s with 400', async (_n, body) => {
+    expect((await call('POST', '/jobs/manual', body)).status).toBe(400);
+    expect((await call('GET', '/jobs')).body.jobs).toEqual([]);
+  });
+  it('accepts 50,000-char notes', async () => {
+    expect((await call('POST', '/jobs/manual', { ...ok, notes: 'x'.repeat(50_000) })).status).toBe(201);
+  });
+  it('accepts a 200-char company and title', async () => {
+    expect((await call('POST', '/jobs/manual', { company: 'x'.repeat(200), title: 'y'.repeat(200) })).status).toBe(201);
+  });
+  it('a bad link is 400 Not a job link', async () => {
+    expect(await call('POST', '/jobs/manual', { ...ok, url: 'nope' })).toMatchObject({ status: 400, body: { message: 'Not a job link' } });
+  });
+});

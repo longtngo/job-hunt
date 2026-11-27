@@ -85,6 +85,13 @@
       "when": 1795759658195,
       "tag": "0011_kind_kingpin",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1795769335309,
+      "tag": "0012_gigantic_avengers",
+      "breakpoints": true
     }
   ]
 }
