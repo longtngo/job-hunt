@@ -25,7 +25,7 @@ const tables = (s: Database.Database) =>
 describe('openDb', () => {
   it('fresh home: creates dirs, tables, profile row, pragmas; no backup', async () => {
     const h = await openDb(home);
-    expect(tables(h.sqlite)).toEqual(['jobs', 'profile', 'rounds', 'runs', 'status_events']);
+    expect(tables(h.sqlite)).toEqual(['jobs', 'profile', 'rating_events', 'rounds', 'runs', 'status_events']);
     expect(existsSync(join(home, 'ai-cwd'))).toBe(true);
     expect(backups()).toEqual([]);
     expect(h.sqlite.prepare('select id, version, prefs_json p from profile').all()).toEqual([
@@ -45,6 +45,7 @@ describe('openDb', () => {
     const idx = (t: string) => (h.sqlite.prepare(`select name from pragma_index_list('${t}')`).all() as { name: string }[]).map((r) => r.name);
     expect(idx('runs')).toContain('runs_job_id_idx');
     expect(idx('rounds')).toContain('rounds_job_id_idx');
+    expect(idx('rating_events')).toContain('rating_events_job_id_idx');
     h.close();
   });
 

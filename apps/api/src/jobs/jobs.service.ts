@@ -1,8 +1,8 @@
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, type OnModuleInit } from '@nestjs/common';
 import {
-  addDays, roleKey, autoDismissAfterRefreshNote, bareName, leadingUrl, autoDismissNote, companyKey, isOldResearch, DAY, localDay, rejectName, researchExpiresAt, belowLine, copy, shortSalary, errorMessage, isSystemStatus, urlKey,
+  addDays, roleKey, autoDismissAfterRefreshNote, bareName, leadingUrl, autoDismissNote, companyKey, isOldResearch, DAY, localDay, rejectName, researchExpiresAt, belowLine, copy, shortSalary, errorMessage, isSystemStatus, urlKey, effectiveScore, hasRatings,
   type Client, type CompanyView, type CreateJobsResult, type CreateManualResult, type ManualJobInput, type ErrorKind, type JobDetail, type JobRef, type JobSummary, type JobsData, type Outcome, type ParseOutput,
-  type PipelineKind, type ResearchOutput, type RunKind, type RunRow as RunDto, type ScoreOutput, type ScreenOutput, type Status,
+  type PipelineKind, type ResearchOutput, type RunKind, type RunRow as RunDto, type ScoreOutput, type ScreenOutput, type Status, type ScoreKey, type YourScores, type YourScoresPatch,
 } from '@jh/shared';
 import type { z } from 'zod';
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { extractText } from 'unpdf';
 import type { DbHandle } from '../db/db';
-import { jobs, profile, rounds, runs, statusEvents } from '../db/schema';
+import { jobs, profile, ratingEvents, rounds, runs, statusEvents } from '../db/schema';
 import { DB } from '../db/tokens';
 import { toRound } from '../rounds/to-round';
 import { profileIsEmpty } from '../profile/empty';
@@ -207,24 +207,43 @@ export class JobsService implements OnModuleInit {
   onModuleInit(): void {
     this.enqueuer.onScoreDone((jobId, score) => {
       this.markIngested(jobId);
-      this.autoDismiss(jobId, score);
+      if (score === null) return; // an output-less run has no score of its own; never act on an older one
+      const st = this.scoreState(jobId);
+      this.recordRescore(jobId, st);
+      this.autoDismiss(jobId, st);
     });
   }
 
-  /** Dismisses an Inbox job whose fresh score lands under the user's line; `belowLine` keeps every other case. */
-  private autoDismiss(jobId: number, score: number | null): void {
-    if (score === null) return; // an output-less run has no score of its own; never act on an older one
+  /** What a job's effective score is made from: its pipeline runs, the newest score run with real output, and the user's ratings. */
+  private scoreState(jobId: number, pipeline = this.pipelineRuns(jobId)) {
+    const scoreRun = newestRealScore(pipeline);
+    const ai = out<ScoreOutput>(scoreRun);
+    const mine = this.ratings(jobId);
+    return { pipeline, scoreRun, ai, mine, eff: effectiveScore(ai, mine) };
+  }
+
+  /** Dismisses an Inbox job whose fresh score, with the user's ratings applied, lands under the line; `belowLine` keeps every other case. */
+  private autoDismiss(jobId: number, { pipeline: rs, eff }: ReturnType<JobsService['scoreState']>): void {
     const p = this.profileRow();
     const j = this.job(jobId);
+    const after = eff.score;
     // progress: undefined: a later read or research supersedes a running score (SUPERSEDES), so a score that completes is the newest step.
-    const job = { status: j.status as Status, archived: j.archivedAt !== null, progress: undefined, score };
-    if (!belowLine(job, { enabled: p.autoDismissOn, below: p.autoDismissBelow })) return;
+    const job = { status: j.status as Status, archived: j.archivedAt !== null, progress: undefined, score: after };
+    if (after === null || !belowLine(job, { enabled: p.autoDismissOn, below: p.autoDismissBelow })) return;
     // The first score after a refresh (the research since the read is one) says so, and the Inbox lists it (I17). The hook runs after
     // this score run is done, so it is the only done score after the refresh; a later rescore (a profile edit) gets the plain note.
-    const rs = this.pipelineRuns(jobId);
     const r = sinceRead(rs, 'research');
     const refresh = r?.intent === 'refresh' && rs.filter((x) => x.kind === 'score' && x.state === 'done' && x.id > r.id).length <= 1;
-    this.dismiss(jobId, score, p.autoDismissBelow, refresh);
+    this.dismiss(jobId, after, p.autoDismissBelow, refresh);
+  }
+
+  /** A new AI score on a rated job: records the score it now makes, with the runs in force (the hook gets no run id). */
+  private recordRescore(jobId: number, { pipeline, scoreRun, ai, mine, eff }: ReturnType<JobsService['scoreState']>): void {
+    if (!hasRatings(mine)) return;
+    this.db.insert(ratingEvents).values({
+      jobId, kind: 'rescore', by: 'system', aiScore: ai?.score ?? null, score: eff.score,
+      scoreRunId: scoreRun?.id ?? null, readRunId: newestDone(pipeline, 'read')?.id ?? null, at: new Date(this.now()),
+    }).run();
   }
 
   private dismiss(jobId: number, score: number, below: number, refresh = false): void {
@@ -245,6 +264,43 @@ export class JobsService implements OnModuleInit {
       for (const j of hits) this.dismiss(j.id, j.score!, below); // belowLine passed only scored jobs
       return { moved: hits.length };
     });
+  }
+
+  /** Writes one 'score' row per key whose value changes, each with the AI snapshot and the score after the whole patch. A rating never
+   * moves the job. Returns the effective score after the patch. */
+  setScores(jobId: number, patch: YourScoresPatch): { score: number | null } {
+    this.job(jobId);
+    return this.db.transaction(() => {
+      const { pipeline, scoreRun, ai, mine } = this.scoreState(jobId);
+      const changed = (Object.entries(patch) as [ScoreKey, number | null | undefined][])
+        .filter(([k, v]) => v !== undefined && v !== (mine[k] ?? null)) as [ScoreKey, number | null][];
+      for (const [k, v] of changed) {
+        if (v === null) delete mine[k];
+        else mine[k] = v;
+      }
+      const { score } = effectiveScore(ai, mine);
+      const at = new Date(this.now());
+      const readRunId = newestDone(pipeline, 'read')?.id ?? null;
+      if (changed.length)
+        this.db.insert(ratingEvents).values(changed.map(([k, v]) => ({
+          jobId, kind: 'score', by: 'user', criterion: k, value: v,
+          aiValue: (k === 'overall' ? ai?.score : ai?.breakdown?.[k]) ?? null, aiScore: ai?.score ?? null,
+          score, scoreRunId: scoreRun?.id ?? null, readRunId, at,
+        }))).run();
+      return { score };
+    });
+  }
+
+  /** The user's current ratings: per criterion the newest 'score' row's value, a null value clearing it; 'rescore' rows never count. */
+  private ratings(jobId: number): YourScores {
+    const mine: YourScores = {};
+    const rows = this.db.select().from(ratingEvents).where(and(eq(ratingEvents.jobId, jobId), eq(ratingEvents.kind, 'score'))).orderBy(asc(ratingEvents.id)).all();
+    for (const r of rows) {
+      const k = r.criterion as ScoreKey; // only setScores writes 'score' rows, with a validated key
+      if (r.value === null) delete mine[k];
+      else mine[k] = r.value;
+    }
+    return mine;
   }
 
   /** A job already viewed keeps its first time. */
@@ -582,7 +638,7 @@ export class JobsService implements OnModuleInit {
     const j = this.job(id);
     const p = this.profileRow();
     const noProfile = profileIsEmpty(p);
-    const { summary, pipeline, parse, score, scoreRun } = this.view(j, p.version, noProfile, p.homeCity);
+    const { summary, pipeline, parse, score, scoreRun, mine } = this.view(j, p.version, noProfile, p.homeCity);
     const roundRows = this.db.select().from(rounds).where(eq(rounds.jobId, id)).orderBy(asc(rounds.n)).all();
     const events = this.db.select().from(statusEvents).where(eq(statusEvents.jobId, id)).orderBy(asc(statusEvents.id)).all();
     return {
@@ -590,6 +646,7 @@ export class JobsService implements OnModuleInit {
       parse,
       companyResearch: this.companySection(j, pipeline, summary.company),
       scoreDetail: score,
+      yourScores: mine,
       rounds: roundRows.map(toRound),
       timeline: events.map((e) => ({
         fromStatus: e.fromStatus as Status | null, toStatus: e.toStatus as Status, outcome: e.outcome as Outcome | null,
@@ -645,8 +702,8 @@ export class JobsService implements OnModuleInit {
     const runList = this.db.select().from(runs).where(eq(runs.jobId, j.id)).orderBy(asc(runs.id)).all();
     const pipeline = runList.filter((r) => isPipelineKind(r.kind));
     const parse = barePosters(out<ParseOutput>(newestDone(pipeline, 'read')));
-    const scoreRun = newestRealScore(pipeline);
-    const score = out<ScoreOutput>(scoreRun);
+    // ponytail: one ratings query per job, like the runs query above; fine for one user's board. Upgrade path: load all jobs' rows in list().
+    const { scoreRun, ai: score, mine, eff } = this.scoreState(j.id, pipeline);
     const active = pipeline.filter((r) => r.state === 'queued' || r.state === 'running').at(-1);
     const skip = researchSkip(pipeline);
     const covered = refreshCovered(pipeline);
@@ -666,7 +723,7 @@ export class JobsService implements OnModuleInit {
       id: j.id, url: j.url, status: j.status as Status, outcome: j.outcome as Outcome | null,
       company: company?.name ?? null, companySource: company?.source ?? null, via: parse ? viaOf(parse, pipeline) : [], title: parse?.positionTitle ?? null, workMode: parse?.workMode ?? null,
       location: parse ? (parse.location ?? copy.notListed) : null, salary, salaryShort: shortSalary(salary, homeCity),
-      techs: parse?.technologies ?? [], score: score?.score ?? null,
+      techs: parse?.technologies ?? [], score: eff.score, ratedByYou: eff.rated, scoreYours: eff.yours,
       // Stale only for a real score under a non-empty profile; no recorded version: not stale (same rules as ProfileService's counts).
       stale: !noProfile && scoreRun?.profileVersion != null && scoreRun.profileVersion < profileVersion,
       unscored: !noProfile && !scoreRun && !!newestDone(pipeline, 'score'),
@@ -694,6 +751,6 @@ export class JobsService implements OnModuleInit {
       const missing = kind === 'blocked' ? PREREQ[failed.kind as RunKind].find((k) => !newestDone(pipeline, k)) : undefined;
       summary.error = { run: (missing ?? failed.kind) as PipelineKind, kind, message: runMessage(failed) };
     }
-    return { summary, pipeline, parse, score, scoreRun, skip };
+    return { summary, pipeline, parse, score, scoreRun, skip, mine };
   }
 }

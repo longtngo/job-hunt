@@ -16,6 +16,28 @@ describe('quick check copy', () => {
   });
 });
 
+// The panel tests find these through copy.yours.*, so a drift from the words ui-spec section 4 gives stays green there.
+describe('your scores copy, word for word from the agreed UI', () => {
+  it('pins each string', () => {
+    expect(copy.yours.back).toBe("Back to the AI's scores");
+    expect(copy.yours.backToast).toBe("Back to the AI's scores.");
+    expect(copy.yours.undo).toBe('Undo');
+    expect(copy.yours.setOverall).toBe('Set your overall');
+    expect(copy.yours.captionOverall).toBe('You set the overall yourself; it wins over the criteria.');
+    expect(copy.yours.saving('Pay')).toBe('Saving your Pay score…');
+    expect(copy.yours.error(8, 'Culture')).toBe("Couldn't save your 8 for Culture: the server did not answer. The AI's score shows until it saves.");
+    expect(copy.yours.notSaved).toBe('Not saved');
+    expect(copy.yours.retry(8)).toBe('Retry 8');
+    expect(copy.yours.badge).toBe('yours');
+    expect(copy.yours.ratedOf5(2)).toBe('2 of 5 rated by you');
+    // From the agreed prototype (v2.html), word for word.
+    expect(copy.yours.hint).toBe('Click a score to set your own, a whole number 0-10.');
+    expect(copy.yours.changeOverall).toBe('Change your overall');
+    expect(copy.yours.clearOverall).toBe('Clear your overall');
+    expect(copy.yours.scoreIt).toBe('Score it with AI');
+  });
+});
+
 describe('copy.errorMessage', () => {
   it.each(ErrorKind.options)('%s has a clean message, with and without ctx', (kind) => {
     for (const ctx of [undefined, { host: 'h.com', chars: 5, status: 404, prerequisite: 'read', message: 'm' }]) {

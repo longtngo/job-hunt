@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { openDb, type DbHandle } from '../db/db';
 import { DbModule } from '../db/db.module';
-import { jobs, profile, rounds, runs, statusEvents } from '../db/schema';
+import { jobs, profile, ratingEvents, rounds, runs, statusEvents } from '../db/schema';
 import { DB } from '../db/tokens';
 import { JobsModule } from '../jobs/jobs.module';
 import { companyRecord, JobsService, type RunRow } from '../jobs/jobs.service';
@@ -1823,6 +1823,22 @@ describe('same role on two sites', () => {
     expect(kinds(B)).toEqual(FULL);
     expect(statusOf(B)).toBe('done');
     expect(s.svc.detail(B).duplicateOf).toBeNull();
+  });
+});
+
+describe('a score run completing on a rated job', () => {
+  it('writes one rescore row naming that run (I4)', async () => {
+    const s = system(fakes());
+    const [A] = mkJobs(s.svc, 1);
+    s.start();
+    await flush();
+    s.svc.setScores(A, { pay: 2 });
+    s.svc.run(A, 'score');
+    await flush();
+    const score = runsOf(A, 'score').at(-1)!;
+    expect(score.state).toBe('done');
+    expect(db().select().from(ratingEvents).where(eq(ratingEvents.kind, 'rescore')).all())
+      .toEqual([expect.objectContaining({ jobId: A, scoreRunId: score.id, aiScore: 7, score: 6 })]);
   });
 });
 

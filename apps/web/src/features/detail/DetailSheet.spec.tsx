@@ -331,6 +331,22 @@ describe('DetailSheet', () => {
     await waitFor(() => expect(calls).toEqual([{ method: 'POST', url: '/api/jobs/1/run', body: { kind: 'score' } }]));
   });
 
+  it('the Why heading shows the score the job shows, with a "yours" badge beside it only when the score is all yours', async () => {
+    await open(detail(1, { score: 5.2, ratedByYou: 2, scoreDetail: { score: 5, rationale: 'Ok.', strengths: [], gaps: [], dealbreakersHit: [] } }));
+    const title = screen.getAllByTestId('section-title')[0];
+    expect(title.textContent).toBe('Why 5.2');
+    expect(within(title.parentElement as HTMLElement).queryByText('yours')).toBeNull();
+    expect(screen.getAllByTestId('score')[0].textContent).toBe('5.2fit');
+    cleanup();
+    await open(detail(1, { score: 4.8, ratedByYou: 5, scoreYours: true }));
+    const yours = screen.getAllByTestId('section-title')[0];
+    expect(yours.textContent).toBe('Why 4.8');
+    expect(within(yours.parentElement as HTMLElement).getByText('yours')).toBeTruthy();
+    expect(screen.getAllByTestId('score')[0].textContent).toBe('4.8yours');
+    expect(screen.getByRole('button', { name: /^Why 4\.8 yours/ })).toBeTruthy();
+    expect(screen.getByText('strengths and gaps')).toBeTruthy();
+  });
+
   it('a never-scored job: the Score section says so, no banner, no "Why no score yet"; the toolbar Re-score posts a score run', async () => {
     await open(detail(1, { score: null, scoreDetail: null, unscored: true }));
     expect(screen.getByText('Score', { selector: '[data-testid="section-title"]' })).toBeTruthy();
@@ -394,10 +410,11 @@ describe('DetailSheet', () => {
     expect([0, 1, 2, 3, 4].map((i) => fill(i).className.match(/bg-(hi|mid|lo)\b/)?.[1])).toEqual(['hi', 'hi', 'hi', 'lo', 'mid']);
   });
 
-  it('Why has no breakdown for a run scored before it existed', async () => {
+  it('Why on a run scored before the breakdown existed: five rows to rate', async () => {
     await open(detail(1));
     expect(screen.getByText('Strong match.')).toBeTruthy();
-    expect(screen.queryByRole('list', { name: 'Fit breakdown' })).toBeNull();
+    const rows = within(screen.getByRole('list', { name: 'Fit breakdown' })).getAllByRole('listitem');
+    expect(rows.map((r) => r.textContent)).toEqual(['Skillsrate', 'Levelrate', 'Locationrate', 'Payrate', 'Culturerate']);
   });
 
   it('Why says which profile version the score used', async () => {
@@ -1138,24 +1155,29 @@ describe('DetailSheet', () => {
     it('unscored: one Score section says so and its Score it posts a score run', async () => {
       await open(hand());
       expect(screen.getAllByTestId('section-title').map((e) => e.textContent).filter((t) => t === 'Score' || t?.startsWith('Why'))).toEqual(['Score']);
-      expect(screen.getByText(/No score yet\./).textContent).toBe('No score yet. Score it to get one.');
-      expect(screen.getByRole('button', { name: 'Score it' }).className).toMatch(/(^|\s)underline(\s|$)/);
-      fireEvent.click(screen.getByRole('button', { name: 'Score it' }));
+      expect(screen.getByText(/^No AI score yet/).textContent).toBe(`${copy.yours.handNoAi} ${copy.yours.scoreIt}`);
+      expect(screen.getByRole('button', { name: copy.yours.scoreIt }).className).toMatch(/(^|\s)underline(\s|$)/);
+      expect(screen.getByText('not scored yet')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: copy.yours.scoreIt }));
       await waitFor(() => expect(calls).toEqual([{ method: 'POST', url: '/api/jobs/1/run', body: { kind: 'score' } }]));
     });
     it('with no profile only "Why no score yet" shows, with no Score it', async () => {
       await open(hand({ noProfile: true }));
       expect(screen.getAllByText(/Why no score yet/)).toHaveLength(1);
-      expect(screen.queryByRole('button', { name: 'Score it' })).toBeNull();
+      expect(screen.queryByRole('button', { name: copy.yours.scoreIt })).toBeNull();
     });
     it('a hand job whose score ran empty shows one Score section, the existing one', async () => {
       await open(hand({ unscored: true }));
       expect(screen.getAllByTestId('section-title').map((e) => e.textContent).filter((t) => t === 'Score')).toHaveLength(1);
-      expect(screen.queryByRole('button', { name: 'Score it' })).toBeNull();
+      expect(screen.queryByRole('button', { name: copy.yours.scoreIt })).toBeNull();
     });
     it('while a run is queued there is no Score it', async () => {
       await open(hand({ progress: { step: 2, label: 'Researching' } }));
-      expect(screen.queryByRole('button', { name: 'Score it' })).toBeNull();
+      expect(screen.queryByRole('button', { name: copy.yours.scoreIt })).toBeNull();
+    });
+    it('a hand job you rated keeps its Why section, headed by your score, while a run is queued', async () => {
+      await open(hand({ score: 6, ratedByYou: 2, progress: { step: 4, label: 'x' } }));
+      expect(screen.getAllByTestId('section-title').map((e) => e.textContent).filter((t) => t === 'Score' || t?.startsWith('Why'))).toEqual(['Why 6.0']);
     });
     it('a failed read with no link offers no Retry the link', async () => {
       server.use(http.post('*/api/jobs/:id/source', rec('POST')));

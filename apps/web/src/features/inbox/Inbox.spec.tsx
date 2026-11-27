@@ -181,6 +181,20 @@ describe('Inbox', () => {
     expect(within(b).getByTestId('score').getAttribute('title')).toBe('No profile yet');
   });
 
+  it('the row text keys on why: a score you made with no AI why and no profile still says "set up your profile"; with a profile it says nothing', () => {
+    const r = view([job(1, { score: 6, why: null, ratedByYou: 3 })], { noProfile: true });
+    const a = screen.getByRole('article');
+    expect(within(a).getByText('No score yet: set up your profile.')).toBeTruthy();
+    expect(within(a).getByText('3 of 5 rated by you')).toBeTruthy();
+    expect(within(a).getByTestId('score').textContent).toBe('6.0fit');
+    r.unmount();
+    view([job(1, { score: 6, why: null, ratedByYou: 5, scoreYours: true }), job(2, { score: 5, why: 'Close match.' })]);
+    const [b, c] = screen.getAllByRole('article');
+    expect(within(b).getByTestId('score').textContent).toBe('6.0yours');
+    expect(within(b).queryByText(/rated by you|set up your profile|Not scored yet/)).toBeNull();
+    expect(within(c).getByText('Close match.').getAttribute('title')).toBe('Close match.');
+  });
+
   it('no score, a profile exists, not unscored (score run failed or not finished): no set-up text and no "No profile yet" tooltip', () => {
     view([job(1, { score: null })]);
     const a = screen.getByRole('article');

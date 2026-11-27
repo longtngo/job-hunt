@@ -20,6 +20,8 @@ const research = (o: Partial<NonNullable<CompanyView['research']>> = {}): NonNul
   ({ name: 'Datadog', researchedAt: at(11, 19), keptUntil: at(12, 19), stale: false, forJob: null, own: true, old: false, facts: [fact('size', 'About 6,500 employees.')], ...o });
 /** A parse whose posters are `postedBy` (the Company section's chain reads them from the parse). */
 const posted = (postedBy: NonNullable<JobDetail['parse']>['postedBy']) => ({ parse: { ...parse, postedBy } });
+/** The captured legacy detail predates your scores; today's API sends the map on every detail. */
+const legacy = (): JobDetail => ({ ...(JSON.parse(legacyDetail) as JobDetail), yourScores: {} });
 /** A research run's progress as the server sends it: finding the client behind a poster, or researching a named (or unnamed) company. */
 const finding = (poster: string) => ({ step: 3 as const, label: copy.researching.finding(poster), phase: 'finding' as const });
 const researching = (name?: string) => ({ step: 3 as const, label: name ? copy.researching.client(name) : copy.researching.company, phase: 'researching' as const });
@@ -159,7 +161,7 @@ describe('Company section', () => {
   // F4: the real detail of a Ladders job whose re-read the quick check skipped: its research (client Acme, named in the old post) predates
   // the read, so the new post's poster is not paired with that client. gh/job1-detail.json, from the review's live probe.
   it('research from before a re-read the quick check skipped shows without the chain box or "Named in the post"', async () => {
-    const d = JSON.parse(job1Detail) as JobDetail;
+    const d: JobDetail = { ...(JSON.parse(job1Detail) as JobDetail), yourScores: {} }; // captured before your scores
     await open({ ...d, companyResearch: { ...d.companyResearch!, sinceRead: false } }); // the field this fix adds, as the server now sends it
     const s = within(section());
     expect(s.getByText(/^Researched .* for this job/)).toBeTruthy();
@@ -169,7 +171,7 @@ describe('Company section', () => {
 
   // gap-hunt F3: a pre-branch parse has no postedBy; a client the search found still shows how it was found. gh/legacy-detail.json.
   it('a search-found client on a legacy parse (no postedBy) shows its why, "Very likely." and evidence, with no arrows', async () => {
-    const d = JSON.parse(legacyDetail) as JobDetail;
+    const d = legacy();
     const client = { ...d.companyResearch!.client!, evidence: ['https://theladders.com/job/1'] }; // the fake search gives none; one link shows it
     await open({ ...d, companyResearch: { ...d.companyResearch!, client, sinceRead: true } });
     const s = within(section());
@@ -184,7 +186,7 @@ describe('Company section', () => {
 
   // App walk I1: the server names a legacy parse's poster from the client search (via), so it reads as a new parse does.
   it('a legacy parse whose search named the poster: "<client> · via Ladders" and the chain site → Ladders → client', async () => {
-    const d = JSON.parse(legacyDetail) as JobDetail;
+    const d = legacy();
     await open({
       ...d, company: 'Trase Systems', companySource: 'client', via: ['Ladders'], url: 'https://www.linkedin.com/jobs/view/1',
       companyResearch: { ...d.companyResearch!, client: { name: 'Trase Systems', how: 'search', sure: 'high', poster: 'Ladders' }, sinceRead: true },
@@ -195,7 +197,7 @@ describe('Company section', () => {
   });
 
   it('control: a client named in a legacy post shows no chain box', async () => {
-    const d = JSON.parse(legacyDetail) as JobDetail;
+    const d = legacy();
     await open({ ...d, companyResearch: { ...d.companyResearch!, client: { name: 'Turing', how: 'post' }, sinceRead: true } });
     expect(within(section()).queryByTestId('chain')).toBeNull();
   });

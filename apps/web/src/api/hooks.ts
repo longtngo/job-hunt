@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { localDay, type AutoDismiss, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobsData, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, type Status, type ViewFrame } from '@jh/shared';
+import { localDay, type AutoDismiss, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobsData, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type Status, type YourScores, type YourScoresPatch, type ViewFrame } from '@jh/shared';
 import { api } from './client';
 
 export const hasPending = (d?: JobsData) => !!d && (!!d.aiPaused || d.jobs.some((j) => j.progress));
@@ -76,6 +76,20 @@ export const useResearchRound = () => useApi((roundId: number) => api('POST', `r
 export const usePutProfile = () => useApi((b: { preferences?: Preferences; homeCity?: string | null; resumeText?: string; linkedinText?: string | null; autoDismiss?: AutoDismiss }) => api('PUT', 'profile', b), ['profile', 'integrations'], { silent: true }, { id: 'profile-put' }); // Preferences, Home city and Auto-dismiss show the error inline (a toast if the card is gone); every profile PUT runs one at a time, so a later choice is never overtaken
 export const useUploadResume = () => useApi((file: File) => { const f = new FormData(); f.append('file', file); return api('POST', 'profile/resume', f); }, ['profile'], { silent: true }); // ProfilePage shows the error inline
 export const useUploadLinkedin = () => useApi((file: File) => { const f = new FormData(); f.append('file', file); return api('POST', 'profile/linkedin', f); }, ['profile', 'integrations'], { silent: true }); // the LinkedIn row shows the error inline
+// One scope per job, so a Set then a reset of one score never land out of order (I9). Each row holds its own instance (6a F1).
+export const useSetScores = (jobId: number, meta?: { silent: true }) =>
+  useApi((b: YourScoresPatch) => api('PUT', `jobs/${jobId}/scores`, b), [], meta, { id: `scores-${jobId}` });
+/** Back to the AI's scores: one PUT clearing all six, in the job's scope. It resolves to the ratings it cleared, for Undo, read when the
+ * request runs (so a Set queued ahead of it is in them); with none it sends nothing and resolves to null (a double press). */
+export function useBackToAi(jobId: number) {
+  const qc = useQueryClient();
+  return useApi(async (): Promise<YourScores | null> => {
+    const was = qc.getQueryData<JobDetail>(['job', jobId])?.yourScores ?? {};
+    if (!hasRatings(was)) return null;
+    await api('PUT', `jobs/${jobId}/scores`, Object.fromEntries(SCORE_KEYS.map((k) => [k, null])));
+    return was;
+  }, [], { silent: true }, { id: `scores-${jobId}` });
+}
 export const useResumeAi = () => useApi(() => api('POST', 'ai/resume'));
 export const useRescoreStale = () => useApi(() => api('POST', 'jobs/rescore-stale'), ['profile']);
 export const useAutoDismissNow = () => useApi((below: number) => api<{ moved: number }>('POST', 'jobs/auto-dismiss', { below }), ['profile'], { silent: true }); // the Auto-dismiss card shows the error inline

@@ -9,7 +9,7 @@ import App from './app';
 const job = (id: number, o: Partial<JobSummary> = {}): JobSummary => ({
   id, url: `https://x.test/${id}`, status: 'ingested', outcome: null, company: `Co${id}`, companySource: 'post', via: [], title: 'Engineer',
   workMode: 'Remote', location: null, salary: null, salaryShort: null, techs: ['Go'], score: 7, stale: false, unscored: false, dealbreakerHit: false,
-  statusChangedAt: '2026-11-01', roundCount: 0, why: null, archived: false, isNew: false, byHand: false, researchSkipped: null, duplicateOf: null, followUpOn: null, followUpReason: null, ...o,
+  statusChangedAt: '2026-11-01', roundCount: 0, why: null, archived: false, isNew: false, byHand: false, ratedByYou: 0, scoreYours: false, researchSkipped: null, duplicateOf: null, followUpOn: null, followUpReason: null, ...o,
 });
 const serve = (body: object) => server.use(http.get('*/api/jobs', () => HttpResponse.json(body)));
 const profileButton = () => screen.getByRole('button', { name: 'Profile & settings' });
@@ -253,7 +253,7 @@ describe('App shell', () => {
 
   it('clicking an Inbox row opens the detail sheet; Close dismisses it', async () => {
     serve({ jobs: [job(1)] });
-    server.use(http.get('*/api/jobs/1', () => HttpResponse.json({ ...job(1), notes: '', parse: null, companyResearch: null, scoreDetail: null, rounds: [], timeline: [], noProfile: false })));
+    server.use(http.get('*/api/jobs/1', () => HttpResponse.json({ ...job(1), notes: '', parse: null, companyResearch: null, scoreDetail: null, yourScores: {}, rounds: [], timeline: [], noProfile: false })));
     renderApp();
     fireEvent.click(await screen.findByRole('article'));
     expect(await screen.findByRole('dialog')).toBeTruthy();
@@ -300,7 +300,7 @@ describe('App shell', () => {
     serve({ jobs });
     server.use(http.get('*/api/jobs/:id', ({ params }) => {
       const j = jobs.find((x) => x.id === Number(params.id));
-      return HttpResponse.json({ ...j, parse: null, companyResearch: null, scoreDetail: null, rounds: [], timeline: [], noProfile: false, notes: '', profileVersion: null, scoredAt: null });
+      return HttpResponse.json({ ...j, parse: null, companyResearch: null, scoreDetail: null, yourScores: {}, rounds: [], timeline: [], noProfile: false, notes: '', profileVersion: null, scoredAt: null });
     }));
     renderApp();
     fireEvent.click((await screen.findByText('Acme copy')).closest('article') as HTMLElement);
@@ -449,7 +449,7 @@ describe('App shell', () => {
       serve({ jobs: [job(1)] });
       server.use(
         http.post('*/api/jobs/manual', () => HttpResponse.json({ duplicate: job(1), sameLink: false }, { status: 201 })),
-        http.get('*/api/jobs/1', () => HttpResponse.json({ ...job(1), notes: '', parse: null, companyResearch: null, scoreDetail: null, rounds: [], timeline: [], noProfile: false })),
+        http.get('*/api/jobs/1', () => HttpResponse.json({ ...job(1), notes: '', parse: null, companyResearch: null, scoreDetail: null, yourScores: {}, rounds: [], timeline: [], noProfile: false })),
         http.get('*/api/jobs/1/runs', () => HttpResponse.json([])),
         http.post('*/api/jobs/viewed', () => HttpResponse.json({})),
       );
@@ -548,7 +548,7 @@ describe('App shell', () => {
     serve({ jobs: [job(1)] });
     server.use(
       http.post('*/api/jobs', () => HttpResponse.json({ created: [], new: [], duplicates: [{ url: 'https://x.test/1', id: 1, status: 'ingested' }], archived: [], invalid: [], repeatedInBatch: [] })),
-      http.get('*/api/jobs/1', () => HttpResponse.json({ ...job(1), notes: '', parse: null, companyResearch: null, scoreDetail: null, rounds: [], timeline: [], noProfile: false })),
+      http.get('*/api/jobs/1', () => HttpResponse.json({ ...job(1), notes: '', parse: null, companyResearch: null, scoreDetail: null, yourScores: {}, rounds: [], timeline: [], noProfile: false })),
     );
     renderApp();
     fireEvent.click(await screen.findByRole('button', { name: 'Add jobs' }));

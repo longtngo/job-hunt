@@ -6,12 +6,12 @@ import { expect, test, type Page } from '@playwright/test';
 const job = (id: number, company: string, o: object = {}) => ({
   id, url: `https://example.com/focus/${id}`, status: 'ingested', outcome: null, company, companySource: 'post', via: [], title: 'Engineer',
   workMode: 'Remote', location: 'Berlin', salary: null, salaryShort: null, techs: ['Go'], score: 9 - id / 10, stale: false, unscored: false, dealbreakerHit: false,
-  statusChangedAt: '2026-11-01T10:00:00.000Z', roundCount: 0, why: 'Fits.', archived: false, isNew: false, byHand: false, researchSkipped: null, duplicateOf: null,
+  statusChangedAt: '2026-11-01T10:00:00.000Z', roundCount: 0, why: 'Fits.', archived: false, isNew: false, byHand: false, ratedByYou: 0, scoreYours: false, researchSkipped: null, duplicateOf: null,
   followUpOn: null, followUpReason: null, ...o,
 });
 const detail = (j: ReturnType<typeof job>) => ({
   ...j, notes: '', timeline: [], noProfile: false, rounds: [], profileVersion: null, scoredAt: null, pasted: false, parse: null, companyResearch: null,
-  scoreDetail: { score: j.score, rationale: 'Fits.', strengths: [], gaps: [], dealbreakersHit: [] },
+  scoreDetail: { score: j.score, rationale: 'Fits.', strengths: [], gaps: [], dealbreakersHit: [] }, yourScores: {},
 });
 const note = (eventId: number, jobId: number, company: string) => ({ eventId, jobId, company, companySource: 'client', via: [], url: `https://example.com/focus/${jobId}`, score: 3, below: 5 });
 

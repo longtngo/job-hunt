@@ -1,12 +1,13 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ErrorKind, type RunKind } from '@jh/shared';
+import { asc, eq } from 'drizzle-orm';
+import { ErrorKind, type RunKind, type ScoreOutput } from '@jh/shared';
 import { openDb, type DbHandle } from '../db/db';
 import { runs } from '../db/schema';
 import type { Enqueuer } from './enqueuer';
 import type { Classify } from '../pipeline/pipeline.service';
-import { JobsService } from './jobs.service';
+import { JobsService, newestDone, out } from './jobs.service';
 
 export interface Fixture {
   home: string;
@@ -17,7 +18,8 @@ export interface Fixture {
   /** Job ids the enqueuer was told to resume (restore). */
   resumed: number[];
   clock: { t: number };
-  /** Calls the hooks the service registered through `onScoreDone`, as a finished score run would. */
+  /** Calls the hooks the service registered through `onScoreDone`, as a finished score run would. A score whose done run is not the
+   * newest is seeded first, as the queue leaves it: auto-dismiss reads the score from the job's runs. */
   scoreDone(jobId: number, score: number | null): void;
   enq: Enqueuer;
   svc: JobsService;
@@ -42,15 +44,23 @@ export async function makeFixture(): Promise<Fixture> {
   const clock = { t: 1_700_000_000_000 };
   const svc = new JobsService(handle, enq, () => clock.t);
   svc.onModuleInit();
-  return {
+  const f: Fixture = {
     home, handle, calls, cancelled, resumed, clock, enq, svc,
-    scoreDone: (jobId, score) => hooks.forEach((fn) => fn(jobId, score)),
+    scoreDone(jobId, score) {
+      const last = newestDone(handle.db.select().from(runs).where(eq(runs.jobId, jobId)).orderBy(asc(runs.id)).all(), 'score');
+      if (score !== null && out<ScoreOutput>(last)?.score !== score) seedRun(f, { jobId, kind: 'score', state: 'done', output: scoreOut(score) });
+      hooks.forEach((fn) => fn(jobId, score));
+    },
     cleanup() {
       handle.close();
       rmSync(home, { recursive: true, force: true });
     },
   };
+  return f;
 }
+
+/** A score run's output with the given score (and, when given, the AI's breakdown). */
+export const scoreOut = (score: number, breakdown?: Record<string, number>) => ({ score, rationale: 'r', strengths: [], gaps: [], dealbreakersHit: [], ...(breakdown && { breakdown }) });
 
 export function seedRun(
   f: Fixture,

@@ -1,5 +1,5 @@
-import { Body, Controller, Get, HttpCode, Param, ParseIntPipe, Patch, Post, Query } from '@nestjs/common';
-import { IsoDate, ManualJobInput, Outcome, RunKind, Status } from '@jh/shared';
+import { Body, Controller, Get, HttpCode, Param, ParseIntPipe, Patch, Post, Put, Query } from '@nestjs/common';
+import { IsoDate, ManualJobInput, Outcome, RunKind, Status, YourScoresPatch } from '@jh/shared';
 import { z } from 'zod';
 import { parse } from '../parse';
 import { JobsService } from './jobs.service';
@@ -63,6 +63,11 @@ export class JobsController {
   @Patch(':id/status') status(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
     const b = parse(StatusBody, body);
     this.jobs.setStatus(id, b.status, 'user', { outcome: b.outcome, note: b.note, today: b.today });
+    return this.jobs.detail(id);
+  }
+
+  @Put(':id/scores') scores(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
+    this.jobs.setScores(id, parse(YourScoresPatch, body));
     return this.jobs.detail(id);
   }
 

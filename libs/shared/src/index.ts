@@ -7,3 +7,4 @@ export * from './auto-dismiss';
 export * from './role-key';
 export * from './dates';
 export * from './salary';
+export * from './your-scores';

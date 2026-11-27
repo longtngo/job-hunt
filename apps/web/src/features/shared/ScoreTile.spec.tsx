@@ -21,6 +21,12 @@ describe('ScoreTile', () => {
     r.rerender(<ScoreTile score={7} label="no score" />);
     expect(screen.getByTestId('score').textContent).toBe('7.0fit');
   });
+  it('yours labels the tile "yours" in place of "fit"', () => {
+    const r = render(<ScoreTile score={5.2} />);
+    expect(screen.getByTestId('score').textContent).toBe('5.2fit');
+    r.rerender(<ScoreTile score={4.8} yours />);
+    expect(screen.getByTestId('score').textContent).toBe('4.8yours');
+  });
   it('formats one decimal', () => { render(<ScoreTile score={8} />); expect(screen.getByTestId('score').textContent).toContain('8.0'); });
   it('noProfile shows "-" neutral, error shows "!", ingest shows spinner', () => {
     const r = render(<ScoreTile score={null} noProfile />);

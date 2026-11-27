@@ -5,6 +5,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet';
 import { useJob, useMarkViewed, useRun, useSetStatus } from '@/api/hooks';
 import { MetaLine, statusLabel } from '@/features/shared/MetaLine';
+import { YoursBadge } from '@/features/shared/RatedBadge';
 import { OutcomeDialog } from '@/features/shared/OutcomeDialog';
 import { Progress } from '@/features/shared/Progress';
 import { handLineShown } from '@/features/shared/HandLine';
@@ -69,7 +70,7 @@ function Body({ d, onClose, onOpen }: { d: JobDetail; onClose: () => void; onOpe
     // A wrapping row, not a grid: on a narrow screen the status menu and Close drop under the title instead of squeezing it letter by letter.
     <div className="sticky top-0 z-10 flex flex-wrap items-start gap-x-3.5 gap-y-2 border-b bg-popover px-5 pt-4 pb-3">
       {/* A possible duplicate stopped before it was scored (only a job not on the board yet is flagged): a "-" tile says nothing. */}
-      {!d.duplicateOf && <ScoreTile className="size-16 shrink-0 rounded-xl text-[26px]" score={d.score} stale={d.stale} noProfile={d.noProfile && d.score == null} error={working && !!d.error} ingest={working && !!d.progress && !d.error} />}
+      {!d.duplicateOf && <ScoreTile className="size-16 shrink-0 rounded-xl text-[26px]" score={d.score} yours={d.scoreYours} stale={d.stale} noProfile={d.noProfile && d.score == null} error={working && !!d.error} ingest={working && !!d.progress && !d.error} />}
       <div className="min-w-0 flex-1 basis-48">
         <SheetTitle className="text-lg leading-tight">{readFailed ? "Couldn't read this job post" : (d.title ?? (d.company ? 'Job' : linkLabel(d.url)))}</SheetTitle>
         <SheetDescription className={readFailed ? 'break-all' : 'break-words'}>{readFailed ? d.url : <Subtitle d={d} />}</SheetDescription>
@@ -121,12 +122,15 @@ function Body({ d, onClose, onOpen }: { d: JobDetail; onClose: () => void; onOpe
             <Button size="sm" variant="outline" disabled={run.isPending} onClick={rescore}>Re-score</Button>
           </div>
         )}
-        {(d.scoreDetail || d.unscored || d.noProfile) && (
-          <Section title={d.scoreDetail ? `Why ${d.scoreDetail.score.toFixed(1)}` : d.unscored ? 'Score' : 'Why no score yet'} summary="strengths and gaps" {...sec('why')}><Why d={d} /></Section>
-        )}
-        {handLineShown(d) && !d.scoreDetail && !d.unscored && !d.noProfile && (
-          <Section title="Score" summary="not scored yet" {...sec('why')}>
-            <p>No score yet. <Button variant="link" size="sm" className="h-auto p-0 underline" disabled={run.isPending} onClick={rescore}>Score it</Button> to get one.</p>
+        {/* Any job carrying a score keeps its Why, so a hand job you rated keeps it while a run is queued or after one fails. */}
+        {(d.score != null || d.unscored || d.noProfile || (d.byHand && !d.progress && !d.error)) && (
+          <Section
+            title={d.score != null ? `Why ${d.score.toFixed(1)}` : d.unscored || (d.byHand && !d.noProfile) ? 'Score' : 'Why no score yet'}
+            // The space keeps the trigger's name "Why 4.8 yours", not "Why 4.8yours"; a flex row draws no bare space.
+            badge={d.scoreYours && <>{' '}<YoursBadge>{copy.yours.badge}</YoursBadge></>}
+            summary={handLineShown(d) ? 'not scored yet' : 'strengths and gaps'} {...sec('why')}
+          >
+            <Why d={d} />
           </Section>
         )}
         <Section title="Interview rounds" summary={rounds ? plural(rounds, 'round') : 'none yet'} {...sec('rounds')}><Rounds d={d} /></Section>

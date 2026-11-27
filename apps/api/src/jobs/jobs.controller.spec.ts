@@ -3,7 +3,7 @@ import { Test } from '@nestjs/testing';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
-import { jobs, profile } from '../db/schema';
+import { jobs, profile, ratingEvents } from '../db/schema';
 import { DB } from '../db/tokens';
 import { ENQUEUER } from './enqueuer';
 import { JobsController } from './jobs.controller';
@@ -252,5 +252,19 @@ describe('POST /jobs/manual', () => {
   });
   it('a bad link is 400 Not a job link', async () => {
     expect(await call('POST', '/jobs/manual', { ...ok, url: 'nope' })).toMatchObject({ status: 400, body: { message: 'Not a job link' } });
+  });
+});
+
+describe('PUT /jobs/:id/scores', () => {
+  it('takes whole numbers 0-10 or null for the six keys; anything else is 400 and writes nothing (I6)', async () => {
+    const id = (await call('POST', '/jobs', { urls: ['https://a.com/j/1'] })).body.created[0].id;
+    for (const bad of [{ pay: 7.5 }, { pay: 11 }, { pay: -1 }, { pay: '7' }, { foo: 1 }, {}, { pay: 7, foo: 1 }])
+      expect((await call('PUT', `/jobs/${id}/scores`, bad)).status, JSON.stringify(bad)).toBe(400);
+    expect(f.handle.db.select().from(ratingEvents).all()).toEqual([]);
+    const ok = await call('PUT', `/jobs/${id}/scores`, { pay: 7 });
+    expect(ok.status).toBe(200);
+    expect(ok.body).toMatchObject({ id, yourScores: { pay: 7 }, score: 7, ratedByYou: 1 });
+    expect((await call('PUT', `/jobs/${id}/scores`, { pay: null, overall: 0 })).body.yourScores).toEqual({ overall: 0 });
+    expect((await call('PUT', '/jobs/999/scores', { pay: 7 })).status).toBe(404);
   });
 });

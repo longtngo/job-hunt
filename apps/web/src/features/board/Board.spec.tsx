@@ -196,8 +196,9 @@ describe('Board', () => {
   });
 
   it('the Inbox column sorts best fit first, unscored last, like the Inbox page', async () => {
-    await view([job(1, { status: 'ingested', score: 1 }), job(2, { status: 'ingested', score: null }), job(3, { status: 'ingested', score: 7 }), job(4, { status: 'ingested', score: 3 })]);
-    expect(within(col('Inbox')).getAllByRole('article').map((a) => within(a).getByText(/^Co\d$/).textContent)).toEqual(['Co3', 'Co4', 'Co1', 'Co2']);
+    await view([job(1, { status: 'ingested', score: 1 }), job(2, { status: 'ingested', score: null }), job(3, { status: 'ingested', score: 7 }), job(4, { status: 'ingested', score: 3 }), job(5, { status: 'ingested', score: 8, ratedByYou: 2 })]);
+    // Job 5's 8 is the score your ratings make (the summary's score), so it leads.
+    expect(within(col('Inbox')).getAllByRole('article').map((a) => within(a).getByText(/^Co\d$/).textContent)).toEqual(['Co5', 'Co3', 'Co4', 'Co1', 'Co2']);
   });
 
   it('a failed job leaves Being read for the Inbox column\'s "Needs your attention" section at the top; a re-run in flight stays', async () => {

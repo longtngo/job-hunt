@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { AutoDismiss } from './auto-dismiss';
 import { DAY } from './dates';
+import type { YourScores } from './your-scores';
 
 export const STATUSES = ['initialized', 'ingested', 'applied', 'screening', 'interviewing', 'offered', 'negotiation', 'done'] as const;
 export const Status = z.enum(STATUSES);
@@ -191,7 +192,12 @@ export interface JobSummary {
   /** The card's salary: `shortSalary` of the posted salary, read with the profile's Home city. */
   salaryShort: string | null;
   techs: string[];
+  /** The effective score: the AI's, moved by your ratings, or your own overall (effectiveScore). */
   score: number | null;
+  /** How many of the five criteria you rated. */
+  ratedByYou: number;
+  /** The score is all yours: your overall, or all five criteria rated. */
+  scoreYours: boolean;
   /** Scored against an older profile. Never set for a job with no score or while the profile is empty. */
   stale: boolean;
   /** A score run finished with no output and a profile now exists: never scored, so "not stale". */
@@ -255,6 +261,8 @@ export interface JobDetail extends JobSummary {
   /** Named companyResearch because JobSummary.company is already the company's name. */
   companyResearch: CompanyView | null;
   scoreDetail: ScoreOutput | null;
+  /** Your current ratings; a key you never set or cleared is absent. */
+  yourScores: YourScores;
   rounds: Round[];
   timeline: { fromStatus: Status | null; toStatus: Status; outcome: Outcome | null; note: string | null; at: string }[];
   /** Same as JobsData.noProfile: no resume, LinkedIn text or preferences yet. */

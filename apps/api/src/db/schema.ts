@@ -48,6 +48,32 @@ export const statusEvents = sqliteTable('status_events', {
   refreshBelow: integer('refresh_below'),
 });
 
+/** Append-only log of the user's ratings ('score') and of AI re-scores under them ('rescore'); the current ratings are a fold over 'score' rows. */
+export const ratingEvents = sqliteTable(
+  'rating_events',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    jobId: integer('job_id')
+      .notNull()
+      .references(() => jobs.id),
+    kind: text('kind').notNull(),
+    by: text('by').notNull(),
+    /** skills|level|location|pay|culture|overall; null on a rescore. */
+    criterion: text('criterion'),
+    /** 0-10; null = cleared. */
+    value: integer('value'),
+    /** The AI's value of this criterion at that moment (its overall for `overall`); null when it has none. */
+    aiValue: real('ai_value'),
+    aiScore: real('ai_score'),
+    /** The job's effective score after this event. */
+    score: real('score'),
+    scoreRunId: integer('score_run_id').references(() => runs.id),
+    readRunId: integer('read_run_id').references(() => runs.id),
+    at: ts('at').notNull(),
+  },
+  (t) => [index('rating_events_job_id_idx').on(t.jobId, t.id)],
+);
+
 export const rounds = sqliteTable(
   'rounds',
   {

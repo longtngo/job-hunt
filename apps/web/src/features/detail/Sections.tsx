@@ -1,26 +1,31 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ChevronRight } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { toast } from 'sonner';
+import { ChevronRight, RotateCcw, X } from 'lucide-react';
 import { columnLabel, statusLabel } from '@/features/shared/MetaLine';
+import { YoursBadge } from '@/features/shared/RatedBadge';
 import { tier } from '@/features/shared/ScoreTile';
-import { BREAKDOWN_KEYS, copy, leadingUrl, RESEARCH_TTL_DAYS, TOPIC_GROUPS, type Client, type CompanyView, type Fact, type JobDetail, type JobRef, type ScoreOutput } from '@jh/shared';
+import { BREAKDOWN_KEYS, copy, effectiveScore, hasRatings, leadingUrl, RESEARCH_TTL_DAYS, SCORE_LABEL, scoreCaption, TOPIC_GROUPS, type Client, type CompanyView, type Fact, type JobDetail, type JobRef, type ScoreKey, type YourScores } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
-import { usePatchJob, useRun } from '@/api/hooks';
+import { useBackToAi, usePatchJob, useRun, useSetScores } from '@/api/hooks';
 import { jobInSentence, shortDate } from '@/lib/format';
+import { useMounted } from '@/lib/use-mounted';
 import { cn } from '@/lib/utils';
 
 export const SECTIONS = ['why', 'rounds', 'jd', 'company', 'timeline', 'notes'] as const;
 export type SectionKey = (typeof SECTIONS)[number];
 
-export function Section({ title, summary, closed, onToggle, children }: { title: string; summary?: string; closed: boolean; onToggle: () => void; children: React.ReactNode }) {
+export function Section({ title, badge, summary, closed, onToggle, children }: { title: string; /** Beside the title, outside its text. */ badge?: React.ReactNode; summary?: string; closed: boolean; onToggle: () => void; children: React.ReactNode }) {
   return (
     <Collapsible open={!closed} onOpenChange={onToggle} className="border-b">
       <CollapsibleTrigger className="group flex w-full cursor-pointer items-center gap-2 pt-3.5 pb-2.5 text-sm font-semibold">
         <ChevronRight className="size-3.5 text-muted-foreground transition-transform group-data-[state=open]:rotate-90" />
         <span data-testid="section-title" className="shrink-0">{title}</span>
+        {badge}
         <span title={summary} className="ml-auto min-w-0 truncate text-xs font-normal text-muted-foreground">{summary}</span>
       </CollapsibleTrigger>
       <CollapsibleContent className="pb-4">{children}</CollapsibleContent>
@@ -33,37 +38,214 @@ const List = ({ title, items }: { title: string; items: string[] }) => !!items.l
   <div><b className="text-xs">{title}</b><ul className="my-1 list-disc pl-[18px]">{items.map((x) => <li key={x}>{x}</li>)}</ul></div>
 );
 
-const BREAKDOWN_LABEL: Record<(typeof BREAKDOWN_KEYS)[number], string> = { skills: 'Skills', level: 'Level', location: 'Location', pay: 'Pay', culture: 'Culture' };
 const FILL = { hi: 'bg-hi', mid: 'bg-mid', lo: 'bg-lo' } as const;
+const f1 = (n: number) => n.toFixed(1);
+const UNDO_MS = 6000; // as long as the house's Undo toasts (useArchive)
+/** Focus left on nothing: the body, or the panel itself, where Radix's focus trap puts it when the focused control goes away. */
+const focusLost = (near: Element | null) => { const a = document.activeElement; return !a || a === document.body || a === near?.closest('[role="dialog"]'); };
 
-function Breakdown({ b }: { b: NonNullable<ScoreOutput['breakdown']> }) {
+/** The inline score box: Enter or Set sends the typed value rounded to a whole number, empty closes it, × or Escape cancels. */
+function ScoreEditor({ label, value, onSet, onClose }: { label: string; value: number | null; onSet: (n: number) => void; onClose: () => void }) {
+  const [text, setText] = useState(value == null ? '' : String(value));
+  const [bad, setBad] = useState(false);
+  const submit = () => {
+    const t = text.trim();
+    if (!t) return onClose();
+    // Plain decimals only: Number() would take 0x5, 1e1 and 5. as numbers.
+    if (!/^\d+(\.\d+)?$/.test(t)) return setBad(true);
+    const n = Math.round(Number(t));
+    if (n > 10) return setBad(true);
+    onClose();
+    onSet(n);
+  };
   return (
-    <ul aria-label="Fit breakdown" className="my-2 grid gap-1.5">
-      {BREAKDOWN_KEYS.map((k) => {
-        const v = Number(b[k].toFixed(1)); // band and width from what is displayed, as on the score tile
-        return (
-          <li key={k} className="grid grid-cols-[64px_minmax(0,1fr)_32px] items-center gap-2 text-[12.5px]">
-            <span className="text-muted-foreground">{BREAKDOWN_LABEL[k]}</span>
-            <div className="h-1.5 overflow-hidden rounded-sm bg-muted" aria-hidden><div data-testid="bar" className={cn('h-full', FILL[tier(v)])} style={{ width: `${Math.round(v * 10)}%` }} /></div>
-            <span className="text-right tabular-nums">{v.toFixed(1)}</span>
-          </li>
-        );
-      })}
-    </ul>
+    <>
+      {/* data-own-escape: Escape cancels the box only; the panel leaves it alone. */}
+      <form data-own-escape className="inline-flex items-center justify-end gap-1" onSubmit={(e) => { e.preventDefault(); submit(); }} onKeyDown={(e) => { if (e.key === 'Escape') onClose(); }}>
+        {/* Text, not number: a number box empties "abc" before it can be refused. */}
+        <Input aria-label={label} aria-invalid={bad} inputMode="decimal" autoFocus value={text} onFocus={(e) => e.currentTarget.select()} className="h-7 w-14 px-1.5 text-[13px]" onChange={(e) => { setText(e.target.value); setBad(false); }} />
+        <Button type="submit" size="sm" className="h-7">Set</Button>
+        <Button type="button" size="sm" variant="ghost" className="h-7 px-1.5 text-muted-foreground" aria-label="Cancel" onClick={onClose}><X className="size-3.5" /></Button>
+      </form>
+      {bad && <p role="alert" className="col-span-full basis-full text-right text-xs text-lo">{copy.yours.invalid}</p>}
+    </>
+  );
+}
+
+/** One score's own save (6a F1): what it is sending, whether that failed, and its status or alert line in the Why's status slot.
+ * `changed` counts every change and returns the count; `backAt` is the count when the newest Back that succeeded was pressed. */
+function useScoreSave(d: JobDetail, k: ScoreKey, slot: HTMLElement | null, changed: () => number, backAt: number) {
+  const m = useSetScores(d.id, { silent: true });
+  const mounted = useMounted();
+  const [editing, setEditing] = useState(false);
+  const box = useRef<HTMLDivElement & HTMLLIElement>(null);
+  // Set by a save or the editor closing here. The control under focus (the editor, ↺, Clear, Retry, a redrawn value) can go away in any
+  // later render, as the save starts, settles or refetches; until focus moves out of this box, focus left on nothing goes to its first
+  // button. Moving focus renders nothing, so `blur` (on the box) notices it; a control going away blurs to nothing and keeps it.
+  const keep = useRef(false);
+  useEffect(() => { if (keep.current && focusLost(box.current)) box.current?.querySelector('button')?.focus(); });
+  // A Set made before a Back that succeeded: Back cleared it on the server, so its Retry would put back what the user asked to clear. One
+  // made after Back keeps its failure (it may fail before this runs).
+  const at = useRef(0);
+  useEffect(() => { if (at.current <= backAt) m.reset(); }, [backAt]); // eslint-disable-line react-hooks/exhaustive-deps -- only when Back succeeds
+  const sent = m.variables?.[k];
+  // mutateAsync: mutate's callbacks never fire once the row is gone (panel closed, Why collapsed), and then a toast must say it failed.
+  const save = (v: number | null) => { keep.current = true; at.current = changed(); m.mutateAsync({ [k]: v }).catch(() => { if (!mounted.current) toast.error(typeof v === 'number' ? copy.yours.lostError(v, SCORE_LABEL[k], jobInSentence(d)) : copy.yours.lostResetError(SCORE_LABEL[k], jobInSentence(d)), { id: `scores-${d.id}-${k}` }); }); };
+  // A failed Set shows "Not saved" and Retry; a failed reset (null) keeps the value it could not clear and says so.
+  const failed = m.isError && typeof sent === 'number' ? sent : null;
+  const line = m.isPending
+    ? <p role="status" className="mt-1 text-xs text-muted-foreground">{copy.yours.saving(SCORE_LABEL[k])}</p>
+    : m.isError && <p role="alert" className="mt-2 rounded-md bg-lo-soft px-3 py-2 text-[13px] text-lo">{typeof sent === 'number' ? copy.yours.error(sent, SCORE_LABEL[k], d.yourScores[k], k === 'overall' && effectiveScore(d.scoreDetail, d.yourScores).working.kind !== 'ai') : copy.yours.resetError(SCORE_LABEL[k])}</p>;
+  return {
+    saving: m.isPending, sent, editing, box,
+    notSaved: failed != null && <NotSaved n={failed} retry={() => save(failed)} />,
+    blur: (e: React.FocusEvent) => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) keep.current = false; },
+    save,
+    open: () => setEditing(true),
+    close: () => { keep.current = true; setEditing(false); },
+    line: slot && line ? createPortal(line, slot) : null,
+  };
+}
+
+const NotSaved = ({ n, retry }: { n: number; retry: () => void }) => (
+  <span className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">
+    <span className="text-lo">{copy.yours.notSaved}</span>
+    <Button size="sm" variant="outline" className="h-7" onClick={retry}>{copy.yours.retry(n)}</Button>
+  </span>
+);
+
+function ScoreRow({ d, k, slot, changed, backAt }: { d: JobDetail; k: (typeof BREAKDOWN_KEYS)[number]; slot: HTMLElement | null; changed: () => number; backAt: number }) {
+  const x = useScoreSave(d, k, slot, changed, backAt);
+  const label = SCORE_LABEL[k];
+  const raw = d.scoreDetail?.breakdown?.[k];
+  const ai = raw == null ? null : Number(raw.toFixed(1)); // band, width and tick from what is displayed, as on the score tile
+  // While saving, the value being sent (null: a reset, so the AI's); else the saved one, so a failed Set shows what the server still has.
+  const mine = x.saving ? (x.sent ?? null) : (d.yourScores[k] ?? null);
+  const shown = mine ?? ai;
+  // The number alone does not say which criterion, whose score or what a click does.
+  const act = mine != null ? `Change your ${label} score` : ai != null ? `Set your own ${label} score` : `Rate ${label} yourself`;
+  const name = `${label}: ${mine != null ? `yours ${mine}${ai != null ? `, AI ${f1(ai)}` : ''}` : ai != null ? `AI ${f1(ai)}` : 'no score yet'}. ${act}`;
+  const valueBtn = (text: React.ReactNode) => <button type="button" aria-label={name} title={act} className="cursor-pointer rounded border border-dashed border-transparent px-1 hover:border-border" onClick={x.open}>{text}</button>;
+  let cell: React.ReactNode;
+  if (x.notSaved) cell = x.notSaved;
+  else if (mine != null) cell = (
+    <span className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">
+      {ai != null && <s title="AI's score" className="text-muted-foreground"><span className="sr-only">AI </span>{f1(ai)}</s>}
+      {valueBtn(<b>{mine}</b>)}
+      <YoursBadge>{x.saving ? copy.yours.savingBadge : copy.yours.badge}</YoursBadge>
+      {!x.saving && <Button size="sm" variant="ghost" className="size-6 p-0 text-muted-foreground" title={`Back to the AI's ${label}`} aria-label={`Reset ${label}`} onClick={() => x.save(null)}><RotateCcw className="size-3.5" /></Button>}
+    </span>
+  );
+  else cell = <span className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">{valueBtn(ai != null ? f1(ai) : <span className="text-muted-foreground">rate</span>)}{x.saving && <YoursBadge>{copy.yours.savingBadge}</YoursBadge>}</span>;
+  return (
+    <li ref={x.box} onBlur={x.blur} className="grid min-h-[26px] grid-cols-[64px_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 text-[12.5px]">
+      <span className="text-muted-foreground">{label}</span>
+      <div className="relative h-1.5 rounded-sm bg-muted" aria-hidden>
+        {shown != null && <div data-testid="bar" className={cn('h-full rounded-sm', FILL[tier(shown)])} style={{ width: `${Math.round(shown * 10)}%` }} />}
+        {mine != null && ai != null && mine !== ai && <span data-testid="aimark" title={`AI's ${f1(ai)}`} className="absolute -top-[3px] h-3 w-0.5 bg-muted-foreground opacity-70" style={{ left: `${ai * 10}%` }} />}
+      </div>
+      {/* The editor sits straight in the row's grid, so its invalid line takes a row of its own under the bar. */}
+      {x.editing ? <ScoreEditor label={`Your ${label} score`} value={shown} onSet={x.save} onClose={x.close} /> : <span className="text-right tabular-nums">{cell}</span>}
+      {x.line}
+    </li>
+  );
+}
+
+function OverallBox({ d, slot, changed, backAt }: { d: JobDetail; slot: HTMLElement | null; changed: () => number; backAt: number }) {
+  const x = useScoreSave(d, 'overall', slot, changed, backAt);
+  const eff = effectiveScore(d.scoreDetail, d.yourScores);
+  const ai = d.scoreDetail?.score;
+  const mine = d.yourScores.overall;
+  return (
+    <div ref={x.box} onBlur={x.blur} data-testid="overall" className="my-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg bg-muted px-2.5 py-2 text-[13px]">
+      <span>Overall</span>
+      <span className="text-xl font-bold tabular-nums">{eff.score == null ? '-' : f1(eff.score)}</span>
+      {/* Compared as shown: the AI's 5.04 and a recomputed 5.0 both read 5.0. */}
+      {ai != null && eff.score != null && f1(eff.score) !== f1(ai) && <s className="text-muted-foreground">{copy.yours.ai(f1(ai))}</s>}
+      {x.editing ? <ScoreEditor label="Your overall" value={mine ?? eff.score} onSet={x.save} onClose={x.close} /> : x.notSaved || (
+        <Button size="sm" variant="outline" className="h-7 bg-background" onClick={x.open}>{mine != null ? copy.yours.changeOverall : copy.yours.setOverall}</Button>
+      )}
+      {mine != null && !x.editing && <Button size="sm" variant="link" className="h-auto p-0 text-[13px]" onClick={() => x.save(null)}>{copy.yours.clearOverall}</Button>}
+      <span className="basis-full text-xs text-muted-foreground">{scoreCaption(eff)}</span>
+      {x.line}
+    </div>
+  );
+}
+
+/** The fit breakdown with your own scores set inline (C1): the overall box, the five rows, the hint, and each save's status line. */
+function YourBreakdown({ d, rated }: { d: JobDetail; rated: boolean }) {
+  const [slot, setSlot] = useState<HTMLDivElement | null>(null);
+  const back = useBackToAi(d.id);
+  const undo = useSetScores(d.id); // not silent: a failed Undo toasts from the MutationCache
+  const list = useRef<HTMLUListElement>(null);
+  const undoBtn = useRef<HTMLButtonElement>(null);
+  // In the panel, not a sonner toast: the modal sheet traps focus and hides the app root, so a toast's Undo is out of keyboard and
+  // screen-reader reach. `cleared` is what Undo puts back.
+  const [cleared, setCleared] = useState<YourScores | null>(null);
+  const [backAt, setBackAt] = useState(0);
+  const mounted = useMounted();
+  // Undo must never overwrite a change made after Back (I11): a change takes Undo away, and one made while Back is out means none shows.
+  const changes = useRef(0);
+  const changed = () => { setCleared(null); if (back.isError) back.reset(); return ++changes.current; }; // reset only a finished failure: reset detaches the observer from a Back still out
+  const goBack = () => {
+    const at = changes.current;
+    // mutateAsync: a second press replaces mutate's callbacks, which would lose the first press's Undo.
+    back.mutateAsync().then((was) => {
+      setBackAt(at); // null too: it found nothing to clear, so a Set made before it failed and its Retry must not put it back
+      if (was && at === changes.current) setCleared(was);
+    }, () => { if (!mounted.current) toast.error(copy.yours.lostBackError(jobInSentence(d)), { id: `scores-${d.id}-back` }); });
+  };
+  useEffect(() => {
+    if (!cleared) return;
+    const t = setTimeout(() => setCleared(null), UNDO_MS);
+    return () => clearTimeout(t);
+  }, [cleared]);
+  // Focus still on the Back link, or left on nothing (the link or Undo went away under it: the body, or the panel, where Radix's focus
+  // trap puts it; in Chrome that can land after this effect) goes to Undo while it shows, else to the first score. Focus the user put
+  // somewhere else stays there.
+  const backLink = useRef<HTMLButtonElement>(null);
+  const shown = useRef(false);
+  useEffect(() => {
+    const lost = focusLost(list.current) || document.activeElement === backLink.current;
+    if (cleared) { shown.current = true; if (lost) undoBtn.current?.focus(); }
+    else if (shown.current) { shown.current = false; if (lost) list.current?.querySelector('button')?.focus(); }
+  }, [cleared]);
+  return (
+    <>
+      <OverallBox d={d} slot={slot} changed={changed} backAt={backAt} />
+      <ul ref={list} aria-label="Fit breakdown" className="my-2 grid gap-1.5">{BREAKDOWN_KEYS.map((k) => <ScoreRow key={k} d={d} k={k} slot={slot} changed={changed} backAt={backAt} />)}</ul>
+      <p className="text-xs text-muted-foreground">
+        {copy.yours.hint}{rated && <> <Button ref={backLink} variant="link" size="sm" className="h-auto p-0 text-xs" onClick={goBack}>{copy.yours.back}</Button></>}
+      </p>
+      {cleared && (
+        <div role="status" className="mt-2 inline-flex items-center gap-3 rounded-md bg-foreground px-3 py-2 text-[13px] text-background">
+          {copy.yours.backToast}
+          <Button ref={undoBtn} variant="link" size="sm" className="h-auto p-0 text-[13px] text-background underline" onClick={() => { undo.mutate(cleared); setCleared(null); }}>{copy.yours.undo}</Button>
+        </div>
+      )}
+      {back.isError && <p role="alert" className="mt-2 rounded-md bg-lo-soft px-3 py-2 text-[13px] text-lo">{copy.yours.backError}</p>}
+      <div ref={setSlot} />
+    </>
   );
 }
 
 export function Why({ d }: { d: JobDetail }) {
   const s = d.scoreDetail;
-  if (!s && d.unscored) return <p>No score yet. Re-score to get one.</p>;
-  if (!s) return <p>Add your resume and preferences on the Profile page; every researched job then gets scored.</p>;
+  const run = useRun();
+  const rated = hasRatings(d.yourScores);
+  // Each case named: a job none covers (a failed score run) has no line here.
+  const lead = s ? s.rationale
+    : d.unscored ? 'No score yet. Re-score to get one.'
+    : d.noProfile ? 'Add your resume and preferences on the Profile page; every researched job then gets scored.'
+    : d.byHand && <>{copy.yours.handNoAi} {!d.progress && <Button variant="link" size="sm" className="h-auto p-0 underline" disabled={run.isPending} onClick={() => run.mutate({ id: d.id, kind: 'score' })}>{copy.yours.scoreIt}</Button>}</>;
   return (
     <>
-      <p>{s.rationale}</p>
-      {s.breakdown && <Breakdown b={s.breakdown} />}
-      <div className="grid grid-cols-2 gap-3"><List title="Strengths" items={s.strengths} /><List title="Gaps" items={s.gaps} /></div>
-      {d.profileVersion != null && d.scoredAt && <p className="mt-2 text-xs text-muted-foreground">Scored {shortDate(d.scoredAt)} against profile v{d.profileVersion}.</p>}
-      {s.dealbreakersHit.length > 0 && <p className="mt-2 text-xs text-lo">Dealbreaker hit: {s.dealbreakersHit.join(', ')}. Score capped at 2.</p>}
+      {lead && <p>{lead}</p>}
+      {/* Rows only once the post is read: before that there is nothing to rate. */}
+      {d.parse && <YourBreakdown d={d} rated={rated} />}
+      {s && <div className="mt-2 grid grid-cols-2 gap-3"><List title="Strengths" items={s.strengths} /><List title="Gaps" items={s.gaps} /></div>}
+      {s && d.profileVersion != null && d.scoredAt && <p className="mt-2 text-xs text-muted-foreground">Scored {shortDate(d.scoredAt)} against profile v{d.profileVersion}.</p>}
+      {!!s?.dealbreakersHit.length && <p className="mt-2 text-xs text-lo">{rated ? copy.yours.dealbreakerCapped(s.dealbreakersHit.join(', ')) : `Dealbreaker hit: ${s.dealbreakersHit.join(', ')}. Score capped at 2.`}</p>}
     </>
   );
 }

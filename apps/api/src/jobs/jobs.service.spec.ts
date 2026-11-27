@@ -4,9 +4,9 @@ import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { autoDismissAfterRefreshNote, autoDismissNote, companyKey, copy, DAY, RESEARCH_TTL_DAYS } from '@jh/shared';
-import { jobs, profile, rounds, runs, statusEvents } from '../db/schema';
+import { jobs, profile, ratingEvents, rounds, runs, statusEvents } from '../db/schema';
 import { dismissedOf } from './jobs.service';
-import { makeFixture, seedRun, type Fixture } from './test-helpers';
+import { makeFixture, scoreOut, seedRun, type Fixture } from './test-helpers';
 
 let f: Fixture;
 beforeEach(async () => {
@@ -1905,5 +1905,232 @@ describe('run rules for a job with no link (I6, I8, I14)', () => {
     const id = hand();
     seedRun(f, { jobId: id, kind: 'research', state: 'done', output: { facts: [{ text: 'f', source: 's' }] } });
     expect(f.svc.detail(id).companyResearch?.research?.name).toBe('Linear');
+  });
+});
+
+describe('your scores', () => {
+  const read = { companyName: 'Acme', positionTitle: 'Eng', location: null, workMode: null, salary: null, technologies: [], description: 'd', benefits: [], companyClaims: [] };
+  const all = (n: number) => ({ skills: n, level: n, location: n, pay: n, culture: n });
+  const lastRunId = () => f.handle.db.select().from(runs).all().at(-1)!.id;
+  const rows = (id: number) => f.handle.db.select().from(ratingEvents).where(eq(ratingEvents.jobId, id)).orderBy(ratingEvents.id).all();
+  /** A job with a done read and a done score run; returns the ids of all three. */
+  const rated = (url = 'https://a.com/j/1', ai = scoreOut(5, { skills: 7, level: 6, location: 10, pay: 3, culture: 6 })) => {
+    const id = mk(url);
+    seedRun(f, { jobId: id, kind: 'read', state: 'done', output: read });
+    const readId = lastRunId();
+    seedRun(f, { jobId: id, kind: 'score', state: 'done', output: ai });
+    return { id, readId, scoreId: lastRunId() };
+  };
+
+  it('a criterion change moves the score in list, detail and the return (I1)', () => {
+    const { id } = rated();
+    expect(f.svc.setScores(id, { pay: 2, culture: 8 })).toEqual({ score: 5.2 });
+    expect(f.svc.list().jobs[0]).toMatchObject({ score: 5.2, ratedByYou: 2, scoreYours: false });
+    const d = f.svc.detail(id);
+    expect(d.yourScores).toEqual({ pay: 2, culture: 8 });
+    expect(d.score).toBe(5.2);
+  });
+
+  it('each change writes one score row with the AI snapshot and the runs in force (I4)', () => {
+    const { id, readId, scoreId } = rated();
+    f.svc.setScores(id, { pay: 2, culture: 8 });
+    expect(rows(id)).toEqual([
+      expect.objectContaining({ kind: 'score', by: 'user', criterion: 'pay', value: 2, aiValue: 3, aiScore: 5, score: 5.2, scoreRunId: scoreId, readRunId: readId, at: new Date(f.clock.t) }),
+      expect.objectContaining({ kind: 'score', by: 'user', criterion: 'culture', value: 8, aiValue: 6, aiScore: 5, score: 5.2, scoreRunId: scoreId, readRunId: readId }),
+    ]);
+  });
+
+  it('a key equal to its current value writes nothing; null clears with one row (I4)', () => {
+    const { id } = rated();
+    f.svc.setScores(id, { pay: 2 });
+    f.svc.setScores(id, { pay: 2, skills: null });
+    expect(rows(id)).toHaveLength(1);
+    expect(f.svc.setScores(id, { pay: null })).toEqual({ score: 5 });
+    expect(rows(id)).toHaveLength(2);
+    expect(rows(id)[1]).toMatchObject({ criterion: 'pay', value: null, aiValue: 3, score: 5 });
+    expect(f.svc.detail(id).yourScores).toEqual({});
+  });
+
+  it('a key given as undefined changes nothing', () => {
+    const { id } = rated();
+    f.svc.setScores(id, { pay: 2 });
+    f.svc.setScores(id, { pay: undefined, culture: 8 });
+    expect(f.svc.detail(id).yourScores).toEqual({ pay: 2, culture: 8 });
+  });
+
+  it('an unrated job keeps its AI score', () => {
+    rated();
+    expect(f.svc.list().jobs[0]).toMatchObject({ score: 5, ratedByYou: 0, scoreYours: false });
+    expect(f.svc.detail(f.svc.list().jobs[0].id).yourScores).toEqual({});
+  });
+
+  it('your overall wins, and its row snapshots the AI overall', () => {
+    const { id } = rated();
+    expect(f.svc.setScores(id, { overall: 9 })).toEqual({ score: 9 });
+    expect(f.svc.list().jobs[0]).toMatchObject({ score: 9, scoreYours: true, ratedByYou: 0 });
+    expect(rows(id)[0]).toMatchObject({ criterion: 'overall', value: 9, aiValue: 5, aiScore: 5 });
+  });
+
+  it('a job with no score run scores the mean of your criteria, with no runs in force', () => {
+    const id = mk();
+    expect(f.svc.setScores(id, { skills: 7, level: 6, pay: 5 })).toEqual({ score: 6 });
+    expect(rows(id).map((r) => [r.aiValue, r.aiScore, r.scoreRunId, r.readRunId, r.score])).toEqual(Array(3).fill([null, null, null, null, 6]));
+  });
+
+  it('an output-less newer score run is not the one in force', () => {
+    const { id, scoreId } = rated();
+    seedRun(f, { jobId: id, kind: 'score', state: 'done', output: null });
+    f.svc.setScores(id, { pay: 2 });
+    expect(rows(id)[0]).toMatchObject({ scoreRunId: scoreId, aiScore: 5, aiValue: 3 });
+  });
+
+  it('dismissBelowLine judges the effective score (I1)', () => {
+    line(true, 5);
+    const a = rated('https://a.com/j/1', scoreOut(4, all(4))).id;
+    const b = rated('https://b.com/j/1', scoreOut(6, all(6))).id;
+    f.svc.setScores(a, { skills: 10, level: 10 });
+    f.svc.setScores(b, { pay: 0, culture: 0 });
+    expect([f.svc.detail(a).score, f.svc.detail(b).score]).toEqual([6.4, 3.6]);
+    expect(f.svc.dismissBelowLine(5)).toEqual({ moved: 1 });
+    expect([status(a).status, status(b).status]).toEqual(['initialized', 'done']);
+    expect(f.svc.detail(b).timeline.at(-1)?.note).toBe(autoDismissNote(3.6, 5));
+  });
+
+  it('a new score run and a re-read keep your ratings; the score follows the new AI (I2)', () => {
+    const { id } = rated();
+    f.svc.setScores(id, { pay: 2, culture: 8 });
+    seedRun(f, { jobId: id, kind: 'score', state: 'done', output: scoreOut(7, all(7)) });
+    seedRun(f, { jobId: id, kind: 'read', state: 'done', output: read });
+    const d = f.svc.detail(id);
+    expect(d.yourScores).toEqual({ pay: 2, culture: 8 });
+    expect(d.score).toBe(6.2);
+  });
+
+  // Through the real write paths: the test above seeds the runs, so a re-read that wiped ratings would pass it.
+  it('a re-read, research and a pasted source keep your ratings (I2)', async () => {
+    const { id } = rated();
+    f.svc.setScores(id, { pay: 2, overall: 6 });
+    f.svc.run(id, 'read');
+    f.svc.run(id, 'research');
+    await f.svc.setSource(id, { text: 'Senior engineer at Acme. Remote. Pay 100k.' });
+    expect(f.svc.detail(id).yourScores).toEqual({ pay: 2, overall: 6 });
+  });
+
+  it('the fold reads only score rows; a rescore row never changes a rating (I10)', () => {
+    const { id } = rated();
+    f.svc.setScores(id, { pay: 2 });
+    f.handle.db.insert(ratingEvents).values({ jobId: id, kind: 'rescore', by: 'system', criterion: 'pay', value: 9, at: new Date(f.clock.t) }).run();
+    expect(f.svc.detail(id).yourScores).toEqual({ pay: 2 });
+  });
+
+  it('a rating never moves a job (I8)', () => {
+    line(true, 5);
+    const inbox = rated('https://a.com/j/1').id;
+    f.svc.markIngested(inbox);
+    const done = rated('https://b.com/j/1').id;
+    f.svc.setStatus(done, 'done', 'user', { outcome: 'Rejected' });
+    f.svc.setScores(inbox, { overall: 0 });
+    f.svc.setScores(done, { overall: 10 });
+    expect([status(inbox).status, status(done).status]).toEqual(['ingested', 'done']);
+  });
+
+  it('an unknown job is 404 and writes nothing', () => {
+    expect(() => f.svc.setScores(999, { pay: 2 })).toThrow(NotFoundException);
+    expect(f.handle.db.select().from(ratingEvents).all()).toEqual([]);
+  });
+
+  describe('auto-dismiss judges the score your ratings make (I3)', () => {
+    it('AI 3 but rated up stays', () => {
+      line(true, 5);
+      const { id } = rated('https://a.com/j/1', scoreOut(3, all(3)));
+      f.svc.setScores(id, all(10));
+      f.scoreDone(id, 3);
+      expect(f.svc.detail(id).score).toBe(10);
+      expect(status(id).status).toBe('ingested');
+    });
+
+    it('your overall above the line stays, with the AI below', () => {
+      line(true, 5);
+      const { id } = rated('https://a.com/j/1', scoreOut(3, all(3)));
+      f.svc.setScores(id, { overall: 8 });
+      f.scoreDone(id, 3);
+      expect(status(id).status).toBe('ingested');
+    });
+
+    it('AI 7 but rated down goes, the note carrying your score', () => {
+      line(true, 5);
+      const { id } = rated();
+      f.svc.setScores(id, { overall: 2 });
+      f.scoreDone(id, 7);
+      expect(status(id).status).toBe('done');
+      expect(f.svc.detail(id).timeline.at(-1)?.note).toBe(autoDismissNote(2, 5));
+    });
+
+    it('after a refresh: the refresh note and the listed score are your score', () => {
+      line(true, 5);
+      const { id } = rated();
+      seedRun(f, { jobId: id, kind: 'research', state: 'done', output: { facts: [] }, intent: 'refresh' });
+      f.svc.setScores(id, { overall: 2 });
+      f.scoreDone(id, 7);
+      expect(f.svc.detail(id).timeline.at(-1)?.note).toBe(autoDismissAfterRefreshNote(2, 5));
+      expect(f.svc.list().refreshDismissed[0].score).toBe(2);
+    });
+
+    it('an output-less run never acts, even on a score your ratings make', () => {
+      line(true, 5);
+      const id = mk();
+      f.svc.setScores(id, { overall: 2 });
+      f.scoreDone(id, null);
+      expect(status(id).status).toBe('ingested');
+    });
+
+    it('a queued run does not block', () => {
+      line(true, 5);
+      const { id } = rated();
+      seedRun(f, { jobId: id, kind: 'screen', state: 'queued' });
+      f.svc.setScores(id, { overall: 2 });
+      f.scoreDone(id, 7);
+      expect(status(id).status).toBe('done');
+    });
+  });
+
+  describe('a new AI score on a rated job is recorded as one rescore row (I4)', () => {
+    it('with the new run, its score and the score it makes', () => {
+      const { id, readId } = rated();
+      f.svc.setScores(id, { pay: 2 });
+      f.scoreDone(id, 7);
+      const scoreRunId = lastRunId();
+      expect(rows(id).filter((r) => r.kind === 'rescore')).toEqual([
+        expect.objectContaining({ by: 'system', criterion: null, value: null, aiValue: null, aiScore: 7, score: f.svc.detail(id).score, scoreRunId, readRunId: readId, at: new Date(f.clock.t) }),
+      ]);
+      expect(f.svc.detail(id).score).toBe(6); // 7 + (2 - 7) / 5: the new run has no breakdown
+    });
+
+    it('none on an unrated job, none for an output-less run', () => {
+      const a = rated('https://a.com/j/1').id;
+      f.scoreDone(a, 7);
+      const b = rated('https://b.com/j/1').id;
+      f.svc.setScores(b, { pay: 2 });
+      f.scoreDone(b, null);
+      expect(f.handle.db.select().from(ratingEvents).all().filter((r) => r.kind === 'rescore')).toEqual([]);
+    });
+
+    it('leaves your ratings as they were (I10)', () => {
+      const { id } = rated();
+      f.svc.setScores(id, { pay: 2, overall: 4 });
+      f.scoreDone(id, 7);
+      expect(rows(id).filter((r) => r.kind === 'rescore')).toHaveLength(1);
+      expect(f.svc.detail(id).yourScores).toEqual({ pay: 2, overall: 4 });
+    });
+  });
+
+  it('a rated hand job scores the mean of your ratings, then the AI-relative rule once the AI scores it (I13)', () => {
+    const r = f.svc.createManual({ company: 'Linear', title: 'Eng' });
+    const id = 'created' in r ? r.created.id : expect.unreachable('no job was created');
+    f.svc.setScores(id, { pay: 0, culture: 1 });
+    expect(f.svc.detail(id).score).toBe(0.5);
+    seedRun(f, { jobId: id, kind: 'score', state: 'done', output: scoreOut(7, all(7)) });
+    f.scoreDone(id, 7);
+    expect(f.svc.detail(id).score).toBe(4.4);
   });
 });

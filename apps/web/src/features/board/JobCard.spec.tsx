@@ -11,6 +11,19 @@ const view = (j: ReturnType<typeof job>, onOpen = vi.fn(), draggable = true) => 
 };
 
 describe('JobCard', () => {
+  it('your scores: some criteria rated keeps "fit" with "<n> of 5 rated by you"; a score all yours reads "yours" with no badge; none rated has no badge', () => {
+    view(job(1, { score: 5.2, ratedByYou: 2 }));
+    expect(screen.getByTestId('score').textContent).toBe('5.2fit');
+    expect(screen.getByText('2 of 5 rated by you')).toBeTruthy();
+    cleanup();
+    view(job(2, { score: 4.8, ratedByYou: 5, scoreYours: true }));
+    expect(screen.getByTestId('score').textContent).toBe('4.8yours');
+    expect(screen.queryByText(/rated by you/)).toBeNull();
+    cleanup();
+    view(job(3, { score: 6 }));
+    expect(screen.queryByText(/rated by you/)).toBeNull();
+  });
+
   it('a new job carries a New chip beside the company, outside its text; a viewed one has none', () => {
     view(job(1, { isNew: true }));
     expect(screen.getByText('New')).toBeTruthy();

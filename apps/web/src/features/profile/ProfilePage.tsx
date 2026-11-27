@@ -11,6 +11,7 @@ import { ApiError } from '@/api/client';
 import { useAutoDismissNow, useJobs, usePutProfile, useProfile, useRescoreStale, useUploadResume } from '@/api/hooks';
 import { doneHideDays } from '@/features/board/doneFilter';
 import { plural } from '@/lib/format';
+import { useMounted } from '@/lib/use-mounted';
 
 const DAYS_KEY = 'jh.doneHideDays';
 const list = (s: string) => s.split(',').map((x) => x.trim()).filter(Boolean);
@@ -43,13 +44,6 @@ function Resume({ p }: { p: ProfileData }) {
 }
 
 const WORK_MODES: [Preferences['workMode'], string][] = [['remote-or-hybrid', 'Remote or hybrid'], ['remote-only', 'Remote only'], ['any', 'Any']];
-
-// StrictMode mounts, unmounts and re-mounts effects in dev, so the flag is set back to true on every mount.
-function useMounted() {
-  const mounted = useRef(true);
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  return mounted;
-}
 
 // Module-scoped, not per mount: a save held by a card the user left must not pass for the newest after coming back.
 // Counts choices, not names: A, B, A must not let the first A pass for the newest.

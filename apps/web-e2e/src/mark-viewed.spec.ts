@@ -5,7 +5,7 @@ import { expect, test, type Page } from '@playwright/test';
 const job = (id: number, o: object = {}) => ({
   id, url: `https://example.com/mark/${id}`, status: 'ingested', outcome: null, company: `Co${id}`, companySource: 'post', via: [], title: 'Engineer',
   workMode: 'Remote', location: 'Berlin', salary: null, salaryShort: null, techs: ['Go'], score: 9 - id / 10, stale: false, unscored: false, dealbreakerHit: false,
-  statusChangedAt: '2026-11-01T10:00:00.000Z', roundCount: 0, why: 'Fits.', archived: false, isNew: true, byHand: false, researchSkipped: null, duplicateOf: null,
+  statusChangedAt: '2026-11-01T10:00:00.000Z', roundCount: 0, why: 'Fits.', archived: false, isNew: true, byHand: false, ratedByYou: 0, scoreYours: false, researchSkipped: null, duplicateOf: null,
   followUpOn: null, followUpReason: null, ...o,
 });
 
