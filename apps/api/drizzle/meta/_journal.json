@@ -71,6 +71,13 @@
       "when": 1795700656126,
       "tag": "0009_thankful_meteorite",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1795745916733,
+      "tag": "0010_little_silhouette",
+      "breakpoints": true
     }
   ]
 }

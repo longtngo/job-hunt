@@ -66,6 +66,7 @@ export const copy = {
   banner,
   waiting,
   notListed: 'Not listed',
+  variesByLocation: 'Varies by location',
   notAJobLink: 'Not a job link',
   repeatedAbove: 'Repeated above',
   linkedinReadNote: 'read in your browser, one at a time',

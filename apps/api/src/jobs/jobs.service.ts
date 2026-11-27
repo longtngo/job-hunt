@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException, type OnModuleInit } from '@nestjs/common';
 import {
-  addDays, autoDismissAfterRefreshNote, bareName, leadingUrl, autoDismissNote, companyKey, isOldResearch, DAY, localDay, rejectName, researchExpiresAt, belowLine, copy, errorMessage, isSystemStatus, urlKey,
+  addDays, autoDismissAfterRefreshNote, bareName, leadingUrl, autoDismissNote, companyKey, isOldResearch, DAY, localDay, rejectName, researchExpiresAt, belowLine, copy, shortSalary, errorMessage, isSystemStatus, urlKey,
   type Client, type CompanyView, type CreateJobsResult, type ErrorKind, type JobDetail, type JobRef, type JobSummary, type JobsData, type Outcome, type ParseOutput,
   type PipelineKind, type ResearchOutput, type RunKind, type RunRow as RunDto, type ScoreOutput, type ScreenOutput, type Status,
 } from '@jh/shared';
@@ -220,7 +220,7 @@ export class JobsService implements OnModuleInit {
     const noProfile = profileIsEmpty(p);
     return this.db.transaction(() => {
       const hits = this.db.select().from(jobs).orderBy(asc(jobs.id)).all()
-        .map((j) => this.view(j, p.version, noProfile).summary)
+        .map((j) => this.view(j, p.version, noProfile, p.homeCity).summary)
         .filter((j) => belowLine(j, { enabled: p.autoDismissOn, below }));
       for (const j of hits) this.dismiss(j.id, j.score!, below); // belowLine passed only scored jobs
       return { moved: hits.length };
@@ -490,7 +490,7 @@ export class JobsService implements OnModuleInit {
     const noProfile = profileIsEmpty(p);
     const all = this.db.select().from(jobs).orderBy(desc(jobs.id)).all();
     const { aiPaused } = this.enqueuer.state();
-    const summaries = all.map((j) => this.view(j, p.version, noProfile).summary);
+    const summaries = all.map((j) => this.view(j, p.version, noProfile, p.homeCity).summary);
     const byId = new Map(summaries.map((s) => [s.id, s]));
     const since = new Date(this.now() - REFRESH_DISMISS_DAYS * DAY);
     // Listed only while the event is the job's newest: moving it out of Done, or a second dismissal, retires the older note.
@@ -511,7 +511,7 @@ export class JobsService implements OnModuleInit {
     const j = this.job(id);
     const p = this.profileRow();
     const noProfile = profileIsEmpty(p);
-    const { summary, pipeline, parse, score, scoreRun } = this.view(j, p.version, noProfile);
+    const { summary, pipeline, parse, score, scoreRun } = this.view(j, p.version, noProfile, p.homeCity);
     const roundRows = this.db.select().from(rounds).where(eq(rounds.jobId, id)).orderBy(asc(rounds.n)).all();
     const events = this.db.select().from(statusEvents).where(eq(statusEvents.jobId, id)).orderBy(asc(statusEvents.id)).all();
     return {
@@ -570,7 +570,7 @@ export class JobsService implements OnModuleInit {
     return { keptUntil: new Date(t).toISOString(), stale: this.now() >= t };
   }
 
-  private view(j: JobRow, profileVersion: number, noProfile: boolean) {
+  private view(j: JobRow, profileVersion: number, noProfile: boolean, homeCity: string | null) {
     const runList = this.db.select().from(runs).where(eq(runs.jobId, j.id)).orderBy(asc(runs.id)).all();
     const pipeline = runList.filter((r) => isPipelineKind(r.kind));
     const parse = barePosters(out<ParseOutput>(newestDone(pipeline, 'read')));
@@ -590,10 +590,11 @@ export class JobsService implements OnModuleInit {
       .filter((r) => !SETTLED.includes(r.outcome ?? '') && r.scheduledAt && r.scheduledAt.getTime() >= t)
       .sort((a, b) => a.scheduledAt!.getTime() - b.scheduledAt!.getTime())[0];
     const company = parse && companyOf(parse, pipeline);
+    const salary = parse ? (parse.salary ?? copy.notListed) : null;
     const summary: JobSummary = {
       id: j.id, url: j.url, status: j.status as Status, outcome: j.outcome as Outcome | null,
       company: company?.name ?? null, companySource: company?.source ?? null, via: parse ? viaOf(parse, pipeline) : [], title: parse?.positionTitle ?? null, workMode: parse?.workMode ?? null,
-      location: parse ? (parse.location ?? copy.notListed) : null, salary: parse ? (parse.salary ?? copy.notListed) : null,
+      location: parse ? (parse.location ?? copy.notListed) : null, salary, salaryShort: shortSalary(salary, homeCity),
       techs: parse?.technologies ?? [], score: score?.score ?? null,
       // Stale only for a real score under a non-empty profile; no recorded version: not stale (same rules as ProfileService's counts).
       stale: !noProfile && scoreRun?.profileVersion != null && scoreRun.profileVersion < profileVersion,

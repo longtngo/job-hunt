@@ -14,7 +14,7 @@ import { TopBar } from '@/features/shell/TopBar';
 
 type Tab = 'inbox' | 'board' | 'profile';
 
-const matches = (j: JobSummary, q: string) => [j.company, j.title, j.url, j.location, j.workMode, j.salary, ...j.techs, ...j.via].some((s) => s?.toLowerCase().includes(q));
+const matches = (j: JobSummary, q: string) => [j.company, j.title, j.url, j.location, j.workMode, j.salary, j.salaryShort, ...j.techs, ...j.via].some((s) => s?.toLowerCase().includes(q));
 
 export function App() {
   const [tab, setTab] = useState<Tab>('inbox');

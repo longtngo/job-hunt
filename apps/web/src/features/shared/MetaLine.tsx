@@ -32,7 +32,7 @@ export function MetaLine({ job: j, followUp = true }: { job: JobSummary; followU
     <div className="mt-1 flex flex-wrap gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
       {j.workMode && <Badge className="bg-accent text-primary">{j.workMode}</Badge>}
       {!sameText(j.location, j.workMode) && <span>{j.location ?? copy.notListed}</span>}
-      <span>{j.salary ?? copy.notListed}</span>
+      <span>{j.salaryShort ?? copy.notListed}</span>
       <span>{since(Math.max(0, daysSince(j.statusChangedAt)))} in {columnLabel(j.status)}</span>
       {followUp && j.followUpOn && <FollowUpBadge on={j.followUpOn} />}
       {j.nextRound && <Badge className="text-foreground">{nextText(j.nextRound)}</Badge>}

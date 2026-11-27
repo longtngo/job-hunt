@@ -188,6 +188,26 @@ describe('DetailSheet', () => {
     expect(p.className).toMatch(/\bmt-2\b/);
   });
 
+  it('Job description shows the salary as posted; the header shows the short one', async () => {
+    const posted = '$187,500–$364,000 USD (Level 4); $232,500–$442,000 USD (Level 5)';
+    await open(detail(1, { salary: posted, salaryShort: '$188K - $364K/yr + more' }));
+    const dd = screen.getByText('Salary as posted').nextElementSibling as HTMLElement;
+    expect(dd.textContent).toBe(posted);
+    expect(dd.className).toMatch(/\bbreak-words\b/);
+    expect(screen.getByText('$188K - $364K/yr + more')).toBeTruthy();
+  });
+
+  it('Job description: a job with no posted salary says Not listed', async () => {
+    await open(detail(1, { salary: null, salaryShort: null }));
+    expect((screen.getByText('Salary as posted').nextElementSibling as HTMLElement).textContent).toBe(copy.notListed);
+  });
+
+  it('Job description: a job not read yet leaves Salary as posted empty, not Not listed', async () => {
+    await open(detail(1, { parse: null, salary: null, salaryShort: null }));
+    expect(screen.getByText('Not read yet.')).toBeTruthy();
+    expect((screen.getByText('Salary as posted').nextElementSibling as HTMLElement).textContent).toBe('');
+  });
+
   it('a skipped research: the note shows and "Research now" (not "Re-run research") runs research', async () => {
     await open(detail(1, { companyResearch: null, researchSkipped: { reason: 'Sales role.' } }));
     expect(screen.getByText('Quick check: Sales role. Research skipped.')).toBeTruthy();

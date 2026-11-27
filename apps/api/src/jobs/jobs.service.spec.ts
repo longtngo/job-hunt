@@ -423,7 +423,22 @@ describe('list and detail', () => {
     const id = mk();
     seedRun(f, { jobId: id, kind: 'read', state: 'done', output: parse });
     const j = f.svc.list().jobs[0];
-    expect(j).toMatchObject({ company: 'Acme', salary: 'Not listed', location: 'Not listed', techs: ['ts'] });
+    expect(j).toMatchObject({ company: 'Acme', salary: 'Not listed', salaryShort: 'Not listed', location: 'Not listed', techs: ['ts'] });
+  });
+
+  it('salary stays as posted and salaryShort is the card form', () => {
+    const id = mk();
+    seedRun(f, { jobId: id, kind: 'read', state: 'done', output: { ...parse, salary: '$177,000.00 - $284,000.00' } });
+    expect(f.svc.list().jobs[0]).toMatchObject({ salary: '$177,000.00 - $284,000.00', salaryShort: '$177K/yr - $284K/yr' });
+  });
+
+  it('salaryShort follows the Home city', () => {
+    const id = mk();
+    seedRun(f, { jobId: id, kind: 'read', state: 'done', output: { ...parse, salary: '$180K-$220K (NYC/SF); $160K-$200K (other US)' } });
+    const both = () => [f.svc.list().jobs[0].salaryShort, f.svc.detail(id).salaryShort];
+    expect(both()).toEqual(['Varies by location', 'Varies by location']);
+    f.handle.db.update(profile).set({ homeCity: 'Austin, TX' }).where(eq(profile.id, 1)).run();
+    expect(both()).toEqual(['$160K - $200K/yr (other US)', '$160K - $200K/yr (other US)']);
   });
 
   it('summary: score, why, status instant, stale, progress', () => {

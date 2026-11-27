@@ -188,6 +188,8 @@ export interface JobSummary {
   workMode: ParseOutput['workMode'];
   location: string | null;
   salary: string | null;
+  /** The card's salary: `shortSalary` of the posted salary, read with the profile's Home city. */
+  salaryShort: string | null;
   techs: string[];
   score: number | null;
   /** Scored against an older profile. Never set for a job with no score or while the profile is empty. */
@@ -342,4 +344,5 @@ export interface ProfileData {
   staleCount: number;
   unscoredCount: number;
   autoDismiss: AutoDismiss;
+  homeCity: string | null;
 }

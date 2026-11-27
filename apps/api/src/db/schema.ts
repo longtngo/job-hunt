@@ -100,4 +100,5 @@ export const profile = sqliteTable('profile', {
   version: integer('version').notNull().default(1),
   autoDismissOn: integer('auto_dismiss_on', { mode: 'boolean' }).notNull().default(false),
   autoDismissBelow: integer('auto_dismiss_below').notNull().default(5),
+  homeCity: text('home_city'),
 });

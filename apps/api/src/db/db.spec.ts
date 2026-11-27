@@ -291,7 +291,7 @@ describe('pre-migration backups', () => {
     const dir = join(home, 'migrations');
     mkdirSync(join(dir, 'meta'), { recursive: true });
     const entries = Array.from({ length: n }, (_, i) => ({ idx: i, version: '6', when: 1_700_000_000_000 + i * 1000, tag: `000${i}_m`, breakpoints: true }));
-    entries.forEach((e, i) => writeFileSync(join(dir, `${e.tag}.sql`), `CREATE TABLE t${i} (id integer);${i === 0 ? '\n--> statement-breakpoint\nCREATE TABLE profile (id integer PRIMARY KEY NOT NULL, linkedin_text text, linkedin_imported_at integer, linkedin_login text, linkedin_login_at integer, linkedin_read_ok_at integer, linkedin_source text, resume_file text, resume_text text, prefs_json text DEFAULT \'{}\' NOT NULL, version integer DEFAULT 1 NOT NULL, auto_dismiss_on integer DEFAULT false NOT NULL, auto_dismiss_below integer DEFAULT 5 NOT NULL);' : ''}`));
+    entries.forEach((e, i) => writeFileSync(join(dir, `${e.tag}.sql`), `CREATE TABLE t${i} (id integer);${i === 0 ? '\n--> statement-breakpoint\nCREATE TABLE profile (id integer PRIMARY KEY NOT NULL, linkedin_text text, linkedin_imported_at integer, linkedin_login text, linkedin_login_at integer, linkedin_read_ok_at integer, linkedin_source text, resume_file text, resume_text text, prefs_json text DEFAULT \'{}\' NOT NULL, version integer DEFAULT 1 NOT NULL, auto_dismiss_on integer DEFAULT false NOT NULL, auto_dismiss_below integer DEFAULT 5 NOT NULL, home_city text);' : ''}`));
     writeFileSync(join(dir, 'meta/_journal.json'), JSON.stringify({ version: '7', dialect: 'sqlite', entries }));
     return dir;
   };

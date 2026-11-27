@@ -38,4 +38,10 @@ describe('MetaLine', () => {
     expect(screen.getByText('Remote')).toBeTruthy();
     expect(screen.getByText('Berlin')).toBeTruthy();
   });
+
+  it('shows the short salary, not the posted one', () => {
+    render(<MetaLine job={job(1, { salary: '$177,000.00 - $284,000.00', salaryShort: '$177K/yr - $284K/yr' })} />);
+    expect(screen.getByText('$177K/yr - $284K/yr')).toBeTruthy();
+    expect(screen.queryByText(/\$177,000\.00/)).toBeNull();
+  });
 });

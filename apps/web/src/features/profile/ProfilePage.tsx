@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { AutoDismiss, belowLine, copy, DEFAULT_WORK_MODE, type Preferences, type ProfileData } from '@jh/shared';
+import { toast } from 'sonner';
+import { AutoDismiss, belowLine, copy, DEFAULT_WORK_MODE, HOME_CITY_NAMES, type Preferences, type ProfileData } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -43,7 +44,51 @@ function Resume({ p }: { p: ProfileData }) {
 
 const WORK_MODES: [Preferences['workMode'], string][] = [['remote-or-hybrid', 'Remote or hybrid'], ['remote-only', 'Remote only'], ['any', 'Any']];
 
-function PrefsForm({ initial }: { initial: Partial<Preferences> }) {
+// StrictMode mounts, unmounts and re-mounts effects in dev, so the flag is set back to true on every mount.
+function useMounted() {
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  return mounted;
+}
+
+// Module-scoped, not per mount: a save held by a card the user left must not pass for the newest after coming back.
+// Counts choices, not names: A, B, A must not let the first A pass for the newest.
+let homeCitySeq = 0;
+
+// Its own save, apart from Save preferences: a city picked here never sends the form's other fields. The select is never
+// disabled (a disabled select drops keyboard focus), so the choice is a draft that saves once, after the last change.
+function HomeCity({ saved }: { saved: string | null }) {
+  const put = usePutProfile();
+  const [done, setDone] = useState(false);
+  const [draft, setDraft] = useState<string | undefined>(undefined);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const mounted = useMounted(); // a save queued before leaving still runs; if it fails then, the inline error is gone, so the toast tells
+  useEffect(() => { if (!done) return; const t = setTimeout(() => setDone(false), 2500); return () => clearTimeout(t); }, [done]);
+  // The draft, else the profile's, so a failed save reverts by itself. A draft is cleared only by its own save settling,
+  // so a newer choice queued behind it keeps showing.
+  const shown = draft ?? saved ?? '';
+  const change = (v: string) => {
+    setDone(false); setDraft(v); const mine = ++homeCitySeq; clearTimeout(timer.current);
+    // mutateAsync, not mutate's callbacks: those fire only for the newest call, and an older queued save settles on its own.
+    timer.current = setTimeout(() => put.mutateAsync({ homeCity: v || null }).then(() => homeCitySeq === mine && setDone(true), () => { if (!mounted.current && homeCitySeq === mine) toast.error('Could not save your Home city. Your choice was undone.', { id: 'home-city-save' }); })
+      .finally(() => homeCitySeq === mine && setDraft(undefined)), LINE_DEBOUNCE_MS);
+  };
+  return (
+    <Field label="Home city">{(id) => (
+      <>
+        <select id={id} value={shown} className="h-9 rounded-md border bg-transparent px-2 text-sm" onChange={(e) => change(e.target.value)}>
+          <option value="">Not set</option>
+          {HOME_CITY_NAMES.map((n) => <option key={n} value={n}>{n}</option>)}
+        </select>
+        <span className="text-xs text-muted-foreground">Picks the band when a salary is split by location.</span>
+        {done && <span role="status" className="text-sm">Saved</span>}
+        {put.isError && draft === undefined && <span role="alert" className="text-sm text-destructive">Could not save. Your choice was undone.</span>}
+      </>
+    )}</Field>
+  );
+}
+
+function PrefsForm({ initial, homeCity }: { initial: Partial<Preferences>; homeCity: string | null }) {
   const put = usePutProfile();
   const [f, setF] = useState({
     minSalary: initial.minSalary ?? '', workMode: initial.workMode ?? DEFAULT_WORK_MODE, locations: (initial.locations ?? []).join(', '),
@@ -80,6 +125,7 @@ function PrefsForm({ initial }: { initial: Partial<Preferences> }) {
         <Field label="Target titles and level">{(id) => <Input id={id} value={f.titles} onChange={set('titles')} />}</Field>
         <Field label="Company size">{(id) => <Input id={id} value={f.companySize} onChange={set('companySize')} />}</Field>
         <Field label="Preferred tech">{(id) => <Input id={id} value={f.preferredTech} onChange={set('preferredTech')} />}</Field>
+        <HomeCity saved={homeCity} />
       </div>
       <div className="mt-3 grid gap-1.5">
         <Label htmlFor="new-dealbreaker">Dealbreakers</Label>
@@ -109,6 +155,9 @@ function PrefsForm({ initial }: { initial: Partial<Preferences> }) {
 const LINE_DEBOUNCE_MS = 300;
 const validLine = (v: string) => AutoDismiss.shape.below.safeParse(Number(v)).success; // '' is 0: refused
 
+// Module-scoped for the same reason as homeCitySeq.
+let autoDismissSeq = 0;
+
 function AutoDismissCard({ saved }: { saved: AutoDismiss }) {
   const put = usePutProfile();
   const sweep = useAutoDismissNow();
@@ -119,7 +168,13 @@ function AutoDismissCard({ saved }: { saved: AutoDismiss }) {
   const shown = put.isPending && put.variables.autoDismiss ? put.variables.autoDismiss : saved;
   const invalid = draft !== null && !validLine(draft);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const save = (autoDismiss: AutoDismiss) => { clearTimeout(timer.current); setDraft(null); sweep.reset(); put.mutate({ autoDismiss }); };
+  const mounted = useMounted();
+  // mutateAsync, not mutate's callbacks: those never fire once the card is gone, and a line saved after leaving must still report a failure.
+  const save = (autoDismiss: AutoDismiss) => {
+    clearTimeout(timer.current); setDraft(null); sweep.reset();
+    const mine = ++autoDismissSeq;
+    put.mutateAsync({ autoDismiss }).catch(() => { if (!mounted.current && autoDismissSeq === mine) toast.error('Could not save your auto-dismiss setting. Your change was undone.', { id: 'auto-dismiss-save' }); });
+  };
   // The line saves 300 ms after the last keystroke, so typing 10 never saves 1 first. A line still waiting is saved
   // with a switch change, and its timer still fires after the card unmounts.
   const withDraft = (s: AutoDismiss) => (draft !== null && validLine(draft) ? { ...s, below: Number(draft) } : s);
@@ -204,7 +259,7 @@ export function ProfilePage() {
         </div>
       )}
       <Resume p={p} />
-      <PrefsForm initial={p.preferences} />
+      <PrefsForm initial={p.preferences} homeCity={p.homeCity} />
       <AutoDismissCard saved={p.autoDismiss} />
       <Board />
     </div>

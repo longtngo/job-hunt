@@ -1,0 +1,141 @@
+// Reads a posted salary into the card's short form. The text splits into segments, and EVERY segment must read whole as
+// [label ":"] range [restating parenthesis] [label parenthesis] [add-ons]; a label must be made only of known place phrases, a US phrase,
+// an "other US" phrase or a level. Anything else, anywhere, shows the posted text (wrong short form is worse than the long one).
+
+import { copy } from './copy';
+
+interface HomeCity {
+  name: string;
+  country: string;
+  words: string[];
+}
+
+const HOME_CITIES: readonly HomeCity[] = [
+  { name: 'New York, NY', country: 'US', words: ['new york', 'new york city', 'nyc'] },
+  { name: 'San Francisco, CA', country: 'US', words: ['san francisco', 'sf', 'bay area', 'sf bay area', 'san francisco bay area'] },
+  { name: 'Seattle, WA', country: 'US', words: ['seattle'] },
+  { name: 'Los Angeles, CA', country: 'US', words: ['los angeles'] },
+  { name: 'Boston, MA', country: 'US', words: ['boston'] },
+  { name: 'Austin, TX', country: 'US', words: ['austin'] },
+  { name: 'Chicago, IL', country: 'US', words: ['chicago'] },
+  { name: 'Denver, CO', country: 'US', words: ['denver'] },
+  { name: 'Washington, DC', country: 'US', words: ['washington dc'] },
+  { name: 'London, UK', country: 'UK', words: ['london'] },
+].map((c) => ({ ...c, words: [...c.words, c.name.toLowerCase()] })); // the full name is always a phrase
+
+export const HOME_CITY_NAMES: readonly string[] = HOME_CITIES.map((c) => c.name);
+/** A stored home city is trusted only while it is still in the list; anything else reads as unset. */
+export const listedHomeCity = (c: string | null | undefined): string | null => (c != null && HOME_CITY_NAMES.includes(c) ? c : null);
+
+type Kind = 'none' | 'us' | 'otherUs' | 'level' | 'place' | 'unknown';
+interface Seg {
+  lo: number;
+  hi: number | null;
+  cur: string;
+  hourly: boolean;
+  label: string | null;
+  kind: Kind;
+}
+
+const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const PHRASES = HOME_CITIES.flatMap((c) => c.words).map(esc).join('|');
+const JOIN = String.raw`\s*(?:/|,|&|\bor\b|\band\b)\s*`;
+const JOIN_RE = new RegExp(JOIN, 'i');
+const CITY_LIST = new RegExp(`^(?:${PHRASES})(?:${JOIN}(?:${PHRASES}))*$`, 'i');
+const US_WIDE = /^(?:us|u\.s\.|usa|united states)(?:\s+(?:base\s+)?(?:salary|pay|base)(?:\s+range)?)?$/i;
+const OTHER_US = /^(?:all\s+)?(?:other|rest of(?: the)?|remaining)\s+(?:us|u\.s\.|usa|united states)(?:\s+(?:locations?|cities))?$/i;
+const LEVEL = /^(?:(?:level|lvl|grade)\s*\d+|(?:l|ic|p|e)\d+)$/i;
+const NEUTRAL = /^(?:base|base salary|salary|salary range|pay|pay range|compensation|annual salary|annual base salary)$/i;
+
+// The high end may drop its sign ("$190-230K").
+const amt = (sign: '' | '?') => String.raw`(?:(USD|GBP|EUR)\s*)?([$£€])${sign}\s?(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(\s?[kK])?`;
+const AMT = amt('');
+const AMT2 = amt('?');
+const UNIT = String.raw`(?:\s*/\s*(yr|year|hr|hour))?`;
+const CODE = String.raw`(?:\s*(USD|GBP|EUR))?`;
+const RANGE = `${AMT}${UNIT}${CODE}(?:\\s*(?:-|–|—|to)\\s*${AMT2}${UNIT}${CODE})?`;
+const PERIOD = String.raw`(?:\s*(?:per year|a year|yearly|annually|per annum|annual|base salary|base|salary|(per hour|an hour|hourly)))?`;
+const ADDON = String.raw`(?:\s*(?:,\s*)?(?:plus|\+|and|with)\s+(?:(?:a|an|pre-IPO|eligibility for|annual|performance)\s+)*(?:equity|stock|options|bonus|benefits|commission)(?:\s+(?:package|options))?)*`;
+const SEG = new RegExp(`^(?:([^:$£€]+):\\s*)?${RANGE}${PERIOD}(?:\\s*\\(([^()]*)\\))?(?:\\s*\\(([^()]*)\\))?${ADDON}\\s*[.]?$`, 'i');
+
+const CUR: Record<string, string> = { $: '$', '£': '£', '€': '€', USD: '$', GBP: '£', EUR: '€' };
+const num = (s: string) => Number(s.replace(/,/g, ''));
+
+function kind(label: string | null): Kind {
+  if (!label || NEUTRAL.test(label)) return 'none';
+  if (US_WIDE.test(label)) return 'us';
+  if (OTHER_US.test(label)) return 'otherUs';
+  if (LEVEL.test(label)) return 'level';
+  if (CITY_LIST.test(label)) return 'place';
+  return 'unknown';
+}
+
+/** One segment read whole, or null. */
+function segment(s: string): Seg | null {
+  const m = s.trim().match(SEG);
+  if (!m) return null;
+  const [, pre, c1, s1, n1, k1, u1, d1, c2, s2, n2, k2, u2, d2, hourWord, p1, p2] = m;
+  const codes = [c1, d1, c2, d2].filter(Boolean);
+  const cur = CUR[s1];
+  if (codes.some((c) => CUR[c] !== cur) || (s2 && CUR[s2] !== cur)) return null;
+  const units = [u1, u2].filter(Boolean).map((u) => (/^h/i.test(u) ? 'hr' : 'yr'));
+  const hourly = units.includes('hr') || !!hourWord;
+  if (hourly && units.includes('yr')) return null;
+  let lo = num(n1) * (k1 ? 1000 : 1);
+  const hi = n2 ? num(n2) * (k2 ? 1000 : 1) : null;
+  if (hi !== null && !k1 && k2 && lo < 1000) lo *= 1000; // "$190-230K"
+  const bad = (v: number) => (hourly ? v >= 1000 : v < 10000 || Math.round(v / 1000) >= 1000);
+  if (bad(lo) || (hi !== null && (bad(hi) || hi < lo))) return null;
+  const same = (a: number, b: number) => (hourly ? a === b : Math.round(a / 1000) === Math.round(b / 1000)); // $1K rounding would zero every hourly amount
+  // A parenthesis holding an amount must restate this range; another one is the label.
+  let label = pre?.trim() || null;
+  for (const p of [p1, p2].filter((x) => x !== undefined)) {
+    if (/[$£€]\s?\d/.test(p)) {
+      const r = segment(p);
+      if (!r || r.label || r.cur !== cur || r.hourly !== hourly || !same(r.lo, lo) || !same(r.hi ?? 0, hi ?? 0)) return null;
+    } else if (label) return null; // two labels
+    else label = p.trim();
+  }
+  return { lo, hi, cur, hourly, label, kind: kind(label) };
+}
+
+const money = (v: number) => (Number.isInteger(v) ? String(v) : v.toFixed(2));
+const k = (r: Seg, v: number) => `${r.cur}${Math.round(v / 1000)}K`;
+function fmt(r: Seg, both: boolean): string {
+  if (r.hourly) return r.hi === null ? `${r.cur}${money(r.lo)}/hr` : `${r.cur}${money(r.lo)}/hr - ${r.cur}${money(r.hi)}/hr`;
+  if (r.hi === null) return `${k(r, r.lo)}/yr`;
+  return both ? `${k(r, r.lo)}/yr - ${k(r, r.hi)}/yr` : `${k(r, r.lo)} - ${k(r, r.hi)}/yr`;
+}
+
+// Only called with kind 'place', so label is set.
+const names = (label: string, city: HomeCity) =>
+  label.toLowerCase().split(JOIN_RE).some((part) => city.words.includes(part))
+  || city.words.some((w) => w.includes(',') && label.toLowerCase().includes(w));
+
+function band(rs: Seg[], homeCity: string | null): string {
+  const city = HOME_CITIES.find((c) => c.name === homeCity);
+  if (!city) return copy.variesByLocation;
+  const named = rs.filter((r) => r.kind === 'place' && names(r.label as string, city));
+  const wide = city.country === 'US' ? rs.filter((r) => r.kind === 'otherUs' || r.kind === 'us') : [];
+  const b = named.length === 1 ? named[0] : named.length === 0 && wide.length === 1 ? wide[0] : null;
+  return b ? `${fmt(b, false)} (${b.label})` : copy.variesByLocation;
+}
+
+const MAX_POSTED = 500;
+export function shortSalary(posted: string | null, homeCity: string | null): string | null {
+  if (!posted) return posted;
+  if (posted.length > MAX_POSTED) return posted; // bounds the regex work on a hostile text
+  const parts = posted.split(/\s*(?:;|\n|\|)\s*|(?<=\))\s*,\s*(?=(?:USD\s*)?[$£€]\d)|\.\s+(?=[A-Z])/).filter((p) => p.trim());
+  const rs = parts.map(segment);
+  const read = rs.filter((r): r is Seg => r !== null);
+  if (!read.length || read.length !== rs.length || read.some((r) => r.kind === 'unknown')) return posted;
+  if (read.length === 1) {
+    const [r] = read;
+    if (r.kind === 'none' || r.kind === 'level') return fmt(r, true);
+    if (r.kind === 'us') return `${fmt(r, true)} (US)`;
+    return band(read, homeCity);
+  }
+  if (read.every((r) => r.kind === 'level')) return `${fmt(read[0], false)} + more`;
+  if (read.every((r) => r.kind === 'place' || r.kind === 'us' || r.kind === 'otherUs')) return band(read, homeCity);
+  return posted;
+}

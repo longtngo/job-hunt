@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { columnLabel, statusLabel } from '@/features/shared/MetaLine';
 import { tier } from '@/features/shared/ScoreTile';
-import { BREAKDOWN_KEYS, leadingUrl, RESEARCH_TTL_DAYS, TOPIC_GROUPS, type Client, type CompanyView, type Fact, type JobDetail, type JobRef, type ScoreOutput } from '@jh/shared';
+import { BREAKDOWN_KEYS, copy, leadingUrl, RESEARCH_TTL_DAYS, TOPIC_GROUPS, type Client, type CompanyView, type Fact, type JobDetail, type JobRef, type ScoreOutput } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Input } from '@/components/ui/input';
@@ -332,6 +332,8 @@ export function Description({ d }: { d: JobDetail }) {
       <dl className="grid grid-cols-[110px_1fr] gap-x-3 gap-y-1.5 text-[13px]">
         <dt className="text-muted-foreground">Technologies</dt>
         <dd className="flex flex-wrap gap-1">{(p?.technologies ?? []).map((t) => <span key={t} className="rounded-full bg-muted px-2 py-px text-xs">{t}</span>)}</dd>
+        <dt className="text-muted-foreground">Salary as posted</dt>
+        <dd className="break-words">{d.salary ?? (p ? copy.notListed : null)}</dd>
         {/* Text the user pasted was read, not the link (often a login page); Open original post still opens the link. */}
         <dt className="text-muted-foreground">{d.pasted ? 'Source' : 'Link'}</dt>
         <dd className="break-all">{d.pasted ? 'Pasted text' : isWeb(d.url) ? <a href={d.url} target="_blank" rel="noopener noreferrer" className="text-primary underline">{d.url}</a> : d.url}</dd>

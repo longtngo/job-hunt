@@ -1,0 +1,1 @@
+ALTER TABLE `profile` ADD `home_city` text;

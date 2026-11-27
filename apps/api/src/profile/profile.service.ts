@@ -1,5 +1,5 @@
 import { BadRequestException, Inject, Injectable, Logger } from '@nestjs/common';
-import { LINKEDIN_MAX, Preferences, type AutoDismiss, type LinkedinIntegration, type LinkedinLoginState, type LinkedinSource, type ProfileData } from '@jh/shared';
+import { LINKEDIN_MAX, listedHomeCity, Preferences, type AutoDismiss, type LinkedinIntegration, type LinkedinLoginState, type LinkedinSource, type ProfileData } from '@jh/shared';
 import { eq, sql } from 'drizzle-orm';
 import { mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -66,6 +66,7 @@ export class ProfileService {
       staleCount: stale.length,
       unscoredCount: unscored.length,
       autoDismiss: { enabled: p.autoDismissOn, below: p.autoDismissBelow },
+      homeCity: listedHomeCity(p.homeCity),
     };
   }
 
@@ -119,11 +120,11 @@ export class ProfileService {
     });
   }
 
-  update(b: { preferences?: Preferences; resumeText?: string; linkedinText?: string | null; autoDismiss?: AutoDismiss }) {
+  update(b: { preferences?: Preferences; resumeText?: string; linkedinText?: string | null; autoDismiss?: AutoDismiss; homeCity?: string | null }) {
     // Pasted LinkedIn text; blank or null removes it.
     const li = b.linkedinText === undefined ? undefined : b.linkedinText?.trim() || null;
     // Typed text replaces the uploaded file as the resume source, so the file name must not linger.
-    this.store({ ...(b.preferences && { prefsJson: canon(b.preferences) }), ...(b.resumeText !== undefined && { resumeText: b.resumeText, resumeFile: null }), ...(li !== undefined && { linkedinText: li, linkedinImportedAt: li ? new Date() : null, linkedinSource: li ? 'paste' : null, ...(li && { linkedinLogin: this.row().linkedinLogin ?? 'none' }) }), ...(b.autoDismiss && { autoDismissOn: b.autoDismiss.enabled, autoDismissBelow: b.autoDismiss.below }) }); // autoDismiss columns stay out of store()'s `changed`: the line never bumps the profile version
+    this.store({ ...(b.preferences && { prefsJson: canon(b.preferences) }), ...(b.resumeText !== undefined && { resumeText: b.resumeText, resumeFile: null }), ...(li !== undefined && { linkedinText: li, linkedinImportedAt: li ? new Date() : null, linkedinSource: li ? 'paste' : null, ...(li && { linkedinLogin: this.row().linkedinLogin ?? 'none' }) }), ...(b.autoDismiss && { autoDismissOn: b.autoDismiss.enabled, autoDismissBelow: b.autoDismiss.below }), ...(b.homeCity !== undefined && { homeCity: b.homeCity }) }); // autoDismiss and homeCity stay out of store()'s `changed`: neither bumps the profile version (a city never marks scores stale)
     return this.get();
   }
 

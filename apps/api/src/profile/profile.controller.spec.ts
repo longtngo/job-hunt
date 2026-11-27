@@ -73,6 +73,15 @@ describe('routes', () => {
     expect(ok.body).toMatchObject({ autoDismiss: { enabled: true, below: 7 }, version: 1 });
   });
 
+  it('PUT /profile homeCity: a listed city saves; an unlisted one is 400 and not stored', async () => {
+    expect((await json('PUT', '/profile', { homeCity: 'Denver, CO' })).status).toBe(200);
+    expect((await json('GET', '/profile')).body.homeCity).toBe('Denver, CO');
+    expect((await json('PUT', '/profile', { homeCity: 'Atlantis' })).status).toBe(400);
+    expect((await json('GET', '/profile')).body.homeCity).toBe('Denver, CO');
+    expect((await json('PUT', '/profile', { homeCity: null })).status).toBe(200);
+    expect((await json('GET', '/profile')).body.homeCity).toBeNull();
+  });
+
   it('POST /profile/resume: pdf ok; txt -> 400 with the copy; missing file field -> 400', async () => {
     const ok = await upload('cv.pdf', PDF);
     expect(ok.status).toBe(201);

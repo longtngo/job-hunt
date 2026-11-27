@@ -24,11 +24,12 @@ export const useProfile = () => useQuery({ queryKey: ['profile'], queryFn: () =>
 export const useLinkedinText = (enabled: boolean) => useQuery({ queryKey: ['profile', 'linkedin-text'], enabled, queryFn: () => api<{ text: string | null }>('GET', 'profile/linkedin-text') });
 
 // Every mutation refreshes the list and all open details (prefix match on ['job']).
-function useApi<V, R = unknown>(fn: (v: V) => Promise<R>, extra: string[] = [], meta?: { silent: true }) {
+function useApi<V, R = unknown>(fn: (v: V) => Promise<R>, extra: string[] = [], meta?: { silent: true }, scope?: { id: string }) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: fn,
     meta,
+    scope, // one scope id runs its mutations one at a time, in the order they were made
     onSuccess: () => Promise.all(['jobs', 'job', ...extra].map((k) => qc.invalidateQueries({ queryKey: [k] }))),
   });
 }
@@ -70,7 +71,7 @@ export const useAddRound = () => useApi(({ id, input }: { id: number; input: Rou
 export const usePatchRound = () => useApi(({ id, ...b }: { id: number } & RoundPatch) => api('PATCH', `rounds/${id}`, b), [], { silent: true }); // RoundForm and RoundCard show the error inline
 export const useDeleteRound = () => useApi((id: number) => api('DELETE', `rounds/${id}`), ['runs'], { silent: true }); // RoundCard shows the error inline
 export const useResearchRound = () => useApi((roundId: number) => api('POST', `rounds/${roundId}/research`), ['runs']);
-export const usePutProfile = () => useApi((b: { preferences?: Preferences; resumeText?: string; linkedinText?: string | null; autoDismiss?: AutoDismiss }) => api('PUT', 'profile', b), ['profile', 'integrations'], { silent: true }); // PrefsForm shows the error inline
+export const usePutProfile = () => useApi((b: { preferences?: Preferences; homeCity?: string | null; resumeText?: string; linkedinText?: string | null; autoDismiss?: AutoDismiss }) => api('PUT', 'profile', b), ['profile', 'integrations'], { silent: true }, { id: 'profile-put' }); // Preferences, Home city and Auto-dismiss show the error inline (a toast if the card is gone); every profile PUT runs one at a time, so a later choice is never overtaken
 export const useUploadResume = () => useApi((file: File) => { const f = new FormData(); f.append('file', file); return api('POST', 'profile/resume', f); }, ['profile'], { silent: true }); // ProfilePage shows the error inline
 export const useUploadLinkedin = () => useApi((file: File) => { const f = new FormData(); f.append('file', file); return api('POST', 'profile/linkedin', f); }, ['profile', 'integrations'], { silent: true }); // the LinkedIn row shows the error inline
 export const useResumeAi = () => useApi(() => api('POST', 'ai/resume'));

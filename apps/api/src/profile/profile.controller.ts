@@ -1,12 +1,12 @@
 import { BadRequestException, Body, Controller, Get, Post, Put, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { AutoDismiss, LINKEDIN_MAX, Preferences } from '@jh/shared';
+import { AutoDismiss, HOME_CITY_NAMES, LINKEDIN_MAX, Preferences } from '@jh/shared';
 import { z } from 'zod';
 import { parse } from '../parse';
 import { PipelineService } from '../pipeline/pipeline.service';
 import { ProfileService } from './profile.service';
 
-const PutBody = z.strictObject({ preferences: Preferences.optional(), resumeText: z.string().optional(), linkedinText: z.string().max(LINKEDIN_MAX, 'LinkedIn text can be at most 50,000 characters.').nullable().optional(), autoDismiss: AutoDismiss.optional() });
+const PutBody = z.strictObject({ preferences: Preferences.optional(), resumeText: z.string().optional(), linkedinText: z.string().max(LINKEDIN_MAX, 'LinkedIn text can be at most 50,000 characters.').nullable().optional(), autoDismiss: AutoDismiss.optional(), homeCity: z.enum(HOME_CITY_NAMES as [string, ...string[]]).nullable().optional() });
 const MAX_UPLOAD = 10 * 1024 * 1024;
 
 @Controller()

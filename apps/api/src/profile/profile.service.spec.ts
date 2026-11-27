@@ -129,6 +129,22 @@ describe('I11 profile version', () => {
     expect(svc.get().autoDismiss).toEqual({ enabled: true, below: 7 });
   });
 
+  it('homeCity on a never-saved profile keeps the version', () => {
+    expect(row().prefsJson).toBe('{}');
+    expect(svc.update({ homeCity: 'Austin, TX' }).homeCity).toBe('Austin, TX');
+    expect(svc.get().homeCity).toBe('Austin, TX');
+    expect(row().version).toBe(1);
+    expect(svc.update({ homeCity: null }).homeCity).toBeNull();
+    expect(row().version).toBe(1);
+  });
+
+  it('a stored home city not in the list reads as null', () => {
+    handle.sqlite.prepare("UPDATE profile SET home_city = 'Atlantis' WHERE id = 1").run();
+    expect(svc.get().homeCity).toBeNull();
+    handle.sqlite.prepare("UPDATE profile SET home_city = 'Austin, TX' WHERE id = 1").run();
+    expect(svc.get().homeCity).toBe('Austin, TX');
+  });
+
   it('preferences and autoDismiss in one PUT: both stored, version bumps once', () => {
     const r = svc.update({ preferences: PREFS, autoDismiss: { enabled: true, below: 3 } });
     expect(r.version).toBe(2);
@@ -191,7 +207,7 @@ describe('PUT resumeText vs the uploaded file', () => {
 
 describe('GET', () => {
   it('shape: defaults, then filled', async () => {
-    expect(svc.get()).toEqual({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 5 } });
+    expect(svc.get()).toEqual({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 5 }, homeCity: null });
     svc.update({ preferences: PREFS });
     await svc.uploadResume('cv.pdf', JOB_PDF);
     svc.update({ linkedinText: 'Ada Lovelace profile text' });

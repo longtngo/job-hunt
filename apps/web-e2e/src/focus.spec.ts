@@ -5,7 +5,7 @@ import { expect, test, type Page } from '@playwright/test';
 // research refresh that the fake pipeline cannot make.
 const job = (id: number, company: string, o: object = {}) => ({
   id, url: `https://example.com/focus/${id}`, status: 'ingested', outcome: null, company, companySource: 'post', via: [], title: 'Engineer',
-  workMode: 'Remote', location: 'Berlin', salary: null, techs: ['Go'], score: 9 - id / 10, stale: false, unscored: false, dealbreakerHit: false,
+  workMode: 'Remote', location: 'Berlin', salary: null, salaryShort: null, techs: ['Go'], score: 9 - id / 10, stale: false, unscored: false, dealbreakerHit: false,
   statusChangedAt: '2026-11-01T10:00:00.000Z', roundCount: 0, why: 'Fits.', archived: false, researchSkipped: null, duplicateOf: null,
   followUpOn: null, followUpReason: null, ...o,
 });

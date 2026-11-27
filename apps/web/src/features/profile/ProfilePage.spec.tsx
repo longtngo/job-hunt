@@ -1,6 +1,8 @@
+import { StrictMode } from 'react';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { toast } from 'sonner';
+import { HOME_CITY_NAMES } from '@jh/shared';
 import { server } from '../../test/setup';
 import { job, renderWithClient } from '../../test/fixtures';
 import { ProfilePage } from './ProfilePage';
@@ -325,6 +327,63 @@ describe('Auto-dismiss card', () => {
     }
   });
 
+  describe('a failed line save', () => {
+    const failing = () => {
+      return stateful({ enabled: true, below: 5 }, () => HttpResponse.json({ message: 'Internal server error' }, { status: 500 })).puts;
+    };
+    it('after leaving the page shows the global error', async () => {
+      const sent = failing();
+      const { unmount } = renderWithClient(<ProfilePage />);
+      fireEvent.change(await screen.findByLabelText('Dismiss below'), { target: { value: '8' } });
+      unmount();
+      await waitFor(() => expect(sent).toHaveLength(1), { timeout: 2000 });
+      await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Could not save your auto-dismiss setting. Your change was undone.', { id: 'auto-dismiss-save' }));
+      expect(toast.error).toHaveBeenCalledTimes(1);
+    });
+
+    it('only the newest save toasts: an older one failing after leaving stays quiet', async () => {
+      let release!: () => void;
+      const gate = new Promise<void>((r) => { release = r; });
+      let n = 0;
+      const st = stateful({ enabled: true, below: 5 }, async () => { if (++n === 1) { await gate; return HttpResponse.json({ message: 'Internal server error' }, { status: 500 }); } });
+      const { unmount } = renderWithClient(<ProfilePage />);
+      fireEvent.change(await screen.findByLabelText('Dismiss below'), { target: { value: '8' } });
+      await waitFor(() => expect(st.puts).toHaveLength(1), { timeout: 2000 });
+      fireEvent.change(screen.getByLabelText('Dismiss below'), { target: { value: '6' } });
+      unmount();
+      await new Promise((r) => setTimeout(r, 500)); // the 6 debounce fires and queues behind the held 8
+      release();
+      await waitFor(() => expect(st.puts).toHaveLength(2), { timeout: 2000 });
+      await new Promise((r) => setTimeout(r, 200));
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+
+    it('leaving and returning: the old card\'s held save failing stays quiet once a newer card saved', async () => {
+      let release!: () => void;
+      const gate = new Promise<void>((r) => { release = r; });
+      let n = 0;
+      const st = stateful({ enabled: true, below: 5 }, async () => { if (++n === 1) { await gate; return HttpResponse.json({ message: 'Internal server error' }, { status: 500 }); } });
+      const first = renderWithClient(<ProfilePage />);
+      fireEvent.change(await screen.findByLabelText('Dismiss below'), { target: { value: '8' } });
+      await waitFor(() => expect(st.puts).toHaveLength(1), { timeout: 2000 });
+      first.unmount();
+      renderWithClient(<ProfilePage />);
+      fireEvent.change(await screen.findByLabelText('Dismiss below'), { target: { value: '6' } });
+      await waitFor(() => expect(st.puts).toHaveLength(2), { timeout: 2000 });
+      release();
+      await new Promise((r) => setTimeout(r, 300));
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+
+    it('while mounted (StrictMode) shows only the inline error', async () => {
+      failing();
+      renderWithClient(<StrictMode><ProfilePage /></StrictMode>);
+      fireEvent.change(await screen.findByLabelText('Dismiss below'), { target: { value: '8' } });
+      expect(await screen.findByText('Could not save. Your change was undone.', undefined, { timeout: 2000 })).toBeTruthy();
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+  });
+
   it('turning off while a typed line waits saves both in one PUT', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
@@ -348,7 +407,7 @@ describe('Auto-dismiss card', () => {
     expect((sw() as HTMLButtonElement).disabled).toBe(true);
     expect(sw().getAttribute('aria-checked')).toBe('true'); // shows the change being saved
     release();
-    expect(await screen.findByText('Saved')).toBeTruthy();
+    expect(await screen.findByText('Saved', undefined, { timeout: 2000 })).toBeTruthy();
     expect((sw() as HTMLButtonElement).disabled).toBe(false);
   });
 
@@ -545,5 +604,324 @@ describe('Auto-dismiss card', () => {
     expect(await screen.findByText('Applies to jobs scored from now on. No Inbox job scores below 5 right now.')).toBeTruthy();
     expect(screen.queryByText(/in your Inbox already score below/)).toBeNull();
     expect(screen.queryByRole('button', { name: /Dismiss \d+ now/ })).toBeNull();
+  });
+});
+
+describe('Home city', () => {
+  const city = () => screen.getByLabelText('Home city') as HTMLSelectElement;
+  const puts = (put?: () => Response) => {
+    const sent: unknown[] = [];
+    server.use(http.put('*/api/profile', async ({ request }) => { sent.push(await request.json()); return put ? put() : HttpResponse.json({ ...base, homeCity: 'Austin, TX' }); }));
+    return sent;
+  };
+
+  it('a list with Not set first, saved on change with only { homeCity }', async () => {
+    serve({ homeCity: null });
+    const sent = puts();
+    renderWithClient(<ProfilePage />);
+    await screen.findByLabelText('Home city');
+    expect([...city().options].map((o) => o.text)).toEqual(['Not set', ...HOME_CITY_NAMES]);
+    expect(city().value).toBe('');
+    expect(screen.getByText('Picks the band when a salary is split by location.')).toBeTruthy();
+    fireEvent.change(city(), { target: { value: 'Austin, TX' } });
+    await waitFor(() => expect(sent).toEqual([{ homeCity: 'Austin, TX' }]), { timeout: 2000 });
+    expect(await screen.findByText('Saved', undefined, { timeout: 2000 })).toBeTruthy();
+  });
+
+  it('shows the profile home city, and Not set PUTs { homeCity: null }', async () => {
+    serve({ homeCity: 'Austin, TX' });
+    const sent = puts();
+    renderWithClient(<ProfilePage />);
+    await screen.findByLabelText('Home city');
+    expect(city().value).toBe('Austin, TX');
+    fireEvent.change(city(), { target: { value: '' } });
+    await waitFor(() => expect(sent).toEqual([{ homeCity: null }]), { timeout: 2000 });
+  });
+
+  it('while the save is in flight the select shows the new city', async () => {
+    serve({ homeCity: 'Austin, TX' });
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    server.use(http.put('*/api/profile', async () => { await gate; return HttpResponse.json({ ...base, homeCity: 'Boston, MA' }); }));
+    renderWithClient(<ProfilePage />);
+    await screen.findByLabelText('Home city');
+    fireEvent.change(city(), { target: { value: 'Boston, MA' } });
+    expect(city().disabled).toBe(false);
+    await new Promise((r) => setTimeout(r, 500)); // past the debounce: the PUT is now in flight, held by the gate
+    expect(city().disabled).toBe(false);
+    expect(city().value).toBe('Boston, MA');
+    release();
+    expect(await screen.findByText('Saved', undefined, { timeout: 2000 })).toBeTruthy();
+  });
+
+  it('a failed save shows the undo copy, not the server text, and keeps the saved value', async () => {
+    serve({ homeCity: 'Austin, TX' });
+    puts(() => HttpResponse.json({ message: 'Internal server error' }, { status: 500 }));
+    renderWithClient(<ProfilePage />);
+    await screen.findByLabelText('Home city');
+    fireEvent.change(city(), { target: { value: HOME_CITY_NAMES.find((n) => n !== 'Austin, TX') } });
+    expect(await screen.findByText('Could not save. Your choice was undone.', undefined, { timeout: 2000 })).toBeTruthy();
+    expect(screen.queryByText('Internal server error')).toBeNull();
+    expect(city().value).toBe('Austin, TX');
+    expect((screen.getByRole('button', { name: 'Save preferences' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('three quick changes send one PUT with the last city, and the select stays enabled and focused', async () => {
+    serve({ homeCity: null });
+    const sent = puts();
+    renderWithClient(<ProfilePage />);
+    await screen.findByLabelText('Home city');
+    city().focus();
+    for (const v of ['Boston, MA', 'Chicago, IL', 'Austin, TX']) {
+      fireEvent.change(city(), { target: { value: v } });
+      expect(city().disabled).toBe(false);
+      expect(document.activeElement).toBe(city());
+      expect(city().value).toBe(v);
+    }
+    expect(sent).toEqual([]);
+    await waitFor(() => expect(sent).toEqual([{ homeCity: 'Austin, TX' }]), { timeout: 2000 });
+    await new Promise((r) => setTimeout(r, 600));
+    expect(sent).toEqual([{ homeCity: 'Austin, TX' }]);
+    expect(document.activeElement).toBe(city());
+  });
+
+  it('a second choice made while the first save is in flight waits for it: sent in order, last choice shown and saved', async () => {
+    let stored = 'Austin, TX'; // the server's city: the GET after a save returns what the last PUT stored
+    server.use(http.get('*/api/profile', () => HttpResponse.json({ ...base, homeCity: stored })));
+    const sent: unknown[] = [];
+    const gates: (() => void)[] = [];
+    server.use(http.put('*/api/profile', async ({ request }) => {
+      const body = (await request.json()) as { homeCity: string };
+      sent.push(body);
+      await new Promise<void>((r) => gates.push(r));
+      stored = body.homeCity;
+      return HttpResponse.json({ ...base, homeCity: body.homeCity });
+    }));
+    renderWithClient(<ProfilePage />);
+    await screen.findByLabelText('Home city');
+    fireEvent.change(city(), { target: { value: 'Boston, MA' } });
+    await waitFor(() => expect(sent).toEqual([{ homeCity: 'Boston, MA' }]), { timeout: 2000 });
+    fireEvent.change(city(), { target: { value: 'Chicago, IL' } });
+    await new Promise((r) => setTimeout(r, 500)); // past the debounce, first PUT still held
+    expect(sent).toEqual([{ homeCity: 'Boston, MA' }]); // the second is queued, not sent
+    expect(city().value).toBe('Chicago, IL');
+    gates[0]();
+    await waitFor(() => expect(sent).toEqual([{ homeCity: 'Boston, MA' }, { homeCity: 'Chicago, IL' }]), { timeout: 2000 });
+    await new Promise((r) => setTimeout(r, 100)); // the first has settled; the second is still held
+    expect(screen.queryByText('Saved')).toBeNull();
+    expect(city().value).toBe('Chicago, IL'); // the first settled: no flash back to Boston or Austin
+    gates[1]();
+    expect(await screen.findByText('Saved', undefined, { timeout: 2000 })).toBeTruthy();
+    await waitFor(() => expect(city().value).toBe('Chicago, IL'));
+  });
+
+  it('the error is hidden once a new choice is waiting', async () => {
+    serve({ homeCity: 'Austin, TX' });
+    const sent = puts(() => HttpResponse.json({ message: 'Internal server error' }, { status: 500 }));
+    renderWithClient(<ProfilePage />);
+    await screen.findByLabelText('Home city');
+    fireEvent.change(city(), { target: { value: 'Boston, MA' } });
+    expect(await screen.findByText('Could not save. Your choice was undone.', undefined, { timeout: 2000 })).toBeTruthy();
+    fireEvent.change(city(), { target: { value: 'Chicago, IL' } });
+    expect(screen.queryByText('Could not save. Your choice was undone.')).toBeNull();
+    await waitFor(() => expect(sent).toHaveLength(2), { timeout: 2000 }); // let the second save finish inside this test
+    expect(await screen.findByText('Could not save. Your choice was undone.')).toBeTruthy(); // its own failure shows again
+  });
+
+  it('a failed first save does not stop the queued second one', async () => {
+    serve({ homeCity: 'Austin, TX' });
+    const sent: { homeCity: string }[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    server.use(http.put('*/api/profile', async ({ request }) => {
+      const body = (await request.json()) as { homeCity: string };
+      sent.push(body);
+      if (sent.length === 1) { await gate; return HttpResponse.json({ message: 'Internal server error' }, { status: 500 }); }
+      return HttpResponse.json({ ...base, homeCity: body.homeCity });
+    }));
+    renderWithClient(<ProfilePage />);
+    await screen.findByLabelText('Home city');
+    fireEvent.change(city(), { target: { value: 'Boston, MA' } });
+    await waitFor(() => expect(sent).toHaveLength(1), { timeout: 2000 });
+    fireEvent.change(city(), { target: { value: 'Chicago, IL' } });
+    await new Promise((r) => setTimeout(r, 500));
+    release();
+    await waitFor(() => expect(sent.map((b) => b.homeCity)).toEqual(['Boston, MA', 'Chicago, IL']), { timeout: 2000 });
+    expect(await screen.findByText('Saved', undefined, { timeout: 2000 })).toBeTruthy();
+  });
+
+  it('only the newest choice toasts: an older save failing after leaving stays quiet', async () => {
+    serve({ homeCity: 'Austin, TX' });
+    const sent: { homeCity: string }[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    server.use(http.put('*/api/profile', async ({ request }) => {
+      const body = (await request.json()) as { homeCity: string };
+      sent.push(body);
+      if (sent.length === 1) { await gate; return HttpResponse.json({ message: 'Internal server error' }, { status: 500 }); }
+      return HttpResponse.json({ ...base, homeCity: body.homeCity });
+    }));
+    const { unmount } = renderWithClient(<ProfilePage />);
+    await screen.findByLabelText('Home city');
+    fireEvent.change(city(), { target: { value: 'Boston, MA' } });
+    await waitFor(() => expect(sent).toHaveLength(1), { timeout: 2000 });
+    fireEvent.change(city(), { target: { value: 'Chicago, IL' } });
+    unmount();
+    await new Promise((r) => setTimeout(r, 500)); // Chicago's debounce fires and queues behind Boston
+    release();
+    await waitFor(() => expect(sent).toHaveLength(2), { timeout: 2000 });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('leaving and returning: the old card\'s held save failing is not the newest, so no toast beside the new Saved', async () => {
+    serve({ homeCity: 'Austin, TX' });
+    const sent: { homeCity: string }[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    server.use(http.put('*/api/profile', async ({ request }) => {
+      const body = (await request.json()) as { homeCity: string };
+      sent.push(body);
+      if (sent.length === 1) { await gate; return HttpResponse.json({ message: 'Internal server error' }, { status: 500 }); }
+      return HttpResponse.json({ ...base, homeCity: body.homeCity });
+    }));
+    const first = renderWithClient(<ProfilePage />);
+    await screen.findByLabelText('Home city');
+    fireEvent.change(city(), { target: { value: 'Boston, MA' } });
+    await waitFor(() => expect(sent).toHaveLength(1), { timeout: 2000 });
+    first.unmount();
+    renderWithClient(<ProfilePage />);
+    await screen.findByLabelText('Home city');
+    fireEvent.change(city(), { target: { value: 'Chicago, IL' } });
+    await waitFor(() => expect(sent).toHaveLength(2), { timeout: 2000 });
+    release();
+    expect(await screen.findByText('Saved', undefined, { timeout: 2000 })).toBeTruthy();
+    await new Promise((r) => setTimeout(r, 200));
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('picking A, B, A: the first A failing after leaving does not toast, the last A is the newest', async () => {
+    serve({ homeCity: 'Austin, TX' });
+    const sent: { homeCity: string }[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    server.use(http.put('*/api/profile', async ({ request }) => {
+      const body = (await request.json()) as { homeCity: string };
+      sent.push(body);
+      if (sent.length === 1) { await gate; return HttpResponse.json({ message: 'Internal server error' }, { status: 500 }); }
+      return HttpResponse.json({ ...base, homeCity: body.homeCity });
+    }));
+    const { unmount } = renderWithClient(<ProfilePage />);
+    await screen.findByLabelText('Home city');
+    fireEvent.change(city(), { target: { value: 'Boston, MA' } });
+    await waitFor(() => expect(sent).toHaveLength(1), { timeout: 2000 });
+    fireEvent.change(city(), { target: { value: 'Chicago, IL' } });
+    await new Promise((r) => setTimeout(r, 500));
+    fireEvent.change(city(), { target: { value: 'Boston, MA' } });
+    unmount();
+    await new Promise((r) => setTimeout(r, 500));
+    release();
+    await waitFor(() => expect(sent).toHaveLength(3), { timeout: 2000 });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('picking A, B, A on the page: no Saved and no flash of B until the last save settles', async () => {
+    serve({ homeCity: 'Austin, TX' });
+    const sent: { homeCity: string }[] = [];
+    const gates: (() => void)[] = [];
+    server.use(http.put('*/api/profile', async ({ request }) => {
+      const body = (await request.json()) as { homeCity: string };
+      sent.push(body);
+      await new Promise<void>((r) => gates.push(r));
+      return HttpResponse.json({ ...base, homeCity: body.homeCity });
+    }));
+    renderWithClient(<ProfilePage />);
+    await screen.findByLabelText('Home city');
+    fireEvent.change(city(), { target: { value: 'Boston, MA' } });
+    await waitFor(() => expect(sent).toHaveLength(1), { timeout: 2000 });
+    fireEvent.change(city(), { target: { value: 'Chicago, IL' } });
+    await new Promise((r) => setTimeout(r, 500));
+    fireEvent.change(city(), { target: { value: 'Boston, MA' } });
+    await new Promise((r) => setTimeout(r, 500)); // all three queued; the first PUT still held
+    gates[0]();
+    await waitFor(() => expect(sent).toHaveLength(2), { timeout: 2000 });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(screen.queryByText('Saved')).toBeNull();
+    expect(city().value).toBe('Boston, MA');
+    gates[1]();
+    await waitFor(() => expect(sent).toHaveLength(3), { timeout: 2000 });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(screen.queryByText('Saved')).toBeNull();
+    expect(city().value).toBe('Boston, MA');
+    gates[2]();
+    expect(await screen.findByText('Saved', undefined, { timeout: 2000 })).toBeTruthy();
+  });
+
+  it('two newest-choice failures after leaving reuse one toast id, so they replace rather than stack', async () => {
+    serve({ homeCity: 'Austin, TX' });
+    const sent = puts(() => HttpResponse.json({ message: 'Internal server error' }, { status: 500 }));
+    for (const [i, v] of ['Boston, MA', 'Chicago, IL'].entries()) {
+      const { unmount } = renderWithClient(<ProfilePage />);
+      await screen.findByLabelText('Home city');
+      fireEvent.change(city(), { target: { value: v } });
+      unmount();
+      await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(i + 1), { timeout: 2000 });
+    }
+    expect(sent).toHaveLength(2);
+    expect(vi.mocked(toast.error).mock.calls.map((c) => c[1])).toEqual([{ id: 'home-city-save' }, { id: 'home-city-save' }]);
+  });
+
+  it('the inline error is an alert with the undo copy', async () => {
+    serve({ homeCity: 'Austin, TX' });
+    puts(() => HttpResponse.json({ message: 'Internal server error' }, { status: 500 }));
+    renderWithClient(<ProfilePage />);
+    await screen.findByLabelText('Home city');
+    fireEvent.change(city(), { target: { value: 'Boston, MA' } });
+    expect((await screen.findByRole('alert', undefined, { timeout: 2000 })).textContent).toBe('Could not save. Your choice was undone.');
+  });
+
+  it('a save that fails after leaving the page shows the global error', async () => {
+    serve({ homeCity: 'Austin, TX' });
+    const sent = puts(() => HttpResponse.json({ message: 'Internal server error' }, { status: 500 }));
+    const { unmount } = renderWithClient(<ProfilePage />);
+    await screen.findByLabelText('Home city');
+    fireEvent.change(city(), { target: { value: 'Boston, MA' } });
+    unmount(); // before the 300 ms debounce: the save still runs
+    await waitFor(() => expect(sent).toHaveLength(1), { timeout: 2000 });
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Could not save your Home city. Your choice was undone.', { id: 'home-city-save' }));
+    expect(toast.error).toHaveBeenCalledTimes(1);
+  });
+
+  it('under StrictMode a mounted failure shows only the inline error', async () => {
+    serve({ homeCity: 'Austin, TX' });
+    puts(() => HttpResponse.json({ message: 'Internal server error' }, { status: 500 }));
+    renderWithClient(<StrictMode><ProfilePage /></StrictMode>);
+    await screen.findByLabelText('Home city');
+    fireEvent.change(city(), { target: { value: 'Boston, MA' } });
+    expect(await screen.findByText('Could not save. Your choice was undone.', undefined, { timeout: 2000 })).toBeTruthy();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('an older save succeeds and the newest fails: only the undo error, never Saved', async () => {
+    serve({ homeCity: 'Austin, TX' });
+    const sent: { homeCity: string }[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    server.use(http.put('*/api/profile', async ({ request }) => {
+      const body = (await request.json()) as { homeCity: string };
+      sent.push(body);
+      if (sent.length === 1) { await gate; return HttpResponse.json({ ...base, homeCity: body.homeCity }); }
+      return HttpResponse.json({ message: 'Internal server error' }, { status: 500 });
+    }));
+    renderWithClient(<ProfilePage />);
+    await screen.findByLabelText('Home city');
+    fireEvent.change(city(), { target: { value: 'Boston, MA' } });
+    await waitFor(() => expect(sent).toHaveLength(1), { timeout: 2000 });
+    fireEvent.change(city(), { target: { value: 'Chicago, IL' } });
+    await new Promise((r) => setTimeout(r, 500));
+    release();
+    expect(await screen.findByText('Could not save. Your choice was undone.', undefined, { timeout: 2000 })).toBeTruthy();
+    expect(screen.queryByText('Saved')).toBeNull();
   });
 });

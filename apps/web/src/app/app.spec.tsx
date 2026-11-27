@@ -8,7 +8,7 @@ import App from './app';
 
 const job = (id: number, o: Partial<JobSummary> = {}): JobSummary => ({
   id, url: `https://x.test/${id}`, status: 'ingested', outcome: null, company: `Co${id}`, companySource: 'post', via: [], title: 'Engineer',
-  workMode: 'Remote', location: null, salary: null, techs: ['Go'], score: 7, stale: false, unscored: false, dealbreakerHit: false,
+  workMode: 'Remote', location: null, salary: null, salaryShort: null, techs: ['Go'], score: 7, stale: false, unscored: false, dealbreakerHit: false,
   statusChangedAt: '2026-11-01', roundCount: 0, why: null, archived: false, researchSkipped: null, duplicateOf: null, followUpOn: null, followUpReason: null, ...o,
 });
 const serve = (body: object) => server.use(http.get('*/api/jobs', () => HttpResponse.json(body)));
@@ -128,6 +128,20 @@ describe('App shell', () => {
       fireEvent.change(box, { target: { value: q } });
       expect(screen.getAllByRole('article').map((a) => within(a).getByText(/^Client not named/).textContent)).toEqual(['Client not named · posted by Ladders → Dice']);
     }
+  });
+
+  it('the filter still finds a job by its posted salary', async () => {
+    serve({ jobs: [job(1, { salary: '$177,000.00 - $284,000.00', salaryShort: '$177K/yr - $284K/yr' }), job(2, { salary: null, salaryShort: null })] });
+    renderApp();
+    fireEvent.change(await screen.findByLabelText('Filter'), { target: { value: '177,000' } });
+    expect(screen.getAllByRole('article').map((a) => within(a).getByText(/^Co\d$/).textContent)).toEqual(['Co1']);
+  });
+
+  it('the filter finds a job by the short salary its card shows', async () => {
+    serve({ jobs: [job(1, { salary: '$177,000.00 - $284,000.00', salaryShort: '$177K/yr - $284K/yr' }), job(2, { salary: null, salaryShort: null })] });
+    renderApp();
+    fireEvent.change(await screen.findByLabelText('Filter'), { target: { value: '177K' } });
+    expect(screen.getAllByRole('article').map((a) => within(a).getByText(/^Co\d$/).textContent)).toEqual(['Co1']);
   });
 
   it('F2: filter finds a poster shown as the company by its poster names, and the card reads "posted by"', async () => {

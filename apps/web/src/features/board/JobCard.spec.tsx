@@ -47,7 +47,7 @@ describe('JobCard', () => {
   });
 
   it('renders Not listed for missing location and salary', () => {
-    view(job(1, { location: null, salary: null }));
+    view(job(1, { location: null, salary: null, salaryShort: null }));
     expect(screen.getAllByText('Not listed')).toHaveLength(2);
   });
 
