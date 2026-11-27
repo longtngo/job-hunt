@@ -3,7 +3,7 @@ import { copy, isSystemStatus, STATUSES, Status, type JobDetail, type Outcome } 
 import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet';
-import { useJob, useRun, useSetStatus } from '@/api/hooks';
+import { useJob, useMarkViewed, useRun, useSetStatus } from '@/api/hooks';
 import { MetaLine, statusLabel } from '@/features/shared/MetaLine';
 import { OutcomeDialog } from '@/features/shared/OutcomeDialog';
 import { Progress } from '@/features/shared/Progress';
@@ -50,6 +50,11 @@ function Body({ d, onClose, onOpen }: { d: JobDetail; onClose: () => void; onOpe
       askStale({ id: d.id, kind: 'research', intent: 'stale' });
     }
   }, [stale, d.id, askStale]);
+  // The panel showing this job's loaded detail is "opened", so the New mark clears. Silent: the user did not ask for it; the server's mark is idempotent.
+  const { mutate: markViewed } = useMarkViewed({ silent: true });
+  useEffect(() => {
+    if (d.isNew) markViewed({ ids: [d.id] });
+  }, [d.id, d.isNew, markViewed]);
   const archive = useArchive(d, onClose);
   const setStatus = useSetStatus();
   const toggle = (k: SectionKey) => setClosed((c) => { const x = new Set(c); if (!x.delete(k)) x.add(k); return x; });

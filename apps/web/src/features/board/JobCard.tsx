@@ -1,7 +1,7 @@
 import type { JobSummary } from '@jh/shared';
 import { companyLabel } from '@/lib/format';
 import { cn } from '@/lib/utils';
-import { MetaLine } from '@/features/shared/MetaLine';
+import { MetaLine, NewChip } from '@/features/shared/MetaLine';
 import { DuplicateNote } from '@/features/shared/DuplicateNote';
 import { Progress } from '@/features/shared/Progress';
 import { ScoreTile } from '@/features/shared/ScoreTile';
@@ -25,7 +25,10 @@ export function JobCard({ job: j, onOpen, draggable, selected, noProfile }: JobC
     >
       <ScoreTile score={j.score} stale={j.stale} noProfile={!!noProfile && j.score == null} ingest={!!j.progress && !j.error && initial} error={!!j.error && initial} className="text-[19px]" />
       <div className="min-w-0 px-2.5 py-2">
-        <div className="line-clamp-2 break-words font-semibold" title={companyLabel(j)}>{companyLabel(j)}</div>
+        <div className="flex items-start gap-1.5">
+          <div className="line-clamp-2 min-w-0 break-words font-semibold" title={companyLabel(j)}>{companyLabel(j)}</div>
+          {j.isNew && <NewChip />}
+        </div>
         <div className="line-clamp-2 text-[13px]">{j.title}</div>
         {!(working && initial) && <MetaLine job={j} />}
         {working && <Progress job={j} onFix={onOpen} />}

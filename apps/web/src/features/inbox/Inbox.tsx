@@ -1,13 +1,13 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { toast } from 'sonner';
 import { copy, localDay, type JobsData, type JobSummary, type Outcome } from '@jh/shared';
 import { Button } from '@/components/ui/button';
-import { useSetStatus } from '@/api/hooks';
+import { useMarkViewed, useSetStatus } from '@/api/hooks';
 import { companyLabel, jobInSentence } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { focusFallback } from '@/lib/return-focus';
-import { MetaLine } from '@/features/shared/MetaLine';
+import { MetaLine, NewChip } from '@/features/shared/MetaLine';
 import { OutcomeDialog } from '@/features/shared/OutcomeDialog';
 import { DuplicateNote } from '@/features/shared/DuplicateNote';
 import { Progress } from '@/features/shared/Progress';
@@ -70,12 +70,32 @@ function RefreshNotes({ items, gone, setGone, onOpen }: { items: JobsData['refre
 
 export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, refreshDismissed = [], filter = '', onClearFilter = () => undefined }: InboxProps) {
   const setStatus = useSetStatus();
+  const mark = useMarkViewed();
   const [passing, setPassing] = useState<JobSummary | null>(null);
   // After a confirmed pass, focus goes to the card taking its place, else the heading; "Inbox clear" takes it when the last one goes.
   const passTo = useRef<HTMLElement | null>(null);
   const clearTakesFocus = useRef(false);
   const { ready, initial, failed, working } = inboxGroups(jobs);
+  // Only the jobs on this screen: a new job under a filter, or on the Board, is not marked from here.
+  const newReady = ready.filter((j) => j.isNew).length;
+  const shownNew = [...failed, ...ready, ...working].filter((j) => j.isNew);
   const [gone, setGone] = useState(readDismissed);
+  // Mark all viewed: the marks land, the list refetches and the button goes with the focus it had, which falls to <body>. Errors toast from the MutationCache.
+  const markFocus = useRef<HTMLElement | null>(null);
+  const marking = useRef(false);
+  useEffect(() => {
+    const b = markFocus.current;
+    if (!b || b.isConnected) return;
+    markFocus.current = null;
+    if (document.activeElement === document.body) focusFallback();
+  });
+  const markAll = (btn: HTMLElement) => {
+    // The ref, not mark.isPending (the last render's): two presses a few ms apart both see it false.
+    if (marking.current) return;
+    marking.current = true;
+    markFocus.current = document.activeElement === btn ? btn : null;
+    mark.mutateAsync({ ids: shownNew.map((j) => j.id) }).catch(() => { markFocus.current = null; }).finally(() => { marking.current = false; });
+  };
   const upNext = <><RefreshNotes items={refreshDismissed} gone={gone} setGone={setGone} onOpen={onOpen} /><UpNext jobs={jobs} onOpen={onOpen} /></>;
 
   if (!ready.length && !initial.length) {
@@ -121,7 +141,10 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, ref
     >
       <ScoreTile score={j.score} stale={j.stale} noProfile={!!noProfile && j.score == null} ingest={!!j.progress && !j.error && j.status === 'initialized'} error={!!j.error && j.status === 'initialized'} className="text-[21px]" />
       <div className="min-w-0 px-3.5 py-2.5">
-        <div className="truncate font-semibold">{companyLabel(j)}</div>
+        <div className="flex items-center gap-1.5">
+          <div className="min-w-0 truncate font-semibold">{companyLabel(j)}</div>
+          {j.isNew && <NewChip />}
+        </div>
         <div className="text-[13px]">{j.title}</div>
         {j.status === 'initialized' ? <Progress job={j} onFix={onOpen} /> : (
           <>
@@ -148,7 +171,12 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, ref
       {upNext}
       {failed.length > 0 && <div className="mb-2 text-sm font-semibold text-muted-foreground">Needs your attention ({failed.length})</div>}
       {failed.map(row)}
-      <div className={cn('mb-3 flex items-baseline gap-3', failed.length > 0 && 'mt-5')}><h2 data-focus-home tabIndex={-1} className="text-lg font-semibold outline-none">To decide</h2><span className="text-sm text-muted-foreground">{ready.length} researched, best fit first</span></div>
+      <div className={cn('mb-3 flex flex-wrap items-baseline gap-x-3 gap-y-1', failed.length > 0 && 'mt-5')}>
+        <h2 data-focus-home tabIndex={-1} className="text-lg font-semibold outline-none">To decide</h2>
+        <span className="text-sm text-muted-foreground">{ready.length} researched, best fit first{newReady > 0 && ` · ${newReady} new`}</span>
+        {/* aria-disabled, not disabled: a browser drops focus to <body> about a frame after the focused button turns disabled. */}
+        {shownNew.length > 1 && <Button size="sm" variant="outline" aria-disabled={mark.isPending || undefined} className="ml-auto aria-disabled:pointer-events-none aria-disabled:opacity-50" onClick={(e) => markAll(e.currentTarget)}>Mark all viewed</Button>}
+      </div>
       {ready.length ? ready.map(row) : <p className="text-sm text-muted-foreground">Nothing researched yet.</p>}
       {working.length > 0 && <div className="mt-5 mb-2 text-sm font-semibold text-muted-foreground">Being read and researched ({working.length})</div>}
       {working.map(row)}

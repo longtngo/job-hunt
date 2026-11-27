@@ -4,7 +4,7 @@ import {
   type Client, type CompanyView, type CreateJobsResult, type ErrorKind, type JobDetail, type JobRef, type JobSummary, type JobsData, type Outcome, type ParseOutput,
   type PipelineKind, type ResearchOutput, type RunKind, type RunRow as RunDto, type ScoreOutput, type ScreenOutput, type Status,
 } from '@jh/shared';
-import { and, asc, desc, eq, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { readFile } from 'node:fs/promises';
 import { extractText } from 'unpdf';
 import type { DbHandle } from '../db/db';
@@ -225,6 +225,12 @@ export class JobsService implements OnModuleInit {
       for (const j of hits) this.dismiss(j.id, j.score!, below); // belowLine passed only scored jobs
       return { moved: hits.length };
     });
+  }
+
+  /** A job already viewed keeps its first time. */
+  markViewed(ids: number[]): { marked: number } {
+    const r = this.db.update(jobs).set({ viewedAt: new Date(this.now()) }).where(and(inArray(jobs.id, ids), isNull(jobs.viewedAt))).run();
+    return { marked: r.changes };
   }
 
   private profileRow() {
@@ -600,6 +606,7 @@ export class JobsService implements OnModuleInit {
       stale: !noProfile && scoreRun?.profileVersion != null && scoreRun.profileVersion < profileVersion,
       unscored: !noProfile && !scoreRun && !!newestDone(pipeline, 'score'),
       dealbreakerHit: (score?.dealbreakersHit.length ?? 0) > 0,
+      isNew: j.viewedAt === null,
       statusChangedAt: j.statusChangedAt.toISOString(),
       roundCount: roundRows.length, why: score?.rationale ?? null, archived: j.archivedAt !== null, researchSkipped: skip,
       duplicateOf: this.duplicateOf(j, pipeline),

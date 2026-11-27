@@ -68,6 +68,21 @@ describe('Board', () => {
     expect(within(col('Applied')).queryByText('automatic')).toBeNull();
   });
 
+  it('a system column says how many of its jobs are new instead of automatic', async () => {
+    await view([job(1, { status: 'ingested', isNew: true }), job(2, { status: 'ingested', isNew: true }), job(3, { status: 'ingested' }),
+      job(4, { status: 'initialized', isNew: true, progress: { step: 1, label: 'Reading' } }), job(5, { status: 'applied', isNew: true }),
+      job(6, { status: 'initialized', isNew: true, error: { run: 'read', kind: 'removed', message: 'read failed' } })]);
+    expect(within(col('Inbox')).getByText('3 new')).toBeTruthy();
+    expect(within(col('Inbox')).queryByText('automatic')).toBeNull();
+    expect(within(col('Being read')).getByText('1 new')).toBeTruthy();
+    expect(within(col('Applied')).queryByText(/new$/)).toBeNull();
+  });
+
+  it('a non-empty Being read column with none new says automatic', async () => {
+    await view([job(1, { status: 'initialized', progress: { step: 1, label: 'Reading' } })]);
+    expect(within(col('Being read')).getByText('automatic')).toBeTruthy();
+  });
+
   describe('wide screen: empty columns collapse', () => {
     it('empty columns are narrow strips with name and 0 that stay drop targets; columns with cards keep their width', async () => {
       await view([job(1, { status: 'ingested' }), job(2, { status: 'interviewing' })]);

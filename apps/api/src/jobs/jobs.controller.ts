@@ -19,6 +19,7 @@ const RunBody = z.object({
   message: 'intent and client go with a research run, one at a time',
 });
 const AutoDismissBody = z.strictObject({ below: z.int().min(1).max(10) });
+const ViewedBody = z.strictObject({ ids: z.array(z.int().positive()).min(1).max(1000) });
 const SourceBody = z.union([z.strictObject({ pdfPath: z.string().min(1) }), z.strictObject({ text: z.string().min(1) })]);
 
 @Controller('jobs')
@@ -31,6 +32,10 @@ export class JobsController {
 
   @Post('auto-dismiss') autoDismiss(@Body() body: unknown) {
     return this.jobs.dismissBelowLine(parse(AutoDismissBody, body).below);
+  }
+
+  @Post('viewed') viewed(@Body() body: unknown) {
+    return this.jobs.markViewed(parse(ViewedBody, body).ids);
   }
 
   @Get(':id') detail(@Param('id', ParseIntPipe) id: number) {

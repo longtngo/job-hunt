@@ -268,6 +268,27 @@ describe('openDb', () => {
     h.close();
   });
 
+  it('a 0010 database with jobs upgrades through 0011: each existing job viewed at its created_at, a new insert stays null', async () => {
+    const old = join(home, 'old-migrations');
+    cpSync(resolve(__dirname, '../../drizzle'), old, { recursive: true });
+    const jp = join(old, 'meta/_journal.json');
+    const j = JSON.parse(readFileSync(jp, 'utf8'));
+    j.entries = j.entries.filter((e: { tag: string }) => e.tag < '0011');
+    writeFileSync(jp, JSON.stringify(j));
+    const before = new Database(join(home, 'jobs.sqlite'));
+    migrate(drizzle(before), { migrationsFolder: old });
+    before.prepare("insert into jobs(url, url_key, status, status_changed_at, created_at) values ('https://a.com/j','a.com/j','ingested',1,1000), ('https://c.com/j','c.com/j','ingested',1,2000)").run();
+    before.close();
+    const h = await openDb(home);
+    expect(h.sqlite.prepare('select id, viewed_at from jobs order by id').all()).toEqual([{ id: 1, viewed_at: 1000 }, { id: 2, viewed_at: 2000 }]);
+    h.sqlite.prepare("insert into jobs(url, url_key, status, status_changed_at, created_at) values ('https://b.com/j','b.com/j','initialized',3,3)").run();
+    expect(h.sqlite.prepare('select viewed_at from jobs where id = 3').pluck().get()).toBeNull();
+    h.close();
+    const again = await openDb(home);
+    expect(again.sqlite.prepare('select id, viewed_at from jobs order by id').all()).toEqual([{ id: 1, viewed_at: 1000 }, { id: 2, viewed_at: 2000 }, { id: 3, viewed_at: null }]);
+    again.close();
+  });
+
   it('profile row is not reset on reopen', async () => {
     const h = await openDb(home);
     h.sqlite.prepare('update profile set version = 7').run();

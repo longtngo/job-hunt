@@ -28,6 +28,7 @@ export function App() {
   const shown = q ? live.filter((j) => matches(j, q)) : live;
   const isInbox = (j: JobSummary) => isSystemStatus(j.status);
   const inboxCount = live.filter(isInbox).length;
+  const inboxNew = live.filter((j) => isInbox(j) && j.isNew).length;
   // As on the Board, a filter applies to the refresh notes too: only those whose job it matches. The Inbox shows its own
   // "No jobs match" when nothing in it matches.
   const notes = q ? data?.refreshDismissed?.filter((n) => shown.some((j) => j.id === n.jobId)) : data?.refreshDismissed;
@@ -53,7 +54,7 @@ export function App() {
 
   return (
     <Tabs value={tab} onValueChange={(v) => setTab(v as Tab)} className="h-screen gap-0">
-      <TopBar inboxCount={inboxCount} filter={filter} onFilter={setFilter} onProfile={toProfile} profileOpen={tab === 'profile'} onAdd={() => setAdding(true)} />
+      <TopBar inboxCount={inboxCount} inboxNew={inboxNew} filter={filter} onFilter={setFilter} onProfile={toProfile} profileOpen={tab === 'profile'} onAdd={() => setAdding(true)} />
       {body}
       {adding && <AddJobsDialog onClose={() => setAdding(false)} onOpen={(id) => { setSelectedId(id); setAdding(false); }} onAdded={() => { setAdding(false); setTab('inbox'); }} />}
       <DetailSheet id={selectedId} onClose={() => setSelectedId(null)} onOpen={setSelectedId} />

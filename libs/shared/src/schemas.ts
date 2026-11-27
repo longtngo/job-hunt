@@ -197,6 +197,8 @@ export interface JobSummary {
   /** A score run finished with no output and a profile now exists: never scored, so "not stale". */
   unscored: boolean;
   dealbreakerHit: boolean;
+  /** Never had its detail opened (viewed_at null); a job is never made new again. */
+  isNew: boolean;
   statusChangedAt: string;
   nextRound?: { n: number; kind: string; scheduledAt: string | null };
   roundCount: number;

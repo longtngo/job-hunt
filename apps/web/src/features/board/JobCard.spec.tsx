@@ -1,4 +1,4 @@
-import { fireEvent, screen } from '@testing-library/react';
+import { cleanup, fireEvent, screen } from '@testing-library/react';
 import { copy } from '@jh/shared';
 import { job, POSTED_BY, posterStates, renderWithClient } from '../../test/fixtures';
 import { JobCard } from './JobCard';
@@ -9,6 +9,15 @@ const view = (j: ReturnType<typeof job>, onOpen = vi.fn(), draggable = true) => 
 };
 
 describe('JobCard', () => {
+  it('a new job carries a New chip beside the company, outside its text; a viewed one has none', () => {
+    view(job(1, { isNew: true }));
+    expect(screen.getByText('New')).toBeTruthy();
+    expect(screen.getByText('Co1').textContent).toBe('Co1');
+    cleanup();
+    view(job(2, { isNew: false }));
+    expect(screen.queryByText('New')).toBeNull();
+  });
+
   it('a job with no company yet shows its link (host and path) in place of the name', () => {
     view(job(1, { company: null, title: null, score: null, url: 'https://boards.example.com/acme/jobs/9' }));
     expect(screen.getByText('boards.example.com/acme/jobs/9')).toBeTruthy();

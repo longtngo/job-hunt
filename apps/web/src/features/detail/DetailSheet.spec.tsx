@@ -37,6 +37,42 @@ beforeEach(() => {
 });
 
 describe('DetailSheet', () => {
+  describe('the New mark', () => {
+    const viewed: unknown[] = [];
+    const record = (status = 201) => server.use(http.post('*/api/jobs/viewed', async ({ request }) => { viewed.push(await request.json()); return HttpResponse.json({ marked: 1 }, { status }); }));
+    beforeEach(() => { viewed.length = 0; });
+
+    it("showing a new job's detail marks it viewed once", async () => {
+      record();
+      await open(detail(7, { isNew: true }));
+      await settle(50);
+      expect(viewed).toEqual([{ ids: [7] }]);
+    });
+
+    it('an already viewed job posts nothing', async () => {
+      record();
+      await open(detail(7, { isNew: false }));
+      await settle(50);
+      expect(viewed).toEqual([]);
+    });
+
+    it('a detail that fails to load posts nothing', async () => {
+      record();
+      server.use(http.get('*/api/jobs/:id', () => new HttpResponse('{"message":"boom"}', { status: 500 })));
+      renderWithClient(<DetailSheet id={7} onClose={vi.fn()} />);
+      await settle(100);
+      expect(viewed).toEqual([]);
+    });
+
+    it('a mark that fails shows no toast', async () => {
+      record(500);
+      await open(detail(7, { isNew: true }));
+      await waitFor(() => expect(viewed).toHaveLength(1));
+      await settle(50);
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+  });
+
   it('renders nothing when id is null', () => {
     renderWithClient(<DetailSheet id={null} onClose={vi.fn()} />);
     expect(screen.queryByRole('dialog')).toBeNull();

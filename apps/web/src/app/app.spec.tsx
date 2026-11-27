@@ -9,7 +9,7 @@ import App from './app';
 const job = (id: number, o: Partial<JobSummary> = {}): JobSummary => ({
   id, url: `https://x.test/${id}`, status: 'ingested', outcome: null, company: `Co${id}`, companySource: 'post', via: [], title: 'Engineer',
   workMode: 'Remote', location: null, salary: null, salaryShort: null, techs: ['Go'], score: 7, stale: false, unscored: false, dealbreakerHit: false,
-  statusChangedAt: '2026-11-01', roundCount: 0, why: null, archived: false, researchSkipped: null, duplicateOf: null, followUpOn: null, followUpReason: null, ...o,
+  statusChangedAt: '2026-11-01', roundCount: 0, why: null, archived: false, isNew: false, researchSkipped: null, duplicateOf: null, followUpOn: null, followUpReason: null, ...o,
 });
 const serve = (body: object) => server.use(http.get('*/api/jobs', () => HttpResponse.json(body)));
 const profileButton = () => screen.getByRole('button', { name: 'Profile & settings' });
@@ -30,6 +30,33 @@ describe('App shell', () => {
     const tab = await screen.findByRole('tab', { name: 'Inbox (5)' });
     expect(tab.getAttribute('aria-selected')).toBe('true');
     expect(screen.getByRole('heading', { name: 'Job hunt' })).toBeTruthy();
+  });
+
+  it('the Inbox tab counts new live Inbox jobs, ignoring the filter, archived and Done jobs', async () => {
+    serve({
+      jobs: [job(1, { isNew: true }), job(2, { isNew: true, status: 'initialized', progress: { step: 1, label: 'Reading' } }), job(3, { isNew: true }), job(4),
+        job(5, { isNew: true, archived: true }), job(6, { isNew: true, status: 'done' })],
+    });
+    renderApp();
+    expect(await screen.findByRole('tab', { name: 'Inbox (4) 3 new' })).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('Filter'), { target: { value: 'Co4' } });
+    expect(screen.getByRole('tab', { name: 'Inbox (4) 3 new' })).toBeTruthy();
+  });
+
+  it('with no new jobs the Inbox tab shows only its count', async () => {
+    serve({ jobs: [job(1), job(2)] });
+    renderApp();
+    expect(await screen.findByRole('tab', { name: 'Inbox (2)' })).toBeTruthy();
+  });
+
+  it('Mark all viewed is in the Inbox tab only', async () => {
+    serve({ jobs: [job(1, { isNew: true }), job(2, { isNew: true }), job(3, { isNew: true })] });
+    renderApp();
+    const panel = () => within(document.querySelector<HTMLElement>('[role="tabpanel"][data-state="active"]')!);
+    await screen.findByRole('button', { name: 'Mark all viewed' });
+    expect(panel().getByRole('button', { name: 'Mark all viewed' })).toBeTruthy();
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Board' }), { button: 0 });
+    await waitFor(() => expect(panel().queryByRole('button', { name: 'Mark all viewed' })).toBeNull());
   });
 
   it('AI paused shows the copy banner; Resume posts /api/ai/resume', async () => {

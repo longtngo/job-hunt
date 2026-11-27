@@ -188,6 +188,16 @@ describe('routes', () => {
     expect(r.status).toBe(400);
     expect(r.body.message).toBe("Couldn't read a PDF at that path: /definitely/missing.pdf");
   });
+  it('POST jobs/viewed marks; a bad body is 400', async () => {
+    const id = f.svc.create(['https://a.com/1'], false).created[0].id;
+    const bad: unknown[] = [{ ids: [] }, { ids: [0] }, { ids: [1.5] }, { ids: '1' }, { ids: [1], x: 1 }, { ids: Array.from({ length: 1001 }, (_, i) => i + 1) }];
+    for (const body of bad) expect((await call('POST', '/jobs/viewed', body)).status).toBe(400);
+    expect(f.svc.list().jobs[0].isNew).toBe(true);
+    const ok = await call('POST', '/jobs/viewed', { ids: [id] });
+    expect(ok.status).toBe(201);
+    expect(ok.body).toEqual({ marked: 1 });
+  });
+
   it('POST auto-dismiss: moves and counts; off 400; stale line 409; bad body 400', async () => {
     const id = (await call('POST', '/jobs', { urls: ['https://a.com/j/1'] })).body.created[0].id;
     seedRun(f, { jobId: id, kind: 'score', state: 'done', output: { score: 1, rationale: 'r', strengths: [], gaps: [], dealbreakersHit: [] } });

@@ -58,6 +58,7 @@ const Heading = ({ children }: { children: React.ReactNode }) => <div className=
 export function Column({ status, jobs, system, dragging, onOpen, footer, noProfile, attention = [], phone = false }: ColumnProps) {
   const { setNodeRef, isOver } = useDroppable({ id: status, disabled: system });
   const count = attention.length + jobs.length;
+  const newCount = [...attention, ...jobs].filter((j) => j.isNew).length;
   const empty = phone && status === 'applied' ? 'Jobs you mark as applied appear here.' : (EMPTY[status] ?? 'Nothing here.');
   const shut = collapses({ phone, count, footer: !!footer });
   const card = (j: JobSummary) => <DraggableCard key={j.id} job={j} onOpen={onOpen} noProfile={noProfile} phone={phone} />;
@@ -85,7 +86,7 @@ export function Column({ status, jobs, system, dragging, onOpen, footer, noProfi
         <>
         <div className="flex items-baseline gap-1.5 px-3 pb-1.5 pt-2.5 font-semibold">
           {statusLabel(status)} <span className="font-normal text-muted-foreground tabular-nums">{count}</span>
-          {system && <span className="ml-auto text-xs font-normal text-muted-foreground">automatic</span>}
+          {system && <span className="ml-auto text-xs font-normal text-muted-foreground">{newCount ? `${newCount} new` : 'automatic'}</span>}
         </div>
         <div className="flex min-h-10 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-2.5 pt-1">
           {attention.length > 0 && (

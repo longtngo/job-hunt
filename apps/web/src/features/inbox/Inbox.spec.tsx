@@ -1,10 +1,12 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { copy, localDay, type JobSummary } from '@jh/shared';
 import { server } from '../../test/setup';
-import { job, POSTED_BY, posterStates, renderWithClient } from '../../test/fixtures';
+import { job, POSTED_BY, testQueryClient, posterStates, renderWithClient } from '../../test/fixtures';
 import { toast } from 'sonner';
 import { Toaster } from '@/components/ui/sonner';
+import { useJobs } from '@/api/hooks';
 import { Inbox } from './Inbox';
 
 const noop = () => undefined;
@@ -30,6 +32,130 @@ describe('Inbox', () => {
   it('lists ingested jobs by score descending', () => {
     view([job(1, { score: 4.1 }), job(2, { score: 8.6 }), job(3, { score: 1.5 })]);
     expect(screen.getAllByRole('article').map((a) => a.textContent?.match(/\d\.\d/)?.[0])).toEqual(['8.6', '4.1', '1.5']);
+  });
+
+  it('a new job carries a New chip beside the company, outside its text; a viewed one has none', () => {
+    view([job(1, { isNew: true }), job(2, { isNew: false })]);
+    const [a, b] = screen.getAllByRole('article');
+    expect(within(a).getByText('New')).toBeTruthy();
+    expect(within(a).getByText('Co1').textContent).toBe('Co1');
+    expect(within(b).queryByText('New')).toBeNull();
+  });
+
+  describe('new counts and Mark all viewed', () => {
+    const viewed: unknown[] = [];
+    let pending: Promise<void> | null = null;
+    let status = 200;
+    beforeEach(() => {
+      viewed.length = 0; pending = null; status = 200;
+      server.use(http.post('*/api/jobs/viewed', async ({ request }) => {
+        viewed.push(await request.json());
+        await pending;
+        return HttpResponse.json({ marked: 1 }, { status });
+      }));
+    });
+    const mark = () => screen.queryByRole('button', { name: 'Mark all viewed' });
+
+    it('To decide says how many are new, and nothing when none are', () => {
+      const { unmount } = view([job(1, { isNew: true }), job(2, { isNew: true }), job(3), job(4, { isNew: true, status: 'initialized', progress: { step: 1, label: 'Reading' } })]);
+      expect(screen.getByText('3 researched, best fit first · 2 new')).toBeTruthy();
+      unmount();
+      view([job(1), job(2)]);
+      expect(screen.getByText('2 researched, best fit first')).toBeTruthy();
+    });
+
+    it('one shown new job gets no button', () => {
+      view([job(1, { isNew: true }), job(2)]);
+      expect(mark()).toBeNull();
+    });
+
+    it('posts exactly the shown new ids (a new job outside the list is left alone)', async () => {
+      view([job(1, { isNew: true }), job(2, { isNew: true, status: 'initialized', progress: { step: 1, label: 'Reading' } }), job(3), job(4, { isNew: true, status: 'applied' }), job(5, { isNew: true, status: 'initialized', error: { run: 'read', kind: 'removed', message: 'read failed' } })]);
+      fireEvent.click(mark()!);
+      await waitFor(() => expect(viewed).toEqual([{ ids: [5, 1, 2] }]));
+    });
+
+    // aria-disabled, not disabled: a browser drops focus to <body> when the focused button turns disabled.
+    it('is aria-disabled while the POST is pending, and a second press posts nothing', async () => {
+      let release!: () => void;
+      pending = new Promise((r) => { release = r; });
+      view([job(1, { isNew: true }), job(2, { isNew: true })]);
+      fireEvent.click(mark()!);
+      await waitFor(() => expect(mark()!.getAttribute('aria-disabled')).toBe('true'));
+      expect((mark() as HTMLButtonElement).disabled).toBe(false);
+      fireEvent.click(mark()!);
+      release();
+      await waitFor(() => expect(mark()!.getAttribute('aria-disabled')).toBeNull());
+      expect(viewed).toEqual([{ ids: [1, 2] }]);
+    });
+
+    it('two presses in the same tick post once', async () => {
+      view([job(1, { isNew: true }), job(2, { isNew: true })]);
+      const b = mark()!;
+      fireEvent.click(b); fireEvent.click(b);
+      await waitFor(() => expect(mark()!.getAttribute('aria-disabled')).toBeNull());
+      expect(viewed).toEqual([{ ids: [1, 2] }]);
+    });
+
+    it('after a failed request the button can be pressed again', async () => {
+      status = 500;
+      const err = vi.spyOn(toast, 'error').mockImplementation(() => 0);
+      try {
+        view([job(1, { isNew: true }), job(2, { isNew: true })]);
+        fireEvent.click(mark()!);
+        await waitFor(() => expect(err).toHaveBeenCalled());
+        await waitFor(() => expect(mark()!.getAttribute('aria-disabled')).toBeNull());
+        fireEvent.click(mark()!);
+        await waitFor(() => expect(viewed).toHaveLength(2));
+      } finally { err.mockRestore(); }
+    });
+
+    it('after a failed POST, the button going away later does not move focus', async () => {
+      status = 500;
+      const err = vi.spyOn(toast, 'error').mockImplementation(() => 0);
+      try {
+        const qc = testQueryClient();
+        const { rerender } = render(<QueryClientProvider client={qc}><div role="tabpanel" data-state="active"><Inbox jobs={[job(1, { isNew: true }), job(2, { isNew: true })]} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} /></div></QueryClientProvider>);
+        const b = mark()!;
+        b.focus();
+        fireEvent.click(b);
+        await waitFor(() => expect(err).toHaveBeenCalled());
+        await waitFor(() => expect(mark()!.getAttribute('aria-disabled')).toBeNull());
+        b.blur();
+        rerender(<QueryClientProvider client={qc}><div role="tabpanel" data-state="active"><Inbox jobs={[job(1, { isNew: true }), job(2)]} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} /></div></QueryClientProvider>);
+        expect(mark()).toBeNull();
+        expect(document.activeElement).toBe(document.body);
+      } finally { err.mockRestore(); }
+    });
+
+    it('a failed POST toasts the error', async () => {
+      status = 500;
+      const err = vi.spyOn(toast, 'error').mockImplementation(() => 0);
+      try {
+        view([job(1, { isNew: true }), job(2, { isNew: true })]);
+        const b = mark()!;
+        b.focus();
+        fireEvent.click(b);
+        await waitFor(() => expect(err).toHaveBeenCalled());
+        await waitFor(() => expect(mark()!.getAttribute('aria-disabled')).toBeNull());
+        expect(document.activeElement).toBe(b); // a failed POST leaves focus on the button
+      } finally { err.mockRestore(); }
+    });
+
+    it('after the marks land and the list refetches, focus goes to the To decide heading, not <body>', async () => {
+      let marked = false;
+      server.use(
+        http.get('*/api/jobs', () => HttpResponse.json({ jobs: [job(1, { isNew: !marked }), job(2, { isNew: !marked })], refreshDismissed: [] })),
+        http.post('*/api/jobs/viewed', () => { marked = true; return HttpResponse.json({ marked: 2 }); }),
+      );
+      const Live = () => { const q = useJobs(); return q.data ? <Inbox jobs={q.data.jobs} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} /> : null; };
+      renderWithClient(<div role="tabpanel" data-state="active"><Live /></div>);
+      const b = await screen.findByRole('button', { name: 'Mark all viewed' });
+      b.focus();
+      fireEvent.click(b);
+      await waitFor(() => expect(mark()).toBeNull());
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'To decide' })));
+    });
   });
 
   it('a null score sorts last (no profile) and renders "-"', () => {

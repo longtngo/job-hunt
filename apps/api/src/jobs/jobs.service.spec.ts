@@ -1636,3 +1636,27 @@ describe('job view: the resolved company, labels, the company section and refres
     });
   });
 });
+
+describe('markViewed', () => {
+  const viewedAt = (id: number) => status(id).viewedAt?.getTime() ?? null;
+  it('a created job is new; markViewed clears it once and keeps the first time', () => {
+    const [a, b] = f.svc.create(['https://a.com/1', 'https://a.com/2'], false).created.map((c) => c.id);
+    expect(f.svc.list().jobs.map((j) => j.isNew)).toEqual([true, true]);
+    expect(f.svc.markViewed([a])).toEqual({ marked: 1 });
+    expect(Object.fromEntries(f.svc.list().jobs.map((j) => [j.id, j.isNew]))).toEqual({ [a]: false, [b]: true });
+    const first = viewedAt(a);
+    expect(first).toBe(f.clock.t);
+    f.clock.t += 60_000;
+    expect(f.svc.markViewed([a, 999])).toEqual({ marked: 0 });
+    expect(viewedAt(a)).toBe(first);
+  });
+
+  it('markViewed writes viewed_at only', () => {
+    const id = mk();
+    const before = { ...status(id) };
+    f.clock.t += 60_000;
+    f.svc.markViewed([id]);
+    expect({ ...status(id), viewedAt: null }).toEqual({ ...before, viewedAt: null });
+    expect(status(id).viewedAt).not.toBeNull();
+  });
+});
