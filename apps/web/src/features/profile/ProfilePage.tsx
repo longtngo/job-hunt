@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { toast } from 'sonner';
 import { AutoDismiss, belowLine, copy, DEFAULT_WORK_MODE, HOME_CITY_NAMES, type Preferences, type ProfileData } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -8,11 +7,10 @@ import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
 import { ApiError } from '@/api/client';
-import { useAutoDismissNow, useJobs, usePutProfile, useProfile, useRescoreStale, useUploadResume } from '@/api/hooks';
+import { useAutoDismissNow, useJobs, useLostSave, usePutProfile, useProfile, useRescoreStale, useUploadResume } from '@/api/hooks';
 import { doneHideDays } from '@/features/board/doneFilter';
 import { plural } from '@/lib/format';
 import { Learning } from './Learning';
-import { useMounted } from '@/lib/use-mounted';
 
 const DAYS_KEY = 'jh.doneHideDays';
 const list = (s: string) => s.split(',').map((x) => x.trim()).filter(Boolean);
@@ -32,13 +30,14 @@ const Field = ({ label, children }: { label: string; children: (id: string) => R
 
 function Resume({ p }: { p: ProfileData }) {
   const up = useUploadResume();
+  const track = useLostSave();
   const file = useRef<HTMLInputElement>(null);
   return (
     <Box title="Resume" hint="PDF or Word (.docx). The text is used for fit scoring.">
       <div className="flex flex-wrap items-center gap-3">
         <span className="rounded-full bg-muted px-2.5 py-0.5 text-sm">{p.resumeFile ?? 'No resume yet'}</span>
         <Button variant="outline" disabled={up.isPending} onClick={() => file.current?.click()}>{up.isPending ? 'Uploading…' : p.resumeFile ? 'Replace' : 'Upload resume'}</Button>
-        <input ref={file} type="file" className="sr-only" tabIndex={-1} aria-label="Resume file" accept=".pdf,.docx" onChange={(e) => { const f = e.target.files?.[0]; if (f) up.mutate(f); e.target.value = ''; }} />
+        <input ref={file} type="file" className="sr-only" tabIndex={-1} aria-label="Resume file" accept=".pdf,.docx" onChange={(e) => { const f = e.target.files?.[0]; if (f) up.mutateAsync(f).catch(track('resume-upload', "Couldn't upload your resume. Nothing was changed.").failed); e.target.value = ''; }} />
         {up.isError && <span className="text-sm text-destructive">{errText(up.error)}</span>}
       </div>
     </Box>
@@ -47,10 +46,6 @@ function Resume({ p }: { p: ProfileData }) {
 
 const WORK_MODES: [Preferences['workMode'], string][] = [['remote-or-hybrid', 'Remote or hybrid'], ['remote-only', 'Remote only'], ['any', 'Any']];
 
-// Module-scoped, not per mount: a save held by a card the user left must not pass for the newest after coming back.
-// Counts choices, not names: A, B, A must not let the first A pass for the newest.
-let homeCitySeq = 0;
-
 // Its own save, apart from Save preferences: a city picked here never sends the form's other fields. The select is never
 // disabled (a disabled select drops keyboard focus), so the choice is a draft that saves once, after the last change.
 function HomeCity({ saved }: { saved: string | null }) {
@@ -58,17 +53,18 @@ function HomeCity({ saved }: { saved: string | null }) {
   const [done, setDone] = useState(false);
   const [draft, setDraft] = useState<string | undefined>(undefined);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const mounted = useMounted(); // a save queued before leaving still runs; if it fails then, the inline error is gone, so the toast tells
+  const track = useLostSave(); // a save queued before leaving still runs; if it fails then, the inline error is gone, so the toast tells
   useEffect(() => { if (!done) return; const t = setTimeout(() => setDone(false), 2500); return () => clearTimeout(t); }, [done]);
   // The draft, else the profile's, so a failed save reverts by itself. A draft is cleared only by its own save settling,
   // so a newer choice queued behind it keeps showing.
   const shown = draft ?? saved ?? '';
   const change = (v: string) => {
-    setDone(false); setDraft(v); const mine = ++homeCitySeq; clearTimeout(timer.current);
+    setDone(false); setDraft(v); const s = track('home-city-save', "Couldn't save your Home city. Your choice was undone."); clearTimeout(timer.current);
     // mutateAsync, not mutate's callbacks: those fire only for the newest call, and an older queued save settles on its own.
-    timer.current = setTimeout(() => put.mutateAsync({ homeCity: v || null }).then(() => homeCitySeq === mine && setDone(true), () => { if (!mounted.current && homeCitySeq === mine) toast.error('Could not save your Home city. Your choice was undone.', { id: 'home-city-save' }); })
-      .finally(() => homeCitySeq === mine && setDraft(undefined)), LINE_DEBOUNCE_MS);
+    timer.current = setTimeout(() => put.mutateAsync({ homeCity: v || null }).then(() => s.newest() && setDone(true), s.failed)
+      .finally(() => s.newest() && setDraft(undefined)), LINE_DEBOUNCE_MS);
   };
+  const failed = put.isError && draft === undefined;
   return (
     <Field label="Home city">{(id) => (
       <>
@@ -76,9 +72,13 @@ function HomeCity({ saved }: { saved: string | null }) {
           <option value="">Not set</option>
           {HOME_CITY_NAMES.map((n) => <option key={n} value={n}>{n}</option>)}
         </select>
-        <span className="text-xs text-muted-foreground">Picks the band when a salary is split by location.</span>
-        {done && <span role="status" className="text-sm">Saved</span>}
-        {put.isError && draft === undefined && <span role="alert" className="text-sm text-destructive">Could not save. Your choice was undone.</span>}
+        {/* One line: Saved or the error takes the hint's place, so neither moves what is below. The status is mounted before its text,
+            so a screen reader hears it. */}
+        <span className="text-xs">
+          <span role="status">{done && 'Saved'}</span>
+          {failed && <span role="alert" className="text-destructive">Couldn't save. Your choice was undone.</span>}
+          {!done && !failed && <span className="text-muted-foreground">Picks the band when a salary is split by location.</span>}
+        </span>
       </>
     )}</Field>
   );
@@ -86,6 +86,7 @@ function HomeCity({ saved }: { saved: string | null }) {
 
 function PrefsForm({ initial, homeCity }: { initial: Partial<Preferences>; homeCity: string | null }) {
   const put = usePutProfile();
+  const track = useLostSave();
   const [f, setF] = useState({
     minSalary: initial.minSalary ?? '', workMode: initial.workMode ?? DEFAULT_WORK_MODE, locations: (initial.locations ?? []).join(', '),
     titles: initial.titles ?? '', companySize: initial.companySize ?? '', preferredTech: (initial.preferredTech ?? []).join(', '), note: initial.note ?? '',
@@ -105,7 +106,8 @@ function PrefsForm({ initial, homeCity }: { initial: Partial<Preferences>; homeC
   const save = () => {
     const dealbreakers = withChip(chips, draft); // text typed but not yet added must not be lost
     setChips(dealbreakers); setDraft('');
-    put.mutate({ preferences: { ...f, workMode: f.workMode as Preferences['workMode'], locations: list(f.locations), preferredTech: list(f.preferredTech), dealbreakers } }, { onSuccess: () => setSaved(true) });
+    put.mutateAsync({ preferences: { ...f, workMode: f.workMode as Preferences['workMode'], locations: list(f.locations), preferredTech: list(f.preferredTech), dealbreakers } })
+      .then(() => setSaved(true), track('prefs-save', "Couldn't save your preferences. Nothing was changed.").failed);
   };
 
   return (
@@ -141,7 +143,7 @@ function PrefsForm({ initial, homeCity }: { initial: Partial<Preferences>; homeC
       </div>
       <div className="mt-3 flex items-center gap-3">
         <Button onClick={save} disabled={put.isPending}>Save preferences</Button>
-        {saved && <span role="status" className="text-sm">Saved</span>}
+        <span role="status" className="text-sm empty:absolute">{saved && 'Saved'}</span>
         {put.isError && <span className="text-sm text-destructive">{errText(put.error)}</span>}
       </div>
     </Box>
@@ -150,9 +152,6 @@ function PrefsForm({ initial, homeCity }: { initial: Partial<Preferences>; homeC
 
 const LINE_DEBOUNCE_MS = 300;
 const validLine = (v: string) => AutoDismiss.shape.below.safeParse(Number(v)).success; // '' is 0: refused
-
-// Module-scoped for the same reason as homeCitySeq.
-let autoDismissSeq = 0;
 
 function AutoDismissCard({ saved }: { saved: AutoDismiss }) {
   const put = usePutProfile();
@@ -164,12 +163,11 @@ function AutoDismissCard({ saved }: { saved: AutoDismiss }) {
   const shown = put.isPending && put.variables.autoDismiss ? put.variables.autoDismiss : saved;
   const invalid = draft !== null && !validLine(draft);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const mounted = useMounted();
+  const track = useLostSave();
   // mutateAsync, not mutate's callbacks: those never fire once the card is gone, and a line saved after leaving must still report a failure.
   const save = (autoDismiss: AutoDismiss) => {
     clearTimeout(timer.current); setDraft(null); sweep.reset();
-    const mine = ++autoDismissSeq;
-    put.mutateAsync({ autoDismiss }).catch(() => { if (!mounted.current && autoDismissSeq === mine) toast.error('Could not save your auto-dismiss setting. Your change was undone.', { id: 'auto-dismiss-save' }); });
+    put.mutateAsync({ autoDismiss }).catch(track('auto-dismiss-save', "Couldn't save your auto-dismiss setting. Your change was undone.").failed);
   };
   // The line saves 300 ms after the last keystroke, so typing 10 never saves 1 first. A line still waiting is saved
   // with a switch change, and its timer still fires after the card unmounts.
@@ -179,13 +177,16 @@ function AutoDismissCard({ saved }: { saved: AutoDismiss }) {
   const change = (v: string) => { setDraft(v); clearTimeout(timer.current); if (validLine(v)) timer.current = setTimeout(() => flush.current(), LINE_DEBOUNCE_MS); };
   const n = (data?.jobs ?? []).filter((j) => belowLine(j, saved)).length; // the SAVED line, never the field
   // On any failure refetch the profile: a 409 means the saved line moved, and the count must follow it.
-  const dismiss = () => sweep.mutate(saved.below, { onError: () => qc.invalidateQueries({ queryKey: ['profile'] }) });
+  const dismiss = () => {
+    const s = track('auto-dismiss-sweep', "Couldn't dismiss the jobs below your line. Nothing was moved.");
+    sweep.mutateAsync(saved.below).catch(() => { void qc.invalidateQueries({ queryKey: ['profile'] }); s.failed(); });
+  };
   // Resend only a plain failure at the line still saved; a 409 or a moved line clears the error so the fresh count shows first.
   const retry = () => (sweep.variables === saved.below && !(sweep.error instanceof ApiError && sweep.error.status === 409) ? dismiss() : sweep.reset());
   const busy = sweep.isPending || put.isPending || draft !== null; // never sweep at a line that is still being typed or saved
   const status = invalid ? <span className="text-destructive">Enter a whole number from 1 to 10.</span>
     : put.isPending ? <span className="text-muted-foreground">Saving…</span>
-    : put.isError ? <span className="text-destructive">Could not save. Your change was undone.</span>
+    : put.isError ? <span className="text-destructive">Couldn't save. Your change was undone.</span>
     : put.isSuccess ? <span className="text-hi">Saved</span> : null;
   const callout = 'mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-lg bg-mid-soft px-3.5 py-2.5 text-sm';
   return (
@@ -198,14 +199,15 @@ function AutoDismissCard({ saved }: { saved: AutoDismiss }) {
         <Input id="ad-below" type="number" min={1} max={10} aria-label="Dismiss below" className="w-18" disabled={!shown.enabled}
           aria-invalid={invalid} value={draft ?? String(shown.below)} onChange={(e) => change(e.target.value)} />
         <span className="text-muted-foreground">out of 10</span>
-        {status && <span role="status">{status}</span>}
+        {/* Every status region here stays mounted, so a screen reader hears its text arrive; empty, it takes no room in the row. */}
+        <span role="status" className="empty:absolute">{status}</span>
       </div>
       <p className="mt-2.5 text-sm text-muted-foreground">
         {!saved.enabled ? 'Off. Nothing is dismissed.' : n > 0 ? 'Applies to jobs scored from now on, and to re-scores.' : `Applies to jobs scored from now on. No Inbox job scores below ${saved.below} right now.`}
       </p>
       {sweep.isError && draft === null ? (
         <div className={callout}>
-          <span role="alert" className="text-destructive">Could not dismiss them: {errText(sweep.error)}. Nothing was moved.</span>
+          <span role="alert" className="text-destructive">Couldn't dismiss them: {errText(sweep.error)}. Nothing was moved.</span>
           <Button size="sm" variant="outline" onClick={retry}>Try again</Button>
         </div>
       ) : n > 0 && draft === null ? (
@@ -213,7 +215,8 @@ function AutoDismissCard({ saved }: { saved: AutoDismiss }) {
           <span>{plural(n, 'job')} in your Inbox already score below {saved.below}.</span>
           <Button size="sm" variant="outline" disabled={busy} onClick={dismiss}>{sweep.isPending ? 'Dismissing…' : `Dismiss ${n} now`}</Button>
         </div>
-      ) : sweep.isSuccess && <div role="status" className={callout}>Moved {plural(sweep.data.moved, 'job')} to Done as Abandoned.</div>}
+      ) : null}
+      <div role="status">{sweep.isSuccess && !(n > 0 && draft === null) && <div className={callout}>Moved {plural(sweep.data.moved, 'job')} to Done as Abandoned.</div>}</div>
     </Box>
   );
 }
@@ -234,7 +237,7 @@ function Board() {
       <Label htmlFor="days" className="mb-1.5">Hide finished jobs after this many days in Done</Label>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm">
         <Input id="days" type="number" min={1} className="w-28" aria-invalid={!valid} value={days} onChange={(e) => change(e.target.value)} />
-        {!valid && <span role="status" className="text-destructive">Enter a whole number of 1 or more. Still hiding after {plural(doneHideDays(), 'day')}.</span>}
+        <span role="status" className="text-destructive empty:absolute">{!valid && `Enter a whole number of 1 or more. Still hiding after ${plural(doneHideDays(), 'day')}.`}</span>
       </div>
     </Box>
   );
@@ -243,17 +246,17 @@ function Board() {
 export function ProfilePage() {
   const { data: p, isError } = useProfile();
   const rescore = useRescoreStale();
-  if (isError && !p) return <div className="p-4 text-sm">Could not load your profile.</div>;
+  if (isError && !p) return <div className="p-4 text-sm">Couldn't load your profile.</div>;
   if (!p) return <div className="p-4"><Skeleton className="h-40 w-full" /></div>;
   return (
     <div className="w-full">
-      {p.staleCount + p.unscoredCount > 0 && (
-        <div role="status" className="mb-4 flex flex-wrap items-center gap-2.5 rounded-lg bg-mid-soft px-3.5 py-2.5 text-sm">
+      <div role="status">{p.staleCount + p.unscoredCount > 0 && (
+        <div className="mb-4 flex flex-wrap items-center gap-2.5 rounded-lg bg-mid-soft px-3.5 py-2.5 text-sm">
           {p.staleCount > 0 && <span>{copy.staleScores(p.staleCount)}</span>}
           {p.unscoredCount > 0 && <span>{copy.unscoredJobs(p.unscoredCount)}</span>}
           <Button size="sm" disabled={rescore.isPending} onClick={() => rescore.mutate(undefined)}>{p.staleCount > 0 ? 'Re-score' : 'Score'} {plural(p.staleCount + p.unscoredCount, 'job')}</Button>
         </div>
-      )}
+      )}</div>
       <Resume p={p} />
       <PrefsForm initial={p.preferences} homeCity={p.homeCity} />
       <AutoDismissCard saved={p.autoDismiss} />

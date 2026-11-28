@@ -3,7 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { LINKEDIN_MAX, type LinkedinIntegration } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
-import { useLinkedinLogout, useLinkedinTask, useLinkedinText, usePutProfile, useUploadLinkedin } from '@/api/hooks';
+import { useLinkedinLogout, useLinkedinTask, useLinkedinText, useLostSave, usePutProfile, useUploadLinkedin } from '@/api/hooks';
 import { RemoveDialog } from './RemoveDialog';
 
 const date = (ms: number) => new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
@@ -25,10 +25,12 @@ const Err = ({ e }: { e: unknown }) => (e ? <p role="alert" className="mt-2 text
 function Login({ li, onLogin }: { li: LinkedinIntegration; onLogin: () => void }) {
   const check = useLinkedinTask('check');
   const logout = useLinkedinLogout();
+  const track = useLostSave();
   const { state, at, readOkAt } = li.login;
   const checking = li.task?.kind === 'check' && li.task.running;
   const failed = li.task?.kind === 'check' && !li.task.running ? li.task.error : undefined;
-  const run = (m: { reset: () => void; mutate: () => void }) => { check.reset(); logout.reset(); m.mutate(); };
+  // Each error shows inline, or as a toast once the page is gone.
+  const run = (m: { mutateAsync: () => Promise<unknown> }, id: string, lost: string) => { check.reset(); logout.reset(); m.mutateAsync().catch(track(id, lost).failed); };
   return (
     <Part title="Login">
       {state === 'ok' && <p className={note}>Logged in, in the app's own browser.{at != null && ` Checked ${dateTime(at)}`}{readOkAt != null && `; last LinkedIn read worked ${ago(readOkAt)}`}.</p>}
@@ -39,8 +41,8 @@ function Login({ li, onLogin }: { li: LinkedinIntegration; onLogin: () => void }
         {state === 'none' ? <Button variant="outline" onClick={onLogin}>Log in</Button> : (
           <>
             <Button variant={state === 'expired' ? 'default' : 'outline'} onClick={onLogin}>Log in again</Button>
-            <Button variant="outline" disabled={check.isPending || checking} onClick={() => run(check)}>{checking ? 'Checking…' : 'Check now'}</Button>
-            <Button variant="ghost" disabled={logout.isPending} onClick={() => run(logout)}>Log out</Button>
+            <Button variant="outline" disabled={check.isPending || checking} onClick={() => run(check, 'linkedin-check', "Couldn't check the LinkedIn login.")}>{checking ? 'Checking…' : 'Check now'}</Button>
+            <Button variant="ghost" disabled={logout.isPending} onClick={() => run(logout, 'linkedin-logout', "Couldn't log out of LinkedIn.")}>Log out</Button>
           </>
         )}
       </div>
@@ -53,6 +55,7 @@ function Profile({ li }: { li: LinkedinIntegration }) {
   const read = useLinkedinTask('profile');
   const up = useUploadLinkedin();
   const put = usePutProfile();
+  const track = useLostSave();
   const file = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<string | null>(null); // null: the paste box is closed
@@ -82,10 +85,10 @@ function Profile({ li }: { li: LinkedinIntegration }) {
       {reading && <p className={`mt-2 ${note}`}>Reading your LinkedIn profile. This can take a few minutes because of the pause between LinkedIn visits.</p>}
       {failed && <p className="mt-2 text-sm text-destructive">{failed}</p>}
       <div className="mt-2 flex flex-wrap items-center gap-2">
-        {loggedIn && <Button variant={p ? 'outline' : 'default'} disabled={read.isPending || reading} onClick={() => { clear(); read.mutate(); }}>{reading ? 'Reading…' : p ? 'Read again' : 'Read my profile'}</Button>}
+        {loggedIn && <Button variant={p ? 'outline' : 'default'} disabled={read.isPending || reading} onClick={() => { clear(); read.mutateAsync().catch(track('linkedin-read', "Couldn't start reading your LinkedIn profile.").failed); }}>{reading ? 'Reading…' : p ? 'Read again' : 'Read my profile'}</Button>}
         {p && <Button variant="outline" aria-expanded={open} onClick={() => setOpen((o) => !o)}>{open ? 'Hide text' : 'View text'}</Button>}
         <Button variant="outline" disabled={busy} onClick={() => file.current?.click()}>{up.isPending ? 'Uploading…' : 'Upload PDF'}</Button>
-        <input ref={file} type="file" className="sr-only" tabIndex={-1} aria-label="LinkedIn PDF" accept=".pdf,.docx" onChange={(e) => { const f = e.target.files?.[0]; if (f) { clear(); up.mutate(f); } e.target.value = ''; }} />
+        <input ref={file} type="file" className="sr-only" tabIndex={-1} aria-label="LinkedIn PDF" accept=".pdf,.docx" onChange={(e) => { const f = e.target.files?.[0]; if (f) { clear(); up.mutateAsync(f).catch(track('linkedin-upload', "Couldn't add your LinkedIn PDF. Nothing was changed.").failed); } e.target.value = ''; }} />
         {draft === null && <Button variant="outline" disabled={busy} onClick={() => setDraft('')}>Paste text</Button>}
         <Button variant="ghost" disabled={busy} onClick={() => setRemoving(true)}>Remove</Button>
       </div>
@@ -95,7 +98,7 @@ function Profile({ li }: { li: LinkedinIntegration }) {
         <div className="mt-3 grid gap-2">
           <Textarea aria-label="LinkedIn profile text" rows={8} value={draft} placeholder="Paste your LinkedIn profile here: About, Experience, Skills." onChange={(e) => setDraft(e.target.value)} />
           <div className="flex gap-2">
-            <Button disabled={busy || !draft.trim() || tooLong} onClick={() => { clear(); put.mutate({ linkedinText: draft }, { onSuccess: () => setDraft(null) }); }}>{put.isPending ? 'Saving…' : 'Save text'}</Button>
+            <Button disabled={busy || !draft.trim() || tooLong} onClick={() => { clear(); put.mutateAsync({ linkedinText: draft }).then(() => setDraft(null), track('linkedin-text', "Couldn't save your LinkedIn text. Nothing was changed.").failed); }}>{put.isPending ? 'Saving…' : 'Save text'}</Button>
             <Button variant="ghost" disabled={busy} onClick={() => { clear(); setDraft(null); }}>Cancel</Button>
             {tooLong && <span className="self-center text-sm text-destructive">Too long: at most 50,000 characters.</span>}
           </div>

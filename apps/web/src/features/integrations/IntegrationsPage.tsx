@@ -8,7 +8,7 @@ import { LinkedinRow } from './LinkedinRow';
 export function IntegrationsPage() {
   const { data, isError } = useIntegrations();
   const [wizard, setWizard] = useState<1 | 2 | null>(null); // Add opens step 1; Log in opens step 2
-  if (isError && !data) return <div className="p-4 text-sm">Could not load your integrations.</div>;
+  if (isError && !data) return <div className="p-4 text-sm">Couldn't load your integrations.</div>;
   if (!data) return <div className="p-4"><Skeleton className="h-40 w-full" /></div>;
   const { linkedin } = data;
   return (

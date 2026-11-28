@@ -207,13 +207,13 @@ describe('ProfilePage', () => {
       fireEvent.change(days, { target: { value: v } });
       expect(days.value).toBe(v);
       expect(days.getAttribute('aria-invalid')).toBe('true');
-      expect(screen.getByRole('status').textContent).toBe('Enter a whole number of 1 or more. Still hiding after 14 days.');
+      expect(screen.getByText(/^Enter a whole number of 1/).textContent).toBe('Enter a whole number of 1 or more. Still hiding after 14 days.');
     }
     fireEvent.change(days, { target: { value: '1' } });
     expect(days.getAttribute('aria-invalid')).toBe('false');
     expect(screen.queryByText(/Enter a whole number/)).toBeNull();
     fireEvent.change(days, { target: { value: '0' } });
-    expect(screen.getByRole('status').textContent).toBe('Enter a whole number of 1 or more. Still hiding after 1 day.');
+    expect(screen.getByText(/^Enter a whole number of 1/).textContent).toBe('Enter a whole number of 1 or more. Still hiding after 1 day.');
   });
 
   it('a whole number written with leading zeros or a zero decimal is accepted and stored plainly', async () => {
@@ -354,7 +354,7 @@ describe('Auto-dismiss card', () => {
       fireEvent.change(await screen.findByLabelText('Dismiss below'), { target: { value: '8' } });
       unmount();
       await waitFor(() => expect(sent).toHaveLength(1), { timeout: 2000 });
-      await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Could not save your auto-dismiss setting. Your change was undone.', { id: 'auto-dismiss-save' }));
+      await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Couldn't save your auto-dismiss setting. Your change was undone.", { id: 'auto-dismiss-save' }));
       expect(toast.error).toHaveBeenCalledTimes(1);
     });
 
@@ -396,7 +396,7 @@ describe('Auto-dismiss card', () => {
       failing();
       renderWithClient(<StrictMode><ProfilePage /></StrictMode>);
       fireEvent.change(await screen.findByLabelText('Dismiss below'), { target: { value: '8' } });
-      expect(await screen.findByText('Could not save. Your change was undone.', undefined, { timeout: 2000 })).toBeTruthy();
+      expect(await screen.findByText("Couldn't save. Your change was undone.", undefined, { timeout: 2000 })).toBeTruthy();
       expect(toast.error).not.toHaveBeenCalled();
     });
   });
@@ -450,7 +450,7 @@ describe('Auto-dismiss card', () => {
     const st = stateful({ enabled: false, below: 5 }, () => HttpResponse.json({ message: 'disk full' }, { status: 500 }));
     renderWithClient(<ProfilePage />);
     fireEvent.click(await screen.findByRole('switch', { name: 'Auto-dismiss low scores' }));
-    expect(await screen.findByText('Could not save. Your change was undone.')).toBeTruthy();
+    expect(await screen.findByText("Couldn't save. Your change was undone.")).toBeTruthy();
     expect(st.puts).toHaveLength(1);
     expect(sw().getAttribute('aria-checked')).toBe('false');
     expect(line().disabled).toBe(true);
@@ -461,7 +461,7 @@ describe('Auto-dismiss card', () => {
     stateful({ enabled: true, below: 5 }, () => HttpResponse.json({ message: 'disk full' }, { status: 500 }));
     renderWithClient(<ProfilePage />);
     fireEvent.change(await screen.findByLabelText('Dismiss below'), { target: { value: '7' } });
-    expect(await screen.findByText('Could not save. Your change was undone.')).toBeTruthy();
+    expect(await screen.findByText("Couldn't save. Your change was undone.")).toBeTruthy();
     expect(line().value).toBe('5');
   });
 
@@ -517,8 +517,8 @@ describe('Auto-dismiss card', () => {
     server.use(http.post('*/api/jobs/auto-dismiss', async ({ request }) => { posts.push(await request.json()); return HttpResponse.json({ message: 'disk full' }, { status: 500 }); }));
     renderWithClient(<ProfilePage />);
     fireEvent.click(await screen.findByRole('button', { name: 'Dismiss 2 now' }));
-    expect(await screen.findByText('Could not dismiss them: disk full. Nothing was moved.')).toBeTruthy();
-    expect(screen.getByRole('alert').textContent).toBe('Could not dismiss them: disk full. Nothing was moved.'); // announced to screen readers
+    expect(await screen.findByText("Couldn't dismiss them: disk full. Nothing was moved.")).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toBe("Couldn't dismiss them: disk full. Nothing was moved."); // announced to screen readers
     expect(toast.error).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await waitFor(() => expect(posts).toEqual([{ below: 5 }, { below: 5 }]));
@@ -530,10 +530,10 @@ describe('Auto-dismiss card', () => {
     server.use(http.post('*/api/jobs/auto-dismiss', () => HttpResponse.json({ message: 'disk full' }, { status: 500 })));
     renderWithClient(<ProfilePage />);
     fireEvent.click(await screen.findByRole('button', { name: 'Dismiss 2 now' }));
-    expect(await screen.findByText(/Could not dismiss them/)).toBeTruthy();
+    expect(await screen.findByText(/Couldn't dismiss them/)).toBeTruthy();
     fireEvent.change(screen.getByLabelText('Dismiss below'), { target: { value: '0' } });
     expect(screen.getByText('Enter a whole number from 1 to 10.')).toBeTruthy();
-    expect(screen.queryByText(/Could not dismiss them/)).toBeNull();
+    expect(screen.queryByText(/Couldn't dismiss them/)).toBeNull();
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
   });
 
@@ -552,12 +552,12 @@ describe('Auto-dismiss card', () => {
     const f = lineMovesTo8(409, 'the line changed');
     renderWithClient(<ProfilePage />);
     fireEvent.click(await screen.findByRole('button', { name: 'Dismiss 2 now' }));
-    expect(await screen.findByText('Could not dismiss them: the line changed. Nothing was moved.')).toBeTruthy();
+    expect(await screen.findByText("Couldn't dismiss them: the line changed. Nothing was moved.")).toBeTruthy();
     await waitFor(() => expect(f.gets()).toBe(2)); // the profile is refetched after the 409
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(await screen.findByText('3 jobs in your Inbox already score below 8.')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Dismiss 3 now' })).toBeTruthy();
-    expect(screen.queryByText(/Could not dismiss them/)).toBeNull();
+    expect(screen.queryByText(/Couldn't dismiss them/)).toBeNull();
     await new Promise((r) => setTimeout(r, 20));
     expect(f.posts).toEqual([{ below: 5 }]); // Try again sent nothing
   });
@@ -571,7 +571,7 @@ describe('Auto-dismiss card', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Dismiss 2 now' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
     expect(await screen.findByRole('button', { name: 'Dismiss 2 now' })).toBeTruthy(); // error cleared; still the line this page has saved
-    expect(screen.queryByText(/Could not dismiss them/)).toBeNull();
+    expect(screen.queryByText(/Couldn't dismiss them/)).toBeNull();
     await new Promise((r) => setTimeout(r, 20));
     expect(f.posts).toEqual([{ below: 5 }]);
   });
@@ -580,7 +580,7 @@ describe('Auto-dismiss card', () => {
     const f = lineMovesTo8(500, 'disk full');
     renderWithClient(<ProfilePage />);
     fireEvent.click(await screen.findByRole('button', { name: 'Dismiss 2 now' }));
-    expect(await screen.findByText('Could not dismiss them: disk full. Nothing was moved.')).toBeTruthy();
+    expect(await screen.findByText("Couldn't dismiss them: disk full. Nothing was moved.")).toBeTruthy();
     await waitFor(() => expect(f.gets()).toBe(2));
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(await screen.findByRole('button', { name: 'Dismiss 3 now' })).toBeTruthy();
@@ -607,10 +607,10 @@ describe('Auto-dismiss card', () => {
     server.use(http.post('*/api/jobs/auto-dismiss', () => HttpResponse.json({ message: 'the line changed' }, { status: 409 })));
     renderWithClient(<ProfilePage />);
     fireEvent.click(await screen.findByRole('button', { name: 'Dismiss 2 now' }));
-    expect(await screen.findByText(/Could not dismiss them/)).toBeTruthy();
+    expect(await screen.findByText(/Couldn't dismiss them/)).toBeTruthy();
     fireEvent.change(line(), { target: { value: '4' } });
     expect(await screen.findByText('Saved')).toBeTruthy();
-    expect(screen.queryByText(/Could not dismiss them/)).toBeNull();
+    expect(screen.queryByText(/Couldn't dismiss them/)).toBeNull();
     expect(screen.getByRole('button', { name: 'Dismiss 1 now' })).toBeTruthy();
   });
 
@@ -671,13 +671,36 @@ describe('Home city', () => {
     expect(await screen.findByText('Saved', undefined, { timeout: 2000 })).toBeTruthy();
   });
 
+  it('no flash back: after a save the select keeps the new city while the profile refetch is still on its way', async () => {
+    let stored = 'Austin, TX';
+    let hold: Promise<void> | null = null;
+    let release!: () => void;
+    server.use(
+      http.get('*/api/profile', async () => { const c = stored; if (hold) await hold; return HttpResponse.json({ ...base, homeCity: c }); }),
+      http.put('*/api/profile', async ({ request }) => {
+        stored = ((await request.json()) as { homeCity: string }).homeCity;
+        hold = new Promise<void>((r) => (release = r)); // the refetch after this save waits
+        return HttpResponse.json({ ...base, homeCity: stored });
+      }),
+    );
+    renderWithClient(<ProfilePage />);
+    await screen.findByLabelText('Home city');
+    expect(city().value).toBe('Austin, TX');
+    fireEvent.change(city(), { target: { value: 'Boston, MA' } });
+    await waitFor(() => expect(hold).not.toBeNull(), { timeout: 2000 });
+    for (let i = 0; i < 5; i++) { await new Promise((r) => setTimeout(r, 40)); expect(city().value).toBe('Boston, MA'); }
+    hold = null; release();
+    expect(await screen.findByText('Saved', undefined, { timeout: 2000 })).toBeTruthy();
+    expect(city().value).toBe('Boston, MA');
+  });
+
   it('a failed save shows the undo copy, not the server text, and keeps the saved value', async () => {
     serve({ homeCity: 'Austin, TX' });
     puts(() => HttpResponse.json({ message: 'Internal server error' }, { status: 500 }));
     renderWithClient(<ProfilePage />);
     await screen.findByLabelText('Home city');
     fireEvent.change(city(), { target: { value: HOME_CITY_NAMES.find((n) => n !== 'Austin, TX') } });
-    expect(await screen.findByText('Could not save. Your choice was undone.', undefined, { timeout: 2000 })).toBeTruthy();
+    expect(await screen.findByText("Couldn't save. Your choice was undone.", undefined, { timeout: 2000 })).toBeTruthy();
     expect(screen.queryByText('Internal server error')).toBeNull();
     expect(city().value).toBe('Austin, TX');
     expect((screen.getByRole('button', { name: 'Save preferences' }) as HTMLButtonElement).disabled).toBe(false);
@@ -738,11 +761,11 @@ describe('Home city', () => {
     renderWithClient(<ProfilePage />);
     await screen.findByLabelText('Home city');
     fireEvent.change(city(), { target: { value: 'Boston, MA' } });
-    expect(await screen.findByText('Could not save. Your choice was undone.', undefined, { timeout: 2000 })).toBeTruthy();
+    expect(await screen.findByText("Couldn't save. Your choice was undone.", undefined, { timeout: 2000 })).toBeTruthy();
     fireEvent.change(city(), { target: { value: 'Chicago, IL' } });
-    expect(screen.queryByText('Could not save. Your choice was undone.')).toBeNull();
+    expect(screen.queryByText("Couldn't save. Your choice was undone.")).toBeNull();
     await waitFor(() => expect(sent).toHaveLength(2), { timeout: 2000 }); // let the second save finish inside this test
-    expect(await screen.findByText('Could not save. Your choice was undone.')).toBeTruthy(); // its own failure shows again
+    expect(await screen.findByText("Couldn't save. Your choice was undone.")).toBeTruthy(); // its own failure shows again
   });
 
   it('a failed first save does not stop the queued second one', async () => {
@@ -895,7 +918,7 @@ describe('Home city', () => {
     renderWithClient(<ProfilePage />);
     await screen.findByLabelText('Home city');
     fireEvent.change(city(), { target: { value: 'Boston, MA' } });
-    expect((await screen.findByRole('alert', undefined, { timeout: 2000 })).textContent).toBe('Could not save. Your choice was undone.');
+    expect((await screen.findByRole('alert', undefined, { timeout: 2000 })).textContent).toBe("Couldn't save. Your choice was undone.");
   });
 
   it('a save that fails after leaving the page shows the global error', async () => {
@@ -906,7 +929,7 @@ describe('Home city', () => {
     fireEvent.change(city(), { target: { value: 'Boston, MA' } });
     unmount(); // before the 300 ms debounce: the save still runs
     await waitFor(() => expect(sent).toHaveLength(1), { timeout: 2000 });
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Could not save your Home city. Your choice was undone.', { id: 'home-city-save' }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Couldn't save your Home city. Your choice was undone.", { id: 'home-city-save' }));
     expect(toast.error).toHaveBeenCalledTimes(1);
   });
 
@@ -916,7 +939,7 @@ describe('Home city', () => {
     renderWithClient(<StrictMode><ProfilePage /></StrictMode>);
     await screen.findByLabelText('Home city');
     fireEvent.change(city(), { target: { value: 'Boston, MA' } });
-    expect(await screen.findByText('Could not save. Your choice was undone.', undefined, { timeout: 2000 })).toBeTruthy();
+    expect(await screen.findByText("Couldn't save. Your choice was undone.", undefined, { timeout: 2000 })).toBeTruthy();
     expect(toast.error).not.toHaveBeenCalled();
   });
 
@@ -938,7 +961,126 @@ describe('Home city', () => {
     fireEvent.change(city(), { target: { value: 'Chicago, IL' } });
     await new Promise((r) => setTimeout(r, 500));
     release();
-    expect(await screen.findByText('Could not save. Your choice was undone.', undefined, { timeout: 2000 })).toBeTruthy();
+    expect(await screen.findByText("Couldn't save. Your choice was undone.", undefined, { timeout: 2000 })).toBeTruthy();
     expect(screen.queryByText('Saved')).toBeNull();
+  });
+});
+
+describe('a save that fails after leaving Profile', () => {
+  // Each request is held until the page is gone, then fails: its inline error has nowhere to show, so a toast tells.
+  const held = (method: 'put' | 'post', path: string) => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const hits: number[] = [];
+    server.use(http[method](path, async () => { hits.push(1); await gate; return HttpResponse.json({ message: 'Internal server error' }, { status: 500 }); }));
+    return { hits, release };
+  };
+  const arms: [string, 'put' | 'post', string, () => Promise<void>, string, string][] = [
+    ['Save preferences', 'put', '*/api/profile', async () => { fireEvent.click(await screen.findByRole('button', { name: 'Save preferences' })); },
+      "Couldn't save your preferences. Nothing was changed.", 'prefs-save'],
+    ['the resume upload', 'post', '*/api/profile/resume', async () => { fireEvent.change(await screen.findByLabelText('Resume file'), { target: { files: [new File(['x'], 'a.pdf')] } }); },
+      "Couldn't upload your resume. Nothing was changed.", 'resume-upload'],
+    ['Dismiss N now', 'post', '*/api/jobs/auto-dismiss', async () => { fireEvent.click(await screen.findByRole('button', { name: 'Dismiss 1 now' })); },
+      "Couldn't dismiss the jobs below your line. Nothing was moved.", 'auto-dismiss-sweep'],
+  ];
+  it.each(arms)('%s toasts once, under its own id', async (_n, method, path, act_, text, id) => {
+    serve({ autoDismiss: { enabled: true, below: 5 } });
+    serveJobs([job(1, { score: 3 })]);
+    const h = held(method, path);
+    const { unmount } = renderWithClient(<ProfilePage />);
+    await act_();
+    await waitFor(() => expect(h.hits).toHaveLength(1));
+    unmount();
+    h.release();
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(text, { id }));
+    expect(toast.error).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(arms)('%s failing on the page shows only the inline error', async (_n, method, path, act_) => {
+    serve({ autoDismiss: { enabled: true, below: 5 } });
+    serveJobs([job(1, { score: 3 })]);
+    const h = held(method, path);
+    renderWithClient(<StrictMode><ProfilePage /></StrictMode>);
+    await act_();
+    await waitFor(() => expect(h.hits).toHaveLength(1));
+    h.release();
+    await screen.findByText(/Internal server error/);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('two saves failing at once both toast, each under its own id', async () => {
+    serve();
+    const prefs = held('put', '*/api/profile');
+    const resume = held('post', '*/api/profile/resume');
+    const { unmount } = renderWithClient(<ProfilePage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Save preferences' }));
+    fireEvent.change(screen.getByLabelText('Resume file'), { target: { files: [new File(['x'], 'a.pdf')] } });
+    await waitFor(() => expect([prefs.hits.length, resume.hits.length]).toEqual([1, 1]));
+    unmount();
+    prefs.release(); resume.release();
+    await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(toast.error).mock.calls.map((c) => c[1])).toEqual(expect.arrayContaining([{ id: 'prefs-save' }, { id: 'resume-upload' }]));
+  });
+});
+
+describe('status lines are mounted before their text arrives (some screen readers skip a region inserted already filled)', () => {
+  const regions = () => screen.queryAllByRole('status');
+  /** The region now holding `text` was already on the page in `before`. */
+  const was = (before: HTMLElement[], text: string | RegExp) => expect(before).toContain(screen.getByText(text).closest('[role="status"]'));
+
+  it('Home city Saved', async () => {
+    serve({ homeCity: null });
+    server.use(http.put('*/api/profile', () => HttpResponse.json({ ...base, homeCity: 'Austin, TX' })));
+    renderWithClient(<ProfilePage />);
+    const before = (await screen.findByLabelText('Home city'), regions());
+    fireEvent.change(screen.getByLabelText('Home city'), { target: { value: 'Austin, TX' } });
+    await screen.findByText('Saved', undefined, { timeout: 2000 });
+    was(before, 'Saved');
+  });
+
+  it('Save preferences Saved', async () => {
+    serve();
+    server.use(http.put('*/api/profile', () => HttpResponse.json(base)));
+    renderWithClient(<ProfilePage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Save preferences' }));
+    const before = regions();
+    await screen.findByText('Saved');
+    was(before, 'Saved');
+  });
+
+  it('the Auto-dismiss line status, and the moved count', async () => {
+    serve({ autoDismiss: { enabled: true, below: 5 } });
+    serveJobs([job(1, { score: 3 })]);
+    server.use(http.post('*/api/jobs/auto-dismiss', () => { serveJobs([]); return HttpResponse.json({ moved: 1 }); }));
+    renderWithClient(<ProfilePage />);
+    await screen.findByRole('button', { name: 'Dismiss 1 now' });
+    const before = regions();
+    fireEvent.change(screen.getByLabelText('Dismiss below'), { target: { value: '0' } });
+    was(before, 'Enter a whole number from 1 to 10.');
+    fireEvent.change(screen.getByLabelText('Dismiss below'), { target: { value: '5' } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Dismiss 1 now' }, { timeout: 2000 }));
+    await screen.findByText('Moved 1 job to Done as Abandoned.');
+    was(before, 'Moved 1 job to Done as Abandoned.');
+  });
+
+  it('the Board days warning', async () => {
+    serve();
+    renderWithClient(<ProfilePage />);
+    await screen.findByLabelText(/Hide finished jobs/);
+    const before = regions();
+    fireEvent.change(screen.getByLabelText(/Hide finished jobs/), { target: { value: '0' } });
+    was(before, /Enter a whole number of 1 or more/);
+  });
+
+  it('the stale-scores banner', async () => {
+    let stale = 0;
+    server.use(http.get('*/api/profile', () => HttpResponse.json({ ...base, staleCount: stale })), http.put('*/api/profile', () => HttpResponse.json(base)));
+    renderWithClient(<ProfilePage />);
+    await screen.findByRole('button', { name: 'Save preferences' });
+    const before = regions();
+    stale = 2;
+    fireEvent.click(screen.getByRole('button', { name: 'Save preferences' })); // the save refetches the profile
+    await screen.findByRole('button', { name: 'Re-score 2 jobs' });
+    was(before, /2 jobs/);
   });
 });

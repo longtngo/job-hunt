@@ -288,14 +288,14 @@ describe('LiveLogin', () => {
     const log = serve([open(1)], { status: 409, message: 'The LinkedIn browser is already open in another window.' });
     render();
     expect(await screen.findByText('The LinkedIn browser is already open in another window.')).toBeTruthy();
-    expect(screen.getByText('Could not start the LinkedIn browser on the server.')).toBeTruthy();
+    expect(screen.getByText("Couldn't start the LinkedIn browser on the server.")).toBeTruthy();
     expect(log.after).toEqual([]);
   });
 
   it('launch-failed shows the start error + Try again, which starts again', async () => {
     serve([{ seq: 1, viewId: 'v1', state: 'closed', reason: 'launch-failed' }]);
     render();
-    expect(await screen.findByText('Could not start the LinkedIn browser on the server.')).toBeTruthy();
+    expect(await screen.findByText("Couldn't start the LinkedIn browser on the server.")).toBeTruthy();
     expect(screen.getByText('Chrome is not installed there, or the profile is in use by another window.')).toBeTruthy();
     serve([open(2)]);
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));

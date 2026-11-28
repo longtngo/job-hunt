@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 
 // The learning scorer on the real e2e API (fake AI): five jobs are scored by the fake pipeline, rated in the detail panel, and the
 // Profile section is driven. It writes the profile (a dealbreaker, so jobs get scored) and puts it back at the end.
@@ -134,4 +134,97 @@ test('rate five jobs, see what it learned, edit the preferences, switch it off, 
     await request.put('/api/profile', { headers: H, data: { preferences: NO_PREFS, useLearned: true } });
     for (const j of await mine(request)) await request.patch(`/api/jobs/${j.id}`, { headers: H, data: { archived: true } });
   }
+});
+
+// Focus when new data takes away what had it. GET /learning is a test double, so no ratings or real runs are needed; focus is read
+// two frames after the change, once React has rendered and its effects have run.
+test.describe('focus never falls to the page when the learning data changes under it', () => {
+  const L = { rated: 25, ratedNames: [], agreement: { counted: 0, last: { within: 0, of: 0 }, all: { within: 0, of: 0 }, trend: [null, null, null, null, null, null, null], dropped: null },
+    differ: [], prefs: [{ id: 1, text: 'Base pay matters.', criterion: 'pay', origin: 'learned', support: 3 }], use: true,
+    signals: { rated: 25, movedBack: 0, applied: 0, pass: 0, ok: 0, weight: 25 }, run: { state: 'done', at: '2026-11-26T10:00:00.000Z' } };
+  const running = (at: string) => ({ ...L, run: { state: 'running', at } });
+  const FAIL = { status: 500, json: { message: 'boom' } };
+  let answer: () => { status?: number; json: unknown };
+  let failedGets: number;
+  test.beforeEach(async ({ page }) => {
+    answer = () => ({ json: L });
+    failedGets = 0;
+    await page.route('**/api/learning', (r) => { const a = answer(); if (a.status) failedGets++; return r.fulfill(a); });
+    await page.route('**/api/learning/run', (r) => r.fulfill({ status: 202, json: {} }));
+  });
+  const focused = (page: Page) => page.evaluate(() => new Promise<string>((res) => requestAnimationFrame(() => requestAnimationFrame(() => {
+    const a = document.activeElement;
+    res(!a || a === document.body ? 'BODY' : a.tagName === 'H2' ? `heading ${a.textContent}` : a.tagName === 'UL' ? `list ${a.getAttribute('aria-labelledby')}` : `${a.getAttribute('role') ?? a.tagName} ${a.textContent}`);
+  }))));
+  const open = async (page: Page) => { await page.goto('/'); await page.getByRole('button', { name: 'Profile & settings' }).click(); return page.locator('#learning'); };
+
+  test('Try again after a failed load, when the reload works: the section heading', async ({ page }) => {
+    answer = () => FAIL; // twice: the query retries once
+    const section = await open(page);
+    const again = section.getByRole('button', { name: 'Try again' });
+    await again.waitFor({ timeout: 15_000 });
+    answer = () => ({ json: L });
+    await again.focus();
+    await again.click();
+    await section.getByText('What it learns from').waitFor();
+    expect(await focused(page)).toBe('heading How the scorer learns from you');
+  });
+
+  test('Try again whose reload fails again: the button stays, focused', async ({ page }) => {
+    answer = () => FAIL;
+    const section = await open(page);
+    const again = section.getByRole('button', { name: 'Try again' });
+    await again.waitFor({ timeout: 15_000 });
+    const before = failedGets;
+    await again.focus();
+    await again.click();
+    await expect.poll(() => failedGets).toBe(before + 2); // the reload and its one retry
+    await expect(again).toHaveAttribute('aria-disabled', 'false');
+    expect(await focused(page)).toBe('BUTTON Try again');
+  });
+
+  test('the heading it falls back to is focused without scrolling the page', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 400 });
+    answer = () => FAIL;
+    const section = await open(page);
+    const again = section.getByRole('button', { name: 'Try again' });
+    await again.waitFor({ timeout: 15_000 });
+    // The page scrolls inside its own scroller, at its top here, so the section (heading included) is below the fold.
+    const scroller = () => page.evaluate(() => { let e = document.querySelector('#learning')?.parentElement; while (e && !(e.scrollHeight > e.clientHeight && /auto|scroll/.test(getComputedStyle(e).overflowY))) e = e.parentElement; return e ? [e.scrollTop, e.getBoundingClientRect().bottom] : null; });
+    const [y, bottom] = (await scroller())!;
+    expect(await section.locator('h2').evaluate((h) => h.getBoundingClientRect().top)).toBeGreaterThan(bottom);
+    answer = () => ({ json: L });
+    await again.evaluate((b) => b.focus({ preventScroll: true }));
+    await page.keyboard.press('Enter');
+    await section.getByText('What it learns from').waitFor();
+    expect(await focused(page)).toBe('heading How the scorer learns from you');
+    expect((await scroller())![0]).toBe(y);
+  });
+
+  // The running line empties when the run ends: done hands focus to what was learned, failed to Try again.
+  for (const [end, button, want] of [[{ state: 'done', at: '2026-11-27T10:01:00.000Z' }, 'Learn now', 'list learned-title'], [{ state: 'failed', at: '2026-11-27T10:01:00.000Z', error: 'boom' }, 'Try again', 'BUTTON Try again']] as const)
+    test(`a run ending ${end.state} while focus sits on the running line: ${want}`, async ({ page }) => {
+      answer = () => ({ json: running('2026-11-27T10:00:00.000Z') });
+      const section = await open(page);
+      const line = section.getByRole('status').filter({ hasText: 'Learning from your ratings…' });
+      await line.focus();
+      answer = () => ({ json: { ...L, run: end } }); // the next poll, 2 s on
+      await section.getByRole('button', { name: button }).waitFor({ timeout: 10_000 });
+      expect(await focused(page)).toBe(want);
+    });
+
+  test('Learn now, two failed refetches, then one that reads running: the running line', async ({ page }) => {
+    const section = await open(page);
+    const learn = section.getByRole('button', { name: 'Learn now' });
+    await learn.waitFor();
+    answer = () => FAIL;
+    await learn.focus();
+    await learn.click();
+    await expect.poll(() => failedGets).toBe(2); // the refetch after the call and its one retry
+    expect(await focused(page)).toBe('BUTTON Learn now'); // the call settled; the failed refetches leave the button
+    answer = () => ({ json: running('2026-11-27T11:00:00.000Z') });
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await section.getByRole('status').filter({ hasText: 'Learning from your ratings…' }).waitFor();
+    expect(await focused(page)).toBe('status Learning from your ratings…');
+  });
 });

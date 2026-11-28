@@ -1,9 +1,10 @@
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { useRemoveLinkedin } from '@/api/hooks';
+import { useLostSave, useRemoveLinkedin } from '@/api/hooks';
 
 export function RemoveDialog({ chars, onClose }: { chars: number; onClose: () => void }) {
   const remove = useRemoveLinkedin();
+  const track = useLostSave();
   return (
     <Dialog open onOpenChange={(o) => { if (!o && !remove.isPending) onClose(); }}>
       <DialogContent showCloseButton={false}>
@@ -19,7 +20,7 @@ export function RemoveDialog({ chars, onClose }: { chars: number; onClose: () =>
         {remove.isError && <p role="alert" className="text-sm text-destructive">{remove.error.message}</p>}
         <DialogFooter>
           <Button variant="ghost" disabled={remove.isPending} onClick={onClose}>Cancel</Button>
-          <Button variant="destructive" disabled={remove.isPending} onClick={() => remove.mutate(undefined, { onSuccess: onClose })}>{remove.isPending ? 'Removing…' : 'Remove'}</Button>
+          <Button variant="destructive" disabled={remove.isPending} onClick={() => { const s = track('linkedin-remove', "Couldn't remove LinkedIn. Nothing was changed."); remove.mutateAsync().then(() => s.alive() && onClose(), s.failed); }}>{remove.isPending ? 'Removing…' : 'Remove'}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

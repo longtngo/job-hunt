@@ -166,7 +166,7 @@ export function LiveLogin({ onLoggedIn }: { onLoggedIn: (name?: string) => void 
             )}
             {ui.s === 'error' && (
               <>
-                <b className="text-lo">Could not start the LinkedIn browser on the server.</b>
+                <b className="text-lo">Couldn't start the LinkedIn browser on the server.</b>
                 <span>{ui.message}</span>
                 <Button variant="outline" onClick={() => again('start')}>Try again</Button>
               </>

@@ -5,6 +5,9 @@ import type { LinkedinIntegration } from '@jh/shared';
 import { server } from '../../test/setup';
 import { renderWithClient, testQueryClient } from '../../test/fixtures';
 import { IntegrationsPage } from './IntegrationsPage';
+import { toast } from 'sonner';
+
+vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
 
 const NOW = Date.now();
 const li = (o: Partial<LinkedinIntegration> = {}): LinkedinIntegration => ({
@@ -85,9 +88,9 @@ describe('IntegrationsPage', () => {
   });
 
   it('a failed check shows its message; a running check disables Check now', async () => {
-    serve({ task: { kind: 'check', running: false, error: 'The check could not reach LinkedIn (network error). It will be checked on the next LinkedIn read, or click Check now.' } });
+    serve({ task: { kind: 'check', running: false, error: "The check couldn't reach LinkedIn (network error). It will be checked on the next LinkedIn read, or click Check now." } });
     const { unmount } = renderWithClient(<IntegrationsPage />);
-    expect(await screen.findByText(/The check could not reach LinkedIn \(network error\)/)).toBeTruthy();
+    expect(await screen.findByText(/The check couldn't reach LinkedIn \(network error\)/)).toBeTruthy();
     unmount();
     serve({ task: { kind: 'check', running: true } });
     renderWithClient(<IntegrationsPage />);
@@ -95,11 +98,11 @@ describe('IntegrationsPage', () => {
   });
 
   it('a profile error belongs to the profile part, not the login part', async () => {
-    serve({ task: { kind: 'profile', running: false, error: 'Could not read your profile: LinkedIn asked to sign in. Log in again, or upload a PDF instead.' } });
+    serve({ task: { kind: 'profile', running: false, error: "Couldn't read your profile: LinkedIn asked to sign in. Log in again, or upload a PDF instead." } });
     renderWithClient(<IntegrationsPage />);
-    const msg = await screen.findByText(/Could not read your profile/);
+    const msg = await screen.findByText(/Couldn't read your profile/);
     expect(msg.closest('div')?.textContent).toContain('Your profile');
-    expect(screen.queryByText(/The check could not/)).toBeNull();
+    expect(screen.queryByText(/The check couldn't/)).toBeNull();
   });
 
   it('profile none: not added, Read my profile (logged in), Upload PDF, Paste text, Remove; no View text', async () => {
@@ -319,5 +322,56 @@ describe('IntegrationsPage', () => {
     const before = gets;
     expect(await within(screen.getByRole('dialog')).findByText('LinkedIn connected')).toBeTruthy();
     await waitFor(() => expect(gets).toBeGreaterThan(before));
+  });
+});
+
+describe('a LinkedIn write that fails after leaving the page', () => {
+  beforeEach(() => vi.mocked(toast.error).mockClear());
+  const held = (method: 'post' | 'put' | 'delete', path: string) => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const hits: number[] = [];
+    server.use(http[method](path, async () => { hits.push(1); await gate; return HttpResponse.json({ message: 'Internal server error' }, { status: 500 }); }));
+    return { hits, release };
+  };
+  it.each([
+    ['Upload PDF', 'post', '*/api/profile/linkedin', async () => { fireEvent.change(await screen.findByLabelText('LinkedIn PDF'), { target: { files: [new File(['x'], 'Profile.pdf')] } }); },
+      "Couldn't add your LinkedIn PDF. Nothing was changed.", 'linkedin-upload'],
+    ['Save text', 'put', '*/api/profile', async () => {
+      fireEvent.click(await screen.findByRole('button', { name: 'Paste text' }));
+      fireEvent.change(screen.getByLabelText('LinkedIn profile text'), { target: { value: 'Staff engineer' } });
+      fireEvent.click(btn('Save text'));
+    }, "Couldn't save your LinkedIn text. Nothing was changed.", 'linkedin-text'],
+    ['Read my profile', 'post', '*/api/integrations/linkedin/profile/read', async () => { fireEvent.click(await screen.findByRole('button', { name: 'Read my profile' })); },
+      "Couldn't start reading your LinkedIn profile.", 'linkedin-read'],
+    ['Check now', 'post', '*/api/integrations/linkedin/check', async () => { fireEvent.click(await screen.findByRole('button', { name: 'Check now' })); },
+      "Couldn't check the LinkedIn login.", 'linkedin-check'],
+    ['Log out', 'post', '*/api/integrations/linkedin/logout', async () => { fireEvent.click(await screen.findByRole('button', { name: 'Log out' })); },
+      "Couldn't log out of LinkedIn.", 'linkedin-logout'],
+    ['Remove', 'delete', '*/api/integrations/linkedin', async () => {
+      fireEvent.click(await screen.findByRole('button', { name: 'Remove' }));
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Remove' }));
+    }, "Couldn't remove LinkedIn. Nothing was changed.", 'linkedin-remove'],
+  ] as const)('%s toasts once, under its own id', async (_n, method, path, act_, text, id) => {
+    serve();
+    const h = held(method, path);
+    const { unmount } = renderWithClient(<IntegrationsPage />);
+    await act_();
+    await waitFor(() => expect(h.hits).toHaveLength(1));
+    unmount();
+    h.release();
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(text, { id }));
+    expect(toast.error).toHaveBeenCalledTimes(1);
+  });
+
+  it('Upload PDF failing on the page shows only the inline error', async () => {
+    serve();
+    const h = held('post', '*/api/profile/linkedin');
+    renderWithClient(<IntegrationsPage />);
+    fireEvent.change(await screen.findByLabelText('LinkedIn PDF'), { target: { files: [new File(['x'], 'Profile.pdf')] } });
+    await waitFor(() => expect(h.hits).toHaveLength(1));
+    h.release();
+    expect((await screen.findByRole('alert')).textContent).toBe('Internal server error');
+    expect(toast.error).not.toHaveBeenCalled();
   });
 });

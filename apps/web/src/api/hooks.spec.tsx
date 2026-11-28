@@ -1,10 +1,13 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, renderHook, waitFor } from '@testing-library/react';
+import { act, render, renderHook, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import type { ReactNode } from 'react';
+import { StrictMode, type ReactNode } from 'react';
+import { toast } from 'sonner';
 import { server } from '../test/setup';
 import { testQueryClient } from '../test/fixtures';
-import { hasPending, useJob, useJobs, useMoveBack, useRun, useRuns, useSetScores, useSetStatus } from './hooks';
+import { hasPending, useJob, useJobs, useLostSave, useMoveBack, useRun, useRuns, useSetScores, useSetStatus } from './hooks';
+
+vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
 
 const wrap = (qc: QueryClient) => ({ children }: { children: ReactNode }) => <QueryClientProvider client={qc}>{children}</QueryClientProvider>;
 const j = (progress?: object) => ({ id: 1, status: 'initialized', ...(progress && { progress }) });
@@ -135,5 +138,64 @@ describe('useMoveBack', () => {
     release();
     await act(async () => { await Promise.all([a, b]); });
     expect(order).toEqual(['put', 'put done', 'move']);
+  });
+});
+
+describe('useLostSave', () => {
+  beforeEach(() => vi.mocked(toast.error).mockClear());
+  // A card that starts saves on demand: `start()` returns that save's tracker.
+  const card = (id: string, lost: string) => {
+    let track!: ReturnType<typeof useLostSave>;
+    function Card() { track = useLostSave(); return null; }
+    const r = render(<StrictMode><Card /></StrictMode>);
+    return { start: () => track(id, lost), unmount: r.unmount };
+  };
+
+  it('a save failing after its card is gone toasts, under its one id', () => {
+    const c = card('t-gone', 'Lost it.');
+    const s = c.start();
+    c.unmount();
+    s.failed();
+    expect(toast.error).toHaveBeenCalledWith('Lost it.', { id: 't-gone' });
+  });
+
+  it('while the card is mounted (StrictMode re-mounts it in dev) a failure stays inline: no toast', () => {
+    const c = card('t-mounted', 'Lost it.');
+    c.start().failed();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('only the newest save under an id toasts; newest() says which', () => {
+    const c = card('t-newest', 'Lost it.');
+    const a = c.start();
+    const b = c.start();
+    expect([a.newest(), b.newest()]).toEqual([false, true]);
+    c.unmount();
+    a.failed();
+    expect(toast.error).not.toHaveBeenCalled();
+    b.failed();
+    expect(toast.error).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaving and coming back: a save held by the old card is not the newest once the new card saved', () => {
+    const old = card('t-return', 'Lost it.');
+    const held = old.start();
+    old.unmount();
+    const now = card('t-return', 'Lost it.');
+    const fresh = now.start();
+    now.unmount();
+    held.failed();
+    expect(toast.error).not.toHaveBeenCalled();
+    fresh.failed();
+    expect(toast.error).toHaveBeenCalledTimes(1);
+  });
+
+  it('two ids failing at once both toast, each under its own id: one save never hides another', () => {
+    const x = card('t-two-x', 'X lost.');
+    const y = card('t-two-y', 'Y lost.');
+    const [sx, sy] = [x.start(), y.start()];
+    x.unmount(); y.unmount();
+    sx.failed(); sy.failed();
+    expect(vi.mocked(toast.error).mock.calls).toEqual([['X lost.', { id: 't-two-x' }], ['Y lost.', { id: 't-two-y' }]]);
   });
 });

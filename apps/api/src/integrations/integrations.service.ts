@@ -15,12 +15,12 @@ const PROFILE_PAGES = ['https://www.linkedin.com/in/me/', 'https://www.linkedin.
 export const COPY = {
   viewOpen: 'Close the LinkedIn login first.',
   busy: 'LinkedIn is busy; try again when the current check finishes.',
-  checkNetwork: 'The check could not reach LinkedIn (network error). It will be checked on the next LinkedIn read, or click Check now.',
-  checkLocked: "Could not start the LinkedIn browser on the server. The app's LinkedIn browser is busy. Try again in a moment.",
-  checkStart: 'Could not start the LinkedIn browser on the server. Try Check now again in a moment.',
-  checkUnknown: 'The check could not tell whether LinkedIn is logged in. Try Check now again.',
-  readWall: 'Could not read your profile: LinkedIn asked to sign in. Log in again, or upload a PDF instead.',
-  readFailed: 'Could not read your profile. Try again, or upload a PDF instead.',
+  checkNetwork: "The check couldn't reach LinkedIn (network error). It will be checked on the next LinkedIn read, or click Check now.",
+  checkLocked: "Couldn't start the LinkedIn browser on the server. The app's LinkedIn browser is busy. Try again in a moment.",
+  checkStart: "Couldn't start the LinkedIn browser on the server. Try Check now again in a moment.",
+  checkUnknown: "The check couldn't tell whether LinkedIn is logged in. Try Check now again.",
+  readWall: "Couldn't read your profile: LinkedIn asked to sign in. Log in again, or upload a PDF instead.",
+  readFailed: "Couldn't read your profile. Try again, or upload a PDF instead.",
   notAdded: 'Add LinkedIn first.',
   failed: 'Something went wrong. Try again.',
 };

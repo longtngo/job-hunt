@@ -6,7 +6,7 @@ import { workspaceRoot } from '@nx/devkit';
 const API_PORT = 3390;
 const WEB_PORT = 4290;
 // Specs that write the profile through the real API, or read it as empty.
-const SHARED_PROFILE = /(tracker|integrations|learning)\.spec\.ts$/;
+const SHARED_PROFILE = /(tracker|integrations|learning|profile)\.spec\.ts$/;
 
 export default defineConfig({
   ...nxE2EPreset(import.meta.dirname, { testDir: './src' }),

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { useAddLinkedin, useLinkedinTask } from '@/api/hooks';
+import { useAddLinkedin, useLinkedinTask, useLostSave } from '@/api/hooks';
 import { LiveLogin } from './LiveLogin';
 
 type Step = 1 | 2 | { name?: string };
@@ -11,6 +11,9 @@ export function AddIntegrationDialog({ start, linkedinAdded, onClose }: { start:
   const [step, setStep] = useState<Step>(start);
   const add = useAddLinkedin();
   const read = useLinkedinTask('profile');
+  // The errors show in the dialog, or as a toast once it is gone; a late success closes only the dialog that is still open (not one
+  // the user reopened since).
+  const track = useLostSave();
   const err = add.error ?? read.error;
   return (
     <Dialog open onOpenChange={(o) => { if (!o) onClose(); }}>
@@ -54,7 +57,7 @@ export function AddIntegrationDialog({ start, linkedinAdded, onClose }: { start:
             <p className="text-sm text-muted-foreground">When LinkedIn shows your feed, this closes by itself.</p>
             {err && <p role="alert" className="text-sm text-destructive">{err.message}</p>}
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <Button variant="ghost" disabled={add.isPending} onClick={() => add.mutate(undefined, { onSuccess: onClose })}>Skip: add my profile as PDF or text</Button>
+              <Button variant="ghost" disabled={add.isPending} onClick={() => { const s = track('linkedin-add', "Couldn't add LinkedIn."); add.mutateAsync().then(() => s.alive() && onClose(), s.failed); }}>Skip: add my profile as PDF or text</Button>
               <div className="flex gap-2">
                 {/* Opened from an added LinkedIn (Log in), step 1 has nothing to choose: no Back. */}
                 {!linkedinAdded && <Button variant="ghost" onClick={() => setStep(1)}>Back</Button>}
@@ -72,7 +75,7 @@ export function AddIntegrationDialog({ start, linkedinAdded, onClose }: { start:
             {err && <p role="alert" className="text-sm text-destructive">{err.message}</p>}
             <DialogFooter>
               <Button variant="ghost" onClick={onClose}>Not now</Button>
-              <Button disabled={read.isPending} onClick={() => read.mutate(undefined, { onSuccess: onClose })}>Read my profile</Button>
+              <Button disabled={read.isPending} onClick={() => { const s = track('linkedin-read', "Couldn't start reading your LinkedIn profile."); read.mutateAsync().then(() => s.alive() && onClose(), s.failed); }}>Read my profile</Button>
             </DialogFooter>
           </>
         )}

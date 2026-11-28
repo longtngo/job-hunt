@@ -1,5 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { localDay, type AutoDismiss, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobsData, type LearningData, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type Status, type YourScores, type YourScoresPatch, type ViewFrame } from '@jh/shared';
+import { toast } from 'sonner';
+import { useMounted } from '@/lib/use-mounted';
 import { api } from './client';
 
 export const hasPending = (d?: JobsData) => !!d && (!!d.aiPaused || d.jobs.some((j) => j.progress));
@@ -22,6 +24,25 @@ export const useIntegrations = () =>
 export const useProfile = () => useQuery({ queryKey: ['profile'], queryFn: () => api<ProfileData>('GET', 'profile') });
 
 export const useLinkedinText = (enabled: boolean) => useQuery({ queryKey: ['profile', 'linkedin-text'], enabled, queryFn: () => api<{ text: string | null }>('GET', 'profile/linkedin-text') });
+
+// Module-wide, not per mount: a save held by a card the user left must not pass for the newest after coming back. It counts saves, not
+// values, so A, B, A cannot let the first A pass either.
+const saves = new Map<string, number>();
+
+/** For a save whose error shows inline, in a card that may be gone by the time it fails. Call `track(id, lost, shown?)` as the save is
+ * made: `newest()` says whether a later save under `id` has been made since; `alive()` whether the card is still mounted (a late success
+ * must not act for a card that is gone); `failed()`, on its rejection, toasts `lost` (toast id `id`, so repeats replace) only for the
+ * newest save, and only when its error has nowhere to show: the card is gone, or `shown()` (the form holding the error) says it closed. */
+export function useLostSave() {
+  const mounted = useMounted();
+  return (id: string, lost: string, shown: () => boolean = () => true) => {
+    const mine = (saves.get(id) ?? 0) + 1;
+    saves.set(id, mine);
+    const newest = () => saves.get(id) === mine;
+    const alive = () => mounted.current;
+    return { newest, alive, failed: () => { if (newest() && !(alive() && shown())) toast.error(lost, { id }); } };
+  };
+}
 
 // Every mutation refreshes the list and all open details (prefix match on ['job']).
 function useApi<V, R = unknown>(fn: (v: V) => Promise<R>, extra: string[] = [], meta?: { silent: true }, scope?: { id: string }) {

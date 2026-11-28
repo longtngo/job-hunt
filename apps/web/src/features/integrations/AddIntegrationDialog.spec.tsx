@@ -3,6 +3,9 @@ import { http, HttpResponse } from 'msw';
 import { server } from '../../test/setup';
 import { renderWithClient } from '../../test/fixtures';
 import { AddIntegrationDialog } from './AddIntegrationDialog';
+import { toast } from 'sonner';
+
+vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
 
 const V = '*/api/integrations/linkedin/view';
 // Unmount while this test's handlers still answer: a view start still in flight is closed once it answers, and that
@@ -173,5 +176,47 @@ describe('AddIntegrationDialog', () => {
     fireEvent.click(btn('Not now'));
     expect(onClose).toHaveBeenCalledOnce();
     expect(log.reads).toBe(0);
+  });
+});
+
+describe('a wizard write that fails after the page is gone', () => {
+  beforeEach(() => vi.mocked(toast.error).mockClear());
+  it.each([
+    ['Skip', '*/api/integrations/linkedin', undefined, 'Skip: add my profile as PDF or text', "Couldn't add LinkedIn.", 'linkedin-add'],
+    ['Read my profile', '*/api/integrations/linkedin/profile/read', { seq: 1, viewId: 'v1', state: 'logged-in' }, 'Read my profile', "Couldn't start reading your LinkedIn profile.", 'linkedin-read'],
+  ] as const)('%s toasts once, under its own id', async (_n, path, frame, name, text, id) => {
+    serve(frame);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let hits = 0;
+    server.use(http.post(path, async () => { hits++; await gate; return HttpResponse.json({ message: 'boom' }, { status: 500 }); }));
+    const { unmount } = render(2);
+    fireEvent.click(await screen.findByRole('button', { name }));
+    await waitFor(() => expect(hits).toBe(1));
+    unmount();
+    release();
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(text, { id }));
+    expect(toast.error).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('a wizard write that succeeds after the dialog is gone', () => {
+  // The user may have reopened the wizard meanwhile: a late success must not close the new one.
+  it.each([
+    ['Skip', '*/api/integrations/linkedin', undefined, 'Skip: add my profile as PDF or text'],
+    ['Read my profile', '*/api/integrations/linkedin/profile/read', { seq: 1, viewId: 'v1', state: 'logged-in' }, 'Read my profile'],
+  ] as const)('%s does not call onClose', async (_n, path, frame, name) => {
+    serve(frame);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let hits = 0;
+    server.use(http.post(path, async () => { hits++; await gate; return HttpResponse.json({}, { status: 202 }); }));
+    const { onClose, unmount } = render(2);
+    fireEvent.click(await screen.findByRole('button', { name }));
+    await waitFor(() => expect(hits).toBe(1));
+    unmount();
+    release();
+    await new Promise((r) => setTimeout(r, 100));
+    expect(onClose).not.toHaveBeenCalled();
   });
 });

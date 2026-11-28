@@ -1,9 +1,10 @@
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { toast } from 'sonner';
 import { copy, type LearningData } from '@jh/shared';
 import { server } from '../../test/setup';
-import { renderWithClient } from '../../test/fixtures';
+import { renderWithClient, testQueryClient } from '../../test/fixtures';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { Learning } from './Learning';
 
 vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
@@ -118,6 +119,14 @@ describe('Learning', () => {
     await waitFor(() => expect(sent).toEqual([{ method: 'POST', path: 'learning/run', body: { fresh: true } }]));
   });
 
+  it('the agreement warning comes into a region already on the page, so a screen reader hears it', async () => {
+    await show(learning({ rated: 31 }));
+    const before = screen.queryAllByRole('status');
+    data = { ...data, agreement: { ...data.agreement, dropped: { within: 5, of: 10, wasWithin: 8, wasOf: 10 } } };
+    refetch();
+    expect(before).toContain((await screen.findByText(L.droppedTitle)).closest('[role="status"]'));
+  });
+
   it('Edit then Save sends the text and the row reads written by you', async () => {
     await show(learning(), { 'PATCH learning/prefs/:id': (b) => { data = { ...data, prefs: data.prefs.map((p) => (p.id === 1 ? { ...p, text: (b as { text: string }).text, origin: 'user' } /* an edit keeps the support, as the API does */ : p)) }; } });
     fireEvent.click(within(row(PREFS[0].text)).getByRole('button', { name: L.edit }));
@@ -218,6 +227,12 @@ describe('Learning', () => {
     expect(screen.getByText("Couldn't learn from your ratings: Claude timed out after 10 minutes.")).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: L.tryAgain }));
     await waitFor(() => expect(sent).toEqual([{ method: 'POST', path: 'learning/run', body: {} }]));
+  });
+
+  it.each([undefined, '', '  ', '...'])('failed with no reason to give (%j): the plain line, and Try again', async (error) => {
+    await show(learning({ run: { state: 'failed', at: '2026-11-26T10:00:00.000Z', error } }));
+    expect(screen.getByText("Couldn't learn from your ratings.")).toBeTruthy();
+    expect(screen.getByRole('button', { name: L.tryAgain })).toBeTruthy();
   });
 
   it('5+ rated with no run yet: ready, and Learn now learns', async () => {
@@ -447,6 +462,45 @@ describe('Learning', () => {
     });
   });
 
+  it('new data never takes focus the user moved away themselves: the control that had it is still there', async () => {
+    serve(learning());
+    renderWithClient(<section><h2 tabIndex={-1}>How the scorer learns from you</h2><Learning /></section>);
+    await screen.findByText(L.signalsTitle);
+    screen.getByRole('button', { name: L.learnNow }).focus();
+    (document.activeElement as HTMLElement).blur(); // a click on the page, say
+    data = { ...data, prefs: PREFS.slice(1) };
+    refetch();
+    await waitFor(() => expect(screen.queryByText(PREFS[0].text)).toBeNull());
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('a control the user left (focus moved off it) that new data then removes does not pull focus back', async () => {
+    serve(learning());
+    renderWithClient(<section><h2 tabIndex={-1}>How the scorer learns from you</h2><Learning /></section>);
+    await screen.findByText(L.signalsTitle);
+    within(row(PREFS[0].text)).getByRole('button', { name: L.edit }).focus();
+    (document.activeElement as HTMLElement).blur(); // a click on blank page space
+    await new Promise((r) => setTimeout(r, 0));
+    data = { ...data, prefs: PREFS.slice(1) };
+    refetch();
+    await waitFor(() => expect(screen.queryByText(PREFS[0].text)).toBeNull());
+    await new Promise((r) => setTimeout(r, 50));
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('data landing in the same moment the user moved focus off a control that stays does not pull focus back', async () => {
+    serve(learning());
+    const qc = testQueryClient();
+    render(<QueryClientProvider client={qc}><section><h2 tabIndex={-1}>How the scorer learns from you</h2><Learning /></section></QueryClientProvider>);
+    await screen.findByText(L.signalsTitle);
+    const sw = screen.getByRole('switch', { name: L.use });
+    sw.focus();
+    // The data's render is queued (TanStack batches on a timer) just before the blur, so it runs before the blur's own tick.
+    await act(async () => { qc.setQueryData(['learning'], { ...data, prefs: PREFS.slice(1) }); sw.blur(); await new Promise((r) => setTimeout(r, 20)); });
+    expect(screen.queryByText(PREFS[0].text)).toBeNull();
+    expect(document.activeElement).toBe(document.body);
+  });
+
   describe('failures show inline (design section 9)', () => {
     it('a learn that fails for another reason says so in plain words, not the raw error', async () => {
       await show(learning({ run: null }), { 'POST learning/run': () => fail(500, 'Internal server error') });
@@ -470,6 +524,55 @@ describe('Learning', () => {
       ok = true;
       fireEvent.click(screen.getByRole('button', { name: L.tryAgain }));
       expect(await screen.findByText(L.signalsTitle)).toBeTruthy();
+    });
+
+    it('Try again on a failed load stays, focused, while the reload runs, and sends one reload however often it is pressed', async () => {
+      let gets = 0;
+      let release!: () => void;
+      const held = new Promise<void>((r) => (release = r));
+      server.use(http.get('*/api/learning', async () => (++gets <= 1 ? fail(500, 'boom') : (await held, HttpResponse.json(learning())))));
+      renderWithClient(<Learning />);
+      await screen.findByRole('alert');
+      const again = screen.getByRole('button', { name: L.tryAgain });
+      press(again);
+      await waitFor(() => expect(again.getAttribute('aria-disabled')).toBe('true'));
+      expect(document.activeElement).toBe(again);
+      press(again);
+      press(again);
+      release();
+      expect(await screen.findByText(L.signalsTitle)).toBeTruthy();
+      expect(gets).toBe(2);
+    });
+
+    it('Try again whose reload fails again keeps the button and its focus', async () => {
+      let gets = 0;
+      let release!: () => void;
+      const held = new Promise<void>((r) => (release = r));
+      server.use(http.get('*/api/learning', async () => { if (++gets > 1) await held; return fail(500, 'boom'); }));
+      renderWithClient(<Learning />);
+      await screen.findByRole('alert');
+      const again = screen.getByRole('button', { name: L.tryAgain });
+      press(again);
+      await waitFor(() => expect(gets).toBe(2)); // the reload is out, held
+      await waitFor(() => expect(again.getAttribute('aria-disabled')).toBe('true'));
+      expect(document.activeElement).toBe(again);
+      release();
+      await waitFor(() => expect(again.getAttribute('aria-disabled')).toBe('false'));
+      expect(again.isConnected).toBe(true);
+      expect(document.activeElement).toBe(again);
+    });
+
+    it('an add that lands after you moved focus elsewhere leaves it there, not on Add a preference', async () => {
+      const g = gate(() => undefined);
+      await show(learning(), { 'POST learning/prefs': g.fn });
+      press(screen.getByRole('button', { name: L.addPref }));
+      fireEvent.change(screen.getByRole('textbox', { name: L.addPref }), { target: { value: 'Small teams' } });
+      press(screen.getByRole('button', { name: L.add }));
+      const sw = screen.getByRole('switch', { name: L.use });
+      sw.focus();
+      g.open();
+      await waitFor(() => expect(screen.queryByRole('textbox', { name: L.addPref })).toBeNull());
+      expect(document.activeElement).toBe(sw);
     });
 
     it('a refused learn hands nothing off: later data never pulls focus to the preferences', async () => {
@@ -543,7 +646,7 @@ describe('Learning', () => {
       await show(learning(), { 'PUT profile': () => fail(500, 'boom') });
       const sw = screen.getByRole('switch', { name: L.use });
       fireEvent.click(sw);
-      expect((await screen.findByRole('alert')).textContent).toBe('Could not save. Your change was undone.');
+      expect((await screen.findByRole('alert')).textContent).toBe("Couldn't save. Your change was undone.");
       expect(sw.getAttribute('aria-checked')).toBe('true');
       expect(screen.getByText(L.useOn)).toBeTruthy();
       expect(toast.error).not.toHaveBeenCalled();
@@ -558,6 +661,165 @@ describe('Learning', () => {
       unmount();
       g.open();
       await waitFor(() => expect(toast.error).toHaveBeenCalledWith(L.switchLost, { id: 'use-learned-save' }));
+    });
+
+    // Every other write here shows its error inline too, so one that fails once the section is gone toasts instead.
+    const HOSTILE = '-a $b | [c] *d\ne';
+    it.each([
+      ['Learn now', 'POST learning/run', async () => { press(await screen.findByRole('button', { name: L.learnNow })); }, L.learnLost, 'learn-run'],
+      ['Add', 'POST learning/prefs', async () => {
+        press(await screen.findByRole('button', { name: L.addPref }));
+        fireEvent.change(screen.getByRole('textbox', { name: L.addPref }), { target: { value: HOSTILE } });
+        press(screen.getByRole('button', { name: L.add }));
+      }, L.addLost(HOSTILE.replace('\n', '')), `learning-add-${HOSTILE.replace('\n', '')}`], // a one-line field drops the newline
+      ['an edit', 'PATCH learning/prefs/:id', async () => {
+        press(within(row(PREFS[0].text)).getByRole('button', { name: L.edit }));
+        fireEvent.change(screen.getByRole('textbox', { name: L.editLabel }), { target: { value: HOSTILE } });
+        press(screen.getByRole('button', { name: L.save }));
+      }, L.saveLost(PREFS[0].text), 'pref-1'],
+      ['a delete', 'PATCH learning/prefs/:id', async () => { press(within(row(PREFS[0].text)).getByRole('button', { name: L.del })); }, L.deleteLost(PREFS[0].text), 'pref-1'],
+    ] as const)('%s that fails after you left tells by toast, once, under its own id', async (_n, key, act_, text, id) => {
+      const g = gate(() => fail(500, 'boom'));
+      serve(learning({ run: null }), { [key]: g.fn });
+      const { unmount } = renderWithClient(<Learning />);
+      await screen.findByText(L.signalsTitle);
+      await act_();
+      await waitFor(() => expect(sent.length).toBe(1));
+      unmount();
+      g.open();
+      await waitFor(() => expect(toast.error).toHaveBeenCalledWith(text, { id }));
+      expect(toast.error).toHaveBeenCalledTimes(1);
+    });
+
+    it('an Undo that fails after you left tells by toast', async () => {
+      let n = 0;
+      const g = gate(() => fail(500, 'boom'));
+      serve(learning(), { 'PATCH learning/prefs/:id': () => (++n === 1 ? void (data = { ...data, prefs: PREFS.slice(1) }) : g.fn()) });
+      const { unmount } = renderWithClient(<Learning />);
+      await screen.findByText(L.signalsTitle);
+      press(within(row(PREFS[0].text)).getByRole('button', { name: L.del }));
+      press(await screen.findByRole('button', { name: L.undo }));
+      await waitFor(() => expect(sent.length).toBe(2));
+      unmount();
+      g.open();
+      await waitFor(() => expect(toast.error).toHaveBeenCalledWith(L.undoLost(PREFS[0].text), { id: 'pref-1' }));
+      expect(toast.error).toHaveBeenCalledTimes(1);
+    });
+
+    it('adds are not one save: an add held when you left still toasts after a different one is added', async () => {
+      let n = 0;
+      const g = gate(() => fail(500, 'boom'));
+      serve(learning(), { 'POST learning/prefs': () => (++n === 1 ? g.fn() : undefined) });
+      const add = async (text: string) => {
+        press(await screen.findByRole('button', { name: L.addPref }));
+        fireEvent.change(screen.getByRole('textbox', { name: L.addPref }), { target: { value: text } });
+        press(screen.getByRole('button', { name: L.add }));
+      };
+      const first = renderWithClient(<Learning />);
+      await add('X wants slow');
+      await waitFor(() => expect(sent.length).toBe(1));
+      first.unmount();
+      const second = renderWithClient(<Learning />);
+      await add('Y is fine');
+      await waitFor(() => expect(sent.length).toBe(2));
+      second.unmount();
+      g.open();
+      await waitFor(() => expect(toast.error).toHaveBeenCalledWith(L.addLost('X wants slow'), { id: 'learning-add-X wants slow' }));
+      expect(toast.error).toHaveBeenCalledTimes(1);
+    });
+
+    // Escape closes the form while its write is out: the inline error has nowhere to show, so a failure toasts though Profile is open.
+    it.each([
+      ['an add', 'POST learning/prefs', () => { press(screen.getByRole('button', { name: L.addPref })); fireEvent.change(screen.getByRole('textbox', { name: L.addPref }), { target: { value: 'Small teams' } }); press(screen.getByRole('button', { name: L.add })); },
+        () => screen.getByRole('textbox', { name: L.addPref }), L.addLost('Small teams'), 'learning-add-Small teams'],
+      ['an edit', 'PATCH learning/prefs/:id', () => { press(within(row(PREFS[0].text)).getByRole('button', { name: L.edit })); fireEvent.change(screen.getByRole('textbox', { name: L.editLabel }), { target: { value: 'Pay first' } }); press(screen.getByRole('button', { name: L.save })); },
+        () => screen.getByRole('textbox', { name: L.editLabel }), L.saveLost(PREFS[0].text), 'pref-1'],
+    ] as const)('%s closed with Escape while it is out, then failing, toasts', async (_n, key, act_, field, text, id) => {
+      const g = gate(() => fail(500, 'boom'));
+      await show(learning(), { [key]: g.fn });
+      act_();
+      await waitFor(() => expect(sent.length).toBe(1));
+      fireEvent.keyDown(field(), { key: 'Escape' });
+      expect(screen.queryByRole('textbox')).toBeNull();
+      g.open();
+      await waitFor(() => expect(toast.error).toHaveBeenCalledWith(text, { id }));
+      expect(toast.error).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it.each([
+      ['an add', 'POST learning/prefs', () => { press(screen.getByRole('button', { name: L.addPref })); fireEvent.change(screen.getByRole('textbox', { name: L.addPref }), { target: { value: 'Small teams' } }); press(screen.getByRole('button', { name: L.add })); }],
+      ['an edit', 'PATCH learning/prefs/:id', () => { press(within(row(PREFS[0].text)).getByRole('button', { name: L.edit })); fireEvent.change(screen.getByRole('textbox', { name: L.editLabel }), { target: { value: 'Pay first' } }); press(screen.getByRole('button', { name: L.save })); }],
+    ] as const)('%s failing with its form still open shows only the inline error', async (_n, key, act_) => {
+      const g = gate(() => fail(500, 'boom'));
+      await show(learning(), { [key]: g.fn });
+      act_();
+      await waitFor(() => expect(sent.length).toBe(1));
+      g.open();
+      expect(await screen.findByRole('alert')).toBeTruthy();
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+
+    // A form closed with Escape while its write is out, then opened again: the write belongs to the closed form, not to the open one.
+    const reopen = {
+      add: { key: 'POST learning/prefs', open: () => press(screen.getByRole('button', { name: L.addPref })), field: () => screen.getByRole('textbox', { name: L.addPref }),
+        submit: () => press(screen.getByRole('button', { name: L.add })), text: 'Small teams', lost: L.addLost('Small teams'), id: 'learning-add-Small teams' },
+      edit: { key: 'PATCH learning/prefs/:id', open: () => press(within(row(PREFS[0].text)).getByRole('button', { name: L.edit })), field: () => screen.getByRole('textbox', { name: L.editLabel }),
+        submit: () => press(screen.getByRole('button', { name: L.save })), text: 'Pay first', lost: L.saveLost(PREFS[0].text), id: 'pref-1' },
+    };
+    const heldThenReopened = async (f: (typeof reopen)['add'], answer: () => Response | void) => {
+      const g = gate(answer);
+      await show(learning(), { [f.key]: g.fn });
+      f.open();
+      fireEvent.change(f.field(), { target: { value: f.text } });
+      f.submit();
+      await waitFor(() => expect(sent.length).toBe(1));
+      fireEvent.keyDown(f.field(), { key: 'Escape' });
+      f.open();
+      fireEvent.change(f.field(), { target: { value: 'Typed after reopening' } });
+      return g;
+    };
+    it.each(['add', 'edit'] as const)('%s: Escape, reopen, then the write fails: a toast, and the open form shows no error of the old one', async (k) => {
+      const g = await heldThenReopened(reopen[k], () => fail(500, 'boom'));
+      g.open();
+      await waitFor(() => expect(toast.error).toHaveBeenCalledWith(reopen[k].lost, { id: reopen[k].id }));
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect((reopen[k].field() as HTMLInputElement).value).toBe('Typed after reopening');
+    });
+    it.each(['add', 'edit'] as const)('%s: Escape, reopen, then the write succeeds: the reopened form stays, with what was typed', async (k) => {
+      const g = await heldThenReopened(reopen[k], () => undefined);
+      g.open();
+      await new Promise((r) => setTimeout(r, 100));
+      expect((reopen[k].field() as HTMLInputElement).value).toBe('Typed after reopening');
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+
+    it('Edit is ignored while that row\'s delete is out, so a failed delete still shows its error', async () => {
+      const g = gate(() => fail(500, 'boom'));
+      await show(learning(), { 'PATCH learning/prefs/:id': g.fn });
+      press(within(row(PREFS[0].text)).getByRole('button', { name: L.del }));
+      await waitFor(() => expect(sent.length).toBe(1));
+      const edit = within(row(PREFS[0].text)).getByRole('button', { name: L.edit });
+      expect(edit.getAttribute('aria-disabled')).toBe('true');
+      press(edit);
+      expect(screen.queryByRole('textbox', { name: L.editLabel })).toBeNull();
+      g.open();
+      expect((await screen.findByRole('alert')).textContent).toBe(L.deleteError);
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+
+    it('two rows failing at once after you left both toast, each under its own id', async () => {
+      const g = gate(() => fail(500, 'boom'));
+      serve(learning(), { 'PATCH learning/prefs/:id': g.fn });
+      const { unmount } = renderWithClient(<Learning />);
+      await screen.findByText(L.signalsTitle);
+      press(within(row(PREFS[0].text)).getByRole('button', { name: L.del }));
+      press(within(row(PREFS[1].text)).getByRole('button', { name: L.del }));
+      await waitFor(() => expect(sent.length).toBe(2));
+      unmount();
+      g.open();
+      await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(2));
+      expect(vi.mocked(toast.error).mock.calls).toEqual(expect.arrayContaining([[L.deleteLost(PREFS[0].text), { id: 'pref-1' }], [L.deleteLost(PREFS[1].text), { id: 'pref-2' }]]));
     });
   });
 });

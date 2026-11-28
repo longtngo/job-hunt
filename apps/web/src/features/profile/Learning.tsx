@@ -1,13 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { toast } from 'sonner';
 import { copy, LEARN_MIN, PREF_TEXT_MAX, SCORE_LABEL, SIGNAL_WEIGHT, type LearningData } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { ApiError } from '@/api/client';
-import { useAddPref, useLearn, useLearning, usePatchPref, usePutProfile } from '@/api/hooks';
+import { useAddPref, useLearn, useLearning, useLostSave, usePatchPref, usePutProfile } from '@/api/hooks';
 import { focusLost } from '@/lib/return-focus';
-import { useMounted } from '@/lib/use-mounted';
 
 const L = copy.learning;
 type Pref = LearningData['prefs'][number];
@@ -71,19 +69,24 @@ function useReturnFocus(open: boolean, ref: React.RefObject<HTMLElement | null>)
 
 function PrefRow({ p, onGone, restoring }: { p: Pref; onGone: (p: Pref, gone: boolean) => void; restoring: React.RefObject<number | null> }) {
   const patch = usePatchPref();
+  const track = useLostSave();
   const [draft, setDraft] = useState<string | null>(null);
   const [failed, setFailed] = useState<'save' | 'delete' | null>(null);
   const editBtn = useRef<HTMLButtonElement>(null);
   const delBtn = useRef<HTMLButtonElement>(null);
+  // Closings while a save can be out (Escape, Cancel) are counted: a save settles for the opening it was made from. Closed since, its
+  // error has nowhere to show (a toast says it) and its success must not close an editor opened again.
+  const opening = useRef(0);
   useReturnFocus(draft !== null, editBtn);
   // Undo brings the row back as a new one: its Delete takes the focus the Undo button had.
   useEffect(() => { if (restoring.current === p.id) { restoring.current = null; if (focusLost(null)) delBtn.current?.focus(); } }, [p.id, restoring]);
   // Pending presses are ignored rather than disabled: a disabled button drops the focus it holds.
   // The rejections below are handled: the row shows the error from `failed` and the mutation's state.
   // Unchanged (as the API trims it): nothing to send, and sending would make a learned one yours.
-  const save = (text: string) => { if (patch.isPending) return; setFailed(null); if (text.trim() === p.text) return setDraft(null); patch.mutateAsync({ id: p.id, text }).then(() => setDraft(null), () => setFailed('save')); };
-  const del = () => { if (patch.isPending) return; setFailed(null); onGone(p, true); patch.mutateAsync({ id: p.id, state: 'deleted' }).catch(() => { onGone(p, false); setFailed('delete'); }); };
-  const cancel = () => { setDraft(null); setFailed(null); };
+  const save = (text: string) => { if (patch.isPending) return; setFailed(null); if (text.trim() === p.text) return setDraft(null); const at = opening.current; const mine = () => opening.current === at; const s = track(`pref-${p.id}`, L.saveLost(p.text), mine); patch.mutateAsync({ id: p.id, text }).then(() => { if (mine()) setDraft(null); }, () => { if (mine()) setFailed('save'); s.failed(); }); };
+  const del = () => { if (patch.isPending) return; setFailed(null); onGone(p, true); const s = track(`pref-${p.id}`, L.deleteLost(p.text)); patch.mutateAsync({ id: p.id, state: 'deleted' }).catch(() => { onGone(p, false); setFailed('delete'); s.failed(); }); };
+  const deleting = patch.isPending && patch.variables && 'state' in patch.variables && patch.variables.state === 'deleted';
+  const cancel = () => { opening.current++; setDraft(null); setFailed(null); };
   if (draft !== null)
     return (
       <li>
@@ -99,7 +102,8 @@ function PrefRow({ p, onGone, restoring }: { p: Pref; onGone: (p: Pref, gone: bo
     <li className={rowBox}>
       <span className="min-w-0 flex-[1_1_220px]">{p.text}<br /><span className="text-[11.5px] text-muted-foreground">{p.origin === 'user' || p.support == null ? L.writtenByYou : L.fromRated(p.support)}</span></span>
       <span className="flex gap-2">
-        <Button ref={editBtn} size="sm" variant="outline" onClick={() => { setDraft(p.text); setFailed(null); }}>{L.edit}</Button>
+        {/* Ignored while this row's delete is out (as Delete is while a save is): its error shows only with the editor closed. */}
+        <Button ref={editBtn} size="sm" variant="outline" className="aria-disabled:opacity-50" aria-disabled={deleting} onClick={() => { if (deleting) return; setDraft(p.text); setFailed(null); }}>{L.edit}</Button>
         <Button ref={delBtn} size="sm" variant="ghost" className="text-destructive aria-disabled:opacity-50" aria-disabled={patch.isPending} onClick={del}>{L.del}</Button>
       </span>
       {failed === 'delete' && <div className="basis-full"><Alert>{L.deleteError}</Alert></div>}
@@ -109,10 +113,11 @@ function PrefRow({ p, onGone, restoring }: { p: Pref; onGone: (p: Pref, gone: bo
 
 function GoneRow({ p, onUndo, onRestored }: { p: Pref; onUndo: () => void; onRestored: () => void }) {
   const patch = usePatchPref();
+  const track = useLostSave();
   const undoBtn = useRef<HTMLButtonElement>(null);
   useEffect(() => { if (focusLost(null)) undoBtn.current?.focus(); }, []); // the Delete that had focus is gone with its row
-  // The rejection is handled: the row shows the mutation's error.
-  const undo = () => { if (patch.isPending) return; onUndo(); patch.mutateAsync({ id: p.id, state: 'active' }).then(onRestored, () => undefined); };
+  // The rejection is handled: the row shows the mutation's error, or a toast once the row is gone.
+  const undo = () => { if (patch.isPending) return; onUndo(); patch.mutateAsync({ id: p.id, state: 'active' }).then(onRestored, track(`pref-${p.id}`, L.undoLost(p.text)).failed); };
   return (
     <li className={rowBox}>
       <span className="min-w-0 flex-[1_1_220px]"><s className="text-muted-foreground">{p.text}</s><br /><span className="text-[11.5px] text-muted-foreground">{L.deleted}</span></span>
@@ -124,12 +129,21 @@ function GoneRow({ p, onUndo, onRestored }: { p: Pref; onUndo: () => void; onRes
 
 function AddPref() {
   const add = useAddPref();
+  const track = useLostSave();
   const [draft, setDraft] = useState<string | null>(null);
   const btn = useRef<HTMLButtonElement>(null);
+  // Closings are counted, as in PrefRow: an add settles for the opening it was made from.
+  const opening = useRef(0);
   useReturnFocus(draft !== null, btn);
-  const close = () => { setDraft(null); add.reset(); };
-  // The rejection is handled: the form shows the mutation's error and keeps the text.
-  const submit = (text: string) => { if (!add.isPending) add.mutateAsync(text).then(close, () => undefined); };
+  const close = () => { opening.current++; setDraft(null); add.reset(); };
+  // The rejection is handled: the form shows the mutation's error and keeps the text, or a toast says it once the form is gone. Adds
+  // add up, so each text is its own save: a later add of other text must not silence it.
+  // close() resets the mutation, so an add closed while out never shows its error in a form opened later.
+  const submit = (text: string) => {
+    if (add.isPending) return;
+    const at = opening.current; const mine = () => opening.current === at;
+    add.mutateAsync(text).then(() => { if (mine()) close(); }, track(`learning-add-${text}`, L.addLost(text), mine).failed);
+  };
   if (draft === null) return <Button ref={btn} size="sm" variant="outline" onClick={() => setDraft('')}>{L.addPref}</Button>;
   return (
     <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); submit(draft); }} onKeyDown={(e) => { if (e.key === 'Escape') close(); }}>
@@ -142,10 +156,10 @@ function AddPref() {
 
 function UseSwitch({ on }: { on: boolean }) {
   const put = usePutProfile();
-  const mounted = useMounted();
+  const track = useLostSave();
   const shown = put.isPending && put.variables.useLearned !== undefined ? put.variables.useLearned : on;
   // Ignored while saving, never disabled, so it keeps focus.
-  const flip = () => { if (!put.isPending) put.mutateAsync({ useLearned: !shown }).catch(() => { if (!mounted.current) toast.error(L.switchLost, { id: 'use-learned-save' }); }); };
+  const flip = () => { if (!put.isPending) put.mutateAsync({ useLearned: !shown }).catch(track('use-learned-save', L.switchLost).failed); };
   return (
     <>
       <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
@@ -164,6 +178,7 @@ function UseSwitch({ on }: { on: boolean }) {
 
 function Learned({ d }: { d: LearningData }) {
   const learn = useLearn();
+  const track = useLostSave();
   const list = useRef<HTMLUListElement>(null);
   // Deleted rows stay struck, with Undo, until you leave: GET /learning lists only active ones. Each is remembered from the press, and
   // shown as deleted only once the server no longer lists it, so a failed delete never shows one.
@@ -190,7 +205,8 @@ function Learned({ d }: { d: LearningData }) {
     setPressedOver(null); // a new press (even one refused) is not the run that just finished
     // Armed before the call: the mutation settles only after its refetches, so the render that removes the button comes first.
     handoff.current = true;
-    learn.mutateAsync(fresh ? { fresh } : {}).then(() => setPressedOver({ at: before }), () => { handoff.current = false; });
+    const s = track('learn-run', L.learnLost);
+    learn.mutateAsync(fresh ? { fresh } : {}).then(() => setPressedOver({ at: before }), () => { handoff.current = false; s.failed(); });
   };
   const justLearned = !!pressedOver && run?.state === 'done' && run.at !== pressedOver.at;
   // Used up only by the render that can remove the button: a run listed as running, or the call settled. A data change while the call is
@@ -202,18 +218,18 @@ function Learned({ d }: { d: LearningData }) {
   const status = run?.state === 'running' ? L.learning : justLearned ? L.justLearned : null;
   return (
     <>
-      {a.dropped && (
-        <div role="status" className={`${callout} mt-3 bg-mid-soft text-mid`}>
+      <div role="status">{a.dropped && (
+        <div className={`${callout} mt-3 bg-mid-soft text-mid`}>
           <b>{L.droppedTitle}</b> {L.dropped(a.dropped.within, a.dropped.of, a.dropped.wasWithin, a.dropped.wasOf)}
           <span className="mt-2 flex flex-wrap gap-2">
             <Button size="sm" variant="outline" onClick={() => list.current?.focus()}>{L.review}</Button>
             <Button size="sm" variant="outline" className="aria-disabled:opacity-50" aria-disabled={busy} onClick={() => run1(true)}>{L.learnAgain(d.rated)}</Button>
           </span>
         </div>
-      )}
-      <div ref={runningLine} tabIndex={-1} role="status" className={status ? `${muted} mt-3 outline-none` : 'outline-none'}>{status}</div>
+      )}</div>
+      <div ref={runningLine} data-run-line tabIndex={-1} role="status" className={status ? `${muted} mt-3 outline-none` : 'outline-none'}>{status}</div>
       {run?.state === 'running' ? null
-        : run?.state === 'failed' ? <div className={`${callout} mt-3 flex flex-wrap items-center gap-2.5 bg-lo-soft text-lo`}>{L.failed(run.error ?? '')}<Button key="learn" size="sm" variant="outline" className="aria-disabled:opacity-50" aria-disabled={busy} onClick={() => run1()}>{L.tryAgain}</Button></div>
+        : run?.state === 'failed' ? <div className={`${callout} mt-3 flex flex-wrap items-center gap-2.5 bg-lo-soft text-lo`}>{L.failed(run.error ?? '')}<Button key="learn" data-learn size="sm" variant="outline" className="aria-disabled:opacity-50" aria-disabled={busy} onClick={() => run1()}>{L.tryAgain}</Button></div>
         // Learning is on demand (design section 2): Learn now whenever no run runs; the ready line only before the first run.
         // One key for Try again and Learn now: a run done before the page looks again turns one into the other in place, keeping focus.
         : <div className={`${muted} mt-3 flex flex-wrap items-center gap-2.5`}>{run === null && L.ready}<Button key="learn" size="sm" variant="outline" className="aria-disabled:opacity-50" aria-disabled={busy} onClick={() => run1()}>{L.learnNow}</Button></div>}
@@ -263,8 +279,37 @@ function Learned({ d }: { d: LearningData }) {
 
 /** The Profile's "How the scorer learns from you" body; ProfilePage gives it its box. */
 export function Learning() {
-  const { data: d, isError, refetch, isFetching } = useLearning();
-  if (isError && !d)
+  const { data: d } = useLearning();
+  const root = useRef<HTMLDivElement>(null);
+  const last = useRef<Element | null>(null); // what had focus in the section
+  // New data can take away the control that had focus (Try again once the load works, Learn now once a run reads running, however
+  // late) or empty the running line it sat on. The parts' own hand-offs run first; this catches what they leave: the running line
+  // while a run runs; from the emptied line, Try again after a failed run, else the preferences; anything else, the section heading.
+  // Focus the user moved out of the section themselves (a click on blank space) is theirs: `last` is cleared, so nothing is taken back.
+  useEffect(() => {
+    const was = last.current, el = root.current;
+    if (!was || !el) return;
+    const line = el.querySelector<HTMLElement>('[data-run-line]');
+    const emptied = document.activeElement === was && was === line && !line.textContent;
+    if (!emptied && !(focusLost(null) && !was.isConnected)) return;
+    const target = d?.run?.state === 'running' ? line
+      : emptied ? el.querySelector<HTMLElement>(d?.run?.state === 'failed' ? '[data-learn]' : 'ul[aria-labelledby="learned-title"]')
+      : null;
+    (target ?? el.closest('section')?.querySelector<HTMLElement>('h2'))?.focus({ preventScroll: true });
+  }, [d]);
+  // A blur whose control is still on the page a moment later was the user's move; one removed by a render is not. A move inside the
+  // section has already set `last` to the new control.
+  const left = (e: React.FocusEvent) => {
+    const t = e.target;
+    setTimeout(() => { if (t.isConnected && last.current === t) last.current = null; });
+  };
+  return <div ref={root} onFocus={(e) => { last.current = e.target; }} onBlur={left}><Content /></div>;
+}
+
+function Content() {
+  const { data: d, isError, refetch, isFetching, errorUpdatedAt } = useLearning();
+  // A reload with no data puts the query back to pending: the error stays shown (with Try again, so it keeps focus) until it answers.
+  if (!d && (isError || errorUpdatedAt > 0))
     return <div className="flex flex-wrap items-center gap-2.5 text-sm"><span role="alert">{L.loadError}</span><Button size="sm" variant="outline" className="aria-disabled:opacity-50" aria-disabled={isFetching} onClick={() => { if (!isFetching) void refetch(); }}>{L.tryAgain}</Button></div>;
   if (!d) return <Skeleton className="h-24 w-full" />;
   if (d.rated >= LEARN_MIN) return <Learned d={d} />;
