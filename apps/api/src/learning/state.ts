@@ -1,4 +1,4 @@
-import { LEARN_MIN, LearnedOutput, lessonStats, pairs, type RatingRow, type ScoreOutput } from '@jh/shared';
+import { BREAKDOWN_KEYS, LEARN_MIN, LearnedOutput, lessonStats, nets, pairs, round1, scoreBefore, type Bias, type RatingRow, type ScoreOutput } from '@jh/shared';
 import { asc, desc, eq, inArray } from 'drizzle-orm';
 import type { DbHandle } from '../db/db';
 import { jobs, learnedPrefs, learnRuns, profile, ratingEvents, runs } from '../db/schema';
@@ -66,6 +66,47 @@ export const learnedOf = (o: ScoreOutput | null): LearnedOutput | undefined => {
   const r = LearnedOutput.safeParse(o?.learned);
   return r.success ? r.data : undefined;
 };
+
+/** Every rated cell with the AI value it was rated against BEFORE any learned adjustment, and the user's gap from it. The same rows
+ * agreement pairs each cell with, without agreement's learned-from-this-job drop: the learn prompt wants every rated cell. */
+export function gapCells(handle: DbHandle, rows: RatingRow[]) {
+  const ps = pairs(rows, () => null, () => new Set());
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const outputs = new Map<number, ScoreOutput | null>();
+  const scoreOf = (id: number | null) => {
+    if (id === null) return null;
+    if (!outputs.has(id)) outputs.set(id, out<ScoreOutput>(handle.db.select().from(runs).where(eq(runs.id, id)).get()));
+    return outputs.get(id)!;
+  };
+  const netsOf = (o: ScoreOutput | null) => {
+    const l = learnedOf(o);
+    return l && o?.breakdown ? nets(l.adjustments, o.breakdown) : {};
+  };
+  const cells = ps.map((p) => {
+    const row = byId.get(p.rowId)!;
+    const n = netsOf(scoreOf(p.scoreRunId));
+    const before = p.key === 'overall' ? scoreBefore(row.aiScore!, n) : row.aiValue !== null ? row.aiValue - (n[p.key] ?? 0) : row.aiScore!;
+    return { p, before, gap: p.value - before };
+  });
+  return { cells, scoreOf, netsOf };
+}
+
+/** What the lessons show per criterion and direction (see Bias): a rated cell counts the way learning counts evidence, at a gap of 1 or
+ * more in integer tenths. A learned adjustment may not exceed this (capLearned). */
+export function learnedBias(handle: DbHandle): Bias {
+  const { cells } = gapCells(handle, ratingRows(handle));
+  const mean = (gs: number[]) => round1(gs.reduce((s, g) => s + g, 0) / gs.length);
+  const out: Bias = {};
+  // A job rated on the overall alone speaks for every criterion, as learning counts its evidence (`counts`).
+  const overallOnly = new Set([...new Set(cells.map((c) => c.p.jobId))].filter((j) => cells.filter((c) => c.p.jobId === j).every((c) => c.p.key === 'overall')));
+  for (const k of BREAKDOWN_KEYS) {
+    const gaps = cells.filter((c) => c.p.key === k || (c.p.key === 'overall' && overallOnly.has(c.p.jobId))).map((c) => c.gap);
+    const lower = gaps.filter((g) => Math.round(g * 10) <= -10);
+    const higher = gaps.filter((g) => Math.round(g * 10) >= 10);
+    if (lower.length || higher.length) out[k] = { ...(lower.length > 0 && { lower: mean(lower) }), ...(higher.length > 0 && { higher: mean(higher) }) };
+  }
+  return out;
+}
 
 const CHUNK = 5000;
 

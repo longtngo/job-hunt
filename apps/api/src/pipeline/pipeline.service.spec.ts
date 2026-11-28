@@ -2221,7 +2221,7 @@ describe('same role once research finds the client', () => {
 });
 
 describe('I13 a LinkedIn read that fails to navigate', () => {
-  it('stores and shows a fixed message: the Playwright error text (URL, query) never reaches the run row', async () => {
+  it('stores and shows plain wording (m5): the Playwright error text (URL, query) never reaches the run row', async () => {
     const goto = () => Promise.reject(new Error('page.goto: net::ERR_CONNECTION_REFUSED at http://127.0.0.1:3530/x?token=SECRET-QUERY\nCall log:\n  - navigating to "http://127.0.0.1:3530/x?token=SECRET-QUERY"'));
     const page = { goto, close: async () => undefined };
     const lane = { withNavigation: (fn: (m: () => void) => Promise<unknown>) => fn(() => undefined) } as unknown as LinkedinLane;
@@ -2234,7 +2234,8 @@ describe('I13 a LinkedIn read that fails to navigate', () => {
     await flush();
     const [row] = runsOf(A, 'read');
     expect(row).toMatchObject({ state: 'failed', errorKind: 'unknown' });
-    expect(row.error).toContain('LinkedIn page could not be read');
+    expect(row.error).toContain("Couldn't open that link: the site refused the connection.");
+    expect(row.error).not.toContain('net::');
     expect(JSON.stringify([row, s.svc.list().jobs[0].error])).not.toContain('SECRET');
   });
 });

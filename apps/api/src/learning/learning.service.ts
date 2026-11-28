@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, type OnModuleInit } from '@nestjs/common';
 import {
-  agreement, copy, DELETED_MAX, differ, Distilled, errorMessage, isSignal, LEARN_EVERY, LEARN_MIN, LEARN_TIMEOUT_MS, lessons, lessonStats, newLessons, nets, pairs, PREF_ID, PREFS_MAX,
-  LESSONS_MAX, PREF_TEXT_MAX, prompts, round1, sameScores, scoreBefore, SIGNAL_WEIGHT, BREAKDOWN_KEYS,
+  agreement, copy, DELETED_MAX, differ, Distilled, errorMessage, isSignal, LEARN_EVERY, LEARN_MIN, LEARN_TIMEOUT_MS, lessons, lessonStats, newLessons, PREF_ID, PREFS_MAX,
+  LESSONS_MAX, PREF_TEXT_MAX, prompts, round1, sameScores, SIGNAL_WEIGHT, BREAKDOWN_KEYS,
   type BreakdownKey, type DistillLesson, type LearningData, type Lesson, type ParseOutput, type Preferences, type RatingRow, type ScoreKey, type ScoreOutput,
 } from '@jh/shared';
 import { and, asc, desc, eq, inArray, lt, sql } from 'drizzle-orm';
@@ -14,7 +14,7 @@ import { DB } from '../db/tokens';
 import { cardCompany, CLOCK, JobsService } from '../jobs/jobs.service';
 import { AI_MODELS } from '../pipeline/pipeline.module';
 import { PipelineService } from '../pipeline/pipeline.service';
-import { activePrefs, learnedOf, newestDoneRun, newestRun, out, ratingRows, storedPairs, useLearned, type LearnRunRow } from './state';
+import { activePrefs, gapCells, learnedOf, newestDoneRun, newestRun, out, ratingRows, storedPairs, useLearned, type LearnRunRow } from './state';
 
 /** Per sent job: the user's rating minus the pre-adjustment AI value, per key, and whether its overall may count (I16). */
 type Evidence = Map<number, { gap: Partial<Record<ScoreKey, number>>; overallOnly: boolean }>;
@@ -171,15 +171,21 @@ export class LearningService implements OnModuleInit {
         const text = p.text.trim();
         if (chars(text) < 1 || chars(text) > PREF_TEXT_MAX) return [];
         const support = [...new Set(p.jobs)].filter((j) => counts(evidence, j, p.criterion, p.direction)).length;
-        return support >= 2 ? [{ text, criterion: p.criterion, direction: p.direction, support }] : [];
+        return support >= 2 ? [{ text, criterion: p.criterion, direction: p.direction, support, from }] : [];
       }).slice(0, MAX_ITEMS);
+      // Stable across runs (m7): a current preference the model did not restate, and did not rewrite under another id, stays while the lessons still
+      // show it (2 or more jobs in its direction). One the model restated is replaced by its new text; a fresh run starts from nothing.
+      const stays = new Set(run.fresh ? [] : active.filter((p) => replaced.includes(p.id) && p.criterion !== null && p.direction !== null
+        && !items.some((i) => i.from === p.id || (i.criterion === p.criterion && i.direction === p.direction))
+        && [...evidence.keys()].filter((j) => counts(evidence, j, p.criterion as BreakdownKey, p.direction as 'higher' | 'lower')).length >= 2).map((p) => p.id));
+      for (const id of stays) replaced.splice(replaced.indexOf(id), 1);
       const room = Math.max(0, PREFS_MAX - (active.length - replaced.length));
       // Best supported first (stable on ties), inserted in the model's order.
       const keep = new Set([...items].sort((a, b) => b.support - a.support).slice(0, room));
       if (replaced.length) this.db.update(learnedPrefs).set({ state: 'replaced', updatedAt: at }).where(inArray(learnedPrefs.id, replaced)).run();
       const made = items.filter((i) => keep.has(i));
       if (made.length) {
-        this.db.insert(learnedPrefs).values(made.map((i) => ({ ...i, origin: 'learned', state: 'active', learnRunId: runId, createdAt: at, updatedAt: at }))).run();
+        this.db.insert(learnedPrefs).values(made.map((i) => ({ text: i.text, criterion: i.criterion, direction: i.direction, support: i.support, origin: 'learned', state: 'active', learnRunId: runId, createdAt: at, updatedAt: at }))).run();
       }
       this.db.update(learnRuns).set({ state: 'done', model, finishedAt: at }).where(eq(learnRuns.id, runId)).run();
     });
@@ -197,32 +203,16 @@ export class LearningService implements OnModuleInit {
       .sort((a, b) => Number(b.changed) - Number(a.changed) || b.l.weight - a.l.weight || newest.get(b.l.jobId)! - newest.get(a.l.jobId)!)
       .slice(0, LESSONS_MAX)
       .map((x) => x.l);
-    // The same row agreement pairs each cell with, without agreement's learned-from-this-job drop: the prompt wants every rated cell.
-    const ps = pairs(rows, () => null, () => new Set());
-    const byId = new Map(rows.map((r) => [r.id, r]));
-    const outputs = new Map<number, ScoreOutput | null>();
-    const scoreOf = (id: number | null) => {
-      if (id === null) return null;
-      if (!outputs.has(id)) outputs.set(id, out<ScoreOutput>(this.db.select().from(runs).where(eq(runs.id, id)).get()));
-      return outputs.get(id)!;
-    };
-    const netsOf = (o: ScoreOutput | null) => {
-      const l = learnedOf(o);
-      return l && o?.breakdown ? nets(l.adjustments, o.breakdown) : {};
-    };
+    const { cells, scoreOf, netsOf } = gapCells(this.handle, rows);
     const evidence: Evidence = new Map();
     const sent = order.map((l): DistillLesson => {
-      const own = ps.filter((p) => p.jobId === l.jobId);
+      const mine = cells.filter((c) => c.p.jobId === l.jobId);
+      const own = mine.map((c) => c.p);
       const aiPre: Partial<Record<ScoreKey, number>> = {};
       const gap: Partial<Record<ScoreKey, number>> = {};
-      for (const p of own) {
-        const row = byId.get(p.rowId)!;
-        const n = netsOf(scoreOf(p.scoreRunId));
-        const v = p.key === 'overall'
-          ? scoreBefore(row.aiScore!, n)
-          : row.aiValue !== null ? row.aiValue - (n[p.key] ?? 0) : row.aiScore!;
-        aiPre[p.key] = round1(v);
-        gap[p.key] = p.value - v;
+      for (const c of mine) {
+        aiPre[c.p.key] = round1(c.before);
+        gap[c.p.key] = c.gap;
       }
       // The overall counts only for a job rated on nothing else whose score run moved nothing and hit no dealbreaker: else the
       // pre-adjustment overall is a derived number (design P1).

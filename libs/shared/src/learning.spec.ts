@@ -1,6 +1,7 @@
 import { copy } from './copy';
 import {
   agreement,
+  capLearned,
   differ,
   foldRatings,
   learnedLine,
@@ -255,7 +256,60 @@ describe('normalizeAdjustments (I15)', () => {
   it('cuts because to 60 characters, without splitting a character', () => {
     const [a] = normalizeAdjustments([adj({ because: '😀'.repeat(70) })], [7], BD);
     expect(Array.from(a.because)).toHaveLength(60);
-    expect(a.because).toBe('😀'.repeat(60));
+    expect(a.because).toBe(`${'😀'.repeat(59)}…`);
+  });
+  it('cuts a long reason at a word boundary with an ellipsis, within 60 characters', () => {
+    const long = 'a growth-stage startup that warrants bigger pen than the base shows';
+    const [a] = normalizeAdjustments([adj({ because: long })], [7], BD);
+    expect(a.because).toBe('a growth-stage startup that warrants bigger pen than the…');
+    expect(Array.from(a.because).length).toBeLessThanOrEqual(60);
+    // exactly 60, and 61 with the limit falling on a space, are handled at the edges
+    const sixty = 'x'.repeat(59) + 'y';
+    expect(normalizeAdjustments([adj({ because: sixty })], [7], BD)[0].because).toBe(sixty);
+    const edge = `${'word '.repeat(11)}tail`; // 59 chars then " tail"
+    expect(normalizeAdjustments([adj({ because: `${edge} more` })], [7], BD)[0].because).toBe(`${'word '.repeat(11)}tail…`);
+  });
+});
+
+describe('capLearned (R2)', () => {
+  const sc = (o: object = {}) => ({ score: 7, rationale: 'r', strengths: [], gaps: [], dealbreakersHit: [], breakdown: { skills: 7, level: 7, location: 7, pay: 4, culture: 7 }, ...o }) as never;
+  const a = (criterion: string, delta: number, preferenceId = 1) => ({ criterion, delta, preferenceId, because: 'b' }) as never;
+  const all = () => true;
+  it('cuts to the bias and puts the rest back into the breakdown and a fifth into the score', () => {
+    const r = capLearned(sc(), [a('pay', -3)], { pay: { lower: -2 } }, all);
+    expect(r.adjustments).toEqual([a('pay', -2)]);
+    expect(r.scored.breakdown?.pay).toBe(5);
+    expect(r.scored.score).toBe(7.2);
+  });
+  it('the sum per criterion stays within the bias; a second preference gets what is left', () => {
+    const r = capLearned(sc(), [a('pay', -1.5, 1), a('pay', -1.5, 2), a('pay', -1, 3)], { pay: { lower: -2 } }, all);
+    expect(r.adjustments.map((x) => x.delta)).toEqual([-1.5, -0.5]);
+  });
+  it('against the bias, on a criterion with none, or zero: dropped', () => {
+    expect(capLearned(sc(), [a('pay', 1), a('culture', -1), a('skills', 0)], { pay: { lower: -2 } }, all).adjustments).toEqual([]);
+  });
+  it('within the bias nothing changes, and the same objects come back', () => {
+    const s = sc();
+    const adj = a('pay', -1);
+    const r = capLearned(s, [adj], { pay: { lower: -2 } }, all);
+    expect(r.adjustments[0]).toBe(adj);
+    expect(r.scored).toEqual(s);
+  });
+  it('a preference not taught by the ratings is not cut', () => {
+    expect(capLearned(sc(), [a('pay', -3, 9)], {}, (id) => id !== 9).adjustments).toEqual([a('pay', -3, 9)]);
+  });
+  it('a dealbreaker keeps the score at 2 or less', () => {
+    expect(capLearned(sc({ score: 2, dealbreakersHit: ['x'] }), [a('pay', -3)], { pay: { lower: -2 } }, all).scored.score).toBe(2);
+  });
+  it('a taught cut beside a written adjustment keeps stored = before + kept net', () => {
+    const r = capLearned(sc({ breakdown: { skills: 7, level: 7, location: 7, pay: 8.5, culture: 7 } }), [a('pay', -1.8, 3), a('pay', 2.4, 1)], {}, (id) => id === 1);
+    expect(r.adjustments.map((x) => x.delta)).toEqual([-1.8]);
+    expect(r.scored.breakdown?.pay).toBe(6.1);
+  });
+  it('no breakdown: the adjustments are cut, nothing else moves', () => {
+    const r = capLearned(sc({ breakdown: undefined }), [a('pay', -3)], { pay: { lower: -2 } }, all);
+    expect(r.adjustments).toEqual([a('pay', -2)]);
+    expect(r.scored.score).toBe(7);
   });
 });
 
@@ -394,7 +448,7 @@ describe('copy.learning, word for word from the design and the agreed UI', () =>
     );
     expect(l.adjusted([{ criterion: 'pay', net: -1, because: 'x' }], null, 4)).toBe('Adjusted from your ratings: pay −1 (x).');
     expect(l.deletedShaped).toBe('A preference you deleted shaped this score. Re-score to drop it.');
-    expect(l.matchedOnly(5)).toBe('These adjustments matched you on only 5 of your last 10 ratings.');
+    expect(l.matchedOnly(5)).toBe("On only 5 of your last 10 rated jobs were the AI's scores within 1 point of yours on average.");
     expect(l.nothing).toBe('Not adjusted: nothing the scorer learned changes this job.');
     expect(l.below(0)).toBe('Not adjusted. Rate this job yourself to start teaching the scorer.');
     expect(l.below(3)).toBe('Not adjusted yet: 3 of 5 ratings needed before your ratings change scores.');
@@ -408,8 +462,8 @@ describe('copy.learning, word for word from the design and the agreed UI', () =>
     expect(l.title).toBe('How the scorer learns from you');
     expect(l.few(3)).toBe('3 jobs rated. Not enough to learn from yet.');
     expect(l.fewMore(3)).toBe('2 more and the scorer starts using them.');
-    expect(l.agreement(8, 10, 19, 25)).toBe('AI is within 1 point of you on 8 of your last 10 rated jobs (19 of all 25).');
-    expect(l.dropped(5, 10, 8, 10)).toBe('within 1 point on 5 of your last 10 ratings, down from 8 of 10.');
+    expect(l.agreement(8, 10, 19, 25)).toBe("On 8 of your last 10 rated jobs, the AI's scores for what you rated were within 1 point of yours on average (19 of all 25).");
+    expect(l.dropped(5, 10, 8, 10)).toBe('within 1 point of your ratings on average on 5 of your last 10 rated jobs, down from 8 of 10.');
     expect(l.learnAgain(31)).toBe('Learn again from all 31 ratings');
     expect(l.differ('pay', -1.5)).toBe('You rate pay 1.5 lower than the AI');
     expect(l.differ('level', 0.5)).toBe('You rate level 0.5 higher than the AI');

@@ -606,12 +606,14 @@ describe('LinkedinBrowser.read outcome callback (fake clock)', () => {
     expect(c.pagesClosed).toBeGreaterThanOrEqual(1);
   });
 
-  it('a 429 keeps its message (host and status, normal retry); a raw Playwright error keeps only its name', async () => {
+  it('a 429 keeps its message (host and status, normal retry); a raw Playwright error keeps only its name or plain words', async () => {
     const e = await fails(drive(mk(fakeChrome({ status: 429, body: 'slow down' })).read(JOB, live())));
     expect(e).not.toBeInstanceOf(ReaderError);
     expect((e as Error).message).toBe('HTTP 429 from www.linkedin.com');
     const raw = await fails(drive(mk(fakeChrome({ gotoError: 'net::ERR_FAILED at https://www.linkedin.com/x?token=SECRET-QUERY' })).read(JOB, live())));
-    expect((raw as Error).message).toBe('LinkedIn page could not be read (Error).');
+    expect((raw as Error).message).toBe("Couldn't open that link: the browser closed before the page loaded.");
+    const odd = await fails(drive(mk(fakeChrome({ gotoError: 'something odd at https://www.linkedin.com/x?token=SECRET-QUERY' })).read(JOB, live())));
+    expect((odd as Error).message).toBe('LinkedIn page could not be read (Error).');
   });
 
   it('a 404 job page is removed at once, not held to the settle cap', async () => {

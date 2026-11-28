@@ -1,6 +1,6 @@
 import {
   bareName, ClientCall, companyKey, isLinkedinUrl, ParseCall, ParseOutput, Preferences, prompts, rejectName, ResearchCall, ResearchOutput,
-  normalizeAdjustments, researchExpiresAt, RoundOutput, RoundPerson, ScoreCall, ScoreLearnedCall, ScreenOutput, type Client, type Fact, type RunKind,
+  capLearned, listedHomeCity, normalizeAdjustments, payNote, researchExpiresAt, RoundOutput, RoundPerson, ScoreCall, ScoreLearnedCall, ScreenOutput, type Client, type Fact, type RunKind,
 } from '@jh/shared';
 import { Logger } from '@nestjs/common';
 import { asc, eq } from 'drizzle-orm';
@@ -9,9 +9,9 @@ import { AI_PAUSE, classify } from '../ai/classify';
 import type { Models } from '../ai/models';
 import { normalizeScore, runTask } from '../ai/tasks';
 import type { DbHandle } from '../db/db';
-import { jobs, rounds, runs } from '../db/schema';
+import { jobs, profile as profileTable, rounds, runs } from '../db/schema';
 import { bareUrls, clip, companyRecord, isOwnResearch, newestDone as newestDoneRun, pickClient, researchSkip, shownResearch, sinceRead, type RunRow } from '../jobs/jobs.service';
-import { forgetScoreInputs, noteScoreInputs, out, scorePrefs } from '../learning/state';
+import { activePrefs, forgetScoreInputs, learnedBias, noteScoreInputs, out, scorePrefs } from '../learning/state';
 import { profileIsEmpty } from '../profile/empty';
 import { ReaderError, type PageReader, type ReaderKind } from '../reader/page-reader';
 import type { Handler } from './pipeline.service';
@@ -181,12 +181,18 @@ export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'rea
       // A request made while this runs replaces it when these change under it (JobsService.run).
       noteScoreInputs(handle, run.id, learned);
       try {
+      const parsed = newestDone(run.jobId, 'read', ParseOutput);
+      const bias = learned ? learnedBias(handle) : {};
+      const origins = new Map(activePrefs(handle).map((p) => [p.id, p.origin]));
+      const homeCity = listedHomeCity(db().select({ c: profileTable.homeCity }).from(profileTable).where(eq(profileTable.id, 1)).get()?.c);
       const prompt = prompts.score(
         { resumeText: profile.resumeText, linkedinText: profile.linkedinText, preferences: { ...preferences, dealbreakers } as Preferences },
-        newestDone(run.jobId, 'read', ParseOutput),
+        parsed,
         // A research the quick check skipped is none, even when an older read's research exists.
         scoreResearch(run.jobId),
-        learned?.prefs,
+        learned?.prefs.map((p) => ({ ...p, origin: origins.get(p.id) })),
+        payNote(parsed.salary, homeCity),
+        bias,
       );
       if (!learned) {
         const res = await runTask(models, 'score', prompt, ScoreCall, signal);
@@ -196,7 +202,8 @@ export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'rea
       const { adjustments, ...rest } = res.output;
       const scored = normalizeScore(rest, dealbreakers);
       const sent = learned.prefs.map((p) => p.id);
-      return { ...res, output: { ...scored, learned: { sent, runId: learned.runId, adjustments: normalizeAdjustments(adjustments, sent, scored.breakdown) } } };
+      const capped = capLearned(scored, normalizeAdjustments(adjustments, sent, scored.breakdown), bias, (id) => origins.get(id) === 'learned');
+      return { ...res, output: { ...capped.scored, learned: { sent, runId: learned.runId, adjustments: capped.adjustments } } };
       } finally {
         forgetScoreInputs(handle, run.id);
       }

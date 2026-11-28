@@ -160,7 +160,7 @@ export const copy = {
     seeLearned: 'See what the scorer learned',
     dontAdjust: "Don't adjust this job",
     deletedShaped: 'A preference you deleted shaped this score. Re-score to drop it.',
-    matchedOnly: (n: number) => `These adjustments matched you on only ${n} of your last 10 ratings.`,
+    matchedOnly: (n: number) => `On only ${n} of your last 10 rated jobs were the AI's scores within 1 point of yours on average.`,
     nothing: 'Not adjusted: nothing the scorer learned changes this job.',
     below: (n: number) => (n === 0 ? 'Not adjusted. Rate this job yourself to start teaching the scorer.' : `Not adjusted yet: ${n} of 5 ratings needed before your ratings change scores.`),
     off: 'Not adjusted: Use these when scoring is off.',
@@ -183,8 +183,8 @@ export const copy = {
     agreementLabel: 'Agreement',
     agreementValue: (within: number, of: number) => `${within} of ${of}`,
     agreement: (within: number, of: number, allWithin: number, allOf: number) =>
-      `AI is within 1 point of you on ${within} of your last ${of} rated jobs (${allWithin} of all ${allOf}).`,
-    trend: 'Share within 1 point, by week, last 7 weeks',
+      `On ${within} of your last ${of} rated jobs, the AI's scores for what you rated were within 1 point of yours on average (${allWithin} of all ${allOf}).`,
+    trend: 'Share of jobs within 1 point of your ratings on average, by week, last 7 weeks',
     trendLabel: (from: number, to: number) => `Agreement by week, from ${Math.round(from * 100)}% to ${Math.round(to * 100)}%`,
     switchError: "Couldn't save. Your change was undone.",
     switchLost: "Couldn't save Use these when scoring. Your change was undone.",
@@ -196,7 +196,7 @@ export const copy = {
     undoLost: (text: string) => `Couldn't bring back "${text}". It stays deleted.`,
     droppedTitle: 'The scorer is matching you less well lately:',
     dropped: (within: number, of: number, wasWithin: number, wasOf: number) =>
-      `within 1 point on ${within} of your last ${of} ratings, down from ${wasWithin} of ${wasOf}.`,
+      `within 1 point of your ratings on average on ${within} of your last ${of} rated jobs, down from ${wasWithin} of ${wasOf}.`,
     review: 'Review the preferences',
     learnAgain: (n: number) => `Learn again from all ${n} ratings`,
     signalsTitle: 'What it learns from',

@@ -1,12 +1,14 @@
 import { chromium } from 'playwright';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { startFixtureServer } from '../test/fixture-server';
 import { LinkedinBrowser, type PersistentLauncher } from './linkedin-browser';
 import { LinkedinLane } from './linkedin-lane';
-import { FakeReader, PlaywrightReader, ReaderError } from './page-reader';
+import { FakeReader, navFailure, PlainReadError, PlaywrightReader, ReaderError } from './page-reader';
 
 const live = () => new AbortController().signal;
 const DESC = 'We build tools for people who build things. '.repeat(46).slice(0, 2000);
@@ -129,6 +131,21 @@ describe('PlaywrightReader headless (real system Chrome, local fixture server)',
     const { text } = await reader.read(srv.url('/busy'), live());
     expect(text).toContain(DESC.trim());
     expect(Date.now() - t).toBeGreaterThanOrEqual(1400);
+  });
+
+  it('a host that does not exist -> plain wording, never the raw Playwright text or the URL', async () => {
+    const e = await fails(reader.read('http://no-such-host.invalid/job?token=SECRET', live()));
+    expect(e).toBeInstanceOf(PlainReadError);
+    expect((e as Error).message).toBe("Couldn't open that link: the site's address was not found.");
+  });
+
+  it('a port nothing listens on -> the site refused the connection', async () => {
+    const free = createServer();
+    await new Promise<void>((r) => free.listen(0, '127.0.0.1', r));
+    const { port } = free.address() as AddressInfo;
+    await new Promise((r) => free.close(r));
+    const dead = srv.url('/job').replace(/:\d+/, `:${port}`);
+    expect(((await fails(reader.read(dead, live()))) as Error).message).toBe("Couldn't open that link: the site refused the connection.");
   });
 
   it('abort while the page hangs -> rejects with the abort reason, promptly', async () => {
@@ -340,6 +357,27 @@ describe('PlaywrightReader LinkedIn pages through LinkedinBrowser (fake persiste
     expect(await fails(mk(fakeChrome({ status: 404 })).read(JOB, live()))).toMatchObject({ kind: 'removed' });
     expect(await fails(mk(fakeChrome({ body: 'y'.repeat(50) })).read(JOB, live()))).toMatchObject({ kind: 'too_little_text', ctx: { chars: 50 } });
   });
+});
+
+describe('navFailure', () => {
+  const msg = (raw: string) => navFailure(new Error(raw))?.message;
+  it.each([
+    ['page.goto: net::ERR_NAME_NOT_RESOLVED at https://x.example/?q=1', "Couldn't open that link: the site's address was not found."],
+    ['page.goto: net::ERR_CONNECTION_REFUSED at https://x.example/', "Couldn't open that link: the site refused the connection."],
+    ['page.goto: Timeout 30000ms exceeded.', "Couldn't open that link: the site took too long to answer."],
+    ['page.goto: net::ERR_CONNECTION_TIMED_OUT at https://x.example/', "Couldn't open that link: the site took too long to answer."],
+    ['page.goto: net::ERR_CONNECTION_RESET at https://x.example/', "Couldn't open that link: the connection to the site was cut."],
+    ['page.goto: net::ERR_INTERNET_DISCONNECTED at https://x.example/', "Couldn't open that link: this computer could not reach the internet or the site."],
+    ['page.goto: net::ERR_CERT_AUTHORITY_INVALID at https://x.example/', "Couldn't open that link: the site's security certificate is not valid."],
+    ['page.goto: net::ERR_TOO_MANY_REDIRECTS at https://x.example/', "Couldn't open that link: the site redirects in a loop."],
+    ['page.goto: Cannot navigate to invalid URL', "Couldn't open that link: the link is not a web address this app can open."],
+    ['page.goto: Target page, context or browser has been closed', "Couldn't open that link: the browser closed before the page loaded."],
+    ['page.goto: net::ERR_SOMETHING_NEW at https://x.example/?q=1', "Couldn't open that link."],
+  ])('%s', (raw, shown) => {
+    expect(msg(raw)).toBe(shown);
+    expect(msg(raw)).not.toMatch(/x\.example|net::|page\.goto/);
+  });
+  it('is null for an error that is no navigation failure', () => expect(navFailure(new Error('boom'))).toBeNull());
 });
 
 describe('FakeReader', () => {

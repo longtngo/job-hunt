@@ -5,7 +5,7 @@ import { hostname } from 'node:os';
 import { join, resolve } from 'node:path';
 import { chromium, type BrowserContext, type Page } from 'playwright';
 import { sleep, within, type LinkedinLane } from './linkedin-lane';
-import { extract, lazy, PlainReadError, ReaderError } from './page-reader';
+import { extract, lazy, navFailure, PlainReadError, ReaderError } from './page-reader';
 
 export type PersistentLauncher = (dir: string, opts: Parameters<typeof chromium.launchPersistentContext>[1]) => Promise<BrowserContext>;
 export type CheckResult = { kind: 'ok' | 'wall' } | { kind: 'error'; reason: 'chrome_locked' | 'chrome_start' | 'network' | 'unknown' };
@@ -57,7 +57,8 @@ export class ChromeStartError extends Error {
  * Our own errors keep their message (a host or status at most); anything else, such as a Playwright error that carries
  * the URL with its query or a launch error with Chrome's log, keeps only its name: the run row stores the message (I13).
  */
-const storable = (e: unknown) => (e instanceof ReaderError || e instanceof PlainReadError ? e : new Error(`LinkedIn page could not be read (${errName(e)}).`));
+const storable = (e: unknown) =>
+  e instanceof ReaderError || e instanceof PlainReadError ? e : navFailure(e) ?? new Error(`LinkedIn page could not be read (${errName(e)}).`);
 
 /** A read or check that outlived its one deadline: the body is abandoned, its page closed, the lane released. */
 class DeadlineError extends PlainReadError {

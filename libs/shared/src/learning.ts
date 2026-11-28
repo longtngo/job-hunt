@@ -1,4 +1,4 @@
-import { BREAKDOWN_KEYS, type Adjustment, type Breakdown, type BreakdownKey, type LearnedOutput, type SignalKind } from './schemas';
+import { BREAKDOWN_KEYS, type Adjustment, type ScoreOutput, type Breakdown, type BreakdownKey, type LearnedOutput, type SignalKind } from './schemas';
 import { SCORE_KEYS, type ScoreKey, type YourScores } from './your-scores';
 
 /** Nothing is learned, and no preference reaches a score prompt, below this many rated jobs. */
@@ -147,7 +147,9 @@ export interface Agreement {
 const WEEK = 7 * 86_400_000;
 const share = (js: { within: boolean }[]): Share => ({ within: js.filter((j) => j.within).length, of: js.length });
 
-/** How often the AI lands within 1 point of the user, per counted job (one with a pair), compared in integer tenths. */
+/** How often the AI lands within 1 point of the user, per counted job (one with a pair), compared in integer tenths. A job counts as within when
+ * the MEAN gap over the scores the user rated on it (criteria and overall, whichever they set) is at most 1 point; not the overall alone,
+ * which most jobs have no rating for (ruling m3, 2026-11-28-live-walk/scoring). */
 export function agreement(ps: Pair[], now: number): Agreement {
   const jobs = [...byJob(ps).values()]
     .map((own) => ({
@@ -183,6 +185,17 @@ export function differ(ps: Pair[]): { criterion: BreakdownKey; delta: number }[]
 }
 
 
+/** A reason of at most BECAUSE_MAX characters: a longer one is cut at the last word that fits, then an ellipsis (a cut mid-word read as a typo). */
+export function cutReason(s: string): string {
+  const cs = Array.from(s.trim());
+  if (cs.length <= BECAUSE_MAX) return cs.join('');
+  const head = cs.slice(0, BECAUSE_MAX - 1);
+  // Cut at the last space when the word the limit fell in is not the only one; a single long word is cut where it stands.
+  const at = cs[BECAUSE_MAX - 1] === ' ' ? BECAUSE_MAX - 1 : head.lastIndexOf(' ');
+  const kept = (at > 0 ? head.slice(0, at) : head).join('').replace(/[\s,;:.\-–—]+$/, '');
+  return `${kept}…`;
+}
+
 /** A preference id as prompts give it: `p<id>`. */
 export const PREF_ID = /^p([1-9]\d*)$/;
 
@@ -199,9 +212,57 @@ export function normalizeAdjustments(raw: unknown[], sent: number[], breakdown: 
     // Number.isFinite is false for anything but a finite number.
     if (!sent.includes(id) || !isBreakdownKey(criterion) || !Number.isFinite(delta) || typeof because !== 'string') continue;
     if (out.some((o) => o.preferenceId === id && o.criterion === criterion)) continue;
-    out.push({ criterion, delta: delta as number, preferenceId: id, because: Array.from(because).slice(0, BECAUSE_MAX).join('') });
+    out.push({ criterion, delta: delta as number, preferenceId: id, because: cutReason(because) });
   }
   return out;
+}
+
+/** What the lessons show per criterion and direction: the mean gap (user's rating minus the AI's value before learning, 0.1 steps) over the
+ * rated cells with a gap of 1 or more that way, the same cells that count as evidence for a preference. Absent where no cell shows it. */
+export type Bias = Partial<Record<BreakdownKey, { lower?: number; higher?: number }>>;
+
+/** Keeps the adjustments of preferences the ratings taught (`taught`) within what the lessons show (`bias`). A criterion's adjustments in one direction sum to at most
+ * that direction's bias: one in a direction the lessons do not show is dropped, and the one that crosses the cap is cut to what is left. The model sizes an adjustment from a preference's wording ("a much stronger penalty"), which lessons
+ * averaging -2 do not back (live walk R2: -3, -3, -2 against a -2 bias). */
+function capAdjustments(adjs: Adjustment[], bias: Bias, taught: (preferenceId: number) => boolean): Adjustment[] {
+  const used: Record<string, number> = {};
+  const out: Adjustment[] = [];
+  for (const a of adjs) {
+    if (!taught(a.preferenceId)) { out.push(a); continue; } // the candidate's own written preference is their instruction, not a lesson
+    const side = a.delta < 0 ? 'lower' : 'higher';
+    const room = Math.abs(bias[a.criterion]?.[side] ?? 0) - Math.abs(used[`${a.criterion}.${side}`] ?? 0);
+    if (a.delta === 0 || room <= 0) continue;
+    const delta = round1(Math.sign(a.delta) * Math.min(Math.abs(a.delta), room));
+    if (delta === 0) continue;
+    used[`${a.criterion}.${side}`] = (used[`${a.criterion}.${side}`] ?? 0) + delta;
+    out.push(delta === a.delta ? a : { ...a, delta });
+  }
+  return out;
+}
+
+const sumOf = (adjs: Adjustment[], k: BreakdownKey) => adjs.filter((a) => a.criterion === k).reduce((s, a) => s + a.delta, 0);
+
+/** `capAdjustments` applied to a scored job: the adjustments are cut, and what the model already took off (or put on) beyond the cut is put
+ * back into the breakdown and, a fifth of it per criterion, the score, so the stored values stay "before + net" (the line under the score reads
+ * them that way). A dealbreaker hit keeps the score at 2 or less. */
+export function capLearned(scored: ScoreOutput, adjs: Adjustment[], bias: Bias, taught: (preferenceId: number) => boolean): { scored: ScoreOutput; adjustments: Adjustment[] } {
+  const kept = capAdjustments(adjs, bias, taught);
+  const bd = scored.breakdown;
+  if (!bd) return { scored, adjustments: kept };
+  const was = nets(adjs, bd);
+  // The stored value is before + net: the value before the model's own adjustments, plus what is kept, kept in 0-10.
+  const breakdown = { ...bd };
+  let back = 0;
+  for (const k of BREAKDOWN_KEYS) {
+    if (sumOf(kept, k) === sumOf(adjs, k) && kept.filter((x) => x.criterion === k).length === adjs.filter((x) => x.criterion === k).length) continue; // nothing cut here
+    const before = bd[k] - (was[k] ?? 0);
+    const value = clamp(round1(before + sumOf(kept, k)));
+    if (value === bd[k]) continue;
+    breakdown[k] = value;
+    back += value - bd[k];
+  }
+  const score = clamp(round1(scored.score + back / 5));
+  return { scored: { ...scored, breakdown, score: scored.dealbreakersHit.length ? Math.min(score, 2) : score }, adjustments: kept };
 }
 
 /** The overall before learned adjustments: `score` with a fifth of the nets' sum taken back, kept in 0-10 (not rounded). */

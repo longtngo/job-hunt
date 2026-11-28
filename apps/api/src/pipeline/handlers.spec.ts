@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { classify } from '../ai/classify';
 import { fakeModels, type Models, type Task } from '../ai/models';
 import { openDb, type DbHandle } from '../db/db';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { jobs, learnedPrefs, learnRuns, profile, ratingEvents, rounds, runs } from '../db/schema';
 import type { Enqueuer } from '../jobs/enqueuer';
 import type { RunRow } from '../jobs/jobs.service';
@@ -214,6 +214,35 @@ describe('research and score', () => {
   });
 });
 
+describe('score: pay against the Home city band (R1)', () => {
+  const GEO = '$180,000 - $240,000 USD; $210,000 - $270,000 NYC/SF';
+  const withSalary = (salary: string | null, home: string | null) => {
+    const s = scoreSetup({ dealbreakersHit: [] });
+    db().update(runs).set({ outputJson: JSON.stringify({ ...PARSE, salary }) }).where(and(eq(runs.jobId, s.run.jobId), eq(runs.kind, 'read'))).run();
+    db().update(profile).set({ homeCity: home }).where(eq(profile.id, 1)).run();
+    return s;
+  };
+  const prompt = async (salary: string | null, home: string | null) => {
+    const s = withSalary(salary, home);
+    await handlers({ handle, now: Date.now, reader: new FakeReader(), models: s.models }).score(s.run, { signal: live(), profile: PROFILE({}) });
+    return s.prompts.score[0];
+  };
+
+  it('names the Home city and the band the card shows, so the score and the card read the same band', async () => {
+    const p = await prompt(GEO, 'New York, NY');
+    expect(p).toContain('Home city: New York, NY. The pay band for it is $210K - $270K/yr (NYC/SF).');
+  });
+  it('another city reads the other band', async () => {
+    expect(await prompt(GEO, 'Austin, TX')).toContain('The pay band for it is $180K - $240K/yr.');
+  });
+  it('no Home city adds no line', async () => {
+    expect(await prompt(GEO, null)).not.toContain('Home city:');
+  });
+  it('no salary adds no line', async () => {
+    expect(await prompt(null, 'New York, NY')).not.toContain('Home city:');
+  });
+});
+
 describe('score with learned preferences', () => {
   const BD = { skills: 8, level: 7, location: 9, pay: 6, culture: 8 };
   const rateJobs = (n: number) => {
@@ -256,6 +285,48 @@ describe('score with learned preferences', () => {
       sent: [a.id, b.id],
       runId: s.done.id,
       adjustments: [{ ...adj(`p${a.id}`), preferenceId: a.id }, { ...adj(`p${b.id}`, 'culture'), preferenceId: b.id }],
+    });
+  });
+
+  describe('adjustments stay within what the lessons show (R2)', () => {
+    /** 5 jobs the user rated pay 4 against the AI's 6 (a bias of -2), so the lessons show pay -2 and nothing else. */
+    const biased = () => {
+      for (let i = 0; i < 5; i++) {
+        const j = addJob(`https://b.com/${i}`);
+        db().insert(ratingEvents).values({ jobId: j.id, kind: 'score', by: 'user', criterion: 'pay', value: 4, aiValue: 6, aiScore: 7, at: new Date() }).run();
+      }
+    };
+    const learnedPref = (text: string) =>
+      db().insert(learnedPrefs).values({ text, criterion: 'pay', direction: 'lower', origin: 'learned', support: 5, createdAt: new Date(), updatedAt: new Date() }).returning().get();
+    const run = (reply: object) => {
+      biased();
+      const pref = learnedPref('Pay under 230K is weak');
+      addLearnRun('done');
+      // The model took 3 off pay: 9 -> 6 in the breakdown and 0.6 off the overall.
+      const s = scoreSetup({ dealbreakersHit: [], score: 7.4, breakdown: { ...BD, pay: 6 }, adjustments: [{ criterion: 'pay', delta: -3, preferenceId: `p${pref.id}`, because: 'much lower' }], ...reply });
+      return { ...s, pref };
+    };
+
+    it('a -3 against a -2 bias is cut to -2, and the breakdown and the overall give the 1 back', async () => {
+      const s = run({});
+      const res = await score(s.models, s.run);
+      expect(res.output?.learned?.adjustments).toEqual([{ criterion: 'pay', delta: -2, preferenceId: s.pref.id, because: 'much lower' }]);
+      expect(res.output).toMatchObject({ breakdown: { ...BD, pay: 7 }, score: 7.6 });
+      expect(s.prompts.score[0]).toContain('pay -2.0');
+    });
+    it('a criterion the lessons show nothing on, or one the wrong way, is not moved', async () => {
+      const s = run({ adjustments: [{ criterion: 'culture', delta: -1, preferenceId: 'PREF', because: 'x' }, { criterion: 'pay', delta: 1, preferenceId: 'PREF', because: 'wrong way' }] });
+      const res = await score(s.models, s.run);
+      expect(res.output?.learned?.adjustments).toEqual([]);
+    });
+    it('a preference the candidate wrote is theirs: its adjustment is not cut', async () => {
+      biased();
+      const own = db().insert(learnedPrefs).values({ text: 'Pay matters a lot', origin: 'user', createdAt: new Date(), updatedAt: new Date() }).returning().get();
+      addLearnRun('done');
+      const s = scoreSetup({ dealbreakersHit: [], score: 7.4, breakdown: { ...BD, pay: 6 }, adjustments: [{ criterion: 'pay', delta: -3, preferenceId: `p${own.id}`, because: 'mine' }] });
+      const res = await score(s.models, s.run);
+      expect(res.output?.learned?.adjustments).toMatchObject([{ delta: -3 }]);
+      expect(res.output).toMatchObject({ breakdown: { pay: 6 }, score: 7.4 });
     });
   });
 

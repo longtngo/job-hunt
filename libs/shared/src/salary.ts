@@ -35,6 +35,8 @@ interface Seg {
   hourly: boolean;
   label: string | null;
   kind: Kind;
+  /** "Up to $300K": a ceiling with no floor (lo holds it). */
+  upTo: boolean;
 }
 
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -47,16 +49,16 @@ const OTHER_US = /^(?:all\s+)?(?:other|rest of(?: the)?|remaining)\s+(?:us|u\.s\
 const LEVEL = /^(?:(?:level|lvl|grade)\s*\d+|(?:l|ic|p|e)\d+)$/i;
 const NEUTRAL = /^(?:base|base salary|salary|salary range|pay|pay range|compensation|annual salary|annual base salary)$/i;
 
-// The high end may drop its sign ("$190-230K").
-const amt = (sign: '' | '?') => String.raw`(?:(USD|GBP|EUR)\s*)?([$£€])${sign}\s?(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(\s?[kK])?`;
-const AMT = amt('');
-const AMT2 = amt('?');
+// Either end may drop its sign ("$190-230K"); the first needs a sign or a code ("USD 150000-180000"), checked in segment().
+const amt = () => String.raw`(?:(USD|GBP|EUR)\s*)?([$£€])?\s?(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(\s?[kK])?`;
+const AMT = amt();
+const AMT2 = amt();
 const UNIT = String.raw`(?:\s*/\s*(yr|year|hr|hour))?`;
 const CODE = String.raw`(?:\s*(USD|GBP|EUR))?`;
 const RANGE = `${AMT}${UNIT}${CODE}(?:\\s*(?:-|–|—|to)\\s*${AMT2}${UNIT}${CODE})?`;
 const PERIOD = String.raw`(?:\s*(?:per year|a year|yearly|annually|per annum|annual|base salary|base|salary|(per hour|an hour|hourly)))?`;
 const ADDON = String.raw`(?:\s*(?:,\s*)?(?:plus|\+|and|with)\s+(?:(?:a|an|pre-IPO|eligibility for|annual|performance)\s+)*(?:equity|stock|options|bonus|benefits|commission)(?:\s+(?:package|options))?)*`;
-const SEG = new RegExp(`^(?:([^:$£€]+):\\s*)?${RANGE}${PERIOD}(?:\\s*\\(([^()]*)\\))?(?:\\s*\\(([^()]*)\\))?${ADDON}\\s*[.]?$`, 'i');
+const SEG = new RegExp(`^(?:([^:$£€]+):\\s*)?${RANGE}${PERIOD}(?:\\s*\\(([^()]*)\\))?(?:\\s*\\(([^()]*)\\))?${ADDON}(?:\\s+([A-Za-z][A-Za-z .,/&]*))??\\s*[.]?$`, 'i');
 
 const CUR: Record<string, string> = { $: '$', '£': '£', '€': '€', USD: '$', GBP: '£', EUR: '€' };
 const num = (s: string) => Number(s.replace(/,/g, ''));
@@ -72,11 +74,17 @@ function kind(label: string | null): Kind {
 
 /** One segment read whole, or null. */
 function segment(s: string): Seg | null {
-  const m = s.trim().match(SEG);
+  const t = s.trim();
+  const um = /^((?:[^:$£€]+:\s*)?)up\s*to\s+/i.exec(t);
+  const m = (um ? um[1] + t.slice(um[0].length) : t).match(SEG);
   if (!m) return null;
-  const [, pre, c1, s1, n1, k1, u1, d1, c2, s2, n2, k2, u2, d2, hourWord, p1, p2] = m;
+  const [, pre, c1, s1, n1, k1, u1, d1, c2, s2, n2, k2, u2, d2, hourWord, p1, p2, tail] = m;
+  if (!c1 && !s1) return null; // a bare number is no salary
+  if (um && n2) return null; // "up to" takes one amount
+  if (pre && tail) return null; // two labels
+  if (tail && kind(tail.trim()) === 'none') return null; // a trailing "base" or "salary" is no place label
   const codes = [c1, d1, c2, d2].filter(Boolean);
-  const cur = CUR[s1];
+  const cur = CUR[s1 ?? c1];
   if (codes.some((c) => CUR[c] !== cur) || (s2 && CUR[s2] !== cur)) return null;
   const units = [u1, u2].filter(Boolean).map((u) => (/^h/i.test(u) ? 'hr' : 'yr'));
   const hourly = units.includes('hr') || !!hourWord;
@@ -88,7 +96,7 @@ function segment(s: string): Seg | null {
   if (bad(lo) || (hi !== null && (bad(hi) || hi < lo))) return null;
   const same = (a: number, b: number) => (hourly ? a === b : Math.round(a / 1000) === Math.round(b / 1000)); // $1K rounding would zero every hourly amount
   // A parenthesis holding an amount must restate this range; another one is the label.
-  let label = pre?.trim() || null;
+  let label = pre?.trim() || tail?.trim() || null;
   for (const p of [p1, p2].filter((x) => x !== undefined)) {
     if (/[$£€]\s?\d/.test(p)) {
       const r = segment(p);
@@ -96,12 +104,13 @@ function segment(s: string): Seg | null {
     } else if (label) return null; // two labels
     else label = p.trim();
   }
-  return { lo, hi, cur, hourly, label, kind: kind(label) };
+  return { lo, hi, cur, hourly, label, kind: kind(label), upTo: !!um };
 }
 
 const money = (v: number) => (Number.isInteger(v) ? String(v) : v.toFixed(2));
 const k = (r: Seg, v: number) => `${r.cur}${Math.round(v / 1000)}K`;
 function fmt(r: Seg, both: boolean): string {
+  if (r.upTo) return r.hourly ? `Up to ${r.cur}${money(r.lo)}/hr` : `Up to ${k(r, r.lo)}/yr`;
   if (r.hourly) return r.hi === null ? `${r.cur}${money(r.lo)}/hr` : `${r.cur}${money(r.lo)}/hr - ${r.cur}${money(r.hi)}/hr`;
   if (r.hi === null) return `${k(r, r.lo)}/yr`;
   return both ? `${k(r, r.lo)}/yr - ${k(r, r.hi)}/yr` : `${k(r, r.lo)} - ${k(r, r.hi)}/yr`;
@@ -115,9 +124,9 @@ function band(rs: Seg[], homeCity: string | null): string {
   const city = HOME_CITIES.find((c) => c.name === homeCity);
   if (!city) return copy.variesByLocation;
   const named = rs.filter((r) => r.kind === 'place' && names(r.label ?? '', city)); // a 'place' always has its label
-  const wide = city.country === 'US' ? rs.filter((r) => r.kind === 'otherUs' || r.kind === 'us') : [];
+  const wide = city.country === 'US' ? rs.filter((r) => r.kind === 'otherUs' || r.kind === 'us' || r.kind === 'none') : [];
   const b = named.length === 1 ? named[0] : named.length === 0 && wide.length === 1 ? wide[0] : null;
-  return b ? `${fmt(b, false)} (${b.label})` : copy.variesByLocation;
+  return b ? `${fmt(b, false)}${b.label ? ` (${b.label})` : ''}` : copy.variesByLocation;
 }
 
 const MAX_POSTED = 500;
@@ -135,6 +144,19 @@ export function shortSalary(posted: string | null, homeCity: string | null): str
     return band(read, homeCity);
   }
   if (read.every((r) => r.kind === 'level')) return `${fmt(read[0], false)} + more`;
-  if (read.every((r) => r.kind === 'place' || r.kind === 'us' || r.kind === 'otherUs')) return band(read, homeCity);
+  // One unlabeled range beside labeled ones is the general band; two of them say nothing about which applies.
+  if (read.filter((r) => r.kind === 'none').length <= 1 && read.every((r) => r.kind === 'place' || r.kind === 'us' || r.kind === 'otherUs' || r.kind === 'none')) return band(read, homeCity);
   return posted;
+}
+
+/** The line a score prompt gets about pay for the candidate's Home city: the band the card shows, so the score and the card never read
+ * different bands. Null with no Home city or no posted salary. */
+export function payNote(posted: string | null, homeCity: string | null): string | null {
+  const city = listedHomeCity(homeCity);
+  if (!city || !posted?.trim()) return null;
+  const band = shortSalary(posted, city);
+  const shown = band && band !== posted && band !== copy.variesByLocation;
+  return shown
+    ? `Home city: ${city}. The pay band for it is ${band}. Judge pay against that band, not another band in the posted salary.`
+    : `Home city: ${city}. If the posted salary has a band for that city, judge pay against it.`;
 }

@@ -11,6 +11,7 @@ import { handlers } from '../pipeline/handlers';
 import type { PipelineService } from '../pipeline/pipeline.service';
 import { FakeReader } from '../reader/page-reader';
 import { FAIL_WRITE_TRIES, LearningService, STALE_MARGIN_MS } from './learning.service';
+import { learnedBias } from './state';
 
 type Item = Distilled['preferences'][number];
 
@@ -593,6 +594,81 @@ describe('evidence (I16)', () => {
     });
     db().update(learnRuns).set({ jobIds: ids }).where(eq(learnRuns.id, run)).run();
     expect(svc.data().agreement.counted).toBe(0);
+  });
+});
+
+describe('learnedBias (R2)', () => {
+  it('counts a job rated on the overall alone toward every criterion, as the evidence rule does', () => {
+    for (let i = 0; i < 3; i++) f.svc.setScores(job(), { overall: 9 }); // the AI's 7: +2
+    expect(learnedBias(f.handle)).toMatchObject({ culture: { higher: 2 }, pay: { higher: 2 }, skills: { higher: 2 } });
+  });
+  it('a criterion cell counts by direction; a gap under 1 point counts for neither', () => {
+    f.svc.setScores(job(), { pay: 4 }); // AI 6: -2
+    f.svc.setScores(job(), { pay: 8 }); // +2
+    f.svc.setScores(job(), { pay: 6.5 }); // +0.5
+    expect(learnedBias(f.handle).pay).toEqual({ lower: -2, higher: 2 });
+  });
+});
+
+describe('stability across runs (m7)', () => {
+  const cultureHigh = () => {
+    const id = job();
+    f.svc.setScores(id, { culture: 9 }); // the AI's 7: a gap of +2
+    return id;
+  };
+  const culturePref = () =>
+    db().insert(learnedPrefs).values({ text: 'Culture', criterion: 'culture', direction: 'higher', origin: 'learned', support: 2, createdAt: new Date(), updatedAt: new Date() }).returning().get().id;
+  const run = async (items: Item[], fresh = false) => {
+    const { runId } = svc.learn({ fresh, trigger: 'manual' });
+    await ai.release({ preferences: items });
+    await settled(runId);
+  };
+
+  it('a current preference the model leaves out stays while 2 jobs still show it; the one it restates is replaced', async () => {
+    const [p1, p2] = [payLow(), payLow()];
+    cultureHigh(); cultureHigh(); rated(1);
+    const pay = learnedPref('Pay');
+    const culture = culturePref();
+    await run([item('Pay again', [p1, p2], { from: `p${pay}` })]);
+    expect(active()).toEqual(['Culture', 'Pay again']);
+    expect(db().select().from(learnedPrefs).where(eq(learnedPrefs.id, culture)).get()).toMatchObject({ state: 'active', rev: 0 });
+  });
+
+  it('left out and no longer shown by 2 jobs: replaced, as before', async () => {
+    const [p1, p2] = [payLow(), payLow()];
+    cultureHigh(); rated(2); // one culture job only
+    const pay = learnedPref('Pay');
+    culturePref();
+    await run([item('Pay again', [p1, p2], { from: `p${pay}` })]);
+    expect(active()).toEqual(['Pay again']);
+  });
+
+  it('a new item on the same criterion and direction without a from replaces the old one instead of sitting beside it', async () => {
+    const [p1, p2] = [payLow(), payLow()];
+    cultureHigh(); cultureHigh(); rated(1);
+    learnedPref('Pay');
+    culturePref();
+    await run([item('Pay worded anew', [p1, p2])]);
+    expect(active()).toEqual(['Culture', 'Pay worded anew']);
+  });
+
+  it('a fresh run starts from nothing: nothing stays', async () => {
+    const [p1, p2] = [payLow(), payLow()];
+    cultureHigh(); cultureHigh(); rated(1);
+    culturePref();
+    await run([item('Pay', [p1, p2])], true);
+    expect(active()).toEqual(['Pay']);
+  });
+
+  it('the cap of 8 counts the ones that stay: the new rows are trimmed, never the kept ones', async () => {
+    const [p1, p2] = [payLow(), payLow()];
+    cultureHigh(); cultureHigh(); rated(1);
+    for (let i = 0; i < 7; i++) svc.addPref(`mine ${i}`);
+    culturePref();
+    await run([item('Pay', [p1, p2])]);
+    expect(active()).toHaveLength(8);
+    expect(active()).toContain('Culture');
+    expect(active()).not.toContain('Pay');
   });
 });
 

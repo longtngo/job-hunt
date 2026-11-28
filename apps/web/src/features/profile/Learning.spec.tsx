@@ -84,7 +84,7 @@ describe('Learning', () => {
     expect(within(rated).getByText('25')).toBeTruthy();
     expect(within(rated).getByText('20 since it started learning')).toBeTruthy();
     expect(screen.getByText('8 of 10')).toBeTruthy();
-    expect(screen.getByText('AI is within 1 point of you on 8 of your last 10 rated jobs (19 of all 25).')).toBeTruthy();
+    expect(screen.getByText("On 8 of your last 10 rated jobs, the AI's scores for what you rated were within 1 point of yours on average (19 of all 25).")).toBeTruthy();
     expect(screen.getByRole('img', { name: 'Agreement by week, from 45% to 80%' })).toBeTruthy();
     expect(screen.getByText('You rate pay 1.5 lower than the AI')).toBeTruthy();
     expect(screen.getByText('You rate level 0.8 higher than the AI')).toBeTruthy();
@@ -112,7 +112,7 @@ describe('Learning', () => {
 
   it('agreement dropped: the warning with real counts; Review focuses the preferences, Learn again learns fresh', async () => {
     await show(learning({ rated: 31, agreement: { ...learning().agreement, dropped: { within: 5, of: 10, wasWithin: 6, wasOf: 6 } } }));
-    expect(screen.getByText(L.droppedTitle).closest('[role="status"]')?.textContent).toContain('The scorer is matching you less well lately: within 1 point on 5 of your last 10 ratings, down from 6 of 6.');
+    expect(screen.getByText(L.droppedTitle).closest('[role="status"]')?.textContent).toContain('The scorer is matching you less well lately: within 1 point of your ratings on average on 5 of your last 10 rated jobs, down from 6 of 6.');
     fireEvent.click(screen.getByRole('button', { name: L.review }));
     expect(document.activeElement).toBe(screen.getByRole('list', { name: L.learnedTitle }));
     fireEvent.click(screen.getByRole('button', { name: 'Learn again from all 31 ratings' }));

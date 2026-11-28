@@ -1,4 +1,5 @@
 import { errorMessage, isLinkedinUrl, type ErrorCtx } from '@jh/shared';
+import { Logger } from '@nestjs/common';
 import { chromium, type Browser, type Page } from 'playwright';
 import type { LinkedinBrowser } from './linkedin-browser';
 
@@ -15,6 +16,27 @@ export class ReaderError extends Error {
 
 /** A plain failure (normal retry) whose message carries only a host or an HTTP status, never a URL: safe to store (I13). */
 export class PlainReadError extends Error {}
+
+/** Why a navigation failed, in plain words, by Chrome's net error code or Playwright's timeout; null when the error is not one of those.
+ * The raw text carries the URL (with its query) and Chrome's code, so only these words are ever stored or shown (I13). */
+const NAV_REASONS: [RegExp, string][] = [
+  [/ERR_NAME_NOT_RESOLVED|ERR_NAME_RESOLUTION_FAILED/, "the site's address was not found"],
+  [/ERR_CONNECTION_REFUSED/, 'the site refused the connection'],
+  [/ERR_CONNECTION_TIMED_OUT|ERR_TIMED_OUT|Timeout \d+ms exceeded/i, 'the site took too long to answer'],
+  [/ERR_CONNECTION_RESET|ERR_CONNECTION_CLOSED|ERR_CONNECTION_ABORTED|ERR_EMPTY_RESPONSE|ERR_HTTP2_PROTOCOL_ERROR|ERR_ABORTED/, 'the connection to the site was cut'],
+  [/ERR_INTERNET_DISCONNECTED|ERR_NETWORK_CHANGED|ERR_NETWORK_ACCESS_DENIED|ERR_ADDRESS_UNREACHABLE|ERR_PROXY_CONNECTION_FAILED|ERR_TUNNEL_CONNECTION_FAILED/, 'this computer could not reach the internet or the site'],
+  [/ERR_CERT_|ERR_SSL_|ERR_BAD_SSL_CLIENT_AUTH_CERT|SSL_ERROR/, "the site's security certificate is not valid"],
+  [/ERR_TOO_MANY_REDIRECTS/, 'the site redirects in a loop'],
+  [/ERR_INVALID_URL|Cannot navigate to invalid URL|ERR_UNKNOWN_URL_SCHEME|ERR_UNSAFE_PORT/, 'the link is not a web address this app can open'],
+  [/ERR_BLOCKED_BY_|ERR_ACCESS_DENIED/, 'the site blocked the request'],
+  [/Target page, context or browser has been closed|browser has been closed|ERR_FAILED/, 'the browser closed before the page loaded'],
+];
+export function navFailure(e: unknown): PlainReadError | null {
+  const text = e instanceof Error ? e.message : String(e);
+  const hit = NAV_REASONS.find(([re]) => re.test(text));
+  if (hit) return new PlainReadError(`Couldn't open that link: ${hit[1]}.`);
+  return /^page\.(goto|waitFor)|net::ERR_/.test(text) ? new PlainReadError("Couldn't open that link.") : null;
+}
 
 export interface PageReader {
   read(url: string, signal: AbortSignal): Promise<{ text: string }>;
@@ -64,6 +86,7 @@ export function lazy<T>(launch: () => Promise<T>, onDeath: (t: T, reset: () => v
 
 export class PlaywrightReader implements PageReader {
   private readonly browser;
+  private readonly log = new Logger('reader');
 
   constructor(private readonly opts: { linkedin: LinkedinBrowser; idleCapMs?: number; launchHeadless?: HeadlessLauncher }) {
     const headless = opts.launchHeadless ?? ((o) => chromium.launch(o));
@@ -92,7 +115,10 @@ export class PlaywrightReader implements PageReader {
       return await extract(page, res?.status(), new URL(url).hostname, 'needs_login', redirectedToSignIn);
     } catch (e) {
       if (signal.aborted) throw signal.reason;
-      throw e;
+      const plain = e instanceof ReaderError || e instanceof PlainReadError ? null : navFailure(e);
+      // The raw error goes to the log only: it holds the URL and Chrome's code.
+      if (plain) this.log.warn({ event: 'link-read-failed', error: e instanceof Error ? e.message : String(e) });
+      throw plain ?? e;
     } finally {
       signal.removeEventListener('abort', onAbort);
       await page.close().catch(() => undefined);

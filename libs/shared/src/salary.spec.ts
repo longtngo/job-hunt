@@ -1,4 +1,4 @@
-import { HOME_CITY_NAMES, shortSalary } from './salary';
+import { HOME_CITY_NAMES, payNote, shortSalary } from './salary';
 
 const GEO = '$180K-$220K (NYC/SF); $160K-$200K (other US)';
 describe('shortSalary', () => {
@@ -20,7 +20,7 @@ describe('shortSalary', () => {
   // I1: text the grammar does not read is shown as posted.
   it.each([
     '$12,000 - $15,000 per month', '$25,000 - $30,000 per quarter', 'CA$120,000 - CA$150,000', '$150K - $200K CAD', '$150K - £200K',
-    'up to $200,000', '$150,000 and up', '$90K minimum', '$150K+', '$150K - $200K in Canada', '$999,600 - $1,200,000',
+    '$150,000 and up', '$90K minimum', '$150K+', '$150K - $200K in Canada', '$999,600 - $1,200,000',
     '$150.000 - $200.000', '$200K - $150K', 'Competitive', '$1.2M', '$85', 'Not listed', '$12,000 - $15,000 plus benefits, paid monthly', ';', ' | ',
   ])('I1: %j shows as posted', (posted) => expect(shortSalary(posted, 'New York, NY')).toBe(posted));
 
@@ -79,5 +79,22 @@ describe('shortSalary', () => {
     expect([at(500).length, long.length]).toEqual([500, 501]);
     expect(shortSalary(at(500), null)).toBe('$150K/yr - $200K/yr');
     expect(shortSalary(long, null)).toBe(long);
+  });
+});
+
+describe('payNote (R1)', () => {
+  const geo = '$180,000 - $240,000 USD; $210,000 - $270,000 NYC/SF';
+  it('names the Home city and the band the card shows', () => {
+    expect(payNote(geo, 'New York, NY')).toBe('Home city: New York, NY. The pay band for it is $210K - $270K/yr (NYC/SF). Judge pay against that band, not another band in the posted salary.');
+    expect(payNote(geo, 'Austin, TX')).toContain('The pay band for it is $180K - $240K/yr.');
+  });
+  it('a salary the card cannot read, or that varies, only names the city', () => {
+    expect(payNote('Competitive', 'New York, NY')).toBe('Home city: New York, NY. If the posted salary has a band for that city, judge pay against it.');
+    expect(payNote(geo, 'London, UK')).toContain('If the posted salary has a band');
+  });
+  it('nothing without a listed Home city or a salary', () => {
+    expect(payNote(geo, null)).toBeNull();
+    expect(payNote(geo, 'Atlantis')).toBeNull();
+    expect(payNote(null, 'New York, NY')).toBeNull();
   });
 });
