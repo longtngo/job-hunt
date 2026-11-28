@@ -1,10 +1,11 @@
 import { useState } from 'react';
-import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { toast } from 'sonner';
 import { copy, ErrorKind, type JobDetail } from '@jh/shared';
 import { server } from '../../test/setup';
-import { company, detail, parse, renderWithClient } from '../../test/fixtures';
+import { company, detail, parse, renderWithClient, testQueryClient } from '../../test/fixtures';
 import { DetailSheet } from './DetailSheet';
 
 vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
@@ -42,33 +43,48 @@ describe('DetailSheet', () => {
     const record = (status = 201) => server.use(http.post('*/api/jobs/viewed', async ({ request }) => { viewed.push(await request.json()); return HttpResponse.json({ marked: 1 }, { status }); }));
     beforeEach(() => { viewed.length = 0; });
 
+    // Signals, not fixed waits: the mutation cache holds every mark the panel asked for the moment it asked (mutate is synchronous), and
+    // once that mark has settled and its refetch landed, nothing is left that could ask again.
+    const mount = async (d: JobDetail | null) => {
+      if (d) serve(d);
+      const qc = testQueryClient();
+      render(<QueryClientProvider client={qc}><DetailSheet id={7} onClose={vi.fn()} /></QueryClientProvider>);
+      if (d) await screen.findByRole('button', { name: 'Close' });
+      return { qc, marks: () => qc.getMutationCache().getAll() };
+    };
+
     it("showing a new job's detail marks it viewed once", async () => {
       record();
-      await open(detail(7, { isNew: true }));
-      await settle(50);
+      const { qc, marks } = await mount(detail(7, { isNew: true }));
+      await waitFor(() => expect(marks().map((m) => m.state.status)).toEqual(['success']));
+      await waitFor(() => expect(qc.isFetching()).toBe(0)); // the refetch after the mark has landed and rendered
+      expect(marks()).toHaveLength(1);
       expect(viewed).toEqual([{ ids: [7] }]);
     });
 
     it('an already viewed job posts nothing', async () => {
       record();
-      await open(detail(7, { isNew: false }));
-      await settle(50);
+      const { marks } = await mount(detail(7, { isNew: false }));
+      expect(marks()).toHaveLength(0); // the loaded detail's effect has run
       expect(viewed).toEqual([]);
     });
 
     it('a detail that fails to load posts nothing', async () => {
       record();
       server.use(http.get('*/api/jobs/:id', () => new HttpResponse('{"message":"boom"}', { status: 500 })));
-      renderWithClient(<DetailSheet id={7} onClose={vi.fn()} />);
-      await settle(100);
+      const { qc, marks } = await mount(null);
+      await waitFor(() => expect(qc.getQueryState(['job', 7])?.status).toBe('error'));
+      await act(async () => undefined); // the failed state's render, whose effects have run
+      expect(marks()).toHaveLength(0);
       expect(viewed).toEqual([]);
     });
 
     it('a mark that fails shows no toast', async () => {
       record(500);
-      await open(detail(7, { isNew: true }));
-      await waitFor(() => expect(viewed).toHaveLength(1));
-      await settle(50);
+      const { marks } = await mount(detail(7, { isNew: true }));
+      // The MutationCache's onError (where toasts come from) runs before the mutation reads as failed.
+      await waitFor(() => expect(marks().map((m) => m.state.status)).toEqual(['error']));
+      expect(viewed).toHaveLength(1);
       expect(toast.error).not.toHaveBeenCalled();
     });
   });

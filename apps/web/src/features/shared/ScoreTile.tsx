@@ -15,8 +15,8 @@ export function ScoreTile({ score, stale, noProfile, ingest, error, yours, label
   const tone = error ? 'bg-lo-soft text-lo' : ingest || shown == null ? 'bg-muted text-muted-foreground' : band(shown);
   return (
     <div data-testid="score" title={error ? "Couldn't read this post" : ingest ? undefined : noProfile ? 'No profile yet' : shown == null ? 'Not scored yet' : stale ? 'Scored against an older profile' : undefined} className={cn(base, tone, className)}>
-      {error ? '!' : ingest ? <div aria-label="Working" className="size-4 animate-spin rounded-full border-2 border-current border-t-transparent" /> : shown == null ? <>-{label && <small className="text-[10px] font-medium opacity-80">{label}</small>}</> : (
-        <>{shown.toFixed(1)}<small className={cn('text-[10px]', yours ? 'font-bold' : 'font-medium opacity-80')}>{yours ? copy.yours.badge : 'fit'}</small></>
+      {error ? '!' : ingest ? <div aria-label="Working" className="size-4 animate-spin rounded-full border-2 border-current border-t-transparent" /> : shown == null ? <>-{label && <small className="text-[10px] font-medium">{label}</small>}</> : (
+        <>{shown.toFixed(1)}<small className={cn('text-[10px]', yours ? 'font-bold' : 'font-medium')}>{yours ? copy.yours.badge : 'fit'}</small></>
       )}
     </div>
   );

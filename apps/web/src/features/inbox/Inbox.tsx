@@ -34,12 +34,16 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, rej
   const setStatus = useSetStatus();
   const mark = useMarkViewed();
   const [passing, setPassing] = useState<JobSummary | null>(null);
+  const [said, setSaid] = useState('');
   // After a confirmed pass, focus goes to the card taking its place, else the heading; "Inbox clear" takes it when the last one goes.
   const passTo = useRef<HTMLElement | null>(null);
   const clearTakesFocus = useRef(false);
   const { ready, initial, failed, working } = inboxGroups(jobs);
   // Only the jobs on this screen: a new job under a filter, or on the Board, is not marked from here.
   const newReady = ready.filter((j) => j.isNew).length;
+  // A link's job is researched on its way in, unless its quick check skipped research. One typed by hand is researched only by Score it,
+  // whose AI score brings a why; your ratings alone give it a score but no why.
+  const researched = ready.filter((j) => !j.researchSkipped && (!j.byHand || j.why != null)).length;
   const shownNew = [...failed, ...ready, ...working].filter((j) => j.isNew);
   // Mark all viewed: the marks land, the list refetches and the button goes with the focus it had, which falls to <body>. Errors toast from the MutationCache.
   const markFocus = useRef<HTMLElement | null>(null);
@@ -121,15 +125,19 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, rej
     const to = ['#inbox-todecide', '#inbox-upnext', 'input[aria-label="Filter"]'].map((s) => document.querySelector<HTMLElement>(s)).find(Boolean);
     to?.focus();
   });
-  if (!due && !showDecide && !showRejected) return <NoMatchBanner filter={filter} onClear={onClearFilter} />;
+  // The Rejected section's Undo status lines: here, so one said after a filter hid that section is still heard. First in both trees, so
+  // React keeps this one element (a live region is announced only once mounted).
+  const sr = <p role="status" className="sr-only">{said}</p>;
+  if (!due && !showDecide && !showRejected) return <>{sr}<NoMatchBanner filter={filter} onClear={onClearFilter} /></>;
   const rail = [
     { id: 'inbox-upnext', label: 'Up next', count: due, disabled: !due },
     { id: 'inbox-todecide', label: 'To decide', count: ready.length, disabled: !showDecide },
     { id: 'inbox-rejected', label: copy.rejected.title, count: rejected.length, disabled: !showRejected },
   ];
 
-  return (
-    <div className="mx-auto max-w-4xl p-4 lg:grid lg:max-w-[1086px] lg:grid-cols-[210px_minmax(0,820px)] lg:items-start lg:gap-6">
+  // On phones every button on the page is a 40 px touch target.
+  return (<>{sr}
+    <div className="mx-auto max-w-4xl p-4 max-sm:[&_button]:min-h-10 lg:grid lg:max-w-[1086px] lg:grid-cols-[210px_minmax(0,820px)] lg:items-start lg:gap-6">
       <Rail items={rail} />
       <div className="min-w-0">
         <UpNext jobs={jobs} onOpen={onOpen} />
@@ -139,7 +147,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, rej
             {failed.map(row)}
             <div className={cn('mb-3 flex flex-wrap items-baseline gap-x-3 gap-y-1', failed.length > 0 && 'mt-5')}>
               <h2 id="inbox-todecide" data-focus-home tabIndex={-1} className="text-lg font-semibold outline-none">To decide</h2>
-              <span className="text-sm text-muted-foreground">{ready.length} researched, best fit first{newReady > 0 && ` · ${newReady} new`}</span>
+              <span className="text-sm text-muted-foreground">{researched} researched, best fit first{newReady > 0 && ` · ${newReady} new`}</span>
               {/* aria-disabled, not disabled: a browser drops focus to <body> about a frame after the focused button turns disabled. */}
               {shownNew.length > 1 && <Button size="sm" variant="outline" aria-disabled={mark.isPending || undefined} className="ml-auto aria-disabled:pointer-events-none aria-disabled:opacity-50" onClick={(e) => markAll(e.currentTarget)}>Mark all viewed</Button>}
             </div>
@@ -156,7 +164,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, rej
             </div>
           </div>
         )}
-        {showRejected && <RejectedSection entries={rejected} jobs={jobs} line={line} onOpen={onOpen} />}
+        {showRejected && <RejectedSection entries={rejected} jobs={jobs} line={line} onOpen={onOpen} say={setSaid} />}
       </div>
       {passing && (
         <OutcomeDialog
@@ -173,5 +181,5 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, rej
         />
       )}
     </div>
-  );
+  </>);
 }

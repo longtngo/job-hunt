@@ -144,6 +144,37 @@ export const ScoreBar = ({ shown, mine, ai }: { shown: number | null; mine: numb
   </div>
 );
 
+/** A criterion row as drawn, shared by the detail panel (each Set saves) and the rejected card's editor (each Set writes a draft).
+ * `editor` stands in the value cell while its box is open; `reset` offers ↺ (hidden while saving); `notSaved` replaces the cell. */
+export function ScoreRowLook({ label, ai, mine, before = null, onOpen, editor, saving = false, reset, resetTitle = `Back to the AI's ${label}`, notSaved, line, li }: {
+  label: string; ai: number | null; mine: number | null; before?: number | null; onOpen: () => void; editor: React.ReactNode; saving?: boolean;
+  reset?: (() => void) | null; resetTitle?: string; notSaved?: React.ReactNode; line?: React.ReactNode; li?: React.ComponentProps<'li'>;
+}) {
+  const shown = mine ?? ai;
+  const { act, name } = rowName(label, mine, ai, before);
+  const valueBtn = (text: React.ReactNode) => <button type="button" data-value aria-label={name} title={act} className="cursor-pointer rounded border border-dashed border-transparent px-1 hover:border-border" onClick={onOpen}>{text}</button>;
+  let cell: React.ReactNode;
+  if (notSaved) cell = notSaved;
+  else if (mine != null) cell = (
+    <span className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">
+      {ai != null && <s title="AI's score" className="text-muted-foreground"><span className="sr-only">AI </span>{f1(ai)}</s>}
+      {valueBtn(<b>{mine}</b>)}
+      <YoursBadge>{saving ? copy.yours.savingBadge : copy.yours.badge}</YoursBadge>
+      {reset && !saving && <Button size="sm" variant="ghost" className="size-6 p-0 text-muted-foreground" title={resetTitle} aria-label={`Reset ${label}`} onClick={reset}><RotateCcw className="size-3.5" /></Button>}
+    </span>
+  );
+  else cell = <span className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">{before != null && <s className="text-muted-foreground"><span className="sr-only">Before your ratings </span>{f1(before)}</s>}{valueBtn(ai != null ? f1(ai) : <span className="text-muted-foreground">rate</span>)}{saving && <YoursBadge>{copy.yours.savingBadge}</YoursBadge>}</span>;
+  return (
+    <li {...li} className="grid min-h-[26px] grid-cols-[64px_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 text-[12.5px]">
+      <span className="text-muted-foreground">{label}</span>
+      <ScoreBar shown={shown} mine={mine} ai={ai} />
+      {/* The editor sits straight in the row's grid, so its invalid line takes a row of its own under the bar. */}
+      {editor ?? <span className="text-right tabular-nums">{cell}</span>}
+      {line}
+    </li>
+  );
+}
+
 function ScoreRow({ d, k, scores, slot, changed, backAt }: { d: JobDetail; k: (typeof BREAKDOWN_KEYS)[number]; scores: YourScores; slot: HTMLElement | null; changed: () => number; backAt: number }) {
   const x = useScoreSave(d, k, slot, changed, backAt);
   const label = SCORE_LABEL[k];
@@ -155,28 +186,9 @@ function ScoreRow({ d, k, scores, slot, changed, backAt }: { d: JobDetail; k: (t
   const before = net && raw != null ? Number((raw - net).toFixed(1)) : null;
   // What the job shows (usePendingScores): the value being sent while saving (a reset shows the AI's), else the saved one.
   const mine = scores[k] ?? null;
-  const shown = mine ?? ai;
-  const { act, name } = rowName(label, mine, ai, before);
-  const valueBtn = (text: React.ReactNode) => <button type="button" aria-label={name} title={act} className="cursor-pointer rounded border border-dashed border-transparent px-1 hover:border-border" onClick={x.open}>{text}</button>;
-  let cell: React.ReactNode;
-  if (x.notSaved) cell = x.notSaved;
-  else if (mine != null) cell = (
-    <span className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">
-      {ai != null && <s title="AI's score" className="text-muted-foreground"><span className="sr-only">AI </span>{f1(ai)}</s>}
-      {valueBtn(<b>{mine}</b>)}
-      <YoursBadge>{x.saving ? copy.yours.savingBadge : copy.yours.badge}</YoursBadge>
-      {!x.saving && <Button size="sm" variant="ghost" className="size-6 p-0 text-muted-foreground" title={`Back to the AI's ${label}`} aria-label={`Reset ${label}`} onClick={() => x.save(null)}><RotateCcw className="size-3.5" /></Button>}
-    </span>
-  );
-  else cell = <span className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">{before != null && <s className="text-muted-foreground"><span className="sr-only">Before your ratings </span>{f1(before)}</s>}{valueBtn(ai != null ? f1(ai) : <span className="text-muted-foreground">rate</span>)}{x.saving && <YoursBadge>{copy.yours.savingBadge}</YoursBadge>}</span>;
   return (
-    <li ref={x.box} onBlur={x.blur} className="grid min-h-[26px] grid-cols-[64px_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 text-[12.5px]">
-      <span className="text-muted-foreground">{label}</span>
-      <ScoreBar shown={shown} mine={mine} ai={ai} />
-      {/* The editor sits straight in the row's grid, so its invalid line takes a row of its own under the bar. */}
-      {x.editing ? <ScoreEditor label={`Your ${label} score`} value={shown} onSet={x.save} onClose={x.close} /> : <span className="text-right tabular-nums">{cell}</span>}
-      {x.line}
-    </li>
+    <ScoreRowLook label={label} ai={ai} mine={mine} before={before} onOpen={x.open} saving={x.saving} reset={() => x.save(null)} notSaved={x.notSaved} line={x.line}
+      li={{ ref: x.box, onBlur: x.blur }} editor={x.editing ? <ScoreEditor label={`Your ${label} score`} value={mine ?? ai} onSet={x.save} onClose={x.close} /> : null} />
   );
 }
 

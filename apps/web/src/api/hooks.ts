@@ -82,7 +82,15 @@ export function useSetStatus() {
   });
 }
 export const useCreateJobs = () => useApi((b: { urls: string[]; dryRun?: boolean }) => api<CreateJobsResult>('POST', 'jobs', b));
-export const useCreateManual = () => useApi((b: ManualJobInput) => api<CreateManualResult>('POST', 'jobs/manual', b), [], { silent: true }); // HandForm shows the error inline
+// HandForm shows the error inline. A duplicate answer created nothing: it shows at once, with no list refetch to wait for.
+export function useCreateManual() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (b: ManualJobInput) => api<CreateManualResult>('POST', 'jobs/manual', b),
+    meta: { silent: true },
+    onSuccess: (r) => ('duplicate' in r ? undefined : Promise.all(['jobs', 'job'].map((k) => qc.invalidateQueries({ queryKey: [k] })))),
+  });
+}
 // `intent` and `client` go with a research run, one at a time (the server answers 400 to both). `silent`: the caller shows the error itself.
 type RunBody = { id: number; kind: RunKind; fromLink?: boolean } & ({ intent?: 'refresh' | 'stale'; client?: never } | { client: string; intent?: never });
 export const useMarkViewed = (meta?: { silent: true }) => useApi((b: { ids: number[] }) => api('POST', 'jobs/viewed', b), [], meta);

@@ -5,12 +5,27 @@ export const focusLost = (near: Element | null) => { const a = document.activeEl
 
 const panel = () => document.querySelector('[role="tabpanel"][data-state="active"]');
 
-/** Focus for when the control the user acted from is gone: that job's card where it now is, else the page's resting place (the Inbox
- * heading, the phone Board's picked column). preventScroll on the resting place: the user did not ask to go there. */
-export function focusFallback(jobId?: string | null) {
+/** A card's place in a `[data-focus-group]` list (the Rejected section): its neighbours' job ids, next ones first, and the group. */
+type Near = { ids: string[]; group: Element };
+const nearOf = (card: Element | null): Near | undefined => {
+  const group = card?.closest('[data-focus-group]');
+  if (!card || !group) return undefined;
+  const all = [...group.querySelectorAll('article[data-job-id]')];
+  const i = all.indexOf(card);
+  return { ids: [...all.slice(i + 1), ...all.slice(0, i).reverse()].map((a) => a.getAttribute('data-job-id') ?? ''), group };
+};
+
+/** Focus for when the control the user acted from is gone: that job's card where it now is; else, in a focus group, the nearest card
+ * still there (next first), else the group's heading; else the page's resting place (the Inbox heading, the phone Board's picked
+ * column). preventScroll on a resting place: the user did not ask to go there. */
+export function focusFallback(jobId?: string | null, near?: Near) {
   const card = jobId ? panel()?.querySelector<HTMLElement>(`article[data-job-id="${jobId}"]`) : null;
-  if (card) card.focus();
-  else panel()?.querySelector<HTMLElement>('[data-focus-home]')?.focus({ preventScroll: true });
+  if (card) return card.focus();
+  const g = near?.group;
+  const next = g && near?.ids.map((id) => g.querySelector<HTMLElement>(`article[data-job-id="${id}"]`)).find(Boolean);
+  if (next) return next.focus();
+  const home = g && document.getElementById(g.getAttribute('aria-labelledby') ?? '');
+  (home || panel()?.querySelector<HTMLElement>('[data-focus-home]'))?.focus({ preventScroll: true });
 }
 
 // What had focus when focus went into the toasts: sonner focuses it again once they close (often the heading Archive itself focused).
@@ -20,18 +35,47 @@ document.addEventListener('focusin', (e) => {
   if (e.target instanceof Element && e.target.closest('[data-sonner-toaster]') && !from?.closest('[data-sonner-toaster]')) beforeToasts = from;
 }, true);
 
-/** Call from a toast's Undo with the undo's promise: once the job is back, focus its card or row (`sel`) without scrolling, unless the
- * user has put focus somewhere since. Not moved: focus on body, on what had it when Undo was pressed, or on what sonner hands it back
- * to. Waits for that hand-back (up to 2 s), so it cannot take focus from the card afterwards. */
-export function focusAfterUndo(sel: string, undo: Promise<unknown>) {
+// The user's focus moves: a focus change in the same task as a pointerdown or keydown (the browser moves focus as their default action),
+// never the app's to undo. A press that moves nothing (Shift, an arrow on a heading, a click on blank page) is not one. Typing in a field
+// is one too, where focus already was (sonner may have put it there): a key on an editable field, or text entered (a paste, IME).
+let moves = 0;
+let pressing = false;
+const editable = (t: EventTarget | null) => t instanceof HTMLElement && (t.isContentEditable || t.matches('input, textarea, select'));
+for (const t of ['pointerdown', 'keydown']) document.addEventListener(t, () => { pressing = true; setTimeout(() => { pressing = false; }); }, true);
+document.addEventListener('focusin', () => { if (pressing) moves++; }, true);
+document.addEventListener('keydown', (e) => { if (editable(e.target)) moves++; }, true);
+document.addEventListener('input', () => { moves++; }, true);
+
+/** Call from a toast's Undo, at the press, with the undo's promise: once the job is back, focus its card or row (`sel`) without scrolling,
+ * unless the user has moved focus since. Moved: a user focus move since the press, or focus on something other than body, what had it when
+ * Undo was pressed, what sonner hands it back to, or `also` (where the caller's own code may have put it meanwhile). Waits for sonner's
+ * hand-back (up to 2 s), so it cannot take focus from the card afterwards. */
+export function focusAfterUndo(sel: string, undo: Promise<unknown>, also: () => (Element | null)[] = () => []) {
   const kept = new Set<Element | null>([null, document.body, document.activeElement, beforeToasts]);
+  const moved = moves; // the Undo's own press (and its focus) comes before its click
   void undo.then(() => {
     let tries = 40;
     const settle = () => {
       const a = document.activeElement;
       const el = (panel() ?? document).querySelector<HTMLElement>(sel);
       if ((a?.closest('[data-sonner-toaster]') || !el) && --tries > 0) return void setTimeout(settle, 50);
-      if (el && (kept.has(a) || a?.closest('[data-sonner-toaster]'))) el.focus({ preventScroll: true });
+      if (!el || moves !== moved || !(kept.has(a) || a?.closest('[data-sonner-toaster]') || also().includes(a))) return;
+      el.focus({ preventScroll: true });
+      // Sonner hands focus back from an effect cleanup that runs once its list unmounts, late on a busy machine: after the card has it.
+      // Armed only while that hand-back is still to come (focus was not already on what it hands back to), it undoes it once, within
+      // 2 s, and stands down at the user's first focus move.
+      const back = beforeToasts;
+      if (!back || back === el || a === back) return;
+      const from = moves;
+      const undoHandBack = (e: FocusEvent) => {
+        if (moves !== from) return stop();
+        if (e.target !== back || e.relatedTarget !== el) return;
+        stop();
+        el.focus({ preventScroll: true });
+      };
+      const stop = () => { document.removeEventListener('focusin', undoHandBack, true); clearTimeout(t); };
+      document.addEventListener('focusin', undoHandBack, true);
+      const t = setTimeout(stop, 2000);
     };
     settle();
   }, () => undefined);
@@ -41,11 +85,12 @@ type P = { onOpenAutoFocus?: (e: Event) => void; onCloseAutoFocus?: (e: Event) =
 
 /** Radix returns focus to its Trigger; panels and dialogs opened from state have none. Give it back to what had focus on open. */
 export function useReturnFocus(p: P) {
-  const opener = useRef<{ el: HTMLElement; job: string | null } | null>(null);
+  const opener = useRef<{ el: HTMLElement; job: string | null; near?: Near } | null>(null);
   return {
     onOpenAutoFocus: (e: Event) => {
       const a = document.activeElement;
-      opener.current = a instanceof HTMLElement && a !== document.body ? { el: a, job: a.closest('[data-job-id]')?.getAttribute('data-job-id') ?? null } : null;
+      const card = a instanceof HTMLElement ? a.closest('[data-job-id]') : null;
+      opener.current = a instanceof HTMLElement && a !== document.body ? { el: a, job: card?.getAttribute('data-job-id') ?? null, near: nearOf(card) } : null;
       p.onOpenAutoFocus?.(e);
     },
     onCloseAutoFocus: (e: Event) => {
@@ -56,7 +101,7 @@ export function useReturnFocus(p: P) {
       // Focus on a tab selects it: a tab no longer selected (the dialog switched the page; Safari leaves a clicked button unfocused,
       // so the tab is what had focus) is not given it back.
       if (o?.el.isConnected && !o.el.matches('[role="tab"][aria-selected="false"]')) o.el.focus();
-      else focusFallback(o?.job);
+      else focusFallback(o?.job, o?.near);
     },
   };
 }

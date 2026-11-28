@@ -239,7 +239,11 @@ describe('App shell', () => {
     serve({ jobs: [job(1)], aiPaused: { kind: 'ai_auth', message: 'x' }, noProfile: true });
     renderApp();
     await screen.findByText(/Claude is logged out/);
-    expect(screen.getAllByRole('status')).toHaveLength(2);
+    // Each banner is its own status region, not nested in another (the Inbox's screen-reader line is a separate one).
+    const regions = [/Claude is logged out/, copy.fitNeedsProfile].map((text) => screen.getByText(text).closest('[role="status"]'));
+    expect(regions.every(Boolean)).toBe(true);
+    expect(new Set(regions).size).toBe(2);
+    for (const r of regions) expect(r?.parentElement?.closest('[role="status"]')).toBeNull();
   });
 
   it('a failed background refetch keeps the jobs on screen', async () => {

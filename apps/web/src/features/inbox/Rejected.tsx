@@ -7,7 +7,7 @@ import { companyLabel, jobInSentence, shortDate } from '@/lib/format';
 import { focusAfterUndo } from '@/lib/return-focus';
 import { MetaLine, NewChip } from '@/features/shared/MetaLine';
 import { ScoreTile } from '@/features/shared/ScoreTile';
-import { CardScores } from './CardScores';
+import { CardScores, useCardDraft } from './CardScores';
 
 export interface RejectedProps {
   /** Already limited to the jobs shown (the filter, archived jobs). */
@@ -16,6 +16,8 @@ export interface RejectedProps {
   /** The user's auto-dismiss line now. */
   line: number;
   onOpen: (id: number) => void;
+  /** Where the Undo status lines go: the Inbox's, which outlives this section (a filter hides it with its last card). Without it, here. */
+  say?: (text: string) => void;
 }
 
 const PAGE = 10;
@@ -30,7 +32,7 @@ const cardSel = (jobId: number) => `section[aria-labelledby="inbox-rejected"] ar
 type Leaving = { from: Element; to: () => HTMLElement | null };
 
 /** Jobs a below-the-line dismissal moved to Done, last on the Inbox page. */
-export function RejectedSection({ entries, jobs, line, onOpen }: RejectedProps) {
+export function RejectedSection({ entries, jobs, line, onOpen, say: sayTo }: RejectedProps) {
   const ok = useOkRejected();
   const undoOk = useUndoOk();
   const [shown, setShown] = useState(PAGE);
@@ -58,14 +60,20 @@ export function RejectedSection({ entries, jobs, line, onOpen }: RejectedProps) 
     return job ? [{ e, job }] : [];
   });
   const n = entries.length;
+  const sameLine = entries.every((e) => e.below === line);
   const list = cards.slice(0, shown);
 
+  // Returns what a failed request calls: its control stays, and a later refetch that takes it away is not this action's doing.
+  const leave = (l: Leaving) => {
+    leaving.current = l;
+    return () => { if (leaving.current === l) leaving.current = null; };
+  };
   // A card leaving: focus its next card's OK, else the previous card's, else the heading; the target is picked now, before the request.
   const gone = (jobId: number) => {
     const from = ref.current?.querySelector(`article[data-job-id="${jobId}"]`);
     const i = list.findIndex((c) => c.job.id === jobId);
     const to = list[i + 1] ?? list[i - 1];
-    if (from) leaving.current = { from, to: () => (to && okBtn(to.job.id)) || heading() };
+    return from ? leave({ from, to: () => (to && okBtn(to.job.id)) || heading() }) : () => undefined;
   };
 
   // OK all and the cards' own requests exclude each other: a card's OK during OK all would be a 409 and a second toast. Refs, not
@@ -79,26 +87,49 @@ export function RejectedSection({ entries, jobs, line, onOpen }: RejectedProps) 
     return true;
   };
   const end = () => setCardsOut(--cardsBusy.current);
+  // A toast's Undo is a request like a card's, and OK all waits for it. Pressed while OK all is out, it is sent once OK all settles
+  // (either way), so the press is never lost; a status line says it waits, and says when the job is back. Focus is decided from the
+  // press: the card at `sel` takes it once back, unless the user moved it since (OK all's own landing on the heading is not a move).
+  const waiting = useRef<(() => void)[]>([]);
+  const [said, setSaid] = useState('');
+  const say = sayTo ?? setSaid;
+  const undoing = (sel: string, send: () => Promise<unknown>, back: string) => () => {
+    const run = () => {
+      begin();
+      const p = send();
+      p.then(end, end);
+      return p;
+    };
+    const queued = okAllBusy.current;
+    const p = queued ? new Promise<unknown>((ok, no) => waiting.current.push(() => void run().then(ok, no))) : run();
+    say(queued ? copy.rejected.undoWaits : '');
+    p.then(() => say(back), () => say(''));
+    focusAfterUndo(sel, p, () => [heading()]);
+  };
   const okAll = (btn: HTMLElement) => {
     if (okAllBusy.current || cardsBusy.current) return;
     okAllBusy.current = true;
     const items = entries.map(({ jobId, eventId }) => ({ jobId, eventId }));
-    leaving.current = { from: btn, to: heading };
+    const stay = leave({ from: btn, to: heading });
     ok.mutateAsync({ items }).then(
-      () => toast(copy.rejected.okAllToast(items.length), { duration: UNDO_MS, action: { label: 'Undo', onClick: () => focusAfterUndo(cardSel(items[0].jobId), undoOk.mutateAsync({ items })) } }),
-      () => undefined,
-    ).finally(() => { okAllBusy.current = false; });
+      () => toast(copy.rejected.okAllToast(items.length), { duration: UNDO_MS, action: { label: 'Undo', onClick: undoing(cardSel(items[0].jobId), () => undoOk.mutateAsync({ items }), copy.rejected.undoBackAll(items.length)) } }),
+      stay,
+    ).finally(() => {
+      okAllBusy.current = false;
+      for (const run of waiting.current.splice(0)) run();
+    });
   };
 
   return (
-    <section ref={ref} aria-labelledby="inbox-rejected" className="mt-6">
+    <section ref={ref} aria-labelledby="inbox-rejected" data-focus-group className="mt-6 first:mt-0">
       <div className="mb-1 flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <h2 id="inbox-rejected" tabIndex={-1} className="text-lg font-semibold outline-none">{copy.rejected.title}</h2>
-        <span className="text-sm text-muted-foreground">{copy.rejected.header(n, line)}</span>
+        <span className="text-sm text-muted-foreground">{copy.rejected.header(n, sameLine ? line : null)}</span>
         {n > 1 && <Button size="sm" variant="outline" aria-disabled={ok.isPending || cardsOut > 0 || undefined} className={INERT} onClick={(e) => okAll(e.currentTarget)}>{copy.rejected.okAll(n)}</Button>}
       </div>
       <p className="mb-2.5 text-xs text-muted-foreground">{n ? copy.rejected.hint : copy.rejected.empty(line)}</p>
-      {list.map(({ e, job }) => <RejectedCard key={job.id} entry={e} job={job} line={line} onOpen={onOpen} onGone={() => gone(job.id)} held={ok.isPending} begin={begin} end={end} />)}
+      {!sayTo && <p role="status" className="sr-only">{said}</p>}
+      {list.map(({ e, job }) => <RejectedCard key={job.id} entry={e} job={job} line={line} onOpen={onOpen} onGone={() => gone(job.id)} held={ok.isPending} begin={begin} end={end} undoing={undoing} />)}
       {cards.length > shown && (
         <Button variant="outline" onClick={() => { focusAt.current = shown; setShown(shown + MORE); }}>{copy.rejected.more(Math.min(MORE, cards.length - shown))}</Button>
       )}
@@ -111,24 +142,26 @@ interface RejectedCardProps {
   job: JobSummary;
   line: number;
   onOpen: (id: number) => void;
-  /** Called before OK or Not right is sent: this card will leave. */
-  onGone: () => void;
+  /** Called before OK or Not right is sent: this card will leave. Returns what to call if it stays (the request failed). */
+  onGone: () => () => void;
   /** The section's OK all is out: this card's buttons are inert. */
   held: boolean;
   /** Asks the section to send a request (false while OK all is out); `end` once it settles. */
   begin: () => boolean;
   end: () => void;
+  /** A toast's Undo, sent through the section's exclusion. */
+  undoing: (sel: string, send: () => Promise<unknown>, back: string) => () => void;
 }
 
 /** One rejected job: OK clears it from the list, Not right moves it back to To decide; each toasts with an Undo. */
-function RejectedCard({ entry: e, job: j, line, onOpen, onGone, held, begin, end }: RejectedCardProps) {
+function RejectedCard({ entry: e, job: j, line, onOpen, onGone, held, begin, end, undoing }: RejectedCardProps) {
   const ok = useOkRejected();
   const undoOk = useUndoOk();
   const back = useMoveBack(j.id);
   const undoBack = useUndoMoveBack();
   const [editing, setEditing] = useState(false);
-  // The editor's live overall, which the tile shows while it is open.
-  const [live, setLive] = useState<{ score: number | null; yours: boolean } | null>(null);
+  // The editor's draft lives here: the tile shows its live overall in the same render.
+  const ed = useCardDraft(editing ? j.id : null);
   const change = useRef<HTMLButtonElement>(null);
   const busy = useRef(false);
   const [out, setOut] = useState(false);
@@ -140,19 +173,19 @@ function RejectedCard({ entry: e, job: j, line, onOpen, onGone, held, begin, end
     if (busy.current || !begin()) return undefined;
     busy.current = true;
     setOut(true);
-    if (done) onGone();
+    const stay = done ? onGone() : undefined;
     const p = send();
     p.then(
-      () => done && toast(done.text, { duration: UNDO_MS, action: { label: 'Undo', onClick: () => focusAfterUndo(cardSel(j.id), done.undo()) } }),
-      () => undefined, // OK and Not right: the MutationCache toasts; the editor shows its own error
+      () => done && toast(done.text, { duration: UNDO_MS, action: { label: 'Undo', onClick: undoing(cardSel(j.id), done.undo, copy.rejected.undoBack(name)) } }),
+      () => stay?.(), // OK and Not right: the MutationCache toasts; the editor shows its own error
     ).finally(() => { busy.current = false; setOut(false); end(); });
     return p;
   };
   const items = [{ jobId: j.id, eventId: e.eventId }];
   const name = jobInSentence(j, true);
   const undoMove = () => undoBack.mutateAsync(j.id);
-  const closeEditor = () => { setEditing(false); change.current?.focus(); };
-  const tile = editing && live ? live : { score: j.score, yours: j.scoreYours };
+  const closeEditor = () => { setEditing(false); ed.reset(); change.current?.focus(); };
+  const tile = editing && ed.overall ? ed.overall : { score: j.score, yours: j.scoreYours };
 
   return (
     <article
@@ -173,7 +206,7 @@ function RejectedCard({ entry: e, job: j, line, onOpen, onGone, held, begin, end
         </div>
         <div className="text-[13px]">{j.title}</div>
         <MetaLine job={j} days={copy.rejected.movedOn(shortDate(e.at))} outcome={false} />
-        <div className="mt-1.5 rounded-md bg-lo-soft px-2 py-1 text-[12.5px] text-lo">{copy.rejected.reason(e.score, e.below, e.refresh)}</div>
+        <div className="mt-1.5 rounded-md bg-lo-soft px-2 py-1 text-[12.5px] text-lo">{copy.rejected.reason(e.score, e.below, e.refresh, e.below !== line)}</div>
       </div>
       <div className="flex flex-col items-end justify-between gap-2 px-3.5 py-2.5 max-[700px]:col-span-full max-[700px]:items-start max-[700px]:border-t" onClick={(c) => c.stopPropagation()}>
         <div className="flex flex-wrap justify-end gap-1.5">
@@ -189,7 +222,7 @@ function RejectedCard({ entry: e, job: j, line, onOpen, onGone, held, begin, end
         <Button variant="link" size="sm" className="h-auto p-0 text-[13px] underline" ref={change} aria-expanded={editing} onClick={() => (editing ? closeEditor() : setEditing(true))}>{copy.rejected.change}</Button>
       </div>
       {editing && (
-        <CardScores job={j} entry={e} line={line} onClose={closeEditor} inert={inert} onScore={setLive}
+        <CardScores job={j} entry={e} line={line} onClose={closeEditor} inert={inert} ed={ed}
           send={(send, moves) => act(send, moves ? { text: copy.rejected.saveToast(name), undo: undoMove } : undefined)} />
       )}
     </article>

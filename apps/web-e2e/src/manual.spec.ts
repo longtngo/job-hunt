@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { noOverflow } from './support';
 
 // A job added by hand lands focused and in view: only a real browser shows Radix's close auto-focus and the layout.
 // The API is answered here (see mark-viewed.spec.ts), so the new job can be listed only after the POST.
@@ -48,7 +49,7 @@ for (const width of [1280, 360]) {
       await expect(row).toContainText('Added by hand');
       await expect(row).toContainText('Score it');
       await expect(row).toContainText(COMPANY);
-      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      expect(await noOverflow(page)).toBe(true);
       expect(posts).toEqual(['/api/jobs/manual']); // no /api/jobs/viewed: focus alone keeps it new
       await expect(page.getByRole('dialog')).toHaveCount(0); // the detail sheet is a dialog too
     });

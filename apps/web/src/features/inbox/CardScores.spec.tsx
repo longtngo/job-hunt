@@ -1,5 +1,6 @@
+import { Profiler, useState } from 'react';
 import { QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { toast } from 'sonner';
 import { copy, effectiveScore, type JobDetail, type JobsData, type YourScores } from '@jh/shared';
@@ -8,6 +9,7 @@ import { useJobs } from '@/api/hooks';
 import { server } from '../../test/setup';
 import { detail, job, testQueryClient } from '../../test/fixtures';
 import { RejectedSection } from './Rejected';
+import { Why } from '@/features/detail/Sections';
 
 // The user's real Datadog: AI 3.0 (skills 3, level 6, location 1, pay 4, culture 7), dismissed below a line of 5.
 const AI = { score: 3, rationale: 'Weak.', strengths: [], gaps: [], dealbreakersHit: [], breakdown: { skills: 3, level: 6, location: 1, pay: 4, culture: 7 } };
@@ -214,10 +216,23 @@ describe('Change scores in a rejected card', () => {
   it('↺ drops a drafted score and focuses its value', async () => {
     await start();
     set('Location', '9');
-    fireEvent.click(within(row('Location')).getByRole('button', { name: 'Reset Location' }));
+    const reset = within(row('Location')).getByRole('button', { name: 'Reset Location' });
+    expect(reset.title).toBe("Back to the AI's Location"); // nothing of yours saved: the draft goes back to the AI's
+    reset.focus(); // as a click does: the button it removes had focus
+    fireEvent.click(reset);
     expect(row('Location').textContent).toBe('Location1.0');
     expect(document.activeElement).toBe(value('Location'));
     expect(disabled(saveBtn(copy.rejected.saveStay))).toBe(true);
+  });
+
+  it('↺ on a draft over a score you saved says it goes back to yours, and does', async () => {
+    d = { ...d, yourScores: { culture: 8 } };
+    await start();
+    set('Culture', '2');
+    const reset = within(row('Culture')).getByRole('button', { name: 'Reset Culture' });
+    expect(reset.title).toBe('Back to your saved Culture');
+    fireEvent.click(reset);
+    expect(row('Culture').textContent).toBe(`CultureAI 7.08${copy.yours.badge}`);
   });
 
   it('a score you saved earlier reads yours with no ↺ (↺ drops only a draft), and counts in the overall', async () => {
@@ -286,10 +301,61 @@ describe('Change scores in a rejected card', () => {
 
   it("the callout's first sentence is a status, announced as it changes; the caption is not in it", async () => {
     await start();
-    expect(inCard().getByRole('status').textContent).toBe(copy.rejected.stays('3.0', 5));
+    const status = inCard().getByRole('status');
+    expect(status.textContent).toBe(copy.rejected.stays('3.0', 5));
     set('Location', '9');
     set('Skills', '6');
     expect(inCard().getByRole('status').textContent).toBe(copy.rejected.clears('5.2', 5));
+    // The same element: a screen reader announces a live region's changes, not a new region put in its place.
+    expect(inCard().getByRole('status')).toBe(status);
+  });
+
+  it('the tile and the callout show the same overall in every commit, not one render apart', async () => {
+    const seen: string[] = [];
+    // After each commit (the DOM is written): the tile's number and the callout's, while the callout is drawn.
+    const check = () => {
+      const a = screen.queryByText('Datadog')?.closest('article');
+      const status = a?.querySelector('[role="status"]')?.textContent;
+      if (status) seen.push(`${a?.querySelector('[data-testid="score"]')?.textContent?.match(/^[\d.]+/)?.[0]} ${status.match(/^[\d.]+/)?.[0]}`);
+    };
+    render(<QueryClientProvider client={testQueryClient()}><Profiler id="card" onRender={check}><div role="tabpanel" data-state="active"><Live /></div></Profiler><Toaster /></QueryClientProvider>);
+    await screen.findByText('Datadog');
+    fireEvent.click(changeBtn());
+    await inCard().findByRole('list', { name: 'Fit breakdown' });
+    set('Location', '9');
+    set('Skills', '6');
+    expect(seen.at(-1)).toBe('5.2 5.2');
+    expect(seen.filter((x) => x.split(' ')[0] !== x.split(' ')[1])).toEqual([]);
+  });
+
+  it('a draft is dropped when the editor shuts: Cancel, or Change scores again, then reopening starts from the saved scores', async () => {
+    await start();
+    for (const shut of [() => fireEvent.click(inCard().getByRole('button', { name: copy.rejected.cancel })), () => fireEvent.click(changeBtn())]) {
+      set('Location', '9');
+      expect(tile()).toBe('4.6fit');
+      shut();
+      expect(tile()).toBe('3.0fit');
+      fireEvent.click(changeBtn());
+      await inCard().findByRole('list', { name: 'Fit breakdown' });
+      expect(tile()).toBe('3.0fit');
+      expect(callout()).toContain(copy.rejected.stays('3.0', 5));
+    }
+  });
+
+  it("a card row is the detail panel's row: the same markup for the same scores (yours with ↺, the AI's, none)", async () => {
+    d = { ...d, scoreDetail: { ...AI, breakdown: { ...AI.breakdown, culture: null as never } } };
+    await start();
+    set('Location', '9');
+    // The panel's Why, for the same job with Location 9 saved (the card's is a draft, so it offers ↺ too).
+    const mark = (li: Element) => {
+      const c = li.cloneNode(true) as Element;
+      for (const e of [c, ...c.querySelectorAll('*')]) e.removeAttribute('data-k');
+      return c.outerHTML;
+    };
+    const card = ['Location', 'Skills', 'Culture'].map((l) => mark(row(l)));
+    const panel = render(<QueryClientProvider client={testQueryClient()}><Why d={{ ...d, yourScores: { location: 9 } }} onLearned={() => undefined} /></QueryClientProvider>);
+    const inPanel = (label: string) => within(panel.container).getAllByRole('listitem').find((r) => r.firstElementChild?.textContent === label) as HTMLElement;
+    expect(['Location', 'Skills', 'Culture'].map((l) => mark(inPanel(l)))).toEqual(card);
   });
 
   it('no overall of yours: the card shows no Overall row', async () => {
@@ -335,11 +401,66 @@ describe('Change scores in a rejected card', () => {
     expect((await inCard().findByRole('alert')).textContent).toBe(copy.rejected.saveError);
     expect(screen.queryByText('boom')).toBeNull(); // silent: no toast
     await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByText(copy.rejected.saveLost('Datadog'))).toBeNull(); // shown inline, so not toasted too
     expect(gets).toBe(before); // no refetch for a non-409
     fail = null;
     fireEvent.click(saveBtn(copy.rejected.saveStay));
     await waitFor(() => expect(inCard().queryByRole('list', { name: 'Fit breakdown' })).toBeNull());
     expect(calls.map((c) => c.body)).toEqual([{ location: 9 }, { location: 9 }]);
+  });
+
+  describe('a save that fails once its editor is gone says so by toast', () => {
+    const holdSave = () => { let release = () => undefined as void; hold = new Promise((r) => { release = r; }); return release; };
+    it('Save my scores, then Cancel before it answers', async () => {
+      await start();
+      set('Location', '9');
+      fail = { status: 500, message: 'boom' };
+      const release = holdSave();
+      fireEvent.click(saveBtn(copy.rejected.saveStay));
+      await waitFor(() => expect(calls).toHaveLength(1));
+      fireEvent.click(inCard().getByRole('button', { name: copy.rejected.cancel }));
+      release();
+      expect(await screen.findByText(copy.rejected.saveLost('Datadog'))).toBeTruthy();
+      expect(screen.queryByText(copy.rejected.saveError)).toBeNull();
+    });
+
+    it('Save my scores, Cancel, then it succeeds: no toast, and focus is left where the user put it', async () => {
+      await start();
+      set('Location', '9');
+      const release = holdSave();
+      fireEvent.click(saveBtn(copy.rejected.saveStay));
+      await waitFor(() => expect(calls).toHaveLength(1));
+      fireEvent.click(inCard().getByRole('button', { name: copy.rejected.cancel }));
+      const elsewhere = inCard().getByRole('button', { name: copy.rejected.ok });
+      elsewhere.focus();
+      release();
+      await waitFor(() => expect(tile()).toBe('4.6fit')); // saved, and the list has the new score
+      await new Promise((r) => setTimeout(r, 50));
+      expect(document.activeElement).toBe(elsewhere);
+      expect(screen.queryByText(copy.rejected.saveLost('Datadog'))).toBeNull();
+    });
+
+    it('Save and move, then the Inbox goes (another tab) before it answers; a 409 too', async () => {
+      for (const f of [{ status: 500, message: 'boom' }, { status: 409, message: 'Your scores keep it below your line of 6.' }]) {
+        calls.length = 0; toast.dismiss();
+        let hide = () => undefined as void;
+        const Host = () => { const [on, setOn] = useState(true); hide = () => setOn(false); return on ? <div role="tabpanel" data-state="active"><Live /></div> : null; };
+        const r = render(<QueryClientProvider client={testQueryClient()}><Host /><Toaster /></QueryClientProvider>);
+        await screen.findByText('Datadog');
+        fireEvent.click(changeBtn());
+        await inCard().findByRole('list', { name: 'Fit breakdown' });
+        set('Location', '9');
+        set('Skills', '6');
+        fail = f;
+        const release = holdSave();
+        fireEvent.click(saveBtn(copy.rejected.saveMove));
+        await waitFor(() => expect(calls).toHaveLength(1));
+        act(() => hide());
+        release();
+        expect(await screen.findByText(copy.rejected.saveLost('Datadog'))).toBeTruthy();
+        r.unmount();
+      }
+    });
   });
 
   it('a retried Save hides the previous error while it is out', async () => {

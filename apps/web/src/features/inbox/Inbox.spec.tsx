@@ -43,6 +43,19 @@ describe('Inbox', () => {
     expect(within(b).queryByText('New')).toBeNull();
   });
 
+  it('"<n> researched" counts only jobs whose research ran: a link not skipped, a hand job once Score it ran it, not ratings alone', () => {
+    view([
+      job(1),
+      job(2, { byHand: true, score: null, why: null }), // nobody pressed Score it
+      job(3, { byHand: true, score: 6, ratedByYou: 2, why: null }), // your ratings, no AI score
+      job(4, { byHand: true, score: 7, why: 'Fits.' }), // Score it ran
+      job(5, { researchSkipped: { reason: 'Sales role.' }, why: 'Misfit.' }), // a link whose quick check skipped research
+      job(6, { byHand: true, score: 3, why: 'Misfit.', researchSkipped: { reason: 'Sales role.' } }), // Score it, research skipped
+    ]);
+    expect(screen.getByText('2 researched, best fit first')).toBeTruthy();
+    expect(screen.getAllByRole('article')).toHaveLength(6); // every one is still listed
+  });
+
   describe('new counts and Mark all viewed', () => {
     const viewed: unknown[] = [];
     let pending: Promise<void> | null = null;

@@ -9,13 +9,16 @@ import { statusLabel } from '@/features/shared/MetaLine';
 import { plural, shortDate } from '@/lib/format';
 import { EMPTY_DRAFT, HandForm, type HandDraft } from './HandForm';
 
-/** `draft` lives with the caller so Esc, an outside click or Open keep what was typed; Cancel and a save drop it. */
+/** The caller keeps the draft (`onDraft` hands it each change) so Esc, an outside click or Open keep what was typed; Cancel and a save drop
+ * it. `draft` is where it starts: typing renders this dialog, not the caller (the whole list behind it). */
 export interface AddJobsDialogProps { onClose: () => void; onOpen: (id: number) => void; onAdded: (id?: number) => void; draft: HandDraft; onDraft: (d: HandDraft) => void; homeCity?: string | null }
 
 type Row = { line: string; badge: string; note?: string; action?: { name: string; run: () => void } };
 
-export function AddJobsDialog({ onClose, onOpen, onAdded, draft, onDraft, homeCity }: AddJobsDialogProps) {
+export function AddJobsDialog({ onClose, onOpen, onAdded, draft: start, onDraft: keep, homeCity }: AddJobsDialogProps) {
   const saved = useRef(false);
+  const [draft, setDraft] = useState(start);
+  const onDraft = (d: HandDraft) => { setDraft(d); keep(d); };
   const [text, setText] = useState('');
   const [result, setResult] = useState<CreateJobsResult | null>(null);
   const [restored, setRestored] = useState<number[]>([]);

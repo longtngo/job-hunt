@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { toast } from 'sonner';
 import { copy, type JobsData, type JobSummary, type RejectedEntry } from '@jh/shared';
@@ -9,6 +9,8 @@ import { server } from '../../test/setup';
 import { detail, job, renderWithClient, testQueryClient } from '../../test/fixtures';
 import { Inbox } from './Inbox';
 import { RejectedSection } from './Rejected';
+import { Tabs } from '@/components/ui/tabs';
+import { TopBar } from '@/features/shell/TopBar';
 
 const noop = () => undefined;
 // Local noon, so no timezone moves the day.
@@ -57,8 +59,10 @@ const Live = ({ onOpen = noop }: { onOpen?: (id: number) => void }) => {
   return q.data ? <RejectedSection entries={q.data.rejected} jobs={q.data.jobs} line={q.data.line} onOpen={onOpen} /> : null;
 };
 const live = async (onOpen?: (id: number) => void) => {
-  render(<QueryClientProvider client={testQueryClient()}><div role="tabpanel" data-state="active"><Live onOpen={onOpen} /></div><Toaster /></QueryClientProvider>);
+  const qc = testQueryClient();
+  render(<QueryClientProvider client={qc}><div role="tabpanel" data-state="active"><Live onOpen={onOpen} /></div><Toaster /></QueryClientProvider>);
   await screen.findAllByRole('article');
+  return qc;
 };
 const card = (company: string) => screen.getByText(company).closest('article') as HTMLElement;
 const btn = (company: string, name: string) => within(card(company)).getByRole('button', { name });
@@ -81,10 +85,31 @@ describe('a rejected card', () => {
     expect(within(a).getByRole('button', { name: copy.rejected.change })).toBeTruthy();
   });
 
-  it('the reason names the line the job fell below, not the line now', () => {
-    renderWithClient(<RejectedSection entries={[entry(1, { below: 5 })]} jobs={[done(1)]} line={6} onOpen={noop} />);
-    expect(screen.getByText('Fit 3.0 is below your line of 5.')).toBeTruthy();
-    expect(screen.queryByText('Fit 3.0 is below your line of 6.')).toBeNull();
+  describe('after the line moved, the card and the header never name two lines', () => {
+    const header = () => screen.getByText(/moved to Done below your line/).textContent;
+    it('raised: the card names the line it fell below, in the past; the header names no line', () => {
+      renderWithClient(<RejectedSection entries={[entry(1, { below: 5 }), entry(2, { below: 5 })]} jobs={[done(1), done(2)]} line={6} onOpen={noop} />);
+      expect(screen.getAllByText('Fit 3.0 was below your line of 5 when it moved.')).toHaveLength(2);
+      expect(screen.queryByText(/line of 6/)).toBeNull();
+      expect(header()).toBe('2 moved to Done below your line');
+    });
+    it('lowered: the same', () => {
+      renderWithClient(<RejectedSection entries={[entry(1, { below: 5, refresh: true })]} jobs={[done(1)]} line={4} onOpen={noop} />);
+      expect(screen.getByText('Fit 3.0 was below your line of 5 when it moved, after a research refresh.')).toBeTruthy();
+      expect(screen.queryByText(/line of 4/)).toBeNull();
+      expect(header()).toBe('1 moved to Done below your line');
+    });
+    it('mixed: a card dismissed against the line now reads the present; the header names no line', () => {
+      renderWithClient(<RejectedSection entries={[entry(1, { below: 6 }), entry(2, { below: 5 })]} jobs={[done(1), done(2)]} line={6} onOpen={noop} />);
+      expect(within(card('Co1')).getByText('Fit 3.0 is below your line of 6.')).toBeTruthy();
+      expect(within(card('Co2')).getByText('Fit 3.0 was below your line of 5 when it moved.')).toBeTruthy();
+      expect(header()).toBe('2 moved to Done below your line');
+    });
+    it('every listed job dismissed against the line now: the header names it', () => {
+      renderWithClient(<RejectedSection entries={[entry(1, { below: 6 }), entry(2, { below: 6 })]} jobs={[done(1), done(2)]} line={6} onOpen={noop} />);
+      expect(header()).toBe('2 moved to Done below your line of 6');
+      expect(screen.getAllByText('Fit 3.0 is below your line of 6.')).toHaveLength(2);
+    });
   });
 
   it('a dismissal after a research refresh says so', () => {
@@ -277,6 +302,51 @@ describe('OK all', () => {
   });
 });
 
+describe('after a failed request, a later refetch moves no focus', () => {
+  // Another tab or the Board takes the job off the list later, with focus on <body>: nothing the user just did, so focus stays.
+  const later = async (qc: ReturnType<typeof testQueryClient>, ids: number[]) => {
+    fail = null;
+    drop(ids);
+    (document.activeElement as HTMLElement | null)?.blur();
+    await qc.invalidateQueries({ queryKey: ['jobs'] });
+    await waitFor(() => expect(companies()).not.toContain(`Co${ids[0]}`));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(document.activeElement).toBe(document.body);
+  };
+  it('a card\'s OK', async () => {
+    setData(3);
+    fail = 'rejected/ok';
+    const qc = await live();
+    fireEvent.click(btn('Co1', copy.rejected.ok));
+    await screen.findByText('That job is no longer in Rejected automatically.');
+    await waitFor(() => expect(btn('Co1', copy.rejected.ok).getAttribute('aria-disabled')).toBeNull());
+    await later(qc, [1]);
+  });
+  it("one card's failure leaves another card's leaving alone: focus still goes on from that card", async () => {
+    setData(3);
+    fail = 'rejected/ok';
+    let release: () => void = noop;
+    hold = new Promise((r) => { release = r; });
+    await live();
+    fireEvent.click(btn('Co1', copy.rejected.ok)); // fails
+    btn('Co2', copy.rejected.notRight).focus();
+    fireEvent.click(btn('Co2', copy.rejected.notRight)); // goes
+    await waitFor(() => expect(calls).toHaveLength(2));
+    release();
+    await waitFor(() => expect(companies()).toEqual(['Co1', 'Co3']));
+    await waitFor(() => expect(document.activeElement).toBe(btn('Co3', copy.rejected.ok)));
+  });
+  it('OK all, on three cards', async () => {
+    setData(3);
+    fail = 'rejected/ok';
+    const qc = await live();
+    fireEvent.click(screen.getByRole('button', { name: copy.rejected.okAll(3) }));
+    await screen.findByText('That job is no longer in Rejected automatically.');
+    expect(companies()).toEqual(['Co1', 'Co2', 'Co3']);
+    await later(qc, [1, 2]); // one left: OK all is gone
+  });
+});
+
 describe('OK all and a card\'s buttons are inert to each other', () => {
   it('while OK all is out, a card\'s OK and Not right send nothing and are aria-disabled', async () => {
     setData(3);
@@ -312,6 +382,151 @@ describe('OK all and a card\'s buttons are inert to each other', () => {
   });
 });
 
+describe("a toast's Undo and OK all exclude each other", () => {
+  const holdPosts = () => { let release: () => void = noop; hold = new Promise((r) => { release = r; }); return () => { hold = null; release(); }; };
+  it("a card toast's Undo pressed while OK all is out waits, then runs once OK all settles, without a second press", async () => {
+    setData(3);
+    await live();
+    fireEvent.click(btn('Co1', copy.rejected.ok));
+    const undo = await undoIn(copy.rejected.okToast('Co1'));
+    await waitFor(() => expect(companies()).toEqual(['Co2', 'Co3']));
+    const release = holdPosts();
+    fireEvent.click(screen.getByRole('button', { name: copy.rejected.okAll(2) }));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    fireEvent.click(undo);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(calls).toHaveLength(2); // not beside OK all
+    release();
+    await screen.findByText(copy.rejected.okAllToast(2));
+    await waitFor(() => expect(calls).toHaveLength(3));
+    expect(calls[2]).toEqual({ url: '/api/jobs/rejected/ok/undo', body: { items: [{ jobId: 1, eventId: 10 }] } });
+    await waitFor(() => expect(companies()).toEqual(['Co1']));
+  });
+
+  it('a queued Undo is announced while it waits and when its job is back, and the job takes focus after OK all moved it', async () => {
+    setData(3);
+    await live();
+    fireEvent.click(btn('Co1', copy.rejected.ok));
+    const undo = await undoIn(copy.rejected.okToast('Co1'));
+    await waitFor(() => expect(companies()).toEqual(['Co2', 'Co3']));
+    const release = holdPosts();
+    const all = screen.getByRole('button', { name: copy.rejected.okAll(2) });
+    all.focus();
+    fireEvent.click(all);
+    await waitFor(() => expect(calls).toHaveLength(2));
+    const said = () => within(document.querySelector('section[aria-labelledby="inbox-rejected"]') as HTMLElement).getByRole('status').textContent;
+    fireEvent.click(undo);
+    expect(said()).toBe(copy.rejected.undoWaits);
+    release();
+    await waitFor(() => expect(companies()).toEqual(['Co1']));
+    await waitFor(() => expect(said()).toBe(copy.rejected.undoBack('Co1')));
+    await waitFor(() => expect(document.activeElement).toBe(card('Co1'))); // not OK all's landing on the heading
+  });
+
+  it('a queued Undo leaves focus alone when the user moved it while it waited (decided at the press)', async () => {
+    setData(3);
+    await live();
+    fireEvent.click(btn('Co1', copy.rejected.ok));
+    const undo = await undoIn(copy.rejected.okToast('Co1'));
+    await waitFor(() => expect(companies()).toEqual(['Co2', 'Co3']));
+    const release = holdPosts();
+    fireEvent.click(screen.getByRole('button', { name: copy.rejected.okAll(2) }));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    fireEvent.click(undo);
+    const mine = document.getElementById('inbox-rejected') as HTMLElement; // stays on the page, unlike the cards OK all clears
+    fireEvent.pointerDown(mine);
+    mine.focus();
+    release();
+    await waitFor(() => expect(companies()).toEqual(['Co1']));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(document.activeElement).toBe(mine);
+  });
+
+  it("an Undo that is not queued is announced when its job is back", async () => {
+    setData(2);
+    await live();
+    fireEvent.click(btn('Co1', copy.rejected.notRight));
+    fireEvent.click(await undoIn(copy.rejected.backToast('Co1')));
+    await waitFor(() => expect(within(document.querySelector('section[aria-labelledby="inbox-rejected"]') as HTMLElement).getByRole('status').textContent).toBe(copy.rejected.undoBack('Co1')));
+  });
+
+  it('two Undos pressed while OK all is out both run once it settles', async () => {
+    setData(4);
+    await live();
+    fireEvent.click(btn('Co1', copy.rejected.ok));
+    const u1 = await undoIn(copy.rejected.okToast('Co1'));
+    await waitFor(() => expect(companies()).toEqual(['Co2', 'Co3', 'Co4']));
+    fireEvent.click(btn('Co2', copy.rejected.notRight));
+    const u2 = await undoIn(copy.rejected.backToast('Co2'));
+    await waitFor(() => expect(companies()).toEqual(['Co3', 'Co4']));
+    const release = holdPosts();
+    fireEvent.click(screen.getByRole('button', { name: copy.rejected.okAll(2) }));
+    await waitFor(() => expect(calls).toHaveLength(3));
+    fireEvent.click(u1);
+    fireEvent.click(u2);
+    release();
+    await waitFor(() => expect(calls).toHaveLength(5));
+    expect(calls.slice(3).map((c) => c.url).sort()).toEqual(['/api/jobs/2/move-back/undo', '/api/jobs/rejected/ok/undo']);
+    await waitFor(() => expect(companies()).toEqual(['Co1', 'Co2']));
+  });
+
+  it("an Undo pressed while OK all is out still runs when OK all fails", async () => {
+    setData(3);
+    await live();
+    fireEvent.click(btn('Co1', copy.rejected.ok));
+    const undo = await undoIn(copy.rejected.okToast('Co1'));
+    await waitFor(() => expect(companies()).toEqual(['Co2', 'Co3']));
+    const release = holdPosts();
+    fail = 'rejected/ok';
+    fireEvent.click(screen.getByRole('button', { name: copy.rejected.okAll(2) }));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    fireEvent.click(undo);
+    release();
+    await screen.findByText('That job is no longer in Rejected automatically.');
+    await waitFor(() => expect(calls).toHaveLength(3));
+    expect(calls[2].url).toBe('/api/jobs/rejected/ok/undo');
+    await waitFor(() => expect(companies()).toEqual(['Co1', 'Co2', 'Co3']));
+  });
+
+  it("while a toast's Undo is out, OK all sends nothing and is aria-disabled; it is free again after", async () => {
+    setData(4);
+    await live();
+    fireEvent.click(btn('Co1', copy.rejected.notRight));
+    const undo = await undoIn(copy.rejected.backToast('Co1'));
+    await waitFor(() => expect(companies()).toEqual(['Co2', 'Co3', 'Co4']));
+    const release = holdPosts();
+    fireEvent.click(undo);
+    await waitFor(() => expect(calls).toHaveLength(2));
+    const all = screen.getByRole('button', { name: copy.rejected.okAll(3) });
+    await waitFor(() => expect(all.getAttribute('aria-disabled')).toBe('true'));
+    fireEvent.click(all);
+    release();
+    await waitFor(() => expect(companies()).toEqual(['Co1', 'Co2', 'Co3', 'Co4']));
+    expect(calls.map((c) => c.url)).toEqual(['/api/jobs/1/move-back', '/api/jobs/1/move-back/undo']);
+    await waitFor(() => expect(screen.getByRole('button', { name: copy.rejected.okAll(4) }).getAttribute('aria-disabled')).toBeNull());
+  });
+
+  it("OK all's own Undo pressed while a second OK all is out (the filter changed between) runs once that one settles", async () => {
+    setData(4);
+    const qc = testQueryClient();
+    const view = (entries: RejectedEntry[]) => <QueryClientProvider client={qc}><RejectedSection entries={entries} jobs={data.jobs} line={5} onOpen={noop} /><Toaster /></QueryClientProvider>;
+    const [first, second] = [data.rejected.slice(0, 2), data.rejected.slice(2)];
+    const r = render(view(first));
+    fireEvent.click(screen.getByRole('button', { name: copy.rejected.okAll(2) }));
+    const undo = await undoIn(copy.rejected.okAllToast(2));
+    r.rerender(view(second));
+    const release = holdPosts();
+    fireEvent.click(screen.getByRole('button', { name: copy.rejected.okAll(2) }));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    fireEvent.click(undo);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(calls).toHaveLength(2);
+    release();
+    await waitFor(() => expect(calls).toHaveLength(3));
+    expect(calls[2]).toEqual({ url: '/api/jobs/rejected/ok/undo', body: { items: [{ jobId: 1, eventId: 10 }, { jobId: 2, eventId: 20 }] } });
+  });
+});
+
 describe('under a filter, the last matching rejected job leaving hides the section', () => {
   // As app.tsx: the filter narrows the jobs, and rejected to the jobs shown; the filter input is on the page.
   const Filtered = ({ filter }: { filter: string }) => {
@@ -322,7 +537,7 @@ describe('under a filter, the last matching rejected job leaving hides the secti
   };
   const filtered = async (jobs: JobSummary[]) => {
     data = { jobs, rejected: [entry(1)], noProfile: false, line: 5 };
-    render(<QueryClientProvider client={testQueryClient()}><input aria-label="Filter" /><div role="tabpanel" data-state="active"><Filtered filter="co1" /></div><Toaster /></QueryClientProvider>);
+    render(<QueryClientProvider client={testQueryClient()}><Tabs value="inbox"><TopBar inboxCount={0} inboxNew={0} filter="co1" onFilter={noop} onProfile={noop} /></Tabs><div role="tabpanel" data-state="active"><Filtered filter="co1" /></div><Toaster /></QueryClientProvider>);
     await screen.findByRole('heading', { name: copy.rejected.title });
   };
   const leave = async (name: string) => {
@@ -354,7 +569,22 @@ describe('under a filter, the last matching rejected job leaving hides the secti
     await filtered([done(1), job(2)]);
     await leave(copy.rejected.ok);
     await screen.findByText(/No jobs match/);
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'Filter' })));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('searchbox', { name: 'Filter' })));
+  });
+
+  it("an Undo under the filter is announced even though the section went with its last card", async () => {
+    for (const [others, name] of [[[job(10)], 'To decide left'], [[job(2)], 'nothing else matches']] as const) {
+      toast.dismiss();
+      await filtered([done(1), ...others]);
+      // The same element throughout: a live region put back already filled is often not read out.
+      const line = document.querySelector('[role="tabpanel"] > p[role="status"]');
+      expect(line, name).toBeTruthy();
+      await leave(copy.rejected.ok);
+      fireEvent.click(await undoIn(copy.rejected.okToast('Co1')));
+      await waitFor(() => expect(screen.getByText(copy.rejected.undoBack('Co1')), name).toBe(line));
+      expect(line?.isConnected, name).toBe(true);
+      cleanup();
+    }
   });
 
   it('a page that opens under a filter with no rejected match takes no focus', () => {
@@ -368,7 +598,7 @@ describe('under a filter, the last matching rejected job leaving hides the secti
     await filtered([done(1), job(10)]);
     fireEvent.click(btn('Co1', copy.rejected.ok));
     await waitFor(() => expect(calls).toHaveLength(1));
-    const f = screen.getByRole('textbox', { name: 'Filter' });
+    const f = screen.getByRole('searchbox', { name: 'Filter' });
     f.focus();
     release();
     await waitFor(() => expect(screen.queryByRole('heading', { name: copy.rejected.title })).toBeNull());

@@ -1,8 +1,27 @@
 import { render, screen } from '@testing-library/react';
+import { copy } from '@jh/shared';
 import { job } from '../../test/fixtures';
 import { MetaLine } from './MetaLine';
 
 describe('MetaLine', () => {
+  // The API sends "Not listed" for a read post with no location or salary (jobs.service); an unread job sends null.
+  it.each([
+    ['as the API sends a hand job with neither', { location: copy.notListed, salary: copy.notListed, salaryShort: copy.notListed }],
+    ['as null', { location: null, salary: null, salaryShort: null }],
+  ] as const)('a missing location and salary each say which is missing, %s', (_, o) => {
+    render(<MetaLine job={job(1, o)} />);
+    expect(screen.getByText(copy.locationNotListed)).toBeTruthy();
+    expect(screen.getByText(copy.salaryNotListed)).toBeTruthy();
+    expect(screen.queryByText(copy.notListed)).toBeNull();
+  });
+
+  it('a known location and salary show as they are', () => {
+    render(<MetaLine job={job(1, { location: 'Berlin', salaryShort: '$100k' })} />);
+    expect(screen.getByText('Berlin')).toBeTruthy();
+    expect(screen.getByText('$100k')).toBeTruthy();
+    expect(screen.queryByText(/not listed/i)).toBeNull();
+  });
+
   const TZ = process.env['TZ'];
   afterEach(() => {
     vi.useRealTimers();

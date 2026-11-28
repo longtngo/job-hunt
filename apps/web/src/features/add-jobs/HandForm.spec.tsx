@@ -3,7 +3,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw';
 import { toast } from 'sonner';
 import type { CreateManualResult, ManualJobInput } from '@jh/shared';
-import { useCreateManual } from '../../api/hooks';
+import { useCreateManual, useJobs } from '../../api/hooks';
 import { server } from '../../test/setup';
 import { job, renderWithClient } from '../../test/fixtures';
 import { EMPTY_DRAFT, HandForm, type HandDraft } from './HandForm';
@@ -137,6 +137,26 @@ describe('HandForm', () => {
   });
 
   describe('duplicate', () => {
+    it('shows from the POST answer, without waiting for the list behind the dialog to refetch', async () => {
+      let gets = 0;
+      server.use(
+        http.post('*/api/jobs/manual', () => HttpResponse.json({ duplicate: DATADOG, sameLink: false })),
+        http.get('*/api/jobs', () => (++gets === 1 ? HttpResponse.json({ jobs: [], noProfile: false, rejected: [], line: 5 }) : new Promise<Response>(() => undefined))), // a refetch never answers
+      );
+      function Host() {
+        const [draft, setDraft] = useState<HandDraft>(EMPTY_DRAFT);
+        useJobs(); // the Inbox's list query, active behind the dialog
+        return <HandForm create={useCreateManual()} draft={draft} onDraft={setDraft} onOpen={vi.fn()} onAdded={vi.fn()} onCancel={vi.fn()} />;
+      }
+      renderWithClient(<Host />);
+      await waitFor(() => expect(gets).toBe(1));
+      fill('Company', 'Datadog'); fill('Job title', 'Senior Software Engineer');
+      save();
+      await screen.findByRole('alert');
+      expect(sentence()).toMatch(/^Already on your board: Datadog/);
+      expect(gets).toBe(1); // nothing was created, so nothing refetched
+    });
+
     it('names the job, its column, outcome and date; Save job stays disabled until a field changes', async () => {
       setup(() => ({ duplicate: DATADOG, sameLink: false }));
       fill('Company', 'Datadog'); fill('Job title', 'Senior Software Engineer');
@@ -227,11 +247,13 @@ describe('HandForm', () => {
 
     it('a 400 shows the inline error and no toast', async () => {
       const toasted = vi.spyOn(toast, 'error');
-      setup(() => HttpResponse.json({ message: 'title: Too big.' }, { status: 400 }));
-      fillLinear();
-      save();
-      await screen.findByRole('alert');
-      expect(toasted).not.toHaveBeenCalled();
+      try {
+        setup(() => HttpResponse.json({ message: 'title: Too big.' }, { status: 400 }));
+        fillLinear();
+        save();
+        await screen.findByRole('alert');
+        expect(toasted).not.toHaveBeenCalled();
+      } finally { toasted.mockRestore(); }
     });
 
     it('a 400 shows the server message, its full stop dropped', async () => {

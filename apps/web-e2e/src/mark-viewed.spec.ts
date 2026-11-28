@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { frames } from './support';
 
 // Mark all viewed keeps keyboard focus: a browser drops focus to <body> when the focused button turns `disabled`, which jsdom does not model.
 // The API is answered here (see focus.spec.ts), so the POST can fail or be held open.
@@ -9,14 +10,17 @@ const job = (id: number, o: object = {}) => ({
   followUpOn: null, followUpReason: null, ...o,
 });
 
-type Post = { status: number; hold?: Promise<void> };
+type Post = { status: number; hold?: Promise<void>; /** holds every GET of the list after the POST */ refetch?: Promise<void> };
 async function serve(page: Page, post: Post) {
   let viewed = false;
   const posts: unknown[] = [];
   await page.route((u) => u.pathname.startsWith('/api/'), async (route) => {
     const req = route.request();
     const path = new URL(req.url()).pathname;
-    if (path === '/api/jobs' && req.method() === 'GET') return route.fulfill({ json: { jobs: [1, 2, 3].map((i) => job(i, { isNew: !viewed })), noProfile: false, rejected: [], line: 5 } });
+    if (path === '/api/jobs' && req.method() === 'GET') {
+      if (viewed) await post.refetch;
+      return route.fulfill({ json: { jobs: [1, 2, 3].map((i) => job(i, { isNew: !viewed })), noProfile: false, rejected: [], line: 5 } });
+    }
     if (path === '/api/jobs/viewed') {
       posts.push(req.postDataJSON());
       await post.hold;
@@ -28,8 +32,6 @@ async function serve(page: Page, post: Post) {
   return posts;
 }
 const button = (page: Page) => page.getByRole('button', { name: 'Mark all viewed' });
-// Two frames: Chromium drops focus from a disabled button at its next rendering update, not when the attribute is set.
-const frames = (page: Page) => page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
 
 test.describe('Mark all viewed keeps focus', () => {
   test.beforeEach(({ page }) => page.setViewportSize({ width: 1280, height: 800 }));
@@ -62,6 +64,32 @@ test.describe('Mark all viewed keeps focus', () => {
     release();
     await expect(button(page)).toHaveCount(0);
     expect(posts).toHaveLength(1);
+  });
+
+  test('between the POST landing and the list refetch, the button stays inert and a second Enter posts nothing', async ({ page }) => {
+    let release!: () => void;
+    const posts = await serve(page, { status: 201, refetch: new Promise<void>((r) => { release = r; }) });
+    await page.goto('/');
+    await button(page).focus();
+    const answered = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/jobs/viewed');
+    const refetching = page.waitForRequest((r) => new URL(r.url()).pathname === '/api/jobs' && r.method() === 'GET');
+    await page.keyboard.press('Enter');
+    await answered;
+    await refetching; // the POST has landed and the list is refetching (held)
+    await frames(page);
+    await expect(button(page)).toHaveAttribute('aria-disabled', 'true');
+    await page.keyboard.press('Enter');
+    await frames(page);
+    release();
+    await expect(button(page)).toHaveCount(0);
+    expect(posts).toHaveLength(1);
+  });
+
+  test('at 360px the button is a 40 px touch target', async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    await serve(page, { status: 201 });
+    await page.goto('/');
+    expect((await button(page).boundingBox())!.height).toBeGreaterThanOrEqual(40);
   });
 
   test('once the marks land the button goes and focus is on the To decide heading', async ({ page }) => {

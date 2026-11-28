@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { contrast, frames, noOverflow } from './support';
 
 // Rejected automatically in a real browser: the rail (column at 1280, chips at 360), its jump-and-focus, focus after OK, and the card editor
 // at 360. The API is answered here (as in your-scores.spec.ts): the fake pipeline cannot make a rejection or a breakdown to rate.
@@ -13,37 +14,61 @@ const rejectedJob = (id: number) => job(id, { status: 'done', outcome: 'Abandone
 const ids = [101, 102, 103];
 const parse = { companyName: 'Co101', positionTitle: 'Engineer', location: 'Berlin', workMode: 'Remote', salary: null, technologies: ['Go'], description: 'Build things.', benefits: [], companyClaims: [], postedBy: [] };
 
-async function serve(page: Page) {
-  let rejected = ids.map((jobId) => ({ jobId, eventId: jobId * 10, score: 3, below: 5, refresh: false, at: '2026-11-02T10:00:00.000Z' }));
+async function serve(page: Page, listed = ids, opts: { failOk?: boolean; extra?: ReturnType<typeof job>[]; undoMs?: number } = {}) {
+  let rejected = listed.map((jobId) => ({ jobId, eventId: jobId * 10, score: 3, below: 5, refresh: false, at: '2026-11-02T10:00:00.000Z' }));
+  const cleared: typeof rejected = [];
   const oks: unknown[] = [];
+  const moved = new Map<number, string>(); // a status set from the detail panel
+  const withStatus = (j: ReturnType<typeof job>) => (moved.has(j.id) ? { ...j, status: moved.get(j.id), outcome: null } : j);
   await page.route((u) => u.pathname.startsWith('/api/'), async (route) => {
     const req = route.request();
     const path = new URL(req.url()).pathname;
     if (path === '/api/jobs' && req.method() === 'GET') {
       // Enough To decide jobs that the page scrolls well past the Rejected heading.
-      const jobs = Array.from({ length: 24 }, (_, i) => job(i + 1, { score: 9 - i / 10 })).concat(ids.map(rejectedJob));
+      const jobs = Array.from({ length: 24 }, (_, i) => job(i + 1, { score: 9 - i / 10 })).concat(listed.map(rejectedJob), opts.extra ?? []).map(withStatus);
       return route.fulfill({ json: { jobs, noProfile: false, rejected, line: 5 } });
+    }
+    const status = path.match(/^\/api\/jobs\/(\d+)\/status$/);
+    if (status && req.method() === 'PATCH') {
+      const id = Number(status[1]);
+      moved.set(id, (req.postDataJSON() as { status: string }).status);
+      rejected = rejected.filter((r) => r.jobId !== id);
+      return route.fulfill({ json: {} });
     }
     if (path === '/api/jobs/rejected/ok') {
       const body = req.postDataJSON() as { items: { jobId: number }[] };
       oks.push(body);
+      if (opts.failOk) return route.fulfill({ status: 409, json: { message: 'That job is no longer in Rejected automatically.' } });
+      cleared.push(...rejected.filter((r) => body.items.some((i) => i.jobId === r.jobId)));
       rejected = rejected.filter((r) => !body.items.some((i) => i.jobId === r.jobId));
       return route.fulfill({ json: {} });
     }
-    if (path === '/api/jobs/101') {
+    if (path === '/api/jobs/rejected/ok/undo') {
+      if (opts.undoMs) await new Promise((r) => setTimeout(r, opts.undoMs));
+      const body = req.postDataJSON() as { items: { jobId: number }[] };
+      rejected = [...rejected, ...cleared.filter((r) => body.items.some((i) => i.jobId === r.jobId))].sort((a, b) => a.jobId - b.jobId);
+      return route.fulfill({ json: {} });
+    }
+    const one = path.match(/^\/api\/jobs\/(\d+)$/);
+    if (one && listed.includes(Number(one[1]))) {
       return route.fulfill({ json: {
-        ...rejectedJob(101), notes: '', timeline: [], noProfile: false, rounds: [], profileVersion: 1, scoredAt: '2026-11-01T10:00:00.000Z', pasted: false, parse, companyResearch: null,
+        ...withStatus(rejectedJob(Number(one[1]))), notes: '', timeline: [], noProfile: false, rounds: [], profileVersion: 1, scoredAt: '2026-11-01T10:00:00.000Z', pasted: false, parse, companyResearch: null,
         scoreDetail: { score: 3, rationale: 'Weak.', strengths: [], gaps: [], dealbreakersHit: [], breakdown: AI }, yourScores: {},
       } });
     }
     return route.fulfill({ json: [] });
   });
-  return oks;
+  // `drop`: the job leaves the list from elsewhere (another tab, the Board), seen on the page's next refetch.
+  return { oks, drop: (id: number) => { rejected = rejected.filter((r) => r.jobId !== id); opts.failOk = false; } };
 }
+// The list refetches when the page is shown again (refetchOnWindowFocus).
+const refocusWindow = (page: Page) => page.evaluate(() => {
+  for (const v of ['hidden', 'visible']) {
+    Object.defineProperty(document, 'visibilityState', { value: v, configurable: true });
+    window.dispatchEvent(new Event('visibilitychange'));
+  }
+});
 
-const noOverflow = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
-// Two frames: Chromium moves focus off a removed or disabled element at its next rendering update.
-const frames = (page: Page) => page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
 const card = (page: Page, id: number) => page.locator(`article[data-job-id="${id}"]`);
 
 for (const width of [1280, 360]) {
@@ -51,7 +76,7 @@ for (const width of [1280, 360]) {
     test.beforeEach(({ page }) => page.setViewportSize({ width, height: 800 }));
 
     test('the rail is a column or chips, and Rejected automatically jumps to its heading and focuses it', async ({ page }) => {
-      await serve(page);
+      await serve(page, Array.from({ length: 12 }, (_, i) => 101 + i)); // ten cards below the heading: enough to scroll it to the top
       await page.goto('/');
       const items = page.getByRole('navigation', { name: 'Inbox sections' }).getByRole('button');
       await expect(items).toHaveCount(3);
@@ -65,13 +90,30 @@ for (const width of [1280, 360]) {
       await page.getByRole('button', { name: /^Rejected automatically/ }).click();
       await expect(heading).toBeFocused();
       await frames(page);
-      const y = (await heading.boundingBox())!.y;
-      expect(y).toBeGreaterThanOrEqual(0);
-      expect(y).toBeLessThan(600); // scrolled into view (a short page cannot put it at the very top)
+      // At the top of the scrolling tab panel (below the top bar).
+      const top = await page.locator('[role="tabpanel"][data-state="active"]').evaluate((p) => p.getBoundingClientRect().top);
+      expect(Math.abs((await heading.boundingBox())!.y - top)).toBeLessThan(1);
+    });
+
+    test('under a filter that only a rejected job matches, its section starts at the top of the column, with no gap above', async ({ page }) => {
+      await serve(page);
+      await page.goto('/');
+      // From the rail: its top beside the column (1280), its bottom above it (360).
+      const fromRail = (sel: string) => page.locator(sel).evaluate((el, wide) => {
+        const rail = document.querySelector('nav[aria-label="Inbox sections"]')!.getBoundingClientRect();
+        return el.getBoundingClientRect().top - (wide ? rail.top : rail.bottom);
+      }, width >= 1024);
+      const first = await fromRail('#inbox-todecide >> xpath=..'); // To decide's header row, the column's first block with no filter
+      // Below To decide the section keeps its 24 px gap.
+      expect(await page.locator('section[aria-labelledby="inbox-rejected"]').evaluate((el) => el.getBoundingClientRect().top - el.previousElementSibling!.getBoundingClientRect().bottom)).toBe(24);
+      await page.getByLabel('Filter').fill('Co101');
+      await expect(page.locator('section[aria-labelledby="inbox-rejected"] article')).toHaveCount(1);
+      await expect(page.locator('#inbox-todecide')).toHaveCount(0);
+      expect(await fromRail('section[aria-labelledby="inbox-rejected"]')).toBe(first);
     });
 
     test('OK removes the card and focus lands on the next card\'s OK', async ({ page }) => {
-      const oks = await serve(page);
+      const { oks } = await serve(page);
       await page.goto('/');
       const ok = (id: number) => card(page, id).getByRole('button', { name: 'OK', exact: true });
       await ok(101).focus();
@@ -83,6 +125,155 @@ for (const width of [1280, 360]) {
     });
   });
 }
+
+// Slowed 8x as well: sonner hands focus back from an effect that runs late on a busy machine, after the card has it (seen in the full run).
+for (const rate of [1, 8]) {
+  test(`OK all's Undo brings the cards back and focuses the first${rate > 1 ? ` (CPU ${rate}x slower)` : ''}`, async ({ page }) => {
+    await serve(page);
+    await page.goto('/');
+    if (rate > 1) await (await page.context().newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate });
+    const all = page.getByRole('button', { name: 'OK all 3' });
+    await all.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('section[aria-labelledby="inbox-rejected"] article')).toHaveCount(0);
+    await frames(page);
+    await expect(page.locator('#inbox-rejected')).toBeFocused();
+    await page.getByRole('button', { name: 'Undo' }).click();
+    await expect(card(page, 103)).toHaveCount(1);
+    await expect(page.locator('[data-sonner-toast]')).toHaveCount(0); // the toast is gone, and with it sonner's hand-back
+    await frames(page);
+    await frames(page);
+    await expect(card(page, 101)).toBeFocused();
+    if (rate > 1) return;
+    // Where the user goes next is theirs, within the same 2 s: only sonner's hand-back from the card is undone.
+    await page.keyboard.press('Tab');
+    await frames(page);
+    await expect(card(page, 101).getByRole('button', { name: 'OK', exact: true })).toBeFocused();
+    await page.getByRole('navigation', { name: 'Inbox sections' }).getByRole('button', { name: /^Rejected automatically/ }).click();
+    await frames(page);
+    await expect(page.locator('#inbox-rejected')).toBeFocused();
+  });
+}
+
+test('a failed OK all keeps every card, frees their buttons and leaves focus on OK all', async ({ page }) => {
+  const { oks } = await serve(page, ids, { failOk: true });
+  await page.goto('/');
+  const all = page.getByRole('button', { name: 'OK all 3' });
+  await all.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByText('That job is no longer in Rejected automatically.')).toBeVisible();
+  await expect(all).not.toHaveAttribute('aria-disabled', 'true');
+  await frames(page);
+  await expect(all).toBeFocused();
+  for (const id of ids) await expect(card(page, id).getByRole('button', { name: 'OK', exact: true })).not.toHaveAttribute('aria-disabled', 'true');
+  expect(oks).toHaveLength(1);
+});
+
+for (const what of ['a card\'s OK', 'OK all'] as const) {
+  test(`after ${what} failed, a later refetch that takes a card away moves no focus`, async ({ page }) => {
+    const server = await serve(page, ids, { failOk: true });
+    await page.goto('/');
+    const control = what === 'OK all' ? page.getByRole('button', { name: 'OK all 3' }) : card(page, 101).getByRole('button', { name: 'OK', exact: true });
+    await control.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByText('That job is no longer in Rejected automatically.')).toBeVisible();
+    await expect(control).not.toHaveAttribute('aria-disabled', 'true');
+    server.drop(101);
+    if (what === 'OK all') server.drop(102); // one left: OK all goes too
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    const refetched = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/jobs');
+    await refocusWindow(page);
+    await refetched;
+    await expect(card(page, 101)).toHaveCount(0);
+    await frames(page);
+    expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
+  });
+}
+
+// The user's own moves after an Undo are never undone: here focus was in Filter before the toast, so sonner hands it back there, the card
+// then takes it, and the user clicks Filter again within the 2 s the late hand-back guard watches.
+for (const rate of [1, 8]) {
+  test(`after an Undo focuses the card, a click back into Filter stays there${rate > 1 ? ` (CPU ${rate}x slower)` : ''}`, async ({ page }) => {
+    await serve(page);
+    await page.goto('/');
+    if (rate > 1) await (await page.context().newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate });
+    await card(page, 101).getByRole('button', { name: 'OK', exact: true }).click();
+    await expect(card(page, 101)).toHaveCount(0);
+    const filter = page.getByLabel('Filter');
+    await filter.click();
+    await filter.fill('Co10');
+    await page.getByRole('button', { name: 'Undo' }).click();
+    await expect(card(page, 101)).toBeFocused();
+    await filter.click();
+    await frames(page);
+    await page.waitForTimeout(100);
+    await expect(filter).toBeFocused();
+    await page.keyboard.type('1');
+    await expect(filter).toHaveValue('Co101');
+  });
+}
+
+// Typing in Filter, where sonner handed focus back while the Undo was still on its way, is the user's: the card does not take focus mid-word.
+test('typing in Filter while an Undo is on its way keeps focus and every letter in Filter', async ({ page }) => {
+  await serve(page, ids, { undoMs: 1500 });
+  await page.goto('/');
+  await card(page, 101).getByRole('button', { name: 'OK', exact: true }).click();
+  await expect(card(page, 101)).toHaveCount(0);
+  const filter = page.getByLabel('Filter');
+  await filter.click();
+  const undone = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/jobs/rejected/ok/undo');
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await expect(filter).toBeFocused(); // sonner's hand-back, before the undo lands
+  await page.keyboard.type('Co1'); // still matches Co101, so the card is there to take focus
+  await undone;
+  await expect(card(page, 101)).toBeVisible();
+  await frames(page);
+  await page.waitForTimeout(300);
+  await expect(filter).toBeFocused();
+  await page.keyboard.type('01');
+  await expect(filter).toHaveValue('Co101');
+});
+
+// The panel's status menu moves the job out of the list; once the panel closes, focus goes on down the list, not to the page's top.
+for (const [listed, from, to] of [[ids, 102, 103], [ids, 103, 102], [[101], 101, null]] as const) {
+  test(`a rejected job moved from its detail panel: closing the panel focuses ${to ? `card ${to} (from ${from})` : 'the section heading'}`, async ({ page }) => {
+    await serve(page, [...listed]);
+    await page.goto('/');
+    await card(page, from).focus();
+    await page.keyboard.press('Enter');
+    const status = page.getByRole('combobox', { name: 'Status' });
+    await expect(status).toBeVisible();
+    await status.click();
+    const patched = page.waitForRequest((r) => r.method() === 'PATCH' && r.url().endsWith(`/api/jobs/${from}/status`));
+    await page.getByRole('option', { name: 'Applied' }).click();
+    await patched;
+    await expect(page.locator(`section[aria-labelledby="inbox-rejected"] article[data-job-id="${from}"]`)).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await frames(page);
+    await expect(to ? card(page, to) : page.locator('#inbox-rejected')).toBeFocused();
+  });
+}
+
+test('at 360px every button on the Inbox page is a 40 px touch target', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await serve(page, Array.from({ length: 12 }, (_, i) => 101 + i)); // 12: Show 2 more
+  await page.goto('/');
+  await expect(page.getByRole('button', { name: 'Show 2 more' })).toBeVisible();
+  const short = await page.locator('[role="tabpanel"][data-state="active"] button').evaluateAll((bs) =>
+    bs.filter((b) => b.getBoundingClientRect().width > 0).map((b) => [b.textContent?.trim(), Math.round(b.getBoundingClientRect().height)] as const).filter(([, h]) => h < 40));
+  expect(short).toEqual([]);
+});
+
+test('at 360px the banners\' buttons are 40 px touch targets', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.route((u) => u.pathname.startsWith('/api/'), (route) => (new URL(route.request().url()).pathname === '/api/jobs'
+    ? route.fulfill({ json: { jobs: [job(1)], noProfile: true, aiPaused: { kind: 'ai_auth', message: 'x' }, rejected: [], line: 5 } })
+    : route.fulfill({ json: {} })));
+  await page.goto('/');
+  await page.getByLabel('Filter').fill('nothing matches this');
+  for (const name of ['Resume', 'Set up profile', 'Clear filter']) expect((await page.getByRole('button', { name }).boundingBox())!.height, name).toBeGreaterThanOrEqual(40);
+});
 
 test('at 360px the card editor fits, and location 9 with skills 6 offers Save and move to To decide', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 800 });
@@ -106,3 +297,33 @@ test('at 360px the card editor fits, and location 9 with skills 6 offers Save an
   const box = (await save.boundingBox())!;
   expect(box.x + box.width).toBeLessThanOrEqual(360);
 });
+
+for (const colorScheme of ['light', 'dark'] as const) {
+  test(`${colorScheme}: every score tile's small label reaches 4.5:1 (fit, yours, no score), in each band`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme });
+    const extra = [job(60, { score: 5, scoreYours: true }), job(61, { score: null, byHand: true, why: null })];
+    await serve(page, ids, { extra });
+    await page.goto('/');
+    await expect(card(page, 61)).toContainText('no score');
+    // Each band (hi 9.0, mid 6.0, lo 3.0), yours (5.0) and an unscored hand job.
+    const bands = await page.locator('[data-testid="score"]').evaluateAll((ts) => [...new Set(ts.map((t) => t.className.match(/bg-(hi|mid|lo)-soft|bg-muted/)?.[0]))]);
+    expect(bands.sort()).toEqual(['bg-hi-soft', 'bg-lo-soft', 'bg-mid-soft', 'bg-muted']);
+    expect(await contrast(page.locator('[data-testid="score"] small'))).toBeGreaterThanOrEqual(4.5);
+  });
+
+  test(`${colorScheme}: the reason line and the "clears your line" callout reach 4.5:1`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme });
+    await serve(page);
+    await page.goto('/');
+    expect(await contrast(page.locator('article[data-job-id="101"] .text-lo').first())).toBeGreaterThanOrEqual(4.5);
+    await card(page, 101).getByRole('button', { name: 'Change scores' }).click();
+    await page.getByRole('button', { name: 'Location: AI 1.0. Set your own Location score', exact: true }).click();
+    await page.getByRole('textbox', { name: 'Your Location score' }).fill('10');
+    await page.keyboard.press('Enter');
+    await page.getByRole('button', { name: 'Skills: AI 3.0. Set your own Skills score', exact: true }).click();
+    await page.getByRole('textbox', { name: 'Your Skills score' }).fill('10');
+    await page.keyboard.press('Enter');
+    await expect(card(page, 101).getByTestId('callout')).toContainText('clears your line of 5');
+    expect(await contrast(card(page, 101).getByTestId('callout'))).toBeGreaterThanOrEqual(4.5);
+  });
+}

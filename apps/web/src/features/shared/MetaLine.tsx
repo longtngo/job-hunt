@@ -27,6 +27,9 @@ function FollowUpBadge({ on }: { on: string }) {
   return <Badge className={on === today ? 'bg-mid-soft text-mid' : on < today ? 'bg-lo-soft text-lo' : 'text-foreground'}>Follow up {dayLabel(on, false)}</Badge>;
 }
 
+// The API sends copy.notListed for a read post that gives none; an unread job has null.
+const missing = (v: string | null) => v == null || v === copy.notListed;
+
 // A location that only repeats the work mode ("Remote" twice) shows once, as the badge.
 const sameText = (a: string | null, b: string | null) => !!a && !!b && a.trim().toLowerCase() === b.trim().toLowerCase();
 
@@ -36,8 +39,8 @@ export function MetaLine({ job: j, followUp = true, days, outcome = true }: { jo
   return (
     <div className="mt-1 flex flex-wrap gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
       {j.workMode && <Badge className="bg-accent text-primary">{j.workMode}</Badge>}
-      {!sameText(j.location, j.workMode) && <span>{j.location ?? copy.notListed}</span>}
-      <span>{j.salaryShort ?? copy.notListed}</span>
+      {!sameText(j.location, j.workMode) && <span>{missing(j.location) ? copy.locationNotListed : j.location}</span>}
+      <span>{missing(j.salaryShort) ? copy.salaryNotListed : j.salaryShort}</span>
       <span>{days ?? (j.movedBack ? copy.rejected.movedBack(daysSince(j.statusChangedAt) > 0 ? shortDate(j.statusChangedAt) : 'today') : `${since(Math.max(0, daysSince(j.statusChangedAt)))} in ${columnLabel(j.status)}`)}</span>
       {followUp && j.followUpOn && <FollowUpBadge on={j.followUpOn} />}
       {j.nextRound && <Badge className="text-foreground">{nextText(j.nextRound)}</Badge>}

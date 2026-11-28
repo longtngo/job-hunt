@@ -4,7 +4,8 @@ import { useResumeAi } from '@/api/hooks';
 
 const TONE = { bad: 'bg-lo-soft', warn: 'bg-mid-soft', neutral: 'bg-muted' };
 const Banner = ({ tone = 'warn', children }: { tone?: keyof typeof TONE; children: React.ReactNode }) => (
-  <div role="status" className={`mx-4 mt-3 flex flex-wrap items-center gap-2.5 rounded-lg px-3.5 py-2.5 text-sm ${TONE[tone]}`}>{children}</div>
+  // On phones its button is a 40 px touch target.
+  <div role="status" className={`mx-4 mt-3 flex flex-wrap items-center gap-2.5 rounded-lg px-3.5 py-2.5 text-sm max-sm:[&_button]:min-h-10 ${TONE[tone]}`}>{children}</div>
 );
 
 export function AiPausedBanner({ paused }: { paused: { kind: ErrorKind; message: string } }) {

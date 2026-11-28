@@ -80,9 +80,10 @@ describe('JobCard', () => {
     expect(screen.queryByText(/boards\.example\.com/)).toBeNull();
   });
 
-  it('renders Not listed for missing location and salary', () => {
+  it('says which of location and salary is missing', () => {
     view(job(1, { location: null, salary: null, salaryShort: null }));
-    expect(screen.getAllByText('Not listed')).toHaveLength(2);
+    expect(screen.getByText('Location not listed')).toBeTruthy();
+    expect(screen.getByText('Salary not listed')).toBeTruthy();
   });
 
   it('shows days in status, next round, outcome, stale and dealbreaker badges', () => {
@@ -188,7 +189,7 @@ describe('JobCard', () => {
   it('ingesting card shows progress and no meta', () => {
     view(job(1, { status: 'initialized', score: null, progress: { step: 3, label: 'Researching company' } }));
     expect(screen.getByText('Step 3 of 4: Researching company')).toBeTruthy();
-    expect(screen.queryByText('Not listed')).toBeNull();
+    expect(screen.queryByText(/not listed/i)).toBeNull();
   });
 });
 

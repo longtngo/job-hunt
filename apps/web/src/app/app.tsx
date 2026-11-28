@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { isSystemStatus, type JobSummary } from '@jh/shared';
 import { Tabs, TabsContent } from '@/components/ui/tabs';
 import { Toaster } from '@/components/ui/sonner';
@@ -22,7 +22,8 @@ export function App() {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [filter, setFilter] = useState('');
   const [adding, setAdding] = useState(false);
-  const [draft, setDraft] = useState(EMPTY_DRAFT);
+  // A ref: typing in the hand form must not render the App and its list (AddJobsDialog holds the draft it shows).
+  const draft = useRef(EMPTY_DRAFT);
   const [savedId, setSavedId] = useState<number | null>(null);
   const { data, isError, refetch } = useJobs();
   const homeCity = useProfile().data?.homeCity ?? null;
@@ -96,8 +97,8 @@ export function App() {
       <TopBar inboxCount={inboxCount} inboxNew={inboxNew} filter={filter} onFilter={setFilter} onProfile={toProfile} profileOpen={tab === 'profile'} onAdd={() => setAdding(true)} />
       {body}
       {adding && (
-        <AddJobsDialog draft={draft} onDraft={setDraft} homeCity={homeCity} onClose={() => setAdding(false)} onOpen={(id) => { setSelectedId(id); setAdding(false); }}
-          onAdded={(id) => { setAdding(false); setTab('inbox'); if (id != null) { setDraft(EMPTY_DRAFT); setSavedId(id); } }} />
+        <AddJobsDialog draft={draft.current} onDraft={(d) => { draft.current = d; }} homeCity={homeCity} onClose={() => setAdding(false)} onOpen={(id) => { setSelectedId(id); setAdding(false); }}
+          onAdded={(id) => { setAdding(false); setTab('inbox'); if (id != null) { draft.current = EMPTY_DRAFT; setSavedId(id); } }} />
       )}
       <DetailSheet id={selectedId} onClose={() => setSelectedId(null)} onOpen={setSelectedId} onLearned={() => { setSelectedId(null); setTab('profile'); setSettingsTab('profile'); setToLearning(true); }} />
       <Toaster />

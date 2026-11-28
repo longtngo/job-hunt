@@ -1,0 +1,49 @@
+import type { Locator, Page } from '@playwright/test';
+
+/** Two frames: Chromium moves focus off a removed or disabled element at its next rendering update, not when the DOM changes. */
+export const frames = (page: Page) => page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+
+/** Nothing reaches past the active tab panel's right edge. Every element, not the document alone: the panel scrolls on its own
+ * (overflow-auto) and a card clips (overflow-hidden), so what overflows inside them never widens the document. */
+export const noOverflow = (page: Page) => page.evaluate(() => {
+  const p = document.querySelector('[role="tabpanel"][data-state="active"]');
+  if (!p) return false;
+  const right = p.getBoundingClientRect().right;
+  return document.documentElement.scrollWidth <= window.innerWidth && [...p.querySelectorAll('*')].every((e) => e.getBoundingClientRect().right <= right + 1);
+});
+
+/** The lowest WCAG contrast among `loc`'s elements, from the colours the browser computed: each text colour faded by its own and its
+ * ancestors' opacity over the nearest opaque background. A translucent background is refused, not guessed at. */
+export const contrast = async (loc: Locator) => {
+  await loc.first().waitFor(); // evaluateAll does not wait: measured before the list renders, it would find nothing
+  return measure(loc);
+};
+const measure = (loc: Locator) => loc.evaluateAll((els) => {
+  const rgba = (c: string) => {
+    const m = c.match(/^rgba?\((\d+), (\d+), (\d+)(?:, ([\d.]+))?\)$/);
+    if (!m) throw new Error(`not an rgb colour: ${c}`);
+    return { v: [m[1], m[2], m[3]].map(Number), a: m[4] == null ? 1 : Number(m[4]) };
+  };
+  const lum = (v: number[]) => {
+    const [r, g, b] = v.map((x) => { const s = x / 255; return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  if (!els.length) throw new Error('no element to measure');
+  return Math.min(...els.map((el) => {
+    let bg: number[] | null = null;
+    let fade = 1;
+    for (let e: Element | null = el; e; e = e.parentElement) {
+      const cs = getComputedStyle(e);
+      fade *= Number(cs.opacity);
+      const c = rgba(cs.backgroundColor);
+      if (!bg && c.a === 1) bg = c.v;
+      else if (!bg && c.a > 0) throw new Error(`translucent background: ${cs.backgroundColor}`);
+    }
+    bg ??= [255, 255, 255];
+    const f = rgba(getComputedStyle(el).color);
+    const a = f.a * fade;
+    const fg = f.v.map((x, i) => x * a + (bg as number[])[i] * (1 - a));
+    const [x, y] = [lum(fg), lum(bg)];
+    return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+  }));
+});

@@ -76,11 +76,14 @@ export const copy = {
   /** The Rejected automatically section of the Inbox. */
   rejected: {
     title: 'Rejected automatically',
-    header: (n: number, line: number) => `${n} moved to Done below your line of ${line}`,
+    // `line` null: the listed jobs were not all dismissed against the line now, so no one line names them.
+    header: (n: number, line: number | null) => `${n} moved to Done below your line${line == null ? '' : ` of ${line}`}`,
     okAll: (n: number) => `OK all ${n}`,
     hint: 'OK clears a job from this list; it stays in Done on the Board. OK, Not right, I applied and Pass all teach the scorer.',
     empty: (line: number) => `Nothing rejected automatically. A job whose fit lands below your line of ${line} shows here, so you can confirm it or bring it back.`,
-    reason: (score: number, below: number, refresh: boolean) => `Fit ${score.toFixed(1)} is below your line of ${below}${refresh ? ', after a research refresh' : ''}.`,
+    // `moved`: the line has changed since, so the line it fell below is past.
+    reason: (score: number, below: number, refresh: boolean, moved = false) =>
+      `Fit ${score.toFixed(1)} ${moved ? 'was' : 'is'} below your line of ${below}${moved ? ' when it moved' : ''}${refresh ? ', after a research refresh' : ''}.`,
     movedOn: (at: string) => `Moved to Done ${at}`,
     movedBack: (at: string) => `Moved back by you ${at}`,
     ok: 'OK',
@@ -98,8 +101,14 @@ export const copy = {
     backToast: (company: string) => `${company} moved back to To decide.`,
     saveToast: (company: string) => `${company} is back in To decide with your scores.`,
     saveError: "Couldn't save your scores: the server did not answer. Nothing was changed.",
+    // A toast: the card's editor that would show the error is gone.
+    saveLost: (company: string) => `Couldn't save your scores for ${company}. Nothing was changed.`,
     loadError: "Couldn't load the scores.",
     more: (k: number) => `Show ${k} more`,
+    // Screen-reader status lines for a toast's Undo: one pressed while OK all is out waits for it.
+    undoWaits: 'Undo runs once OK all finishes.',
+    undoBack: (what: string) => `${what} is back in Rejected automatically.`,
+    undoBackAll: (n: number) => `${n} jobs are back in Rejected automatically.`,
   },
   /** The user's own fit scores; `Label` is a SCORE_LABEL. */
   yours: {
@@ -248,6 +257,9 @@ export const copy = {
   banner,
   waiting,
   notListed: 'Not listed',
+  // The card meta line: two bare "Not listed" side by side would not say which is missing.
+  locationNotListed: 'Location not listed',
+  salaryNotListed: 'Salary not listed',
   variesByLocation: 'Varies by location',
   notAJobLink: 'Not a job link',
   /** a refused Enter by hand save, by the field it fails on; `other` for a request the form never sends (an unknown field). */
