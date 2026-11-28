@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, Inject, Injectable, Logger, Not
 import {
   addDays, roleKey, autoDismissAfterRefreshNote, bareName, leadingUrl, autoDismissNote, companyKey, isOldResearch, localDay, rejectName, researchExpiresAt, belowLine, copy, shortSalary, errorMessage, clearsLine, isSystemStatus, urlKey, effectiveScore, hasRatings, foldRatings, agreement, learnedLine, lessonStats,
   type Client, type CompanyView, type RejectedEntry, type SignalKind, type CreateJobsResult, type CreateManualResult, type ManualJobInput, type ErrorKind, type JobDetail, type JobRef, type LearnedLine, type JobSummary, type JobsData, type Outcome, type ParseOutput,
-  type PipelineKind, type ResearchOutput, type RunKind, type RunRow as RunDto, type ScoreOutput, type ScreenOutput, type Status, type ScoreKey, type YourScores, type YourScoresPatch,
+  type PipelineKind, type ResearchOutput, type RunKind, type RunRow as RunDto, type ScoreOutput, type ScreenOutput, type Status, type ScoreKey, type RatingRow, type YourScores, type YourScoresPatch,
 } from '@jh/shared';
 import type { z } from 'zod';
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
@@ -117,20 +117,23 @@ const viaOf = (parse: ParseOutput, rs: RunRow[]): string[] => {
 /** JobSummary.company (design §2) and its source: the client of the research done since the read; "Client not named" when that research
  * found none; else the post's employer unless it is a placeholder or the poster (pickClient with nothing typed or kept); else the post's
  * company. Whatever its source, a company whose companyKey is a poster's is 'poster' ("Ladders Inc" posted by Ladders, found or typed). */
-const companyOf = (parse: ParseOutput, rs: RunRow[]): { name: string; source: NonNullable<JobSummary['companySource']> } => {
+const companyOf = (parse: ParseOutput, rs: RunRow[], typed: boolean): { name: string; source: NonNullable<JobSummary['companySource']> } => {
   const o = out<ResearchOutput>(sinceRead(rs, 'research'));
-  if (o?.client === null) return { name: copy.clientNotNamed, source: 'notNamed' };
+  // a typed company the research cannot use (a placeholder) is still the name the user gave the job.
+  if (o?.client === null && !typed) return { name: copy.clientNotNamed, source: 'notNamed' };
   const name = o?.client?.name ?? pickClient({ clientOverride: null }, parse, null)?.name;
   const shown = name ?? parse.companyName;
   const k = companyKey(shown);
   if (k && viaOf(parse, rs).some((p) => companyKey(p) === k)) return { name: shown, source: 'poster' };
   return { name: shown, source: o?.client ? 'client' : 'post' };
 };
+/** The job's newest done read is what the user typed: a hand job's first run is its typed read, and a read from its link replaces it. */
+const typedRead = (byHand: boolean, pipeline: RunRow[]): boolean => byHand && !!pipeline[0] && newestDone(pipeline, 'read') === pipeline[0];
 /** A job's card company from all its runs (oldest first), as view() names it; null with no read. */
-export const cardCompany = (rs: RunRow[]): string | null => {
+export const cardCompany = (rs: RunRow[], byHand: boolean): string | null => {
   const pipeline = rs.filter((r) => isPipelineKind(r.kind));
   const parse = barePosters(out<ParseOutput>(newestDone(pipeline, 'read')));
-  return parse && companyOf(parse, pipeline).name;
+  return parse && companyOf(parse, pipeline, typedRead(byHand, pipeline)).name;
 };
 /** Design §4: the company a role is keyed by, as a companyKey (so "Stripe, Inc." and "Stripe" are one, whichever source named them),
  * classified positively; null when the employer is unknown or its key is empty. `clientOverride`: the name the user typed on the job. */
@@ -241,10 +244,9 @@ export class JobsService implements OnModuleInit {
   }
 
   /** What a job's effective score is made from: its pipeline runs, the newest score run with real output, and the user's ratings. */
-  private scoreState(jobId: number, pipeline = this.pipelineRuns(jobId)) {
+  private scoreState(jobId: number, pipeline = this.pipelineRuns(jobId), mine = this.ratings(jobId)) {
     const scoreRun = newestRealScore(pipeline);
     const ai = out<ScoreOutput>(scoreRun);
-    const mine = this.ratings(jobId);
     return { pipeline, scoreRun, ai, mine, eff: effectiveScore(ai, mine) };
   }
 
@@ -285,8 +287,9 @@ export class JobsService implements OnModuleInit {
     const noProfile = profileIsEmpty(p);
     return this.db.transaction(() => {
       const newest = this.newestEvents();
+      const mineOf = this.allRatings();
       const hits = this.db.select().from(jobs).orderBy(asc(jobs.id)).all()
-        .map((j) => this.view(j, p.version, noProfile, p.homeCity, newest.get(j.id) ?? null).summary)
+        .map((j) => this.view(j, p.version, noProfile, p.homeCity, newest.get(j.id) ?? null, mineOf(j.id)).summary)
         .filter((j) => belowLine(j, { enabled: p.autoDismissOn, below }));
       for (const j of hits) this.dismiss(j.id, j.score!, below); // belowLine passed only scored jobs
       return { moved: hits.length };
@@ -330,6 +333,17 @@ export class JobsService implements OnModuleInit {
     return foldRatings(ratingRows(this.handle, jobId));
   }
 
+  /** Every job's ratings from one read of the table, for a view of many jobs. */
+  private allRatings(): (jobId: number) => YourScores {
+    const by = new Map<number, RatingRow[]>();
+    for (const r of ratingRows(this.handle)) {
+      const rows = by.get(r.jobId);
+      if (rows) rows.push(r);
+      else by.set(r.jobId, [r]);
+    }
+    return (jobId) => foldRatings(by.get(jobId) ?? []);
+  }
+
   /** One signal row: what the user did to the job (`kind`) on status event `statusEventId`, with the scores and runs in force. */
   private signal(jobId: number, kind: SignalKind, statusEventId: number): void {
     const { pipeline, scoreRun, ai, eff } = this.scoreState(jobId);
@@ -339,21 +353,29 @@ export class JobsService implements OnModuleInit {
     }).run();
   }
 
-  /** I3: the job is listed in Rejected automatically with this event (`rejectedEntries`' rule), else 409. */
-  private requireListed(jobId: number, eventId: number): void {
-    const j = this.db.select().from(jobs).where(eq(jobs.id, jobId)).get();
-    const e = this.newestEvent(jobId);
-    const listed = j && e ? this.rejectedEntries([j], new Map([[jobId, e]])) : [];
+  /** I3: the job is listed in Rejected automatically with this event (`rejectedEntries`' rule), else 409; an unknown job is 404. `batch`:
+   * the confirmed events and every job's newest event, read once by a caller that checks many items. */
+  private requireListed(jobId: number, eventId: number, batch?: { okd: Set<number | null>; newest: Map<number, StatusEventRow> }): void {
+    const j = this.job(jobId);
+    const okd = batch?.okd ?? this.okEvents();
+    const e = batch ? (batch.newest.get(jobId) ?? null) : this.newestEvent(jobId);
+    const listed = e ? this.rejectedEntries([j], new Map([[jobId, e]]), okd) : [];
     if (listed[0]?.eventId !== eventId) throw new ConflictException('That job is no longer in Rejected automatically.');
+  }
+
+  private okEvents(): Set<number | null> {
+    return new Set(this.db.select({ id: ratingEvents.statusEventId }).from(ratingEvents).where(eq(ratingEvents.kind, 'ok')).all().map((r) => r.id));
   }
 
   /** OK (all): one `ok` signal per listed item on its dismissal event, all or nothing (I3). */
   okRejected(items: { jobId: number; eventId: number }[]): { cleared: number } {
-    // ponytail: rejectedEntries reads every ok row per item; fine at 1000 items for one user. Upgrade path: one read for the batch.
     const r = this.db.transaction(() => {
+      // One read of each for the batch; an OK writes no status event, so `newest` stays true while the loop runs.
+      const batch = { okd: this.okEvents(), newest: this.newestEventsOf(items.map((i) => i.jobId)) };
       for (const { jobId, eventId } of items) {
-        this.requireListed(jobId, eventId); // sees an ok this batch wrote, so a repeated item is refused too
+        this.requireListed(jobId, eventId, batch);
         this.signal(jobId, 'ok', eventId);
+        batch.okd.add(eventId); // as the row just written: a repeated item is refused too
       }
       return { cleared: items.length };
     });
@@ -363,14 +385,16 @@ export class JobsService implements OnModuleInit {
 
   /** A true undo of OK: deletes each item's `ok` row, only while every one is within UNDO_WINDOW; all or nothing (I6). */
   undoOk(items: { jobId: number; eventId: number }[]): { restored: number } {
+    // A repeated item is one OK to undo, not a second one that is gone.
+    const unique = [...new Map(items.map((i) => [`${i.jobId}:${i.eventId}`, i])).values()];
     const r = this.db.transaction(() => {
-      for (const { jobId, eventId } of items) {
+      for (const { jobId, eventId } of unique) {
         const ok = this.db.select().from(ratingEvents)
           .where(and(eq(ratingEvents.jobId, jobId), eq(ratingEvents.kind, 'ok'), eq(ratingEvents.statusEventId, eventId))).get();
         if (!ok || this.now() - ok.at.getTime() > UNDO_WINDOW) throw new BadRequestException('Too late to undo that.');
         this.db.delete(ratingEvents).where(eq(ratingEvents.id, ok.id)).run();
       }
-      return { restored: items.length };
+      return { restored: unique.length };
     });
     this.lessonsChanged();
     return r;
@@ -420,12 +444,18 @@ export class JobsService implements OnModuleInit {
     return new Map(this.db.select().from(statusEvents).orderBy(asc(statusEvents.id)).all().map((e) => [e.jobId, e])); // later rows win
   }
 
+  /** The newest status event of each of `jobIds` (by id), in one statement: an OK of one item reads one job's events, not the board's. */
+  private newestEventsOf(jobIds: number[]): Map<number, StatusEventRow> {
+    const newest = this.db.select({ id: sql<number>`max(${statusEvents.id})` }).from(statusEvents)
+      .where(inArray(statusEvents.jobId, [...new Set(jobIds)])).groupBy(statusEvents.jobId);
+    return new Map(this.db.select().from(statusEvents).where(inArray(statusEvents.id, newest)).all().map((e) => [e.jobId, e]));
+  }
+
   /** A job's newest status event (by id); null with none. */
   private newestEvent(jobId: number): StatusEventRow | null {
     return this.db.select().from(statusEvents).where(eq(statusEvents.jobId, jobId)).orderBy(desc(statusEvents.id)).limit(1).get() ?? null;
   }
 
-  /** A job already viewed keeps its first time. */
   markViewed(ids: number[]): { marked: number } {
     const r = this.db.update(jobs).set({ viewedAt: new Date(this.now()) }).where(and(inArray(jobs.id, ids), isNull(jobs.viewedAt))).run();
     return { marked: r.changes };
@@ -665,7 +695,7 @@ export class JobsService implements OnModuleInit {
     const rs = this.pipelineRuns(o.id);
     const post = barePosters(out<ParseOutput>(newestDone(rs, 'read')));
     if (!post) return null;
-    const c = companyOf(post, rs);
+    const c = companyOf(post, rs, typedRead(o.byHand, rs));
     return { id: o.id, company: c.name, companySource: c.source, via: viaOf(post, rs), url: o.url, status: o.status as Status, archived: o.archivedAt !== null, title: post.positionTitle };
   }
 
@@ -700,8 +730,9 @@ export class JobsService implements OnModuleInit {
     const rs = this.pipelineRuns(jobId);
     // A hand job without a link has nothing to read but pasted text; a read from the link would also wipe that text.
     if (kind === 'read' && j.url === '' && (fromLink || j.sourceText === null)) throw new BadRequestException('This job has no link to read.');
-    // A score with no research since the read and nothing already deciding the chain asks for the chain, from its screen (I14).
-    if (kind === 'score' && newestDone(rs, 'read') && !sinceRead(rs, 'research', true) && !researchSkip(rs) && !this.duplicateOf(j, rs)
+    // A hand job's score with no research since the read and nothing already deciding the chain asks for the chain, from its screen
+    // (I14). A linked job's score stays blocked there: its chain ran after its read, and a re-score must not search the web.
+    if (kind === 'score' && j.byHand && newestDone(rs, 'read') && !sinceRead(rs, 'research', true) && !researchSkip(rs) && !this.duplicateOf(j, rs)
       && !rs.some((r) => r.state === 'queued' || r.state === 'running')) kind = 'screen';
     const research = kind === 'research'; // an intent and a typed client belong to a research run only
     const client = research ? opts.client : undefined;
@@ -752,15 +783,15 @@ export class JobsService implements OnModuleInit {
     const all = this.db.select().from(jobs).orderBy(desc(jobs.id)).all();
     const { aiPaused } = this.enqueuer.state();
     const newest = this.newestEvents();
-    const summaries = all.map((j) => this.view(j, p.version, noProfile, p.homeCity, newest.get(j.id) ?? null).summary);
+    const mineOf = this.allRatings();
+    const summaries = all.map((j) => this.view(j, p.version, noProfile, p.homeCity, newest.get(j.id) ?? null, mineOf(j.id)).summary);
     return { jobs: summaries, ...(aiPaused && { aiPaused }), noProfile, rejected: this.rejectedEntries(all, newest), line: p.autoDismissBelow };
   }
 
   /** I1: a job is listed iff it is Done, not archived, its newest status event is a below-the-line dismissal, its outcome is still that
    * event's, and no OK confirmed that event. Best score first, ties newest dismissal first (R3). Every other case (moved since, a user's
    * Pass, re-dismissed: its new event; an outcome the user set since, which writes no event: they decided it) is not listed. */
-  private rejectedEntries(rows: JobRow[], newest: Map<number, StatusEventRow>): RejectedEntry[] {
-    const okd = new Set(this.db.select({ id: ratingEvents.statusEventId }).from(ratingEvents).where(eq(ratingEvents.kind, 'ok')).all().map((r) => r.id));
+  private rejectedEntries(rows: JobRow[], newest: Map<number, StatusEventRow>, okd = this.okEvents()): RejectedEntry[] {
     return rows.flatMap((j) => {
       const e = newest.get(j.id);
       if (j.status !== 'done' || j.archivedAt !== null || e?.toStatus !== 'done' || j.outcome !== e.outcome || e.dismissScore === null || e.dismissBelow === null || okd.has(e.id)) return [];
@@ -802,8 +833,7 @@ export class JobsService implements OnModuleInit {
     if (!scoreRun || !score) return null;
     // A screen or research queued now ends in a score run, so the re-score is already coming (the card shows its step).
     const LIVE_FOR_LINE = ['screen', 'research', 'score'];
-    const previousAdjusted = pipeline.filter((r) => r.kind === 'score' && r.state === 'done' && r.id < scoreRun.id)
-      .map((r) => learnedOf(out<ScoreOutput>(r))).filter((l) => !!l?.adjustments.length).at(-1) ?? null;
+    const prev = out<ScoreOutput>(newestRealScore(pipeline.filter((r) => r.id < scoreRun.id)));
     const rows = once(() => ratingRows(this.handle));
     const deleted = once(() => new Set(this.db.select({ id: learnedPrefs.id }).from(learnedPrefs).where(eq(learnedPrefs.state, 'deleted')).all().map((p) => p.id)));
     const rated = once(() => lessonStats(rows()).rated.length);
@@ -815,7 +845,7 @@ export class JobsService implements OnModuleInit {
       noAdjust: j.noAdjust,
       scoreLive: pipeline.some((r) => LIVE_FOR_LINE.includes(r.kind) && (r.state === 'queued' || r.state === 'running')),
       newest: { ...score, learned: learnedOf(score) },
-      previousAdjusted,
+      previous: prev && { breakdown: prev.breakdown, learned: learnedOf(prev) },
       get deleted() { return deleted(); },
       get rated() { return rated(); },
       get use() { return use(); },
@@ -873,12 +903,11 @@ export class JobsService implements OnModuleInit {
   }
 
   /** `newest`: the job's newest status event (list() passes it from one read of every event). */
-  private view(j: JobRow, profileVersion: number, noProfile: boolean, homeCity: string | null, newest = this.newestEvent(j.id)) {
+  private view(j: JobRow, profileVersion: number, noProfile: boolean, homeCity: string | null, newest = this.newestEvent(j.id), mine?: YourScores) {
     const runList = this.db.select().from(runs).where(eq(runs.jobId, j.id)).orderBy(asc(runs.id)).all();
     const pipeline = runList.filter((r) => isPipelineKind(r.kind));
     const parse = barePosters(out<ParseOutput>(newestDone(pipeline, 'read')));
-    // ponytail: one ratings query per job, like the runs query above; fine for one user's board. Upgrade path: load all jobs' rows in list().
-    const { scoreRun, ai: score, mine, eff } = this.scoreState(j.id, pipeline);
+    const { scoreRun, ai: score, mine: ratings, eff } = this.scoreState(j.id, pipeline, mine);
     const active = pipeline.filter((r) => r.state === 'queued' || r.state === 'running').at(-1);
     const skip = researchSkip(pipeline);
     const covered = refreshCovered(pipeline);
@@ -892,7 +921,7 @@ export class JobsService implements OnModuleInit {
     const next = roundRows
       .filter((r) => !SETTLED.includes(r.outcome ?? '') && r.scheduledAt && r.scheduledAt.getTime() >= t)
       .sort((a, b) => a.scheduledAt!.getTime() - b.scheduledAt!.getTime())[0];
-    const company = parse && companyOf(parse, pipeline);
+    const company = parse && companyOf(parse, pipeline, typedRead(j.byHand, pipeline));
     const salary = parse ? (parse.salary ?? copy.notListed) : null;
     const summary: JobSummary = {
       id: j.id, url: j.url, status: j.status as Status, outcome: j.outcome as Outcome | null,
@@ -927,6 +956,6 @@ export class JobsService implements OnModuleInit {
       const missing = kind === 'blocked' ? PREREQ[failed.kind as RunKind].find((k) => !newestDone(pipeline, k)) : undefined;
       summary.error = { run: (missing ?? failed.kind) as PipelineKind, kind, message: runMessage(failed) };
     }
-    return { summary, pipeline, parse, score, scoreRun, skip, mine };
+    return { summary, pipeline, parse, score, scoreRun, skip, mine: ratings };
   }
 }

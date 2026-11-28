@@ -1,6 +1,6 @@
 // I9 on real headless Chrome, for main-frame documents that no request shows: a third-party subframe (allowed to load
 // anything) sends the view's main frame to a document of its own (`blob:`) or to about:blank after a click. Only
-// www.linkedin.test and evil.test resolve, to local servers on 3660-3661; every other name is NOTFOUND.
+// www.linkedin.test and evil.test resolve, to local servers on free ports; every other name is NOTFOUND.
 import { createServer, type Server } from 'node:http';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { chromium, type BrowserContext, type Page } from 'playwright';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { guardNavigation } from './linkedin-viewer';
+import { listening, port } from '../test/fixture-server';
 
 const A = 'http://www.linkedin.test';
 const EV = 'http://evil.test';
@@ -24,24 +25,26 @@ const servers: Server[] = [
     if (q.url === '/blank') return s.end(frame('/frame-blank'));
     if (q.url === '/link') return s.end(`<a style="position:absolute;left:0;top:0;width:300px;height:100px;display:block" href="${EV}/via-link">x</a>`);
     s.end('<p>linkedin</p>');
-  }).listen(3660, '127.0.0.1'),
+  }).listen(0, '127.0.0.1'),
   createServer((q, s) => {
     hits.push(q.url ?? '');
     s.setHeader('content-type', 'text/html');
     if (q.url === '/frame-blob') return s.end(button(BLOB));
     if (q.url === '/frame-blank') return s.end(button("top.location='about:blank'"));
     s.end('<p>FOREIGN</p>');
-  }).listen(3661, '127.0.0.1'),
+  }).listen(0, '127.0.0.1'),
 ];
-const MAP = 'MAP www.linkedin.test 127.0.0.1:3660, MAP evil.test 127.0.0.1:3661, MAP * ~NOTFOUND';
+// The OS's free ports, read once listening: fixed ones collide with any other run of this spec on the machine.
+const map = () => `MAP www.linkedin.test 127.0.0.1:${port(servers[0])}, MAP evil.test 127.0.0.1:${port(servers[1])}, MAP * ~NOTFOUND`;
 
 let ctx: BrowserContext;
 let dir: string;
 let page: Page;
 let unguard: (() => Promise<void>) | undefined;
 beforeAll(async () => {
+  await listening(servers);
   dir = mkdtempSync(join(tmpdir(), 'jh-i9-blob-'));
-  ctx = await chromium.launchPersistentContext(dir, { channel: 'chrome', headless: true, viewport: { width: 1366, height: 900 }, args: [`--host-resolver-rules=${MAP}`] });
+  ctx = await chromium.launchPersistentContext(dir, { channel: 'chrome', headless: true, viewport: { width: 1366, height: 900 }, args: [`--host-resolver-rules=${map()}`] });
 }, 30_000);
 afterEach(async () => {
   await unguard?.();

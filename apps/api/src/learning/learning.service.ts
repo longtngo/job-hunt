@@ -4,12 +4,12 @@ import {
   LESSONS_MAX, PREF_TEXT_MAX, prompts, round1, sameScores, scoreBefore, SIGNAL_WEIGHT, BREAKDOWN_KEYS,
   type BreakdownKey, type DistillLesson, type LearningData, type Lesson, type ParseOutput, type Preferences, type RatingRow, type ScoreKey, type ScoreOutput,
 } from '@jh/shared';
-import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, lt, sql } from 'drizzle-orm';
 import { AI_PAUSE, classify } from '../ai/classify';
 import type { Models } from '../ai/models';
 import { AiTimeout, runTask } from '../ai/tasks';
 import type { DbHandle } from '../db/db';
-import { learnedPrefs, learnRuns, profile, runs } from '../db/schema';
+import { jobs, learnedPrefs, learnRuns, profile, runs } from '../db/schema';
 import { DB } from '../db/tokens';
 import { cardCompany, CLOCK, JobsService } from '../jobs/jobs.service';
 import { AI_MODELS } from '../pipeline/pipeline.module';
@@ -19,6 +19,10 @@ import { activePrefs, learnedOf, newestDoneRun, newestRun, out, ratingRows, stor
 /** Per sent job: the user's rating minus the pre-adjustment AI value, per key, and whether its overall may count (I16). */
 type Evidence = Map<number, { gap: Partial<Record<ScoreKey, number>>; overallOnly: boolean }>;
 const MAX_ITEMS = 6;
+/** The call's own timer fails a live run at `timeoutMs`; a row still running past it plus this margin is one whose failed-state write was
+ * lost, and nothing will finish it. A late timer takes milliseconds; the write's tries take at most about 18 s (3 x 5 s busy wait + 2 x 1 s). */
+export const STALE_MARGIN_MS = 60_000;
+export const FAIL_WRITE_TRIES = 3;
 const chars = (s: string) => Array.from(s).length;
 
 @Injectable()
@@ -26,6 +30,9 @@ export class LearningService implements OnModuleInit {
   private readonly log = new Logger('learning');
   /** The learn call's bound; a field so a spec can shorten it. */
   timeoutMs = LEARN_TIMEOUT_MS;
+  /** The pause between tries of the failed-state write. Each try already waits out a locked database for better-sqlite3's 5 s busy
+   * timeout; this covers a lock that outlasts that, briefly. A field so a spec can shorten it. */
+  failRetryMs = 1000;
 
   constructor(
     @Inject(DB) private readonly handle: DbHandle,
@@ -61,9 +68,11 @@ export class LearningService implements OnModuleInit {
     const started = this.db.transaction(() => {
       const rows = ratingRows(this.handle);
       const { rated, weight } = lessonStats(rows);
-      if (rated.length < LEARN_MIN) throw new ConflictException(copy.learning.few(rated.length));
+      if (rated.length < LEARN_MIN) throw new ConflictException(copy.learning.tooFew(rated.length));
       const paused = this.pipeline.state().aiPaused;
       if (paused) throw new ConflictException(errorMessage(paused.kind, { message: paused.message }));
+      this.db.update(learnRuns).set({ state: 'failed', error: this.timedOut(), finishedAt: new Date(this.now()) })
+        .where(and(eq(learnRuns.state, 'running'), lt(learnRuns.startedAt, this.staleBefore()))).run();
       const running = this.db.select().from(learnRuns).where(eq(learnRuns.state, 'running')).get();
       if (running) {
         if (fresh && !running.fresh) throw new ConflictException(copy.learning.already);
@@ -89,9 +98,18 @@ export class LearningService implements OnModuleInit {
       return { runId: id, start: { prompt, evidence } };
     });
     if (started.start) {
+      this.log.log({ event: 'learn-start', runId: started.runId, trigger, fresh });
       void this.call(started.runId, started.start.prompt, started.start.evidence);
     }
     return { runId: started.runId };
+  }
+
+  private staleBefore(): Date {
+    return new Date(this.now() - this.timeoutMs - STALE_MARGIN_MS);
+  }
+
+  private timedOut(): string {
+    return errorMessage('ai_timeout', { minutes: this.timeoutMs / 60_000 });
   }
 
   private async call(runId: number, prompt: string, evidence: Evidence): Promise<void> {
@@ -104,11 +122,11 @@ export class LearningService implements OnModuleInit {
         .finally(() => clearTimeout(timer));
       this.finish(runId, output, model, evidence);
     } catch (e) {
-      this.fail(runId, e);
+      await this.fail(runId, e);
     }
   }
 
-  private fail(runId: number, err: unknown): void {
+  private async fail(runId: number, err: unknown): Promise<void> {
     try {
       let kind;
       try {
@@ -118,7 +136,17 @@ export class LearningService implements OnModuleInit {
       }
       const message = err instanceof Error ? err.message : String(err);
       const error = errorMessage(kind, err instanceof AiTimeout ? { message, minutes: err.ms / 60_000 } : { message });
-      this.db.update(learnRuns).set({ state: 'failed', error, finishedAt: new Date(this.now()) }).where(and(eq(learnRuns.id, runId), eq(learnRuns.state, 'running'))).run();
+      // Tried FAIL_WRITE_TRIES times: a row left running blocks Learn now until the stale bound, about 11 minutes.
+      for (let attempt = 1; ; attempt++) {
+        try {
+          this.db.update(learnRuns).set({ state: 'failed', error, finishedAt: new Date(this.now()) }).where(and(eq(learnRuns.id, runId), eq(learnRuns.state, 'running'))).run();
+          break;
+        } catch (e) {
+          if (attempt >= FAIL_WRITE_TRIES) throw e;
+          this.log.warn({ event: 'learn-fail-write-retry', runId, attempt, error: e instanceof Error ? e.message : String(e) });
+          await new Promise((r) => setTimeout(r, this.failRetryMs));
+        }
+      }
       if (AI_PAUSE.includes(kind)) this.pipeline.pauseAi(kind, message);
       this.log.warn({ event: 'learn-failed', runId, kind, error: err instanceof Error ? (err.stack ?? message) : message });
     } catch (e) {
@@ -239,7 +267,8 @@ export class LearningService implements OnModuleInit {
       prefs: prefs.map((p) => ({ id: p.id, text: p.text, criterion: p.criterion as BreakdownKey | null, origin: p.origin as 'learned' | 'user', support: p.support })),
       use: useLearned(this.handle),
       signals: { rated: rated.length, movedBack: sum('moved_back'), applied: sum('applied'), pass: sum('pass'), ok: sum('ok'), weight },
-      run: last ? runView(last) : null,
+      // A stale running row reads as what learn() will mark it; a read writes nothing.
+      run: last ? runView(last.state === 'running' && last.startedAt < this.staleBefore() ? { ...last, state: 'failed', error: this.timedOut() } : last) : null,
     };
   }
 
@@ -281,7 +310,8 @@ export class LearningService implements OnModuleInit {
 
   /** The job's company as its card names it. */
   private company(jobId: number): string | null {
-    return cardCompany(this.db.select().from(runs).where(eq(runs.jobId, jobId)).orderBy(asc(runs.id)).all());
+    const byHand = this.db.select({ byHand: jobs.byHand }).from(jobs).where(eq(jobs.id, jobId)).get()?.byHand ?? false;
+    return cardCompany(this.db.select().from(runs).where(eq(runs.jobId, jobId)).orderBy(asc(runs.id)).all(), byHand);
   }
 
   private pref(id: number) {

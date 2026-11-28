@@ -2,7 +2,11 @@ import { createRequire } from 'node:module';
 import { isAbsolute, join, resolve } from 'node:path';
 
 const apiRoot = join(import.meta.dirname, '..');
-const config = createRequire(import.meta.url)(join(apiRoot, 'webpack.config.js')) as {
+const req = createRequire(import.meta.url);
+// Nx's plugin reads Nx's cached project graph when it is built, which only an nx run leaves behind; these tests read the
+// output paths alone, so a stand-in plugin lets plain vitest load the config.
+req.cache[req.resolve('@nx/webpack/app-plugin', { paths: [apiRoot] })] = { exports: { NxAppWebpackPlugin: class {} } } as NodeJS.Module;
+const config = req(join(apiRoot, 'webpack.config.js')) as {
   output: {
     path: string;
     devtoolModuleFilenameTemplate: (info: { absoluteResourcePath: string }) => string;

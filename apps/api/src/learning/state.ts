@@ -29,7 +29,8 @@ export const newestDoneRun = (handle: DbHandle): LearnRunRow | undefined =>
 
 export const newestRun = (handle: DbHandle): LearnRunRow | undefined => handle.db.select().from(learnRuns).orderBy(desc(learnRuns.id)).get();
 
-export const useLearned = (handle: DbHandle): boolean => handle.db.select().from(profile).where(eq(profile.id, 1)).get()!.useLearned; // row 1 always exists (db.ts)
+// Row 1 always exists (db.ts); were it missing, nothing learned would adjust a score.
+export const useLearned = (handle: DbHandle): boolean => handle.db.select().from(profile).where(eq(profile.id, 1)).get()?.useLearned === true;
 
 /** What a score prompt of `jobId` gets (I3, I12): the active preferences and the newest done learn run, or null when the switch is off,
  * the job is not to be adjusted (or is gone), fewer than LEARN_MIN jobs are rated, or no preference is active. Synchronous, so the

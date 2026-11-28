@@ -107,7 +107,6 @@ function fmt(r: Seg, both: boolean): string {
   return both ? `${k(r, r.lo)}/yr - ${k(r, r.hi)}/yr` : `${k(r, r.lo)} - ${k(r, r.hi)}/yr`;
 }
 
-// Only called with kind 'place', so label is set.
 const names = (label: string, city: HomeCity) =>
   label.toLowerCase().split(JOIN_RE).some((part) => city.words.includes(part))
   || city.words.some((w) => w.includes(',') && label.toLowerCase().includes(w));
@@ -115,7 +114,7 @@ const names = (label: string, city: HomeCity) =>
 function band(rs: Seg[], homeCity: string | null): string {
   const city = HOME_CITIES.find((c) => c.name === homeCity);
   if (!city) return copy.variesByLocation;
-  const named = rs.filter((r) => r.kind === 'place' && names(r.label as string, city));
+  const named = rs.filter((r) => r.kind === 'place' && names(r.label ?? '', city)); // a 'place' always has its label
   const wide = city.country === 'US' ? rs.filter((r) => r.kind === 'otherUs' || r.kind === 'us') : [];
   const b = named.length === 1 ? named[0] : named.length === 0 && wide.length === 1 ? wide[0] : null;
   return b ? `${fmt(b, false)} (${b.label})` : copy.variesByLocation;

@@ -2,6 +2,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { copy } from '@jh/shared';
 import { eq } from 'drizzle-orm';
 import { configureApp } from '../app/configure';
 import { jobs, profile, ratingEvents, statusEvents } from '../db/schema';
@@ -191,12 +192,17 @@ describe('routes', () => {
   });
   it('POST jobs/viewed marks; a bad body is 400', async () => {
     const id = f.svc.create(['https://a.com/1'], false).created[0].id;
-    const bad: unknown[] = [{ ids: [] }, { ids: [0] }, { ids: [1.5] }, { ids: '1' }, { ids: [1], x: 1 }, { ids: Array.from({ length: 1001 }, (_, i) => i + 1) }];
+    const bad: unknown[] = [{ ids: [] }, { ids: [0] }, { ids: [1.5] }, { ids: '1' }, { ids: [1], x: 1 }, { ids: Array.from({ length: 10_001 }, (_, i) => i + 1) }];
     for (const body of bad) expect((await call('POST', '/jobs/viewed', body)).status).toBe(400);
     expect(f.svc.list().jobs[0].isNew).toBe(true);
     const ok = await call('POST', '/jobs/viewed', { ids: [id] });
     expect(ok.status).toBe(201);
     expect(ok.body).toEqual({ marked: 1 });
+  });
+  it('Mark all viewed of 1001 or 10,000 shown jobs is one request', async () => {
+    const ids = f.svc.create(Array.from({ length: 1001 }, (_, i) => `https://a.com/v/${i}`), false).created.map((c) => c.id);
+    expect(await call('POST', '/jobs/viewed', { ids })).toEqual({ status: 201, body: { marked: 1001 } });
+    expect(await call('POST', '/jobs/viewed', { ids: Array.from({ length: 10_000 }, (_, i) => Number.MAX_SAFE_INTEGER - i) })).toEqual({ status: 201, body: { marked: 0 } });
   });
 
   it('POST auto-dismiss: moves and counts; off 400; stale line 409; bad body 400', async () => {
@@ -231,18 +237,25 @@ describe('POST /jobs/manual', () => {
     const r = await call('POST', '/jobs/manual', ok);
     expect(r).toMatchObject({ status: 201, body: { duplicate: { company: 'Linear' }, sameLink: false } });
   });
+  // each refusal says in plain words what to fix, never zod's text.
   it.each([
-    ['an unknown key', { ...ok, extra: 1 }],
-    ['a whitespace-only company', { ...ok, company: '  \n ' }],
-    ['a 201-char company', { ...ok, company: 'x'.repeat(201) }],
-    ['a 201-char title', { ...ok, title: 'x'.repeat(201) }],
-    ['a missing title', { company: 'Linear' }],
-    ['a whitespace-only title', { ...ok, title: '  ' }],
-    ['a 50,001-char description', { ...ok, description: 'x'.repeat(50_001) }],
-    ['a 50,001-char notes', { ...ok, notes: 'x'.repeat(50_001) }],
-    ['a bad workMode', { ...ok, workMode: 'Moon' }],
-  ])('rejects %s with 400', async (_n, body) => {
-    expect((await call('POST', '/jobs/manual', body)).status).toBe(400);
+    ['an unknown key', { ...ok, extra: 1 }, copy.manualInvalid.other],
+    ['a body that is not an object', [1], copy.manualInvalid.other],
+    ['a whitespace-only company', { ...ok, company: '  \n ' }, copy.manualInvalid.company],
+    ['a 201-char company', { ...ok, company: 'x'.repeat(201) }, copy.manualInvalid.company],
+    ['a number for a company', { ...ok, company: 5 }, copy.manualInvalid.company],
+    ['a 201-char title', { ...ok, title: 'x'.repeat(201) }, copy.manualInvalid.title],
+    ['a missing title', { company: 'Linear' }, copy.manualInvalid.title],
+    ['a whitespace-only title', { ...ok, title: '  ' }, copy.manualInvalid.title],
+    ['a 2,001-char link', { ...ok, url: `https://a.com/${'x'.repeat(2000)}` }, copy.manualInvalid.url],
+    ['a 201-char location', { ...ok, location: 'x'.repeat(201) }, copy.manualInvalid.location],
+    ['a 501-char salary', { ...ok, salary: 'x'.repeat(501) }, copy.manualInvalid.salary],
+    ['a 50,001-char description', { ...ok, description: 'x'.repeat(50_001) }, copy.manualInvalid.description],
+    ['a 50,001-char notes', { ...ok, notes: 'x'.repeat(50_001) }, copy.manualInvalid.notes],
+    ['a bad workMode', { ...ok, workMode: 'Moon' }, copy.manualInvalid.workMode],
+    ['a non-boolean anyway', { ...ok, anyway: 'yes' }, copy.manualInvalid.other],
+  ])('rejects %s with 400 and its plain message', async (_n, body, message) => {
+    expect(await call('POST', '/jobs/manual', body)).toMatchObject({ status: 400, body: { message } });
     expect((await call('GET', '/jobs')).body.jobs).toEqual([]);
   });
   it('accepts 50,000-char notes', async () => {
@@ -341,7 +354,7 @@ describe('Rejected automatically: OK, move back and their Undos', () => {
     ['jobId 0', { items: [{ jobId: 0, eventId: 1 }] }],
     ['a fractional eventId', { items: [{ jobId: 1, eventId: 1.5 }] }],
     ['a string eventId', { items: [{ jobId: 1, eventId: '1' }] }],
-    ['1001 items', { items: Array.from({ length: 1001 }, () => ({ jobId: 1, eventId: 1 })) }],
+    ['10,001 items', { items: Array.from({ length: 10_001 }, () => ({ jobId: 1, eventId: 1 })) }],
   ])('OK and OK Undo: %s is a validation 400 and writes nothing', async (_n, body) => {
     dismissed('https://a.com/j/1'); // job 1, so a body that got past validation would be a 409 (OK) or "Too late" (Undo)
     expect((await call('POST', '/jobs/rejected/ok', body)).status).toBe(400);
@@ -350,10 +363,44 @@ describe('Rejected automatically: OK, move back and their Undos', () => {
     expect(signals()).toEqual([]);
   });
 
-  it('1000 items pass validation (the repeated item is then a 409, not a 400)', async () => {
+  it('10,000 items with the largest ids pass validation and the body limit (the repeated item is then a 409, not a 400)', async () => {
     const item = dismissed('https://a.com/j/1');
-    expect((await call('POST', '/jobs/rejected/ok', { items: Array.from({ length: 1000 }, () => item) })).status).toBe(409);
+    const big = { jobId: Number.MAX_SAFE_INTEGER, eventId: Number.MAX_SAFE_INTEGER };
+    expect((await call('POST', '/jobs/rejected/ok', { items: [item, ...Array.from({ length: 9_999 }, () => big)] })).status).toBe(404);
+    expect((await call('POST', '/jobs/rejected/ok', { items: Array.from({ length: 10_000 }, () => item) })).status).toBe(409);
     expect(signals()).toEqual([]);
+  });
+
+  it('OK all of 1001 listed jobs is one request: every one cleared, and its Undo restores them all', async () => {
+    const urls = Array.from({ length: 1001 }, (_, i) => `https://a.com/m/${i}`);
+    const ids = f.svc.create(urls, false).created.map((c) => c.id);
+    f.handle.db.update(profile).set({ autoDismissOn: true, autoDismissBelow: 5 }).run();
+    for (const id of ids) {
+      f.svc.markIngested(id);
+      seedRun(f, { jobId: id, kind: 'score', state: 'done', output: { score: 3, rationale: 'r', strengths: [], gaps: [], dealbreakersHit: [] } });
+    }
+    f.svc.dismissBelowLine(5);
+    const items = f.svc.list().rejected.map(({ jobId, eventId }) => ({ jobId, eventId }));
+    expect(items).toHaveLength(1001);
+    expect(await call('POST', '/jobs/rejected/ok', { items })).toEqual({ status: 201, body: { cleared: 1001 } });
+    expect(f.svc.list().rejected).toEqual([]);
+    expect(await call('POST', '/jobs/rejected/ok/undo', { items })).toEqual({ status: 201, body: { restored: 1001 } });
+    expect(f.svc.list().rejected).toHaveLength(1001);
+  }, 60_000);
+
+  it('OK on an unknown job is 404; a repeated item in an Undo is undone once; a body on move-back Undo is 400', async () => {
+    const item = dismissed('https://a.com/j/1');
+    expect(await call('POST', '/jobs/rejected/ok', { items: [item, { jobId: 999, eventId: item.eventId }] })).toMatchObject({ status: 404 });
+    expect(signals()).toEqual([]);
+    await call('POST', '/jobs/rejected/ok', { items: [item] });
+    expect(await call('POST', '/jobs/rejected/ok/undo', { items: [item, item] })).toEqual({ status: 201, body: { restored: 1 } });
+    expect(signals()).toEqual([]);
+    await call('POST', `/jobs/${item.jobId}/move-back`, { eventId: item.eventId });
+    for (const body of [{ eventId: item.eventId }, { x: 1 }, [1]]) {
+      expect((await call('POST', `/jobs/${item.jobId}/move-back/undo`, body)).status).toBe(400);
+    }
+    expect(f.handle.db.select().from(jobs).where(eq(jobs.id, item.jobId)).get()!.status).toBe('ingested');
+    expect((await call('POST', `/jobs/${item.jobId}/move-back/undo`, {})).status).toBe(201);
   });
 
   it.each([

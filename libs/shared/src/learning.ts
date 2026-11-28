@@ -222,8 +222,9 @@ type LineInput = {
   scoreLive: boolean;
   /** The newest done score run's output. */
   newest: { score: number; breakdown?: Breakdown; dealbreakersHit: string[]; learned?: LearnedOutput } | null;
-  /** The learned output of the previous score run that had adjustments. */
-  previousAdjusted: LearnedOutput | null;
+  /** The score run just before the newest (with output): only its adjustments can say a deleted preference no longer applies, so the
+   * note shows on the first re-score after them, not on every later one. */
+  previous: { breakdown?: Breakdown; learned?: LearnedOutput } | null;
   /** Ids of deleted preferences. */
   deleted: Set<number>;
   rated: number;
@@ -248,6 +249,18 @@ export type LearnedLine =
   | { kind: 'below'; rated: number; deletedGone: BreakdownKey | null };
 
 const moved = (n: Partial<Record<BreakdownKey, number>>) => BREAKDOWN_KEYS.filter((k) => (n[k] ?? 0) !== 0);
+
+/** The criterion of the first adjustment from a now-deleted preference that moved a net in the previous run: one that netted 0 there,
+ * or clamped to nothing, changed nothing to drop (as deletedShaped). */
+function goneCriterion(i: LineInput): BreakdownKey | null {
+  const prev = i.previous;
+  const adjs = prev?.learned?.adjustments ?? [];
+  if (!prev?.breakdown) return null;
+  const gone = (a: Adjustment) => i.deleted.has(a.preferenceId); // read only when there is an adjustment to check (P1)
+  const all = nets(adjs, prev.breakdown);
+  const live = nets(adjs.filter((a) => !gone(a)), prev.breakdown);
+  return adjs.find((a) => gone(a) && (all[a.criterion] ?? 0) !== (live[a.criterion] ?? 0))?.criterion ?? null;
+}
 
 /** The line under a job's score saying whether and how learned preferences moved it (design section 4, first matching case wins). */
 export function learnedLine(i: LineInput): LearnedLine {
@@ -279,7 +292,7 @@ export function learnedLine(i: LineInput): LearnedLine {
       };
     }
   }
-  const deletedGone = i.previousAdjusted?.adjustments.find((a) => i.deleted.has(a.preferenceId))?.criterion ?? null;
+  const deletedGone = goneCriterion(i);
   // (3) Preferences were sent and changed nothing.
   if (sent) return { kind: 'nothing', deletedGone };
   // (4) None were sent.

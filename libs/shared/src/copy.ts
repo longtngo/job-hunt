@@ -1,4 +1,4 @@
-import type { BreakdownKey, ErrorKind, PipelineKind } from './schemas';
+import { MANUAL_MAX, type BreakdownKey, type ErrorKind, type PipelineKind } from './schemas';
 
 /** `notRun`: the blocking prerequisite never ran (or archive cut it), rather than failed. */
 export interface ErrorCtx { host?: string; chars?: number; status?: number; prerequisite?: string; notRun?: boolean; message?: string; minutes?: number }
@@ -160,6 +160,8 @@ export const copy = {
     ratingsOf5: (n: number) => `${n} of 5 ratings`,
     few: (n: number) => `${n} ${n === 1 ? 'job' : 'jobs'} rated. Not enough to learn from yet.`,
     fewMore: (n: number) => `${5 - n} more and the scorer starts using them.`,
+    /** Learn now refused below 5 rated: it says what to do, where `few` is the Profile's status line. */
+    tooFew: (n: number) => `Rate at least 5 jobs first: ${n} rated so far.`,
     jobsRated: 'Jobs you rated',
     sinceLearning: (n: number) => `${n} since it started learning`,
     agreementLabel: 'Agreement',
@@ -234,6 +236,18 @@ export const copy = {
   notListed: 'Not listed',
   variesByLocation: 'Varies by location',
   notAJobLink: 'Not a job link',
+  /** a refused Enter by hand save, by the field it fails on; `other` for a request the form never sends (an unknown field). */
+  manualInvalid: {
+    company: `Type the company, up to ${MANUAL_MAX.company} characters`,
+    title: `Type the job title, up to ${MANUAL_MAX.title} characters`,
+    url: `The link is at most ${MANUAL_MAX.url.toLocaleString('en-US')} characters`,
+    location: `The location is at most ${MANUAL_MAX.location} characters`,
+    workMode: 'Work mode is Remote, Hybrid or On-site',
+    salary: `The salary is at most ${MANUAL_MAX.salary} characters`,
+    description: `The description is at most ${MANUAL_MAX.description.toLocaleString('en-US')} characters`,
+    notes: `Notes are at most ${MANUAL_MAX.notes.toLocaleString('en-US')} characters`,
+    other: 'The app could not read this job. Reload the page and try again',
+  },
   repeatedAbove: 'Repeated above',
   linkedinReadNote: 'read in your browser, one at a time',
   notScored: 'Not scored yet.',

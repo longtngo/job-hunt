@@ -10,7 +10,7 @@ import { makeFixture, scoreOut, seedRun, type Fixture } from '../jobs/test-helpe
 import { handlers } from '../pipeline/handlers';
 import type { PipelineService } from '../pipeline/pipeline.service';
 import { FakeReader } from '../reader/page-reader';
-import { LearningService } from './learning.service';
+import { FAIL_WRITE_TRIES, LearningService, STALE_MARGIN_MS } from './learning.service';
 
 type Item = Distilled['preferences'][number];
 
@@ -113,9 +113,20 @@ describe('learn (I2, I3)', () => {
     expect(() => db().insert(learnRuns).values({ state: 'running', fresh: false, rated: 5, weight: 5, maxEventId: 0, jobIds: [], sentIds: [], startedAt: new Date() }).run()).toThrow();
   });
 
-  it('4 rated jobs: 409 and no run row', () => {
+  it('a started run logs learn-start with its trigger; a request that joins it logs nothing more', async () => {
+    rated(5);
+    const log = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+    const { runId } = svc.learn({ fresh: true, trigger: 'auto' });
+    svc.learn({ fresh: false, trigger: 'manual' });
+    expect(log.mock.calls.filter(([m]) => (m as { event?: string }).event === 'learn-start')).toEqual([[{ event: 'learn-start', runId, trigger: 'auto', fresh: true }]]);
+    await ai.release({ preferences: [] });
+    await settled(runId);
+  });
+
+  it('4 rated jobs: 409 with its own words (not the Profile line) and no run row', () => {
     rated(4);
-    expect(() => svc.learn({ fresh: false, trigger: 'manual' })).toThrow(ConflictException);
+    expect(() => svc.learn({ fresh: false, trigger: 'manual' })).toThrow(new ConflictException(copy.learning.tooFew(4)));
+    expect(copy.learning.tooFew(4)).not.toBe(copy.learning.few(4));
     expect(db().select().from(learnRuns).all()).toHaveLength(0);
   });
 
@@ -166,16 +177,127 @@ describe('a failed run (I4, I5)', () => {
     expect(runRow(runId)).toMatchObject({ state: 'failed', error: expect.stringContaining('plain words') });
   });
 
-  it('when the failed-state write itself throws, the run cannot be marked failed (it stays running until boot), and that is logged', async () => {
+  it('when every try of the failed-state write throws, that is logged and the row stays running until boot or the bound plus the margin', async () => {
     rated(5);
+    svc.failRetryMs = 1;
     const error = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
-    vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     const { runId } = svc.learn({ fresh: false, trigger: 'manual' });
     const update = vi.spyOn(db(), 'update').mockImplementation(() => { throw new Error('disk full'); });
     await ai.release(new Error('boom'));
     await vi.waitFor(() => expect(error).toHaveBeenCalledWith({ event: 'learn-fail-write', runId, error: 'disk full' }));
+    expect(update).toHaveBeenCalledTimes(FAIL_WRITE_TRIES);
+    // One warning per try that is followed by another, each naming its attempt.
+    const retries = warn.mock.calls.map(([m]) => m as { event?: string }).filter((m) => m.event === 'learn-fail-write-retry');
+    expect(retries).toEqual(Array.from({ length: FAIL_WRITE_TRIES - 1 }, (_, i) => ({ event: 'learn-fail-write-retry', runId, attempt: i + 1, error: 'disk full' })));
+    // Every try waits out a locked database for the busy timeout, then the pause: all of them fit inside the stale margin, so a
+    // row a retry would still fail is never reported as stale first.
+    const busy = f.handle.sqlite.pragma('busy_timeout', { simple: true }) as number;
+    expect(FAIL_WRITE_TRIES * (busy + new LearningService(f.handle, pipe as unknown as PipelineService, ai.models, () => f.clock.t, f.svc).failRetryMs)).toBeLessThan(STALE_MARGIN_MS);
     update.mockRestore();
     expect(runRow(runId).state).toBe('running');
+    // past the bound plus the margin, the stuck row no longer blocks: it reads failed and Learn now starts a new run.
+    f.clock.t += svc.timeoutMs + STALE_MARGIN_MS + 1;
+    const timedOut = errorMessage('ai_timeout', { minutes: svc.timeoutMs / 60_000 });
+    expect(svc.data().run).toMatchObject({ state: 'failed', error: timedOut });
+    const next = svc.learn({ fresh: false, trigger: 'manual' });
+    expect(next.runId).not.toBe(runId);
+    expect(runRow(runId)).toMatchObject({ state: 'failed', error: timedOut, finishedAt: new Date(f.clock.t) });
+    await ai.release({ preferences: [] });
+    await settled(next.runId);
+    expect(runRow(next.runId).state).toBe('done');
+  });
+
+  it('a failed-state write that throws once is tried again after the pause: the run reads failed, an earlier done run untouched', async () => {
+    rated(5);
+    svc.failRetryMs = 40;
+    vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const error = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    const first = svc.learn({ fresh: false, trigger: 'manual' });
+    await ai.release({ preferences: [] });
+    await settled(first.runId);
+    const done = runRow(first.runId);
+    const { runId } = svc.learn({ fresh: false, trigger: 'manual' });
+    const real = db().update.bind(db());
+    const at: number[] = [];
+    const update = vi.spyOn(db(), 'update')
+      .mockImplementationOnce(() => { at.push(performance.now()); throw new Error('database is locked'); })
+      .mockImplementation(((t: never) => (at.push(performance.now()), real(t))) as typeof real);
+    await ai.release(new Error('boom'));
+    await settled(runId);
+    expect(update).toHaveBeenCalledTimes(2);
+    expect(at[1] - at[0]).toBeGreaterThanOrEqual(35); // the pause, give or take timer rounding
+    expect(runRow(runId)).toMatchObject({ state: 'failed', error: 'boom' });
+    expect(svc.data().run).toMatchObject({ state: 'failed', error: 'boom' });
+    expect(runRow(first.runId)).toEqual(done);
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  describe('a running row its own call can no longer finish', () => {
+    const stuckRow = (age: number) => db().insert(learnRuns).values({
+      state: 'running', fresh: false, rated: 5, weight: 5, maxEventId: 0, jobIds: [], sentIds: [], startedAt: new Date(f.clock.t - age),
+    }).returning().get().id;
+    const bound = () => svc.timeoutMs + STALE_MARGIN_MS;
+
+    it('beside earlier done and failed runs: only the stale row is failed, a new run starts and completes, the others are untouched', async () => {
+      rated(5);
+      const first = svc.learn({ fresh: false, trigger: 'manual' });
+      await ai.release({ preferences: [] });
+      await settled(first.runId);
+      f.clock.t += 1000;
+      const second = svc.learn({ fresh: false, trigger: 'manual' });
+      await ai.release(new Error('boom'));
+      await settled(second.runId);
+      const before = [runRow(first.runId), runRow(second.runId)];
+      f.clock.t += 1000;
+      const stuck = stuckRow(bound() + 1);
+      const next = svc.learn({ fresh: true, trigger: 'manual' }); // a fresh request too: the stale row is not "already learning"
+      expect(next.runId).toBeGreaterThan(stuck);
+      expect(runRow(stuck)).toMatchObject({ state: 'failed', error: errorMessage('ai_timeout', { minutes: svc.timeoutMs / 60_000 }) });
+      expect([runRow(first.runId), runRow(second.runId)]).toEqual(before);
+      await ai.release({ preferences: [] });
+      await settled(next.runId);
+      expect(runRow(next.runId).state).toBe('done');
+      expect(db().select().from(learnRuns).where(eq(learnRuns.state, 'running')).all()).toHaveLength(0);
+    });
+
+    it('a row exactly at the bound plus the margin is still live: learn joins it and data says running', () => {
+      rated(5);
+      const live = stuckRow(bound());
+      expect(svc.learn({ fresh: false, trigger: 'manual' })).toEqual({ runId: live });
+      expect(svc.data().run?.state).toBe('running');
+      expect(runRow(live).state).toBe('running');
+      expect(ai.prompts).toHaveLength(0);
+    });
+
+    it('a row past the bound but within the margin (a late timer) is still live', () => {
+      rated(5);
+      const live = stuckRow(svc.timeoutMs + 1);
+      expect(svc.learn({ fresh: false, trigger: 'manual' })).toEqual({ runId: live });
+      expect(svc.data().run?.state).toBe('running');
+    });
+
+    it('a row 61 s past the call\'s bound is stale: the margin is one minute, not more', () => {
+      rated(5);
+      const stuck = stuckRow(svc.timeoutMs + 61_000);
+      expect(svc.data().run?.state).toBe('failed');
+      expect(svc.learn({ fresh: false, trigger: 'manual' }).runId).not.toBe(stuck);
+      expect(runRow(stuck).state).toBe('failed');
+    });
+
+    it('data reports a stale row as failed, dated when it started, without writing it', () => {
+      rated(5);
+      const stuck = stuckRow(bound() + 1);
+      expect(svc.data().run).toEqual({ state: 'failed', at: runRow(stuck).startedAt.toISOString(), error: errorMessage('ai_timeout', { minutes: svc.timeoutMs / 60_000 }) });
+      expect(runRow(stuck).state).toBe('running');
+    });
+
+    it('a refused request (below 5 rated) leaves a stale row as it is', () => {
+      rated(4);
+      const stuck = stuckRow(bound() + 1);
+      expect(() => svc.learn({ fresh: false, trigger: 'manual' })).toThrow(ConflictException);
+      expect(runRow(stuck).state).toBe('running');
+    });
   });
 
   it('a pause-kind error also pauses the pipeline', async () => {
@@ -652,6 +774,14 @@ describe('preferences and data', () => {
     await ai.release(new Error('nope'));
     await settled(runId);
     expect(svc.data().run).toMatchObject({ state: 'failed', error: 'nope' });
+  });
+
+  it('a hand job whose typed placeholder company research could not use is named as typed', () => {
+    const r = f.svc.createManual({ company: 'Confidential', title: 'Designer' });
+    const id = 'created' in r ? r.created.id : expect.unreachable('not created');
+    seedRun(f, { jobId: id, kind: 'research', state: 'done', output: { client: null, why: 'no name' } });
+    f.svc.setScores(id, { overall: 6 });
+    expect(svc.data().ratedNames).toEqual(['Confidential']);
   });
 });
 

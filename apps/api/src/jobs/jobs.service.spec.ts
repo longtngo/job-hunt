@@ -5,7 +5,7 @@ import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { autoDismissAfterRefreshNote, autoDismissNote, companyKey, copy, DAY, RESEARCH_TTL_DAYS } from '@jh/shared';
 import { jobs, learnedPrefs, profile, ratingEvents, rounds, runs, statusEvents } from '../db/schema';
-import { dismissedOf } from './jobs.service';
+import { cardCompany, dismissedOf } from './jobs.service';
 import { makeFixture, scoreOut, seedRun, type Fixture } from './test-helpers';
 
 let f: Fixture;
@@ -1568,7 +1568,7 @@ describe('job view: the resolved company, labels, the company section and refres
       const ev = allEvents(a).at(-1)!;
       const at = ev.at.toISOString();
       expect(f.svc.list().rejected).toEqual([
-        { eventId: allEvents(b).at(-1)!.id, jobId: b, score: 6.5, below: 7, refresh: false, at },
+        { eventId: allEvents(b).at(-1)?.id, jobId: b, score: 6.5, below: 7, refresh: false, at },
         { eventId: ev.id, jobId: a, score: 6.5, below: 7, refresh: true, at },
       ]);
     });
@@ -1596,7 +1596,7 @@ describe('job view: the resolved company, labels, the company section and refres
       // The job went back to the Inbox (no user move does that) and a second refresh dismissed it again.
       const first = allEvents(id).at(-1)!;
       f.handle.db.insert(statusEvents).values({ jobId: id, fromStatus: 'done', toStatus: 'ingested', at: first.at }).run();
-      f.handle.db.insert(statusEvents).values({ jobId: id, fromStatus: 'ingested', toStatus: 'done', outcome: first.outcome, note: first.note!.replace('6.5', '6.0'), refreshScore: 6, refreshBelow: 7, dismissScore: 6, dismissBelow: 7, at: first.at }).run();
+      f.handle.db.insert(statusEvents).values({ jobId: id, fromStatus: 'ingested', toStatus: 'done', outcome: first.outcome, note: first.note?.replace('6.5', '6.0'), refreshScore: 6, refreshBelow: 7, dismissScore: 6, dismissBelow: 7, at: first.at }).run();
       const ev = allEvents(id).at(-1)!;
       expect(f.svc.list().rejected).toMatchObject([{ eventId: ev.id, score: 6, refresh: true }]);
     });
@@ -1755,6 +1755,33 @@ describe('createManual', () => {
     expect(f.svc.createManual({ company: 'acme', title: 'Designer' })).toMatchObject({ duplicate: { id } });
   });
 
+  describe('a typed placeholder company stays as typed after research names no client', () => {
+    const notNamed = { client: null, why: 'no name' };
+    it('the card, the detail and the learning name list (cardCompany) read the typed name', () => {
+      const id = made(f.svc.createManual({ company: 'Confidential', title: 'Designer' }));
+      seedRun(f, { jobId: id, kind: 'research', state: 'done', output: notNamed });
+      expect(summary(id)).toMatchObject({ company: 'Confidential', companySource: 'post' });
+      expect(f.svc.detail(id).company).toBe('Confidential');
+      expect(cardCompany(runsOf(id).sort((a, b) => a.id - b.id), true)).toBe('Confidential');      // A job flagged as its copy names it the same way (jobRef).
+      const copyOf = f.svc.create(['https://a.com/j/3'], false).created[0].id;
+      seedRun(f, { jobId: copyOf, kind: 'read', state: 'done', output: { companyName: 'Confidential', positionTitle: 'Designer', postedBy: [], employer: null } });
+      f.handle.db.update(jobs).set({ duplicateOf: id }).where(eq(jobs.id, copyOf)).run();
+      expect(summary(copyOf).duplicateOf).toMatchObject({ id, company: 'Confidential', companySource: 'post' });
+    });
+    it('a linked job with the same read, and a hand job re-read from its link, still read Client not named', () => {
+      const read = { companyName: 'Confidential', positionTitle: 'Designer', location: null, workMode: null, salary: null, technologies: [], description: '', benefits: [], companyClaims: [], postedBy: [], employer: null };
+      const linked = f.svc.create(['https://a.com/j/5'], false).created[0].id;
+      seedRun(f, { jobId: linked, kind: 'read', state: 'done', output: read });
+      seedRun(f, { jobId: linked, kind: 'research', state: 'done', output: notNamed });
+      expect(summary(linked)).toMatchObject({ company: copy.clientNotNamed, companySource: 'notNamed' });
+      const hand = made(f.svc.createManual({ company: 'Confidential', title: 'Designer', url: 'https://a.com/j/4', anyway: true }));
+      seedRun(f, { jobId: hand, kind: 'read', state: 'done', output: read });
+      seedRun(f, { jobId: hand, kind: 'research', state: 'done', output: notNamed });
+      expect(summary(hand)).toMatchObject({ company: copy.clientNotNamed, companySource: 'notNamed' });
+      expect(cardCompany(runsOf(hand).sort((a, b) => a.id - b.id), true)).toBe(copy.clientNotNamed);
+    });
+  });
+
   it('invalid link', () => {
     expect(() => f.svc.createManual({ ...base, url: 'nope' })).toThrow(new BadRequestException('Not a job link'));
     expect(f.handle.db.select().from(jobs).all()).toEqual([]);
@@ -1797,6 +1824,16 @@ describe('createManual', () => {
       seedRun(f, { jobId: id, kind: 'research', state: 'done', output: { client: { name: 'Acme Corp', how: 'search' }, companyKey: 'acme corp' } });
       expect(f.svc.createManual({ company: 'Acme Corp', title: 'Staff Designer' })).toMatchObject({ duplicate: { id } });
       expect(f.svc.createManual({ company: 'Ladders', title: 'Staff Designer' })).toMatchObject({ created: {} });
+    });
+    it('research from before a re-read keys nothing; research since the re-read does', () => {
+      const read = { companyName: 'Ladders', positionTitle: 'Staff Designer', location: null, workMode: null, salary: null, technologies: [], description: '', benefits: [], companyClaims: [], postedBy: [{ name: 'Ladders', kind: 'aggregator' }] };
+      const id = f.svc.create(['https://a.com/j/6'], false).created[0].id;
+      seedRun(f, { jobId: id, kind: 'read', state: 'done', output: read });
+      seedRun(f, { jobId: id, kind: 'research', state: 'done', output: { client: { name: 'Acme Corp', how: 'search' }, companyKey: 'acme corp' } });
+      seedRun(f, { jobId: id, kind: 'read', state: 'done', output: read });
+      expect(f.svc.createManual({ company: 'Acme Corp', title: 'Staff Designer' })).toMatchObject({ created: {} });
+      seedRun(f, { jobId: id, kind: 'research', state: 'done', output: { client: { name: 'Initech', how: 'search' }, companyKey: 'initech' } });
+      expect(f.svc.createManual({ company: 'Initech', title: 'Staff Designer' })).toMatchObject({ duplicate: { id } });
     });
     it('a placeholder company never matches', () => {
       made(f.svc.createManual({ company: 'Confidential', title: 'Designer' }));
@@ -1888,8 +1925,7 @@ describe('run rules for a job with no link (I6, I8, I14)', () => {
       expect(ask(id)).toEqual(['score']);
     });
     it('a failed research since the read -> score', () => {
-      const id = mk();
-      seedRun(f, { jobId: id, kind: 'read', state: 'done', output: parse });
+      const id = hand();
       seedRun(f, { jobId: id, kind: 'research', state: 'failed', errorKind: 'ai_timeout', error: 'slow' });
       expect(ask(id)).toEqual(['score']);
     });
@@ -1909,6 +1945,18 @@ describe('run rules for a job with no link (I6, I8, I14)', () => {
       seedRun(f, { jobId: id, kind: 'screen', state: 'done', output: { obviousMisfit: true, reason: 'no' } });
       expect(ask(id)).toEqual(['score']);
     });
+    // the chain is the hand job's rule only; a linked job keeps the blocked score it had before item 1.
+    it.each([
+      ['archived, quick check failed', { archivedAt: new Date() }, 'failed'],
+      ['Done, quick check cut', { status: 'done' }, 'superseded'],
+      ['open, quick check failed', {}, 'failed'],
+    ] as const)('a linked job with no research since its read (%s) -> score, never screen', (_, set, screen) => {
+      const id = mk();
+      seedRun(f, { jobId: id, kind: 'read', state: 'done', output: parse });
+      seedRun(f, { jobId: id, kind: 'screen', state: screen });
+      if (Object.keys(set).length) f.handle.db.update(jobs).set(set).where(eq(jobs.id, id)).run();
+      expect(ask(id)).toEqual(['score']);
+    });
     it('no read at all -> score (the blocked path is unchanged)', () => {
       const id = mk();
       expect(ask(id)).toEqual(['score']);
@@ -1923,6 +1971,53 @@ describe('run rules for a job with no link (I6, I8, I14)', () => {
 });
 
 describe('your scores', () => {
+  it('a score completing on a rated job reads its ratings once, for the rescore row and the dismissal both', () => {
+    const id = mk('https://a.com/r/9');
+    seedRun(f, { jobId: id, kind: 'read', state: 'done', output: { companyName: 'Acme', positionTitle: 'Eng', location: null, workMode: null, salary: null, technologies: [], description: 'd', benefits: [], companyClaims: [] } });
+    seedRun(f, { jobId: id, kind: 'score', state: 'done', output: scoreOut(6) });
+    f.svc.setScores(id, { pay: 2 });
+    f.handle.db.update(profile).set({ autoDismissOn: true, autoDismissBelow: 7 }).run();
+    let reads = 0;
+    const prep = f.handle.sqlite.prepare.bind(f.handle.sqlite);
+    const spy = vi.spyOn(f.handle.sqlite, 'prepare').mockImplementation(((sql: string) => {
+      if (/^select .* from "rating_events"/.test(sql)) reads++;
+      return prep(sql);
+    }) as typeof f.handle.sqlite.prepare);
+    f.scoreDone(id, 5);
+    spy.mockRestore();
+    expect(status(id).status).toBe('done');
+    expect(f.handle.db.select().from(ratingEvents).where(eq(ratingEvents.jobId, id)).all().map((r) => r.kind)).toEqual(['score', 'rescore']);
+    expect(reads).toBe(1);
+  });
+
+  it('list and the line sweep read rating_events once, whatever the job count, and each job gets its own ratings', () => {
+    const read = { companyName: 'Acme', positionTitle: 'Eng', location: null, workMode: null, salary: null, technologies: [], description: 'd', benefits: [], companyClaims: [] };
+    const ids = [1, 2, 3, 4].map((i) => {
+      const id = mk(`https://a.com/r/${i}`);
+      seedRun(f, { jobId: id, kind: 'read', state: 'done', output: read });
+      seedRun(f, { jobId: id, kind: 'score', state: 'done', output: scoreOut(4) });
+      return id;
+    });
+    f.svc.setScores(ids[0], { overall: 8 });
+    f.svc.setScores(ids[2], { overall: 2 });
+    f.svc.setScores(ids[2], { overall: 9 });
+    let reads = 0;
+    const prep = f.handle.sqlite.prepare.bind(f.handle.sqlite);
+    const spy = vi.spyOn(f.handle.sqlite, 'prepare').mockImplementation(((sql: string) => {
+      if (/from "rating_events"/.test(sql) && !/"kind" = /.test(sql)) reads++;
+      return prep(sql);
+    }) as typeof f.handle.sqlite.prepare);
+    const scores = new Map(f.svc.list().jobs.map((j) => [j.id, j.score]));
+    expect(reads).toBe(1);
+    expect(ids.map((id) => scores.get(id))).toEqual([8, 4, 9, 4]);
+    f.handle.db.update(profile).set({ autoDismissOn: true, autoDismissBelow: 5 }).run();
+    reads = 0;
+    expect(f.svc.dismissBelowLine(5)).toEqual({ moved: 2 });
+    expect(reads).toBe(1);
+    spy.mockRestore();
+    expect(ids.map((id) => status(id).status)).toEqual(['initialized', 'done', 'initialized', 'done']);
+  });
+
   const read = { companyName: 'Acme', positionTitle: 'Eng', location: null, workMode: null, salary: null, technologies: [], description: 'd', benefits: [], companyClaims: [] };
   const all = (n: number) => ({ skills: n, level: n, location: n, pay: n, culture: n });
   const lastRunId = () => f.handle.db.select().from(runs).all().at(-1)!.id;
@@ -2163,7 +2258,7 @@ describe('rejected automatically', () => {
     seedRun(f, { jobId: id, kind: 'score', state: 'done', output: scoreOut(score) });
     return id;
   };
-  const newest = (id: number) => allEvents(id).at(-1)!;
+  const newest = (id: number) => allEvents(id).at(-1) ?? expect.unreachable('the job has no status event');
   const rejected = () => f.svc.list().rejected;
   const signals = (id: number) => f.handle.db.select().from(ratingEvents).where(eq(ratingEvents.jobId, id)).all();
   /** A move back's state, Done -> Inbox with its event, without moveBack's listed check (so an OK'd job can be moved too). */
@@ -2262,7 +2357,7 @@ describe('rejected automatically', () => {
       expect(rejected().map((r) => r.jobId)).toEqual([b]);
     });
 
-    it('a dismissal event that is not the newest is not listed (a later Done edit event on a Done job)', () => {
+    it('a dismissal event that is not the newest is not listed (a later done -> done event, written by hand: an outcome edit writes none)', () => {
       line(true, 5);
       const id = mk();
       f.scoreDone(id, 3);
@@ -2317,7 +2412,7 @@ describe('rejected automatically', () => {
       const rows = signals(id).filter((s) => s.kind === 'applied');
       expect(rows).toEqual([expect.objectContaining({
         jobId: id, kind: 'applied', by: 'user', criterion: null, value: null, aiScore: 6, score: 8,
-        scoreRunId: runsOf.find((r) => r.kind === 'score')!.id, readRunId: runsOf.find((r) => r.kind === 'read')!.id,
+        scoreRunId: runsOf.find((r) => r.kind === 'score')?.id, readRunId: runsOf.find((r) => r.kind === 'read')?.id,
         statusEventId: newest(id).id, at: new Date(f.clock.t),
       })]);
     });
@@ -2365,7 +2460,7 @@ describe('rejected automatically', () => {
       const [a, b] = [mk('https://a.com/j/1'), scored('https://b.com/j/1', 2)];
       f.scoreDone(a, 3);
       moveBack(a);
-      const summary = (id: number) => f.svc.list().jobs.find((j) => j.id === id)!;
+      const summary = (id: number) => f.svc.list().jobs.find((j) => j.id === id) ?? expect.unreachable('the job is not listed');
       expect(summary(a).movedBack).toBe(true);
       expect(f.svc.detail(a).movedBack).toBe(true);
       expect(summary(b).movedBack).toBe(false);
@@ -2415,7 +2510,7 @@ describe('rejected automatically', () => {
 
 describe('OK, move back and their Undos', () => {
   const GONE = 'That job is no longer in Rejected automatically.';
-  const newest = (id: number) => allEvents(id).at(-1)!;
+  const newest = (id: number) => allEvents(id).at(-1) ?? expect.unreachable('the job has no status event');
   const rows = (id: number) => f.handle.db.select().from(ratingEvents).where(eq(ratingEvents.jobId, id)).all();
   const kinds = (id: number) => rows(id).map((r) => r.kind);
   const listed = () => f.svc.list().rejected.map((r) => [r.jobId, r.eventId]);
@@ -2447,6 +2542,22 @@ describe('OK, move back and their Undos', () => {
       expect(status(a)).toMatchObject({ status: 'done', outcome: 'Abandoned' });
       expect(f.svc.detail(a).yourScores).toEqual(before); // I8
       expect(f.svc.detail(a).score).toBe(4.2);
+    });
+
+    it('OK of several items reads the status events once for the batch, and only of the items\' jobs (4-job fixture)', () => {
+      const ids = [dismissed('https://a.com/j/1'), dismissed('https://b.com/j/1'), dismissed('https://c.com/j/1'), dismissed('https://d.com/j/1')];
+      const items = ids.slice(0, 3).map((id) => ({ jobId: id, eventId: newest(id).id }));
+      const reads: string[] = [];
+      const prep = f.handle.sqlite.prepare.bind(f.handle.sqlite);
+      const spy = vi.spyOn(f.handle.sqlite, 'prepare').mockImplementation(((sql: string) => {
+        if (/^select .* from "status_events"/.test(sql)) reads.push(sql);
+        return prep(sql);
+      }) as typeof f.handle.sqlite.prepare);
+      expect(f.svc.okRejected(items)).toEqual({ cleared: 3 });
+      spy.mockRestore();
+      expect(reads).toHaveLength(1);
+      expect(reads[0]).toMatch(/"status_events"\."job_id" in \(\?, \?, \?\)/); // the three items' jobs, not the board
+      expect(ids.map(kinds)).toEqual([['ok'], ['ok'], ['ok'], []]);
     });
 
     it('a stale event id is 409 and writes nothing', () => {
@@ -2487,10 +2598,10 @@ describe('OK, move back and their Undos', () => {
       expect(listed().map((r) => r[0]).sort()).toEqual([a, b].sort());
     });
 
-    it("an event id of another job, an unknown job and an archived dismissal are 409", () => {
+    it("an event id of another job and an archived dismissal are 409; an unknown job is 404, even after a good item", () => {
       const [a, b] = [dismissed('https://a.com/j/1'), dismissed('https://b.com/j/1')];
       conflict(() => f.svc.okRejected([{ jobId: a, eventId: newest(b).id }]), GONE);
-      conflict(() => f.svc.okRejected([{ jobId: 999, eventId: newest(b).id }]), GONE);
+      expect(() => f.svc.okRejected([{ jobId: a, eventId: newest(a).id }, { jobId: 999, eventId: newest(b).id }])).toThrow(NotFoundException);
       f.svc.patch(b, { archived: true });
       conflict(() => f.svc.okRejected([{ jobId: b, eventId: newest(b).id }]), GONE);
       expect([kinds(a), kinds(b)]).toEqual([[], []]);
@@ -2794,7 +2905,7 @@ describe('learned line and Don\'t adjust (item 5)', () => {
     expect(line(id)).toEqual({ kind: 'nothing', deletedGone: null });
   });
 
-  it('the previous adjusted run is the newest older one with adjustments, never the newest itself', () => {
+  it('the note follows only the score run right after the adjusted one, never the newest itself or a later re-score', () => {
     rate(5);
     const [a, b] = [pref('pay is low'), pref('pay is fine')];
     const even = [
@@ -2805,11 +2916,14 @@ describe('learned line and Don\'t adjust (item 5)', () => {
     const id = scored({ sent: [a, b], runId: null, adjustments: even });
     del(a);
     expect(line(id)).toEqual({ kind: 'nothing', deletedGone: null });
-    // An adjusted run, then one with none, then the newest: the adjusted one two back is the previous adjusted run.
+    // An adjusted run, then a re-score with none: it says so once; the next re-score (and an output-less run between) says nothing more.
     seedRun(f, { jobId: id, kind: 'score', state: 'done', output: { ...scoreOut(7, BD), learned: { sent: [a], runId: null, adjustments: [even[0]] } } });
     seedRun(f, { jobId: id, kind: 'score', state: 'done', output: scoreOut(7, BD) });
-    seedRun(f, { jobId: id, kind: 'score', state: 'done', output: scoreOut(7, BD) });
     expect(line(id)).toEqual({ kind: 'scoredBefore', deletedGone: 'pay' });
+    seedRun(f, { jobId: id, kind: 'score', state: 'done' });
+    expect(line(id)).toEqual({ kind: 'scoredBefore', deletedGone: 'pay' });
+    seedRun(f, { jobId: id, kind: 'score', state: 'done', output: scoreOut(7, BD) });
+    expect(line(id)).toEqual({ kind: 'scoredBefore', deletedGone: null });
   });
 
   it('each case with no adjustment is reachable through detail()', () => {
@@ -2881,6 +2995,7 @@ describe('learned line and Don\'t adjust (item 5)', () => {
 
   it('setAdjust keeps the score path: no research since the read asks for the chain, and the line reads live while it runs', () => {
     const id = mk('https://l.com/chain');
+    f.handle.db.update(jobs).set({ byHand: true }).where(eq(jobs.id, id)).run(); // the chain is a hand job's
     // A score that sent preferences: until a new one lands, the line is live or rescore.
     seedRun(f, { jobId: id, kind: 'score', state: 'done', output: { ...scoreOut(7, BD), learned: { sent: [pref('p')], runId: null, adjustments: [] } } });
     seedRun(f, { jobId: id, kind: 'read', state: 'done', output: {} });

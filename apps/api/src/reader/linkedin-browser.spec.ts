@@ -443,12 +443,34 @@ describe('settle on real Chrome pages (setContent, no network)', { timeout: 30_0
   it('pieces of the marker elsewhere on a big page stay cheap to measure', async () => {
     const deep = (inner: string) => '<div>'.repeat(30) + inner + '</div>'.repeat(30);
     const { page, view } = await at(deep(`<p>${words(50_000)}</p>` + '<span>the</span> <b>job</b> '.repeat(3000)), JOB);
-    const t = Date.now();
-    await (view as { evaluate: (f: unknown) => Promise<unknown> }).evaluate(() => 0); // warm
+    // The work counted in the page, not timed, so load on the machine cannot fail it: the characters each check runs a
+    // regex over (replace, replaceAll and split all go through RegExp's Symbol.replace / Symbol.split), per check (one
+    // tree walk each; settle may poll more than once before its cap). Measured exactly, one check: 24,686,000 with the
+    // prefix check, 444,110,000 collapsing every ancestor whole; climbing unbounded took ~60 s.
+    await page.evaluate(() => {
+      const w = window as unknown as { scanned: number; checks: number };
+      w.scanned = 0;
+      w.checks = 0;
+      const R = RegExp.prototype as unknown as Record<symbol, (this: RegExp, str: string, ...a: unknown[]) => unknown>;
+      for (const sym of [Symbol.replace, Symbol.split]) {
+        const real = R[sym];
+        R[sym] = function (str, ...a) {
+          w.scanned += String(str).length;
+          return real.call(this, str, ...a);
+        };
+      }
+      const walker = document.createTreeWalker.bind(document);
+      document.createTreeWalker = ((...a: Parameters<typeof walker>) => (w.checks++, walker(...a))) as typeof walker;
+    });
     const e = await fails(settle(view, Date.now() + 600));
     expect(e).toMatchObject({ kind: 'too_little_text', ctx: { chars: 0 } });
-    // measured: ~0.7 s with the prefix check, ~2.5 s collapsing every ancestor whole, ~15 s climbing unbounded
-    expect(Date.now() - t).toBeLessThan(1500);
+    const { scanned, checks } = await page.evaluate(() => {
+      const w = window as unknown as { scanned: number; checks: number };
+      return { scanned: w.scanned, checks: w.checks };
+    });
+    expect(checks).toBeGreaterThan(0);
+    expect(scanned).toBeGreaterThan(0); // the count saw the check run
+    expect(scanned / checks).toBeLessThan(50_000_000);
     await page.close();
   });
 

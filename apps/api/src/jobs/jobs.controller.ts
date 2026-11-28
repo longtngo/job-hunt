@@ -1,5 +1,5 @@
-import { Body, Controller, Get, HttpCode, Param, ParseIntPipe, Patch, Post, Put, Query } from '@nestjs/common';
-import { IsoDate, ManualJobInput, Outcome, RunKind, Status, YourScoresPatch } from '@jh/shared';
+import { BadRequestException, Body, Controller, Get, HttpCode, Param, ParseIntPipe, Patch, Post, Put, Query } from '@nestjs/common';
+import { copy, IsoDate, ManualJobInput, Outcome, RunKind, Status, YourScoresPatch } from '@jh/shared';
 import { z } from 'zod';
 import { parse } from '../parse';
 import { JobsService } from './jobs.service';
@@ -19,8 +19,14 @@ const RunBody = z.object({
   message: 'intent and client go with a research run, one at a time',
 });
 const AutoDismissBody = z.strictObject({ below: z.int().min(1).max(10) });
-const ViewedBody = z.strictObject({ ids: z.array(z.int().positive()).min(1).max(1000) });
-const RejectedItems = z.strictObject({ items: z.array(z.strictObject({ jobId: z.int().positive(), eventId: z.int().positive() })).min(1).max(1000) });
+// Mark all viewed and OK all send every listed id in one request. 10,000 is twice the 5,000-job board the app is sized for: about
+// 540 KB of JSON for OK items and 170 KB for viewed ids at the largest ids, under the 1 MB body limit (configure.ts), and under
+// SQLite's 32,766 bound parameters (markViewed).
+const LISTED_MAX = 10_000;
+const ViewedBody = z.strictObject({ ids: z.array(z.int().positive()).min(1).max(LISTED_MAX) });
+const RejectedItems = z.strictObject({ items: z.array(z.strictObject({ jobId: z.int().positive(), eventId: z.int().positive() })).min(1).max(LISTED_MAX) });
+/** A body-less action: any body is a client mistake, refused rather than ignored. */
+const NoBody = z.strictObject({});
 /** `source` is the Back / Undo marker, never a score. */
 const ScoresBody = z.intersection(YourScoresPatch, z.strictObject({ source: z.enum(['back', 'undo']).optional() }));
 const MoveBackBody = z.strictObject({ eventId: z.int().positive(), scores: YourScoresPatch.optional() });
@@ -65,7 +71,14 @@ export class JobsController {
   }
 
   @Post('manual') createManual(@Body() body: unknown) {
-    return this.jobs.createManual(parse(ManualJobInput, body));
+    const r = ManualJobInput.safeParse(body);
+    if (!r.success) {
+      // the form shows this message; a field it names gets its own words, anything else (an unknown key) the generic one.
+      const field = r.error.issues[0].path[0];
+      const words = copy.manualInvalid;
+      throw new BadRequestException(typeof field === 'string' && Object.keys(words).includes(field) ? words[field as keyof typeof words] : words.other);
+    }
+    return this.jobs.createManual(r.data);
   }
 
   @Patch(':id') patch(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
@@ -96,7 +109,8 @@ export class JobsController {
     return this.jobs.detail(id);
   }
 
-  @Post(':id/move-back/undo') undoMoveBack(@Param('id', ParseIntPipe) id: number) {
+  @Post(':id/move-back/undo') undoMoveBack(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
+    parse(NoBody, body ?? {});
     this.jobs.undoMoveBack(id);
     return this.jobs.detail(id);
   }

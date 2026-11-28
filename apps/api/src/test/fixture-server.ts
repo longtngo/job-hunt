@@ -1,4 +1,4 @@
-import { createServer, type ServerResponse } from 'node:http';
+import { createServer, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
 export type Route = { status?: number; html?: string; location?: string; hang?: boolean };
@@ -26,3 +26,10 @@ export async function startFixtureServer(routes: Record<string, Route>) {
       }),
   };
 }
+
+/** Resolves once every server is listening (each was started with listen(0)). */
+export const listening = (servers: Server[]) =>
+  Promise.all(servers.map((s) => (s.listening ? undefined : new Promise<void>((ok, fail) => s.once('listening', ok).once('error', fail)))));
+
+/** The port the OS gave a listening server. */
+export const port = (s: Server) => (s.address() as AddressInfo).port;

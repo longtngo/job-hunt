@@ -319,6 +319,32 @@ describe('score with learned preferences', () => {
     const res = await score(models, s.run);
     expect(res.output?.learned).toEqual({ sent: s.prefs.map((p) => p.id), runId: s.done.id, adjustments: [{ ...adj(`p${a.id}`), preferenceId: a.id }] });
   });
+
+  // the switch is read once, when the prompt is built (I15); flipping it during the call changes neither what was sent nor the shape.
+  it.each([
+    ['off while a learned call runs: the output still records what was sent', true, false],
+    ['on while a plain call runs: the output stays plain', false, true],
+  ])('I15: the switch flipped %s', async (_l, before, during) => {
+    const s = setup({});
+    const [a] = s.prefs;
+    db().update(profile).set({ useLearned: before }).where(eq(profile.id, 1)).run();
+    const models = { ...s.models, score: () => new MockLanguageModelV4({
+      modelId: 'scripted',
+      doGenerate: async () => {
+        db().update(profile).set({ useLearned: during }).where(eq(profile.id, 1)).run();
+        return {
+          content: [{ type: 'text', text: JSON.stringify({ score: 8, rationale: 'r', strengths: [], gaps: [], dealbreakersHit: [], breakdown: BD, adjustments: [adj(`p${a.id}`)] }) }],
+          finishReason: { unified: 'stop', raw: 'stop' },
+          usage: { inputTokens: { total: 0, noCache: 0, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 0, text: 0, reasoning: 0 } },
+          warnings: [],
+        };
+      },
+    }) } as Models;
+    const res = await score(models, s.run);
+    expect(db().select().from(profile).get()?.useLearned).toBe(during);
+    if (before) expect(res.output?.learned).toEqual({ sent: s.prefs.map((p) => p.id), runId: s.done.id, adjustments: [{ ...adj(`p${a.id}`), preferenceId: a.id }] });
+    else expect(res.output).not.toHaveProperty('learned');
+  });
 });
 
 describe('screen', () => {

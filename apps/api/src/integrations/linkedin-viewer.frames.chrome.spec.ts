@@ -1,9 +1,10 @@
 // The real LinkedinViewer and LinkedinBrowser on real headless Chrome: www.linkedin.com maps to a local HTTPS server on
-// 3602 and every other name is NOTFOUND, so no LinkedIn host is contacted. Question: does a poller see every change the
+// a free port and every other name is NOTFOUND, so no LinkedIn host is contacted. Question: does a poller see every change the
 // page makes, and a frame of a page that never changes?
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:https';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
@@ -14,7 +15,8 @@ import { LinkedinBrowser } from '../reader/linkedin-browser';
 import { LinkedinLane } from '../reader/linkedin-lane';
 import { LinkedinViewer } from './linkedin-viewer';
 
-const PORT = 3602;
+// The OS's free port, read once listening: a fixed one collides with any other run of this spec on the machine.
+let PORT: number;
 const STILL = '<!doctype html><h1>Sign in</h1><form><input name=u><input type=password><button>Sign in</button></form>';
 // Changes once, 1 s after load, then stays still; the beacon tells the server when.
 const ONCE = `<!doctype html><h1 id=h>Sign in</h1><script>addEventListener('load', () => setTimeout(() => {
@@ -37,7 +39,8 @@ beforeAll(async () => {
     s.setHeader('content-type', 'text/html');
     s.end(q.url === '/changed' ? '' : body);
   });
-  await new Promise<void>((r) => srv.listen(PORT, '127.0.0.1', r));
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+  PORT = (srv.address() as AddressInfo).port;
   browser = new LinkedinBrowser({
     home: join(tmp, 'home'),
     lane: new LinkedinLane(),

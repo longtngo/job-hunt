@@ -1,9 +1,10 @@
 // A frozen Chrome (SIGSTOP on the browser process this test launched) on real headless Chrome. www.linkedin.com maps
-// to a local HTTPS server on 3606 and every other name is NOTFOUND, so no LinkedIn host is contacted. Question: does an
+// to a local HTTPS server on a free port and every other name is NOTFOUND, so no LinkedIn host is contacted. Question: does an
 // abort still end Check now and a read at once, and does close (so wipe and shutdown) finish and free the profile?
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:https';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
@@ -16,7 +17,8 @@ import { LinkedinViewer } from '../integrations/linkedin-viewer';
 import { LinkedinBrowser } from './linkedin-browser';
 import { LinkedinLane } from './linkedin-lane';
 
-const PORT = 3606;
+// The OS's free port, read once listening: a fixed one collides with any other run of this spec on the machine.
+let PORT: number;
 let tmp: string;
 let srv: Server;
 let home: string;
@@ -30,7 +32,8 @@ beforeAll(async () => {
     s.setHeader('content-type', 'text/html');
     s.end('<!doctype html><p>feed</p>');
   });
-  await new Promise<void>((r) => srv.listen(PORT, '127.0.0.1', r));
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+  PORT = (srv.address() as AddressInfo).port;
 });
 afterAll(async () => {
   await new Promise((r) => srv?.close(r));
@@ -51,7 +54,8 @@ beforeEach(async () => {
   const p = await b.page();
   await p.goto('https://www.linkedin.com/feed/');
   await p.close();
-});
+  // A Chrome launch: about 170 ms idle, past the 10 s default once under a full parallel suite; the file's own 60 s bound.
+}, 60_000);
 afterEach(async () => {
   // Never leave a stopped process behind: continue and kill only the ones this test stopped.
   for (const pid of frozen) for (const sig of ['SIGCONT', 'SIGKILL'] as const) try { process.kill(pid, sig); } catch { /* gone */ }

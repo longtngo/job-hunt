@@ -5,7 +5,7 @@ import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { openDb, type DbHandle } from '../db/db';
 import { jobs, learnedPrefs, learnRuns, profile, ratingEvents } from '../db/schema';
-import { newestDoneRun, newestRun, ratingRows, scorePrefs } from './state';
+import { newestDoneRun, newestRun, ratingRows, scorePrefs, useLearned } from './state';
 
 let home: string;
 let handle: DbHandle;
@@ -92,6 +92,13 @@ describe('scorePrefs', () => {
 });
 
 describe('reads', () => {
+  it('useLearned: the stored switch either way; with profile row 1 missing, false (nothing learned adjusts a score)', () => {
+    expect(useLearned(handle)).toBe(true);
+    db().update(profile).set({ useLearned: false }).where(eq(profile.id, 1)).run();
+    expect(useLearned(handle)).toBe(false);
+    db().delete(profile).where(eq(profile.id, 1)).run();
+    expect(useLearned(handle)).toBe(false);
+  });
   it('ratingRows: every kind in id order, times in ms, one job when given', () => {
     const [a, b] = [addJob(1).id, addJob(2).id];
     rate(b, 4);

@@ -1,8 +1,9 @@
-// Back in the live view on real headless Chrome: www.linkedin.com maps to a local HTTPS server on 3662 and every other
+// Back in the live view on real headless Chrome: www.linkedin.com maps to a local HTTPS server on a free port and every other
 // name is NOTFOUND, so no LinkedIn host is contacted. The first LinkedIn page's previous entry is the tab's about:blank.
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:https';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
@@ -13,7 +14,8 @@ import { LinkedinBrowser } from '../reader/linkedin-browser';
 import { LinkedinLane } from '../reader/linkedin-lane';
 import { LinkedinViewer } from './linkedin-viewer';
 
-const PORT = 3662;
+// The OS's free port, read once listening: a fixed one collides with any other run of this spec on the machine.
+let PORT: number;
 // A link to a second LinkedIn page across the top left (the view's click lands at 50,20).
 const PAGE = '<!doctype html><a href="/checkpoint/challenge" style="position:absolute;left:0;top:0;width:300px;height:60px;display:block">next</a><input type=password>';
 
@@ -27,7 +29,8 @@ beforeAll(async () => {
     s.setHeader('content-type', 'text/html');
     s.end(PAGE);
   });
-  await new Promise<void>((r) => srv.listen(PORT, '127.0.0.1', r));
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+  PORT = (srv.address() as AddressInfo).port;
   browser = new LinkedinBrowser({
     home: join(tmp, 'home'),
     lane: new LinkedinLane(),

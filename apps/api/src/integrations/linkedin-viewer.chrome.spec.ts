@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { chromium, type BrowserContext, type Page } from 'playwright';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { guardNavigation } from './linkedin-viewer';
+import { listening, port } from '../test/fixture-server';
 
 const A = 'http://www.linkedin.test';
 const EV = 'http://evil.test';
@@ -45,25 +46,26 @@ const servers: Server[] = [
     if (q.url === '/meta') return s.end(`<meta http-equiv=refresh content="0;url=${EV}/via-meta">`);
     if (q.url === '/iframe') return s.end('<iframe src="http://thirdparty.test/frame"></iframe>');
     s.end(PAGE);
-  }).listen(3521, '127.0.0.1'),
+  }).listen(0, '127.0.0.1'),
   createServer((q, s) => {
     foreign.push(`${q.method} ${q.headers.host} ${q.url}`);
     s.setHeader('content-type', 'text/html');
     s.end('<p>FOREIGN</p>');
-  }).listen(3522, '127.0.0.1'),
+  }).listen(0, '127.0.0.1'),
   createServer((q, s) => {
     thirdParty.push(`${q.headers.host} ${q.url}`);
     s.setHeader('content-type', 'text/html');
     s.end('<p id=tp>third party</p>');
-  }).listen(3523, '127.0.0.1'),
+  }).listen(0, '127.0.0.1'),
 ];
-const MAP = [
-  'www.linkedin.test 127.0.0.1:3521',
-  'static.linkedin.test 127.0.0.1:3521',
-  'evil.test 127.0.0.1:3522',
-  'linkedin.test.evil.test 127.0.0.1:3522',
-  'evillinkedin.test 127.0.0.1:3522',
-  'thirdparty.test 127.0.0.1:3523',
+// The OS's free ports, read once listening: fixed ones collide with any other run of this spec on the machine.
+const map = () => [
+  `www.linkedin.test 127.0.0.1:${port(servers[0])}`,
+  `static.linkedin.test 127.0.0.1:${port(servers[0])}`,
+  `evil.test 127.0.0.1:${port(servers[1])}`,
+  `linkedin.test.evil.test 127.0.0.1:${port(servers[1])}`,
+  `evillinkedin.test 127.0.0.1:${port(servers[1])}`,
+  `thirdparty.test 127.0.0.1:${port(servers[2])}`,
 ]
   .map((m) => `MAP ${m}`)
   .concat('MAP * ~NOTFOUND')
@@ -74,12 +76,13 @@ let dir: string;
 let page: Page;
 let unguard: (() => Promise<void>) | undefined;
 beforeAll(async () => {
+  await listening(servers);
   dir = mkdtempSync(join(tmpdir(), 'jh-i9-'));
   ctx = await chromium.launchPersistentContext(dir, {
     channel: 'chrome',
     headless: true,
     viewport: { width: 1366, height: 900 },
-    args: [`--host-resolver-rules=${MAP}`, '--disable-blink-features=AutomationControlled'],
+    args: [`--host-resolver-rules=${map()}`, '--disable-blink-features=AutomationControlled'],
   });
 }, 30_000);
 afterEach(async () => {

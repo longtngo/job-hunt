@@ -345,6 +345,9 @@ describe('openDb', () => {
       ['ingested', 'done', 'Rejected', note, null, null],
       ['screening', 'done', 'Abandoned', note, null, null],
       ['ingested', 'done', 'Abandoned', 'Auto-dismissed: fit score 3.0 is below your line of 11.', null, null],
+      // a score with a tenth and a two-digit score and line parse at their full width.
+      ['ingested', 'done', 'Abandoned', 'Auto-dismissed: fit score 3.5 is below your line of 5.', null, null], // 9
+      ['initialized', 'done', 'Abandoned', 'Auto-dismissed: fit score 10.0 is below your line of 10.', null, null], // 10
     ];
     for (const r of rows) ins.run(r[0], r[1], r[2], r[3], r[4], r[5]);
     before.close();
@@ -352,6 +355,7 @@ describe('openDb', () => {
     expect(h.sqlite.prepare('select id, dismiss_score, dismiss_below from status_events order by id').all()).toEqual([
       { id: 1, dismiss_score: 3, dismiss_below: 5 }, { id: 2, dismiss_score: 2.5, dismiss_below: 5 },
       ...[3, 4, 5, 6, 7, 8].map((id) => ({ id, dismiss_score: null, dismiss_below: null })),
+      { id: 9, dismiss_score: 3.5, dismiss_below: 5 }, { id: 10, dismiss_score: 10, dismiss_below: 10 },
     ]);
     h.close();
   });

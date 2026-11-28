@@ -40,6 +40,9 @@ describe('foldRatings', () => {
     const b = score(1, 'pay', 7, { id: 2 });
     expect(foldRatings([b, a, row(1, 'rescore', { id: 3, criterion: 'pay', value: 1 })])).toEqual({ pay: 7 });
   });
+  it('a score row whose criterion is not a score key (unknown, or null) is skipped, never folded in', () => {
+    expect(foldRatings([score(1, 'pay', 6), score(1, 'vibes', 9), score(1, 'toString', 3), row(1, 'score', { value: 4 })])).toEqual({ pay: 6 });
+  });
 });
 
 describe('lessons', () => {
@@ -282,7 +285,7 @@ describe('learnedLine', () => {
     noAdjust: false,
     scoreLive: false,
     newest: NEWEST,
-    previousAdjusted: null,
+    previous: null,
     deleted: new Set(),
     rated: 6,
     use: true,
@@ -345,16 +348,33 @@ describe('learnedLine', () => {
     expect(learnedLine(withAdj([adj('pay', 5, 7, 'x')], { breakdown: { ...BD, pay: 0 } }))).toEqual({ kind: 'nothing', deletedGone: null });
     expect(learnedLine(withAdj([adj('pay', -1, 7, 'x')], { breakdown: undefined }))).toEqual({ kind: 'nothing', deletedGone: null });
   });
-  it('(3) names the criterion of a now-deleted preference from the previous adjusted run', () => {
-    const prev = { sent: [7, 8], runId: 3, adjustments: [adj('pay', -1, 7, 'x'), adj('level', 1, 8, 'y')] };
-    expect(learnedLine({ ...base, previousAdjusted: prev, deleted: new Set([8]) })).toEqual({ kind: 'nothing', deletedGone: 'level' });
-    expect(learnedLine({ ...base, previousAdjusted: prev })).toEqual({ kind: 'nothing', deletedGone: null });
+  it('(3) names the criterion of a now-deleted preference from the previous score run', () => {
+    const prev = { breakdown: BD, learned: { sent: [7, 8], runId: 3, adjustments: [adj('pay', -1, 7, 'x'), adj('level', 1, 8, 'y')] } };
+    expect(learnedLine({ ...base, previous: prev, deleted: new Set([8]) })).toEqual({ kind: 'nothing', deletedGone: 'level' });
+    expect(learnedLine({ ...base, previous: prev })).toEqual({ kind: 'nothing', deletedGone: null });
+  });
+  it('a previous score run with no adjustments (the note showed on it already) names nothing', () => {
+    expect(learnedLine({ ...base, previous: { breakdown: BD, learned: { sent: [7], runId: 3, adjustments: [] } }, deleted: new Set([7]) })).toEqual({ kind: 'nothing', deletedGone: null });
+    expect(learnedLine({ ...base, previous: { breakdown: BD, learned: undefined }, deleted: new Set([7]) })).toEqual({ kind: 'nothing', deletedGone: null });
+    // P1: with no adjustment to check, the deleted set is never asked for.
+    const unasked = { ...base, previous: { breakdown: BD, learned: { sent: [7], runId: 3, adjustments: [] } }, get deleted(): Set<number> { throw new Error('read'); } };
+    expect(learnedLine(unasked)).toEqual({ kind: 'nothing', deletedGone: null });
+  });
+  it('a deleted preference whose adjustment netted 0 (or clamped to nothing) in the previous run is not named; one that moved a net is', () => {
+    const run = (adjustments: ReturnType<typeof adj>[], breakdown = BD) => ({ breakdown, learned: { sent: [7, 8], runId: 3, adjustments } });
+    const even = run([adj('pay', 1, 8, 'a'), adj('pay', -1, 8, 'b'), adj('level', -1, 7, 'c')]);
+    expect(learnedLine({ ...base, previous: even, deleted: new Set([8]) })).toEqual({ kind: 'nothing', deletedGone: null });
+    const clamped = run([adj('pay', 5, 8, 'x')], { ...BD, pay: 0 });
+    expect(learnedLine({ ...base, previous: clamped, deleted: new Set([8]) })).toEqual({ kind: 'nothing', deletedGone: null });
+    const later = run([adj('pay', 1, 8, 'a'), adj('pay', -1, 8, 'b'), adj('level', 1, 8, 'c')]);
+    expect(learnedLine({ ...base, previous: later, deleted: new Set([8]) })).toEqual({ kind: 'nothing', deletedGone: 'level' });
+    expect(learnedLine({ ...base, previous: { learned: run([adj('pay', -1, 8, 'x')]).learned }, deleted: new Set([8]) })).toEqual({ kind: 'nothing', deletedGone: null });
   });
   it('(4) sent none: below 5, switch off, nothing learned, scored before', () => {
     const none = { ...base, newest: { ...NEWEST, learned: undefined } };
-    const prev = { sent: [7], runId: 3, adjustments: [adj('pay', -1, 7, 'x')] };
+    const prev = { breakdown: BD, learned: { sent: [7], runId: 3, adjustments: [adj('pay', -1, 7, 'x')] } };
     expect(learnedLine({ ...none, rated: 0 })).toEqual({ kind: 'below', rated: 0, deletedGone: null });
-    expect(learnedLine({ ...none, rated: 4, previousAdjusted: prev, deleted: new Set([7]) })).toEqual({ kind: 'below', rated: 4, deletedGone: 'pay' });
+    expect(learnedLine({ ...none, rated: 4, previous: prev, deleted: new Set([7]) })).toEqual({ kind: 'below', rated: 4, deletedGone: 'pay' });
     expect(learnedLine({ ...none, use: false })).toEqual({ kind: 'off', deletedGone: null });
     expect(learnedLine({ ...none, active: 0 })).toEqual({ kind: 'noPrefs', deletedGone: null });
     expect(learnedLine(none)).toEqual({ kind: 'scoredBefore', deletedGone: null });
