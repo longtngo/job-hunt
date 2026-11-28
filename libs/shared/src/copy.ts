@@ -1,4 +1,4 @@
-import type { ErrorKind, PipelineKind } from './schemas';
+import type { BreakdownKey, ErrorKind, PipelineKind } from './schemas';
 
 /** `notRun`: the blocking prerequisite never ran (or archive cut it), rather than failed. */
 export interface ErrorCtx { host?: string; chars?: number; status?: number; prerequisite?: string; notRun?: boolean; message?: string; minutes?: number }
@@ -43,6 +43,12 @@ const FAILED: Record<Exclude<PipelineKind, 'read'>, string> = { screen: 'Quick c
 const runFailed = (run: PipelineKind, message: string): string => (run === 'read' ? message : `${FAILED[run]}: ${message}`);
 /** The note on a job whose quick check skipped research; the reason's own closing full stop is dropped so it reads once. */
 const researchSkipped = (reason: string): string => `Quick check: ${reason.trim().replace(/\.+$/, '') || 'clear misfit'}. Research skipped.`;
+
+/** An adjustment with its sign: −1, +0.5. */
+const signed = (n: number) => `${n < 0 ? '−' : '+'}${Number.isInteger(n) ? Math.abs(n) : Math.abs(n).toFixed(1)}`;
+const ADJUSTED_LEAD = 'Adjusted from your ratings: ';
+const move = (criterion: BreakdownKey, net: number) => `${criterion} ${signed(net)}`;
+const scoreArrow = (before: number | null, after: number) => (before == null ? '' : ` Score ${before.toFixed(1)} → ${after.toFixed(1)}.`);
 
 export const copy = {
   runFailed,
@@ -119,6 +125,106 @@ export const copy = {
     handNoAi: 'No AI score yet: this job was added by hand. Your scores below are the only ones.',
     scoreIt: 'Score it with AI',
     dealbreakerCapped: (list: string) => `Dealbreaker hit: ${list}. The AI's score is capped at 2.`,
+  },
+  /** Item 5: the detail line under the score (design section 4), the Profile section (ui-spec section 5) and the run states (design section 11). */
+  learning: {
+    noAdjust: {
+      done: "Not adjusted for this job, at your request. The AI's own score shows.",
+      live: 'Not adjusted for this job, at your request. Re-scoring without your preferences…',
+      rescore: "Not adjusted for this job, at your request. Re-score to show the AI's own score.",
+    },
+    adjustAgain: 'Adjust it again',
+    rescore: 'Re-score',
+    // The detail line in parts, so the page can bold each move (v2): adjusted is the whole sentence they make.
+    adjustedLead: ADJUSTED_LEAD,
+    move,
+    scoreArrow,
+    adjusted: (items: { criterion: BreakdownKey; net: number; because: string }[], before: number | null, after: number) =>
+      `${ADJUSTED_LEAD}${items.map((i) => `${move(i.criterion, i.net)} (${i.because})`).join(', ')}.${scoreArrow(before, after)}`,
+    seeLearned: 'See what the scorer learned',
+    dontAdjust: "Don't adjust this job",
+    deletedShaped: 'A preference you deleted shaped this score. Re-score to drop it.',
+    matchedOnly: (n: number) => `These adjustments matched you on only ${n} of your last 10 ratings.`,
+    nothing: 'Not adjusted: nothing the scorer learned changes this job.',
+    below: (n: number) => (n === 0 ? 'Not adjusted. Rate this job yourself to start teaching the scorer.' : `Not adjusted yet: ${n} of 5 ratings needed before your ratings change scores.`),
+    off: 'Not adjusted: Use these when scoring is off.',
+    noPrefs: 'Not adjusted: the scorer has nothing learned to use yet.',
+    scoredBefore: 'Scored before the scorer learned from your ratings. Re-score to adjust it.',
+    deletedGone: (criterion: BreakdownKey) => `The ${criterion} preference you deleted no longer applies here.`,
+    lineError: "Couldn't change this job's score. Try again.",
+    // Profile section.
+    title: 'How the scorer learns from you',
+    hint: 'Every job you rate yourself is a lesson. The scorer turns them into plain-word preferences, which it reads before scoring.',
+    zeroTitle: 'Rate a few jobs to teach the scorer.',
+    zeroBody: 'Open a job and set your own score for any criterion. After 5 ratings, it starts learning.',
+    ratingsOf5: (n: number) => `${n} of 5 ratings`,
+    few: (n: number) => `${n} ${n === 1 ? 'job' : 'jobs'} rated. Not enough to learn from yet.`,
+    fewMore: (n: number) => `${5 - n} more and the scorer starts using them.`,
+    jobsRated: 'Jobs you rated',
+    sinceLearning: (n: number) => `${n} since it started learning`,
+    agreementLabel: 'Agreement',
+    agreementValue: (within: number, of: number) => `${within} of ${of}`,
+    agreement: (within: number, of: number, allWithin: number, allOf: number) =>
+      `AI is within 1 point of you on ${within} of your last ${of} rated jobs (${allWithin} of all ${allOf}).`,
+    trend: 'Share within 1 point, by week, last 7 weeks',
+    trendLabel: (from: number, to: number) => `Agreement by week, from ${Math.round(from * 100)}% to ${Math.round(to * 100)}%`,
+    switchError: 'Could not save. Your change was undone.',
+    switchLost: 'Could not save Use these when scoring. Your change was undone.',
+    droppedTitle: 'The scorer is matching you less well lately:',
+    dropped: (within: number, of: number, wasWithin: number, wasOf: number) =>
+      `within 1 point on ${within} of your last ${of} ratings, down from ${wasWithin} of ${wasOf}.`,
+    review: 'Review the preferences',
+    learnAgain: (n: number) => `Learn again from all ${n} ratings`,
+    signalsTitle: 'What it learns from',
+    learnedFrom: (rated: number, applied: number, passed: number, ok: number, back: number) =>
+      `Learned from ${rated} ${rated === 1 ? 'rating' : 'ratings'}, ${applied} applied, ${passed} passed, ${ok} ${ok === 1 ? 'rejection' : 'rejections'} you confirmed${back ? ` and ${back} you moved back` : ''}.`,
+    weighted: (w: number) => `Weighted, that is ${w} lessons.`,
+    notYet: 'These count once you have rated 5 jobs yourself.',
+    signalHead: { signal: 'Signal', counts: 'Counts as', soFar: 'So far', why: 'Why' },
+    signals: {
+      own: { label: 'Your own score', why: 'per job you rate; the strongest lesson' },
+      moved_back: { label: 'Not right, move back', why: 'you overruled a rejection: the line was wrong for this one' },
+      applied: { label: 'I applied', why: 'you liked it enough to apply' },
+      pass: { label: 'Pass', why: 'you did not, with the reason you chose' },
+      ok: { label: 'OK on a rejection', why: 'you agreed it was below your line' },
+    },
+    differTitle: 'Where you differ from the AI',
+    differ: (criterion: BreakdownKey, delta: number) =>
+      Math.abs(delta) < 0.5 ? 'About the same' : `You rate ${criterion} ${Math.abs(delta).toFixed(1)} ${delta < 0 ? 'lower' : 'higher'} than the AI`,
+    learnedTitle: 'What it learned',
+    use: 'Use these when scoring',
+    useOn: 'Fed to the scorer with your preferences. Edit any line in your own words, or add your own. A deleted line may come back if new ratings point that way.',
+    useOff: 'Off: jobs are scored on your profile alone. Your ratings are still kept.',
+    fromRated: (n: number) => `from ${n} rated ${n === 1 ? 'job' : 'jobs'}`,
+    writtenByYou: 'written by you',
+    deleted: 'Deleted. The scorer stops using it now; it may learn it again if new ratings point that way.',
+    edit: 'Edit',
+    editLabel: 'Edit preference',
+    del: 'Delete',
+    save: 'Save',
+    cancel: 'Cancel',
+    undo: 'Undo',
+    add: 'Add',
+    addPref: 'Add a preference',
+    addPlaceholder: 'Say it in your words, e.g. Early-stage startups are fine if the pay is right',
+    // Run states and errors (design sections 4, 9, 11).
+    learning: 'Learning from your ratings…',
+    ready: 'Ready to learn from your ratings.',
+    justLearned: 'Learned from your ratings just now.',
+    learnNow: 'Learn now',
+    failed: (message: string) => `Couldn't learn from your ratings: ${message.trim().replace(/\.+$/, '')}.`,
+    tryAgain: 'Try again',
+    learnError: "Couldn't start learning. Try again.",
+    loadError: 'Could not load what the scorer learned.',
+    restarted: 'The app restarted while learning.',
+    already: 'Already learning. Try again when it finishes.',
+    full: 'You have 8 preferences, the most the scorer reads. Delete one first.',
+    changed: 'That preference changed meanwhile. Reload to see it.',
+    notFound: (id: number) => `Preference ${id} not found`,
+    textLength: 'A preference is 1 to 200 characters.',
+    saveError: "Couldn't save. Your text is still here.",
+    deleteError: "Couldn't delete that preference.",
+    undoError: "Couldn't undo.",
   },
   staleProfile: 'This score used an older version of your profile.',
   fitNeedsProfile: 'Fit scores need a profile',

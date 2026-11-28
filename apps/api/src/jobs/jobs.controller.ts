@@ -21,7 +21,10 @@ const RunBody = z.object({
 const AutoDismissBody = z.strictObject({ below: z.int().min(1).max(10) });
 const ViewedBody = z.strictObject({ ids: z.array(z.int().positive()).min(1).max(1000) });
 const RejectedItems = z.strictObject({ items: z.array(z.strictObject({ jobId: z.int().positive(), eventId: z.int().positive() })).min(1).max(1000) });
+/** `source` is the Back / Undo marker, never a score. */
+const ScoresBody = z.intersection(YourScoresPatch, z.strictObject({ source: z.enum(['back', 'undo']).optional() }));
 const MoveBackBody = z.strictObject({ eventId: z.int().positive(), scores: YourScoresPatch.optional() });
+const AdjustBody = z.strictObject({ adjust: z.boolean() });
 const SourceBody = z.union([z.strictObject({ pdfPath: z.string().min(1) }), z.strictObject({ text: z.string().min(1) })]);
 
 @Controller('jobs')
@@ -77,7 +80,13 @@ export class JobsController {
   }
 
   @Put(':id/scores') scores(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
-    this.jobs.setScores(id, parse(YourScoresPatch, body));
+    const { source, ...patch } = parse(ScoresBody, body);
+    this.jobs.setScores(id, patch, source);
+    return this.jobs.detail(id);
+  }
+
+  @Put(':id/adjust') adjust(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
+    this.jobs.setAdjust(id, parse(AdjustBody, body).adjust);
     return this.jobs.detail(id);
   }
 

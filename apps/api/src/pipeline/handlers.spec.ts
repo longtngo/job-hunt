@@ -1,4 +1,4 @@
-import { companyKey, DAY, ParseOutput } from '@jh/shared';
+import { companyKey, DAY, json, ParseOutput, type ScoreOutput } from '@jh/shared';
 import { APICallError, LoadAPIKeyError } from 'ai';
 import { MockLanguageModelV4 } from 'ai/test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -10,7 +10,7 @@ import { classify } from '../ai/classify';
 import { fakeModels, type Models, type Task } from '../ai/models';
 import { openDb, type DbHandle } from '../db/db';
 import { eq } from 'drizzle-orm';
-import { jobs, rounds, runs } from '../db/schema';
+import { jobs, learnedPrefs, learnRuns, profile, ratingEvents, rounds, runs } from '../db/schema';
 import type { Enqueuer } from '../jobs/enqueuer';
 import type { RunRow } from '../jobs/jobs.service';
 import { LinkedinLane } from '../reader/linkedin-lane';
@@ -39,7 +39,7 @@ const PARSE: ParseOutput = {
 
 /** Models whose task outputs are scripted (an Error throws); every prompt is recorded per task. */
 function scripted(outputs: Partial<Record<Task, unknown>> = {}) {
-  const prompts: Record<Task, string[]> = { parse: [], screen: [], client: [], research: [], score: [], round: [] };
+  const prompts: Record<Task, string[]> = { parse: [], screen: [], client: [], research: [], score: [], round: [], learn: [] };
   const base = fakeModels();
   const models = { ...base } as Models;
   for (const task of Object.keys(outputs) as Task[]) {
@@ -85,6 +85,13 @@ const addRun = (jobId: number, kind: string, extra: Partial<RunRow> = {}) =>
 const addRound = (jobId: number, people: unknown) =>
   db().insert(rounds).values({ jobId, n: 1, kind: 'tech', peopleJson: JSON.stringify(people) }).returning().get();
 const PROFILE = (prefs: object): ProfileSnapshot => ({ version: 3, prefsJson: JSON.stringify(prefs), resumeText: 'cv', linkedinText: null });
+const scoreSetup = (out: object) => {
+  const s = scripted({ score: { score: 8, rationale: 'r', strengths: [], gaps: [], breakdown: { skills: 8, level: 7, location: 9, pay: 6, culture: 8 }, ...out } });
+  const j = addJob();
+  addRun(j.id, 'read', { state: 'done', outputJson: JSON.stringify(PARSE) });
+  addRun(j.id, 'research', { state: 'done', outputJson: JSON.stringify({ facts: [] }) });
+  return { ...s, run: addRun(j.id, 'score') };
+};
 
 describe('read', () => {
   it('pasted source_text is parsed without opening the page', async () => {
@@ -157,14 +164,6 @@ describe('research and score', () => {
     expect(prompts.research).toEqual([]);
   });
 
-  const scoreSetup = (out: object) => {
-    const s = scripted({ score: { score: 8, rationale: 'r', strengths: [], gaps: [], breakdown: { skills: 8, level: 7, location: 9, pay: 6, culture: 8 }, ...out } });
-    const j = addJob();
-    addRun(j.id, 'read', { state: 'done', outputJson: JSON.stringify(PARSE) });
-    addRun(j.id, 'research', { state: 'done', outputJson: JSON.stringify({ facts: [] }) });
-    return { ...s, run: addRun(j.id, 'score') };
-  };
-
   it('I5: score uses the profile snapshot and normalizes: a kept dealbreaker clamps to 2', async () => {
     const { models, prompts, run } = scoreSetup({ dealbreakersHit: ['onsite 5 days'] });
     const res = await handlers({ handle, now: Date.now, reader: new FakeReader(), models }).score(run, { signal: live(), profile: PROFILE({ dealbreakers: ['Onsite 5 days'] }) });
@@ -211,6 +210,114 @@ describe('research and score', () => {
   it('score without a profile snapshot throws', async () => {
     const { models, run } = scoreSetup({ dealbreakersHit: [] });
     await expect(handlers({ handle, now: Date.now, reader: new FakeReader(), models }).score(run, { signal: live() })).rejects.toThrow(/profile/);
+  });
+});
+
+describe('score with learned preferences', () => {
+  const BD = { skills: 8, level: 7, location: 9, pay: 6, culture: 8 };
+  const rateJobs = (n: number) => {
+    for (let i = 0; i < n; i++) {
+      const j = addJob(`https://r.com/${i}`);
+      db().insert(ratingEvents).values({ jobId: j.id, kind: 'score', by: 'user', criterion: 'overall', value: 7, at: new Date() }).run();
+    }
+  };
+  const addPref = (text: string) => db().insert(learnedPrefs).values({ text, origin: 'user', createdAt: new Date(), updatedAt: new Date() }).returning().get();
+  const addLearnRun = (state: string) =>
+    db().insert(learnRuns).values({ state, fresh: false, rated: 5, weight: 5, maxEventId: 0, jobIds: [], sentIds: [], startedAt: new Date() }).returning().get();
+  /** 5 rated jobs (or `rated`), two active preferences, a done learn run then a newer failed one, and the job to score. */
+  type Pref = typeof learnedPrefs.$inferSelect;
+  const setup = (reply: object | ((prefs: Pref[]) => object), rated = 5) => {
+    rateJobs(rated);
+    const prefs = [addPref('Weak pay under 230K'), addPref('Likes small teams')];
+    const done = addLearnRun('done');
+    addLearnRun('failed');
+    const s = scoreSetup({ dealbreakersHit: [], ...(typeof reply === 'function' ? reply(prefs) : reply) });
+    return { ...s, prefs, done, jobId: s.run.jobId };
+  };
+  const score = async (models: Models, run: RunRow, prefs = {}) => {
+    const res = await handlers({ handle, now: Date.now, reader: new FakeReader(), models }).score(run, { signal: live(), profile: PROFILE(prefs) });
+    return res as { output: ScoreOutput | null };
+  };
+  const adj = (preferenceId: string, criterion = 'pay') => ({ criterion, delta: -1, preferenceId, because: 'band is low' });
+
+  it('sends the active preferences and stores the ids sent, the newest done learn run, and adjustments normalised against the ids sent', async () => {
+    // A p99 was never sent, and the second pay item of the same preference is a duplicate: both are dropped.
+    const s = setup(([a, b]) => ({ breakdown: { ...BD, pay: 12 }, adjustments: [adj(`p${a.id}`), adj('p99', 'skills'), adj(`p${a.id}`), adj(`p${b.id}`, 'culture')] }));
+    const [a, b] = s.prefs;
+    const res = await score(s.models, s.run);
+    expect(s.prompts.score[0]).toContain('Learned preferences');
+    expect(s.prompts.score[0]).toContain('Weak pay under 230K');
+    expect(s.prompts.score[0]).toContain('Likes small teams');
+    expect(s.prompts.score[0]).toContain(`p${a.id}`);
+    expect(res.output).toMatchObject({ score: 8, breakdown: { ...BD, pay: 10 } });
+    expect(res.output).not.toHaveProperty('adjustments');
+    expect(res.output?.learned).toEqual({
+      sent: [a.id, b.id],
+      runId: s.done.id,
+      adjustments: [{ ...adj(`p${a.id}`), preferenceId: a.id }, { ...adj(`p${b.id}`, 'culture'), preferenceId: b.id }],
+    });
+  });
+
+  it('the dealbreaker cap still applies with preferences sent: a 9 that hits a profile chip is stored as 2, adjustments kept', async () => {
+    const s = setup(([a]) => ({ score: 9, breakdown: BD, dealbreakersHit: [' onsite 5 days '], adjustments: [adj(`p${a.id}`)] }));
+    const res = await score(s.models, s.run, { dealbreakers: ['Onsite 5 days'] });
+    expect(s.prompts.score[0]).toContain('Learned preferences');
+    expect(res.output).toMatchObject({ score: 2, dealbreakersHit: ['onsite 5 days'] });
+    expect(res.output?.learned?.adjustments).toEqual([{ ...adj(`p${s.prefs[0].id}`), preferenceId: s.prefs[0].id }]);
+  });
+
+  it('I3: with 4 rated jobs the prompt is plain and the output has no learned, whatever the model returns', async () => {
+    const s = setup({ adjustments: [adj('p1')], learned: { sent: [1], runId: 1, adjustments: [] } }, 4);
+    const res = await score(s.models, s.run);
+    expect(s.prompts.score[0]).not.toContain('Learned preferences');
+    expect(s.prompts.score[0]).not.toContain('Weak pay under 230K');
+    expect(res.output).toMatchObject({ score: 8 });
+    expect(res.output).not.toHaveProperty('learned');
+    expect(res.output).not.toHaveProperty('adjustments');
+  });
+
+  it.each([
+    ['the switch is off', () => db().update(profile).set({ useLearned: false }).where(eq(profile.id, 1)).run()],
+    ['the job has no_adjust', (jobId: number) => db().update(jobs).set({ noAdjust: true }).where(eq(jobs.id, jobId)).run()],
+  ])('I12: when %s the prompt is plain and the output has no learned', async (_l, turnOff) => {
+    const s = setup({});
+    turnOff(s.jobId);
+    const res = await score(s.models, s.run);
+    expect(s.prompts.score[0]).not.toContain('Learned preferences');
+    expect(res.output).not.toHaveProperty('learned');
+  });
+
+  it('one malformed adjustment item is dropped, not the whole score: the score is stored with the good one', async () => {
+    const s = setup(([a]) => ({ breakdown: BD, adjustments: [adj(`p${a.id}`), { ...adj(`p${a.id}`, 'vibe') }, { criterion: 'pay', delta: 'lots' }, 'pay', null] }));
+    const res = await score(s.models, s.run);
+    expect(res.output).toMatchObject({ score: 8, breakdown: BD });
+    expect(res.output?.learned?.adjustments).toEqual([{ ...adj(`p${s.prefs[0].id}`), preferenceId: s.prefs[0].id }]);
+  });
+
+  it('a reply without a breakdown keeps no adjustments, and still records what was sent', async () => {
+    const s = setup({ breakdown: undefined, adjustments: [adj('p1')] });
+    const res = await score(s.models, s.run);
+    expect(res.output?.learned).toEqual({ sent: s.prefs.map((p) => p.id), runId: s.done.id, adjustments: [] });
+  });
+
+  it('I15: a preference deleted while the call runs is still in sent, and its adjustment is kept', async () => {
+    const s = setup({});
+    const [a] = s.prefs;
+    const models = { ...s.models, score: () => new MockLanguageModelV4({
+      modelId: 'scripted',
+      doGenerate: async () => {
+        db().update(learnedPrefs).set({ state: 'deleted' }).where(eq(learnedPrefs.id, a.id)).run();
+        addLearnRun('done');
+        return {
+          content: [{ type: 'text', text: JSON.stringify({ score: 8, rationale: 'r', strengths: [], gaps: [], dealbreakersHit: [], breakdown: BD, adjustments: [adj(`p${a.id}`)] }) }],
+          finishReason: { unified: 'stop', raw: 'stop' },
+          usage: { inputTokens: { total: 0, noCache: 0, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 0, text: 0, reasoning: 0 } },
+          warnings: [],
+        };
+      },
+    }) } as Models;
+    const res = await score(models, s.run);
+    expect(res.output?.learned).toEqual({ sent: s.prefs.map((p) => p.id), runId: s.done.id, adjustments: [{ ...adj(`p${a.id}`), preferenceId: a.id }] });
   });
 });
 
@@ -1009,7 +1116,7 @@ describe('company research (client, record, refresh)', () => {
       const first = scripted();
       const a = await research(first.models, jobWith(LADDERS, { clientOverride: HOSTILE }).id);
       finish(a.run, a.out);
-      expect(JSON.parse(first.prompts.research[0])[0].content[0].text).toContain(`"${HOSTILE}"`);
+      expect(JSON.parse(first.prompts.research[0])[0].content[0].text).toContain(`Research the company ${json(HOSTILE)} with`);
       expect(a.out.companyKey).toBe('zoë xa new o reilly'); // single letters x and a are joined (companyKey)
       const second = scripted();
       await research(second.models, jobWith(LADDERS, { clientOverride: HOSTILE }).id);
@@ -1205,7 +1312,7 @@ describe('company research (client, record, refresh)', () => {
     const r = addRound(j.id, [{ name: 'Ann' }]);
     const { models, prompts } = scripted();
     await handlers({ handle, reader: new FakeReader(), models, now: () => NOW }).round(addRun(j.id, 'round', { roundId: r.id }), { signal: live() });
-    expect(prompts.round[0]).toContain('at Trase Systems');
+    expect(JSON.parse(prompts.round[0])[0].content[0].text).toContain('at "Trase Systems".');
   });
 });
 

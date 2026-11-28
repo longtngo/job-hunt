@@ -11,15 +11,17 @@ import { ApiError } from '@/api/client';
 import { useAutoDismissNow, useJobs, usePutProfile, useProfile, useRescoreStale, useUploadResume } from '@/api/hooks';
 import { doneHideDays } from '@/features/board/doneFilter';
 import { plural } from '@/lib/format';
+import { Learning } from './Learning';
 import { useMounted } from '@/lib/use-mounted';
 
 const DAYS_KEY = 'jh.doneHideDays';
 const list = (s: string) => s.split(',').map((x) => x.trim()).filter(Boolean);
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-const Box = ({ title, hint, children }: { title: string; hint?: string; children: React.ReactNode }) => (
-  <section className="mb-4 rounded-xl border bg-card p-4">
-    <h2 className="text-base font-semibold">{title}</h2>
+const Box = ({ id, title, hint, children }: { id?: string; title: string; hint?: string; children: React.ReactNode }) => (
+  <section id={id} className="mb-4 scroll-mt-4 rounded-xl border bg-card p-4">
+    {/* A section someone is sent to (See what the scorer learned) takes focus on its heading. */}
+    <h2 tabIndex={id ? -1 : undefined} className="text-base font-semibold outline-none">{title}</h2>
     {hint && <p className="mb-3 text-sm text-muted-foreground">{hint}</p>}
     {children}
   </section>
@@ -255,6 +257,7 @@ export function ProfilePage() {
       <Resume p={p} />
       <PrefsForm initial={p.preferences} homeCity={p.homeCity} />
       <AutoDismissCard saved={p.autoDismiss} />
+      <Box id="learning" title={copy.learning.title} hint={copy.learning.hint}><Learning /></Box>
       <Board />
     </div>
   );

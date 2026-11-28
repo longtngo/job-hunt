@@ -73,6 +73,12 @@ describe('routes', () => {
     expect(ok.body).toMatchObject({ autoDismiss: { enabled: true, below: 7 }, version: 1 });
   });
 
+  it('PUT /profile useLearned: a boolean saves; anything else is 400', async () => {
+    expect((await json('PUT', '/profile', { useLearned: false })).body.useLearned).toBe(false);
+    expect((await json('PUT', '/profile', { useLearned: 'no' })).status).toBe(400);
+    expect((await json('GET', '/profile')).body.useLearned).toBe(false);
+  });
+
   it('PUT /profile homeCity: a listed city saves; an unlisted one is 400 and not stored', async () => {
     expect((await json('PUT', '/profile', { homeCity: 'Denver, CO' })).status).toBe(200);
     expect((await json('GET', '/profile')).body.homeCity).toBe('Denver, CO');

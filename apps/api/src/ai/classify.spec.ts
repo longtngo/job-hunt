@@ -96,4 +96,9 @@ describe('normalizeScore', () => {
     expect(normalizeScore({ ...base, score: 7, dealbreakersHit: [], breakdown }, []).breakdown).toEqual({ skills: 7.3, level: 10, location: 0, pay: 0, culture: 4 });
     expect(normalizeScore({ ...base, score: 7, dealbreakersHit: [] }, [])).not.toHaveProperty('breakdown');
   });
+
+  it('keeps learned as given', () => {
+    const learned = { sent: [3], runId: null, adjustments: [{ criterion: 'pay' as const, delta: -1, preferenceId: 3, because: 'b' }] };
+    expect(normalizeScore({ ...base, score: 7, dealbreakersHit: [], learned }, []).learned).toEqual(learned);
+  });
 });

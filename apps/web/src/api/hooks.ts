@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { localDay, type AutoDismiss, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobsData, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type Status, type YourScores, type YourScoresPatch, type ViewFrame } from '@jh/shared';
+import { localDay, type AutoDismiss, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobsData, type LearningData, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type Status, type YourScores, type YourScoresPatch, type ViewFrame } from '@jh/shared';
 import { api } from './client';
 
 export const hasPending = (d?: JobsData) => !!d && (!!d.aiPaused || d.jobs.some((j) => j.progress));
@@ -66,6 +66,8 @@ export const useCreateManual = () => useApi((b: ManualJobInput) => api<CreateMan
 type RunBody = { id: number; kind: RunKind; fromLink?: boolean } & ({ intent?: 'refresh' | 'stale'; client?: never } | { client: string; intent?: never });
 export const useMarkViewed = (meta?: { silent: true }) => useApi((b: { ids: number[] }) => api('POST', 'jobs/viewed', b), [], meta);
 export const useRun = (meta?: { silent: true }) => useApi(({ id, ...b }: RunBody) => api('POST', `jobs/${id}/run`, b), ['runs'], meta);
+// Don't adjust this job (false) and Adjust it again (true); each queues a score run. The detail line shows the error inline.
+export const useSetAdjust = () => useApi(({ id, adjust }: { id: number; adjust: boolean }) => api('PUT', `jobs/${id}/adjust`, { adjust }), ['runs'], { silent: true });
 export const useNotDuplicate = () => useApi((id: number) => api('POST', `jobs/${id}/not-duplicate`), ['runs']);
 export const usePatchJob = () => useApi(({ id, ...b }: { id: number; notes?: string; archived?: boolean; followUpOn?: string | null; followUpReason?: string }) => api('PATCH', `jobs/${id}`, b));
 export const useSetSource = () => useApi(({ id, ...b }: { id: number } & ({ pdfPath: string } | { text: string })) => api('POST', `jobs/${id}/source`, b), [], { silent: true }); // FailedSource shows the error inline
@@ -73,12 +75,12 @@ export const useAddRound = () => useApi(({ id, input }: { id: number; input: Rou
 export const usePatchRound = () => useApi(({ id, ...b }: { id: number } & RoundPatch) => api('PATCH', `rounds/${id}`, b), [], { silent: true }); // RoundForm and RoundCard show the error inline
 export const useDeleteRound = () => useApi((id: number) => api('DELETE', `rounds/${id}`), ['runs'], { silent: true }); // RoundCard shows the error inline
 export const useResearchRound = () => useApi((roundId: number) => api('POST', `rounds/${roundId}/research`), ['runs']);
-export const usePutProfile = () => useApi((b: { preferences?: Preferences; homeCity?: string | null; resumeText?: string; linkedinText?: string | null; autoDismiss?: AutoDismiss }) => api('PUT', 'profile', b), ['profile', 'integrations'], { silent: true }, { id: 'profile-put' }); // Preferences, Home city and Auto-dismiss show the error inline (a toast if the card is gone); every profile PUT runs one at a time, so a later choice is never overtaken
+export const usePutProfile = () => useApi((b: { preferences?: Preferences; homeCity?: string | null; resumeText?: string; linkedinText?: string | null; autoDismiss?: AutoDismiss; useLearned?: boolean }) => api('PUT', 'profile', b), ['profile', 'integrations', 'learning'], { silent: true }, { id: 'profile-put' }); // Preferences, Home city and Auto-dismiss show the error inline (a toast if the card is gone); every profile PUT runs one at a time, so a later choice is never overtaken
 export const useUploadResume = () => useApi((file: File) => { const f = new FormData(); f.append('file', file); return api('POST', 'profile/resume', f); }, ['profile'], { silent: true }); // ProfilePage shows the error inline
 export const useUploadLinkedin = () => useApi((file: File) => { const f = new FormData(); f.append('file', file); return api('POST', 'profile/linkedin', f); }, ['profile', 'integrations'], { silent: true }); // the LinkedIn row shows the error inline
 // One scope per job, so a Set then a reset of one score never land out of order (I9). Each row holds its own instance (6a F1).
 export const useSetScores = (jobId: number, meta?: { silent: true }) =>
-  useApi((b: YourScoresPatch) => api('PUT', `jobs/${jobId}/scores`, b), [], meta, { id: `scores-${jobId}` });
+  useApi((b: YourScoresPatch & { source?: 'back' | 'undo' }) => api('PUT', `jobs/${jobId}/scores`, b), [], meta, { id: `scores-${jobId}` });
 /** Back to the AI's scores: one PUT clearing all six, in the job's scope. It resolves to the ratings it cleared, for Undo, read when the
  * request runs (so a Set queued ahead of it is in them); with none it sends nothing and resolves to null (a double press). */
 export function useBackToAi(jobId: number) {
@@ -86,7 +88,7 @@ export function useBackToAi(jobId: number) {
   return useApi(async (): Promise<YourScores | null> => {
     const was = qc.getQueryData<JobDetail>(['job', jobId])?.yourScores ?? {};
     if (!hasRatings(was)) return null;
-    await api('PUT', `jobs/${jobId}/scores`, Object.fromEntries(SCORE_KEYS.map((k) => [k, null])));
+    await api('PUT', `jobs/${jobId}/scores`, { ...Object.fromEntries(SCORE_KEYS.map((k) => [k, null])), source: 'back' });
     return was;
   }, [], { silent: true }, { id: `scores-${jobId}` });
 }
@@ -100,6 +102,12 @@ export const useMoveBack = (jobId: number, meta?: { silent: true }) =>
 export const useUndoMoveBack = () => useApi((jobId: number) => api('POST', `jobs/${jobId}/move-back/undo`));
 export const useResumeAi = () => useApi(() => api('POST', 'ai/resume'));
 export const useRescoreStale = () => useApi(() => api('POST', 'jobs/rescore-stale'), ['profile']);
+// How the scorer learns from you. Polls while a run is running, so its end shows; the section shows every error inline.
+export const useLearning = () =>
+  useQuery({ queryKey: ['learning'], queryFn: () => api<LearningData>('GET', 'learning'), refetchInterval: (q) => (q.state.data?.run?.state === 'running' ? 2000 : false) });
+export const useLearn = () => useApi((b: { fresh?: true }) => api('POST', 'learning/run', b), ['learning'], { silent: true });
+export const useAddPref = () => useApi((text: string) => api('POST', 'learning/prefs', { text }), ['learning'], { silent: true });
+export const usePatchPref = () => useApi(({ id, ...b }: { id: number } & ({ text: string } | { state: 'deleted' | 'active' })) => api('PATCH', `learning/prefs/${id}`, b), ['learning'], { silent: true });
 export const useAutoDismissNow = () => useApi((below: number) => api<{ moved: number }>('POST', 'jobs/auto-dismiss', { below }), ['profile'], { silent: true }); // the Auto-dismiss card shows the error inline
 
 // The LinkedIn row shows these errors (a 409 carries the reason) inline.

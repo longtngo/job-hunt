@@ -95,8 +95,8 @@ for (const width of [1280, 360]) {
     await expect(row('Pay')).toContainText('yours');
     expect(puts).toEqual([
       { pay: 2 }, { culture: 8 },
-      { skills: null, level: null, location: null, pay: null, culture: null, overall: null },
-      { pay: 2, culture: 8 },
+      { skills: null, level: null, location: null, pay: null, culture: null, overall: null, source: 'back' },
+      { pay: 2, culture: 8, source: 'undo' },
     ]);
   });
 }

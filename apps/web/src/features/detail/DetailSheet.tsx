@@ -38,7 +38,7 @@ function Subtitle({ d }: { d: JobDetail }) {
 const knowClient = (d: JobDetail, section: boolean) =>
   d.error?.run === 'research' && (d.via.length > 0 || !d.parse?.postedBy) && !(section && d.companyResearch?.searchedAt) && <div className="mt-2"><KnowClient id={d.id} label="I know the client" /></div>;
 
-function Body({ d, onClose, onOpen }: { d: JobDetail; onClose: () => void; onOpen: (id: number) => void }) {
+function Body({ d, onClose, onOpen, onLearned }: { d: JobDetail; onClose: () => void; onOpen: (id: number) => void; onLearned: () => void }) {
   const [closed, setClosed] = useState<Set<SectionKey>>(new Set());
   const [pending, setPending] = useState(false);
   const statusRef = useRef<HTMLButtonElement>(null);
@@ -130,7 +130,7 @@ function Body({ d, onClose, onOpen }: { d: JobDetail; onClose: () => void; onOpe
             badge={d.scoreYours && <>{' '}<YoursBadge>{copy.yours.badge}</YoursBadge></>}
             summary={handLineShown(d) ? 'not scored yet' : 'strengths and gaps'} {...sec('why')}
           >
-            <Why d={d} />
+            <Why d={d} onLearned={onLearned} />
           </Section>
         )}
         <Section title="Interview rounds" summary={rounds ? plural(rounds, 'round') : 'none yet'} {...sec('rounds')}><Rounds d={d} /></Section>
@@ -152,8 +152,8 @@ function Body({ d, onClose, onOpen }: { d: JobDetail; onClose: () => void; onOpe
   );
 }
 
-/** `onOpen` switches the panel to another job (a possible duplicate's other job). */
-export function DetailSheet({ id, onClose, onOpen = () => undefined }: { id: number | null; onClose: () => void; onOpen?: (id: number) => void }) {
+/** `onOpen` switches the panel to another job (a possible duplicate's other job); `onLearned` takes you to what the scorer learned. */
+export function DetailSheet({ id, onClose, onOpen = () => undefined, onLearned = () => undefined }: { id: number | null; onClose: () => void; onOpen?: (id: number) => void; onLearned?: () => void }) {
   const { data, isError } = useJob(id);
   return (
     <Sheet open={id != null} onOpenChange={(o) => !o && onClose()}>
@@ -162,7 +162,7 @@ export function DetailSheet({ id, onClose, onOpen = () => undefined }: { id: num
         // Radix hears Escape on the document before the focused element does: one inside a box with its own Escape (the client name box) is left to it.
         onEscapeKeyDown={(e) => { if (e.target instanceof Element && e.target.closest('[data-own-escape]')) e.preventDefault(); }}
         className="gap-0 overflow-y-auto overscroll-contain p-0 data-[side=right]:w-full data-[side=right]:max-w-full data-[side=right]:sm:w-[600px] data-[side=right]:sm:max-w-[600px]">
-        {data && data.id === id ? <Body key={data.id} d={data} onClose={onClose} onOpen={onOpen} /> : (
+        {data && data.id === id ? <Body key={data.id} d={data} onClose={onClose} onOpen={onOpen} onLearned={onLearned} /> : (
           <>
             <SheetTitle className="sr-only">Job detail</SheetTitle>
             <p className="p-5 text-sm text-muted-foreground">{isError ? "Couldn't load this job." : 'Loading'}</p>

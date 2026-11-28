@@ -15,6 +15,8 @@ import { useBackToAi, usePatchJob, useRun, useSetScores } from '@/api/hooks';
 import { jobInSentence, shortDate } from '@/lib/format';
 import { useMounted } from '@/lib/use-mounted';
 import { cn } from '@/lib/utils';
+import { focusLost } from '@/lib/return-focus';
+import { LearnedLine } from './LearnedLine';
 
 export const SECTIONS = ['why', 'rounds', 'jd', 'company', 'timeline', 'notes'] as const;
 export type SectionKey = (typeof SECTIONS)[number];
@@ -41,8 +43,6 @@ const List = ({ title, items }: { title: string; items: string[] }) => !!items.l
 const FILL = { hi: 'bg-hi', mid: 'bg-mid', lo: 'bg-lo' } as const;
 const f1 = (n: number) => n.toFixed(1);
 const UNDO_MS = 6000; // as long as the house's Undo toasts (useArchive)
-/** Focus left on nothing: the body, or the panel itself, where Radix's focus trap puts it when the focused control goes away. */
-const focusLost = (near: Element | null) => { const a = document.activeElement; return !a || a === document.body || a === near?.closest('[role="dialog"]'); };
 
 /** Set's rule for typed text: empty is null (nothing to set); plain decimals round to a whole number, which must be 0-10; anything else is
  * 'bad'. Plain decimals only: Number() would take 0x5, 1e1 and 5. as numbers. */
@@ -238,7 +238,7 @@ function YourBreakdown({ d, rated }: { d: JobDetail; rated: boolean }) {
       {cleared && (
         <div role="status" className="mt-2 inline-flex items-center gap-3 rounded-md bg-foreground px-3 py-2 text-[13px] text-background">
           {copy.yours.backToast}
-          <Button ref={undoBtn} variant="link" size="sm" className="h-auto p-0 text-[13px] text-background underline" onClick={() => { undo.mutate(cleared); setCleared(null); }}>{copy.yours.undo}</Button>
+          <Button ref={undoBtn} variant="link" size="sm" className="h-auto p-0 text-[13px] text-background underline" onClick={() => { undo.mutate({ ...cleared, source: 'undo' }); setCleared(null); }}>{copy.yours.undo}</Button>
         </div>
       )}
       {back.isError && <p role="alert" className="mt-2 rounded-md bg-lo-soft px-3 py-2 text-[13px] text-lo">{copy.yours.backError}</p>}
@@ -247,7 +247,7 @@ function YourBreakdown({ d, rated }: { d: JobDetail; rated: boolean }) {
   );
 }
 
-export function Why({ d }: { d: JobDetail }) {
+export function Why({ d, onLearned }: { d: JobDetail; onLearned: () => void }) {
   const s = d.scoreDetail;
   const run = useRun();
   const rated = hasRatings(d.yourScores);
@@ -259,6 +259,7 @@ export function Why({ d }: { d: JobDetail }) {
   return (
     <>
       {lead && <p>{lead}</p>}
+      <LearnedLine d={d} onLearned={onLearned} />
       {/* Rows only once the post is read: before that there is nothing to rate. */}
       {d.parse && <YourBreakdown d={d} rated={rated} />}
       {s && <div className="mt-2 grid grid-cols-2 gap-3"><List title="Strengths" items={s.strengths} /><List title="Gaps" items={s.gaps} /></div>}

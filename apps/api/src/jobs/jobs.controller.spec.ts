@@ -268,6 +268,37 @@ describe('PUT /jobs/:id/scores', () => {
     expect((await call('PUT', `/jobs/${id}/scores`, { pay: null, overall: 0 })).body.yourScores).toEqual({ overall: 0 });
     expect((await call('PUT', '/jobs/999/scores', { pay: 7 })).status).toBe(404);
   });
+
+  it('takes an optional source (back | undo) that is stored on the rows and is never a criterion', async () => {
+    const id = (await call('POST', '/jobs', { urls: ['https://a.com/j/1'] })).body.created[0].id;
+    expect(await call('PUT', `/jobs/${id}/scores`, { source: 'back' })).toMatchObject({ status: 400, body: { message: 'Give at least one score' } });
+    expect((await call('PUT', `/jobs/${id}/scores`, { pay: 5, source: 'evil' })).status).toBe(400);
+    expect(f.handle.db.select().from(ratingEvents).all()).toEqual([]);
+    expect((await call('PUT', `/jobs/${id}/scores`, { pay: 6 })).status).toBe(200);
+    expect((await call('PUT', `/jobs/${id}/scores`, { pay: null, skills: null, source: 'back' })).status).toBe(200);
+    expect((await call('PUT', `/jobs/${id}/scores`, { pay: 4, source: 'undo' })).status).toBe(200);
+    const rows = f.handle.db.select().from(ratingEvents).all();
+    expect(rows.map((r) => [r.criterion, r.value, r.source])).toEqual([['pay', 6, null], ['pay', null, 'back'], ['pay', 4, 'undo']]);
+    expect(rows.some((r) => r.criterion === 'source')).toBe(false);
+  });
+});
+
+describe('PUT /jobs/:id/adjust', () => {
+  it('sets the flag, asks for a score and returns the detail; refuses a bad body and a missing job', async () => {
+    const id = (await call('POST', '/jobs', { urls: ['https://a.com/j/1'] })).body.created[0].id;
+    f.calls.length = 0;
+    for (const bad of [{}, { adjust: 'no' }, { adjust: null }, { adjust: false, x: 1 }]) {
+      expect((await call('PUT', `/jobs/${id}/adjust`, bad)).status, JSON.stringify(bad)).toBe(400);
+    }
+    expect(f.calls).toEqual([]);
+    const r = await call('PUT', `/jobs/${id}/adjust`, { adjust: false });
+    expect(r).toMatchObject({ status: 200, body: { id, learning: null } });
+    expect(f.handle.db.select().from(jobs).where(eq(jobs.id, id)).get()!.noAdjust).toBe(true);
+    expect(f.calls).toEqual([{ jobId: id, kind: 'score' }]);
+    expect((await call('PUT', `/jobs/${id}/adjust`, { adjust: true })).status).toBe(200);
+    expect(f.handle.db.select().from(jobs).where(eq(jobs.id, id)).get()!.noAdjust).toBe(false);
+    expect((await call('PUT', '/jobs/999/adjust', { adjust: false })).status).toBe(404);
+  });
 });
 
 describe('Rejected automatically: OK, move back and their Undos', () => {
@@ -331,6 +362,7 @@ describe('Rejected automatically: OK, move back and their Undos', () => {
     ['an extra key', { eventId: 1, x: 1 }],
     ['bad scores', { eventId: 1, scores: { pay: 11 } }],
     ['empty scores', { eventId: 1, scores: {} }],
+    ['a source', { eventId: 1, source: 'back' }],
   ])('move back: %s is 400 and moves nothing', async (_n, body) => {
     const { jobId } = dismissed('https://a.com/j/1'); // event 1 is its creation: past validation, a 409
     expect((await call('POST', `/jobs/${jobId}/move-back`, body)).status).toBe(400);

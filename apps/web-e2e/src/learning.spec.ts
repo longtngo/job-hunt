@@ -1,0 +1,137 @@
+import { expect, test, type APIRequestContext } from '@playwright/test';
+
+// The learning scorer on the real e2e API (fake AI): five jobs are scored by the fake pipeline, rated in the detail panel, and the
+// Profile section is driven. It writes the profile (a dealbreaker, so jobs get scored) and puts it back at the end.
+const H = { 'x-job-hunt': '1' };
+const WAIT = { timeout: 60_000 };
+const NO_PREFS = { minSalary: '', workMode: 'remote-or-hybrid', locations: [], titles: '', companySize: '', preferredTech: [], dealbreakers: [], note: '' };
+const URLS = [1, 2, 3, 4, 5].map((i) => `https://example.com/learning/${i}`);
+type Row = { id: number; url: string; title: string; score: number | null };
+const mine = async (api: APIRequestContext) =>
+  ((await (await api.get('/api/jobs')).json()) as { jobs: Row[] }).jobs.filter((j) => URLS.includes(j.url));
+
+test('rate five jobs, see what it learned, edit the preferences, switch it off, and opt a job out', async ({ page, request }) => {
+  test.setTimeout(240_000);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  expect((await request.put('/api/profile', { headers: H, data: { preferences: { ...NO_PREFS, dealbreakers: ['unpaid'] } } })).ok()).toBe(true);
+  try {
+    expect((await request.post('/api/jobs', { headers: H, data: { urls: URLS } })).ok()).toBe(true);
+    await expect.poll(async () => (await mine(request)).filter((j) => j.score != null).length, WAIT).toBe(5);
+    const jobs = await mine(request);
+    expect(new Set(jobs.map((j) => j.title)).size).toBe(5);
+
+    await page.goto('/');
+    for (const j of jobs) {
+      await page.getByRole('article').filter({ hasText: j.title }).click();
+      await page.getByRole('button', { name: 'Skills: AI 8.0. Set your own Skills score', exact: true }).click();
+      await page.getByRole('textbox', { name: 'Your Skills score' }).fill('3');
+      await page.keyboard.press('Enter');
+      await expect(page.getByRole('button', { name: 'Skills: yours 3, AI 8.0. Change your Skills score', exact: true })).toBeVisible();
+      await page.keyboard.press('Escape');
+    }
+
+    await page.getByRole('button', { name: 'Profile & settings' }).click();
+    const section = page.locator('#learning');
+    await expect(section.getByText('Jobs you rated')).toBeVisible(WAIT);
+    await expect(section.getByText('Jobs you rated').locator('xpath=following-sibling::div[1]')).toHaveText('5');
+    await expect(section.getByText(/^Learned from 5 ratings, /)).toBeVisible();
+
+    // Learn now hands focus to the status line when GET /learning answers at once (the local case; jsdom cannot see this timing).
+    // The fake learn finishes at once, so while the run is to read as running the GET is answered from a snapshot, with no network hop.
+    // One fixed body, as the real GET gives for one running run: a new `at` per poll would be new data, and its render would mask the bug.
+    const running = { ...(await (await request.get('/api/learning')).json()), run: { state: 'running', at: new Date().toISOString() } };
+    await page.route('**/api/learning', (route) => route.fulfill({ json: running }));
+    const learnNow = section.getByRole('button', { name: 'Learn now', exact: true });
+    await learnNow.focus();
+    await learnNow.click();
+    const focused = () => page.evaluate(() => (document.activeElement?.getAttribute('role') === 'status' ? document.activeElement.textContent : document.activeElement?.tagName));
+    await expect(section.getByRole('status').filter({ hasText: 'Learning from your ratings…' })).toBeVisible();
+    await expect.poll(focused).toBe('Learning from your ratings…');
+    await page.unroute('**/api/learning'); // the real GET now: the run is done
+    await expect.poll(focused, WAIT).toBe('Learned from your ratings just now.');
+
+    // The learning data changes while the POST is out (a focus refetch here; adding a preference does the same): that render must not
+    // use up the hand-off while focus is still on the button, or the next render, which removes it, drops focus to the page.
+    const real = await (await request.get('/api/learning')).json();
+    const changed = { ...real, prefs: [...real.prefs, { id: 9999, text: 'Seen while the learn call is out', criterion: null, origin: 'user', support: null }] };
+    let body: unknown = changed;
+    await page.route('**/api/learning', (route) => route.fulfill({ json: body }));
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    await page.route('**/api/learning/run', async (route) => { await held; await route.continue(); });
+    await learnNow.focus();
+    await learnNow.click();
+    await page.evaluate(() => window.dispatchEvent(new Event('focus'))); // refetch on focus, POST still held
+    await expect(section.getByText('Seen while the learn call is out')).toBeVisible();
+    expect(await focused()).toBe('BUTTON');
+    body = { ...running, run: { state: 'running', at: new Date(Date.now() + 60_000).toISOString() } };
+    release();
+    await expect.poll(focused).toBe('Learning from your ratings…');
+    await page.unroute('**/api/learning/run');
+    await page.unroute('**/api/learning');
+    await expect.poll(focused, WAIT).toBe('Learned from your ratings just now.');
+
+    // A refetch that lists the run as running while the POST's answer is still on its way hands focus over then, not once it lands.
+    body = { ...running, run: { state: 'running', at: new Date(Date.now() + 120_000).toISOString() } };
+    await page.route('**/api/learning', (route) => route.fulfill({ json: body }));
+    let answer!: () => void;
+    const late = new Promise<void>((r) => (answer = r));
+    await page.route('**/api/learning/run', async (route) => { const res = await route.fetch(); await late; await route.fulfill({ response: res }); });
+    await learnNow.focus();
+    await learnNow.click();
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect.poll(focused).toBe('Learning from your ratings…');
+    answer();
+    await page.unroute('**/api/learning/run');
+    await page.unroute('**/api/learning');
+    await expect.poll(focused, WAIT).toBe('Learned from your ratings just now.');
+    const own = section.getByRole('row').filter({ hasText: 'Your own score' });
+    await expect(own.getByRole('cell').nth(2)).toHaveText('5');
+
+    // Add, edit, delete, undo.
+    const list = section.getByRole('list', { name: 'What it learned' });
+    await section.getByRole('button', { name: 'Add a preference' }).click();
+    await section.getByRole('textbox', { name: 'Add a preference' }).fill('Small teams are fine');
+    await section.getByRole('button', { name: 'Add', exact: true }).click();
+    const row = list.getByRole('listitem').filter({ hasText: 'Small teams are fine' });
+    await expect(row).toContainText('written by you');
+    await row.getByRole('button', { name: 'Edit' }).click();
+    await section.getByRole('textbox', { name: 'Edit preference' }).fill('Small teams are fine if the pay is right');
+    await section.getByRole('button', { name: 'Save', exact: true }).click();
+    const edited = list.getByRole('listitem').filter({ hasText: 'Small teams are fine if the pay is right' });
+    await expect(edited).toHaveCount(1);
+    await edited.getByRole('button', { name: 'Delete' }).click();
+    const gone = list.getByRole('listitem').filter({ hasText: 'Deleted.' });
+    await expect(gone).toHaveCount(1);
+    await gone.getByRole('button', { name: 'Undo' }).click();
+    await expect(list.getByRole('listitem').filter({ hasText: 'Small teams are fine if the pay is right' }).getByRole('button', { name: 'Edit' })).toBeVisible();
+    await expect(list.getByRole('listitem').filter({ hasText: 'Deleted.' })).toHaveCount(0);
+
+    // The switch saves to the profile and comes back.
+    const sw = section.getByRole('switch', { name: 'Use these when scoring' });
+    await expect(sw).toHaveAttribute('aria-checked', 'true');
+    await sw.click();
+    await expect(sw).toHaveAttribute('aria-checked', 'false');
+    await expect(section.getByText('Off: jobs are scored on your profile alone.')).toBeVisible();
+    await page.reload();
+    await page.getByRole('button', { name: 'Profile & settings' }).click();
+    await expect(page.locator('#learning').getByRole('switch', { name: 'Use these when scoring' })).toHaveAttribute('aria-checked', 'false', WAIT);
+    await page.locator('#learning').getByRole('switch', { name: 'Use these when scoring' }).click();
+    await expect(page.locator('#learning').getByRole('switch', { name: 'Use these when scoring' })).toHaveAttribute('aria-checked', 'true');
+
+    // Re-score a rated job with the preference sent: the fake score adjusts pay from it, and the line offers the opt-out.
+    expect((await request.post(`/api/jobs/${jobs[0].id}/run`, { headers: H, data: { kind: 'score' } })).ok()).toBe(true);
+    await page.getByRole('tab', { name: /^Inbox/ }).click();
+    await page.getByRole('article').filter({ hasText: jobs[0].title }).click();
+    const line = page.getByTestId('learned-line');
+    await expect(line).toContainText('Adjusted from your ratings', WAIT);
+    await page.getByRole('button', { name: "Don't adjust this job" }).click();
+    await expect(line).toContainText('Not adjusted for this job, at your request.', WAIT);
+    await line.getByRole('button', { name: 'Adjust it again' }).click();
+    await expect(line).toContainText('Adjusted from your ratings', WAIT);
+  } finally {
+    // The profile is shared with the other files: empty again, the switch back on, and these jobs out of the Inbox.
+    await request.put('/api/profile', { headers: H, data: { preferences: NO_PREFS, useLearned: true } });
+    for (const j of await mine(request)) await request.patch(`/api/jobs/${j.id}`, { headers: H, data: { archived: true } });
+  }
+});

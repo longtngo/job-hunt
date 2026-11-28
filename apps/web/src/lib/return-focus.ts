@@ -1,5 +1,8 @@
 import { useRef } from 'react';
 
+/** Focus left on nothing: the body, or the panel itself, where Radix's focus trap puts it when the focused control goes away. */
+export const focusLost = (near: Element | null) => { const a = document.activeElement; return !a || a === document.body || a === near?.closest('[role="dialog"]'); };
+
 const panel = () => document.querySelector('[role="tabpanel"][data-state="active"]');
 
 /** Focus for when the control the user acted from is gone: that job's card where it now is, else the page's resting place (the Inbox

@@ -1,10 +1,10 @@
-import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Logger, NotFoundException } from '@nestjs/common';
 import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { autoDismissAfterRefreshNote, autoDismissNote, companyKey, copy, DAY, RESEARCH_TTL_DAYS } from '@jh/shared';
-import { jobs, profile, ratingEvents, rounds, runs, statusEvents } from '../db/schema';
+import { jobs, learnedPrefs, profile, ratingEvents, rounds, runs, statusEvents } from '../db/schema';
 import { dismissedOf } from './jobs.service';
 import { makeFixture, scoreOut, seedRun, type Fixture } from './test-helpers';
 
@@ -1954,6 +1954,13 @@ describe('your scores', () => {
     ]);
   });
 
+  it('stores the source on every row it writes, and null without one', () => {
+    const { id } = rated();
+    f.svc.setScores(id, { pay: 2 });
+    f.svc.setScores(id, { pay: null, culture: 8 }, 'back');
+    expect(rows(id).map((r) => r.source)).toEqual([null, 'back', 'back']);
+  });
+
   it('a key equal to its current value writes nothing; null clears with one row (I4)', () => {
     const { id } = rated();
     f.svc.setScores(id, { pay: 2 });
@@ -2679,5 +2686,262 @@ describe('OK, move back and their Undos', () => {
       f.svc.undoMoveBack(a);
       expect([status(a).status, status(b).status, kinds(b)]).toEqual(['done', 'ingested', ['moved_back']]);
     });
+  });
+
+  describe('onLessons (I13)', () => {
+    /** Hook calls after `fn` and one turn of the event loop; none inside `fn`. */
+    const fired = async (fn: () => unknown) => {
+      let n = 0;
+      f.svc.onLessons(() => n++);
+      try {
+        fn();
+      } catch {
+        /* a refused write: counted the same */
+      }
+      expect(n).toBe(0);
+      await new Promise(setImmediate);
+      return n;
+    };
+
+    it('fires once after a rating, OK, its Undo, a move back, its Undo, and a user move; never inside the write', async () => {
+      const a = dismissed('https://a.com/j/1');
+      const b = dismissed('https://b.com/j/1');
+      expect(await fired(() => f.svc.setScores(a, { pay: 2 }))).toBe(1);
+      const item = { jobId: a, eventId: newest(a).id };
+      expect(await fired(() => f.svc.okRejected([item]))).toBe(1);
+      expect(await fired(() => f.svc.undoOk([item]))).toBe(1);
+      expect(await fired(() => f.svc.moveBack(b, newest(b).id))).toBe(1);
+      expect(await fired(() => f.svc.undoMoveBack(b))).toBe(1);
+      const c = mk('https://c.com/j/1');
+      f.scoreDone(c, 8);
+      expect(await fired(() => f.svc.setStatus(c, 'applied', 'user'))).toBe(1);
+      expect(await fired(() => f.svc.setStatus(c, 'ingested', 'user'))).toBe(1); // the applied Undo
+      expect(await fired(() => f.svc.setStatus(c, 'done', 'user', { outcome: 'Abandoned' }))).toBe(1); // a pass
+    });
+
+    it('a user move that writes or drops no signal fires nothing', async () => {
+      const c = mk('https://c.com/j/1');
+      f.scoreDone(c, 8);
+      f.svc.setStatus(c, 'applied', 'user');
+      await new Promise(setImmediate); // its own hook call, before the counting starts
+      expect(await fired(() => f.svc.setStatus(c, 'interviewing', 'user'))).toBe(0);
+      expect(await fired(() => f.svc.setStatus(c, 'done', 'user', { outcome: 'Rejected' }))).toBe(0);
+      expect(await fired(() => f.svc.setStatus(c, 'done', 'user', { outcome: 'Abandoned' }))).toBe(0); // an outcome edit, not from the Inbox
+    });
+
+    it('a move back whose scores keep it under the line (409, rolled back) and a system move fire nothing', async () => {
+      const a = dismissed('https://a.com/j/1');
+      expect(await fired(() => f.svc.moveBack(a, newest(a).id, { pay: 10, skills: 5 }))).toBe(0);
+      expect(await fired(() => f.scoreDone(mk('https://b.com/j/1'), 2))).toBe(0); // its auto-dismissal is a system move
+    });
+
+    it('a throwing hook is logged and the others still run', async () => {
+      const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      f.svc.onLessons(() => {
+        throw new Error('hook broke');
+      });
+      const a = dismissed('https://a.com/j/1');
+      expect(await fired(() => f.svc.setScores(a, { pay: 2 }))).toBe(1);
+      expect(warn).toHaveBeenCalledWith({ event: 'lessons-hook', error: 'hook broke' });
+    });
+  });
+});
+
+describe('learned line and Don\'t adjust (item 5)', () => {
+  const BD = { skills: 7, level: 7, location: 7, pay: 6, culture: 7 };
+  let n = 0;
+  const pref = (text: string) =>
+    f.handle.db.insert(learnedPrefs).values({ text, origin: 'learned', createdAt: new Date(), updatedAt: new Date() }).returning().get().id;
+  const del = (id: number) => f.handle.db.update(learnedPrefs).set({ state: 'deleted' }).where(eq(learnedPrefs.id, id)).run();
+  /** A job with a done score run of score 7 (and `learned` when given). */
+  const scored = (learned?: object, extra: object = {}) => {
+    const id = mk(`https://l.com/j/${++n}`);
+    seedRun(f, { jobId: id, kind: 'score', state: 'done', output: { ...scoreOut(7, BD), ...extra, ...(learned && { learned }) } });
+    return id;
+  };
+  const rate = (k: number) => Array.from({ length: k }, () => f.svc.setScores(mk(`https://r.com/j/${++n}`), { overall: 6 }));
+  const line = (id: number) => f.svc.detail(id).learning;
+  const listScore = (id: number) => f.svc.list().jobs.find((j) => j.id === id)!.score;
+
+  it('I10: deleting a preference leaves the list score; the line drops its adjustment, then says it no longer applies', () => {
+    rate(5);
+    const [a, b, c] = [pref('pay is low'), pref('too senior'), pref('remote')];
+    const adjustments = [
+      { criterion: 'level', delta: -0.5, preferenceId: b, because: 'too senior' },
+      { criterion: 'pay', delta: -1, preferenceId: a, because: 'pay is low' },
+    ];
+    const id = scored({ sent: [a, b], runId: null, adjustments });
+    const all = { kind: 'adjusted', before: 7.3, after: 7, dropped: null };
+    expect(line(id)).toEqual({ ...all, deletedShaped: false, items: [{ criterion: 'level', net: -0.5, because: 'too senior' }, { criterion: 'pay', net: -1, because: 'pay is low' }] });
+    expect(listScore(id)).toBe(7);
+    del(b);
+    expect(listScore(id)).toBe(7);
+    // The arrow keeps the deleted one's share (design section 4).
+    expect(line(id)).toEqual({ ...all, deletedShaped: true, items: [{ criterion: 'pay', net: -1, because: 'pay is low' }] });
+    del(a);
+    expect(line(id)).toEqual({ kind: 'deletedOnly' });
+    expect(listScore(id)).toBe(7);
+    seedRun(f, { jobId: id, kind: 'score', state: 'done', output: { ...scoreOut(6, BD), learned: { sent: [c], runId: null, adjustments: [] } } });
+    expect(line(id)).toEqual({ kind: 'nothing', deletedGone: 'level' });
+    expect(listScore(id)).toBe(6);
+  });
+
+  it('a preference not deleted in an older adjusted run says nothing about it', () => {
+    rate(5);
+    const a = pref('pay is low');
+    const id = scored({ sent: [a], runId: null, adjustments: [{ criterion: 'pay', delta: -1, preferenceId: a, because: 'low' }] });
+    seedRun(f, { jobId: id, kind: 'score', state: 'done', output: { ...scoreOut(6, BD), learned: { sent: [a], runId: null, adjustments: [] } } });
+    expect(line(id)).toEqual({ kind: 'nothing', deletedGone: null });
+  });
+
+  it('the previous adjusted run is the newest older one with adjustments, never the newest itself', () => {
+    rate(5);
+    const [a, b] = [pref('pay is low'), pref('pay is fine')];
+    const even = [
+      { criterion: 'pay', delta: -1, preferenceId: a, because: 'low' },
+      { criterion: 'pay', delta: 1, preferenceId: b, because: 'fine' },
+    ];
+    // Adjustments that net to nothing: case (3); its own deleted one is not a previous run's.
+    const id = scored({ sent: [a, b], runId: null, adjustments: even });
+    del(a);
+    expect(line(id)).toEqual({ kind: 'nothing', deletedGone: null });
+    // An adjusted run, then one with none, then the newest: the adjusted one two back is the previous adjusted run.
+    seedRun(f, { jobId: id, kind: 'score', state: 'done', output: { ...scoreOut(7, BD), learned: { sent: [a], runId: null, adjustments: [even[0]] } } });
+    seedRun(f, { jobId: id, kind: 'score', state: 'done', output: scoreOut(7, BD) });
+    seedRun(f, { jobId: id, kind: 'score', state: 'done', output: scoreOut(7, BD) });
+    expect(line(id)).toEqual({ kind: 'scoredBefore', deletedGone: 'pay' });
+  });
+
+  it('each case with no adjustment is reachable through detail()', () => {
+    const b = pref('remote');
+    const id = scored();
+    rate(4);
+    // A signal-only lesson is not a rated job.
+    f.handle.db.insert(ratingEvents).values({ jobId: id, kind: 'ok', by: 'user', at: new Date(f.clock.t) }).run();
+    expect(line(id)).toEqual({ kind: 'below', rated: 4, deletedGone: null });
+    rate(1);
+    expect(line(id)).toEqual({ kind: 'scoredBefore', deletedGone: null });
+    f.handle.db.update(profile).set({ useLearned: false }).run();
+    expect(line(id)).toEqual({ kind: 'off', deletedGone: null });
+    f.handle.db.update(profile).set({ useLearned: true }).run();
+    del(b);
+    expect(line(id)).toEqual({ kind: 'noPrefs', deletedGone: null });
+  });
+
+  it('no line for a job with no real score', () => {
+    const none = mk('https://l.com/none');
+    expect(line(none)).toBeNull();
+    const unread = mk('https://l.com/bad');
+    seedRun(f, { jobId: unread, kind: 'score', state: 'done' }); // done with no output: not a real score
+    expect(line(unread)).toBeNull();
+  });
+
+  it('carries the agreement drop: the last 10 far off after 10 that matched', () => {
+    const a = pref('pay is low');
+    for (let i = 0; i < 20; i++) {
+      const j = mk(`https://d.com/j/${i}`);
+      seedRun(f, { jobId: j, kind: 'score', state: 'done', output: scoreOut(3) });
+      f.clock.t += 1000;
+      f.svc.setScores(j, { overall: i < 10 ? 3 : 9 });
+    }
+    const id = scored({ sent: [a], runId: null, adjustments: [{ criterion: 'pay', delta: -1, preferenceId: a, because: 'low' }] });
+    expect(line(id)).toMatchObject({ kind: 'adjusted', dropped: { within: 0, of: 10, wasWithin: 10, wasOf: 10 } });
+  });
+
+  it("setAdjust(false) sets the flag and asks for a score; the line follows the score run's state", () => {
+    rate(5);
+    const a = pref('pay is low');
+    const id = scored({ sent: [a], runId: null, adjustments: [] });
+    seedRun(f, { jobId: id, kind: 'read', state: 'done', output: {} });
+    seedRun(f, { jobId: id, kind: 'research', state: 'done', output: {} });
+    seedRun(f, { jobId: id, kind: 'score', state: 'done', output: { ...scoreOut(7, BD), learned: { sent: [a], runId: null, adjustments: [] } } });
+    f.calls.length = 0;
+    f.svc.setAdjust(id, false);
+    expect(status(id).noAdjust).toBe(true);
+    expect(f.calls).toEqual([{ jobId: id, kind: 'score', roundId: undefined }]);
+    expect(line(id)).toEqual({ kind: 'noAdjust', state: 'rescore' });
+    seedRun(f, { jobId: id, kind: 'score', state: 'queued' });
+    expect(line(id)).toEqual({ kind: 'noAdjust', state: 'live' });
+    f.handle.db.update(runs).set({ state: 'failed' }).where(eq(runs.state, 'queued')).run();
+    expect(line(id)).toEqual({ kind: 'noAdjust', state: 'rescore' });
+    // A read is not a re-score on its way; a running research is (it ends in a score run).
+    seedRun(f, { jobId: id, kind: 'read', state: 'running' });
+    expect(line(id)).toEqual({ kind: 'noAdjust', state: 'rescore' });
+    f.handle.db.update(runs).set({ state: 'failed' }).where(eq(runs.state, 'running')).run();
+    seedRun(f, { jobId: id, kind: 'research', state: 'running' });
+    expect(line(id)).toEqual({ kind: 'noAdjust', state: 'live' });
+    f.handle.db.update(runs).set({ state: 'done' }).where(eq(runs.state, 'running')).run();
+    seedRun(f, { jobId: id, kind: 'score', state: 'done', output: scoreOut(5, BD) });
+    expect(line(id)).toEqual({ kind: 'noAdjust', state: 'done' });
+    f.svc.setAdjust(id, true);
+    expect(status(id).noAdjust).toBe(false);
+    expect(f.calls.map((c) => c.kind)).toEqual(['score', 'score']);
+    expect(line(id)).toEqual({ kind: 'scoredBefore', deletedGone: null });
+  });
+
+  it('setAdjust keeps the score path: no research since the read asks for the chain, and the line reads live while it runs', () => {
+    const id = mk('https://l.com/chain');
+    // A score that sent preferences: until a new one lands, the line is live or rescore.
+    seedRun(f, { jobId: id, kind: 'score', state: 'done', output: { ...scoreOut(7, BD), learned: { sent: [pref('p')], runId: null, adjustments: [] } } });
+    seedRun(f, { jobId: id, kind: 'read', state: 'done', output: {} });
+    f.calls.length = 0;
+    f.svc.setAdjust(id, false);
+    expect(f.calls.map((c) => c.kind)).toEqual(['screen']);
+    seedRun(f, { jobId: id, kind: 'screen', state: 'queued' }); // what the queue writes for that enqueue
+    expect(line(id)).toEqual({ kind: 'noAdjust', state: 'live' });
+  });
+
+  it('a stored learned without sent or adjustments reads as absent, never throws', () => {
+    rate(5);
+    const a = pref('pay is low');
+    const id = scored({ runId: null, adjustments: [{ criterion: 'pay', delta: -1, preferenceId: a, because: 'low' }] }); // no sent
+    seedRun(f, { jobId: id, kind: 'score', state: 'done', output: { ...scoreOut(7, BD), learned: { sent: [a], runId: null } } }); // no adjustments
+    expect(line(id)).toEqual({ kind: 'scoredBefore', deletedGone: null });
+    del(a);
+    expect(line(id)).toEqual({ kind: 'noPrefs', deletedGone: null });
+  });
+
+  it('P1: the line reads only what its kind needs, each table at most once', () => {
+    rate(5);
+    const a = pref('pay is low');
+    // Two items: the deleted set is asked twice, and read once.
+    const adj = [{ criterion: 'pay', delta: -1, preferenceId: a, because: 'low' }, { criterion: 'level', delta: -1, preferenceId: a, because: 'senior' }];
+    // Each rated job's cell points at its own score run: storedPairs reads them all, in one statement.
+    for (const r of f.handle.db.select().from(ratingEvents).all()) {
+      seedRun(f, { jobId: r.jobId, kind: 'score', state: 'done', output: scoreOut(6) });
+      const s = f.handle.db.select({ id: runs.id }).from(runs).all().at(-1)!;
+      f.handle.db.update(ratingEvents).set({ scoreRunId: s.id }).where(eq(ratingEvents.id, r.id)).run();
+    }
+    const kinds = {
+      adjusted: scored({ sent: [a], runId: null, adjustments: adj }),
+      nothing: scored({ sent: [a], runId: null, adjustments: [] }),
+      scoredBefore: scored(),
+      noAdjust: scored({ sent: [a], runId: null, adjustments: adj }),
+    };
+    f.handle.db.update(jobs).set({ noAdjust: true }).where(eq(jobs.id, kinds.noAdjust)).run();
+    const prepare = vi.spyOn(f.handle.sqlite, 'prepare');
+    const reads = (id: number) => {
+      prepare.mockClear();
+      const kind = line(id)?.kind;
+      const sql = prepare.mock.calls.map(([q]) => q);
+      const n = (re: RegExp) => sql.filter((q) => re.test(q)).length;
+      // Every rating row (no job filter), the learning tables, and one score run by id (storedPairs).
+      return { kind, allRatings: n(/from "rating_events"(?! where)/), prefs: n(/from "learned_prefs"/), learnRuns: n(/from "learn_runs"/), runById: n(/from "runs" where "runs"."id" (=|in)/) };
+    };
+    expect(reads(kinds.noAdjust)).toEqual({ kind: 'noAdjust', allRatings: 0, prefs: 0, learnRuns: 0, runById: 0 });
+    expect(reads(kinds.nothing)).toEqual({ kind: 'nothing', allRatings: 0, prefs: 0, learnRuns: 0, runById: 0 });
+    expect(reads(kinds.scoredBefore)).toEqual({ kind: 'scoredBefore', allRatings: 1, prefs: 1, learnRuns: 0, runById: 0 });
+    expect(reads(kinds.adjusted)).toEqual({ kind: 'adjusted', allRatings: 1, prefs: 1, learnRuns: 1, runById: 1 });
+    prepare.mockRestore();
+  });
+
+  it('setAdjust: 404 on a missing job; a failed enqueue leaves the flag unset', () => {
+    expect(() => f.svc.setAdjust(999, false)).toThrow(NotFoundException);
+    const id = mk('https://l.com/fail');
+    f.enq.enqueue = () => {
+      throw new Error('queue down');
+    };
+    expect(() => f.svc.setAdjust(id, false)).toThrow('queue down');
+    expect(status(id).noAdjust).toBe(false);
   });
 });

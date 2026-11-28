@@ -7,7 +7,7 @@ import { AiPausedBanner, NoMatchBanner, NoProfileBanner } from '@/features/shell
 import { EmptyScreen, ErrorScreen, LoadingScreen } from '@/features/shell/StateScreens';
 import { AddJobsDialog } from '@/features/add-jobs/AddJobsDialog';
 import { EMPTY_DRAFT } from '@/features/add-jobs/HandForm';
-import { SettingsPage } from '@/features/profile/SettingsPage';
+import { SettingsPage, type SettingsTab } from '@/features/profile/SettingsPage';
 import { Board } from '@/features/board/Board';
 import { DetailSheet } from '@/features/detail/DetailSheet';
 import { Inbox } from '@/features/inbox/Inbox';
@@ -44,6 +44,27 @@ export function App() {
     return () => cancelAnimationFrame(frame);
   }, [savedId]);
 
+  // Settings opens on Profile each time you come to it, as when it was remounted per visit.
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('profile');
+  useEffect(() => { if (tab !== 'profile') setSettingsTab('profile'); }, [tab]);
+  // See what the scorer learned: the Profile's learning section, once the panel has gone (its focus trap would take focus back, and
+  // its close hands focus out) and the section is drawn. Measured: the panel goes 230-260 ms after the press; past 2 s the user has
+  // moved on, and focus must not jump later.
+  const [toLearning, setToLearning] = useState(false);
+  useEffect(() => {
+    if (!toLearning) return;
+    let frame = 0;
+    const until = performance.now() + 2000;
+    const look = () => {
+      const h = document.querySelector('[role="dialog"]') ? null : document.querySelector<HTMLElement>('#learning h2');
+      if (h) { h.scrollIntoView({ block: 'start' }); h.focus({ preventScroll: true }); }
+      if (h || performance.now() > until) return setToLearning(false);
+      frame = requestAnimationFrame(look);
+    };
+    frame = requestAnimationFrame(look);
+    return () => cancelAnimationFrame(frame);
+  }, [toLearning]);
+
   const live = (data?.jobs ?? []).filter((j) => !j.archived);
   const q = filter.trim().toLowerCase();
   const shown = q ? live.filter((j) => matches(j, q)) : live;
@@ -66,7 +87,7 @@ export function App() {
           <TabsContent value="board" className="min-h-0 overflow-auto"><Board jobs={shown} onOpen={setSelectedId} noProfile={data.noProfile} /></TabsContent>
         </>
       )}
-      <TabsContent value="profile" className="min-h-0 overflow-auto"><SettingsPage /></TabsContent>
+      <TabsContent value="profile" className="min-h-0 overflow-auto"><SettingsPage tab={settingsTab} onTab={setSettingsTab} /></TabsContent>
     </>
   );
 
@@ -78,7 +99,7 @@ export function App() {
         <AddJobsDialog draft={draft} onDraft={setDraft} homeCity={homeCity} onClose={() => setAdding(false)} onOpen={(id) => { setSelectedId(id); setAdding(false); }}
           onAdded={(id) => { setAdding(false); setTab('inbox'); if (id != null) { setDraft(EMPTY_DRAFT); setSavedId(id); } }} />
       )}
-      <DetailSheet id={selectedId} onClose={() => setSelectedId(null)} onOpen={setSelectedId} />
+      <DetailSheet id={selectedId} onClose={() => setSelectedId(null)} onOpen={setSelectedId} onLearned={() => { setSelectedId(null); setTab('profile'); setSettingsTab('profile'); setToLearning(true); }} />
       <Toaster />
     </Tabs>
   );

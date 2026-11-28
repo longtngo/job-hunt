@@ -1,4 +1,4 @@
-import { ClientCall, ParseCall, ParseOutput, ResearchCall, RoundOutput, TOPICS, ScoreCall, ScreenOutput } from '@jh/shared';
+import { ClientCall, Distilled, ParseCall, ParseOutput, prompts, ResearchCall, RoundOutput, TOPICS, ScoreCall, ScoreLearnedCall, ScreenOutput } from '@jh/shared';
 import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,7 +22,7 @@ const reply = (text: string) => ({
   warnings: [],
 });
 const modelsOf = (m: MockLanguageModelV4) =>
-  ({ parse: () => m, screen: () => m, client: () => m, research: () => m, score: () => m, round: () => m });
+  ({ parse: () => m, screen: () => m, client: () => m, research: () => m, score: () => m, round: () => m, learn: () => m });
 
 describe('runTask', () => {
   it('returns the parsed output, the model id, and sends maxRetries 0 plus an abort signal', async () => {
@@ -65,7 +65,7 @@ describe('runTask', () => {
     expect(classify(err)).toBe('ai_timeout');
   });
 
-  it.each([['parse', 300_000], ['screen', 300_000], ['research', 600_000], ['score', 300_000], ['round', 600_000]] as const)(
+  it.each([['parse', 300_000], ['screen', 300_000], ['research', 600_000], ['score', 300_000], ['round', 600_000], ['learn', 600_000]] as const)(
     '%s has a %i ms bound, and its timeout message names that bound',
     (task, ms) => {
       expect(TIMEOUT_MS[task]).toBe(ms);
@@ -118,7 +118,7 @@ describe('runTask', () => {
   it('uses the model of the requested task only', async () => {
     const a = new MockLanguageModelV4({ modelId: 'a', doGenerate: reply('{"a":"1"}') });
     const b = new MockLanguageModelV4({ modelId: 'b', doGenerate: reply('{"a":"2"}') });
-    const models = { parse: () => a, screen: () => a, client: () => a, research: () => b, score: () => a, round: () => a };
+    const models = { parse: () => a, screen: () => a, client: () => a, research: () => b, score: () => a, round: () => a, learn: () => a };
     expect((await runTask(models, 'research', 'p', schema, live())).model).toBe('b');
     expect(a.doGenerateCalls).toHaveLength(0);
   });
@@ -133,6 +133,7 @@ describe('models', () => {
       research: ['WebSearch', 'WebFetch'],
       score: [],
       round: ['WebSearch'],
+      learn: [],
     });
   });
 
@@ -160,7 +161,7 @@ describe('models', () => {
 
   it('fakeModels emit output valid for each task schema', async () => {
     const f = fakeModels();
-    const schemas = { parse: ParseCall, screen: ScreenOutput, client: ClientCall, research: ResearchCall, score: ScoreCall, round: RoundOutput };
+    const schemas = { parse: ParseCall, screen: ScreenOutput, client: ClientCall, research: ResearchCall, score: ScoreCall, round: RoundOutput, learn: Distilled };
     for (const t of Object.keys(schemas) as Task[]) {
       const res = await runTask(f, t, 'p', schemas[t], live());
       expect(schemas[t].safeParse(res.output).success).toBe(true);
@@ -186,6 +187,26 @@ describe('models', () => {
       .toEqual({ obviousMisfit: true, reason: 'Sales role, not engineering.' });
   });
 
+  it('fake screen reads the Misfit line through the escaped screen prompt in full', async () => {
+    const f = fakeModels();
+    const post = await runTask(f, 'parse', 'Extract.\n\n---\nA post\nMisfit: on-site <5 days>\nmore', ParseOutput, live());
+    const preferences = { minSalary: '', workMode: 'any' as const, locations: [], titles: '', companySize: '', preferredTech: [], dealbreakers: [], note: '' };
+    const p = prompts.screen({ resumeText: null, linkedinText: null, preferences }, post.output);
+    expect(p).not.toContain('<5');
+    expect((await runTask(f, 'screen', p, ScreenOutput, live())).output).toEqual({ obviousMisfit: true, reason: 'on-site <5 days>' });
+  });
+
+  it('fake score adjusts pay from the first learned preference sent, and only when one is sent', async () => {
+    const f = fakeModels();
+    const withPrefs = 'Score it.\n<learned-preferences>\n[{"id":"p7","text":"a"},{"id":"p9","text":"b"}]\n</learned-preferences>';
+    expect((await runTask(f, 'score', withPrefs, ScoreLearnedCall, live())).output.adjustments).toEqual([{ criterion: 'pay', delta: -1, preferenceId: 'p7', because: 'fake' }]);
+    expect((await runTask(f, 'score', 'Score it.', ScoreLearnedCall, live())).output.adjustments).toEqual([]);
+  });
+
+  it('fake learn learns nothing', async () => {
+    expect((await runTask(fakeModels(), 'learn', 'p', Distilled, live())).output).toEqual({ preferences: [] });
+  });
+
   it('fake parse reads Via and Employer lines (poster first); no line: direct post, no employer', async () => {
     const f = fakeModels();
     const via = await runTask(f, 'parse', 'Extract.\n\n---\nA post\nVia: Ladders\nEmployer: Initech\nmore', ParseCall, live());
@@ -209,6 +230,20 @@ describe('models', () => {
     const legacy = { companyName: 'Ladders', positionTitle: 'Eng', description: 'Build things.\nClient: Initech\nPoster: Ladders' };
     const hit = await runTask(fakeModels(), 'client', `Find.\nPost: ${JSON.stringify(legacy)}`, ClientCall, live());
     expect(hit.output).toMatchObject({ client: 'Initech', poster: 'Ladders', direct: false });
+  });
+
+  it('fake client reads names with < through the escaped client prompt in full (chain and legacy Poster line)', async () => {
+    const f = fakeModels();
+    const post = await runTask(f, 'parse', 'Extract.\n\n---\nA post\nVia: Board <x>\nClient: Acme <EU>\nmore', ParseCall, live());
+    const p = prompts.client(post.output);
+    expect(p).not.toContain('<');
+    expect((await runTask(f, 'client', p, ClientCall, live())).output).toMatchObject({ client: 'Acme <EU>', poster: 'Board <x>' });
+    const legacy = { ...post.output, postedBy: [], description: 'Build things.\nClient: Initech\nPoster: Ladders <UK>' };
+    expect((await runTask(f, 'client', prompts.client(legacy), ClientCall, live())).output).toMatchObject({ client: 'Initech', poster: 'Ladders <UK>' });
+  });
+
+  it('fake screen does not throw on an invalid escape after Misfit:', async () => {
+    expect((await runTask(fakeModels(), 'screen', 'Job: {"description":"Misfit: bad \\q here"}', ScreenOutput, live())).output).toEqual({ obviousMisfit: true, reason: 'bad \\q here' });
   });
 
   it('fake research gives one dated fact per topic, and the client task has its own timeout and tools', async () => {

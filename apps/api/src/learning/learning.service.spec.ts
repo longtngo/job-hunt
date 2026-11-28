@@ -1,0 +1,658 @@
+import { ConflictException, Logger } from '@nestjs/common';
+import { copy, errorMessage, type Distilled, type ParseOutput } from '@jh/shared';
+import { APICallError } from 'ai';
+import { MockLanguageModelV4 } from 'ai/test';
+import { and, asc, eq } from 'drizzle-orm';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fakeModels, type Models } from '../ai/models';
+import { jobs, learnedPrefs, learnRuns, profile, ratingEvents, runs } from '../db/schema';
+import { makeFixture, scoreOut, seedRun, type Fixture } from '../jobs/test-helpers';
+import { handlers } from '../pipeline/handlers';
+import type { PipelineService } from '../pipeline/pipeline.service';
+import { FakeReader } from '../reader/page-reader';
+import { LearningService } from './learning.service';
+
+type Item = Distilled['preferences'][number];
+
+/** A learn model whose every call waits until the test releases it with an output (an Error throws). */
+function held() {
+  const prompts: string[] = [];
+  const waits: ((o: unknown) => void)[] = [];
+  const models: Models = {
+    ...fakeModels(),
+    learn: () =>
+      new MockLanguageModelV4({
+        modelId: 'held',
+        doGenerate: async (opts) => {
+          prompts.push(opts.prompt.flatMap((m) => (Array.isArray(m.content) ? (m.content as { text?: string }[]) : [])).map((c) => c.text ?? '').join('\n'));
+          const o = await new Promise<unknown>((r) => waits.push(r));
+          if (o instanceof Error) throw o;
+          if (o && typeof o === 'object' && 'reject' in o) throw (o as { reject: unknown }).reject; // a raw value, not an Error
+          return {
+            content: [{ type: 'text', text: JSON.stringify(o) }],
+            finishReason: { unified: 'stop', raw: 'stop' },
+            usage: { inputTokens: { total: 0, noCache: 0, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 0, text: 0, reasoning: 0 } },
+            warnings: [],
+          };
+        },
+      }),
+  };
+  const release = async (o: unknown) => {
+    await vi.waitFor(() => expect(waits.length).toBeGreaterThan(0));
+    waits.shift()!(o);
+  };
+  return { models, prompts, release };
+}
+
+let f: Fixture;
+let ai: ReturnType<typeof held>;
+let paused: { kind: 'ai_quota'; message: string } | undefined;
+const pipe = { state: () => ({ inFlightAi: 0, ...(paused && { aiPaused: paused }) }), pauseAi: vi.fn() };
+let svc: LearningService;
+beforeEach(async () => {
+  f = await makeFixture();
+  ai = held();
+  paused = undefined;
+  // onModuleInit (the auto hook and the boot rule) only where a test calls it.
+  svc = new LearningService(f.handle, pipe as unknown as PipelineService, ai.models, () => f.clock.t, f.svc);
+});
+afterEach(() => {
+  f.cleanup();
+  vi.clearAllMocks();
+});
+
+const db = () => f.handle.db;
+const BD = { skills: 7, level: 7, location: 7, pay: 6, culture: 7 };
+const PARSE: ParseOutput = {
+  companyName: 'Initech', positionTitle: 'Engineer', location: null, workMode: 'Remote', salary: '$200K', technologies: ['TypeScript'],
+  description: 'd', benefits: [], companyClaims: [], postedBy: [], employer: null,
+};
+let n = 0;
+/** An Inbox job with a done read and a done score run (BD unless given); returns its id. */
+function job(o: { bd?: typeof BD; score?: number; hit?: string[]; learned?: object; title?: string; company?: string } = {}): number {
+  n++;
+  const at = new Date(f.clock.t);
+  const { id } = db().insert(jobs).values({ url: `https://a.com/j/${n}`, urlKey: `a.com/j/${n}`, status: 'ingested', statusChangedAt: at, createdAt: at })
+    .returning({ id: jobs.id }).get();
+  seedRun(f, { jobId: id, kind: 'read', state: 'done', output: { ...PARSE, positionTitle: o.title ?? `Role ${n}`, companyName: o.company ?? `Co ${n}` } });
+  seedRun(f, { jobId: id, kind: 'score', state: 'done', output: { ...scoreOut(o.score ?? 7, o.bd ?? BD), dealbreakersHit: o.hit ?? [], ...(o.learned && { learned: o.learned }) } });
+  return id;
+}
+/** k jobs rated overall 7 (the AI's own score: no gap). */
+const rated = (k: number) => Array.from({ length: k }, () => {
+  const id = job();
+  f.svc.setScores(id, { overall: 7 });
+  return id;
+});
+/** A job the user rated pay 4 against the AI's 6: a pay gap of −2. */
+const payLow = () => {
+  const id = job();
+  f.svc.setScores(id, { pay: 4 });
+  return id;
+};
+const item = (text: string, jobIds: number[], o: Partial<Item> = {}): Item => ({ text, criterion: 'pay', direction: 'lower', from: null, jobs: jobIds, ...o });
+const learnedPref = (text: string, support = 2) =>
+  db().insert(learnedPrefs).values({ text, criterion: 'pay', direction: 'lower', origin: 'learned', support, createdAt: new Date(), updatedAt: new Date() }).returning().get().id;
+const prefs = () => db().select().from(learnedPrefs).orderBy(asc(learnedPrefs.id)).all().map((p) => ({ id: p.id, text: p.text, origin: p.origin, state: p.state }));
+const active = () => prefs().filter((p) => p.state === 'active').map((p) => p.text);
+const runRow = (id: number) => db().select().from(learnRuns).where(eq(learnRuns.id, id)).get()!;
+const settled = (id: number) => vi.waitFor(() => expect(runRow(id).state).not.toBe('running'));
+const tick = () => new Promise(setImmediate);
+
+describe('learn (I2, I3)', () => {
+  it('three calls make one run and one AI call; the unique index refuses a second running row', async () => {
+    rated(5);
+    const a = svc.learn({ fresh: false, trigger: 'manual' });
+    expect(svc.learn({ fresh: false, trigger: 'manual' })).toEqual(a);
+    expect(svc.learn({ fresh: false, trigger: 'auto' })).toEqual(a);
+    await ai.release({ preferences: [] });
+    await settled(a.runId);
+    expect(ai.prompts).toHaveLength(1);
+    expect(db().select().from(learnRuns).all()).toMatchObject([{ trigger: 'manual' }]);
+    db().update(learnRuns).set({ state: 'running' }).run();
+    expect(() => db().insert(learnRuns).values({ state: 'running', fresh: false, rated: 5, weight: 5, maxEventId: 0, jobIds: [], sentIds: [], startedAt: new Date() }).run()).toThrow();
+  });
+
+  it('4 rated jobs: 409 and no run row', () => {
+    rated(4);
+    expect(() => svc.learn({ fresh: false, trigger: 'manual' })).toThrow(ConflictException);
+    expect(db().select().from(learnRuns).all()).toHaveLength(0);
+  });
+
+  it('Claude paused: 409 with the pause message, no run row', () => {
+    rated(5);
+    paused = { kind: 'ai_quota', message: 'resets at 5pm' };
+    expect(() => svc.learn({ fresh: false, trigger: 'manual' })).toThrow(new ConflictException(errorMessage('ai_quota', { message: 'resets at 5pm' })));
+    expect(db().select().from(learnRuns).all()).toHaveLength(0);
+  });
+
+  it('fresh while a normal run runs: 409 "Already learning"; a normal or fresh request while a fresh one runs joins it', async () => {
+    rated(5);
+    const a = svc.learn({ fresh: false, trigger: 'manual' });
+    expect(() => svc.learn({ fresh: true, trigger: 'manual' })).toThrow(new ConflictException(copy.learning.already));
+    await ai.release({ preferences: [] });
+    await settled(a.runId);
+    const b = svc.learn({ fresh: true, trigger: 'manual' });
+    expect(b.runId).not.toBe(a.runId);
+    expect(svc.learn({ fresh: true, trigger: 'manual' })).toEqual(b);
+    expect(svc.learn({ fresh: false, trigger: 'manual' })).toEqual(b);
+    await ai.release({ preferences: [] });
+    await settled(b.runId);
+    expect(ai.prompts).toHaveLength(2);
+  });
+});
+
+describe('a failed run (I4, I5)', () => {
+  const three = () => [learnedPref('a'), learnedPref('b'), svc.addPref('mine').prefs[0].id];
+
+  it('one call, the run failed with its message, the 3 preferences unchanged', async () => {
+    rated(5);
+    three();
+    const before = prefs();
+    const { runId } = svc.learn({ fresh: false, trigger: 'manual' });
+    await ai.release(new Error('boom'));
+    await settled(runId);
+    expect(ai.prompts).toHaveLength(1);
+    expect(runRow(runId)).toMatchObject({ state: 'failed', error: 'boom' });
+    expect(prefs()).toEqual(before);
+    expect(pipe.pauseAi).not.toHaveBeenCalled();
+  });
+
+  it('a model that rejects with a plain string fails the run with that text', async () => {
+    rated(5);
+    const { runId } = svc.learn({ fresh: false, trigger: 'manual' });
+    await ai.release({ reject: 'plain words' });
+    await settled(runId);
+    expect(runRow(runId)).toMatchObject({ state: 'failed', error: expect.stringContaining('plain words') });
+  });
+
+  it('when the failed-state write itself throws, the run cannot be marked failed (it stays running until boot), and that is logged', async () => {
+    rated(5);
+    const error = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const { runId } = svc.learn({ fresh: false, trigger: 'manual' });
+    const update = vi.spyOn(db(), 'update').mockImplementation(() => { throw new Error('disk full'); });
+    await ai.release(new Error('boom'));
+    await vi.waitFor(() => expect(error).toHaveBeenCalledWith({ event: 'learn-fail-write', runId, error: 'disk full' }));
+    update.mockRestore();
+    expect(runRow(runId).state).toBe('running');
+  });
+
+  it('a pause-kind error also pauses the pipeline', async () => {
+    rated(5);
+    const { runId } = svc.learn({ fresh: false, trigger: 'manual' });
+    await ai.release(new APICallError({ message: 'limit', url: 'u', requestBodyValues: {}, data: { errorKind: 'rate_limit' } }));
+    await settled(runId);
+    expect(runRow(runId).state).toBe('failed');
+    expect(pipe.pauseAi).toHaveBeenCalledWith('ai_quota', 'limit');
+  });
+
+  it('a run marked failed during the call (a second process booting) swaps nothing when its call returns', async () => {
+    const ev = [payLow(), payLow()];
+    rated(3);
+    three();
+    const before = prefs();
+    const finish = vi.spyOn(svc as unknown as { finish: () => void }, 'finish');
+    const { runId } = svc.learn({ fresh: false, trigger: 'manual' });
+    db().update(learnRuns).set({ state: 'failed', error: copy.learning.restarted }).run();
+    await ai.release({ preferences: [item('late', ev)] });
+    await vi.waitFor(() => expect(finish).toHaveReturned());
+    expect(prefs()).toEqual(before);
+    expect(runRow(runId)).toMatchObject({ state: 'failed', error: copy.learning.restarted });
+  });
+
+  it('a model that ignores the abort still fails the run at the bound', async () => {
+    rated(5);
+    const never = { ...ai.models, learn: () => new MockLanguageModelV4({ modelId: 'stuck', doGenerate: () => new Promise<never>(() => undefined) }) };
+    const stuck = new LearningService(f.handle, pipe as unknown as PipelineService, never, () => f.clock.t, f.svc);
+    stuck.timeoutMs = 30;
+    const { runId } = stuck.learn({ fresh: false, trigger: 'manual' });
+    await settled(runId);
+    expect(runRow(runId)).toMatchObject({ state: 'failed', error: errorMessage('ai_timeout', { minutes: 30 / 60_000 }) });
+  });
+
+  it('unreadable output fails the run and changes nothing', async () => {
+    rated(5);
+    three();
+    const before = prefs();
+    const { runId } = svc.learn({ fresh: false, trigger: 'manual' });
+    await ai.release({ nope: 1 });
+    await settled(runId);
+    expect(runRow(runId).state).toBe('failed');
+    expect(prefs()).toEqual(before);
+  });
+
+  it('I4: a retryable API error is not retried: one call, the run failed', async () => {
+    rated(5);
+    const { runId } = svc.learn({ fresh: false, trigger: 'manual' });
+    await ai.release(new APICallError({ message: 'overloaded', url: 'u', requestBodyValues: {}, statusCode: 503, isRetryable: true }));
+    await settled(runId);
+    expect(ai.prompts).toHaveLength(1);
+    expect(runRow(runId).state).toBe('failed');
+  });
+});
+
+describe('the swap (I7, I17), 3 learned + 1 user preference', () => {
+  let ids: { a: number; b: number; c: number; u: number };
+  let ev: number[];
+  beforeEach(() => {
+    ev = [payLow(), payLow(), payLow()];
+    rated(2);
+    ids = { a: learnedPref('A'), b: learnedPref('B'), c: learnedPref('C'), u: svc.addPref('U').prefs[0].id };
+  });
+
+  it('a normal run replaces the sent learned rows still at their rev; the user row stays; the prompt names the current ones', async () => {
+    const { runId } = svc.learn({ fresh: false, trigger: 'manual' });
+    await ai.release({ preferences: [item('A again', ev, { from: `p${ids.a}` }), item('New', ev)] });
+    await settled(runId);
+    expect(runRow(runId).state).toBe('done');
+    expect(ai.prompts[0]).toContain(`Current learned preferences: [{"id":"p${ids.a}","text":"A"}`);
+    expect(ai.prompts[0]).toContain('Candidate\'s own preferences: ["U"]');
+    expect(active()).toEqual(['U', 'A again', 'New']);
+    expect(prefs().filter((p) => p.state === 'replaced').map((p) => p.text)).toEqual(['A', 'B', 'C']);
+    const made = db().select().from(learnedPrefs).where(eq(learnedPrefs.text, 'New')).get()!;
+    expect(made).toMatchObject({ origin: 'learned', criterion: 'pay', direction: 'lower', support: 3, learnRunId: runId, rev: 0 });
+  });
+
+  it('mid-call delete, edit, and delete+restore keep the user\'s state; the items restating them are dropped', async () => {
+    const { runId } = svc.learn({ fresh: false, trigger: 'manual' });
+    svc.setPrefState(ids.a, 'deleted');
+    svc.setPrefState(ids.a, 'active');
+    svc.setPrefState(ids.b, 'deleted');
+    svc.editPref(ids.c, 'C mine');
+    await ai.release({
+      preferences: [item('A2', ev, { from: `p${ids.a}` }), item('B2', ev, { from: `p${ids.b}` }), item('C2', ev, { from: `p${ids.c}` }), item('New', ev)],
+    });
+    await settled(runId);
+    expect(prefs()).toEqual([
+      { id: ids.a, text: 'A', origin: 'learned', state: 'active' },
+      { id: ids.b, text: 'B', origin: 'learned', state: 'deleted' },
+      { id: ids.c, text: 'C mine', origin: 'user', state: 'active' },
+      { id: ids.u, text: 'U', origin: 'user', state: 'active' },
+      expect.objectContaining({ text: 'New', origin: 'learned', state: 'active' }),
+    ]);
+  });
+
+  it('a from that is not an active id sent reads as null: the item is kept as new', async () => {
+    const { runId } = svc.learn({ fresh: false, trigger: 'manual' });
+    await ai.release({ preferences: [item('Restates U', ev, { from: `p${ids.u}` }), item('Unknown', ev, { from: 'p999' }), item('Junk', ev, { from: 'x' })] });
+    await settled(runId);
+    expect(active()).toEqual(['U', 'Restates U', 'Unknown', 'Junk']);
+  });
+
+  it('the prompt carries the 20 most recently deleted preferences, by the date deleted', async () => {
+    // D0 is deleted newest and D21 oldest, so the newest 20 by date (D0-D19) are not the newest 20 by id.
+    const t = (i: number) => new Date(Date.UTC(2026, 9, 30 - i));
+    for (let i = 0; i < 22; i++) db().insert(learnedPrefs).values({ text: `D${i}`, origin: 'learned', state: 'deleted', createdAt: t(i), updatedAt: t(i), deletedAt: t(i) }).run();
+    const { runId } = svc.learn({ fresh: false, trigger: 'manual' });
+    await ai.release({ preferences: [] });
+    await settled(runId);
+    const sent = JSON.parse(/Deleted preferences, with the date deleted: (\[.*?\])$/m.exec(ai.prompts[0])![1]) as { text: string }[];
+    expect(sent.map((d) => d.text)).toEqual(Array.from({ length: 20 }, (_, i) => `D${i}`));
+  });
+
+  it('fresh: every active learned row is replaced, none is in the prompt, and one restored during the call survives', async () => {
+    const d = learnedPref('D');
+    svc.setPrefState(d, 'deleted');
+    const { runId } = svc.learn({ fresh: true, trigger: 'manual' });
+    svc.setPrefState(d, 'active');
+    await ai.release({ preferences: [item('Fresh', ev)] });
+    await settled(runId);
+    expect(ai.prompts[0]).toContain('Current learned preferences: []');
+    expect(ai.prompts[0]).toContain('Deleted preferences, with the date deleted: [{"text":"D","at":"');
+    expect(active()).toEqual(['U', 'D', 'Fresh']);
+    expect(runRow(runId).sentIds).toEqual([ids.a, ids.b, ids.c].map((id) => ({ id, rev: 0 })));
+  });
+
+  it('the trim to 8 removes only new rows, keeping the best supported', async () => {
+    const more = [payLow(), payLow()];
+    const { runId } = svc.learn({ fresh: false, trigger: 'manual' });
+    for (const t of ['U2', 'U3', 'U4', 'U5']) svc.addPref(t); // 8 active now: 5 user + 3 sent learned
+    await ai.release({
+      preferences: [item('two', ev.slice(0, 2)), item('five', [...ev, ...more]), item('three', ev), item('four', [...ev, more[0]]), item('two b', ev.slice(1))],
+    });
+    await settled(runId);
+    // 5 user rows + 3 new (the learned 3 were replaced): five, four, three.
+    expect(active()).toEqual(['U', 'U2', 'U3', 'U4', 'U5', 'five', 'three', 'four']);
+  });
+
+  it('at most 6 new; text over 200 characters or blank is dropped', async () => {
+    const { runId } = svc.learn({ fresh: false, trigger: 'manual' });
+    await ai.release({ preferences: [item('x'.repeat(201), ev), item('  ', ev), ...['1', '2', '3', '4', '5', '6', '7'].map((t) => item(t, ev))] });
+    await settled(runId);
+    expect(active()).toEqual(['U', '1', '2', '3', '4', '5', '6']);
+  });
+});
+
+describe('evidence (I16)', () => {
+  const kept = async (items: Item[]) => {
+    const { runId } = svc.learn({ fresh: false, trigger: 'manual' });
+    await ai.release({ preferences: items });
+    await settled(runId);
+    return db().select().from(learnedPrefs).all().map((p) => [p.text, p.support]);
+  };
+
+  it('one job, two unrelated jobs, two with the gap the wrong way, or two passed jobs: dropped; two with pay −2 lower: kept, support 2', async () => {
+    const [p1, p2] = [payLow(), payLow()];
+    const [s1, s2] = rated(3); // skills not rated: unrelated to a skills item
+    const [x1, x2] = [job(), job()];
+    for (const x of [x1, x2]) f.svc.setStatus(x, 'done', 'user', { outcome: 'Abandoned' }); // pass signals, never rated
+    expect(await kept([
+      item('one job', [p1]),
+      item('unrelated', [s1, s2], { criterion: 'skills', direction: 'higher' }),
+      item('wrong way', [p1, p2], { direction: 'higher' }),
+      item('passed', [x1, x2]),
+      item('one job twice', [p1, p1]),
+      item('right', [p1, p2]),
+    ])).toEqual([['right', 2]]);
+  });
+
+  it('the gap is against the AI value with its own learned adjustment removed', async () => {
+    // Stored pay 4 is the AI's 6 moved −2 by a preference: the user's 4 matches the stored value but is 2 under the AI's own.
+    const learned = { sent: [1], runId: null, adjustments: [{ criterion: 'pay', delta: -2, preferenceId: 1, because: 'b' }] };
+    const ids = [0, 1].map(() => {
+      const id = job({ bd: { ...BD, pay: 4 }, learned });
+      f.svc.setScores(id, { pay: 4 });
+      return id;
+    });
+    rated(3);
+    expect(await kept([item('pre-adjustment', ids)])).toEqual([['pre-adjustment', 2]]);
+    expect(ai.prompts[0]).toContain(`{"job":${ids[0]},`);
+    expect(ai.prompts[0]).toMatch(new RegExp(`"job":${ids[0]},.*"ai":\\{"pay":6\\},"adjustments":\\[\\{"criterion":"pay","delta":-2\\}\\],"you":\\{"pay":4\\}`));
+  });
+
+  it('a stored learned without adjustments reads as absent: the run still completes', async () => {
+    const ids = [0, 1].map(() => {
+      const id = job({ learned: { sent: [1] } }); // no adjustments, no runId
+      f.svc.setScores(id, { pay: 4 }); // AI 6: gap −2
+      return id;
+    });
+    rated(3);
+    expect(await kept([item('pay', ids)])).toEqual([['pay', 2]]);
+    expect(db().select().from(learnRuns).all().map((r) => r.state)).toEqual(['done']);
+    expect(ai.prompts[0]).toMatch(new RegExp(`"job":${ids[0]},.*"ai":\\{"pay":6\\},"adjustments":\\[\\]`));
+  });
+
+  it('agreement: a malformed stored learned (no sent) reads as absent, so its cell is kept', () => {
+    const run = db().insert(learnRuns).values({ state: 'done', fresh: false, rated: 5, weight: 5, maxEventId: 0, jobIds: [], sentIds: [], startedAt: new Date() })
+      .returning({ id: learnRuns.id }).get().id;
+    const id = job({ learned: { runId: run, adjustments: [] } });
+    db().update(learnRuns).set({ jobIds: [id] }).where(eq(learnRuns.id, run)).run();
+    f.svc.setScores(id, { pay: 4 });
+    expect(svc.data().agreement.counted).toBe(1);
+    // The same row well formed: the run had learned from this job, so the cell is dropped.
+    db().update(runs).set({ outputJson: JSON.stringify({ ...scoreOut(7, BD), dealbreakersHit: [], learned: { sent: [], runId: run, adjustments: [] } }) })
+      .where(and(eq(runs.jobId, id), eq(runs.kind, 'score'))).run();
+    expect(svc.data().agreement.counted).toBe(0);
+  });
+
+  it('the pre-adjustment overall is clamped to 0-10, as the learned line clamps it', async () => {
+    // 9.8 with pay moved −5 by a preference: 9.8 + 5/5 = 10.8 unclamped.
+    const learned = { sent: [1], runId: null, adjustments: [{ criterion: 'pay', delta: -5, preferenceId: 1, because: 'b' }] };
+    const id = job({ score: 9.8, bd: { ...BD, pay: 5 }, learned });
+    f.svc.setScores(id, { overall: 10 });
+    rated(4);
+    await kept([]);
+    expect(ai.prompts[0]).toMatch(new RegExp(`"job":${id},.*?"ai":\\{"overall":10\\}`));
+  });
+
+  it('overall-only raters count only when their score run had every net 0 and no dealbreaker', async () => {
+    const overall = (o: Parameters<typeof job>[0]) => {
+      const id = job(o);
+      f.svc.setScores(id, { overall: 4 }); // AI 7: gap −3
+      return id;
+    };
+    const clean = [overall({}), overall({})];
+    const hit = [overall({ hit: ['Onsite'] }), overall({ hit: ['Onsite'] })];
+    const adj = { sent: [1], runId: null, adjustments: [{ criterion: 'skills', delta: 1, preferenceId: 1, because: 'b' }] };
+    const moved = [overall({ learned: adj }), overall({ learned: adj })];
+    const both = [0, 1].map(() => {
+      const id = overall({});
+      f.svc.setScores(id, { skills: 7 }); // also a criterion rating: no longer overall-only
+      return id;
+    });
+    expect(await kept([item('clean', clean), item('hit', hit), item('moved', moved), item('both', both)])).toEqual([['clean', 2]]);
+    // The prompt's overall has the run's nets removed: 7 − 1/5.
+    expect(ai.prompts[0]).toContain(`"job":${moved[0]},`);
+    expect(ai.prompts[0]).toMatch(new RegExp(`"job":${moved[0]},.*"ai":\\{"overall":6\\.8\\}`));
+  });
+
+  it('I16: the gap must reach 1 in integer tenths: -0.9 never counts; a -1 that float subtraction makes -0.999... does', async () => {
+    const short = [0, 1].map(() => {
+      const id = job({ bd: { ...BD, pay: 4.9 } });
+      f.svc.setScores(id, { pay: 4 }); // gap -0.9
+      return id;
+    });
+    // Stored pay 1.4 is the AI's 1.0 moved +0.4: the user's 0 is a gap of -1, which 0 - (1.4 - 0.4) computes as -0.9999999999999999.
+    const learned = { sent: [1], runId: null, adjustments: [{ criterion: 'pay', delta: 0.4, preferenceId: 1, because: 'b' }] };
+    const residue = [0, 1].map(() => {
+      const id = job({ bd: { ...BD, pay: 1.4 }, learned });
+      f.svc.setScores(id, { pay: 0 });
+      return id;
+    });
+    rated(3);
+    expect(await kept([item('short of 1', short), item('float residue', residue)])).toEqual([['float residue', 2]]);
+  });
+
+  it("I11: agreement drops a cell only for done learn runs up to its score run's, never a later or a failed one", () => {
+    const mk = (state: string, jobIds: number[]) =>
+      db().insert(learnRuns).values({ state, fresh: false, rated: 5, weight: 5, maxEventId: 0, jobIds, sentIds: [], startedAt: new Date() }).returning({ id: learnRuns.id }).get().id;
+    const failed = mk('failed', []);
+    const r1 = mk('done', []);
+    const id = job({ learned: { sent: [], runId: r1, adjustments: [] } });
+    f.svc.setScores(id, { pay: 4 });
+    mk('done', [id]); // a later run learned from the job: the score run never saw its preferences
+    expect(svc.data().agreement.counted).toBe(1);
+    db().update(learnRuns).set({ jobIds: [id] }).where(eq(learnRuns.id, failed)).run(); // a failed run sent it, but learned nothing
+    expect(svc.data().agreement.counted).toBe(1);
+  });
+
+  it('I11: a job an earlier done run sent is dropped for a score run that read a later run, even one that did not send it', () => {
+    const mk = (jobIds: number[]) =>
+      db().insert(learnRuns).values({ state: 'done', fresh: false, rated: 5, weight: 5, maxEventId: 0, jobIds, sentIds: [], startedAt: new Date() }).returning({ id: learnRuns.id }).get().id;
+    const r1 = mk([]);
+    const r2 = mk([]);
+    const id = job({ learned: { sent: [], runId: r2, adjustments: [] } });
+    f.svc.setScores(id, { pay: 4 });
+    expect(svc.data().agreement.counted).toBe(1);
+    mk([id]); // a later run sent it too: the earliest sender still counts
+    expect(svc.data().agreement.counted).toBe(1);
+    db().update(learnRuns).set({ jobIds: [id] }).where(eq(learnRuns.id, r1)).run();
+    expect(svc.data().agreement.counted).toBe(0);
+  });
+
+  it('I11: every rated job\'s score run is read, so each cell learned from its job is dropped', () => {
+    const run = db().insert(learnRuns).values({ state: 'done', fresh: false, rated: 5, weight: 5, maxEventId: 0, jobIds: [], sentIds: [], startedAt: new Date() })
+      .returning({ id: learnRuns.id }).get().id;
+    const ids = [0, 1, 2].map(() => {
+      const id = job({ learned: { sent: [], runId: run, adjustments: [] } });
+      f.svc.setScores(id, { pay: 4 });
+      return id;
+    });
+    db().update(learnRuns).set({ jobIds: ids }).where(eq(learnRuns.id, run)).run();
+    expect(svc.data().agreement.counted).toBe(0);
+  });
+});
+
+describe('the prompt', () => {
+  it('only rated jobs appear; lessons changed since the newest done run come first; at most 60', async () => {
+    const old = rated(62);
+    const passed = job();
+    const max = db().select().from(ratingEvents).all().at(-1)!.id;
+    db().insert(learnRuns).values({ state: 'done', fresh: false, rated: 62, weight: 62, maxEventId: max, jobIds: [], sentIds: [], startedAt: new Date() }).run();
+    // Heavier lessons, unchanged since that run, against one light lesson changed after it.
+    const heavy = old.slice(0, 3);
+    db().insert(ratingEvents).values(heavy.map((jobId) => ({ jobId, kind: 'moved_back', by: 'user', at: new Date(1) }))).run();
+    db().update(learnRuns).set({ maxEventId: max + 3 }).run();
+    const changed = old[40];
+    f.svc.setScores(changed, { overall: 8 });
+    f.svc.setStatus(passed, 'done', 'user', { outcome: 'Abandoned' }); // changed since the run too, but never rated
+    const { runId } = svc.learn({ fresh: false, trigger: 'manual' });
+    await ai.release({ preferences: [] });
+    await settled(runId);
+    const block = ai.prompts[0].split('<lessons>\n')[1].split('\n</lessons>')[0].split('\n').map((l) => JSON.parse(l) as { job: number });
+    expect(block).toHaveLength(60);
+    expect(block.slice(0, 4).map((l) => l.job)).toEqual([changed, ...[...heavy].reverse()]); // then the heaviest, newest on ties
+    expect(block.map((l) => l.job)).not.toContain(passed);
+    expect(runRow(runId).jobIds).toEqual(block.map((l) => l.job));
+  });
+});
+
+describe('auto learning (I13) and boot (I14)', () => {
+  it('the 5th new lesson starts one run after the write commits', async () => {
+    svc.onModuleInit();
+    const ids = [job(), job(), job(), job(), job()];
+    for (const id of ids.slice(0, 4)) f.svc.setScores(id, { overall: 7 });
+    await tick();
+    expect(db().select().from(learnRuns).all()).toHaveLength(0);
+    f.svc.setScores(ids[4], { overall: 7 });
+    expect(db().select().from(learnRuns).all()).toHaveLength(0); // not inside the request
+    await tick();
+    const [run] = db().select().from(learnRuns).all();
+    expect(run).toMatchObject({ state: 'running', trigger: 'auto', maxEventId: db().select().from(ratingEvents).all().at(-1)!.id });
+    f.svc.setScores(ids[0], { overall: 8 });
+    await tick();
+    expect(db().select().from(learnRuns).all()).toHaveLength(1);
+  });
+
+  it('nothing runs, and nothing is logged, while Claude is paused, below 5 rated, or when the last run (even failed) is under 5 lessons behind', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    svc.onModuleInit();
+    const four = rated(4);
+    for (const id of four.slice(0, 2)) f.svc.setStatus(id, 'applied', 'user'); // 4 rated + 1 of signals: 5 new lessons
+    await tick();
+    expect(db().select().from(learnRuns).all()).toHaveLength(0);
+    paused = { kind: 'ai_quota', message: 'm' };
+    rated(1);
+    await tick();
+    expect(db().select().from(learnRuns).all()).toHaveLength(0);
+    expect(warn).not.toHaveBeenCalled();
+    paused = undefined;
+    const max = db().select().from(ratingEvents).all().at(-1)!.id;
+    db().insert(learnRuns).values({ state: 'failed', fresh: false, rated: 5, weight: 5, maxEventId: max, jobIds: [], sentIds: [], startedAt: new Date() }).run();
+    rated(1);
+    await tick();
+    expect(db().select().from(learnRuns).all()).toHaveLength(1);
+  });
+
+  it('a moveBack that 409s triggers nothing', async () => {
+    for (const id of [job(), job(), job(), job(), job()]) f.svc.setScores(id, { overall: 7 }); // 5 new lessons, no hook yet
+    await tick();
+    svc.onModuleInit();
+    db().update(profile).set({ autoDismissOn: true, autoDismissBelow: 5 }).run();
+    const id = f.svc.create(['https://b.com/j/1'], false).created[0].id;
+    f.scoreDone(id, 3);
+    // Saved scores that keep it under the line: 409 after setScores wrote inside the move's transaction, which rolls back.
+    expect(() => f.svc.moveBack(id, latestEvent(id), { pay: 10, skills: 5 })).toThrow(new ConflictException('Your scores keep it below your line of 5.'));
+    await tick();
+    expect(db().select().from(learnRuns).all()).toHaveLength(0);
+    f.svc.setScores(id, { pay: 3 }); // a write that commits does trigger
+    await tick();
+    expect(db().select().from(learnRuns).all()).toHaveLength(1);
+  });
+
+  it('a throwing learn never fails the rating write', async () => {
+    svc.onModuleInit();
+    const spy = vi.spyOn(svc, 'learn').mockImplementation(() => {
+      throw new Error('learn broke');
+    });
+    rated(5);
+    await tick();
+    expect(spy).toHaveBeenCalled(); // every hook of the 5 writes ran after all 5 committed
+    expect(db().select().from(ratingEvents).all()).toHaveLength(5);
+  });
+
+  it('boot marks a running row failed', () => {
+    const { id } = db().insert(learnRuns).values({ state: 'running', fresh: false, rated: 5, weight: 5, maxEventId: 0, jobIds: [], sentIds: [], startedAt: new Date() })
+      .returning({ id: learnRuns.id }).get();
+    svc.onModuleInit();
+    expect(runRow(id)).toMatchObject({ state: 'failed', error: copy.learning.restarted });
+    expect(runRow(id).finishedAt).not.toBeNull();
+  });
+});
+
+describe('I1', () => {
+  it('a score run completes while a learn call is held open', async () => {
+    rated(5);
+    svc.addPref('Remote only');
+    const { runId } = svc.learn({ fresh: false, trigger: 'manual' });
+    const id = job();
+    seedRun(f, { jobId: id, kind: 'research', state: 'done', output: { facts: [] } });
+    seedRun(f, { jobId: id, kind: 'score', state: 'running' });
+    const run = db().select().from(runs).where(eq(runs.jobId, id)).all().at(-1)!;
+    const res = await handlers({ handle: f.handle, reader: new FakeReader(), models: ai.models, now: () => f.clock.t })
+      .score(run, { signal: new AbortController().signal, profile: { version: 1, prefsJson: '{}', resumeText: 'cv', linkedinText: null } });
+    expect(res.output).toMatchObject({ score: 7, learned: { sent: [expect.any(Number)] } });
+    expect(runRow(runId).state).toBe('running');
+    await ai.release({ preferences: [] });
+    await settled(runId);
+  });
+});
+
+describe('preferences and data', () => {
+  it('add, edit, delete and restore bump rev; edit makes it yours; the cap refuses add and restore', () => {
+    const id = learnedPref('L');
+    svc.editPref(id, 'L mine');
+    svc.setPrefState(id, 'deleted');
+    svc.setPrefState(id, 'active');
+    expect(db().select().from(learnedPrefs).where(eq(learnedPrefs.id, id)).get()).toMatchObject({ text: 'L mine', origin: 'user', state: 'active', rev: 3, deletedAt: null });
+    svc.setPrefState(id, 'deleted');
+    for (let i = 0; i < 8; i++) svc.addPref(`p${i}`);
+    expect(() => svc.addPref('ninth')).toThrow(copy.learning.full);
+    expect(() => svc.setPrefState(id, 'active')).toThrow(new ConflictException(copy.learning.full));
+    expect(() => svc.editPref(id, 'x')).toThrow(ConflictException); // a deleted row is not edited
+    const gone = db().insert(learnedPrefs).values({ text: 'old', origin: 'learned', state: 'replaced', createdAt: new Date(), updatedAt: new Date() }).returning().get().id;
+    expect(() => svc.setPrefState(gone, 'deleted')).toThrow(new ConflictException(copy.learning.changed));
+    expect(db().select().from(learnedPrefs).where(eq(learnedPrefs.id, gone)).get()!.state).toBe('replaced');
+    expect(active()).toHaveLength(8);
+  });
+
+  it('saving a learned preference unchanged (after the trim) changes nothing: still learned, same rev', () => {
+    const id = learnedPref('L', 3);
+    const before = db().select().from(learnedPrefs).where(eq(learnedPrefs.id, id)).get()!;
+    svc.editPref(id, 'L');
+    svc.editPref(id, '  L  ');
+    expect(db().select().from(learnedPrefs).where(eq(learnedPrefs.id, id)).get()).toEqual(before);
+    svc.editPref(id, 'L2');
+    expect(db().select().from(learnedPrefs).where(eq(learnedPrefs.id, id)).get()).toMatchObject({ text: 'L2', origin: 'user', rev: before.rev + 1 });
+  });
+
+  it('asking for the state a preference already has changes nothing, even at the cap: no rev bump, no 409', () => {
+    const gone = learnedPref('gone');
+    svc.setPrefState(gone, 'deleted');
+    for (let i = 0; i < 8; i++) svc.addPref(`p${i}`);
+    const row = (id: number) => db().select().from(learnedPrefs).where(eq(learnedPrefs.id, id)).get()!;
+    expect(active()).toHaveLength(8);
+    const on = db().select().from(learnedPrefs).where(eq(learnedPrefs.text, 'p0')).get()!.id;
+    const [beforeOn, beforeGone] = [row(on), row(gone)];
+    expect(() => svc.setPrefState(on, 'active')).not.toThrow();
+    expect(() => svc.setPrefState(gone, 'deleted')).not.toThrow();
+    expect([row(on), row(gone)]).toEqual([beforeOn, beforeGone]);
+  });
+
+  it('data: counts, names, preferences (yours first, then by support), and run', async () => {
+    const ids = rated(5);
+    f.svc.setStatus(ids[0], 'applied', 'user');
+    const strong = learnedPref('strong', 4);
+    const weak = learnedPref('weak', 2);
+    const mine = svc.addPref('mine').prefs[0].id;
+    const d = svc.data();
+    expect(d).toMatchObject({
+      rated: 5, use: true, run: null,
+      signals: { rated: 5, movedBack: 0, applied: 1, pass: 0, ok: 0, weight: 5.5 },
+      agreement: { counted: 5, all: { within: 5, of: 5 } },
+    });
+    expect(d.ratedNames).toEqual([`Co ${n}`, `Co ${n - 1}`, `Co ${n - 2}`]);
+    // The card's company: a client the research since the read found wins over the post's company.
+    seedRun(f, { jobId: ids[4], kind: 'research', state: 'done', output: { client: { name: 'Real Client', how: 'h' }, companyKey: 'real client', facts: [] } });
+    expect(svc.data().ratedNames[0]).toBe('Real Client');
+    expect(d.prefs.map((p) => p.id)).toEqual([mine, strong, weak]);
+    const { runId } = svc.learn({ fresh: false, trigger: 'manual' });
+    expect(svc.data()).toMatchObject({ run: { state: 'running' } });
+    await ai.release(new Error('nope'));
+    await settled(runId);
+    expect(svc.data().run).toMatchObject({ state: 'failed', error: 'nope' });
+  });
+});
+
+const latestEvent = (id: number) => f.svc.list().rejected.find((r) => r.jobId === id)!.eventId;

@@ -119,3 +119,11 @@ describe('rejected copy', () => {
     expect(r.saveToast('Acme')).toBe('Acme is back in To decide with your scores.');
   });
 });
+
+describe('learning copy', () => {
+  it('learnedFrom counts read singular at 1, plural otherwise', () => {
+    expect(copy.learning.learnedFrom(1, 1, 1, 1, 1)).toBe('Learned from 1 rating, 1 applied, 1 passed, 1 rejection you confirmed and 1 you moved back.');
+    expect(copy.learning.learnedFrom(25, 12, 9, 6, 0)).toBe('Learned from 25 ratings, 12 applied, 9 passed, 6 rejections you confirmed.');
+    expect(copy.learning.learnedFrom(0, 0, 0, 0, 0)).toBe('Learned from 0 ratings, 0 applied, 0 passed, 0 rejections you confirmed.');
+  });
+});

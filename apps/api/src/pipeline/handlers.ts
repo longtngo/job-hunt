@@ -1,6 +1,6 @@
 import {
   bareName, ClientCall, companyKey, isLinkedinUrl, ParseCall, ParseOutput, Preferences, prompts, rejectName, ResearchCall, ResearchOutput,
-  researchExpiresAt, RoundOutput, RoundPerson, ScoreCall, ScreenOutput, type Client, type Fact, type RunKind,
+  normalizeAdjustments, researchExpiresAt, RoundOutput, RoundPerson, ScoreCall, ScoreLearnedCall, ScreenOutput, type Client, type Fact, type RunKind,
 } from '@jh/shared';
 import { Logger } from '@nestjs/common';
 import { asc, eq } from 'drizzle-orm';
@@ -10,7 +10,8 @@ import type { Models } from '../ai/models';
 import { normalizeScore, runTask } from '../ai/tasks';
 import type { DbHandle } from '../db/db';
 import { jobs, rounds, runs } from '../db/schema';
-import { bareUrls, clip, companyRecord, isOwnResearch, newestDone as newestDoneRun, out, pickClient, researchSkip, shownResearch, sinceRead, type RunRow } from '../jobs/jobs.service';
+import { bareUrls, clip, companyRecord, isOwnResearch, newestDone as newestDoneRun, pickClient, researchSkip, shownResearch, sinceRead, type RunRow } from '../jobs/jobs.service';
+import { out, scorePrefs } from '../learning/state';
 import { profileIsEmpty } from '../profile/empty';
 import { ReaderError, type PageReader, type ReaderKind } from '../reader/page-reader';
 import type { Handler } from './pipeline.service';
@@ -175,14 +176,24 @@ export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'rea
       // Nothing to score against: no AI call, and the run finishes with no score (a later profile makes it unscored, so it is re-scorable).
       if (profileIsEmpty(profile)) return { output: null };
       const dealbreakers = preferences.dealbreakers ?? [];
+      // Read once, here: what the prompt sends is what the output records, whatever changes during the call (I15).
+      const learned = scorePrefs(handle, run.jobId);
       const prompt = prompts.score(
         { resumeText: profile.resumeText, linkedinText: profile.linkedinText, preferences: { ...preferences, dealbreakers } as Preferences },
         newestDone(run.jobId, 'read', ParseOutput),
         // A research the quick check skipped is none, even when an older read's research exists.
         scoreResearch(run.jobId),
+        learned?.prefs,
       );
-      const res = await runTask(models, 'score', prompt, ScoreCall, signal);
-      return { ...res, output: normalizeScore(res.output, dealbreakers) };
+      if (!learned) {
+        const res = await runTask(models, 'score', prompt, ScoreCall, signal);
+        return { ...res, output: normalizeScore(res.output, dealbreakers) };
+      }
+      const res = await runTask(models, 'score', prompt, ScoreLearnedCall, signal);
+      const { adjustments, ...rest } = res.output;
+      const scored = normalizeScore(rest, dealbreakers);
+      const sent = learned.prefs.map((p) => p.id);
+      return { ...res, output: { ...scored, learned: { sent, runId: learned.runId, adjustments: normalizeAdjustments(adjustments, sent, scored.breakdown) } } };
     },
 
     round: async (run, { signal }) => {

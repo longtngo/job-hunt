@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, type OnModuleInit } from '@nestjs/common';
 import {
-  addDays, roleKey, autoDismissAfterRefreshNote, bareName, leadingUrl, autoDismissNote, companyKey, isOldResearch, localDay, rejectName, researchExpiresAt, belowLine, copy, shortSalary, errorMessage, clearsLine, isSystemStatus, urlKey, effectiveScore, hasRatings,
-  type Client, type CompanyView, type RejectedEntry, type SignalKind, type CreateJobsResult, type CreateManualResult, type ManualJobInput, type ErrorKind, type JobDetail, type JobRef, type JobSummary, type JobsData, type Outcome, type ParseOutput,
+  addDays, roleKey, autoDismissAfterRefreshNote, bareName, leadingUrl, autoDismissNote, companyKey, isOldResearch, localDay, rejectName, researchExpiresAt, belowLine, copy, shortSalary, errorMessage, clearsLine, isSystemStatus, urlKey, effectiveScore, hasRatings, foldRatings, agreement, learnedLine, lessonStats,
+  type Client, type CompanyView, type RejectedEntry, type SignalKind, type CreateJobsResult, type CreateManualResult, type ManualJobInput, type ErrorKind, type JobDetail, type JobRef, type LearnedLine, type JobSummary, type JobsData, type Outcome, type ParseOutput,
   type PipelineKind, type ResearchOutput, type RunKind, type RunRow as RunDto, type ScoreOutput, type ScreenOutput, type Status, type ScoreKey, type YourScores, type YourScoresPatch,
 } from '@jh/shared';
 import type { z } from 'zod';
@@ -10,7 +10,8 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { extractText } from 'unpdf';
 import type { DbHandle } from '../db/db';
-import { jobs, profile, ratingEvents, rounds, runs, statusEvents } from '../db/schema';
+import { jobs, learnedPrefs, profile, ratingEvents, rounds, runs, statusEvents } from '../db/schema';
+import { activePrefs, learnedOf, out, ratingRows, storedPairs, useLearned } from '../learning/state';
 import { DB } from '../db/tokens';
 import { toRound } from '../rounds/to-round';
 import { profileIsEmpty } from '../profile/empty';
@@ -28,13 +29,10 @@ const UNDO_WINDOW = 60_000;
 const SETTLED = ['Passed', 'Failed'];
 const STEP = { read: [1, 'Reading the post'], screen: [2, 'Quick check'], research: [3, copy.researching.company], score: [4, 'Scoring fit'] } as const;
 const isPipelineKind = (k: string): k is PipelineKind => Object.keys(STEP).includes(k);
-/** A run's stored output; null when it has none or it is not JSON (a malformed row never breaks a reader). */
-export const out = <T>(r?: Pick<RunRow, 'outputJson'> | null): T | null => {
-  try {
-    return r?.outputJson ? (JSON.parse(r.outputJson) as T) : null;
-  } catch {
-    return null;
-  }
+/** `f`'s value, computed on the first call only. */
+const once = <T>(f: () => T): (() => T) => {
+  let v: { x: T } | undefined;
+  return () => (v ??= { x: f() }).x;
 };
 /** The newest done run of a kind in `rs` (oldest first), the one every consumer reads its output from. */
 export const newestDone = (rs: RunRow[], kind: RunKind): RunRow | undefined => rs.filter((r) => r.kind === kind && r.state === 'done').at(-1);
@@ -128,6 +126,12 @@ const companyOf = (parse: ParseOutput, rs: RunRow[]): { name: string; source: No
   if (k && viaOf(parse, rs).some((p) => companyKey(p) === k)) return { name: shown, source: 'poster' };
   return { name: shown, source: o?.client ? 'client' : 'post' };
 };
+/** A job's card company from all its runs (oldest first), as view() names it; null with no read. */
+export const cardCompany = (rs: RunRow[]): string | null => {
+  const pipeline = rs.filter((r) => isPipelineKind(r.kind));
+  const parse = barePosters(out<ParseOutput>(newestDone(pipeline, 'read')));
+  return parse && companyOf(parse, pipeline).name;
+};
 /** Design §4: the company a role is keyed by, as a companyKey (so "Stripe, Inc." and "Stripe" are one, whichever source named them),
  * classified positively; null when the employer is unknown or its key is empty. `clientOverride`: the name the user typed on the job. */
 export const roleCompanyKey = (parse: ParseOutput, rs: RunRow[], clientOverride: string | null = null): string | null => {
@@ -207,6 +211,25 @@ export class JobsService implements OnModuleInit {
     @Inject(CLOCK) private readonly now: () => number,
   ) {}
 
+  private readonly lessonHooks: (() => void)[] = [];
+
+  /** `fn` runs after every write that can add a lesson (a rating, a signal, their undos) has committed, never inside the request. */
+  onLessons(fn: () => void): void {
+    this.lessonHooks.push(fn);
+  }
+
+  private lessonsChanged(): void {
+    setImmediate(() => {
+      for (const fn of this.lessonHooks) {
+        try {
+          fn();
+        } catch (e) {
+          this.log.warn({ event: 'lessons-hook', error: e instanceof Error ? e.message : String(e) });
+        }
+      }
+    });
+  }
+
   onModuleInit(): void {
     this.enqueuer.onScoreDone((jobId, score) => {
       this.markIngested(jobId);
@@ -272,7 +295,14 @@ export class JobsService implements OnModuleInit {
 
   /** Writes one 'score' row per key whose value changes, each with the AI snapshot and the score after the whole patch. A rating never
    * moves the job. Returns the effective score after the patch. */
-  setScores(jobId: number, patch: YourScoresPatch): { score: number | null } {
+  setScores(jobId: number, patch: YourScoresPatch, source?: 'back' | 'undo'): { score: number | null } {
+    const r = this.writeScores(jobId, patch, source);
+    this.lessonsChanged();
+    return r;
+  }
+
+  /** setScores without the lessons hook, for a caller whose own transaction may still roll back. */
+  private writeScores(jobId: number, patch: YourScoresPatch, source?: 'back' | 'undo'): { score: number | null } {
     this.job(jobId);
     return this.db.transaction(() => {
       const { pipeline, scoreRun, ai, mine } = this.scoreState(jobId);
@@ -289,22 +319,15 @@ export class JobsService implements OnModuleInit {
         this.db.insert(ratingEvents).values(changed.map(([k, v]) => ({
           jobId, kind: 'score', by: 'user', criterion: k, value: v,
           aiValue: (k === 'overall' ? ai?.score : ai?.breakdown?.[k]) ?? null, aiScore: ai?.score ?? null,
-          score, scoreRunId: scoreRun?.id ?? null, readRunId, at,
+          score, scoreRunId: scoreRun?.id ?? null, readRunId, source: source ?? null, at,
         }))).run();
       return { score };
     });
   }
 
-  /** The user's current ratings: per criterion the newest 'score' row's value, a null value clearing it; 'rescore' rows never count. */
+  /** The user's current ratings: the shared fold of the job's 'score' rows ('rescore' rows never count). */
   private ratings(jobId: number): YourScores {
-    const mine: YourScores = {};
-    const rows = this.db.select().from(ratingEvents).where(and(eq(ratingEvents.jobId, jobId), eq(ratingEvents.kind, 'score'))).orderBy(asc(ratingEvents.id)).all();
-    for (const r of rows) {
-      const k = r.criterion as ScoreKey; // only setScores writes 'score' rows, with a validated key
-      if (r.value === null) delete mine[k];
-      else mine[k] = r.value;
-    }
-    return mine;
+    return foldRatings(ratingRows(this.handle, jobId));
   }
 
   /** One signal row: what the user did to the job (`kind`) on status event `statusEventId`, with the scores and runs in force. */
@@ -327,18 +350,20 @@ export class JobsService implements OnModuleInit {
   /** OK (all): one `ok` signal per listed item on its dismissal event, all or nothing (I3). */
   okRejected(items: { jobId: number; eventId: number }[]): { cleared: number } {
     // ponytail: rejectedEntries reads every ok row per item; fine at 1000 items for one user. Upgrade path: one read for the batch.
-    return this.db.transaction(() => {
+    const r = this.db.transaction(() => {
       for (const { jobId, eventId } of items) {
         this.requireListed(jobId, eventId); // sees an ok this batch wrote, so a repeated item is refused too
         this.signal(jobId, 'ok', eventId);
       }
       return { cleared: items.length };
     });
+    this.lessonsChanged();
+    return r;
   }
 
   /** A true undo of OK: deletes each item's `ok` row, only while every one is within UNDO_WINDOW; all or nothing (I6). */
   undoOk(items: { jobId: number; eventId: number }[]): { restored: number } {
-    return this.db.transaction(() => {
+    const r = this.db.transaction(() => {
       for (const { jobId, eventId } of items) {
         const ok = this.db.select().from(ratingEvents)
           .where(and(eq(ratingEvents.jobId, jobId), eq(ratingEvents.kind, 'ok'), eq(ratingEvents.statusEventId, eventId))).get();
@@ -347,6 +372,8 @@ export class JobsService implements OnModuleInit {
       }
       return { restored: items.length };
     });
+    this.lessonsChanged();
+    return r;
   }
 
   /** Not right: a listed job back to the Inbox, saving `scores` first; with scores it moves only if they clear the current line (I4),
@@ -356,7 +383,7 @@ export class JobsService implements OnModuleInit {
     this.db.transaction(() => {
       this.requireListed(jobId, eventId);
       if (scores) {
-        const { score } = this.setScores(jobId, scores);
+        const { score } = this.writeScores(jobId, scores);
         const below = this.profileRow().autoDismissBelow;
         if (!clearsLine(score, below)) throw new ConflictException(`Your scores keep it below your line of ${below}.`);
       }
@@ -366,6 +393,7 @@ export class JobsService implements OnModuleInit {
         .returning({ id: statusEvents.id }).get();
       this.signal(jobId, 'moved_back', ev.id);
     });
+    this.lessonsChanged();
   }
 
   /** A true undo of a move back, as I applied's: drops its event and signal and puts back Done as the dismissal left it, with no
@@ -383,6 +411,7 @@ export class JobsService implements OnModuleInit {
       this.db.update(jobs).set({ status: 'done', outcome: prior.outcome, statusChangedAt: prior.at, followUpOn: null, followUpReason: null })
         .where(eq(jobs.id, jobId)).run();
     });
+    this.lessonsChanged();
   }
 
   /** Every job's newest status event (by id), in one read; a job with none is absent. */
@@ -511,7 +540,8 @@ export class JobsService implements OnModuleInit {
     }
     if (to === 'done' && !opts.outcome) throw new BadRequestException('Done needs an outcome');
     if (to !== 'done' && opts.outcome) throw new BadRequestException('An outcome only goes with Done');
-    this.db.transaction((tx) => {
+    // True when the move wrote or dropped a signal: the lessons hook fires only then.
+    const signalled = this.db.transaction((tx): boolean => {
       const j = tx.select().from(jobs).where(eq(jobs.id, jobId)).get();
       if (!j) throw new NotFoundException(`Job ${jobId} not found`);
       if (undoApplied) {
@@ -523,17 +553,17 @@ export class JobsService implements OnModuleInit {
         if (j.archivedAt) throw new BadRequestException('An archived job cannot be moved back to the Inbox');
         // The toast lasts about 6 s; this bounds an Undo from a stale second tab.
         if (this.now() - last.at.getTime() > UNDO_WINDOW) throw new BadRequestException('Too late to undo that move');
-        tx.delete(ratingEvents).where(eq(ratingEvents.statusEventId, last.id)).run(); // its applied signal; foreign keys need it gone first
+        const dropped = tx.delete(ratingEvents).where(eq(ratingEvents.statusEventId, last.id)).run().changes > 0; // its applied signal; foreign keys need it gone first
         tx.delete(statusEvents).where(eq(statusEvents.id, last.id)).run();
         // The job had no follow-up before the move set one, so none is put back; one the user changed since (patch) stays.
         const followUp = last.followUpSet ? { followUpOn: null, followUpReason: null } : {};
         tx.update(jobs).set({ status: 'ingested', statusChangedAt: prior.at, ...followUp }).where(eq(jobs.id, jobId)).run();
-        return;
+        return dropped;
       }
       if (j.status === to) {
         // Outcome edit on a Done job: not a move, so no event and statusChangedAt stays (I12).
         if (to === 'done' && j.outcome !== opts.outcome) tx.update(jobs).set({ outcome: opts.outcome }).where(eq(jobs.id, jobId)).run();
-        return;
+        return false;
       }
       const at = new Date(this.now());
       // Applied with no follow-up gets one a week out; Done needs none.
@@ -548,10 +578,14 @@ export class JobsService implements OnModuleInit {
         })
         .returning({ id: statusEvents.id }).get();
       // What the user decided on an Inbox job teaches the scorer (I5); every other move writes no signal.
-      if (by === 'user' && j.status === 'ingested' && to === 'applied') this.signal(jobId, 'applied', ev.id);
-      if (by === 'user' && j.status === 'ingested' && to === 'done' && opts.outcome === 'Abandoned') this.signal(jobId, 'pass', ev.id);
+      let kind: SignalKind | null = null;
+      if (by === 'user' && j.status === 'ingested' && to === 'applied') kind = 'applied';
+      if (by === 'user' && j.status === 'ingested' && to === 'done' && opts.outcome === 'Abandoned') kind = 'pass';
+      if (kind) this.signal(jobId, kind, ev.id);
       if (to === 'done') this.carryOnCopies(jobId);
+      return kind !== null;
     });
+    if (signalled) this.lessonsChanged();
   }
 
   /** The only path to `ingested`. Synchronous, so the check and the move cannot interleave with a user move. */
@@ -757,7 +791,47 @@ export class JobsService implements OnModuleInit {
       pasted: j.sourceText !== null,
       profileVersion: scoreRun?.profileVersion ?? null,
       scoredAt: scoreRun?.finishedAt?.toISOString() ?? null,
+      learning: this.learning(j, pipeline, scoreRun, score),
     };
+  }
+
+  /** The line under the score (design section 4); null with no real score, since a job never scored has nothing to say how it moved.
+   * Each learning read runs only when the line's case asks for it, once: detail() never reads every rating row for a line that does
+   * not show a count or the agreement drop. */
+  private learning(j: JobRow, pipeline: RunRow[], scoreRun: RunRow | undefined, score: ScoreOutput | null): LearnedLine | null {
+    if (!scoreRun || !score) return null;
+    // A screen or research queued now ends in a score run, so the re-score is already coming (the card shows its step).
+    const LIVE_FOR_LINE = ['screen', 'research', 'score'];
+    const previousAdjusted = pipeline.filter((r) => r.kind === 'score' && r.state === 'done' && r.id < scoreRun.id)
+      .map((r) => learnedOf(out<ScoreOutput>(r))).filter((l) => !!l?.adjustments.length).at(-1) ?? null;
+    const rows = once(() => ratingRows(this.handle));
+    const deleted = once(() => new Set(this.db.select({ id: learnedPrefs.id }).from(learnedPrefs).where(eq(learnedPrefs.state, 'deleted')).all().map((p) => p.id)));
+    const rated = once(() => lessonStats(rows()).rated.length);
+    const use = once(() => useLearned(this.handle));
+    const active = once(() => activePrefs(this.handle).length);
+    // Only the adjusted line shows the drop; agreement reads every rated job's score run.
+    const dropped = once(() => agreement(storedPairs(this.handle, rows()), this.now()).dropped);
+    return learnedLine({
+      noAdjust: j.noAdjust,
+      scoreLive: pipeline.some((r) => LIVE_FOR_LINE.includes(r.kind) && (r.state === 'queued' || r.state === 'running')),
+      newest: { ...score, learned: learnedOf(score) },
+      previousAdjusted,
+      get deleted() { return deleted(); },
+      get rated() { return rated(); },
+      get use() { return use(); },
+      get active() { return active(); },
+      get dropped() { return dropped(); },
+    });
+  }
+
+  /** Don't adjust this job (false) and Adjust it again (true): the flag and a score run in one transaction, through run() so a score with
+   * no research since the read asks for the chain. */
+  setAdjust(jobId: number, adjust: boolean): void {
+    // run() throws the 404 for a missing job, rolling the flag back with it.
+    this.db.transaction(() => {
+      this.db.update(jobs).set({ noAdjust: !adjust }).where(eq(jobs.id, jobId)).run();
+      this.run(jobId, 'score');
+    });
   }
 
   /** The Company section (design §4 View and DTO). Null while no research is done, or its output is malformed (counts as none). */

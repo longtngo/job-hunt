@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query';
-import { testQueryClient } from '../test/fixtures';
+import { noLearning, testQueryClient } from '../test/fixtures';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { copy, localDay, type JobSummary } from '@jh/shared';
@@ -21,7 +21,10 @@ const renderApp = () => {
 };
 
 describe('App shell', () => {
-  beforeEach(() => server.use(http.get('*/api/profile', () => HttpResponse.json({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, autoDismiss: { enabled: false, below: 5 } }))));
+  beforeEach(() => server.use(
+    http.get('*/api/profile', () => HttpResponse.json({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, autoDismiss: { enabled: false, below: 5 } })),
+    http.get('*/api/learning', () => HttpResponse.json(noLearning)),
+  ));
   it('Inbox is the default tab, counts initialized + ingested jobs', async () => {
     serve({
       jobs: [job(1), job(2), job(3, { status: 'initialized', progress: { step: 1, label: 'Reading' } }), job(4), job(5),
@@ -260,6 +263,101 @@ describe('App shell', () => {
     expect(await screen.findByRole('dialog')).toBeTruthy();
     fireEvent.click(await screen.findByRole('button', { name: 'Close' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('See what the scorer learned closes the panel, opens Profile and focuses its learning heading', async () => {
+    serve({ jobs: [job(1)] });
+    const learning = { kind: 'adjusted', items: [{ criterion: 'pay', net: -1, because: 'base over equity' }], before: 5, after: 4, deletedShaped: false, dropped: null };
+    server.use(http.get('*/api/jobs/1', () => HttpResponse.json({ ...job(1), notes: '', parse: null, companyResearch: null, scoreDetail: { score: 4, rationale: 'Fits.', strengths: [], gaps: [], dealbreakersHit: [] }, yourScores: {}, rounds: [], timeline: [], noProfile: false, learning })));
+    const scroll = vi.fn();
+    const orig = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scroll;
+    try {
+      renderApp();
+      fireEvent.click(await screen.findByRole('article'));
+      fireEvent.click(await screen.findByRole('button', { name: copy.learning.seeLearned }));
+      const heading = await screen.findByRole('heading', { name: copy.learning.title });
+      await waitFor(() => expect(document.activeElement).toBe(heading));
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(scroll.mock.contexts).toContain(heading);
+    } finally { Element.prototype.scrollIntoView = orig; }
+  });
+
+  // Opens a job, presses See what the scorer learned, and holds the panel's exit animation until `then` ends it.
+  const seeLearnedWithHeldPanel = async (then: (panel: HTMLElement, heading: HTMLElement) => Promise<void>) => {
+    serve({ jobs: [job(1)] });
+    const learning = { kind: 'below', rated: 3, deletedGone: null };
+    server.use(http.get('*/api/jobs/1', () => HttpResponse.json({ ...job(1), notes: '', parse: null, companyResearch: null, scoreDetail: { score: 7, rationale: 'Fits.', strengths: [], gaps: [], dealbreakersHit: [] }, yourScores: {}, rounds: [], timeline: [], noProfile: false, learning })));
+    // jsdom draws no animation, so the panel would go at once: give it an exit animation that ends only when the test says so.
+    const real = window.getComputedStyle;
+    const spy = vi.spyOn(window, 'getComputedStyle').mockImplementation((el, p) => {
+      if (!(el instanceof HTMLElement) || el.getAttribute('role') !== 'dialog') return real(el, p);
+      return { display: 'flex', get animationName() { return el.dataset.state === 'closed' ? 'exit' : 'enter'; } } as CSSStyleDeclaration;
+    });
+    vi.stubGlobal('CSS', { escape: (x: string) => x }); // Radix's animation end reads it; jsdom has none
+    try {
+      renderApp();
+      fireEvent.click(await screen.findByRole('article'));
+      fireEvent.click(await screen.findByRole('button', { name: copy.learning.seeLearned }));
+      // The open panel hides the page from the accessibility tree, so the heading is found by its place.
+      const heading = await waitFor(() => document.querySelector('#learning h2') as HTMLElement);
+      await act(() => new Promise((r) => setTimeout(r, 100)));
+      const panel = document.querySelector('[role="dialog"]') as HTMLElement;
+      expect(panel).toBeTruthy();
+      expect(document.activeElement).not.toBe(heading);
+      await then(panel, heading);
+    } finally { spy.mockRestore(); vi.unstubAllGlobals(); }
+  };
+
+  it('See what the scorer learned waits for the panel to finish closing before it focuses the heading', () =>
+    seeLearnedWithHeldPanel(async (panel, heading) => {
+      fireEvent(panel, Object.assign(new Event('animationend'), { animationName: 'exit' }));
+      await waitFor(() => expect(document.activeElement).toBe(heading));
+    }));
+
+  it('a panel still closing after 2 s does not get its focus moved later', async () => {
+    await seeLearnedWithHeldPanel(async (panel, heading) => {
+      await act(() => new Promise((r) => setTimeout(r, 2100)));
+      fireEvent(panel, Object.assign(new Event('animationend'), { animationName: 'exit' }));
+      await act(() => new Promise((r) => setTimeout(r, 100)));
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(document.activeElement).not.toBe(heading);
+    });
+  }, 10_000);
+
+  it('See what the scorer learned from a job opened on Settings > Integrations lands on the Profile sub-tab and its heading', async () => {
+    serve({ jobs: [job(1)] });
+    const learning = { kind: 'below', rated: 3, deletedGone: null };
+    server.use(
+      http.get('*/api/jobs/1', () => HttpResponse.json({ ...job(1), notes: '', parse: null, companyResearch: null, scoreDetail: { score: 7, rationale: 'Fits.', strengths: [], gaps: [], dealbreakersHit: [] }, yourScores: {}, rounds: [], timeline: [], noProfile: false, learning })),
+      http.get('*/api/integrations', () => HttpResponse.json({ linkedin: { added: false, login: null, profile: null, task: null, view: 'none' } })),
+      http.post('*/api/jobs', () => HttpResponse.json({ created: [], new: [], duplicates: [{ url: 'https://x.test/1', id: 1, status: 'ingested' }], archived: [], invalid: [], repeatedInBatch: [] })),
+    );
+    renderApp();
+    fireEvent.click(await screen.findByRole('button', { name: 'Profile & settings' }));
+    fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Integrations' }), { button: 0 });
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Integrations' }).getAttribute('aria-selected')).toBe('true'));
+    // Add jobs is the one way to open a job while Settings shows: Open on a link already on the board.
+    fireEvent.click(screen.getByRole('button', { name: 'Add jobs' }));
+    fireEvent.change(await screen.findByLabelText('Job links'), { target: { value: 'https://x.test/1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Check 1 link' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Open' }));
+    fireEvent.click(await screen.findByRole('button', { name: copy.learning.seeLearned }));
+    const heading = await screen.findByRole('heading', { name: copy.learning.title });
+    await waitFor(() => expect(document.activeElement).toBe(heading));
+    expect(screen.getByRole('tab', { name: 'Profile' }).getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('Settings opens on its Profile sub-tab each time you come back to it', async () => {
+    serve({ jobs: [job(1)] });
+    server.use(http.get('*/api/integrations', () => HttpResponse.json({ linkedin: { added: false, login: null, profile: null, task: null, view: 'none' } })));
+    renderApp();
+    fireEvent.click(await screen.findByRole('button', { name: 'Profile & settings' }));
+    fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Integrations' }), { button: 0 });
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Integrations' }).getAttribute('aria-selected')).toBe('true'));
+    fireEvent.mouseDown(screen.getByRole('tab', { name: /^Inbox/ }), { button: 0 });
+    fireEvent.click(await screen.findByRole('button', { name: 'Profile & settings' }));
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Profile' }).getAttribute('aria-selected')).toBe('true'));
   });
 
   it('zero jobs: Profile tab still renders the profile, not the empty screen', async () => {

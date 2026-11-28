@@ -17,11 +17,14 @@ const useNarrow = () => {
   return narrow;
 };
 
-// Under 640 px the tab list is a row above the content; from sm up it is a column on the left.
-export function SettingsPage() {
+export type SettingsTab = 'profile' | 'integrations';
+
+// Under 640 px the tab list is a row above the content; from sm up it is a column on the left. `tab`: the App's choice (See what the
+// scorer learned must land on Profile); without it the page keeps its own.
+export function SettingsPage({ tab, onTab }: { tab?: SettingsTab; onTab?: (t: SettingsTab) => void }) {
   const narrow = useNarrow();
   return (
-    <Tabs defaultValue="profile" orientation={narrow ? 'horizontal' : 'vertical'} className="mx-auto w-full max-w-4xl flex-col gap-0 p-4 sm:flex-row sm:gap-6">
+    <Tabs value={tab} onValueChange={(v) => onTab?.(v as SettingsTab)} defaultValue="profile" orientation={narrow ? 'horizontal' : 'vertical'} className="mx-auto w-full max-w-4xl flex-col gap-0 p-4 sm:flex-row sm:gap-6">
       <TabsList className="w-full group-data-vertical/tabs:flex-row sm:w-40 sm:group-data-vertical/tabs:flex-col">
         <TabsTrigger value="profile">Profile</TabsTrigger>
         <TabsTrigger value="integrations">Integrations</TabsTrigger>

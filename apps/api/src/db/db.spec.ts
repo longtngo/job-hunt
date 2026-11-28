@@ -25,7 +25,7 @@ const tables = (s: Database.Database) =>
 describe('openDb', () => {
   it('fresh home: creates dirs, tables, profile row, pragmas; no backup', async () => {
     const h = await openDb(home);
-    expect(tables(h.sqlite)).toEqual(['jobs', 'profile', 'rating_events', 'rounds', 'runs', 'status_events']);
+    expect(tables(h.sqlite)).toEqual(['jobs', 'learn_runs', 'learned_prefs', 'profile', 'rating_events', 'rounds', 'runs', 'status_events']);
     expect(existsSync(join(home, 'ai-cwd'))).toBe(true);
     expect(backups()).toEqual([]);
     expect(h.sqlite.prepare('select id, version, prefs_json p from profile').all()).toEqual([
@@ -37,6 +37,24 @@ describe('openDb', () => {
     expect(() =>
       h.sqlite.prepare("insert into runs(job_id,kind,state,created_at) values (99,'read','queued',0)").run(),
     ).toThrow(/FOREIGN KEY/);
+    h.close();
+  });
+
+  it('allows one running learn run at a time', async () => {
+    const h = await openDb(home);
+    const ins = (state: string) =>
+      h.sqlite.prepare("insert into learn_runs(state,fresh,rated,weight,max_event_id,job_ids,sent_ids,started_at) values (?,0,0,0,0,'[]','[]',0)").run(state);
+    ins('running');
+    ins('done');
+    ins('done');
+    expect(() => ins('running')).toThrow(/UNIQUE/);
+    h.close();
+  });
+
+  it('takes a user-written preference with no criterion, direction or support', async () => {
+    const h = await openDb(home);
+    h.sqlite.prepare("insert into learned_prefs(text,origin,created_at,updated_at) values ('No travel','user',0,0)").run();
+    expect(h.sqlite.prepare('select criterion, direction, support, state, rev from learned_prefs').get()).toEqual({ criterion: null, direction: null, support: null, state: 'active', rev: 0 });
     h.close();
   });
 
@@ -361,7 +379,7 @@ describe('pre-migration backups', () => {
     const dir = join(home, 'migrations');
     mkdirSync(join(dir, 'meta'), { recursive: true });
     const entries = Array.from({ length: n }, (_, i) => ({ idx: i, version: '6', when: 1_700_000_000_000 + i * 1000, tag: `000${i}_m`, breakpoints: true }));
-    entries.forEach((e, i) => writeFileSync(join(dir, `${e.tag}.sql`), `CREATE TABLE t${i} (id integer);${i === 0 ? '\n--> statement-breakpoint\nCREATE TABLE profile (id integer PRIMARY KEY NOT NULL, linkedin_text text, linkedin_imported_at integer, linkedin_login text, linkedin_login_at integer, linkedin_read_ok_at integer, linkedin_source text, resume_file text, resume_text text, prefs_json text DEFAULT \'{}\' NOT NULL, version integer DEFAULT 1 NOT NULL, auto_dismiss_on integer DEFAULT false NOT NULL, auto_dismiss_below integer DEFAULT 5 NOT NULL, home_city text);' : ''}`));
+    entries.forEach((e, i) => writeFileSync(join(dir, `${e.tag}.sql`), `CREATE TABLE t${i} (id integer);${i === 0 ? '\n--> statement-breakpoint\nCREATE TABLE profile (id integer PRIMARY KEY NOT NULL, linkedin_text text, linkedin_imported_at integer, linkedin_login text, linkedin_login_at integer, linkedin_read_ok_at integer, linkedin_source text, resume_file text, resume_text text, prefs_json text DEFAULT \'{}\' NOT NULL, version integer DEFAULT 1 NOT NULL, auto_dismiss_on integer DEFAULT false NOT NULL, auto_dismiss_below integer DEFAULT 5 NOT NULL, home_city text, use_learned integer DEFAULT true NOT NULL);' : ''}`));
     writeFileSync(join(dir, 'meta/_journal.json'), JSON.stringify({ version: '7', dialect: 'sqlite', entries }));
     return dir;
   };

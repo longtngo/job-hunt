@@ -1,0 +1,405 @@
+import { copy } from './copy';
+import {
+  agreement,
+  differ,
+  foldRatings,
+  learnedLine,
+  lessons,
+  newLessons,
+  nets,
+  normalizeAdjustments,
+  pairs,
+  type Agreement,
+  type Pair,
+  type RatingRow,
+} from './learning';
+
+type LineInput = Parameters<typeof learnedLine>[0];
+const DAY = 86_400_000;
+let nextId = 1;
+/** One rating_events row; ids rise in call order unless given. */
+const row = (jobId: number, kind: string, o: Partial<RatingRow> = {}): RatingRow => {
+  const id = o.id ?? nextId++;
+  return { id, jobId, kind, criterion: null, value: null, aiValue: null, aiScore: null, scoreRunId: null, source: null, at: id * 1000, ...o };
+};
+const score = (jobId: number, criterion: string, value: number | null, o: Partial<RatingRow> = {}) =>
+  row(jobId, 'score', { criterion, value, aiValue: 5, aiScore: 5, ...o });
+beforeEach(() => {
+  nextId = 1;
+});
+
+describe('foldRatings', () => {
+  it('Back then Undo ends where it began', () => {
+    expect(foldRatings([score(1, 'pay', 6), score(1, 'pay', null, { source: 'back' }), score(1, 'pay', 6, { source: 'undo' })])).toEqual({ pay: 6 });
+  });
+  it('a null value clears the key', () => {
+    expect(foldRatings([score(1, 'pay', 6), score(1, 'pay', null, { source: 'back' })])).toEqual({});
+  });
+  it('folds in id order, whatever order the rows come in, and only score rows', () => {
+    const a = score(1, 'pay', 6, { id: 1 });
+    const b = score(1, 'pay', 7, { id: 2 });
+    expect(foldRatings([b, a, row(1, 'rescore', { id: 3, criterion: 'pay', value: 1 })])).toEqual({ pay: 7 });
+  });
+});
+
+describe('lessons', () => {
+  it('weighs a rating 1, applied 0.5, ok 0.25, and a signal-only job is not rated', () => {
+    const m = lessons([score(1, 'pay', 6), row(1, 'applied'), row(1, 'ok'), row(2, 'pass')]);
+    expect(m.get(1)).toEqual({ jobId: 1, ratings: { pay: 6 }, signals: { ok: 1, moved_back: 0, applied: 1, pass: 0 }, weight: 1.75, rated: true });
+    expect(m.get(2)).toMatchObject({ weight: 0.5, rated: false, ratings: {} });
+  });
+  it('a moved back counts 1, and an unknown kind counts nothing', () => {
+    const m = lessons([row(1, 'moved_back'), row(1, 'rescore'), row(1, 'later_kind')]);
+    expect(m.get(1)).toMatchObject({ weight: 1, signals: { moved_back: 1, ok: 0, applied: 0, pass: 0 } });
+  });
+  it('a job whose ratings were all cleared is not rated', () => {
+    expect(lessons([score(1, 'pay', 6), score(1, 'pay', null)]).get(1)).toMatchObject({ rated: false, weight: 0 });
+  });
+});
+
+describe('newLessons', () => {
+  it('five jobs rated after the cursor are 5', () => {
+    expect(newLessons([1, 2, 3, 4, 5].map((j) => score(j, 'pay', 6)), 0)).toBe(5);
+  });
+  it("one job's five criteria are 1", () => {
+    expect(newLessons(['skills', 'level', 'location', 'pay', 'culture'].map((k) => score(1, k, 6)), 0)).toBe(1);
+  });
+  it('Back and Undo after the cursor are 0', () => {
+    const rows = [score(1, 'pay', 6), score(1, 'pay', null, { source: 'back' }), score(1, 'pay', 6, { source: 'undo' })];
+    expect(newLessons(rows, 1)).toBe(0);
+  });
+  it('a flip-flop 6 → 7 → 6 is 0; a re-rating is 1', () => {
+    expect(newLessons([score(1, 'pay', 6), score(1, 'pay', 7), score(1, 'pay', 6)], 1)).toBe(0);
+    nextId = 1;
+    expect(newLessons([score(1, 'pay', 6), score(1, 'pay', 7)], 1)).toBe(1);
+  });
+  it('20 OKs are 5; signals at or before the cursor do not count', () => {
+    const oks = Array.from({ length: 20 }, (_, i) => row(i + 1, 'ok'));
+    expect(newLessons(oks, 0)).toBe(5);
+    expect(newLessons(oks, 4)).toBe(4);
+  });
+  it('a job cleared after the cursor is not a lesson', () => {
+    expect(newLessons([score(1, 'pay', 6), score(1, 'pay', null)], 1)).toBe(0);
+  });
+});
+
+describe('pairs (I6, I11)', () => {
+  const none = () => null;
+  const nobody = () => new Set<number>();
+  it('Back + Undo keeps the original pair and its rated-at', () => {
+    const p = pairs([score(1, 'pay', 6, { aiValue: 8, at: 111 }), score(1, 'pay', null, { source: 'back' }), score(1, 'pay', 6, { source: 'undo' })], none, nobody);
+    expect(p).toEqual([{ jobId: 1, key: 'pay', value: 6, ai: 8, rowId: 1, scoreRunId: null, at: 111 }]);
+  });
+  it('Back then a new rating pairs the new row', () => {
+    const p = pairs([score(1, 'pay', 6), score(1, 'pay', null, { source: 'back' }), score(1, 'pay', 7, { aiValue: 4 })], none, nobody);
+    expect(p).toMatchObject([{ key: 'pay', value: 7, ai: 4, rowId: 3 }]);
+  });
+  it('pairs the newest no-source row holding the value', () => {
+    const p = pairs([score(1, 'pay', 6, { aiValue: 1 }), score(1, 'pay', 7), score(1, 'pay', 6, { aiValue: 2 })], none, nobody);
+    expect(p).toMatchObject([{ value: 6, ai: 2, rowId: 3 }]);
+  });
+  it('a key with only source rows is no cell and does not crash', () => {
+    expect(pairs([score(1, 'pay', 6, { source: 'undo' }), score(1, 'level', 4, { source: 'back' }), score(1, 'level', 5, { source: 'undo' })], none, nobody)).toEqual([]);
+  });
+  it('a value only an Undo set is no cell', () => {
+    expect(pairs([score(1, 'pay', 6), score(1, 'pay', 7, { source: 'undo' })], none, nobody)).toEqual([]);
+  });
+  it('a null ai_value falls back to ai_score; both null is no pair; overall pairs with ai_score', () => {
+    const p = pairs(
+      [
+        score(1, 'pay', 6, { aiValue: null, aiScore: 4 }),
+        score(2, 'pay', 6, { aiValue: null, aiScore: null }),
+        score(3, 'overall', 6, { aiValue: 9, aiScore: 3 }),
+      ],
+      none,
+      nobody,
+    );
+    expect(p.map((x) => [x.jobId, x.key, x.ai])).toEqual([
+      [1, 'pay', 4],
+      [3, 'overall', 3],
+    ]);
+  });
+  it('drops a cell whose score run learned from this job; keeps a null run id and an unlearned run', () => {
+    // Every run but 60 learned in run 3, so a null run id kept proves it is never looked up.
+    const learned = (run: number) => (run === 60 ? null : 3);
+    const sent = (id: number) => new Set(id >= 3 ? [1] : []);
+    const p = pairs(
+      [score(1, 'pay', 6, { scoreRunId: 50 }), score(2, 'pay', 6, { scoreRunId: 50 }), score(1, 'skills', 6, { scoreRunId: null }), score(1, 'level', 6, { scoreRunId: 60 })],
+      learned,
+      sent,
+    );
+    expect(p.map((x) => [x.jobId, x.key])).toEqual([
+      [1, 'skills'],
+      [1, 'level'],
+      [2, 'pay'],
+    ]);
+  });
+});
+
+/** One counted job per entry: `within` sets a pair 0 off, else 5 off; rated `daysAgo` before NOW. */
+const NOW = 1_000 * DAY;
+const jobsOf = (spec: { within: boolean; daysAgo: number }[]): Pair[] =>
+  spec.map((s, i) => ({ jobId: i + 1, key: 'pay', value: 5, ai: s.within ? 5 : 0, rowId: i + 1, scoreRunId: null, at: NOW - s.daysAgo * DAY }));
+/** n jobs, oldest first, the first `w` of them within. */
+const block = (n: number, w: number, startDays: number) => Array.from({ length: n }, (_, i) => ({ within: i < w, daysAgo: startDays - i * 0.01 }));
+
+describe('agreement', () => {
+  it('a criterion-only rating pairs its criterion, not the overall', () => {
+    const rows = Array.from({ length: 12 }, (_, j) => score(j + 1, 'pay', 3, { aiValue: 8, aiScore: 3 }));
+    const a = agreement(pairs(rows, () => null, () => new Set()), NOW);
+    expect([a.counted, a.last, a.all]).toEqual([12, { within: 0, of: 10 }, { within: 0, of: 12 }]);
+  });
+  it('compares in integer tenths: 0 and 3 against 0.1 and 4.9 is within', () => {
+    const p: Pair[] = [
+      { jobId: 1, key: 'pay', value: 0, ai: 0.1, rowId: 1, scoreRunId: null, at: NOW - DAY },
+      { jobId: 1, key: 'skills', value: 3, ai: 4.9, rowId: 2, scoreRunId: null, at: NOW - DAY },
+    ];
+    expect(agreement(p, NOW).all).toEqual({ within: 1, of: 1 });
+    expect(agreement([{ ...p[0], ai: 1.1 }], NOW).all).toEqual({ within: 0, of: 1 });
+    // The AI value is rounded to tenths first: 3 against 4.04 is 10 tenths off, within.
+    expect(agreement([{ ...p[1], ai: 4.04 }], NOW).all).toEqual({ within: 1, of: 1 });
+  });
+  it('last is the 10 newest by rated-at; a re-rating moves a job to the front', () => {
+    const p = jobsOf(block(11, 0, 20));
+    p[0] = { ...p[0], ai: 5 };
+    expect(agreement(p, NOW).last).toEqual({ within: 0, of: 10 });
+    p.push({ ...p[0], key: 'skills', rowId: 99, at: NOW - 1 });
+    expect(agreement(p, NOW).last).toEqual({ within: 1, of: 10 });
+  });
+  it('the trend has 7 weekly shares, oldest first, null for an empty week', () => {
+    const t = agreement(
+      jobsOf([
+        { within: true, daysAgo: 48 },
+        { within: true, daysAgo: 1 },
+        { within: false, daysAgo: 2 },
+        { within: true, daysAgo: 7 },
+        { within: false, daysAgo: 3 },
+        { within: true, daysAgo: 50 },
+      ]),
+      NOW,
+    ).trend;
+    expect(agreement(jobsOf([{ within: true, daysAgo: 0 }]), NOW).trend).toEqual([null, null, null, null, null, null, 1]);
+    // Week 0 is [now - 49d, now - 42d); week 6 is [now - 7d, now): 50 days ago is out, 7 days ago is in the last week.
+    expect(t).toEqual([1, null, null, null, null, null, 0.5]);
+  });
+  it('drop from 7 of 10 to 5 of 10 with 20 counted is set', () => {
+    const a = agreement(jobsOf([...block(10, 7, 40), ...block(10, 5, 10)]), NOW);
+    expect(a.dropped).toEqual({ within: 5, of: 10, wasWithin: 7, wasOf: 10 });
+  });
+  it('8 of 10 to 7 of 10 is not a drop', () => {
+    expect(agreement(jobsOf([...block(10, 8, 40), ...block(10, 7, 10)]), NOW).dropped).toBeNull();
+  });
+  it('under 15 counted is never a drop', () => {
+    expect(agreement(jobsOf([...block(4, 4, 40), ...block(10, 0, 10)]), NOW).dropped).toBeNull();
+  });
+  it('15 counted is enough', () => {
+    expect(agreement(jobsOf([...block(5, 5, 40), ...block(10, 0, 10)]), NOW).dropped).toEqual({ within: 0, of: 10, wasWithin: 5, wasOf: 5 });
+  });
+  it('the previous window is the 10 before the last 10, not every older job', () => {
+    expect(agreement(jobsOf([...block(5, 0, 60), ...block(10, 10, 40), ...block(10, 5, 10)]), NOW).dropped).toEqual({ within: 5, of: 10, wasWithin: 10, wasOf: 10 });
+  });
+  it('a previous window of 6 prints its real size', () => {
+    expect(agreement(jobsOf([...block(6, 6, 40), ...block(10, 5, 10)]), NOW).dropped).toEqual({ within: 5, of: 10, wasWithin: 6, wasOf: 6 });
+  });
+});
+
+describe('differ', () => {
+  it('means value − ai per criterion, rounded to 0.1, all five, 0 when none', () => {
+    const p = (key: Pair['key'], value: number, ai: number): Pair => ({ jobId: 1, key, value, ai, rowId: 1, scoreRunId: null, at: 0 });
+    expect(differ([p('pay', 3, 5), p('pay', 4, 5.2), p('level', 8, 7.2), p('culture', 5, 5.04), p('overall', 0, 10)])).toEqual([
+      { criterion: 'skills', delta: 0 },
+      { criterion: 'level', delta: 0.8 },
+      { criterion: 'location', delta: 0 },
+      { criterion: 'pay', delta: -1.6 },
+      { criterion: 'culture', delta: 0 },
+    ]);
+  });
+});
+
+const BD = { skills: 5, level: 5, location: 5, pay: 2, culture: 5 };
+describe('normalizeAdjustments (I15)', () => {
+  const adj = (o: object) => ({ criterion: 'pay', delta: -1, preferenceId: 'p7', because: 'base over equity', ...o });
+  it('keeps a known id and criterion, drops unknown ids, criteria and shapes, keeps the first per (preference, criterion)', () => {
+    // Each malformed item comes before the valid (p7, pay) one, so letting any through changes the first kept item.
+    const out = normalizeAdjustments(
+      [
+        adj({ preferenceId: 'p8' }),
+        adj({ preferenceId: '7', because: 'bad id' }),
+        adj({ preferenceId: 'p7x', because: 'bad id' }),
+        adj({ preferenceId: 'xp7', because: 'bad id' }),
+        adj({ preferenceId: 'p07', because: 'bad id' }),
+        adj({ criterion: 'overall' }),
+        adj({ delta: 'big' }),
+        adj({ delta: Infinity }),
+        adj({ because: 5 }),
+        null,
+        'p7',
+        adj({}),
+        adj({ delta: 3 }),
+        adj({ criterion: 'skills', preferenceId: 'p9', delta: 2 }),
+      ],
+      [7, 9],
+      BD,
+    );
+    expect(out).toEqual([
+      { criterion: 'pay', delta: -1, preferenceId: 7, because: 'base over equity' },
+      { criterion: 'skills', delta: 2, preferenceId: 9, because: 'base over equity' },
+    ]);
+  });
+  it('an output with no breakdown keeps none', () => {
+    expect(normalizeAdjustments([adj({})], [7], undefined)).toEqual([]);
+  });
+  it('cuts because to 60 characters, without splitting a character', () => {
+    const [a] = normalizeAdjustments([adj({ because: '😀'.repeat(70) })], [7], BD);
+    expect(Array.from(a.because)).toHaveLength(60);
+    expect(a.because).toBe('😀'.repeat(60));
+  });
+});
+
+describe('nets', () => {
+  const a = (criterion: 'pay' | 'skills', delta: number, preferenceId = 1) => ({ criterion, delta, preferenceId, because: '' });
+  it('is order-free: the net is clamped, not each delta', () => {
+    expect(nets([a('pay', -3), a('pay', 4)], BD)).toEqual({ pay: 1 });
+    expect(nets([a('pay', 4), a('pay', -3)], BD)).toEqual({ pay: 1 });
+  });
+  it('clamps so stored − net stays in 0-10, both ways', () => {
+    expect(nets(Array.from({ length: 8 }, () => a('pay', 10)), { ...BD, pay: 10 })).toEqual({ pay: 10 });
+    expect(nets([a('pay', -20)], BD)).toEqual({ pay: -8 });
+  });
+  it('float residue nets to 0 in either order', () => {
+    const d = [a('pay', 0.1), a('pay', 0.2), a('pay', -0.3)];
+    expect(nets(d, BD)).toEqual({ pay: 0 });
+    expect(nets([...d].reverse(), BD)).toEqual({ pay: 0 });
+  });
+  it('lists only criteria with adjustments', () => {
+    expect(nets([a('skills', 1), a('skills', -1)], BD)).toEqual({ skills: 0 });
+  });
+});
+
+describe('learnedLine', () => {
+  const NEWEST: NonNullable<LineInput['newest']> = { score: 4, breakdown: BD, dealbreakersHit: [], learned: { sent: [7, 8], runId: 3, adjustments: [] } };
+  const base: LineInput = {
+    noAdjust: false,
+    scoreLive: false,
+    newest: NEWEST,
+    previousAdjusted: null,
+    deleted: new Set(),
+    rated: 6,
+    use: true,
+    active: 2,
+    dropped: null,
+  };
+  const adj = (criterion: 'pay' | 'level', delta: number, preferenceId: number, because: string) => ({ criterion, delta, preferenceId, because });
+  const withAdj = (adjustments: ReturnType<typeof adj>[], o: Partial<NonNullable<LineInput['newest']>> = {}): LineInput => ({
+    ...base,
+    newest: { ...NEWEST, learned: { sent: [7, 8], runId: 3, adjustments }, ...o },
+  });
+  const DROP: Agreement['dropped'] = { within: 5, of: 10, wasWithin: 8, wasOf: 10 };
+
+  it('(1) not adjusted at your request: done, live, rescore', () => {
+    expect(learnedLine({ ...base, noAdjust: true, newest: { ...NEWEST, learned: undefined } })).toEqual({ kind: 'noAdjust', state: 'done' });
+    expect(learnedLine({ ...base, noAdjust: true, newest: { ...NEWEST, learned: { sent: [], runId: null, adjustments: [] } } })).toEqual({ kind: 'noAdjust', state: 'done' });
+    expect(learnedLine({ ...base, noAdjust: true, scoreLive: true })).toEqual({ kind: 'noAdjust', state: 'live' });
+    expect(learnedLine({ ...base, noAdjust: true })).toEqual({ kind: 'noAdjust', state: 'rescore' });
+    expect(learnedLine({ ...base, noAdjust: true, newest: null })).toEqual({ kind: 'noAdjust', state: 'rescore' });
+  });
+  it('(2) adjusted: one item per criterion with its clamped net and becauses, and the arrow', () => {
+    const l = learnedLine({ ...withAdj([adj('pay', -1, 7, 'base over equity'), adj('level', 2, 8, 'Staff scope'), adj('pay', -2, 8, 'cash')]), dropped: DROP });
+    expect(l).toEqual({
+      kind: 'adjusted',
+      items: [
+        { criterion: 'level', net: 2, because: 'Staff scope' },
+        { criterion: 'pay', net: -3, because: 'base over equity; cash' },
+      ],
+      before: 4.2,
+      after: 4,
+      deletedShaped: false,
+      dropped: DROP,
+    });
+  });
+  it('(2) no arrow when a dealbreaker was hit; the arrow is clamped to 0-10', () => {
+    expect(learnedLine(withAdj([adj('pay', -1, 7, 'x')], { dealbreakersHit: ['on-site'] }))).toMatchObject({ kind: 'adjusted', before: null });
+    expect(learnedLine(withAdj([adj('level', 5, 7, 'x')], { score: 0.5 }))).toMatchObject({ before: 0 });
+  });
+  it('(2) a deleted preference is left out of the list but keeps its share of the arrow', () => {
+    const l = learnedLine({ ...withAdj([adj('pay', -1, 7, 'base'), adj('level', 2, 8, 'scope')]), deleted: new Set([8]) });
+    expect(l).toEqual({ kind: 'adjusted', items: [{ criterion: 'pay', net: -1, because: 'base' }], before: 3.8, after: 4, deletedShaped: true, dropped: null });
+  });
+  it('(2) a deleted preference that nets to 0 on this job did not shape it; one that moves a listed net did', () => {
+    const own = learnedLine({ ...withAdj([adj('pay', -1, 7, 'base'), adj('level', 1, 8, 'a'), adj('level', -1, 8, 'b')]), deleted: new Set([8]) });
+    expect(own).toMatchObject({ kind: 'adjusted', items: [{ criterion: 'pay', net: -1, because: 'base' }], deletedShaped: false });
+    const clamped = learnedLine({ ...withAdj([adj('level', -1, 7, 'base'), adj('pay', 5, 8, 'x')], { breakdown: { ...BD, pay: 0 } }), deleted: new Set([8]) });
+    expect(clamped).toMatchObject({ kind: 'adjusted', deletedShaped: false });
+    const same = learnedLine({ ...withAdj([adj('pay', -1, 7, 'base'), adj('pay', -1, 8, 'cash')]), deleted: new Set([8]) });
+    expect(same).toMatchObject({ kind: 'adjusted', items: [{ criterion: 'pay', net: -1, because: 'base' }], deletedShaped: true });
+  });
+  it('(2) every adjustment from a deleted preference: that line alone', () => {
+    expect(learnedLine({ ...withAdj([adj('pay', -1, 7, 'base')]), deleted: new Set([7]) })).toEqual({ kind: 'deletedOnly' });
+  });
+  it('(3) sent preferences that changed nothing, including nets clamped to 0 and a run with no breakdown', () => {
+    expect(learnedLine(base)).toEqual({ kind: 'nothing', deletedGone: null });
+    expect(learnedLine(withAdj([adj('pay', 1, 7, 'x'), adj('pay', -1, 8, 'y')]))).toEqual({ kind: 'nothing', deletedGone: null });
+    const residue = [adj('pay', 0.1, 7, 'x'), adj('pay', 0.2, 8, 'y'), adj('pay', -0.3, 7, 'z')];
+    expect(learnedLine(withAdj(residue))).toEqual({ kind: 'nothing', deletedGone: null });
+    expect(learnedLine(withAdj([...residue].reverse()))).toEqual({ kind: 'nothing', deletedGone: null });
+    expect(learnedLine(withAdj([adj('pay', 5, 7, 'x')], { breakdown: { ...BD, pay: 0 } }))).toEqual({ kind: 'nothing', deletedGone: null });
+    expect(learnedLine(withAdj([adj('pay', -1, 7, 'x')], { breakdown: undefined }))).toEqual({ kind: 'nothing', deletedGone: null });
+  });
+  it('(3) names the criterion of a now-deleted preference from the previous adjusted run', () => {
+    const prev = { sent: [7, 8], runId: 3, adjustments: [adj('pay', -1, 7, 'x'), adj('level', 1, 8, 'y')] };
+    expect(learnedLine({ ...base, previousAdjusted: prev, deleted: new Set([8]) })).toEqual({ kind: 'nothing', deletedGone: 'level' });
+    expect(learnedLine({ ...base, previousAdjusted: prev })).toEqual({ kind: 'nothing', deletedGone: null });
+  });
+  it('(4) sent none: below 5, switch off, nothing learned, scored before', () => {
+    const none = { ...base, newest: { ...NEWEST, learned: undefined } };
+    const prev = { sent: [7], runId: 3, adjustments: [adj('pay', -1, 7, 'x')] };
+    expect(learnedLine({ ...none, rated: 0 })).toEqual({ kind: 'below', rated: 0, deletedGone: null });
+    expect(learnedLine({ ...none, rated: 4, previousAdjusted: prev, deleted: new Set([7]) })).toEqual({ kind: 'below', rated: 4, deletedGone: 'pay' });
+    expect(learnedLine({ ...none, use: false })).toEqual({ kind: 'off', deletedGone: null });
+    expect(learnedLine({ ...none, active: 0 })).toEqual({ kind: 'noPrefs', deletedGone: null });
+    expect(learnedLine(none)).toEqual({ kind: 'scoredBefore', deletedGone: null });
+    expect(learnedLine({ ...base, newest: null })).toEqual({ kind: 'scoredBefore', deletedGone: null });
+    expect(learnedLine({ ...base, newest: { ...NEWEST, learned: { sent: [], runId: null, adjustments: [] } } })).toEqual({ kind: 'scoredBefore', deletedGone: null });
+  });
+});
+
+describe('copy.learning, word for word from the design and the agreed UI', () => {
+  const l = copy.learning;
+  it('detail line', () => {
+    expect(l.noAdjust.done).toBe("Not adjusted for this job, at your request. The AI's own score shows.");
+    expect(l.noAdjust.live).toBe('Not adjusted for this job, at your request. Re-scoring without your preferences…');
+    expect(l.noAdjust.rescore).toBe("Not adjusted for this job, at your request. Re-score to show the AI's own score.");
+    expect(l.adjusted([{ criterion: 'pay', net: -1, because: 'you care about base over equity' }, { criterion: 'level', net: 0.5, because: 'Staff-level scope with a Senior title' }], 5, 4)).toBe(
+      'Adjusted from your ratings: pay −1 (you care about base over equity), level +0.5 (Staff-level scope with a Senior title). Score 5.0 → 4.0.',
+    );
+    expect(l.adjusted([{ criterion: 'pay', net: -1, because: 'x' }], null, 4)).toBe('Adjusted from your ratings: pay −1 (x).');
+    expect(l.deletedShaped).toBe('A preference you deleted shaped this score. Re-score to drop it.');
+    expect(l.matchedOnly(5)).toBe('These adjustments matched you on only 5 of your last 10 ratings.');
+    expect(l.nothing).toBe('Not adjusted: nothing the scorer learned changes this job.');
+    expect(l.below(0)).toBe('Not adjusted. Rate this job yourself to start teaching the scorer.');
+    expect(l.below(3)).toBe('Not adjusted yet: 3 of 5 ratings needed before your ratings change scores.');
+    expect(l.off).toBe('Not adjusted: Use these when scoring is off.');
+    expect(l.noPrefs).toBe('Not adjusted: the scorer has nothing learned to use yet.');
+    expect(l.scoredBefore).toBe('Scored before the scorer learned from your ratings. Re-score to adjust it.');
+    expect(l.deletedGone('level')).toBe('The level preference you deleted no longer applies here.');
+    expect([l.rescore, l.adjustAgain, l.seeLearned, l.dontAdjust]).toEqual(['Re-score', 'Adjust it again', 'See what the scorer learned', "Don't adjust this job"]);
+  });
+  it('profile', () => {
+    expect(l.title).toBe('How the scorer learns from you');
+    expect(l.few(3)).toBe('3 jobs rated. Not enough to learn from yet.');
+    expect(l.fewMore(3)).toBe('2 more and the scorer starts using them.');
+    expect(l.agreement(8, 10, 19, 25)).toBe('AI is within 1 point of you on 8 of your last 10 rated jobs (19 of all 25).');
+    expect(l.dropped(5, 10, 8, 10)).toBe('within 1 point on 5 of your last 10 ratings, down from 8 of 10.');
+    expect(l.learnAgain(31)).toBe('Learn again from all 31 ratings');
+    expect(l.differ('pay', -1.5)).toBe('You rate pay 1.5 lower than the AI');
+    expect(l.differ('level', 0.5)).toBe('You rate level 0.5 higher than the AI');
+    expect(l.differ('skills', -0.4)).toBe('About the same');
+    expect(l.deleted).toBe('Deleted. The scorer stops using it now; it may learn it again if new ratings point that way.');
+    expect(l.failed('Claude timed out.')).toBe("Couldn't learn from your ratings: Claude timed out.");
+    expect(l.weighted(1.75)).toBe('Weighted, that is 1.75 lessons.');
+  });
+  it('holds no em-dash, undefined or NaN', () => {
+    const all = JSON.stringify(l) + [l.few(1), l.fewMore(4), l.agreement(1, 2, 3, 4), l.dropped(1, 2, 3, 4), l.differ('pay', 2), l.failed('x'), l.ratingsOf5(2), l.sinceLearning(2), l.fromRated(2)].join();
+    expect(all).not.toMatch(/—|undefined|NaN/);
+  });
+});

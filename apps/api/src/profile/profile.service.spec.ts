@@ -138,6 +138,14 @@ describe('I11 profile version', () => {
     expect(row().version).toBe(1);
   });
 
+  it('useLearned is on by default, and switching it keeps the version', () => {
+    expect(svc.get().useLearned).toBe(true);
+    expect(svc.update({ useLearned: false }).useLearned).toBe(false);
+    expect(row().useLearned).toBe(false);
+    expect(row().version).toBe(1);
+    expect(svc.update({ homeCity: null }).useLearned).toBe(false); // left out: kept
+  });
+
   it('a stored home city not in the list reads as null', () => {
     handle.sqlite.prepare("UPDATE profile SET home_city = 'Atlantis' WHERE id = 1").run();
     expect(svc.get().homeCity).toBeNull();
@@ -207,7 +215,7 @@ describe('PUT resumeText vs the uploaded file', () => {
 
 describe('GET', () => {
   it('shape: defaults, then filled', async () => {
-    expect(svc.get()).toEqual({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 5 }, homeCity: null });
+    expect(svc.get()).toEqual({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 5 }, homeCity: null, useLearned: true });
     svc.update({ preferences: PREFS });
     await svc.uploadResume('cv.pdf', JOB_PDF);
     svc.update({ linkedinText: 'Ada Lovelace profile text' });

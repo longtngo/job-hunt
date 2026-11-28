@@ -47,7 +47,7 @@ export const linkedinBrowserFor = (cfg: Pick<Config, 'home' | 'fakeReader'>, lan
     },
     { provide: PIPELINE_CLASSIFY, useValue: classify },
   ],
-  exports: [PipelineService, ENQUEUER, CLOCK, LinkedinLane, LinkedinBrowser, PAGE_READER],
+  exports: [PipelineService, ENQUEUER, CLOCK, AI_MODELS, LinkedinLane, LinkedinBrowser, PAGE_READER],
 })
 export class PipelineModule implements OnApplicationBootstrap, OnModuleDestroy {
   constructor(

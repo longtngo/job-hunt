@@ -8,3 +8,4 @@ export * from './role-key';
 export * from './dates';
 export * from './salary';
 export * from './your-scores';
+export * from './learning';

@@ -1,7 +1,7 @@
 import { fireEvent, screen } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { server } from '../../test/setup';
-import { renderWithClient } from '../../test/fixtures';
+import { noLearning, renderWithClient } from '../../test/fixtures';
 import { SettingsPage } from './SettingsPage';
 
 const realMatchMedia = window.matchMedia;
@@ -10,6 +10,7 @@ afterEach(() => { window.matchMedia = realMatchMedia; });
 beforeEach(() => server.use(
   http.get('*/api/profile', () => HttpResponse.json({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 5 } })),
   http.get('*/api/jobs', () => HttpResponse.json({ jobs: [], noProfile: false })),
+  http.get('*/api/learning', () => HttpResponse.json(noLearning)),
   http.get('*/api/integrations', () => HttpResponse.json({ linkedin: { added: false, login: { state: 'none', at: null, readOkAt: null }, profile: null, task: null, view: 'none' } })),
 ));
 

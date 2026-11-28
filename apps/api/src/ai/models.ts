@@ -4,7 +4,7 @@ import { TOPICS } from '@jh/shared';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
-export type Task = 'parse' | 'screen' | 'client' | 'research' | 'score' | 'round';
+export type Task = 'parse' | 'screen' | 'client' | 'research' | 'score' | 'round' | 'learn';
 export type Models = Record<Task, () => LanguageModel>;
 
 export const TOOLS: Record<Task, string[]> = {
@@ -14,6 +14,7 @@ export const TOOLS: Record<Task, string[]> = {
   research: ['WebSearch', 'WebFetch'],
   score: [],
   round: ['WebSearch'],
+  learn: [],
 };
 
 /** One sonnet model per task, run in `<home>/ai-cwd` so the CLI never sees a project. */
@@ -26,7 +27,7 @@ export function aiModels(home: string): Models {
       // Only the app's own tools: no user/project MCP servers, and no prompts (resume, LinkedIn text) kept in ~/.claude/projects.
       strictMcpConfig: true, persistSession: false,
     });
-  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), score: make('score'), round: make('round') };
+  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), score: make('score'), round: make('round'), learn: make('learn') };
 }
 
 const FIXED: Record<Task, unknown> = {
@@ -42,6 +43,7 @@ const FIXED: Record<Task, unknown> = {
     breakdown: { skills: 8, level: 7, location: 9, pay: 5, culture: 6 },
   },
   round: { people: [], likelyTopics: ['Systems'], tips: ['Be concise'] },
+  learn: { preferences: [] },
 };
 
 const promptText = (prompt: { content: unknown }[]): string =>
@@ -54,12 +56,23 @@ const MISFIT_LINE = /^Misfit: (.+)$/m;
 const VIA_LINE = /^Via: (.+)$/m;
 const EMPLOYER_LINE = /^Employer: (.+)$/m;
 const CLIENT_LINE = /^Client: (.+)$/m;
-/** In the screen prompt the post is JSON, so its description's line break is `\n`: the reason ends at a backslash or quote. */
-const MISFIT_IN_POST = /Misfit: ([^"\\\n]+)/;
-const CLIENT_IN_POST = /Client: ([^"\\\n]+)/;
-const POSTER_IN_POST = /"postedBy":\[\{"name":"([^"\\]+)"/;
+/** In the prompts the post is escaped JSON (`\n`, `\u003c`): each pattern takes the rest of a JSON string, and `decoded` reads it back. */
+const STR = '((?:[^"\\\\\\n]|\\\\.)+)';
+const MISFIT_IN_POST = new RegExp(`Misfit: ${STR}`);
+const CLIENT_IN_POST = new RegExp(`Client: ${STR}`);
+const POSTER_IN_POST = new RegExp(`"postedBy":\\[\\{"name":"${STR}"`);
 /** A legacy parse has no chain: a `Poster: <name>` line in its description stands in for it. */
-const POSTER_LINE_IN_POST = /Poster: ([^"\\\n]+)/;
+const POSTER_LINE_IN_POST = new RegExp(`Poster: ${STR}`);
+/** The first line of a matched JSON string, decoded; an invalid escape (raw text, not JSON) is kept as matched rather than thrown. */
+const decoded = (re: RegExp, text: string): string | undefined => {
+  const m = re.exec(text)?.[1];
+  if (m === undefined) return undefined;
+  try {
+    return (JSON.parse(`"${m}"`) as string).split('\n')[0].trim();
+  } catch {
+    return m.trim();
+  }
+};
 const fakeParse = (text: string) => {
   const line = (re: RegExp) => re.exec(text)?.[1].trim();
   const misfit = line(MISFIT_LINE);
@@ -74,11 +87,16 @@ const fakeParse = (text: string) => {
 /** The fake client search finds the employer only when the post carries a `Client: <name>` line (kept in the parsed description), and
  * names the poster from the chain or a `Poster: <name>` line. */
 const fakeClient = (text: string) => {
-  const client = CLIENT_IN_POST.exec(text)?.[1].trim();
-  return client ? { ...(FIXED.client as object), client, poster: (POSTER_IN_POST.exec(text) ?? POSTER_LINE_IN_POST.exec(text))?.[1].trim() ?? null, confidence: 'high', how: 'fake' } : FIXED.client;
+  const client = decoded(CLIENT_IN_POST, text);
+  return client ? { ...(FIXED.client as object), client, poster: decoded(POSTER_IN_POST, text) ?? decoded(POSTER_LINE_IN_POST, text) ?? null, confidence: 'high', how: 'fake' } : FIXED.client;
+};
+/** The fake score gives one adjustment (pay -1) from the first learned preference sent (`"id":"p<n>"` in the prompt), so the learned line and its opt-out run end to end. */
+const fakeScore = (text: string) => {
+  const id = /"id":"(p\d+)"/.exec(text)?.[1];
+  return id ? { ...(FIXED.score as object), adjustments: [{ criterion: 'pay', delta: -1, preferenceId: id, because: 'fake' }] } : FIXED.score;
 };
 const fakeScreen = (text: string) => {
-  const reason = MISFIT_IN_POST.exec(text)?.[1].trim();
+  const reason = decoded(MISFIT_IN_POST, text);
   return reason ? { obviousMisfit: true, reason } : FIXED.screen;
 };
 
@@ -91,7 +109,7 @@ export function fakeModels(): Models {
     supportedUrls: {},
     doStream: () => Promise.reject(new Error('fake model does not stream')),
     doGenerate: async (options) => ({
-      content: [{ type: 'text', text: JSON.stringify(task === 'parse' ? fakeParse(promptText(options.prompt)) : task === 'screen' ? fakeScreen(promptText(options.prompt)) : task === 'client' ? fakeClient(promptText(options.prompt)) : FIXED[task]) }],
+      content: [{ type: 'text', text: JSON.stringify(task === 'parse' ? fakeParse(promptText(options.prompt)) : task === 'screen' ? fakeScreen(promptText(options.prompt)) : task === 'client' ? fakeClient(promptText(options.prompt)) : task === 'score' ? fakeScore(promptText(options.prompt)) : FIXED[task]) }],
       finishReason: { unified: 'stop', raw: 'stop' },
       usage: {
         inputTokens: { total: 0, noCache: 0, cacheRead: 0, cacheWrite: 0 },
@@ -100,5 +118,5 @@ export function fakeModels(): Models {
       warnings: [],
     }),
   });
-  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), score: make('score'), round: make('round') };
+  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), score: make('score'), round: make('round'), learn: make('learn') };
 }

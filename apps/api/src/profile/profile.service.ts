@@ -67,6 +67,7 @@ export class ProfileService {
       unscoredCount: unscored.length,
       autoDismiss: { enabled: p.autoDismissOn, below: p.autoDismissBelow },
       homeCity: listedHomeCity(p.homeCity),
+      useLearned: p.useLearned,
     };
   }
 
@@ -120,11 +121,11 @@ export class ProfileService {
     });
   }
 
-  update(b: { preferences?: Preferences; resumeText?: string; linkedinText?: string | null; autoDismiss?: AutoDismiss; homeCity?: string | null }) {
+  update(b: { preferences?: Preferences; resumeText?: string; linkedinText?: string | null; autoDismiss?: AutoDismiss; homeCity?: string | null; useLearned?: boolean }) {
     // Pasted LinkedIn text; blank or null removes it.
     const li = b.linkedinText === undefined ? undefined : b.linkedinText?.trim() || null;
     // Typed text replaces the uploaded file as the resume source, so the file name must not linger.
-    this.store({ ...(b.preferences && { prefsJson: canon(b.preferences) }), ...(b.resumeText !== undefined && { resumeText: b.resumeText, resumeFile: null }), ...(li !== undefined && { linkedinText: li, linkedinImportedAt: li ? new Date() : null, linkedinSource: li ? 'paste' : null, ...(li && { linkedinLogin: this.row().linkedinLogin ?? 'none' }) }), ...(b.autoDismiss && { autoDismissOn: b.autoDismiss.enabled, autoDismissBelow: b.autoDismiss.below }), ...(b.homeCity !== undefined && { homeCity: b.homeCity }) }); // autoDismiss and homeCity stay out of store()'s `changed`: neither bumps the profile version (a city never marks scores stale)
+    this.store({ ...(b.preferences && { prefsJson: canon(b.preferences) }), ...(b.resumeText !== undefined && { resumeText: b.resumeText, resumeFile: null }), ...(li !== undefined && { linkedinText: li, linkedinImportedAt: li ? new Date() : null, linkedinSource: li ? 'paste' : null, ...(li && { linkedinLogin: this.row().linkedinLogin ?? 'none' }) }), ...(b.autoDismiss && { autoDismissOn: b.autoDismiss.enabled, autoDismissBelow: b.autoDismiss.below }), ...(b.homeCity !== undefined && { homeCity: b.homeCity }), ...(b.useLearned !== undefined && { useLearned: b.useLearned }) }); // autoDismiss, homeCity and useLearned stay out of store()'s `changed`: none bumps the profile version (a city never marks scores stale)
     return this.get();
   }
 

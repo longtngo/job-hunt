@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { AutoDismiss } from './auto-dismiss';
 import { DAY } from './dates';
+import type { Agreement, LearnedLine } from './learning';
 import type { YourScores } from './your-scores';
 
 export const STATUSES = ['initialized', 'ingested', 'applied', 'screening', 'interviewing', 'offered', 'negotiation', 'done'] as const;
@@ -112,6 +113,13 @@ export type ScreenOutput = z.infer<typeof ScreenOutput>;
 
 export const BREAKDOWN_KEYS = ['skills', 'level', 'location', 'pay', 'culture'] as const;
 const Breakdown = z.object({ skills: z.number(), level: z.number(), location: z.number(), pay: z.number(), culture: z.number() });
+export type Breakdown = z.infer<typeof Breakdown>;
+export type BreakdownKey = (typeof BREAKDOWN_KEYS)[number];
+export const Adjustment = z.object({ criterion: z.enum(BREAKDOWN_KEYS), delta: z.number(), preferenceId: z.number(), because: z.string() });
+export type Adjustment = z.infer<typeof Adjustment>;
+/** Stored on a score run: the preference ids sent, the newest done learn run then (null with none), and the normalised adjustments. */
+export const LearnedOutput = z.object({ sent: z.array(z.number()), runId: z.number().nullable(), adjustments: z.array(Adjustment) });
+export type LearnedOutput = z.infer<typeof LearnedOutput>;
 export const ScoreOutput = z.object({
   score: z.number(),
   rationale: z.string(),
@@ -120,10 +128,26 @@ export const ScoreOutput = z.object({
   dealbreakersHit: z.array(z.string()),
   /** Sub-scores 0-10; runs scored before the breakdown existed have none. */
   breakdown: Breakdown.optional(),
+  /** The learned preferences this run sent and what they moved; runs without any have none. */
+  learned: LearnedOutput.optional(),
 });
 export type ScoreOutput = z.infer<typeof ScoreOutput>;
-/** What the score step parses: the stored fields. The prompt asks for the breakdown, but a reply without one still scores (none shown). */
-export const ScoreCall = ScoreOutput;
+/** What the score step parses: the stored fields but `learned`, which only the handler writes (a model's own is stripped). The prompt
+ * asks for the breakdown, but a reply without one still scores (none shown). */
+export const ScoreCall = ScoreOutput.omit({ learned: true });
+/** The score call when learned preferences are sent: the model's adjustments, normalised against the ids sent before they are stored. */
+export const ScoreLearnedCall = ScoreCall.extend({
+  // The SDK sends this schema to the model, so it keeps the item's shape; but a bad item never fails the score (design section 9): it
+  // reads as null, which normalizeAdjustments drops, and a missing one (optional in the schema the model gets) or a non-array reads as [].
+  adjustments: z.array(z.object({ criterion: z.enum(BREAKDOWN_KEYS), delta: z.number(), preferenceId: z.string(), because: z.string() }).nullable().catch(null)).default([]).catch([]),
+});
+/** The learn call: at most 6 preferences, each citing the jobs that show it and the current preference it restates (`from`). */
+export const Distilled = z.object({
+  preferences: z.array(
+    z.object({ text: z.string(), criterion: z.enum(BREAKDOWN_KEYS), direction: z.enum(['higher', 'lower']), from: z.string().nullable(), jobs: z.array(z.number()) }),
+  ),
+});
+export type Distilled = z.infer<typeof Distilled>;
 
 export const RoundOutput = z.object({
   people: z.array(z.object({ name: z.string(), summary: z.string(), sources: z.array(z.string()) })),
@@ -274,6 +298,8 @@ export interface JobDetail extends JobSummary {
   pasted: boolean;
   profileVersion: number | null;
   scoredAt: string | null;
+  /** Whether and how learned preferences moved the score; null with no real score. */
+  learning: LearnedLine | null;
 }
 
 export interface CreateJobsResult {
@@ -373,6 +399,22 @@ export interface ProfileData {
   unscoredCount: number;
   autoDismiss: AutoDismiss;
   homeCity: string | null;
+  /** "Use these when scoring": the score prompt gets the learned preferences. */
+  useLearned: boolean;
+}
+
+/** The Profile's "How the scorer learns from you" section (`GET /learning`). */
+export interface LearningData {
+  rated: number;
+  /** Up to 3 company names of the newest rated jobs, for the 3-rating state. */
+  ratedNames: string[];
+  agreement: Agreement;
+  differ: { criterion: BreakdownKey; delta: number }[];
+  /** Active preferences: the user's first, then learned by support. */
+  prefs: { id: number; text: string; criterion: BreakdownKey | null; origin: 'learned' | 'user'; support: number | null }[];
+  use: boolean;
+  signals: { rated: number; movedBack: number; applied: number; pass: number; ok: number; weight: number };
+  run: { state: 'running' | 'done' | 'failed'; at: string; error?: string } | null;
 }
 
 /** Per-field bounds for a job entered by hand. */

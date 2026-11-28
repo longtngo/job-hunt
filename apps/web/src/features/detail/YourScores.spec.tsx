@@ -31,7 +31,7 @@ const serve = (d: JobDetail) => {
       await r.gate;
       if (r.status && r.status >= 400) return HttpResponse.json({ message: 'boom' }, { status: r.status });
       const mine: YourScores = { ...job.yourScores };
-      for (const [k, v] of Object.entries(body)) if (v == null) delete mine[k as keyof YourScores]; else mine[k as keyof YourScores] = v;
+      for (const [k, v] of Object.entries(body)) if (k === 'source') continue; else if (v == null) delete mine[k as keyof YourScores]; else mine[k as keyof YourScores] = v;
       const e = effectiveScore(job.scoreDetail, mine);
       job = { ...job, yourScores: mine, score: e.score, scoreYours: e.yours, ratedByYou: e.rated };
       return HttpResponse.json(job);
@@ -471,7 +471,7 @@ describe('your scores in the fit breakdown', () => {
 });
 
 describe("Back to the AI's scores", () => {
-  const ALL_NULL = { skills: null, level: null, location: null, pay: null, culture: null, overall: null };
+  const ALL_NULL = { skills: null, level: null, location: null, pay: null, culture: null, overall: null, source: 'back' };
   const back = () => fireEvent.click(screen.getByRole('button', { name: copy.yours.back }));
   const undo = () => screen.findByRole('button', { name: copy.yours.undo });
   const confirm = () => screen.queryByText(copy.yours.backToast, { exact: false });
@@ -493,7 +493,7 @@ describe("Back to the AI's scores", () => {
     expect(confirm()).toBeNull();
     expect(document.activeElement).toBe(within(row('Skills')).getByRole('button', { name: 'Skills: AI 7.0. Set your own Skills score' })); // not lost with Undo
     await waitFor(() => expect(row('Pay').textContent).toBe('PayAI 3.02yours'));
-    expect(puts).toEqual([ALL_NULL, { pay: 2, culture: 8 }]);
+    expect(puts).toEqual([ALL_NULL, { pay: 2, culture: 8, source: 'undo' }]);
   });
 
   it('Undo never outlives the panel: close the sheet and reopen, and no Undo shows (I9)', async () => {
@@ -607,7 +607,7 @@ describe("Back to the AI's scores", () => {
     expect(puts).toEqual([{ pay: 4 }]); // waits for the Set, in the job's scope
     h.open();
     fireEvent.click(await undo());
-    await waitFor(() => expect(puts).toEqual([{ pay: 4 }, ALL_NULL, { pay: 4, culture: 8 }]));
+    await waitFor(() => expect(puts).toEqual([{ pay: 4 }, ALL_NULL, { pay: 4, culture: 8, source: 'undo' }]));
   });
 
   it('a failed Undo toasts the server error (not silent)', async () => {

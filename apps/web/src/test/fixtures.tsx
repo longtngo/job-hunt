@@ -1,13 +1,19 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createQueryClient } from '../api/query-client';
 import { render } from '@testing-library/react';
-import { DAY, type CompanyView, type JobDetail, type JobSummary } from '@jh/shared';
+import { DAY, type CompanyView, type JobDetail, type JobSummary, type LearningData } from '@jh/shared';
 
 export const job = (id: number, o: Partial<JobSummary> = {}): JobSummary => ({
   id, url: `https://x.test/${id}`, status: 'ingested', outcome: null, company: `Co${id}`, companySource: 'post', via: [], title: 'Engineer',
   workMode: 'Remote', location: 'Berlin', salary: '$100k', salaryShort: '$100k', techs: ['Go'], score: 7, stale: false, unscored: false, dealbreakerHit: false,
   statusChangedAt: '2026-11-01', roundCount: 0, why: null, archived: false, isNew: false, movedBack: false, byHand: false, ratedByYou: 0, scoreYours: false, researchSkipped: null, duplicateOf: null, followUpOn: null, followUpReason: null, ...o,
 });
+
+/** The Profile's learning section with nothing rated yet; a page that renders the Profile needs an answer for it. */
+export const noLearning: LearningData = {
+  rated: 0, ratedNames: [], agreement: { counted: 0, last: { within: 0, of: 0 }, all: { within: 0, of: 0 }, trend: [null, null, null, null, null, null, null], dropped: null },
+  differ: [], prefs: [], use: true, signals: { rated: 0, movedBack: 0, applied: 0, pass: 0, ok: 0, weight: 0 }, run: null,
+};
 
 /** F2: a Ladders post with no client, so the API shows the poster as its company (companySource 'poster'), in each state that holds it. */
 export const posterJob = { company: 'Ladders', companySource: 'poster', via: ['Ladders', 'Dice'] } as const satisfies Partial<JobSummary>;
@@ -34,7 +40,7 @@ export const parse: NonNullable<JobDetail['parse']> = { companyName: 'Acme', pos
 
 export const detail = (id: number, o: Partial<JobDetail> = {}): JobDetail => ({
   ...job(id), notes: '', timeline: [{ fromStatus: null, toStatus: 'initialized', outcome: null, note: null, at: '2026-11-19T10:00:00.000Z' }],
-  noProfile: false, rounds: [], profileVersion: null, scoredAt: null, pasted: false,
+  noProfile: false, rounds: [], profileVersion: null, scoredAt: null, pasted: false, learning: null,
   parse,
   companyResearch: company(),
   scoreDetail: { score: 7, rationale: 'Strong match.', strengths: ['TS'], gaps: ['Go'], dealbreakersHit: [] }, yourScores: {},

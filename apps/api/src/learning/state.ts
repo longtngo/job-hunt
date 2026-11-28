@@ -1,0 +1,71 @@
+import { LEARN_MIN, LearnedOutput, lessonStats, pairs, type RatingRow, type ScoreOutput } from '@jh/shared';
+import { asc, desc, eq, inArray } from 'drizzle-orm';
+import type { DbHandle } from '../db/db';
+import { jobs, learnedPrefs, learnRuns, profile, ratingEvents, runs } from '../db/schema';
+
+type LearnedPrefRow = typeof learnedPrefs.$inferSelect;
+export type LearnRunRow = typeof learnRuns.$inferSelect;
+
+/** A run's stored output; null when it has none or it is not JSON (a malformed row never breaks a reader). Here, not in jobs.service,
+ * so the learning state jobs.service reads imports nothing back from it. */
+export const out = <T>(r?: Pick<typeof runs.$inferSelect, 'outputJson'> | null): T | null => {
+  try {
+    return r?.outputJson ? (JSON.parse(r.outputJson) as T) : null;
+  } catch {
+    return null;
+  }
+};
+
+/** Rating events as the learning rules read them, in id order; one job's when `jobId` is given. */
+export const ratingRows = (handle: DbHandle, jobId?: number): RatingRow[] =>
+  handle.db.select().from(ratingEvents).where(jobId === undefined ? undefined : eq(ratingEvents.jobId, jobId)).orderBy(asc(ratingEvents.id)).all()
+    .map((r) => ({ ...r, at: r.at.getTime() }));
+
+export const activePrefs = (handle: DbHandle): LearnedPrefRow[] =>
+  handle.db.select().from(learnedPrefs).where(eq(learnedPrefs.state, 'active')).orderBy(asc(learnedPrefs.id)).all();
+
+export const newestDoneRun = (handle: DbHandle): LearnRunRow | undefined =>
+  handle.db.select().from(learnRuns).where(eq(learnRuns.state, 'done')).orderBy(desc(learnRuns.id)).get();
+
+export const newestRun = (handle: DbHandle): LearnRunRow | undefined => handle.db.select().from(learnRuns).orderBy(desc(learnRuns.id)).get();
+
+export const useLearned = (handle: DbHandle): boolean => handle.db.select().from(profile).where(eq(profile.id, 1)).get()!.useLearned; // row 1 always exists (db.ts)
+
+/** What a score prompt of `jobId` gets (I3, I12): the active preferences and the newest done learn run, or null when the switch is off,
+ * the job is not to be adjusted (or is gone), fewer than LEARN_MIN jobs are rated, or no preference is active. Synchronous, so the
+ * caller reads one consistent state when it builds the prompt (I15). */
+export function scorePrefs(handle: DbHandle, jobId: number): { prefs: { id: number; text: string }[]; runId: number | null } | null {
+  if (!useLearned(handle)) return null;
+  const job = handle.db.select({ noAdjust: jobs.noAdjust }).from(jobs).where(eq(jobs.id, jobId)).get();
+  if (job?.noAdjust !== false) return null;
+  if (lessonStats(ratingRows(handle)).rated.length < LEARN_MIN) return null;
+  const prefs = activePrefs(handle).map(({ id, text }) => ({ id, text }));
+  return prefs.length ? { prefs, runId: newestDoneRun(handle)?.id ?? null } : null;
+}
+
+/** A score output's `learned`, the only way stored `learned` is read: one that is not a LearnedOutput (missing `sent` or `adjustments`)
+ * reads as absent, so one malformed row never breaks a reader. */
+export const learnedOf = (o: ScoreOutput | null): LearnedOutput | undefined => {
+  const r = LearnedOutput.safeParse(o?.learned);
+  return r.success ? r.data : undefined;
+};
+
+const CHUNK = 5000;
+
+/** Agreement pairs over the stored rows (I11): a cell is dropped when its score run had learned from its job. The score runs the cells
+ * were set against are read in one statement per CHUNK ids (SQLite's bound-parameter limit), each learned-from set built once. */
+export function storedPairs(handle: DbHandle, rows: RatingRow[]) {
+  const done = handle.db.select({ id: learnRuns.id, jobIds: learnRuns.jobIds }).from(learnRuns).where(eq(learnRuns.state, 'done')).all();
+  // Only a hand-set score cell is ever paired (pairs reads no-source 'score' rows).
+  const ids = [...new Set(rows.flatMap((r) => (r.kind === 'score' && r.source === null && r.scoreRunId !== null ? [r.scoreRunId] : [])))];
+  const learnedRun = new Map<number, number | null>();
+  for (let i = 0; i < ids.length; i += CHUNK) {
+    const got = handle.db.select({ id: runs.id, outputJson: runs.outputJson }).from(runs).where(inArray(runs.id, ids.slice(i, i + CHUNK))).all();
+    for (const r of got) learnedRun.set(r.id, learnedOf(out<ScoreOutput>(r))?.runId ?? null);
+  }
+  // One pass in id order: the first done run that sent each job. A run up to `runId` sent it exactly when that first one is <= runId.
+  const firstSent = new Map<number, number>();
+  for (const r of [...done].sort((a, b) => a.id - b.id)) for (const j of r.jobIds) if (!firstSent.has(j)) firstSent.set(j, r.id);
+  const sentBy = (runId: number) => ({ has: (jobId: number) => (firstSent.get(jobId) ?? Infinity) <= runId });
+  return pairs(rows, (scoreRunId) => learnedRun.get(scoreRunId) ?? null, sentBy);
+}

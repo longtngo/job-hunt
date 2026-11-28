@@ -4,7 +4,7 @@ import { http, HttpResponse } from 'msw';
 import { toast } from 'sonner';
 import { HOME_CITY_NAMES } from '@jh/shared';
 import { server } from '../../test/setup';
-import { job, renderWithClient } from '../../test/fixtures';
+import { job, noLearning, renderWithClient } from '../../test/fixtures';
 import { ProfilePage } from './ProfilePage';
 
 vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
@@ -16,7 +16,10 @@ const chips = () => screen.getAllByTestId('chip').map((c) => c.textContent);
 
 const serveJobs = (jobs: object[] = []) => server.use(http.get('*/api/jobs', () => HttpResponse.json({ jobs, noProfile: false })));
 
-beforeEach(() => { localStorage.clear(); vi.mocked(toast.error).mockClear(); serveJobs(); });
+// The learning section's own states are in Learning.spec; here it only needs an answer.
+const serveLearning = () => server.use(http.get('*/api/learning', () => HttpResponse.json(noLearning)));
+
+beforeEach(() => { localStorage.clear(); vi.mocked(toast.error).mockClear(); serveJobs(); serveLearning(); });
 
 describe('ProfilePage', () => {
   it('renders the sections from the profile; no LinkedIn card', async () => {
@@ -30,6 +33,16 @@ describe('ProfilePage', () => {
     expect(screen.queryByText('LinkedIn profile')).toBeNull();
     expect(screen.queryByLabelText('LinkedIn PDF')).toBeNull();
     expect(screen.queryByText(/You changed your profile/)).toBeNull();
+  });
+
+  it('the learning section sits below Auto-dismiss, with the id See what the scorer learned scrolls to', async () => {
+    serve();
+    renderWithClient(<ProfilePage />);
+    const h = await screen.findByRole('heading', { name: 'How the scorer learns from you' });
+    expect(h.closest('section')?.id).toBe('learning');
+    expect(await screen.findByText('Rate a few jobs to teach the scorer.')).toBeTruthy();
+    const names = screen.getAllByRole('heading', { level: 2 }).map((x) => x.textContent);
+    expect(names.indexOf('How the scorer learns from you')).toBe(names.indexOf('Auto-dismiss') + 1);
   });
 
   it('first run: empty preferences render with defaults', async () => {
@@ -297,21 +310,25 @@ describe('Auto-dismiss card', () => {
   });
 
   it('typing 1 then 10 saves once, 300 ms after the last keystroke', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const st = stateful({ enabled: true, below: 5 });
+    renderWithClient(<ProfilePage />);
+    const field = await screen.findByLabelText('Dismiss below');
+    // The debounce runs on a clock only this test moves: one that also followed the wall clock fired the save early under load.
+    vi.useFakeTimers();
     try {
-      const st = stateful({ enabled: true, below: 5 });
-      renderWithClient(<ProfilePage />);
-      fireEvent.change(await screen.findByLabelText('Dismiss below'), { target: { value: '1' } });
+      fireEvent.change(field, { target: { value: '1' } });
       await act(() => vi.advanceTimersByTimeAsync(200));
       fireEvent.change(line(), { target: { value: '10' } });
       expect(line().value).toBe('10');
       await act(() => vi.advanceTimersByTimeAsync(299));
       expect(st.puts).toEqual([]);
       await act(() => vi.advanceTimersByTimeAsync(2));
-      await waitFor(() => expect(st.puts).toEqual([{ autoDismiss: { enabled: true, below: 10 } }]));
     } finally {
       vi.useRealTimers();
     }
+    await waitFor(() => expect(st.puts).toEqual([{ autoDismiss: { enabled: true, below: 10 } }]));
+    await new Promise((r) => setTimeout(r, 400)); // a save of the first keystroke would have landed by now
+    expect(st.puts).toHaveLength(1);
   });
 
   it('a line still waiting is saved when the page unmounts', async () => {

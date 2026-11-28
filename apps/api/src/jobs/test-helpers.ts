@@ -7,7 +7,8 @@ import { openDb, type DbHandle } from '../db/db';
 import { runs } from '../db/schema';
 import type { Enqueuer } from './enqueuer';
 import type { Classify } from '../pipeline/pipeline.service';
-import { JobsService, newestDone, out } from './jobs.service';
+import { JobsService, newestDone } from './jobs.service';
+import { out } from '../learning/state';
 
 export interface Fixture {
   home: string;

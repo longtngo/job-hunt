@@ -1,4 +1,5 @@
-import { index, integer, real, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { sql } from 'drizzle-orm';
+import { index, integer, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 
 const ts = (name: string) => integer(name, { mode: 'timestamp_ms' });
 
@@ -16,6 +17,8 @@ export const jobs = sqliteTable('jobs', {
   /** Entered by the user: saved with its typed fields as a done read, so nothing is read on save; Score it runs the rest. */
   byHand: integer('by_hand', { mode: 'boolean' }).notNull().default(false),
   sourceText: text('source_text'),
+  /** The user said not to adjust this job's score for learned preferences; the next score run sends none. */
+  noAdjust: integer('no_adjust', { mode: 'boolean' }).notNull().default(false),
   notes: text('notes'),
   /** The job this one looks like the same role as (set when its read finished); cleared by "Not a duplicate". */
   duplicateOf: integer('duplicate_of'),
@@ -76,6 +79,8 @@ export const ratingEvents = sqliteTable(
     readRunId: integer('read_run_id').references(() => runs.id),
     /** The status event this signal belongs to (e.g. a rating given while rejecting); null for none. */
     statusEventId: integer('status_event_id').references(() => statusEvents.id),
+    /** Set on the rows a Back to the AI's scores ('back') or its Undo ('undo') wrote; null for a hand rating. */
+    source: text('source').$type<'back' | 'undo'>(),
     at: ts('at').notNull(),
   },
   (t) => [index('rating_events_job_id_idx').on(t.jobId, t.id)],
@@ -138,4 +143,49 @@ export const profile = sqliteTable('profile', {
   autoDismissOn: integer('auto_dismiss_on', { mode: 'boolean' }).notNull().default(false),
   autoDismissBelow: integer('auto_dismiss_below').notNull().default(5),
   homeCity: text('home_city'),
+  /** Whether the score prompt gets the preferences learned from the user's ratings. */
+  useLearned: integer('use_learned', { mode: 'boolean' }).notNull().default(true),
+});
+
+/** One run of the learner; at most one is 'running' (the partial unique index makes the check-and-insert atomic). */
+export const learnRuns = sqliteTable(
+  'learn_runs',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    state: text('state').notNull(),
+    fresh: integer('fresh', { mode: 'boolean' }).notNull(),
+    /** What started the run: 'auto' (after new lessons) or 'manual' (Learn now, Try again, Learn again). */
+    trigger: text('trigger').$type<'auto' | 'manual'>(),
+    rated: integer('rated').notNull(),
+    weight: real('weight').notNull(),
+    /** The newest rating event the run read: the cursor for "new lessons". */
+    maxEventId: integer('max_event_id').notNull(),
+    jobIds: text('job_ids', { mode: 'json' }).$type<number[]>().notNull(),
+    /** The (id, rev) of every active preference when the run started. */
+    sentIds: text('sent_ids', { mode: 'json' }).$type<{ id: number; rev: number }[]>().notNull(),
+    error: text('error'),
+    model: text('model'),
+    startedAt: ts('started_at').notNull(),
+    finishedAt: ts('finished_at'),
+  },
+  (t) => [uniqueIndex('learn_runs_one_running').on(t.state).where(sql`${t.state} = 'running'`)],
+);
+
+/** A preference the scorer reads: learned from the user's ratings (origin 'learned') or written by them ('user'). */
+export const learnedPrefs = sqliteTable('learned_prefs', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  text: text('text').notNull(),
+  /** Null on a preference the user wrote; a learned row keeps its criterion and direction when edited. */
+  criterion: text('criterion'),
+  direction: text('direction'),
+  origin: text('origin').notNull(),
+  /** active | deleted | replaced */
+  state: text('state').notNull().default('active'),
+  /** Bumped on every edit, delete and restore, so a learn run can tell the row changed under it. */
+  rev: integer('rev').notNull().default(0),
+  support: integer('support'),
+  learnRunId: integer('learn_run_id').references(() => learnRuns.id),
+  createdAt: ts('created_at').notNull(),
+  updatedAt: ts('updated_at').notNull(),
+  deletedAt: ts('deleted_at'),
 });

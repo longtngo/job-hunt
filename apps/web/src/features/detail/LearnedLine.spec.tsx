@@ -1,0 +1,214 @@
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { http, HttpResponse } from 'msw';
+import { copy, type JobDetail, type LearnedLine as Line } from '@jh/shared';
+import { server } from '../../test/setup';
+import { detail, renderWithClient, testQueryClient } from '../../test/fixtures';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { toast } from 'sonner';
+import { render } from '@testing-library/react';
+import { DetailSheet } from './DetailSheet';
+import { LearnedLine } from './LearnedLine';
+
+vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
+
+const L = copy.learning;
+const PAY = { criterion: 'pay', net: -1, because: 'you care about base over equity' } as const;
+const adjusted = (o: Partial<Extract<Line, { kind: 'adjusted' }>> = {}): Line => ({ kind: 'adjusted', items: [PAY], before: 5, after: 4, deletedShaped: false, dropped: null, ...o });
+const PROGRESS = { progress: { step: 4, label: 'Scoring fit' } } satisfies Partial<JobDetail>;
+const onLearned = vi.fn();
+const show = (learning: Line, o: Partial<JobDetail> = {}) => renderWithClient(<LearnedLine d={detail(1, { learning, ...o })} onLearned={onLearned} />);
+// Within the line: the panel's head has a Re-score of its own.
+const btn = (name: string) => screen.queryByTestId('learned-line') && within(screen.getByTestId('learned-line')).queryByRole('button', { name });
+
+beforeEach(() => onLearned.mockClear());
+
+describe('LearnedLine copy', () => {
+  it('adjusted reads each move and the arrow, links what the scorer learned and offers Don\'t adjust', () => {
+    show(adjusted());
+    expect(screen.getByTestId('adjusted').textContent).toBe('Adjusted from your ratings: pay −1 (you care about base over equity). Score 5.0 → 4.0.');
+    expect(btn(L.seeLearned)).toBeTruthy();
+    expect(btn(L.dontAdjust)).toBeTruthy();
+    expect(btn(L.rescore)).toBeNull();
+  });
+
+  it('adjusted bolds each move, not its reason, and reads as the shared sentence', () => {
+    const items = [PAY, { criterion: 'level', net: 0.5, because: 'Staff-level scope with a Senior title' }] as const;
+    show(adjusted({ items: [...items] }));
+    const line = screen.getByTestId('adjusted');
+    expect([...line.querySelectorAll('b')].map((b) => b.textContent)).toEqual(['pay −1', 'level +0.5']);
+    expect(line.textContent).toBe(L.adjusted([...items], 5, 4));
+  });
+
+  it('adjusted with no before (a dealbreaker capped it) draws no arrow', () => {
+    show(adjusted({ before: null }));
+    expect(screen.getByTestId('adjusted').textContent).toBe('Adjusted from your ratings: pay −1 (you care about base over equity).');
+  });
+
+  it('adjusted by a deleted preference says so with Re-score; a drop in agreement shows its count', () => {
+    show(adjusted({ deletedShaped: true, dropped: { within: 5, of: 10, wasWithin: 8, wasOf: 10 } }));
+    expect(screen.getByText(L.deletedShaped)).toBeTruthy();
+    expect(screen.getByText(L.matchedOnly(5))).toBeTruthy();
+    expect(btn(L.rescore)).toBeTruthy();
+  });
+
+  it('only deleted preferences moved it: the deleted line alone, with Re-score', () => {
+    show({ kind: 'deletedOnly' });
+    expect(screen.getByText(L.deletedShaped)).toBeTruthy();
+    expect(screen.queryByTestId('adjusted')).toBeNull();
+    expect(btn(L.dontAdjust)).toBeNull();
+    expect(btn(L.rescore)).toBeTruthy();
+  });
+
+  it.each([
+    ['done', L.noAdjust.done, L.adjustAgain],
+    ['live', L.noAdjust.live, null],
+    ['rescore', L.noAdjust.rescore, L.rescore],
+  ] as const)('not adjusted at your request (%s)', (state, text, button) => {
+    show({ kind: 'noAdjust', state });
+    expect(screen.getByText(text)).toBeTruthy();
+    expect(screen.queryAllByRole('button').map((b) => b.textContent)).toEqual(button ? [button] : []);
+  });
+
+  it.each([
+    [{ kind: 'nothing', deletedGone: null }, L.nothing, null],
+    [{ kind: 'off', deletedGone: null }, L.off, null],
+    [{ kind: 'noPrefs', deletedGone: null }, L.noPrefs, null],
+    [{ kind: 'scoredBefore', deletedGone: null }, L.scoredBefore, L.rescore],
+    [{ kind: 'below', rated: 0, deletedGone: null }, 'Not adjusted. Rate this job yourself to start teaching the scorer.', L.seeLearned],
+    [{ kind: 'below', rated: 3, deletedGone: null }, 'Not adjusted yet: 3 of 5 ratings needed before your ratings change scores.', L.seeLearned],
+  ] as [Line, string, string | null][])('%o reads its line', (line, text, button) => {
+    show(line);
+    expect(screen.getByText(text)).toBeTruthy();
+    expect(screen.queryAllByRole('button').map((b) => b.textContent)).toEqual(button ? [button] : []);
+  });
+
+  it('a now-deleted preference that adjusted an earlier score says it no longer applies', () => {
+    show({ kind: 'nothing', deletedGone: 'level' });
+    expect(screen.getByText('The level preference you deleted no longer applies here.')).toBeTruthy();
+  });
+
+  it('a kind this page does not know shows no line at all', () => {
+    show({ kind: 'later' } as unknown as Line);
+    expect(screen.queryByTestId('learned-line')).toBeNull();
+  });
+
+  it('shows nothing for a job with no line', () => {
+    const { container } = renderWithClient(<LearnedLine d={detail(1)} onLearned={onLearned} />);
+    expect(container.textContent).toBe('');
+  });
+
+  it.each([
+    ['noAdjust rescore', { kind: 'noAdjust', state: 'rescore' }],
+    ['deleted shaped', adjusted({ deletedShaped: true })],
+    ['deletedOnly', { kind: 'deletedOnly' }],
+    ['scoredBefore', { kind: 'scoredBefore', deletedGone: null }],
+  ] as [string, Line][])('%s hides Re-score while a pipeline step runs', (_n, line) => {
+    show(line, PROGRESS);
+    expect(btn(L.rescore)).toBeNull();
+  });
+
+  it('See what the scorer learned calls onLearned', () => {
+    show(adjusted());
+    fireEvent.click(btn(L.seeLearned) as HTMLElement);
+    expect(onLearned).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('LearnedLine actions', () => {
+  let job: JobDetail;
+  const sent: { url: string; body: unknown }[] = [];
+  let status = 200;
+  // The server: a PUT adjust or a score run answers with the job re-scoring under the line it then shows.
+  let qc: ReturnType<typeof testQueryClient>;
+  const serve = (d: JobDetail, next: Line) => {
+    job = d;
+    const record = async ({ request }: { request: Request }) => {
+      sent.push({ url: new URL(request.url).pathname, body: await request.json() });
+      if (status >= 400) return HttpResponse.json({ message: 'boom' }, { status });
+      job = { ...job, ...PROGRESS, learning: next };
+      return HttpResponse.json(job);
+    };
+    server.use(
+      http.get('*/api/jobs/:id', () => HttpResponse.json(job)),
+      http.get('*/api/jobs/:id/runs', () => HttpResponse.json([])),
+      http.put('*/api/jobs/:id/adjust', record),
+      http.post('*/api/jobs/:id/run', record),
+    );
+    qc = testQueryClient();
+    render(<QueryClientProvider client={qc}><DetailSheet id={d.id} onClose={() => undefined} /></QueryClientProvider>);
+  };
+  beforeEach(() => { sent.length = 0; status = 200; });
+
+  it.each([
+    [L.dontAdjust, adjusted(), { kind: 'noAdjust', state: 'live' }, '/api/jobs/1/adjust', { adjust: false }],
+    [L.adjustAgain, { kind: 'noAdjust', state: 'done' }, { kind: 'scoredBefore', deletedGone: null }, '/api/jobs/1/adjust', { adjust: true }],
+    [L.rescore, { kind: 'scoredBefore', deletedGone: null }, { kind: 'scoredBefore', deletedGone: null }, '/api/jobs/1/run', { kind: 'score' }],
+    // The next line has a See what the scorer learned where the pressed button was: it is a new button, never the pressed one renamed.
+    [L.adjustAgain, { kind: 'noAdjust', state: 'done' }, { kind: 'below', rated: 3, deletedGone: null }, '/api/jobs/1/adjust', { adjust: true }],
+    [L.rescore, { kind: 'deletedOnly' }, { kind: 'below', rated: 3, deletedGone: null }, '/api/jobs/1/run', { kind: 'score' }],
+    [L.rescore, { kind: 'noAdjust', state: 'rescore' }, { kind: 'noAdjust', state: 'done' }, '/api/jobs/1/run', { kind: 'score' }],
+  ] as [string, Line, Line, string, unknown][])('%s sends its request, and focus stays on the line when the button goes', async (name, line, next, url, body) => {
+    serve(detail(1, { learning: line }), next);
+    const b = await within(await screen.findByTestId('learned-line')).findByRole('button', { name });
+    b.focus();
+    fireEvent.click(b);
+    await waitFor(() => expect(btn(name)).toBeNull());
+    expect(sent).toEqual([{ url, body }]);
+    expect(document.activeElement).toBe(screen.getByTestId('learned-line'));
+  });
+
+  it('once you move focus out of the line, a later loss of focus is not brought back to it', async () => {
+    serve(detail(1, { learning: adjusted() }), { kind: 'noAdjust', state: 'live' });
+    fireEvent.click(await within(await screen.findByTestId('learned-line')).findByRole('button', { name: L.dontAdjust }));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId('learned-line')));
+    const away = screen.getByRole('button', { name: 'Collapse all' });
+    act(() => away.focus());
+    act(() => away.blur());
+    job = { ...job, learning: { kind: 'noAdjust', state: 'done' } };
+    await act(() => qc.invalidateQueries());
+    await within(screen.getByTestId('learned-line')).findByRole('button', { name: L.adjustAgain });
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('a failed Don\'t adjust says so in the panel and keeps the button', async () => {
+    status = 500;
+    serve(detail(1, { learning: adjusted() }), { kind: 'noAdjust', state: 'live' });
+    fireEvent.click(await within(await screen.findByTestId('learned-line')).findByRole('button', { name: L.dontAdjust }));
+    expect((await screen.findByRole('alert')).textContent).toBe(L.lineError);
+    expect(btn(L.dontAdjust)).toBeTruthy();
+  });
+
+  it('a Don\'t adjust that fails after the panel closed says so in a toast', async () => {
+    let open!: () => void;
+    const gate = new Promise<void>((r) => { open = r; });
+    serve(detail(1, { learning: adjusted() }), { kind: 'noAdjust', state: 'live' });
+    server.use(http.put('*/api/jobs/:id/adjust', async () => { await gate; return HttpResponse.json({ message: 'boom' }, { status: 500 }); }));
+    vi.mocked(toast.error).mockClear();
+    fireEvent.click(await within(await screen.findByTestId('learned-line')).findByRole('button', { name: L.dontAdjust }));
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse all' }));
+    await waitFor(() => expect(screen.queryByTestId('learned-line')).toBeNull());
+    open();
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(L.lineError));
+  });
+
+  it('a refused Re-score says why', async () => {
+    status = 400;
+    serve(detail(1, { learning: { kind: 'scoredBefore', deletedGone: null } }), { kind: 'scoredBefore', deletedGone: null });
+    fireEvent.click(await within(await screen.findByTestId('learned-line')).findByRole('button', { name: L.rescore }));
+    expect((await screen.findByRole('alert')).textContent).toBe('boom');
+  });
+
+  it('a press while one is out sends nothing more', async () => {
+    let open!: () => void;
+    const gate = new Promise<void>((r) => { open = r; });
+    serve(detail(1, { learning: adjusted() }), { kind: 'noAdjust', state: 'live' });
+    server.use(http.put('*/api/jobs/:id/adjust', async ({ request }) => { sent.push({ url: 'adjust', body: await request.json() }); await gate; job = { ...job, learning: { kind: 'noAdjust', state: 'live' } }; return HttpResponse.json(job); }));
+    const b = await within(await screen.findByTestId('learned-line')).findByRole('button', { name: L.dontAdjust });
+    fireEvent.click(b);
+    fireEvent.click(b);
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    expect(sent).toHaveLength(1);
+    open();
+    await waitFor(() => expect(btn(L.dontAdjust)).toBeNull());
+  });
+});
