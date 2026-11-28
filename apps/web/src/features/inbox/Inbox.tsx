@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { flushSync } from 'react-dom';
 import { toast } from 'sonner';
-import { copy, localDay, type JobsData, type JobSummary, type Outcome } from '@jh/shared';
+import { copy, daysSince, localDay, type JobSummary, type Outcome, type RejectedEntry } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { useMarkViewed, useSetStatus } from '@/api/hooks';
-import { companyLabel, jobInSentence } from '@/lib/format';
+import { companyLabel, jobInSentence, shortDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { focusFallback } from '@/lib/return-focus';
 import { MetaLine, NewChip } from '@/features/shared/MetaLine';
@@ -16,61 +15,22 @@ import { RatedBadge } from '@/features/shared/RatedBadge';
 import { ScoreTile } from '@/features/shared/ScoreTile';
 import { inboxGroups } from './groups';
 import { UpNext } from './UpNext';
+import { Rail } from './Rail';
+import { RejectedSection } from './Rejected';
 import { upNext as upNextDue } from '@/lib/follow-up';
 import { NoMatchBanner } from '@/features/shell/Banners';
 
 export interface InboxProps {
   jobs: JobSummary[]; selectedId: number | null; onOpen: (id: number) => void; onAdd: () => void; onBoard: () => void; noProfile?: boolean;
-  refreshDismissed?: JobsData['refreshDismissed'];
-  /** The active filter (trimmed): `jobs` and `refreshDismissed` already follow it. */
+  /** Jobs rejected automatically, only those whose job is in `jobs`. */
+  rejected: RejectedEntry[];
+  /** The user's auto-dismiss line. */
+  line: number;
+  /** The active filter (trimmed): `jobs` and `rejected` already follow it. */
   filter?: string; onClearFilter?: () => void;
 }
 
-const DISMISSED_KEY = 'jh.refreshDismissed';
-/** Event ids of the refresh notes the user dismissed; anything unreadable counts as none dismissed. */
-function readDismissed(): unknown[] {
-  try {
-    const v: unknown = JSON.parse(localStorage.getItem(DISMISSED_KEY) ?? '[]');
-    return Array.isArray(v) ? v : []; // a stray entry matches no event id
-  } catch {
-    return [];
-  }
-}
-
-// A job the score after a research refresh moved to Done, until dismissed (the server lists it for 14 days).
-function RefreshNotes({ items, gone, setGone, onOpen }: { items: JobsData['refreshDismissed']; gone: unknown[]; setGone: (g: unknown[]) => void; onOpen: (id: number) => void }) {
-  const shown = items.filter((n) => !gone.includes(n.eventId));
-  if (!shown.length) return null;
-  const dismiss = (id: number, x: HTMLElement) => {
-    // Only ids still listed are kept, so the stored list never outgrows the server's 14 days.
-    const next = [...gone.filter((g) => items.some((n) => n.eventId === g)), id];
-    // Focus goes to the next note's Open (or the one before), else the first card, never <body>.
-    const li = x.closest('li');
-    const to = (li?.nextElementSibling ?? li?.previousElementSibling)?.querySelector('button');
-    flushSync(() => setGone(next));
-    const card = document.querySelector<HTMLElement>('[role="tabpanel"][data-state="active"] article');
-    if (to?.isConnected) to.focus();
-    else if (card) card.focus();
-    else focusFallback();
-    try { localStorage.setItem(DISMISSED_KEY, JSON.stringify(next)); } catch { /* storage unavailable: hidden for this visit only */ }
-  };
-  return (
-    <ul className="mb-4 grid gap-1.5 max-sm:[&_button]:min-h-10">
-      {shown.map((n) => (
-        // The dismiss × keeps the first line's end at any width: text and Open wrap in their own column beside it.
-        <li key={n.eventId} className="flex items-start gap-2 rounded-md bg-mid-soft px-3 py-2 text-[13px] text-mid">
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-            <span className="min-w-0 flex-1 basis-60 wrap-anywhere">{jobInSentence(n, true)} moved to Done: its research refresh lowered the fit score to {n.score.toFixed(1)} (below {n.below}).</span>
-            <Button size="sm" variant="outline" onClick={() => onOpen(n.jobId)}>Open</Button>
-          </div>
-          <Button size="sm" variant="ghost" aria-label="Dismiss" onClick={(e) => dismiss(n.eventId, e.currentTarget)}>×</Button>
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, refreshDismissed = [], filter = '', onClearFilter = () => undefined }: InboxProps) {
+export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, rejected, line, filter = '', onClearFilter = () => undefined }: InboxProps) {
   const setStatus = useSetStatus();
   const mark = useMarkViewed();
   const [passing, setPassing] = useState<JobSummary | null>(null);
@@ -81,7 +41,6 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, ref
   // Only the jobs on this screen: a new job under a filter, or on the Board, is not marked from here.
   const newReady = ready.filter((j) => j.isNew).length;
   const shownNew = [...failed, ...ready, ...working].filter((j) => j.isNew);
-  const [gone, setGone] = useState(readDismissed);
   // Mark all viewed: the marks land, the list refetches and the button goes with the focus it had, which falls to <body>. Errors toast from the MutationCache.
   const markFocus = useRef<HTMLElement | null>(null);
   const marking = useRef(false);
@@ -98,28 +57,6 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, ref
     markFocus.current = document.activeElement === btn ? btn : null;
     mark.mutateAsync({ ids: shownNew.map((j) => j.id) }).catch(() => { markFocus.current = null; }).finally(() => { marking.current = false; });
   };
-  const upNext = <><RefreshNotes items={refreshDismissed} gone={gone} setGone={setGone} onOpen={onOpen} /><UpNext jobs={jobs} onOpen={onOpen} /></>;
-
-  if (!ready.length && !initial.length) {
-    // Under a filter the notes and Up next it matches still show; "No jobs match" only when nothing here does, never "Inbox clear".
-    if (filter) {
-      const any = refreshDismissed.some((n) => !gone.includes(n.eventId)) || upNextDue(jobs, localDay()).length > 0;
-      return any ? <div className="mx-auto max-w-4xl px-4 pt-4">{upNext}</div> : <NoMatchBanner filter={filter} onClear={onClearFilter} />;
-    }
-    return (
-      <>
-        <div className="mx-auto max-w-4xl px-4 pt-4 empty:hidden">{upNext}</div>
-        <div className="flex justify-center p-16">
-          <div className="max-w-md rounded-xl border bg-card p-6 text-center shadow-sm">
-            <h2 ref={(h) => { if (h && clearTakesFocus.current) { clearTakesFocus.current = false; h.focus(); } }} data-focus-home tabIndex={-1} className="mb-2 text-lg font-semibold outline-none">Inbox clear</h2>
-            <p className="mb-4 text-sm text-muted-foreground">Every researched job has a decision. New links you add show up here, best fit first.</p>
-            <div className="flex justify-center gap-2"><Button onClick={onAdd}>Add jobs</Button><Button variant="outline" onClick={onBoard}>Go to Board</Button></div>
-          </div>
-        </div>
-      </>
-    );
-  }
-
   // No confirmation: a misclick is undone from the toast (the server accepts only this one move back to the Inbox).
   // mutateAsync, not mutate's callbacks: a second click before the first settles would drop the first toast. Errors toast from the MutationCache.
   const applied = (j: JobSummary) =>
@@ -150,7 +87,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, ref
         <div className="text-[13px]">{j.title}</div>
         {j.status === 'initialized' ? <Progress job={j} onFix={onOpen} /> : (
           <>
-            <MetaLine job={j} />
+            <MetaLine job={j} days={j.movedBack ? copy.rejected.movedBack(daysSince(j.statusChangedAt) > 0 ? shortDate(j.statusChangedAt) : 'today') : undefined} />
             <RatedBadge job={j} />
             {/* Two lines, and the whole of it on hover; the panel's Why section has it in full. */}
             {handLineShown(j) ? <HandLine job={j} noProfile={noProfile} /> : <div className="mt-1 line-clamp-2 wrap-anywhere text-[12.5px] text-muted-foreground" title={j.why || undefined}>{j.why || (j.unscored ? copy.notScored : noProfile ? 'No score yet: set up your profile.' : null)}</div>}
@@ -169,20 +106,58 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, ref
     </article>
   );
 
+  const due = upNextDue(jobs, localDay()).length;
+  const deciding = ready.length + initial.length > 0;
+  // Under a filter a section with no match is not shown, and "Inbox clear" or the 0-rejected copy never shows.
+  const showDecide = deciding || !filter;
+  const showRejected = rejected.length > 0 || !filter;
+  // Under a filter, OK or Not right on the last matching rejected job hides its section, heading and all, and focus falls to <body>:
+  // it goes to the section above (To decide, else Up next), else the filter input. Left alone if the user put focus somewhere since.
+  const rejectedWasShown = useRef(showRejected);
+  useEffect(() => {
+    const hid = rejectedWasShown.current && !showRejected;
+    rejectedWasShown.current = showRejected;
+    if (!hid || document.activeElement !== document.body) return;
+    const to = ['#inbox-todecide', '#inbox-upnext', 'input[aria-label="Filter"]'].map((s) => document.querySelector<HTMLElement>(s)).find(Boolean);
+    to?.focus();
+  });
+  if (!due && !showDecide && !showRejected) return <NoMatchBanner filter={filter} onClear={onClearFilter} />;
+  const rail = [
+    { id: 'inbox-upnext', label: 'Up next', count: due, disabled: !due },
+    { id: 'inbox-todecide', label: 'To decide', count: ready.length, disabled: !showDecide },
+    { id: 'inbox-rejected', label: copy.rejected.title, count: rejected.length, disabled: !showRejected },
+  ];
+
   return (
-    <div className="mx-auto max-w-4xl p-4">
-      {upNext}
-      {failed.length > 0 && <div className="mb-2 text-sm font-semibold text-muted-foreground">Needs your attention ({failed.length})</div>}
-      {failed.map(row)}
-      <div className={cn('mb-3 flex flex-wrap items-baseline gap-x-3 gap-y-1', failed.length > 0 && 'mt-5')}>
-        <h2 data-focus-home tabIndex={-1} className="text-lg font-semibold outline-none">To decide</h2>
-        <span className="text-sm text-muted-foreground">{ready.length} researched, best fit first{newReady > 0 && ` · ${newReady} new`}</span>
-        {/* aria-disabled, not disabled: a browser drops focus to <body> about a frame after the focused button turns disabled. */}
-        {shownNew.length > 1 && <Button size="sm" variant="outline" aria-disabled={mark.isPending || undefined} className="ml-auto aria-disabled:pointer-events-none aria-disabled:opacity-50" onClick={(e) => markAll(e.currentTarget)}>Mark all viewed</Button>}
+    <div className="mx-auto max-w-4xl p-4 lg:grid lg:max-w-[1086px] lg:grid-cols-[210px_minmax(0,820px)] lg:items-start lg:gap-6">
+      <Rail items={rail} />
+      <div className="min-w-0">
+        <UpNext jobs={jobs} onOpen={onOpen} />
+        {deciding ? (
+          <>
+            {failed.length > 0 && <div className="mb-2 text-sm font-semibold text-muted-foreground">Needs your attention ({failed.length})</div>}
+            {failed.map(row)}
+            <div className={cn('mb-3 flex flex-wrap items-baseline gap-x-3 gap-y-1', failed.length > 0 && 'mt-5')}>
+              <h2 id="inbox-todecide" data-focus-home tabIndex={-1} className="text-lg font-semibold outline-none">To decide</h2>
+              <span className="text-sm text-muted-foreground">{ready.length} researched, best fit first{newReady > 0 && ` · ${newReady} new`}</span>
+              {/* aria-disabled, not disabled: a browser drops focus to <body> about a frame after the focused button turns disabled. */}
+              {shownNew.length > 1 && <Button size="sm" variant="outline" aria-disabled={mark.isPending || undefined} className="ml-auto aria-disabled:pointer-events-none aria-disabled:opacity-50" onClick={(e) => markAll(e.currentTarget)}>Mark all viewed</Button>}
+            </div>
+            {ready.length ? ready.map(row) : <p className="text-sm text-muted-foreground">Nothing researched yet.</p>}
+            {working.length > 0 && <div className="mt-5 mb-2 text-sm font-semibold text-muted-foreground">Being read and researched ({working.length})</div>}
+            {working.map(row)}
+          </>
+        ) : showDecide && (
+          <div className="flex justify-center p-16">
+            <div className="max-w-md rounded-xl border bg-card p-6 text-center shadow-sm">
+              <h2 id="inbox-todecide" ref={(h) => { if (h && clearTakesFocus.current) { clearTakesFocus.current = false; h.focus(); } }} data-focus-home tabIndex={-1} className="mb-2 text-lg font-semibold outline-none">Inbox clear</h2>
+              <p className="mb-4 text-sm text-muted-foreground">Every researched job has a decision. New links you add show up here, best fit first.</p>
+              <div className="flex justify-center gap-2"><Button onClick={onAdd}>Add jobs</Button><Button variant="outline" onClick={onBoard}>Go to Board</Button></div>
+            </div>
+          </div>
+        )}
+        {showRejected && <RejectedSection entries={rejected} jobs={jobs} line={line} onOpen={onOpen} />}
       </div>
-      {ready.length ? ready.map(row) : <p className="text-sm text-muted-foreground">Nothing researched yet.</p>}
-      {working.length > 0 && <div className="mt-5 mb-2 text-sm font-semibold text-muted-foreground">Being read and researched ({working.length})</div>}
-      {working.map(row)}
       {passing && (
         <OutcomeDialog
           job={passing}

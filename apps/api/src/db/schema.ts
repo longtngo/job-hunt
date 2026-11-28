@@ -43,9 +43,14 @@ export const statusEvents = sqliteTable('status_events', {
   at: ts('at').notNull(),
   /** This move set the job's default follow-up (a move to Applied with none), so undoing it clears that follow-up again. */
   followUpSet: integer('follow_up_set', { mode: 'boolean' }),
-  /** Set only when the score after a research refresh dismissed the job: the score and line the Inbox lists. */
+  /** Set only when the score after a research refresh dismissed the job, marking it "after a research refresh"; the Rejected list's
+   * score and line are dismiss_score and dismiss_below. */
   refreshScore: real('refresh_score'),
   refreshBelow: integer('refresh_below'),
+  /** Set only when the job was dismissed for scoring below the user's line: its score at the time. */
+  dismissScore: real('dismiss_score'),
+  /** The line (1-10) that score fell below. */
+  dismissBelow: integer('dismiss_below'),
 });
 
 /** Append-only log of the user's ratings ('score') and of AI re-scores under them ('rescore'); the current ratings are a fold over 'score' rows. */
@@ -69,6 +74,8 @@ export const ratingEvents = sqliteTable(
     score: real('score'),
     scoreRunId: integer('score_run_id').references(() => runs.id),
     readRunId: integer('read_run_id').references(() => runs.id),
+    /** The status event this signal belongs to (e.g. a rating given while rejecting); null for none. */
+    statusEventId: integer('status_event_id').references(() => statusEvents.id),
     at: ts('at').notNull(),
   },
   (t) => [index('rating_events_job_id_idx').on(t.jobId, t.id)],

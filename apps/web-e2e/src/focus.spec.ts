@@ -1,8 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 
 // Where focus lands after a panel, dialog or row control goes away: only a real browser shows it (keypress clicks, removal, Radix).
-// The API is answered here, not by the shared e2e server: the other specs count the jobs on screen, and refresh notes need a
-// research refresh that the fake pipeline cannot make.
+// The API is answered here, not by the shared e2e server: the other specs count the jobs on screen.
 const job = (id: number, company: string, o: object = {}) => ({
   id, url: `https://example.com/focus/${id}`, status: 'ingested', outcome: null, company, companySource: 'post', via: [], title: 'Engineer',
   workMode: 'Remote', location: 'Berlin', salary: null, salaryShort: null, techs: ['Go'], score: 9 - id / 10, stale: false, unscored: false, dealbreakerHit: false,
@@ -13,16 +12,15 @@ const detail = (j: ReturnType<typeof job>) => ({
   ...j, notes: '', timeline: [], noProfile: false, rounds: [], profileVersion: null, scoredAt: null, pasted: false, parse: null, companyResearch: null,
   scoreDetail: { score: j.score, rationale: 'Fits.', strengths: [], gaps: [], dealbreakersHit: [] }, yourScores: {},
 });
-const note = (eventId: number, jobId: number, company: string) => ({ eventId, jobId, company, companySource: 'client', via: [], url: `https://example.com/focus/${jobId}`, score: 3, below: 5 });
 
-async function serve(page: Page, jobs: ReturnType<typeof job>[], notes: ReturnType<typeof note>[] = []) {
+async function serve(page: Page, jobs: ReturnType<typeof job>[]) {
   // A predicate, not '**/api/**': the dev server serves the app's own src/api/*.ts modules under that glob.
   await page.route((u) => u.pathname.startsWith('/api/'), async (route) => {
     const req = route.request();
     const path = new URL(req.url()).pathname;
     const id = Number(path.split('/')[3]);
     const body = req.postDataJSON() as Record<string, unknown> | null;
-    if (path === '/api/jobs' && req.method() === 'GET') return route.fulfill({ json: { jobs, refreshDismissed: notes } });
+    if (path === '/api/jobs' && req.method() === 'GET') return route.fulfill({ json: { jobs, noProfile: false, rejected: [], line: 5 } });
     // Add jobs: every link is a duplicate of the second job.
     if (path === '/api/jobs') return route.fulfill({ json: { created: [], new: [], duplicates: [{ url: jobs[1].url, id: jobs[1].id, status: 'ingested' }], archived: [], invalid: [], repeatedInBatch: [] } });
     if (/^\/api\/jobs\/\d+\/runs$/.test(path)) return route.fulfill({ json: [] });
@@ -49,8 +47,8 @@ async function expectFocus(page: Page, el: ReturnType<Page['locator']>) {
 test.describe('focus returns', () => {
   test.beforeEach(({ page }) => page.setViewportSize({ width: 1280, height: 800 }));
 
-  test('the detail panel returns focus to the card or note Open that opened it, by Escape or Close', async ({ page }) => {
-    await serve(page, [job(1, 'Acme'), job(2, 'Beta')], [note(7, 2, 'Beta')]);
+  test('the detail panel returns focus to the card that opened it, by Escape or Close', async ({ page }) => {
+    await serve(page, [job(1, 'Acme'), job(2, 'Beta')]);
     await page.goto('/');
     const card = page.getByRole('article').filter({ hasText: 'Acme' });
     for (const close of ['Escape', 'Close']) {
@@ -62,11 +60,6 @@ test.describe('focus returns', () => {
       else await page.getByRole('button', { name: 'Close', exact: true }).click();
       await expectFocus(page, card);
     }
-    const open = page.getByRole('listitem').filter({ hasText: 'Beta moved' }).getByRole('button', { name: 'Open' });
-    await open.focus();
-    await page.keyboard.press('Enter');
-    await page.keyboard.press('Escape');
-    await expectFocus(page, open);
   });
 
   test('the Pass dialog returns focus to Pass; a passed card hands it to the next card, the last one to the heading', async ({ page }) => {
@@ -89,18 +82,6 @@ test.describe('focus returns', () => {
     await page.keyboard.press('Enter');
     await page.getByRole('dialog').getByRole('button', { name: 'Pass' }).click();
     await expectFocus(page, page.getByRole('heading', { name: 'Inbox clear' }));
-  });
-
-  test("a refresh note's × hands focus to the next note, the last one to the first card", async ({ page }) => {
-    await serve(page, [job(1, 'Acme')], [note(7, 30, 'Initech'), note(8, 31, 'Hooli')]);
-    await page.goto('/');
-    const li = (name: string) => page.getByRole('listitem').filter({ hasText: `${name} moved` });
-    await li('Initech').getByRole('button', { name: 'Dismiss' }).focus();
-    await page.keyboard.press('Enter');
-    await expectFocus(page, li('Hooli').getByRole('button', { name: 'Open' }));
-    await li('Hooli').getByRole('button', { name: 'Dismiss' }).focus();
-    await page.keyboard.press('Enter');
-    await expectFocus(page, page.getByRole('article').filter({ hasText: 'Acme' }));
   });
 
   test('in the panel: the outcome dialog returns focus to the status menu, and follow-up Clear to the date', async ({ page }) => {

@@ -4,16 +4,16 @@ import { http, HttpResponse } from 'msw';
 import type { ReactNode } from 'react';
 import { server } from '../test/setup';
 import { testQueryClient } from '../test/fixtures';
-import { hasPending, useJob, useJobs, useRun, useRuns, useSetStatus } from './hooks';
+import { hasPending, useJob, useJobs, useMoveBack, useRun, useRuns, useSetScores, useSetStatus } from './hooks';
 
 const wrap = (qc: QueryClient) => ({ children }: { children: ReactNode }) => <QueryClientProvider client={qc}>{children}</QueryClientProvider>;
 const j = (progress?: object) => ({ id: 1, status: 'initialized', ...(progress && { progress }) });
 
 describe('hasPending', () => {
   it('true for progress or aiPaused; false otherwise', () => {
-    expect(hasPending({ jobs: [j({ step: 1, label: 'x' }) as never], noProfile: false, refreshDismissed: [] })).toBe(true);
-    expect(hasPending({ jobs: [j() as never], aiPaused: { kind: 'ai_auth', message: '' }, noProfile: false, refreshDismissed: [] })).toBe(true);
-    expect(hasPending({ jobs: [j() as never], noProfile: false, refreshDismissed: [] })).toBe(false);
+    expect(hasPending({ jobs: [j({ step: 1, label: 'x' }) as never], noProfile: false, rejected: [], line: 5 })).toBe(true);
+    expect(hasPending({ jobs: [j() as never], aiPaused: { kind: 'ai_auth', message: '' }, noProfile: false, rejected: [], line: 5 })).toBe(true);
+    expect(hasPending({ jobs: [j() as never], noProfile: false, rejected: [], line: 5 })).toBe(false);
     expect(hasPending(undefined)).toBe(false);
   });
 });
@@ -21,7 +21,7 @@ describe('hasPending', () => {
 describe('hooks', () => {
   it('useJobs polls every 2s while pending, then slows down', async () => {
     let n = 0;
-    server.use(http.get('*/api/jobs', () => HttpResponse.json({ jobs: [j(++n < 3 ? { step: 1, label: 'x' } : undefined)], noProfile: false, refreshDismissed: [] })));
+    server.use(http.get('*/api/jobs', () => HttpResponse.json({ jobs: [j(++n < 3 ? { step: 1, label: 'x' } : undefined)], noProfile: false, rejected: [], line: 5 })));
     const qc = new QueryClient();
     renderHook(() => useJobs(), { wrapper: wrap(qc) });
     await waitFor(() => expect(n).toBe(3), { timeout: 6000 });
@@ -31,7 +31,7 @@ describe('hooks', () => {
 
   it('useJobs polls every 2s while pending and every 30s when idle', async () => {
     let pending = true;
-    server.use(http.get('*/api/jobs', () => HttpResponse.json({ jobs: [j(pending ? { step: 1, label: 'x' } : undefined)], noProfile: false, refreshDismissed: [] })));
+    server.use(http.get('*/api/jobs', () => HttpResponse.json({ jobs: [j(pending ? { step: 1, label: 'x' } : undefined)], noProfile: false, rejected: [], line: 5 })));
     const qc = new QueryClient();
     renderHook(() => useJobs(), { wrapper: wrap(qc) });
     const interval = () => {
@@ -48,7 +48,7 @@ describe('hooks', () => {
 
   it('useJobs refetches when the window or the tab regains focus', async () => {
     let n = 0;
-    server.use(http.get('*/api/jobs', () => { n++; return HttpResponse.json({ jobs: [], noProfile: false, refreshDismissed: [] }); }));
+    server.use(http.get('*/api/jobs', () => { n++; return HttpResponse.json({ jobs: [], noProfile: false, rejected: [], line: 5 }); }));
     renderHook(() => useJobs(), { wrapper: wrap(testQueryClient()) });
     await waitFor(() => expect(n).toBe(1));
     act(() => { window.dispatchEvent(new Event('focus')); });
@@ -112,5 +112,28 @@ describe('hooks', () => {
     await waitFor(() => expect(runs).toBe(1));
     await act(() => result.current.m.mutateAsync({ id: 1, kind: 'research' }));
     await waitFor(() => expect(runs).toBe(2));
+  });
+});
+
+describe('useMoveBack', () => {
+  it("is sent only after the same job's score save settles: they share the job's scores scope", async () => {
+    const order: string[] = [];
+    let release = () => undefined as void;
+    const hold = new Promise<void>((r) => { release = r; });
+    server.use(
+      http.put('*/api/jobs/1/scores', async () => { order.push('put'); await hold; order.push('put done'); return HttpResponse.json({}); }),
+      http.post('*/api/jobs/1/move-back', () => { order.push('move'); return HttpResponse.json({}); }),
+      http.get('*/api/jobs', () => HttpResponse.json({ jobs: [], noProfile: false, rejected: [], line: 5 })),
+      http.get('*/api/jobs/:id', () => HttpResponse.json({})),
+    );
+    const { result } = renderHook(() => ({ set: useSetScores(1, { silent: true }), back: useMoveBack(1, { silent: true }) }), { wrapper: wrap(testQueryClient()) });
+    let a!: Promise<unknown>, b!: Promise<unknown>;
+    act(() => { a = result.current.set.mutateAsync({ pay: 9 }); b = result.current.back.mutateAsync({ eventId: 10 }); });
+    await waitFor(() => expect(order).toContain('put'));
+    await new Promise((r) => setTimeout(r, 50)); // room for an unscoped move back to go out
+    expect(order).toEqual(['put']);
+    release();
+    await act(async () => { await Promise.all([a, b]); });
+    expect(order).toEqual(['put', 'put done', 'move']);
   });
 });

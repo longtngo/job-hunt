@@ -306,6 +306,38 @@ describe('openDb', () => {
     h.close();
   });
 
+  it('a 0013 database upgrades through 0014: only the exact plain auto-dismiss note and a refresh row get dismiss_score and dismiss_below', async () => {
+    const old = join(home, 'old-migrations');
+    cpSync(resolve(__dirname, '../../drizzle'), old, { recursive: true });
+    const jp = join(old, 'meta/_journal.json');
+    const j = JSON.parse(readFileSync(jp, 'utf8'));
+    j.entries = j.entries.filter((e: { tag: string }) => e.tag < '0014');
+    writeFileSync(jp, JSON.stringify(j));
+    const before = new Database(join(home, 'jobs.sqlite'));
+    migrate(drizzle(before), { migrationsFolder: old });
+    before.prepare("insert into jobs(url, url_key, status, status_changed_at, created_at) values ('https://a.com/j','a.com/j','done',1,1000)").run();
+    const note = 'Auto-dismissed: fit score 3.0 is below your line of 5.';
+    const ins = before.prepare('insert into status_events(job_id, from_status, to_status, outcome, note, at, refresh_score, refresh_below) values (1, ?, ?, ?, ?, 1, ?, ?)');
+    const rows: [string, string, string, string | null, number | null, number | null][] = [
+      ['ingested', 'done', 'Abandoned', note, null, null], // 1: plain note
+      ['ingested', 'done', 'Abandoned', null, 2.5, 5], // 2: refresh row
+      ['ingested', 'done', 'Abandoned', 'Auto-dismissed: fit score high is below your line of five.', null, null],
+      ['ingested', 'done', 'Abandoned', note + ' I agree.', null, null],
+      ['ingested', 'done', 'Abandoned', note.toLowerCase(), null, null],
+      ['ingested', 'done', 'Rejected', note, null, null],
+      ['screening', 'done', 'Abandoned', note, null, null],
+      ['ingested', 'done', 'Abandoned', 'Auto-dismissed: fit score 3.0 is below your line of 11.', null, null],
+    ];
+    for (const r of rows) ins.run(r[0], r[1], r[2], r[3], r[4], r[5]);
+    before.close();
+    const h = await openDb(home);
+    expect(h.sqlite.prepare('select id, dismiss_score, dismiss_below from status_events order by id').all()).toEqual([
+      { id: 1, dismiss_score: 3, dismiss_below: 5 }, { id: 2, dismiss_score: 2.5, dismiss_below: 5 },
+      ...[3, 4, 5, 6, 7, 8].map((id) => ({ id, dismiss_score: null, dismiss_below: null })),
+    ]);
+    h.close();
+  });
+
   it('profile row is not reset on reopen', async () => {
     const h = await openDb(home);
     h.sqlite.prepare('update profile set version = 7').run();

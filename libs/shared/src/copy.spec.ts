@@ -83,3 +83,39 @@ describe('copy.errorMessage', () => {
     expect(copy.staleScores(1)).toBe('You changed your profile since 1 score was computed.');
   });
 });
+
+describe('rejected copy', () => {
+  it('reason names the refresh only when there was one; more and the dates read plainly', () => {
+    expect(copy.rejected.reason(3, 5, false)).toBe('Fit 3.0 is below your line of 5.');
+    expect(copy.rejected.reason(2.5, 5, true)).toBe('Fit 2.5 is below your line of 5, after a research refresh.');
+    expect(copy.rejected.more(7)).toBe('Show 7 more');
+    expect(copy.rejected.movedOn('Nov 20')).toBe('Moved to Done Nov 20');
+    expect(copy.rejected.movedBack('today')).toBe('Moved back by you today');
+  });
+
+  // The specs find these through copy.rejected.*, so a drift from the words ui-spec section 6 gives stays green there.
+  it('every other string, word for word from the agreed UI', () => {
+    const r = copy.rejected;
+    expect(r.title).toBe('Rejected automatically');
+    expect(r.header(3, 5)).toBe('3 moved to Done below your line of 5');
+    expect(r.okAll(3)).toBe('OK all 3');
+    expect(r.hint).toBe('OK clears a job from this list; it stays in Done on the Board. OK, Not right, I applied and Pass all teach the scorer.');
+    expect(r.empty(5)).toBe('Nothing rejected automatically. A job whose fit lands below your line of 5 shows here, so you can confirm it or bring it back.');
+    expect(r.ok).toBe('OK');
+    expect(r.notRight).toBe('Not right, move back to To decide');
+    expect(r.change).toBe('Change scores');
+    expect(r.editTitle('Acme')).toBe('Your scores for Acme');
+    expect(r.editHint).toBe("Click a score to set your own, a whole number 0-10, as in the job's detail. Your scores teach the scorer.");
+    expect(r.clears('5.2', 5)).toBe('5.2 clears your line of 5. Saving moves it back to To decide.');
+    expect(r.stays('4.6', 5)).toBe('4.6 is still below your line of 5. Saving keeps it here, with your scores.');
+    expect(r.cancel).toBe('Cancel');
+    expect(r.saveMove).toBe('Save and move to To decide');
+    expect(r.saveStay).toBe('Save my scores');
+    expect(r.saveError).toBe("Couldn't save your scores: the server did not answer. Nothing was changed.");
+    expect(r.loadError).toBe("Couldn't load the scores.");
+    expect(r.okToast('Acme')).toBe('Acme cleared from Rejected automatically. It stays in Done on the Board.');
+    expect(r.okAllToast(3)).toBe('Cleared 3 jobs. They stay in Done on the Board.');
+    expect(r.backToast('Acme')).toBe('Acme moved back to To decide.');
+    expect(r.saveToast('Acme')).toBe('Acme is back in To decide with your scores.');
+  });
+});

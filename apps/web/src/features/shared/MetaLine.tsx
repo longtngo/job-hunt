@@ -30,17 +30,18 @@ function FollowUpBadge({ on }: { on: string }) {
 // A location that only repeats the work mode ("Remote" twice) shows once, as the badge.
 const sameText = (a: string | null, b: string | null) => !!a && !!b && a.trim().toLowerCase() === b.trim().toLowerCase();
 
-/** `followUp: false` where the follow-up has its own row (the detail panel). */
-export function MetaLine({ job: j, followUp = true }: { job: JobSummary; followUp?: boolean }) {
+/** `followUp: false` where the follow-up has its own row (the detail panel). `days` replaces "<n> days in <column>" (a rejected card's
+ * "Moved to Done <date>"); `outcome: false` drops the outcome badge. */
+export function MetaLine({ job: j, followUp = true, days, outcome = true }: { job: JobSummary; followUp?: boolean; days?: string; outcome?: boolean }) {
   return (
     <div className="mt-1 flex flex-wrap gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
       {j.workMode && <Badge className="bg-accent text-primary">{j.workMode}</Badge>}
       {!sameText(j.location, j.workMode) && <span>{j.location ?? copy.notListed}</span>}
       <span>{j.salaryShort ?? copy.notListed}</span>
-      <span>{since(Math.max(0, daysSince(j.statusChangedAt)))} in {columnLabel(j.status)}</span>
+      <span>{days ?? `${since(Math.max(0, daysSince(j.statusChangedAt)))} in ${columnLabel(j.status)}`}</span>
       {followUp && j.followUpOn && <FollowUpBadge on={j.followUpOn} />}
       {j.nextRound && <Badge className="text-foreground">{nextText(j.nextRound)}</Badge>}
-      {j.outcome && <Badge className={j.outcome === 'Accepted' ? 'bg-hi-soft text-hi' : j.outcome === 'Rejected' ? 'bg-lo-soft text-lo' : ''}>{j.outcome}</Badge>}
+      {outcome && j.outcome && <Badge className={j.outcome === 'Accepted' ? 'bg-hi-soft text-hi' : j.outcome === 'Rejected' ? 'bg-lo-soft text-lo' : ''}>{j.outcome}</Badge>}
       {j.stale && <Badge className="bg-mid-soft text-mid" title="Scored against an older profile">score stale</Badge>}
       {j.dealbreakerHit && <Badge className="bg-lo-soft text-lo">Dealbreaker</Badge>}
     </div>

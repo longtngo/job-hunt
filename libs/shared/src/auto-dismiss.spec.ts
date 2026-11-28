@@ -1,9 +1,18 @@
-import { AutoDismiss, autoDismissAfterRefreshNote, autoDismissNote, belowLine } from './auto-dismiss';
+import { AutoDismiss, autoDismissAfterRefreshNote, autoDismissNote, belowLine, clearsLine } from './auto-dismiss';
 
 const on = { enabled: true, below: 5 };
-const job = { status: 'ingested' as const, archived: false, progress: undefined, score: 3 };
+const job = { status: 'ingested' as const, archived: false, progress: undefined, score: 3, movedBack: false };
+
+describe('clearsLine', () => {
+  it('judges the score as shown, one decimal', () => {
+    expect(clearsLine(4.95, 5)).toBe(true);
+    expect(clearsLine(4.94, 5)).toBe(false);
+    expect(clearsLine(null, 5)).toBe(false);
+  });
+});
 
 describe('belowLine', () => {
+  it('a job the user moved back is never below', () => expect(belowLine({ ...job, score: 1, movedBack: true }, on)).toBe(false));
   it('score equal to the line stays', () => {
     expect(belowLine({ ...job, score: 5 }, on)).toBe(false);
     expect(belowLine({ ...job, score: 4.9 }, on)).toBe(true);

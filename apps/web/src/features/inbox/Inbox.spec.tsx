@@ -1,17 +1,18 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { copy, localDay, type JobSummary } from '@jh/shared';
+import { copy, localDay, type JobSummary, type RejectedEntry } from '@jh/shared';
 import { server } from '../../test/setup';
 import { job, POSTED_BY, testQueryClient, posterStates, renderWithClient } from '../../test/fixtures';
 import { toast } from 'sonner';
 import { Toaster } from '@/components/ui/sonner';
 import { useJobs } from '@/api/hooks';
 import { Inbox } from './Inbox';
+import { Rail } from './Rail';
 
 const noop = () => undefined;
 const view = (jobs: ReturnType<typeof job>[], p: Partial<React.ComponentProps<typeof Inbox>> = {}) =>
-  renderWithClient(<Inbox jobs={jobs} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} {...p} />);
+  renderWithClient(<Inbox jobs={jobs} rejected={[]} line={5} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} {...p} />);
 const calls: { method: string; url: string; body: unknown }[] = [];
 const record = (method: string) => async ({ request }: { request: Request }) => {
   calls.push({ method, url: new URL(request.url).pathname, body: await request.json() });
@@ -115,14 +116,14 @@ describe('Inbox', () => {
       const err = vi.spyOn(toast, 'error').mockImplementation(() => 0);
       try {
         const qc = testQueryClient();
-        const { rerender } = render(<QueryClientProvider client={qc}><div role="tabpanel" data-state="active"><Inbox jobs={[job(1, { isNew: true }), job(2, { isNew: true })]} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} /></div></QueryClientProvider>);
+        const { rerender } = render(<QueryClientProvider client={qc}><div role="tabpanel" data-state="active"><Inbox jobs={[job(1, { isNew: true }), job(2, { isNew: true })]} rejected={[]} line={5} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} /></div></QueryClientProvider>);
         const b = mark()!;
         b.focus();
         fireEvent.click(b);
         await waitFor(() => expect(err).toHaveBeenCalled());
         await waitFor(() => expect(mark()!.getAttribute('aria-disabled')).toBeNull());
         b.blur();
-        rerender(<QueryClientProvider client={qc}><div role="tabpanel" data-state="active"><Inbox jobs={[job(1, { isNew: true }), job(2)]} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} /></div></QueryClientProvider>);
+        rerender(<QueryClientProvider client={qc}><div role="tabpanel" data-state="active"><Inbox jobs={[job(1, { isNew: true }), job(2)]} rejected={[]} line={5} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} /></div></QueryClientProvider>);
         expect(mark()).toBeNull();
         expect(document.activeElement).toBe(document.body);
       } finally { err.mockRestore(); }
@@ -145,10 +146,10 @@ describe('Inbox', () => {
     it('after the marks land and the list refetches, focus goes to the To decide heading, not <body>', async () => {
       let marked = false;
       server.use(
-        http.get('*/api/jobs', () => HttpResponse.json({ jobs: [job(1, { isNew: !marked }), job(2, { isNew: !marked })], refreshDismissed: [] })),
+        http.get('*/api/jobs', () => HttpResponse.json({ jobs: [job(1, { isNew: !marked }), job(2, { isNew: !marked })], noProfile: false, rejected: [], line: 5 })),
         http.post('*/api/jobs/viewed', () => { marked = true; return HttpResponse.json({ marked: 2 }); }),
       );
-      const Live = () => { const q = useJobs(); return q.data ? <Inbox jobs={q.data.jobs} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} /> : null; };
+      const Live = () => { const q = useJobs(); return q.data ? <Inbox jobs={q.data.jobs} rejected={[]} line={5} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} /> : null; };
       renderWithClient(<div role="tabpanel" data-state="active"><Live /></div>);
       const b = await screen.findByRole('button', { name: 'Mark all viewed' });
       b.focus();
@@ -220,7 +221,7 @@ describe('Inbox', () => {
   });
 
   it('I applied on a job with no company names its link in the toast', async () => {
-    renderWithClient(<><Inbox jobs={[job(5, { company: null })]} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} /><Toaster /></>);
+    renderWithClient(<><Inbox jobs={[job(5, { company: null })]} rejected={[]} line={5} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} /><Toaster /></>);
     fireEvent.click(screen.getByRole('button', { name: 'I applied' }));
     const t = (await screen.findByText('Moved x.test/5 to Applied.')).closest('li') as HTMLElement;
     expect(within(t).getByRole('button', { name: 'Undo' })).toBeTruthy();
@@ -300,7 +301,7 @@ describe('Inbox', () => {
       job(5),
       job(6, { status: 'initialized', score: null, progress: { step: 1, label: 'Reading' }, error: { run: 'read', kind: 'removed', message: 'old' } }),
     ]);
-    const headings = screen.getAllByText(/^(To decide|Needs your attention \(\d\)|Being read and researched \(\d\))$/).map((h) => h.textContent);
+    const headings = screen.getAllByText(/^(To decide|Needs your attention \(\d\)|Being read and researched \(\d\))$/).filter((h) => !h.closest('nav')).map((h) => h.textContent);
     expect(headings).toEqual(['Needs your attention (2)', 'To decide', 'Being read and researched (3)']);
     expect(screen.getAllByRole('article').map((a) => within(a).getByText(/^Co\d$/).textContent)).toEqual(['Co2', 'Co4', 'Co5', 'Co1', 'Co3', 'Co6']);
   });
@@ -350,7 +351,7 @@ describe('Inbox', () => {
       job(2, { status: 'initialized', score: null, company: 'ACME inc', duplicateOf: { id: 1, company: 'Acme, Inc.', companySource: 'post', via: [], url: 'https://x.com/1', status: 'ingested', archived: false, title: 'Senior Engineer' } }),
       job(3, { status: 'initialized', score: null }),
     ], { onOpen });
-    const headings = screen.getAllByText(/^(To decide|Needs your attention \(\d\)|Being read and researched \(\d\))$/).map((h) => h.textContent);
+    const headings = screen.getAllByText(/^(To decide|Needs your attention \(\d\)|Being read and researched \(\d\))$/).filter((h) => !h.closest('nav')).map((h) => h.textContent);
     expect(headings).toEqual(['Needs your attention (1)', 'To decide', 'Being read and researched (1)']);
     const [dup, original] = screen.getAllByRole('article');
     expect(within(dup).getByText('Looks like the same role as Acme, Inc. - Senior Engineer (already on your board).')).toBeTruthy();
@@ -423,7 +424,8 @@ describe('Inbox', () => {
   it('on phones (under 640 px) every row button is at least 40 px tall: the row sets the touch-size class (measured in Chrome)', () => {
     view([job(1), job(2, { status: 'initialized', score: null, error: { run: 'read', kind: 'removed', message: 'gone' } })]);
     for (const a of screen.getAllByRole('article')) expect(a.className).toContain('max-sm:[&_button]:min-h-10');
-    expect(screen.getAllByRole('button').length).toBe(4); // I applied, Pass, Retry, Give PDF or text all sit inside a row
+    expect(screen.getAllByRole('button').filter((b) => !b.closest('nav')).length).toBe(4); // I applied, Pass, Retry, Give PDF or text all sit inside a row
+    for (const b of within(screen.getByRole('navigation')).getAllByRole('button')) expect(b.className).toMatch(/(^|\s)max-sm:min-h-10(\s|$)/); // the rail's chips too
   });
 
   it('row click opens the job; the action buttons do not', () => {
@@ -453,81 +455,120 @@ describe('Inbox', () => {
   });
 });
 
-describe('refresh dismissal notes', () => {
-  const KEY = 'jh.refreshDismissed';
-  const NAME = '-Acme $x | [y] *z';
-  const note = (eventId: number, jobId: number, company: string | null = NAME, via: string[] = [], companySource: JobSummary['companySource'] = 'client') =>
-    ({ eventId, jobId, company, companySource, via, url: `https://x.test/${jobId}`, score: 3.04, below: 5 });
-  const TEXT = `${NAME} moved to Done: its research refresh lowered the fit score to 3.0 (below 5).`;
-  beforeEach(() => localStorage.clear());
+describe('rail and sections', () => {
+  const entry = (jobId: number, eventId = jobId): RejectedEntry => ({ jobId, eventId, score: 3, below: 5, refresh: false, at: '2026-11-20T10:00:00.000Z' });
+  const rail = () => within(screen.getByRole('navigation', { name: 'Inbox sections' }));
+  const item = (name: string) => rail().getByText(name).closest('button') as HTMLButtonElement;
+  const items = () => rail().getAllByRole('button').map((b) => [b.children[0].textContent, b.children[1].textContent, b.getAttribute('aria-disabled')]);
+  const raised = () => rail().getAllByRole('button').filter((b) => /\blg:shadow-sm\b/.test(b.className)).map((b) => b.children[0].textContent);
+  const heading = (name: string) => screen.queryByRole('heading', { name });
+  let scroll: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => { scroll = vi.spyOn(Element.prototype, 'scrollIntoView'); });
   afterEach(() => vi.restoreAllMocks());
 
-  it('shows each note; Open opens the job; dismissing one hides it, and it stays hidden after a reload', async () => {
-    const onOpen = vi.fn();
-    const items = [note(7, 3), note(8, 4, 'Initech')];
-    const first = view([job(1)], { onOpen, refreshDismissed: items });
-    expect(screen.getByText(TEXT)).toBeTruthy();
-    expect(screen.getByText('Initech moved to Done: its research refresh lowered the fit score to 3.0 (below 5).')).toBeTruthy();
-    fireEvent.click(within(screen.getByText(TEXT).closest('li')!).getByRole('button', { name: 'Open' }));
-    expect(onOpen).toHaveBeenCalledWith(3);
-    fireEvent.click(within(screen.getByText(TEXT).closest('li')!).getByRole('button', { name: 'Dismiss' }));
-    expect(screen.queryByText(TEXT)).toBeNull();
-    expect(JSON.parse(localStorage.getItem(KEY)!)).toEqual([7]);
-    first.unmount();
-    view([job(1)], { refreshDismissed: items }); // a reload
-    expect(screen.queryByText(TEXT)).toBeNull();
-    expect(screen.getByText(/^Initech moved to Done/)).toBeTruthy();
+  it('lists Up next (due), To decide (researched) and Rejected automatically with their counts; the first enabled one is raised', () => {
+    view([job(1), job(2), job(3, { status: 'initialized', progress: { step: 1, label: 'Reading' } }), job(4, { status: 'applied', followUpOn: localDay() }), job(5, { status: 'done' })], { rejected: [entry(5)] });
+    expect(items()).toEqual([['Up next', '1', null], ['To decide', '2', null], [copy.rejected.title, '1', null]]);
+    expect(raised()).toEqual(['Up next']);
+    expect(rail().getByRole('button', { name: /Up next/ }).getAttribute('aria-current')).toBeNull();
   });
 
-  it('dismissing keeps only ids still listed, so the stored list stays bounded', () => {
-    localStorage.setItem(KEY, JSON.stringify([99, 8]));
-    view([job(1)], { refreshDismissed: [note(7, 3), note(8, 4)] });
-    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
-    expect(JSON.parse(localStorage.getItem(KEY) ?? 'null')).toEqual([8, 7]);
+  it('Up next is aria-disabled (still focusable) when nothing is due; To decide takes the raised look', () => {
+    view([job(1)]);
+    expect(items()[0]).toEqual(['Up next', '0', 'true']);
+    expect(item('Up next').disabled).toBe(false);
+    expect(raised()).toEqual(['To decide']);
+    fireEvent.click(item('Up next'));
+    expect(scroll).not.toHaveBeenCalled();
   });
 
-  it('names a job with no client found by its post, starting the sentence; no company reads the link', () => {
-    view([job(1)], { refreshDismissed: [note(7, 3, copy.clientNotNamed, ['Ladders', 'Dice'], 'notNamed'), note(8, 4, null, [], null)] });
-    expect(screen.getByText('The Ladders → Dice post moved to Done: its research refresh lowered the fit score to 3.0 (below 5).')).toBeTruthy();
-    expect(screen.getByText('x.test/4 moved to Done: its research refresh lowered the fit score to 3.0 (below 5).')).toBeTruthy();
+  it.each([
+    ['Up next', 'inbox-upnext'], ['To decide', 'inbox-todecide'], [copy.rejected.title, 'inbox-rejected'],
+  ])('clicking %s scrolls #%s to the top and focuses it', (label, id) => {
+    view([job(1), job(4, { status: 'applied', followUpOn: localDay() }), job(5, { status: 'done' })], { rejected: [entry(5)] });
+    fireEvent.click(item(label));
+    const h = document.getElementById(id)!;
+    expect(h.tagName).toBe('H2');
+    expect(scroll.mock.contexts).toEqual([h]);
+    expect(scroll).toHaveBeenCalledWith({ block: 'start' });
+    expect(document.activeElement).toBe(h);
   });
 
-  it('the dismiss button sits beside the text, not under it: the text and Open wrap in their own column', () => {
-    view([job(1)], { refreshDismissed: [note(7, 3)] });
-    const li = screen.getByText(TEXT).closest('li')!;
-    const dismiss = within(li).getByRole('button', { name: 'Dismiss' });
-    expect(dismiss.parentElement).toBe(li);
-    expect(li.className).not.toMatch(/\bflex-wrap\b/);
-    expect(within(li).getByRole('button', { name: 'Open' }).parentElement).toBe(screen.getByText(TEXT).parentElement);
+  it('sections run Up next, To decide, Rejected automatically', () => {
+    view([job(1), job(4, { status: 'applied', followUpOn: localDay() })]);
+    const hs = screen.getAllByRole('heading', { level: 2 }).map((h) => h.id);
+    expect(hs).toEqual(['inbox-upnext', 'inbox-todecide', 'inbox-rejected']);
   });
 
-  it('a long unbreakable label may break anywhere, so the text never pushes × and Open off a 360 px screen', () => {
-    const long = `Trase${'Systems'.repeat(12)}`;
-    view([job(1)], { refreshDismissed: [note(7, 3, long)] });
-    expect(screen.getByText(/moved to Done/).className).toMatch(/\bwrap-anywhere\b/);
+  it('with no filter: 0 rejected reads the 0 copy, its rail item enabled; n rejected reads the header and the hint', () => {
+    const r = view([job(1)], { line: 6 });
+    expect(screen.getByText('0 moved to Done below your line of 6')).toBeTruthy();
+    expect(screen.getByText(copy.rejected.empty(6))).toBeTruthy();
+    expect(screen.queryByText(copy.rejected.hint)).toBeNull();
+    expect(items()[2]).toEqual([copy.rejected.title, '0', null]);
+    r.unmount();
+    view([job(1), job(5, { status: 'done' }), job(6, { status: 'done' })], { rejected: [entry(5), entry(6)] });
+    expect(screen.getByText('2 moved to Done below your line of 5')).toBeTruthy();
+    expect(screen.getByText(copy.rejected.hint)).toBeTruthy();
+    expect(screen.queryByText(copy.rejected.empty(5))).toBeNull();
   });
 
-  it('shows on a clear Inbox too', () => {
-    view([], { refreshDismissed: [note(7, 3)] });
-    expect(screen.getByText(TEXT)).toBeTruthy();
-    expect(screen.getByText('Inbox clear')).toBeTruthy();
+  it('with no filter and nothing to decide: "Inbox clear" stands for To decide, and its rail item goes to it', () => {
+    view([job(5, { status: 'done' })], { rejected: [entry(5)] });
+    expect(items()[1]).toEqual(['To decide', '0', null]);
+    expect(heading('To decide')).toBeNull();
+    fireEvent.click(item('To decide'));
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Inbox clear' }));
+    expect(heading(copy.rejected.title)).toBeTruthy();
   });
 
-  it('junk in storage counts as nothing dismissed', () => {
-    for (const junk of ['{', '"7"', '{"7":1}', '["7"]']) {
-      localStorage.setItem(KEY, junk);
-      const r = view([job(1)], { refreshDismissed: [note(7, 3)] });
-      expect(screen.getByText(TEXT)).toBeTruthy();
-      r.unmount();
-    }
+  it('under a filter matching only a rejected job: To decide is absent and its rail item disabled; Rejected shows', () => {
+    view([job(5, { status: 'done' })], { rejected: [entry(5)], filter: 'co5' });
+    expect(heading('To decide')).toBeNull();
+    expect(screen.queryByText('Inbox clear')).toBeNull();
+    expect(screen.queryByText(/No jobs match/)).toBeNull();
+    expect(heading(copy.rejected.title)).toBeTruthy();
+    expect(items()).toEqual([['Up next', '0', 'true'], ['To decide', '0', 'true'], [copy.rejected.title, '1', null]]);
+    expect(raised()).toEqual([copy.rejected.title]);
+    fireEvent.click(item('To decide'));
+    expect(scroll).not.toHaveBeenCalled();
   });
 
-  it('storage that throws: the notes still show and Dismiss still hides for this visit', () => {
-    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('denied'); });
-    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('denied'); });
-    view([job(1)], { refreshDismissed: [note(7, 3)] });
-    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
-    expect(screen.queryByText(TEXT)).toBeNull();
+  it('under a filter matching only a job to decide: Rejected is absent (no 0 copy) and its rail item disabled', () => {
+    view([job(1)], { filter: 'co1' });
+    expect(heading('To decide')).toBeTruthy();
+    expect(heading(copy.rejected.title)).toBeNull();
+    expect(screen.queryByText(copy.rejected.empty(5))).toBeNull();
+    expect(items()[2]).toEqual([copy.rejected.title, '0', 'true']);
+  });
+
+  it('under a filter matching only an Up next job: Up next shows alone, To decide and Rejected disabled', () => {
+    view([job(4, { status: 'applied', followUpOn: localDay() })], { filter: 'co4' });
+    expect(screen.getByRole('region', { name: 'Up next (1)' })).toBeTruthy();
+    expect(screen.queryByText(/No jobs match/)).toBeNull();
+    expect(items().map((i) => i[2])).toEqual([null, 'true', 'true']);
+  });
+
+  it('a filter matching nothing shows "No jobs match" alone: no rail, no section', () => {
+    view([job(7, { status: 'applied' })], { filter: 'zzz' });
+    expect(screen.getByText(/No jobs match "zzz"/)).toBeTruthy();
+    expect(screen.queryByRole('navigation')).toBeNull();
+    expect(screen.queryAllByRole('heading')).toEqual([]);
+  });
+
+  it('Rail on its own: a disabled item neither scrolls nor moves focus, even when its heading is on the page', () => {
+    render(<><h2 id="s1" tabIndex={-1}>One</h2><Rail items={[{ id: 's1', label: 'One', count: 0, disabled: true }]} /></>);
+    const b = item('One');
+    b.focus();
+    fireEvent.click(b);
+    expect(scroll).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(b);
+  });
+
+  it('no refresh note is left: nothing reads "research refresh lowered"', () => {
+    view([job(1), job(5, { status: 'done' })], { rejected: [{ ...entry(5), refresh: true }] });
+    expect(document.body.textContent).not.toMatch(/research refresh lowered/);
+    expect(screen.queryByRole('button', { name: 'Dismiss' })).toBeNull();
   });
 });
 
@@ -550,7 +591,7 @@ describe('F2: a poster shown as the company reads "posted by" its chain', () => 
   });
 
   it.each(posterStates)('the Applied toast %s', async (_l, o) => {
-    renderWithClient(<><Inbox jobs={[job(5, { ...o, error: undefined, progress: undefined })]} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} /><Toaster /></>);
+    renderWithClient(<><Inbox jobs={[job(5, { ...o, error: undefined, progress: undefined })]} rejected={[]} line={5} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} /><Toaster /></>);
     fireEvent.click(screen.getByRole('button', { name: 'I applied' }));
     expect(await screen.findByText('Moved the Ladders → Dice post to Applied.')).toBeTruthy(); // a sentence names the post, never "Moved posted by …"
   });
@@ -562,10 +603,6 @@ describe('F2: a poster shown as the company reads "posted by" its chain', () => 
     expect(within(dlg).getByRole('heading', { name: 'Pass on the Ladders → Dice post?' })).toBeTruthy();
   });
 
-  it('the refresh-dismissed note', () => {
-    view([job(1)], { refreshDismissed: [{ eventId: 7, jobId: 3, company: 'Ladders', companySource: 'poster', via: ['Ladders', 'Dice'], url: 'https://x.test/3', score: 3.04, below: 5 }] });
-    expect(screen.getByText('The Ladders → Dice post moved to Done: its research refresh lowered the fit score to 3.0 (below 5).')).toBeTruthy();
-  });
 });
 
 describe('a sentence names a client-not-named job by its post', () => {
@@ -647,7 +684,7 @@ describe('Up next', () => {
   const undoIn = async (text: string) => within((await screen.findByText(text)).closest('li') as HTMLElement).getByRole('button', { name: 'Undo' });
 
   it('Done for now toasts "Follow-up cleared." and Undo puts back the date and its reason', async () => {
-    renderWithClient(<><Inbox jobs={[job(7, { status: 'applied', followUpOn: '2026-11-20', followUpReason: 'No reply yet?' })]} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} /><Toaster /></>);
+    renderWithClient(<><Inbox jobs={[job(7, { status: 'applied', followUpOn: '2026-11-20', followUpReason: 'No reply yet?' })]} rejected={[]} line={5} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} /><Toaster /></>);
     fireEvent.click(upNextList().getByRole('button', { name: 'Done for now' }));
     fireEvent.click(await undoIn('Follow-up for Co7 · Engineer cleared.'));
     await waitFor(() => expect(calls).toEqual([
@@ -657,7 +694,7 @@ describe('Up next', () => {
   });
 
   it('+1 week toasts "Follow-up moved to <day>." and Undo puts back the date (a job with no reason sends none)', async () => {
-    renderWithClient(<><Inbox jobs={[job(7, { status: 'applied', followUpOn: '2026-11-20' })]} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} /><Toaster /></>);
+    renderWithClient(<><Inbox jobs={[job(7, { status: 'applied', followUpOn: '2026-11-20' })]} rejected={[]} line={5} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} /><Toaster /></>);
     fireEvent.click(upNextList().getByRole('button', { name: '+1 week' }));
     fireEvent.click(await undoIn('Follow-up for Co7 · Engineer moved to Sun, Nov 29.'));
     await waitFor(() => expect(calls).toEqual([
@@ -667,13 +704,13 @@ describe('Up next', () => {
   });
 
   it('a poster job is named by its post in the Up next toast', async () => {
-    renderWithClient(<><Inbox jobs={[job(7, { status: 'applied', followUpOn: '2026-11-20', company: 'Ladders', companySource: 'poster', via: ['Ladders'] })]} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} /><Toaster /></>);
+    renderWithClient(<><Inbox jobs={[job(7, { status: 'applied', followUpOn: '2026-11-20', company: 'Ladders', companySource: 'poster', via: ['Ladders'] })]} rejected={[]} line={5} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} /><Toaster /></>);
     fireEvent.click(upNextList().getByRole('button', { name: 'Done for now' }));
     expect(await screen.findByText('Follow-up for the Ladders post · Engineer cleared.')).toBeTruthy();
   });
 
   it('Undo focuses the job\'s Up next row once it is back, unless the user moved focus meanwhile', async () => {
-    renderWithClient(<><Inbox jobs={[job(7, { status: 'applied', followUpOn: '2026-11-20' })]} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} /><Toaster /></>);
+    renderWithClient(<><Inbox jobs={[job(7, { status: 'applied', followUpOn: '2026-11-20' })]} rejected={[]} line={5} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} /><Toaster /></>);
     const row = () => upNextList().getAllByRole('listitem')[0];
     fireEvent.click(upNextList().getByRole('button', { name: '+1 week' }));
     fireEvent.click(await undoIn('Follow-up for Co7 · Engineer moved to Sun, Nov 29.'));

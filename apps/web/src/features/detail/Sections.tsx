@@ -44,17 +44,26 @@ const UNDO_MS = 6000; // as long as the house's Undo toasts (useArchive)
 /** Focus left on nothing: the body, or the panel itself, where Radix's focus trap puts it when the focused control goes away. */
 const focusLost = (near: Element | null) => { const a = document.activeElement; return !a || a === document.body || a === near?.closest('[role="dialog"]'); };
 
-/** The inline score box: Enter or Set sends the typed value rounded to a whole number, empty closes it, × or Escape cancels. */
-function ScoreEditor({ label, value, onSet, onClose }: { label: string; value: number | null; onSet: (n: number) => void; onClose: () => void }) {
+/** Set's rule for typed text: empty is null (nothing to set); plain decimals round to a whole number, which must be 0-10; anything else is
+ * 'bad'. Plain decimals only: Number() would take 0x5, 1e1 and 5. as numbers. */
+export function parseScore(text: string): number | null | 'bad' {
+  const t = text.trim();
+  if (!t) return null;
+  if (!/^\d+(\.\d+)?$/.test(t)) return 'bad';
+  const n = Math.round(Number(t));
+  return n > 10 ? 'bad' : n;
+}
+
+/** The inline score box: Enter or Set sends the typed value rounded to a whole number, empty closes it, × or Escape cancels. With `onText`
+ * the caller sees each keystroke, and the invalid line shows as the user types, not only on Set. */
+export function ScoreEditor({ label, value, onSet, onClose, onText, closeLabel = 'Cancel' }: { label: string; value: number | null; onSet: (n: number) => void; onClose: () => void; onText?: (text: string) => void; closeLabel?: string }) {
   const [text, setText] = useState(value == null ? '' : String(value));
-  const [bad, setBad] = useState(false);
+  const [tried, setTried] = useState(false);
+  const bad = onText ? parseScore(text) === 'bad' : tried;
   const submit = () => {
-    const t = text.trim();
-    if (!t) return onClose();
-    // Plain decimals only: Number() would take 0x5, 1e1 and 5. as numbers.
-    if (!/^\d+(\.\d+)?$/.test(t)) return setBad(true);
-    const n = Math.round(Number(t));
-    if (n > 10) return setBad(true);
+    const n = parseScore(text);
+    if (n === null) return onClose();
+    if (n === 'bad') return setTried(true);
     onClose();
     onSet(n);
   };
@@ -63,9 +72,9 @@ function ScoreEditor({ label, value, onSet, onClose }: { label: string; value: n
       {/* data-own-escape: Escape cancels the box only; the panel leaves it alone. */}
       <form data-own-escape className="inline-flex items-center justify-end gap-1" onSubmit={(e) => { e.preventDefault(); submit(); }} onKeyDown={(e) => { if (e.key === 'Escape') onClose(); }}>
         {/* Text, not number: a number box empties "abc" before it can be refused. */}
-        <Input aria-label={label} aria-invalid={bad} inputMode="decimal" autoFocus value={text} onFocus={(e) => e.currentTarget.select()} className="h-7 w-14 px-1.5 text-[13px]" onChange={(e) => { setText(e.target.value); setBad(false); }} />
+        <Input aria-label={label} aria-invalid={bad} inputMode="decimal" autoFocus value={text} onFocus={(e) => e.currentTarget.select()} className="h-7 w-14 px-1.5 text-[13px]" onChange={(e) => { setText(e.target.value); setTried(false); onText?.(e.target.value); }} />
         <Button type="submit" size="sm" className="h-7">Set</Button>
-        <Button type="button" size="sm" variant="ghost" className="h-7 px-1.5 text-muted-foreground" aria-label="Cancel" onClick={onClose}><X className="size-3.5" /></Button>
+        <Button type="button" size="sm" variant="ghost" className="h-7 px-1.5 text-muted-foreground" aria-label={closeLabel} onClick={onClose}><X className="size-3.5" /></Button>
       </form>
       {bad && <p role="alert" className="col-span-full basis-full text-right text-xs text-lo">{copy.yours.invalid}</p>}
     </>
@@ -114,6 +123,20 @@ const NotSaved = ({ n, retry }: { n: number; retry: () => void }) => (
   </span>
 );
 
+/** A criterion row's accessible name: the number alone does not say which criterion, whose score or what a click does (`act`). */
+export function rowName(label: string, mine: number | null, ai: number | null): { act: string; name: string } {
+  const act = mine != null ? `Change your ${label} score` : ai != null ? `Set your own ${label} score` : `Rate ${label} yourself`;
+  return { act, name: `${label}: ${mine != null ? `yours ${mine}${ai != null ? `, AI ${f1(ai)}` : ''}` : ai != null ? `AI ${f1(ai)}` : 'no score yet'}. ${act}` };
+}
+
+/** A criterion row's bar: the shown score, with a tick at the AI's when yours differs. */
+export const ScoreBar = ({ shown, mine, ai }: { shown: number | null; mine: number | null; ai: number | null }) => (
+  <div className="relative h-1.5 rounded-sm bg-muted" aria-hidden>
+    {shown != null && <div data-testid="bar" className={cn('h-full rounded-sm', FILL[tier(shown)])} style={{ width: `${Math.round(shown * 10)}%` }} />}
+    {mine != null && ai != null && mine !== ai && <span data-testid="aimark" title={`AI's ${f1(ai)}`} className="absolute -top-[3px] h-3 w-0.5 bg-muted-foreground opacity-70" style={{ left: `${ai * 10}%` }} />}
+  </div>
+);
+
 function ScoreRow({ d, k, slot, changed, backAt }: { d: JobDetail; k: (typeof BREAKDOWN_KEYS)[number]; slot: HTMLElement | null; changed: () => number; backAt: number }) {
   const x = useScoreSave(d, k, slot, changed, backAt);
   const label = SCORE_LABEL[k];
@@ -122,9 +145,7 @@ function ScoreRow({ d, k, slot, changed, backAt }: { d: JobDetail; k: (typeof BR
   // While saving, the value being sent (null: a reset, so the AI's); else the saved one, so a failed Set shows what the server still has.
   const mine = x.saving ? (x.sent ?? null) : (d.yourScores[k] ?? null);
   const shown = mine ?? ai;
-  // The number alone does not say which criterion, whose score or what a click does.
-  const act = mine != null ? `Change your ${label} score` : ai != null ? `Set your own ${label} score` : `Rate ${label} yourself`;
-  const name = `${label}: ${mine != null ? `yours ${mine}${ai != null ? `, AI ${f1(ai)}` : ''}` : ai != null ? `AI ${f1(ai)}` : 'no score yet'}. ${act}`;
+  const { act, name } = rowName(label, mine, ai);
   const valueBtn = (text: React.ReactNode) => <button type="button" aria-label={name} title={act} className="cursor-pointer rounded border border-dashed border-transparent px-1 hover:border-border" onClick={x.open}>{text}</button>;
   let cell: React.ReactNode;
   if (x.notSaved) cell = x.notSaved;
@@ -140,10 +161,7 @@ function ScoreRow({ d, k, slot, changed, backAt }: { d: JobDetail; k: (typeof BR
   return (
     <li ref={x.box} onBlur={x.blur} className="grid min-h-[26px] grid-cols-[64px_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 text-[12.5px]">
       <span className="text-muted-foreground">{label}</span>
-      <div className="relative h-1.5 rounded-sm bg-muted" aria-hidden>
-        {shown != null && <div data-testid="bar" className={cn('h-full rounded-sm', FILL[tier(shown)])} style={{ width: `${Math.round(shown * 10)}%` }} />}
-        {mine != null && ai != null && mine !== ai && <span data-testid="aimark" title={`AI's ${f1(ai)}`} className="absolute -top-[3px] h-3 w-0.5 bg-muted-foreground opacity-70" style={{ left: `${ai * 10}%` }} />}
-      </div>
+      <ScoreBar shown={shown} mine={mine} ai={ai} />
       {/* The editor sits straight in the row's grid, so its invalid line takes a row of its own under the bar. */}
       {x.editing ? <ScoreEditor label={`Your ${label} score`} value={shown} onSet={x.save} onClose={x.close} /> : <span className="text-right tabular-nums">{cell}</span>}
       {x.line}

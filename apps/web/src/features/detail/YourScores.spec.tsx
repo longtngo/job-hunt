@@ -1,9 +1,10 @@
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { toast } from 'sonner';
 import { copy, effectiveScore, type JobDetail, type ScoreOutput, type YourScores } from '@jh/shared';
 import { server } from '../../test/setup';
-import { detail, renderWithClient } from '../../test/fixtures';
+import { detail, renderWithClient, testQueryClient } from '../../test/fixtures';
 import { jobInSentence } from '../../lib/format';
 import { DetailSheet } from './DetailSheet';
 
@@ -225,6 +226,7 @@ describe('your scores in the fit breakdown', () => {
   it.each(['11', '-1', 'abc', '10.5', 'Infinity', '0x5', '1e1', '5.', '-0.4'])('%s shows the invalid line and sends nothing', async (v) => {
     await open(partly());
     const box = edit('Skills', v);
+    expect(screen.queryByText(copy.yours.invalid)).toBeNull(); // in the panel, only once Set is pressed
     enter(box);
     // Its own row of the grid, under the label, bar and box: not inside the value cell, where it would squeeze the bar.
     expect(screen.getByText(copy.yours.invalid).parentElement).toBe(row('Skills'));
@@ -492,6 +494,21 @@ describe("Back to the AI's scores", () => {
     expect(document.activeElement).toBe(within(row('Skills')).getByRole('button', { name: 'Skills: AI 7.0. Set your own Skills score' })); // not lost with Undo
     await waitFor(() => expect(row('Pay').textContent).toBe('PayAI 3.02yours'));
     expect(puts).toEqual([ALL_NULL, { pay: 2, culture: 8 }]);
+  });
+
+  it('Undo never outlives the panel: close the sheet and reopen, and no Undo shows (I9)', async () => {
+    serve(partly());
+    const qc = testQueryClient();
+    const { rerender } = render(<QueryClientProvider client={qc}><DetailSheet id={1} onClose={onClose} /></QueryClientProvider>);
+    await screen.findByRole('button', { name: 'Close' });
+    back();
+    await undo();
+    rerender(<QueryClientProvider client={qc}><DetailSheet id={null} onClose={onClose} /></QueryClientProvider>);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    rerender(<QueryClientProvider client={qc}><DetailSheet id={1} onClose={onClose} /></QueryClientProvider>);
+    await screen.findByRole('button', { name: 'Close' });
+    expect(screen.queryByRole('button', { name: copy.yours.undo })).toBeNull();
+    expect(confirm()).toBeNull();
   });
 
   it('shows only when a rating exists', async () => {

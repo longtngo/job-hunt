@@ -90,6 +90,14 @@ export function useBackToAi(jobId: number) {
     return was;
   }, [], { silent: true }, { id: `scores-${jobId}` });
 }
+// Rejected automatically. Not right shares the job's scores scope, so a card save and a move back never land out of order; the card's
+// editor passes `silent` and shows the error itself, the plain Not right button leaves it to the toast.
+type RejectedItem = { jobId: number; eventId: number };
+export const useOkRejected = () => useApi((b: { items: RejectedItem[] }) => api('POST', 'jobs/rejected/ok', b));
+export const useUndoOk = () => useApi((b: { items: RejectedItem[] }) => api('POST', 'jobs/rejected/ok/undo', b));
+export const useMoveBack = (jobId: number, meta?: { silent: true }) =>
+  useApi((b: { eventId: number; scores?: YourScoresPatch }) => api('POST', `jobs/${jobId}/move-back`, b), [], meta, { id: `scores-${jobId}` });
+export const useUndoMoveBack = () => useApi((jobId: number) => api('POST', `jobs/${jobId}/move-back/undo`));
 export const useResumeAi = () => useApi(() => api('POST', 'ai/resume'));
 export const useRescoreStale = () => useApi(() => api('POST', 'jobs/rescore-stale'), ['profile']);
 export const useAutoDismissNow = () => useApi((below: number) => api<{ moved: number }>('POST', 'jobs/auto-dismiss', { below }), ['profile'], { silent: true }); // the Auto-dismiss card shows the error inline

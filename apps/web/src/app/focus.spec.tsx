@@ -9,15 +9,12 @@ import App from './app';
 // Focus after a panel, dialog or row control goes away: back to what opened it, else a neighbour, never <body>.
 let jobs: JobSummary[];
 let details: Record<number, ReturnType<typeof detail>>;
-const note = (eventId: number, jobId: number, company: string) => ({ eventId, jobId, company, companySource: 'client', via: [], url: `https://x.test/${jobId}`, score: 3, below: 5 });
-let notes: ReturnType<typeof note>[];
 beforeEach(() => {
   localStorage.clear();
   jobs = [job(1, { company: 'Acme', score: 9 }), job(2, { company: 'Beta', score: 8 }), job(3, { company: 'Cyan', score: 7 })];
   details = {};
-  notes = [];
   server.use(
-    http.get('*/api/jobs', () => HttpResponse.json({ jobs, refreshDismissed: notes })),
+    http.get('*/api/jobs', () => HttpResponse.json({ jobs, noProfile: false, rejected: [], line: 5 })),
     http.get('*/api/jobs/:id', ({ params }) => HttpResponse.json(details[Number(params.id)] ?? detail(Number(params.id), jobs.find((j) => j.id === Number(params.id))))),
     http.get('*/api/jobs/:id/runs', () => HttpResponse.json([])),
     http.get('*/api/profile', () => HttpResponse.json({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, autoDismiss: { enabled: false, below: 5 } })),
@@ -84,32 +81,6 @@ describe('focus return', () => {
     await waitFor(() => expect(focused()).toBe(card('Acme')));
     await passOn('Acme');
     await waitFor(() => expect(focused()).toBe(screen.getByRole('heading', { name: 'Inbox clear' })));
-  });
-
-  it("a refresh note's ×: focus goes to the next note's Open, and after the last note to the first card", async () => {
-    notes = [note(7, 30, 'Initech'), note(8, 31, 'Hooli')];
-    renderApp();
-    const li = (name: string) => screen.getByText(new RegExp(`^${name} moved`)).closest('li') as HTMLElement;
-    await screen.findByText(/^Initech moved/);
-    const x = within(li('Initech')).getByRole('button', { name: 'Dismiss' });
-    x.focus();
-    fireEvent.click(x);
-    await waitFor(() => expect(focused()).toBe(within(li('Hooli')).getByRole('button', { name: 'Open' })));
-    const y = within(li('Hooli')).getByRole('button', { name: 'Dismiss' });
-    y.focus();
-    fireEvent.click(y);
-    await waitFor(() => expect(focused()).toBe(card('Acme')));
-  });
-
-  it("the detail panel opened from a refresh note's Open returns focus to that Open", async () => {
-    notes = [note(7, 2, 'Beta')];
-    renderApp();
-    const open = within((await screen.findByText(/^Beta moved/)).closest('li') as HTMLElement).getByRole('button', { name: 'Open' });
-    open.focus();
-    fireEvent.click(open);
-    fireEvent.click(await screen.findByRole('button', { name: 'Close' }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    expect(focused()).toBe(open);
   });
 
   it('the outcome dialog closed by Escape returns focus inside the open panel, to the status menu', async () => {

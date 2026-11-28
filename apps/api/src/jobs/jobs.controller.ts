@@ -20,6 +20,8 @@ const RunBody = z.object({
 });
 const AutoDismissBody = z.strictObject({ below: z.int().min(1).max(10) });
 const ViewedBody = z.strictObject({ ids: z.array(z.int().positive()).min(1).max(1000) });
+const RejectedItems = z.strictObject({ items: z.array(z.strictObject({ jobId: z.int().positive(), eventId: z.int().positive() })).min(1).max(1000) });
+const MoveBackBody = z.strictObject({ eventId: z.int().positive(), scores: YourScoresPatch.optional() });
 const SourceBody = z.union([z.strictObject({ pdfPath: z.string().min(1) }), z.strictObject({ text: z.string().min(1) })]);
 
 @Controller('jobs')
@@ -36,6 +38,14 @@ export class JobsController {
 
   @Post('viewed') viewed(@Body() body: unknown) {
     return this.jobs.markViewed(parse(ViewedBody, body).ids);
+  }
+
+  @Post('rejected/ok') okRejected(@Body() body: unknown) {
+    return this.jobs.okRejected(parse(RejectedItems, body).items);
+  }
+
+  @Post('rejected/ok/undo') undoOk(@Body() body: unknown) {
+    return this.jobs.undoOk(parse(RejectedItems, body).items);
   }
 
   @Get(':id') detail(@Param('id', ParseIntPipe) id: number) {
@@ -68,6 +78,17 @@ export class JobsController {
 
   @Put(':id/scores') scores(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
     this.jobs.setScores(id, parse(YourScoresPatch, body));
+    return this.jobs.detail(id);
+  }
+
+  @Post(':id/move-back') moveBack(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
+    const b = parse(MoveBackBody, body);
+    this.jobs.moveBack(id, b.eventId, b.scores);
+    return this.jobs.detail(id);
+  }
+
+  @Post(':id/move-back/undo') undoMoveBack(@Param('id', ParseIntPipe) id: number) {
+    this.jobs.undoMoveBack(id);
     return this.jobs.detail(id);
   }
 

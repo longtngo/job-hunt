@@ -29,7 +29,7 @@ export function UpNext({ jobs, onOpen }: { jobs: JobSummary[]; onOpen: (id: numb
   const title = `Up next (${due.length})`;
   return (
     <section aria-label={title} className="mb-5">
-      <h2 className="mb-2 text-lg font-semibold">{title}</h2>
+      <h2 id="inbox-upnext" tabIndex={-1} className="mb-2 text-lg font-semibold outline-none">{title}</h2>
       <ul className="divide-y rounded-lg border bg-card max-sm:[&_button]:min-h-10">
         {due.map((j) => (
           <li key={j.id} data-job-id={j.id} tabIndex={-1} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3.5 py-2.5">

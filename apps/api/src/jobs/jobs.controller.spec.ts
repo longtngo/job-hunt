@@ -1,9 +1,10 @@
-import type { INestApplication } from '@nestjs/common';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
-import { jobs, profile, ratingEvents } from '../db/schema';
+import { configureApp } from '../app/configure';
+import { jobs, profile, ratingEvents, statusEvents } from '../db/schema';
 import { DB } from '../db/tokens';
 import { ENQUEUER } from './enqueuer';
 import { JobsController } from './jobs.controller';
@@ -11,7 +12,7 @@ import { CLOCK, JobsService } from './jobs.service';
 import { makeFixture, seedRun, type Fixture } from './test-helpers';
 
 let f: Fixture;
-let app: INestApplication;
+let app: NestExpressApplication;
 let base: string;
 beforeEach(async () => {
   f = await makeFixture();
@@ -24,8 +25,8 @@ beforeEach(async () => {
       { provide: CLOCK, useValue: () => f.clock.t },
     ],
   }).compile();
-  app = mod.createNestApplication();
-  app.setGlobalPrefix('api');
+  app = mod.createNestApplication<NestExpressApplication>();
+  configureApp(app); // what main.ts runs: writes need the x-job-hunt header
   await app.listen(0, '127.0.0.1');
   base = `${await app.getUrl()}/api`;
 });
@@ -34,10 +35,10 @@ afterEach(async () => {
   f.cleanup();
 });
 
-const call = async (method: string, path: string, body?: unknown) => {
+const call = async (method: string, path: string, body?: unknown, header = true) => {
   const r = await fetch(base + path, {
     method,
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...(header && { 'x-job-hunt': '1' }) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await r.text();
@@ -266,5 +267,88 @@ describe('PUT /jobs/:id/scores', () => {
     expect(ok.body).toMatchObject({ id, yourScores: { pay: 7 }, score: 7, ratedByYou: 1 });
     expect((await call('PUT', `/jobs/${id}/scores`, { pay: null, overall: 0 })).body.yourScores).toEqual({ overall: 0 });
     expect((await call('PUT', '/jobs/999/scores', { pay: 7 })).status).toBe(404);
+  });
+});
+
+describe('Rejected automatically: OK, move back and their Undos', () => {
+  const dismissed = (url: string) => {
+    const id = f.svc.create([url], false).created[0].id;
+    f.handle.db.update(profile).set({ autoDismissOn: true, autoDismissBelow: 5 }).run();
+    f.svc.markIngested(id);
+    seedRun(f, { jobId: id, kind: 'score', state: 'done', output: { score: 3, rationale: 'r', strengths: [], gaps: [], dealbreakersHit: [] } });
+    f.svc.dismissBelowLine(5);
+    const eventId = f.handle.db.select().from(statusEvents).where(eq(statusEvents.jobId, id)).all().at(-1)!.id;
+    return { jobId: id, eventId };
+  };
+  const signals = () => f.handle.db.select().from(ratingEvents).all().map((r) => r.kind);
+
+  it('OK then its Undo; a second OK is 409', async () => {
+    const item = dismissed('https://a.com/j/1');
+    expect(await call('POST', '/jobs/rejected/ok', { items: [item] })).toEqual({ status: 201, body: { cleared: 1 } });
+    expect(await call('POST', '/jobs/rejected/ok', { items: [item] })).toMatchObject({ status: 409, body: { message: 'That job is no longer in Rejected automatically.' } });
+    expect(await call('POST', '/jobs/rejected/ok/undo', { items: [item] })).toEqual({ status: 201, body: { restored: 1 } });
+    expect(await call('POST', '/jobs/rejected/ok/undo', { items: [item] })).toMatchObject({ status: 400, body: { message: 'Too late to undo that.' } });
+  });
+
+  it('move back with scores returns the detail; the 409 names the line; its Undo returns the Done detail', async () => {
+    const { jobId, eventId } = dismissed('https://a.com/j/1');
+    expect(await call('POST', `/jobs/${jobId}/move-back`, { eventId, scores: { pay: 10, skills: 5 } }))
+      .toMatchObject({ status: 409, body: { message: 'Your scores keep it below your line of 5.' } });
+    expect(await call('POST', `/jobs/${jobId}/move-back`, { eventId, scores: { pay: 10, skills: 7 } }))
+      .toMatchObject({ status: 201, body: { id: jobId, status: 'ingested', movedBack: true, yourScores: { pay: 10, skills: 7 } } });
+    expect(await call('POST', `/jobs/${jobId}/move-back/undo`)).toMatchObject({ status: 201, body: { id: jobId, status: 'done', outcome: 'Abandoned' } });
+    expect(await call('POST', `/jobs/${jobId}/move-back/undo`)).toMatchObject({ status: 400, body: { message: 'Nothing to undo.' } });
+    expect((await call('POST', '/jobs/999/move-back', { eventId })).status).toBe(404);
+  });
+
+  it.each([
+    ['no items', {}],
+    ['empty items', { items: [] }],
+    ['an extra key', { items: [{ jobId: 1, eventId: 1 }], x: 1 }],
+    ['an extra item key', { items: [{ jobId: 1, eventId: 1, x: 1 }] }],
+    ['eventId 0', { items: [{ jobId: 1, eventId: 0 }] }],
+    ['jobId 0', { items: [{ jobId: 0, eventId: 1 }] }],
+    ['a fractional eventId', { items: [{ jobId: 1, eventId: 1.5 }] }],
+    ['a string eventId', { items: [{ jobId: 1, eventId: '1' }] }],
+    ['1001 items', { items: Array.from({ length: 1001 }, () => ({ jobId: 1, eventId: 1 })) }],
+  ])('OK and OK Undo: %s is a validation 400 and writes nothing', async (_n, body) => {
+    dismissed('https://a.com/j/1'); // job 1, so a body that got past validation would be a 409 (OK) or "Too late" (Undo)
+    expect((await call('POST', '/jobs/rejected/ok', body)).status).toBe(400);
+    const undo = await call('POST', '/jobs/rejected/ok/undo', body);
+    expect([undo.status, undo.body.message === 'Too late to undo that.']).toEqual([400, false]);
+    expect(signals()).toEqual([]);
+  });
+
+  it('1000 items pass validation (the repeated item is then a 409, not a 400)', async () => {
+    const item = dismissed('https://a.com/j/1');
+    expect((await call('POST', '/jobs/rejected/ok', { items: Array.from({ length: 1000 }, () => item) })).status).toBe(409);
+    expect(signals()).toEqual([]);
+  });
+
+  it.each([
+    ['no eventId', {}],
+    ['eventId 0', { eventId: 0 }],
+    ['an extra key', { eventId: 1, x: 1 }],
+    ['bad scores', { eventId: 1, scores: { pay: 11 } }],
+    ['empty scores', { eventId: 1, scores: {} }],
+  ])('move back: %s is 400 and moves nothing', async (_n, body) => {
+    const { jobId } = dismissed('https://a.com/j/1'); // event 1 is its creation: past validation, a 409
+    expect((await call('POST', `/jobs/${jobId}/move-back`, body)).status).toBe(400);
+    expect(f.handle.db.select().from(jobs).where(eq(jobs.id, jobId)).get()!.status).toBe('done');
+    expect(signals()).toEqual([]);
+  });
+
+  it('every new write without the x-job-hunt header is 403 and changes nothing', async () => {
+    const item = dismissed('https://a.com/j/1');
+    expect((await call('POST', '/jobs/rejected/ok', { items: [item] }, false)).status).toBe(403);
+    expect((await call('POST', `/jobs/${item.jobId}/move-back`, { eventId: item.eventId }, false)).status).toBe(403);
+    expect(signals()).toEqual([]);
+    await call('POST', '/jobs/rejected/ok', { items: [item] });
+    expect((await call('POST', '/jobs/rejected/ok/undo', { items: [item] }, false)).status).toBe(403);
+    expect(signals()).toEqual(['ok']);
+    await call('POST', '/jobs/rejected/ok/undo', { items: [item] });
+    await call('POST', `/jobs/${item.jobId}/move-back`, { eventId: item.eventId });
+    expect((await call('POST', `/jobs/${item.jobId}/move-back/undo`, undefined, false)).status).toBe(403);
+    expect(f.handle.db.select().from(jobs).where(eq(jobs.id, item.jobId)).get()!.status).toBe('ingested');
   });
 });

@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, type OnModuleInit } from '@nestjs/common';
 import {
-  addDays, roleKey, autoDismissAfterRefreshNote, bareName, leadingUrl, autoDismissNote, companyKey, isOldResearch, DAY, localDay, rejectName, researchExpiresAt, belowLine, copy, shortSalary, errorMessage, isSystemStatus, urlKey, effectiveScore, hasRatings,
-  type Client, type CompanyView, type CreateJobsResult, type CreateManualResult, type ManualJobInput, type ErrorKind, type JobDetail, type JobRef, type JobSummary, type JobsData, type Outcome, type ParseOutput,
+  addDays, roleKey, autoDismissAfterRefreshNote, bareName, leadingUrl, autoDismissNote, companyKey, isOldResearch, localDay, rejectName, researchExpiresAt, belowLine, copy, shortSalary, errorMessage, clearsLine, isSystemStatus, urlKey, effectiveScore, hasRatings,
+  type Client, type CompanyView, type RejectedEntry, type SignalKind, type CreateJobsResult, type CreateManualResult, type ManualJobInput, type ErrorKind, type JobDetail, type JobRef, type JobSummary, type JobsData, type Outcome, type ParseOutput,
   type PipelineKind, type ResearchOutput, type RunKind, type RunRow as RunDto, type ScoreOutput, type ScreenOutput, type Status, type ScoreKey, type YourScores, type YourScoresPatch,
 } from '@jh/shared';
 import type { z } from 'zod';
@@ -20,6 +20,7 @@ import { ENQUEUER, type Enqueuer } from './enqueuer';
 export const CLOCK = Symbol('CLOCK');
 export type RunRow = typeof runs.$inferSelect;
 type JobRow = typeof jobs.$inferSelect;
+type StatusEventRow = typeof statusEvents.$inferSelect;
 
 /** How long after "I applied" its Undo is still taken. */
 const UNDO_WINDOW = 60_000;
@@ -145,8 +146,6 @@ const researchLabel = (j: JobRow, parse: ParseOutput | null, rs: RunRow[]): { la
   if (!c && poster) return { label: copy.researching.finding(poster), phase: 'finding' };
   return { label: c ? copy.researching.client(c.name) : copy.researching.company, phase: 'researching' };
 };
-/** How long the Inbox lists a job the score after a research refresh dismissed. */
-const REFRESH_DISMISS_DAYS = 14;
 /** A live research run asked for since the newest finished read ("Research now", or a re-run while the read or check ran). */
 export const researchSinceRead = (rs: RunRow[]): boolean => {
   const read = newestDone(rs, 'read');
@@ -195,6 +194,10 @@ export const dismissedOf = (j: Pick<JobRow, 'notDuplicates' | 'notDuplicateOf'>)
   [...(j.notDuplicates ?? []), ...(j.notDuplicateOf === null ? [] : [j.notDuplicateOf])];
 /** The score a job shows: its newest done score run with real output; an output-less (empty-profile) run never hides it. */
 const newestRealScore = (rs: RunRow[]): RunRow | undefined => rs.filter((r) => r.kind === 'score' && r.state === 'done' && out(r) !== null).at(-1);
+/** JobSummary.movedBack (R9): an Inbox job whose newest status event is a move back out of Done. Only a move back writes done -> ingested
+ * (a user move to a system status is refused; I applied's Undo deletes its event, leaving the move back newest again). */
+const isMovedBack = (j: Pick<JobRow, 'status'>, newest: StatusEventRow | null): boolean =>
+  j.status === 'ingested' && newest?.fromStatus === 'done' && newest.toStatus === 'ingested';
 
 @Injectable()
 export class JobsService implements OnModuleInit {
@@ -228,7 +231,7 @@ export class JobsService implements OnModuleInit {
     const j = this.job(jobId);
     const after = eff.score;
     // progress: undefined: a later read or research supersedes a running score (SUPERSEDES), so a score that completes is the newest step.
-    const job = { status: j.status as Status, archived: j.archivedAt !== null, progress: undefined, score: after };
+    const job = { status: j.status as Status, archived: j.archivedAt !== null, progress: undefined, score: after, movedBack: isMovedBack(j, this.newestEvent(jobId)) };
     if (after === null || !belowLine(job, { enabled: p.autoDismissOn, below: p.autoDismissBelow })) return;
     // The first score after a refresh (the research since the read is one) says so, and the Inbox lists it (I17). The hook runs after
     // this score run is done, so it is the only done score after the refresh; a later rescore (a profile edit) gets the plain note.
@@ -248,7 +251,7 @@ export class JobsService implements OnModuleInit {
 
   private dismiss(jobId: number, score: number, below: number, refresh = false): void {
     const note = (refresh ? autoDismissAfterRefreshNote : autoDismissNote)(score, below);
-    this.setStatus(jobId, 'done', 'system', { outcome: 'Abandoned', note, ...(refresh && { refresh: { score, below } }) });
+    this.setStatus(jobId, 'done', 'system', { outcome: 'Abandoned', note, dismiss: { score, below, refresh } });
   }
 
   /** Dismisses every job `belowLine` picks from its list summary, all or nothing. `below` is the line the user saw. */
@@ -258,8 +261,9 @@ export class JobsService implements OnModuleInit {
     if (p.autoDismissBelow !== below) throw new ConflictException('the line changed');
     const noProfile = profileIsEmpty(p);
     return this.db.transaction(() => {
+      const newest = this.newestEvents();
       const hits = this.db.select().from(jobs).orderBy(asc(jobs.id)).all()
-        .map((j) => this.view(j, p.version, noProfile, p.homeCity).summary)
+        .map((j) => this.view(j, p.version, noProfile, p.homeCity, newest.get(j.id) ?? null).summary)
         .filter((j) => belowLine(j, { enabled: p.autoDismissOn, below }));
       for (const j of hits) this.dismiss(j.id, j.score!, below); // belowLine passed only scored jobs
       return { moved: hits.length };
@@ -301,6 +305,95 @@ export class JobsService implements OnModuleInit {
       else mine[k] = r.value;
     }
     return mine;
+  }
+
+  /** One signal row: what the user did to the job (`kind`) on status event `statusEventId`, with the scores and runs in force. */
+  private signal(jobId: number, kind: SignalKind, statusEventId: number): void {
+    const { pipeline, scoreRun, ai, eff } = this.scoreState(jobId);
+    this.db.insert(ratingEvents).values({
+      jobId, kind, by: 'user', criterion: null, value: null, aiScore: ai?.score ?? null, score: eff.score,
+      scoreRunId: scoreRun?.id ?? null, readRunId: newestDone(pipeline, 'read')?.id ?? null, statusEventId, at: new Date(this.now()),
+    }).run();
+  }
+
+  /** I3: the job is listed in Rejected automatically with this event (`rejectedEntries`' rule), else 409. */
+  private requireListed(jobId: number, eventId: number): void {
+    const j = this.db.select().from(jobs).where(eq(jobs.id, jobId)).get();
+    const e = this.newestEvent(jobId);
+    const listed = j && e ? this.rejectedEntries([j], new Map([[jobId, e]])) : [];
+    if (listed[0]?.eventId !== eventId) throw new ConflictException('That job is no longer in Rejected automatically.');
+  }
+
+  /** OK (all): one `ok` signal per listed item on its dismissal event, all or nothing (I3). */
+  okRejected(items: { jobId: number; eventId: number }[]): { cleared: number } {
+    // ponytail: rejectedEntries reads every ok row per item; fine at 1000 items for one user. Upgrade path: one read for the batch.
+    return this.db.transaction(() => {
+      for (const { jobId, eventId } of items) {
+        this.requireListed(jobId, eventId); // sees an ok this batch wrote, so a repeated item is refused too
+        this.signal(jobId, 'ok', eventId);
+      }
+      return { cleared: items.length };
+    });
+  }
+
+  /** A true undo of OK: deletes each item's `ok` row, only while every one is within UNDO_WINDOW; all or nothing (I6). */
+  undoOk(items: { jobId: number; eventId: number }[]): { restored: number } {
+    return this.db.transaction(() => {
+      for (const { jobId, eventId } of items) {
+        const ok = this.db.select().from(ratingEvents)
+          .where(and(eq(ratingEvents.jobId, jobId), eq(ratingEvents.kind, 'ok'), eq(ratingEvents.statusEventId, eventId))).get();
+        if (!ok || this.now() - ok.at.getTime() > UNDO_WINDOW) throw new BadRequestException('Too late to undo that.');
+        this.db.delete(ratingEvents).where(eq(ratingEvents.id, ok.id)).run();
+      }
+      return { restored: items.length };
+    });
+  }
+
+  /** Not right: a listed job back to the Inbox, saving `scores` first; with scores it moves only if they clear the current line (I4),
+   * else 409 and nothing is saved. The one writer of a done -> ingested event (isMovedBack relies on it). No outcome (R7). */
+  moveBack(jobId: number, eventId: number, scores?: YourScoresPatch): void {
+    this.job(jobId);
+    this.db.transaction(() => {
+      this.requireListed(jobId, eventId);
+      if (scores) {
+        const { score } = this.setScores(jobId, scores);
+        const below = this.profileRow().autoDismissBelow;
+        if (!clearsLine(score, below)) throw new ConflictException(`Your scores keep it below your line of ${below}.`);
+      }
+      const at = new Date(this.now());
+      this.db.update(jobs).set({ status: 'ingested', outcome: null, statusChangedAt: at }).where(eq(jobs.id, jobId)).run();
+      const ev = this.db.insert(statusEvents).values({ jobId, fromStatus: 'done', toStatus: 'ingested', at, followUpSet: false })
+        .returning({ id: statusEvents.id }).get();
+      this.signal(jobId, 'moved_back', ev.id);
+    });
+  }
+
+  /** A true undo of a move back, as I applied's: drops its event and signal and puts back Done as the dismissal left it, with no
+   * follow-up (a Done job has none). Ratings the save wrote stay (R8). */
+  undoMoveBack(jobId: number): void {
+    this.db.transaction(() => {
+      const j = this.job(jobId);
+      const [last, prior] = this.db.select().from(statusEvents).where(eq(statusEvents.jobId, jobId)).orderBy(desc(statusEvents.id)).limit(2).all();
+      const signal = last && this.db.select().from(ratingEvents)
+        .where(and(eq(ratingEvents.kind, 'moved_back'), eq(ratingEvents.statusEventId, last.id))).get();
+      if (!isMovedBack(j, last ?? null) || !signal || !prior || prior.dismissScore === null || j.archivedAt) throw new BadRequestException('Nothing to undo.');
+      if (this.now() - last.at.getTime() > UNDO_WINDOW) throw new BadRequestException('Too late to undo that.');
+      this.db.delete(ratingEvents).where(eq(ratingEvents.statusEventId, last.id)).run(); // foreign keys need it gone first
+      this.db.delete(statusEvents).where(eq(statusEvents.id, last.id)).run();
+      this.db.update(jobs).set({ status: 'done', outcome: prior.outcome, statusChangedAt: prior.at, followUpOn: null, followUpReason: null })
+        .where(eq(jobs.id, jobId)).run();
+    });
+  }
+
+  /** Every job's newest status event (by id), in one read; a job with none is absent. */
+  private newestEvents(): Map<number, StatusEventRow> {
+    // ponytail: reads every status event to find each job's newest; fine for one user. Upgrade path: max(id) grouped by job.
+    return new Map(this.db.select().from(statusEvents).orderBy(asc(statusEvents.id)).all().map((e) => [e.jobId, e])); // later rows win
+  }
+
+  /** A job's newest status event (by id); null with none. */
+  private newestEvent(jobId: number): StatusEventRow | null {
+    return this.db.select().from(statusEvents).where(eq(statusEvents.jobId, jobId)).orderBy(desc(statusEvents.id)).limit(1).get() ?? null;
   }
 
   /** A job already viewed keeps its first time. */
@@ -410,7 +503,7 @@ export class JobsService implements OnModuleInit {
   }
 
   /** `today` is the user's calendar day (the browser's), for the follow-up a move to Applied sets; else the server's local day. */
-  setStatus(jobId: number, to: Status, by: 'user' | 'system', opts: { outcome?: Outcome; note?: string; today?: string; refresh?: { score: number; below: number } } = {}): void {
+  setStatus(jobId: number, to: Status, by: 'user' | 'system', opts: { outcome?: Outcome; note?: string; today?: string; dismiss?: { score: number; below: number; refresh: boolean } } = {}): void {
     // The one user move to a system status: undoing "I applied" (ingested -> applied), checked against the newest event below.
     const undoApplied = by === 'user' && to === 'ingested';
     if (by === 'user' && isSystemStatus(to) && !undoApplied) {
@@ -430,6 +523,7 @@ export class JobsService implements OnModuleInit {
         if (j.archivedAt) throw new BadRequestException('An archived job cannot be moved back to the Inbox');
         // The toast lasts about 6 s; this bounds an Undo from a stale second tab.
         if (this.now() - last.at.getTime() > UNDO_WINDOW) throw new BadRequestException('Too late to undo that move');
+        tx.delete(ratingEvents).where(eq(ratingEvents.statusEventId, last.id)).run(); // its applied signal; foreign keys need it gone first
         tx.delete(statusEvents).where(eq(statusEvents.id, last.id)).run();
         // The job had no follow-up before the move set one, so none is put back; one the user changed since (patch) stays.
         const followUp = last.followUpSet ? { followUpOn: null, followUpReason: null } : {};
@@ -447,9 +541,15 @@ export class JobsService implements OnModuleInit {
       const followUp = followUpSet ? { followUpOn: addDays(opts.today ?? localDay(at), 7), followUpReason: copy.followUpDefault }
         : to === 'done' ? { followUpOn: null, followUpReason: null } : {};
       tx.update(jobs).set({ status: to, outcome: opts.outcome ?? null, statusChangedAt: at, ...followUp }).where(eq(jobs.id, jobId)).run();
-      tx.insert(statusEvents)
-        .values({ jobId, fromStatus: j.status, toStatus: to, outcome: opts.outcome ?? null, note: opts.note ?? null, at, followUpSet, refreshScore: opts.refresh?.score ?? null, refreshBelow: opts.refresh?.below ?? null })
-        .run();
+      const ev = tx.insert(statusEvents)
+        .values({
+          jobId, fromStatus: j.status, toStatus: to, outcome: opts.outcome ?? null, note: opts.note ?? null, at, followUpSet,
+          refreshScore: opts.dismiss?.refresh ? opts.dismiss.score : null, refreshBelow: opts.dismiss?.refresh ? opts.dismiss.below : null, dismissScore: opts.dismiss?.score ?? null, dismissBelow: opts.dismiss?.below ?? null,
+        })
+        .returning({ id: statusEvents.id }).get();
+      // What the user decided on an Inbox job teaches the scorer (I5); every other move writes no signal.
+      if (by === 'user' && j.status === 'ingested' && to === 'applied') this.signal(jobId, 'applied', ev.id);
+      if (by === 'user' && j.status === 'ingested' && to === 'done' && opts.outcome === 'Abandoned') this.signal(jobId, 'pass', ev.id);
       if (to === 'done') this.carryOnCopies(jobId);
     });
   }
@@ -617,21 +717,21 @@ export class JobsService implements OnModuleInit {
     const noProfile = profileIsEmpty(p);
     const all = this.db.select().from(jobs).orderBy(desc(jobs.id)).all();
     const { aiPaused } = this.enqueuer.state();
-    const summaries = all.map((j) => this.view(j, p.version, noProfile, p.homeCity).summary);
-    const byId = new Map(summaries.map((s) => [s.id, s]));
-    const since = new Date(this.now() - REFRESH_DISMISS_DAYS * DAY);
-    // Listed only while the event is the job's newest: moving it out of Done, or a second dismissal, retires the older note.
-    // ponytail: reads every status event to find each job's newest; fine for one user. Upgrade path: max(id) grouped by job.
-    const events = this.db.select().from(statusEvents).orderBy(asc(statusEvents.id)).all();
-    const newest = new Map(events.map((e) => [e.jobId, e.id]));
-    const refreshDismissed = events.filter((e) => e.at >= since && newest.get(e.jobId) === e.id)
-      .flatMap((e) => {
-        const s = byId.get(e.jobId);
-        return e.refreshScore !== null && e.refreshBelow !== null && s
-          ? [{ eventId: e.id, jobId: e.jobId, company: s.company, companySource: s.companySource, via: s.via, url: s.url, score: e.refreshScore, below: e.refreshBelow }]
-          : [];
-      });
-    return { jobs: summaries, ...(aiPaused && { aiPaused }), noProfile, refreshDismissed };
+    const newest = this.newestEvents();
+    const summaries = all.map((j) => this.view(j, p.version, noProfile, p.homeCity, newest.get(j.id) ?? null).summary);
+    return { jobs: summaries, ...(aiPaused && { aiPaused }), noProfile, rejected: this.rejectedEntries(all, newest), line: p.autoDismissBelow };
+  }
+
+  /** I1: a job is listed iff it is Done, not archived, its newest status event is a below-the-line dismissal, its outcome is still that
+   * event's, and no OK confirmed that event. Best score first, ties newest dismissal first (R3). Every other case (moved since, a user's
+   * Pass, re-dismissed: its new event; an outcome the user set since, which writes no event: they decided it) is not listed. */
+  private rejectedEntries(rows: JobRow[], newest: Map<number, StatusEventRow>): RejectedEntry[] {
+    const okd = new Set(this.db.select({ id: ratingEvents.statusEventId }).from(ratingEvents).where(eq(ratingEvents.kind, 'ok')).all().map((r) => r.id));
+    return rows.flatMap((j) => {
+      const e = newest.get(j.id);
+      if (j.status !== 'done' || j.archivedAt !== null || e?.toStatus !== 'done' || j.outcome !== e.outcome || e.dismissScore === null || e.dismissBelow === null || okd.has(e.id)) return [];
+      return [{ jobId: j.id, eventId: e.id, score: e.dismissScore, below: e.dismissBelow, refresh: e.refreshScore !== null, at: e.at.toISOString() }];
+    }).sort((a, b) => b.score - a.score || b.eventId - a.eventId);
   }
 
   detail(id: number): JobDetail {
@@ -698,7 +798,8 @@ export class JobsService implements OnModuleInit {
     return { keptUntil: new Date(t).toISOString(), stale: this.now() >= t };
   }
 
-  private view(j: JobRow, profileVersion: number, noProfile: boolean, homeCity: string | null) {
+  /** `newest`: the job's newest status event (list() passes it from one read of every event). */
+  private view(j: JobRow, profileVersion: number, noProfile: boolean, homeCity: string | null, newest = this.newestEvent(j.id)) {
     const runList = this.db.select().from(runs).where(eq(runs.jobId, j.id)).orderBy(asc(runs.id)).all();
     const pipeline = runList.filter((r) => isPipelineKind(r.kind));
     const parse = barePosters(out<ParseOutput>(newestDone(pipeline, 'read')));
@@ -729,6 +830,7 @@ export class JobsService implements OnModuleInit {
       unscored: !noProfile && !scoreRun && !!newestDone(pipeline, 'score'),
       dealbreakerHit: (score?.dealbreakersHit.length ?? 0) > 0,
       isNew: j.viewedAt === null,
+      movedBack: isMovedBack(j, newest),
       byHand: j.byHand,
       statusChangedAt: j.statusChangedAt.toISOString(),
       roundCount: roundRows.length, why: score?.rationale ?? null, archived: j.archivedAt !== null, researchSkipped: skip,

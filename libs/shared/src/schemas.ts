@@ -205,6 +205,8 @@ export interface JobSummary {
   dealbreakerHit: boolean;
   /** Never had its detail opened (viewed_at null); a job is never made new again. */
   isNew: boolean;
+  /** The user moved this job back out of Rejected automatically; auto-dismiss never takes it again. */
+  movedBack: boolean;
   /** Entered by the user, not read from a link. */
   byHand: boolean;
   statusChangedAt: string;
@@ -283,13 +285,27 @@ export interface CreateJobsResult {
   repeatedInBatch: string[];
 }
 
+export interface RejectedEntry {
+  jobId: number;
+  eventId: number;
+  score: number;
+  below: number;
+  refresh: boolean;
+  at: string;
+}
+
+/** What a user's action on a rejected job teaches the scorer. */
+export type SignalKind = 'ok' | 'moved_back' | 'applied' | 'pass';
+
 export interface JobsData {
   jobs: JobSummary[];
   aiPaused?: { kind: ErrorKind; message: string };
   /** No resume, LinkedIn text or preferences yet, so jobs are not scored. */
   noProfile: boolean;
-  /** Jobs whose score fell below the line after a research refresh, for the Inbox note. */
-  refreshDismissed: ({ eventId: number; jobId: number; score: number; below: number } & Pick<JobSummary, 'company' | 'companySource' | 'via' | 'url'>)[];
+  /** Jobs moved to Done below the line and not yet confirmed, best score first. */
+  rejected: RejectedEntry[];
+  /** The user's auto-dismiss line. */
+  line: number;
 }
 
 export interface RunRow {

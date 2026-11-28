@@ -9,9 +9,10 @@ import App from './app';
 const job = (id: number, o: Partial<JobSummary> = {}): JobSummary => ({
   id, url: `https://x.test/${id}`, status: 'ingested', outcome: null, company: `Co${id}`, companySource: 'post', via: [], title: 'Engineer',
   workMode: 'Remote', location: null, salary: null, salaryShort: null, techs: ['Go'], score: 7, stale: false, unscored: false, dealbreakerHit: false,
-  statusChangedAt: '2026-11-01', roundCount: 0, why: null, archived: false, isNew: false, byHand: false, ratedByYou: 0, scoreYours: false, researchSkipped: null, duplicateOf: null, followUpOn: null, followUpReason: null, ...o,
+  statusChangedAt: '2026-11-01', roundCount: 0, why: null, archived: false, isNew: false, movedBack: false, byHand: false, ratedByYou: 0, scoreYours: false, researchSkipped: null, duplicateOf: null, followUpOn: null, followUpReason: null, ...o,
 });
-const serve = (body: object) => server.use(http.get('*/api/jobs', () => HttpResponse.json(body)));
+const serve = (body: object) => server.use(http.get('*/api/jobs', () => HttpResponse.json({ noProfile: false, rejected: [], line: 5, ...body })));
+const entry = (jobId: number, refresh = false) => ({ jobId, eventId: 100 + jobId, score: 3, below: 5, refresh, at: '2026-11-20T10:00:00.000Z' });
 const profileButton = () => screen.getByRole('button', { name: 'Profile & settings' });
 let qc: ReturnType<typeof testQueryClient>;
 const renderApp = () => {
@@ -71,7 +72,7 @@ describe('App shell', () => {
 
   it('fetch error shows the server screen; Try again refetches', async () => {
     let n = 0;
-    server.use(http.get('*/api/jobs', () => (n++ === 0 ? new HttpResponse(null, { status: 500 }) : HttpResponse.json({ jobs: [job(1)] }))));
+    server.use(http.get('*/api/jobs', () => (n++ === 0 ? new HttpResponse(null, { status: 500 }) : HttpResponse.json({ jobs: [job(1)], noProfile: false, rejected: [], line: 5 }))));
     renderApp();
     expect(await screen.findByText("Can't reach the job hunt server")).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
@@ -240,7 +241,7 @@ describe('App shell', () => {
 
   it('a failed background refetch keeps the jobs on screen', async () => {
     let n = 0;
-    server.use(http.get('*/api/jobs', () => (n++ === 0 ? HttpResponse.json({ jobs: [job(1)] }) : new HttpResponse(null, { status: 500 }))));
+    server.use(http.get('*/api/jobs', () => (n++ === 0 ? HttpResponse.json({ jobs: [job(1)], noProfile: false, rejected: [], line: 5 }) : new HttpResponse(null, { status: 500 }))));
     const qc = testQueryClient();
     render(<QueryClientProvider client={qc}><App /></QueryClientProvider>);
     await screen.findByText('Co1');
@@ -275,7 +276,7 @@ describe('App shell', () => {
     const jobs = [job(1, { company: 'Acme' }), job(2)];
     const patches: unknown[] = [];
     server.use(
-      http.get('*/api/jobs', () => HttpResponse.json({ jobs })),
+      http.get('*/api/jobs', () => HttpResponse.json({ jobs, noProfile: false, rejected: [], line: 5 })),
       http.patch('*/api/jobs/1/status', async ({ request }) => {
         const b = (await request.json()) as { status: JobSummary['status'] };
         patches.push(b);
@@ -318,35 +319,48 @@ describe('App shell', () => {
     expect(screen.queryByText('Inbox clear')).toBeNull();
   });
 
-  // As on the Board, a filter applies to everything listed: the refresh notes follow it, and "Inbox clear" never shows under it.
-  it('a filter with no inbox match shows the banner alone, even with no inbox jobs at all: no refresh notes, no "Inbox clear"', async () => {
-    const note = { eventId: 9, jobId: 2, company: 'Zed', companySource: 'client', via: [], url: 'https://x.test/2', score: 3, below: 5 };
-    serve({ jobs: [job(1, { status: 'applied', company: 'Acme' }), job(2, { status: 'done', company: 'Zed' })], refreshDismissed: [note] });
+  it('I10: jobs rejected automatically are Done, never counted in the Inbox tab', async () => {
+    serve({ jobs: [job(1), job(2, { status: 'done' }), job(3, { status: 'done' })], rejected: [entry(2), entry(3)] });
     renderApp();
-    expect(await screen.findByText(/Zed moved to Done/)).toBeTruthy();
-    expect(screen.getByText('Inbox clear')).toBeTruthy(); // unfiltered, the empty Inbox is clear
+    expect(await screen.findByRole('tab', { name: 'Inbox (1)' })).toBeTruthy();
+    expect(screen.getByText('2 moved to Done below your line of 5')).toBeTruthy();
+  });
+
+  it('no research-refresh note anywhere, even for a job dismissed after a refresh', async () => {
+    serve({ jobs: [job(1), job(2, { status: 'done', company: 'Zed' })], rejected: [entry(2, true)] });
+    renderApp();
+    await screen.findByText('1 moved to Done below your line of 5');
+    expect(document.body.textContent).not.toMatch(/research refresh lowered/);
+  });
+
+  // As on the Board, a filter applies to everything listed, and "Inbox clear" or the 0-rejected copy never shows under it.
+  it('a filter with no match in any section shows the banner alone, even with no inbox jobs at all', async () => {
+    serve({ jobs: [job(1, { status: 'applied', company: 'Acme' }), job(2, { status: 'done', company: 'Zed' })], line: 6 });
+    renderApp();
+    expect(await screen.findByText('Inbox clear')).toBeTruthy(); // unfiltered, the empty Inbox is clear
+    expect(screen.getByText(copy.rejected.empty(6))).toBeTruthy();
     const box = screen.getByLabelText('Filter');
-    for (const q of ['zzzz', 'acme']) {
+    for (const q of ['zzzz', 'acme', 'zed']) {
       fireEvent.change(box, { target: { value: q } });
       expect(screen.getByText(`No jobs match "${q}".`, { exact: false })).toBeTruthy();
-      expect(screen.queryByText(/moved to Done/)).toBeNull();
+      expect(screen.queryByRole('navigation', { name: 'Inbox sections' })).toBeNull();
       expect(screen.queryByText('Inbox clear')).toBeNull();
+      expect(screen.queryByText(copy.rejected.empty(6))).toBeNull();
     }
   });
 
-  it('a filter matching no inbox job still shows the refresh notes and Up next items it matches, without the banner or "Inbox clear"', async () => {
+  it('a filter matching no inbox job still shows the rejected jobs and Up next items it matches, without the banner or "Inbox clear"', async () => {
     const today = localDay();
-    const note = { eventId: 9, jobId: 2, company: 'Stripe', companySource: 'client', via: [], url: 'https://x.test/2', score: 3, below: 5 };
-    serve({ jobs: [job(1), job(2, { status: 'done', company: 'Stripe', techs: ['Payments'] }), job(3, { status: 'applied', company: 'Trase', title: 'Forward Engineer', followUpOn: today })], refreshDismissed: [note] });
+    serve({ jobs: [job(1), job(2, { status: 'done', company: 'Stripe', techs: ['Payments'] }), job(3, { status: 'applied', company: 'Trase', title: 'Forward Engineer', followUpOn: today })], rejected: [entry(2)] });
     renderApp();
-    await screen.findByText(/Stripe moved to Done/);
+    await screen.findByText('1 moved to Done below your line of 5');
     const box = screen.getByLabelText('Filter');
     fireEvent.change(box, { target: { value: 'payments' } });
-    expect(screen.getByText(/Stripe moved to Done/)).toBeTruthy();
-    expect(screen.queryByText(/Up next/)).toBeNull();
+    expect(screen.getByText('1 moved to Done below your line of 5')).toBeTruthy();
+    expect(screen.queryByRole('region', { name: /Up next/ })).toBeNull();
     fireEvent.change(box, { target: { value: 'forward' } });
     expect(screen.getByRole('region', { name: 'Up next (1)' })).toBeTruthy();
-    expect(screen.queryByText(/moved to Done/)).toBeNull();
+    expect(screen.queryByRole('heading', { name: copy.rejected.title })).toBeNull();
     for (const q of ['payments', 'forward']) {
       fireEvent.change(box, { target: { value: q } });
       expect(screen.queryByText(/No jobs match/)).toBeNull();
@@ -354,14 +368,14 @@ describe('App shell', () => {
     }
   });
 
-  it('a filter matching inbox jobs lists only the refresh notes whose job it matches', async () => {
-    const note = (eventId: number, jobId: number, company: string) => ({ eventId, jobId, company, companySource: 'client', via: [], url: `https://x.test/${jobId}`, score: 3, below: 5 });
-    serve({ jobs: [job(1, { company: 'Acme' }), job(2, { status: 'done', company: 'Zed' }), job(3, { status: 'done', company: 'Acme two' })], refreshDismissed: [note(8, 2, 'Zed'), note(9, 3, 'Acme two')] });
+  it('a filter counts only the rejected jobs it matches; an archived or unlisted job never counts', async () => {
+    serve({ jobs: [job(1, { company: 'Acme' }), job(2, { status: 'done', company: 'Zed' }), job(3, { status: 'done', company: 'Acme two' }), job(4, { status: 'done', company: 'Acme old', archived: true })], rejected: [entry(2), entry(3), entry(4), entry(99)] });
     renderApp();
-    expect(await screen.findByText(/Zed moved to Done/)).toBeTruthy();
+    expect(await screen.findByText('2 moved to Done below your line of 5')).toBeTruthy();
     fireEvent.change(screen.getByLabelText('Filter'), { target: { value: 'acme' } });
-    expect(screen.queryByText(/Zed moved to Done/)).toBeNull();
-    expect(screen.getByText(/Acme two moved to Done/)).toBeTruthy();
+    expect(screen.getByText('1 moved to Done below your line of 5')).toBeTruthy();
+    const rail = within(screen.getByRole('navigation', { name: 'Inbox sections' }));
+    expect(rail.getByText(copy.rejected.title).nextSibling?.textContent).toBe('1');
   });
 
   it('Add jobs opens the dialog from the empty screen (Board tab); adding switches to Inbox', async () => {
@@ -408,7 +422,7 @@ describe('App shell', () => {
       viewed = 0;
       gets = 0;
       server.use(
-        http.get('*/api/jobs', () => HttpResponse.json({ jobs: ++gets >= listsFrom ? jobs : jobs.filter((j) => j.id !== 99) })),
+        http.get('*/api/jobs', () => HttpResponse.json({ jobs: ++gets >= listsFrom ? jobs : jobs.filter((j) => j.id !== 99), noProfile: false, rejected: [], line: 5 })),
         http.post('*/api/jobs/manual', () => { jobs = [...jobs, job(99, { company: 'Acme', title: 'Hand Engineer', byHand: true, isNew: true, score: null, url: '' })]; return HttpResponse.json({ created: { id: 99 } }, { status: 201 }); }),
         http.post('*/api/jobs/viewed', () => { viewed++; return HttpResponse.json({}); }),
       );
