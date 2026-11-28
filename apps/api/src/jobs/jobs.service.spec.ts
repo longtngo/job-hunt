@@ -7,6 +7,7 @@ import { autoDismissAfterRefreshNote, autoDismissNote, companyKey, copy, DAY, RE
 import { jobs, learnedPrefs, profile, ratingEvents, rounds, runs, statusEvents } from '../db/schema';
 import { cardCompany, dismissedOf } from './jobs.service';
 import { makeFixture, scoreOut, seedRun, type Fixture } from './test-helpers';
+import { forgetScoreInputs, noteScoreInputs, scorePrefs } from '../learning/state';
 
 let f: Fixture;
 beforeEach(async () => {
@@ -1935,10 +1936,56 @@ describe('run rules for a job with no link (I6, I8, I14)', () => {
       f.handle.db.update(jobs).set({ duplicateOf: a }).where(eq(jobs.id, b)).run();
       expect(ask(b)).toEqual(['score']);
     });
-    it('a live screen -> score', () => {
+    // A run that ends in a score is already coming: a second request (Score it, then Re-score) queues nothing.
+    it.each([
+      ['read', 'queued'], ['read', 'running'], ['screen', 'queued'], ['screen', 'running'],
+      ['research', 'queued'], ['research', 'running'], ['score', 'queued'], ['score', 'running'],
+    ] as const)('a live %s (%s) -> nothing', (kind, state) => {
       const id = hand();
-      seedRun(f, { jobId: id, kind: 'screen', state: 'queued' });
+      seedRun(f, { jobId: id, kind, state });
+      expect(ask(id)).toEqual([]);
+    });
+    it.each(['done', 'failed', 'superseded'] as const)('a %s score, nothing live -> score', (state) => {
+      const id = hand();
+      seedRun(f, { jobId: id, kind: 'research', state: 'done', output: { client: null, facts: [] } });
+      seedRun(f, { jobId: id, kind: 'score', state, ...(state === 'done' && { output: scoreOut(5) }) });
       expect(ask(id)).toEqual(['score']);
+    });
+    // A score or screen (both snapshot the profile when claimed) running under an older profile works from stale inputs: a request
+    // supersedes it, as before. A screen asks again for the chain from its screen.
+    it.each([
+      ['running', 'score', 'an older profile', -1, ['score']],
+      ['running', 'score', 'the current profile', 0, []],
+      // Back in the queue (a restart), it is claimed again under the profile then: nothing to replace.
+      ['queued', 'score', 'an older profile', -1, []],
+      ['running', 'screen', 'an older profile', -1, ['screen']],
+      ['running', 'screen', 'the current profile', 0, []],
+      ['queued', 'screen', 'an older profile', -1, []],
+    ] as const)('a %s %s claimed under %s', (state, kind, _n, off, want) => {
+      const id = hand();
+      const v = f.handle.db.select().from(profile).get()!.version;
+      if (kind === 'score') seedRun(f, { jobId: id, kind: 'research', state: 'done', output: { client: null, facts: [] } });
+      seedRun(f, { jobId: id, kind, state, profileVersion: v + off });
+      expect(ask(id)).toEqual(want);
+    });
+    // Only a stale screen restarts the chain: a hand job with no research yet and only a stale score running gets a score.
+    it('a hand job, no research since the read, a running score claimed under an older profile', () => {
+      const id = hand();
+      seedRun(f, { jobId: id, kind: 'score', state: 'running', profileVersion: f.handle.db.select().from(profile).get()!.version - 1 });
+      expect(ask(id)).toEqual(['score']);
+    });
+    it('a live round does not count: it never ends in a score', () => {
+      const id = hand();
+      seedRun(f, { jobId: id, kind: 'research', state: 'done', output: { client: null, facts: [] } });
+      seedRun(f, { jobId: id, kind: 'round', state: 'running' });
+      expect(ask(id)).toEqual(['score']);
+    });
+    it("another job's live score does not count", () => {
+      const a = hand();
+      const b = hand('Other');
+      seedRun(f, { jobId: a, kind: 'score', state: 'running' });
+      seedRun(f, { jobId: b, kind: 'research', state: 'done', output: { client: null, facts: [] } });
+      expect(ask(b)).toEqual(['score']);
     });
     it('a research skip -> score', () => {
       const id = hand();
@@ -2991,6 +3038,59 @@ describe('learned line and Don\'t adjust (item 5)', () => {
     expect(status(id).noAdjust).toBe(false);
     expect(f.calls.map((c) => c.kind)).toEqual(['score', 'score']);
     expect(line(id)).toEqual({ kind: 'scoredBefore', deletedGone: null });
+  });
+
+  // A running score read the learned inputs when it started (the handler notes them): a request after they changed replaces it.
+  describe('a running score whose learned inputs changed', () => {
+    const running = () => {
+      rate(5);
+      const p = pref('likes remote');
+      const id = mk(`https://s.com/j/${++n}`);
+      seedRun(f, { jobId: id, kind: 'read', state: 'done', output: { companyName: 'Acme', positionTitle: 'Eng', postedBy: [], employer: null } });
+      seedRun(f, { jobId: id, kind: 'research', state: 'done', output: { client: null, facts: [] } });
+      seedRun(f, { jobId: id, kind: 'score', state: 'running', profileVersion: f.handle.db.select().from(profile).get()!.version });
+      const run = f.handle.db.select().from(runs).all().at(-1)!;
+      noteScoreInputs(f.handle, run.id, scorePrefs(f.handle, id));
+      f.calls.length = 0;
+      return { id, p };
+    };
+    const ask = (id: number) => { f.svc.run(id, 'score'); return f.calls.map((c) => c.kind); };
+    it.each([
+      ['a preference deleted', (p: number) => del(p), ['score']],
+      ['a preference edited', (p: number) => f.handle.db.update(learnedPrefs).set({ text: 'likes hybrid' }).where(eq(learnedPrefs.id, p)).run(), ['score']],
+      ['a preference added', () => pref('base over equity'), ['score']],
+      ['Use these when scoring off', () => f.handle.db.update(profile).set({ useLearned: false }).run(), ['score']],
+      ['nothing changed', () => undefined, []],
+    ] as const)('%s, then Re-score', (_n, change, want) => {
+      const { id, p } = running();
+      change(p);
+      expect(ask(id)).toEqual(want);
+    });
+    it('a running score the handler has not noted yet: nothing (it reads the inputs as they are now)', () => {
+      const { id, p } = running();
+      forgetScoreInputs(f.handle, f.handle.db.select().from(runs).all().at(-1)!.id);
+      del(p);
+      expect(ask(id)).toEqual([]);
+    });
+  });
+
+  it.each(['queued', 'running'] as const)('setAdjust while a score is %s asks for a new one: the flag changed what it scores with', (state) => {
+    const id = mk();
+    seedRun(f, { jobId: id, kind: 'read', state: 'done', output: { companyName: 'Acme', positionTitle: 'Eng', postedBy: [], employer: null } });
+    seedRun(f, { jobId: id, kind: 'research', state: 'done', output: { client: null, facts: [] } });
+    seedRun(f, { jobId: id, kind: 'score', state, profileVersion: f.handle.db.select().from(profile).get()!.version });
+    f.calls.length = 0;
+    f.svc.setAdjust(id, false);
+    expect(f.calls.map((c) => c.kind)).toEqual(['score']);
+  });
+
+  it("setAdjust on a hand job while its chain's screen runs asks for a score, not a second chain", () => {
+    const r = f.svc.createManual({ company: 'Linear', title: 'Eng', location: '', salary: '' });
+    const id = 'created' in r ? r.created.id : expect.unreachable('no job was created');
+    seedRun(f, { jobId: id, kind: 'screen', state: 'running', profileVersion: f.handle.db.select().from(profile).get()!.version });
+    f.calls.length = 0;
+    f.svc.setAdjust(id, false);
+    expect(f.calls.map((c) => c.kind)).toEqual(['score']);
   });
 
   it('setAdjust keeps the score path: no research since the read asks for the chain, and the line reads live while it runs', () => {

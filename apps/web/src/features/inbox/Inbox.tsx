@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { copy, daysSince, localDay, type JobSummary, type Outcome, type RejectedEntry } from '@jh/shared';
+import { copy, localDay, type JobSummary, type Outcome, type RejectedEntry } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { useMarkViewed, useSetStatus } from '@/api/hooks';
-import { companyLabel, jobInSentence, shortDate } from '@/lib/format';
+import { companyLabel, jobInSentence } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { focusFallback } from '@/lib/return-focus';
 import { MetaLine, NewChip } from '@/features/shared/MetaLine';
@@ -87,7 +87,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, rej
         <div className="text-[13px]">{j.title}</div>
         {j.status === 'initialized' ? <Progress job={j} onFix={onOpen} /> : (
           <>
-            <MetaLine job={j} days={j.movedBack ? copy.rejected.movedBack(daysSince(j.statusChangedAt) > 0 ? shortDate(j.statusChangedAt) : 'today') : undefined} />
+            <MetaLine job={j} />
             <RatedBadge job={j} />
             {/* Two lines, and the whole of it on hover; the panel's Why section has it in full. */}
             {handLineShown(j) ? <HandLine job={j} noProfile={noProfile} /> : <div className="mt-1 line-clamp-2 wrap-anywhere text-[12.5px] text-muted-foreground" title={j.why || undefined}>{j.why || (j.unscored ? copy.notScored : noProfile ? 'No score yet: set up your profile.' : null)}</div>}

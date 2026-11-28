@@ -100,3 +100,26 @@ for (const width of [1280, 360]) {
     ]);
   });
 }
+
+// The tick marks the AI's value on the bar: at 10 it must end with the bar, not 2 px past it. Measured in Chromium, both widths.
+for (const width of [1280, 360]) {
+  test(`at ${width}px: the AI tick at 10 sits inside the bar`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await serve(page);
+    await page.goto('/');
+    await page.getByRole('article').filter({ hasText: 'Trase' }).click();
+    const row = page.getByRole('list', { name: 'Fit breakdown' }).getByRole('listitem').filter({ has: page.getByText('Location', { exact: true }) });
+    await row.getByRole('button', { name: 'Location: AI 10.0. Set your own Location score', exact: true }).click();
+    await page.getByRole('textbox', { name: 'Your Location score' }).fill('2');
+    await page.keyboard.press('Enter');
+    await expect(row.getByTestId('aimark')).toBeVisible();
+    // Both read in one frame: the sheet slides in, and two separate reads would measure it moving.
+    const past = await row.evaluate((li) => {
+      const tick = li.querySelector('[data-testid="aimark"]')!.getBoundingClientRect();
+      const bar = li.querySelector('[data-testid="bar"]')!.parentElement!.getBoundingClientRect();
+      return tick.right - bar.right;
+    });
+    expect(past).toBeLessThanOrEqual(0.01);
+    expect(past).toBeGreaterThan(-1); // and still at the end, not short of it
+  });
+}

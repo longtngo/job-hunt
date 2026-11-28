@@ -1,15 +1,19 @@
 import { useId, useRef, useState } from 'react';
-import { ROUND_OUTCOMES, RoundOutput, RoundPerson, type JobDetail, type Round, type RoundInput, type RunRow } from '@jh/shared';
+import { copy, ROUND_OUTCOMES, RoundOutput, RoundPerson, type JobDetail, type Round, type RoundInput, type RunRow } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
-import { useAddRound, useDeleteRound, usePatchRound, useResearchRound, useRuns } from '@/api/hooks';
+import { useAddRound, useDeleteRound, useLostSave, usePatchRound, useResearchRound, useRuns } from '@/api/hooks';
 import { cn, safeJson } from '@/lib/utils';
-import { dateTime, shortDate } from '@/lib/format';
+import { dateTime, jobInSentence, shortDate } from '@/lib/format';
 
 const MAX_PEOPLE = 10; // the API's cap
+// Each opening of a round form, on any card and in any panel, gets its own number. Its saves toast under it, so an older save that
+// fails after a newer one saved (from another opening, or the panel opened again) is still the newest of its own and says so.
+let openings = 0;
+const useOpening = () => { const o = useRef(0); if (!o.current) o.current = ++openings; return o; };
 type Row = { name: string; role: string; linkedinUrl: string };
 const blank: Row = { name: '', role: '', linkedinUrl: '' };
 // datetime-local wants local wall time without a zone; the API wants an instant, so the form's value goes back out through toISOString.
@@ -125,23 +129,43 @@ function RoundResearch({ runs }: { runs: RunRow[] }) {
   );
 }
 
-function RoundCard({ r, jobId, onDeleted }: { r: Round; jobId: number; onDeleted: () => void }) {
+function RoundCard({ r, d, onDeleted }: { r: Round; d: JobDetail; onDeleted: () => void }) {
+  const jobId = d.id;
+  const track = useLostSave();
   const [editing, setEditing] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const deleteRef = useRef<HTMLButtonElement>(null);
   const del = useDeleteRound();
   const research = useResearchRound();
-  const patch = usePatchRound();
+  // Apart: the edit form shows the edit's error, the card the outcome's; one save never clears the other's.
+  const edit = usePatchRound();
+  const outcome = usePatchRound();
   const runs = (useRuns(jobId, 'round').data ?? []).filter((x) => x.roundId === r.id);
   // A second run would supersede the one in flight, so the button waits for it.
   const busy = research.isPending || runs.some((x) => x.state === 'queued' || x.state === 'running');
-  if (editing) return <RoundForm initial={r} pending={patch.isPending} error={patch.error?.message} onCancel={() => setEditing(false)} onSubmit={(b) => patch.mutate({ id: r.id, ...b }, { onSuccess: () => setEditing(false) })} />;
+  // Openings of the edit form are numbered: an edit settles for the opening it was made from. Closed since, its error has nowhere to show
+  // (a toast says it) and its success must not close a form opened again. One save per opening: Save round is disabled while it is out.
+  // mutateAsync: mutate's callbacks never fire once the card is gone (panel closed, section collapsed); a success then sets state and
+  // focuses refs of a card that is gone, which does nothing.
+  const opening = useOpening();
+  const closeEdit = () => { opening.current = ++openings; edit.reset(); setEditing(false); };
+  const saveEdit = (b: RoundInput) => {
+    const at = opening.current;
+    const mine = () => opening.current === at;
+    const t = track(`round-${r.id}-edit-${at}`, copy.lost.roundSave(r.n, jobInSentence(d)), mine);
+    edit.mutateAsync({ id: r.id, ...b }).then(() => { if (mine()) closeEdit(); }, t.failed);
+  };
+  const setOutcome = (v: string) => {
+    const t = track(`round-${r.id}-outcome`, copy.lost.roundSave(r.n, jobInSentence(d)));
+    outcome.mutateAsync({ id: r.id, outcome: v as Round['outcome'] & string }).catch(t.failed);
+  };
+  if (editing) return <RoundForm initial={r} pending={edit.isPending} error={edit.error?.message} onCancel={closeEdit} onSubmit={saveEdit} />;
   return (
     <div className="my-2 rounded-md border px-3 py-2.5">
       <div className="flex flex-wrap items-baseline gap-2">
         <b>Round {r.n}</b><span>{r.kind}</span>
         <span className="text-xs text-muted-foreground">{r.scheduledAt ? dateTime(r.scheduledAt) : 'Not scheduled'}</span>
-        <Select value={r.outcome ?? 'Pending'} onValueChange={(v) => patch.mutate({ id: r.id, outcome: v as Round['outcome'] & string })}>
+        <Select value={r.outcome ?? 'Pending'} onValueChange={setOutcome}>
           <SelectTrigger size="sm" aria-label={`Outcome of round ${r.n}`} className="ml-auto"><SelectValue /></SelectTrigger>
           <SelectContent>{ROUND_OUTCOMES.map((o) => <SelectItem key={o} value={o}>{o}</SelectItem>)}</SelectContent>
         </Select>
@@ -151,7 +175,7 @@ function RoundCard({ r, jobId, onDeleted }: { r: Round; jobId: number; onDeleted
           <span key={i}>{i > 0 && ', '}{p.linkedinUrl ? <a href={p.linkedinUrl} target="_blank" rel="noopener noreferrer" className="text-primary underline">{p.name}</a> : p.name}{p.role && ` (${p.role})`}</span>
         ))}</div>
       )}
-      {(patch.error ?? del.error) && <p role="alert" className="mt-1 text-xs text-lo">{(patch.error ?? del.error)?.message}</p>}
+      {(outcome.error ?? del.error) && <p role="alert" className="mt-1 text-xs text-lo">{(outcome.error ?? del.error)?.message}</p>}
       {r.notes && <p className="mt-1 text-xs whitespace-pre-line">{r.notes}</p>}
       <RoundResearch runs={runs} />
       <div className="mt-2 flex gap-1.5">
@@ -163,7 +187,7 @@ function RoundCard({ r, jobId, onDeleted }: { r: Round; jobId: number; onDeleted
         // data-own-escape: Escape here cancels the confirm; the panel leaves it alone.
         <div data-own-escape className="mt-2 flex flex-wrap items-center gap-1.5 text-xs" onKeyDown={(e) => { if (e.key === 'Escape') { setConfirming(false); deleteRef.current?.focus(); } }}>
           <span>Delete round {r.n} and its research?</span>
-          <Button size="sm" variant="destructive" onClick={() => { setConfirming(false); deleteRef.current?.focus(); del.mutate(r.id, { onSuccess: onDeleted }); }}>Delete</Button>
+          <Button size="sm" variant="destructive" onClick={() => { setConfirming(false); deleteRef.current?.focus(); const t = track(`round-${r.id}-delete`, copy.lost.roundDelete(r.n, jobInSentence(d))); del.mutateAsync(r.id).then(onDeleted, t.failed); }}>Delete</Button>
           {/* Keep is the safe default, so it takes focus; going back returns it to Delete round. */}
           <Button size="sm" variant="ghost" autoFocus onClick={() => { setConfirming(false); deleteRef.current?.focus(); }}>Keep</Button>
         </div>
@@ -175,15 +199,24 @@ function RoundCard({ r, jobId, onDeleted }: { r: Round; jobId: number; onDeleted
 export function Rounds({ d }: { d: JobDetail }) {
   const [adding, setAdding] = useState(false);
   const add = useAddRound();
+  const track = useLostSave();
+  // Openings numbered, as for the edit form: an add settles for the opening it was made from.
+  const opening = useOpening();
+  const closeAdd = () => { opening.current = ++openings; add.reset(); setAdding(false); };
   const addRef = useRef<HTMLButtonElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
   // After a delete: Add round, or the open add form's first field when the form hides that button.
   const afterDelete = () => (addRef.current ?? formRef.current?.querySelector<HTMLElement>('input'))?.focus();
   return (
     <>
-      {d.rounds.length ? d.rounds.map((r) => <RoundCard key={r.id} r={r} jobId={d.id} onDeleted={afterDelete} />) : <p className="text-xs text-muted-foreground">No rounds yet.</p>}
+      {d.rounds.length ? d.rounds.map((r) => <RoundCard key={r.id} r={r} d={d} onDeleted={afterDelete} />) : <p className="text-xs text-muted-foreground">No rounds yet.</p>}
       {adding
-        ? <RoundForm formRef={formRef} pending={add.isPending} error={add.error?.message} onCancel={() => setAdding(false)} onSubmit={(input) => add.mutate({ id: d.id, input }, { onSuccess: () => setAdding(false) })} />
+        ? <RoundForm formRef={formRef} pending={add.isPending} error={add.error?.message} onCancel={closeAdd} onSubmit={(input) => {
+          const at = opening.current;
+          const mine = () => opening.current === at;
+          const t = track(`round-add-${d.id}-${at}`, copy.lost.roundAdd(jobInSentence(d)), mine);
+          add.mutateAsync({ id: d.id, input }).then(() => { if (mine()) closeAdd(); }, t.failed);
+        }} />
         : <Button ref={addRef} size="sm" variant="outline" onClick={() => setAdding(true)}>Add round</Button>}
     </>
   );

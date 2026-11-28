@@ -66,6 +66,13 @@ export const copy = {
     finding: (poster: string) => `Looking for the client ${poster} is hiring for`,
     company: 'Researching the company',
   },
+  /** A detail save that fails once its card is gone (the panel closed, its section collapsed): the toast that says so. */
+  lost: {
+    roundAdd: (job: string) => `Couldn't add the round to ${job}. Nothing was changed.`,
+    roundSave: (n: number, job: string) => `Couldn't save round ${n} on ${job}. Nothing was changed.`,
+    roundDelete: (n: number, job: string) => `Couldn't delete round ${n} on ${job}. It is still there.`,
+    source: (job: string) => `Couldn't read the post you gave for ${job}. Nothing was changed.`,
+  },
   /** The Rejected automatically section of the Inbox. */
   rejected: {
     title: 'Rejected automatically',

@@ -11,7 +11,7 @@ import { normalizeScore, runTask } from '../ai/tasks';
 import type { DbHandle } from '../db/db';
 import { jobs, rounds, runs } from '../db/schema';
 import { bareUrls, clip, companyRecord, isOwnResearch, newestDone as newestDoneRun, pickClient, researchSkip, shownResearch, sinceRead, type RunRow } from '../jobs/jobs.service';
-import { out, scorePrefs } from '../learning/state';
+import { forgetScoreInputs, noteScoreInputs, out, scorePrefs } from '../learning/state';
 import { profileIsEmpty } from '../profile/empty';
 import { ReaderError, type PageReader, type ReaderKind } from '../reader/page-reader';
 import type { Handler } from './pipeline.service';
@@ -178,6 +178,9 @@ export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'rea
       const dealbreakers = preferences.dealbreakers ?? [];
       // Read once, here: what the prompt sends is what the output records, whatever changes during the call (I15).
       const learned = scorePrefs(handle, run.jobId);
+      // A request made while this runs replaces it when these change under it (JobsService.run).
+      noteScoreInputs(handle, run.id, learned);
+      try {
       const prompt = prompts.score(
         { resumeText: profile.resumeText, linkedinText: profile.linkedinText, preferences: { ...preferences, dealbreakers } as Preferences },
         newestDone(run.jobId, 'read', ParseOutput),
@@ -194,6 +197,9 @@ export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'rea
       const scored = normalizeScore(rest, dealbreakers);
       const sent = learned.prefs.map((p) => p.id);
       return { ...res, output: { ...scored, learned: { sent, runId: learned.runId, adjustments: normalizeAdjustments(adjustments, sent, scored.breakdown) } } };
+      } finally {
+        forgetScoreInputs(handle, run.id);
+      }
     },
 
     round: async (run, { signal }) => {

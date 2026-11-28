@@ -32,8 +32,7 @@ export function JobCard({ job: j, onOpen, draggable, selected, noProfile }: JobC
           {j.isNew && <NewChip />}
         </div>
         <div className="line-clamp-2 text-[13px]">{j.title}</div>
-        {!(working && initial) && <MetaLine job={j} />}
-        <RatedBadge job={j} />
+        {!(working && initial) && <><MetaLine job={j} /><RatedBadge job={j} /></>}
         <HandLine job={j} noProfile={noProfile} />
         {working && <Progress job={j} onFix={onOpen} />}
         <DuplicateNote job={j} onOpen={onOpen} />

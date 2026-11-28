@@ -8,7 +8,6 @@ import { MetaLine, statusLabel } from '@/features/shared/MetaLine';
 import { YoursBadge } from '@/features/shared/RatedBadge';
 import { OutcomeDialog } from '@/features/shared/OutcomeDialog';
 import { Progress } from '@/features/shared/Progress';
-import { handLineShown } from '@/features/shared/HandLine';
 import { ScoreTile } from '@/features/shared/ScoreTile';
 import { linkLabel, plural } from '@/lib/format';
 import { DuplicateNote } from '@/features/shared/DuplicateNote';
@@ -17,7 +16,7 @@ import { FollowUp } from './FollowUp';
 import { FailureTail } from './RunHistory';
 import { Rounds } from './Rounds';
 import { useArchive } from './useArchive';
-import { Company, companySummary, Description, KnowClient, Loading, Notes, Section, SECTIONS, Timeline, Why, type SectionKey } from './Sections';
+import { Company, companySummary, Description, handNoAi, KnowClient, Loading, Notes, Section, SECTIONS, Timeline, Why, type SectionKey } from './Sections';
 
 // Jobs whose stale research this page load already asked the server to refresh: once per job, however often the panel renders or opens.
 const staleAsked = new Set<number>();
@@ -106,7 +105,8 @@ function Body({ d, onClose, onOpen, onLearned }: { d: JobDetail; onClose: () => 
             {/* Research then re-scores (NEXT); after a quick check skipped it, this is the way to research anyway (a plain run). Re-run research
                 is a refresh: it researches the company again rather than reusing its record. Not while a run is queued or running. */}
             <Button size="sm" variant="outline" disabled={run.isPending || !!d.progress} onClick={() => run.mutate(d.researchSkipped ? { id: d.id, kind: 'research' } : { id: d.id, kind: 'research', intent: 'refresh' })}>{d.researchSkipped ? 'Research now' : 'Re-run research'}</Button>
-            <Button size="sm" variant="outline" disabled={run.isPending} onClick={rescore}>Re-score</Button>
+            {/* Its Why's Score it is the way: both would send two requests. */}
+            {!handNoAi(d) && <Button size="sm" variant="outline" disabled={run.isPending} onClick={rescore}>Re-score</Button>}
           </>
         )}
         <Button size="sm" variant="ghost" onClick={archive}>Archive</Button>
@@ -122,13 +122,14 @@ function Body({ d, onClose, onOpen, onLearned }: { d: JobDetail; onClose: () => 
             <Button size="sm" variant="outline" disabled={run.isPending} onClick={rescore}>Re-score</Button>
           </div>
         )}
-        {/* Any job carrying a score keeps its Why, so a hand job you rated keeps it while a run is queued or after one fails. */}
-        {(d.score != null || d.unscored || d.noProfile || (d.byHand && !d.progress && !d.error)) && (
+        {/* Any job carrying a score keeps its Why, so a hand job you rated keeps it while a run is queued or after one fails. A hand job
+            keeps it while its Score it runs too: focus on Score it then stays in the section. */}
+        {(d.score != null || d.unscored || d.noProfile || (d.byHand && !d.error)) && (
           <Section
             title={d.score != null ? `Why ${d.score.toFixed(1)}` : d.unscored || (d.byHand && !d.noProfile) ? 'Score' : 'Why no score yet'}
             // The space keeps the trigger's name "Why 4.8 yours", not "Why 4.8yours"; a flex row draws no bare space.
             badge={d.scoreYours && <>{' '}<YoursBadge>{copy.yours.badge}</YoursBadge></>}
-            summary={handLineShown(d) ? 'not scored yet' : 'strengths and gaps'} {...sec('why')}
+            summary={d.byHand && d.score == null && !d.error ? 'not scored yet' : 'strengths and gaps'} {...sec('why')}
           >
             <Why d={d} onLearned={onLearned} />
           </Section>

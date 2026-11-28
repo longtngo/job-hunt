@@ -16,6 +16,7 @@ import type { RunRow } from '../jobs/jobs.service';
 import { LinkedinLane } from '../reader/linkedin-lane';
 import { FakeReader, ReaderError, type PageReader } from '../reader/page-reader';
 import { handlers, needsLinkedinLane } from './handlers';
+import { scoreInputsChanged } from '../learning/state';
 import { companyRecord, JobsService } from '../jobs/jobs.service';
 import type { ProfileSnapshot } from './pipeline.service';
 
@@ -256,6 +257,30 @@ describe('score with learned preferences', () => {
       runId: s.done.id,
       adjustments: [{ ...adj(`p${a.id}`), preferenceId: a.id }, { ...adj(`p${b.id}`, 'culture'), preferenceId: b.id }],
     });
+  });
+
+  // JobsService.run reads these to tell a Re-score made while this score runs from a duplicate.
+  it('notes the learned inputs it read while its call is out, sees a preference deleted under it, and forgets them when done', async () => {
+    const s = setup(([a]) => ({ breakdown: BD, adjustments: [adj(`p${a.id}`)] }));
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const held = { ...s.models, score: () => { const m = s.models.score() as MockLanguageModelV4; const g = m.doGenerate.bind(m); m.doGenerate = async (o) => { await gate; return g(o); }; return m; } } as Models;
+    const p = score(held, s.run);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(scoreInputsChanged(handle, s.run)).toBe(false);
+    db().update(learnedPrefs).set({ state: 'deleted' }).where(eq(learnedPrefs.id, s.prefs[0].id)).run();
+    expect(scoreInputsChanged(handle, s.run)).toBe(true);
+    release();
+    await p;
+    expect(scoreInputsChanged(handle, s.run)).toBe(false); // forgotten: not noted reads as unchanged
+  });
+
+  it('forgets the inputs when its call fails too', async () => {
+    const s = setup({ breakdown: BD });
+    const failing = { ...s.models, score: () => new MockLanguageModelV4({ modelId: 'x', doGenerate: async () => { throw new Error('boom'); } }) } as Models;
+    await expect(score(failing, s.run)).rejects.toThrow();
+    db().update(learnedPrefs).set({ state: 'deleted' }).where(eq(learnedPrefs.id, s.prefs[0].id)).run();
+    expect(scoreInputsChanged(handle, s.run)).toBe(false);
   });
 
   it('the dealbreaker cap still applies with preferences sent: a 9 that hits a profile chip is stored as 2, adjustments kept', async () => {

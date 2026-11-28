@@ -44,6 +44,22 @@ export function scorePrefs(handle: DbHandle, jobId: number): { prefs: { id: numb
   return prefs.length ? { prefs, runId: newestDoneRun(handle)?.id ?? null } : null;
 }
 
+// What each running score read of the learned inputs (scorePrefs) when it started, by run id, per database. In memory: a run left
+// running by a restart is claimed again, and its handler notes them again.
+const noted = new WeakMap<DbHandle, Map<number, string>>();
+const inputsKey = (l: ReturnType<typeof scorePrefs>) => JSON.stringify(l);
+export const noteScoreInputs = (handle: DbHandle, runId: number, l: ReturnType<typeof scorePrefs>) => {
+  if (!noted.has(handle)) noted.set(handle, new Map());
+  noted.get(handle)?.set(runId, inputsKey(l));
+};
+export const forgetScoreInputs = (handle: DbHandle, runId: number) => { noted.get(handle)?.delete(runId); };
+/** The learned inputs a running score noted differ from what a score started now would read (a preference added, edited or deleted, a
+ * learn run, Use these when scoring). A run not noted yet reads them as they are now: not changed. */
+export const scoreInputsChanged = (handle: DbHandle, run: { id: number; jobId: number }): boolean => {
+  const was = noted.get(handle)?.get(run.id);
+  return was !== undefined && was !== inputsKey(scorePrefs(handle, run.jobId));
+};
+
 /** A score output's `learned`, the only way stored `learned` is read: one that is not a LearnedOutput (missing `sent` or `adjustments`)
  * reads as absent, so one malformed row never breaks a reader. */
 export const learnedOf = (o: ScoreOutput | null): LearnedOutput | undefined => {

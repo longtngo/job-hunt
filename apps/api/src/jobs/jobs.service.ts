@@ -11,7 +11,7 @@ import { readFile } from 'node:fs/promises';
 import { extractText } from 'unpdf';
 import type { DbHandle } from '../db/db';
 import { jobs, learnedPrefs, profile, ratingEvents, rounds, runs, statusEvents } from '../db/schema';
-import { activePrefs, learnedOf, out, ratingRows, storedPairs, useLearned } from '../learning/state';
+import { activePrefs, learnedOf, out, ratingRows, scoreInputsChanged, storedPairs, useLearned } from '../learning/state';
 import { DB } from '../db/tokens';
 import { toRound } from '../rounds/to-round';
 import { profileIsEmpty } from '../profile/empty';
@@ -725,15 +725,29 @@ export class JobsService implements OnModuleInit {
   /** `fromLink` (a read only) drops pasted text first, so the read goes back to the URL. Research only (design §4 "Runs and intent"):
    * `stale` runs as a refresh only when the stale guard passes, else nothing is written; a request with neither intent nor client takes
    * the refresh of a research that failed since the newest read (Retry); `client` is stored with its plain run in one transaction. */
-  run(jobId: number, kind: RunKind, fromLink = false, opts: { intent?: 'refresh' | 'stale'; client?: string } = {}): void {
+  run(jobId: number, kind: RunKind, fromLink = false, opts: { intent?: 'refresh' | 'stale'; client?: string; force?: boolean } = {}): void {
     const j = this.job(jobId);
     const rs = this.pipelineRuns(jobId);
     // A hand job without a link has nothing to read but pasted text; a read from the link would also wipe that text.
     if (kind === 'read' && j.url === '' && (fromLink || j.sourceText === null)) throw new BadRequestException('This job has no link to read.');
+    // Every pipeline run (read, screen, research, score) carries on to a score: with one live, a second request (Score it, then Re-score)
+    // would only abort or repeat that score's AI call. Only a request whose inputs changed replaces it: `force` (the adjust flag), a
+    // running score or screen claimed under an older profile (both snapshot the profile when claimed), or a running score whose learned
+    // inputs changed since it read them.
+    const live = rs.filter((r) => r.state === 'queued' || r.state === 'running');
+    // A stale running screen is replaced by the chain from a new screen; a stale running score by a new score.
+    let staleScreen = false;
+    if (kind === 'score' && !opts.force && live.length) {
+      const version = this.profileRow().version;
+      const olderProfile = (r: RunRow) => r.profileVersion !== null && r.profileVersion < version;
+      const stale = live.filter((r) => r.state === 'running' && ((r.kind === 'score' && (olderProfile(r) || scoreInputsChanged(this.handle, r))) || (r.kind === 'screen' && olderProfile(r))));
+      if (!stale.length) return;
+      staleScreen = stale.some((r) => r.kind === 'screen');
+    }
     // A hand job's score with no research since the read and nothing already deciding the chain asks for the chain, from its screen
     // (I14). A linked job's score stays blocked there: its chain ran after its read, and a re-score must not search the web.
     if (kind === 'score' && j.byHand && newestDone(rs, 'read') && !sinceRead(rs, 'research', true) && !researchSkip(rs) && !this.duplicateOf(j, rs)
-      && !rs.some((r) => r.state === 'queued' || r.state === 'running')) kind = 'screen';
+      && (!live.length || staleScreen)) kind = 'screen';
     const research = kind === 'research'; // an intent and a typed client belong to a research run only
     const client = research ? opts.client : undefined;
     if (research && opts.intent === 'stale' && !this.staleGuard(j, rs)) return;
@@ -860,7 +874,7 @@ export class JobsService implements OnModuleInit {
     // run() throws the 404 for a missing job, rolling the flag back with it.
     this.db.transaction(() => {
       this.db.update(jobs).set({ noAdjust: !adjust }).where(eq(jobs.id, jobId)).run();
-      this.run(jobId, 'score');
+      this.run(jobId, 'score', false, { force: true }); // a score already live used the old flag
     });
   }
 

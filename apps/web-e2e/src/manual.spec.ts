@@ -54,3 +54,38 @@ for (const width of [1280, 360]) {
     });
   }
 }
+
+// Score it in the detail goes away once the chain starts: focus must not fall to the page with it.
+for (const width of [1280, 360]) {
+  test(`at ${width}px: Score it with AI keeps focus in the panel when it goes away`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    let asked = false;
+    const hand = job(99, { url: '', company: 'Acme', byHand: true, score: null, isNew: false, ratedByYou: 0, scoreYours: false });
+    await page.route((u) => u.pathname.startsWith('/api/'), async (route) => {
+      const req = route.request();
+      const path = new URL(req.url()).pathname;
+      const now = { ...hand, ...(asked && { progress: { step: 2, label: 'Quick check' } }) };
+      if (path === '/api/jobs' && req.method() === 'GET') return route.fulfill({ json: { jobs: [now], noProfile: false, rejected: [], line: 5 } });
+      if (path === '/api/jobs/99/run') { asked = true; return route.fulfill({ status: 202, body: '' }); }
+      if (path === '/api/jobs/99') {
+        return route.fulfill({ json: {
+          ...now, notes: '', timeline: [], noProfile: false, rounds: [], profileVersion: null, scoredAt: null, pasted: false, companyResearch: null, learning: null,
+          parse: { companyName: 'Acme', positionTitle: 'Engineer', location: null, workMode: null, salary: null, technologies: [], description: 'd', benefits: [], companyClaims: [], postedBy: [] },
+          scoreDetail: null, yourScores: {},
+        } });
+      }
+      return route.fulfill({ json: [] });
+    });
+    await page.goto('/');
+    await page.locator('article[data-job-id="99"]').click();
+    const btn = page.getByRole('dialog').getByRole('button', { name: 'Score it with AI' });
+    await btn.focus();
+    await page.keyboard.press('Enter');
+    await expect(btn).toHaveCount(0);
+    const focused = await page.evaluate(() => new Promise<string>((r) => requestAnimationFrame(() => requestAnimationFrame(() => {
+      const a = document.activeElement;
+      r(a === document.body ? 'body' : a?.getAttribute('role') === 'dialog' ? 'dialog' : a?.getAttribute('data-testid') ?? a?.tagName ?? 'none');
+    }))));
+    expect(focused).toBe('why');
+  });
+}

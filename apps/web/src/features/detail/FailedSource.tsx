@@ -1,10 +1,11 @@
 import { useState } from 'react';
-import type { JobDetail } from '@jh/shared';
+import { copy, type JobDetail } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { useRun, useSetSource } from '@/api/hooks';
+import { useLostSave, useRun, useSetSource } from '@/api/hooks';
+import { jobInSentence } from '@/lib/format';
 import { FailureTail } from './RunHistory';
 import { useArchive } from './useArchive';
 
@@ -17,10 +18,15 @@ export function FailedSource({ job: j, onClose, inline = false }: { job: JobDeta
   const [pdf, setPdf] = useState('');
   const [text, setText] = useState('');
   const setSource = useSetSource();
+  const track = useLostSave();
   const run = useRun();
   const archive = useArchive(j, onClose);
   const path = pdf.trim();
-  const read = () => setSource.mutate({ id: j.id, ...(path ? { pdfPath: path } : { text }) }); // a path wins over pasted text
+  // A path wins over pasted text. Failing once this is gone (the panel closed, or the read moved on), only a toast can say so.
+  const read = () => {
+    const t = track(`source-${j.id}`, copy.lost.source(jobInSentence(j)));
+    setSource.mutateAsync({ id: j.id, ...(path ? { pdfPath: path } : { text }) }).catch(t.failed);
+  };
   const err = j.error;
   return (
     <div className={inline ? undefined : 'px-5 pb-6'}>

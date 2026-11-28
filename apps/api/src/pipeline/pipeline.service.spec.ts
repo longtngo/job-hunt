@@ -181,7 +181,7 @@ describe('I4 prerequisites', () => {
     const [A] = mkJobs(s.svc, 1);
     s.start();
     await flush();
-    s.svc.run(A, 'score');
+    s.pipe.enqueue(A, 'score'); // the queue's rule; a request would find the chain live (JobsService.run)
     await flush();
     expect(runsOf(A, 'score')).toMatchObject([{ state: 'queued' }]);
     hold = false;
@@ -191,13 +191,61 @@ describe('I4 prerequisites', () => {
     expect(runsOf(A).filter((r) => r.errorKind === 'blocked')).toEqual([]);
   });
 
+  // Score it then Re-score on a hand job: the second request finds the first one's chain live and adds nothing, so the held score call
+  // is neither aborted nor made twice. Two jobs: the other job's live chain does not swallow its own request.
+  it('a second score request while the first one\'s chain runs queues nothing and makes one score call (2-job fixture)', async () => {
+    const f = fakes((r) => (r.kind === 'score' ? 'hold' : 'ok'));
+    const s = system(f);
+    const hand = (title: string) => {
+      const r = s.svc.createManual({ company: 'Linear', title, location: '', salary: '' });
+      return 'created' in r ? r.created.id : expect.unreachable('no job was created');
+    };
+    const [A, B] = [hand('Eng A'), hand('Eng B')];
+    s.start();
+    s.svc.run(A, 'score'); // Score it: the chain from its screen
+    s.svc.run(A, 'score'); // pressed again before anything ran
+    await flush();
+    expect(f.of(A, 'score')).toHaveLength(1); // held, running
+    s.svc.run(A, 'score'); // Re-score while the score call is out
+    s.svc.run(B, 'score');
+    await flush();
+    expect(runsOf(A).map((r) => `${r.kind}:${r.state}`)).toEqual(['read:done', 'screen:done', 'research:done', 'score:running']);
+    expect(f.of(A, 'score').map((c) => c.signal.aborted)).toEqual([false]);
+    expect(runsOf(B).map((r) => r.kind)).toEqual(['read', 'screen', 'research', 'score']);
+    f.held().forEach((c) => c.resolve());
+    await flush();
+    expect(f.of(A, 'score')).toHaveLength(1);
+    expect(runsOf(A, 'score').map((r) => r.state)).toEqual(['done']);
+    // Once the chain is done, a request scores again.
+    s.svc.run(A, 'score');
+    await flush();
+    expect(f.of(A, 'score')).toHaveLength(2);
+  });
+
+  // Two arms on one held score call: a plain second request adds nothing; Don't adjust changed what it scores with, so it replaces it.
+  it.each([
+    ['a plain Re-score', (s: ReturnType<typeof system>, id: number) => s.svc.run(id, 'score'), ['score:running'], [false]],
+    ["Don't adjust this job", (s: ReturnType<typeof system>, id: number) => s.svc.setAdjust(id, false), ['score:superseded', 'score:running'], [true, false]],
+  ] as const)('%s while a score call is out', async (_n, act, scores, aborted) => {
+    const f = fakes((r) => (r.kind === 'score' ? 'hold' : 'ok'));
+    const s = system(f);
+    const [A] = mkJobs(s.svc, 1);
+    s.start();
+    await flush();
+    expect(f.of(A, 'score')).toHaveLength(1);
+    act(s, A);
+    await flush();
+    expect(runsOf(A, 'score').map((r) => `score:${r.state}`)).toEqual(scores);
+    expect(f.of(A, 'score').map((c) => c.signal.aborted)).toEqual(aborted);
+  });
+
   it('score waits (not blocked) while research is still queued', async () => {
     const f = fakes((r) => (r.kind === 'research' ? 'hold' : 'ok'));
     const s = system(f);
     const [A] = mkJobs(s.svc, 1);
     s.start();
     await flush();
-    s.svc.run(A, 'score'); // research is running (held): score must wait, not run and not fail
+    s.pipe.enqueue(A, 'score'); // research is running (held): score must wait, not run and not fail (a request would find the chain live)
     await flush();
     expect(runsOf(A, 'score')).toMatchObject([{ state: 'queued' }]);
     expect(f.of(A, 'score')).toHaveLength(0);
@@ -1193,8 +1241,8 @@ describe('archiving cancels a job\'s pipeline', () => {
     s.start();
     await flush();
     expect(f.held().map((c) => c.run.jobId)).toEqual([A]); // reads go one at a time: B waits behind A
-    // A also has a queued run behind its running read.
-    s.svc.run(A, 'score');
+    // A also has a queued run behind its running read (the queue's own: a request finds the read live and adds nothing).
+    s.pipe.enqueue(A, 'score');
     s.svc.patch(A, { archived: true });
     await flush();
     expect(runsOf(A).map((r) => r.state)).toEqual(['superseded', 'superseded']);
@@ -2305,7 +2353,7 @@ describe('company research: a covered refresh failure (I12, I14) and Restore (I8
     hold = true;
     refresh(s, A);
     await cut(f);
-    s.svc.run(A, 'score');
+    s.pipe.enqueue(A, 'score'); // a queued score, as a profile edit's re-score leaves it (a request finds the refresh live and adds nothing)
     await cut(f);
     expect(runsOf(A, 'score').at(-1)).toMatchObject({ state: 'queued' });
     f.held()[0].resolve();

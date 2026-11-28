@@ -1161,6 +1161,23 @@ describe('DetailSheet', () => {
       fireEvent.click(screen.getByRole('button', { name: copy.yours.scoreIt }));
       await waitFor(() => expect(calls).toEqual([{ method: 'POST', url: '/api/jobs/1/run', body: { kind: 'score' } }]));
     });
+    // Score it is the one way to score it: a Re-score beside it would send a second request. Each case it does not cover keeps it.
+    it.each([
+      ['unscored', {}],
+      ['while its chain runs', { progress: { step: 2, label: 'Quick check' } }],
+      ['rated by you, no AI score', { score: 6, ratedByYou: 1, yourScores: { skills: 6 } }],
+    ] as const)('no Re-score on a hand job with no AI score (%s)', async (_n, o) => {
+      await open(hand(o as Partial<JobDetail>));
+      expect(screen.queryByRole('button', { name: 'Re-score' })).toBeNull();
+    });
+    it.each([
+      ['scored by the AI', { score: 5, scoreDetail: { score: 5, rationale: 'Ok.', strengths: [], gaps: [], dealbreakersHit: [] } }],
+      ['whose score ran empty', { unscored: true }],
+      ['with no profile', { noProfile: true }],
+    ] as const)('a hand job %s keeps Re-score', async (_n, o) => {
+      await open(hand(o as Partial<JobDetail>));
+      expect(screen.getByRole('button', { name: 'Re-score' })).toBeTruthy();
+    });
     it('with no profile only "Why no score yet" shows, with no Score it', async () => {
       await open(hand({ noProfile: true }));
       expect(screen.getAllByText(/Why no score yet/)).toHaveLength(1);
@@ -1170,6 +1187,57 @@ describe('DetailSheet', () => {
       await open(hand({ unscored: true }));
       expect(screen.getAllByTestId('section-title').map((e) => e.textContent).filter((t) => t === 'Score')).toHaveLength(1);
       expect(screen.queryByRole('button', { name: copy.yours.scoreIt })).toBeNull();
+    });
+    // Focus left on nothing after Score it goes to the Why, until the user moves it out of the Why; the Rounds toggle re-renders the panel.
+    it.each([
+      ['left on Score it', false, 'why'],
+      ['moved out of the Why first', true, 'body'],
+    ] as const)('after Score it, focus %s, then lost', async (_n, moveOut, want) => {
+      await open(hand());
+      const btn = screen.getByRole('button', { name: copy.yours.scoreIt });
+      btn.focus();
+      fireEvent.click(btn);
+      await waitFor(() => expect(calls.filter((c) => c.url === '/api/jobs/1/run')).toHaveLength(1));
+      if (moveOut) screen.getByRole('button', { name: 'Collapse all' }).focus();
+      (document.activeElement as HTMLElement).blur();
+      fireEvent.click(screen.getByText('Interview rounds'));
+      const a = document.activeElement as HTMLElement;
+      expect(a === document.body ? 'body' : a.dataset.testid).toBe(want);
+    });
+    it('focus goes to the Why once: lost again later, it stays where it fell', async () => {
+      await open(hand());
+      const btn = screen.getByRole('button', { name: copy.yours.scoreIt });
+      btn.focus();
+      fireEvent.click(btn);
+      await waitFor(() => expect(calls.filter((c) => c.url === '/api/jobs/1/run')).toHaveLength(1));
+      btn.blur();
+      const focus = vi.spyOn(HTMLElement.prototype, 'focus');
+      fireEvent.click(screen.getByText('Interview rounds'));
+      expect((document.activeElement as HTMLElement).dataset.testid).toBe('why');
+      expect(focus.mock.calls).toEqual([[{ preventScroll: true }]]);
+      focus.mockRestore();
+      (document.activeElement as HTMLElement).blur();
+      fireEvent.click(screen.getByText('Interview rounds'));
+      expect(document.activeElement).toBe(document.body);
+    });
+    it('a Score it that failed can be pressed again, and its failure pulls no focus later', async () => {
+      server.use(http.post('*/api/jobs/:id/run', rec('POST', () => HttpResponse.json({ message: 'boom' }, { status: 500 }))));
+      await open(hand());
+      const btn = screen.getByRole('button', { name: copy.yours.scoreIt });
+      btn.focus();
+      fireEvent.click(btn);
+      await waitFor(() => expect(calls.filter((c) => c.url === '/api/jobs/1/run')).toHaveLength(1));
+      await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+      btn.blur();
+      fireEvent.click(screen.getByText('Interview rounds'));
+      expect(document.activeElement).toBe(document.body);
+      fireEvent.click(screen.getByRole('button', { name: copy.yours.scoreIt }));
+      await waitFor(() => expect(calls.filter((c) => c.url === '/api/jobs/1/run')).toHaveLength(2));
+    });
+    // A hand job's Why stays while a run is out with no score yet, so Score it's focus has somewhere to go.
+    it('a hand job with no score keeps its Why section while its run is out', async () => {
+      await open(hand({ progress: { step: 2, label: 'Quick check' } }));
+      expect(screen.getAllByTestId('section-title').map((e) => e.textContent).filter((t) => t === 'Score' || t?.startsWith('Why'))).toEqual(['Score']);
     });
     it('while a run is queued there is no Score it', async () => {
       await open(hand({ progress: { step: 2, label: 'Researching' } }));

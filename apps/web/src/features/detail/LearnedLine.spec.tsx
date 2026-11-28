@@ -20,7 +20,7 @@ const show = (learning: Line, o: Partial<JobDetail> = {}) => renderWithClient(<L
 // Within the line: the panel's head has a Re-score of its own.
 const btn = (name: string) => screen.queryByTestId('learned-line') && within(screen.getByTestId('learned-line')).queryByRole('button', { name });
 
-beforeEach(() => onLearned.mockClear());
+beforeEach(() => { onLearned.mockClear(); vi.mocked(toast.error).mockClear(); });
 
 describe('LearnedLine copy', () => {
   it('adjusted reads each move and the arrow, links what the scorer learned and offers Don\'t adjust', () => {
@@ -176,6 +176,7 @@ describe('LearnedLine actions', () => {
     fireEvent.click(await within(await screen.findByTestId('learned-line')).findByRole('button', { name: L.dontAdjust }));
     expect((await screen.findByRole('alert')).textContent).toBe(L.lineError);
     expect(btn(L.dontAdjust)).toBeTruthy();
+    expect(toast.error).not.toHaveBeenCalled();
   });
 
   it('a Don\'t adjust that fails after the panel closed says so in a toast', async () => {
@@ -188,7 +189,8 @@ describe('LearnedLine actions', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Collapse all' }));
     await waitFor(() => expect(screen.queryByTestId('learned-line')).toBeNull());
     open();
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(L.lineError));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(L.lineError, { id: 'learned-1' }));
+    expect(toast.error).toHaveBeenCalledTimes(1);
   });
 
   it('a refused Re-score says why', async () => {

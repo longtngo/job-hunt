@@ -25,6 +25,24 @@ describe('MetaLine', () => {
     expect(screen.getByText(text)).toBeTruthy();
   });
 
+  // The Inbox's To decide rows, the Board card and the detail all render this line: one wording for a job moved back.
+  it.each([
+    ['2026-11-26T04:59:00Z', 'Moved back by you today'],
+    ['2026-11-29T20:00:00Z', 'Moved back by you Nov 25'],
+  ] as const)('a job moved back out of Rejected reads when you moved it back, not its days in the Inbox: now %s', (now, text) => {
+    process.env['TZ'] = 'America/New_York';
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(now));
+    render(<MetaLine job={job(1, { status: 'ingested', movedBack: true, statusChangedAt: moved })} />);
+    expect(screen.getByText(text)).toBeTruthy();
+    expect(screen.queryByText(/in Inbox/)).toBeNull();
+  });
+  it('a line given its own days (a rejected card) keeps them over the moved-back wording', () => {
+    render(<MetaLine job={job(1, { status: 'ingested', movedBack: true })} days="Moved to Done Nov 1" />);
+    expect(screen.getByText('Moved to Done Nov 1')).toBeTruthy();
+    expect(screen.queryByText(/Moved back/)).toBeNull();
+  });
+
   it.each([['Remote', 'Remote'], ['remote ', 'Remote'], [' HYBRID', 'Hybrid']] as const)('a location %j that only repeats the work mode %j shows once', (location, workMode) => {
     render(<MetaLine job={job(1, { location, workMode })} />);
     expect(screen.getAllByText((t) => t.trim().toLowerCase() === workMode.toLowerCase())).toHaveLength(1);

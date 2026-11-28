@@ -1,11 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { toast } from 'sonner';
 import { copy, type JobDetail } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { ApiError } from '@/api/client';
-import { useRun, useSetAdjust } from '@/api/hooks';
+import { useLostSave, useRun, useSetAdjust } from '@/api/hooks';
 import { focusLost } from '@/lib/return-focus';
-import { useMounted } from '@/lib/use-mounted';
 import { cn } from '@/lib/utils';
 
 const L = copy.learning;
@@ -16,7 +14,7 @@ export function LearnedLine({ d, onLearned }: { d: JobDetail; onLearned: () => v
   const adjust = useSetAdjust();
   const run = useRun({ silent: true });
   const [err, setErr] = useState<unknown>(null);
-  const mounted = useMounted();
+  const track = useLostSave();
   const box = useRef<HTMLDivElement>(null);
   // Set by a press: the button pressed goes away once the job re-scores, and focus left on nothing then goes to the line, until the
   // user moves it out of the line.
@@ -31,7 +29,8 @@ export function LearnedLine({ d, onLearned }: { d: JobDetail; onLearned: () => v
     out.current = keep.current = true;
     setErr(null);
     // Failing after the panel closed (or the Why collapsed), it can only say so in a toast.
-    send().catch((e) => (mounted.current ? setErr(e) : toast.error(L.lineError))).finally(() => { out.current = false; });
+    const t = track(`learned-${d.id}`, L.lineError);
+    send().catch((e) => { if (t.alive()) setErr(e); t.failed(); }).finally(() => { out.current = false; });
   };
   const setAdjust = (on: boolean) => press(() => adjust.mutateAsync({ id: d.id, adjust: on }));
   // Hidden while a pipeline step runs: that run ends in a score already (the card shows its step).

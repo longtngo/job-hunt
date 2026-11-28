@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { server } from '../../test/setup';
 import { copy } from '@jh/shared';
@@ -22,6 +22,16 @@ describe('JobCard', () => {
     cleanup();
     view(job(3, { score: 6 }));
     expect(screen.queryByText(/rated by you/)).toBeNull();
+  });
+
+  // As the meta line: an Initialized card being read or failed shows neither; once on the board, a working card keeps both.
+  it.each([
+    ['being read', { status: 'initialized', progress: { step: 1, label: 'Reading' } }, false],
+    ['whose read failed', { status: 'initialized', error: { run: 'read', kind: 'unknown', message: 'x' } }, false],
+    ['re-scoring in the Inbox', { status: 'ingested', progress: { step: 4, label: 'Scoring fit' } }, true],
+  ] as const)('a card %s: the rated badge shows as the meta line does', (_n, o, shown) => {
+    view(job(1, { score: 5.2, ratedByYou: 2, salaryShort: '$1/yr', ...o } as never));
+    expect([!!screen.queryByText('$1/yr'), !!screen.queryByText('2 of 5 rated by you')]).toEqual([shown, shown]);
   });
 
   it('a new job carries a New chip beside the company, outside its text; a viewed one has none', () => {
@@ -231,10 +241,11 @@ describe('JobCard follow-up badge', () => {
       server.use(http.post('*/api/jobs/1/run', async () => { posts++; await held; return HttpResponse.json({}); }));
       view(hand());
       fireEvent.click(screen.getByRole('button', { name: 'Score it' }));
-      await waitFor(() => expect((screen.getByRole('button', { name: 'Score it' }) as HTMLButtonElement).disabled).toBe(true));
+      // Waits on the post, not on the button: with the guard gone the second press must still happen, and fail on the count.
+      await waitFor(() => expect(posts).toBe(1));
       fireEvent.click(screen.getByRole('button', { name: 'Score it' }));
       release();
-      await waitFor(() => expect(posts).toBe(1));
+      await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
       expect(posts).toBe(1);
     });
     it.each([

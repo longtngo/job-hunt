@@ -50,6 +50,8 @@ const row = (label: string) => rows().find((r) => r.firstElementChild?.textConte
 /** The row's button showing `text`: a value button is named for screen readers, not by its number. */
 const shows = (r: HTMLElement, text: string) => within(r).getAllByRole('button').find((b) => b.textContent === text) as HTMLElement;
 const overall = () => screen.getByTestId('overall');
+/** The status lines but the Undo line, which is always there (empty until Back). */
+const saving = () => screen.queryAllByRole('status').filter((e) => e.dataset.testid !== 'undo-line');
 const partly = () => detail(1, { score: 5.2, ratedByYou: 2, yourScores: { pay: 2, culture: 8 }, scoreDetail: AI });
 const typeIn = (name: string, value: string) => {
   const box = screen.getByRole('textbox', { name });
@@ -110,6 +112,114 @@ describe('your scores in the fit breakdown', () => {
     expect(within(overall()).queryByText(/^AI /)).toBeNull();
   });
 
+  describe('a criterion the learned preferences moved', () => {
+    const adj = (criterion: 'pay' | 'level', delta: number, preferenceId = 1) => ({ criterion, delta, preferenceId, because: 'base over equity' });
+    const moved = (adjustments: ReturnType<typeof adj>[], o: Partial<JobDetail> = {}) =>
+      detail(1, { score: 5, scoreDetail: { ...AI, learned: { sent: [1, 2], runId: null, adjustments } }, ...o });
+    it("shows the AI's own value struck beside the adjusted one, and names both", async () => {
+      await open(moved([adj('pay', -1)]));
+      const pay = row('Pay');
+      expect(pay.textContent).toBe('PayBefore your ratings 4.03.0');
+      expect(pay.querySelector('s')?.textContent).toBe('Before your ratings 4.0');
+      expect(shows(pay, '3.0').getAttribute('aria-label')).toBe('Pay: AI 3.0, adjusted from 4.0 by your ratings. Set your own Pay score');
+      // The bar shows the adjusted value, with no tick: the tick marks the AI's value under your own score.
+      expect((pay.querySelector('[data-testid="bar"]') as HTMLElement).style.width).toBe('30%');
+      expect(pay.querySelector('[data-testid="aimark"]')).toBeNull();
+      expect(row('Skills').querySelector('s')).toBeNull();
+    });
+    it('a net of 0 strikes nothing', async () => {
+      await open(moved([adj('pay', -1), adj('pay', 1, 2)]));
+      expect(row('Pay').querySelector('s')).toBeNull();
+      expect(shows(row('Pay'), '3.0').getAttribute('aria-label')).toBe('Pay: AI 3.0. Set your own Pay score');
+    });
+    it('two criteria moved: each struck with its own value', async () => {
+      await open(moved([adj('pay', -1), adj('level', 0.5, 2)]));
+      expect([row('Pay'), row('Level')].map((r) => r.querySelector('s')?.textContent)).toEqual(['Before your ratings 4.0', 'Before your ratings 5.5']);
+    });
+    it('your own score on it shows as yours, struck against the AI value shown', async () => {
+      await open(moved([adj('pay', -1)], { yourScores: { pay: 6 }, ratedByYou: 1 }));
+      expect(row('Pay').textContent).toBe('PayAI 3.06yours');
+    });
+  });
+
+  it('a saving overall shows its saving mark in the box, as a row does', async () => {
+    await open(partly());
+    const h = hold();
+    replies = [{ gate: h.gate }];
+    enter(editOverall(copy.yours.setOverall, '7'));
+    await waitFor(() => expect(within(overall()).getByText(copy.yours.savingBadge)).toBeTruthy());
+    expect(within(overall()).getByText('7.0')).toBeTruthy(); // the value being sent, as a row shows it
+    h.open();
+    await waitFor(() => expect(within(overall()).queryByText(copy.yours.savingBadge)).toBeNull());
+  });
+
+  // partly: AI 5.0, pay 2 (AI 3) and culture 8 (AI 6) make 5.2; skills 9 (AI 7) adds +2 / 5.
+  it.each([
+    ['one row', [['Skills', '9']], '5.6'],
+    ['two rows, the second queued behind the first', [['Skills', '9'], ['Level', '8']], '6.0'],
+    ['a reset', [['Pay', '↺']], '5.4'],
+  ] as const)('while %s saves, the overall shows the score the pending ratings make', async (_n, sets, want) => {
+    await open(partly());
+    const h = hold();
+    replies = sets.map(() => ({ gate: h.gate }));
+    for (const [label, v] of sets) {
+      if (v === '↺') fireEvent.click(within(row(label)).getByRole('button', { name: `Reset ${label}` }));
+      else enter(edit(label, v));
+    }
+    await waitFor(() => expect(within(overall()).getByText(want)).toBeTruthy());
+    h.open();
+  });
+
+  it('a failed save leaves the overall at what the server has; another job\'s save out does not move it', async () => {
+    serve(partly());
+    const qc = testQueryClient();
+    render(<QueryClientProvider client={qc}><DetailSheet id={1} onClose={onClose} /></QueryClientProvider>);
+    await screen.findByRole('button', { name: 'Close' });
+    replies = [{ status: 500 }];
+    enter(edit('Skills', '9'));
+    await screen.findByText(copy.yours.notSaved);
+    expect(within(overall()).getByText('5.2')).toBeTruthy();
+    // A held save for job 2, in its own scope, on the same client.
+    const h = hold();
+    void qc.getMutationCache().build(qc, { mutationFn: () => h.gate, scope: { id: 'scores-2' } }).execute({ skills: 0 });
+    await settle(20);
+    expect(within(overall()).getByText('5.2')).toBeTruthy();
+    h.open();
+  });
+
+  // No waiting: what the render Enter makes paints, the row's value and the overall together, beside the saving mark.
+  it('the render a row Set is entered in shows the new value and the overall it makes', async () => {
+    await open(partly());
+    const h = hold();
+    replies = [{ gate: h.gate }];
+    enter(edit('Skills', '9'));
+    const now = [row('Skills').textContent, within(overall()).queryByText('5.6') != null];
+    h.open();
+    await settle(30);
+    expect(now).toEqual(['SkillsAI 7.09saving…', true]);
+  });
+  it('the render an overall Set is entered in shows the new overall', async () => {
+    await open(partly());
+    const h = hold();
+    replies = [{ gate: h.gate }];
+    enter(editOverall(copy.yours.setOverall, '3'));
+    const now = overall().textContent;
+    h.open();
+    await settle(30);
+    expect(now).toMatch(/^Overall3\.0/);
+  });
+
+  it('a saving Clear of your overall shows the recomputed overall it goes back to', async () => {
+    await open(detail(1, { score: 7, ratedByYou: 2, yourScores: { pay: 2, culture: 8, overall: 7 }, scoreDetail: AI }));
+    const h = hold();
+    replies = [{ gate: h.gate }];
+    fireEvent.click(within(overall()).getByRole('button', { name: copy.yours.clearOverall }));
+    await waitFor(() => expect(within(overall()).getByText(copy.yours.savingBadge)).toBeTruthy());
+    expect(within(overall()).getByText('5.2')).toBeTruthy();
+    expect(within(overall()).queryByRole('button', { name: copy.yours.clearOverall })).toBeNull();
+    h.open();
+  });
+
   it('a rating equal to the AI value draws no tick', async () => {
     await open(detail(1, { score: 5, yourScores: { pay: 3 }, scoreDetail: AI }));
     expect(row('Pay').querySelector('[data-testid="aimark"]')).toBeNull();
@@ -130,10 +240,10 @@ describe('your scores in the fit breakdown', () => {
     await waitFor(() => expect(puts).toEqual([{ pay: 7 }]));
     expect(row('Pay').textContent).toBe('PayAI 3.07saving…');
     expect(within(row('Pay')).queryByRole('button', { name: 'Reset Pay' })).toBeNull();
-    expect(screen.getByRole('status').textContent).toBe('Saving your Pay score…');
+    expect(saving().map((e) => e.textContent)).toEqual(['Saving your Pay score…']);
     h.open();
     await waitFor(() => expect(row('Pay').textContent).toBe('PayAI 3.07yours'));
-    expect(screen.queryByRole('status')).toBeNull();
+    expect(saving()).toEqual([]);
     expect(within(overall()).getByText('6.2')).toBeTruthy(); // 5.0 + (pay +4, culture +2) / 5
     expect(toast.error).not.toHaveBeenCalled();
   });
@@ -189,7 +299,7 @@ describe('your scores in the fit breakdown', () => {
     const box = editOverall(copy.yours.changeOverall, '9');
     enter(box);
     await waitFor(() => expect(puts).toEqual([{ overall: 9 }]));
-    expect(screen.getByRole('status').textContent).toBe('Saving your Overall score…');
+    expect(saving().map((e) => e.textContent)).toEqual(['Saving your Overall score…']);
     fireEvent.click(within(overall()).getByRole('button', { name: copy.yours.clearOverall }));
     h.open();
     await waitFor(() => expect(puts).toEqual([{ overall: 9 }, { overall: null }]));
@@ -281,7 +391,7 @@ describe('your scores in the fit breakdown', () => {
     server.use(http.post('*/api/jobs/:id/run', async ({ request }) => { runs.push(await request.json()); await h.gate; return HttpResponse.json({}); }));
     const btn = screen.getByRole('button', { name: copy.yours.scoreIt }) as HTMLButtonElement;
     fireEvent.click(btn);
-    await waitFor(() => expect(btn.disabled).toBe(true));
+    await waitFor(() => expect(runs).toHaveLength(1)); // on the post, not the button: a mutant must fail on the count
     fireEvent.click(btn);
     h.open();
     await settle(50);
@@ -320,6 +430,8 @@ describe('your scores in the fit breakdown', () => {
     const box = editOverall(copy.yours.setOverall, '9');
     expect(document.activeElement).toBe(box);
     enter(box);
+    // Change shows while the Set is out (the value being sent); wait for the saved one.
+    await waitFor(() => expect(within(overall()).queryByText(copy.yours.savingBadge)).toBeNull());
     await waitFor(() => expect(within(overall()).getByRole('button', { name: copy.yours.changeOverall })).toBeTruthy());
     expect(within(overall()).getByText('9.0')).toBeTruthy();
     expect(within(overall()).getByText('AI 5.0')).toBeTruthy();
@@ -355,6 +467,36 @@ describe('your scores in the fit breakdown', () => {
     expect(screen.queryByRole('list', { name: 'Fit breakdown' })).toBeNull();
     h.open();
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(text, { id }));
+    expect(toast.error).toHaveBeenCalledTimes(1);
+  });
+
+  it("an older Set failing after the panel closed, with the row's newer Set saved: no toast", async () => {
+    const h = hold();
+    replies = [{ gate: h.gate, status: 500 }, {}];
+    serve(detail(1, { score: 5, scoreDetail: AI }));
+    const { unmount } = renderWithClient(<DetailSheet id={1} onClose={onClose} />);
+    await screen.findByRole('button', { name: 'Close' });
+    enter(edit('Culture', '8'));
+    enter(edit('Culture', '9', '8'));
+    await waitFor(() => expect(puts).toHaveLength(1));
+    unmount();
+    h.open();
+    await waitFor(() => expect(puts).toHaveLength(2));
+    await settle(50);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('Back failing after the panel closed toasts; failing while it shows, the panel alone says so', async () => {
+    const h = hold();
+    replies = [{ gate: h.gate, status: 500 }];
+    serve(partly());
+    const { unmount } = renderWithClient(<DetailSheet id={1} onClose={onClose} />);
+    await screen.findByRole('button', { name: 'Close' });
+    fireEvent.click(screen.getByRole('button', { name: copy.yours.back }));
+    await waitFor(() => expect(puts).toHaveLength(1));
+    unmount();
+    h.open();
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(copy.yours.lostBackError(jobInSentence(detail(1))), { id: 'scores-1-back' }));
     expect(toast.error).toHaveBeenCalledTimes(1);
   });
 
@@ -616,6 +758,53 @@ describe("Back to the AI's scores", () => {
     back();
     fireEvent.click(await undo());
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith('boom'));
+  });
+
+  it('the Undo line is a status region there, empty, before Back fills it, so a screen reader announces it', async () => {
+    await open(partly());
+    const region = screen.getByTestId('undo-line');
+    expect([region.getAttribute('role'), region.textContent]).toEqual(['status', '']);
+    back();
+    await undo();
+    expect(screen.getByTestId('undo-line')).toBe(region); // the same node, filled
+    expect(region.textContent).toBe(`${copy.yours.backToast}${copy.yours.undo}`);
+  });
+
+  // A Set resets a failed Back and Back resets the rows' failures, so the lines that can show together are a row's failure and Back's.
+  it('lines in the prototype order: save errors, then the Back error, then Undo', async () => {
+    replies = [{ status: 500 }, { status: 500 }];
+    await open(partly());
+    enter(edit('Skills', '9'));
+    const rowError = await screen.findByText(/^Couldn't save your 9 for Skills/);
+    back();
+    const backError = await screen.findByText(copy.yours.backError);
+    const after = (a: Node, b: Node) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect([rowError.isConnected, backError.isConnected]).toEqual([true, true]);
+    expect([after(rowError, backError), after(backError, screen.getByTestId('undo-line'))]).toEqual([true, true]);
+  });
+
+  // One source for the rows and the overall: while Back or its Undo is out (its refetch held), they agree on what shows.
+  it('while Back and then Undo are out, the rows and the overall show the same scores', async () => {
+    await open(partly());
+    const g = hold();
+    let held = false;
+    server.use(http.get('*/api/jobs/:id', async () => { if (held) await g.gate; return HttpResponse.json(job); }));
+    const h = hold();
+    replies = [{ gate: h.gate }];
+    back();
+    await waitFor(() => expect(puts).toEqual([ALL_NULL]));
+    // Back out: both still show your ratings, which a row can change under it.
+    expect([row('Pay').textContent, within(overall()).getByText('5.2').textContent]).toEqual(['PayAI 3.02yours', '5.2']);
+    h.open();
+    const u = await undo();
+    held = true;
+    fireEvent.click(u);
+    await waitFor(() => expect(puts).toHaveLength(2));
+    await settle(30); // the Undo PUT is answered; its refetch is held
+    expect([row('Pay').textContent, row('Culture').textContent]).toEqual(['PayAI 3.02yours', 'CultureAI 6.08yours']);
+    expect(within(overall()).getByText('5.2')).toBeTruthy();
+    held = false;
+    g.open();
   });
 
   it('a Set made while Back is out does not hide Back failing', async () => {

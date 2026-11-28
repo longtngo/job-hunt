@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
 import { localDay, type AutoDismiss, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobsData, type LearningData, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type Status, type YourScores, type YourScoresPatch, type ViewFrame } from '@jh/shared';
 import { toast } from 'sonner';
 import { useMounted } from '@/lib/use-mounted';
@@ -112,6 +112,25 @@ export function useBackToAi(jobId: number) {
     await api('PUT', `jobs/${jobId}/scores`, { ...Object.fromEntries(SCORE_KEYS.map((k) => [k, null])), source: 'back' });
     return was;
   }, [], { silent: true }, { id: `scores-${jobId}` });
+}
+/** The ratings the job shows: its saves still out (Set, reset, Undo), folded in the order made over the saved ones. A failed save is not
+ * pending, so it shows what the server has. Only a save's patch names ratings at its top level; Back (no variables: its ratings stay until
+ * it lands, so a row can still be changed under it) and a move back (`{ eventId, scores }`) add nothing. One source for the rows and the
+ * overall, so they always agree. */
+export function usePendingScores(d: Pick<JobDetail, 'id' | 'yourScores'>): YourScores {
+  const pending = useMutationState({
+    filters: { status: 'pending', predicate: (m) => m.options.scope?.id === `scores-${d.id}` },
+    select: (m) => m.state.variables as Record<string, unknown> | undefined,
+  });
+  const shown: YourScores = { ...d.yourScores };
+  for (const vars of pending) {
+    if (vars) for (const k of SCORE_KEYS) {
+      if (!(k in vars)) continue;
+      const v = vars[k];
+      if (typeof v === 'number') shown[k] = v; else delete shown[k];
+    }
+  }
+  return shown;
 }
 // Rejected automatically. Not right shares the job's scores scope, so a card save and a move back never land out of order; the card's
 // editor passes `silent` and shows the error itself, the plain Not right button leaves it to the toast.

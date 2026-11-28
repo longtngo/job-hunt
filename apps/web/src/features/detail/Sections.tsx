@@ -1,19 +1,17 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { toast } from 'sonner';
 import { ChevronRight, RotateCcw, X } from 'lucide-react';
 import { columnLabel, statusLabel } from '@/features/shared/MetaLine';
 import { YoursBadge } from '@/features/shared/RatedBadge';
 import { tier } from '@/features/shared/ScoreTile';
-import { BREAKDOWN_KEYS, copy, effectiveScore, hasRatings, leadingUrl, RESEARCH_TTL_DAYS, SCORE_LABEL, scoreCaption, TOPIC_GROUPS, type Client, type CompanyView, type Fact, type JobDetail, type JobRef, type ScoreKey, type YourScores } from '@jh/shared';
+import { BREAKDOWN_KEYS, copy, effectiveScore, hasRatings, leadingUrl, nets, RESEARCH_TTL_DAYS, SCORE_LABEL, scoreCaption, TOPIC_GROUPS, type Client, type CompanyView, type Fact, type JobDetail, type JobRef, type ScoreKey, type YourScores } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
-import { useBackToAi, usePatchJob, useRun, useSetScores } from '@/api/hooks';
+import { useBackToAi, useLostSave, usePatchJob, usePendingScores, useRun, useSetScores } from '@/api/hooks';
 import { jobInSentence, shortDate } from '@/lib/format';
-import { useMounted } from '@/lib/use-mounted';
 import { cn } from '@/lib/utils';
 import { focusLost } from '@/lib/return-focus';
 import { LearnedLine } from './LearnedLine';
@@ -85,7 +83,7 @@ export function ScoreEditor({ label, value, onSet, onClose, onText, closeLabel =
  * `changed` counts every change and returns the count; `backAt` is the count when the newest Back that succeeded was pressed. */
 function useScoreSave(d: JobDetail, k: ScoreKey, slot: HTMLElement | null, changed: () => number, backAt: number) {
   const m = useSetScores(d.id, { silent: true });
-  const mounted = useMounted();
+  const track = useLostSave();
   const [editing, setEditing] = useState(false);
   const box = useRef<HTMLDivElement & HTMLLIElement>(null);
   // Set by a save or the editor closing here. The control under focus (the editor, ↺, Clear, Retry, a redrawn value) can go away in any
@@ -99,7 +97,13 @@ function useScoreSave(d: JobDetail, k: ScoreKey, slot: HTMLElement | null, chang
   useEffect(() => { if (at.current <= backAt) m.reset(); }, [backAt]); // eslint-disable-line react-hooks/exhaustive-deps -- only when Back succeeds
   const sent = m.variables?.[k];
   // mutateAsync: mutate's callbacks never fire once the row is gone (panel closed, Why collapsed), and then a toast must say it failed.
-  const save = (v: number | null) => { keep.current = true; at.current = changed(); m.mutateAsync({ [k]: v }).catch(() => { if (!mounted.current) toast.error(typeof v === 'number' ? copy.yours.lostError(v, SCORE_LABEL[k], jobInSentence(d)) : copy.yours.lostResetError(SCORE_LABEL[k], jobInSentence(d)), { id: `scores-${d.id}-${k}` }); }); };
+  // A later save of this score replaces an earlier one's failure.
+  const save = (v: number | null) => {
+    keep.current = true;
+    at.current = changed();
+    const t = track(`scores-${d.id}-${k}`, typeof v === 'number' ? copy.yours.lostError(v, SCORE_LABEL[k], jobInSentence(d)) : copy.yours.lostResetError(SCORE_LABEL[k], jobInSentence(d)));
+    m.mutateAsync({ [k]: v }).catch(t.failed);
+  };
   // A failed Set shows "Not saved" and Retry; a failed reset (null) keeps the value it could not clear and says so.
   const failed = m.isError && typeof sent === 'number' ? sent : null;
   const line = m.isPending
@@ -123,29 +127,36 @@ const NotSaved = ({ n, retry }: { n: number; retry: () => void }) => (
   </span>
 );
 
-/** A criterion row's accessible name: the number alone does not say which criterion, whose score or what a click does (`act`). */
-export function rowName(label: string, mine: number | null, ai: number | null): { act: string; name: string } {
+/** A criterion row's accessible name: the number alone does not say which criterion, whose score or what a click does (`act`).
+ * `before`: the AI's own value, when learned preferences moved it to `ai`. */
+export function rowName(label: string, mine: number | null, ai: number | null, before: number | null = null): { act: string; name: string } {
   const act = mine != null ? `Change your ${label} score` : ai != null ? `Set your own ${label} score` : `Rate ${label} yourself`;
-  return { act, name: `${label}: ${mine != null ? `yours ${mine}${ai != null ? `, AI ${f1(ai)}` : ''}` : ai != null ? `AI ${f1(ai)}` : 'no score yet'}. ${act}` };
+  const aiText = ai != null && `AI ${f1(ai)}${before != null ? `, adjusted from ${f1(before)} by your ratings` : ''}`;
+  return { act, name: `${label}: ${mine != null ? `yours ${mine}${ai != null ? `, AI ${f1(ai)}` : ''}` : aiText || 'no score yet'}. ${act}` };
 }
 
 /** A criterion row's bar: the shown score, with a tick at the AI's when yours differs. */
 export const ScoreBar = ({ shown, mine, ai }: { shown: number | null; mine: number | null; ai: number | null }) => (
   <div className="relative h-1.5 rounded-sm bg-muted" aria-hidden>
     {shown != null && <div data-testid="bar" className={cn('h-full rounded-sm', FILL[tier(shown)])} style={{ width: `${Math.round(shown * 10)}%` }} />}
-    {mine != null && ai != null && mine !== ai && <span data-testid="aimark" title={`AI's ${f1(ai)}`} className="absolute -top-[3px] h-3 w-0.5 bg-muted-foreground opacity-70" style={{ left: `${ai * 10}%` }} />}
+    {/* Laid along the bar less the tick's own width, so a tick at 10 ends at the bar's end, not 2 px past it. */}
+    {mine != null && ai != null && mine !== ai && <span className="absolute inset-y-0 right-0.5 left-0"><span data-testid="aimark" title={`AI's ${f1(ai)}`} className="absolute -top-[3px] h-3 w-0.5 bg-muted-foreground opacity-70" style={{ left: `${ai * 10}%` }} /></span>}
   </div>
 );
 
-function ScoreRow({ d, k, slot, changed, backAt }: { d: JobDetail; k: (typeof BREAKDOWN_KEYS)[number]; slot: HTMLElement | null; changed: () => number; backAt: number }) {
+function ScoreRow({ d, k, scores, slot, changed, backAt }: { d: JobDetail; k: (typeof BREAKDOWN_KEYS)[number]; scores: YourScores; slot: HTMLElement | null; changed: () => number; backAt: number }) {
   const x = useScoreSave(d, k, slot, changed, backAt);
   const label = SCORE_LABEL[k];
   const raw = d.scoreDetail?.breakdown?.[k];
   const ai = raw == null ? null : Number(raw.toFixed(1)); // band, width and tick from what is displayed, as on the score tile
-  // While saving, the value being sent (null: a reset, so the AI's); else the saved one, so a failed Set shows what the server still has.
-  const mine = x.saving ? (x.sent ?? null) : (d.yourScores[k] ?? null);
+  // The stored value is the AI's own moved by the learned preferences (nets); 0 when none moved it.
+  const s = d.scoreDetail;
+  const net = raw != null && s?.learned && s.breakdown ? (nets(s.learned.adjustments, s.breakdown)[k] ?? 0) : 0;
+  const before = net && raw != null ? Number((raw - net).toFixed(1)) : null;
+  // What the job shows (usePendingScores): the value being sent while saving (a reset shows the AI's), else the saved one.
+  const mine = scores[k] ?? null;
   const shown = mine ?? ai;
-  const { act, name } = rowName(label, mine, ai);
+  const { act, name } = rowName(label, mine, ai, before);
   const valueBtn = (text: React.ReactNode) => <button type="button" aria-label={name} title={act} className="cursor-pointer rounded border border-dashed border-transparent px-1 hover:border-border" onClick={x.open}>{text}</button>;
   let cell: React.ReactNode;
   if (x.notSaved) cell = x.notSaved;
@@ -157,7 +168,7 @@ function ScoreRow({ d, k, slot, changed, backAt }: { d: JobDetail; k: (typeof BR
       {!x.saving && <Button size="sm" variant="ghost" className="size-6 p-0 text-muted-foreground" title={`Back to the AI's ${label}`} aria-label={`Reset ${label}`} onClick={() => x.save(null)}><RotateCcw className="size-3.5" /></Button>}
     </span>
   );
-  else cell = <span className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">{valueBtn(ai != null ? f1(ai) : <span className="text-muted-foreground">rate</span>)}{x.saving && <YoursBadge>{copy.yours.savingBadge}</YoursBadge>}</span>;
+  else cell = <span className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">{before != null && <s className="text-muted-foreground"><span className="sr-only">Before your ratings </span>{f1(before)}</s>}{valueBtn(ai != null ? f1(ai) : <span className="text-muted-foreground">rate</span>)}{x.saving && <YoursBadge>{copy.yours.savingBadge}</YoursBadge>}</span>;
   return (
     <li ref={x.box} onBlur={x.blur} className="grid min-h-[26px] grid-cols-[64px_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 text-[12.5px]">
       <span className="text-muted-foreground">{label}</span>
@@ -169,17 +180,18 @@ function ScoreRow({ d, k, slot, changed, backAt }: { d: JobDetail; k: (typeof BR
   );
 }
 
-function OverallBox({ d, slot, changed, backAt }: { d: JobDetail; slot: HTMLElement | null; changed: () => number; backAt: number }) {
+function OverallBox({ d, scores, slot, changed, backAt }: { d: JobDetail; scores: YourScores; slot: HTMLElement | null; changed: () => number; backAt: number }) {
   const x = useScoreSave(d, 'overall', slot, changed, backAt);
-  const eff = effectiveScore(d.scoreDetail, d.yourScores);
+  const mine = scores.overall ?? null;
+  const eff = effectiveScore(d.scoreDetail, scores);
   const ai = d.scoreDetail?.score;
-  const mine = d.yourScores.overall;
   return (
     <div ref={x.box} onBlur={x.blur} data-testid="overall" className="my-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg bg-muted px-2.5 py-2 text-[13px]">
       <span>Overall</span>
       <span className="text-xl font-bold tabular-nums">{eff.score == null ? '-' : f1(eff.score)}</span>
       {/* Compared as shown: the AI's 5.04 and a recomputed 5.0 both read 5.0. */}
       {ai != null && eff.score != null && f1(eff.score) !== f1(ai) && <s className="text-muted-foreground">{copy.yours.ai(f1(ai))}</s>}
+      {x.saving && <YoursBadge>{copy.yours.savingBadge}</YoursBadge>}
       {x.editing ? <ScoreEditor label="Your overall" value={mine ?? eff.score} onSet={x.save} onClose={x.close} /> : x.notSaved || (
         <Button size="sm" variant="outline" className="h-7 bg-background" onClick={x.open}>{mine != null ? copy.yours.changeOverall : copy.yours.setOverall}</Button>
       )}
@@ -194,6 +206,8 @@ function OverallBox({ d, slot, changed, backAt }: { d: JobDetail; slot: HTMLElem
 function YourBreakdown({ d, rated }: { d: JobDetail; rated: boolean }) {
   const [slot, setSlot] = useState<HTMLDivElement | null>(null);
   const back = useBackToAi(d.id);
+  const track = useLostSave();
+  const scores = usePendingScores(d);
   const undo = useSetScores(d.id); // not silent: a failed Undo toasts from the MutationCache
   const list = useRef<HTMLUListElement>(null);
   const undoBtn = useRef<HTMLButtonElement>(null);
@@ -201,17 +215,20 @@ function YourBreakdown({ d, rated }: { d: JobDetail; rated: boolean }) {
   // screen-reader reach. `cleared` is what Undo puts back.
   const [cleared, setCleared] = useState<YourScores | null>(null);
   const [backAt, setBackAt] = useState(0);
-  const mounted = useMounted();
   // Undo must never overwrite a change made after Back (I11): a change takes Undo away, and one made while Back is out means none shows.
   const changes = useRef(0);
-  const changed = () => { setCleared(null); if (back.isError) back.reset(); return ++changes.current; }; // reset only a finished failure: reset detaches the observer from a Back still out
+  // `bump`: every change re-renders this box in the render the save starts in, so the rows and the overall read the new pending scores
+  // there; react-query tells this hook only on its next tick, a frame of the old value beside "saving…".
+  const [, bump] = useState(0);
+  const changed = () => { setCleared(null); bump((n) => n + 1); if (back.isError) back.reset(); return ++changes.current; }; // reset only a finished failure: reset detaches the observer from a Back still out
   const goBack = () => {
     const at = changes.current;
+    const t = track(`scores-${d.id}-back`, copy.yours.lostBackError(jobInSentence(d)));
     // mutateAsync: a second press replaces mutate's callbacks, which would lose the first press's Undo.
     back.mutateAsync().then((was) => {
       setBackAt(at); // null too: it found nothing to clear, so a Set made before it failed and its Retry must not put it back
       if (was && at === changes.current) setCleared(was);
-    }, () => { if (!mounted.current) toast.error(copy.yours.lostBackError(jobInSentence(d)), { id: `scores-${d.id}-back` }); });
+    }, t.failed);
   };
   useEffect(() => {
     if (!cleared) return;
@@ -230,34 +247,53 @@ function YourBreakdown({ d, rated }: { d: JobDetail; rated: boolean }) {
   }, [cleared]);
   return (
     <>
-      <OverallBox d={d} slot={slot} changed={changed} backAt={backAt} />
-      <ul ref={list} aria-label="Fit breakdown" className="my-2 grid gap-1.5">{BREAKDOWN_KEYS.map((k) => <ScoreRow key={k} d={d} k={k} slot={slot} changed={changed} backAt={backAt} />)}</ul>
+      <OverallBox d={d} scores={scores} slot={slot} changed={changed} backAt={backAt} />
+      <ul ref={list} aria-label="Fit breakdown" className="my-2 grid gap-1.5">{BREAKDOWN_KEYS.map((k) => <ScoreRow key={k} d={d} k={k} scores={scores} slot={slot} changed={changed} backAt={backAt} />)}</ul>
       <p className="text-xs text-muted-foreground">
         {copy.yours.hint}{rated && <> <Button ref={backLink} variant="link" size="sm" className="h-auto p-0 text-xs" onClick={goBack}>{copy.yours.back}</Button></>}
       </p>
-      {cleared && (
-        <div role="status" className="mt-2 inline-flex items-center gap-3 rounded-md bg-foreground px-3 py-2 text-[13px] text-background">
-          {copy.yours.backToast}
-          <Button ref={undoBtn} variant="link" size="sm" className="h-auto p-0 text-[13px] text-background underline" onClick={() => { undo.mutate({ ...cleared, source: 'undo' }); setCleared(null); }}>{copy.yours.undo}</Button>
-        </div>
-      )}
-      {back.isError && <p role="alert" className="mt-2 rounded-md bg-lo-soft px-3 py-2 text-[13px] text-lo">{copy.yours.backError}</p>}
+      {/* The prototype's order: saving and save errors (the slot), the Back error, then Undo. */}
       <div ref={setSlot} />
+      {back.isError && <p role="alert" className="mt-2 rounded-md bg-lo-soft px-3 py-2 text-[13px] text-lo">{copy.yours.backError}</p>}
+      {/* Mounted empty: a status region inserted already filled is skipped by some screen readers. */}
+      <div role="status" data-testid="undo-line">
+        {cleared && (
+          <div className="mt-2 inline-flex items-center gap-3 rounded-md bg-foreground px-3 py-2 text-[13px] text-background">
+            {copy.yours.backToast}
+            <Button ref={undoBtn} variant="link" size="sm" className="h-auto p-0 text-[13px] text-background underline" onClick={() => { undo.mutate({ ...cleared, source: 'undo' }); setCleared(null); }}>{copy.yours.undo}</Button>
+          </div>
+        )}
+      </div>
     </>
   );
 }
+
+/** A hand job the AI never scored, with a profile to score it against: its Why offers Score it, the one way to score it. */
+export const handNoAi = (d: JobDetail) => d.byHand && !d.scoreDetail && !d.unscored && !d.noProfile;
 
 export function Why({ d, onLearned }: { d: JobDetail; onLearned: () => void }) {
   const s = d.scoreDetail;
   const run = useRun();
   const rated = hasRatings(d.yourScores);
+  // Set by Score it, which goes away once the chain starts: focus left on nothing then goes to the Why, once, and not after the user moved
+  // it out or the press failed (the button stays). preventScroll: the user did not ask to go there.
+  const box = useRef<HTMLDivElement>(null);
+  const keep = useRef(false);
+  useEffect(() => { if (keep.current && focusLost(box.current)) { keep.current = false; box.current?.focus({ preventScroll: true }); } });
+  // A ref, never disabled: a disabled button drops the focus it holds, and a second click lands before the render that would disable it.
+  const out = useRef(false);
+  const scoreIt = () => {
+    if (out.current) return;
+    out.current = keep.current = true;
+    run.mutate({ id: d.id, kind: 'score' }, { onError: () => { keep.current = false; }, onSettled: () => { out.current = false; } });
+  };
   // Each case named: a job none covers (a failed score run) has no line here.
   const lead = s ? s.rationale
     : d.unscored ? 'No score yet. Re-score to get one.'
     : d.noProfile ? 'Add your resume and preferences on the Profile page; every researched job then gets scored.'
-    : d.byHand && <>{copy.yours.handNoAi} {!d.progress && <Button variant="link" size="sm" className="h-auto p-0 underline" disabled={run.isPending} onClick={() => run.mutate({ id: d.id, kind: 'score' })}>{copy.yours.scoreIt}</Button>}</>;
+    : handNoAi(d) && <>{copy.yours.handNoAi} {!d.progress && <Button variant="link" size="sm" className="h-auto p-0 underline" onClick={scoreIt}>{copy.yours.scoreIt}</Button>}</>;
   return (
-    <>
+    <div ref={box} tabIndex={-1} data-testid="why" className="outline-none" onBlur={(e) => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) keep.current = false; }}>
       {lead && <p>{lead}</p>}
       <LearnedLine d={d} onLearned={onLearned} />
       {/* Rows only once the post is read: before that there is nothing to rate. */}
@@ -265,7 +301,7 @@ export function Why({ d, onLearned }: { d: JobDetail; onLearned: () => void }) {
       {s && <div className="mt-2 grid grid-cols-2 gap-3"><List title="Strengths" items={s.strengths} /><List title="Gaps" items={s.gaps} /></div>}
       {s && d.profileVersion != null && d.scoredAt && <p className="mt-2 text-xs text-muted-foreground">Scored {shortDate(d.scoredAt)} against profile v{d.profileVersion}.</p>}
       {!!s?.dealbreakersHit.length && <p className="mt-2 text-xs text-lo">{rated ? copy.yours.dealbreakerCapped(s.dealbreakersHit.join(', ')) : `Dealbreaker hit: ${s.dealbreakersHit.join(', ')}. Score capped at 2.`}</p>}
-    </>
+    </div>
   );
 }
 

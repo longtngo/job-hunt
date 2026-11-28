@@ -31,14 +31,14 @@ function FollowUpBadge({ on }: { on: string }) {
 const sameText = (a: string | null, b: string | null) => !!a && !!b && a.trim().toLowerCase() === b.trim().toLowerCase();
 
 /** `followUp: false` where the follow-up has its own row (the detail panel). `days` replaces "<n> days in <column>" (a rejected card's
- * "Moved to Done <date>"); `outcome: false` drops the outcome badge. */
+ * "Moved to Done <date>"), as a job moved back out of Rejected does by itself; `outcome: false` drops the outcome badge. */
 export function MetaLine({ job: j, followUp = true, days, outcome = true }: { job: JobSummary; followUp?: boolean; days?: string; outcome?: boolean }) {
   return (
     <div className="mt-1 flex flex-wrap gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
       {j.workMode && <Badge className="bg-accent text-primary">{j.workMode}</Badge>}
       {!sameText(j.location, j.workMode) && <span>{j.location ?? copy.notListed}</span>}
       <span>{j.salaryShort ?? copy.notListed}</span>
-      <span>{days ?? `${since(Math.max(0, daysSince(j.statusChangedAt)))} in ${columnLabel(j.status)}`}</span>
+      <span>{days ?? (j.movedBack ? copy.rejected.movedBack(daysSince(j.statusChangedAt) > 0 ? shortDate(j.statusChangedAt) : 'today') : `${since(Math.max(0, daysSince(j.statusChangedAt)))} in ${columnLabel(j.status)}`)}</span>
       {followUp && j.followUpOn && <FollowUpBadge on={j.followUpOn} />}
       {j.nextRound && <Badge className="text-foreground">{nextText(j.nextRound)}</Badge>}
       {outcome && j.outcome && <Badge className={j.outcome === 'Accepted' ? 'bg-hi-soft text-hi' : j.outcome === 'Rejected' ? 'bg-lo-soft text-lo' : ''}>{j.outcome}</Badge>}
