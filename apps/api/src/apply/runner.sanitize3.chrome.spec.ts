@@ -42,3 +42,15 @@ describe('labels in review (L1, L3)', () => {
     expect(runner.snapshot().review?.fields.map((x) => [x.label, x.value])).toEqual([['Full name', 'Ada Lovelace'], ['Email', 'ada@x.io'], ['Resume', 'resume.pdf']]);
   }), T);
 });
+
+describe('a form with no email or file input (L5)', () => {
+  it('name, phone and SSN: the form is read and the SSN asked, not "no Apply button"', withRunner({
+    '/p': page('<label for=n>Full name</label><input id=n name=n><label for=p>Phone</label><input id=p name=p><label for=s>SSN *</label><input id=s name=s required>'),
+    '/done': { html: OK_PAGE },
+  }, { stop: 'never' }, async ({ f, h, runner }) => {
+    void runner.run(f.url('/p'));
+    await h.until('waiting');
+    expect(h.state).toEqual({ s: 'waiting', turn: 'question' });
+    expect(runner.snapshot().questions.map((q) => q.label)).toEqual(['SSN *']);
+  }), T);
+});
