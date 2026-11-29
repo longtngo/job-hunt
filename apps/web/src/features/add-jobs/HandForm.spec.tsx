@@ -37,6 +37,12 @@ const fillLinear = () => { fill('Company', 'Linear'); fill('Job title', 'Senior 
 const sentence = () => screen.getByRole('alert').querySelector('p')!.textContent;
 
 describe('HandForm', () => {
+  it('the placeholders read as hints ("e.g. ..."), so none looks like a typed value', () => {
+    setup();
+    const hints = ['Company', 'Job title', 'Link to the post', 'Salary'].map((l) => (screen.getByLabelText(new RegExp(`^${l}`)) as HTMLInputElement).placeholder);
+    expect(hints).toEqual(['e.g. Datadog', 'e.g. Senior Software Engineer', 'e.g. https://example.com/jobs/123', 'e.g. $177,000 - $284,000']);
+  });
+
   it('Company and Job title are announced as required; the optional fields are not', () => {
     setup();
     expect(['Company', 'Job title'].map((l) => field(l).getAttribute('aria-required'))).toEqual(['true', 'true']);

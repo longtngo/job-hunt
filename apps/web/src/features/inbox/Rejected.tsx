@@ -186,6 +186,7 @@ function RejectedCard({ entry: e, job: j, line, onOpen, onGone, held, begin, end
   const undoMove = () => undoBack.mutateAsync(j.id);
   const closeEditor = () => { setEditing(false); ed.reset(); change.current?.focus(); };
   const tile = editing && ed.overall ? ed.overall : { score: j.score, yours: j.scoreYours };
+  const live = editing ? ed.overall?.score ?? null : null;
 
   return (
     <article
@@ -206,7 +207,7 @@ function RejectedCard({ entry: e, job: j, line, onOpen, onGone, held, begin, end
         </div>
         <div className="text-[13px]">{j.title}</div>
         <MetaLine job={j} days={copy.rejected.movedOn(shortDate(e.at))} outcome={false} />
-        <div className="mt-1.5 rounded-md bg-lo-soft px-2 py-1 text-[12.5px] text-lo">{copy.rejected.reason(e.score, e.below, e.refresh, e.below !== line)}</div>
+        <div className="mt-1.5 rounded-md bg-lo-soft px-2 py-1 text-[12.5px] text-lo">{live != null && live.toFixed(1) !== e.score.toFixed(1) ? copy.rejected.liveReason(live, line) : copy.rejected.reason(e.score, e.below, e.refresh, e.below !== line)}</div>
       </div>
       <div className="flex flex-col items-end justify-between gap-2 px-3.5 py-2.5 max-[700px]:col-span-full max-[700px]:items-start max-[700px]:border-t" onClick={(c) => c.stopPropagation()}>
         <div className="flex flex-wrap justify-end gap-1.5">

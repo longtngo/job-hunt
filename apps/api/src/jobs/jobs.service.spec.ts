@@ -1689,6 +1689,15 @@ describe('createManual', () => {
   const runsOf = (id: number) => f.handle.db.select().from(runs).where(eq(runs.jobId, id)).all();
   const summary = (id: number) => f.svc.list().jobs.find((j) => j.id === id)!;
 
+  it('a hand job numbers the steps that run: its read happened when typed in, so Score it starts at step 1 of 3', () => {
+    const id = made(f.svc.createManual(base));
+    seedRun(f, { jobId: id, kind: 'screen', state: 'running' });
+    expect(summary(id).progress).toMatchObject({ step: 2, at: 1, of: 3 });
+    const link = made(f.svc.createManual({ ...base, company: 'Other', title: 'Other role' }));
+    seedRun(f, { jobId: link, kind: 'read', state: 'running' });
+    expect(summary(link).progress).not.toHaveProperty('of'); // a read that runs counts: 4 steps
+  });
+
   it('saves without enqueuing (I1)', () => {
     const id = made(f.svc.createManual(base));
     expect(f.calls).toEqual([]);

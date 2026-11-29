@@ -238,7 +238,7 @@ export interface JobSummary {
   roundCount: number;
   why: string | null;
   /** `phase`, on a research run only: finding the client behind a poster, or researching a known company. */
-  progress?: { step: 1 | 2 | 3 | 4; label: string; waiting?: string; phase?: 'finding' | 'researching' };
+  progress?: { step: 1 | 2 | 3 | 4; label: string; waiting?: string; phase?: 'finding' | 'researching'; /** The step's place and the count of steps that actually run, when a step is skipped (a hand job has no read). */ at?: number; of?: number };
   /** The quick check found an obvious misfit, so research was skipped; null once research is asked for, or when it was not skipped. */
   researchSkipped: { reason: string } | null;
   /** Another job on the board whose post is the same role (company and title): this one stopped after its read. Null once "Not a duplicate",

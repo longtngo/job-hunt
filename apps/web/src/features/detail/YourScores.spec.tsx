@@ -359,6 +359,20 @@ describe('your scores in the fit breakdown', () => {
     await waitFor(() => expect(puts).toEqual([{ skills: 10 }, { level: 0 }]));
   });
 
+  it("a value equal to the AI's is no rating: nothing is sent when you have none", async () => {
+    await open(partly()); // Skills: AI 7.0, none of yours
+    enter(edit('Skills', '7'));
+    await settle(30);
+    expect(puts).toEqual([]);
+    expect(row('Skills').textContent).not.toMatch(/yours/);
+  });
+
+  it("a value equal to the AI's clears yours when you have one", async () => {
+    await open(detail(1, { score: 5.2, ratedByYou: 1, yourScores: { skills: 9 }, scoreDetail: AI }));
+    enter(edit('Skills', '7'));
+    await waitFor(() => expect(puts).toEqual([{ skills: null }]));
+  });
+
   it('an empty Set, ×, or Escape closes the editor, sends nothing, and gives focus back', async () => {
     await open(partly());
     enter(edit('Skills', ' '));

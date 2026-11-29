@@ -75,7 +75,7 @@ describe('LearnedLine copy', () => {
     [{ kind: 'noPrefs', deletedGone: null }, L.noPrefs, null],
     [{ kind: 'scoredBefore', deletedGone: null }, L.scoredBefore, L.rescore],
     [{ kind: 'below', rated: 0, deletedGone: null }, 'Not adjusted. Rate this job yourself to start teaching the scorer.', L.seeLearned],
-    [{ kind: 'below', rated: 3, deletedGone: null }, 'Not adjusted yet: 3 of 5 ratings needed before your ratings change scores.', L.seeLearned],
+    [{ kind: 'below', rated: 3, deletedGone: null }, 'Not adjusted yet: you have rated 3 of 5 jobs. Rate 2 more jobs before your ratings change scores.', L.seeLearned],
   ] as [Line, string, string | null][])('%o reads its line', (line, text, button) => {
     show(line);
     expect(screen.getByText(text)).toBeTruthy();

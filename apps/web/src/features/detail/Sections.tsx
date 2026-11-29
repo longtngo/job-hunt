@@ -165,7 +165,7 @@ export function ScoreRowLook({ label, ai, mine, before = null, onOpen, editor, s
   );
   else cell = <span className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">{before != null && <s className="text-muted-foreground"><span className="sr-only">Before your ratings </span>{f1(before)}</s>}{valueBtn(ai != null ? f1(ai) : <span className="text-muted-foreground">rate</span>)}{saving && <YoursBadge>{copy.yours.savingBadge}</YoursBadge>}</span>;
   return (
-    <li {...li} className="grid min-h-[26px] grid-cols-[64px_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 text-[12.5px]">
+    <li {...li} className="col-span-3 grid min-h-[26px] grid-cols-subgrid items-center gap-y-1 text-[12.5px]">
       <span className="text-muted-foreground">{label}</span>
       <ScoreBar shown={shown} mine={mine} ai={ai} />
       {/* The editor sits straight in the row's grid, so its invalid line takes a row of its own under the bar. */}
@@ -184,11 +184,12 @@ function ScoreRow({ d, k, scores, slot, changed, backAt }: { d: JobDetail; k: (t
   const s = d.scoreDetail;
   const net = raw != null && s?.learned && s.breakdown ? (nets(s.learned.adjustments, s.breakdown)[k] ?? 0) : 0;
   const before = net && raw != null ? Number((raw - net).toFixed(1)) : null;
+  // A value equal to the AI's is no rating (it would only show "+0"): it clears yours, or does nothing when you have none.
   // What the job shows (usePendingScores): the value being sent while saving (a reset shows the AI's), else the saved one.
   const mine = scores[k] ?? null;
   return (
     <ScoreRowLook label={label} ai={ai} mine={mine} before={before} onOpen={x.open} saving={x.saving} reset={() => x.save(null)} notSaved={x.notSaved} line={x.line}
-      li={{ ref: x.box, onBlur: x.blur }} editor={x.editing ? <ScoreEditor label={`Your ${label} score`} value={mine ?? ai} onSet={x.save} onClose={x.close} /> : null} />
+      li={{ ref: x.box, onBlur: x.blur }} editor={x.editing ? <ScoreEditor label={`Your ${label} score`} value={mine ?? ai} onSet={(n) => { if (n !== ai) x.save(n); else if (mine != null) x.save(null); }} onClose={x.close} /> : null} />
   );
 }
 
@@ -204,7 +205,7 @@ function OverallBox({ d, scores, slot, changed, backAt }: { d: JobDetail; scores
       {/* Compared as shown: the AI's 5.04 and a recomputed 5.0 both read 5.0. */}
       {ai != null && eff.score != null && f1(eff.score) !== f1(ai) && <s className="text-muted-foreground">{copy.yours.ai(f1(ai))}</s>}
       {x.saving && <YoursBadge>{copy.yours.savingBadge}</YoursBadge>}
-      {x.editing ? <ScoreEditor label="Your overall" value={mine ?? eff.score} onSet={x.save} onClose={x.close} /> : x.notSaved || (
+      {x.editing ? <ScoreEditor label="Your overall" value={mine ?? eff.score} onSet={(n) => { if (ai == null || n !== Number(ai.toFixed(1)) || BREAKDOWN_KEYS.some((k) => scores[k] != null)) x.save(n); else if (mine != null) x.save(null); }} onClose={x.close} /> : x.notSaved || (
         <Button size="sm" variant="outline" className="h-7 bg-background" onClick={x.open}>{mine != null ? copy.yours.changeOverall : copy.yours.setOverall}</Button>
       )}
       {mine != null && !x.editing && <Button size="sm" variant="link" className="h-auto p-0 text-[13px]" onClick={() => x.save(null)}>{copy.yours.clearOverall}</Button>}
@@ -260,7 +261,7 @@ function YourBreakdown({ d, rated }: { d: JobDetail; rated: boolean }) {
   return (
     <>
       <OverallBox d={d} scores={scores} slot={slot} changed={changed} backAt={backAt} />
-      <ul ref={list} aria-label="Fit breakdown" className="my-2 grid gap-1.5">{BREAKDOWN_KEYS.map((k) => <ScoreRow key={k} d={d} k={k} scores={scores} slot={slot} changed={changed} backAt={backAt} />)}</ul>
+      <ul ref={list} aria-label="Fit breakdown" className="my-2 grid grid-cols-[64px_minmax(0,1fr)_auto] gap-x-2 gap-y-1.5">{BREAKDOWN_KEYS.map((k) => <ScoreRow key={k} d={d} k={k} scores={scores} slot={slot} changed={changed} backAt={backAt} />)}</ul>
       <p className="text-xs text-muted-foreground">
         {copy.yours.hint}{rated && <> <Button ref={backLink} variant="link" size="sm" className="h-auto p-0 text-xs" onClick={goBack}>{copy.yours.back}</Button></>}
       </p>

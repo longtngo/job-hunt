@@ -120,6 +120,31 @@ describe('Change scores in a rejected card', () => {
     expect(calls[1]).toMatchObject({ method: 'POST', url: '/api/jobs/1/move-back/undo' });
   });
 
+  it('the reason line follows the live score while editing, and goes back to why it moved once the editor is shut', async () => {
+    await start();
+    const reason = () => card().querySelector('div.mt-1\\.5.bg-lo-soft') as HTMLElement;
+    expect(reason().textContent).toBe(copy.rejected.reason(3, 5, false));
+    set('Location', '9');
+    set('Skills', '6');
+    expect(reason().textContent).toBe(copy.rejected.liveReason(5.2, 5));
+    expect(reason().textContent).not.toMatch(/below/);
+    set('Skills', '4');
+    expect(reason().textContent).toMatch(/^Score \d\.\d is below your line of 5\.$/);
+    fireEvent.click(changeBtn());
+    expect(reason().textContent).toBe(copy.rejected.reason(3, 5, false));
+  });
+
+  it('a value equal to the AI is no rating: no yours badge, no change, nothing to save', async () => {
+    await start();
+    set('Level', '6'); // the AI gave level 6
+    expect(row('Level').textContent).toBe('Level6.0');
+    expect(tile()).toBe('3.0fit');
+    expect(saveBtn(copy.rejected.saveStay).getAttribute('aria-disabled')).toBe('true');
+    set('Level', '8');
+    set('Level', '6');
+    expect(row('Level').textContent).toBe('Level6.0'); // a rating typed earlier in the draft is dropped
+  });
+
   it('location 9 alone gives 4.6, still below: Save my scores PUTs it, the job stays with its new tile, focus on Change scores', async () => {
     await start();
     set('Location', '9');
@@ -233,6 +258,15 @@ describe('Change scores in a rejected card', () => {
     expect(reset.title).toBe('Back to your saved Culture');
     fireEvent.click(reset);
     expect(row('Culture').textContent).toBe(`CultureAI 7.08${copy.yours.badge}`);
+  });
+
+  it("setting a saved rating to the AI's value clears it: no yours badge, and Save sends null", async () => {
+    d = { ...d, yourScores: { culture: 8 } };
+    await start();
+    set('Culture', '7'); // the AI gave culture 7
+    expect(row('Culture').textContent).toBe('Culture7.0');
+    fireEvent.click(saveBtn(copy.rejected.saveStay));
+    await waitFor(() => expect(calls).toEqual([{ method: 'PUT', url: '/api/jobs/1/scores', body: { culture: null } }]));
   });
 
   it('a score you saved earlier reads yours with no ↺ (↺ drops only a draft), and counts in the overall', async () => {

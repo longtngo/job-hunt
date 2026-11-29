@@ -19,13 +19,14 @@ export function Progress({ job: j, onFix }: { job: JobSummary; onFix: (id: numbe
     );
   }
   if (!j.progress) return null;
-  const { step, label, waiting } = j.progress;
+  const { label, waiting } = j.progress;
+  const step = j.progress.at ?? j.progress.step, of = j.progress.of ?? PIPELINE_STEPS;
   // A waiting run (queued, or held by a pause) is not on its step yet, so it gets no moving bar.
   if (waiting) return <div className="mt-1.5 text-xs text-muted-foreground">{waiting}</div>;
   return (
     <div className="mt-1.5 text-xs text-muted-foreground">
-      <div className="break-words">{`Step ${step} of ${PIPELINE_STEPS}: ${label}`}</div>
-      <div className="mt-1 h-1 overflow-hidden rounded-sm bg-muted"><i className="block h-full bg-primary" style={{ width: `${Math.round((step / PIPELINE_STEPS) * 100) - 15}%` }} /></div>
+      <div className="break-words">{`Step ${step} of ${of}: ${label}`}</div>
+      <div className="mt-1 h-1 overflow-hidden rounded-sm bg-muted"><i className="block h-full bg-primary" style={{ width: `${Math.round((step / of) * 100) - 15}%` }} /></div>
     </div>
   );
 }

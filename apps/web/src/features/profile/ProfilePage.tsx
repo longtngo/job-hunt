@@ -48,13 +48,11 @@ const WORK_MODES: [Preferences['workMode'], string][] = [['remote-or-hybrid', 'R
 
 // Its own save, apart from Save preferences: a city picked here never sends the form's other fields. The select is never
 // disabled (a disabled select drops keyboard focus), so the choice is a draft that saves once, after the last change.
-function HomeCity({ saved }: { saved: string | null }) {
+function HomeCity({ saved, done, setDone }: { saved: string | null; done: boolean; setDone: (v: boolean) => void }) {
   const put = usePutProfile();
-  const [done, setDone] = useState(false);
   const [draft, setDraft] = useState<string | undefined>(undefined);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const track = useLostSave(); // a save queued before leaving still runs; if it fails then, the inline error is gone, so the toast tells
-  useEffect(() => { if (!done) return; const t = setTimeout(() => setDone(false), 2500); return () => clearTimeout(t); }, [done]);
   // The draft, else the profile's, so a failed save reverts by itself. A draft is cleared only by its own save settling,
   // so a newer choice queued behind it keeps showing.
   const shown = draft ?? saved ?? '';
@@ -93,8 +91,11 @@ function PrefsForm({ initial, homeCity }: { initial: Partial<Preferences>; homeC
   });
   const [chips, setChips] = useState(initial.dealbreakers ?? []);
   const [draft, setDraft] = useState('');
-  const [saved, setSaved] = useState(false);
-  useEffect(() => { if (!saved) return; const t = setTimeout(() => setSaved(false), 2500); return () => clearTimeout(t); }, [saved]);
+  // One "Saved" at a time, whichever save finished last: Home city's own, or the preferences'.
+  const [flash, setFlash] = useState<{ by: 'city' | 'prefs' } | null>(null); // a new object per save, so a second save restarts the clock
+  const saved = flash?.by ?? null;
+  const setSaved = (by: 'city' | 'prefs' | null) => setFlash(by && { by });
+  useEffect(() => { if (!flash) return; const t = setTimeout(() => setFlash(null), 2500); return () => clearTimeout(t); }, [flash]);
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF((o) => ({ ...o, [k]: e.target.value }));
 
   // Trim, ignore empties, dedupe case-insensitively.
@@ -107,7 +108,7 @@ function PrefsForm({ initial, homeCity }: { initial: Partial<Preferences>; homeC
     const dealbreakers = withChip(chips, draft); // text typed but not yet added must not be lost
     setChips(dealbreakers); setDraft('');
     put.mutateAsync({ preferences: { ...f, workMode: f.workMode as Preferences['workMode'], locations: list(f.locations), preferredTech: list(f.preferredTech), dealbreakers } })
-      .then(() => setSaved(true), track('prefs-save', "Couldn't save your preferences. Nothing was changed.").failed);
+      .then(() => setSaved('prefs'), track('prefs-save', "Couldn't save your preferences. Nothing was changed.").failed);
   };
 
   return (
@@ -123,7 +124,7 @@ function PrefsForm({ initial, homeCity }: { initial: Partial<Preferences>; homeC
         <Field label="Target titles and level">{(id) => <Input id={id} value={f.titles} onChange={set('titles')} />}</Field>
         <Field label="Company size">{(id) => <Input id={id} value={f.companySize} onChange={set('companySize')} />}</Field>
         <Field label="Preferred tech">{(id) => <Input id={id} value={f.preferredTech} onChange={set('preferredTech')} />}</Field>
-        <HomeCity saved={homeCity} />
+        <HomeCity saved={homeCity} done={saved === 'city'} setDone={(v) => setSaved(v ? 'city' : null)} />
       </div>
       <div className="mt-3 grid gap-1.5">
         <Label htmlFor="new-dealbreaker">Dealbreakers</Label>
@@ -143,7 +144,7 @@ function PrefsForm({ initial, homeCity }: { initial: Partial<Preferences>; homeC
       </div>
       <div className="mt-3 flex items-center gap-3">
         <Button onClick={save} disabled={put.isPending}>Save preferences</Button>
-        <span role="status" className="text-sm empty:absolute">{saved && 'Saved'}</span>
+        <span role="status" className="text-sm empty:absolute">{saved === 'prefs' && 'Saved'}</span>
         {put.isError && <span className="text-sm text-destructive">{errText(put.error)}</span>}
       </div>
     </Box>

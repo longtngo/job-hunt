@@ -167,6 +167,15 @@ describe('OK', () => {
     await waitFor(() => expect(document.activeElement).toBe(card('Co1'))); // focusAfterUndo
   });
 
+  it('with the server down (an empty 502), OK toasts plain words, never a bare status', async () => {
+    setData(1);
+    server.use(http.post('*/api/jobs/rejected/ok', () => new HttpResponse('', { status: 502 })));
+    await live();
+    fireEvent.click(btn('Co1', copy.rejected.ok));
+    expect(await screen.findByText("The app's server isn't answering. Try again in a moment.")).toBeTruthy();
+    expect(screen.queryByText(/HTTP 502/)).toBeNull();
+  });
+
   it('a double click sends one request, and the buttons are inert while it is out', async () => {
     setData(2);
     let release: () => void = noop;

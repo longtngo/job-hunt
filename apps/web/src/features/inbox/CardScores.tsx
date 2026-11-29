@@ -107,16 +107,16 @@ export function CardScores({ job: j, entry, line, onClose, send, inert, ed }: Ca
     const label = SCORE_LABEL[k];
     const raw = d.scoreDetail?.breakdown?.[k];
     const ai = raw == null ? null : Number(raw.toFixed(1));
-    const mine = pending[k] ?? d.yourScores[k] ?? null;
+    const mine = k in pending ? pending[k] ?? null : d.yourScores[k] ?? null; // a null in the draft clears a saved rating
     const shown = mine ?? ai;
     // The detail panel's row on a draft: there each Set saves at once, here it writes the draft, and ↺ drops this card's change.
     return (
       <ScoreRowLook key={k} label={label} ai={ai} mine={mine} li={{ 'data-k': k } as React.ComponentProps<'li'>}
         onOpen={() => { const t = shown == null ? '' : String(shown); setOpen({ key: k, initial: t, text: t }); }}
-        reset={draft[k] != null ? () => { setDraft(({ [k]: _, ...m }) => m); refocus.current = valueOf(k); } : null}
+        reset={k in draft ? () => { setDraft(({ [k]: _, ...m }) => m); refocus.current = valueOf(k); } : null}
         resetTitle={d.yourScores[k] != null ? `Back to your saved ${label}` : `Back to the AI's ${label}`}
         editor={open?.key === k ? <ScoreEditor label={`Your ${label} score`} value={shown} closeLabel="Close box" onText={(text) => setOpen({ ...open, text })}
-          onClose={() => close(k)} onSet={(n) => { setDraft((m) => ({ ...m, [k]: n })); close(k); }} /> : null} />
+          onClose={() => close(k)} onSet={(n) => { setDraft(({ [k]: _, ...m }) => (n !== ai ? { ...m, [k]: n } : d.yourScores[k] == null ? m : { ...m, [k]: null })); close(k); }} /> : null} />
     );
   };
 
@@ -148,7 +148,7 @@ export function CardScores({ job: j, entry, line, onClose, send, inert, ed }: Ca
             )}
           </div>
         )}
-        <ul aria-label="Fit breakdown" className="my-2 grid gap-1.5">{BREAKDOWN_KEYS.map(row)}</ul>
+        <ul aria-label="Fit breakdown" className="my-2 grid grid-cols-[64px_minmax(0,1fr)_auto] gap-x-2 gap-y-1.5">{BREAKDOWN_KEYS.map(row)}</ul>
       </div>
       <div data-testid="callout" className={cn('mt-3 rounded-md px-3 py-2 text-[13px]', clears ? 'bg-hi-soft text-hi' : 'bg-muted')}>
         {/* Announced as the draft changes; the caption stays out, so it is not re-read on every keystroke. */}

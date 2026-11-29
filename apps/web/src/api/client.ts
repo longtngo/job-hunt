@@ -2,14 +2,17 @@ export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
 
-// Nest errors are JSON with a message (string, or an array from validation); anything else is shown raw.
-function errorText(raw: string): string {
+// Nest errors are JSON with a message (string, or an array from validation). Anything else (a proxy's empty 502, an HTML error page) says
+// in plain words what happened, never a bare status; every caller and every toast reads through here.
+const DOWN = "The app's server isn't answering. Try again in a moment.";
+function errorText(raw: string, status: number): string {
   try {
     const m: unknown = JSON.parse(raw)?.message;
-    if (typeof m === 'string') return m;
-    if (Array.isArray(m) && m.every((x) => typeof x === 'string')) return m.join('; ');
+    if (typeof m === 'string' && m) return m;
+    if (Array.isArray(m) && m.length && m.every((x) => typeof x === 'string')) return m.join('; ');
   } catch { /* not JSON */ }
-  return raw;
+  if (status === 502 || status === 503 || status === 504) return DOWN;
+  return status >= 500 ? 'Something went wrong on the server. Try again.' : "The request didn't go through.";
 }
 
 // Resolved against the page origin so relative paths also work under Node's fetch (tests).
@@ -20,8 +23,8 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
     signal,
     headers: { 'x-job-hunt': '1', ...(body !== undefined && !isForm && { 'content-type': 'application/json' }) },
     ...(body !== undefined && { body: isForm ? body : JSON.stringify(body) }),
-  });
-  if (!res.ok) throw new ApiError(res.status, errorText(await res.text().catch(() => '')) || `HTTP ${res.status}`);
+  }).catch((e: unknown) => { throw (e as Error)?.name === 'AbortError' ? e : new ApiError(503, DOWN); }); // a refused connection reads as the proxy's 503, so callers treat both outages alike
+  if (!res.ok) throw new ApiError(res.status, errorText(await res.text().catch(() => ''), res.status));
   const text = await res.text();
   return (text ? JSON.parse(text) : undefined) as T;
 }

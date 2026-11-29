@@ -1042,7 +1042,7 @@ describe('DetailSheet', () => {
       await open(detail(1, { status: 'applied', followUpOn: '2026-12-01' }));
       const date = row().getByLabelText('Follow-up date') as HTMLInputElement;
       expect([date.min, date.max]).toEqual(['2000-01-01', '2100-12-31']);
-      for (const v of ['0002-12-15', '0020-12-15', '0202-12-15', '2026-12-15']) fireEvent.change(date, { target: { value: v } });
+      for (const v of ['0002-12-15', '0020-12-15', '0202-12-15', '2026-12-15']) { fireEvent.keyDown(date, { key: '2' }); fireEvent.change(date, { target: { value: v } }); }
       await settle(50);
       expect(patches()).toEqual([]);
       expect(date.value).toBe('2026-12-15'); // the typed value stays while the server value has not changed
@@ -1051,6 +1051,27 @@ describe('DetailSheet', () => {
       fireEvent.change(date, { target: { value: '2026-12-20' } });
       fireEvent.keyDown(date, { key: 'Enter' });
       await waitFor(() => expect(patches()).toEqual([{ followUpOn: '2026-12-15' }, { followUpOn: '2026-12-20' }]));
+    });
+
+    it('a failed save is sent again on the next Enter; a typed day outside 2000-2100 goes back to the saved one', async () => {
+      await open(detail(1, { status: 'applied', followUpOn: '2026-12-01' }));
+      const date = row().getByLabelText('Follow-up date') as HTMLInputElement;
+      let down = true, sent = 0;
+      server.use(http.patch('*/api/jobs/1', () => (sent++, down ? new HttpResponse('', { status: 502 }) : HttpResponse.json(detail(1, { status: 'applied', followUpOn: '2026-12-15' })))));
+      fireEvent.keyDown(date, { key: '1' });
+      fireEvent.change(date, { target: { value: '2026-12-15' } });
+      fireEvent.keyDown(date, { key: 'Enter' });
+      await waitFor(() => expect(sent).toBe(1));
+      await settle(30);
+      down = false;
+      serve(detail(1, { status: 'applied', followUpOn: '2026-12-15' }));
+      fireEvent.keyDown(date, { key: 'Enter' });
+      await waitFor(() => expect(sent).toBe(2));
+      await waitFor(() => expect(row().getByText('Follow up on Tue, Dec 15')).toBeTruthy());
+      fireEvent.keyDown(date, { key: '1' });
+      fireEvent.change(date, { target: { value: '1999-01-01' } });
+      fireEvent.blur(date);
+      expect(date.value).toBe('2026-12-15'); // back to the saved day, nothing sent
     });
 
     it('a new saved day (a quick button) replaces the date shown, and Enter keeps focus in the field', async () => {
@@ -1146,10 +1167,10 @@ describe('DetailSheet', () => {
 
   describe('a job added by hand', () => {
     const hand = (o: Partial<JobDetail> = {}) => detail(1, { byHand: true, score: null, scoreDetail: null, url: '', status: 'ingested', ...o });
-    it('with no link: no Open original post, Re-read disabled, no Link row, Timeline starts "Added by hand"', async () => {
+    it('with no link: no Open original post, no Re-read, no Link row, Timeline starts "Added by hand"', async () => {
       await open(hand());
       expect(screen.queryByText('Open original post')).toBeNull(); // not a role query: React drops an empty href, so the link role would be absent anyway
-      expect((screen.getByRole('button', { name: 'Re-read the post' }) as HTMLButtonElement).disabled).toBe(true);
+      expect(screen.queryByRole('button', { name: 'Re-read the post' })).toBeNull(); // nothing to read again, so the button is not offered
       expect(screen.queryByText('Link', { selector: 'dt' })).toBeNull();
       expect(screen.getByText(/Added by hand/)).toBeTruthy();
       expect(screen.queryByText(/Link added/)).toBeNull();

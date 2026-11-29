@@ -451,7 +451,8 @@ describe('copy.learning, word for word from the design and the agreed UI', () =>
     expect(l.matchedOnly(5)).toBe("On only 5 of your last 10 rated jobs were the AI's scores within 1 point of yours on average.");
     expect(l.nothing).toBe('Not adjusted: nothing the scorer learned changes this job.');
     expect(l.below(0)).toBe('Not adjusted. Rate this job yourself to start teaching the scorer.');
-    expect(l.below(3)).toBe('Not adjusted yet: 3 of 5 ratings needed before your ratings change scores.');
+    expect(l.below(3)).toBe('Not adjusted yet: you have rated 3 of 5 jobs. Rate 2 more jobs before your ratings change scores.');
+    expect(l.below(4)).toBe('Not adjusted yet: you have rated 4 of 5 jobs. Rate 1 more job before your ratings change scores.');
     expect(l.off).toBe('Not adjusted: Use these when scoring is off.');
     expect(l.noPrefs).toBe('Not adjusted: the scorer has nothing learned to use yet.');
     expect(l.scoredBefore).toBe('Scored before the scorer learned from your ratings. Re-score to adjust it.');

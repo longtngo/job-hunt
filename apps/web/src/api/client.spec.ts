@@ -17,17 +17,27 @@ describe('api errors', () => {
     fail(400, { message: ['a is required', 'b is bad'] });
     expect((await err())?.message).toBe('a is required; b is bad');
   });
-  it('falls back to the raw text for non-JSON, JSON without message, and empty bodies', async () => {
-    fail(502, 'upstream down', false);
-    expect((await err())?.message).toBe('upstream down');
+  it('says what happened in plain words when the body has no message: never a bare status, never raw text', async () => {
+    fail(502, '', false);
+    expect((await err())?.message).toBe("The app's server isn't answering. Try again in a moment.");
+    fail(503, 'upstream down', false);
+    expect((await err())?.message).toBe("The app's server isn't answering. Try again in a moment.");
     fail(500, { error: 'x' });
-    expect((await err())?.message).toBe('{"error":"x"}');
-    fail(500, '', false);
-    expect((await err())?.message).toBe('HTTP 500');
-  });
-  it('a non-string message is not used', async () => {
+    expect((await err())?.message).toBe('Something went wrong on the server. Try again.');
+    fail(500, '<html>oops</html>', false);
+    expect((await err())?.message).toBe('Something went wrong on the server. Try again.');
+    fail(404, '', false);
+    expect((await err())?.message).toBe("The request didn't go through.");
     fail(500, { message: { a: 1 } });
-    expect((await err())?.message).toBe('{"message":{"a":1}}');
+    expect((await err())?.message).toBe('Something went wrong on the server. Try again.');
+  });
+  it('a refused connection reads the same as a 503, and an abort stays an abort', async () => {
+    server.use(http.get('*/api/x', () => HttpResponse.error()));
+    const e = await err();
+    expect([e?.status, e?.message]).toEqual([503, "The app's server isn't answering. Try again in a moment."]);
+    const ctl = new AbortController(); ctl.abort();
+    const a = await api('GET', 'x', undefined, ctl.signal).then(() => null, (x: Error) => x);
+    expect(a).not.toBeInstanceOf(ApiError);
   });
 });
 

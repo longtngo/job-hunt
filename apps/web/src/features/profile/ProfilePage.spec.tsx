@@ -110,6 +110,18 @@ describe('ProfilePage', () => {
     expect(chips()).toEqual(['Defense×']);
   });
 
+  it('after a Home city save and then Save preferences, one Saved shows, not two', async () => {
+    serve();
+    server.use(http.put('*/api/profile', () => HttpResponse.json(base)));
+    renderWithClient(<ProfilePage />);
+    fireEvent.change(await screen.findByLabelText('Home city'), { target: { value: HOME_CITY_NAMES[0] } });
+    expect(await screen.findByText('Saved', undefined, { timeout: 2000 })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Save preferences' }));
+    await waitFor(() => expect(screen.getAllByText('Saved')).toHaveLength(1));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.getAllByText('Saved')).toHaveLength(1);
+  });
+
   it('Save PUTs the edited preferences (typed-but-unadded dealbreaker included) and shows Saved', async () => {
     serve();
     let body: unknown;

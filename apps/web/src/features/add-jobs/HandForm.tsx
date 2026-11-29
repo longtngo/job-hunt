@@ -75,9 +75,9 @@ export function HandForm({ draft, onDraft, onOpen, onAdded, onCancel, homeCity =
       {/* contents: the fieldset only disables everything while saving; the form's grid lays the fields out. */}
       <fieldset disabled={create.isPending} className="contents">
         <div className="grid gap-3 sm:grid-cols-2">
-          {field('company', 'Company', <Input aria-required="true" {...ctl('company')} />)}
-          {field('title', 'Job title', <Input placeholder="Senior Software Engineer" aria-required="true" {...ctl('title')} />)}
-          {field('url', 'Link to the post', <Input type="url" placeholder="https://" {...ctl('url')} />, { optional: true, full: true, hint: 'Without a link, Open original post is hidden and Re-read is off.' })}
+          {field('company', 'Company', <Input placeholder="e.g. Datadog" aria-required="true" {...ctl('company')} />)}
+          {field('title', 'Job title', <Input placeholder="e.g. Senior Software Engineer" aria-required="true" {...ctl('title')} />)}
+          {field('url', 'Link to the post', <Input type="url" placeholder="e.g. https://example.com/jobs/123" {...ctl('url')} />, { optional: true, full: true, hint: 'Without a link, the detail panel has no Open original post or Re-read the post.' })}
           {field('location', 'Location', <Input {...ctl('location')} />, { optional: true })}
           {field('workMode', 'Work mode', (
             <select {...ctl('workMode')} className="h-8 w-full rounded-lg border border-input bg-transparent px-2 text-sm disabled:opacity-50">
@@ -87,7 +87,7 @@ export function HandForm({ draft, onDraft, onOpen, onAdded, onCancel, homeCity =
               <option value="Onsite">On-site</option>
             </select>
           ), { optional: true })}
-          {field('salary', 'Salary', <Input placeholder="$177,000 - $284,000" {...ctl('salary')} />, { optional: true, full: true, hint: short && short !== salary ? `On the card: ${short}` : SALARY_HINT })}
+          {field('salary', 'Salary', <Input placeholder="e.g. $177,000 - $284,000" {...ctl('salary')} />, { optional: true, full: true, hint: short && short !== salary ? `On the card: ${short}` : SALARY_HINT })}
           {field('description', 'Description', <Textarea rows={3} className="max-h-48" {...ctl('description')} />, { optional: true, full: true })}
           {field('notes', 'Notes', <Textarea rows={2} className="max-h-48" {...ctl('notes')} />, { optional: true, full: true })}
           {dup && (

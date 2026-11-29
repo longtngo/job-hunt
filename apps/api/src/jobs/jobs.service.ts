@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, type OnModuleInit } from '@nestjs/common';
 import {
-  addDays, roleKey, autoDismissAfterRefreshNote, bareName, leadingUrl, autoDismissNote, companyKey, isOldResearch, localDay, rejectName, researchExpiresAt, belowLine, copy, shortSalary, errorMessage, clearsLine, isSystemStatus, urlKey, effectiveScore, hasRatings, foldRatings, agreement, learnedLine, lessonStats,
+  addDays, PIPELINE_STEPS, roleKey, autoDismissAfterRefreshNote, bareName, leadingUrl, autoDismissNote, companyKey, isOldResearch, localDay, rejectName, researchExpiresAt, belowLine, copy, shortSalary, errorMessage, clearsLine, isSystemStatus, urlKey, effectiveScore, hasRatings, foldRatings, agreement, learnedLine, lessonStats,
   type Client, type CompanyView, type RejectedEntry, type SignalKind, type CreateJobsResult, type CreateManualResult, type ManualJobInput, type ErrorKind, type JobDetail, type JobRef, type LearnedLine, type JobSummary, type JobsData, type Outcome, type ParseOutput,
   type PipelineKind, type ResearchOutput, type RunKind, type RunRow as RunDto, type ScoreOutput, type ScreenOutput, type Status, type ScoreKey, type RatingRow, type YourScores, type YourScoresPatch,
 } from '@jh/shared';
@@ -961,7 +961,9 @@ export class JobsService implements OnModuleInit {
       const shown = kind === 'research' ? researchLabel(j, parse, pipeline) : { label: plain };
       // Only a running run is on its step; a queued one says what holds it (a pause) or that it waits its turn.
       const waiting = this.enqueuer.waiting(active) ?? (active.state === 'queued' ? copy.waiting.queued[kind] : undefined);
-      summary.progress = { step, ...shown, ...(waiting && { waiting }) };
+      // A hand job's read happened when it was typed in, so its chain runs one step fewer: numbered from the first step that runs.
+      const skipsRead = kind !== 'read' && typedRead(j.byHand, pipeline);
+      summary.progress = { step, ...shown, ...(waiting && { waiting }), ...(skipsRead && { at: step - 1, of: PIPELINE_STEPS - 1 }) };
     }
     // A flagged copy stopped at a finished step, so any failure predates it; its Retry would be refused while the note shows.
     if (failed && !summary.duplicateOf && (!active || active.id < failed.id)) {

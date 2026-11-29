@@ -101,7 +101,8 @@ function Body({ d, onClose, onOpen, onLearned }: { d: JobDetail; onClose: () => 
         {!d.duplicateOf && (
           <>
             {/* Reads the post again (pasted text if there is any, else the link); research and score follow. Not while a run is queued or running (`progress`). */}
-            <Button size="sm" variant="outline" disabled={run.isPending || !!d.progress || d.url === ''} onClick={() => run.mutate({ id: d.id, kind: 'read' })}>Re-read the post</Button>
+            {/* Hidden for a job with no link: there is nothing to read again. */}
+            {d.url !== '' && <Button size="sm" variant="outline" disabled={run.isPending || !!d.progress} onClick={() => run.mutate({ id: d.id, kind: 'read' })}>Re-read the post</Button>}
             {/* Research then re-scores (NEXT); after a quick check skipped it, this is the way to research anyway (a plain run). Re-run research
                 is a refresh: it researches the company again rather than reusing its record. Not while a run is queued or running. */}
             <Button size="sm" variant="outline" disabled={run.isPending || !!d.progress} onClick={() => run.mutate(d.researchSkipped ? { id: d.id, kind: 'research' } : { id: d.id, kind: 'research', intent: 'refresh' })}>{d.researchSkipped ? 'Research now' : 'Re-run research'}</Button>

@@ -84,6 +84,8 @@ export const copy = {
     // `moved`: the line has changed since, so the line it fell below is past.
     reason: (score: number, below: number, refresh: boolean, moved = false) =>
       `Fit ${score.toFixed(1)} ${moved ? 'was' : 'is'} below your line of ${below}${moved ? ' when it moved' : ''}${refresh ? ', after a research refresh' : ''}.`,
+    // While the scores are being changed: the reason follows the score the editor shows, not the one the job was moved at.
+    liveReason: (score: number, line: number) => (Number(score.toFixed(1)) >= line ? `Score ${score.toFixed(1)} now clears your line of ${line}.` : `Score ${score.toFixed(1)} is below your line of ${line}.`),
     movedOn: (at: string) => `Moved to Done ${at}`,
     movedBack: (at: string) => `Moved back by you ${at}`,
     ok: 'OK',
@@ -162,7 +164,7 @@ export const copy = {
     deletedShaped: 'A preference you deleted shaped this score. Re-score to drop it.',
     matchedOnly: (n: number) => `On only ${n} of your last 10 rated jobs were the AI's scores within 1 point of yours on average.`,
     nothing: 'Not adjusted: nothing the scorer learned changes this job.',
-    below: (n: number) => (n === 0 ? 'Not adjusted. Rate this job yourself to start teaching the scorer.' : `Not adjusted yet: ${n} of 5 ratings needed before your ratings change scores.`),
+    below: (n: number) => (n === 0 ? 'Not adjusted. Rate this job yourself to start teaching the scorer.' : `Not adjusted yet: you have rated ${n} of 5 jobs. Rate ${5 - n} more ${n === 4 ? 'job' : 'jobs'} before your ratings change scores.`),
     off: 'Not adjusted: Use these when scoring is off.',
     noPrefs: 'Not adjusted: the scorer has nothing learned to use yet.',
     scoredBefore: 'Scored before the scorer learned from your ratings. Re-score to adjust it.',

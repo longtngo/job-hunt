@@ -23,9 +23,10 @@ function Reason({ id, initial }: { id: number; initial: string }) {
   );
 }
 
-/** Saved when the field is left or on Enter, never on each keystroke: a year typed digit by digit passes through 0002, 0020 and 0202.
+/** A day picked from the calendar saves at once; a day typed in the field saves when the field is left or on Enter, never on each keystroke: a year
+ * typed digit by digit passes through 0002, 0020 and 0202, and a day through 1 before 12. A change with no key pressed in the field is a pick.
  * A new saved day replaces what is shown, without remounting the input (which would drop focus after Enter). */
-function DateField({ saved, onSave }: { saved: string | null; onSave: (day: string) => void }) {
+function DateField({ saved, onSave }: { saved: string | null; onSave: (day: string) => Promise<unknown> }) {
   const [value, setValue] = useState(saved ?? '');
   const [shown, setShown] = useState(saved);
   const [sent, setSent] = useState(saved);
@@ -35,11 +36,19 @@ function DateField({ saved, onSave }: { saved: string | null; onSave: (day: stri
     setValue(saved ?? '');
   }
   // An empty or half-typed date has nothing to save, and a day already sent (or saved) is not sent again.
-  const save = () => { if (value && value !== sent) { setSent(value); onSave(value); } };
+  const typing = useRef(false);
+  // A failed save is sent again on the next Enter or blur; a typed day outside the range goes back to the saved one.
+  const save = (v = value, left = false) => {
+    if (v && (v < MIN_DAY || v > MAX_DAY)) { if (left) setValue(saved ?? ''); return; }
+    if (v && v !== sent) { setSent(v); onSave(v).catch(() => setSent((cur) => (cur === v ? null : cur))); }
+  };
   return (
     <Input
       type="date" aria-label="Follow-up date" className="h-8 w-auto" min={MIN_DAY} max={MAX_DAY} value={value}
-      onChange={(e) => setValue(e.target.value)} onBlur={save} onKeyDown={(e) => e.key === 'Enter' && save()}
+      onChange={(e) => { setValue(e.target.value); if (!typing.current) save(e.target.value); }}
+      onPointerDown={() => { typing.current = false; }}
+      onBlur={() => { typing.current = false; save(value, true); }}
+      onKeyDown={(e) => { if (e.key === 'Enter') save(value, true); else if (e.key !== 'Tab') typing.current = true; }}
     />
   );
 }
@@ -65,7 +74,7 @@ export function FollowUp({ d }: { d: JobDetail }) {
         </>
       ) : (
         <>
-          <DateField saved={d.followUpOn} onSave={set} />
+          <DateField saved={d.followUpOn} onSave={(day) => patch.mutateAsync({ id: d.id, followUpOn: day })} />
           {QUICK.map(([label, n]) => <Button key={label} size="sm" variant="outline" onClick={() => set(addDays(localDay(), n))}>{label}</Button>)}
           {/* Clear goes once saved: focus moves to the date first. */}
           {d.followUpOn && <Button size="sm" variant="ghost" onClick={(e) => clear(e.currentTarget.parentElement?.querySelector<HTMLElement>('input[type="date"]'))}>Clear follow-up</Button>}
