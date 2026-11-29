@@ -143,6 +143,7 @@ beforeEach(async () => {
   closes = 0;
   busy = 0;
   most = 0;
+  f.handle.db.update(profile).set({ applyJson: JSON.stringify({ basicsConfirmed: true }) }).where(eq(profile.id, 1)).run();
   svc = build();
 });
 afterEach(() => {
@@ -324,6 +325,13 @@ describe('fix round 1', () => {
 });
 
 describe('enqueue and remove (I9)', () => {
+  it('refuses with 409 until the application details are confirmed (X2); nothing is queued', () => {
+    f.handle.db.update(profile).set({ applyJson: JSON.stringify({ fullName: 'Ada' }) }).where(eq(profile.id, 1)).run();
+    const id = job();
+    expect(() => svc.enqueue([id])).toThrow(new ConflictException('Confirm your application details first.'));
+    expect(runsOf(id)).toEqual([]);
+  });
+
   it('enqueue twice ignored: a job with an open run is skipped, also while it waits at confirm', async () => {
     const a = job();
     const first = svc.enqueue([a, a]);
@@ -404,10 +412,10 @@ describe('enqueue and remove (I9)', () => {
   });
 
   it('the host reads the profile: details, resume path and text, the stop policy, the review scope (on every call)', async () => {
-    f.handle.db.update(profile).set({ applyJson: JSON.stringify({ email: 'a@b.co' }), resumeFile: 'cv.pdf', resumeText: 'Ada', applyStop: 'always' }).where(eq(profile.id, 1)).run();
+    f.handle.db.update(profile).set({ applyJson: JSON.stringify({ email: 'a@b.co', basicsConfirmed: true }), resumeFile: 'cv.pdf', resumeText: 'Ada', applyStop: 'always' }).where(eq(profile.id, 1)).run();
     svc.enqueue([job()]);
     await flush();
-    expect(host(1).profile()).toEqual({ details: { email: 'a@b.co' }, resumePath: join(f.home, 'resume', 'cv.pdf'), resumeText: 'Ada', stop: 'always', reviewAt: 'page' });
+    expect(host(1).profile()).toEqual({ details: { email: 'a@b.co', basicsConfirmed: true }, resumePath: join(f.home, 'resume', 'cv.pdf'), resumeText: 'Ada', stop: 'always', reviewAt: 'page' });
     f.handle.db.update(profile).set({ applyReviewAt: 'end' }).where(eq(profile.id, 1)).run();
     expect(host(1).profile().reviewAt).toBe('end');
   });

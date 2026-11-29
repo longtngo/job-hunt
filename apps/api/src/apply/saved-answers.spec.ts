@@ -93,3 +93,13 @@ describe('SavedAnswers', () => {
     expect(sa.list()[0]).toMatchObject({ uses: 2, lastUsedOn: 'Initech' });
   });
 });
+
+describe('remember: an answer with a long number (X1)', () => {
+  it('7+ digits (spaces, dashes and dots aside) are never kept, unless the field is the phone', () => {
+    sa.remember('Account reference', '1234 567-890', { essay: false });
+    sa.remember('Years at company', '12', { essay: false });
+    sa.remember('Phone number', '+1 555 123 4567', { essay: false });
+    sa.remember('Emergency contact phone', '555.123.4567', { essay: false });
+    expect(sa.list().map((r) => r.key)).toEqual(['years at company', 'phone number']);
+  });
+});

@@ -199,6 +199,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
   // --- the queue ---
 
   enqueue(ids: number[]): { queued: { jobId: number; runId: number }[]; skipped: { id: number; why: 'not-in-inbox' | 'already-submitted' | 'no-url' | 'url-refused' | 'open' }[] } {
+    if ((JSON.parse(this.prof().applyJson) as ApplyDetails).basicsConfirmed !== true) throw new ConflictException('Confirm your application details first.');
     const byId = new Map(this.jobs.list().jobs.map((j) => [j.id, j]));
     const skipped: { id: number; why: 'not-in-inbox' | 'already-submitted' | 'no-url' | 'url-refused' | 'open' }[] = [];
     const take: JobSummary[] = [];

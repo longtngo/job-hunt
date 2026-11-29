@@ -25,7 +25,7 @@ describe('No at confirm while a later run is live on the same site', () => {
     withGated({ '/one': page('one'), '/two': page('two'), '/one-done': { html: '<p>Done.</p>' }, '/two-done': { html: '<p>Done.</p>' } }, {}, async (forms, g) => {
       const f = await makeFixture();
       const runners: ApplyRunner[] = [];
-      f.handle.db.update(profile).set({ applyJson: JSON.stringify({ fullName: 'Ada Lovelace', email: 'ada@x.io' }), applyStop: 'never' }).where(eq(profile.id, 1)).run();
+      f.handle.db.update(profile).set({ applyJson: JSON.stringify({ fullName: 'Ada Lovelace', email: 'ada@x.io', basicsConfirmed: true }), applyStop: 'never' }).where(eq(profile.id, 1)).run();
       const svc = new ApplyService(f.handle, f.svc, new ProfileService(f.handle, {} as never, f.home), new SavedAnswers(f.handle), { context: async () => g.ctx, close: async () => undefined }, g.gate, fakeModels(), Date.now, {
         cfg: { home: f.home, port: 3430, fakeReader: true },
         runner: (o) => {
@@ -78,7 +78,7 @@ describe('the job moves while a release waits on its send (fix round 1, item 2)'
     const held = new Promise<void>((r) => (release = r));
     return withGated({ '/held': page('held'), '/held-done': async () => (await held, { html: '<p>Done.</p>' }) }, {}, async (forms, g) => {
       const f = await makeFixture();
-      f.handle.db.update(profile).set({ applyJson: JSON.stringify({ fullName: 'Ada Lovelace', email: 'ada@x.io' }), applyStop: 'never' }).where(eq(profile.id, 1)).run();
+      f.handle.db.update(profile).set({ applyJson: JSON.stringify({ fullName: 'Ada Lovelace', email: 'ada@x.io', basicsConfirmed: true }), applyStop: 'never' }).where(eq(profile.id, 1)).run();
       const svc = new ApplyService(f.handle, f.svc, new ProfileService(f.handle, {} as never, f.home), new SavedAnswers(f.handle), { context: async () => g.ctx, close: async () => undefined }, g.gate, fakeModels(), Date.now, {
         cfg: { home: f.home, port: 3430, fakeReader: true },
         runner: (o) => new ApplyRunner({ ...o, timing: TIMING }),

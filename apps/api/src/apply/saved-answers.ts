@@ -16,6 +16,11 @@ export const savedKey = (label: string): string =>
     .replace(/\s+/g, ' ')
     .trim();
 
+/** A run of 7+ digits once spaces, dashes and dots are gone: an account, card or ID number whatever its question says. */
+export const longNumber = (v: string): boolean => /\d{7,}/.test(v.replace(/[\s.-]/g, ''));
+/** The profile's phone rule: the one label whose answer may be a long number. */
+export const PHONE = /^(your )?(mobile |cell )?phone( number)?$/;
+
 type Row = typeof savedAnswers.$inferSelect;
 const view = (r: Row): SavedAnswer => ({ id: r.id, key: r.key, question: r.question, answer: r.answer, uses: r.uses, lastUsedOn: r.lastUsedOn, secret: isSecret({ name: null, attrs: '', label: r.question }) });
 
@@ -64,10 +69,10 @@ export class SavedAnswers {
     return r && view(r);
   }
 
-  /** The user asked to remember this answer. An essay is never kept (I6); a label with no words has no key. */
+  /** The user asked to remember this answer. An essay is never kept (I6), nor a long number unless the field is the phone (X1); a label with no words has no key. */
   remember(label: string, answer: string, opts: { essay: boolean }): void {
     const key = savedKey(label);
-    if (opts.essay || !key) return;
+    if (opts.essay || !key || (longNumber(answer) && !PHONE.test(key))) return;
     this.db.insert(savedAnswers).values({ key, question: label, answer }).onConflictDoUpdate({ target: savedAnswers.key, set: { question: label, answer } }).run();
   }
 

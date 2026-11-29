@@ -14,7 +14,7 @@ import { ApplyService } from './apply.service';
 import { Gate } from './gate';
 import { ApplyRunner } from './runner';
 import { SavedAnswers } from './saved-answers';
-import { NE, OK_PAGE, startForms } from './test/forms';
+import { NE, OK_PAGE, startForms, wait } from './test/forms';
 import { TIMING } from './test/host';
 
 const T = 120_000;
@@ -32,7 +32,6 @@ const ROUTES = {
   '/ls': { html: "<h1>Check</h1><script>new Image().src = '/res?ls=' + encodeURIComponent(JSON.stringify(Object.assign({}, localStorage)))</script>" },
   '/k': { html: "<h1>Check</h1><script>new Image().src = '/res?c=' + encodeURIComponent(document.cookie)</script>" },
 };
-const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function until(ok: () => boolean, what: string, ms = 30_000): Promise<void> {
   const deadline = Date.now() + ms;
   while (!ok()) {
@@ -69,7 +68,7 @@ function setup(f: Fixture) {
       cfg: { home: f.home, port: 3430, fakeReader: true },
       runner: (o) => new ApplyRunner({ ...o, timing: TIMING }),
     });
-  f.handle.db.update(profile).set({ applyJson: JSON.stringify({ fullName: 'Ada Lovelace', email: 'ada@x.io' }), applyStop: 'never' }).where(eq(profile.id, 1)).run();
+  f.handle.db.update(profile).set({ applyJson: JSON.stringify({ fullName: 'Ada Lovelace', email: 'ada@x.io', basicsConfirmed: true }), applyStop: 'never' }).where(eq(profile.id, 1)).run();
   return { browser, service };
 }
 const jobAt = (f: Fixture, url: string) => {

@@ -11,7 +11,7 @@ import { ApplyService } from './apply.service';
 import { Gate } from './gate';
 import { ApplyRunner } from './runner';
 import { SavedAnswers } from './saved-answers';
-import { NE, OK_PAGE, startForms } from './test/forms';
+import { NE, OK_PAGE, startForms, wait } from './test/forms';
 import { TIMING } from './test/host';
 
 const T = 180_000;
@@ -23,7 +23,6 @@ const ROUTES = {
   '/w': form('w'), '/w-done': { html: '<p>Got it.</p>' },
   '/ok': { html: OK_PAGE },
 };
-const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function until(ok: () => boolean, what: string, ms = 40_000): Promise<void> {
   const deadline = Date.now() + ms;
   while (!ok()) {
@@ -39,7 +38,7 @@ const jobAt = (f: Fixture, url: string) => {
 function setup(f: Fixture) {
   const gate = new Gate();
   const browser = applyBrowserFor({ home: f.home, fakeReader: true }, gate, { userAgent: async () => 'Mozilla/5.0 Chrome/150' });
-  f.handle.db.update(profile).set({ applyJson: JSON.stringify({ fullName: 'Ada Lovelace', email: 'ada@x.io' }), applyStop: 'never' }).where(eq(profile.id, 1)).run();
+  f.handle.db.update(profile).set({ applyJson: JSON.stringify({ fullName: 'Ada Lovelace', email: 'ada@x.io', basicsConfirmed: true }), applyStop: 'never' }).where(eq(profile.id, 1)).run();
   const svc = new ApplyService(f.handle, f.svc, new ProfileService(f.handle, {} as never, f.home), new SavedAnswers(f.handle), browser, gate, fakeModels(), Date.now, {
     cfg: { home: f.home, port: 3430, fakeReader: true },
     runner: (o) => new ApplyRunner({ ...o, timing: TIMING }),
