@@ -43,7 +43,7 @@ In the Inbox, press Apply for me on a job (or select several): an agent fills an
 | `PORT` | API port. Default 3333. |
 | `API_PORT` | Web dev server only: the API port its `/api` proxy targets. Default 3333. Set it to match `PORT`. |
 | `JOB_HUNT_AI=fake` | Canned AI output. Needs `JOB_HUNT_HOME`. Any other value is refused at start. |
-| `JOB_HUNT_READER=fake` | Canned page reader. Needs `JOB_HUNT_HOME`. LinkedIn's browser and the Apply for me browser still start but cannot reach the network (they resolve no host), except that the Apply for me browser still reaches loopback (`127.0.0.1`, `localhost`) for a local test page. Any other value is refused at start. |
+| `JOB_HUNT_READER=fake` | Canned page reader. Needs `JOB_HUNT_HOME`. LinkedIn's browser and the Apply for me browser still start but cannot reach the network (they resolve no host), except that the Apply for me browser still reaches loopback (`127.0.0.1`) for a local test page. Any other value is refused at start. |
 
 Scripts that call the API directly: the Host must be `127.0.0.1:<PORT>` or `localhost:<PORT>`, and every write (POST, PUT, PATCH, DELETE) needs the header `x-job-hunt: 1`, for example `curl -X POST -H 'x-job-hunt: 1' http://127.0.0.1:3333/api/...`.
 

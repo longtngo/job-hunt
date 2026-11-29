@@ -30,6 +30,11 @@ const SOURCE: Record<FieldSource, string> = {
   'essay-edited': 'your edited draft', typed: 'you typed it', guess: 'unsure: guessed', loose: 'unsure: closest option',
 };
 
+function Leave({ busy, onSkip, bare }: { busy: boolean; onSkip: () => void; bare?: boolean }) {
+  const b = <Button variant="link" className={LINK} disabled={busy} onClick={onSkip}>leave it blank and stop before Submit</Button>;
+  return bare ? b : <div className="text-xs text-muted-foreground">Or {b}</div>;
+}
+
 function QuestionCard({ r, q, first }: { r: ApplyRunDetail; q: Question; first: boolean }) {
   const answer = useAnswer(r.id);
   const ctl = useControl(r.id);
@@ -40,11 +45,12 @@ function QuestionCard({ r, q, first }: { r: ApplyRunDetail; q: Question; first: 
   const [remember, setRemember] = useState(true);
   const busy = answer.isPending || ctl.isPending || again.isPending;
   const essay = q.kind === 'essay';
-  // I6 and a secret field: never remembered, so the answer carries no remember and there is no box.
-  const keep = !essay && !q.secret;
+  // Essays, secret fields and voluntary questions (rememberable false) are never remembered: no box, and the answer carries no remember.
+  const keep = !essay && q.rememberable;
   const blank = !v.trim();
   const label = first ? `The agent needs you · ${r.stepOf ? `page ${r.stepOf.n} of ${r.stepOf.m}` : `page ${r.page}`}` : 'Also on this page';
   const use = () => once('use', () => answer.mutateAsync(keep ? { fieldId: q.fieldId, value: v, remember } : { fieldId: q.fieldId, value: v }));
+  const skip = () => once('skip', () => answer.mutateAsync({ fieldId: q.fieldId, skip: true }));
   const useBtn = <Button size="sm" disabled={busy || blank} onClick={use}>Use this answer</Button>;
   if (essay) return (
     <div className={ASK}>
@@ -53,6 +59,7 @@ function QuestionCard({ r, q, first }: { r: ApplyRunDetail; q: Question; first: 
       <Textarea aria-label="Draft answer" className={cn(FIELD, 'min-h-[70px] resize-y')} value={v} onChange={(e) => setV(e.target.value)} />
       <Note>Drafted from your resume and the job post. Edit it or write your own. Essays are not remembered; each job gets its own.</Note>
       <Row>{useBtn}<Button size="sm" variant="outline" disabled={busy} onClick={() => once('again', () => again.mutateAsync(q.fieldId))}>Draft again</Button></Row>
+      {!q.required && <Leave busy={busy} onSkip={skip} />}
     </div>
   );
   return (
@@ -62,7 +69,7 @@ function QuestionCard({ r, q, first }: { r: ApplyRunDetail; q: Question; first: 
       <Row>
         {q.kind === 'choice'
           ? (
-            <select aria-label="Your answer" className={cn('min-w-0 flex-[1_1_160px] rounded-lg border border-input', FIELD)} value={v} onChange={(e) => setV(e.target.value)}>
+            <select aria-label="Your answer" className={cn('w-full max-w-full min-w-0 flex-[1_1_160px] rounded-lg border border-input', FIELD)} value={v} onChange={(e) => setV(e.target.value)}>
               {/* The site's own placeholder when it has one, never both. */}
               <option value="">{q.placeholder ?? 'Choose one'}</option>
               {q.options.map((o) => <option key={o} value={o}>{o}</option>)}
@@ -78,7 +85,7 @@ function QuestionCard({ r, q, first }: { r: ApplyRunDetail; q: Question; first: 
       )}
       <div className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
         Or <Button variant="link" className={LINK} disabled={busy} onClick={() => once('take', () => ctl.mutateAsync(true))}>take control and type it yourself</Button> ·{' '}
-        <Button variant="link" className={LINK} disabled={busy} onClick={() => once('skip', () => answer.mutateAsync({ fieldId: q.fieldId, skip: true }))}>leave it blank and stop before Submit</Button>
+        <Leave busy={busy} onSkip={skip} bare />
       </div>
     </div>
   );
@@ -279,7 +286,7 @@ function BasicsForm({ jobIds, start, onStarted, onCancel, apply }: { start: Basi
   );
 }
 
-export interface MissingBasicsProps { jobIds: number[]; onStarted: (res: Enqueued) => void; onCancel: () => void }
+interface MissingBasicsProps { jobIds: number[]; onStarted: (res: Enqueued) => void; onCancel: () => void }
 /** Shown before the first Apply for me while `profile.apply.basicsConfirmed` is not true: the four basics, kept details first, else the resume's. */
 export function MissingBasics(p: MissingBasicsProps): React.JSX.Element {
   const basics = useApplyBasics();

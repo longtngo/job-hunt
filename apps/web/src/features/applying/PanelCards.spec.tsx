@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
-import type { ApplyRunDetail, ProfileData, Question, ReviewInfo, SentField } from '@jh/shared';
+import { applyCopy, type ApplyRunDetail, type ProfileData, type Question, type ReviewInfo, type SentField } from '@jh/shared';
 import { server } from '../../test/setup';
 import { detail as jobDetail, testQueryClient } from '../../test/fixtures';
 import { useApplyRun } from '@/api/hooks';
@@ -125,7 +125,7 @@ describe('PanelCards: questions', () => {
 
   it('a secret field: no Remember box (it is never saved), and the answer carries no remember', async () => {
     const hits = serve();
-    mount(<PanelCards run={run({ questions: [q({ label: 'Social security number', secret: true, reason: 'required', context: null })] })} {...cbs()} />);
+    mount(<PanelCards run={run({ questions: [q({ label: 'Social security number', secret: true, rememberable: false, reason: 'required', context: null })] })} {...cbs()} />);
     expect(screen.queryByRole('checkbox')).toBeNull();
     expect(screen.queryByText(/Remember for next time/)).toBeNull();
     fireEvent.change(screen.getByRole('textbox', { name: 'Your answer' }), { target: { value: '123' } });
@@ -155,6 +155,32 @@ describe('PanelCards: questions', () => {
     await waitFor(() => expect(hits).toEqual([{ method: 'POST', path: '/api/apply/runs/1/answer', body: { fieldId: 'f2', value: 'My own words' } }]));
     fireEvent.click(btn('Draft again'));
     await waitFor(() => expect(hits[1]).toEqual({ method: 'POST', path: '/api/apply/runs/1/draft', body: { fieldId: 'f2' } }));
+  });
+
+  it('an optional essay can be left blank; a required one cannot', async () => {
+    const hits = serve();
+    const { rerender } = mount(<PanelCards run={run({ questions: [{ ...essay, required: false }] })} {...cbs()} />);
+    fireEvent.click(btn('leave it blank and stop before Submit'));
+    await waitFor(() => expect(hits).toEqual([{ method: 'POST', path: '/api/apply/runs/1/answer', body: { fieldId: 'f2', skip: true } }]));
+    rerender(<PanelCards run={run({ questions: [essay] })} {...cbs()} />);
+    expect(screen.queryByRole('button', { name: 'leave it blank and stop before Submit' })).toBeNull();
+  });
+
+  it('no Remember box when the question is not rememberable; a rememberable one keeps it', () => {
+    serve();
+    const { rerender } = mount(<PanelCards run={run({ questions: [q({ reason: 'voluntary', rememberable: false })] })} {...cbs()} />);
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    rerender(<PanelCards run={run({ questions: [q()] })} {...cbs()} />);
+    expect(screen.getByRole('checkbox')).toBeTruthy();
+  });
+
+  it('a file turn reads from applyCopy; the review card names what was not read', () => {
+    serve();
+    const { rerender } = mount(<PanelCards run={run({ turn: 'file' })} {...cbs()} />);
+    expect(screen.getByText(applyCopy.turn.file.title)).toBeTruthy();
+    expect(screen.getByText(applyCopy.turn.file.note)).toBeTruthy();
+    rerender(<PanelCards run={run({ state: 'review', turn: null, review: review({ reason: 'unread', unread: ['Veteran status'] }) })} {...cbs()} />);
+    expect(screen.getByText(applyCopy.review.unread(['Veteran status']))).toBeTruthy();
   });
 
   it('a new draft replaces what the box shows', () => {

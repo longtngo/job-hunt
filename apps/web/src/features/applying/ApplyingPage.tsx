@@ -16,7 +16,7 @@ const PILL: Record<ApplyState, [label: string, tone: 'wait' | 'done' | 'bad' | '
 const TONE = { wait: 'bg-mid-soft text-mid', done: 'bg-hi-soft text-hi', bad: 'bg-lo-soft text-lo', plain: 'bg-muted text-foreground', you: 'bg-blue-50 text-blue-700 dark:bg-blue-950 dark:text-blue-300' } as const;
 
 /** A run's state as a pill with v3's dot (the panel shows the same); `label` overrides the state's words, `tone` its colour. */
-export function RunPill({ state, label, tone: as }: { state: ApplyState; label?: string; tone?: keyof typeof TONE }) {
+function RunPill({ state, label, tone: as }: { state: ApplyState; label?: string; tone?: keyof typeof TONE }) {
   const [text, own] = PILL[state];
   const tone = as ?? own;
   return (

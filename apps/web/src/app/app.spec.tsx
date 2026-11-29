@@ -123,7 +123,7 @@ describe('App shell', () => {
   });
 
   it.each([
-    ['Change when it stops', { state: 'review', review: { page: 1, final: true, reason: 'always', answered: 0, guessed: 0, fields: [], sentBefore: [] } }],
+    ['Change when it stops', { state: 'review', review: { page: 1, final: true, reason: 'always', unread: [], answered: 0, guessed: 0, fields: [], sentBefore: [] } }],
     ['Settings, Apply for me', { state: 'closed', reason: 'timed-out' }],
   ])('the run panel\'s %s opens Settings on the Apply for me tab; coming back to Settings later opens Profile', async (link, o) => {
     const r = { id: 1, jobId: 1, company: 'Co1', title: 'Engineer', score: 7, reason: null, turn: null, pos: null, filled: true, line: '', startedAt: null, endedAt: '2026-11-28T10:00:00.000Z', jobBack: true, ...o };

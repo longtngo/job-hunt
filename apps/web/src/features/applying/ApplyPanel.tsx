@@ -164,7 +164,7 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
   const company = r.company ?? '';
   const live = <RunLive key={r.id} runId={r.id} enabled={youHave(r)} you={youHave(r)} ended={ENDED.includes(r.state)} />;
   const cards = <><StateCard r={r} closingIn={closingIn} onClose={onClose} onSettings={onSettings} /><PanelCards run={r} onOpenJob={onOpenJob} onClose={onClose} onSettings={onSettings} /></>;
-  const steps = <StepList steps={r.steps} startedAt={r.startedAt} />;
+  const steps = <StepList steps={r.steps} startedAt={r.startedAt} live={!ENDED.includes(r.state) && r.state !== 'stopped'} />;
 
   if (mode === 'floating') {
     // Answer only for an open question (v3); the line names it, else the run's newest step.
@@ -196,7 +196,7 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
         </div>
         {live}
       </div>
-      <aside aria-label="What the agent is doing" className="grid min-w-0 content-start gap-3 border-l bg-popover p-3.5 max-[900px]:border-t max-[900px]:border-l-0">
+      <aside aria-label="What the agent is doing" className="grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-3 border-l bg-popover p-3.5 max-[900px]:border-t max-[900px]:border-l-0">
         <h3 className="text-sm font-semibold">Agent</h3>
         {cards}
         {steps}
@@ -218,7 +218,7 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
         <div className="text-xs text-muted-foreground">{r.title}</div>
         <div className="flex flex-wrap items-center gap-1.5"><RunStatePill r={r} /><span className="ml-auto flex flex-wrap gap-1.5"><Controls r={r} /></span></div>
       </div>
-      <div className="grid content-start gap-3 px-3.5 py-3">
+      <div className="grid grid-cols-[minmax(0,1fr)] content-start gap-3 px-3.5 py-3">
         {queue.length > 0 && (
           <div className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
             {queue.length} more queued: {queue.map((q) => q.company).join(', ')} ·{' '}
