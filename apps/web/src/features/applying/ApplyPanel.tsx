@@ -86,10 +86,14 @@ function StateCard({ r, closingIn, onClose, onSettings }: { r: ApplyRunDetail; c
   if (r.state === 'submitting') return <Callout tone="muted"><Spin /> Pressing Submit and waiting for the confirmation page. Don&apos;t close the app.</Callout>;
   if (couldnt(r)) return (
     <>
-      <Callout tone="lo"><b>{r.reason === 'no-apply' ? "Couldn't find an Apply button on this page." : "Couldn't open the job post."}</b></Callout>
+      <Callout tone="lo"><b>{applyCopy.couldnt[r.reason as 'no-apply' | 'unreachable' | 'needs-file']}</b></Callout>
       <Row>
-        <Button className="bg-blue-600 text-white hover:bg-blue-600/80" disabled={busy} onClick={take}>Take control and click Apply</Button>
-        <Button variant="outline" disabled={busy} onClick={() => once('try-again', () => ctl.mutateAsync(false))}>Try again</Button>
+        {r.reason !== 'needs-file' && (
+          <>
+            <Button className="bg-blue-600 text-white hover:bg-blue-600/80" disabled={busy} onClick={take}>Take control and click Apply</Button>
+            <Button variant="outline" disabled={busy} onClick={() => once('try-again', () => ctl.mutateAsync(false))}>Try again</Button>
+          </>
+        )}
         <Button variant="ghost" disabled={pending('stop')} onClick={() => once('stop', () => act.mutateAsync({ id: r.id, action: 'stop' }))}>Stop</Button>
       </Row>
       <Note>{applyCopy.notSent(r.filled)} If you apply some other way, use I applied on the card.</Note>

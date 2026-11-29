@@ -2,12 +2,11 @@
 // screenshot (A3), the resume and files (A7), a Lever radio (A8), a starred label (A9), a control the agent cannot read
 // (A12), a voluntary answer never remembered (A13). The pages are the reviewer's ATS shapes.
 import { describe, expect, it, vi } from 'vitest';
-import { OK_PAGE, NE, withGated } from './test/forms';
+import { OK_PAGE, NE, wait, withGated } from './test/forms';
 import { posts, withRunner } from './test/host';
 import { shoot } from './runner';
 
 const T = 60_000;
-const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const page = (inner: string, button = 'Submit') => ({ html: `<form method=post action=/done>${inner}<button type=submit>${button}</button></form>` });
 
 describe('a busy page (A3)', () => {
@@ -49,16 +48,6 @@ describe('files (A7)', () => {
       expect(await runner.page?.evaluate(() => document.querySelector<HTMLInputElement>('input[type=file]')?.files?.length)).toBe(1);
       expect(runner.snapshot().review?.fields.map((x) => x.value)).toContain('resume.pdf');
     }), T);
-
-  it('a required Portfolio file is the user\'s turn, and nothing is sent', withRunner({
-    '/p': page(NE + gh + '<label for=pf>Portfolio *</label><input id=pf type=file name=pf required>'),
-    '/done': { html: OK_PAGE },
-  }, { stop: 'never' }, async ({ f, h, runner }) => {
-    await runner.run(f.url('/p'));
-    expect(h.state).toEqual({ s: 'waiting', turn: 'file' });
-    expect(h.steps.map((s) => s.text)).toContain("The form needs a file the agent can't attach: Portfolio *");
-    expect(posts(f)).toEqual([]);
-  }), T);
 });
 
 describe('ATS shapes (A8, A9, A12)', () => {

@@ -3,11 +3,10 @@
 import { describe, expect, it } from 'vitest';
 import { fakeModels } from '../ai/models';
 import { ApplyRunner } from './runner';
-import { NE, OK_PAGE, withGated } from './test/forms';
+import { NE, OK_PAGE, wait, withGated } from './test/forms';
 import { fakeHost, TIMING, withRunner } from './test/host';
 
 const T = 60_000;
-const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const form = (action: string, inner = NE, button = 'Submit') => `<form method=post action=${action}>${inner}<button type=submit>${button}</button></form>`;
 const single = { html: form('/done') };
 

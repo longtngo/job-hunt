@@ -7,6 +7,7 @@ import {
   type AnswerInput,
   ApplyEssayOutput,
   ApplyMapOutput,
+  applyCopy,
   type ApplyDetails,
   type ApplyReason,
   type ApplyReviewAt,
@@ -33,7 +34,7 @@ import { clearUnsent } from './cleanup';
 import { control, field, type Field, isSecret, type PageRead, readPage } from './extract';
 import type { Gate } from './gate';
 import { awaitOutcome, confirmationOf, decideHandBack } from './outcome';
-import { applyAi, type FillPlan, isResume, mapPromptInput, resolveRules, type ResolveCtx } from './resolve';
+import { applyAi, canAttach, type FillPlan, isGenericFile, mapPromptInput, resolveRules, type ResolveCtx, unmarked } from './resolve';
 
 export interface RunHost {
   job(): { company: string; title: string; url: string; description: string; ingested: boolean }; // re-read from the DB on every call (I18)
@@ -515,11 +516,11 @@ export class ApplyRunner {
         return this.set('stopped', { reason: 'no-apply' });
       }
 
-      // A required file the agent has no way to attach (not the resume, or no resume on file) is the user's.
-      const file = r.fields.find((f) => f.kind === 'file' && f.required && !f.userValue && !(host.profile().resumePath && isResume(f)));
+      // A required file the agent cannot attach (not the resume, or no resume on file): the headless page has no file chooser, so the run stops.
+      const file = r.fields.find((f) => f.kind === 'file' && f.required && !f.userValue && !canAttach(f, host.profile().resumePath));
       if (file) {
-        host.step({ kind: 'you', text: `The form needs a file the agent can't attach: ${file.label}` });
-        return this.set('waiting', { turn: 'file' });
+        host.step({ kind: 'bad', text: `This form asks for a file the agent can't attach: ${unmarked(file.label)}. ${applyCopy.notSent(gate.firstFill)} Open the post in your browser to finish.` });
+        return this.set('stopped', { reason: 'needs-file' });
       }
       const plans = await this.resolve(r.fields);
       if (!plans) return; // aborted while asking
@@ -788,7 +789,8 @@ export class ApplyRunner {
       const f = fields.find((x) => x.id === p.fieldId);
       if (!(ACTS.has(p.action) || p.action === 'keep') || p.value === undefined || !p.source || !f) return [];
       const value = isSecret(f) ? HIDDEN : p.action === 'upload' ? basename(p.value) : p.value; // a secret is filled, never shown or recorded
-      return [{ sent: { page: this.pageNo, label: f.label, value, source: p.source }, name: f.name }];
+      const label = unmarked(f.label);
+      return [{ sent: { page: this.pageNo, label: p.action === 'upload' && isGenericFile(label) ? 'Resume' : label, value, source: p.source }, name: f.name }];
     });
   }
 
@@ -819,7 +821,7 @@ export class ApplyRunner {
       if (planned.has(k)) continue;
       // A read field is shown and enabled (extract); `kind` excludes password, hidden and file inputs.
       const f = (p?.before ?? read).fields.find((x) => x.name === k);
-      if (f && PLAIN.has(f.kind) && !isSecret(f) && v !== f.formValue) out.push({ page: this.pageNo, label: f.label, value: v, source: 'typed' });
+      if (f && PLAIN.has(f.kind) && !isSecret(f) && v !== f.formValue) out.push({ page: this.pageNo, label: unmarked(f.label), value: v, source: 'typed' });
     }
     return out;
   }

@@ -288,6 +288,15 @@ describe('ApplyPanel', () => {
     ]));
   });
 
+  it('error (needs a file): its own line, no Take control or Try again, Stop stays', async () => {
+    serve(() => detail({ state: 'stopped', reason: 'needs-file' }));
+    renderWithClient(<ApplyPanel {...props()} />);
+    expect(await screen.findByText("This form asks for a file the agent can't attach.")).toBeTruthy();
+    expect(screen.getByText('Waiting for you', { selector: '[data-pill]' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Take control and click Apply|Try again/ })).toBeNull();
+    expect(screen.getAllByRole('button', { name: 'Stop' }).length).toBeGreaterThan(0);
+  });
+
   it("error in its last keep-open minute keeps its own card and note, with the countdown as a line", async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
     serve(() => detail({ state: 'stopped', reason: 'no-apply', closeAt: new Date(Date.now() + 30_000).toISOString() }));

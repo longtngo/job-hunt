@@ -2,7 +2,7 @@ import { APPLY_STATES, ApplyDetails, MARKED, applyCopy, awayApplying, needsYouOf
 
 describe('apply', () => {
   it.each<[ApplyState, ApplyReason | null, boolean]>([
-    ['waiting', null, true], ['review', null, true], ['confirm', null, true], ['stopped', 'no-apply', true], ['stopped', 'unreachable', true],
+    ['waiting', null, true], ['review', null, true], ['confirm', null, true], ['stopped', 'no-apply', true], ['stopped', 'unreachable', true], ['stopped', 'needs-file', true],
     ['running', null, false], ['stopped', 'by-you', false], ['queued', null, false], ['submitted', null, false], ['closed', 'no-apply', false],
   ])('needsYouOf(%s, %s) = %s', (state, reason, want) => expect(needsYouOf({ state, reason })).toBe(want));
 
@@ -37,7 +37,7 @@ describe('apply', () => {
     expect(c.bold(3, 'Send this page')).toBe('Check the 3 marked fields, then press Send this page.');
   });
 
-  it.each([['no-apply', true], ['unreachable', true], ['by-you', false], ['timed-out', false], [null, false]] as const)('noUsableApply(%s) = %s', (reason, want) => expect(noUsableApply({ reason })).toBe(want));
+  it.each([['no-apply', true], ['unreachable', true], ['needs-file', true], ['by-you', false], ['timed-out', false], [null, false]] as const)('noUsableApply(%s) = %s', (reason, want) => expect(noUsableApply({ reason })).toBe(want));
 
   it('possessive: a name ending in s takes only the apostrophe', () => {
     expect(possessive('Northwind Robotics')).toBe("Northwind Robotics'");
@@ -48,9 +48,7 @@ describe('apply', () => {
     expect(applyCopy.turn['sign-in'].title('Acme')).toBe("Acme's careers site wants you to sign in.");
   });
 
-  it('sanitize 2: the file turn, the unread note and reason (A7, A12)', () => {
-    expect(applyCopy.turn.file.title).toBe("The form needs a file the agent can't attach.");
-    expect(applyCopy.turn.file.note).toContain('Take control and attach it');
+  it('sanitize 2: the unread note and reason (A12)', () => {
     expect(applyCopy.review.reasons.unread).toBe("It stopped because part of this page couldn't be read.");
     expect(applyCopy.review.unread(['Authorized to work?', 'Pronouns'])).toBe("Part of this page wasn't read: Authorized to work?, Pronouns. Check it before sending.");
   });
@@ -87,6 +85,7 @@ describe('apply', () => {
     expect(f('closed', 'timed-out')).toBe('Timed out, nothing sent');
     expect(f('closed', 'crash', true)).toBe('The page closed. Not submitted.');
     expect(f('stopped', 'no-apply')).toBe("Couldn't apply · no Apply button");
+    expect(f('stopped', 'needs-file', false, true)).toBe("Couldn't apply · needs a file · back in the Inbox");
     expect(f('closed', 'job-moved')).toBe('Removed: the job moved');
   });
 });

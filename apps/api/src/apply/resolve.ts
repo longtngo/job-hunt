@@ -39,11 +39,11 @@ const NOT_YOURS = /referr|emergency|reference|employer|company|school|manager|ex
 const OTHERS = /\b(?:references?|referees?|emergency|next of kin|guarantors?|supervisors?|managers?|spouses?|parents?)\b/i;
 /** The detail a voluntary question is answered from; null: always asked. */
 const VOLUNTARY: [RegExp, 'gender' | 'race' | 'veteran' | 'disability' | null][] = [
-  [/gender|\bsex\b/i, 'gender'],
-  [/race|ethnic/i, 'race'],
-  [/veteran/i, 'veteran'],
-  [/disabilit/i, 'disability'],
-  [/hispanic|latin[oax]|sexual orientation|lgbt|transgender|pronoun/i, null],
+  [/\b(?:genders?|sex)\b/i, 'gender'],
+  [/\b(?:races?|ethnic(?:ity)?)\b/i, 'race'],
+  [/\bveterans?\b/i, 'veteran'],
+  [/\bdisabilit(?:y|ies)\b/i, 'disability'],
+  [/\b(?:hispanic|latin[oax]s?|sexual orientation|lgbt|transgender|pronouns?)/i, null],
 ];
 /** Profile details the AI may see: never the voluntary ones (I15). */
 const CANDIDATE = ['fullName', 'email', 'phone', 'city', 'linkedin', 'website', 'earliestStart', 'authorizedUs', 'sponsorship', 'employment'] as const;
@@ -51,8 +51,20 @@ const CANDIDATE = ['fullName', 'email', 'phone', 'city', 'linkedin', 'website', 
 export const isVoluntary = (label: string): boolean => VOLUNTARY.some(([re]) => re.test(label));
 /** Every text the page gave the field (label, id, placeholder, aria-label, title, nearby text), for the voluntary words. */
 const texts = (f: Field): string => `${f.label} ${f.attrs}`;
-/** A file field for the resume: its section, label or nearby text says resume, CV or curriculum (never a cover letter or portfolio). */
-export const isResume = (f: Field): boolean => /resume|\bcv\b|curriculum/i.test(`${f.section} ${f.label} ${f.attrs}`) && !/cover|portfolio/i.test(f.label);
+const RESUME = /resume|\bcv\b|curriculum/i;
+/** A label that names no document: a button or a drop zone's own words (a required mark aside). */
+export const isGenericFile = (label: string): boolean => /^(?:attach|upload|select files?|choose files?|browse|drop files?)\W*$/i.test(label.replace(/\s*(?:[*✱]|\(required\))\s*$/i, ''));
+/** Another document, whatever the section says. */
+const OTHER_DOC = /cover|portfolio|transcript|sample|certificate|reference/i;
+/** A file field for the resume: its own label says resume, CV or curriculum; with no label or a generic one, its section or nearby text does. Never another document. */
+export const isResume = (f: Field): boolean => {
+  if (OTHER_DOC.test(`${f.label} ${f.section} ${f.attrs}`)) return false;
+  return RESUME.test(f.label.trim() && !isGenericFile(f.label) ? f.label : `${f.section} ${f.label} ${f.attrs}`);
+};
+/** The agent can put the resume in this field. */
+export const canAttach = (f: Field, resumePath: string | null): boolean => !!resumePath && isResume(f);
+/** A label without its trailing required mark ("*", "✱", "(required)"): what a review or record shows. */
+export const unmarked = (label: string): string => label.replace(/(?:\s*(?:[*✱]+|\(required\)))+\s*$/i, '');
 export const isSalary = (label: string): boolean => /salary|compensation|pay expectation|desired pay/i.test(label);
 export const isEssay = (f: Field): boolean =>
   f.kind === 'textarea' || (f.kind === 'text' && /why |cover letter|tell us|describe|\(\d+ words/i.test(f.label));
@@ -107,10 +119,10 @@ const skip = (f: Field): FillPlan => ({ fieldId: f.id, action: 'skip' });
 const reask = (f: Field): FillPlan =>
   isVoluntary(texts(f)) ? ask(f, 'voluntary') : isSalary(f.label) ? ask(f, 'salary') : f.required ? ask(f, 'required') : skip(f);
 
-function rule(f: Field, c: ResolveCtx): FillPlan | null {
+function rule(f: Field, c: ResolveCtx, resumeId?: string): FillPlan | null {
   if (f.userValue) return { fieldId: f.id, action: 'keep', value: f.value, source: 'typed' };
   if (f.kind === 'file')
-    return c.resumePath && isResume(f) ? { fieldId: f.id, action: 'upload', value: c.resumePath, source: 'resume-file' } : skip(f);
+    return c.resumePath && f.id === resumeId ? { fieldId: f.id, action: 'upload', value: c.resumePath, source: 'resume-file' } : skip(f);
   const a = c.answers[f.id];
   if (a) return 'skip' in a ? skip(f) : (put(f, a.value, a.source) ?? reask(f));
   if (OTHERS.test(`${f.section} ${f.label}`)) return f.required ? ask(f, 'required', f.section || null) : skip(f);
@@ -139,8 +151,11 @@ function rule(f: Field, c: ResolveCtx): FillPlan | null {
 export function resolveRules(fields: Field[], ctx: ResolveCtx): { plans: FillPlan[]; leftover: Field[] } {
   const plans: FillPlan[] = [];
   const leftover: Field[] = [];
+  // The resume goes to one field of the page: the one whose own label names it, else the first that can take it.
+  const slots = fields.filter((f) => f.kind === 'file' && !f.userValue && canAttach(f, ctx.resumePath));
+  const resumeId = (slots.find((f) => !isGenericFile(f.label) && f.label.trim()) ?? slots[0])?.id;
   for (const f of fields) {
-    const p = rule(f, ctx);
+    const p = rule(f, ctx, resumeId);
     if (p) plans.push(p);
     else leftover.push(f);
   }

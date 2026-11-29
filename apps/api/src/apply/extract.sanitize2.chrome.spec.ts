@@ -1,18 +1,10 @@
 // Sanitize round 2, batch A, reading the page: stale stamps (A1), label order (A2), written values (A4), cloned rows (A5),
 // marker-only text (A8), required marks (A9), custom controls that are not read (A12). Shapes are the reviewer's ATS fixtures.
-import type { Page } from 'playwright';
 import { describe, expect, it } from 'vitest';
 import { field, isSecret, readPage } from './extract';
-import { withGated } from './test/forms';
+import { cold, form, on } from './test/forms';
 
 const T = 30_000;
-const cold = { formKnown: true, written: {}, nextId: 1 };
-const on = (html: string, body: (page: Page) => Promise<void>) =>
-  withGated({ '/p': { html } }, {}, async (f, { page }) => {
-    await page.goto(f.url('/p'));
-    await body(page);
-  });
-const form = (inner: string) => `<form method=post>${inner}<button type=submit>Submit</button></form>`;
 
 describe('stale stamps (A1)', () => {
   it('a radio disabled after the first read loses its stamp: the locator equals the options', () =>

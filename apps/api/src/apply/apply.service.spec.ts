@@ -867,7 +867,7 @@ describe('round B: C2 an Undo does not queue a second application', () => {
 });
 
 describe('round B: C3 a stopped run that could not apply keeps its reason when it closes', () => {
-  for (const [stopped, close] of [['no-apply', 'timed-out'], ['no-apply', 'closed-by-you'], ['unreachable', 'timed-out'], ['no-apply', 'job-moved']] as const)
+  for (const [stopped, close] of [['no-apply', 'timed-out'], ['no-apply', 'closed-by-you'], ['unreachable', 'timed-out'], ['no-apply', 'job-moved'], ['needs-file', 'timed-out'], ['needs-file', 'closed-by-you']] as const)
     it(`${stopped} then closed ${close} -> closed ${stopped}`, async () => {
       const a = job();
       const { runId } = svc.enqueue([a]).queued[0];

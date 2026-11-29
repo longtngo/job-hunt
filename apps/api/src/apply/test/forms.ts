@@ -116,3 +116,15 @@ export async function agentFill(page: Page, gate: Gate, sel: string, v: string):
   await field.fill(v, { timeout: 1000 });
   await field.blur();
 }
+
+export const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** A read that knows the form (`formKnown`): only its fields are under test. */
+export const cold = { formKnown: true, written: {}, nextId: 1 };
+/** `html` served at /p in a gated Chrome, the page opened on it. */
+export const on = (html: string, body: (page: Page) => Promise<void>) =>
+  withGated({ '/p': { html } }, {}, async (f, { page }) => {
+    await page.goto(f.url('/p'));
+    await body(page);
+  });
+/** One POST form around `inner`, with a Submit button. */
+export const form = (inner: string) => `<form method=post>${inner}<button type=submit>Submit</button></form>`;

@@ -174,12 +174,9 @@ describe('PanelCards: questions', () => {
     expect(screen.getByRole('checkbox')).toBeTruthy();
   });
 
-  it('a file turn reads from applyCopy; the review card names what was not read', () => {
+  it('the review card names what was not read', () => {
     serve();
-    const { rerender } = mount(<PanelCards run={run({ turn: 'file' })} {...cbs()} />);
-    expect(screen.getByText(applyCopy.turn.file.title)).toBeTruthy();
-    expect(screen.getByText(applyCopy.turn.file.note)).toBeTruthy();
-    rerender(<PanelCards run={run({ state: 'review', turn: null, review: review({ reason: 'unread', unread: ['Veteran status'] }) })} {...cbs()} />);
+    mount(<PanelCards run={run({ state: 'review', turn: null, review: review({ reason: 'unread', unread: ['Veteran status'] }) })} {...cbs()} />);
     expect(screen.getByText(applyCopy.review.unread(['Veteran status']))).toBeTruthy();
   });
 

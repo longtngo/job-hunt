@@ -10,9 +10,9 @@ const APPLY_AWAY_STATES: readonly ApplyState[] = ['starting', 'running', 'waitin
 export const awayApplying = (j: { applying?: { state: ApplyState } }): boolean => !!j.applying && APPLY_AWAY_STATES.includes(j.applying.state);
 /** A job with any open run (the away states and `stopped`) is never auto-dismissed: the user may be finishing a stopped run's form by hand. */
 export const protectedApplying = (j: { applying?: { state: ApplyState } }): boolean => !!j.applying && (APPLY_OPEN_STATES as readonly ApplyState[]).includes(j.applying.state);
-/** closed: timed-out | closed-by-you | crash | restart | browser | not-sent | removed | job-moved; stopped: by-you | no-apply | unreachable */
-export type ApplyReason = 'timed-out' | 'closed-by-you' | 'crash' | 'restart' | 'browser' | 'not-sent' | 'removed' | 'job-moved' | 'by-you' | 'no-apply' | 'unreachable';
-export type ApplyTurn = 'sign-in' | 'captcha' | 'code' | 'question' | 'not-ready' | 'no-move' | 'stuck' | 'file';
+/** closed: timed-out | closed-by-you | crash | restart | browser | not-sent | removed | job-moved; stopped: by-you | no-apply | unreachable | needs-file */
+export type ApplyReason = 'timed-out' | 'closed-by-you' | 'crash' | 'restart' | 'browser' | 'not-sent' | 'removed' | 'job-moved' | 'by-you' | 'no-apply' | 'unreachable' | 'needs-file';
+export type ApplyTurn = 'sign-in' | 'captcha' | 'code' | 'question' | 'not-ready' | 'no-move' | 'stuck';
 export const ApplyStop = z.enum(['always', 'unsure', 'never']);
 export type ApplyStop = z.infer<typeof ApplyStop>;
 /** Review scope (Q-D): every page that sends (`page`), or once before the control that looks final (`end`). */
@@ -72,8 +72,8 @@ export type SavedAnswer = { id: number; key: string; question: string; answer: s
 export const ApplyMapOutput = z.object({ fields: z.array(z.object({ id: z.string(), value: z.string().nullable(), basis: z.enum(['profile', 'resume', 'saved', 'guess', 'unknown']), essay: z.boolean() })) });
 export const ApplyEssayOutput = z.object({ text: z.string() });
 
-/** The run's reason says the post has no usable Apply (no-apply, unreachable): stopped for it, the run waits on you; closed with it, it stays "Couldn't apply". */
-export const noUsableApply = (r: { reason: string | null }): boolean => r.reason === 'no-apply' || r.reason === 'unreachable';
+/** The run's reason says the post has no usable Apply (no-apply, unreachable, needs-file): stopped for it, the run waits on you; closed with it, it stays "Couldn't apply". */
+export const noUsableApply = (r: { reason: string | null }): boolean => r.reason === 'no-apply' || r.reason === 'unreachable' || r.reason === 'needs-file';
 
 /** Runs that wait on the user: waiting, review, confirm, or stopped because the post has no usable Apply. */
 export function needsYouOf(r: Pick<ApplyRunView, 'state' | 'reason'>): boolean {
@@ -117,9 +117,10 @@ export const applyCopy = {
     code: { title: 'The site sent you a code.', note: 'The agent never types codes. Take control, type it, then hand back.' },
     'not-ready': { title: "The form isn't ready.", note: 'A field could not be filled twice. Take control and fill it, then hand back.' },
     'no-move': { title: "The form didn't move on.", note: 'The page may show an error. Take control and fix it, then hand back.' },
-    file: { title: "The form needs a file the agent can't attach.", note: 'Take control and attach it, then hand back. The steps name the field.' },
     stuck: { title: "The agent can't go on from here.", note: 'Take control and finish this page, then hand back.' },
   },
+  /** The error card's line for a stopped run that cannot go on (noUsableApply). */
+  couldnt: { 'no-apply': "Couldn't find an Apply button on this page.", unreachable: "Couldn't open the job post.", 'needs-file': "This form asks for a file the agent can't attach." },
   confirm: { title: 'Did it go through?', note: 'The agent pressed a button that may have sent your application, but it saw no confirmation page.', yes: 'Yes, it was sent', no: 'No' },
   /** `date` is shown for a submitted run only; the row adds its own date after the others. */
   finished: (r: Pick<ApplyRunView, 'state' | 'reason' | 'filled' | 'jobBack'>, date: string): string => {
@@ -131,6 +132,7 @@ export const applyCopy = {
       case 'not-sent': return `You said it was not sent${back}`;
       case 'no-apply': return `Couldn't apply · no Apply button${back}`;
       case 'unreachable': return `Couldn't apply · couldn't open the post${back}`;
+      case 'needs-file': return `Couldn't apply · needs a file${back}`;
       case 'crash': return `The page closed. ${notSent(r.filled)}${back}`;
       case 'browser': return `Couldn't start the browser.${back}`;
       case 'restart': return `Stopped: the app restarted, ${notSentShort(r.filled)}${back}`;

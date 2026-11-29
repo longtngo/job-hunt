@@ -1,16 +1,9 @@
 // Sanitize round 1, batch A: label sources (A3), Apply controls (A4), cloned stamps (A6), text read off the page (A9).
-import type { Page } from 'playwright';
 import { describe, expect, it } from 'vitest';
 import { isSecret, readPage } from './extract';
-import { withGated } from './test/forms';
+import { cold, on } from './test/forms';
 
 const T = 30_000;
-const cold = { formKnown: true, written: {}, nextId: 1 }; // the form is known: only its fields are under test
-const on = (html: string, body: (page: Page) => Promise<void>) =>
-  withGated({ '/p': { html } }, {}, async (f, { page }) => {
-    await page.goto(f.url('/p'));
-    await body(page);
-  });
 
 describe('labels (A3)', () => {
   it('an unlabeled field never takes the previous field text; aria-label names it and it reads as secret', () =>
