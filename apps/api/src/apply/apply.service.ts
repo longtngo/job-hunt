@@ -457,7 +457,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
   private start(r: Row, url: string): void {
     const d = this.jobs.detail(r.jobId);
     this.db.update(applyRuns).set({ state: 'starting', startedAt: new Date(this.now()) }).where(eq(applyRuns.id, r.id)).run();
-    const l = { id: r.id, gen: this.generation, jobId: r.jobId, job: { company: d.company ?? '', title: d.title ?? '', description: d.parse?.description ?? '' }, turn: null, steps: [], json: { ...EMPTY }, stopped: false, handing: null, polledAt: this.now(), stoppedAt: 0, lastInput: 0, keepMin: 10, closeAt: null, launchFailed: false } as Omit<Live, 'runner'> as Live;
+    const l = { id: r.id, gen: this.generation, jobId: r.jobId, job: { company: d.company ?? '', title: d.title ?? '', description: d.parse?.description ?? '' }, turn: null, steps: [], json: { ...EMPTY, companyKey: companyKey(d.company ?? '') }, stopped: false, handing: null, polledAt: this.now(), stoppedAt: 0, lastInput: 0, keepMin: 10, closeAt: null, launchFailed: false } as Omit<Live, 'runner'> as Live;
     l.runner = this.newRunner({
       context: () => this.context().catch((e: unknown) => {
         l.launchFailed = true;
@@ -561,9 +561,11 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
       },
       record: (patch) => this.record(l, patch),
       submitted: (jpeg, confirmation) => {
-        mkdirSync(join(this.opts.cfg.home, 'apply'), { recursive: true });
-        writeFileSync(join(this.opts.cfg.home, 'apply', `${l.id}.jpg`), jpeg);
-        l.json = { ...l.json, confirmation: confirmation || null, screenshot: `apply/${l.id}.jpg` };
+        if (jpeg) {
+          mkdirSync(join(this.opts.cfg.home, 'apply'), { recursive: true });
+          writeFileSync(join(this.opts.cfg.home, 'apply', `${l.id}.jpg`), jpeg);
+        }
+        l.json = { ...l.json, confirmation: confirmation || null, screenshot: jpeg ? `apply/${l.id}.jpg` : null };
         this.endLive(l);
         // The runner marks itself submitted right after this returns; then its pages close, before the next run starts.
         // The browser resets with it: the runner's own close does not reach host.closed once it is submitted (final review R1).
@@ -589,12 +591,11 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  /** Q-C: no submitted run to this job's company on `host`. */
+  /** Q-C: no submitted run to this job, or to this job's company (its key is on the run row), on `host`. */
   private firstForEmployer(l: Live, host: string): boolean {
     const key = companyKey(l.job.company);
-    // The host is in SQL; the company is not a column (it comes from the job's parse), so it is read per run on this host only.
-    const sent = this.db.select().from(applyRuns).where(and(eq(applyRuns.state, 'submitted'), sql`json_extract(${applyRuns.fieldsJson}, '$.host') = ${host}`)).all();
-    return !sent.some((r) => this.json(r).host === host && (r.jobId === l.jobId || companyKey(this.jobs.detail(r.jobId).company ?? '') === key));
+    const same = key ? or(eq(applyRuns.jobId, l.jobId), sql`json_extract(${applyRuns.fieldsJson}, '$.companyKey') = ${key}`) : eq(applyRuns.jobId, l.jobId);
+    return !this.db.select({ id: applyRuns.id }).from(applyRuns).where(and(eq(applyRuns.state, 'submitted'), sql`json_extract(${applyRuns.fieldsJson}, '$.host') = ${host}`, same)).limit(1).get();
   }
 
   private record(l: Live, patch: Partial<RunJson>): void {

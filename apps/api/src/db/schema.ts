@@ -261,7 +261,7 @@ export const searchHits = sqliteTable(
 /** What an apply run recorded in `fields_json`. */
 /** `maybeSent`: a carrying non-GET passed while the user had control after the form was seen (restart asks, I8).
  * `cleanup`: the origins the run loaded, whose site storage is cleared once it ends unsent (boot clears what a restart left). */
-export type RunJson = Omit<ApplyRecord, 'host'> & { filled: boolean; host: string | null; screenshot: string | null; maybeSent?: boolean; cleanup?: string[] };
+export type RunJson = Omit<ApplyRecord, 'host'> & { filled: boolean; host: string | null; screenshot: string | null; maybeSent?: boolean; cleanup?: string[]; /** companyKey of the job's company, for Q-C. */ companyKey?: string };
 
 const inList = (xs: readonly string[]) => sql.raw(`(${xs.map((x) => `'${x}'`).join(',')})`);
 

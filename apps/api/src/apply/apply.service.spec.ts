@@ -514,7 +514,7 @@ describe('a send (I5)', () => {
 });
 
 describe('answers (I6)', () => {
-  const q = (fieldId: string, label: string, kind: Question['kind']): Question => ({ fieldId, label, kind, options: [], required: true, reason: kind === 'essay' ? 'essay' : 'required', context: null, draft: null, secret: false, placeholder: null });
+  const q = (fieldId: string, label: string, kind: Question['kind']): Question => ({ fieldId, label, kind, options: [], required: true, reason: kind === 'essay' ? 'essay' : 'required', context: null, draft: null, secret: false, rememberable: true, placeholder: null });
 
   it('answer with remember upserts; without remember nothing is kept', async () => {
     const { runId } = svc.enqueue([job()]).queued[0];
@@ -1215,16 +1215,38 @@ describe('sanitize round 1, batch B', () => {
     });
   });
 
-  it('B4: Q-C reads only the submitted runs on the page\'s host, one query', async () => {
-    const { runId } = svc.enqueue([job()]).queued[0];
+  it('B4/A6: Q-C answers from the host and company key in the run rows: no job read, no run parsed', async () => {
+    const mine = job();
+    const { runId } = svc.enqueue([mine]).queued[0];
     await flush();
-    const submitted = (host: string) => f.handle.db.insert(applyRuns).values({ jobId: job(), state: 'submitted', fieldsJson: JSON.stringify({ host }), createdAt: new Date() }).run();
+    const submitted = (host: string, o: object = {}, jobId = job()) => f.handle.db.insert(applyRuns).values({ jobId, state: 'submitted', fieldsJson: JSON.stringify({ host, ...o }), createdAt: new Date() }).run();
     for (let i = 0; i < 5; i++) submitted('boards.other.example');
-    submitted('jobs.acme.example');
+    submitted('jobs.acme.example', {}, mine); // this job, sent there already
+    const detail = vi.spyOn((svc as unknown as { jobs: { detail: () => unknown } }).jobs, 'detail');
     const read = vi.spyOn(svc as unknown as { json: (r: unknown) => unknown }, 'json');
-    expect(host(1).firstForEmployer('jobs.acme.example')).toBe(false); // the same company (none on file) already sent there
+    expect(host(1).firstForEmployer('jobs.acme.example')).toBe(false);
     expect(host(1).firstForEmployer('careers.new.example')).toBe(true);
-    expect(read).toHaveBeenCalledTimes(1); // only the one run on the page's host was ever read
+    expect(detail).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
     expect(run(runId).state).toBe('running');
+  });
+
+  it('A6: the run row keeps its company key from the start; another job of that company on that host is not a first', async () => {
+    const parse = (companyName: string) => ({ companyName, positionTitle: 'Engineer', location: null, workMode: null, salary: null, technologies: [], description: 'd', benefits: [], companyClaims: [] });
+    const [a, b, c] = [job(), job(), job()];
+    seedRun(f, { jobId: a, kind: 'read', state: 'done', output: parse('Acme Corp') });
+    seedRun(f, { jobId: b, kind: 'read', state: 'done', output: parse('ACME, Inc.') });
+    seedRun(f, { jobId: c, kind: 'read', state: 'done', output: parse('Other Inc') });
+    const [ra] = svc.enqueue([a]).queued.map((q) => q.runId);
+    await flush();
+    host(1).record({ host: 'boards.example' });
+    host(1).submitted(Buffer.from('j'), '');
+    await flush();
+    expect(JSON.parse(run(ra).fieldsJson ?? '{}')).toMatchObject({ companyKey: 'acme', host: 'boards.example' });
+    svc.enqueue([b, c]);
+    await flush();
+    const detail = vi.spyOn((svc as unknown as { jobs: { detail: () => unknown } }).jobs, 'detail');
+    expect([host(2).firstForEmployer('boards.example'), host(2).firstForEmployer('other.example')]).toEqual([false, true]);
+    expect(detail).not.toHaveBeenCalled();
   });
 });
