@@ -1,0 +1,362 @@
+import { BlockList, isIP } from 'node:net';
+import type { BrowserContext, CDPSession, Page } from 'playwright';
+import { within } from '../reader/linkedin-lane';
+
+export type GateWindow = 'none' | 'nav' | 'release' | 'user';
+export type Verdict = 'pass' | 'fail' | '204';
+export type Pass = {
+  requestId: string;
+  method: string;
+  host: string;
+  path: string;
+  resourceType: string;
+  topLevel: boolean;
+  window: GateWindow;
+  carries: boolean;
+  /** A carrying non-GET's body, kept for the run's record of what went (a few per run). */
+  body?: { text: string; contentType?: string };
+  status: number | null;
+  at: number;
+  respondedAt: number | null;
+};
+export type GateEvent = { verdict: Verdict; method: string; host: string; path: string; resourceType: string; window: GateWindow; at: number };
+
+/**
+ * The gate's rule (design §4, I1). Fails closed: an unknown method or resource type is treated as a non-GET, and only a
+ * GET is ever let through outside a send window.
+ */
+export function decide(r: { method: string; resourceType: string; topLevel: boolean }, s: { window: GateWindow; firstFill: boolean }): Verdict {
+  if (s.window === 'release' || s.window === 'user') return 'pass';
+  const doc = r.resourceType === 'Document' && r.topLevel;
+  if (r.method !== 'GET') return doc ? '204' : 'fail';
+  if (doc && s.firstFill && s.window !== 'nav') return '204';
+  return 'pass';
+}
+
+/**
+ * Whether a request body carries a filled value (I12): the raw body, the urlencoded-decoded body (not for multipart,
+ * where `+` and `%` are literal) and every string of a JSON body are searched. Values under 2 characters never count.
+ */
+export function carries(body: string, contentType: string | undefined, values: string[]): boolean {
+  const texts = [body, ...jsonStrings(body)];
+  if (!contentType?.toLowerCase().startsWith('multipart/')) texts.push(body.split('&').map((pair) => pair.split('=').map(formDecode).join('=')).join('&'));
+  return values.some((v) => v.length >= 2 && texts.some((t) => t.includes(v)));
+}
+
+function formDecode(s: string): string {
+  try {
+    return decodeURIComponent(s.replace(/\+/g, ' '));
+  } catch {
+    return s; // a stray `%`: the raw text is still searched
+  }
+}
+
+function jsonStrings(body: string): string[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return [];
+  }
+  const out: string[] = [];
+  const walk = (x: unknown): void => {
+    if (typeof x === 'string') out.push(x);
+    else if (x && typeof x === 'object') Object.values(x).forEach(walk);
+  };
+  walk(parsed);
+  return out;
+}
+
+/** Loopback and the unspecified address (which reaches loopback on Linux), in every spelling Chrome normalises a URL to. */
+const LOOPBACK = new BlockList();
+LOOPBACK.addSubnet('127.0.0.0', 8, 'ipv4');
+LOOPBACK.addAddress('0.0.0.0', 'ipv4');
+LOOPBACK.addAddress('::1', 'ipv6');
+LOOPBACK.addAddress('::', 'ipv6'); // ::ffff:127.x and ::ffff:0:0 match the ipv4 rules
+
+function isLoopback(hostname: string): boolean {
+  const h = hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
+  if (h === 'localhost' || h.endsWith('.localhost')) return true;
+  const v = isIP(h);
+  return v !== 0 && LOOPBACK.check(h, v === 4 ? 'ipv4' : 'ipv6');
+}
+
+/** Page.getFrameTree answers in a few ms; it can stall while that page swaps process, so it is bounded (then fail closed). */
+const FRAME_TREE_MS = 2000;
+/** The redirect statuses Chrome follows (with a location header), per the Fetch domain's requestPaused docs. */
+const REDIRECTS = new Set([301, 302, 303, 307, 308]);
+
+/**
+ * The apply browser's one network gate: a browser-level CDP Fetch handler that sees every target's requests (pages,
+ * popups' first request, cross-site iframes, workers, sends during page close). Outside a send window it aborts every
+ * non-GET and, after the run's first fill, every top-level document; a blocked document gets a 204 so the page and its
+ * values stay. Statuses come only from its own record of passes, never from Network events (its 204s show there).
+ */
+export class Gate {
+  private ff = false;
+  private win: GateWindow = 'none';
+  private values: string[] = [];
+  private passList: Pass[] = [];
+  private eventList: GateEvent[] = [];
+  private originList: string[] = [];
+  private armed = false;
+  /** Bumped on every window change, so a stale close() leaves a later window alone. */
+  private gen = 0;
+  /** The open release window: its carrying non-GET passes, and what to run when one of them responds or it ends. */
+  private rel?: { ids: Set<string>; responded(): void; end(): void };
+  /** Request ids passed in the latest release or user window: what inFlight() and waitPending() wait for. */
+  private sendIds = new Set<string>();
+  /** Set by the run: a non-GET whose body carries a filled value passed in the user window (it may be the application). */
+  onUserSend?: () => void;
+
+  /** `appPorts`: the app's own ports (API, web), never needed by a run (a job URL may redirect to them). */
+  constructor(private readonly o: { now?: () => number; onEvent?: (e: GateEvent) => void; windowMinMs?: number; windowCapMs?: number; appPorts?: number[] } = {}) {}
+
+  /**
+   * The app itself: a loopback host on one of `appPorts`, or any loopback /api/ path (a web dev server's proxy on a port
+   * not listed). Blocked in every window. An unparsable URL is blocked too. A gate given no `appPorts` blocks nothing here.
+   */
+  blocks(url: string): boolean {
+    let u: URL;
+    try {
+      u = new URL(url);
+    } catch {
+      return true;
+    }
+    const ports = this.o.appPorts;
+    if (!ports || !isLoopback(u.hostname)) return false;
+    const port = Number(u.port || (u.protocol === 'https:' ? 443 : 80));
+    return ports.includes(port) || u.pathname.startsWith('/api'); // the web proxy's own prefix match
+  }
+
+  async install(ctx: BrowserContext): Promise<void> {
+    const browser = ctx.browser();
+    if (!browser) throw new Error('the gate needs a browser-level CDP session');
+    const bc = await browser.newBrowserCDPSession();
+    const pageIds = new Set<string>();
+    const subframes = new Set<string>();
+    const sessions = new WeakMap<Page, Promise<CDPSession>>();
+    const learn = (t: { targetId: string; type: string }) => {
+      if (t.type === 'page') pageIds.add(t.targetId);
+      else if (t.type === 'iframe') subframes.add(t.targetId); // an out-of-process iframe's target id is its frame id
+    };
+    /** Learns child frames of every open page; a page that does not answer within the bound is skipped. */
+    const frameTrees = () =>
+      Promise.all(
+        ctx.pages().map(async (p) => {
+          const session = sessions.get(p) ?? ctx.newCDPSession(p);
+          sessions.set(p, session);
+          session.catch(() => sessions.get(p) === session && sessions.delete(p)); // a failed attach is tried again next time
+          const tree = session.then((s) => s.send('Page.getFrameTree'));
+          if (!(await within(tree, FRAME_TREE_MS))) return;
+          const r = await tree.catch(() => undefined);
+          type Node = { childFrames?: (Node & { frame: { id: string } })[] };
+          const walk = (n: Node): void => n.childFrames?.forEach((c) => (subframes.add(c.frame.id), walk(c)));
+          if (r) walk(r.frameTree);
+        }),
+      );
+    /** Top-level when the frame is a page target's; a subframe only when known as one. Unknown stays top-level (fail closed). */
+    const topLevel = async (frameId: string, resourceType: string): Promise<boolean> => {
+      if (pageIds.has(frameId)) return true;
+      if (subframes.has(frameId) || resourceType !== 'Document') return false;
+      for (const t of (await bc.send('Target.getTargets')).targetInfos) learn(t);
+      if (pageIds.has(frameId)) return true;
+      await frameTrees();
+      return !subframes.has(frameId);
+    };
+
+    bc.on('Target.targetCreated', ({ targetInfo }) => learn(targetInfo));
+    bc.on('Target.targetDestroyed', ({ targetId }) => (pageIds.delete(targetId), subframes.delete(targetId)));
+    bc.on('Fetch.requestPaused', (e) => {
+      void (async () => {
+        const { requestId, request } = e;
+        if (e.responseStatusCode !== undefined || e.responseErrorReason !== undefined) {
+          const p = this.passList.find((x) => x.requestId === requestId);
+          if (p) Object.assign(p, { status: e.responseStatusCode ?? null, respondedAt: this.now() });
+          // A redirect hop is not the answer: its follow-up request (redirectedRequestId) is tracked instead, below.
+          const redirect = REDIRECTS.has(e.responseStatusCode ?? 0) && (e.responseHeaders ?? []).some((h) => h.name.toLowerCase() === 'location');
+          if (e.responseStatusCode !== undefined && !redirect && this.rel?.ids.has(requestId)) this.rel.responded();
+          return bc.send('Fetch.continueRequest', { requestId });
+        }
+        // Before anything else: every hop and type, in every window (the API takes the agent's own goto as Sec-Fetch-Site: none).
+        if (this.blocks(request.url)) return bc.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' });
+        const url = new URL(request.url);
+        // The window when the request was paused decides it, not the one open after the (up to 2 s) frame lookup.
+        const [window, rel, sendIds] = [this.win, this.rel, this.sendIds];
+        const top = await topLevel(e.frameId, e.resourceType);
+        const verdict = decide({ method: request.method, resourceType: e.resourceType, topLevel: top }, { window, firstFill: this.ff });
+        const at = this.now();
+        const event: GateEvent = { verdict, method: request.method, host: url.host, path: url.pathname, resourceType: e.resourceType, window, at };
+        this.eventList.push(event);
+        if (verdict === 'fail') return bc.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' });
+        if (verdict === '204') return bc.send('Fetch.fulfillRequest', { requestId, responseCode: 204, responseHeaders: [] });
+        // ponytail: postData is the only body source. Measured inline at 200 KB, for Blob and multipart File bodies, and
+        // Fetch.getRequestPostData does not exist on a browser session; a body without it carries nothing (the safe side).
+        // Upgrade path: decode request.postDataEntries (base64) if a body ever arrives without postData.
+        const contentType = Object.entries(request.headers).find(([k]) => k.toLowerCase() === 'content-type')?.[1];
+        const carrying = carries(request.postData ?? '', contentType, this.values);
+        // rel is set only while the window is 'release'; a redirect hop of a tracked request is tracked too.
+        if ((carrying && request.method !== 'GET') || (e.redirectedRequestId && rel?.ids.has(e.redirectedRequestId))) rel?.ids.add(requestId);
+        sendIds.add(requestId); // only GETs pass outside a send window, and inFlight() counts non-GETs
+        this.passList.push({
+          requestId,
+          method: request.method,
+          host: url.host,
+          path: url.pathname,
+          resourceType: e.resourceType,
+          topLevel: top,
+          window,
+          carries: carrying,
+          ...(carrying && request.method !== 'GET' ? { body: { text: request.postData ?? '', contentType } } : {}),
+          status: null,
+          at,
+          respondedAt: null,
+        });
+        if (e.resourceType === 'Document' && url.origin !== 'null' && !this.originList.includes(url.origin)) this.originList.push(url.origin);
+        if (window === 'release' || window === 'user') this.o.onEvent?.(event);
+        if (window === 'user' && carrying && request.method !== 'GET') this.onUserSend?.();
+        return bc.send('Fetch.continueRequest', { requestId });
+      })().catch(() => bc.send('Fetch.failRequest', { requestId: e.requestId, errorReason: 'BlockedByClient' }).catch(() => undefined));
+    });
+    await bc.send('Target.setDiscoverTargets', { discover: true });
+    await bc.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
+    await bc.send('Fetch.enable', {
+      patterns: [
+        { urlPattern: '*', requestStage: 'Request' },
+        { urlPattern: '*', requestStage: 'Response' },
+      ],
+    });
+  }
+
+  /** A new run: no first fill, no values, passes, events or origins, no window, not armed. */
+  reset(): void {
+    this.open('none');
+    this.armed = false;
+    this.ff = false;
+    this.values = [];
+    this.passList = [];
+    this.eventList = [];
+    this.originList = [];
+  }
+
+  markFirstFill(): void {
+    this.ff = true;
+  }
+
+  addFilled(value: string): void {
+    this.values.push(value);
+  }
+
+  get firstFill(): boolean {
+    return this.ff;
+  }
+
+  get window(): GateWindow {
+    return this.win;
+  }
+
+  passes(): Pass[] {
+    return this.passList;
+  }
+
+  events(): GateEvent[] {
+    return this.eventList;
+  }
+
+  origins(): string[] {
+    return this.originList;
+  }
+
+  /** Forgets every kept body (the run's record is built, or the run ended). */
+  dropBodies(): void {
+    for (const p of this.passList) delete p.body;
+  }
+
+  /** The run ended: no kept body and no filled value stays in memory. */
+  forget(): void {
+    this.dropBodies();
+    this.values = [];
+  }
+
+  hasCarryingPass(): boolean {
+    return this.passList.some((p) => p.carries);
+  }
+
+  /** The runner's own navigation (goto, Apply click): window 'nav' until the returned close(). */
+  openNav(): () => void {
+    const gen = this.open('nav');
+    return () => {
+      if (this.gen === gen) this.open('none');
+    };
+  }
+
+  /**
+   * An agent release: window 'release' until the later of windowMinMs and the first response of a non-GET passed in
+   * it whose body carries a filled value, and never past windowCapMs. Never closed on network quiet.
+   */
+  openRelease(): { close(): void; closed: Promise<void> } {
+    const gen = this.open('release');
+    let resolve!: () => void;
+    const closed = new Promise<void>((r) => (resolve = r));
+    let minDone = false;
+    let responded = false;
+    const end = () => {
+      clearTimeout(min);
+      clearTimeout(cap);
+      if (this.gen === gen) {
+        this.rel = undefined;
+        this.win = 'none';
+        this.gen++;
+      }
+      resolve();
+    };
+    const min = setTimeout(() => ((minDone = true), responded && end()), this.o.windowMinMs ?? 2000);
+    const cap = setTimeout(end, this.o.windowCapMs ?? 15000);
+    this.rel = { ids: new Set(), responded: () => ((responded = true), minDone && end()), end };
+    return { close: end, closed };
+  }
+
+  /** After Take control: armed, and no window until the user's first click or key. */
+  armUser(): void {
+    this.open('none');
+    this.armed = true;
+  }
+
+  /** A forwarded user action: once armed, a click, key or text opens window 'user'; wheel, back and reload never do. */
+  noteUserAction(kind: 'click' | 'key' | 'text' | 'wheel' | 'back' | 'reload'): void {
+    if (this.armed && this.win !== 'user' && (kind === 'click' || kind === 'key' || kind === 'text')) this.open('user');
+  }
+
+  /** Hand-back: window 'none', disarmed, before the agent acts again. */
+  closeUser(): void {
+    this.open('none');
+    this.armed = false;
+  }
+
+  /**
+   * Non-GET passes of the latest release or user window still waiting for their response. Scoped to that window, so a
+   * pass that never gets an answer (cancelled by a navigation) holds only its own window's wait, not every later one.
+   */
+  inFlight(): number {
+    return this.passList.filter((p) => this.sendIds.has(p.requestId) && p.method !== 'GET' && p.respondedAt === null).length;
+  }
+
+  /** Until no non-GET pass is waiting for its response, or capMs. */
+  async waitPending(capMs: number): Promise<void> {
+    const deadline = Date.now() + capMs;
+    // ponytail: a 25 ms poll, so the wait ends up to 25 ms late. Upgrade path: resolve waiters from the response stage.
+    while (this.inFlight() > 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, Math.min(25, deadline - Date.now())));
+  }
+
+  /** One window at a time: ends the current one (a release resolves its closed), then opens `w`. */
+  private open(w: GateWindow): number {
+    this.rel?.end();
+    if (w === 'release' || w === 'user') this.sendIds = new Set();
+    this.win = w;
+    return ++this.gen;
+  }
+
+  private now(): number {
+    return (this.o.now ?? Date.now)();
+  }
+}

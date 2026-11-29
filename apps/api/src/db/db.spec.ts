@@ -25,7 +25,7 @@ const tables = (s: Database.Database) =>
 describe('openDb', () => {
   it('fresh home: creates dirs, tables, profile row, pragmas; no backup', async () => {
     const h = await openDb(home);
-    expect(tables(h.sqlite)).toEqual(['jobs', 'learn_runs', 'learned_prefs', 'profile', 'rating_events', 'rounds', 'runs', 'search_hits', 'search_runs', 'searches', 'status_events']);
+    expect(tables(h.sqlite)).toEqual(['apply_runs', 'jobs', 'learn_runs', 'learned_prefs', 'profile', 'rating_events', 'rounds', 'runs', 'saved_answers', 'search_hits', 'search_runs', 'searches', 'status_events']);
     expect(existsSync(join(home, 'ai-cwd'))).toBe(true);
     expect(backups()).toEqual([]);
     expect(h.sqlite.prepare('select id, version, prefs_json p from profile').all()).toEqual([
@@ -218,6 +218,23 @@ describe('openDb', () => {
     h.close();
   });
 
+  it('a 0018 database upgrades through 0019: the stored profile keeps its stop policy and reads review scope page', async () => {
+    const old = join(home, 'old-migrations');
+    cpSync(resolve(__dirname, '../../drizzle'), old, { recursive: true });
+    const jp = join(old, 'meta/_journal.json');
+    const j = JSON.parse(readFileSync(jp, 'utf8'));
+    j.entries = j.entries.filter((e: { tag: string }) => e.tag < '0019'); // up to 0018: before apply_review_at
+    writeFileSync(jp, JSON.stringify(j));
+    const before = new Database(join(home, 'jobs.sqlite'));
+    migrate(drizzle(before), { migrationsFolder: old });
+    expect(before.prepare("select count(*) from pragma_table_info('profile') where name = 'apply_review_at'").pluck().get()).toBe(0);
+    before.prepare("insert into profile(id, version, apply_stop) values (1, 7, 'always')").run();
+    before.close();
+    const h = await openDb(home);
+    expect(h.sqlite.prepare('select version, apply_stop, apply_review_at from profile').all()).toEqual([{ version: 7, apply_stop: 'always', apply_review_at: 'page' }]);
+    h.close();
+  });
+
   it('a 0006 database with LinkedIn text upgrades through 0007: text kept, the four state columns null, shown as added with no login', async () => {
     const old = join(home, 'old-migrations');
     cpSync(resolve(__dirname, '../../drizzle'), old, { recursive: true });
@@ -404,7 +421,7 @@ describe('pre-migration backups', () => {
     const dir = join(home, 'migrations');
     mkdirSync(join(dir, 'meta'), { recursive: true });
     const entries = Array.from({ length: n }, (_, i) => ({ idx: i, version: '6', when: 1_700_000_000_000 + i * 1000, tag: `000${i}_m`, breakpoints: true }));
-    entries.forEach((e, i) => writeFileSync(join(dir, `${e.tag}.sql`), `CREATE TABLE t${i} (id integer);${i === 0 ? '\n--> statement-breakpoint\nCREATE TABLE profile (id integer PRIMARY KEY NOT NULL, linkedin_text text, linkedin_imported_at integer, linkedin_login text, linkedin_login_at integer, linkedin_read_ok_at integer, linkedin_source text, resume_file text, resume_text text, prefs_json text DEFAULT \'{}\' NOT NULL, version integer DEFAULT 1 NOT NULL, auto_dismiss_on integer DEFAULT false NOT NULL, auto_dismiss_below integer DEFAULT 5 NOT NULL, home_city text, use_learned integer DEFAULT true NOT NULL, linkedin_name text);' : ''}`));
+    entries.forEach((e, i) => writeFileSync(join(dir, `${e.tag}.sql`), `CREATE TABLE t${i} (id integer);${i === 0 ? '\n--> statement-breakpoint\nCREATE TABLE profile (id integer PRIMARY KEY NOT NULL, linkedin_text text, linkedin_imported_at integer, linkedin_login text, linkedin_login_at integer, linkedin_read_ok_at integer, linkedin_source text, resume_file text, resume_text text, prefs_json text DEFAULT \'{}\' NOT NULL, version integer DEFAULT 1 NOT NULL, auto_dismiss_on integer DEFAULT false NOT NULL, auto_dismiss_below integer DEFAULT 5 NOT NULL, home_city text, use_learned integer DEFAULT true NOT NULL, apply_json text DEFAULT \'{}\' NOT NULL, apply_stop text DEFAULT \'unsure\' NOT NULL, apply_review_at text DEFAULT \'page\' NOT NULL, apply_keep_open_min integer DEFAULT 10 NOT NULL, apply_paused integer DEFAULT false NOT NULL, linkedin_name text);' : ''}`));
     writeFileSync(join(dir, 'meta/_journal.json'), JSON.stringify({ version: '7', dialect: 'sqlite', entries }));
     return dir;
   };

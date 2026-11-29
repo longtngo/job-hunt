@@ -1,0 +1,39 @@
+// A run that ends without a send (design "Run ends without a send"): the site storage of every origin the run loaded,
+// and the cookies added or changed since its first fill, except a login made during a wall turn.
+import type { BrowserContext } from 'playwright';
+
+export type CookieKey = { name: string; domain: string; path: string; value: string };
+
+/**
+ * Every site storage type but cookies (they have their own rule below). Probed on Chrome 157: each is accepted alone;
+ * websql, shared_storage and storage_buckets are refused ("No valid storage type"), so they are left out.
+ */
+export const STORAGE_TYPES = 'file_systems,indexeddb,local_storage,cache_storage,service_workers';
+
+const id = (a: CookieKey, b: CookieKey) => a.name === b.name && a.domain === b.domain && a.path === b.path;
+const same = (a: CookieKey, b: CookieKey) => id(a, b) && a.value === b.value;
+
+/**
+ * Clears each origin from a page session (on the browser session Storage.clearDataForOrigin fails); one origin failing
+ * still clears the rest and the cookies, then rejects. A cookie is kept only when it is exactly as at the first fill, or
+ * is one a wall turn set or changed (by name, domain and path: a site rotating its session keeps the login); every
+ * other cookie is deleted. No first fill (null): none is.
+ */
+export async function clearUnsent(ctx: BrowserContext, o: { origins: string[]; atFirstFill: CookieKey[] | null; walls: { start: CookieKey[]; end: CookieKey[] }[] }): Promise<void> {
+  const errors: unknown[] = [];
+  const page = await ctx.newPage();
+  try {
+    const s = await ctx.newCDPSession(page);
+    for (const origin of o.origins)
+      await s.send('Storage.clearDataForOrigin', { origin, storageTypes: STORAGE_TYPES }).catch((e: unknown) => errors.push(e));
+  } finally {
+    await page.close();
+  }
+  if (o.atFirstFill) {
+    const before = o.atFirstFill;
+    const logins = o.walls.flatMap((w) => w.end.filter((c) => !w.start.some((s) => same(s, c))));
+    for (const c of await ctx.cookies())
+      if (!before.some((k) => same(k, c)) && !logins.some((k) => id(k, c))) await ctx.clearCookies({ name: c.name, domain: c.domain, path: c.path });
+  }
+  if (errors.length) throw new Error(`Some site storage was not cleared (${errors.length} of ${o.origins.length} origins): ${String(errors[0])}`);
+}

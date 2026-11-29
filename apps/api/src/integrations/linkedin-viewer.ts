@@ -1,10 +1,11 @@
 import { ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import type { ViewCloseReason as CloseReason, ViewFrame, ViewInput, ViewKey } from '@jh/shared';
+import type { ViewCloseReason as CloseReason, ViewFrame, ViewInput } from '@jh/shared';
 import type { BrowserContext, CDPSession, Frame, Page, Route } from 'playwright';
 import { ProfileService } from '../profile/profile.service';
 import { errName, isFeed, isLoggedInPage, LinkedinBrowser, LOGIN_POLL_MS, PHOTO } from '../reader/linkedin-browser';
 import { LinkedinLane, within } from '../reader/linkedin-lane';
+import { Changes, dispatchInput, startScreencast } from '../reader/live-view';
 
 type End = { state: 'logged-in'; name?: string } | { state: 'closed'; reason: CloseReason };
 type Release = (opts?: { stamp?: boolean }) => void;
@@ -40,7 +41,6 @@ const DISPOSE_BOUND_MS = 5_000; // closing the view page and its guard: well und
 const IDLE_MS = 10 * 60_000;
 const NO_POLL_MS = 3 * 60_000;
 const POLL_WAIT_MS = 15_000;
-const KEY_CODES: Record<ViewKey, number> = { Enter: 13, Backspace: 8, Tab: 9, Escape: 27, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Delete: 46, Home: 36, End: 35 };
 export const VIEW_COPY = {
   alreadyOpen: 'The LinkedIn browser is already open in another window.',
   notOpen: 'The LinkedIn browser is not open.',
@@ -55,11 +55,8 @@ export const VIEW_COPY = {
 @Injectable()
 export class LinkedinViewer {
   private view?: View;
-  /** Bumped on every frame and every state change: a poll after N answers at once when seq !== N (also N ahead of
-   * seq: the client's N came from before an API restart). Never reset within a process, so a client's
-   * `after` from an earlier view never hides a newer one. */
-  private seq = 0;
-  private waiters = new Set<() => void>();
+  /** Bumped on every frame and every state change (see Changes). */
+  private readonly changes = new Changes();
   private readonly log = new Logger('linkedin-view');
   /** Runs when the view logs in; IntegrationsService wires it to drop a finished task's error. */
   onLogin: () => void = () => undefined;
@@ -69,6 +66,10 @@ export class LinkedinViewer {
     private readonly browser: LinkedinBrowser,
     private readonly profile: ProfileService,
   ) {}
+
+  private get seq(): number {
+    return this.changes.seq;
+  }
 
   get state(): 'none' | 'starting' | 'open' {
     return !this.view || this.view.end ? 'none' : this.view.open ? 'open' : 'starting';
@@ -115,21 +116,18 @@ export class LinkedinViewer {
       page.on('framenavigated', () => void this.checkLogin(v, page));
       const cdp = (v.cdp = await ctx.newCDPSession(page));
       if (v.end) return await this.dispose(v);
-      cdp.on('Page.screencastFrame', (f) => {
-        cdp.send('Page.screencastFrameAck', { sessionId: f.sessionId }).catch(() => undefined);
+      const onFrame = (jpeg: string) => {
         // A main frame off LinkedIn is being closed by the guard: none of its frames is ever served (I9). A page that
         // reports no URL (crashed) still shows its frame (I12).
         const url = page.url();
         if (v.end || (url !== '' && !shown(url, LINKEDIN_HOSTS))) return;
-        v.frame = { jpeg: f.data, path: pathOf(page) };
+        v.frame = { jpeg, path: pathOf(page) };
         v.frames++;
         this.bump();
-      });
+      };
       // The guard re-checks the view's signal after each of its own awaits, before its route goes on the context.
       v.unguard = await guardNavigation(page, ctx, LINKEDIN_HOSTS, v.ac.signal);
-      // Every frame, acked on receipt: Chrome sends a frame only when the page paints, so a throttle (everyNthFrame) can drop
-      // the last change before the page goes still, and a still page might never show (sanitize round 2, real Chrome).
-      await cdp.send('Page.startScreencast', { format: 'jpeg', quality: 60, maxWidth: 1366, maxHeight: 900 });
+      await startScreencast(cdp, onFrame);
       // Last check before LinkedIn is contacted: a page still closing could otherwise start loading.
       if (v.end) return await this.dispose(v);
       v.navigated = true;
@@ -149,9 +147,7 @@ export class LinkedinViewer {
   }
 
   private bump(): void {
-    this.seq++;
-    for (const wake of this.waiters) wake();
-    this.waiters.clear();
+    this.changes.bump();
   }
 
   private restartNoPoll(v: View): void {
@@ -179,18 +175,7 @@ export class LinkedinViewer {
     if (v.end) return this.answer(v);
     v.polls++;
     this.restartNoPoll(v);
-    if (this.seq !== after) return this.answer(v);
-    const changed = await new Promise<boolean>((resolve) => {
-      const wake = () => {
-        clearTimeout(t);
-        resolve(true);
-      };
-      const t = setTimeout(() => {
-        this.waiters.delete(wake);
-        resolve(false);
-      }, POLL_WAIT_MS);
-      this.waiters.add(wake);
-    });
+    const changed = await this.changes.wait(after, POLL_WAIT_MS);
     return changed ? this.answer(v) : null;
   }
 
@@ -202,27 +187,7 @@ export class LinkedinViewer {
     v.lastInputAt = Date.now();
     const { cdp, page } = v.open;
     try {
-      if (e.type === 'click') {
-        for (const type of ['mousePressed', 'mouseReleased']) {
-          await cdp.send('Input.dispatchMouseEvent', { type: type as 'mousePressed', x: e.x, y: e.y, button: 'left', clickCount: e.clickCount, modifiers: 0 });
-        }
-      } else if (e.type === 'wheel') {
-        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: e.x, y: e.y, deltaX: e.dx, deltaY: e.dy, modifiers: 0 });
-      } else if (e.type === 'key') {
-        const key = { key: e.key, code: e.key, windowsVirtualKeyCode: KEY_CODES[e.key], modifiers: 0 };
-        // Enter submits a form only with text '\r' (P2).
-        await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', ...key, ...(e.key === 'Enter' && { text: '\r' }) });
-        await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...key });
-      } else if (e.type === 'text') {
-        await cdp.send('Input.insertText', { text: e.text });
-      } else if (e.type === 'back') {
-        // Only back to a web page: the first LinkedIn page's previous entry is the tab's initial about:blank, which the
-        // guard would take for a page sent off LinkedIn and close. A foreign http entry is blocked by the guard as usual.
-        const { currentIndex, entries } = await cdp.send('Page.getNavigationHistory');
-        if (/^https?:/.test(entries[currentIndex - 1]?.url ?? '')) await page.goBack({ waitUntil: 'commit' });
-      } else if (e.type === 'reload') {
-        await page.reload({ waitUntil: 'commit' });
-      }
+      await dispatchInput(cdp, page, e, () => true);
     } catch (err) {
       this.log.warn({ event: 'view-error', viewId: v.id, reason: 'input', error: errName(err) });
     }

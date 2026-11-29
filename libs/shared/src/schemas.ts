@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { AutoDismiss } from './auto-dismiss';
 import { DAY, MAX_DAY, MIN_DAY, addDays } from './dates';
+import type { ApplyDetails, ApplyRecord, ApplyReviewAt, ApplyState, ApplyStop } from './apply';
 import type { Agreement, LearnedLine } from './learning';
 import type { YourScores } from './your-scores';
 
@@ -218,6 +219,10 @@ export interface JobSummary {
   salary: string | null;
   /** The card's salary: `shortSalary` of the posted salary, read with the profile's Home city. */
   salaryShort: string | null;
+  /** The job's open apply run, when it has one. */
+  applying?: { runId: number; state: ApplyState };
+  /** The agent already submitted an application for this job (it is back in the Inbox after an Undo). */
+  agentApplied?: boolean;
   techs: string[];
   /** The effective score: the AI's, moved by your ratings, or your own overall (effectiveScore). */
   score: number | null;
@@ -293,6 +298,8 @@ export interface JobDetail extends JobSummary {
   /** Your current ratings; a key you never set or cleared is absent. */
   yourScores: YourScores;
   rounds: Round[];
+  /** What the agent sent when it applied for you; absent when it never submitted. */
+  applyRecord?: { runId: number; at: string; record: ApplyRecord };
   timeline: { fromStatus: Status | null; toStatus: Status; outcome: Outcome | null; note: string | null; at: string }[];
   /** Same as JobsData.noProfile: no resume, LinkedIn text or preferences yet. */
   noProfile: boolean;
@@ -406,6 +413,11 @@ export interface ProfileData {
   useLearned: boolean;
   /** The name LinkedIn showed at the last live login; null when unknown, logged out or removed. */
   name: string | null;
+  /** "Apply for me": your application details, when the agent stops, and how long a stopped form stays open (minutes). */
+  apply: ApplyDetails;
+  applyStop: ApplyStop;
+  applyReviewAt: ApplyReviewAt;
+  applyKeepOpenMin: number;
 }
 
 /** The Profile's "How the scorer learns from you" section (`GET /learning`). */

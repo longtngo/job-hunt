@@ -1,0 +1,788 @@
+// The apply queue and its one browser slot (design §4 One browser slot, Queue, Stopped form, restart, I4-I9, I18).
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { isIP } from 'node:net';
+import { join } from 'node:path';
+import { ConflictException, HttpException, Inject, Injectable, Logger, NotFoundException, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
+import {
+  APPLY_OPEN_STATES, APPLY_SLOT_STATES, companyKey, needsYouOf,
+  type AnswerInput, type ApplyData, type ApplyDetails, type ApplyFrame, type ApplyReason, type ApplyReviewAt, type ApplyRunDetail, type ApplyRunView, type ApplyState, type ApplyStop, type ApplyTurn, type JobSummary, type RunStep, type ViewInput,
+} from '@jh/shared';
+import { and, asc, eq, gte, inArray, isNotNull, or, sql } from 'drizzle-orm';
+import type { BrowserContext, CDPSession, Cookie, Page } from 'playwright';
+import type { z } from 'zod';
+import type { Models } from '../ai/models';
+import type { Config } from '../config';
+import type { DbHandle } from '../db/db';
+import { applyRuns, jobs, profile, type RunJson } from '../db/schema';
+import { DB } from '../db/tokens';
+import { applyRecordOf, CLOCK, JobsService } from '../jobs/jobs.service';
+import { AI_MODELS } from '../pipeline/pipeline.module';
+import { ProfileService } from '../profile/profile.service';
+import { Changes, startScreencast } from '../reader/live-view';
+import type { LinkedinBrowser } from '../reader/linkedin-browser';
+import { APPLY_BROWSER, APPLY_GATE, APPLY_PROFILE, dropSessions } from './apply-browser';
+import { clearUnsent } from './cleanup';
+import type { Gate } from './gate';
+import { ApplyRunner, type RunHost, type RunnerOpts } from './runner';
+import { SavedAnswers, savedKey } from './saved-answers';
+
+export const APPLY_OPTS = Symbol('APPLY_OPTS');
+/** A browser chore that has not settled in 60 s (above the 37 s worst measured) is abandoned and the browser force-closed. */
+const CHORE_MS = 60_000;
+/** What the service drives; a spec passes a fake through `runner` so no Chrome starts. */
+export type Runner = Pick<ApplyRunner, 'run' | 'stop' | 'close' | 'takeControl' | 'handBack' | 'input' | 'answer' | 'draftAgain' | 'approve' | 'snapshot' | 'page' | 'control'> & { onInput?: () => void };
+export type ApplyOpts = {
+  cfg: Pick<Config, 'home' | 'port' | 'fakeReader'>;
+  runner?: (o: RunnerOpts) => Runner;
+  /** One keep-open minute, in ms (a spec shortens it). */
+  minuteMs?: number;
+  tickMs?: number;
+  /** The bound on one browser chore, in ms (a spec shortens it). */
+  choreMs?: number;
+};
+
+type Row = typeof applyRuns.$inferSelect;
+const SLOT: readonly string[] = APPLY_SLOT_STATES;
+const OPEN: readonly string[] = APPLY_OPEN_STATES;
+const WEEK = 7 * 24 * 3600_000;
+const FRAME_WAIT_MS = 15_000;
+const EMPTY: RunJson = { host: null, pages: 1, fields: [], answered: 0, tookControl: 0, confirmation: null, sent: [], filled: false, screenshot: null };
+const LOOPBACK = /^(localhost|.*\.localhost)$/;
+
+/** The run that holds the browser slot. */
+type Live = {
+  id: number;
+  /** The service's chore generation when the run started: a callback after a chore timeout moved it is ignored. */
+  gen: number;
+  jobId: number;
+  runner: Runner;
+  job: { company: string; title: string; description: string };
+  turn: ApplyTurn | null;
+  steps: RunStep[];
+  json: RunJson;
+  /** Keep-open (I7): armed while `stopped` and no hand-back is deciding; closeAt = max(stoppedAt, lastInput) + keepMin minutes. */
+  stopped: boolean;
+  /** The hand-back in flight (a token: Take control ends it). */
+  handing: object | null;
+  stoppedAt: number;
+  lastInput: number;
+  keepMin: number;
+  closeAt: number | null;
+  timer?: ReturnType<typeof setTimeout>;
+  launchFailed: boolean;
+  cast?: { page: Page; cdp: Promise<CDPSession> };
+  frame?: { jpeg: string; path: string; host: string };
+};
+
+/**
+ * A job URL the agent may open: http(s) only; never this API itself (any IP literal or localhost on its port); outside fake mode, no
+ * IP literal or localhost name (loopback, private and link-local addresses are all IP literals).
+ */
+export function urlRefused(url: string, cfg: Pick<Config, 'port' | 'fakeReader'>): boolean {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return true;
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return true;
+  const port = Number(u.port || (u.protocol === 'https:' ? 443 : 80));
+  // `localhost.` is localhost; an IPv6 literal is bracketed (`[::ffff:7f00:1]` is 127.0.0.1).
+  const local = LOOPBACK.test(u.hostname.replace(/\.$/, '')) || isIP(u.hostname.replace(/^\[|\]$/g, '')) !== 0;
+  // Any IP literal on the API's port may be the API itself: refused in every mode.
+  if (local && port === cfg.port) return true;
+  return !cfg.fakeReader && local;
+}
+
+/** Name, email and phone from the resume text: its first non-empty line, first email, first phone-like run of 7+ digits. */
+export function basicsOf(text: string | null): { fullName: string | null; email: string | null; phone: string | null } {
+  const t = text ?? '';
+  const phone = (t.match(/\+?\(?\d[\d \t().-]*\d/g) ?? []).map((m) => m.trim()).find((m) => (m.match(/\d/g) ?? []).length >= 7) ?? null;
+  return { fullName: t.split('\n').map((l) => l.trim()).find(Boolean) ?? null, email: t.match(/[^\s@<>()",;:]+@[^\s@<>()",;:]+\.[A-Za-z]{2,}/)?.[0] ?? null, phone };
+}
+
+@Injectable()
+export class ApplyService implements OnModuleInit, OnModuleDestroy {
+  private readonly log = new Logger('apply');
+  private readonly changes = new Changes();
+  private live: Live | null = null;
+  /** Runs in `confirm`: their runner, for a No's cleanup (its pages are closed). */
+  private readonly confirming = new Map<number, Runner>();
+  /** Cleanups that wait for a free slot (a No at confirm: a later run may be live on the same site). */
+  private readonly deferred: ((stale: () => boolean) => Promise<void>)[] = [];
+  /** Browser chores (cleanups, resets) queued or running: the next run starts after them. */
+  private chores = 0;
+  /** The one serial chain every chore runs on: the browser has one profile, so two chores never overlap. */
+  private chain: Promise<void> = Promise.resolve();
+  /** Bumped when a chore times out: that chore's late side effects see stale() and stop. */
+  private generation = 0;
+  private interval?: ReturnType<typeof setInterval>;
+  private down = false;
+  private readonly minuteMs: number;
+  private readonly newRunner: (o: RunnerOpts) => Runner;
+  /** The context last handed to a runner, and the session cookies kept over a reset (a login must outlive the run). */
+  // ponytail: the session cookies are kept in memory only; a restart drops them, as Chrome itself would. Upgrade path: keep them on disk if a session login must outlive a restart.
+  private ctx?: BrowserContext;
+  private carry: Cookie[] = [];
+
+  constructor(
+    @Inject(DB) private readonly handle: DbHandle,
+    private readonly jobs: JobsService,
+    private readonly profiles: ProfileService,
+    private readonly saved: SavedAnswers,
+    @Inject(APPLY_BROWSER) private readonly browser: Pick<LinkedinBrowser, 'context' | 'close'>,
+    @Inject(APPLY_GATE) private readonly gate: Gate,
+    @Inject(AI_MODELS) private readonly models: Models,
+    @Inject(CLOCK) private readonly now: () => number,
+    @Inject(APPLY_OPTS) private readonly opts: ApplyOpts,
+  ) {
+    this.minuteMs = opts.minuteMs ?? 60_000;
+    this.newRunner = opts.runner ?? ((o) => new ApplyRunner(o));
+  }
+
+  private get db() {
+    return this.handle.db;
+  }
+
+  onModuleInit(): void {
+    this.boot();
+    this.jobs.onLeftInbox((id) => void this.onJobLeft(id).catch((e: unknown) => this.warn('job-left', e)));
+    this.interval = setInterval(() => this.tick(), this.opts.tickMs ?? 2000);
+    this.interval.unref();
+    this.tick();
+  }
+
+  onModuleDestroy(): void {
+    this.down = true;
+    clearInterval(this.interval);
+    if (this.live) this.endLive(this.live);
+  }
+
+  /** I8: after a restart no run holds the slot; one that may have sent asks the user. Queued runs stay. */
+  boot(): void {
+    dropSessions(join(this.opts.cfg.home, APPLY_PROFILE)); // a crash left them on disk
+    const at = new Date(this.now());
+    this.db.transaction((tx) => {
+      tx.update(applyRuns).set({ state: 'confirm', reason: null }).where(inArray(applyRuns.state, ['submitting', 'confirm'])).run();
+      // A slot run the user may have sent from under control (the runner's maybeSent write) asks too.
+      tx.update(applyRuns).set({ state: 'confirm', reason: null })
+        .where(and(inArray(applyRuns.state, [...APPLY_SLOT_STATES]), sql`json_extract(${applyRuns.fieldsJson}, '$.maybeSent') = 1`)).run();
+      tx.update(applyRuns).set({ state: 'closed', reason: 'restart', endedAt: at }).where(inArray(applyRuns.state, [...APPLY_SLOT_STATES])).run();
+    });
+    this.deferred.push((stale) => this.clearStored(stale)); // the site storage of runs a restart cut short or a No left waiting, before the next run starts
+  }
+
+  /**
+   * Clears the site storage of every closed run still holding `cleanup` origins, each run once. Cookies are left (their snapshot
+   * is in memory only). A run whose clear fails keeps its origins for the next boot.
+   */
+  private async clearStored(stale: () => boolean = () => false): Promise<void> {
+    const rows = this.db.select().from(applyRuns).where(and(eq(applyRuns.state, 'closed'), sql`json_array_length(json_extract(${applyRuns.fieldsJson}, '$.cleanup')) > 0`)).all();
+    if (!rows.length) return;
+    try {
+      for (const r of rows) {
+        if (stale()) return;
+        const json = this.json(r);
+        await clearUnsent(await this.context(), { origins: json.cleanup ?? [], atFirstFill: null, walls: [] });
+        this.db.update(applyRuns).set({ fieldsJson: JSON.stringify({ ...json, cleanup: [] }) }).where(eq(applyRuns.id, r.id)).run();
+      }
+    } finally {
+      await this.reset(stale);
+    }
+  }
+
+  // --- the queue ---
+
+  enqueue(ids: number[]): { queued: { jobId: number; runId: number }[]; skipped: { id: number; why: 'not-in-inbox' | 'already-submitted' | 'no-url' | 'url-refused' | 'open' }[] } {
+    const byId = new Map(this.jobs.list().jobs.map((j) => [j.id, j]));
+    const skipped: { id: number; why: 'not-in-inbox' | 'already-submitted' | 'no-url' | 'url-refused' | 'open' }[] = [];
+    const take: JobSummary[] = [];
+    for (const id of new Set(ids)) {
+      const j = byId.get(id);
+      if (!j || j.status !== 'ingested' || j.archived) skipped.push({ id, why: 'not-in-inbox' });
+      else if (j.agentApplied) skipped.push({ id, why: 'already-submitted' }); // an Undo of the move to Applied brings the job back, not a second application
+      else if (!j.url) skipped.push({ id, why: 'no-url' });
+      else if (urlRefused(j.url, this.opts.cfg)) skipped.push({ id, why: 'url-refused' });
+      else take.push(j);
+    }
+    // Best fit first; unscored last.
+    take.sort((a, b) => (b.score ?? -Infinity) - (a.score ?? -Infinity));
+    const queued: { jobId: number; runId: number }[] = [];
+    for (const j of take) {
+      const max = this.db.select({ m: sql<number | null>`max(${applyRuns.pos})` }).from(applyRuns).where(eq(applyRuns.state, 'queued')).get()?.m ?? 0;
+      try {
+        const r = this.db.insert(applyRuns).values({ jobId: j.id, state: 'queued', pos: max + 1, createdAt: new Date(this.now()) }).returning({ id: applyRuns.id }).get();
+        queued.push({ jobId: j.id, runId: r.id });
+      } catch (e) {
+        // I9: the one-open-run index refuses a job with an open run.
+        if (!String(e).includes('UNIQUE')) throw e;
+        skipped.push({ id: j.id, why: 'open' });
+      }
+    }
+    this.changed();
+    return { queued, skipped };
+  }
+
+  remove(runId: number): void {
+    this.row(runId);
+    const n = this.db.update(applyRuns).set({ state: 'closed', reason: 'removed', endedAt: new Date(this.now()) }).where(and(eq(applyRuns.id, runId), eq(applyRuns.state, 'queued'))).run().changes;
+    if (!n) throw new ConflictException('That run has already started.');
+    this.changed();
+  }
+
+  async stop(runId: number): Promise<void> {
+    const r = this.row(runId);
+    if (r.state === 'queued') return this.remove(runId);
+    const l = this.slot(runId);
+    if (r.state === 'stopped') return l.runner.close('closed-by-you');
+    await l.runner.stop();
+  }
+
+  /** Close now (a stopped run's page). */
+  async close(runId: number): Promise<void> {
+    const l = this.slot(runId, ['stopped']);
+    await l.runner.close('closed-by-you');
+  }
+
+  /** The job's open run closes (closed-by-you) and a new run is queued first, in one transaction. */
+  startOver(runId: number): number {
+    const r = this.row(runId);
+    const j = this.db.select().from(jobs).where(eq(jobs.id, r.jobId)).get();
+    if (!j || j.status !== 'ingested' || j.archivedAt) throw new ConflictException('The job is no longer in the Inbox.');
+    const open = this.openRun(r.jobId);
+    if (r.state === 'submitted' || (open && (open.state === 'confirm' || open.state === 'submitting'))) throw new ConflictException('That run may have sent the application.');
+    const l = open && this.live?.id === open.id ? this.live : null;
+    const at = new Date(this.now());
+    const id = this.db.transaction((tx) => {
+      if (open) {
+        const n = tx.update(applyRuns).set({ state: 'closed', reason: this.endReason(open.state, open.reason, 'closed-by-you'), endedAt: at }).where(and(eq(applyRuns.id, open.id), eq(applyRuns.state, open.state))).run().changes;
+        if (!n) throw new ConflictException('That run changed meanwhile.');
+      }
+      const min = tx.select({ m: sql<number | null>`min(${applyRuns.pos})` }).from(applyRuns).where(eq(applyRuns.state, 'queued')).get()?.m ?? 1;
+      return tx.insert(applyRuns).values({ jobId: r.jobId, state: 'queued', pos: min - 1, createdAt: at }).returning({ id: applyRuns.id }).get().id;
+    });
+    if (l) {
+      // Its pages close (and what the sites kept is cleared) before the next run starts.
+      this.endLive(l);
+      this.after('close', () => l.runner.close('closed-by-you'));
+    }
+    this.changed();
+    return id;
+  }
+
+  next(runId: number): void {
+    this.row(runId);
+    const min = this.db.select({ m: sql<number | null>`min(${applyRuns.pos})` }).from(applyRuns).where(eq(applyRuns.state, 'queued')).get()?.m ?? 1;
+    const n = this.db.update(applyRuns).set({ pos: min - 1 }).where(and(eq(applyRuns.id, runId), eq(applyRuns.state, 'queued'))).run().changes;
+    if (!n) throw new ConflictException('That run is not queued.');
+    this.changed();
+  }
+
+  setPaused(p: boolean): void {
+    this.profiles.setApplyPaused(p);
+    this.changed();
+  }
+
+  // --- a run's actions ---
+
+  confirm(runId: number, sent: boolean): void {
+    const r = this.row(runId);
+    if (r.state !== 'confirm') throw new ConflictException('That run is not asking whether it went through.');
+    const runner = this.confirming.get(runId);
+    this.confirming.delete(runId);
+    if (sent) return this.markSubmitted(r, this.json(r));
+    this.end(runId, 'confirm', 'not-sent');
+    // The clear waits for a free slot: a later run may be live on the same site (its storage must stay).
+    // After a restart there is no runner: the origins on the row are cleared instead.
+    this.deferred.push(runner ? () => runner.close('not-sent') : (stale) => this.clearStored(stale));
+    this.changed();
+  }
+
+  keepOpen(runId: number): void {
+    const l = this.slot(runId, ['stopped']);
+    l.lastInput = this.now();
+    this.schedule(l);
+    this.changed();
+  }
+
+  async control(runId: number, take: boolean): Promise<void> {
+    const l = this.slot(runId);
+    if (take) {
+      l.runner.takeControl();
+      l.handing = null; // the runner drops a hand-back still deciding
+      l.runner.onInput?.(); // counts as use: a stopped page's idle window starts again
+      return;
+    }
+    if (l.runner.control !== 'user' && !(this.row(runId).state === 'stopped' && l.runner.page)) throw new ConflictException('Nothing to hand back.');
+    // A hand-back is not idle: no keep-open close while it decides. However it ends (resumed, taken back, refused,
+    // aborted), a run still stopped is armed again from then.
+    const me = {};
+    l.handing = me;
+    this.schedule(l);
+    // Hand back (or Try again on a stopped page) runs the agent on: not awaited past its start.
+    this.drive(l, l.runner.handBack().finally(() => {
+      if (l.handing !== me) return;
+      l.handing = null;
+      if (this.live !== l) return; // closed meanwhile: no timer on a dead run
+      l.lastInput = this.now();
+      this.schedule(l);
+    }));
+  }
+
+  async input(runId: number, e: ViewInput): Promise<void> {
+    await this.slot(runId).runner.input(e);
+  }
+
+  answer(runId: number, a: z.infer<typeof AnswerInput>): void {
+    // I6: the runner remembers only on Remember; SavedAnswers never keeps an essay.
+    this.slot(runId).runner.answer(a, (label, value, essay) => this.saved.remember(label, value, { essay }));
+  }
+
+  async draftAgain(runId: number, fieldId: string): Promise<void> {
+    await this.slot(runId).runner.draftAgain(fieldId);
+  }
+
+  approve(runId: number): void {
+    this.slot(runId).runner.approve();
+  }
+
+  // --- reads ---
+
+  summary(): ApplyData {
+    const since = new Date(this.now() - WEEK);
+    const rows = this.db.select().from(applyRuns)
+      .where(or(inArray(applyRuns.state, [...APPLY_OPEN_STATES]), and(isNotNull(applyRuns.endedAt), gte(applyRuns.endedAt, since))))
+      .orderBy(asc(applyRuns.pos), asc(applyRuns.id)).all();
+    const sums = this.summaries();
+    const now = rows.find((r) => SLOT.includes(r.state));
+    const finished = rows.filter((r) => r.state === 'confirm' || r.state === 'submitted' || r.state === 'closed')
+      // Did it go through? first, then newest first.
+      .sort((a, b) => Number(b.state === 'confirm') - Number(a.state === 'confirm') || (b.endedAt?.getTime() ?? 0) - (a.endedAt?.getTime() ?? 0) || b.id - a.id)
+      .map((r) => this.view(r, sums));
+    const nowView = now ? this.view(now, sums) : null;
+    return {
+      now: nowView,
+      queue: rows.filter((r) => r.state === 'queued').map((r) => this.view(r, sums)),
+      finished,
+      paused: this.profiles.applyPaused(),
+      needsYou: [nowView, ...finished].filter((v) => v && needsYouOf(v)).length,
+    };
+  }
+
+  detail(runId: number): ApplyRunDetail {
+    const r = this.row(runId);
+    const l = this.live?.id === runId ? this.live : null;
+    const snap = l?.runner.snapshot();
+    const json = l?.json ?? (r.fieldsJson ? this.json(r) : null);
+    return {
+      ...this.view(r, this.summaries()),
+      control: l?.runner.control ?? 'agent',
+      steps: l?.steps ?? this.steps(r),
+      questions: snap?.questions ?? [],
+      review: snap?.review ?? null,
+      closeAt: l?.closeAt ? new Date(l.closeAt).toISOString() : null,
+      keepOpenMin: l?.stopped ? l.keepMin : this.prof().applyKeepOpenMin,
+      record: json ? applyRecordOf(json) : null,
+      host: snap?.host ?? json?.host ?? null,
+      stepOf: snap?.stepOf ?? null,
+      page: snap?.page ?? json?.pages ?? 1,
+    };
+  }
+
+  /** The live run's newest frame once anything changed after `after`; null after 15 s of no change. */
+  async frame(after: number): Promise<ApplyFrame | null> {
+    if (!(await this.changes.wait(after, FRAME_WAIT_MS))) return null;
+    const l = this.live;
+    return { seq: this.changes.seq, runId: l?.id ?? null, ...l?.frame };
+  }
+
+  screenshot(runId: number): Buffer {
+    this.row(runId);
+    try {
+      return readFileSync(join(this.opts.cfg.home, 'apply', `${runId}.jpg`));
+    } catch {
+      throw new NotFoundException('That run has no screenshot.');
+    }
+  }
+
+  basics(): { fullName: string | null; email: string | null; phone: string | null; city: string | null } {
+    return { ...basicsOf(this.prof().resumeText), city: this.profiles.get().homeCity };
+  }
+
+  // --- the slot ---
+
+  /**
+   * Starts the oldest queued run (pos, id) when no run holds the slot, the queue is not paused and no cleanup is running;
+   * a queued job that left the Inbox meanwhile closes job-moved. Cleanups waiting for a free slot run first.
+   */
+  private tick(): void {
+    if (this.down || this.live) return;
+    for (const f of this.deferred.splice(0)) this.after('cleanup', f);
+    if (this.chores || this.profiles.applyPaused()) return;
+    // Re-checked each pass: start() (or a nested tick) may have filled the slot.
+    while (!this.live) {
+      const r = this.db.select().from(applyRuns).where(eq(applyRuns.state, 'queued')).orderBy(asc(applyRuns.pos), asc(applyRuns.id)).get();
+      if (!r) return;
+      const j = this.db.select().from(jobs).where(eq(jobs.id, r.jobId)).get();
+      if (!j || j.status !== 'ingested' || j.archivedAt || !j.url) {
+        this.end(r.id, 'queued', 'job-moved');
+        this.changes.bump(); // not changed(): no nested tick
+        continue;
+      }
+      this.start(r, j.url);
+    }
+  }
+
+  private start(r: Row, url: string): void {
+    const d = this.jobs.detail(r.jobId);
+    this.db.update(applyRuns).set({ state: 'starting', startedAt: new Date(this.now()) }).where(eq(applyRuns.id, r.id)).run();
+    const l = { id: r.id, gen: this.generation, jobId: r.jobId, job: { company: d.company ?? '', title: d.title ?? '', description: d.parse?.description ?? '' }, turn: null, steps: [], json: { ...EMPTY }, stopped: false, handing: null, stoppedAt: 0, lastInput: 0, keepMin: 10, closeAt: null, launchFailed: false } as Omit<Live, 'runner'> as Live;
+    l.runner = this.newRunner({
+      context: () => this.context().catch((e: unknown) => {
+        l.launchFailed = true;
+        throw e;
+      }),
+      gate: this.gate,
+      models: this.models,
+      host: this.hostFor(l),
+      now: this.now,
+    });
+    l.runner.onInput = () => {
+      l.lastInput = this.now();
+      this.schedule(l);
+    };
+    this.live = l;
+    this.changed();
+    this.drive(l, l.runner.run(url));
+  }
+
+  /** The apply browser's context; after a reset, with the session cookies it had. */
+  private async context(): Promise<BrowserContext> {
+    const c = await this.browser.context();
+    this.ctx = c;
+    const carry = this.carry.splice(0);
+    if (carry.length) await c.addCookies(carry).catch((e: unknown) => this.warn('cookies', e));
+    return c;
+  }
+
+  /**
+   * A run ended (closed, or at confirm with its pages closed): Chrome closes and its session files, which hold the
+   * form's values and POST bodies, are deleted. The session cookies come back on the next context (logins stay).
+   */
+  private resetBrowser(): void {
+    this.after('reset', (stale) => this.reset(stale));
+  }
+
+  private async reset(stale: () => boolean = () => false): Promise<void> {
+    const c = this.ctx;
+    this.ctx = undefined;
+    // A second reset with no context in between keeps what the first carried.
+    if (c) this.carry = (await c.cookies().catch(() => [])).filter((k) => k.expires === -1);
+    if (stale()) return; // timed out meanwhile: the browser is the next run's now
+    await this.browser.close();
+    if (stale()) return;
+    dropSessions(join(this.opts.cfg.home, APPLY_PROFILE));
+  }
+
+  /** A runner promise: an error (not a refusal) closes the run, `browser` when Chrome did not start, else `crash`. */
+  private drive(l: Live, p: Promise<void>): void {
+    p.catch((e: unknown) => {
+      if (e instanceof HttpException) return;
+      this.warn('run-error', e);
+      if (this.live === l) return l.runner.close(l.launchFailed ? 'browser' : 'crash');
+    }).catch((e: unknown) => this.warn('close-error', e));
+  }
+
+  /** A run whose generation is stale (a chore timed out since it started) never touches the slot or the browser again. */
+  private hostFor(l: Live): RunHost {
+    const h = this.rawHostFor(l);
+    const guard = <A extends unknown[]>(name: string, f: (...a: A) => void) => (...a: A): void => {
+      if (l.gen === this.generation) return f(...a);
+      this.log.warn({ event: 'stale-host-call', run: l.id, call: name });
+    };
+    return { ...h, setState: guard('setState', h.setState), commitSubmitting: guard('commitSubmitting', h.commitSubmitting), step: guard('step', h.step), record: guard('record', h.record), submitted: guard('submitted', h.submitted), closed: guard('closed', h.closed), changed: guard('changed', h.changed) };
+  }
+
+  private rawHostFor(l: Live): RunHost {
+    const isLive = () => this.live === l;
+    return {
+      job: () => {
+        const j = this.db.select().from(jobs).where(eq(jobs.id, l.jobId)).get();
+        return { ...l.job, url: j?.url ?? '', ingested: !!j && j.status === 'ingested' && !j.archivedAt };
+      },
+      profile: () => {
+        const p = this.prof();
+        return { details: JSON.parse(p.applyJson) as ApplyDetails, resumePath: p.resumeFile ? join(this.opts.cfg.home, 'resume', p.resumeFile) : null, resumeText: p.resumeText, stop: p.applyStop as ApplyStop, reviewAt: p.applyReviewAt as ApplyReviewAt }; // needsReview reads anything but 'end' as page
+      },
+      saved: () => this.saved.list(),
+      firstForEmployer: (host) => this.firstForEmployer(l, host),
+      setState: (s, o) => {
+        if (!isLive()) return;
+        if (s === 'confirm') return this.toConfirm(l);
+        l.turn = s === 'waiting' ? (o?.turn ?? null) : null;
+        this.db.update(applyRuns).set({ state: s, reason: s === 'stopped' ? (o?.reason ?? null) : null }).where(eq(applyRuns.id, l.id)).run();
+        l.stopped = s === 'stopped';
+        if (l.stopped) {
+          l.stoppedAt = this.now();
+          l.keepMin = this.prof().applyKeepOpenMin;
+        }
+        this.schedule(l);
+        this.changed();
+      },
+      commitSubmitting: () => {
+        if (isLive()) this.db.update(applyRuns).set({ state: 'submitting', reason: null }).where(eq(applyRuns.id, l.id)).run();
+      },
+      step: (s) => {
+        l.steps.push({ at: new Date(this.now()).toISOString(), ...s });
+        this.db.update(applyRuns).set({ stepsJson: JSON.stringify(l.steps) }).where(eq(applyRuns.id, l.id)).run();
+        if (isLive()) this.syncOrigins(l);
+        this.changed();
+      },
+      record: (patch) => this.record(l, patch),
+      submitted: (jpeg, confirmation) => {
+        mkdirSync(join(this.opts.cfg.home, 'apply'), { recursive: true });
+        writeFileSync(join(this.opts.cfg.home, 'apply', `${l.id}.jpg`), jpeg);
+        l.json = { ...l.json, confirmation: confirmation || null, screenshot: `apply/${l.id}.jpg` };
+        this.endLive(l);
+        // The runner marks itself submitted right after this returns; then its pages close, before the next run starts.
+        // The browser resets with it: the runner's own close does not reach host.closed once it is submitted (final review R1).
+        this.after('submitted-close', async (stale) => {
+          await Promise.resolve();
+          await l.runner.close('closed-by-you').finally(() => this.reset(stale));
+        });
+        this.markSubmitted(this.row(l.id), l.json);
+      },
+      closed: (reason) => {
+        const r = this.db.select().from(applyRuns).where(eq(applyRuns.id, l.id)).get();
+        // A close while the release may have sent (a crash mid-release) asks the user, never "not submitted".
+        if (r?.state === 'submitting') this.db.update(applyRuns).set({ state: 'confirm', reason: null }).where(eq(applyRuns.id, l.id)).run();
+        else if (r && OPEN.includes(r.state)) this.end(l.id, r.state, reason);
+        if (isLive()) this.endLive(l);
+        this.resetBrowser();
+        this.changed();
+      },
+      changed: () => {
+        if (isLive()) this.watch(l);
+        this.changed();
+      },
+    };
+  }
+
+  /** Q-C: no submitted run to this job's company on `host`. */
+  private firstForEmployer(l: Live, host: string): boolean {
+    const key = companyKey(l.job.company);
+    const sent = this.db.select().from(applyRuns).where(eq(applyRuns.state, 'submitted')).all();
+    // ponytail: one job detail per submitted run; a single user's few. Upgrade path: store the company on the run.
+    return !sent.some((r) => this.json(r).host === host && (r.jobId === l.jobId || companyKey(this.jobs.detail(r.jobId).company ?? '') === key));
+  }
+
+  private record(l: Live, patch: Partial<RunJson>): void {
+    l.json = { ...l.json, ...patch };
+    this.db.update(applyRuns).set({ fieldsJson: JSON.stringify(l.json) }).where(eq(applyRuns.id, l.id)).run();
+  }
+
+  /** The origins loaded so far go on the row: a restart (no runner left to clear them) clears them on boot. */
+  private syncOrigins(l: Live): void {
+    const origins = this.gate.origins();
+    if (origins.length !== (l.json.cleanup?.length ?? 0)) this.record(l, { cleanup: origins });
+  }
+
+  private toConfirm(l: Live): void {
+    this.syncOrigins(l);
+    this.db.update(applyRuns).set({ state: 'confirm', reason: null }).where(eq(applyRuns.id, l.id)).run();
+    this.confirming.set(l.id, l.runner);
+    this.endLive(l);
+    this.resetBrowser();
+    this.changed();
+  }
+
+  /** I5: `submitted` first (onLeftInbox then finds no open run), then Applied with exactly one applied signal. */
+  private markSubmitted(r: Row, json: RunJson): void {
+    // A send is never cleared: its origins are dropped from the row.
+    this.db.update(applyRuns).set({ state: 'submitted', reason: null, endedAt: new Date(this.now()), fieldsJson: JSON.stringify({ ...json, cleanup: undefined }) }).where(eq(applyRuns.id, r.id)).run();
+    try {
+      this.jobs.agentApplied(r.jobId, r.createdAt);
+    } catch (e) {
+      this.warn('applied-move', e);
+    }
+    // Profile, Saved answers: each saved answer this send carried is used once ("Used N times · last <company>").
+    // ponytail: a saved salary fills as `asked` (reviewed like a fresh answer), so it is not counted. Upgrade path: keep the saved id on the field.
+    try {
+      const company = this.jobs.detail(r.jobId).company ?? '';
+      const labels = new Map(json.fields.filter((f) => f.source === 'saved').map((f) => [savedKey(f.label), f.label]));
+      for (const label of labels.values()) {
+        const s = this.saved.find(label);
+        if (s) this.saved.used(s.id, company);
+      }
+    } catch (e) {
+      this.warn('saved-use', e);
+    }
+    this.changed();
+  }
+
+  /** I18: the job left the Inbox (moved or archived): its open run closes job-moved. */
+  private async onJobLeft(jobId: number): Promise<void> {
+    const j = this.db.select().from(jobs).where(eq(jobs.id, jobId)).get();
+    if (j && j.status === 'ingested' && !j.archivedAt) return; // moved back meanwhile
+    const r = this.openRun(jobId);
+    if (!r) return;
+    if (this.live?.id === r.id) return this.live.runner.close('job-moved');
+    // A run at confirm may have sent: it stays for the user's Yes or No (Yes then moves the job to Applied).
+    if (r.state === 'confirm') return;
+    this.end(r.id, r.state, 'job-moved');
+    this.changed();
+  }
+
+  private endLive(l: Live): void {
+    clearTimeout(l.timer);
+    this.unwatch(l);
+    if (this.live === l) this.live = null;
+  }
+
+  /**
+   * Queues `f` (a cleanup or a reset) on the one chain: chores run strictly one at a time, in order. A chore that fails is
+   * logged and never blocks the next; the queue ticks after every chore, so it always moves on (final review R2: a cleanup
+   * and a reset on the same Chrome at once left the cleanup hanging and the queue stuck).
+   */
+  private after(name: string, f: (stale: () => boolean) => Promise<void>): void {
+    this.chores++;
+    this.chain = this.chain
+      .then(async () => {
+        const gen = this.generation;
+        const bound = this.opts.choreMs ?? CHORE_MS;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const late = new Promise<void>((resolve) => {
+          timer = setTimeout(() => {
+            this.generation++; // the chore's late side effects (stale() is true) stop at their next step
+            this.log.warn({ event: 'chore-timeout', chore: name, boundMs: bound });
+            // The browser's own close kills the Chrome this app launched, by its verified PID, after its 10 s bound.
+            void this.browser.close().catch((e: unknown) => this.warn('chore-close', e));
+            resolve();
+          }, bound);
+        });
+        try {
+          await Promise.race([f(() => this.generation !== gen), late]);
+        } finally {
+          clearTimeout(timer);
+        }
+      })
+      .catch((e: unknown) => this.warn('cleanup', e))
+      .finally(() => {
+        this.chores--;
+        this.tick();
+      });
+  }
+
+  /** I7: while stopped with no hand-back deciding, closes at max(stoppedAt, lastInput) + keepMin; else no timer. */
+  private schedule(l: Live): void {
+    clearTimeout(l.timer);
+    if (!l.stopped || l.handing) {
+      l.closeAt = null;
+      return;
+    }
+    l.closeAt = Math.max(l.stoppedAt, l.lastInput) + l.keepMin * this.minuteMs;
+    // Leaving `stopped` or the slot clears this timer.
+    l.timer = setTimeout(() => void l.runner.close('timed-out').catch((e: unknown) => this.warn('close-error', e)), l.closeAt - this.now());
+  }
+
+  /** Screencasts the run page, following it when it changes (a popup). */
+  private watch(l: Live): void {
+    const page = l.runner.page;
+    if (!page || l.cast?.page === page) return;
+    this.unwatch(l);
+    const cdp = page.context().newCDPSession(page);
+    l.cast = { page, cdp };
+    cdp
+      .then((s) =>
+        startScreencast(s, (jpeg) => {
+          if (this.live !== l || l.cast?.page !== page) return;
+          let u: URL | null = null;
+          try {
+            u = new URL(page.url());
+          } catch {
+            // a page with no URL (crashed) still shows its frame
+          }
+          l.frame = { jpeg, path: u?.pathname ?? '', host: u?.host ?? '' };
+          this.changes.bump();
+        }),
+      )
+      .catch(() => undefined);
+  }
+
+  private unwatch(l: Live): void {
+    void l.cast?.cdp.then((s) => s.detach()).catch(() => undefined);
+    l.cast = undefined;
+  }
+
+  // --- rows ---
+
+  private changed(): void {
+    this.changes.bump();
+    this.tick();
+  }
+
+  private row(id: number): Row {
+    const r = this.db.select().from(applyRuns).where(eq(applyRuns.id, id)).get();
+    if (!r) throw new NotFoundException(`Run ${id} not found`);
+    return r;
+  }
+
+  /** The live run when it is `runId` (and in one of `states`); any other run is 409. */
+  private slot(runId: number, states?: string[]): Live {
+    const r = this.row(runId);
+    const l = this.live;
+    if (!l || l.id !== runId || (states && !states.includes(r.state))) throw new ConflictException('That run is not the current one.');
+    return l;
+  }
+
+  private openRun(jobId: number): Row | undefined {
+    return this.db.select().from(applyRuns).where(and(eq(applyRuns.jobId, jobId), inArray(applyRuns.state, [...APPLY_OPEN_STATES]))).get();
+  }
+
+  /** Closes `id` with `reason` only while it is still in `from`. */
+  private end(id: number, from: string, reason: ApplyReason): void {
+    this.db.update(applyRuns).set({ state: 'closed', reason: this.endReason(from, this.row(id).reason, reason), endedAt: new Date(this.now()) }).where(and(eq(applyRuns.id, id), eq(applyRuns.state, from))).run();
+  }
+
+  /** A stopped run that found no Apply button or no page keeps that reason when it closes, whatever closes it ("Couldn't apply"). */
+  private endReason(from: string, was: string | null, reason: ApplyReason): ApplyReason {
+    return from === 'stopped' && (was === 'no-apply' || was === 'unreachable') ? was : reason;
+  }
+
+  private json(r: Row): RunJson {
+    return r.fieldsJson ? { ...EMPTY, ...(JSON.parse(r.fieldsJson) as Partial<RunJson>) } : { ...EMPTY };
+  }
+
+  private steps(r: Row): RunStep[] {
+    return r.stepsJson ? (JSON.parse(r.stepsJson) as RunStep[]) : [];
+  }
+
+  private prof() {
+    return this.db.select().from(profile).where(eq(profile.id, 1)).get()!;
+  }
+
+  private summaries(): Map<number, JobSummary> {
+    // ponytail: the whole jobs list per read (2 s polls); fine for one user's board. Upgrade path: summaries of these jobs only.
+    return new Map(this.jobs.list().jobs.map((j) => [j.id, j]));
+  }
+
+  private view(r: Row, sums: Map<number, JobSummary>): ApplyRunView {
+    const s = sums.get(r.jobId);
+    const l = this.live?.id === r.id ? this.live : null;
+    const steps = l?.steps ?? this.steps(r);
+    return {
+      id: r.id, jobId: r.jobId, company: s?.company ?? null, title: s?.title ?? null, score: s?.score ?? null,
+      state: r.state as ApplyState, reason: r.reason as ApplyReason | null, turn: l?.turn ?? null, pos: r.state === 'queued' ? r.pos : null,
+      filled: l ? l.runner.snapshot().filled : this.json(r).filled,
+      // ponytail: the newest step's text is the row's line; the web adds page and start time. Upgrade path: a composed line.
+      line: steps.at(-1)?.text ?? '',
+      startedAt: r.startedAt?.toISOString() ?? null, endedAt: r.endedAt?.toISOString() ?? null,
+      jobBack: !!s && s.status === 'ingested' && !s.archived,
+      control: l?.runner.control ?? 'agent',
+    };
+  }
+
+  private warn(event: string, e: unknown): void {
+    this.log.warn({ event, error: e instanceof Error ? e.name : typeof e });
+  }
+}

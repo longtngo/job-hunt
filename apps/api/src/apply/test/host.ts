@@ -1,0 +1,129 @@
+// A fake RunHost for the runner's chrome specs: records every call in order, with the profile rules of the catalogs.
+import { existsSync, mkdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { ApplyReason, ApplyReviewAt, ApplyStop, ApplyTurn, RunStep, SavedAnswer } from '@jh/shared';
+import { fakeModels } from '../../ai/models';
+import type { RunJson } from '../../db/schema';
+import { ApplyRunner, type RunHost, type RunnerOpts } from '../runner';
+import { type FormRoute, type Forms, type Gated, withGated } from './forms';
+
+type State = 'running' | 'waiting' | 'review' | 'stopped' | 'confirm';
+
+/** The catalogs' 3000-byte resume: one shared file, written atomically when missing (no temp dir per process). */
+export const resumeFile = (): string => {
+  const dir = join(tmpdir(), 'jh-apply-resume');
+  mkdirSync(dir, { recursive: true });
+  const resume = join(dir, 'resume.pdf'); // the specs expect this file name in the POST
+  if (!existsSync(resume) || statSync(resume).size !== 3000) {
+    const part = `${resume}.${process.pid}.${Math.random().toString(36).slice(2)}`;
+    writeFileSync(part, Buffer.alloc(3000, 'r'));
+    renameSync(part, resume);
+  }
+  return resume;
+};
+
+export function fakeHost(o: { stop?: ApplyStop; reviewAt?: ApplyReviewAt; firstForEmployer?: (host: string) => boolean; saved?: SavedAnswer[] } = {}) {
+  const calls: string[] = [];
+  const states: { s: State; reason?: ApplyReason; turn?: ApplyTurn }[] = [];
+  const steps: Omit<RunStep, 'at'>[] = [];
+  const records: Partial<RunJson>[] = [];
+  const firstCalls: string[] = [];
+  const st = {
+    ingested: true,
+    closed: null as ApplyReason | null,
+    submitted: null as { jpeg: Buffer; confirmation: string } | null,
+    /** The latest state. */
+    get state(): (typeof states)[number] | undefined {
+      return states[states.length - 1];
+    },
+  };
+  const out = Object.assign(st, {
+    calls,
+    states,
+    steps,
+    records,
+    firstCalls,
+    host: {
+      job: () => ({ company: 'Acme', title: 'Engineer', url: 'http://127.0.0.1/', description: 'Build things.', ingested: st.ingested }),
+      profile: () => ({
+        details: { fullName: 'Ada Lovelace', email: 'ada@x.io', phone: '5550100', authorizedUs: 'Yes' as const },
+        resumePath: resumeFile(),
+        resumeText: 'Ada Lovelace. Engineer.',
+        stop: o.stop ?? 'never',
+        reviewAt: o.reviewAt ?? 'page',
+      }),
+      saved: () => o.saved ?? [],
+      firstForEmployer: (h: string): boolean => {
+        firstCalls.push(h);
+        return o.firstForEmployer?.(h) ?? false;
+      },
+      setState: (s: State, x?: { reason?: ApplyReason; turn?: ApplyTurn }): void => {
+        calls.push(`state ${s}`);
+        states.push({ s, ...x });
+      },
+      commitSubmitting: (): void => void calls.push('commitSubmitting'),
+      step: (s: Omit<RunStep, 'at'>): void => void steps.push(s),
+      record: (p: Partial<RunJson>): void => void records.push(p),
+      submitted: (jpeg: Buffer, confirmation: string): void => {
+        calls.push('submitted');
+        st.submitted = { jpeg, confirmation };
+      },
+      closed: (r: ApplyReason): void => {
+        calls.push(`closed ${r}`);
+        st.closed = r;
+      },
+      changed: (): void => undefined,
+    } satisfies RunHost,
+    /** Until the latest state is `s` (and `turn`/`reason`, when given); throws after `ms`. */
+    async until(s: State, ms = 20_000): Promise<void> {
+      const deadline = Date.now() + ms;
+      while (states[states.length - 1]?.s !== s) {
+        if (Date.now() > deadline) throw new Error(`state ${s} not reached; states: ${JSON.stringify(states)}`);
+        await new Promise((r) => setTimeout(r, 25));
+      }
+    },
+  });
+  return out;
+}
+export type FakeHost = ReturnType<typeof fakeHost>;
+
+/** The catalogs' 4 s poll standing in for the design's 15 s. */
+export const TIMING = { pollMs: 4000 };
+
+/** Serves `routes`, starts a gated Chrome and a runner over a fake host, runs `body`, and always closes all three. */
+export function withRunner(
+  routes: Record<string, FormRoute>,
+  o: Parameters<typeof fakeHost>[0] & { b2?: boolean } & Partial<Pick<RunnerOpts, 'beforeRelease' | 'models'>>,
+  body: (t: { f: Forms; g: Gated; h: FakeHost; runner: ApplyRunner }) => Promise<void>,
+): () => Promise<void> {
+  return () =>
+    withGated(routes, { b2: o.b2 }, async (f, g) => {
+      const h = fakeHost(o);
+      const runner = new ApplyRunner({ context: async () => g.ctx, gate: g.gate, models: o.models ?? fakeModels(), host: h.host, beforeRelease: o.beforeRelease, timing: TIMING });
+      try {
+        await body({ f, g, h, runner });
+      } finally {
+        await runner.close('closed-by-you').catch(() => undefined);
+      }
+    });
+}
+
+/** The POSTs that reached the server, as `POST /path`. */
+export const posts = (f: Forms): string[] => f.log.filter((l) => l.method === 'POST').map((l) => `POST ${new URL(l.url, 'http://x').pathname}`);
+
+/** Until the latest state is `s`, answering every question on the way (an option's first, else `text`). */
+export async function answering(h: FakeHost, runner: ApplyRunner, s: State, text = 'I build things.', ms = 20_000): Promise<string[]> {
+  const asked: string[] = [];
+  const deadline = Date.now() + ms;
+  while (h.state?.s !== s) {
+    if (Date.now() > deadline) throw new Error(`state ${s} not reached; states: ${JSON.stringify(h.states)}`);
+    if (h.state?.s === 'waiting' && h.state.turn === 'question')
+      for (const q of runner.snapshot().questions) {
+        asked.push(q.label);
+        runner.answer({ fieldId: q.fieldId, value: q.options[0] ?? text }, () => undefined);
+      }
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  return asked;
+}

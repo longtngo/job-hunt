@@ -1,5 +1,6 @@
+import { useRef, useState } from 'react';
 import { useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
-import { localDay, type AutoDismiss, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobsData, type LearningData, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchInput, type SearchRunView, type SearchView, type ActivityData } from '@jh/shared';
+import { APPLY_OPEN_STATES, localDay, type AnswerInput, type ApplyData, type ApplyDetails, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobsData, type LearningData, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchInput, type SearchRunView, type SearchView, type ActivityData } from '@jh/shared';
 import { toast } from 'sonner';
 import { useMounted } from '@/lib/use-mounted';
 import { api } from './client';
@@ -65,10 +66,11 @@ const setStatusIn = (d: JobsData | undefined, { id, status, outcome }: SetStatus
   d && { ...d, jobs: d.jobs.map((j) => (j.id === id ? { ...j, status, outcome: outcome ?? null, statusChangedAt: new Date().toISOString() } : j)) };
 
 // Optimistic: the card moves at once; on error only THIS job's previous row is restored, so a concurrent successful move is not undone.
-export function useSetStatus() {
+export function useSetStatus(meta?: { silent: true }) {
   const qc = useQueryClient();
   const refresh = () => Promise.all(REFRESHED.map((k) => qc.invalidateQueries({ queryKey: [k] })));
   return useMutation({
+    meta, // silent: the caller shows the error inline
     // A move to Applied sets a follow-up a week from the user's own calendar day, so it carries the browser's today.
     mutationFn: ({ id, ...b }: SetStatus) => api('PATCH', `jobs/${id}/status`, b.status === 'applied' ? { ...b, today: localDay() } : b),
     onMutate: async (v) => {
@@ -113,7 +115,7 @@ export const useAddRound = () => useApi(({ id, input }: { id: number; input: Rou
 export const usePatchRound = () => useApi(({ id, ...b }: { id: number } & RoundPatch) => api('PATCH', `rounds/${id}`, b), [], { silent: true }); // RoundForm and RoundCard show the error inline
 export const useDeleteRound = () => useApi((id: number) => api('DELETE', `rounds/${id}`), ['runs'], { silent: true }); // RoundCard shows the error inline
 export const useResearchRound = () => useApi((roundId: number) => api('POST', `rounds/${roundId}/research`), ['runs'], undefined, undefined, queuesOnly);
-export const usePutProfile = () => useApi((b: { preferences?: Preferences; homeCity?: string | null; resumeText?: string; linkedinText?: string | null; autoDismiss?: AutoDismiss; useLearned?: boolean }) => api('PUT', 'profile', b), ['profile', 'integrations', 'learning'], { silent: true }, { id: 'profile-put' }); // Preferences, Home city and Auto-dismiss show the error inline (a toast if the card is gone); every profile PUT runs one at a time, so a later choice is never overtaken
+export const usePutProfile = () => useApi((b: { preferences?: Preferences; homeCity?: string | null; resumeText?: string; linkedinText?: string | null; autoDismiss?: AutoDismiss; useLearned?: boolean; apply?: ApplyDetails; applyStop?: ApplyStop; applyReviewAt?: ApplyReviewAt; applyKeepOpenMin?: number }) => api('PUT', 'profile', b), ['profile', 'integrations', 'learning'], { silent: true }, { id: 'profile-put' }); // Preferences, Home city and Auto-dismiss show the error inline (a toast if the card is gone); every profile PUT runs one at a time, so a later choice is never overtaken
 export const useUploadResume = () => useApi((file: File) => { const f = new FormData(); f.append('file', file); return api('POST', 'profile/resume', f); }, ['profile'], { silent: true }); // ProfilePage shows the error inline
 export const useUploadLinkedin = () => useApi((file: File) => { const f = new FormData(); f.append('file', file); return api('POST', 'profile/linkedin', f); }, ['profile', 'integrations'], { silent: true }); // the LinkedIn row shows the error inline
 // One scope per job, so a Set then a reset of one score never land out of order (I9). Each row holds its own instance (6a F1).
@@ -174,7 +176,7 @@ export const useLinkedinTask = (kind: 'check' | 'profile') => useApi(() => api('
 export const useLinkedinLogout = () => useApi(() => api('POST', 'integrations/linkedin/logout'), ['integrations', 'profile'], { silent: true });
 
 /** One answer from the live LinkedIn view; undefined when nothing changed within 15 s (204). */
-export const pollFrames = (after: number, signal?: AbortSignal) => api<ViewFrame | undefined>('GET', `integrations/linkedin/view/frame?after=${after}`, undefined, signal);
+export const pollFrames = <F = ViewFrame>(after: number, signal?: AbortSignal, path = 'integrations/linkedin/view/frame') => api<F | undefined>('GET', `${path}?after=${after}`, undefined, signal);
 
 // Scheduled searches. One key prefix, so a search mutation refreshes the list and every open run history. The page shows each error inline,
 // except Add anyway's (the toast).
@@ -210,3 +212,64 @@ export function useDeleteSearch() {
 }
 export const useRunSearch = () => useApi((id: number) => api('POST', `searches/${id}/run`), ['searches'], { silent: true });
 export const useAddHit = () => useApi((hitId: number) => api<{ jobId: number }>('POST', `searches/hits/${hitId}/add`), ['searches']);
+
+/**
+ * One write at a time per button (every Apply for me write button): a click while that button's write is in flight does
+ * nothing. `isPending` disables a button only after the next render, so two clicks in one tick would both send (the second
+ * refused, as a toast); the ref is set at once. Each button has its own key, so no button waits on another: Stop is never
+ * blocked by Take control. `pending(key)` is that button's own in-flight state, for its `disabled`.
+ */
+export function useOnce(): { once: (key: string, write: () => Promise<unknown>) => void; pending: (key: string) => boolean } {
+  const busy = useRef(new Set<string>());
+  const [, rerender] = useState(0);
+  return {
+    once: (key, write) => {
+      if (busy.current.has(key)) return;
+      busy.current.add(key);
+      rerender((n) => n + 1);
+      // The error is the mutation's own (a toast, or the card's inline line); here it only ends the write.
+      void write().catch(() => undefined).finally(() => { busy.current.delete(key); rerender((n) => n + 1); });
+    },
+    pending: (key) => busy.current.has(key),
+  };
+}
+
+// Apply for me. Every write refreshes the Applying tab, the run, its basics and saved answers (prefix ['apply']), and the jobs.
+const OPEN: readonly string[] = APPLY_OPEN_STATES;
+/** Each run's id and state, in the summary's order: what the Inbox and Board show of a run (applying, Applied, back in the Inbox). */
+const runStates = (d?: ApplyData) => d && [d.now, ...d.queue, ...d.finished].map((r) => r && `${r.id}:${r.state}`).join();
+// A run moving (stopped, closed, submitted) or the live run changing moves its job between the Inbox, the Applying tab and the Board:
+// the jobs refresh with the poll that saw it, not on their own 30 s idle poll.
+export const useApply = () => {
+  const qc = useQueryClient();
+  return useQuery({ queryKey: ['apply'], queryFn: async () => {
+    const before = runStates(qc.getQueryData<ApplyData>(['apply']));
+    const d = await api<ApplyData>('GET', 'apply');
+    if (before !== undefined && before !== runStates(d)) void Promise.all(['jobs', 'job'].map((k) => qc.invalidateQueries({ queryKey: [k] })));
+    return d;
+  }, refetchInterval: (q) => (q.state.data?.now || q.state.data?.queue.length ? 2000 : 30_000), refetchOnWindowFocus: true });
+};
+export const useApplyRun = (id: number | null) =>
+  useQuery({ queryKey: ['apply', 'runs', id], enabled: id != null, queryFn: () => api<ApplyRunDetail>('GET', `apply/runs/${id}`), refetchInterval: (q) => (q.state.data && OPEN.includes(q.state.data.state) ? 1000 : false) });
+export const useApplyBasics = () =>
+  useQuery({ queryKey: ['apply', 'basics'], queryFn: () => api<{ fullName: string | null; email: string | null; phone: string | null; city: string | null }>('GET', 'apply/basics') });
+export const useSavedAnswers = () => useQuery({ queryKey: ['apply', 'answers'], queryFn: () => api<SavedAnswer[]>('GET', 'apply/answers') });
+
+type Skip = 'not-in-inbox' | 'already-submitted' | 'no-url' | 'url-refused' | 'open';
+/** POST /apply's answer: the jobs it queued, with their runs, and the ones it refused, with why. */
+export type Enqueued = { queued: { jobId: number; runId: number }[]; skipped: { id: number; why: Skip }[] };
+export const useEnqueue = () => useApi((ids: number[]) => api<Enqueued>('POST', 'apply', { ids }), ['apply']);
+export const useApplyAction = () => useApi(({ id, action }: { id: number; action: 'remove' | 'stop' | 'close' }) => api('DELETE', `apply/runs/${id}?action=${action}`), ['apply']);
+export const useRunNext = () => useApi((id: number) => api('POST', `apply/runs/${id}/next`), ['apply']);
+export const usePauseQueue = () => useApi((paused: boolean) => api('POST', 'apply/pause', { paused }), ['apply']);
+export const useStartOver = () => useApi((id: number) => api<{ id: number }>('POST', `apply/runs/${id}/start-over`), ['apply']);
+export const useAnswer = (runId: number) => useApi((b: AnswerInput) => api('POST', `apply/runs/${runId}/answer`, b), ['apply']);
+export const useDraftAgain = (runId: number) => useApi((fieldId: string) => api('POST', `apply/runs/${runId}/draft`, { fieldId }), ['apply']);
+export const useControl = (runId: number) => useApi((take: boolean) => api('POST', `apply/runs/${runId}/control`, { take }), ['apply']);
+export const useApprove = (runId: number) => useApi(() => api('POST', `apply/runs/${runId}/submit`), ['apply']);
+export const useConfirmSent = (runId: number) => useApi((sent: boolean) => api('POST', `apply/runs/${runId}/confirm`, { sent }), ['apply']);
+export const useKeepOpen = (runId: number) => useApi(() => api('POST', `apply/runs/${runId}/keep-open`), ['apply']);
+// The Saved answers form shows the error inline.
+export const useAddAnswer = () => useApi((b: SavedAnswerInput) => api<SavedAnswer>('POST', 'apply/answers', b), ['apply'], { silent: true });
+export const usePatchAnswer = () => useApi(({ id, ...b }: { id: number } & SavedAnswerInput) => api<SavedAnswer>('PATCH', `apply/answers/${id}`, b), ['apply'], { silent: true });
+export const useDeleteAnswer = () => useApi((id: number) => api('DELETE', `apply/answers/${id}`), ['apply']);

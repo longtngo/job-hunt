@@ -1,0 +1,569 @@
+// Reading the application form (design §4.2, I10, I13, I14): one page.evaluate that finds the visible, enabled fields
+// of the application form, stamps them with data-jh-f (controls with data-jh-c), and reads the page's forward control,
+// Apply controls, wall, confirmation phrases and step indicator.
+import type { Page } from 'playwright';
+
+export type FieldKind =
+  | 'text'
+  | 'email'
+  | 'tel'
+  | 'url'
+  | 'number'
+  | 'date'
+  | 'textarea'
+  | 'select'
+  | 'radio'
+  | 'checkbox'
+  | 'file';
+export type Field = {
+  id: string /* data-jh-f value */;
+  kind: FieldKind;
+  label: string;
+  name: string | null;
+  required: boolean;
+  options: string[];
+  value: string;
+  stamped: boolean /* had data-jh-f before this read */;
+  userValue: boolean /* non-empty and not what the agent wrote */;
+  formValue: string /* what the form sends for it as read: the control's value, a group's checked one, '' for none */;
+  attrs: string /* the element's id and autocomplete: with name and label, how a secret field is told */;
+  placeholder: string | null /* a select's own empty choice (an option with an empty value, or disabled), still among options */;
+  section: string /* its fieldset's legend, else the nearest heading before it in its form; '' for none */;
+};
+/** A field whose name, id, autocomplete or label looks secret: never recorded from a body, never sent to the AI or guessed. */
+// Letter-bounded where a word is short or common ("pin" in opinion, "code" in zip code, "tax" in tax status).
+const SECRET =
+  /captcha|password|passwd|personnummer|(?<![a-z])(?:birth|passport|secret(?!ar)|maiden|aadhaa?r|medicare|routing|iban|swift[- _]?(?:code|bic|number|no)|cvv|cvc)|(?<![a-z])(?:pwd?|passcode|otp|one[- _]?time|(?:verification|security|access|auth|sms|sort)[- _]?code|security[- _]?question|token|[cx]srf|pin|ssn|social[- _]?(?:security|insurance)|national[- _]?(?:id|insurance)|ni[- _]?(?:number|no)|tax[- _]?(?:id|number|file[- _]?number)|sin(?!-)|tin|card[- _]?expir(?:y|ation)|expir(?:y|ation)[- _]?date[- _]?of[- _]?(?:the[- _]?)?card|bday|dob|driver(?:['’]?s)?[- _]?licen[cs]e|licen[cs]e[- _]?(?:number|no)|(?:bank[- _]?)?account[- _]?(?:number|no)|bank[- _]?account|bic|(?:credit|debit)[- _]?card|card[- _]?(?:number|no)|pan(?!-)|nric|nhs(?:[- _]?(?:number|no))?|personal[- _]?(?:id|number|identity))(?![a-z])/i;
+export const isSecret = (f: Pick<Field, 'name' | 'attrs' | 'label'>): boolean => SECRET.test(`${f.name} ${f.attrs} ${f.label}`);
+export type Control = { id: string /* data-jh-c value */; text: string; names: string[] /* every name it has: visible text, aria-label, value; or its text */ };
+export type PageRead = {
+  url: string;
+  doc: string /* per-document token */;
+  formSeen: boolean;
+  fields: Field[];
+  forward: Control | null;
+  apply: Control[];
+  wall: 'password' | 'captcha' | 'code' | null;
+  phrases: number;
+  stepOf: { n: number; m: number } | null;
+  text: string /* body innerText, first 4000 chars */;
+  /** No application fields, but a visible 300x200 iframe (not a CAPTCHA) or an open shadow root with 2+ visible inputs. */
+  embedded: boolean;
+};
+
+export const field = (id: string) => `[data-jh-f="${id}"]`;
+export const control = (id: string) => `[data-jh-c="${id}"]`;
+/** Tested after trimming non-letters at both ends. */
+export const APPLY_TEXT =
+  /^(apply|apply now|apply for this job|easy apply|start (your )?application)\b/i;
+export const FORWARD_TEXT =
+  /\b(next|continue|review|submit|send|apply|finish)\b/i;
+export const CONFIRMATION =
+  /application (was |has been )?(received|submitted)|thank(s| you) for (applying|your application)|we('ve| have) received your application/gi;
+export const STEP_OF = /\b(?:step|page)\s+(\d+)\s+of\s+(\d+)\b/i;
+
+type Known = {
+  formKnown: boolean;
+  written: Record<string, string>;
+  nextId: number;
+};
+type Re = { s: string; f: string };
+const re = (r: RegExp): Re => ({ s: r.source, f: r.flags });
+
+export async function readPage(
+  page: Page,
+  known: Known,
+): Promise<PageRead & { nextId: number }> {
+  const r = await page.evaluate(scan, {
+    ...known,
+    res: [re(APPLY_TEXT), re(FORWARD_TEXT), re(CONFIRMATION), re(STEP_OF)],
+  });
+  return { url: page.url(), ...r };
+}
+
+/** Runs in the page: self-contained, no closures over module scope. */
+function scan(
+  a: Known & { res: Re[] },
+): Omit<PageRead, 'url'> & { nextId: number } {
+  const [APPLY, FORWARD, CONFIRM, STEP] = a.res.map(
+    (r) => new RegExp(r.s, r.f),
+  );
+  let nextId = a.nextId;
+  const norm = (t: string | null | undefined) =>
+    (t ?? '').replace(/\s+/g, ' ').trim();
+  const NOT_TEXT = 'select, option, textarea, script, style, noscript';
+  const CAPTCHA = /recaptcha|hcaptcha|turnstile|captcha/i;
+  const cssShown = (el: Element) =>
+    el.checkVisibility({
+      checkVisibilityCSS: true,
+      visibilityProperty: true,
+    } as CheckVisibilityOptions);
+
+  /** Text nodes under `root` in order: none inside select/option/textarea, none the page hides. */
+  const textOf = (root: Node, upTo?: Node, skipIn: Element[] = []) => {
+    const out: string[] = [];
+    const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let n = w.nextNode(); n; n = w.nextNode()) {
+      if (
+        upTo &&
+        !(n.compareDocumentPosition(upTo) & Node.DOCUMENT_POSITION_FOLLOWING)
+      )
+        break;
+      const p = n.parentElement;
+      if (
+        !p ||
+        p.closest(NOT_TEXT) ||
+        !cssShown(p) ||
+        skipIn.some((s) => s.contains(n))
+      )
+        continue;
+      const t = norm(n.textContent);
+      if (t) out.push(t);
+    }
+    return out;
+  };
+  const joined = (root: Node) => textOf(root).join(' ');
+  /** The nearest text before `el` inside `box`. */
+  const before = (box: Element | null, el: Node, skipIn: Element[] = []) =>
+    box ? (textOf(box, el, skipIn).pop() ?? '') : '';
+
+  /** The box after scrolling `el` into view, and whether it misses the viewport. */
+  const place = (el: Element) => {
+    el.scrollIntoView({ block: 'center', inline: 'center' });
+    const b = el.getBoundingClientRect();
+    const off =
+      b.right <= 0 ||
+      b.bottom <= 0 ||
+      b.left >= innerWidth ||
+      b.top >= innerHeight;
+    return { b, off };
+  };
+  const visible = (el: Element) => {
+    if (!cssShown(el)) return false;
+    const { b, off } = place(el);
+    if (b.width <= 4 || b.height <= 4 || off) return false;
+    let o = 1;
+    for (let e: Element | null = el; e; e = e.parentElement)
+      o *= Number(getComputedStyle(e).opacity);
+    return o > 0.1;
+  };
+  const enabled = (el: Element) => !el.matches(':disabled');
+
+  type Input = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
+  const KIND: Record<string, FieldKind> = {
+    text: 'text',
+    search: 'text',
+    email: 'email',
+    tel: 'tel',
+    url: 'url',
+    number: 'number',
+    date: 'date',
+    radio: 'radio',
+    checkbox: 'checkbox',
+    file: 'file',
+  };
+  // ponytail: time, month, week, datetime-local, range and color inputs are not read (an unread required one stops the
+  // form moving on, a waiting turn). Upgrade path: a kind per type once the fill step can set them.
+  const kindOf = (el: Input): FieldKind | null =>
+    el instanceof HTMLTextAreaElement
+      ? 'textarea'
+      : el instanceof HTMLSelectElement
+        ? 'select'
+        : (KIND[el.type] ?? null);
+
+  const labelOf = (el: Input) => {
+    const ls = [...(el.labels ?? [])];
+    for (const l of [
+      ls.find((x) => x.htmlFor !== '' && x.htmlFor === el.id),
+      ls.find((x) => x.contains(el)),
+    ]) {
+      const t = l ? joined(l) : '';
+      if (t) return t;
+    }
+    const by = (el.getAttribute('aria-labelledby') ?? '')
+      .split(/\s+/)
+      .map((id) => document.getElementById(id));
+    const t = norm(by.map((n) => (n ? joined(n) : '')).join(' '));
+    return t || before(el.parentElement, el);
+  };
+  const checkable = (el: Input): el is HTMLInputElement =>
+    el instanceof HTMLInputElement &&
+    (el.type === 'radio' || el.type === 'checkbox');
+  const shownField = (el: Input) =>
+    visible(el) || (checkable(el) && [...(el.labels ?? [])].some(visible));
+  const optionOf = (el: HTMLInputElement) => {
+    const next = el.nextSibling;
+    return (
+      (el.labels?.[0] && joined(el.labels[0])) ||
+      (next?.nodeType === Node.TEXT_NODE ? norm(next.textContent) : '') ||
+      el.value
+    );
+  };
+
+  // One unit per field; radios and checkboxes grouped by (form, name).
+  type Unit = {
+    els: Input[];
+    kind: FieldKind;
+    label: string;
+    form: HTMLFormElement | null;
+  };
+  const units: Unit[] = [];
+  const groups = new Map<string, Unit>();
+  for (const el of document.querySelectorAll<Input>(
+    'input, textarea, select',
+  )) {
+    const kind = kindOf(el);
+    if (!kind || !enabled(el) || !shownField(el)) continue;
+    const key = checkable(el) && el.name ? `${kind}\n${el.name}` : null;
+    const g = key ? groups.get(key) : undefined;
+    if (g && g.form === el.form) {
+      g.els.push(el);
+      continue;
+    }
+    const u: Unit = { els: [el], kind, label: '', form: el.form };
+    units.push(u);
+    if (key) groups.set(key, u);
+  }
+  const all = units.flatMap((u) => u.els);
+  for (const u of units) {
+    const [first] = u.els;
+    if (!(u.kind === 'radio' || u.kind === 'checkbox')) {
+      u.label = labelOf(first);
+      continue;
+    }
+    // The question: the fieldset's legend when the fieldset holds only this group, else the group's labelling text.
+    const fs = first.closest('fieldset');
+    const legend =
+      fs && all.every((e) => !fs.contains(e) || u.els.includes(e))
+        ? fs.querySelector(':scope > legend')
+        : null;
+    const rg = first
+      .closest('[role=radiogroup], [role=group]')
+      ?.getAttribute('aria-labelledby');
+    const byRg = rg
+      ? norm(
+          rg
+            .split(/\s+/)
+            .map((id) => document.getElementById(id))
+            .map((n) => (n ? joined(n) : ''))
+            .join(' '),
+        )
+      : '';
+    let box = first.parentElement;
+    while (box && !u.els.every((e) => box?.contains(e)))
+      box = box.parentElement;
+    const optionLabels = u.els.flatMap((e) => [...(e.labels ?? [])]);
+    u.label =
+      (legend && joined(legend)) ||
+      byRg ||
+      (u.els.length === 1 ? optionOf(first as HTMLInputElement) : '') ||
+      before(box, first, optionLabels) ||
+      (box ? before(box.parentElement, box) : '');
+  }
+
+  // The application form (I13). A form whose only field is a search or email box is never it.
+  const isEmail = (u: Unit) => u.kind === 'email' || /e-?mail/i.test(u.label);
+  const isSearch = (u: Unit) => {
+    const el = u.els[0];
+    return (
+      u.kind === 'text' &&
+      ((el as HTMLInputElement).type === 'search' ||
+        el.matches('[role=searchbox], [role=search] *') ||
+        /search/i.test(
+          `${u.label} ${el.getAttribute('aria-label') ?? ''} ${el.getAttribute('placeholder') ?? ''}`,
+        ))
+    );
+  };
+  const CONTROLS =
+    'button, a, [role=button], input[type=button], input[type=submit]';
+  /** What the control says: its visible text, else aria-label, else an input's value, else Chrome's "Submit" for a submit. */
+  const textOfControl = (el: Element) =>
+    (el instanceof HTMLInputElement ? '' : joined(el)) ||
+    norm(el.getAttribute('aria-label')) ||
+    (el instanceof HTMLInputElement ? norm(el.value) : '') ||
+    (isSubmit(el) ? 'Submit' : '');
+  /** Every name the control has: visible text, aria-label, aria-labelledby text, title, an input's value (none: its text, so a blank submit is "Submit"). */
+  const namesOfControl = (el: Element) => {
+    const labelledBy = (el.getAttribute('aria-labelledby') ?? '').split(/\s+/).filter(Boolean).map((id) => norm(document.getElementById(id)?.textContent)).filter(Boolean).join(' ');
+    const all = [el instanceof HTMLInputElement ? '' : joined(el), norm(el.getAttribute('aria-label')), labelledBy, norm(el.getAttribute('title')), el instanceof HTMLInputElement ? norm(el.value) : ''].filter(Boolean);
+    return all.length ? all : [textOfControl(el)];
+  };
+  const usable = (el: Element) => enabled(el) && visible(el);
+  /** Controls that may move a page-scoped read forward: never a link (nav "Apply"). */
+  const BUTTONS =
+    'button, [role=button], input[type=button], input[type=submit]';
+  const isSubmit = (el: Element) =>
+    (el instanceof HTMLButtonElement || el instanceof HTMLInputElement) &&
+    el.type === 'submit';
+  /** The form has a usable control whose text is a forward word (or, with `submit`, any usable submit control). */
+  const goesForward = (f: HTMLFormElement, submit = false) =>
+    [...f.querySelectorAll(CONTROLS)].some(
+      (el) =>
+        usable(el) &&
+        ((submit && isSubmit(el)) || FORWARD.test(textOfControl(el))),
+    );
+
+  const excluded = new Set<HTMLFormElement>();
+  // Counted over every readable field, shown or not, so hidden voluntary fields keep an Email-only page a form. A
+  // honeypot is not counted: an input inside aria-hidden, or one not shown that is tabindex=-1 or off-screen. A
+  // shown input is never a honeypot, whatever its tabindex.
+  const honeypot = (el: Input) =>
+    el.closest('[aria-hidden=true]') !== null ||
+    (!shownField(el) &&
+      (el.getAttribute('tabindex')?.trim() === '-1' ||
+        (cssShown(el) && place(el).off)));
+  for (const form of document.forms) {
+    const els = [
+      ...form.querySelectorAll<Input>('input, textarea, select'),
+    ].flatMap((el) => {
+      if (honeypot(el)) return [];
+      const kind = kindOf(el);
+      return kind ? [{ els: [el], kind, label: labelOf(el), form }] : [];
+    });
+    // A lone select with no submit or forward-word control is a picker (language), never the application form.
+    const picker = els[0]?.kind === 'select' && !goesForward(form, true);
+    if (els.length === 1 && (isSearch(els[0]) || isEmail(els[0]) || picker))
+      excluded.add(form);
+  }
+  // An explicit GET form or a role=search form is a search, never the application form.
+  const dropped = (f: HTMLFormElement) =>
+    excluded.has(f) ||
+    f.getAttribute('method')?.trim().toLowerCase() === 'get' ||
+    f.matches('[role=search]');
+  // 'page': whatever is outside every form, for loose fields or a page with no form left to be the application form.
+  let scope: HTMLFormElement | 'page' | null = null;
+  const inScope = (el: Element) =>
+    scope === 'page'
+      ? !el.closest('form')
+      : scope !== null && scope.contains(el);
+  let formSeen = false;
+  if (a.formKnown) {
+    formSeen = true;
+    // The first form holding a visible non-search, non-select field; else loose fields; else a fieldless form whose
+    // button is a forward word (a review step); else a form of selects only (a sort form loses to all of these), but
+    // beside a usable forward button outside every form only when its own control says next, continue, review,
+    // submit, send or finish ("Go", "Sort", "OK" and "Apply" are what a language or sort picker says); else the page.
+    const forms = [...document.forms].filter((f) => !dropped(f));
+    const asks = (u: Unit) => !isSearch(u);
+    const has = (f: HTMLFormElement, p: (u: Unit) => boolean) =>
+      units.some((u) => u.form === f && asks(u) && p(u));
+    const forwardIn = (els: Iterable<Element>, t = (s: string) => s) =>
+      [...els].some((el) => usable(el) && FORWARD.test(t(textOfControl(el))));
+    const pageForward = () =>
+      forwardIn(
+        [...document.querySelectorAll(BUTTONS)].filter(
+          (el) => !el.closest('form'),
+        ),
+      );
+    const stepWord = (f: HTMLFormElement) =>
+      forwardIn(f.querySelectorAll(CONTROLS), (s) =>
+        s.replace(/\bapply\b/gi, ''),
+      );
+    scope =
+      forms.find((f) => has(f, (u) => u.kind !== 'select')) ??
+      (units.some((u) => u.form === null && asks(u)) ? 'page' : null) ??
+      forms.find((f) => !units.some((u) => u.form === f) && goesForward(f)) ??
+      forms.find(
+        (f) => has(f, () => true) && (stepWord(f) || !pageForward()),
+      ) ??
+      'page';
+  } else {
+    const boxes: Element[] = document.forms.length
+      ? [...document.forms]
+      : [document.body];
+    // ponytail: "name" is a text field labelled with the word name. Upgrade path: autocomplete=name tokens.
+    const holds = (box: Element) => {
+      const us = units.filter((u) => box.contains(u.els[0]));
+      return (
+        us.some((u) => u.kind === 'file') ||
+        (us.some(isEmail) &&
+          us.some((u) => u.kind === 'text' && /\bname\b/i.test(u.label)))
+      );
+    };
+    const box = boxes.find(holds);
+    if (box) {
+      formSeen = true;
+      scope = box instanceof HTMLFormElement ? box : 'page';
+    }
+  }
+
+  // Stamps: a stamp is ours only when it is a number this run could have issued; anything else is restamped.
+  const ours = (v: string | null) =>
+    v !== null && /^[1-9]\d*$/.test(v) && Number(v) < nextId;
+  const stamp = (els: Element[], attr: 'jhF' | 'jhC') => {
+    const had =
+      els.map((e) => (e as HTMLElement).dataset[attr] ?? null).find(ours) ??
+      null;
+    const id = had ?? String(nextId++);
+    for (const e of els) (e as HTMLElement).dataset[attr] = id;
+    return { id, stamped: had !== null };
+  };
+
+  const valueOf = (u: Unit): string => {
+    const el = u.els[0];
+    // ponytail: a page's default selection (a select's first or `selected` option, a `checked` box) is nobody's value,
+    // so it is never kept as the user's; picking the default back reads as empty. Upgrade path: record the read value.
+    if (el instanceof HTMLSelectElement) {
+      const def =
+        [...el.options].filter((o) => o.defaultSelected).pop() ?? el.options[0];
+      return [...el.selectedOptions]
+        .filter(
+          (o) =>
+            (el.multiple ? !o.defaultSelected : o !== def) && o.value !== '',
+        )
+        .map((o) => norm(o.text))
+        .join(', ');
+    }
+    if (u.kind === 'radio' || u.kind === 'checkbox') {
+      return (u.els as HTMLInputElement[])
+        .filter((e) => e.checked && !e.defaultChecked)
+        .map(optionOf)
+        .join(', ');
+    }
+    if (u.kind === 'file')
+      return [...((el as HTMLInputElement).files ?? [])]
+        .map((f) => f.name)
+        .join(', ');
+    return el.value;
+  };
+
+  /** The fieldset legend, else the nearest heading before `el` inside its form (a page heading is the job's, not a section). */
+  const sectionOf = (el: Input): string => {
+    const legend = el.closest('fieldset')?.querySelector(':scope > legend');
+    const t = legend ? joined(legend) : '';
+    if (t || !el.form) return t;
+    const heads = [...el.form.querySelectorAll('h1, h2, h3, h4, h5, h6, [role=heading]')].filter((h) => h.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const h = heads.at(-1);
+    return h ? joined(h) : '';
+  };
+  const fields: Field[] = units
+    .filter((u) => inScope(u.els[0]))
+    .map((u) => {
+      const el = u.els[0];
+      const { id, stamped } = stamp(u.els, 'jhF');
+      const value = valueOf(u);
+      return {
+        id,
+        kind: u.kind,
+        label: u.label,
+        name: el.getAttribute('name'),
+        required: u.els.some(
+          (e) => e.required || e.getAttribute('aria-required') === 'true',
+        ),
+        options:
+          el instanceof HTMLSelectElement
+            ? [...el.options].map((o) => norm(o.text)).filter(Boolean)
+            : checkable(el)
+              ? (u.els as HTMLInputElement[]).map(optionOf)
+              : [],
+        value,
+        stamped,
+        userValue: value !== '' && value !== a.written[id],
+        formValue:
+          u.kind === 'radio' || u.kind === 'checkbox'
+            ? ((u.els as HTMLInputElement[]).find((e) => e.checked)?.value ?? '')
+            : u.kind === 'file'
+              ? ''
+              : (el as HTMLInputElement).value,
+        attrs: `${el.id} ${el.getAttribute('autocomplete') ?? ''}`,
+        section: sectionOf(el),
+        placeholder:
+          el instanceof HTMLSelectElement
+            ? ([...el.options].map((o) => (o.value === '' || o.disabled ? norm(o.text) : '')).find(Boolean) ?? null)
+            : null,
+      };
+    });
+
+  const asControl = (el: Element | undefined): Control | null =>
+    el ? { id: stamp([el], 'jhC').id, text: textOfControl(el), names: namesOfControl(el) } : null;
+  const controls = [...document.querySelectorAll(CONTROLS)];
+  const scoped = controls.filter((el) => inScope(el) && usable(el));
+  const submits = scoped.filter(isSubmit);
+  const last = <T>(xs: T[]) => xs[xs.length - 1];
+  // By text: any control inside the form, but only a button when the scope is the page (never a nav link).
+  const byText = scoped.filter(
+    (el) =>
+      (scope !== 'page' || el.matches(BUTTONS)) &&
+      FORWARD.test(textOfControl(el)),
+  );
+  const forward = asControl(last(submits) ?? last(byText));
+  const apply = controls
+    .filter(
+      (el) =>
+        APPLY.test(textOfControl(el).replace(/^[^\p{L}]+|[^\p{L}]+$/gu, '')) &&
+        usable(el),
+    )
+    .map((el) => asControl(el) as Control);
+
+  const inputs = [...document.querySelectorAll('input')];
+  const wall: PageRead['wall'] = inputs.some(
+    (i) => i.type === 'password' && visible(i),
+  )
+    ? 'password'
+    : [...document.querySelectorAll('iframe')].some(
+          (f) =>
+            CAPTCHA.test(f.src) &&
+            // An invisible reCAPTCHA's badge is not a challenge.
+            !f.closest('.grecaptcha-badge') &&
+            !/[?&]size=invisible(&|$)/i.test(f.src) &&
+            visible(f),
+        )
+      ? 'captcha'
+      : inputs.some(
+            (i) =>
+              visible(i) &&
+              (/\bone-time-code\b/i.test(
+                i.getAttribute('autocomplete') ?? '',
+              ) ||
+                /verification code|one-time code/i.test(labelOf(i))),
+          )
+        ? 'code'
+        : null;
+
+  /** An open shadow root (nested ones included) holding 2+ visible inputs. */
+  const shadowForm = () => {
+    const roots: (Document | ShadowRoot)[] = [document];
+    for (let i = 0; i < roots.length; i++) {
+      const r = roots[i];
+      for (const e of r.querySelectorAll('*'))
+        if (e.shadowRoot) roots.push(e.shadowRoot);
+      if (
+        i > 0 &&
+        [...r.querySelectorAll('input, textarea, select')].filter(visible)
+          .length >= 2
+      )
+        return true;
+    }
+    return false;
+  };
+  const embedded =
+    fields.length === 0 &&
+    ([...document.querySelectorAll('iframe')].some((f) => {
+      const b = f.getBoundingClientRect();
+      return (
+        !CAPTCHA.test(f.src) && visible(f) && b.width >= 300 && b.height >= 200
+      );
+    }) ||
+      shadowForm());
+
+  const body = document.body?.innerText ?? '';
+  const step = STEP.exec(body);
+  const root = document.documentElement;
+  if (!root.dataset.jhDoc)
+    root.dataset.jhDoc = [...crypto.getRandomValues(new Uint8Array(16))]
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  return {
+    doc: root.dataset.jhDoc,
+    formSeen,
+    fields,
+    forward,
+    apply,
+    wall,
+    phrases: body.match(CONFIRM)?.length ?? 0,
+    stepOf: step ? { n: Number(step[1]), m: Number(step[2]) } : null,
+    text: body.slice(0, 4000),
+    embedded,
+    nextId,
+  };
+}

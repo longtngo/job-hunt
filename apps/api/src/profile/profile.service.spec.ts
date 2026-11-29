@@ -233,6 +233,22 @@ describe('I11 profile version', () => {
     expect(row().version).toBe(1);
   });
 
+  it('apply details, stop and keep-open save without bumping the version; paused persists', () => {
+    const v = svc.get().version;
+    const out = svc.update({ apply: { fullName: 'Ada L', veteran: 'Decline to self-identify' }, applyStop: 'never', applyKeepOpenMin: 30 });
+    expect(out).toMatchObject({ apply: { fullName: 'Ada L', veteran: 'Decline to self-identify' }, applyStop: 'never', applyKeepOpenMin: 30, version: v });
+    expect(svc.update({ useLearned: false }).applyStop).toBe('never'); // left out: kept
+    expect(svc.update({ applyReviewAt: 'end' })).toMatchObject({ applyReviewAt: 'end', applyStop: 'never', version: v });
+    expect(svc.update({ useLearned: true }).applyReviewAt).toBe('end'); // left out: kept
+    handle.db.update(profile).set({ applyReviewAt: 'final' }).where(eq(profile.id, 1)).run();
+    expect(svc.get().applyReviewAt).toBe('page'); // an unknown stored value is page, the safe side
+    expect(() => svc.update({ apply: { authorizedUs: 'Maybe' } as never })).toThrow(); // the service parses too
+    expect(svc.applyPaused()).toBe(false);
+    svc.setApplyPaused(true);
+    expect(svc.applyPaused()).toBe(true);
+    expect(svc.get().version).toBe(v);
+  });
+
   it('useLearned is on by default, and switching it keeps the version', () => {
     expect(svc.get().useLearned).toBe(true);
     expect(svc.update({ useLearned: false }).useLearned).toBe(false);
@@ -310,7 +326,7 @@ describe('PUT resumeText vs the uploaded file', () => {
 
 describe('GET', () => {
   it('shape: defaults, then filled', async () => {
-    expect(svc.get()).toEqual({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 5 }, homeCity: null, useLearned: true, name: null });
+    expect(svc.get()).toEqual({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 5 }, homeCity: null, useLearned: true, name: null, apply: {}, applyStop: 'unsure', applyReviewAt: 'page', applyKeepOpenMin: 10 });
     svc.update({ preferences: PREFS });
     await svc.uploadResume('cv.pdf', JOB_PDF);
     svc.update({ linkedinText: 'Ada Lovelace profile text' });

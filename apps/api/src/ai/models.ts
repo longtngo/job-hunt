@@ -5,7 +5,7 @@ import type { z } from 'zod';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
-export type Task = 'parse' | 'screen' | 'client' | 'research' | 'score' | 'round' | 'learn' | 'search';
+export type Task = 'parse' | 'screen' | 'client' | 'research' | 'score' | 'round' | 'learn' | 'search' | 'applyMap' | 'applyEssay';
 export type Models = Record<Task, () => LanguageModel>;
 
 export const TOOLS: Record<Task, string[]> = {
@@ -17,6 +17,8 @@ export const TOOLS: Record<Task, string[]> = {
   round: ['WebSearch'],
   learn: [],
   search: ['WebSearch'],
+  applyMap: [],
+  applyEssay: [],
 };
 
 /** One model per task (haiku for search, which only lists what web search returns; sonnet for the rest), run in `<home>/ai-cwd` so the CLI never sees a project. */
@@ -29,7 +31,7 @@ export function aiModels(home: string): Models {
       // Only the app's own tools: no user/project MCP servers, and no prompts (resume, LinkedIn text) kept in ~/.claude/projects.
       strictMcpConfig: true, persistSession: false,
     });
-  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search') };
+  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), applyMap: make('applyMap'), applyEssay: make('applyEssay') };
 }
 
 const FIXED: Record<Task, unknown> = {
@@ -52,6 +54,8 @@ const FIXED: Record<Task, unknown> = {
       { url: 'https://jobs.lever.co/beta/2', title: 'Staff Engineer', company: 'Beta', location: 'Remote', workMode: 'Remote', salary: null, snippet: 'Fake hit.', postedAt: null },
     ],
   } satisfies z.infer<typeof SearchCall>,
+  applyMap: { fields: [] },
+  applyEssay: { text: 'Fake essay draft.' },
 };
 
 const promptText = (prompt: { content: unknown }[]): string =>
@@ -126,5 +130,5 @@ export function fakeModels(): Models {
       warnings: [],
     }),
   });
-  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search') };
+  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), applyMap: make('applyMap'), applyEssay: make('applyEssay') };
 }

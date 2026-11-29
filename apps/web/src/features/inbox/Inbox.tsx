@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { copy, localDay, type JobSummary, type Outcome, type RejectedEntry } from '@jh/shared';
+import { useQueryClient } from '@tanstack/react-query';
+import { awayApplying, copy, localDay, type JobSummary, type Outcome, type ProfileData, type RejectedEntry } from '@jh/shared';
 import { Button } from '@/components/ui/button';
-import { useMarkViewed, useSetStatus } from '@/api/hooks';
+import { type Enqueued, useEnqueue, useMarkViewed, useOnce, useSetStatus } from '@/api/hooks';
+import { MissingBasics, SKIP } from '@/features/applying/PanelCards';
 import { companyLabel, jobInSentence } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { focusFallback } from '@/lib/return-focus';
@@ -22,6 +24,8 @@ import { NoMatchBanner } from '@/features/shell/Banners';
 
 export interface InboxProps {
   jobs: JobSummary[]; selectedId: number | null; onOpen: (id: number) => void; onAdd: () => void; onBoard: () => void; noProfile?: boolean;
+  /** Opens an apply run in the run panel (Task 21's Apply for me). */
+  onOpenRun?: (id: number) => void;
   /** Jobs rejected automatically, only those whose job is in `jobs`. */
   rejected: RejectedEntry[];
   /** The user's auto-dismiss line. */
@@ -30,7 +34,7 @@ export interface InboxProps {
   filter?: string; onClearFilter?: () => void;
 }
 
-export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, rejected, line, filter = '', onClearFilter = () => undefined }: InboxProps) {
+export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onOpenRun = () => undefined, rejected, line, filter = '', onClearFilter = () => undefined }: InboxProps) {
   const setStatus = useSetStatus();
   const mark = useMarkViewed();
   const [passing, setPassing] = useState<JobSummary | null>(null);
@@ -38,7 +42,10 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, rej
   // After a confirmed pass, focus goes to the card taking its place, else the heading; "Inbox clear" takes it when the last one goes.
   const passTo = useRef<HTMLElement | null>(null);
   const clearTakesFocus = useRef(false);
-  const { ready, initial, failed, working } = inboxGroups(jobs);
+  // A job the agent holds (queued through confirm) is in the Applying tab, out of every section here; Remove, Stop, a timeout or Couldn't
+  // apply brings it back (a stopped run's job shows with Open run).
+  const listed = jobs.filter((j) => !awayApplying(j));
+  const { ready, initial, failed, working } = inboxGroups(listed);
   // Only the jobs on this screen: a new job under a filter, or on the Board, is not marked from here.
   const newReady = ready.filter((j) => j.isNew).length;
   // A link's job is researched on its way in, unless its quick check skipped research. One typed by hand is researched only by Score it,
@@ -69,10 +76,73 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, rej
       () => undefined,
     );
 
-  // On phones every row action (I applied, Pass, Retry, Give PDF or text, Open the other, Not a duplicate) is a 40 px touch target.
-  const row = (j: JobSummary) => (
+  // Apply for me: a To decide row (ingested; the other groups are initialized) with a link to open (a by-hand job may have none) and no
+  // open run (a stopped one has Open run; the server refuses a second run).
+  // A job the agent already sent (back in the Inbox after an Undo) shows View application instead.
+  const canApply = (j: JobSummary) => j.status === 'ingested' && !!j.url && !j.applying && !j.agentApplied;
+  const qc = useQueryClient();
+  const enqueue = useEnqueue();
+  const { once, pending } = useOnce();
+  const [selecting, setSelecting] = useState(false);
+  const [ticked, setTicked] = useState<ReadonlySet<number>>(new Set());
+  // The ticked jobs still in To decide, best fit first: the queue runs them in this order.
+  const chosen = ready.filter((j) => ticked.has(j.id) && canApply(j)).map((j) => j.id);
+  const endSelect = () => { setSelecting(false); setTicked(new Set()); };
+  // Waiting on the basics card: the ids to start, and whether they came from the Select bar.
+  const [basics, setBasics] = useState<{ ids: number[]; bulk: boolean } | null>(null);
+  // One toast per start: how many were queued (a bulk start) and each job refused, by name and why.
+  const report = (res: Enqueued, bulk: boolean) => {
+    const name = (id: number) => { const j = jobs.find((x) => x.id === id); return j ? jobInSentence(j) : 'a job'; };
+    const parts = [...(bulk && res.queued.length ? [`Queued ${res.queued.length}`] : []), ...res.skipped.map((s) => s.why === 'already-submitted' ? `you already applied to ${jobs.find((x) => x.id === s.id)?.company ?? 'this company'} through the agent` : `couldn't start ${name(s.id)}: ${SKIP[s.why] ?? 'the queue did not take it'}`)];
+    const text = parts.join('; ');
+    if (text) toast(`${text[0].toUpperCase()}${text.slice(1)}.`);
+  };
+  const queue = async (ids: number[], bulk: boolean) => {
+    const res = await enqueue.mutateAsync(ids);
+    report(res, bulk);
+    const q = res.queued.find((x) => x.jobId === ids[0]);
+    if (!bulk && q) onOpenRun(q.runId);
+    if (bulk && res.queued.length) endSelect();
+  };
+  // ponytail: reads the profile the App keeps cached, no fetch of its own; with none cached yet the basics card shows (it loads the profile).
+  // upgrade path: useProfile() here once every spec that renders the Inbox serves GET /profile.
+  const confirmed = () => qc.getQueryData<ProfileData>(['profile'])?.apply?.basicsConfirmed === true;
+  const start = (ids: number[], bulk: boolean) => {
+    if (!confirmed()) { setBasics({ ids, bulk }); return; }
+    once(bulk ? 'bulk' : `apply-${ids[0]}`, () => queue(ids, bulk));
+  };
+  // The card opens under the row (or the bar), below a phone screen's edge, and grows when its details load: keep it in view as it sizes
+  // (scroll-mt-24 keeps its top clear of the Select bar, 84 px tall at 360 px wide).
+  useEffect(() => {
+    const card = basics && document.querySelector('[data-basics]');
+    if (!card) return;
+    const ro = new ResizeObserver(() => card.scrollIntoView({ block: 'nearest' }));
+    ro.observe(card);
+    return () => ro.disconnect();
+  }, [basics]);
+  const basicsCard = (b: { ids: number[]; bulk: boolean }) => (
+    <div data-basics className={cn('mb-2 max-sm:[&_button]:min-h-10', b.bulk && 'scroll-mt-24')}>
+      {/* It posts every id at once and calls onStarted when any was queued; with none it keeps open and says why. */}
+      <MissingBasics
+        jobIds={b.ids}
+        onCancel={() => setBasics(null)}
+        onStarted={(res) => {
+          setBasics(null);
+          report(res, b.bulk);
+          if (b.bulk) endSelect();
+          else onOpenRun(res.queued[0].runId);
+        }}
+      />
+    </div>
+  );
+
+  // On phones every row action (Apply for me, I applied, Pass, Retry, Give PDF or text, Open the other, Not a duplicate) is a 40 px touch target.
+  const row = (j: JobSummary) => {
+    const apply = canApply(j);
+    const run = j.applying; // only a stopped run is still listed
+    return (
+    <Fragment key={j.id}>
     <article
-      key={j.id}
       data-job-id={j.id}
       tabIndex={0}
       onClick={() => onOpen(j.id)}
@@ -80,8 +150,15 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, rej
         // preventDefault: the panel opens and focuses its status menu within this keydown, and the Enter's keypress would click it open.
         if (e.target === e.currentTarget && e.key === 'Enter') { e.preventDefault(); onOpen(j.id); }
       }}
-      className={cn('mb-2 grid cursor-pointer grid-cols-[60px_minmax(0,1fr)_auto] overflow-hidden rounded-lg border bg-card hover:border-primary/45 max-[700px]:grid-cols-[52px_minmax(0,1fr)] max-sm:[&_button]:min-h-10', selectedId === j.id && 'border-primary ring-1 ring-primary')}
+      className={cn('relative mb-2 grid cursor-pointer grid-cols-[60px_minmax(0,1fr)_auto] overflow-hidden rounded-lg border bg-card hover:border-primary/45 max-[700px]:grid-cols-[52px_minmax(0,1fr)] max-sm:[&_button]:min-h-10', selectedId === j.id && 'border-primary ring-1 ring-primary')}
     >
+      {/* The label is the hit area, 40 px on phones; a click on it (or the box) does not open the job. */}
+      {selecting && apply && (
+        <label className="absolute top-0 left-0 z-10 grid size-7 cursor-pointer place-items-center max-sm:size-10" onClick={(e) => e.stopPropagation()}>
+          <input type="checkbox" aria-label="Select" className="size-4" checked={ticked.has(j.id)}
+            onChange={(e) => { const next = new Set(ticked); if (e.target.checked) next.add(j.id); else next.delete(j.id); setTicked(next); }} />
+        </label>
+      )}
       <ScoreTile score={j.score} yours={j.scoreYours} stale={j.stale} noProfile={!!noProfile && j.score == null} ingest={!!j.progress && !j.error && j.status === 'initialized'} error={!!j.error && j.status === 'initialized'} label={handLineShown(j) ? 'no score' : undefined} className="text-[21px]" />
       <div className="min-w-0 px-3.5 py-2.5">
         <div className="flex items-center gap-1.5">
@@ -103,14 +180,20 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, rej
       </div>
       {j.status === 'ingested' && (
         <div className="flex items-center gap-1.5 px-3.5 py-2.5 max-[700px]:col-span-full max-[700px]:border-t" onClick={(e) => e.stopPropagation()}>
-          <Button size="sm" onClick={() => applied(j)}>I applied</Button>
+          {run && <Button size="sm" variant="link" className="px-1" onClick={() => onOpenRun(run.runId)}>Open run</Button>}
+          {j.agentApplied && !run && <Button size="sm" onClick={() => onOpen(j.id)}>View application</Button>}
+          {apply && <Button size="sm" disabled={pending(`apply-${j.id}`)} onClick={() => start([j.id], false)}>Apply for me</Button>}
+          <Button size="sm" variant={apply || j.agentApplied ? 'outline' : 'default'} onClick={() => applied(j)}>I applied</Button>
           <Button size="sm" variant="outline" onClick={() => setPassing(j)}>Pass</Button>
         </div>
       )}
     </article>
-  );
+    {basics && !basics.bulk && basics.ids[0] === j.id && basicsCard(basics)}
+    </Fragment>
+    );
+  };
 
-  const due = upNextDue(jobs, localDay()).length;
+  const due = upNextDue(listed, localDay()).length;
   const deciding = ready.length + initial.length > 0;
   // Under a filter a section with no match is not shown, and "Inbox clear" or the 0-rejected copy never shows.
   const showDecide = deciding || !filter;
@@ -140,7 +223,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, rej
     <div className="mx-auto max-w-4xl p-4 max-sm:[&_button]:min-h-10 lg:grid lg:max-w-[1086px] lg:grid-cols-[210px_minmax(0,820px)] lg:items-start lg:gap-6">
       <Rail items={rail} />
       <div className="min-w-0">
-        <UpNext jobs={jobs} onOpen={onOpen} />
+        <UpNext jobs={listed} onOpen={onOpen} />
         {deciding ? (
           <>
             {failed.length > 0 && <div className="mb-2 text-sm font-semibold text-muted-foreground">Needs your attention ({failed.length})</div>}
@@ -148,8 +231,23 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, rej
             <div className={cn('mb-3 flex flex-wrap items-baseline gap-x-3 gap-y-1', failed.length > 0 && 'mt-5')}>
               <h2 id="inbox-todecide" data-focus-home tabIndex={-1} className="text-lg font-semibold outline-none">To decide</h2>
               <span className="text-sm text-muted-foreground">{researched} researched, best fit first{newReady > 0 && ` · ${newReady} new`}</span>
-              {shownNew.length > 1 && <Button size="sm" variant="outline" disabled={mark.isPending} className="ml-auto" onClick={(e) => markAll(e.currentTarget)}>Mark all viewed</Button>}
+              <div className="ml-auto flex gap-1.5">
+                {shownNew.length > 1 && <Button size="sm" variant="outline" disabled={mark.isPending} onClick={(e) => markAll(e.currentTarget)}>Mark all viewed</Button>}
+                {!selecting && ready.some(canApply) && <Button size="sm" variant="outline" onClick={() => setSelecting(true)}>Select</Button>}
+              </div>
             </div>
+            {selecting && (
+              <div className="sticky top-0 z-10 mb-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border bg-card px-2.5 py-2 shadow-sm max-sm:[&_button]:min-h-10">
+                <b className="text-sm">{chosen.length} selected</b>
+                <span className="text-sm text-muted-foreground">One at a time, best fit first</span>
+                <div className="ml-auto flex gap-1.5">
+                  <Button size="sm" disabled={!chosen.length || pending('bulk')} onClick={() => start(chosen, true)}>Apply for me ({chosen.length})</Button>
+                  <Button size="sm" variant="ghost" onClick={() => { endSelect(); if (basics?.bulk) setBasics(null); }}>Clear</Button>
+                </div>
+              </div>
+            )}
+            {/* Below the bar, not in it: a sticky card taller than a phone's screen would hide its own buttons. */}
+            {selecting && basics?.bulk && basicsCard(basics)}
             {ready.length ? ready.map(row) : <p className="text-sm text-muted-foreground">Nothing researched yet.</p>}
             {working.length > 0 && <div className="mt-5 mb-2 text-sm font-semibold text-muted-foreground">Being read and researched ({working.length})</div>}
             {working.map(row)}

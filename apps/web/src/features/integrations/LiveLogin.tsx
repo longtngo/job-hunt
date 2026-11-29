@@ -1,14 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, RotateCw } from 'lucide-react';
-import { ViewKey, type ViewInput } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { ApiError, api } from '@/api/client';
 import { pollFrames } from '@/api/hooks';
+import { LiveFrame } from '@/features/live/LiveFrame';
 
-const W = 1366; // the view page's pixels (the API's viewport)
-const H = 900;
 const LAUNCH = 'Chrome is not installed there, or the profile is in use by another window.';
 const V = 'integrations/linkedin/view';
 
@@ -17,7 +14,6 @@ type Attempt = { n: number; mode: 'start' | 'reconnect' };
 
 /** POSTs the start; resolves to the error message when the server refused or failed. */
 const startView = () => api('POST', V).then(() => undefined, (e: Error) => e.message);
-const lim = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
 /**
  * The server's LinkedIn browser as pulled JPEG frames; clicks, wheel, keys, text and paste go back as ViewInput, one
@@ -36,7 +32,6 @@ export function LiveLogin({ onLoggedIn }: { onLoggedIn: (name?: string) => void 
   const mine = useRef(false);
   // The view this window started (from its first frame): frames of any other view are never shown or driven.
   const viewId = useRef<string>(undefined);
-  const queue = useRef(Promise.resolve());
   const closing = useRef<ReturnType<typeof setTimeout>>(undefined);
   // Set once this window has really unmounted (after StrictMode's dev remount would have cancelled it).
   const gone = useRef(false);
@@ -114,67 +109,37 @@ export function LiveLogin({ onLoggedIn }: { onLoggedIn: (name?: string) => void 
   }, []);
 
   const again = (mode: Attempt['mode']) => { setUi({ s: 'starting' }); setAttempt((a) => ({ n: a.n + 1, mode })); };
-  const send = (e: ViewInput) => { queue.current = queue.current.then(() => api<void>('POST', `${V}/input`, e)).catch(() => undefined); };
-  // Array.from keeps surrogate pairs whole; 1000 code points are at most 2000 UTF-16 units, the API's limit.
-  const sendText = (s: string) => { const cs = Array.from(s); for (let i = 0; i < cs.length; i += 1000) send({ type: 'text', text: cs.slice(i, i + 1000).join('') }); };
-  const at = (e: React.MouseEvent) => {
-    const r = e.currentTarget.getBoundingClientRect();
-    return { x: lim(((e.clientX - r.left) * W) / r.width, 0, W), y: lim(((e.clientY - r.top) * H) / r.height, 0, H) };
-  };
-  const flush = (t: HTMLTextAreaElement) => { if (t.value) sendText(t.value); t.value = ''; };
-  const live = ui.s === 'open';
 
   return (
-    <div className="overflow-hidden rounded-lg border">
-      <div className="flex items-center gap-1 bg-muted px-2 py-1 text-xs text-muted-foreground">
-        <Button variant="ghost" size="icon-sm" aria-label="Previous LinkedIn page" disabled={!live} onClick={() => send({ type: 'back' })}><ArrowLeft /></Button>
-        <Button variant="ghost" size="icon-sm" aria-label="Reload LinkedIn page" disabled={!live} onClick={() => send({ type: 'reload' })}><RotateCw /></Button>
-        <span className="min-w-0 flex-1 truncate rounded-full bg-background px-3 py-1">{live ? `linkedin.com${ui.path}` : ' '}</span>
-      </div>
-      <div className="relative aspect-[1366/900] w-full bg-muted/50">
-        {ui.s === 'open' ? (
+    <LiveFrame
+      jpeg={ui.s === 'open' ? ui.jpeg : null} path={ui.s === 'open' ? ui.path : ''} enabled={ui.s === 'open'}
+      host="linkedin.com" imgAlt="LinkedIn page in the app's browser" inputLabel="LinkedIn page: click and type here"
+      inputPath={`${V}/input`} toolbar={{ backLabel: 'Previous LinkedIn page', reloadLabel: 'Reload LinkedIn page' }}
+      placeholder={
+      <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 p-4 text-center text-sm text-muted-foreground">
+        {ui.s === 'starting' && <><Skeleton className="h-3 w-3/5" />{ui.waiting ? 'Waiting for a LinkedIn read to finish…' : "Starting the app's LinkedIn browser…"}</>}
+        {ui.s === 'lost' && (
           <>
-            <img src={`data:image/jpeg;base64,${ui.jpeg}`} alt="LinkedIn page in the app's browser" className="absolute inset-0 size-full" draggable={false} />
-            {/* ponytail: wheel only, no touch-drag scrolling and no coalescing of wheel bursts; add them if phones need to scroll. */}
-            <textarea
-              aria-label="LinkedIn page: click and type here"
-              className="absolute inset-0 size-full cursor-default resize-none bg-transparent text-base text-transparent caret-transparent outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-              autoCapitalize="off" autoCorrect="off" autoComplete="off" spellCheck={false}
-              onClick={(e) => { e.currentTarget.focus(); send({ type: 'click', ...at(e), clickCount: e.detail >= 2 ? 2 : 1 }); }}
-              onWheel={(e) => send({ type: 'wheel', ...at(e), dx: lim(e.deltaX, -10_000, 10_000), dy: lim(e.deltaY, -10_000, 10_000) })}
-              // Plain keys only: Shift+Tab still moves focus out, and the page never gets a modifier.
-              onKeyDown={(e) => { const key = ViewKey.safeParse(e.key); if (key.success && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); send({ type: 'key', key: key.data }); } }}
-              onChange={(e) => { if (!(e.nativeEvent as InputEvent).isComposing) flush(e.currentTarget); }}
-              onCompositionEnd={(e) => flush(e.currentTarget)}
-              onPaste={(e) => { e.preventDefault(); const t = e.clipboardData.getData('text'); if (t) sendText(t); }}
-            />
+            <b className="text-foreground">Connection to the browser was lost.</b>
+            <span>What you typed so far is kept in the browser.</span>
+            <Button variant="outline" onClick={() => again('reconnect')}>Reconnect</Button>
           </>
-        ) : (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 p-4 text-center text-sm text-muted-foreground">
-            {ui.s === 'starting' && <><Skeleton className="h-3 w-3/5" />{ui.waiting ? 'Waiting for a LinkedIn read to finish…' : "Starting the app's LinkedIn browser…"}</>}
-            {ui.s === 'lost' && (
-              <>
-                <b className="text-foreground">Connection to the browser was lost.</b>
-                <span>What you typed so far is kept in the browser.</span>
-                <Button variant="outline" onClick={() => again('reconnect')}>Reconnect</Button>
-              </>
-            )}
-            {ui.s === 'closed' && (
-              <>
-                <b className="text-foreground">The LinkedIn browser closed.</b>
-                <Button variant="outline" onClick={() => again('start')}>Start again</Button>
-              </>
-            )}
-            {ui.s === 'error' && (
-              <>
-                <b className="text-lo">Couldn't start the LinkedIn browser on the server.</b>
-                <span>{ui.message}</span>
-                <Button variant="outline" onClick={() => again('start')}>Try again</Button>
-              </>
-            )}
-          </div>
+        )}
+        {ui.s === 'closed' && (
+          <>
+            <b className="text-foreground">The LinkedIn browser closed.</b>
+            <Button variant="outline" onClick={() => again('start')}>Start again</Button>
+          </>
+        )}
+        {ui.s === 'error' && (
+          <>
+            <b className="text-lo">Couldn't start the LinkedIn browser on the server.</b>
+            <span>{ui.message}</span>
+            <Button variant="outline" onClick={() => again('start')}>Try again</Button>
+          </>
         )}
       </div>
-    </div>
+      }
+    />
   );
 }

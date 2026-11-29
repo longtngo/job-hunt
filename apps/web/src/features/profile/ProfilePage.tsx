@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { AutoDismiss, belowLine, copy, DEFAULT_WORK_MODE, HOME_CITY_NAMES, type Preferences, type ProfileData } from '@jh/shared';
+import { AutoDismiss, belowLine, protectedApplying, copy, DEFAULT_WORK_MODE, HOME_CITY_NAMES, type Preferences, type ProfileData } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -10,7 +10,9 @@ import { ApiError } from '@/api/client';
 import { useAutoDismissNow, useJobs, useLostSave, usePutProfile, useProfile, useRescoreStale, useUploadResume } from '@/api/hooks';
 import { doneHideDays } from '@/features/board/doneFilter';
 import { plural } from '@/lib/format';
+import { ApplicationDetails } from './ApplicationDetails';
 import { Learning } from './Learning';
+import { SavedAnswers } from './SavedAnswers';
 
 const DAYS_KEY = 'jh.doneHideDays';
 const list = (s: string) => s.split(',').map((x) => x.trim()).filter(Boolean);
@@ -176,7 +178,7 @@ function AutoDismissCard({ saved }: { saved: AutoDismiss }) {
   const flush = useRef(() => undefined as void);
   flush.current = () => { if (draft !== null && validLine(draft)) save(withDraft(shown)); };
   const change = (v: string) => { setDraft(v); clearTimeout(timer.current); if (validLine(v)) timer.current = setTimeout(() => flush.current(), LINE_DEBOUNCE_MS); };
-  const n = (data?.jobs ?? []).filter((j) => belowLine(j, saved)).length; // the SAVED line, never the field
+  const n = (data?.jobs ?? []).filter((j) => !protectedApplying(j) && belowLine(j, saved)).length; // the SAVED line, never the field; the server skips any job with an open run
   // On any failure refetch the profile: a 409 means the saved line moved, and the count must follow it.
   const dismiss = () => {
     const s = track('auto-dismiss-sweep', "Couldn't dismiss the jobs below your line. Nothing was moved.");
@@ -262,6 +264,8 @@ export function ProfilePage() {
       <PrefsForm initial={p.preferences} homeCity={p.homeCity} />
       <AutoDismissCard saved={p.autoDismiss} />
       <Box id="learning" title={copy.learning.title} hint={copy.learning.hint}><Learning /></Box>
+      <Box id="application-details" title="Application details" hint="What the agent puts in application forms. Blanks are asked when a form needs them."><ApplicationDetails p={p} /></Box>
+      <Box id="saved-answers" title="Saved answers" hint="Answers you gave the agent. It uses them on the next application that asks the same thing, and tells you when it does. Essays are never saved."><SavedAnswers /></Box>
       <Board />
     </div>
   );

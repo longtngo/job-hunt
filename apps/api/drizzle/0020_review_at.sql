@@ -1,0 +1,1 @@
+ALTER TABLE `profile` ADD `apply_review_at` text DEFAULT 'page' NOT NULL;

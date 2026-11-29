@@ -11,6 +11,7 @@ import { Progress } from '@/features/shared/Progress';
 import { ScoreTile } from '@/features/shared/ScoreTile';
 import { linkLabel, plural } from '@/lib/format';
 import { DuplicateNote } from '@/features/shared/DuplicateNote';
+import { ApplicationSent } from './ApplicationSent';
 import { FailedSource } from './FailedSource';
 import { FollowUp } from './FollowUp';
 import { FailureTail } from './RunHistory';
@@ -37,7 +38,7 @@ function Subtitle({ d }: { d: JobDetail }) {
 const knowClient = (d: JobDetail, section: boolean) =>
   d.error?.run === 'research' && (d.via.length > 0 || !d.parse?.postedBy) && !(section && d.companyResearch?.searchedAt) && <div className="mt-2"><KnowClient id={d.id} label="I know the client" /></div>;
 
-function Body({ d, onClose, onOpen, onLearned }: { d: JobDetail; onClose: () => void; onOpen: (id: number) => void; onLearned: () => void }) {
+function Body({ d, onClose, onOpen, onLearned, onOpenRun }: { d: JobDetail; onClose: () => void; onOpen: (id: number) => void; onLearned: () => void; onOpenRun: (id: number) => void }) {
   const [closed, setClosed] = useState<Set<SectionKey>>(new Set());
   const [pending, setPending] = useState(false);
   const statusRef = useRef<HTMLButtonElement>(null);
@@ -91,11 +92,14 @@ function Body({ d, onClose, onOpen, onLearned }: { d: JobDetail; onClose: () => 
   if (working) return <>{head}<div className="px-5 pb-6">{!d.error && <h3 className="mt-5 mb-2 text-[13.5px] font-semibold">Progress</h3>}<Progress job={d} onFix={() => undefined} />{d.progress?.step === 3 && !d.progress.waiting && !d.error && <div className="mt-4 text-sm"><Loading progress={d.progress} /></div>}{knowClient(d, false)}{d.error?.kind === 'unknown' && <FailureTail id={d.id} run={d.error.run} />}</div></>;
 
   const rounds = d.rounds.length;
+  const openRun = d.applying;
   return (
     <>
       {head}
       <FollowUp d={d} />
       <div className="flex flex-wrap gap-1.5 border-b px-5 py-2.5">
+        {/* The job's open apply run (queued through a stopped form) shows in the run panel. */}
+        {openRun && <Button size="sm" className="max-sm:min-h-10" onClick={() => onOpenRun(openRun.runId)}>Open run</Button>}
         {d.url !== '' && <Button size="sm" variant="outline" asChild><a href={d.url} target="_blank" rel="noopener noreferrer">Open original post</a></Button>}
         {/* A possible duplicate is carried on only from its note (Not a duplicate): these would skip that decision. */}
         {!d.duplicateOf && (
@@ -135,6 +139,7 @@ function Body({ d, onClose, onOpen, onLearned }: { d: JobDetail; onClose: () => 
             <Why d={d} onLearned={onLearned} />
           </Section>
         )}
+        <ApplicationSent d={d} onOpenRun={onOpenRun} />
         <Section title="Interview rounds" summary={rounds ? plural(rounds, 'round') : 'none yet'} {...sec('rounds')}><Rounds d={d} /></Section>
         <Section title="Job description" {...sec('jd')}><Description d={d} /></Section>
         <Section title="Company" summary={companySummary(d)} {...sec('company')}><Company d={d} /></Section>
@@ -155,7 +160,7 @@ function Body({ d, onClose, onOpen, onLearned }: { d: JobDetail; onClose: () => 
 }
 
 /** `onOpen` switches the panel to another job (a possible duplicate's other job); `onLearned` takes you to what the scorer learned. */
-export function DetailSheet({ id, onClose, onOpen = () => undefined, onLearned = () => undefined }: { id: number | null; onClose: () => void; onOpen?: (id: number) => void; onLearned?: () => void }) {
+export function DetailSheet({ id, onClose, onOpen = () => undefined, onLearned = () => undefined, onOpenRun = () => undefined }: { id: number | null; onClose: () => void; onOpen?: (id: number) => void; onLearned?: () => void; /** Opens an apply run in the run panel (Open run, the step-log link). */ onOpenRun?: (id: number) => void }) {
   const { data, isError } = useJob(id);
   return (
     <Sheet open={id != null} onOpenChange={(o) => !o && onClose()}>
@@ -164,7 +169,7 @@ export function DetailSheet({ id, onClose, onOpen = () => undefined, onLearned =
         // Radix hears Escape on the document before the focused element does: one inside a box with its own Escape (the client name box) is left to it.
         onEscapeKeyDown={(e) => { if (e.target instanceof Element && e.target.closest('[data-own-escape]')) e.preventDefault(); }}
         className="gap-0 overflow-y-auto overscroll-contain p-0 data-[side=right]:w-full data-[side=right]:max-w-full data-[side=right]:sm:w-[600px] data-[side=right]:sm:max-w-[600px]">
-        {data && data.id === id ? <Body key={data.id} d={data} onClose={onClose} onOpen={onOpen} onLearned={onLearned} /> : (
+        {data && data.id === id ? <Body key={data.id} d={data} onClose={onClose} onOpen={onOpen} onLearned={onLearned} onOpenRun={onOpenRun} /> : (
           <>
             <SheetTitle className="sr-only">Job detail</SheetTitle>
             <p className="p-5 text-sm text-muted-foreground">{isError ? "Couldn't load this job." : 'Loading'}</p>

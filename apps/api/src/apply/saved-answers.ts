@@ -1,0 +1,77 @@
+import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import type { SavedAnswer } from '@jh/shared';
+import { eq } from 'drizzle-orm';
+import type { DbHandle } from '../db/db';
+import { savedAnswers } from '../db/schema';
+import { DB } from '../db/tokens';
+import { isSecret } from './extract';
+
+/** The lookup key of a form label: lowercase, no `*`, `(required)` or punctuation, single spaces. */
+export const savedKey = (label: string): string =>
+  label
+    .toLowerCase()
+    .replace(/\(required\)/g, '')
+    .replace(/[^\p{L}\p{N}\s]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+type Row = typeof savedAnswers.$inferSelect;
+const view = (r: Row): SavedAnswer => ({ id: r.id, key: r.key, question: r.question, answer: r.answer, uses: r.uses, lastUsedOn: r.lastUsedOn, secret: isSecret({ name: null, attrs: '', label: r.question }) });
+
+@Injectable()
+export class SavedAnswers {
+  constructor(@Inject(DB) private readonly handle: DbHandle) {}
+  private get db() {
+    return this.handle.db;
+  }
+  private keyOf(question: string): string {
+    const key = savedKey(question);
+    if (!key) throw new BadRequestException('question: Write a question with some words in it.');
+    return key;
+  }
+  private row(id: number): Row {
+    const r = this.db.select().from(savedAnswers).where(eq(savedAnswers.id, id)).get();
+    if (!r) throw new NotFoundException(`Saved answer ${id} not found`);
+    return r;
+  }
+
+  list(): SavedAnswer[] {
+    return this.db.select().from(savedAnswers).orderBy(savedAnswers.id).all().map(view);
+  }
+
+  add(i: { question: string; answer: string }): SavedAnswer {
+    const key = this.keyOf(i.question);
+    if (this.find(key)) throw new ConflictException('You already saved an answer to that question.');
+    return view(this.db.insert(savedAnswers).values({ key, question: i.question, answer: i.answer }).returning().get());
+  }
+
+  edit(id: number, i: { question: string; answer: string }): SavedAnswer {
+    this.row(id);
+    const key = this.keyOf(i.question);
+    const clash = this.find(key);
+    if (clash && clash.id !== id) throw new ConflictException('You already saved an answer to that question.');
+    return view(this.db.update(savedAnswers).set({ key, question: i.question, answer: i.answer }).where(eq(savedAnswers.id, id)).returning().get());
+  }
+
+  remove(id: number): void {
+    this.row(id);
+    this.db.delete(savedAnswers).where(eq(savedAnswers.id, id)).run();
+  }
+
+  find(label: string): SavedAnswer | undefined {
+    const r = this.db.select().from(savedAnswers).where(eq(savedAnswers.key, savedKey(label))).get();
+    return r && view(r);
+  }
+
+  /** The user asked to remember this answer. An essay is never kept (I6); a label with no words has no key. */
+  remember(label: string, answer: string, opts: { essay: boolean }): void {
+    const key = savedKey(label);
+    if (opts.essay || !key) return;
+    this.db.insert(savedAnswers).values({ key, question: label, answer }).onConflictDoUpdate({ target: savedAnswers.key, set: { question: label, answer } }).run();
+  }
+
+  used(id: number, company: string): void {
+    const r = this.row(id);
+    this.db.update(savedAnswers).set({ uses: r.uses + 1, lastUsedOn: company }).where(eq(savedAnswers.id, id)).run();
+  }
+}

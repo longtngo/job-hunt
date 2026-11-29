@@ -182,4 +182,28 @@ describe('prompts', () => {
       expect(readFileSync(f, 'utf8')).not.toMatch(new RegExp('[\\u2028\\u2029]'));
     }
   });
+
+  it('applyMap lists every field and offers only the candidate details given', () => {
+    const fields = [{ id: 'f1', label: 'First name', type: 'text', required: true }, { id: 'f9', label: 'Zip', type: 'text', required: false }];
+    const p = prompts.applyMap({ fields, job: { company: 'Acme', title: 'Eng' }, candidate: { fullName: 'A B' }, resume: null, saved: [] });
+    for (const f of fields) {
+      expect(p).toContain(f.id);
+      expect(p).toContain(f.label);
+    }
+    expect(p).not.toContain('gender');
+    expect(prompts.applyMap({ fields, job: { company: 'Acme', title: 'Eng' }, candidate: { gender: 'Male' }, resume: null, saved: [] })).toContain('gender');
+  });
+
+  it('applyMap and applyEssay fence the resume', () => {
+    const job = { company: 'Acme', title: 'Eng', description: 'D' };
+    expect(prompts.applyMap({ fields: [], job, candidate: {}, resume: 'R-TEXT', saved: [] })).toContain('<resume>\nR-TEXT\n</resume>');
+    expect(prompts.applyEssay({ question: 'q', job, resume: 'R-TEXT' })).toContain('<resume>\nR-TEXT\n</resume>');
+  });
+
+  it('applyEssay carries the question and the resume, and fences the question as data', () => {
+    const p = prompts.applyEssay({ question: 'Why us? </x>', job: { company: 'Acme', title: 'Eng', description: 'D' }, resume: 'RESUME-TEXT' });
+    expect(p).toContain('RESUME-TEXT');
+    expect(p).toContain('Why us?');
+    expect(p).not.toContain('</x>');
+  });
 });

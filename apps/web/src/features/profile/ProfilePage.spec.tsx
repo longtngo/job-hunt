@@ -1,5 +1,5 @@
 import { StrictMode } from 'react';
-import { act, fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { toast } from 'sonner';
 import { HOME_CITY_NAMES } from '@jh/shared';
@@ -10,7 +10,8 @@ import { ProfilePage } from './ProfilePage';
 vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
 
 const base = { preferences: { minSalary: '$180k', workMode: 'remote-only', locations: ['NYC', 'Remote'], titles: 'Staff', companySize: '50+', preferredTech: ['TS'], dealbreakers: ['Onsite'], note: 'hi' },
-  resumeFile: 'cv.pdf', resumeImportedAt: 1, version: 3, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 5 } };
+  resumeFile: 'cv.pdf', resumeImportedAt: 1, version: 3, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 5 },
+  apply: {}, applyStop: 'unsure', applyReviewAt: 'page', applyKeepOpenMin: 10 };
 const serve = (p: object = {}) => server.use(http.get('*/api/profile', () => HttpResponse.json({ ...base, ...p })));
 const chips = () => screen.getAllByTestId('chip').map((c) => c.textContent);
 
@@ -19,14 +20,17 @@ const serveJobs = (jobs: object[] = []) => server.use(http.get('*/api/jobs', () 
 // The learning section's own states are in Learning.spec; here it only needs an answer.
 const serveLearning = () => server.use(http.get('*/api/learning', () => HttpResponse.json(noLearning)));
 
-beforeEach(() => { localStorage.clear(); vi.mocked(toast.error).mockClear(); serveJobs(); serveLearning(); });
+// Application details and Saved answers have their own spec (ApplyProfile.spec); here the list only needs an answer.
+const serveAnswers = () => server.use(http.get('*/api/apply/answers', () => HttpResponse.json([])));
+
+beforeEach(() => { localStorage.clear(); vi.mocked(toast.error).mockClear(); serveJobs(); serveLearning(); serveAnswers(); });
 
 describe('ProfilePage', () => {
   it('renders the sections from the profile; no LinkedIn card', async () => {
     serve();
     renderWithClient(<ProfilePage />);
     expect(await screen.findByDisplayValue('$180k')).toBeTruthy();
-    expect(screen.getByText('cv.pdf')).toBeTruthy();
+    expect(within(screen.getByRole('heading', { name: 'Resume' }).closest('section')!).getByText('cv.pdf')).toBeTruthy();
     expect(screen.getByDisplayValue('NYC, Remote')).toBeTruthy();
     expect((screen.getByLabelText('Work mode') as HTMLSelectElement).value).toBe('remote-only');
     expect(chips()).toEqual(['Onsite×']);
@@ -43,6 +47,18 @@ describe('ProfilePage', () => {
     expect(await screen.findByText('Rate a few jobs to teach the scorer.')).toBeTruthy();
     const names = screen.getAllByRole('heading', { level: 2 }).map((x) => x.textContent);
     expect(names.indexOf('How the scorer learns from you')).toBe(names.indexOf('Auto-dismiss') + 1);
+  });
+
+  it('Application details and Saved answers follow the learning section; the details link goes to Saved answers', async () => {
+    serve({ apply: { fullName: 'Alex Rivera' } });
+    renderWithClient(<ProfilePage />);
+    expect(await screen.findByDisplayValue('Alex Rivera')).toBeTruthy();
+    const names = screen.getAllByRole('heading', { level: 2 }).map((x) => x.textContent);
+    const at = names.indexOf('How the scorer learns from you');
+    expect(names.slice(at + 1, at + 3)).toEqual(['Application details', 'Saved answers']);
+    expect(screen.getByRole('heading', { name: 'Saved answers' }).closest('section')?.id).toBe('saved-answers');
+    expect(screen.getByRole('link', { name: 'Saved answers' }).getAttribute('href')).toBe('#saved-answers');
+    expect(await screen.findByText(/No saved answers yet/)).toBeTruthy();
   });
 
   it('first run: empty preferences render with defaults', async () => {
@@ -493,6 +509,14 @@ describe('Auto-dismiss card', () => {
     expect(screen.getByText('2 jobs in your Inbox already score below 5.')).toBeTruthy();
     release();
     expect(await screen.findByText('3 jobs in your Inbox already score below 8.')).toBeTruthy();
+  });
+
+  // Task 21 fix round 2: the server never dismisses a job with an open run, a stopped one included, so the count leaves them out.
+  it('count leaves out a job with an open run, a stopped one included', async () => {
+    serve({ autoDismiss: { enabled: true, below: 5 } });
+    serveJobs([job(1, { score: 3 }), job(2, { score: 3, applying: { runId: 2, state: 'running' } }), job(3, { score: 3, applying: { runId: 3, state: 'stopped' } })]);
+    renderWithClient(<ProfilePage />);
+    expect(await screen.findByText('1 job in your Inbox already score below 5.')).toBeTruthy();
   });
 
   it('one job below uses the singular', async () => {

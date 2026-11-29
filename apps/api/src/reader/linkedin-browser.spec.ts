@@ -173,6 +173,15 @@ describe('LinkedinBrowser context', () => {
     expect(o.userAgent).not.toMatch(/Headless/);
   });
 
+  it('defaults unchanged: chrome-profile, no loopback exclusion, no serviceWorkers, no prepare/onContext needed', async () => {
+    const c = fakeChrome();
+    await new LinkedinBrowser({ home: '/h', lane: passLane(), launch: c.launch, userAgent: async () => UA, offline: true }).page();
+    expect(c.launches[0].dir).toBe(join('/h', 'chrome-profile'));
+    expect(c.launches[0].o.args).toContain('--host-resolver-rules=MAP * ~NOTFOUND');
+    expect(c.launches[0].o.args).not.toContain('--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1');
+    expect(c.launches[0].o).not.toHaveProperty('serviceWorkers');
+  });
+
   it('hung launch fails at the 60 s bound; a launch that lands late is closed; the next call relaunches', async () => {
     vi.useFakeTimers();
     let land!: (c: unknown) => void;

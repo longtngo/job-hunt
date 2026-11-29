@@ -1,0 +1,948 @@
+// The runner's agent path (design §4 The runner): open the post, find the application form (clicking Apply), resolve
+// and fill it, ask what it cannot answer, stop for review per the policy, release (click forward) and check the outcome.
+import { setTimeout as sleep } from 'node:timers/promises';
+import { basename } from 'node:path';
+import { BadRequestException, ConflictException } from '@nestjs/common';
+import {
+  type AnswerInput,
+  ApplyEssayOutput,
+  ApplyMapOutput,
+  type ApplyDetails,
+  type ApplyReason,
+  type ApplyReviewAt,
+  type ApplyStop,
+  type ApplyTurn,
+  type FieldSource,
+  MARKED,
+  prompts,
+  type Question,
+  type ReviewInfo,
+  type RunStep,
+  type SavedAnswer,
+  type SentField,
+  type ViewInput,
+} from '@jh/shared';
+import type { BrowserContext, CDPSession, Cookie, Frame, Page } from 'playwright';
+import type { z } from 'zod';
+import type { Models } from '../ai/models';
+import { runTask } from '../ai/tasks';
+import type { RunJson } from '../db/schema';
+import { dispatchInput } from '../reader/live-view';
+import { clearUnsent } from './cleanup';
+import { control, field, type Field, isSecret, type PageRead, readPage } from './extract';
+import type { Gate } from './gate';
+import { awaitOutcome, confirmationOf, decideHandBack } from './outcome';
+import { applyAi, type FillPlan, mapPromptInput, resolveRules, type ResolveCtx } from './resolve';
+
+export interface RunHost {
+  job(): { company: string; title: string; url: string; description: string; ingested: boolean }; // re-read from the DB on every call (I18)
+  profile(): { details: ApplyDetails; resumePath: string | null; resumeText: string | null; stop: ApplyStop; reviewAt: ApplyReviewAt };
+  saved(): SavedAnswer[];
+  firstForEmployer(host: string): boolean; // no submitted run to this job's company on this host (Q-C)
+  setState(s: 'running' | 'waiting' | 'review' | 'stopped' | 'confirm', o?: { reason?: ApplyReason; turn?: ApplyTurn }): void;
+  commitSubmitting(): void; // synchronous, committed write of 'submitting' (I16)
+  step(s: Omit<RunStep, 'at'>): void;
+  record(patch: Partial<RunJson>): void;
+  submitted(screenshotJpeg: Buffer, confirmation: string): void;
+  closed(reason: ApplyReason): void;
+  changed(): void; // bump for pollers (frames, cards)
+}
+type Timing = { settleMs: number; pollMs: number; actionMs: number; quietSettleMs: number; pendingCapMs: number };
+export type RunnerOpts = {
+  context: () => Promise<BrowserContext>;
+  gate: Gate;
+  models: Models;
+  host: RunHost;
+  now?: () => number;
+  beforeRelease?: () => void | Promise<void>;
+  timing?: Partial<Timing>;
+};
+
+/** Design §9 timers: settle 2 s of no main-frame navigation, release poll 15 s, field action 1 s, fieldless settle 5 s. */
+const TIMING: Timing = { settleMs: 2000, pollMs: 15_000, actionMs: 1000, quietSettleMs: 5000, pendingCapMs: 15_000 };
+const SETTLE_CAP_MS = 15_000;
+/** Playwright's own default, made explicit; Stop aborts it sooner. */
+const GOTO_MS = 30_000;
+/** Apply clicks per run: an Apply that only reloads its own post must not loop (each click loads a new document). */
+const APPLY_CAP = 3;
+/** Rounds on one page before it releases: a fill revealing fields, the page changing while asked, or after an OK. */
+const ROUND_CAP = 5;
+/** After an Apply click: how long a new document, URL, popup or form has to appear. */
+const APPLY_WAIT_MS = 5000;
+/** A page close that has not settled by now is stuck (final review R4). */
+const PAGE_CLOSE_MS = 2000;
+/** Releases of one (URL path, form labels) without the user before "The form didn't move on" (design §4.7). */
+const RELEASE_CAP = 2;
+const WALL_TURN: Record<NonNullable<PageRead['wall']>, { turn: ApplyTurn; text: string }> = {
+  password: { turn: 'sign-in', text: 'Sign-in page' },
+  captcha: { turn: 'captcha', text: 'CAPTCHA' },
+  code: { turn: 'code', text: 'The site asked for a code' },
+};
+
+/** The post did not load: Chrome's error page, or the new tab's blank page. */
+const unloaded = (page: Page): boolean => page.url().startsWith('chrome-error://') || page.url() === 'about:blank';
+
+export const looksFinal = (text: string): boolean => /submit|send|apply|finish|complete/i.test(text);
+/**
+ * `end` scope, positively: a control that only moves on (a next word and no final word). Anything else, blank or
+ * in any other language included, is final (the safe side: reviewed when a reason holds).
+ */
+const notFinal = (text: string): boolean =>
+  /\b(next|continue|proceed)\b/i.test(text) && !/\b(submit|send|apply|finish|complete|review|done|confirm)\b/i.test(text);
+/** A control just moves on only when every name it has does (an input "Submit application" labelled "Continue" is final). */
+const movesOn = (names: string[]): boolean => names.length > 0 && names.every(notFinal);
+
+/**
+ * Whether this release stops for the user's OK, and the reason `end` carries to the page that looks final.
+ * Per page: `always` (and any value it does not know, the safe side) always does; a blank question and the first
+ * application to an employer stop under `unsure` and `never`; under `unsure`, a value the user answered or typed, or
+ * the agent guessed (MARKED), stops too. Under `end` (any other scope is `page`), a release whose control is notFinal
+ * (every name of it) goes without review and carries the first such reason; any other is reviewed for its own reason, else the carried one.
+ * The first application to an employer is reviewed on every page under any scope.
+ */
+export function needsReview(p: { stop: ApplyStop; reviewAt: ApplyReviewAt; forward: string[]; carried: ReviewInfo['reason'] | null; sources: FieldSource[]; skipped: boolean; firstForEmployer: boolean }): { review: ReviewInfo['reason'] | null; carried: ReviewInfo['reason'] | null } {
+  const own = ((): ReviewInfo['reason'] | null => {
+    if (p.stop !== 'unsure' && p.stop !== 'never') return 'always';
+    if (p.skipped) return 'skipped';
+    if (p.firstForEmployer) return 'first';
+    return p.stop === 'unsure' && p.sources.some((s) => MARKED[s] !== null) ? 'answered' : null;
+  })();
+  if (p.reviewAt !== 'end') return { review: own, carried: null };
+  if (!movesOn(p.forward)) return { review: own ?? p.carried, carried: null };
+  // The first application to an employer stops on every page, whatever the scope: a "Next" may be the submit (p14).
+  if (p.firstForEmployer) return { review: own === 'always' ? 'first' : own, carried: null };
+  return { review: null, carried: p.carried ?? (own === 'always' ? null : own) };
+}
+
+type Answers = ResolveCtx['answers'];
+/** Field kinds a user-submitted record may add (never file). */
+const PLAIN = new Set<Field['kind']>(['text', 'email', 'tel', 'url', 'number', 'date', 'textarea', 'select', 'radio', 'checkbox']);
+/** A plan that puts a value into the page (the rest keep, skip or ask). */
+const ACTS = new Set<FillPlan['action']>(['fill', 'select', 'check', 'upload']);
+/** What a record or review shows for a secret field's value. */
+const HIDDEN = '(hidden)';
+/** Close reasons that end a run unsent (design "Run ends without a send"). */
+const UNSENT = new Set<ApplyReason>(['closed-by-you', 'timed-out', 'job-moved', 'removed', 'not-sent']);
+
+export class ApplyRunner {
+  private readonly t: Timing;
+  private readonly now: () => number;
+  /** The agent's current step (a run, or the loop after a hand-back); Take control, Stop and close abort it. */
+  private ac = new AbortController();
+  /** That step's promise, settled once it has ended (an abort ends it at its next await). */
+  private stepRun: Promise<void> = Promise.resolve();
+  private url = '';
+  private ctx?: BrowserContext;
+  private runPage?: Page;
+  private readonly pages: Page[] = [];
+  private onPage?: (p: Page) => void;
+  private state: 'running' | 'waiting' | 'review' | 'stopped' | 'confirm' | 'submitted' = 'running';
+  private closing = false;
+  private questions: Question[] = [];
+  private review: ReviewInfo | null = null;
+  private stepOf: { n: number; m: number } | null = null;
+  private pageNo = 1;
+  private formHost: string | null = null;
+  /** Stamps this run issued and the values the agent wrote, by field id (I14). */
+  private nextId = 1;
+  private written: Record<string, string> = {};
+  /** Once a release reached a page, every page is the application form when it has a field (design §4.2). */
+  private reachedByRelease = false;
+  /** The document (per-document token) this run identified the application form on: a re-read of it is still the form. */
+  private formDoc: string | null = null;
+  private answers: Answers = {};
+  /** `end` scope: the first reason a released page would have stopped for, until the page that looks final. */
+  // ponytail: one reason carried (the first), as ReviewInfo names one. Upgrade path: a list, if the card names each page's.
+  private carried: ReviewInfo['reason'] | null = null;
+  /** Field ids (this run's stamps) that look secret: an answer to one is never remembered. */
+  private readonly secretIds = new Set<string>();
+  private notReady: Record<string, number> = {};
+  /** Releases per (URL path, form labels) since the last user control. */
+  releases: Record<string, number> = {};
+  /** A non-GET passed in this run whose body carried a filled value (Task 14's hand-back reads it). */
+  runCarrying = false;
+  /** A carrying non-GET passed under the user's control after the form was seen: every end of the run is `confirm` (S1). */
+  private maybeSent = false;
+  /** The stop policy and review scope, fixed when the run starts (a Settings change applies to the next run). */
+  private policy: { stop: ApplyStop; reviewAt: ApplyReviewAt } = { stop: 'always', reviewAt: 'page' };
+  private sent: SentField[] = [];
+  /** What the current page sends as the agent prepared it: in `sent` once released, or once the user's hand-back submitted it. */
+  private pageFields: { sent: SentField; name: string | null }[] = [];
+  /** The AI's plan per field id: a step tried again does not ask the AI again (ids are this run's stamps). */
+  private aiPlans: Record<string, FillPlan> = {};
+  private resume?: () => void;
+  private ctl: 'agent' | 'user' = 'agent';
+  /** From host.commitSubmitting() until the release's outcome is handled: Stop or Take control here is `confirm`. */
+  private releasing = false;
+  /** The hand-back being decided (a token: Take control drops it, so a later hand-back is not refused). */
+  private handing: object | null = null;
+  /** The confirm write, once begun: a step ending after it waits for it. */
+  private confirming: Promise<void> | null = null;
+  /** The control period not yet decided at a hand-back: the gate's pass count and the latest read when it began. */
+  private period: { mark: number; before: PageRead | null; formSeen: boolean } | null = null;
+  private latest: PageRead | null = null;
+  private tookControl = 0;
+  private cdp?: { page: Page; s: Promise<CDPSession> };
+  /** Cookies when a wall turn began; with those at the next hand-back, one entry of `walls` (Task 15 keeps logins). */
+  private wallStart: Cookie[] | null = null;
+  readonly walls: { start: Cookie[]; end: Cookie[] }[] = [];
+  /** Cookies just before this run's first fill (null: no fill yet). */
+  private atFirstFill: Cookie[] | null = null;
+  /** When the run's pages first closed: the origins it loaded and the cookies then (a later run may share the gate). */
+  private ended?: { origins: string[]; cookies: Promise<Cookie[]> };
+  /** Set by the service: every forwarded input (keep-open). */
+  onInput?: () => void;
+
+  constructor(private readonly o: RunnerOpts) {
+    this.t = { ...TIMING, ...o.timing };
+    this.now = o.now ?? Date.now;
+  }
+
+  get page(): Page | undefined {
+    return this.runPage;
+  }
+
+  get control(): 'agent' | 'user' {
+    return this.ctl;
+  }
+
+  snapshot(): { questions: Question[]; review: ReviewInfo | null; stepOf: { n: number; m: number } | null; page: number; host: string | null; filled: boolean } {
+    return { questions: this.questions, review: this.review, stepOf: this.stepOf, page: this.pageNo, host: this.formHost, filled: this.o.gate.firstFill };
+  }
+
+  /** Resolves when the run reaches submitted, confirm, closed, stopped or a waiting turn the user has to take. */
+  run(url: string): Promise<void> {
+    this.url = url;
+    return this.go(async () => {
+      if (await this.open()) await this.loop();
+    });
+  }
+
+  /** Runs `f` as the agent's step; an error after its abort resolves quietly once Stop, Take control or close wrote the state. */
+  private go(f: () => Promise<void>): Promise<void> {
+    const signal = this.ac.signal;
+    const p = f()
+      .catch((e: unknown) => {
+        if (!signal.aborted) throw e;
+      })
+      .then(() => this.confirming ?? undefined);
+    this.stepRun = p.catch(() => undefined);
+    return p;
+  }
+
+  answer(a: z.infer<typeof AnswerInput>, remember: (label: string, value: string, essay: boolean) => void): void {
+    const q = this.questions.find((x) => x.fieldId === a.fieldId);
+    if (this.state !== 'waiting' || !q) throw new ConflictException('That field is not asked.');
+    if (a.skip) this.answers[q.fieldId] = { skip: true };
+    else if (a.value === undefined) throw new BadRequestException('value: Write an answer or skip the question.');
+    else {
+      this.answers[q.fieldId] = { value: a.value, source: q.kind !== 'essay' ? 'asked' : a.value === q.draft ? 'essay' : 'essay-edited' };
+      if (a.remember && !this.secretIds.has(q.fieldId)) remember(q.label, a.value, q.kind === 'essay'); // a secret is never saved
+    }
+    this.questions = this.questions.filter((x) => x !== q);
+    this.o.host.changed();
+    if (this.questions.length === 0) this.resume?.();
+  }
+
+  async draftAgain(fieldId: string): Promise<void> {
+    const q = this.questions.find((x) => x.fieldId === fieldId && x.kind === 'essay');
+    if (this.state !== 'waiting' || !q) throw new ConflictException('That field is not an essay question.');
+    q.draft = await this.draft(q.label);
+    this.o.host.changed();
+  }
+
+  approve(): void {
+    if (this.state !== 'review' || this.ctl !== 'agent') throw new ConflictException('The run is not waiting for your OK.');
+    this.state = 'running';
+    this.resume?.();
+  }
+
+  /**
+   * During a release (from the submitting write to its outcome) or a hand-back's check of the user's sends: `confirm`,
+   * the click may have sent. Otherwise `stopped` by-you with the page open; control stays (the service runs keep-open).
+   */
+  async stop(): Promise<void> {
+    if (this.state === 'confirm') return this.confirming ?? undefined; // a confirm write still pending: wait for it
+    if (this.closing || this.state === 'submitted') return;
+    if (this.releasing || this.maybeSent || (this.handing && this.periodSends())) return this.toConfirm();
+    this.ac.abort(new Error('stopped'));
+    this.handing = null; // a hand-back still waiting for the aborted step does not go on (I2)
+    this.set('stopped', { reason: 'by-you' });
+  }
+
+  /** Aborts the agent's step (AI call, waits, the in-flight action); the user drives until handBack(). */
+  takeControl(): void {
+    if (this.closing || this.state === 'confirm' || this.state === 'submitted' || !this.page) throw new ConflictException('The run has no page to control.');
+    if (this.releasing) return void this.toConfirm(); // the forward click may have sent: never back to a form
+    this.ac.abort(new Error('took control'));
+    this.handing = null;
+    // A period whose hand-back was not decided (a hand-back interrupted) keeps its start: its sends still count.
+    this.period ??= { mark: this.o.gate.passes().length, before: this.latest, formSeen: this.formDoc !== null };
+    this.ctl = 'user';
+    this.questions = [];
+    this.review = null;
+    if (this.state === 'waiting' || this.state === 'review') this.set('running'); // nothing is asked or waits for an OK now
+    this.o.gate.armUser();
+    this.o.host.record({ tookControl: ++this.tookControl });
+    this.o.host.step({ kind: 'youstep', text: 'You took control' });
+    this.o.host.changed();
+  }
+
+  /** One forwarded input (I3): only under user control, re-checked before each CDP send. */
+  async input(e: ViewInput): Promise<void> {
+    const page = this.page;
+    if (this.closing || this.ctl !== 'user' || !page) throw new ConflictException('Take control first.');
+    this.o.gate.noteUserAction(e.type);
+    if (e.type === 'text') this.o.gate.addFilled(e.text);
+    this.onInput?.();
+    if (this.cdp?.page !== page) {
+      this.dropCdp();
+      this.cdp = { page, s: (this.ctx as BrowserContext).newCDPSession(page) };
+    }
+    await dispatchInput(await this.cdp.s, page, e, () => this.ctl === 'user');
+  }
+
+  /**
+   * Ends user control (or resumes a stopped run with its page open: Try again): closes the user window, waits for its
+   * pending sends, then submitted, confirm, or the step loop again (the user's values kept, release counts reset).
+   */
+  async handBack(): Promise<void> {
+    const resumable = this.state === 'stopped' && !!this.page;
+    if (this.closing || this.handing || (this.ctl !== 'user' && !resumable)) throw new ConflictException('Nothing to hand back.');
+    const { gate, host } = this.o;
+    const me = {};
+    this.handing = me;
+    this.ctl = 'agent'; // an input still being forwarded drops its remaining CDP sends
+    gate.closeUser();
+    await this.stepRun; // the step Take control aborted has ended before the agent acts again
+    if (this.handing !== me) return; // taken back (Take control) or closed meanwhile
+    this.ac = new AbortController();
+    const done = () => this.handing === me && (this.handing = null);
+    return this.go(async () => {
+      try {
+        const signal = this.ac.signal;
+        await this.abortable(gate.waitPending(this.t.pendingCapMs));
+        if (this.wallStart && this.ctx) {
+          this.walls.push({ start: this.wallStart, end: await this.ctx.cookies() });
+          this.wallStart = null;
+        }
+        // Try again on an unreachable post loads it again, on a new tab: Chrome interrupts every navigation away from its
+        // own error page (measured: goto of the post and of about:blank, 6/6), unless its error-page auto-reload got there first.
+        if (unloaded(this.page as Page)) {
+          const old = this.page as Page;
+          this.adopt(await (this.ctx as BrowserContext).newPage());
+          await old.close().catch(() => undefined);
+          if (!(await this.load(this.page as Page))) return;
+        }
+        const read = await this.read();
+        signal.throwIfAborted();
+        const p = this.period;
+        const userPasses = p ? gate.passes().slice(p.mark).filter((x) => x.window === 'user') : [];
+        const out = decideHandBack({ userPasses, runCarrying: this.runCarrying, formSeenBefore: !!p?.formSeen, before: p?.before ?? read, read });
+        this.period = null;
+        this.runCarrying ||= gate.hasCarryingPass();
+        if (out === 'submitted') {
+          const page = this.page as Page;
+          this.sent.push(...(await this.wentFields(p, read)));
+          this.pageFields = [];
+          this.recordSent();
+          host.step({ kind: 'ok', text: 'Submitted', sub: confirmationOf(read) || undefined });
+          host.submitted(await page.screenshot({ type: 'jpeg' }), confirmationOf(read));
+          this.state = 'submitted';
+          return;
+        }
+        if (out === 'confirm') return this.toConfirm();
+        this.releases = {};
+        this.set('running');
+        done();
+        await this.loop();
+      } finally {
+        done();
+      }
+    });
+  }
+
+  /** The send may have happened: the pages close, then the user is asked whether it went through. */
+  private toConfirm(): Promise<void> {
+    this.ac.abort(new Error('confirm'));
+    this.state = 'confirm'; // Stop, Take control and hand-back refuse from here; the write waits for the pages to close
+    this.handing = null;
+    return (this.confirming ??= this.closePages().then(() => {
+      this.recordSent(); // what went before the pages closed (a Stop mid-send included)
+      this.set('confirm');
+    }));
+  }
+
+  /** A non-GET passed in the open control period. */
+  private periodSends(): boolean {
+    return !!this.period && this.o.gate.passes().slice(this.period.mark).some((p) => p.window === 'user' && p.method !== 'GET');
+  }
+
+  /**
+   * Closes the pages; a run ending unsent (UNSENT, or No at confirm) then clears what the sites kept (clearUnsent), before
+   * host.closed frees the slot. Cookies changed during an open wall turn (up to before the pages close: a pagehide write
+   * is not the login), or since the pages closed (confirm: a later run may be live), count as a wall's: kept.
+   */
+  async close(reason: ApplyReason): Promise<void> {
+    if (this.closing) return;
+    // The forward click was committed, or the user sent the form, and may have sent: confirm, never unsent; only a later No clears.
+    if (this.releasing || (this.maybeSent && this.state !== 'confirm' && this.state !== 'submitted')) return this.toConfirm();
+    this.closing = true;
+    this.handing = null;
+    this.o.gate.forget();
+    this.ac.abort(new Error('closed'));
+    const unsent = this.state === 'confirm' ? reason === 'not-sent' : this.state !== 'submitted' && UNSENT.has(reason);
+    try {
+      // A run at confirm had its browser closed (its session files deleted): the clear runs on the context now open.
+      const ctx = unsent && this.ctx ? (this.state === 'confirm' ? await this.o.context() : this.ctx) : undefined;
+      const open = this.wallStart && ctx ? { start: this.wallStart, end: await ctx.cookies() } : null;
+      await this.closePages(); // first: a page's pagehide may still write storage or a cookie
+      // A No at confirm reaches here only once no run holds the slot (ApplyService.confirm defers it): a later run's own
+      // storage on the same site is never cleared under it. The origins are on the run row until cleared (a restart clears them on boot).
+      if (unsent && ctx && this.ended?.origins.length) {
+        const later = { start: await this.ended.cookies, end: await ctx.cookies() };
+        await clearUnsent(ctx, { origins: this.ended.origins, atFirstFill: this.atFirstFill, walls: [...this.walls, later, ...(open ? [open] : [])] });
+        this.o.host.record({ cleanup: [] }); // done: a restart has nothing left to clear
+      }
+    } finally {
+      this.o.host.closed(reason);
+    }
+  }
+
+  // --- the step loop ---
+
+  /** Opens the post on a new run page; false when it did not load (stopped unreachable, the page stays open). */
+  private async open(): Promise<boolean> {
+    const { stop, reviewAt } = this.o.host.profile();
+    this.policy = { stop, reviewAt };
+    this.o.gate.reset();
+    this.o.gate.onUserSend = () => {
+      if (this.maybeSent || !this.period?.formSeen) return;
+      this.maybeSent = true;
+      this.o.host.record({ maybeSent: true }); // committed now: a restart reads it (I8)
+    };
+    this.ctx = await this.o.context();
+    const page = await this.ctx.newPage();
+    this.adopt(page);
+    // A popup the run page opens (target=_blank Apply) becomes the run page (P3).
+    this.onPage = (p) => void p.opener().then((op) => op && op === this.runPage && this.adopt(p), () => undefined);
+    this.ctx.on('page', this.onPage);
+    this.set('running');
+    return this.load(page);
+  }
+
+  /** The post in a navigation window, then a settle; false when it did not load (stopped unreachable, the page stays open). */
+  private async load(page: Page): Promise<boolean> {
+    const close = this.o.gate.openNav();
+    try {
+      await this.abortable(page.goto(this.url, { timeout: GOTO_MS }));
+    } catch (e) {
+      if (this.ac.signal.aborted) throw e;
+      // a network error: below
+    } finally {
+      close();
+    }
+    if (unloaded(page)) {
+      this.o.host.step({ kind: 'bad', text: "Couldn't open the post" });
+      this.set('stopped', { reason: 'unreachable' });
+      return false;
+    }
+    this.o.host.step({ kind: 'ok', text: `Opened ${new URL(page.url()).host}` });
+    await this.settle();
+    return true;
+  }
+
+  private adopt(p: Page): void {
+    this.runPage = p;
+    if (!this.pages.includes(p)) this.pages.push(p);
+    this.o.host.changed();
+  }
+
+  private async loop(): Promise<void> {
+    const { gate, host } = this.o;
+    let applyMisses = 0;
+    let applyClicks = 0;
+    let resettled = false;
+    let rounds = 0;
+    /** Another round on this page (back to the read), or false past ROUND_CAP. */
+    const again = () => ++rounds <= ROUND_CAP;
+    const unplanned = (read: PageRead, plans: FillPlan[]) => read.fields.some((f) => !plans.some((p) => p.fieldId === f.id));
+    const stuck = () => {
+      host.step({ kind: 'you', text: 'The form keeps changing' });
+      this.set('waiting', { turn: 'stuck' });
+    };
+    for (;;) {
+      this.ac.signal.throwIfAborted();
+      const r = await this.read();
+      const page = this.page as Page;
+      this.formHost = new URL(r.url).host;
+      this.stepOf = r.stepOf;
+      if (r.wall) {
+        this.wallStart ??= await (this.ctx as BrowserContext).cookies();
+        host.step({ kind: 'you', text: WALL_TURN[r.wall].text });
+        return this.set('waiting', { turn: WALL_TURN[r.wall].turn });
+      }
+      if (!r.formSeen && !gate.firstFill) {
+        const apply = r.apply[0];
+        if (apply && applyMisses < 2 && applyClicks < APPLY_CAP) {
+          applyClicks++;
+          if (!(await this.clickApply(r, apply))) applyMisses++;
+          await this.settle();
+          continue;
+        }
+        if (r.embedded) {
+          host.step({ kind: 'you', text: 'The form is inside a frame the agent cannot read' });
+          return this.set('waiting', { turn: 'stuck' });
+        }
+        if (!apply && !resettled) {
+          resettled = true; // settle again once (a late redirect), then decide
+          await this.settle();
+          continue;
+        }
+        host.step({ kind: 'bad', text: 'Looked for an Apply button' });
+        return this.set('stopped', { reason: 'no-apply' });
+      }
+
+      const plans = await this.resolve(r.fields);
+      if (!plans) return; // aborted while asking
+      // I14: the AI call and a question wait take time; what the user typed meanwhile is theirs, kept and never filled.
+      // A field that appeared meanwhile has no plan yet: the read after the fill sends it back for one.
+      const fresh = await this.read();
+      // Every planned field must still be there: one hidden meanwhile, a new document or URL (the user clicked a link)
+      // or a new run page goes back to the read.
+      if (this.page !== page || fresh.doc !== r.doc || fresh.url !== r.url || plans.some((p) => !fresh.fields.some((f) => f.id === p.fieldId))) {
+        host.step({ kind: 'now', text: 'The page changed while the agent waited' });
+        if (again()) continue;
+        return stuck();
+      }
+      for (const f of fresh.fields) {
+        const i = plans.findIndex((p) => p.fieldId === f.id);
+        if (f.userValue && i >= 0) plans[i] = { fieldId: f.id, action: 'keep', value: f.value, source: 'typed' };
+      }
+      const filled = await this.fill(page, fresh.fields, plans);
+      if (filled === 'stop') return this.set('waiting', { turn: 'not-ready' });
+      if (filled === 'retry') {
+        await sleep(this.t.actionMs, undefined, { signal: this.ac.signal });
+        continue;
+      }
+      let after = await this.read();
+      if (unplanned(after, plans)) {
+        if (again()) continue; // a fill revealed fields (a conditional question): resolve or ask them before any release
+        return stuck();
+      }
+      if (!after.forward) {
+        host.step({ kind: 'you', text: "The agent can't find the button that goes on" });
+        return this.set('waiting', { turn: 'stuck' });
+      }
+      this.pageFields = this.sentPairs(fresh.fields, plans);
+      const fields = this.pageFields.map((x) => x.sent);
+      const { stop, reviewAt } = this.policy;
+      const { review: reason, carried } = needsReview({
+        stop,
+        reviewAt,
+        forward: after.forward.names,
+        carried: this.carried,
+        sources: fields.map((f) => f.source),
+        skipped: fresh.fields.some((f) => 'skip' in (this.answers[f.id] ?? {})),
+        firstForEmployer: host.firstForEmployer(new URL(after.url).host),
+      });
+      if (reason) {
+        // Names that disagree: the one that reads final is what the user is shown.
+        const shown = after.forward.names.find((n) => !notFinal(n)) ?? after.forward.text;
+        this.review = {
+          page: this.pageNo,
+          final: looksFinal(shown),
+          reason,
+          answered: fields.filter((f) => MARKED[f.source] === 'you answered').length,
+          guessed: fields.filter((f) => MARKED[f.source] === 'check').length,
+          fields,
+          sentBefore: reviewAt === 'end' ? this.sent : [],
+        };
+        host.step({ kind: 'you', text: `Waiting for your OK before ${shown}` });
+        await this.until('review');
+        this.review = null;
+        this.set('running');
+        // What was OK'd is this page as it was: a forward control or fields that changed meanwhile go back to the read.
+        const now = await this.read();
+        if (!now.forward || now.forward.id !== after.forward.id || unplanned(now, plans)) {
+          host.step({ kind: 'now', text: 'The page changed while it waited for your OK' });
+          if (again()) continue;
+          return stuck();
+        }
+        after = now;
+      }
+      this.carried = carried; // only once this page releases: a review that went back to the read keeps the carried reason
+      const out = await this.release(after, fields);
+      if (out !== 'go on') return;
+      rounds = 0;
+    }
+  }
+
+  /** readPage on the run page; a read that throws mid-navigation is tried again once after a settle. */
+  private async read(): Promise<PageRead> {
+    const once = (formKnown = this.reachedByRelease) => {
+      const known = () => ({ formKnown, written: this.written, nextId: this.nextId });
+      return readPage(this.page as Page, known()).catch(async () => (await this.settle(), readPage(this.page as Page, known())));
+    };
+    let r = await once();
+    this.nextId = r.nextId;
+    // The same document the form was identified on stays the form (design §4 step 2), whatever a cold read says now.
+    if (!r.formSeen && r.doc === this.formDoc) {
+      r = await once(true);
+      this.nextId = r.nextId;
+    }
+    if (r.formSeen) this.formDoc = r.doc;
+    this.latest = r;
+    return r;
+  }
+
+  /** Load, then until settleMs pass with no main-frame navigation, all within SETTLE_CAP_MS; Stop ends it. */
+  private async settle(): Promise<void> {
+    const page = this.page as Page;
+    const deadline = Date.now() + SETTLE_CAP_MS;
+    const left = () => Math.max(1, deadline - Date.now()); // never 0: Playwright reads 0 as no timeout
+    const load = (p: Page) => this.abortable(p.waitForLoadState('load', { timeout: left() })).catch((e) => {
+      if (this.ac.signal.aborted) throw e;
+    });
+    await load(page);
+    let last = Date.now();
+    const onNav = (f: Frame) => f === page.mainFrame() && (last = Date.now());
+    page.on('framenavigated', onNav);
+    try {
+      while (Date.now() - last < this.t.settleMs && Date.now() < deadline && this.page === page) await sleep(100, undefined, { signal: this.ac.signal });
+    } finally {
+      page.off('framenavigated', onNav);
+    }
+    if (this.page && Date.now() < deadline) await load(this.page);
+  }
+
+  /** `p`, or the run's abort reason as soon as Stop or close aborts the run (`p` keeps running). */
+  private abortable<T>(p: Promise<T>): Promise<T> {
+    const signal = this.ac.signal;
+    // ponytail: each call leaves one once-listener on the run's signal until it aborts (a few dozen per run).
+    // Upgrade path: remove the listener when `p` settles.
+    return Promise.race([p, new Promise<never>((_, reject) => (signal.aborted ? reject(signal.reason) : signal.addEventListener('abort', () => reject(signal.reason), { once: true })))]);
+  }
+
+  /** Clicks Apply in a navigation window; true when a new document, URL, popup or form appeared within APPLY_WAIT_MS. */
+  private async clickApply(r: PageRead, apply: { id: string; text: string }): Promise<boolean> {
+    const page = this.page as Page;
+    const close = this.o.gate.openNav();
+    try {
+      await page.click(control(apply.id), { timeout: this.t.actionMs, signal: this.ac.signal });
+      this.o.host.step({ kind: 'ok', text: `Clicked ${apply.text}` });
+      const deadline = this.now() + APPLY_WAIT_MS;
+      while (this.now() < deadline) {
+        if (this.page !== page || page.url() !== r.url) return true;
+        const n = await readPage(page, { formKnown: false, written: this.written, nextId: this.nextId }).catch(() => null);
+        if (n) this.nextId = n.nextId;
+        if (n && (n.doc !== r.doc || n.formSeen)) return true;
+        await sleep(250, undefined, { signal: this.ac.signal });
+      }
+      return false;
+    } catch (e) {
+      if (this.ac.signal.aborted) throw e;
+      return false; // the click did not land in 1 s: a miss
+    } finally {
+      close();
+    }
+  }
+
+  /** Rules, then the AI for what is left; every question asked and answered. Null when aborted. */
+  private async resolve(fields: Field[]): Promise<FillPlan[] | null> {
+    const { host } = this.o;
+    const prof = host.profile();
+    const ctx = (): ResolveCtx => ({ details: prof.details, resumePath: prof.resumePath, saved: host.saved(), answers: this.answers });
+    for (const f of fields) if (isSecret(f)) this.secretIds.add(f.id);
+    const { plans, leftover } = resolveRules(fields, ctx());
+    const unmapped = leftover.filter((f) => !this.aiPlans[f.id]);
+    if (unmapped.length) for (const p of applyAi(unmapped, await this.map(unmapped, ctx()))) this.aiPlans[p.fieldId] = p;
+    plans.push(...leftover.map((f) => this.aiPlans[f.id]));
+    const byId = new Map(fields.map((f, i) => [f.id, i]));
+    plans.sort((a, b) => (byId.get(a.fieldId) ?? 0) - (byId.get(b.fieldId) ?? 0));
+    for (;;) {
+      const asks = plans.filter((p) => p.action === 'ask').map((p) => p.ask as Question);
+      if (!asks.length) return plans;
+      for (const q of asks) if (q.kind === 'essay' && q.draft === null) q.draft = await this.draft(q.label);
+      this.questions = asks;
+      host.step({ kind: 'ask', text: `Asked ${asks.length === 1 ? '1 question' : `${asks.length} questions`}`, sub: asks.map((q) => q.label).join(', ') });
+      await this.until('waiting', { turn: 'question' });
+      this.set('running');
+      // Each answered field is resolved again; an answer that is no option of it is asked again.
+      for (const [i, p] of plans.entries()) if (p.action === 'ask') plans[i] = resolveRules([fields[byId.get(p.fieldId) ?? 0]], ctx()).plans[0] ?? p;
+    }
+  }
+
+  /** applyMap over the leftover fields (120 s, aborted by the run); an error or timeout is null: every field unknown. */
+  private async map(leftover: Field[], ctx: ResolveCtx) {
+    const { host, models } = this.o;
+    const job = host.job();
+    const prompt = prompts.applyMap({ ...mapPromptInput(leftover, ctx.details, ctx.saved), job: { company: job.company, title: job.title }, resume: host.profile().resumeText });
+    const out = await runTask(models, 'applyMap', prompt, ApplyMapOutput, this.ac.signal).catch(() => null);
+    this.ac.signal.throwIfAborted();
+    return out?.output ?? null;
+  }
+
+  private async draft(question: string): Promise<string | null> {
+    const { host, models } = this.o;
+    const job = host.job();
+    const prompt = prompts.applyEssay({ question, job: { company: job.company, title: job.title, description: job.description }, resume: host.profile().resumeText });
+    const out = await runTask(models, 'applyEssay', prompt, ApplyEssayOutput, this.ac.signal).catch(() => null);
+    this.ac.signal.throwIfAborted();
+    return out?.output.text ?? null;
+  }
+
+  /**
+   * Fills each plan in DOM order: an instant visible/enabled check, then one action bounded by actionMs. A field not
+   * ready is tried again next step ('retry'); not ready twice is the user's turn ('stop').
+   */
+  private async fill(page: Page, fields: Field[], plans: FillPlan[]): Promise<'ok' | 'retry' | 'stop'> {
+    const { gate, host } = this.o;
+    let missed = false;
+    let n = 0;
+    for (const p of plans) {
+      // A value the user typed is a filled value too: a send carrying it counts for I12.
+      if (p.action === 'keep' && p.value) gate.addFilled(p.value);
+      const f = fields.find((x) => x.id === p.fieldId);
+      if (!ACTS.has(p.action) || p.value === undefined || !f) continue;
+      const jar = gate.firstFill ? null : await (this.ctx as BrowserContext).cookies();
+      this.ac.signal.throwIfAborted(); // after the await: Take control meanwhile means no fill
+      if (jar) {
+        gate.markFirstFill();
+        this.atFirstFill = jar;
+        host.record({ filled: true }); // "not submitted" from here, whenever the run ends
+      }
+      if (p.action !== 'upload') gate.addFilled(p.value);
+      if (await this.act(page, f, p)) {
+        this.written[f.id] = p.action === 'upload' ? basename(p.value) : p.value;
+        n++;
+        continue;
+      }
+      this.notReady[f.id] = (this.notReady[f.id] ?? 0) + 1;
+      host.step({ kind: 'bad', text: `${f.label} was not ready` });
+      if (this.notReady[f.id] >= 2) return 'stop';
+      missed = true;
+    }
+    if (n) host.step({ kind: 'ok', text: `Filled ${n === 1 ? '1 field' : `${n} fields`}` });
+    return missed ? 'retry' : 'ok';
+  }
+
+  private async act(page: Page, f: Field, p: FillPlan): Promise<boolean> {
+    const value = p.value as string;
+    let loc = page.locator(field(f.id));
+    if (p.action === 'check') {
+      // The group's input whose option text is the value (radios and checkboxes share one stamp).
+      const i = await loc.evaluateAll((els, v) => els.findIndex((e) => {
+        const el = e as HTMLInputElement;
+        const next = el.nextSibling;
+        const t = (el.labels?.[0]?.innerText ?? '') || (next?.nodeType === Node.TEXT_NODE ? (next.textContent ?? '') : '') || el.value;
+        return t.replace(/\s+/g, ' ').trim() === v;
+      }), value);
+      if (i < 0) return false;
+      loc = loc.nth(i);
+    } else loc = loc.first();
+    try {
+      const shown = p.action === 'upload' || p.action === 'check' || (await loc.isVisible());
+      if (!shown || !(await loc.isEnabled())) return false;
+      // The run's signal cancels the in-flight action (I2): Take control or Stop never lets it land later.
+      const o = { timeout: this.t.actionMs, signal: this.ac.signal };
+      if (p.action === 'fill') await loc.fill(value, o);
+      else if (p.action === 'select') await loc.selectOption({ label: value }, o);
+      else if (p.action === 'check') await loc.check(o);
+      else await loc.setInputFiles(value, o);
+      return true;
+    } catch {
+      this.ac.signal.throwIfAborted();
+      return false;
+    }
+  }
+
+  /** What this page sends: every field the agent set or kept, with its source (and its form name). */
+  private sentPairs(fields: Field[], plans: FillPlan[]): { sent: SentField; name: string | null }[] {
+    return plans.flatMap((p) => {
+      const f = fields.find((x) => x.id === p.fieldId);
+      if (!(ACTS.has(p.action) || p.action === 'keep') || p.value === undefined || !p.source || !f) return [];
+      const value = isSecret(f) ? HIDDEN : p.action === 'upload' ? basename(p.value) : p.value; // a secret is filled, never shown or recorded
+      return [{ sent: { page: this.pageNo, label: f.label, value, source: p.source }, name: f.name }];
+    });
+  }
+
+  /**
+   * The page's fields as the user's submit took them: the one send the hand-back counted (the period's last carrying
+   * non-GET) and no other body. A body value replaces a planned field's (by name; `typed` when it differs); a body field
+   * not in the plan is added as `typed` only when it is a plain visible field of the read at control, not secret-looking,
+   * and changed from what that read saw. Anything else is left out; a field the body lacks stays as prepared.
+   */
+  private async wentFields(p: { mark: number; before: PageRead | null } | null, read: PageRead): Promise<SentField[]> {
+    const went = new Map<string, string>();
+    // A kept body is a carrying non-GET's (gate.ts), and a period's passes are the user window's.
+    const submit = p ? this.o.gate.passes().slice(p.mark).filter((x) => x.body).at(-1) : undefined;
+    const ct = submit?.body?.contentType ?? '';
+    const type = ct.toLowerCase(); // the type only: a multipart boundary is case-sensitive
+    // Positively: a urlencoded or multipart form body; any other body (JSON, text) leaves the fields as prepared.
+    // ponytail: postData decodes a binary multipart part as text; only string entries are read. Upgrade path: JSON bodies.
+    if (submit?.body && (type.startsWith('application/x-www-form-urlencoded') || type.startsWith('multipart/form-data'))) {
+      const fd = await new Response(submit.body.text, { headers: { 'content-type': ct } }).formData().catch(() => null);
+      for (const [k, v] of fd?.entries() ?? []) if (typeof v === 'string') went.set(k, v);
+    }
+    const out = this.pageFields.map(({ sent, name }) => {
+      const v = name === null ? undefined : went.get(name);
+      return v === undefined || sent.value === HIDDEN ? sent : { ...sent, value: v, source: v === sent.value ? sent.source : ('typed' as const) };
+    });
+    const planned = new Set(this.pageFields.map((x) => x.name));
+    for (const [k, v] of went) {
+      if (planned.has(k)) continue;
+      // A read field is shown and enabled (extract); `kind` excludes password, hidden and file inputs.
+      const f = (p?.before ?? read).fields.find((x) => x.name === k);
+      if (f && PLAIN.has(f.kind) && !isSecret(f) && v !== f.formValue) out.push({ page: this.pageNo, label: f.label, value: v, source: 'typed' });
+    }
+    return out;
+  }
+
+  /** The release (design §4.6-4.7): I18 re-check, release cap, I16 commit, the forward click in a release window, then the outcome. */
+  private async release(before: PageRead, fields: SentField[]): Promise<'go on' | 'end'> {
+    const { host } = this.o;
+    if (!host.job().ingested) {
+      await this.close('job-moved');
+      return 'end';
+    }
+    const key = `${new URL(before.url).pathname}\n${before.fields.map((f) => f.label).sort().join('\n')}`;
+    if ((this.releases[key] ?? 0) >= RELEASE_CAP) {
+      host.step({ kind: 'you', text: "The form didn't move on" });
+      this.set('waiting', { turn: 'no-move' });
+      return 'end';
+    }
+    this.releases[key] = (this.releases[key] ?? 0) + 1;
+    this.releasing = true;
+    try {
+      host.commitSubmitting();
+      return await this.released(before, fields);
+    } finally {
+      this.releasing = false;
+    }
+  }
+
+  private async released(before: PageRead, fields: SentField[]): Promise<'go on' | 'end'> {
+    const { gate, host } = this.o;
+    await this.o.beforeRelease?.();
+    this.ac.signal.throwIfAborted(); // Stop meanwhile is already `confirm`: no click after it
+    const page = this.page as Page;
+    const forward = before.forward as NonNullable<PageRead['forward']>;
+    const at = this.now();
+    const w = gate.openRelease();
+    let out: Awaited<ReturnType<typeof awaitOutcome>>;
+    try {
+      await page.click(control(forward.id), { timeout: this.t.actionMs }).catch(() => undefined); // a partial click may still send: the outcome decides
+      host.step({ kind: 'now', text: `Clicked ${forward.text}` });
+      out = await awaitOutcome(page, gate, { read: before, formSeen: true, at }, {
+        signal: this.ac.signal,
+        formKnown: true,
+        written: this.written,
+        nextId: this.nextId,
+        pollMs: this.t.pollMs,
+        quietSettleMs: this.t.quietSettleMs,
+        now: this.now,
+      });
+    } finally {
+      w.close();
+    }
+    this.nextId = out.nextId;
+    this.runCarrying = gate.hasCarryingPass();
+    const passes = gate.passes().filter((p) => p.window === 'release' && p.at >= at);
+    for (const p of passes) host.step({ kind: 'sent', text: `Sent ${p.method} ${p.host}${p.path} (${p.status ?? 'no answer'})` });
+    this.sent.push(...fields);
+    this.pageFields = [];
+    this.recordSent();
+    switch (out.kind) {
+      case 'submitted':
+        host.step({ kind: 'ok', text: 'Submitted', sub: out.confirmation || undefined });
+        host.submitted(await page.screenshot({ type: 'jpeg' }), out.confirmation);
+        this.state = 'submitted';
+        return 'end';
+      case 'review-step':
+      case 'moved-on':
+        this.reachedByRelease = true;
+        this.pageNo++;
+        this.set('running');
+        host.step({ kind: 'ok', text: out.kind === 'moved-on' ? 'Next page' : 'Review page: released under the policy' });
+        return 'go on';
+      case 'confirm':
+        await this.closePages();
+        this.set('confirm');
+        return 'end';
+      case 'no-move':
+      case 'stuck':
+        host.step({ kind: 'you', text: out.kind === 'no-move' ? "The form didn't move on" : "The agent can't go on from here" });
+        this.set('waiting', { turn: out.kind });
+        return 'end';
+    }
+  }
+
+  /** The fields sent so far and every request passed in a send window (release or user). */
+  private recordSent(): void {
+    const { gate, host } = this.o;
+    gate.dropBodies(); // read by wentFields already: nothing keeps a sent body past the record
+    host.record({
+      host: this.formHost,
+      pages: this.pageNo,
+      fields: this.sent,
+      answered: this.sent.filter((f) => MARKED[f.source] === 'you answered').length,
+      sent: gate.passes().filter((p) => p.window === 'release' || p.window === 'user').map((p) => ({ method: p.method, path: `${p.host}${p.path}`, status: p.status })),
+      filled: gate.firstFill,
+    });
+  }
+
+  // --- state ---
+
+  private set(s: 'running' | 'waiting' | 'review' | 'stopped' | 'confirm', o?: { reason?: ApplyReason; turn?: ApplyTurn }): void {
+    // An end: no kept body outlives it; confirm (an end of the run) keeps no filled value either. A stopped page may resume.
+    if (s === 'confirm') this.o.gate.forget();
+    else if (s === 'stopped') this.o.gate.dropBodies();
+    this.state = s;
+    this.o.host.setState(s, o);
+    this.o.host.changed();
+  }
+
+  /** Enters `s` and waits for answer() or approve() to resume; Stop or close rejects. */
+  private until(s: 'waiting' | 'review', o?: { turn?: ApplyTurn }): Promise<void> {
+    const signal = this.ac.signal;
+    return new Promise<void>((resolve, reject) => {
+      signal.throwIfAborted();
+      const onAbort = () => reject(signal.reason);
+      signal.addEventListener('abort', onAbort, { once: true });
+      this.resume = () => {
+        this.resume = undefined;
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      };
+      this.set(s, o);
+    });
+  }
+
+  /** Detaches the input session (the run page changed, or the run's pages close). */
+  private dropCdp(): void {
+    void this.cdp?.s.then((x) => x.detach()).catch(() => undefined);
+    this.cdp = undefined;
+  }
+
+  private async closePages(): Promise<void> {
+    this.dropCdp();
+    if (this.onPage) this.ctx?.off('page', this.onPage);
+    // Each close is bounded: one held by a just-committed navigation took 28 s. A stuck one closes the whole context
+    // (not waited for: the service's reset closes the browser at every run end) and the run goes on.
+    const stuck = await Promise.all(this.pages.map(async (p) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<boolean>((r) => (timer = setTimeout(() => r(true), PAGE_CLOSE_MS)));
+      try {
+        return await Promise.race([p.close().then(() => false, () => false), late]);
+      } finally {
+        clearTimeout(timer);
+      }
+    }));
+    if (stuck.some(Boolean)) void this.ctx?.close().catch(() => undefined);
+    if (this.ended || !this.ctx) return;
+    const cookies = this.ctx.cookies();
+    cookies.catch(() => undefined); // awaited (and its failure seen) only by an unsent close
+    this.ended = { origins: [...this.o.gate.origins()], cookies };
+  }
+}

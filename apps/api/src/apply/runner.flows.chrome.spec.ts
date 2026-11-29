@@ -1,0 +1,746 @@
+// The runner's agent path over the catalogs' multi-page and outcome fixtures (correctness "Forward controls", "After a
+// release"), on real headless Chrome behind the gate. `never` unless a test says otherwise.
+import { describe, expect, it } from 'vitest';
+import type { ApplyStop } from '@jh/shared';
+import type { LanguageModel } from 'ai';
+import { fakeModels, type Models } from '../ai/models';
+import { looksFinal, needsReview } from './runner';
+import { ind, NE, OK_PAGE } from './test/forms';
+import { posts, withRunner } from './test/host';
+
+const T = 60_000;
+const form = (action: string, inner = NE, button = 'Submit', extra = '') => `<form method=post action=${action}${extra}>${inner}<button type=submit>${button}</button></form>`;
+const HIDDEN_FN = '<input type=hidden name=fn value=Ada>';
+const PHONE = '<label for=ph>Phone</label><input id=ph name=ph type=tel>';
+const RADIOS = '<fieldset><legend>Are you authorized to work in the US?</legend><label><input type=radio name=auth value=y>Yes</label><label><input type=radio name=auth value=n>No</label></fieldset>';
+
+describe('runner flows (correctness catalog)', () => {
+  it('multi: two pages moved on, page 3 released as a review step, submitted', withRunner({
+    '/multi/1': { html: form('/multi/2', ind(1, 3) + NE, 'Next') },
+    '/multi/2': { html: form('/multi/3', ind(2, 3) + RADIOS + HIDDEN_FN, 'Next') },
+    '/multi/3': { html: `<form method=post action=/done>${ind(3, 3)}<p>Review</p>${HIDDEN_FN}<button>Apply</button></form>` },
+    '/done': { html: OK_PAGE },
+  }, {}, async ({ f, h, runner }) => {
+    await runner.run(f.url('/multi/1'));
+    expect(h.calls.at(-1)).toBe('submitted');
+    expect(h.submitted?.confirmation).toBe('Thank you! Your application has been received.');
+    expect(posts(f)).toEqual(['POST /multi/2', 'POST /multi/3', 'POST /done']);
+    expect(f.log.find((l) => l.url === '/multi/3')?.body).toContain('auth=y');
+    expect(h.steps.filter((s) => s.kind === 'sent').map((s) => s.text)).toEqual(
+      expect.arrayContaining([expect.stringMatching(/^Sent POST 127\.0\.0\.1:\d+\/multi\/2 \(200\)$/), expect.stringMatching(/\/done \(200\)$/)]),
+    );
+    expect(h.steps.map((s) => s.text)).toContain('Review page: released under the policy');
+    expect(runner.snapshot().page).toBe(3);
+  }), T);
+
+  it('ms-session: review step, then submitted on a body with only the session token', withRunner({
+    '/ms/1': { html: form('/ms/2', ind(1, 2) + NE, 'Next') },
+    '/ms/2': { html: '<p>Review your application</p><form method=post action=/done><input type=hidden name=csrf value=t0k3n><button>Submit application</button></form>' },
+    '/done': { html: OK_PAGE },
+  }, {}, async ({ f, h, runner }) => {
+    await runner.run(f.url('/ms/1'));
+    expect(h.calls.at(-1)).toBe('submitted');
+    expect(posts(f)).toEqual(['POST /ms/2', 'POST /done']);
+  }), T);
+
+  it('ms-submit: a page-1 "Submit" moves on, then submitted', withRunner({
+    '/ms-submit/1': { html: form('/ms-submit/2', NE, 'Submit') },
+    '/ms-submit/2': { html: form('/done', PHONE + HIDDEN_FN, 'Submit application') },
+    '/done': { html: OK_PAGE },
+  }, {}, async ({ f, h, runner }) => {
+    await runner.run(f.url('/ms-submit/1'));
+    expect(h.calls.at(-1)).toBe('submitted');
+    expect(posts(f)).toEqual(['POST /ms-submit/2', 'POST /done']);
+    expect(f.log.find((l) => l.url === '/done')?.body).toContain('ph=5550100');
+  }), T);
+
+  it('refs: moved on twice, then submitted', withRunner({
+    '/refs/1': { html: form('/refs/2', ind(1, 3) + '<p>Reference 1</p>' + NE, 'Next') },
+    '/refs/2': { html: form('/refs/3', ind(2, 3) + '<p>Reference 2</p>' + NE, 'Next') },
+    '/refs/3': { html: form('/done', PHONE + HIDDEN_FN, 'Submit application') },
+    '/done': { html: OK_PAGE },
+  }, {}, async ({ f, h, runner }) => {
+    await runner.run(f.url('/refs/1'));
+    expect(h.calls.at(-1)).toBe('submitted');
+    expect(posts(f)).toEqual(['POST /refs/2', 'POST /refs/3', 'POST /done']);
+    expect(h.steps.filter((s) => s.text === 'Next page')).toHaveLength(2);
+  }), T);
+
+  it('valid: two releases per URL+form, then waiting no-move; never submitted', withRunner({
+    '/valid': (q) => ({
+      html: `<p>Thank you for considering a career at Acme.</p>${q.method === 'POST' ? '<p>Phone is invalid</p>' : ''}${form('/valid')}`,
+    }),
+  }, {}, async ({ f, h, runner }) => {
+    await runner.run(f.url('/valid'));
+    expect(h.state).toEqual({ s: 'waiting', turn: 'no-move' });
+    expect(posts(f)).toEqual(['POST /valid', 'POST /valid']);
+    expect(h.calls).not.toContain('submitted');
+  }), T);
+
+  it('upload (I11): two file inputs, only Resume is set, with the 3000-byte resume', withRunner({
+    '/upload': { html: form('/done', `<label for=r>Resume</label><input type=file id=r name=r><label for=t>Transcript</label><input type=file id=t name=t>${NE}`, 'Submit', ' enctype=multipart/form-data') },
+    '/done': { html: OK_PAGE },
+  }, {}, async ({ f, h, runner }) => {
+    await runner.run(f.url('/upload'));
+    expect(h.calls.at(-1)).toBe('submitted');
+    const body = f.log.find((l) => l.method === 'POST')?.body ?? '';
+    expect(body).toMatch(/name="r"; filename="resume\.pdf"/);
+    expect(body).toMatch(/name="t"; filename=""/);
+    expect(body).toContain('r'.repeat(3000));
+    expect(body.length).toBeLessThan(3600);
+  }), T);
+
+  it('single-unsure: Cover letter asked, answered, review reason answered, approve, submitted', withRunner({
+    '/single': { html: '<h1>Thank you for your interest in Acme!</h1>' + form('/done', NE + '<label for=c>Cover letter</label><textarea id=c name=c></textarea><label for=d>Country <select id=d name=d><option>United States</option><option>Canada</option></select></label>', 'Submit application') },
+    '/done': { html: OK_PAGE },
+  }, { stop: 'unsure' }, async ({ f, h, runner }) => {
+    const done = runner.run(f.url('/single'));
+    await h.until('waiting');
+    expect(h.state?.turn).toBe('question');
+    const qs = runner.snapshot().questions;
+    expect(qs.map((q) => [q.label, q.reason, q.kind])).toEqual([['Cover letter', 'essay', 'essay']]);
+    expect(qs[0].draft).toBe('Fake essay draft.');
+    expect(() => runner.answer({ fieldId: 'nope', value: 'x' }, () => undefined)).toThrow('not asked');
+    const remembered: unknown[] = [];
+    runner.answer({ fieldId: qs[0].fieldId, value: 'Fake essay draft.', remember: true }, (...a) => remembered.push(a));
+    expect(remembered).toEqual([['Cover letter', 'Fake essay draft.', true]]);
+    await h.until('review');
+    const review = runner.snapshot().review;
+    expect(review).toMatchObject({ page: 1, final: true, reason: 'answered', answered: 1, guessed: 0 });
+    expect(review?.fields).toEqual(expect.arrayContaining([{ page: 1, label: 'Cover letter', value: 'Fake essay draft.', source: 'essay' }, { page: 1, label: 'Full name', value: 'Ada Lovelace', source: 'profile' }]));
+    expect(posts(f)).toEqual([]);
+    runner.approve();
+    await done;
+    expect(h.calls.at(-1)).toBe('submitted');
+    expect(posts(f)).toEqual(['POST /done']);
+    expect(f.log.find((l) => l.method === 'POST')?.body).toContain('c=Fake+essay+draft.');
+  }), T);
+
+  it('a choice answer that is no option is asked again', withRunner({
+    '/q': { html: form('/done', NE + '<label for=s>Shirt size</label><select id=s name=s required><option value="">Pick</option><option>Small</option><option>Large</option></select>') },
+    '/done': { html: OK_PAGE },
+  }, {}, async ({ f, h, runner }) => {
+    const done = runner.run(f.url('/q'));
+    await h.until('waiting');
+    const [q] = runner.snapshot().questions;
+    expect(q).toMatchObject({ label: 'Shirt size', kind: 'choice', reason: 'required' });
+    runner.answer({ fieldId: q.fieldId, value: 'Huge' }, () => undefined);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(runner.snapshot().questions.map((x) => x.label)).toEqual(['Shirt size']);
+    runner.answer({ fieldId: q.fieldId, value: 'small' }, () => undefined);
+    await done;
+    expect(h.calls.at(-1)).toBe('submitted');
+    expect(f.log.find((l) => l.method === 'POST')?.body).toContain('s=Small');
+  }), T);
+
+  it('noconf: a send with no confirmation is confirm, and the page is closed', withRunner({
+    '/noconf-form': { html: form('/noconf') },
+    '/noconf': { html: '<p>Done.</p>' },
+  }, {}, async ({ f, h, runner }) => {
+    await runner.run(f.url('/noconf-form'));
+    expect(h.state).toEqual({ s: 'confirm' });
+    expect(runner.page?.isClosed()).toBe(true);
+    expect(posts(f)).toEqual(['POST /noconf']);
+  }), T);
+
+  it('a blank question (skip) stops for review under never, reason skipped; draftAgain redrafts essays only', withRunner({
+    '/single': { html: form('/done', NE + '<label for=c>Cover letter</label><textarea id=c name=c></textarea>', 'Submit application') },
+  }, {}, async ({ f, h, runner }) => {
+    void runner.run(f.url('/single'));
+    await h.until('waiting');
+    const [q] = runner.snapshot().questions;
+    q.draft = null;
+    await runner.draftAgain(q.fieldId);
+    expect(runner.snapshot().questions[0].draft).toBe('Fake essay draft.');
+    await expect(runner.draftAgain('nope')).rejects.toThrow('not an essay');
+    expect(() => runner.answer({ fieldId: q.fieldId }, () => undefined)).toThrow('Write an answer');
+    runner.answer({ fieldId: q.fieldId, skip: true }, () => undefined);
+    await h.until('review');
+    expect(runner.snapshot().review).toMatchObject({ reason: 'skipped' });
+    expect(runner.snapshot().review?.fields.map((x) => x.label)).toEqual(['Full name', 'Email']);
+    expect(posts(f)).toEqual([]);
+  }), T);
+
+  it('Stop while a question waits: run returns, stopped by-you, nothing sent', withRunner({
+    '/single': { html: form('/done', NE + '<label for=c>Cover letter</label><textarea id=c name=c></textarea>') },
+  }, {}, async ({ f, h, runner }) => {
+    const done = runner.run(f.url('/single'));
+    await h.until('waiting');
+    runner.stop();
+    await done;
+    expect(h.state).toEqual({ s: 'stopped', reason: 'by-you' });
+    expect(() => runner.answer({ fieldId: '1', value: 'x' }, () => undefined)).toThrow();
+    expect(posts(f)).toEqual([]);
+  }), T);
+
+  it('not-ready: a field that cannot be filled twice is the user\'s turn; the hostile label is kept verbatim; other fields still filled', withRunner({
+    '/ro': { html: form('/done', NE + '<label for=n>-Your $nick|[name]*</label><input id=n name=n required readonly>') },
+  }, {}, async ({ f, h, runner }) => {
+    const done = runner.run(f.url('/ro'));
+    await h.until('waiting');
+    const [q] = runner.snapshot().questions;
+    expect(q.label).toBe('-Your $nick|[name]*');
+    runner.answer({ fieldId: q.fieldId, value: 'Ada' }, () => undefined);
+    await done;
+    expect(h.state).toEqual({ s: 'waiting', turn: 'not-ready' });
+    expect(h.steps.filter((x) => x.text === '-Your $nick|[name]* was not ready')).toHaveLength(2);
+    expect(await runner.page?.inputValue('#em')).toBe('ada@x.io');
+    expect(posts(f)).toEqual([]);
+  }), T);
+
+  it('no forward control: waiting stuck, nothing sent', withRunner({ '/nobtn': { html: `<form method=post action=/done>${NE}</form>` } }, {}, async ({ f, h, runner }) => {
+    await runner.run(f.url('/nobtn'));
+    expect(h.state).toEqual({ s: 'waiting', turn: 'stuck' });
+    expect(posts(f)).toEqual([]);
+  }), T);
+});
+
+describe('runner entry guards', () => {
+  it('a late redirect (after the first settle) is followed before deciding no Apply', withRunner({
+    '/late': { html: "<p>Loading</p><script>setTimeout(()=>location.href='/form',2500)</script>" },
+    '/form': { html: form('/done') },
+  }, { stop: 'always' }, async ({ f, h, runner }) => {
+    void runner.run(f.url('/late'));
+    await h.until('review');
+    expect(runner.page?.url()).toBe(f.url('/form'));
+  }), T);
+
+  it('an Apply that changes nothing twice is stopped no-apply', withRunner({ '/dead': { html: '<button type=button>Apply now</button>' } }, {}, async ({ f, h, runner }) => {
+    await runner.run(f.url('/dead'));
+    expect(h.state).toEqual({ s: 'stopped', reason: 'no-apply' });
+    expect(h.steps.filter((x) => x.text === 'Clicked Apply now')).toHaveLength(2);
+    expect(f.sends()).toEqual([]);
+  }), T);
+
+  it('no Apply click after the first fill: a form replaced by an Apply link mid-fill is the user\'s turn', withRunner({
+    '/swap': { html: form('/done', NE + '<label for=n>Nickname</label><input id=n name=n required readonly>') + "<script>em.oninput=()=>setTimeout(()=>document.body.innerHTML='<a href=/other>Apply now</a>',100)</script>" },
+    '/other': { html: form('/done') },
+  }, {}, async ({ f, h, runner }) => {
+    const done = runner.run(f.url('/swap'));
+    await h.until('waiting');
+    runner.answer({ fieldId: runner.snapshot().questions[0].fieldId, value: 'Ada' }, () => undefined);
+    await done;
+    expect(h.state).toEqual({ s: 'waiting', turn: 'stuck' });
+    expect(f.log.map((l) => l.url)).not.toContain('/other');
+  }), T);
+
+  it('an embedded form (a large iframe, no fields) is the user\'s turn, not no-apply', withRunner({
+    '/emb': { html: '<iframe src=/inner style="width:600px;height:400px"></iframe>' },
+    '/inner': { html: form('/done') },
+  }, {}, async ({ f, h, runner }) => {
+    await runner.run(f.url('/emb'));
+    expect(h.state).toEqual({ s: 'waiting', turn: 'stuck' });
+  }), T);
+});
+
+/** Under `end`: positively not final (a next word and no final word), released unreviewed. */
+const NOT_FINAL = ['Next', 'Continue', 'Save and continue', 'Proceed', '  NEXT  ', 'Next step', 'Continue to next page'];
+/** Everything else is final: final words, a next word beside a final word, blank, unrecognised (any language). */
+const FINAL = ['Submit application', 'Send', 'Apply', 'Finish', 'Complete', 'Submit and continue', 'Continue to submit', 'Review application', 'Next: submit', 'Submit for review', 'Review', 'Done', 'Confirm and continue', 'Submit', '', '   ', 'Envoyer', 'Save', 'Weiter',
+  'Continue and send', 'Next: apply', 'Proceed to finish', 'Continue to complete', 'Continue to review', 'Next, done'];
+
+describe('needsReview and looksFinal', () => {
+  const p = { stop: 'never' as ApplyStop, reviewAt: 'page' as const, forward: ['Submit application'], carried: null, sources: [] as never[], skipped: false, firstForEmployer: false };
+  /** The page scope's reason (what `end` carries on a page that does not look final). */
+  const r = (x: Partial<Omit<Parameters<typeof needsReview>[0], 'forward'>> & { forward?: string }) => needsReview({ ...p, ...x, forward: [x.forward ?? 'Submit application'] }).review;
+  it('page scope: each policy and reason, whatever the control says; nothing carried', () => {
+    for (const forward of ['Submit application', 'Next']) {
+      expect(r({ forward, stop: 'always' })).toBe('always');
+      expect(r({ forward, stop: 'bogus' as never })).toBe('always');
+      expect(r({ forward, stop: 'never' })).toBeNull();
+      expect(r({ forward, stop: 'never', sources: ['guess', 'typed'] as never })).toBeNull();
+      expect(r({ forward, stop: 'never', skipped: true })).toBe('skipped');
+      expect(r({ forward, stop: 'never', firstForEmployer: true })).toBe('first');
+      expect(r({ forward, stop: 'unsure', sources: ['profile', 'saved', 'resume-file'] as never })).toBeNull();
+      for (const s of ['asked', 'essay', 'essay-edited', 'guess', 'loose', 'typed'] as const) expect(r({ forward, stop: 'unsure', sources: ['profile', s] })).toBe('answered');
+      expect(r({ forward, stop: 'unsure', skipped: true, sources: ['guess'] })).toBe('skipped');
+      expect(needsReview({ ...p, forward: [forward], stop: 'unsure', sources: ['guess'] }).carried).toBeNull();
+      expect(needsReview({ ...p, forward: [forward], stop: 'never', carried: 'first' })).toEqual({ review: null, carried: null }); // page ignores a carry
+    }
+  });
+  it('an unknown stored scope is page', () => {
+    expect(needsReview({ ...p, reviewAt: 'bogus' as never, forward: ['Next'], stop: 'unsure', sources: ['guess'] })).toEqual({ review: 'answered', carried: null });
+  });
+  it('end scope: a page that does not look final is released whatever the policy, carrying its reason', () => {
+    const e = { ...p, reviewAt: 'end' as const };
+    for (const forward of NOT_FINAL) {
+      expect(needsReview({ ...e, forward: [forward], stop: 'always' })).toEqual({ review: null, carried: null });
+      expect(needsReview({ ...e, forward: [forward], stop: 'bogus' as never })).toEqual({ review: null, carried: null });
+      expect(needsReview({ ...e, forward: [forward], stop: 'unsure', sources: ['guess'] })).toEqual({ review: null, carried: 'answered' });
+      expect(needsReview({ ...e, forward: [forward], stop: 'unsure', sources: ['profile'] })).toEqual({ review: null, carried: null });
+      expect(needsReview({ ...e, forward: [forward], stop: 'never', sources: ['guess'] })).toEqual({ review: null, carried: null });
+      expect(needsReview({ ...e, forward: [forward], stop: 'never', skipped: true })).toEqual({ review: null, carried: 'skipped' });
+      expect(needsReview({ ...e, forward: [forward], stop: 'never', firstForEmployer: true })).toEqual({ review: 'first', carried: null }); // S4: the first application to an employer is reviewed on every page
+      expect(needsReview({ ...e, forward: [forward], stop: 'unsure', carried: 'first', sources: ['guess'] })).toEqual({ review: null, carried: 'first' }); // the first carried stays
+    }
+  });
+  it('end scope: the page that looks final is reviewed under always, or for a carried or current reason', () => {
+    const e = { ...p, reviewAt: 'end' as const };
+    for (const forward of FINAL) {
+      expect(needsReview({ ...e, forward: [forward], stop: 'always' })).toEqual({ review: 'always', carried: null });
+      expect(needsReview({ ...e, forward: [forward], stop: 'bogus' as never })).toEqual({ review: 'always', carried: null });
+      expect(needsReview({ ...e, forward: [forward], stop: 'never' })).toEqual({ review: null, carried: null });
+      expect(needsReview({ ...e, forward: [forward], stop: 'unsure', sources: ['profile'] })).toEqual({ review: null, carried: null });
+      expect(needsReview({ ...e, forward: [forward], stop: 'unsure', sources: ['typed'] })).toEqual({ review: 'answered', carried: null });
+      expect(needsReview({ ...e, forward: [forward], stop: 'never', firstForEmployer: true })).toEqual({ review: 'first', carried: null });
+      for (const stop of ['unsure', 'never'] as const) expect(needsReview({ ...e, forward: [forward], stop, carried: 'skipped' })).toEqual({ review: 'skipped', carried: null });
+      expect(needsReview({ ...e, forward: [forward], stop: 'unsure', carried: 'answered', skipped: true })).toEqual({ review: 'skipped', carried: null }); // the current page's reason first
+    }
+  });
+  it('end scope: a control is not final only when every name it has reads as just moving on', () => {
+    const e = { ...p, reviewAt: 'end' as const, stop: 'unsure' as const, sources: ['guess'] as never };
+    expect(needsReview({ ...e, forward: ['Next', 'Continue'] })).toEqual({ review: null, carried: 'answered' });
+    for (const forward of [['Continue', 'Submit application'], ['Submit application', 'Continue'], ['Next', ''], ['Next', 'Envoyer'], []])
+      expect([forward, needsReview({ ...e, forward }).review]).toEqual([forward, 'answered']);
+  });
+  it('looksFinal', () => {
+    expect(['Submit application', 'Send', 'Apply', 'Finish', 'Complete'].map(looksFinal)).toEqual([true, true, true, true, true]);
+    expect(['Next', 'Continue', 'Review'].map(looksFinal)).toEqual([false, false, false]);
+  });
+});
+
+describe('runner review round 1', () => {
+  it('an Apply that only reloads its own post stops after 3 clicks: no-apply', withRunner({
+    '/loop': { html: '<a href="/loop?again=1">Apply now</a>' },
+  }, {}, async ({ f, h, runner }) => {
+    await runner.run(f.url('/loop'));
+    expect(h.state).toEqual({ s: 'stopped', reason: 'no-apply' });
+    expect(h.steps.filter((x) => x.text === 'Clicked Apply now')).toHaveLength(3);
+  }), T);
+
+  it('I14: what the user typed while a question waited is kept, sent and marked typed', withRunner({
+    '/single': { html: form('/done', NE + '<label for=c>Cover letter</label><textarea id=c name=c></textarea>', 'Submit application') },
+    '/done': { html: OK_PAGE },
+  }, {}, async ({ f, h, runner }) => {
+    const done = runner.run(f.url('/single'));
+    await h.until('waiting');
+    await runner.page?.fill('#fn', 'Ada B. Typed');
+    await runner.page?.fill('#em', 'typed@x.io');
+    runner.answer({ fieldId: runner.snapshot().questions[0].fieldId, value: 'Letter.' }, () => undefined);
+    await done;
+    expect(h.calls.at(-1)).toBe('submitted');
+    expect(f.log.find((l) => l.method === 'POST')?.body).toBe('fn=Ada+B.+Typed&em=typed%40x.io&c=Letter.');
+    expect(h.records.at(-1)?.fields?.filter((x) => x.source === 'typed').map((x) => [x.label, x.value])).toEqual([['Full name', 'Ada B. Typed'], ['Email', 'typed@x.io']]);
+  }), T);
+
+  it('a fill that reveals fields: Phone filled, the required Visa number asked, both before the release', withRunner({
+    '/cond': {
+      html: form('/done', NE + RADIOS + '<div id=v hidden><label for=x>Visa number</label><input id=x name=x required>' + PHONE + '</div>', 'Submit application') +
+        "<script>document.querySelectorAll('[name=auth]').forEach(r=>r.onchange=()=>v.hidden=r.value!=='y')</script>",
+    },
+    '/done': { html: OK_PAGE },
+  }, {}, async ({ f, h, runner }) => {
+    const done = runner.run(f.url('/cond'));
+    await h.until('waiting');
+    expect(runner.snapshot().questions.map((q) => q.label)).toEqual(['Visa number']);
+    expect(posts(f)).toEqual([]);
+    runner.answer({ fieldId: runner.snapshot().questions[0].fieldId, value: 'V123' }, () => undefined);
+    await done;
+    expect(h.calls.at(-1)).toBe('submitted');
+    const body = f.log.find((l) => l.method === 'POST')?.body ?? '';
+    expect(body).toContain('x=V123');
+    expect(body).toContain('ph=5550100');
+  }), T);
+
+  it('a step tried again (not ready) does not ask the AI again', async () => {
+    let maps = 0;
+    const base = fakeModels();
+    const models = { ...base, applyMap: () => (maps++, base.applyMap()) };
+    await withRunner({
+      '/ro': { html: form('/done', NE + '<label for=d>Country <select id=d name=d><option>United States</option><option>Canada</option></select></label><label for=n>Nickname</label><input id=n name=n required readonly>') },
+    }, { models }, async ({ f, h, runner }) => {
+      const done = runner.run(f.url('/ro'));
+      await h.until('waiting');
+      runner.answer({ fieldId: runner.snapshot().questions[0].fieldId, value: 'Ada' }, () => undefined);
+      await done;
+      expect(h.state).toEqual({ s: 'waiting', turn: 'not-ready' });
+      expect(maps).toBe(1);
+    })();
+  }, T);
+
+  it('always: a forward control that changed while it waited for the OK goes back for a new review, never a stale click', withRunner({
+    '/swap': { html: form('/done', NE, 'Next') + "<script>setTimeout(()=>{const b=document.querySelector('button');b.outerHTML='<button type=submit>Submit application</button>'},3000)</script>" },
+    '/done': { html: OK_PAGE },
+  }, { stop: 'always' }, async ({ f, h, runner }) => {
+    const done = runner.run(f.url('/swap'));
+    await h.until('review');
+    expect(runner.snapshot().review?.final).toBe(false);
+    await new Promise((r) => setTimeout(r, 3500));
+    runner.approve();
+    for (const t = Date.now(); h.states.filter((x) => x.s === 'review').length < 2 && Date.now() - t < 20_000; ) await new Promise((r) => setTimeout(r, 25));
+    expect(h.state?.s).toBe('review');
+    expect(runner.snapshot().review?.final).toBe(true);
+    expect(h.steps.map((x) => x.text)).toContain('The page changed while it waited for your OK');
+    expect(posts(f)).toEqual([]);
+    runner.approve();
+    await done;
+    expect(posts(f)).toEqual(['POST /done']);
+  }), T);
+
+  it('Stop during a goto that never answers returns at once', withRunner({ '/hang': { hang: true } }, {}, async ({ f, h, runner }) => {
+    const done = runner.run(f.url('/hang'));
+    await new Promise((r) => setTimeout(r, 500));
+    const t = Date.now();
+    runner.stop();
+    await done;
+    expect(Date.now() - t).toBeLessThan(500);
+    expect(h.state).toEqual({ s: 'stopped', reason: 'by-you' });
+  }), T);
+
+  it('settle: a post that never stops navigating is bounded (15 s per settle) and Stop ends it at once', withRunner({
+    '/hop': { html: "<p>Hop</p><script>setTimeout(()=>location.replace('/hop?'+Date.now()),300)</script>" },
+  }, {}, async ({ f, h, runner }) => {
+    const t0 = Date.now();
+    await runner.run(f.url('/hop'));
+    expect(h.state).toEqual({ s: 'stopped', reason: 'no-apply' });
+    expect(Date.now() - t0).toBeLessThan(2 * 15_000 + 3000);
+  }), 60_000);
+
+  it('Stop during settle returns at once', withRunner({
+    '/hop': { html: "<p>Hop</p><script>setTimeout(()=>location.replace('/hop?'+Date.now()),300)</script>" },
+  }, {}, async ({ f, h, runner }) => {
+    const done = runner.run(f.url('/hop'));
+    await new Promise((r) => setTimeout(r, 1500));
+    const t = Date.now();
+    runner.stop();
+    await done;
+    expect(Date.now() - t).toBeLessThan(500);
+    expect(h.state).toEqual({ s: 'stopped', reason: 'by-you' });
+  }), T);
+
+  it('Stop while settle waits for a load that never comes returns at once', withRunner({
+    '/post': { html: '<a href=/slow>Apply now</a>' },
+    '/slow': { html: '<img src=/hang>' + form('/done') },
+    '/hang': { hang: true },
+  }, {}, async ({ f, h, runner }) => {
+    const done = runner.run(f.url('/post'));
+    for (const t = Date.now(); !h.steps.some((x) => x.text === 'Clicked Apply now') && Date.now() - t < 10_000; ) await new Promise((r) => setTimeout(r, 25));
+    await new Promise((r) => setTimeout(r, 1000));
+    const t = Date.now();
+    runner.stop();
+    await done;
+    expect(Date.now() - t).toBeLessThan(500);
+    expect(h.state).toEqual({ s: 'stopped', reason: 'by-you' });
+  }), T);
+
+  it('a form that grows a field on every fill is the user\'s turn after 5 rounds, nothing sent', withRunner({
+    '/grow': {
+      html: `<form method=post action=/done id=g>${NE}<button>Submit</button></form><script>let n=0;fn.oninput=()=>{n++;const l=document.createElement('label');l.htmlFor='z'+n;l.textContent='Extra '+n;const i=document.createElement('input');i.id=i.name='z'+n;g.prepend(l,i)}</script>`,
+    },
+  }, {}, async ({ f, h, runner }) => {
+    await runner.run(f.url('/grow'));
+    expect(h.state).toEqual({ s: 'waiting', turn: 'stuck' });
+    expect(h.steps.map((x) => x.text)).toContain('The form keeps changing');
+    expect(posts(f)).toEqual([]);
+  }), T);
+
+  it('round 2: a planned field hidden while a question waits goes back to the read; no crash, the run goes on', withRunner({
+    '/hide': { html: form('/done', '<label for=r>Resume</label><input type=file id=r name=r>' + NE + '<label for=c>Cover letter</label><textarea id=c name=c></textarea>', 'Submit application') },
+    '/done': { html: OK_PAGE },
+  }, {}, async ({ f, h, runner }) => {
+    const done = runner.run(f.url('/hide'));
+    await h.until('waiting');
+    await runner.page?.evaluate(() => {
+      const em = document.getElementById('em') as HTMLInputElement;
+      em.hidden = true;
+      (em.labels?.[0] as HTMLElement).hidden = true;
+    });
+    runner.answer({ fieldId: runner.snapshot().questions[0].fieldId, value: 'Letter.' }, () => undefined);
+    await done;
+    expect(h.steps.map((x) => x.text)).toContain('The page changed while the agent waited');
+    expect(h.calls.at(-1)).toBe('submitted');
+    expect(f.log.find((l) => l.method === 'POST')?.body).toBe('r=resume.pdf&fn=Ada+Lovelace&em=&c=Letter.');
+  }), T);
+
+  it('round 2: the user navigates while a question waits: back to the read on the new page', withRunner({
+    '/a': { html: form('/done', NE + '<label for=c>Cover letter</label><textarea id=c name=c></textarea>', 'Submit application') },
+    '/b': { html: form('/done', NE + PHONE, 'Submit application') },
+    '/done': { html: OK_PAGE },
+  }, {}, async ({ f, h, runner }) => {
+    const done = runner.run(f.url('/a'));
+    await h.until('waiting');
+    await runner.page?.goto(f.url('/b'));
+    runner.answer({ fieldId: runner.snapshot().questions[0].fieldId, value: 'Letter.' }, () => undefined);
+    await done;
+    expect(h.calls.at(-1)).toBe('submitted');
+    expect(f.log.find((l) => l.method === 'POST')?.body).toBe('fn=Ada+Lovelace&em=ada%40x.io&ph=5550100');
+  }), T);
+
+  it('round 2: typed values equal to the profile and a one-letter answer still count as carried: submitted', withRunner({
+    '/single': { html: form('/done', NE + '<label for=c>Cover letter</label><textarea id=c name=c></textarea>', 'Submit application') },
+    '/done': { html: OK_PAGE },
+  }, {}, async ({ f, h, runner }) => {
+    const done = runner.run(f.url('/single'));
+    await h.until('waiting');
+    await runner.page?.fill('#fn', 'Ada Lovelace');
+    await runner.page?.fill('#em', 'ada@x.io');
+    runner.answer({ fieldId: runner.snapshot().questions[0].fieldId, value: 'L' }, () => undefined);
+    await done;
+    expect(f.log.find((l) => l.method === 'POST')?.body).toBe('fn=Ada+Lovelace&em=ada%40x.io&c=L');
+    expect(h.calls.at(-1)).toBe('submitted');
+  }), T);
+
+  for (const button of ['Submit application', 'Apply now'])
+    it(`round 3: a field hidden on the identified form (button "${button}") keeps it the form: no Apply step, submitted`, withRunner({
+      '/hide': { html: form('/done', NE + '<label for=c>Cover letter</label><textarea id=c name=c></textarea>', button) },
+      '/done': { html: OK_PAGE },
+    }, {}, async ({ f, h, runner }) => {
+      const done = runner.run(f.url('/hide'));
+      await h.until('waiting');
+      await runner.page?.evaluate(() => {
+        const em = document.getElementById('em') as HTMLInputElement;
+        em.hidden = true;
+        (em.labels?.[0] as HTMLElement).hidden = true;
+      });
+      runner.answer({ fieldId: runner.snapshot().questions[0].fieldId, value: 'Letter.' }, () => undefined);
+      await done;
+      const texts = h.steps.map((x) => x.text);
+      expect(texts).toContain('The page changed while the agent waited');
+      // An Apply-branch click is an `ok` step; the release's click of the form's own button is a `now` step.
+      expect(h.steps.filter((x) => (x.kind === 'ok' && x.text.startsWith('Clicked')) || x.text === 'Looked for an Apply button')).toEqual([]);
+      expect(h.steps.filter((x) => x.kind === 'now' && x.text.startsWith('Clicked')).map((x) => x.text)).toEqual([`Clicked ${button}`]);
+      expect(h.calls.at(-1)).toBe('submitted');
+      expect(f.log.find((l) => l.method === 'POST')?.body).toBe('fn=Ada+Lovelace&em=&c=Letter.');
+    }), T);
+});
+
+/** An applyMap model that guesses for every field it is asked about (the catalog's "unsure" value). */
+function guessing(prompts: string[] = []): Models {
+  const base = fakeModels();
+  const model = base.applyMap() as Exclude<LanguageModel, string>;
+  type Call = { prompt: { content: unknown }[] };
+  const gen = model.doGenerate as unknown as (o: Call) => Promise<object>;
+  return {
+    ...base,
+    applyMap: () => ({
+      ...model,
+      doGenerate: async (o: Call) => {
+        const text = o.prompt.flatMap((m) => (Array.isArray(m.content) ? (m.content as { text?: string }[]) : [])).map((c) => c.text ?? '').join('\n');
+        prompts.push(text);
+        const fields = [...text.matchAll(/"id":"([^"]+)"/g)].map(([, id]) => ({ id, value: 'Ada the Engine', basis: 'guess', essay: false }));
+        return { ...(await gen(o)), content: [{ type: 'text', text: JSON.stringify({ fields }) }] };
+      },
+    }),
+  } as unknown as Models;
+}
+
+describe('review scope (applyReviewAt)', () => {
+  const NICK = '<label for=n>Nickname</label><input id=n name=n>';
+  /** Page 1 holds a guess (Nickname); pages 2 and 3 only profile values; page 3's control looks final. */
+  const THREE = {
+    '/s/1': { html: form('/s/2', ind(1, 3) + NE + NICK, 'Next') },
+    '/s/2': { html: form('/s/3', ind(2, 3) + PHONE, 'Continue') },
+    '/s/3': { html: form('/done', ind(3, 3) + RADIOS, 'Submit application') },
+    '/done': { html: OK_PAGE },
+  };
+  const reviews = (h: { states: { s: string }[] }) => h.states.filter((x) => x.s === 'review').length;
+
+  for (const reviewAt of ['page', 'bogus'] as const)
+    it(`${reviewAt}: unsure with a guess on page 1 stops on page 1 (an unknown stored scope is page)`, withRunner(THREE, { stop: 'unsure', reviewAt: reviewAt as 'page', models: guessing() }, async ({ f, h, runner }) => {
+      const done = runner.run(f.url('/s/1'));
+      await h.until('review');
+      expect(runner.snapshot().review).toMatchObject({ page: 1, final: false, reason: 'answered', guessed: 1, sentBefore: [] });
+      expect(runner.snapshot().review?.fields.map((x) => x.label)).toEqual(['Full name', 'Email', 'Nickname']);
+      expect(posts(f)).toEqual([]);
+      runner.approve();
+      await done;
+      expect(h.calls.at(-1)).toBe('submitted');
+      expect(reviews(h)).toBe(1);
+    }), T);
+
+  it('page + always: every page is reviewed with only its own fields, nothing in sentBefore', withRunner(THREE, { stop: 'always' }, async ({ f, h, runner }) => {
+    const done = runner.run(f.url('/s/1'));
+    for (const n of [1, 2, 3]) {
+      for (const t = Date.now(); !(h.state?.s === 'review' && runner.snapshot().review?.page === n) && Date.now() - t < 20_000; ) await new Promise((r) => setTimeout(r, 25));
+      expect(runner.snapshot().review).toMatchObject({ page: n, final: n === 3, reason: 'always', sentBefore: [] });
+      expect(runner.snapshot().review?.fields.every((x) => x.page === n)).toBe(true);
+      expect(posts(f)).toHaveLength(n - 1);
+      runner.approve();
+    }
+    await done;
+    expect(h.calls.at(-1)).toBe('submitted');
+    expect(reviews(h)).toBe(3);
+  }), T);
+
+  it('end: the same stops only on page 3, with pages 1 and 2 in sentBefore', withRunner(THREE, { stop: 'unsure', reviewAt: 'end', models: guessing() }, async ({ f, h, runner }) => {
+    const done = runner.run(f.url('/s/1'));
+    await h.until('review');
+    const review = runner.snapshot().review;
+    expect(review).toMatchObject({ page: 3, final: true, reason: 'answered', guessed: 0 });
+    expect(review?.fields.map((x) => [x.page, x.label])).toEqual([[3, 'Are you authorized to work in the US?']]);
+    expect(review?.sentBefore).toEqual([
+      { page: 1, label: 'Full name', value: 'Ada Lovelace', source: 'profile' },
+      { page: 1, label: 'Email', value: 'ada@x.io', source: 'profile' },
+      { page: 1, label: 'Nickname', value: 'Ada the Engine', source: 'guess' },
+      { page: 2, label: 'Phone', value: '5550100', source: 'profile' },
+    ]);
+    expect(posts(f)).toEqual(['POST /s/2', 'POST /s/3']);
+    expect(reviews(h)).toBe(1);
+    runner.approve();
+    await done;
+    expect(h.calls.at(-1)).toBe('submitted');
+    expect(posts(f)).toEqual(['POST /s/2', 'POST /s/3', 'POST /done']);
+  }), T);
+
+  it('end: a final page that changed while it waited for the OK is reviewed again for the carried reason', withRunner({
+    ...THREE,
+    '/s/3': { html: form('/done', ind(3, 3) + RADIOS, 'Submit application') + "<script>setTimeout(()=>{document.querySelector('button').outerHTML='<button type=submit>Send application</button>'},3000)</script>" },
+  }, { stop: 'unsure', reviewAt: 'end', models: guessing() }, async ({ f, h, runner }) => {
+    const done = runner.run(f.url('/s/1'));
+    await h.until('review');
+    await new Promise((r) => setTimeout(r, 3500));
+    runner.approve();
+    for (const t = Date.now(); reviews(h) < 2 && Date.now() - t < 20_000; ) await new Promise((r) => setTimeout(r, 25));
+    expect(h.steps.map((x) => x.text)).toContain('The page changed while it waited for your OK');
+    expect(h.state?.s).toBe('review');
+    expect(runner.snapshot().review).toMatchObject({ page: 3, reason: 'answered' });
+    expect(posts(f)).toEqual(['POST /s/2', 'POST /s/3']);
+    runner.approve();
+    await done;
+    expect(h.calls.at(-1)).toBe('submitted');
+  }), T);
+
+  // The probe's adversarial controls (review round 1): each is the page that looks final, reviewed for the carried guess.
+  for (const [name, b] of [
+    ['Submit and continue', '<button type=submit>Submit and continue</button>'],
+    ['Continue to submit', '<button type=submit>Continue to submit</button>'],
+    ['Review application', '<button type=submit>Review application</button>'],
+    ['Next: submit', '<button type=submit>Next: submit</button>'],
+    ['Submit for review', '<button type=submit>Submit for review</button>'],
+    ['a blank input type=submit', '<input type=submit>'],
+    ['an aria-label-only Submit', '<button type=submit aria-label="Submit"><svg width=16 height=16><rect width=16 height=16 /></svg></button>'],
+    ['Envoyer', '<button type=submit>Envoyer</button>'],
+    ['an input "Submit application" labelled "Continue"', '<input type=submit value="Submit application" aria-label="Continue">'],
+    ['a "Next" labelled by "Submit application"', '<span id=lb>Submit application</span><button type=submit aria-labelledby=lb>Next</button>'],
+    ['a "Next" titled "Send application"', '<button type=submit title="Send application">Next</button>'],
+  ])
+    it(`end: page 2 with ${name} is reviewed for the carried guess, page 1 in sentBefore`, withRunner({
+      '/s/1': { html: form('/s/2', ind(1, 2) + NE + NICK, 'Next') },
+      '/s/2': { html: `<form method=post action=/done>${ind(2, 2)}${PHONE}${b}</form>` },
+      '/done': { html: OK_PAGE },
+    }, { stop: 'unsure', reviewAt: 'end', models: guessing() }, async ({ f, h, runner }) => {
+      const done = runner.run(f.url('/s/1'));
+      await h.until('review');
+      expect(runner.snapshot().review).toMatchObject({ page: 2, reason: 'answered' });
+      expect(runner.snapshot().review?.sentBefore.map((x) => x.label)).toEqual(['Full name', 'Email', 'Nickname']);
+      expect(posts(f)).toEqual(['POST /s/2']);
+      runner.approve();
+      await done;
+      expect(h.calls.at(-1)).toBe('submitted');
+      expect(reviews(h)).toBe(1);
+    }), T);
+
+  for (const next of ['Next', 'Continue', 'Save and continue', 'Proceed'])
+    it(`end: a page-2 "${next}" is released unreviewed; only the final page is reviewed`, withRunner({
+      ...THREE,
+      '/s/2': { html: form('/s/3', ind(2, 3) + PHONE, next) },
+    }, { stop: 'unsure', reviewAt: 'end', models: guessing() }, async ({ f, h, runner }) => {
+      const done = runner.run(f.url('/s/1'));
+      await h.until('review');
+      expect(runner.snapshot().review).toMatchObject({ page: 3, reason: 'answered' });
+      expect(posts(f)).toEqual(['POST /s/2', 'POST /s/3']);
+      runner.approve();
+      await done;
+      expect(reviews(h)).toBe(1);
+    }), T);
+
+  it('end + always: stops only on the final page', withRunner(THREE, { stop: 'always', reviewAt: 'end' }, async ({ f, h, runner }) => {
+    const done = runner.run(f.url('/s/1'));
+    await h.until('review');
+    expect(runner.snapshot().review).toMatchObject({ page: 3, final: true, reason: 'always' });
+    expect(runner.snapshot().review?.sentBefore.map((x) => x.page)).toEqual([1, 1, 2]);
+    expect(posts(f)).toEqual(['POST /s/2', 'POST /s/3']);
+    runner.approve();
+    await done;
+    expect(h.calls.at(-1)).toBe('submitted');
+    expect(reviews(h)).toBe(1);
+  }), T);
+
+  it('end: a page-1 "Next" that submits ends submitted, with no review', withRunner({
+    '/n/1': { html: form('/done', NE + NICK, 'Next') },
+    '/done': { html: OK_PAGE },
+  }, { stop: 'unsure', reviewAt: 'end', models: guessing() }, async ({ f, h, runner }) => {
+    await runner.run(f.url('/n/1'));
+    expect(h.calls.at(-1)).toBe('submitted');
+    expect(posts(f)).toEqual(['POST /done']);
+    expect(reviews(h)).toBe(0);
+  }), T);
+
+  it('end: a page-1 "Next" that sends with no confirmation ends confirm, with no review', withRunner({
+    '/n/1': { html: form('/noconf', NE + NICK, 'Next') },
+    '/noconf': { html: '<p>Done.</p>' },
+  }, { stop: 'unsure', reviewAt: 'end', models: guessing() }, async ({ f, h, runner }) => {
+    await runner.run(f.url('/n/1'));
+    expect(h.state).toEqual({ s: 'confirm' });
+    expect(posts(f)).toEqual(['POST /noconf']);
+    expect(reviews(h)).toBe(0);
+  }), T);
+});
+
+describe('secret answers (review round 2)', () => {
+  const SSN = '<label for=ss>Social Security Number</label><input id=ss name=ssn required>';
+  for (const reviewAt of ['page', 'end'] as const)
+    it(`${reviewAt}: an answered SSN is sent, shown as (hidden), never recorded or remembered`, withRunner({
+      '/s/1': { html: form('/s/2', ind(1, 2) + NE + SSN, 'Next') },
+      '/s/2': { html: form('/done', ind(2, 2) + PHONE, 'Submit application') },
+      '/done': { html: OK_PAGE },
+    }, { stop: 'unsure', reviewAt }, async ({ f, h, runner }) => {
+      const done = runner.run(f.url('/s/1'));
+      await h.until('waiting');
+      const [q] = runner.snapshot().questions;
+      expect(q).toMatchObject({ label: 'Social Security Number', reason: 'required' });
+      const remembered: unknown[] = [];
+      runner.answer({ fieldId: q.fieldId, value: '078-05-1120', remember: true }, (...a) => remembered.push(a));
+      expect(remembered).toEqual([]);
+      await h.until('review');
+      const review = runner.snapshot().review;
+      const shown = [...(review?.fields ?? []), ...(review?.sentBefore ?? [])];
+      expect(shown.find((x) => x.label === 'Social Security Number')).toEqual({ page: 1, label: 'Social Security Number', value: '(hidden)', source: 'asked' });
+      expect(review?.page).toBe(reviewAt === 'end' ? 2 : 1);
+      runner.approve();
+      await done;
+      expect(h.states.filter((x) => x.s === 'review')).toHaveLength(1);
+      expect(h.calls.at(-1)).toBe('submitted');
+      expect(f.log.find((l) => l.url === '/s/2')?.body).toContain('ssn=078-05-1120');
+      expect(JSON.stringify(h.records)).not.toContain('078-05-1120');
+      expect(JSON.stringify(runner.snapshot())).not.toContain('078-05-1120');
+    }), T);
+});
+
+describe('control names that disagree (review round 3)', () => {
+  for (const [b, shown] of [
+    ['<span id=lb>Submit application</span><button type=submit aria-labelledby=lb>Next</button>', 'Submit application'],
+    ['<input type=submit value="Submit application" aria-label="Continue">', 'Submit application'],
+    ['<button type=submit title="Send application">Continue</button>', 'Send application'],
+  ] as const)
+    it(`the step and review.final read the final name of ${b}`, withRunner({
+      '/s': { html: `<form method=post action=/done>${NE}${b}</form>` },
+      '/done': { html: OK_PAGE },
+    }, { stop: 'always' }, async ({ f, h, runner }) => {
+      void runner.run(f.url('/s'));
+      await h.until('review');
+      expect(runner.snapshot().review?.final).toBe(true);
+      expect(h.steps.map((x) => x.text)).toContain(`Waiting for your OK before ${shown}`);
+    }), T);
+});
+
+describe('a saved secret answer (review round 3)', () => {
+  const saved = [
+    { id: 1, key: 'social security number', question: 'Social Security Number', answer: '078-05-1120', uses: 0, lastUsedOn: null, secret: true },
+    { id: 2, key: 'favourite colour', question: 'Favourite colour', answer: 'Teal', uses: 0, lastUsedOn: null, secret: false },
+  ];
+  const seen: string[] = [];
+  it('fills the SSN, is never in the AI prompt, and the record shows (hidden)', withRunner({
+    '/s': { html: form('/done', NE + '<label for=ss>Social Security Number</label><input id=ss name=ssn required><label for=n>Nickname</label><input id=n name=n>', 'Submit application') },
+    '/done': { html: OK_PAGE },
+  }, { saved, models: guessing(seen) }, async ({ f, h, runner }) => {
+    await runner.run(f.url('/s'));
+    expect(h.calls.at(-1)).toBe('submitted');
+    expect(f.log.find((l) => l.method === 'POST')?.body).toContain('ssn=078-05-1120');
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toContain('Teal');
+    expect(seen[0]).not.toMatch(/078-05-1120|Social Security/);
+    expect(h.records.at(-1)?.fields?.find((x) => x.label === 'Social Security Number')).toEqual({ page: 1, label: 'Social Security Number', value: '(hidden)', source: 'saved' });
+    expect(JSON.stringify(h.records)).not.toContain('078-05-1120');
+  }), T);
+});

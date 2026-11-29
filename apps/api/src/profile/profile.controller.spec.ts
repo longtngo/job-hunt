@@ -73,6 +73,25 @@ describe('routes', () => {
     expect(ok.body).toMatchObject({ autoDismiss: { enabled: true, below: 7 }, version: 1 });
   });
 
+  it('PUT /profile apply fields: valid saves, applyKeepOpenMin outside 1-120 or a bad enum is 400', async () => {
+    expect((await json('PUT', '/profile', { applyKeepOpenMin: 0 })).status).toBe(400);
+    expect((await json('PUT', '/profile', { applyKeepOpenMin: 121 })).status).toBe(400);
+    expect((await json('PUT', '/profile', { applyKeepOpenMin: 2.5 })).status).toBe(400);
+    // Settings shows this message under the minutes field, so it reads as a sentence for every bad value.
+    for (const bad of [0, 121, 2.5, null, 'ten']) expect((await json('PUT', '/profile', { applyKeepOpenMin: bad })).body.message).toBe('applyKeepOpenMin: Enter a whole number of minutes from 1 to 120.');
+    expect((await json('PUT', '/profile', { applyStop: 'sometimes' })).status).toBe(400);
+    expect((await json('PUT', '/profile', { applyReviewAt: 'final' })).status).toBe(400);
+    expect((await json('PUT', '/profile', { applyReviewAt: null })).status).toBe(400);
+    expect((await json('GET', '/profile')).body.applyReviewAt).toBe('page');
+    expect((await json('PUT', '/profile', { apply: { gender: 'x' } })).status).toBe(400);
+    const v = (await json('GET', '/profile')).body.version;
+    const ok = (await json('PUT', '/profile', { apply: { city: 'Austin' }, applyStop: 'always', applyKeepOpenMin: 120 })).body;
+    expect(ok).toMatchObject({ apply: { city: 'Austin' }, applyStop: 'always', applyKeepOpenMin: 120, version: v });
+    expect((await json('PUT', '/profile', { applyReviewAt: 'end' })).body).toMatchObject({ applyReviewAt: 'end', applyStop: 'always', version: v });
+    expect((await json('GET', '/profile')).body.applyReviewAt).toBe('end');
+    expect((await json('PUT', '/profile', { applyReviewAt: 'page' })).body.applyReviewAt).toBe('page');
+  });
+
   it('PUT /profile useLearned: a boolean saves; anything else is 400', async () => {
     expect((await json('PUT', '/profile', { useLearned: false })).body.useLearned).toBe(false);
     expect((await json('PUT', '/profile', { useLearned: 'no' })).status).toBe(400);

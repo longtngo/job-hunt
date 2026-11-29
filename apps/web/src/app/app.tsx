@@ -1,14 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
-import { isSystemStatus, type JobSummary } from '@jh/shared';
+import { awayApplying, isSystemStatus, type JobSummary } from '@jh/shared';
 import { ThemeProvider } from 'next-themes';
 import { Tabs, TabsContent } from '@/components/ui/tabs';
 import { Toaster } from '@/components/ui/sonner';
-import { useJobs, useProfile, useSearches } from '@/api/hooks';
+import { cn } from '@/lib/utils';
+import { useApply, useJobs, useProfile, useSearches } from '@/api/hooks';
 import { AiPausedBanner, NoMatchBanner, NoProfileBanner } from '@/features/shell/Banners';
 import { EmptyScreen, ErrorScreen, LoadingScreen } from '@/features/shell/StateScreens';
 import { AddJobsDialog } from '@/features/add-jobs/AddJobsDialog';
 import { EMPTY_DRAFT } from '@/features/add-jobs/HandForm';
 import { SettingsPage, type SettingsTab } from '@/features/profile/SettingsPage';
+import { ApplyingPage } from '@/features/applying/ApplyingPage';
+import { ApplyPanel, type PanelMode } from '@/features/applying/ApplyPanel';
 import { Board } from '@/features/board/Board';
 import { DetailSheet } from '@/features/detail/DetailSheet';
 import { Inbox } from '@/features/inbox/Inbox';
@@ -17,7 +20,7 @@ import { DEFAULT_FILTERS } from '@/features/activity/logic';
 import { SearchesPage } from '@/features/searches/SearchesPage';
 import { TopBar } from '@/features/shell/TopBar';
 
-type Tab = 'inbox' | 'board' | 'searches' | 'activity' | 'profile';
+type Tab = 'inbox' | 'applying' | 'board' | 'searches' | 'activity' | 'profile';
 
 const matches = (j: JobSummary, q: string) => [j.company, j.title, j.url, j.location, j.workMode, j.salary, j.salaryShort, ...j.techs, ...j.via].some((s) => s?.toLowerCase().includes(q));
 
@@ -32,6 +35,11 @@ export function App() {
   const draft = useRef(EMPTY_DRAFT);
   const [savedId, setSavedId] = useState<number | null>(null);
   const { data, isError, refetch } = useJobs();
+  const apply = useApply().data;
+  // The run panel shows this run in this mode; opening a run shows it in the side panel.
+  const [applyRunId, setApplyRunId] = useState<number | null>(null);
+  const [panelMode, setPanelMode] = useState<PanelMode>('side');
+  const openRun = (id: number) => { setApplyRunId(id); setPanelMode('side'); };
   const profile = useProfile().data;
   const homeCity = profile?.homeCity ?? null;
   const profileName = profile?.name ?? null; // older answers carry no name
@@ -78,7 +86,8 @@ export function App() {
   const live = (data?.jobs ?? []).filter((j) => !j.archived);
   const q = filter.trim().toLowerCase();
   const shown = q ? live.filter((j) => matches(j, q)) : live;
-  const isInbox = (j: JobSummary) => isSystemStatus(j.status);
+  // A job the agent holds (queued through confirm, not stopped) has left the Inbox for the Applying tab.
+  const isInbox = (j: JobSummary) => isSystemStatus(j.status) && !awayApplying(j);
   const inboxCount = live.filter(isInbox).length;
   const inboxNew = live.filter((j) => isInbox(j) && j.isNew).length;
   const toProfile = () => setTab('profile');
@@ -93,11 +102,13 @@ export function App() {
       {!live.length ? ((tab === 'inbox' || tab === 'board') && <EmptyScreen onAdd={() => setAdding(true)} onProfile={toProfile} />) : (
         <>
           {(tab === 'board' || tab === 'profile') && !shown.length && <NoMatchBanner filter={filter.trim()} onClear={() => setFilter('')} />}
-          <TabsContent value="inbox" className="min-h-0 overflow-auto"><Inbox jobs={shown} rejected={data.rejected.filter((e) => shown.some((j) => j.id === e.jobId))} line={data.line} filter={filter.trim()} onClearFilter={() => setFilter('')} selectedId={selectedId} onOpen={setSelectedId} onAdd={() => setAdding(true)} onBoard={() => setTab('board')} noProfile={data.noProfile} /></TabsContent>
+          <TabsContent value="inbox" className="min-h-0 overflow-auto"><Inbox jobs={shown} rejected={data.rejected.filter((e) => shown.some((j) => j.id === e.jobId))} line={data.line} filter={filter.trim()} onClearFilter={() => setFilter('')} selectedId={selectedId} onOpen={setSelectedId} onAdd={() => setAdding(true)} onBoard={() => setTab('board')} noProfile={data.noProfile} onOpenRun={openRun} /></TabsContent>
           <TabsContent value="board" className="min-h-0 overflow-auto"><Board jobs={shown} onOpen={setSelectedId} noProfile={data.noProfile} /></TabsContent>
         </>
       )}
       <TabsContent value="searches" className="min-h-0 overflow-auto"><SearchesPage onOpen={setSelectedId} /></TabsContent>
+      {/* The Applying tab keeps its own page (finished runs, its empty state) with no live jobs left, as Profile does. */}
+      <TabsContent value="applying" className="min-h-0 overflow-auto"><ApplyingPage onOpenRun={openRun} onOpenJob={setSelectedId} onInbox={() => setTab('inbox')} /></TabsContent>
       <TabsContent value="activity" className="min-h-0 overflow-auto"><ActivityPage filters={activity} onFilters={setActivity} onOpen={setSelectedId} onAdd={() => setAdding(true)} /></TabsContent>
       <TabsContent value="profile" className="min-h-0 overflow-auto"><SettingsPage tab={settingsTab} onTab={setSettingsTab} /></TabsContent>
     </>
@@ -107,13 +118,20 @@ export function App() {
   return (
     <ThemeProvider attribute="class" scriptProps={{ type: 'application/json' }} defaultTheme="system" enableSystem disableTransitionOnChange>
       <Tabs value={tab} onValueChange={(v) => setTab(v as Tab)} className="h-screen gap-0">
-        <TopBar inboxCount={inboxCount} inboxNew={inboxNew} filter={filter} onFilter={setFilter} onProfile={() => { setTab('profile'); setSettingsTab('profile'); }} onIntegrations={() => { setTab('profile'); setSettingsTab('integrations'); }} name={profileName} profileOpen={tab === 'profile'} onAdd={() => setAdding(true)} searching={searching} filterShown={tab !== 'searches' && tab !== 'activity'} />
-        {body}
+        {/* As v3: the side panel sits beside the app (which it replaces below 900 px, so See the Applying tab floats it there), the
+            expanded run screen replaces it. */}
+        <div className="flex min-h-0 flex-1">
+          <div className={cn('flex min-w-0 flex-1 flex-col', applyRunId != null && (panelMode === 'expanded' ? 'hidden' : panelMode === 'side' && 'max-[900px]:hidden'))}>
+            <TopBar inboxCount={inboxCount} inboxNew={inboxNew} applying={(apply?.now ? 1 : 0) + (apply?.queue.length ?? 0)} needsYou={apply?.needsYou ?? 0} filter={filter} onFilter={setFilter} onProfile={toProfile} onIntegrations={() => { setTab('profile'); setSettingsTab('integrations'); }} name={profileName} profileOpen={tab === 'profile'} onAdd={() => setAdding(true)} searching={searching} filterShown={tab !== 'searches' && tab !== 'activity'} />
+            {body}
+          </div>
+          {applyRunId != null && <ApplyPanel runId={applyRunId} mode={panelMode} onMode={setPanelMode} onClose={() => setApplyRunId(null)} onOpenJob={setSelectedId} onSettings={() => { setTab('profile'); setSettingsTab('apply'); }} onApplying={() => { setTab('applying'); if (window.matchMedia('(max-width: 900px)').matches) setPanelMode('floating'); }} />}
+        </div>
         {adding && (
           <AddJobsDialog draft={draft.current} onDraft={(d) => { draft.current = d; }} homeCity={homeCity} onClose={() => setAdding(false)} onOpen={(id) => { setSelectedId(id); setAdding(false); }}
             onAdded={(id) => { setAdding(false); setTab('inbox'); if (id != null) { draft.current = EMPTY_DRAFT; setSavedId(id); } }} />
         )}
-        <DetailSheet id={selectedId} onClose={() => setSelectedId(null)} onOpen={setSelectedId} onLearned={() => { setSelectedId(null); setTab('profile'); setSettingsTab('profile'); setToLearning(true); }} />
+        <DetailSheet id={selectedId} onClose={() => setSelectedId(null)} onOpen={setSelectedId} onOpenRun={openRun} onLearned={() => { setSelectedId(null); setTab('profile'); setSettingsTab('profile'); setToLearning(true); }} />
         <Toaster />
       </Tabs>
     </ThemeProvider>

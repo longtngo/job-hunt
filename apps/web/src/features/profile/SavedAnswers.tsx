@@ -1,0 +1,73 @@
+import { useId, useState } from 'react';
+import type { SavedAnswer, SavedAnswerInput } from '@jh/shared';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
+import { useAddAnswer, useDeleteAnswer, useOnce, usePatchAnswer, useSavedAnswers } from '@/api/hooks';
+import { plural } from '@/lib/format';
+
+const NOTE = 'text-xs text-muted-foreground';
+
+/** Add or edit one answer. `onSave` rejects on a refusal, which stays here inline; the form closes only after a save. */
+function AnswerForm({ start, busy, error, onSave, onCancel }: { start: SavedAnswerInput; busy: boolean; error: string | null; onSave: (v: SavedAnswerInput) => void; onCancel: () => void }) {
+  const [v, setV] = useState(start);
+  const id = useId();
+  const t = { question: v.question.trim(), answer: v.answer.trim() };
+  return (
+    <div className="grid gap-2 py-2.5">
+      <div className="grid gap-1 text-sm font-medium"><label htmlFor={`${id}-q`}>Question</label><Input id={`${id}-q`} className="font-normal max-sm:h-10" value={v.question} onChange={(e) => setV({ ...v, question: e.target.value })} /></div>
+      <div className="grid gap-1 text-sm font-medium"><label htmlFor={`${id}-a`}>Answer</label><Textarea id={`${id}-a`} rows={2} className="font-normal" value={v.answer} onChange={(e) => setV({ ...v, answer: e.target.value })} /></div>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button size="sm" disabled={busy || !t.question || !t.answer} onClick={() => onSave(t)}>Save answer</Button>
+        <Button size="sm" variant="ghost" onClick={onCancel}>Cancel</Button>
+        {error && <span role="alert" className="text-sm text-destructive">{error}</span>}
+      </div>
+    </div>
+  );
+}
+
+/** Profile, Saved answers: question, how often it was used and where last, the answer; Edit, Delete, Add an answer. */
+export function SavedAnswers() {
+  const list = useSavedAnswers();
+  const add = useAddAnswer();
+  const patch = usePatchAnswer();
+  const del = useDeleteAnswer();
+  const { once, pending } = useOnce();
+  const [editing, setEditing] = useState<number | 'new' | null>(null);
+  const [shown, setShown] = useState<Set<number>>(new Set()); // secret answers you chose to see
+  const toggle = (id: number) => setShown((s) => { const n = new Set(s); if (!n.delete(id)) n.add(id); return n; });
+  const open = (e: number | 'new' | null) => { add.reset(); patch.reset(); setEditing(e); };
+  if (list.isError && !list.data) return <p className="text-sm">Could not load your saved answers.</p>;
+  if (!list.data) return <p className={NOTE}>Loading…</p>;
+  const row = (a: SavedAnswer) => editing === a.id ? (
+    <li key={a.id}>
+      <AnswerForm start={a} busy={pending(`edit-${a.id}`)} error={patch.error?.message ?? null} onCancel={() => open(null)}
+        onSave={(b) => once(`edit-${a.id}`, async () => { await patch.mutateAsync({ id: a.id, ...b }); setEditing(null); })} />
+    </li>
+  ) : (
+    <li key={a.id} className="grid gap-x-4 gap-y-1.5 py-2.5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-start">
+      <div className="min-w-0 text-sm font-medium [overflow-wrap:anywhere]">{a.question}
+        <div className={`${NOTE} font-normal`}>Used {plural(a.uses, 'time')}{a.lastUsedOn && ` · last ${a.lastUsedOn}`}</div>
+        {a.secret && <div className={`${NOTE} font-normal`}>Looks secret: it fills only a question worded the same way, is never sent to the AI, and shows as (hidden) in records.</div>}
+      </div>
+      <div className="min-w-0 text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">
+        {a.secret && !shown.has(a.id) ? <span className="text-muted-foreground">(hidden)</span> : a.answer}
+        {a.secret && <Button size="sm" variant="link" className="ml-2 h-auto p-0" aria-label={`${shown.has(a.id) ? 'Hide' : 'Show'} answer to ${a.question}`} onClick={() => toggle(a.id)}>{shown.has(a.id) ? 'Hide' : 'Show'}</Button>}
+      </div>
+      <div className="flex gap-2">
+        <Button size="sm" variant="outline" aria-label={`Edit ${a.question}`} onClick={() => open(a.id)}>Edit</Button>
+        <Button size="sm" variant="ghost" className="text-destructive" aria-label={`Delete ${a.question}`} disabled={pending(`delete-${a.id}`)}
+          onClick={() => once(`delete-${a.id}`, () => del.mutateAsync(a.id))}>Delete</Button>
+      </div>
+    </li>
+  );
+  return (
+    <div className="max-sm:[&_button]:min-h-10">
+      {list.data.length ? <ul className="divide-y">{list.data.map(row)}</ul> : <p className="text-sm">No saved answers yet. When the agent asks you something on a form, tick Remember for next time.</p>}
+      {editing === 'new' ? (
+        <AnswerForm start={{ question: '', answer: '' }} busy={pending('add')} error={add.error?.message ?? null} onCancel={() => open(null)}
+          onSave={(b) => once('add', async () => { await add.mutateAsync(b); setEditing(null); })} />
+      ) : <Button variant="outline" className="mt-3" onClick={() => open('new')}>Add an answer</Button>}
+    </div>
+  );
+}

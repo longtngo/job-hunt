@@ -1,0 +1,1093 @@
+import { existsSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { ConflictException, NotFoundException } from '@nestjs/common';
+import { and, eq } from 'drizzle-orm';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AnswerInput, ApplyReason, ApplyTurn, Question } from '@jh/shared';
+import type { z } from 'zod';
+import type { Models } from '../ai/models';
+import { applyRuns, jobs, profile, ratingEvents, savedAnswers } from '../db/schema';
+import { makeFixture, seedRun, type Fixture } from '../jobs/test-helpers';
+import { ProfileService } from '../profile/profile.service';
+import { ApplyService, basicsOf, urlRefused, type ApplyOpts, type Runner } from './apply.service';
+import type { Gate } from './gate';
+import type { RunnerOpts } from './runner';
+import { SavedAnswers } from './saved-answers';
+
+/** A runner that only talks to its host: each test drives the states through `o.host`. */
+class FakeRunner {
+  readonly calls: string[] = [];
+  control: 'agent' | 'user' = 'agent';
+  page = undefined;
+  onInput?: () => void;
+  questions: Question[] = [];
+  /** Ends the agent's current step (run or hand-back) with an error, as a thrown step would; `finish` ends it quietly. */
+  fail: (e: unknown) => void = () => undefined;
+  finish: () => void = () => undefined;
+  constructor(readonly o: RunnerOpts, readonly log: string[], readonly n: number) {}
+  private step(): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      this.fail = reject;
+      this.finish = resolve;
+    });
+  }
+  private note(c: string) {
+    this.calls.push(c);
+    this.log.push(`${this.n} ${c}`);
+  }
+  async run(): Promise<void> {
+    this.note('run');
+    await this.o.context();
+    this.o.host.setState('running');
+    return this.step();
+  }
+  async stop(): Promise<void> {
+    this.note('stop');
+    this.o.host.setState('stopped', { reason: 'by-you' });
+  }
+  async close(r: ApplyReason): Promise<void> {
+    this.note(`close ${r}`);
+    this.o.host.closed(r);
+  }
+  takeControl(): void {
+    this.note('take');
+    this.control = 'user';
+  }
+  async handBack(): Promise<void> {
+    this.note('handBack');
+    this.control = 'agent';
+    return this.step();
+  }
+  async input(): Promise<void> {
+    this.note('input');
+    this.onInput?.();
+  }
+  answer(a: z.infer<typeof AnswerInput>, remember: (label: string, value: string, essay: boolean) => void): void {
+    const q = this.questions.find((x) => x.fieldId === a.fieldId);
+    if (!q) throw new ConflictException('That field is not asked.');
+    if (a.remember && a.value !== undefined) remember(q.label, a.value, q.kind === 'essay');
+  }
+  async draftAgain(): Promise<void> {
+    this.note('draft');
+  }
+  approve(): void {
+    this.note('approve');
+  }
+  snapshot() {
+    return { questions: this.questions, review: null, stepOf: null, page: 1, host: null, filled: false };
+  }
+}
+
+let f: Fixture;
+let svc: ApplyService;
+let runners: FakeRunner[];
+let log: string[];
+let ctxFails: boolean;
+/** What the gate reports as loaded, and what the fake Chrome was told to clear (S5). */
+let origins: string[];
+let cleared: string[];
+/** R2: with `slow`, a clear and a browser close each take a moment; `most` is the most that ever ran at once. */
+let slow = false;
+/** C2: replaces the fake browser's close (each call counted in `closes`). */
+let closeHook: (() => Promise<void>) | null = null;
+let closes = 0;
+let busy = 0;
+let most = 0;
+const slowly = async (): Promise<void> => {
+  if (!slow) return;
+  most = Math.max(most, ++busy);
+  await new Promise((r) => setTimeout(r, 15));
+  busy--;
+};
+const opts: ApplyOpts = { cfg: { home: '', port: 3430, fakeReader: false } };
+
+/** A browser context that only takes Storage.clearDataForOrigin: each origin is noted in `cleared` and the log. */
+const fakeCtx = () => ({
+  newPage: async () => ({ close: async () => undefined }),
+  newCDPSession: async () => ({ send: async (_m: string, p: { origin: string }) => (await slowly(), void (cleared.push(p.origin), log.push(`clear ${p.origin}`))) }),
+  cookies: async () => [],
+  addCookies: async () => undefined,
+}) as never;
+
+const build = (o: Partial<ApplyOpts> = {}) => {
+  const s = new ApplyService(
+    f.handle, f.svc, new ProfileService(f.handle, {} as never, f.home), new SavedAnswers(f.handle),
+    { context: async () => (ctxFails ? Promise.reject(new Error('no chrome')) : fakeCtx()), close: () => (closeHook ? closeHook() : slowly()) }, { origins: () => origins } as unknown as Gate, {} as Models, () => Date.now(),
+    { ...opts, cfg: { ...opts.cfg, home: f.home }, runner: (ro) => {
+      const r = new FakeRunner(ro, log, runners.length + 1);
+      runners.push(r);
+      return r as unknown as Runner;
+    }, ...o },
+  );
+  s.onModuleInit();
+  return s;
+};
+
+beforeEach(async () => {
+  f = await makeFixture();
+  // One clock for both services (the jobs fixture's is fixed): signals and runs are compared by time.
+  Object.defineProperty(f.clock, 't', { get: () => Date.now(), set: () => undefined });
+  runners = [];
+  log = [];
+  ctxFails = false;
+  origins = [];
+  cleared = [];
+  slow = false;
+  closeHook = null;
+  closes = 0;
+  busy = 0;
+  most = 0;
+  svc = build();
+});
+afterEach(() => {
+  svc.onModuleDestroy();
+  vi.useRealTimers();
+  f.cleanup();
+});
+
+/** An Inbox job (ingested). */
+const job = (url = `https://acme.example/jobs/${Math.random().toString(36).slice(2)}`) => {
+  const id = f.svc.create([url], false).created[0].id;
+  f.svc.markIngested(id);
+  return id;
+};
+const run = (id: number) => f.handle.db.select().from(applyRuns).where(eq(applyRuns.id, id)).get()!;
+const runsOf = (jobId: number) => f.handle.db.select().from(applyRuns).where(eq(applyRuns.jobId, jobId)).all();
+const flush = async () => {
+  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+};
+const until = async (ok: () => boolean, what: string) => {
+  for (let i = 0; i < 200 && !ok(); i++) await new Promise((r) => setTimeout(r, 5));
+  if (!ok()) throw new Error(`not reached: ${what}`);
+};
+const host = (n: number) => runners[n - 1].o.host;
+const conflict = (f: () => unknown) => expect(f).toThrow(ConflictException);
+
+describe('the slot (I4)', () => {
+  it('enqueue 3, stop 1: one slot; the next starts only after the stopped run closes', async () => {
+    const ids = [job(), job(), job()];
+    const { queued } = svc.enqueue(ids);
+    expect(queued).toHaveLength(3);
+    await flush();
+    expect(runners).toHaveLength(1);
+    expect(run(queued[0].runId).state).toBe('running');
+    expect([run(queued[1].runId).state, run(queued[2].runId).state]).toEqual(['queued', 'queued']);
+    await svc.stop(queued[0].runId);
+    expect(run(queued[0].runId)).toMatchObject({ state: 'stopped', reason: 'by-you' });
+    await flush();
+    expect(runners).toHaveLength(1); // a stopped run still holds the slot
+    await svc.stop(queued[0].runId); // Stop on a stopped run closes it
+    expect(run(queued[0].runId)).toMatchObject({ state: 'closed', reason: 'closed-by-you' });
+    await flush();
+    expect(runners).toHaveLength(2);
+    expect(run(queued[1].runId).state).toBe('running');
+    expect(run(queued[2].runId).state).toBe('queued');
+  });
+
+  it('confirm does not block: a confirm row and the next queued starts', async () => {
+    const { queued } = svc.enqueue([job(), job()]);
+    await flush();
+    host(1).setState('confirm');
+    await flush();
+    expect(run(queued[0].runId).state).toBe('confirm');
+    expect(runners).toHaveLength(2);
+    expect(run(queued[1].runId).state).toBe('running');
+    expect(svc.summary().finished.map((r) => r.state)).toEqual(['confirm']);
+    expect(svc.summary().needsYou).toBe(1);
+  });
+
+  it('a paused queue starts nothing; resume starts the next', async () => {
+    svc.setPaused(true);
+    const { queued } = svc.enqueue([job()]);
+    await flush();
+    expect(run(queued[0].runId).state).toBe('queued');
+    expect(svc.summary().paused).toBe(true);
+    svc.setPaused(false);
+    await flush();
+    expect(run(queued[0].runId).state).toBe('running');
+  });
+
+  it('Chrome that does not start closes the run browser; another error closes it crash; a crash mid-release asks', async () => {
+    ctxFails = true;
+    const a = svc.enqueue([job()]).queued[0].runId;
+    await until(() => run(a).state === 'closed', 'closed');
+    expect(run(a).reason).toBe('browser');
+    ctxFails = false;
+    const [b, c] = svc.enqueue([job(), job()]).queued.map((q) => q.runId);
+    await flush();
+    runners[1].fail(new Error('page closed'));
+    await flush();
+    expect(run(b)).toMatchObject({ state: 'closed', reason: 'crash' });
+    runners[2].o.host.commitSubmitting();
+    expect(run(c).state).toBe('submitting');
+    runners[2].fail(new Error('page closed'));
+    await flush();
+    expect(run(c).state).toBe('confirm');
+  });
+
+  it('a refusal from the runner closes nothing; a confirm run whose step fails later stays at confirm', async () => {
+    const [a, b] = svc.enqueue([job(), job()]).queued.map((q) => q.runId);
+    await flush();
+    host(1).setState('confirm');
+    await flush();
+    runners[0].fail(new Error('late'));
+    await flush();
+    expect(run(a).state).toBe('confirm');
+    expect(runners[0].calls).not.toContain('close crash');
+    expect(run(b).state).toBe('running');
+    expect(svc.summary().now?.control).toBe('agent');
+    await svc.control(b, true);
+    expect(svc.summary().now?.control).toBe('user'); // the Now row's pill reads it (task 19 fix round 1)
+    expect(svc.summary().finished.find((r) => r.id === a)?.control).toBe('agent');
+    await svc.control(b, false);
+    runners[1].fail(new ConflictException('Nothing to hand back.'));
+    await flush();
+    expect(run(b).state).toBe('running');
+    expect(runners[1].calls).not.toContain('close crash');
+  });
+
+  it('Run next puts a queued run first; it starts before the earlier ones', async () => {
+    const { queued } = svc.enqueue([job(), job(), job()]);
+    await flush();
+    svc.next(queued[2].runId);
+    expect(svc.summary().queue.map((r) => r.id)).toEqual([queued[2].runId, queued[1].runId]);
+    await svc.stop(queued[0].runId);
+    await svc.close(queued[0].runId);
+    await flush();
+    expect(run(queued[2].runId).state).toBe('running');
+    conflict(() => svc.next(queued[2].runId));
+  });
+});
+
+describe('fix round 1', () => {
+  it('a queued head that left the Inbox is closed without a second start (setPaused path)', async () => {
+    svc.setPaused(true);
+    const ids = [job(), job(), job()];
+    const { queued } = svc.enqueue(ids);
+    f.handle.db.update(jobs).set({ archivedAt: new Date() }).where(eq(jobs.id, ids[0])).run();
+    expect(() => svc.setPaused(false)).not.toThrow();
+    await flush();
+    expect(queued.map((q) => run(q.runId).state)).toEqual(['closed', 'running', 'queued']);
+    expect(runners).toHaveLength(1);
+  });
+
+  it('the same through the interval tick', async () => {
+    svc.onModuleDestroy();
+    svc = build({ tickMs: 10 });
+    svc.setPaused(true);
+    const ids = [job(), job(), job()];
+    const { queued } = svc.enqueue(ids);
+    f.handle.db.update(jobs).set({ archivedAt: new Date() }).where(eq(jobs.id, ids[0])).run();
+    const errors: unknown[] = [];
+    const onErr = (e: unknown) => errors.push(e);
+    process.on('uncaughtException', onErr);
+    try {
+      f.handle.db.update(profile).set({ applyPaused: false }).where(eq(profile.id, 1)).run(); // no hook: only the interval sees it
+      await until(() => run(queued[1].runId).state === 'running', 'second running');
+      await new Promise((r) => setTimeout(r, 50));
+    } finally {
+      process.off('uncaughtException', onErr);
+    }
+    expect(errors).toEqual([]);
+    expect(queued.map((q) => run(q.runId).state)).toEqual(['closed', 'running', 'queued']);
+  });
+
+  it('a run at confirm stays open when the job moves by hand; Yes then moves it to Applied with exactly one applied signal', async () => {
+    const signals = (jobId: number) => f.handle.db.select().from(ratingEvents).where(eq(ratingEvents.jobId, jobId)).all().map((r) => r.kind).sort();
+    const [a, b, c] = [job(), job(), job()];
+    svc.enqueue([a, b]);
+    await flush();
+    host(1).setState('confirm');
+    await flush();
+    host(2).setState('confirm');
+    f.svc.setStatus(a, 'done', 'user', { outcome: 'Abandoned' }); // Pass by hand: its pass signal
+    f.svc.setStatus(b, 'applied', 'user'); // I applied by hand: its one signal
+    svc.enqueue([c]);
+    await flush();
+    host(3).setState('confirm');
+    f.svc.setStatus(c, 'applied', 'user');
+    f.svc.setStatus(c, 'done', 'user', { outcome: 'Rejected' }); // I applied, then Done
+    await flush();
+    const ids = svc.summary().finished.map((r) => r.id).sort();
+    expect(ids.map((id) => run(id).state)).toEqual(['confirm', 'confirm', 'confirm']);
+    for (const id of ids) svc.confirm(id, true);
+    const st = (id: number) => f.handle.db.select().from(jobs).where(eq(jobs.id, id)).get()!.status;
+    expect([st(a), st(b), st(c)]).toEqual(['applied', 'applied', 'applied']);
+    expect([signals(a), signals(b), signals(c)]).toEqual([['applied'], ['applied'], ['applied']]);
+  });
+});
+
+describe('enqueue and remove (I9)', () => {
+  it('enqueue twice ignored: a job with an open run is skipped, also while it waits at confirm', async () => {
+    const a = job();
+    const first = svc.enqueue([a, a]);
+    expect(first.queued).toHaveLength(1);
+    expect(svc.enqueue([a])).toEqual({ queued: [], skipped: [{ id: a, why: 'open' }] });
+    await flush();
+    host(1).setState('confirm');
+    expect(svc.enqueue([a]).skipped).toEqual([{ id: a, why: 'open' }]);
+    expect(runsOf(a)).toHaveLength(1);
+  });
+
+  it('skips a job not in the Inbox, without a link or archived', () => {
+    const done = job();
+    f.svc.setStatus(done, 'done', 'user', { outcome: 'Abandoned' });
+    const arch = job();
+    f.svc.patch(arch, { archived: true });
+    const raw = f.svc.create(['https://acme.example/raw'], false).created[0].id; // never read: not in the Inbox
+    const r = svc.enqueue([done, arch, raw, 999]);
+    expect(r.queued).toEqual([]);
+    expect(r.skipped.map((s) => s.why)).toEqual(['not-in-inbox', 'not-in-inbox', 'not-in-inbox', 'not-in-inbox']);
+    const blank = job();
+    f.handle.db.update(jobs).set({ url: '' }).where(eq(jobs.id, blank)).run();
+    expect(svc.enqueue([blank]).skipped).toEqual([{ id: blank, why: 'no-url' }]);
+  });
+
+  it('remove race -> 409: a run already starting is not removed; a queued one closes removed', async () => {
+    const { queued } = svc.enqueue([job(), job()]);
+    await flush();
+    conflict(() => svc.remove(queued[0].runId));
+    expect(run(queued[0].runId).state).toBe('running');
+    svc.remove(queued[1].runId);
+    expect(run(queued[1].runId)).toMatchObject({ state: 'closed', reason: 'removed' });
+    conflict(() => svc.remove(queued[1].runId));
+    expect(() => svc.remove(12345)).toThrow(NotFoundException);
+  });
+
+  it('returns to Inbox when run ends unsent: applying while open, absent once closed', async () => {
+    const a = job();
+    svc.setPaused(true);
+    const { runId } = svc.enqueue([a]).queued[0];
+    expect(f.svc.list().jobs.find((j) => j.id === a)?.applying).toEqual({ runId, state: 'queued' });
+    svc.setPaused(false);
+    await flush();
+    expect(f.svc.list().jobs.find((j) => j.id === a)?.applying).toEqual({ runId, state: 'running' });
+    host(1).step({ kind: 'ok', text: 'Opened acme.example' });
+    expect(svc.summary().now).toMatchObject({ id: runId, line: 'Opened acme.example' });
+    expect((await svc.frame(-1))?.runId).toBe(runId);
+    await svc.stop(runId);
+    await svc.close(runId);
+    expect(f.svc.list().jobs.find((j) => j.id === a)?.applying).toBeUndefined();
+    expect(svc.summary().finished[0]).toMatchObject({ id: runId, reason: 'closed-by-you', jobBack: true, line: 'Opened acme.example' });
+    expect(svc.detail(runId).steps).toMatchObject([{ kind: 'ok', text: 'Opened acme.example' }]);
+    expect((await svc.frame(-1))?.runId).toBeNull();
+    // Finished lists the last 7 days only.
+    f.handle.db.update(applyRuns).set({ endedAt: new Date(Date.now() - 8 * 24 * 3600_000) }).where(eq(applyRuns.id, runId)).run();
+    expect(svc.summary().finished).toEqual([]);
+  });
+
+  it('first application to an employer: by the company and the host of a submitted run (Q-C)', async () => {
+    const parse = (companyName: string) => ({ companyName, positionTitle: 'Engineer', location: null, workMode: null, salary: null, technologies: [], description: 'd', benefits: [], companyClaims: [] });
+    const [a, b, c] = [job(), job(), job()];
+    seedRun(f, { jobId: a, kind: 'read', state: 'done', output: parse('Acme Corp') });
+    seedRun(f, { jobId: b, kind: 'read', state: 'done', output: parse('Acme Corp') });
+    seedRun(f, { jobId: c, kind: 'read', state: 'done', output: parse('Other Inc') });
+    const [ra] = svc.enqueue([a]).queued.map((q) => q.runId);
+    await flush();
+    host(1).record({ host: 'boards.example' });
+    host(1).submitted(Buffer.from('j'), '');
+    await flush();
+    expect(run(ra).state).toBe('submitted');
+    svc.enqueue([b, c]);
+    await flush();
+    expect([host(2).firstForEmployer('boards.example'), host(2).firstForEmployer('other.example')]).toEqual([false, true]);
+    await svc.stop(run(ra + 1).id);
+    await svc.close(ra + 1);
+    await flush();
+    expect(host(3).firstForEmployer('boards.example')).toBe(true);
+  });
+
+  it('the host reads the profile: details, resume path and text, the stop policy, the review scope (on every call)', async () => {
+    f.handle.db.update(profile).set({ applyJson: JSON.stringify({ email: 'a@b.co' }), resumeFile: 'cv.pdf', resumeText: 'Ada', applyStop: 'always' }).where(eq(profile.id, 1)).run();
+    svc.enqueue([job()]);
+    await flush();
+    expect(host(1).profile()).toEqual({ details: { email: 'a@b.co' }, resumePath: join(f.home, 'resume', 'cv.pdf'), resumeText: 'Ada', stop: 'always', reviewAt: 'page' });
+    f.handle.db.update(profile).set({ applyReviewAt: 'end' }).where(eq(profile.id, 1)).run();
+    expect(host(1).profile().reviewAt).toBe('end');
+  });
+});
+
+describe('a send (I5)', () => {
+  const applied = (jobId: number) => f.handle.db.select().from(ratingEvents).where(and(eq(ratingEvents.jobId, jobId), eq(ratingEvents.kind, 'applied'))).all();
+  const jobRow = (id: number) => f.handle.db.select().from(jobs).where(eq(jobs.id, id)).get()!;
+
+  it('submitted writes exactly one applied signal, the follow-up and the screenshot; the pages close before the next run', async () => {
+    const a = job();
+    const b = job();
+    const { queued } = svc.enqueue([a, b]);
+    await flush();
+    host(1).record({ host: 'acme.example', pages: 2, fields: [{ page: 1, label: 'Email', value: 'x@y.z', source: 'profile' }] });
+    host(1).submitted(Buffer.from('jpeg'), 'Thank you for applying');
+    expect(run(queued[0].runId).state).toBe('submitted');
+    await flush();
+    expect(applied(a)).toHaveLength(1);
+    expect(jobRow(a)).toMatchObject({ status: 'applied' });
+    expect(jobRow(a).followUpOn).not.toBeNull();
+    expect(existsSync(join(f.home, 'apply', `${queued[0].runId}.jpg`))).toBe(true);
+    expect(svc.screenshot(queued[0].runId).toString()).toBe('jpeg');
+    expect(() => svc.screenshot(queued[1].runId)).toThrow(NotFoundException);
+    // The submitted run's pages closed (its runner told), and only then the next run started.
+    expect(log.indexOf('1 close closed-by-you')).toBeGreaterThanOrEqual(0);
+    expect(log.indexOf('1 close closed-by-you')).toBeLessThan(log.indexOf('2 run'));
+    expect(f.svc.detail(a).applyRecord).toMatchObject({ runId: queued[0].runId, record: { host: 'acme.example', pages: 2, confirmation: 'Thank you for applying' } });
+    expect(f.svc.list().jobs.find((j) => j.id === a)?.applying).toBeUndefined();
+  });
+
+  it('Yes at confirm moves the job to Applied with one signal; No closes not-sent', async () => {
+    const [a, b] = [job(), job()];
+    const { queued } = svc.enqueue([a, b]);
+    await flush();
+    host(1).setState('confirm');
+    await flush();
+    host(2).setState('confirm');
+    svc.confirm(queued[0].runId, true);
+    expect(run(queued[0].runId).state).toBe('submitted');
+    expect(applied(a)).toHaveLength(1);
+    expect(jobRow(a).status).toBe('applied');
+    svc.confirm(queued[1].runId, false);
+    expect(run(queued[1].runId)).toMatchObject({ state: 'closed', reason: 'not-sent' });
+    expect(applied(b)).toHaveLength(0);
+    expect(jobRow(b).status).toBe('ingested');
+    conflict(() => svc.confirm(queued[1].runId, true));
+  });
+
+  it('No at confirm clears only once the slot is free, before the next run starts', async () => {
+    const { queued } = svc.enqueue([job(), job(), job()]);
+    await flush();
+    host(1).setState('confirm');
+    await flush();
+    expect(run(queued[1].runId).state).toBe('running'); // run 2 holds the slot
+    svc.confirm(queued[0].runId, false);
+    await flush();
+    expect(run(queued[0].runId)).toMatchObject({ state: 'closed', reason: 'not-sent' }); // back in the Inbox at once
+    expect(runners[0].calls).not.toContain('close not-sent'); // run 2's site storage is not cleared under it
+    await svc.stop(queued[1].runId);
+    await svc.close(queued[1].runId);
+    await flush();
+    expect(runners[0].calls).toContain('close not-sent');
+    expect(log.indexOf('1 close not-sent')).toBeLessThan(log.indexOf('3 run'));
+  });
+
+  it('a send counts each saved answer it carried once (submitted and Yes); No and the answers it did not carry count nothing', async () => {
+    const saved = new SavedAnswers(f.handle);
+    saved.remember('Years of TypeScript?', '6', { essay: false });
+    saved.remember('Notice period?', '2 weeks', { essay: false });
+    saved.remember('Unused?', 'x', { essay: false });
+    const uses = () => Object.fromEntries(saved.list().map((s) => [s.question, s.uses]));
+    const fields = [
+      { page: 1, label: 'Years of TypeScript?', value: '6', source: 'saved' as const },
+      { page: 2, label: 'Years of  typescript', value: '6', source: 'saved' as const }, // the same key on a later page: one use
+      { page: 2, label: 'Notice period?', value: '2 weeks', source: 'saved' as const },
+      { page: 2, label: 'Unused?', value: 'typed', source: 'typed' as const }, // not filled from the saved answer
+    ];
+    const { queued } = svc.enqueue([job(), job(), job()]);
+    await flush();
+    host(1).record({ host: 'acme.example', pages: 2, fields });
+    host(1).submitted(Buffer.from('jpeg'), 'Thank you for applying');
+    expect(uses()).toEqual({ 'Years of TypeScript?': 1, 'Notice period?': 1, 'Unused?': 0 });
+    await until(() => run(queued[1].runId).state === 'running', 'run 2');
+    host(2).record({ host: 'acme.example', pages: 1, fields: fields.slice(0, 1) });
+    host(2).setState('confirm');
+    await until(() => run(queued[2].runId).state === 'running', 'run 3');
+    host(3).record({ host: 'acme.example', pages: 1, fields: fields.slice(2, 3) });
+    host(3).setState('confirm');
+    svc.confirm(queued[2].runId, false);
+    expect(uses()).toEqual({ 'Years of TypeScript?': 1, 'Notice period?': 1, 'Unused?': 0 });
+    svc.confirm(queued[1].runId, true);
+    expect(uses()).toEqual({ 'Years of TypeScript?': 2, 'Notice period?': 1, 'Unused?': 0 });
+  });
+
+  it('No at confirm with the slot free clears at once', async () => {
+    const { queued } = svc.enqueue([job()]);
+    await flush();
+    host(1).setState('confirm');
+    svc.confirm(queued[0].runId, false);
+    await flush();
+    expect(runners[0].calls).toContain('close not-sent');
+  });
+});
+
+describe('answers (I6)', () => {
+  const q = (fieldId: string, label: string, kind: Question['kind']): Question => ({ fieldId, label, kind, options: [], required: true, reason: kind === 'essay' ? 'essay' : 'required', context: null, draft: null, secret: false, placeholder: null });
+
+  it('answer with remember upserts; without remember nothing is kept', async () => {
+    const { runId } = svc.enqueue([job()]).queued[0];
+    await flush();
+    runners[0].questions = [q('f1', 'Notice period?', 'text'), q('f2', 'Desired start', 'text')];
+    svc.answer(runId, { fieldId: 'f1', value: '2 weeks', remember: true });
+    svc.answer(runId, { fieldId: 'f2', value: 'May' });
+    svc.answer(runId, { fieldId: 'f1', value: '3 weeks', remember: true });
+    expect(f.handle.db.select().from(savedAnswers).all()).toMatchObject([{ question: 'Notice period?', answer: '3 weeks' }]);
+  });
+
+  it('essay answer never saved, even with Remember', async () => {
+    const { runId } = svc.enqueue([job()]).queued[0];
+    await flush();
+    runners[0].questions = [q('f1', 'Why us?', 'essay')];
+    svc.answer(runId, { fieldId: 'f1', value: 'Because.', remember: true });
+    expect(f.handle.db.select().from(savedAnswers).all()).toEqual([]);
+  });
+
+  it('a run that is not the current one is 409 for every run action', async () => {
+    const { queued } = svc.enqueue([job(), job()]);
+    await flush();
+    const other = queued[1].runId;
+    conflict(() => svc.answer(other, { fieldId: 'f1', value: 'x' }));
+    conflict(() => svc.approve(other));
+    conflict(() => svc.keepOpen(other));
+    await expect(svc.input(other, { type: 'text', text: 'x' })).rejects.toThrow(ConflictException);
+    await expect(svc.control(other, true)).rejects.toThrow(ConflictException);
+    await expect(svc.draftAgain(other, 'f1')).rejects.toThrow(ConflictException);
+    await expect(svc.close(queued[0].runId)).rejects.toThrow(ConflictException); // running: Close is for a stopped page
+    conflict(() => svc.keepOpen(queued[0].runId));
+    await expect(svc.control(queued[0].runId, false)).rejects.toThrow(ConflictException); // agent has control: nothing to hand back
+    svc.approve(queued[0].runId);
+    expect(runners[0].calls).toContain('approve');
+  });
+});
+
+describe('keep-open (I7)', () => {
+  it('a stopped page closes at max(stop, last input) + keep-open; inputs push it out', async () => {
+    svc.onModuleDestroy();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    f.handle.db.update(profile).set({ applyKeepOpenMin: 1 }).where(eq(profile.id, 1)).run();
+    svc = build({ minuteMs: 300 });
+    const { runId } = svc.enqueue([job()]).queued[0];
+    await flush();
+    const t0 = Date.now();
+    await svc.stop(runId);
+    expect(svc.detail(runId).closeAt).toBe(new Date(t0 + 300).toISOString());
+    await vi.advanceTimersByTimeAsync(250);
+    await svc.input(runId, { type: 'text', text: 'a' });
+    await vi.advanceTimersByTimeAsync(270);
+    await svc.input(runId, { type: 'text', text: 'b' });
+    expect(svc.detail(runId).closeAt).toBe(new Date(t0 + 820).toISOString());
+    await vi.advanceTimersByTimeAsync(80); // 600: past stop + 300 and the first input + 300
+    expect(run(runId).state).toBe('stopped');
+    await vi.advanceTimersByTimeAsync(218); // 818
+    expect(run(runId).state).toBe('stopped');
+    await vi.advanceTimersByTimeAsync(4); // 822
+    expect(run(runId)).toMatchObject({ state: 'closed', reason: 'timed-out' });
+  });
+
+  it('Keep it open pushes it; Try again (hand back) cancels it', async () => {
+    svc.onModuleDestroy();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    f.handle.db.update(profile).set({ applyKeepOpenMin: 1 }).where(eq(profile.id, 1)).run();
+    svc = build({ minuteMs: 300 });
+    const { runId } = svc.enqueue([job()]).queued[0];
+    await flush();
+    await svc.stop(runId);
+    await vi.advanceTimersByTimeAsync(200);
+    svc.keepOpen(runId);
+    await vi.advanceTimersByTimeAsync(200); // 400: past the first close at 300
+    expect(run(runId).state).toBe('stopped');
+    await svc.control(runId, true);
+    await svc.control(runId, false);
+    host(1).setState('running');
+    expect(svc.detail(runId).closeAt).toBeNull();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(run(runId).state).toBe('running');
+  });
+
+  it('a hand-back from a stopped run cancels the keep-open timer (fix round 1, item 4)', async () => {
+    svc.onModuleDestroy();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    f.handle.db.update(profile).set({ applyKeepOpenMin: 1 }).where(eq(profile.id, 1)).run();
+    svc = build({ minuteMs: 300 });
+    const { runId } = svc.enqueue([job()]).queued[0];
+    await flush();
+    await svc.stop(runId);
+    await svc.control(runId, true);
+    await vi.advanceTimersByTimeAsync(290);
+    await svc.control(runId, false); // the hand-back is still deciding: the run stays stopped meanwhile
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(run(runId).state).toBe('stopped');
+    expect(runners[0].calls).not.toContain('close timed-out');
+    host(1).setState('stopped', { reason: 'unreachable' }); // stopped again by the hand-back's own step
+    runners[0].finish(); // the hand-back ends: the timer re-arms
+    await vi.advanceTimersByTimeAsync(301);
+    expect(run(runId)).toMatchObject({ state: 'closed', reason: 'unreachable' }); // C3: the stopped reason stays
+  });
+
+  it('Take control while a stopped run\'s hand-back decides: the hand-back returns, the timer is armed again', async () => {
+    svc.onModuleDestroy();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    f.handle.db.update(profile).set({ applyKeepOpenMin: 1 }).where(eq(profile.id, 1)).run();
+    svc = build({ minuteMs: 300 });
+    const { runId } = svc.enqueue([job()]).queued[0];
+    await flush();
+    await svc.stop(runId);
+    (runners[0] as unknown as { page: unknown }).page = {}; // Try again needs a page
+    await svc.control(runId, false); // Try again on the stopped page
+    await svc.control(runId, true); // taken back while the hand-back decides
+    expect(svc.detail(runId).closeAt).not.toBeNull();
+    runners[0].finish(); // the runner's hand-back returns (taken back), the run still stopped
+    await vi.advanceTimersByTimeAsync(0);
+    expect(svc.detail(runId).closeAt).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(301);
+    expect(run(runId)).toMatchObject({ state: 'closed', reason: 'timed-out' });
+  });
+
+  it('a hand-back taken back ends after a second one began: the second still holds the timer off', async () => {
+    svc.onModuleDestroy();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    f.handle.db.update(profile).set({ applyKeepOpenMin: 1 }).where(eq(profile.id, 1)).run();
+    svc = build({ minuteMs: 300 });
+    const { runId } = svc.enqueue([job()]).queued[0];
+    await flush();
+    await svc.stop(runId);
+    (runners[0] as unknown as { page: unknown }).page = {};
+    await svc.control(runId, false);
+    const first = runners[0].finish;
+    await svc.control(runId, true);
+    await svc.control(runId, false); // a second Try again, still deciding
+    first(); // the first hand-back returns late
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(run(runId).state).toBe('stopped');
+    expect(svc.detail(runId).closeAt).toBeNull();
+  });
+
+  it('Take control counts as use; a refused hand-back re-arms the timer', async () => {
+    svc.onModuleDestroy();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    f.handle.db.update(profile).set({ applyKeepOpenMin: 1 }).where(eq(profile.id, 1)).run();
+    svc = build({ minuteMs: 300 });
+    const { runId } = svc.enqueue([job()]).queued[0];
+    await flush();
+    await svc.stop(runId);
+    await vi.advanceTimersByTimeAsync(200);
+    await svc.control(runId, true); // closes at 500 now, not 300
+    await vi.advanceTimersByTimeAsync(200);
+    expect(run(runId).state).toBe('stopped');
+    await svc.control(runId, false);
+    runners[0].fail(new ConflictException('Nothing to hand back.'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(svc.detail(runId).closeAt).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(301);
+    expect(run(runId)).toMatchObject({ state: 'closed', reason: 'timed-out' });
+  });
+});
+
+describe('keep-open: a run closed while its hand-back decides', () => {
+  const setup = async () => {
+    svc.onModuleDestroy();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    f.handle.db.update(profile).set({ applyKeepOpenMin: 1 }).where(eq(profile.id, 1)).run();
+    svc = build({ minuteMs: 300 });
+    const { runId } = svc.enqueue([job()]).queued[0];
+    await flush();
+    await svc.stop(runId);
+    (runners[0] as unknown as { page: unknown }).page = {};
+    return runId;
+  };
+  it('closed while a hand-back decides, then it returns: no timer on the dead run', async () => {
+    const runId = await setup();
+    await svc.control(runId, false);
+    await svc.close(runId);
+    await vi.advanceTimersByTimeAsync(0);
+    runners[0].finish();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(runners[0].calls.filter((c) => c.startsWith('close'))).toEqual(['close closed-by-you']);
+  });
+});
+
+describe('restart (I8, I16)', () => {
+  it('maps each state: submitting and confirm ask, every other slot state closes restart, queued stays', () => {
+    svc.onModuleDestroy();
+    const states = ['queued', 'starting', 'running', 'waiting', 'review', 'submitting', 'stopped', 'confirm', 'submitted', 'closed'];
+    // The slot index allows one slot row at a time: seed it without the index, then boot.
+    f.handle.sqlite.exec('DROP INDEX apply_runs_one_slot');
+    const ids = states.map((state) => f.handle.db.insert(applyRuns).values({ jobId: job(), state, createdAt: new Date() }).returning({ id: applyRuns.id }).get().id);
+    svc.boot();
+    expect(ids.map((id) => [run(id).state, run(id).reason])).toEqual([
+      ['queued', null], ['closed', 'restart'], ['closed', 'restart'], ['closed', 'restart'], ['closed', 'restart'],
+      ['confirm', null], ['closed', 'restart'], ['confirm', null], ['submitted', null], ['closed', null],
+    ]);
+  });
+
+  it('p16: a run the user may have sent from (maybeSent written by the runner) asks after a crash; one that did not closes restart', async () => {
+    const [a, b] = [job(), job()];
+    const { runId } = svc.enqueue([a]).queued[0];
+    await flush();
+    host(1).setState('stopped', { reason: 'by-you' });
+    host(1).record({ maybeSent: true }); // the runner's write the moment a carrying user send passed
+    svc.onModuleDestroy(); // the API dies; the row stays where it was
+    f.handle.sqlite.exec('DROP INDEX apply_runs_one_slot');
+    const other = f.handle.db.insert(applyRuns).values({ jobId: b, state: 'running', fieldsJson: JSON.stringify({ filled: true }), createdAt: new Date() }).returning({ id: applyRuns.id }).get().id;
+    svc.boot();
+    expect([run(runId).state, run(runId).reason]).toEqual(['confirm', null]);
+    expect([run(other).state, run(other).reason]).toEqual(['closed', 'restart']);
+  });
+});
+
+describe('the job moves (I18)', () => {
+  it('Pass during waiting closes job-moved: the runner closed, nothing more from it', async () => {
+    const a = job();
+    const { runId } = svc.enqueue([a]).queued[0];
+    await flush();
+    host(1).setState('waiting', { turn: 'question' as ApplyTurn });
+    expect(svc.summary().now).toMatchObject({ id: runId, turn: 'question' });
+    expect(host(1).job().ingested).toBe(true);
+    f.svc.setStatus(a, 'done', 'user', { outcome: 'Abandoned' });
+    expect(host(1).job().ingested).toBe(false); // the runner's own re-check before a release (I18)
+    await until(() => run(runId).state === 'closed', 'closed');
+    expect(run(runId).reason).toBe('job-moved');
+    expect(runners[0].calls).toEqual(['run', 'close job-moved']);
+    // The runner's late calls (an aborted step) change nothing.
+    host(1).setState('running');
+    host(1).commitSubmitting();
+    expect(run(runId).state).toBe('closed');
+  });
+
+  it('queued job archived meanwhile -> closed job-moved (the hook, and the re-check at start)', async () => {
+    const [a, b, c] = [job(), job(), job()];
+    const { queued } = svc.enqueue([a, b, c]);
+    await flush();
+    f.svc.patch(b, { archived: true });
+    await until(() => run(queued[1].runId).state === 'closed', 'closed');
+    expect(run(queued[1].runId).reason).toBe('job-moved');
+    // No hook (a write outside JobsService): the start re-checks the job.
+    f.handle.db.update(jobs).set({ archivedAt: new Date() }).where(eq(jobs.id, c)).run();
+    await svc.stop(queued[0].runId);
+    await svc.close(queued[0].runId);
+    await flush();
+    expect(run(queued[2].runId)).toMatchObject({ state: 'closed', reason: 'job-moved' });
+    expect(runners).toHaveLength(1);
+  });
+
+  it('a job moved back before its hook ran keeps its run', async () => {
+    const a = job();
+    const { runId } = svc.enqueue([a]).queued[0];
+    f.svc.patch(a, { archived: true });
+    f.svc.patch(a, { archived: false });
+    await flush();
+    expect(run(runId).state).not.toBe('closed');
+  });
+});
+
+describe('start over', () => {
+  it('closes the old open run and queues the new one first, in one transaction', async () => {
+    const [a, b] = [job(), job()];
+    const { queued } = svc.enqueue([a, b]);
+    await flush();
+    await svc.stop(queued[0].runId);
+    const id = svc.startOver(queued[0].runId);
+    expect(run(queued[0].runId)).toMatchObject({ state: 'closed', reason: 'closed-by-you' });
+    await flush();
+    expect(runners[0].calls).toContain('close closed-by-you');
+    await flush();
+    expect(run(id).state).toBe('running'); // first in the queue, before b's run
+    expect(run(queued[1].runId).state).toBe('queued');
+  });
+
+  it('a failed insert rolls the close back', async () => {
+    const a = job();
+    const { runId } = svc.enqueue([a]).queued[0];
+    await flush();
+    await svc.stop(runId);
+    await svc.close(runId);
+    const again = svc.enqueue([a]).queued[0].runId;
+    f.handle.sqlite.exec("CREATE TRIGGER no_queue BEFORE INSERT ON apply_runs WHEN NEW.state = 'queued' BEGIN SELECT RAISE(ABORT, 'refused'); END");
+    expect(() => svc.startOver(runId)).toThrow(/refused/);
+    expect(run(again).state).not.toBe('closed'); // the job's open run is still open
+  });
+
+  it('refused for a submitted run, a run at confirm and a job out of the Inbox', async () => {
+    const [a, b] = [job(), job()];
+    const { queued } = svc.enqueue([a, b]);
+    await flush();
+    host(1).setState('confirm');
+    conflict(() => svc.startOver(queued[0].runId));
+    svc.confirm(queued[0].runId, true);
+    conflict(() => svc.startOver(queued[0].runId));
+    f.svc.setStatus(a, 'ingested', 'user'); // I applied's Undo: back in the Inbox, the run still submitted
+    conflict(() => svc.startOver(queued[0].runId));
+    f.svc.setStatus(b, 'done', 'user', { outcome: 'Abandoned' });
+    conflict(() => svc.startOver(queued[1].runId));
+  });
+});
+
+describe('job URLs', () => {
+  const real = { port: 3430, fakeReader: false };
+  const fake = { port: 3430, fakeReader: true };
+
+  it('loopback job URL refused unless offline; the API itself always', () => {
+    for (const u of ['http://127.0.0.1:5000/a', 'http://localhost/x', 'http://localhost./x', 'http://app.localhost/x', 'http://[::1]:8080/', 'http://10.1.2.3/', 'http://192.168.0.5/', 'http://0x7f000001/', 'http://169.254.169.254/'])
+      expect([u, urlRefused(u, real), urlRefused(u, fake)]).toEqual([u, true, false]);
+    for (const u of ['http://127.0.0.1:3430/api', 'http://localhost:3430/', 'http://[::ffff:127.0.0.1]:3430/', 'http://0.0.0.0:3430/'])
+      expect([u, urlRefused(u, real), urlRefused(u, fake)]).toEqual([u, true, true]);
+    for (const u of ['https://boards.example.com/j/1', 'http://jobs.acme.io:3430/x'])
+      expect([u, urlRefused(u, real), urlRefused(u, fake)]).toEqual([u, false, false]);
+    for (const u of ['ftp://acme.example/', 'javascript:alert(1)', 'file:///etc/passwd', 'not a url'])
+      expect([u, urlRefused(u, fake)]).toEqual([u, true]);
+  });
+
+  it('enqueue skips a refused URL', () => {
+    const a = job('http://127.0.0.1:5000/post');
+    expect(svc.enqueue([a]).skipped).toEqual([{ id: a, why: 'url-refused' }]);
+    svc.onModuleDestroy();
+    svc = build({ cfg: { home: f.home, port: 3430, fakeReader: true } });
+    expect(svc.enqueue([a]).queued).toHaveLength(1);
+  });
+});
+
+describe('basics', () => {
+  it('reads the first line, email and phone from the resume text; city from the profile', () => {
+    f.handle.db.update(profile).set({ resumeText: '\n  -Ada $Love|lace [*]  \nada.l@x.io · (555) 010-0199\n2026', homeCity: 'Chicago, IL' }).where(eq(profile.id, 1)).run();
+    expect(svc.basics()).toEqual({ fullName: '-Ada $Love|lace [*]', email: 'ada.l@x.io', phone: '(555) 010-0199', city: 'Chicago, IL' });
+    expect(basicsOf('Ada\nBorn 2026 12\nphone +1 555 0100 77')).toMatchObject({ phone: '+1 555 0100 77' });
+    expect(basicsOf(null)).toEqual({ fullName: null, email: null, phone: null });
+  });
+});
+
+describe('round B: C2 an Undo does not queue a second application', () => {
+  it('a job with a submitted run is skipped already-submitted after the move to Applied is undone; no new run, the summary says so', async () => {
+    const a = job();
+    const { runId } = svc.enqueue([a]).queued[0];
+    await flush();
+    host(1).record({ host: 'acme.example' });
+    host(1).submitted(Buffer.from('jpeg'), 'Thank you');
+    f.svc.setStatus(a, 'ingested', 'user'); // Undo of the move to Applied
+    expect(f.svc.list().jobs.find((j) => j.id === a)).toMatchObject({ status: 'ingested', agentApplied: true });
+    expect(svc.enqueue([a])).toEqual({ queued: [], skipped: [{ id: a, why: 'already-submitted' }] });
+    expect(runsOf(a).map((r) => [r.id, r.state])).toEqual([[runId, 'submitted']]);
+  });
+
+  it('a job the agent never sent has no agentApplied', () => {
+    const a = job();
+    expect(f.svc.list().jobs.find((j) => j.id === a)?.agentApplied).toBeUndefined();
+  });
+});
+
+describe('round B: C3 a stopped run that could not apply keeps its reason when it closes', () => {
+  for (const [stopped, close] of [['no-apply', 'timed-out'], ['no-apply', 'closed-by-you'], ['unreachable', 'timed-out'], ['no-apply', 'job-moved']] as const)
+    it(`${stopped} then closed ${close} -> closed ${stopped}`, async () => {
+      const a = job();
+      const { runId } = svc.enqueue([a]).queued[0];
+      await flush();
+      host(1).setState('stopped', { reason: stopped });
+      host(1).closed(close);
+      expect(run(runId)).toMatchObject({ state: 'closed', reason: stopped });
+      expect(svc.summary().finished[0]).toMatchObject({ id: runId, reason: stopped });
+    });
+
+  it('control: a stopped by-you run closes with the closing reason', async () => {
+    const a = job();
+    const { runId } = svc.enqueue([a]).queued[0];
+    await flush();
+    host(1).setState('stopped', { reason: 'by-you' });
+    host(1).closed('timed-out');
+    expect(run(runId)).toMatchObject({ state: 'closed', reason: 'timed-out' });
+  });
+
+  it('start over on a no-apply run keeps its reason too', async () => {
+    const a = job();
+    const { runId } = svc.enqueue([a]).queued[0];
+    await flush();
+    host(1).setState('stopped', { reason: 'no-apply' });
+    svc.startOver(runId);
+    expect(run(runId)).toMatchObject({ state: 'closed', reason: 'no-apply' });
+  });
+});
+
+describe('round B: S5 pending cleanups survive a restart', () => {
+  const closedRow = (jobId: number, reason: string, cleanup: string[]) =>
+    f.handle.db.insert(applyRuns).values({ jobId, state: 'closed', reason, endedAt: new Date(), fieldsJson: JSON.stringify({ filled: true, cleanup }), createdAt: new Date() }).returning({ id: applyRuns.id }).get().id;
+  const restart = () => {
+    svc.onModuleDestroy();
+    svc = build();
+  };
+
+  it('a step puts the origins loaded so far on the run row; a send drops them', async () => {
+    const [a, b] = [job(), job()];
+    const { queued } = svc.enqueue([a, b]);
+    await flush();
+    origins = ['https://acme.example', 'https://cdn.example'];
+    host(1).step({ kind: 'ok', text: 'Opened' });
+    expect(JSON.parse(run(queued[0].runId).fieldsJson!).cleanup).toEqual(origins);
+    host(1).submitted(Buffer.from('jpeg'), 'ok');
+    expect(JSON.parse(run(queued[0].runId).fieldsJson!)).not.toHaveProperty('cleanup');
+  });
+
+  it('a run cut short by a restart: its origins are cleared on boot, before the next run starts', async () => {
+    const [a, b] = [job(), job()];
+    const { runId } = svc.enqueue([a]).queued[0];
+    await flush();
+    origins = ['https://acme.example'];
+    host(1).step({ kind: 'ok', text: 'Opened' });
+    svc.onModuleDestroy(); // the API dies mid-run
+    expect(cleared).toEqual([]);
+    f.handle.db.insert(applyRuns).values({ jobId: b, state: 'queued', pos: 1, createdAt: new Date() }).run();
+    svc = build();
+    await until(() => runners.length === 2, 'the next run');
+    expect(run(runId)).toMatchObject({ state: 'closed', reason: 'restart' });
+    expect(cleared).toEqual(['https://acme.example']);
+    expect(log.indexOf('clear https://acme.example')).toBeLessThan(log.indexOf('2 run'));
+    expect(JSON.parse(run(runId).fieldsJson!).cleanup).toEqual([]); // each run once
+  });
+
+  it('No at confirm, then a restart before the slot frees: cleared on boot, before the next run', async () => {
+    const [a, b] = [job(), job()];
+    f.handle.db.insert(applyRuns).values({ jobId: b, state: 'queued', pos: 1, createdAt: new Date() }).run();
+    closedRow(a, 'not-sent', ['https://acme.example', 'https://ats.example']);
+    restart();
+    await until(() => runners.length === 1, 'the next run');
+    expect(cleared).toEqual(['https://acme.example', 'https://ats.example']);
+    expect(log.indexOf('clear https://ats.example')).toBeLessThan(log.indexOf('1 run'));
+  });
+
+  it('a No on a confirm row after a restart (no runner left) clears its origins once the slot is free', async () => {
+    const a = job();
+    const id = f.handle.db.insert(applyRuns).values({ jobId: a, state: 'confirm', fieldsJson: JSON.stringify({ filled: true, cleanup: ['https://acme.example'] }), createdAt: new Date() }).returning({ id: applyRuns.id }).get().id;
+    restart();
+    expect(run(id).state).toBe('confirm'); // boot leaves a confirm row for the user
+    await flush();
+    expect(cleared).toEqual([]);
+    svc.confirm(id, false);
+    await until(() => cleared.length === 1, 'the clear');
+    expect(cleared).toEqual(['https://acme.example']);
+  });
+
+  it('a submitted run\'s origins and a run with nothing pending are not cleared', async () => {
+    const [a, b] = [job(), job()];
+    f.handle.db.insert(applyRuns).values({ jobId: a, state: 'submitted', fieldsJson: JSON.stringify({ filled: true, cleanup: ['https://acme.example'] }), createdAt: new Date() }).run();
+    closedRow(b, 'timed-out', []);
+    restart();
+    await flush();
+    expect(cleared).toEqual([]);
+  });
+});
+
+describe('final review R2: browser chores run one at a time and the queue always moves on', () => {
+  const confirmRow = (jobId: number, origin: string) =>
+    f.handle.db.insert(applyRuns).values({ jobId, state: 'confirm', fieldsJson: JSON.stringify({ filled: true, cleanup: [origin] }), createdAt: new Date() }).returning({ id: applyRuns.id }).get().id;
+
+  it('p10b: No on x while y is live, then Yes on y: z starts and no two chores overlap', async () => {
+    slow = true;
+    const { queued } = svc.enqueue([job(), job(), job()]);
+    await flush();
+    origins = ['https://x.example'];
+    host(1).step({ kind: 'ok', text: 'Opened' });
+    host(1).setState('confirm'); // x at confirm; y starts
+    await until(() => runners.length === 2, 'y');
+    svc.confirm(queued[0].runId, false); // x's cleanup waits for the slot
+    host(2).setState('confirm'); // y at confirm: the slot frees, x's cleanup and y's reset are due together
+    svc.confirm(queued[1].runId, true);
+    await until(() => runners.length === 3, 'z started');
+    expect(runners[0].calls).toContain('close not-sent');
+    expect(most).toBe(1);
+  });
+
+  it('two No at once after a restart: both clear, one at a time, and the next run starts after them', async () => {
+    const [a, b] = [job(), job()];
+    const [x, y] = [confirmRow(a, 'https://x.example'), confirmRow(b, 'https://y.example')];
+    svc.onModuleDestroy();
+    slow = true;
+    svc = build();
+    await flush();
+    svc.confirm(x, false);
+    svc.confirm(y, false);
+    svc.enqueue([job()]); // the slot is free: it starts once both clears have ended
+    await until(() => runners.length === 1, 'the queued run');
+    expect(cleared).toHaveLength(2);
+    expect([...cleared].sort()).toEqual(['https://x.example', 'https://y.example']);
+    expect(most).toBe(1);
+  });
+
+  it('a cleanup that throws is logged; the next cleanup still runs and the queue of 3 starts', async () => {
+    const { queued } = svc.enqueue([job(), job(), job()]);
+    await flush();
+    host(1).setState('confirm');
+    await until(() => runners.length === 2, 'y');
+    host(2).setState('confirm');
+    await until(() => runners.length === 3, 'z');
+    origins = ['https://z.example'];
+    host(3).step({ kind: 'ok', text: 'Opened' });
+    runners[0].close = async () => {
+      throw new Error('chrome gone');
+    };
+    svc.confirm(queued[0].runId, false); // throws in its cleanup
+    svc.confirm(queued[1].runId, false); // a second cleanup after the failing one
+    const more = svc.enqueue([job()]).queued[0].runId;
+    await host(3).setState('stopped', { reason: 'by-you' });
+    await svc.close(queued[2].runId);
+    await until(() => runners.length === 4 && ['running', 'review', 'queued'].includes(run(more).state) && run(more).state !== 'queued', 'the next run');
+    expect(runners[1].calls).toContain('close not-sent');
+  });
+});
+
+describe('round C2: a chore that never settles is abandoned at 60 s', () => {
+  const FAKE = { toFake: ['setTimeout', 'clearTimeout'] as ('setTimeout' | 'clearTimeout')[] };
+  /** a ends at confirm (its reset chore calls the browser close, `closeHook`), then b is queued behind the chore. */
+  const stuckReset = async (hook: () => Promise<void>) => {
+    vi.useFakeTimers(FAKE);
+    closeHook = () => (closes++, hook());
+    const a = svc.enqueue([job()]).queued[0].runId;
+    await flush();
+    host(1).setState('confirm');
+    await flush();
+    const b = svc.enqueue([job()]).queued[0].runId;
+    await flush();
+    expect(run(b).state).toBe('queued'); // the chore holds the queue
+    return { a, b };
+  };
+
+  it('a never-settling chore: the next queued run starts after 60 s, and the browser is force-closed', async () => {
+    const { b } = await stuckReset(() => new Promise(() => undefined));
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(run(b).state).toBe('queued');
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flush();
+    expect(run(b).state).toBe('running');
+    expect(closes).toBe(2); // the stuck close, then the forced one
+  });
+
+  it('a chore that settles late does not touch the new run\'s browser', async () => {
+    let release: () => void = () => undefined;
+    const { b } = await stuckReset(() => (closes === 1 ? new Promise<void>((r) => (release = r)) : Promise.resolve()));
+    await vi.advanceTimersByTimeAsync(60_000);
+    await flush();
+    expect(run(b).state).toBe('running');
+    const sessions = join(f.home, 'apply-profile', 'Default', 'Sessions');
+    mkdirSync(sessions, { recursive: true }); // the new run's own session files
+    release();
+    await flush();
+    expect(existsSync(sessions)).toBe(true); // the late reset skipped its dropSessions
+    expect(closes).toBe(2);
+  });
+
+  it('a chore that settles in time is unaffected: no forced close', async () => {
+    vi.useFakeTimers(FAKE);
+    closeHook = () => (closes++, Promise.resolve());
+    svc.enqueue([job()]);
+    await flush();
+    host(1).setState('confirm');
+    await flush();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(closes).toBe(1);
+  });
+
+  it('C3: a late close of the timed-out chore\'s run does not reset the new run\'s browser', async () => {
+    let release: () => void = () => undefined;
+    vi.useFakeTimers(FAKE);
+    closeHook = () => (closes++, Promise.resolve());
+    const a = svc.enqueue([job()]).queued[0].runId;
+    await flush();
+    host(1).setState('confirm');
+    await flush();
+    runners[0].close = () => new Promise<void>((r) => (release = () => (host(1).closed('not-sent'), r())));
+    svc.confirm(a, false); // its cleanup never settles
+    const b = svc.enqueue([job()]).queued[0].runId;
+    await flush();
+    await vi.advanceTimersByTimeAsync(60_000);
+    await flush();
+    expect(run(b).state).toBe('running');
+    const before = closes;
+    release(); // the old run's close finally ends in host.closed
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flush();
+    expect(closes).toBe(before); // no reset queued: the new run's Chrome is untouched
+    expect(run(b).state).toBe('running');
+  });
+});

@@ -1,0 +1,83 @@
+import { APPLY_STATES, ApplyDetails, MARKED, applyCopy, awayApplying, needsYouOf, protectedApplying, possessive, type ApplyState, type ApplyReason } from './apply';
+
+describe('apply', () => {
+  it.each<[ApplyState, ApplyReason | null, boolean]>([
+    ['waiting', null, true], ['review', null, true], ['confirm', null, true], ['stopped', 'no-apply', true], ['stopped', 'unreachable', true],
+    ['running', null, false], ['stopped', 'by-you', false], ['queued', null, false], ['submitted', null, false], ['closed', 'no-apply', false],
+  ])('needsYouOf(%s, %s) = %s', (state, reason, want) => expect(needsYouOf({ state, reason })).toBe(want));
+
+  // Stop puts the job back: only a run the agent still holds (or one waiting on Did it go through?) keeps its job out of the Inbox.
+  it('awayApplying: queued through submitting and confirm are away; stopped, closed, submitted and no run are not', () => {
+    const away = APPLY_STATES.filter((state) => awayApplying({ applying: { state } }));
+    expect(away).toEqual(['starting', 'running', 'waiting', 'review', 'submitting', 'queued', 'confirm']);
+    expect(awayApplying({})).toBe(false);
+    expect(awayApplying({ applying: { state: 'later' as ApplyState } })).toBe(false); // an unknown state shows the job
+  });
+
+  it('protectedApplying: every open run, stopped included; not closed, submitted or no run', () => {
+    expect(APPLY_STATES.filter((state) => protectedApplying({ applying: { state } }))).toEqual(['starting', 'running', 'waiting', 'review', 'submitting', 'stopped', 'queued', 'confirm']);
+    expect(protectedApplying({})).toBe(false);
+  });
+
+  it('MARKED', () => {
+    expect(MARKED).toEqual({ profile: null, 'resume-file': null, saved: null, asked: 'you answered', essay: 'you answered', 'essay-edited': 'you answered', typed: 'you answered', guess: 'check', loose: 'check' });
+  });
+
+  it('ApplyDetails rejects a value outside its options and keeps a partial', () => {
+    expect(() => ApplyDetails.parse({ gender: 'Other' })).toThrow();
+    expect(() => ApplyDetails.parse({ nope: 'x' })).toThrow();
+    expect(ApplyDetails.parse({ city: ' Oslo ' })).toEqual({ city: 'Oslo' });
+  });
+
+  it('review counts read singular at 1', () => {
+    const c = applyCopy.review;
+    expect(c.table(1)).toBe('What will be sent (1 field)');
+    expect(c.table(11)).toBe('What will be sent (11 fields)');
+    expect(c.bold(1, 'Submit application')).toBe('Check the 1 marked field, then press Submit application.');
+    expect(c.bold(3, 'Send this page')).toBe('Check the 3 marked fields, then press Send this page.');
+  });
+
+  it('possessive: a name ending in s takes only the apostrophe', () => {
+    expect(possessive('Northwind Robotics')).toBe("Northwind Robotics'");
+    expect(possessive('ACME LABS')).toBe("ACME LABS'");
+    expect(possessive('Acme')).toBe("Acme's");
+    expect(possessive('')).toBe('');
+    expect(applyCopy.turn['sign-in'].title('Northwind Robotics')).toBe("Northwind Robotics' careers site wants you to sign in.");
+    expect(applyCopy.turn['sign-in'].title('Acme')).toBe("Acme's careers site wants you to sign in.");
+  });
+
+  it('review reasons omit a zero half', () => {
+    const r = applyCopy.review.reasons;
+    expect(r.answered(2, 1)).toBe('It stopped because you answered 2 questions and it guessed 1 field.');
+    expect(r.answered(0, 1)).toBe('It stopped because it guessed 1 field.');
+    expect(r.answered(1, 0)).toBe('It stopped because you answered 1 question.');
+  });
+
+  it('not-sent copy follows whether the form was filled', () => {
+    expect(applyCopy.notSent(true)).toBe('Not submitted.');
+    expect(applyCopy.notSent(false)).toBe('Nothing was sent.');
+    expect(applyCopy.notSentShort(true)).toBe('not submitted');
+    expect(applyCopy.notSentShort(false)).toBe('nothing sent');
+    expect(applyCopy.timedOut(true, 10).join(' ')).toContain('Not submitted.');
+    expect(applyCopy.timedOut(true, 10).join(' ')).not.toContain('discards');
+    expect(applyCopy.timedOut(false, 10).join(' ')).toContain('Nothing was sent. The site discards');
+  });
+
+  it('keep-open copy carries the run\'s minutes (v3 at 10)', () => {
+    expect(applyCopy.closing('0:58', false, 10)).toBe('Closes in 0:58. Nothing was sent. The form has had no clicks or keys for 9 minutes; any use keeps it open another 10 minutes.');
+    expect(applyCopy.closing('0:58', true, 1)).toBe('Closes in 0:58. Not submitted. The form has had no clicks or keys for under a minute; any use keeps it open another 1 minute.');
+    expect(applyCopy.timedOut(false, 10).join(' ')).toMatch(/^Closed after 10 minutes without use\. /);
+    expect(applyCopy.timedOut(true, 1).join(' ')).toMatch(/^Closed after 1 minute without use\. Not submitted\. This job/);
+    expect(applyCopy.stopped(true, 25)).toEqual(['Stopped. Not submitted.', 'The filled form stays open so you can finish it yourself. It closes after 25 minutes without use; any click or key in it restarts the 25 minutes.']);
+  });
+
+  it('finished lines', () => {
+    const f = (state: ApplyState, reason: ApplyReason | null, filled = false, jobBack = false) => applyCopy.finished({ state, reason, filled, jobBack }, 'Nov 21, 16:05');
+    expect(f('submitted', null)).toBe('Nov 21, 16:05 · now in Applied');
+    expect(f('closed', 'closed-by-you', true, true)).toBe('Stopped by you, not submitted · back in the Inbox');
+    expect(f('closed', 'timed-out')).toBe('Timed out, nothing sent');
+    expect(f('closed', 'crash', true)).toBe('The page closed. Not submitted.');
+    expect(f('stopped', 'no-apply')).toBe("Couldn't apply · no Apply button");
+    expect(f('closed', 'job-moved')).toBe('Removed: the job moved');
+  });
+});

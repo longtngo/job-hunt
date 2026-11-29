@@ -1,4 +1,5 @@
 import { sql } from 'drizzle-orm';
+import { APPLY_OPEN_STATES, APPLY_SLOT_STATES, type ApplyRecord } from '@jh/shared';
 import { index, integer, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 
 const ts = (name: string) => integer(name, { mode: 'timestamp_ms' });
@@ -146,6 +147,14 @@ export const profile = sqliteTable('profile', {
   /** Whether the score prompt gets the preferences learned from the user's ratings. */
   useLearned: integer('use_learned', { mode: 'boolean' }).notNull().default(true),
   linkedinName: text('linkedin_name'),
+  /** Apply-for-me settings: the user's details for forms, as JSON. */
+  applyJson: text('apply_json').notNull().default('{}'),
+  /** When the agent stops for review before sending: always | unsure | never. */
+  applyStop: text('apply_stop').notNull().default('unsure'),
+  /** Review scope: page | end (anything else reads as page). */
+  applyReviewAt: text('apply_review_at').notNull().default('page'),
+  applyKeepOpenMin: integer('apply_keep_open_min').notNull().default(10),
+  applyPaused: integer('apply_paused', { mode: 'boolean' }).notNull().default(false),
 });
 
 /** One run of the learner; at most one is 'running' (the partial unique index makes the check-and-insert atomic). */
@@ -249,3 +258,47 @@ export const searchHits = sqliteTable(
   },
   (t) => [index('search_hits_url_key').on(t.urlKey)],
 );
+/** What an apply run recorded in `fields_json`. */
+/** `maybeSent`: a carrying non-GET passed while the user had control after the form was seen (restart asks, I8).
+ * `cleanup`: the origins the run loaded, whose site storage is cleared once it ends unsent (boot clears what a restart left). */
+export type RunJson = Omit<ApplyRecord, 'host'> & { filled: boolean; host: string | null; screenshot: string | null; maybeSent?: boolean; cleanup?: string[] };
+
+const inList = (xs: readonly string[]) => sql.raw(`(${xs.map((x) => `'${x}'`).join(',')})`);
+
+/**
+ * One agent application. Two partial unique indexes: one run holds the browser slot at a time,
+ * and a job has at most one open run.
+ */
+export const applyRuns = sqliteTable(
+  'apply_runs',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    jobId: integer('job_id')
+      .notNull()
+      .references(() => jobs.id),
+    state: text('state').notNull(),
+    pos: integer('pos'),
+    reason: text('reason'),
+    /** JSON of RunJson. */
+    fieldsJson: text('fields_json'),
+    stepsJson: text('steps_json'),
+    startedAt: ts('started_at'),
+    endedAt: ts('ended_at'),
+    createdAt: ts('created_at').notNull(),
+  },
+  (t) => [
+    uniqueIndex('apply_runs_one_slot').on(sql`(1)`).where(sql`${t.state} in ${inList(APPLY_SLOT_STATES)}`),
+    uniqueIndex('apply_runs_one_open_per_job').on(t.jobId).where(sql`${t.state} in ${inList(APPLY_OPEN_STATES)}`),
+  ],
+);
+
+/** An answer the user told the agent to remember; `key` is the normalised question. */
+export const savedAnswers = sqliteTable('saved_answers', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  key: text('key').notNull().unique(),
+  question: text('question').notNull(),
+  answer: text('answer').notNull(),
+  uses: integer('uses').notNull().default(0),
+  /** Company name of the last use. */
+  lastUsedOn: text('last_used_on'),
+});

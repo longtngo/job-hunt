@@ -1,0 +1,602 @@
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { http, HttpResponse } from 'msw';
+import type { ApplyRunDetail, ProfileData, Question, ReviewInfo, SentField } from '@jh/shared';
+import { server } from '../../test/setup';
+import { detail as jobDetail, testQueryClient } from '../../test/fixtures';
+import { useApplyRun } from '@/api/hooks';
+import { Toaster } from '@/components/ui/sonner';
+import { MissingBasics, PanelCards } from './PanelCards';
+
+const AT = '2026-11-28T10:47:00.000Z';
+/** A hostile company name: printed as text everywhere. */
+const CO = '-Acme $|[*] Co';
+const run = (o: Partial<ApplyRunDetail> = {}): ApplyRunDetail => ({
+  id: 1, jobId: 101, company: CO, title: 'Senior Backend Engineer', score: 8.4, state: 'waiting', reason: null, turn: 'question', pos: null,
+  filled: true, line: '', startedAt: AT, endedAt: null, jobBack: false, control: 'agent', steps: [], questions: [], review: null, closeAt: null,
+  keepOpenMin: 10, record: null, host: 'job-boards.greenhouse.io', stepOf: { n: 2, m: 3 }, page: 2, ...o,
+});
+const q = (o: Partial<Question> = {}): Question => ({ fieldId: 'f1', label: 'What are your salary expectations for this role?', kind: 'text', options: [], required: true, reason: 'salary', context: 'The post lists $170K - $230K.', draft: null, secret: false, placeholder: null, ...o });
+const essay = q({ fieldId: 'f2', label: 'Why do you want to work here?', kind: 'essay', reason: 'essay', context: null, draft: 'I have spent four years…' });
+const field = (label: string, value: string, source: SentField['source'], page = 3): SentField => ({ page, label, value, source });
+const review = (o: Partial<ReviewInfo> = {}): ReviewInfo => ({
+  page: 3, final: true, reason: 'answered', answered: 2, guessed: 1, sentBefore: [],
+  fields: [field('Email', 'a@b.test', 'profile'), field('Salary', '$195,000 base', 'asked'), field('Why us', 'Because', 'essay'), field('How did you hear', 'Company website', 'guess'), field('SSN', '(hidden)', 'profile')],
+  ...o,
+});
+
+type Hit = { method: string; path: string; body: unknown };
+function serve({ status = (): Response | null => null, job = jobDetail(101, { status: 'applied', followUpOn: '2026-12-05' }), profile = {} as Partial<ProfileData>, put = (): Response | null => null, once = false } = {}) {
+  const hits: Hit[] = [];
+  const busy = new Set<string>();
+  const rec = async (request: Request) => {
+    const u = new URL(request.url);
+    const t = await request.text();
+    hits.push({ method: request.method, path: `${u.pathname}${u.search}`, body: t ? JSON.parse(t) : null });
+    // once: a write to a route that is still answering an earlier one is refused, as the server refuses a second answer,
+    // submit or confirm; each takes 30 ms. A later write, after the answer, goes through.
+    if (!once) return false;
+    const key = `${request.method} ${u.pathname}${u.search}`;
+    if (busy.has(key)) return true;
+    busy.add(key);
+    await new Promise((r) => setTimeout(r, 30));
+    busy.delete(key);
+    return false;
+  };
+  const conflict = () => HttpResponse.json({ message: 'Refused-409' }, { status: 409 });
+  server.use(
+    http.get('*/api/jobs/:id', () => HttpResponse.json(job)),
+    http.get('*/api/jobs', () => HttpResponse.json({ jobs: [], rejected: [], line: null, noProfile: false })),
+    http.get('*/api/apply/basics', () => HttpResponse.json({ fullName: 'Alex Rivera', email: 'alex@example.com', phone: null, city: 'San Francisco, CA' })),
+    http.get('*/api/profile', () => HttpResponse.json({ apply: { linkedin: 'linkedin.com/in/alex', gender: 'Male' }, ...profile })),
+    http.post('*/api/apply/runs/:id/*', async ({ request }) => (await rec(request)) ? conflict() : new HttpResponse(null, { status: 204 })),
+    http.delete('*/api/apply/runs/:id', async ({ request }) => (await rec(request)) ? conflict() : new HttpResponse(null, { status: 204 })),
+    http.post('*/api/apply', async ({ request }) => (await rec(request)) ? conflict() : HttpResponse.json({ queued: [{ jobId: 101, runId: 7 }], skipped: [] })),
+    http.put('*/api/profile', async ({ request }) => (await rec(request)) ? conflict() : put() ?? new HttpResponse(null, { status: 204 })),
+    http.patch('*/api/jobs/:id/status', async ({ request }) => (await rec(request)) ? conflict() : status() ?? new HttpResponse(null, { status: 204 })),
+  );
+  return hits;
+}
+/** Rendered under one query client that a rerender keeps. */
+const mount = (ui: React.ReactElement) => {
+  const qc = testQueryClient();
+  return render(ui, { wrapper: ({ children }) => <QueryClientProvider client={qc}>{children}</QueryClientProvider> });
+};
+const cbs = () => ({ onOpenJob: vi.fn(), onClose: vi.fn(), onSettings: vi.fn() });
+const btn = (name: string | RegExp) => screen.getByRole('button', { name });
+const wait = (ms = 80) => new Promise((r) => setTimeout(r, ms));
+
+describe('PanelCards: questions', () => {
+  it('the first question reads page n of m, the next "Also on this page"; Use this answer sends the answer with Remember ticked', async () => {
+    const hits = serve();
+    mount(<PanelCards run={run({ questions: [q(), q({ fieldId: 'f3', label: 'Pronouns', required: false, reason: 'voluntary', context: null })] })} {...cbs()} />);
+    expect(screen.getByText('The agent needs you · page 2 of 3')).toBeTruthy();
+    expect(screen.getByText('Also on this page')).toBeTruthy();
+    expect(screen.getByText('What are your salary expectations for this role?')).toBeTruthy();
+    expect(screen.getByText('The post lists $170K - $230K.')).toBeTruthy();
+    const card = screen.getByText('The agent needs you · page 2 of 3').parentElement!;
+    const remember = within(card).getByRole('checkbox', { name: 'Remember for next time (Profile, Saved answers)' }) as HTMLInputElement;
+    expect(remember.checked).toBe(true);
+    expect(within(card).getByRole('button', { name: 'take control and type it yourself' })).toBeTruthy();
+    expect(within(card).getByRole('button', { name: 'leave it blank and stop before Submit' })).toBeTruthy();
+    fireEvent.change(within(card).getByRole('textbox', { name: 'Your answer' }), { target: { value: '$195,000 base' } });
+    fireEvent.click(within(card).getByRole('button', { name: 'Use this answer' }));
+    await waitFor(() => expect(hits).toEqual([{ method: 'POST', path: '/api/apply/runs/1/answer', body: { fieldId: 'f1', value: '$195,000 base', remember: true } }]));
+  });
+
+  it('page n without a page count; Remember unticked sends remember:false', async () => {
+    const hits = serve();
+    mount(<PanelCards run={run({ stepOf: null, page: 4, questions: [q()] })} {...cbs()} />);
+    expect(screen.getByText('The agent needs you · page 4')).toBeTruthy();
+    fireEvent.click(screen.getByRole('checkbox', { name: /Remember for next time/ }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Your answer' }), { target: { value: 'x' } });
+    fireEvent.click(btn('Use this answer'));
+    await waitFor(() => expect(hits).toEqual([{ method: 'POST', path: '/api/apply/runs/1/answer', body: { fieldId: 'f1', value: 'x', remember: false } }]));
+  });
+
+  it('a blank answer sends nothing', async () => {
+    const hits = serve();
+    mount(<PanelCards run={run({ questions: [q()] })} {...cbs()} />);
+    expect((btn('Use this answer') as HTMLButtonElement).getAttribute('aria-disabled')).toBe('true');
+    fireEvent.change(screen.getByRole('textbox', { name: 'Your answer' }), { target: { value: '   ' } });
+    expect((btn('Use this answer') as HTMLButtonElement).getAttribute('aria-disabled')).toBe('true');
+    await wait();
+    expect(hits).toEqual([]);
+  });
+
+  it('a choice question offers its options', async () => {
+    const hits = serve();
+    mount(<PanelCards run={run({ questions: [q({ kind: 'choice', label: 'Gender', options: ['Male', 'Female', '-$|[*] other'], reason: 'voluntary', context: null })] })} {...cbs()} />);
+    const sel = screen.getByRole('combobox', { name: 'Your answer' });
+    expect(within(sel).getAllByRole('option').map((o) => o.textContent)).toEqual(['Choose one', 'Male', 'Female', '-$|[*] other']);
+    fireEvent.change(sel, { target: { value: '-$|[*] other' } });
+    fireEvent.click(btn('Use this answer'));
+    await waitFor(() => expect(hits[0].body).toEqual({ fieldId: 'f1', value: '-$|[*] other', remember: true }));
+  });
+
+  it('a select with a placeholder of its own shows that one, never Choose one too; the placeholder is no answer', async () => {
+    serve();
+    mount(<PanelCards run={run({ questions: [q({ kind: 'choice', label: 'Gender', options: ['Male', 'Female'], placeholder: 'Select...', reason: 'voluntary', context: null })] })} {...cbs()} />);
+    const sel = screen.getByRole('combobox', { name: 'Your answer' }) as HTMLSelectElement;
+    expect(within(sel).getAllByRole('option').map((o) => o.textContent)).toEqual(['Select...', 'Male', 'Female']);
+    expect(sel.value).toBe('');
+    expect((btn('Use this answer') as HTMLButtonElement).getAttribute('aria-disabled')).toBe('true');
+  });
+
+  it('a secret field: no Remember box (it is never saved), and the answer carries no remember', async () => {
+    const hits = serve();
+    mount(<PanelCards run={run({ questions: [q({ label: 'Social security number', secret: true, reason: 'required', context: null })] })} {...cbs()} />);
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(screen.queryByText(/Remember for next time/)).toBeNull();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Your answer' }), { target: { value: '123' } });
+    fireEvent.click(btn('Use this answer'));
+    await waitFor(() => expect(hits).toEqual([{ method: 'POST', path: '/api/apply/runs/1/answer', body: { fieldId: 'f1', value: '123' } }]));
+  });
+
+  it('take control and type it yourself takes control; leave it blank skips the field', async () => {
+    const hits = serve();
+    mount(<PanelCards run={run({ questions: [q()] })} {...cbs()} />);
+    fireEvent.click(btn('take control and type it yourself'));
+    await waitFor(() => expect(hits).toEqual([{ method: 'POST', path: '/api/apply/runs/1/control', body: { take: true } }]));
+    fireEvent.click(btn('leave it blank and stop before Submit'));
+    await waitFor(() => expect(hits[1]).toEqual({ method: 'POST', path: '/api/apply/runs/1/answer', body: { fieldId: 'f1', skip: true } }));
+  });
+
+  it('an essay: the draft in a textarea, the note, no Remember; Use this answer never sends remember; Draft again asks for a new draft', async () => {
+    const hits = serve();
+    mount(<PanelCards run={run({ questions: [essay] })} {...cbs()} />);
+    const box = screen.getByRole('textbox', { name: 'Draft answer' }) as HTMLTextAreaElement;
+    expect(box.tagName).toBe('TEXTAREA');
+    expect(box.value).toBe('I have spent four years…');
+    expect(screen.getByText('Drafted from your resume and the job post. Edit it or write your own. Essays are not remembered; each job gets its own.')).toBeTruthy();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    fireEvent.change(box, { target: { value: 'My own words' } });
+    fireEvent.click(btn('Use this answer'));
+    await waitFor(() => expect(hits).toEqual([{ method: 'POST', path: '/api/apply/runs/1/answer', body: { fieldId: 'f2', value: 'My own words' } }]));
+    fireEvent.click(btn('Draft again'));
+    await waitFor(() => expect(hits[1]).toEqual({ method: 'POST', path: '/api/apply/runs/1/draft', body: { fieldId: 'f2' } }));
+  });
+
+  it('a new draft replaces what the box shows', () => {
+    serve();
+    const { rerender } = mount(<PanelCards run={run({ questions: [essay] })} {...cbs()} />);
+    rerender(<PanelCards run={run({ questions: [{ ...essay, draft: 'A second draft' }] })} {...cbs()} />);
+    expect((screen.getByRole('textbox', { name: 'Draft answer' }) as HTMLTextAreaElement).value).toBe('A second draft');
+  });
+
+  it('no question card while you have control, or once the run is not waiting', () => {
+    serve();
+    const { rerender } = mount(<PanelCards run={run({ questions: [q()], control: 'user' })} {...cbs()} />);
+    expect(screen.queryByText(/The agent needs you/)).toBeNull();
+    rerender(<PanelCards run={run({ questions: [q()], state: 'running' })} {...cbs()} />);
+    expect(screen.queryByText(/The agent needs you/)).toBeNull();
+  });
+});
+
+describe('PanelCards: your turn', () => {
+  it("sign in: the label, the company's site, the note; Take control, and Stop, I'll apply myself stops", async () => {
+    const hits = serve();
+    mount(<PanelCards run={run({ turn: 'sign-in' })} {...cbs()} />);
+    expect(screen.getByText('Your turn · sign in')).toBeTruthy();
+    expect(screen.getByText(`${CO}'s careers site wants you to sign in.`)).toBeTruthy();
+    expect(screen.getByText('The agent never types passwords. Take control, sign in or create the account, then hand back; it carries on from there.')).toBeTruthy();
+    fireEvent.click(btn('Take control'));
+    await waitFor(() => expect(hits).toEqual([{ method: 'POST', path: '/api/apply/runs/1/control', body: { take: true } }]));
+    fireEvent.click(btn("Stop, I'll apply myself"));
+    await waitFor(() => expect(hits[1]).toEqual({ method: 'DELETE', path: '/api/apply/runs/1?action=stop', body: null }));
+  });
+
+  it.each([['captcha', "The site wants you to prove you're human."], ['code', 'The site sent you a code.'], ['not-ready', "The form isn't ready."], ['no-move', "The form didn't move on."], ['stuck', "The agent can't go on from here."]] as const)(
+    '%s: Your turn, its title, Take control and no Stop of its own', (turn, title) => {
+      serve();
+      mount(<PanelCards run={run({ turn })} {...cbs()} />);
+      expect(screen.getByText('Your turn')).toBeTruthy();
+      expect(screen.getByText(title)).toBeTruthy();
+      expect(btn('Take control')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: "Stop, I'll apply myself" })).toBeNull();
+    },
+  );
+
+  it('a question turn with every question answered shows nothing while it goes on', () => {
+    serve();
+    const { container } = mount(<PanelCards run={run({ turn: 'question', questions: [] })} {...cbs()} />);
+    expect(container.textContent).toBe('');
+  });
+
+  it('an unknown turn reads as stuck; no turn card while you have control', () => {
+    serve();
+    const { rerender } = mount(<PanelCards run={run({ turn: 'later-kind' as never })} {...cbs()} />);
+    expect(screen.getByText("The agent can't go on from here.")).toBeTruthy();
+    rerender(<PanelCards run={run({ turn: 'sign-in', control: 'user' })} {...cbs()} />);
+    expect(screen.queryByText(/Your turn/)).toBeNull();
+  });
+});
+
+describe('PanelCards: review', () => {
+  const at = (o: Partial<ReviewInfo> = {}) => run({ state: 'review', turn: null, review: review(o) });
+
+  it('final: Check this page before it goes to <company>, the marked count, Submit application; Submit sends it', async () => {
+    const hits = serve();
+    const c = cbs();
+    mount(<PanelCards run={at()} {...c} />);
+    expect(screen.getByText(`Check this page before it goes to ${CO}`)).toBeTruthy();
+    expect(screen.getByText('Check the 3 marked fields, then press Submit application.')).toBeTruthy();
+    expect(screen.getByText(`It stopped because you answered 2 questions and it guessed 1 field. Sending it to ${CO} cannot be undone.`, { exact: false })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Send this page' })).toBeNull();
+    fireEvent.click(btn('Submit application'));
+    await waitFor(() => expect(hits).toEqual([{ method: 'POST', path: '/api/apply/runs/1/submit', body: null }]));
+    // One write at a time: each next click once the last has settled.
+    await waitFor(() => expect((btn('Take control to change something') as HTMLButtonElement).getAttribute('aria-disabled')).toBeNull());
+    fireEvent.click(btn('Take control to change something'));
+    await waitFor(() => expect(hits).toHaveLength(2));
+    await waitFor(() => expect((btn("Stop, don't send") as HTMLButtonElement).getAttribute('aria-disabled')).toBeNull());
+    fireEvent.click(btn("Stop, don't send"));
+    await waitFor(() => expect(hits.slice(1)).toEqual([{ method: 'POST', path: '/api/apply/runs/1/control', body: { take: true } }, { method: 'DELETE', path: '/api/apply/runs/1?action=stop', body: null }]));
+    fireEvent.click(btn('Change when it stops'));
+    expect(c.onSettings).toHaveBeenCalledOnce();
+  });
+
+  it('not final: Send this page; nothing marked reads Check what this page sends', () => {
+    serve();
+    mount(<PanelCards run={at({ final: false, answered: 0, guessed: 0, reason: 'always', fields: [field('Email', 'a@b.test', 'profile')] })} {...cbs()} />);
+    expect(btn('Send this page')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Submit application' })).toBeNull();
+    expect(screen.getByText('Check what this page sends, then press Send this page.')).toBeTruthy();
+  });
+
+  it.each([
+    ['always', {}, 'It stops on every page because Settings says Always stop.'],
+    ['answered', { answered: 1, guessed: 0 }, 'It stopped because you answered 1 question.'],
+    ['answered', { answered: 0, guessed: 2 }, 'It stopped because it guessed 2 fields.'],
+    ['first', {}, `It stopped because this is your first application to ${CO} on job-boards.greenhouse.io.`],
+    ['skipped', {}, 'It stopped because you left a question blank.'],
+  ] as const)('reason %s', (reason, o, line) => {
+    serve();
+    mount(<PanelCards run={at({ reason, ...o })} {...cbs()} />);
+    expect(screen.getByText(line, { exact: false })).toBeTruthy();
+  });
+
+  it('What will be sent (n fields): rows marked you answered / check, a secret as (hidden) text, never in an input', () => {
+    serve();
+    mount(<PanelCards run={at()} {...cbs()} />);
+    const t = screen.getByText('What will be sent (5 fields)').closest('details')!;
+    const row = (label: string) => within(t).getByText(label).closest('tr')!;
+    expect(within(row('Salary')).getByText('you answered')).toBeTruthy();
+    expect(within(row('Why us')).getByText('you answered')).toBeTruthy();
+    expect(within(row('How did you hear')).getByText('check')).toBeTruthy();
+    expect(within(row('Email')).queryByText(/you answered|check/)).toBeNull();
+    expect(row('Email').dataset.marked).toBeUndefined();
+    expect(row('Salary').dataset.marked).toBe('you answered');
+    expect(within(row('SSN')).getByText('(hidden)')).toBeTruthy();
+    expect(screen.queryByDisplayValue('(hidden)')).toBeNull();
+    expect(screen.queryAllByRole('textbox')).toEqual([]);
+  });
+
+  it('end: the earlier pages under Already sent, by page, read-only; this page under What will be sent', () => {
+    serve();
+    mount(<PanelCards run={at({ sentBefore: [field('First name', 'Alex', 'profile', 1), field('Phone', '(hidden)', 'profile', 1), field('Visa', 'No', 'saved', 2)] })} {...cbs()} />);
+    const before = screen.getByText('Already sent (3 fields)').closest('details')!;
+    expect(within(before).getByText('Page 1')).toBeTruthy();
+    expect(within(before).getByText('Page 2')).toBeTruthy();
+    expect(within(within(before).getByText('Page 1').closest('section')!).getAllByRole('row').map((r) => r.textContent)).toEqual([expect.stringMatching(/^First nameAlex/), expect.stringMatching(/^Phone\(hidden\)/)]);
+    expect(within(before).queryByText('Salary')).toBeNull();
+    expect(screen.queryAllByRole('textbox')).toEqual([]);
+    expect(within(screen.getByText('What will be sent (5 fields)').closest('details')!).queryByText('First name')).toBeNull();
+  });
+
+  it('a source this build does not know is marked check', () => {
+    serve();
+    mount(<PanelCards run={at({ fields: [field('New kind', 'v', 'from-the-future' as never)] })} {...cbs()} />);
+    const row = screen.getByText('New kind').closest('tr')!;
+    expect(row.dataset.marked).toBe('check');
+    expect(within(row).getByText('from-the-future')).toBeTruthy();
+  });
+
+  it('one field, one marked: singular counts', () => {
+    serve();
+    mount(<PanelCards run={at({ answered: 1, guessed: 0, fields: [field('Salary', '$195,000 base', 'asked')], sentBefore: [field('First name', 'Alex', 'profile', 1)] })} {...cbs()} />);
+    expect(screen.getByText('What will be sent (1 field)')).toBeTruthy();
+    expect(screen.getByText('Already sent (1 field)')).toBeTruthy();
+    expect(screen.getByText('Check the 1 marked field, then press Submit application.')).toBeTruthy();
+  });
+
+  it('page scope: no Already sent', () => {
+    serve();
+    mount(<PanelCards run={at()} {...cbs()} />);
+    expect(screen.queryByText(/Already sent/)).toBeNull();
+  });
+
+  it('no review card while you have control', () => {
+    serve();
+    mount(<PanelCards run={{ ...at(), control: 'user' }} {...cbs()} />);
+    expect(screen.queryByText(/Check this page/)).toBeNull();
+  });
+});
+
+describe('PanelCards: submitted', () => {
+  const done = (o: Partial<ApplyRunDetail> = {}) => run({ state: 'submitted', turn: null, endedAt: AT, record: { host: 'h', pages: 3, fields: [], answered: 2, tookControl: 0, confirmation: 'Thank you for applying!', sent: [] }, ...o });
+  const hhmm = new Date(AT).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+
+  it("Submitted at <hh:mm>, the page's words, Applied with the follow-up day; See what was sent, Close", async () => {
+    serve();
+    const c = cbs();
+    mount(<PanelCards run={done()} {...c} />);
+    expect(screen.getByText(`Submitted at ${hhmm}.`)).toBeTruthy();
+    expect(await screen.findByText(`${CO}'s page said "Thank you for applying!". The job moved to Applied with a follow-up on Dec 5.`, { exact: false })).toBeTruthy();
+    expect(screen.getByText('Undo only moves the card back; the application itself was sent.')).toBeTruthy();
+    fireEvent.click(btn('See what was sent'));
+    expect(c.onOpenJob).toHaveBeenCalledWith(101);
+    fireEvent.click(btn('Close'));
+    expect(c.onClose).toHaveBeenCalledOnce();
+  });
+
+  it("a company ending in s takes only the apostrophe: Northwind Robotics' page said", async () => {
+    serve();
+    mount(<PanelCards run={done({ company: 'Northwind Robotics' })} {...cbs()} />);
+    expect(await screen.findByText(/^Northwind Robotics' page said "Thank you for applying!"\./)).toBeTruthy();
+  });
+
+  it('words that end in a period take no second one after the quote', async () => {
+    serve();
+    mount(<PanelCards run={done({ record: { host: 'h', pages: 1, fields: [], answered: 0, tookControl: 0, confirmation: 'Your application has been received.', sent: [] } })} {...cbs()} />);
+    expect(await screen.findByText(/page said "Your application has been received\." The job moved to Applied/)).toBeTruthy();
+    expect(screen.queryByText(/received\."\./)).toBeNull();
+  });
+
+  it('no confirmation words (you said it went through): no page said', async () => {
+    serve({ job: jobDetail(101, { status: 'applied', followUpOn: null }) });
+    mount(<PanelCards run={done({ record: null })} {...cbs()} />);
+    await waitFor(() => expect(screen.getByText(/The job moved to Applied\.$/)).toBeTruthy());
+    expect(screen.queryByText(/page said/)).toBeNull();
+  });
+
+  it('Undo the move to Applied PATCHes status ingested', async () => {
+    const hits = serve();
+    mount(<PanelCards run={done()} {...cbs()} />);
+    fireEvent.click(btn('Undo the move to Applied'));
+    await waitFor(() => expect(hits).toEqual([{ method: 'PATCH', path: '/api/jobs/101/status', body: { status: 'ingested' } }]));
+  });
+
+  it('undo after the window shows the error inline; the card stays', async () => {
+    const hits = serve({ status: () => HttpResponse.json({ message: 'Too late to undo that move' }, { status: 400 }) });
+    mount(<PanelCards run={done()} {...cbs()} />);
+    fireEvent.click(btn('Undo the move to Applied'));
+    expect(await screen.findByText('Too late to undo that move')).toBeTruthy();
+    expect(hits).toHaveLength(1);
+    expect(screen.getByText(`Submitted at ${hhmm}.`)).toBeTruthy();
+    expect(btn('Undo the move to Applied')).toBeTruthy();
+  });
+
+  it('the refusal shows once, on the card, not as a toast too', async () => {
+    serve({ status: () => HttpResponse.json({ message: 'Too late to undo that move' }, { status: 400 }) });
+    mount(<><PanelCards run={done()} {...cbs()} /><Toaster /></>);
+    fireEvent.click(btn('Undo the move to Applied'));
+    expect(await screen.findByText('Too late to undo that move')).toBeTruthy();
+    await wait(200);
+    expect(screen.getAllByText('Too late to undo that move')).toHaveLength(1);
+  });
+
+  it('after a successful undo the run is read again: Undo goes, the job reads back in the Inbox', async () => {
+    let back = false;
+    serve({ status: () => { back = true; return null; } });
+    server.use(http.get('*/api/apply/runs/:id', () => HttpResponse.json(done({ jobBack: back }))));
+    const Live = () => { const d = useApplyRun(1).data; return d ? <PanelCards run={d} {...cbs()} /> : null; };
+    mount(<Live />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo the move to Applied' }));
+    expect(await screen.findByText(/The job is back in the Inbox\./)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Undo the move to Applied' })).toBeNull();
+  });
+
+  it('the job back in the Inbox: no Undo, says so', () => {
+    serve();
+    mount(<PanelCards run={done({ jobBack: true })} {...cbs()} />);
+    expect(screen.queryByRole('button', { name: 'Undo the move to Applied' })).toBeNull();
+    expect(screen.getByText(/The job is back in the Inbox\./)).toBeTruthy();
+  });
+});
+
+describe('PanelCards: confirm', () => {
+  it('Did it go through? with the note; Yes and No send sent', async () => {
+    const hits = serve();
+    mount(<PanelCards run={run({ state: 'confirm', turn: null })} {...cbs()} />);
+    expect(screen.getByText('Did it go through?')).toBeTruthy();
+    expect(screen.getByText('The agent pressed a button that may have sent your application, but it saw no confirmation page.')).toBeTruthy();
+    fireEvent.click(btn('Yes, it was sent'));
+    await waitFor(() => expect(hits).toEqual([{ method: 'POST', path: '/api/apply/runs/1/confirm', body: { sent: true } }]));
+    fireEvent.click(btn('No'));
+    await waitFor(() => expect(hits[1]).toEqual({ method: 'POST', path: '/api/apply/runs/1/confirm', body: { sent: false } }));
+  });
+
+  it('nothing for a state the panel already shows', () => {
+    serve();
+    const { container } = mount(<PanelCards run={run({ state: 'running', turn: null })} {...cbs()} />);
+    expect(container.textContent).toBe('');
+  });
+});
+
+const QUEUED = { queued: [{ jobId: 101, runId: 7 }], skipped: [] };
+describe('MissingBasics', () => {
+  const show = () => {
+    const p = { onStarted: vi.fn(), onCancel: vi.fn() };
+    mount(<MissingBasics jobIds={[101]} {...p} />);
+    return p;
+  };
+
+  it('four inputs from the resume, the blank one outlined, the Profile note', async () => {
+    serve();
+    show();
+    expect(screen.getByText('Before the agent starts')).toBeTruthy();
+    expect(((await screen.findByLabelText('Full name')) as HTMLInputElement).value).toBe('Alex Rivera');
+    expect((screen.getByLabelText('Email') as HTMLInputElement).value).toBe('alex@example.com');
+    expect((screen.getByLabelText('City') as HTMLInputElement).value).toBe('San Francisco, CA');
+    const phone = screen.getByLabelText('Phone') as HTMLInputElement;
+    expect(phone.value).toBe('');
+    expect(phone.className).toMatch(/border-mid/);
+    expect(screen.getByLabelText('Email').className).not.toMatch(/border-mid/);
+    expect(screen.getByText(/Profile, Application details/)).toBeTruthy();
+  });
+
+  it('Save and start PUTs the details kept, the four and basicsConfirmed, then enqueues; onStarted gets the run', async () => {
+    const hits = serve();
+    const p = show();
+    fireEvent.change(await screen.findByLabelText('Phone'), { target: { value: '+1 415 555 0134' } });
+    await waitFor(() => expect((btn('Save and start') as HTMLButtonElement).getAttribute('aria-disabled')).toBeNull());
+    fireEvent.click(btn('Save and start'));
+    await waitFor(() => expect(p.onStarted).toHaveBeenCalledWith(QUEUED));
+    expect(hits).toEqual([
+      { method: 'PUT', path: '/api/profile', body: { apply: { linkedin: 'linkedin.com/in/alex', gender: 'Male', fullName: 'Alex Rivera', email: 'alex@example.com', phone: '+1 415 555 0134', city: 'San Francisco, CA', basicsConfirmed: true } } },
+      { method: 'POST', path: '/api/apply', body: { ids: [101] } },
+    ]);
+  });
+
+  it('kept details come first; a cleared one is dropped from the save', async () => {
+    const hits = serve({ profile: { apply: { fullName: 'Alex Q. Rivera', city: 'Oakland, CA', gender: 'Male' } } });
+    show();
+    expect(((await screen.findByLabelText('Full name')) as HTMLInputElement).value).toBe('Alex Q. Rivera');
+    fireEvent.change(screen.getByLabelText('City'), { target: { value: '  ' } });
+    fireEvent.click(btn('Save and start'));
+    await waitFor(() => expect(hits).toHaveLength(2));
+    expect(hits[0].body).toEqual({ apply: { fullName: 'Alex Q. Rivera', email: 'alex@example.com', gender: 'Male', basicsConfirmed: true } });
+  });
+
+  it('no profile read: Save and start stays off (a save would drop the kept details); Start anyway still works', async () => {
+    serve();
+    server.use(http.get('*/api/profile', () => HttpResponse.json({ message: 'boom' }, { status: 500 })));
+    show();
+    await screen.findByLabelText('Phone');
+    expect((btn('Save and start') as HTMLButtonElement).getAttribute('aria-disabled')).toBe('true');
+    expect((btn('Start anyway') as HTMLButtonElement).getAttribute('aria-disabled')).toBeNull();
+  });
+
+  it('a failed save shows its error and starts nothing', async () => {
+    const hits = serve({ put: () => HttpResponse.json({ message: 'apply.email: too long' }, { status: 400 }) });
+    const p = show();
+    await screen.findByLabelText('Phone');
+    await waitFor(() => expect((btn('Save and start') as HTMLButtonElement).getAttribute('aria-disabled')).toBeNull());
+    fireEvent.click(btn('Save and start'));
+    expect(await screen.findByText('apply.email: too long')).toBeTruthy();
+    await wait();
+    expect(hits.map((h) => h.method)).toEqual(['PUT']);
+    expect(p.onStarted).not.toHaveBeenCalled();
+  });
+
+  it('Start anyway only enqueues; Cancel calls onCancel', async () => {
+    const hits = serve();
+    const p = show();
+    await screen.findByLabelText('Phone');
+    fireEvent.click(btn('Start anyway'));
+    await waitFor(() => expect(p.onStarted).toHaveBeenCalledWith(QUEUED));
+    expect(hits).toEqual([{ method: 'POST', path: '/api/apply', body: { ids: [101] } }]);
+    fireEvent.click(btn('Cancel'));
+    expect(p.onCancel).toHaveBeenCalledOnce();
+  });
+
+  it('several jobs go in one request; onStarted gets what was queued and what was refused', async () => {
+    serve();
+    const res = { queued: [{ jobId: 102, runId: 8 }], skipped: [{ id: 101, why: 'url-refused' }] };
+    const bodies: unknown[] = [];
+    server.use(http.post('*/api/apply', async ({ request }) => { bodies.push(await request.json()); return HttpResponse.json(res); }));
+    const p = { onStarted: vi.fn(), onCancel: vi.fn() };
+    mount(<MissingBasics jobIds={[101, 102]} {...p} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Start anyway' }));
+    await waitFor(() => expect(p.onStarted).toHaveBeenCalledWith(res));
+    expect(bodies).toEqual([{ ids: [101, 102] }]);
+  });
+
+  it('a refusal shown once is gone when the next start goes through', async () => {
+    serve();
+    let refuse = true;
+    server.use(http.post('*/api/apply', () => HttpResponse.json(refuse ? { queued: [], skipped: [{ id: 101, why: 'open' }] } : QUEUED)));
+    const p = show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Start anyway' }));
+    expect(await screen.findByText("Couldn't start: the agent is already applying for this job.")).toBeTruthy();
+    refuse = false;
+    fireEvent.click(btn('Start anyway'));
+    await waitFor(() => expect(p.onStarted).toHaveBeenCalledWith(QUEUED));
+    expect(screen.queryByText(/Couldn't start/)).toBeNull();
+  });
+
+  it('a job the queue skips says why and calls nothing', async () => {
+    serve();
+    server.use(http.post('*/api/apply', () => HttpResponse.json({ queued: [], skipped: [{ id: 101, why: 'open' }] })));
+    const p = show();
+    await screen.findByLabelText('Phone');
+    fireEvent.click(btn('Start anyway'));
+    expect(await screen.findByText("Couldn't start: the agent is already applying for this job.")).toBeTruthy();
+    expect(p.onStarted).not.toHaveBeenCalled();
+  });
+});
+
+describe('one write per click', () => {
+  it.each([
+    ['Submit application', "Stop, don't send", run({ state: 'review', turn: null, review: review() })],
+    ['Take control to change something', "Stop, don't send", run({ state: 'review', turn: null, review: review() })],
+    ['Take control', "Stop, I'll apply myself", run({ turn: 'sign-in' })],
+  ] as const)('%s held pending: %s still sends, exactly once', async (held, out, r) => {
+    const hits = serve();
+    let release = () => undefined as void;
+    server.use(http.post('*/api/apply/runs/:id/*', async ({ request }) => {
+      hits.push({ method: 'POST', path: new URL(request.url).pathname, body: null });
+      await new Promise<void>((res) => { release = res; });
+      return new HttpResponse(null, { status: 204 });
+    }));
+    mount(<PanelCards run={r} {...cbs()} />);
+    fireEvent.click(btn(held));
+    await waitFor(() => expect(hits).toHaveLength(1));
+    expect((btn(out) as HTMLButtonElement).getAttribute('aria-disabled')).toBeNull();
+    fireEvent.click(btn(out));
+    fireEvent.click(btn(out));
+    await waitFor(() => expect(hits.filter((h) => h.method === 'DELETE')).toHaveLength(1));
+    await wait(150);
+    expect(hits.filter((h) => h.method === 'DELETE')).toEqual([{ method: 'DELETE', path: '/api/apply/runs/1?action=stop', body: null }]);
+    release();
+  });
+
+  const rev = (o: Partial<ReviewInfo> = {}) => run({ state: 'review', turn: null, review: review(o) });
+  const done = run({ state: 'submitted', turn: null, endedAt: AT, record: null });
+  it.each([
+    ['Use this answer', run({ questions: [essay] }), 'POST /api/apply/runs/1/answer'],
+    ['Draft again', run({ questions: [essay] }), 'POST /api/apply/runs/1/draft'],
+    ['take control and type it yourself', run({ questions: [q()] }), 'POST /api/apply/runs/1/control'],
+    ['leave it blank and stop before Submit', run({ questions: [q()] }), 'POST /api/apply/runs/1/answer'],
+    ['Take control', run({ turn: 'sign-in' }), 'POST /api/apply/runs/1/control'],
+    ["Stop, I'll apply myself", run({ turn: 'sign-in' }), 'DELETE /api/apply/runs/1?action=stop'],
+    ['Submit application', rev(), 'POST /api/apply/runs/1/submit'],
+    ['Send this page', rev({ final: false }), 'POST /api/apply/runs/1/submit'],
+    ['Take control to change something', rev(), 'POST /api/apply/runs/1/control'],
+    ["Stop, don't send", rev(), 'DELETE /api/apply/runs/1?action=stop'],
+    ['Yes, it was sent', run({ state: 'confirm', turn: null }), 'POST /api/apply/runs/1/confirm'],
+    ['No', run({ state: 'confirm', turn: null }), 'POST /api/apply/runs/1/confirm'],
+    ['Undo the move to Applied', done, 'PATCH /api/jobs/101/status'],
+  ] as const)('%s: two clicks in one tick send one request and no refusal; once it settles, a click sends again', async (name, r, want) => {
+    const hits = serve({ once: true });
+    mount(<><PanelCards run={r} {...cbs()} /><Toaster /></>);
+    const b = btn(name);
+    fireEvent.click(b);
+    fireEvent.click(b);
+    await waitFor(() => expect(hits).toHaveLength(1));
+    expect(`${hits[0].method} ${hits[0].path}`).toBe(want);
+    await waitFor(() => expect((btn(name) as HTMLButtonElement).getAttribute('aria-disabled')).toBeNull());
+    await wait(150);
+    expect(hits).toHaveLength(1);
+    expect(screen.queryByText('Refused-409')).toBeNull();
+    fireEvent.click(btn(name));
+    await waitFor(() => expect(hits).toHaveLength(2));
+  });
+
+  it.each([['Save and start', ['PUT']], ['Start anyway', ['POST']]] as const)('MissingBasics %s: two clicks in one tick start once', async (name, first) => {
+    const hits = serve({ once: true });
+    const onStarted = vi.fn();
+    mount(<><MissingBasics jobIds={[101]} onStarted={onStarted} onCancel={vi.fn()} /><Toaster /></>);
+    await screen.findByLabelText('Phone');
+    await waitFor(() => expect((btn(name) as HTMLButtonElement).getAttribute('aria-disabled')).toBeNull());
+    fireEvent.click(btn(name));
+    fireEvent.click(btn(name));
+    await waitFor(() => expect(onStarted).toHaveBeenCalledWith(QUEUED));
+    await wait(150);
+    expect(hits[0].method).toBe(first[0]);
+    expect(hits.filter((h) => h.method === first[0])).toHaveLength(1);
+    expect(onStarted).toHaveBeenCalledOnce();
+    expect(screen.queryByText('Refused-409')).toBeNull();
+  });
+});

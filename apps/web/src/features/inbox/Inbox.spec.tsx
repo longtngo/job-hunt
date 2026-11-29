@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { copy, localDay, type JobSummary, type RejectedEntry } from '@jh/shared';
 import { server } from '../../test/setup';
@@ -444,7 +444,7 @@ describe('Inbox', () => {
   it('on phones (under 640 px) every row button is at least 40 px tall: the row sets the touch-size class (measured in Chrome)', () => {
     view([job(1), job(2, { status: 'initialized', score: null, error: { run: 'read', kind: 'removed', message: 'gone' } })]);
     for (const a of screen.getAllByRole('article')) expect(a.className).toContain('max-sm:[&_button]:min-h-10');
-    expect(screen.getAllByRole('button').filter((b) => !b.closest('nav')).length).toBe(4); // I applied, Pass, Retry, Give PDF or text all sit inside a row
+    expect(screen.getAllByRole('button').filter((b) => b.closest('article')).length).toBe(5); // Apply for me, I applied, Pass, Retry, Give PDF or text all sit inside a row
     for (const b of within(screen.getByRole('navigation')).getAllByRole('button')) expect(b.className).toMatch(/(^|\s)max-sm:min-h-10(\s|$)/); // the rail's chips too
   });
 
@@ -785,6 +785,293 @@ describe('Up next', () => {
     it('I11: an unscored hand job lists after the scored ones', () => {
       view([hand({ id: 1 }), job(2, { status: 'ingested', score: 3 }), job(3, { status: 'ingested', score: 8 })]);
       expect([...document.querySelectorAll('article')].map((a) => a.getAttribute('data-job-id'))).toEqual(['3', '2', '1']);
+    });
+  });
+});
+
+describe('Apply for me and Select', () => {
+  const posts: unknown[] = [];
+  let skip: { id: number; why: string }[] = [];
+  let hold: Promise<void> | null = null;
+  beforeEach(() => {
+    posts.length = 0; skip = []; hold = null;
+    server.use(
+      http.post('*/api/apply', async ({ request }) => {
+        const { ids } = (await request.json()) as { ids: number[] };
+        posts.push(ids);
+        await hold;
+        const out = ids.filter((id) => !skip.some((s) => s.id === id));
+        return HttpResponse.json({ queued: out.map((jobId) => ({ jobId, runId: 100 + jobId })), skipped: skip.filter((s) => ids.includes(s.id)) });
+      }),
+      http.get('*/api/apply/basics', () => HttpResponse.json({ fullName: 'Alex Rivera', email: 'alex@example.com', phone: null, city: null })),
+      http.get('*/api/profile', () => HttpResponse.json({ apply: {} })),
+    );
+  });
+  // The App has the profile cached: confirmed basics start at once, anything else asks first.
+  const at = (jobs: JobSummary[], p: Partial<React.ComponentProps<typeof Inbox>> = {}, confirmed = true, toasts = false) => {
+    const qc = testQueryClient();
+    if (confirmed) qc.setQueryData(['profile'], { apply: { basicsConfirmed: true } });
+    return render(<QueryClientProvider client={qc}><Inbox jobs={jobs} rejected={[]} line={5} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} {...p} />{toasts && <Toaster />}</QueryClientProvider>);
+  };
+  const apply = (name = 'Apply for me') => screen.getByRole('button', { name });
+  const box = (company: string) => within(screen.getByText(company).closest('article') as HTMLElement).getByRole('checkbox', { name: 'Select' });
+
+  it('applying job not listed: a job with an open run has left the Inbox', () => {
+    at([job(1), job(2, { applying: { runId: 7, state: 'running' } })]);
+    expect(screen.getAllByRole('article').map((a) => a.getAttribute('data-job-id'))).toEqual(['1']);
+    expect(screen.getByText('1 researched, best fit first')).toBeTruthy();
+  });
+
+  it.each(['queued', 'starting', 'running', 'waiting', 'review', 'submitting', 'confirm'] as const)('a %s run keeps its job out of To decide and Up next', (state) => {
+    const due = { followUpOn: '2000-01-01', followUpReason: null };
+    at([job(1, due), job(2, { ...due, applying: { runId: 7, state } })]);
+    expect(screen.getAllByRole('article').map((a) => a.getAttribute('data-job-id'))).toEqual(['1']);
+    expect(screen.getAllByTestId('up-next-name').map((e) => e.textContent)).toEqual(['Co1 - Engineer']);
+  });
+
+  it('a stopped run puts the job back: listed (in Up next too) with Open run, I applied and Pass, no Apply for me or box', async () => {
+    const onOpenRun = vi.fn(), onOpen = vi.fn();
+    at([job(1), job(2, { followUpOn: '2000-01-01', applying: { runId: 7, state: 'stopped' } })], { onOpenRun, onOpen });
+    expect(screen.getAllByTestId('up-next-name').map((e) => e.textContent)).toEqual(['Co2 - Engineer']);
+    const row = document.querySelector('article[data-job-id="2"]') as HTMLElement;
+    expect(within(row).queryByRole('button', { name: 'Apply for me' })).toBeNull();
+    fireEvent.click(within(row).getByRole('button', { name: 'Open run' }));
+    expect(onOpenRun).toHaveBeenCalledWith(7);
+    expect(onOpen).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Select' }));
+    expect(within(row).queryByRole('checkbox')).toBeNull();
+    fireEvent.click(within(row).getByRole('button', { name: 'I applied' }));
+    await waitFor(() => expect(calls).toEqual([{ method: 'PATCH', url: '/api/jobs/2/status', body: { status: 'applied', today: localDay() } }]));
+  });
+
+  it('Apply for me POSTs {ids:[id]} and opens the panel on the queued run; the row does not open', async () => {
+    const onOpenRun = vi.fn(), onOpen = vi.fn();
+    at([job(5)], { onOpenRun, onOpen });
+    fireEvent.click(apply());
+    await waitFor(() => expect(onOpenRun).toHaveBeenCalledWith(105));
+    expect(posts).toEqual([[5]]);
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it('two clicks before the first POST answers send one request', async () => {
+    let go: () => void = noop;
+    hold = new Promise((r) => { go = r; });
+    const onOpenRun = vi.fn();
+    at([job(5)], { onOpenRun });
+    fireEvent.click(apply());
+    fireEvent.click(apply());
+    await waitFor(() => expect(posts).toHaveLength(1));
+    go();
+    await waitFor(() => expect(onOpenRun).toHaveBeenCalledTimes(1));
+    expect(posts).toEqual([[5]]);
+  });
+
+  it('a skipped job toasts why and opens no run', async () => {
+    skip = [{ id: 5, why: 'url-refused' }];
+    const onOpenRun = vi.fn();
+    at([job(5)], { onOpenRun }, true, true);
+    fireEvent.click(apply());
+    expect(await screen.findByText("Couldn't start Co5: the agent doesn't open this job's link.")).toBeTruthy();
+    expect(onOpenRun).not.toHaveBeenCalled();
+    act(() => { toast.dismiss(); });
+  });
+
+  it('Select + two ticks → Apply for me (2) posts the ids in best-fit order, opens no run and leaves select mode', async () => {
+    const onOpenRun = vi.fn();
+    at([job(1, { score: 4 }), job(2, { score: 9 }), job(3, { score: 6 })], { onOpenRun });
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Select' }));
+    expect(screen.getAllByRole('checkbox')).toHaveLength(3);
+    expect(screen.queryByRole('button', { name: 'Select' })).toBeNull();
+    expect(screen.getByText('0 selected')).toBeTruthy();
+    expect(apply('Apply for me (0)').getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(box('Co1'));
+    fireEvent.click(box('Co2'));
+    expect(screen.getByText('2 selected')).toBeTruthy();
+    expect(screen.getByText('One at a time, best fit first')).toBeTruthy();
+    fireEvent.click(apply('Apply for me (2)'));
+    await waitFor(() => expect(posts).toEqual([[2, 1]]));
+    await waitFor(() => expect(screen.queryByRole('checkbox')).toBeNull());
+    expect(onOpenRun).not.toHaveBeenCalled();
+  });
+
+  it('a refusal in a bulk start is named beside the count queued', async () => {
+    skip = [{ id: 1, why: 'no-url' }];
+    at([job(1), job(2), job(3)], {}, true, true);
+    fireEvent.click(screen.getByRole('button', { name: 'Select' }));
+    for (const c of ['Co1', 'Co2', 'Co3']) fireEvent.click(box(c));
+    fireEvent.click(apply('Apply for me (3)'));
+    expect(await screen.findByText("Queued 2; couldn't start Co1: the job has no link to apply on.")).toBeTruthy();
+    act(() => { toast.dismiss(); });
+  });
+
+  it('a bulk start that queues nothing keeps select mode and the ticks', async () => {
+    skip = [{ id: 1, why: 'open' }];
+    at([job(1), job(2)]);
+    fireEvent.click(screen.getByRole('button', { name: 'Select' }));
+    fireEvent.click(box('Co1'));
+    fireEvent.click(apply('Apply for me (1)'));
+    await waitFor(() => expect(posts).toEqual([[1]]));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.getByText('1 selected')).toBeTruthy();
+  });
+
+  it('on phones the select box has a 40 px hit area (measured in Chrome)', () => {
+    at([job(1)]);
+    fireEvent.click(screen.getByRole('button', { name: 'Select' }));
+    expect(box('Co1').closest('label')?.className).toMatch(/(^|\s)max-sm:size-10(\s|$)/);
+  });
+
+  it('an unticked box comes off the count; ticking does not open the job', () => {
+    const onOpen = vi.fn();
+    at([job(1), job(2)], { onOpen });
+    fireEvent.click(screen.getByRole('button', { name: 'Select' }));
+    fireEvent.click(box('Co1'));
+    fireEvent.click(box('Co2'));
+    fireEvent.click(box('Co1'));
+    expect(screen.getByText('1 selected')).toBeTruthy();
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it('Clear leaves select mode and sends nothing; Select again starts from none', async () => {
+    at([job(1), job(2)]);
+    fireEvent.click(screen.getByRole('button', { name: 'Select' }));
+    fireEvent.click(box('Co1'));
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(screen.queryByText(/selected$/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Select' }));
+    expect(screen.getByText('0 selected')).toBeTruthy();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(posts).toEqual([]);
+  });
+
+  it('C2: a job the agent already applied to shows View application (opens its record) instead of Apply for me, with no box; I applied and Pass stay', () => {
+    const onOpen = vi.fn();
+    at([job(1, { agentApplied: true }), job(2)], { onOpen });
+    const row = document.querySelector('article[data-job-id="1"]') as HTMLElement;
+    expect(within(row).queryByRole('button', { name: 'Apply for me' })).toBeNull();
+    expect(within(row).getByRole('button', { name: 'I applied' })).toBeTruthy();
+    fireEvent.click(within(row).getByRole('button', { name: 'View application' }));
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(onOpen).toHaveBeenCalledWith(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Select' }));
+    expect(within(row).queryByRole('checkbox')).toBeNull();
+    expect(within(document.querySelector('article[data-job-id="2"]') as HTMLElement).queryByRole('button', { name: 'View application' })).toBeNull();
+  });
+
+  it('C2: an already-submitted refusal toasts "You already applied to <company> through the agent."', async () => {
+    skip = [{ id: 5, why: 'already-submitted' }];
+    at([job(5)], {}, true, true);
+    fireEvent.click(apply());
+    expect(await screen.findByText('You already applied to Co5 through the agent.')).toBeTruthy();
+    act(() => { toast.dismiss(); });
+  });
+
+  it('a by-hand job with no URL has no Apply for me and no box; I applied and Pass stay', () => {
+    at([job(1, { byHand: true, url: '' }), job(2)]);
+    const hand = screen.getByText('Co1').closest('article') as HTMLElement;
+    expect(within(hand).queryByRole('button', { name: 'Apply for me' })).toBeNull();
+    expect(within(hand).getByRole('button', { name: 'I applied' })).toBeTruthy();
+    expect(within(hand).getByRole('button', { name: 'Pass' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Select' }));
+    expect(within(hand).queryByRole('checkbox')).toBeNull();
+    expect(box('Co2')).toBeTruthy();
+  });
+
+  it('only To decide rows offer it: a failed read (Needs your attention) or a job being read does not', () => {
+    at([job(1, { status: 'initialized', error: { run: 'read', kind: 'removed', message: 'gone' } }), job(2, { status: 'initialized', progress: { step: 1, label: 'Reading' } })]);
+    expect(screen.getAllByRole('article')).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: 'Apply for me' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Select' })).toBeNull();
+  });
+
+  it('in select mode only To decide rows get a box', () => {
+    at([job(1, { status: 'initialized', error: { run: 'read', kind: 'removed', message: 'gone' } }), job(2, { status: 'initialized', progress: { step: 1, label: 'Reading' } }), job(3)]);
+    fireEvent.click(screen.getByRole('button', { name: 'Select' }));
+    expect(screen.getAllByRole('checkbox').map((c) => c.closest('article')?.getAttribute('data-job-id'))).toEqual(['3']);
+  });
+
+  it('I applied unchanged: it PATCHes applied and posts nothing to apply', async () => {
+    at([job(5)]);
+    fireEvent.click(screen.getByRole('button', { name: 'I applied' }));
+    await waitFor(() => expect(calls).toEqual([{ method: 'PATCH', url: '/api/jobs/5/status', body: { status: 'applied', today: localDay() } }]));
+    expect(posts).toEqual([]);
+  });
+
+  describe('basics not confirmed', () => {
+    it('Apply for me asks for the basics first and posts nothing; Cancel closes it', async () => {
+      at([job(5)], {}, false);
+      fireEvent.click(apply());
+      expect(await screen.findByText('Before the agent starts')).toBeTruthy();
+      expect(await screen.findByDisplayValue('Alex Rivera')).toBeTruthy();
+      expect(posts).toEqual([]);
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      expect(screen.queryByText('Before the agent starts')).toBeNull();
+    });
+
+    it('4 selected, the best fit refused: one request, 3 queued, the refusal named, the card closed', async () => {
+      skip = [{ id: 2, why: 'url-refused' }];
+      at([job(1, { score: 4 }), job(2, { score: 9 }), job(3, { score: 6 }), job(4, { score: 5 })], {}, false, true);
+      fireEvent.click(screen.getByRole('button', { name: 'Select' }));
+      for (const c of ['Co1', 'Co2', 'Co3', 'Co4']) fireEvent.click(box(c));
+      fireEvent.click(apply('Apply for me (4)'));
+      fireEvent.click(await screen.findByRole('button', { name: 'Start anyway' }));
+      expect(await screen.findByText("Queued 3; couldn't start Co2: the agent doesn't open this job's link.")).toBeTruthy();
+      expect(posts).toEqual([[2, 3, 4, 1]]);
+      expect(screen.queryByText('Before the agent starts')).toBeNull();
+      expect(screen.queryByRole('checkbox')).toBeNull();
+      act(() => { toast.dismiss(); });
+    });
+
+    it('every selected job refused: the card stays with the reason, select mode stays', async () => {
+      skip = [{ id: 1, why: 'open' }, { id: 2, why: 'not-in-inbox' }];
+      at([job(1), job(2)], {}, false);
+      fireEvent.click(screen.getByRole('button', { name: 'Select' }));
+      fireEvent.click(box('Co1'));
+      fireEvent.click(box('Co2'));
+      fireEvent.click(apply('Apply for me (2)'));
+      fireEvent.click(await screen.findByRole('button', { name: 'Start anyway' }));
+      expect(await screen.findByText("Couldn't start: the agent is already applying for this job; the job is no longer in the Inbox.")).toBeTruthy();
+      expect(screen.getByText('Before the agent starts')).toBeTruthy();
+      expect(screen.getAllByRole('checkbox')).toHaveLength(2);
+    });
+
+    it('Clear from the Select bar drops its basics card: Select again shows none', async () => {
+      at([job(1), job(2)], {}, false);
+      fireEvent.click(screen.getByRole('button', { name: 'Select' }));
+      fireEvent.click(box('Co1'));
+      fireEvent.click(apply('Apply for me (1)'));
+      expect(await screen.findByText('Before the agent starts')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Select' }));
+      expect(screen.queryByText('Before the agent starts')).toBeNull();
+      expect(posts).toEqual([]);
+    });
+
+    it('Start anyway posts the one job and opens its run', async () => {
+      const onOpenRun = vi.fn();
+      at([job(5)], { onOpenRun }, false);
+      fireEvent.click(apply());
+      fireEvent.click(await screen.findByRole('button', { name: 'Start anyway' }));
+      await waitFor(() => expect(onOpenRun).toHaveBeenCalledWith(105));
+      expect(posts).toEqual([[5]]);
+      await waitFor(() => expect(screen.queryByText('Before the agent starts')).toBeNull());
+    });
+
+    it('Apply for me (2): the basics card starts the best fit, then the rest go to the queue; no run opens', async () => {
+      const onOpenRun = vi.fn();
+      at([job(1, { score: 4 }), job(2, { score: 9 }), job(3, { score: 6 })], { onOpenRun }, false);
+      fireEvent.click(screen.getByRole('button', { name: 'Select' }));
+      fireEvent.click(box('Co1'));
+      fireEvent.click(box('Co3'));
+      fireEvent.click(box('Co2'));
+      fireEvent.click(apply('Apply for me (3)'));
+      fireEvent.click(await screen.findByRole('button', { name: 'Start anyway' }));
+      await waitFor(() => expect(posts).toEqual([[2, 3, 1]]));
+      await waitFor(() => expect(screen.queryByRole('checkbox')).toBeNull());
+      expect(screen.queryByText('Before the agent starts')).toBeNull();
+      expect(onOpenRun).not.toHaveBeenCalled();
     });
   });
 });

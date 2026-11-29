@@ -1,0 +1,150 @@
+import { z } from 'zod';
+
+export const APPLY_SLOT_STATES = ['starting', 'running', 'waiting', 'review', 'submitting', 'stopped'] as const;
+export const APPLY_OPEN_STATES = [...APPLY_SLOT_STATES, 'queued', 'confirm'] as const;
+export const APPLY_STATES = [...APPLY_OPEN_STATES, 'submitted', 'closed'] as const;
+export type ApplyState = (typeof APPLY_STATES)[number];
+/** A job whose open run is in one of these has left the Inbox for the Applying tab. Stop puts the job back: a `stopped` run's job is in the
+ * Inbox (I applied or Pass there closes the run), and so is any state not listed here. */
+export const APPLY_AWAY_STATES: readonly ApplyState[] = ['starting', 'running', 'waiting', 'review', 'submitting', 'queued', 'confirm'];
+export const awayApplying = (j: { applying?: { state: ApplyState } }): boolean => !!j.applying && APPLY_AWAY_STATES.includes(j.applying.state);
+/** A job with any open run (the away states and `stopped`) is never auto-dismissed: the user may be finishing a stopped run's form by hand. */
+export const protectedApplying = (j: { applying?: { state: ApplyState } }): boolean => !!j.applying && (APPLY_OPEN_STATES as readonly ApplyState[]).includes(j.applying.state);
+/** closed: timed-out | closed-by-you | crash | restart | browser | not-sent | removed | job-moved; stopped: by-you | no-apply | unreachable */
+export type ApplyReason = 'timed-out' | 'closed-by-you' | 'crash' | 'restart' | 'browser' | 'not-sent' | 'removed' | 'job-moved' | 'by-you' | 'no-apply' | 'unreachable';
+export type ApplyTurn = 'sign-in' | 'captcha' | 'code' | 'question' | 'not-ready' | 'no-move' | 'stuck';
+export const ApplyStop = z.enum(['always', 'unsure', 'never']);
+export type ApplyStop = z.infer<typeof ApplyStop>;
+/** Review scope (Q-D): every page that sends (`page`), or once before the control that looks final (`end`). */
+export const ApplyReviewAt = z.enum(['page', 'end']);
+export type ApplyReviewAt = z.infer<typeof ApplyReviewAt>;
+
+const S = z.string().trim().max(300);
+export const ApplyDetails = z
+  .strictObject({
+    fullName: S, email: S, phone: S, city: S, linkedin: S, website: S, earliestStart: S,
+    authorizedUs: z.enum(['Yes', 'No']),
+    sponsorship: z.enum(['No, now or later', 'Yes']),
+    employment: z.enum(['Employed, open to offers', 'Not employed', 'Notice period']),
+    gender: z.enum(['Decline to self-identify', 'Male', 'Female', 'Non-binary']),
+    race: z.enum(['Decline to self-identify', 'Asian', 'Black or African American', 'Hispanic or Latino', 'White', 'Two or more races']),
+    veteran: z.enum(['I am not a protected veteran', 'I am a protected veteran', 'Decline to self-identify']),
+    disability: z.enum(['I do not wish to answer', 'Yes', 'No']),
+    basicsConfirmed: z.boolean(),
+  })
+  .partial();
+export type ApplyDetails = z.infer<typeof ApplyDetails>;
+
+export type FieldSource = 'profile' | 'resume-file' | 'saved' | 'asked' | 'essay' | 'essay-edited' | 'guess' | 'loose' | 'typed';
+export const MARKED: Record<FieldSource, 'you answered' | 'check' | null> = {
+  profile: null, 'resume-file': null, saved: null,
+  asked: 'you answered', essay: 'you answered', 'essay-edited': 'you answered', typed: 'you answered',
+  guess: 'check', loose: 'check',
+};
+export type SentField = { page: number; label: string; value: string; source: FieldSource };
+export type RunStep = { at: string; kind: 'ok' | 'now' | 'you' | 'youstep' | 'bad' | 'ask' | 'sent'; text: string; sub?: string };
+/** `secret`: the field looks secret, so an answer is never remembered; `placeholder`: a select's own empty choice ("Select..."), not among `options`. */
+export type Question = { fieldId: string; label: string; kind: 'text' | 'essay' | 'choice'; options: string[]; required: boolean; reason: 'salary' | 'required' | 'essay' | 'voluntary'; context: string | null; draft: string | null; secret: boolean; placeholder: string | null };
+export type ReviewInfo = { page: number; final: boolean; reason: 'always' | 'answered' | 'first' | 'skipped'; answered: number; guessed: number; fields: SentField[]; /** `end`: the earlier pages' sent fields ("Already sent"); `page`: none. */ sentBefore: SentField[] };
+export type ApplyRecord = { host: string; pages: number; fields: SentField[]; answered: number; tookControl: number; confirmation: string | null; sent: { method: string; path: string; status: number | null }[] };
+export interface ApplyRunView {
+  id: number; jobId: number; company: string | null; title: string | null; score: number | null;
+  state: ApplyState; reason: ApplyReason | null; turn: ApplyTurn | null; pos: number | null; filled: boolean; line: string;
+  startedAt: string | null; endedAt: string | null;
+  /** The job is ingested and not archived. */
+  jobBack: boolean;
+  /** Who drives the page (the live run only; absent or 'agent' otherwise). */
+  control?: 'agent' | 'user';
+}
+export interface ApplyRunDetail extends ApplyRunView {
+  control: 'agent' | 'user'; steps: RunStep[]; questions: Question[]; review: ReviewInfo | null; closeAt: string | null; keepOpenMin: number;
+  record: ApplyRecord | null; host: string | null; stepOf: { n: number; m: number } | null; page: number;
+}
+export interface ApplyData { now: ApplyRunView | null; queue: ApplyRunView[]; finished: ApplyRunView[]; paused: boolean; needsYou: number }
+export type ApplyFrame = { seq: number; runId: number | null; jpeg?: string; path?: string; host?: string };
+
+export const AnswerInput = z.strictObject({ fieldId: z.string().max(20), value: z.string().max(20_000).optional(), remember: z.boolean().optional(), skip: z.literal(true).optional() });
+export const SavedAnswerInput = z.strictObject({ question: z.string().trim().min(1).max(500), answer: z.string().trim().min(1).max(5000) });
+export type AnswerInput = z.infer<typeof AnswerInput>;
+export type SavedAnswerInput = z.infer<typeof SavedAnswerInput>;
+/** `lastUsedOn`: the company of the last use. `secret`: the question looks secret (the API's isSecret), so it fills only a question worded the same and never goes to the AI. */
+export type SavedAnswer = { id: number; key: string; question: string; answer: string; uses: number; lastUsedOn: string | null; secret: boolean };
+export const ApplyMapOutput = z.object({ fields: z.array(z.object({ id: z.string(), value: z.string().nullable(), basis: z.enum(['profile', 'resume', 'saved', 'guess', 'unknown']), essay: z.boolean() })) });
+export const ApplyEssayOutput = z.object({ text: z.string() });
+
+/** Runs that wait on the user: waiting, review, confirm, or stopped because the post has no usable Apply (no-apply, unreachable). */
+export function needsYouOf(r: Pick<ApplyRunView, 'state' | 'reason'>): boolean {
+  return r.state === 'waiting' || r.state === 'review' || r.state === 'confirm' || (r.state === 'stopped' && (r.reason === 'no-apply' || r.reason === 'unreachable'));
+}
+
+const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
+/** "Acme's", and "Northwind Robotics'" for a name ending in s. */
+export const possessive = (name: string) => (name ? `${name}'${/s$/i.test(name) ? '' : 's'}` : '');
+const notSent = (filled: boolean) => (filled ? 'Not submitted.' : 'Nothing was sent.');
+const notSentShort = (filled: boolean) => (filled ? 'not submitted' : 'nothing sent');
+
+export const applyCopy = {
+  notSent,
+  notSentShort,
+  pill: { starting: 'Starting', agent: 'Agent has control', wait: 'Waiting for you', you: 'You have control', review: 'Paused before Submit', done: 'Submitted', bad: 'Stopped', notStarted: 'Not started' },
+  review: {
+    label: (company: string) => `Check this page before it goes to ${company}`,
+    bold: (n: number, button: string) => (n ? `Check the ${plural(n, 'marked field')}, then press ${button}.` : `Check what this page sends, then press ${button}.`),
+    reasons: {
+      always: 'It stops on every page because Settings says Always stop.',
+      answered: (a: number, g: number) => `It stopped because ${[a && `you answered ${plural(a, 'question')}`, g && `it guessed ${plural(g, 'field')}`].filter(Boolean).join(' and ')}.`,
+      first: (company: string, host: string) => `It stopped because this is your first application to ${company} on ${host}.`,
+      skipped: 'It stopped because you left a question blank.',
+    },
+    tail: (company: string) => `Sending it to ${company} cannot be undone.`,
+    send: 'Send this page',
+    submit: 'Submit application',
+    take: 'Take control to change something',
+    stop: "Stop, don't send",
+    link: 'Change when it stops',
+    table: (n: number) => `What will be sent (${plural(n, 'field')})`,
+    /** Review at the end: what earlier pages sent. */
+    before: (n: number) => `Already sent (${plural(n, 'field')})`,
+  },
+  turn: {
+    label: (t: ApplyTurn) => (t === 'sign-in' ? 'Your turn · sign in' : 'Your turn'),
+    'sign-in': { title: (company: string) => `${possessive(company)} careers site wants you to sign in.`, note: 'The agent never types passwords. Take control, sign in or create the account, then hand back; it carries on from there.' },
+    captcha: { title: "The site wants you to prove you're human.", note: 'The agent never solves CAPTCHAs. Take control, solve it, then hand back; it carries on from there.' },
+    code: { title: 'The site sent you a code.', note: 'The agent never types codes. Take control, type it, then hand back.' },
+    'not-ready': { title: "The form isn't ready.", note: 'A field could not be filled twice. Take control and fill it, then hand back.' },
+    'no-move': { title: "The form didn't move on.", note: 'The page may show an error. Take control and fix it, then hand back.' },
+    stuck: { title: "The agent can't go on from here.", note: 'Take control and finish this page, then hand back.' },
+  },
+  confirm: { title: 'Did it go through?', note: 'The agent pressed a button that may have sent your application, but it saw no confirmation page.', yes: 'Yes, it was sent', no: 'No' },
+  /** `date` is shown for a submitted run only; the row adds its own date after the others. */
+  finished: (r: Pick<ApplyRunView, 'state' | 'reason' | 'filled' | 'jobBack'>, date: string): string => {
+    const back = r.jobBack ? ' · back in the Inbox' : '';
+    if (r.state === 'submitted') return `${date} · now in Applied`;
+    switch (r.reason) {
+      case 'closed-by-you': return `Stopped by you, ${notSentShort(r.filled)}${back}`;
+      case 'timed-out': return `Timed out, ${notSentShort(r.filled)}${back}`;
+      case 'not-sent': return `You said it was not sent${back}`;
+      case 'no-apply': return `Couldn't apply · no Apply button${back}`;
+      case 'unreachable': return `Couldn't apply · couldn't open the post${back}`;
+      case 'crash': return `The page closed. ${notSent(r.filled)}${back}`;
+      case 'browser': return `Couldn't start the browser.${back}`;
+      case 'restart': return `Stopped: the app restarted, ${notSentShort(r.filled)}${back}`;
+      case 'removed': return `Removed from the queue${back}`;
+      case 'job-moved': return `Removed: the job moved${back}`;
+      default: return `Stopped${back}`;
+    }
+  },
+  settings: {
+    always: 'Every page is shown to you before it is sent.',
+    unsure: 'Forms filled entirely from your profile and saved answers are submitted without stopping. A drafted essay always counts as answered by you.',
+    never: 'The agent still stops for sign-ins, CAPTCHAs and questions it cannot answer. It still stops on the first application to an employer.',
+  },
+  /** `min`: the run's keep-open minutes (Settings, 1-120); the card shows from the last minute, so the form has been idle min - 1 of them. */
+  stopped: (filled: boolean, min: number) => [`Stopped. ${notSent(filled)}`, `The filled form stays open so you can finish it yourself. It closes after ${plural(min, 'minute')} without use; any click or key in it restarts the ${plural(min, 'minute')}.`] as const,
+  closing: (mmss: string, filled: boolean, min: number) => `Closes in ${mmss}. ${notSent(filled)} The form has had no clicks or keys for ${min > 1 ? plural(min - 1, 'minute') : 'under a minute'}; any use keeps it open another ${plural(min, 'minute')}.`,
+  /** [bold, rest] as v3's card shows them. */
+  timedOut: (filled: boolean, min: number) => [
+    `Closed after ${plural(min, 'minute')} without use. ${notSent(filled)}`,
+    `${filled ? '' : 'The site discards what was typed into its form. '}This job keeps the values the agent filled and your answers, so Start over fills the form again in about a minute; the card stays in To decide.`,
+  ] as const,
+};

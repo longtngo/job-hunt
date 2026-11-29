@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { autoDismissAfterRefreshNote, autoDismissNote, companyKey, copy, DAY, RESEARCH_TTL_DAYS } from '@jh/shared';
-import { jobs, learnedPrefs, profile, ratingEvents, rounds, runs, statusEvents } from '../db/schema';
+import { applyRuns, jobs, learnedPrefs, profile, ratingEvents, rounds, runs, statusEvents } from '../db/schema';
 import { cardCompany, dismissedOf } from './jobs.service';
 import { makeFixture, scoreOut, seedRun, type Fixture } from './test-helpers';
 import { forgetScoreInputs, noteScoreInputs, scorePrefs } from '../learning/state';
@@ -2795,6 +2795,18 @@ describe('OK, move back and their Undos', () => {
       expect(f.svc.detail(id)).toMatchObject({ yourScores: { pay: 9 }, movedBack: false });
     });
 
+    it('the Undo takes the job out of the Inbox again: onLeftInbox runs after it, not after the move back', async () => {
+      const seen: number[] = [];
+      f.svc.onLeftInbox((x) => seen.push(x));
+      const { id } = moved();
+      await new Promise((r) => setImmediate(r));
+      expect(seen).toEqual([id]); // the dismissal left the Inbox; the move back entered it
+      seen.length = 0;
+      f.svc.undoMoveBack(id);
+      await new Promise((r) => setImmediate(r));
+      expect(seen).toEqual([id]);
+    });
+
     it('at +61 s is 400 and nothing changes', () => {
       const { id } = moved();
       f.clock.t += 61_000;
@@ -3167,5 +3179,134 @@ describe('learned line and Don\'t adjust (item 5)', () => {
     };
     expect(() => f.svc.setAdjust(id, false)).toThrow('queue down');
     expect(status(id).noAdjust).toBe(false);
+  });
+});
+
+describe('apply runs on the job (I9, I18)', () => {
+  const inbox = () => {
+    const id = mk(`https://a.com/j/${Math.random().toString(36).slice(2)}`);
+    f.svc.markIngested(id);
+    return id;
+  };
+  const addRun = (jobId: number, state: string, fieldsJson: string | null = null) =>
+    f.handle.db.insert(applyRuns).values({ jobId, state, fieldsJson, createdAt: new Date(f.clock.t), endedAt: state === 'submitted' ? new Date(f.clock.t) : null }).returning({ id: applyRuns.id }).get().id;
+  const flush = () => new Promise((r) => setImmediate(r));
+
+  it('applying is present for a queued run (list and detail), absent once it closed', () => {
+    const [a, b] = [inbox(), inbox()];
+    const runId = addRun(a, 'queued');
+    addRun(b, 'closed');
+    const listed = f.svc.list().jobs;
+    expect(listed.find((j) => j.id === a)?.applying).toEqual({ runId, state: 'queued' });
+    expect(listed.find((j) => j.id === b)?.applying).toBeUndefined();
+    expect(f.svc.detail(a).applying).toEqual({ runId, state: 'queued' });
+    f.handle.db.update(applyRuns).set({ state: 'closed' }).where(eq(applyRuns.id, runId)).run();
+    expect(f.svc.list().jobs.find((j) => j.id === a)?.applying).toBeUndefined();
+  });
+
+  it('applyRecord is the newest submitted run', () => {
+    const a = inbox();
+    const rec = (host: string) => JSON.stringify({ host, pages: 2, fields: [], answered: 1, tookControl: 0, confirmation: 'Thanks', sent: [], filled: true, screenshot: null });
+    addRun(a, 'submitted', rec('old.example'));
+    const newer = addRun(a, 'submitted', rec('new.example'));
+    addRun(a, 'closed', rec('closed.example'));
+    expect(f.svc.detail(a).applyRecord).toEqual({ runId: newer, at: new Date(f.clock.t).toISOString(), record: { host: 'new.example', pages: 2, fields: [], answered: 1, tookControl: 0, confirmation: 'Thanks', sent: [] } });
+    expect(f.svc.detail(inbox()).applyRecord).toBeUndefined();
+  });
+
+  it('onLeftInbox runs after a move out of the Inbox or an archive, not for other moves', async () => {
+    const seen: number[] = [];
+    f.svc.onLeftInbox((id) => seen.push(id));
+    const [a, b, c] = [inbox(), inbox(), inbox()];
+    f.svc.setStatus(a, 'applied', 'user');
+    f.svc.patch(b, { archived: true });
+    f.svc.patch(b, { archived: true }); // already archived: no second call
+    f.svc.setStatus(a, 'interviewing', 'user'); // not from the Inbox
+    f.svc.patch(c, { notes: 'x' });
+    expect(seen).toEqual([]); // never inside the request
+    await flush();
+    expect(seen).toEqual([a, b]);
+  });
+});
+
+describe('auto-dismiss skips a job with an open apply run (fix round 1, item 3)', () => {
+  const scored = (url: string, score: number) => {
+    const id = mk(url);
+    f.svc.markIngested(id);
+    seedRun(f, { jobId: id, kind: 'score', state: 'done', output: scoreOut(score) });
+    return id;
+  };
+  const openRun = (jobId: number, state: string) => f.handle.db.insert(applyRuns).values({ jobId, state, createdAt: new Date(f.clock.t) }).run();
+  const on = () => f.handle.db.update(profile).set({ autoDismissOn: true, autoDismissBelow: 5 }).run();
+
+  it('a fresh low score leaves a queued and a submitting job in the Inbox, their runs open; a job without one is dismissed', () => {
+    on();
+    const [a, b, c] = [scored('https://a.com/j/1', 3), scored('https://b.com/j/1', 3), scored('https://c.com/j/1', 3)];
+    openRun(a, 'queued');
+    openRun(b, 'submitting');
+    for (const id of [a, b, c]) f.scoreDone(id, 2);
+    expect([status(a).status, status(b).status, status(c).status]).toEqual(['ingested', 'ingested', 'done']);
+    expect(f.handle.db.select().from(applyRuns).all().map((r) => r.state)).toEqual(['queued', 'submitting']);
+  });
+
+  it('the sweep skips jobs with an open run, confirm included', () => {
+    on();
+    const [a, b, c] = [scored('https://a.com/j/1', 2), scored('https://b.com/j/1', 2), scored('https://c.com/j/1', 2)];
+    openRun(a, 'confirm');
+    openRun(b, 'running');
+    expect(f.svc.dismissBelowLine(5)).toEqual({ moved: 1 });
+    expect([status(a).status, status(b).status, status(c).status]).toEqual(['ingested', 'ingested', 'done']);
+  });
+
+  // Task 21 fix round 2: a stopped run's job is back in the Inbox but stays protected: the user may be finishing its form by hand.
+  it('a stopped run keeps its job: the sweep and a fresh low score skip it and its run stays open; a job without a run is dismissed', () => {
+    on();
+    const [a, b] = [scored('https://a.com/j/1', 2), scored('https://b.com/j/1', 2)];
+    openRun(a, 'stopped');
+    expect(f.svc.dismissBelowLine(5)).toEqual({ moved: 1 });
+    expect([status(a).status, status(b).status]).toEqual(['ingested', 'done']);
+    f.scoreDone(a, 1);
+    expect(status(a).status).toBe('ingested');
+    expect(f.handle.db.select().from(applyRuns).all().map((r) => r.state)).toEqual(['stopped']);
+  });
+});
+
+describe('agentApplied: exactly one applied signal and no pass from the run (fix round 2, item 1)', () => {
+  const sig = (id: number) => f.handle.db.select().from(ratingEvents).where(eq(ratingEvents.jobId, id)).all().map((r) => r.kind).sort();
+  const inbox = (url: string) => {
+    const id = mk(url);
+    f.svc.markIngested(id);
+    return id;
+  };
+
+  it('Inbox, then Done (Abandoned) by hand, then Yes: Applied with only the applied signal', () => {
+    const a = inbox('https://a.com/j/9');
+    const since = new Date(f.clock.t);
+    f.svc.setStatus(a, 'done', 'user', { outcome: 'Abandoned' });
+    f.svc.agentApplied(a, since);
+    expect({ st: status(a).status, sig: sig(a) }).toEqual({ st: 'applied', sig: ['applied'] });
+  });
+
+  it('I applied, then Done, then Yes: Applied, still one applied signal', () => {
+    const a = inbox('https://a.com/j/8');
+    const since = new Date(f.clock.t);
+    f.svc.setStatus(a, 'applied', 'user');
+    f.svc.setStatus(a, 'done', 'user', { outcome: 'Rejected' });
+    f.svc.agentApplied(a, since);
+    expect({ st: status(a).status, sig: sig(a) }).toEqual({ st: 'applied', sig: ['applied'] });
+  });
+
+  it('from the Inbox: one applied signal; a pass from before the run stays; past Applied the status stays', () => {
+    const a = inbox('https://a.com/j/7');
+    f.svc.setStatus(a, 'done', 'user', { outcome: 'Abandoned' });
+    f.handle.db.update(jobs).set({ status: 'ingested' }).where(eq(jobs.id, a)).run(); // back in the Inbox (as a move back leaves it)
+    f.clock.t += 1000;
+    f.svc.agentApplied(a, new Date(f.clock.t));
+    expect({ st: status(a).status, sig: sig(a) }).toEqual({ st: 'applied', sig: ['applied', 'pass'] });
+    const b = inbox('https://a.com/j/6');
+    f.svc.setStatus(b, 'interviewing', 'user');
+    f.svc.agentApplied(b, new Date(f.clock.t));
+    f.svc.agentApplied(b, new Date(f.clock.t));
+    expect({ st: status(b).status, sig: sig(b) }).toEqual({ st: 'interviewing', sig: ['applied'] });
   });
 });

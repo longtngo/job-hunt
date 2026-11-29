@@ -1322,4 +1322,33 @@ describe('DetailSheet', () => {
       expect(screen.queryByRole('button', { name: 'Retry the link' })).toBeNull();
     });
   });
+
+  describe('Apply for me', () => {
+    const at = '2026-11-28T10:47:00.000Z';
+    const record = { host: 'acme.example', pages: 1, answered: 0, tookControl: 0, confirmation: null, sent: [], fields: [{ page: 1, label: 'Email', value: 'a@b.c', source: 'profile' as const }] };
+
+    it('a job with an open run has Open run, which opens it in the run panel', async () => {
+      const onOpenRun = vi.fn();
+      serve(detail(1, { status: 'ingested', applying: { runId: 9, state: 'stopped' } }));
+      renderWithClient(<DetailSheet id={1} onClose={vi.fn()} onOpenRun={onOpenRun} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Open run' }));
+      expect(onOpenRun).toHaveBeenCalledWith(9);
+    });
+
+    it('a job with no open run has no Open run', async () => {
+      await open(detail(1, { status: 'ingested' }));
+      expect(screen.queryByRole('button', { name: 'Open run' })).toBeNull();
+    });
+
+    it('what the agent sent sits above Interview rounds, and its step log opens the run', async () => {
+      const onOpenRun = vi.fn();
+      serve(detail(1, { status: 'applied', applyRecord: { runId: 5, at, record } }));
+      renderWithClient(<DetailSheet id={1} onClose={vi.fn()} onOpenRun={onOpenRun} />);
+      const sent = await screen.findByRole('region', { name: 'Application sent by the agent' });
+      const rounds = screen.getByRole('button', { name: /Interview rounds/ });
+      expect(sent.compareDocumentPosition(rounds) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      fireEvent.click(within(sent).getByRole('button', { name: "Open the run's step log" }));
+      expect(onOpenRun).toHaveBeenCalledWith(5);
+    });
+  });
 });

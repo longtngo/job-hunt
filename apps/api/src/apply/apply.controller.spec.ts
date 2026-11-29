@@ -1,0 +1,195 @@
+import { ConflictException } from '@nestjs/common';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import { Test } from '@nestjs/testing';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { configureApp } from '../app/configure';
+import { openDb, type DbHandle } from '../db/db';
+import { DB } from '../db/tokens';
+import { ApplyController } from './apply.controller';
+import { ApplyService } from './apply.service';
+import { SavedAnswers } from './saved-answers';
+
+/** Run 9 has ended: every run action on it is refused as the service refuses it (409). */
+const STALE = 9;
+const refusal = () => new ConflictException('That run is not the current one.');
+/** A sync service method: on the stale run it throws, as the service's does. */
+const throws = <R>(f: (id: number, ...a: never[]) => R) => vi.fn((id: number, ...a: unknown[]) => {
+  if (id === STALE) throw refusal();
+  return f(id, ...(a as never[]));
+});
+/** An async service method: on the stale run it rejects, as the service's does. */
+const rejects = <R>(f: (id: number, ...a: never[]) => Promise<R>) => vi.fn((id: number, ...a: unknown[]) => (id === STALE ? Promise.reject(refusal()) : f(id, ...(a as never[]))));
+const fakeService = () => {
+  return {
+    summary: vi.fn(() => ({ now: null, queue: [], finished: [], paused: false, needsYou: 0 })),
+    enqueue: vi.fn((ids: number[]) => ({ queued: ids.map((jobId, i) => ({ jobId, runId: 100 + i })), skipped: [] })),
+    basics: vi.fn(() => ({ fullName: 'Ada', email: 'ada@x.io', phone: null, city: null })),
+    frame: vi.fn<(after: number) => Promise<unknown>>(async () => null),
+    setPaused: vi.fn(),
+    detail: throws((id: number) => ({ id, state: 'running', record: id === 2 ? { host: 'acme.example', pages: 1, fields: [{ label: 'SSN', value: '(hidden)' }], answered: 0, tookControl: 0, confirmation: null, sent: [] } : null })),
+    remove: throws(() => undefined),
+    stop: rejects(async () => undefined),
+    close: rejects(async () => undefined),
+    next: throws(() => undefined),
+    answer: throws(() => undefined),
+    draftAgain: rejects(async () => undefined),
+    control: rejects(async () => undefined),
+    input: rejects(async () => undefined),
+    approve: throws(() => undefined),
+    confirm: throws(() => undefined),
+    keepOpen: throws(() => undefined),
+    startOver: throws(() => 42),
+    screenshot: throws(() => Buffer.from([0xff, 0xd8, 0xff, 0xd9])),
+  };
+};
+
+let home: string;
+let handle: DbHandle;
+let app: NestExpressApplication;
+let base: string;
+let svc: ReturnType<typeof fakeService>;
+beforeEach(async () => {
+  home = mkdtempSync(join(tmpdir(), 'jh-applyc-'));
+  handle = await openDb(home);
+  svc = fakeService();
+  const mod = await Test.createTestingModule({
+    controllers: [ApplyController],
+    providers: [SavedAnswers, { provide: DB, useValue: handle }, { provide: ApplyService, useValue: svc }],
+  }).compile();
+  app = mod.createNestApplication<NestExpressApplication>();
+  configureApp(app);
+  await app.listen(0, '127.0.0.1');
+  base = `${await app.getUrl()}/api`;
+});
+afterEach(async () => {
+  await app.close();
+  handle.close();
+  rmSync(home, { recursive: true, force: true });
+});
+const send = async (method: string, path: string, body?: unknown, header = true) => {
+  const headers: Record<string, string> = header ? { 'x-job-hunt': '1' } : {};
+  if (body !== undefined) headers['content-type'] = 'application/json';
+  const r = await fetch(base + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  const buf = Buffer.from(await r.arrayBuffer());
+  const type = r.headers.get('content-type') ?? '';
+  return { status: r.status, body: type.includes('json') && buf.length ? JSON.parse(buf.toString()) : buf.length ? buf : undefined, headers: r.headers };
+};
+const json = send;
+
+/** Every write route with a valid body, the service method it reaches and that method's arguments. */
+const WRITES: [string, string, unknown, keyof ReturnType<typeof fakeService>, unknown[]][] = [
+  ['POST', '/apply', { ids: [3] }, 'enqueue', [[3]]],
+  ['POST', '/apply/pause', { paused: true }, 'setPaused', [true]],
+  ['DELETE', '/apply/runs/1?action=remove', undefined, 'remove', [1]],
+  ['DELETE', '/apply/runs/1?action=stop', undefined, 'stop', [1]],
+  ['DELETE', '/apply/runs/1?action=close', undefined, 'close', [1]],
+  ['POST', '/apply/runs/1/next', undefined, 'next', [1]],
+  ['POST', '/apply/runs/1/answer', { fieldId: 'f1', value: 'x' }, 'answer', [1, { fieldId: 'f1', value: 'x' }]],
+  ['POST', '/apply/runs/1/draft', { fieldId: 'f1' }, 'draftAgain', [1, 'f1']],
+  ['POST', '/apply/runs/1/control', { take: true }, 'control', [1, true]],
+  ['POST', '/apply/runs/1/input', { type: 'back' }, 'input', [1, { type: 'back' }]],
+  ['POST', '/apply/runs/1/submit', undefined, 'approve', [1]],
+  ['POST', '/apply/runs/1/confirm', { sent: false }, 'confirm', [1, false]],
+  ['POST', '/apply/runs/1/keep-open', undefined, 'keepOpen', [1]],
+  ['POST', '/apply/runs/1/start-over', undefined, 'startOver', [1]],
+];
+
+describe('/apply routes', () => {
+  it('reads: summary, basics, a run, its screenshot and its record', async () => {
+    expect(await json('GET', '/apply')).toMatchObject({ status: 200, body: { now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
+    expect(await json('GET', '/apply/basics')).toMatchObject({ status: 200, body: { fullName: 'Ada', email: 'ada@x.io', phone: null, city: null } });
+    expect(await json('GET', '/apply/runs/1')).toMatchObject({ status: 200, body: { id: 1, state: 'running' } });
+    expect(svc.detail).toHaveBeenCalledWith(1);
+    const shot = await send('GET', '/apply/runs/1/screenshot');
+    expect(shot.status).toBe(200);
+    expect(shot.headers.get('content-type')).toBe('image/jpeg');
+    expect(shot.body).toEqual(Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+    const rec = await send('GET', '/apply/runs/2/record');
+    expect(rec.status).toBe(200);
+    expect(rec.headers.get('content-type')).toMatch(/^application\/json/);
+    expect(rec.headers.get('content-disposition')).toBe('attachment; filename="application-2.json"');
+    expect(rec.body).toMatchObject({ host: 'acme.example', fields: [{ label: 'SSN', value: '(hidden)' }] });
+    // A run with no record (not sent): 404, not an empty download.
+    expect((await send('GET', '/apply/runs/1/record')).status).toBe(404);
+  });
+
+  it('writes: each reaches its service method with the parsed values; answers 201 with a body or 204', async () => {
+    expect(await json('POST', '/apply', { ids: [3, 4] })).toMatchObject({ status: 201, body: { queued: [{ jobId: 3, runId: 100 }, { jobId: 4, runId: 101 }], skipped: [] } });
+    expect(svc.enqueue).toHaveBeenCalledWith([3, 4]);
+    expect(await json('POST', '/apply/runs/1/start-over')).toMatchObject({ status: 201, body: { id: 42 } });
+    expect(svc.startOver).toHaveBeenCalledWith(1);
+    for (const [method, path, body, fn, args] of WRITES.slice(1, -1)) {
+      vi.clearAllMocks();
+      expect([path, (await json(method, path, body)).status]).toEqual([path, 204]);
+      // Exactly its own method, once, with the parsed values.
+      expect([path, Object.entries(svc).filter(([, m]) => m.mock.calls.length).map(([k, m]) => `${k}x${m.mock.calls.length}`)]).toEqual([path, [`${fn}x1`]]);
+      expect([path, svc[fn].mock.calls[0]]).toEqual([path, args]);
+    }
+  });
+
+  it('stale run id -> 409 (input, submit, control, answer on an ended run)', async () => {
+    for (const [path, body] of [['input', { type: 'key', key: 'Enter' }], ['submit', undefined], ['control', { take: false }], ['answer', { fieldId: 'f1', skip: true }]] as const) {
+      const r = await json('POST', `/apply/runs/${STALE}/${path}`, body);
+      expect([path, r.status, r.body?.message]).toEqual([path, 409, 'That run is not the current one.']);
+    }
+  });
+
+  it('write without x-job-hunt -> 403, and the service is never reached', async () => {
+    for (const [method, path, body] of WRITES) expect([method, path, (await send(method, path, body, false)).status]).toEqual([method, path, 403]);
+    for (const [, , , fn] of WRITES) expect([fn, svc[fn].mock.calls.length]).toEqual([fn, 0]);
+  });
+
+  it('bad bodies and queries -> 400, and the service is never reached', async () => {
+    const bad: [string, string, unknown][] = [
+      ['POST', '/apply', { ids: [] }],
+      ['POST', '/apply', { ids: [1.5] }],
+      ['POST', '/apply', { ids: [1], extra: 1 }],
+      ['POST', '/apply/pause', { paused: 'yes' }],
+      ['DELETE', '/apply/runs/1', undefined],
+      ['DELETE', '/apply/runs/1?action=delete', undefined],
+      ['POST', '/apply/runs/1/answer', { fieldId: 'f1', value: 'x', extra: 1 }],
+      ['POST', '/apply/runs/1/draft', { fieldId: 'f1', extra: 1 }],
+      ['POST', '/apply/runs/1/draft', { fieldId: 'x'.repeat(21) }],
+      ['POST', '/apply/runs/1/control', {}],
+      ['POST', '/apply/runs/1/control', { take: 'yes' }],
+      ['POST', '/apply/runs/1/input', { type: 'click', x: 1, y: 1, clickCount: 1, button: 'middle' }],
+      ['POST', '/apply/runs/1/confirm', { sent: 1 }],
+      ['POST', '/apply/runs/abc/submit', undefined],
+      ['GET', '/apply/live?after=-1', undefined],
+    ];
+    for (const [method, path, body] of bad) expect([method, path, (await send(method, path, body)).status]).toEqual([method, path, 400]);
+    for (const [, , , fn] of WRITES) expect([fn, svc[fn].mock.calls.length]).toEqual([fn, 0]);
+    expect(svc.frame).not.toHaveBeenCalled();
+  });
+
+  it('GET /live: the frame, or 204 when nothing changed; never cached', async () => {
+    const none = await send('GET', '/apply/live?after=5');
+    expect([none.status, none.body, none.headers.get('cache-control')]).toEqual([204, undefined, 'no-store']);
+    expect(svc.frame).toHaveBeenCalledWith(5);
+    svc.frame.mockResolvedValueOnce({ seq: 6, runId: 1, jpeg: 'abc', path: '/apply', host: 'acme.example' });
+    const one = await send('GET', '/apply/live');
+    expect([one.status, one.body, one.headers.get('cache-control')]).toEqual([200, { seq: 6, runId: 1, jpeg: 'abc', path: '/apply', host: 'acme.example' }, 'no-store']);
+    expect(svc.frame).toHaveBeenLastCalledWith(0);
+  });
+});
+
+describe('/apply/answers', () => {
+  it('add, list, edit, delete; 404 on an unknown or non-numeric id, 409 on a duplicate, 400 on a bad body', async () => {
+    const a = (await json('POST', '/apply/answers', { question: 'Pronouns', answer: 'she/her' })).body;
+    expect(a).toMatchObject({ key: 'pronouns', uses: 0 });
+    const b = (await json('POST', '/apply/answers', { question: 'Hobby', answer: 'chess' })).body;
+    expect((await json('POST', '/apply/answers', { question: 'pronouns?', answer: 'x' })).status).toBe(409);
+    expect((await json('POST', '/apply/answers', { question: '', answer: 'x' })).status).toBe(400);
+    expect((await json('POST', '/apply/answers', { question: 'Q', answer: 'x', extra: 1 })).status).toBe(400);
+    expect((await json('PATCH', `/apply/answers/${b.id}`, { question: 'Pronouns', answer: 'x' })).status).toBe(409);
+    expect((await json('PATCH', `/apply/answers/${b.id}`, { question: 'Hobby', answer: 'go' })).body.answer).toBe('go');
+    expect((await json('PATCH', '/apply/answers/999', { question: 'Z', answer: 'x' })).status).toBe(404);
+    expect((await json('PATCH', '/apply/answers/abc', { question: 'Z', answer: 'x' })).status).toBe(400);
+    expect((await json('DELETE', '/apply/answers/999')).status).toBe(404);
+    expect((await json('DELETE', `/apply/answers/${a.id}`)).status).toBe(204);
+    expect((await json('GET', '/apply/answers')).body.map((r: { key: string }) => r.key)).toEqual(['hobby']);
+  });
+});

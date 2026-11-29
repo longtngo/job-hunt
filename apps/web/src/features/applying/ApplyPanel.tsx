@@ -1,0 +1,234 @@
+import { useEffect, useRef, useState } from 'react';
+import { APPLY_SLOT_STATES, applyCopy, type ApplyRunDetail } from '@jh/shared';
+import { Button } from '@/components/ui/button';
+import { useApply, useApplyAction, useApplyRun, useControl, useKeepOpen, useOnce, useStartOver } from '@/api/hooks';
+import { cn } from '@/lib/utils';
+import { RunStatePill } from './ApplyingPage';
+import { PanelCards } from './PanelCards';
+import { RunLive } from './RunLive';
+import { Spin, StepList } from './StepList';
+
+export type PanelMode = 'side' | 'expanded' | 'floating';
+export interface ApplyPanelProps {
+  runId: number; mode: PanelMode; onMode: (m: PanelMode) => void; onClose: () => void;
+  /** Opens a job's Detail (See what was sent). */
+  onOpenJob: (id: number) => void;
+  /** Opens Settings, Apply for me (Change when it stops; the timed-out note). */
+  onSettings: () => void;
+  /** The queue line's See the Applying tab. */
+  onApplying?: () => void;
+}
+
+const SLOT: readonly string[] = APPLY_SLOT_STATES;
+const ENDED: readonly string[] = ['confirm', 'submitted', 'closed'];
+/** Stopped because the post has no usable Apply: v3's error state. */
+const couldnt = (r: ApplyRunDetail) => r.state === 'stopped' && (r.reason === 'no-apply' || r.reason === 'unreachable');
+const youHave = (r: ApplyRunDetail) => r.control === 'user' && SLOT.includes(r.state);
+const mmss = (ms: number) => { const s = Math.max(0, Math.ceil(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+
+export const Callout = ({ tone, children }: { tone: 'muted' | 'mid' | 'lo' | 'hi'; children: React.ReactNode }) => (
+  <div className={cn('rounded-[7px] px-3 py-2 text-[13px]', { muted: 'bg-muted text-muted-foreground', mid: 'bg-mid-soft text-mid', lo: 'bg-lo-soft text-lo', hi: 'bg-hi-soft text-hi' }[tone])}>{children}</div>
+);
+export const Row = ({ children }: { children: React.ReactNode }) => <div className="flex flex-wrap items-center gap-1.5">{children}</div>;
+export const Note = ({ children }: { children: React.ReactNode }) => <div className="text-xs text-muted-foreground">{children}</div>;
+
+
+/** Take control and Stop while the agent can be taken over; Hand back and Stop while you have control; nothing otherwise (as v3). */
+function Controls({ r }: { r: ApplyRunDetail }) {
+  const ctl = useControl(r.id);
+  const act = useApplyAction();
+  const { once, pending } = useOnce();
+  const you = youHave(r);
+  if (!you && !(['starting', 'running', 'waiting', 'review'].includes(r.state) || couldnt(r))) return null;
+  return (
+    <>
+      {you
+        ? <Button size="sm" disabled={ctl.isPending} onClick={() => once('hand-back', () => ctl.mutateAsync(false))}>Hand back</Button>
+        : <Button size="sm" variant="outline" disabled={ctl.isPending} onClick={() => once('take', () => ctl.mutateAsync(true))}>Take control</Button>}
+      <Button size="sm" variant="ghost" className="text-destructive" disabled={pending('stop')} onClick={() => once('stop', () => act.mutateAsync({ id: r.id, action: 'stop' }))}>Stop</Button>
+    </>
+  );
+}
+
+/** The cards this panel owns (PanelCards add the rest): closing, control, submitting, stopped, error, timed out, closed. */
+function StateCard({ r, closingIn, onClose, onSettings }: { r: ApplyRunDetail; closingIn: string | null; onClose: () => void; onSettings: () => void }) {
+  const ctl = useControl(r.id);
+  const act = useApplyAction();
+  const keep = useKeepOpen(r.id);
+  const over = useStartOver();
+  const { once, pending } = useOnce();
+  const busy = ctl.isPending || act.isPending || keep.isPending || over.isPending;
+  const take = () => once('take', () => ctl.mutateAsync(true));
+  const startOver = r.jobBack && <Button variant="outline" disabled={busy} onClick={() => once('start-over', () => over.mutateAsync(r.id))}>Start over</Button>;
+  // A page you stopped gets v3's closing card in its last minute; any other card stays, with the countdown as a line under it.
+  const line = closingIn != null && <div className="text-[13px] text-mid"><b>Closes in {closingIn}.</b></div>;
+  if (closingIn != null && r.reason === 'by-you' && !youHave(r)) return (
+    <>
+      <Callout tone="mid"><b>Closes in {closingIn}.</b>{applyCopy.closing(closingIn, r.filled, r.keepOpenMin).slice(`Closes in ${closingIn}.`.length)}</Callout>
+      <Row>
+        <Button disabled={busy} onClick={() => once('keep', async () => { await keep.mutateAsync(); await ctl.mutateAsync(true); })}>Keep it open and finish myself</Button>
+        <Button variant="outline" disabled={pending('close')} onClick={() => once('close', () => act.mutateAsync({ id: r.id, action: 'close' }))}>Close now</Button>
+      </Row>
+    </>
+  );
+  if (youHave(r)) return (
+    <div className="grid gap-2 rounded-[9px] border border-blue-600 bg-blue-50/70 p-3 text-sm dark:border-blue-400 dark:bg-blue-950/40">
+      <div className="text-[11px] font-bold tracking-[.05em] text-blue-700 uppercase dark:text-blue-300">You have control</div>
+      <div>Click and type in the page above. The agent is paused and watches; it does not act while you have control.</div>
+      <Row>
+        <Button disabled={busy} onClick={() => once('hand-back', () => ctl.mutateAsync(false))}>Hand back to the agent</Button>
+        <Button variant="outline" disabled={pending('stop')} onClick={() => once('stop', () => act.mutateAsync({ id: r.id, action: 'stop' }))}>Stop</Button>
+      </Row>
+      <Note>When you hand back, the agent looks at the page again and continues from where you left it.</Note>
+      {line}
+    </div>
+  );
+  if (r.state === 'submitting') return <Callout tone="muted"><Spin /> Pressing Submit and waiting for the confirmation page. Don&apos;t close the app.</Callout>;
+  if (couldnt(r)) return (
+    <>
+      <Callout tone="lo"><b>{r.reason === 'no-apply' ? "Couldn't find an Apply button on this page." : "Couldn't open the job post."}</b></Callout>
+      <Row>
+        <Button className="bg-blue-600 text-white hover:bg-blue-600/80" disabled={busy} onClick={take}>Take control and click Apply</Button>
+        <Button variant="outline" disabled={busy} onClick={() => once('try-again', () => ctl.mutateAsync(false))}>Try again</Button>
+        <Button variant="ghost" disabled={pending('stop')} onClick={() => once('stop', () => act.mutateAsync({ id: r.id, action: 'stop' }))}>Stop</Button>
+      </Row>
+      <Note>{applyCopy.notSent(r.filled)} If you apply some other way, use I applied on the card.</Note>
+      {line}
+    </>
+  );
+  if (r.state === 'stopped') {
+    const [bold, rest] = applyCopy.stopped(r.filled, r.keepOpenMin);
+    return (
+      <>
+        <Callout tone="muted"><b>{bold}</b> {rest}</Callout>
+        <Row>
+          <Button variant="outline" disabled={busy} onClick={take}>Open it and finish myself</Button>
+          {startOver}
+          <Button variant="ghost" disabled={pending('close')} onClick={() => once('close', () => act.mutateAsync({ id: r.id, action: 'close' }))}>Close</Button>
+        </Row>
+        <Note>Answers you gave in this run are kept in Saved answers.</Note>
+      </>
+    );
+  }
+  if (r.state === 'closed' && r.reason === 'timed-out') {
+    const [bold, rest] = applyCopy.timedOut(r.filled, r.keepOpenMin);
+    return (
+      <>
+        <Callout tone="muted"><b>{bold}</b> {rest}</Callout>
+        <Row>{startOver}<Button variant="ghost" onClick={onClose}>Close</Button></Row>
+        <Note>Change the {r.keepOpenMin} minutes in <Button variant="link" className="h-auto p-0 text-xs underline" onClick={onSettings}>Settings, Apply for me</Button>.</Note>
+      </>
+    );
+  }
+  // Any other end (closed by you, crash, restart, removed, the job moved, ...) reads as the Finished row does.
+  if (r.state === 'closed') return <><Callout tone="muted">{applyCopy.finished(r, '')}</Callout><Row>{startOver}</Row></>;
+  return null;
+}
+
+/** The run's page, its cards and its steps, in the side panel, the expanded run screen, or a floating view. */
+export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings, onApplying }: ApplyPanelProps) {
+  const { data: r, isError } = useApplyRun(runId);
+  const queue = (useApply().data?.queue ?? []).filter((q) => q.id !== runId);
+  // The stopped page's keep-open countdown: from a minute before closeAt, ticking each second.
+  const ticking = r?.state === 'stopped' && r.closeAt != null;
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!ticking) return;
+    setNow(Date.now());
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [ticking]);
+
+  // A mode switch removes the button just pressed: focus goes to the control that switches back (Expand -> Back, Back -> Expand,
+  // Pop out -> Back to panel). Not on first open, which must not take focus from the app.
+  const back = useRef<HTMLButtonElement>(null);
+  const expand = useRef<HTMLButtonElement>(null);
+  const dock = useRef<HTMLButtonElement>(null);
+  const shown = useRef(mode);
+  useEffect(() => {
+    if (shown.current === mode) return;
+    shown.current = mode;
+    ({ side: expand, expanded: back, floating: dock })[mode].current?.focus();
+  }, [mode]);
+
+  const close = <Button size="sm" variant="ghost" onClick={onClose}>Close</Button>;
+  if (!r) return (
+    <aside aria-label="Apply for me" className="flex w-[540px] max-w-full shrink-0 flex-col gap-2 border-l bg-popover p-3.5 max-[900px]:flex-1 max-[900px]:border-l-0">
+      <div className="flex justify-end">{close}</div>
+      <p className="text-sm text-muted-foreground">{isError ? "Couldn't load this run." : 'Loading…'}</p>
+    </aside>
+  );
+
+  const left = r.state === 'stopped' && r.closeAt ? Date.parse(r.closeAt) - now : Infinity;
+  const closingIn = left <= 60_000 ? mmss(left) : null;
+  const company = r.company ?? '';
+  const live = <RunLive key={r.id} runId={r.id} enabled={youHave(r)} you={youHave(r)} ended={ENDED.includes(r.state)} />;
+  const cards = <><StateCard r={r} closingIn={closingIn} onClose={onClose} onSettings={onSettings} /><PanelCards run={r} onOpenJob={onOpenJob} onClose={onClose} onSettings={onSettings} /></>;
+  const steps = <StepList steps={r.steps} startedAt={r.startedAt} />;
+
+  if (mode === 'floating') {
+    // Answer only for an open question (v3); the line names it, else the run's newest step.
+    const asks = r.questions.length > 0 && !youHave(r);
+    const line = (asks && r.questions[0].label) || r.line;
+    return (
+      <div role="dialog" aria-label="Apply for me, floating" className="fixed right-4 bottom-4 z-40 w-[330px] max-w-[calc(100%-32px)] overflow-hidden rounded-xl border bg-popover shadow-[0_10px_30px_rgba(0,0,0,.18)]">
+        <div className="flex flex-wrap items-center gap-1.5 px-2.5 py-2 text-[12.5px]"><span aria-hidden="true" className="size-2.5 flex-none rounded-full bg-primary" /><b className="min-w-0 truncate">{company}</b><span className="ml-auto"><RunStatePill r={r} /></span></div>
+        <div className="[&>div]:rounded-none [&>div]:border-x-0">{live}</div>
+        <div className="flex flex-wrap items-center gap-1.5 px-2.5 py-2 text-[12.5px]">
+          <span className="min-w-0 flex-1 truncate">{line}</span>
+          {asks && <Button size="sm" onClick={() => onMode('side')}>Answer</Button>}
+          <Button ref={dock} size="sm" variant="outline" onClick={() => onMode('side')}>Back to panel</Button>
+          <Button size="sm" variant="ghost" aria-label="Close" onClick={onClose}>✕</Button>
+        </div>
+      </div>
+    );
+  }
+
+  if (mode === 'expanded') return (
+    <section aria-label="Run screen" className="grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)_360px] overflow-auto max-[900px]:grid-cols-1">
+      <div className="grid min-w-0 content-start gap-2.5 p-3.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <b>{company}</b><span className="text-[12.5px] text-muted-foreground">· {r.title}</span>
+          <span className="ml-auto flex flex-wrap items-center gap-1.5"><RunStatePill r={r} /><Controls r={r} />
+            <Button ref={back} size="sm" variant="ghost" onClick={() => onMode('side')}>⤡ Back to side panel</Button>
+            <Button size="sm" variant="ghost" onClick={() => onMode('floating')}>Pop out</Button>
+          </span>
+        </div>
+        {live}
+      </div>
+      <aside aria-label="What the agent is doing" className="grid min-w-0 content-start gap-3 border-l bg-popover p-3.5 max-[900px]:border-t max-[900px]:border-l-0">
+        <h3 className="text-sm font-semibold">Agent</h3>
+        {cards}
+        {steps}
+      </aside>
+    </section>
+  );
+
+  return (
+    <aside aria-label="Apply for me" className="flex min-h-0 w-[540px] max-w-full shrink-0 flex-col overflow-auto border-l bg-popover max-[900px]:w-auto max-[900px]:flex-1 max-[900px]:border-l-0">
+      <div className="grid gap-1.5 border-b px-3.5 py-3">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="font-semibold [overflow-wrap:anywhere]">Applying: {company}</span>
+          <span className="ml-auto flex flex-wrap gap-1.5">
+            <Button ref={expand} size="sm" variant="ghost" title="Full screen run view" onClick={() => onMode('expanded')}>⤢ Expand</Button>
+            <Button size="sm" variant="ghost" title="Float the view over the app" onClick={() => onMode('floating')}>Pop out</Button>
+            {close}
+          </span>
+        </div>
+        <div className="text-xs text-muted-foreground">{r.title}</div>
+        <div className="flex flex-wrap items-center gap-1.5"><RunStatePill r={r} /><span className="ml-auto flex flex-wrap gap-1.5"><Controls r={r} /></span></div>
+      </div>
+      <div className="grid content-start gap-3 px-3.5 py-3">
+        {queue.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+            {queue.length} more queued: {queue.map((q) => q.company).join(', ')} ·{' '}
+            <Button variant="link" className="h-auto p-0 text-[12.5px] underline" onClick={onApplying}>See the Applying tab</Button>
+          </div>
+        )}
+        {live}
+        {cards}
+        {steps}
+      </div>
+    </aside>
+  );
+}

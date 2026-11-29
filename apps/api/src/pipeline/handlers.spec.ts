@@ -43,7 +43,7 @@ const PARSE: ParseOutput = {
 
 /** Models whose task outputs are scripted (an Error throws); every prompt is recorded per task. */
 function scripted(outputs: Partial<Record<Task, unknown>> = {}) {
-  const prompts: Record<Task, string[]> = { parse: [], screen: [], client: [], research: [], score: [], round: [], learn: [], search: [] };
+const prompts: Record<Task, string[]> = { parse: [], screen: [], client: [], research: [], score: [], round: [], learn: [], search: [], applyMap: [], applyEssay: [] };
   const base = fakeModels();
   const models = { ...base } as Models;
   for (const task of Object.keys(outputs) as Task[]) {

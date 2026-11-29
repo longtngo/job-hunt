@@ -1,16 +1,19 @@
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { NewChip } from '@/features/shared/MetaLine';
+import { Badge, NewChip } from '@/features/shared/MetaLine';
 import { ProfileMenu } from '@/features/shell/ProfileMenu';
 import { TabsList, TabsTrigger } from '@/components/ui/tabs';
 
-export interface TopBarProps { inboxCount: number; inboxNew: number; filter: string; onFilter: (q: string) => void; onProfile: () => void; onIntegrations?: () => void; name?: string | null; profileOpen?: boolean; onAdd?: () => void; searching?: boolean; filterShown?: boolean }
+export interface TopBarProps { inboxCount: number; inboxNew: number; /** Runs in the slot and the queue. */ applying: number; needsYou: number; filter: string; onFilter: (q: string) => void; onProfile: () => void; onIntegrations?: () => void; name?: string | null; profileOpen?: boolean; onAdd?: () => void; searching?: boolean; filterShown?: boolean }
 
-export const TopBar = ({ inboxCount, inboxNew, filter, onFilter, onProfile, onIntegrations, name, profileOpen = false, onAdd, searching = false, filterShown = true }: TopBarProps) => (
+export const TopBar = ({ inboxCount, inboxNew, applying, needsYou, filter, onFilter, onProfile, onIntegrations, name, profileOpen = false, onAdd, searching = false, filterShown = true }: TopBarProps) => (
   <header className="flex flex-wrap items-center gap-3 border-b bg-card px-4 py-2.5">
     <h1 className="text-base font-bold">Job hunt</h1>
-    <TabsList>
-      <TabsTrigger value="inbox">Inbox ({inboxCount}){inboxNew > 0 && <> <NewChip className="ml-1">{inboxNew} new</NewChip></>}</TabsTrigger>
+    {/* As v3 at phone width: 13px labels, 4px tab padding and 6px chips, so Inbox, Applying and Board fit in 360px with both chips;
+        counts too long for that wrap Board to a second row rather than scroll the page. */}
+    <TabsList className="max-w-full max-sm:h-auto! max-sm:flex-wrap max-sm:[&>button]:h-7 max-sm:[&>button]:gap-1 max-sm:[&>button]:px-1 max-sm:[&>button]:text-[13px]">
+      <TabsTrigger value="inbox">Inbox ({inboxCount}){inboxNew > 0 && <> <NewChip className="px-1.5">{inboxNew} new</NewChip></>}</TabsTrigger>
+      <TabsTrigger value="applying">Applying ({applying}){needsYou > 0 && <> <Badge className="bg-mid-soft px-1.5 text-[10.5px] font-bold text-mid">{needsYou} needs you</Badge></>}</TabsTrigger>
       <TabsTrigger value="board">Board</TabsTrigger>
       <TabsTrigger value="searches">Searches{searching && <span role="img" aria-label="(a search is running)" className="size-2 rounded-full bg-primary" />}</TabsTrigger>
       <TabsTrigger value="activity">Activity</TabsTrigger>

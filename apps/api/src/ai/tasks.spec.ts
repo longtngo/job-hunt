@@ -1,4 +1,4 @@
-import { ClientCall, Distilled, ParseCall, ParseOutput, prompts, ResearchCall, RoundOutput, TOPICS, ScoreCall, ScoreLearnedCall, ScreenOutput, SearchCall } from '@jh/shared';
+import { ApplyEssayOutput, ApplyMapOutput, ClientCall, Distilled, ParseCall, ParseOutput, prompts, ResearchCall, RoundOutput, TOPICS, ScoreCall, ScoreLearnedCall, ScreenOutput, SearchCall } from '@jh/shared';
 import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,7 +22,7 @@ const reply = (text: string) => ({
   warnings: [],
 });
 const modelsOf = (m: MockLanguageModelV4) =>
-  ({ parse: () => m, screen: () => m, client: () => m, research: () => m, score: () => m, round: () => m, learn: () => m, search: () => m });
+  ({ parse: () => m, screen: () => m, client: () => m, research: () => m, score: () => m, round: () => m, learn: () => m, search: () => m, applyMap: () => m, applyEssay: () => m });
 
 describe('runTask', () => {
   it('returns the parsed output, the model id, and sends maxRetries 0 plus an abort signal', async () => {
@@ -74,7 +74,7 @@ describe('runTask', () => {
     expect(classify(err)).toBe('ai_timeout');
   });
 
-  it.each([['parse', 300_000], ['screen', 300_000], ['research', 600_000], ['score', 300_000], ['round', 600_000], ['learn', 600_000], ['search', 600_000]] as const)(
+  it.each([['parse', 300_000], ['screen', 300_000], ['research', 600_000], ['score', 300_000], ['round', 600_000], ['learn', 600_000], ['search', 600_000], ['applyMap', 120_000], ['applyEssay', 120_000]] as const)(
     '%s has a %i ms bound, and its timeout message names that bound',
     (task, ms) => {
       expect(TIMEOUT_MS[task]).toBe(ms);
@@ -127,7 +127,7 @@ describe('runTask', () => {
   it('uses the model of the requested task only', async () => {
     const a = new MockLanguageModelV4({ modelId: 'a', doGenerate: reply('{"a":"1"}') });
     const b = new MockLanguageModelV4({ modelId: 'b', doGenerate: reply('{"a":"2"}') });
-    const models = { parse: () => a, screen: () => a, client: () => a, research: () => b, score: () => a, round: () => a, learn: () => a, search: () => a };
+    const models = { parse: () => a, screen: () => a, client: () => a, research: () => b, score: () => a, round: () => a, learn: () => a, search: () => a, applyMap: () => a, applyEssay: () => a };
     expect((await runTask(models, 'research', 'p', schema, live())).model).toBe('b');
     expect(a.doGenerateCalls).toHaveLength(0);
   });
@@ -144,6 +144,8 @@ describe('models', () => {
       round: ['WebSearch'],
       learn: [],
       search: ['WebSearch'],
+      applyMap: [],
+      applyEssay: [],
     });
   });
 
@@ -172,7 +174,7 @@ describe('models', () => {
 
   it('fakeModels emit output valid for each task schema', async () => {
     const f = fakeModels();
-    const schemas = { parse: ParseCall, screen: ScreenOutput, client: ClientCall, research: ResearchCall, score: ScoreCall, round: RoundOutput, learn: Distilled, search: SearchCall };
+    const schemas = { parse: ParseCall, screen: ScreenOutput, client: ClientCall, research: ResearchCall, score: ScoreCall, round: RoundOutput, learn: Distilled, search: SearchCall, applyMap: ApplyMapOutput, applyEssay: ApplyEssayOutput };
     for (const t of Object.keys(schemas) as Task[]) {
       const res = await runTask(f, t, 'p', schemas[t], live());
       expect(schemas[t].safeParse(res.output).success).toBe(true);
@@ -217,6 +219,12 @@ describe('models', () => {
   it('fake search returns two hits', async () => {
     const { output } = await runTask(fakeModels(), 'search', 'p', SearchCall, live());
     expect(output.hits.map((h) => h.url)).toEqual(['https://boards.greenhouse.io/acme/jobs/1', 'https://jobs.lever.co/beta/2']);
+  });
+
+  it('fake applyMap leaves every field unknown and fake applyEssay drafts fixed text', async () => {
+    const f = fakeModels();
+    expect((await runTask(f, 'applyMap', 'x', ApplyMapOutput, live())).output).toEqual({ fields: [] });
+    expect((await runTask(f, 'applyEssay', 'x', ApplyEssayOutput, live())).output.text).toBe('Fake essay draft.');
   });
 
   it('fake learn learns nothing', async () => {

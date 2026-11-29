@@ -1,5 +1,5 @@
 import { BadRequestException, Inject, Injectable, Logger } from '@nestjs/common';
-import { bandMoved, LINKEDIN_MAX, listedHomeCity, Preferences, type AutoDismiss, type LinkedinIntegration, type LinkedinLoginState, type LinkedinSource, type ProfileData } from '@jh/shared';
+import { ApplyDetails, ApplyReviewAt, bandMoved, LINKEDIN_MAX, listedHomeCity, Preferences, type ApplyStop, type AutoDismiss, type LinkedinIntegration, type LinkedinLoginState, type LinkedinSource, type ProfileData } from '@jh/shared';
 import { eq, sql } from 'drizzle-orm';
 import { mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -71,6 +71,10 @@ export class ProfileService {
       homeCity: listedHomeCity(p.homeCity),
       useLearned: p.useLearned,
       name: p.linkedinName ?? null,
+      apply: JSON.parse(p.applyJson) as ApplyDetails,
+      applyStop: p.applyStop as ApplyStop,
+      applyReviewAt: ApplyReviewAt.catch('page').parse(p.applyReviewAt),
+      applyKeepOpenMin: p.applyKeepOpenMin,
     };
   }
 
@@ -126,11 +130,19 @@ export class ProfileService {
     });
   }
 
-  update(b: { preferences?: Preferences; resumeText?: string; linkedinText?: string | null; autoDismiss?: AutoDismiss; homeCity?: string | null; useLearned?: boolean }) {
+  applyPaused(): boolean {
+    return this.row().applyPaused;
+  }
+
+  setApplyPaused(p: boolean): void {
+    this.store({ applyPaused: p });
+  }
+
+  update(b: { preferences?: Preferences; resumeText?: string; linkedinText?: string | null; autoDismiss?: AutoDismiss; homeCity?: string | null; useLearned?: boolean; apply?: ApplyDetails; applyStop?: ApplyStop; applyReviewAt?: ApplyReviewAt; applyKeepOpenMin?: number }) {
     // Pasted LinkedIn text; blank or null removes it.
     const li = b.linkedinText === undefined ? undefined : b.linkedinText?.trim() || null;
     // Typed text replaces the uploaded file as the resume source, so the file name must not linger.
-    this.store({ ...(b.preferences && { prefsJson: canon(b.preferences) }), ...(b.resumeText !== undefined && { resumeText: b.resumeText, resumeFile: null }), ...(li !== undefined && { linkedinText: li, linkedinImportedAt: li ? new Date() : null, linkedinSource: li ? 'paste' : null, ...(li && { linkedinLogin: this.row().linkedinLogin ?? 'none' }) }), ...(b.autoDismiss && { autoDismissOn: b.autoDismiss.enabled, autoDismissBelow: b.autoDismiss.below }), ...(b.homeCity !== undefined && { homeCity: b.homeCity }), ...(b.useLearned !== undefined && { useLearned: b.useLearned }) }); // autoDismiss, homeCity and useLearned stay out of store()'s `changed`: none bumps the profile version (a city marks a score stale only through its own recorded city and band: bandMoved)
+    this.store({ ...(b.preferences && { prefsJson: canon(b.preferences) }), ...(b.resumeText !== undefined && { resumeText: b.resumeText, resumeFile: null }), ...(li !== undefined && { linkedinText: li, linkedinImportedAt: li ? new Date() : null, linkedinSource: li ? 'paste' : null, ...(li && { linkedinLogin: this.row().linkedinLogin ?? 'none' }) }), ...(b.autoDismiss && { autoDismissOn: b.autoDismiss.enabled, autoDismissBelow: b.autoDismiss.below }), ...(b.homeCity !== undefined && { homeCity: b.homeCity }), ...(b.useLearned !== undefined && { useLearned: b.useLearned }), ...(b.apply && { applyJson: JSON.stringify(ApplyDetails.parse(b.apply)) }), ...(b.applyStop && { applyStop: b.applyStop }), ...(b.applyReviewAt && { applyReviewAt: b.applyReviewAt }), ...(b.applyKeepOpenMin !== undefined && { applyKeepOpenMin: b.applyKeepOpenMin }) }); // autoDismiss, homeCity, useLearned and the apply settings stay out of store()'s `changed`: none bumps the profile version (a city marks score stale only through its own recorded city and band: bandMoved)
     return this.get();
   }
 

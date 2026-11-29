@@ -3,14 +3,15 @@ import {
   addDays, PIPELINE_STEPS, roleKey, statusLabel, autoDismissAfterRefreshNote, bareName, leadingUrl, autoDismissNote, companyKey, isOldResearch, localDay, rejectName, researchExpiresAt, belowLine, copy, shortSalary, bandMoved, errorMessage, clearsLine, isSystemStatus, urlKey, effectiveScore, hasRatings, foldRatings, agreement, learnedLine, lessonStats,
   type Client, type CompanyView, type RejectedEntry, type SignalKind, type CreateJobsResult, type CreateManualResult, type ManualJobInput, type ErrorKind, type JobDetail, type JobRef, type LearnedLine, type JobSummary, type JobsData, type Outcome, type ParseOutput,
   type PipelineKind, type ResearchOutput, type RunKind, type RunRow as RunDto, type ScoreOutput, type ScreenOutput, type Status, type ScoreKey, type RatingRow, type YourScores, type YourScoresPatch,
+  APPLY_OPEN_STATES, protectedApplying, type ApplyRecord, type ApplyState,
 } from '@jh/shared';
 import type { z } from 'zod';
-import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNull, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { extractText } from 'unpdf';
 import type { DbHandle } from '../db/db';
-import { jobs, learnedPrefs, profile, ratingEvents, rounds, runs, statusEvents } from '../db/schema';
+import { applyRuns, jobs, learnedPrefs, profile, ratingEvents, rounds, runs, statusEvents, type RunJson } from '../db/schema';
 import { activePrefs, learnedOf, out, researchOutput, ratingRows, readOutput, scoreOutput, screenOutput, scoreInputsChanged, storedPairs, useLearned } from '../learning/state';
 import { DB } from '../db/tokens';
 import { toRound } from '../rounds/to-round';
@@ -206,6 +207,12 @@ const newestRealScore = (rs: RunRow[]): RunRow | undefined => rs.filter((r) => r
 const isMovedBack = (j: Pick<JobRow, 'status'>, newest: StatusEventRow | null): boolean =>
   j.status === 'ingested' && newest?.fromStatus === 'done' && newest.toStatus === 'ingested';
 
+/** What an apply run's fields_json shows as its record (a run that never reached a form has no host). */
+export const applyRecordOf = (j: RunJson): ApplyRecord => ({
+  host: j.host ?? '', pages: j.pages, fields: j.fields, answered: j.answered, tookControl: j.tookControl, confirmation: j.confirmation, sent: j.sent,
+});
+type Applying = NonNullable<JobSummary['applying']>;
+
 @Injectable()
 export class JobsService implements OnModuleInit {
   constructor(
@@ -215,6 +222,39 @@ export class JobsService implements OnModuleInit {
   ) {}
 
   private readonly lessonHooks: (() => void)[] = [];
+  private readonly leftHooks: ((jobId: number) => void)[] = [];
+
+  /** `fn(jobId)` runs after a move out of `ingested` (setStatus) or an archive (patch) has committed, never inside the request. */
+  onLeftInbox(fn: (jobId: number) => void): void {
+    this.leftHooks.push(fn);
+  }
+
+  private leftInbox(jobId: number): void {
+    // After the outer transaction too: a move inside a caller's transaction (dismissBelowLine) runs its hook once that commits.
+    setImmediate(() => {
+      for (const fn of this.leftHooks) {
+        try {
+          fn(jobId);
+        } catch (e) {
+          this.log.warn({ event: 'left-inbox-hook', error: e instanceof Error ? e.message : String(e) });
+        }
+      }
+    });
+  }
+
+  /** Every job's open apply run, by job id (one query). */
+  private openRuns(jobId?: number): Map<number, Applying> {
+    const open = inArray(applyRuns.state, [...APPLY_OPEN_STATES]);
+    const rows = this.db.select({ jobId: applyRuns.jobId, runId: applyRuns.id, state: applyRuns.state }).from(applyRuns)
+      .where(jobId === undefined ? open : and(open, eq(applyRuns.jobId, jobId))).all();
+    return new Map(rows.map((r) => [r.jobId, { runId: r.runId, state: r.state as ApplyState }]));
+  }
+
+  /** The jobs the agent submitted an application for (one query). */
+  private sentJobs(jobId?: number): Set<number> {
+    const sent = eq(applyRuns.state, 'submitted');
+    return new Set(this.db.select({ jobId: applyRuns.jobId }).from(applyRuns).where(jobId === undefined ? sent : and(sent, eq(applyRuns.jobId, jobId))).all().map((r) => r.jobId));
+  }
 
   /** `fn` runs after every write that can add a lesson (a rating, a signal, their undos) has committed, never inside the request. */
   onLessons(fn: () => void): void {
@@ -258,6 +298,7 @@ export class JobsService implements OnModuleInit {
     // progress: undefined: a later read or research supersedes a running score (SUPERSEDES), so a score that completes is the newest step.
     const job = { status: j.status as Status, archived: j.archivedAt !== null, progress: undefined, score: after, movedBack: isMovedBack(j, this.newestEvent(jobId)) };
     if (after === null || !belowLine(job, { enabled: p.autoDismissOn, below: p.autoDismissBelow })) return;
+    if (protectedApplying({ applying: this.openRuns(jobId).get(jobId) })) return; // any open run, stopped included (its form may be in use): never dismissed under it
     // The first score after a refresh (the research since the read is one) says so, and the Inbox lists it (I17). The hook runs after
     // this score run is done, so it is the only done score after the refresh; a later rescore (a profile edit) gets the plain note.
     const r = sinceRead(rs, 'research');
@@ -290,7 +331,7 @@ export class JobsService implements OnModuleInit {
       const mineOf = this.allRatings();
       const hits = this.db.select().from(jobs).orderBy(asc(jobs.id)).all()
         .map((j) => this.view(j, p.version, noProfile, p.homeCity, newest.get(j.id) ?? null, mineOf(j.id)).summary)
-        .filter((j) => belowLine(j, { enabled: p.autoDismissOn, below }));
+        .filter((j) => !protectedApplying(j) && belowLine(j, { enabled: p.autoDismissOn, below }));
       for (const j of hits) this.dismiss(j.id, j.score!, below); // belowLine passed only scored jobs
       return { moved: hits.length };
     });
@@ -345,7 +386,7 @@ export class JobsService implements OnModuleInit {
   }
 
   /** One signal row: what the user did to the job (`kind`) on status event `statusEventId`, with the scores and runs in force. */
-  private signal(jobId: number, kind: SignalKind, statusEventId: number): void {
+  private signal(jobId: number, kind: SignalKind, statusEventId: number | null): void {
     const { pipeline, scoreRun, ai, eff } = this.scoreState(jobId);
     this.db.insert(ratingEvents).values({
       jobId, kind, by: 'user', criterion: null, value: null, aiScore: ai?.score ?? null, score: eff.score,
@@ -436,6 +477,7 @@ export class JobsService implements OnModuleInit {
         .where(eq(jobs.id, jobId)).run();
     });
     this.lessonsChanged();
+    this.leftInbox(jobId); // back to Done: out of the Inbox
   }
 
   /** Every job's newest status event (by id), in one read; a job with none is absent. */
@@ -597,7 +639,7 @@ export class JobsService implements OnModuleInit {
   }
 
   /** `today` is the user's calendar day (the browser's), for the follow-up a move to Applied sets; else the server's local day. */
-  setStatus(jobId: number, to: Status, by: 'user' | 'system', opts: { outcome?: Outcome; note?: string; today?: string; dismiss?: { score: number; below: number; refresh: boolean } } = {}): void {
+  setStatus(jobId: number, to: Status, by: 'user' | 'system', opts: { outcome?: Outcome; note?: string; today?: string; dismiss?: { score: number; below: number; refresh: boolean }; agentSignal?: boolean } = {}): void {
     // The one user move to a system status: undoing "I applied" (ingested -> applied), checked against the newest event below.
     const undoApplied = by === 'user' && to === 'ingested';
     if (by === 'user' && isSystemStatus(to) && !undoApplied) {
@@ -606,6 +648,7 @@ export class JobsService implements OnModuleInit {
     if (to === 'done' && !opts.outcome) throw new BadRequestException('Done needs an outcome');
     if (to !== 'done' && opts.outcome) throw new BadRequestException('An outcome only goes with Done');
     // True when the move wrote or dropped a signal: the lessons hook fires only then.
+    let left = false;
     const signalled = this.db.transaction((tx): boolean => {
       const j = tx.select().from(jobs).where(eq(jobs.id, jobId)).get();
       if (!j) throw new NotFoundException(`Job ${jobId} not found`);
@@ -636,6 +679,7 @@ export class JobsService implements OnModuleInit {
       const followUp = followUpSet ? { followUpOn: addDays(opts.today ?? localDay(at), 7), followUpReason: copy.followUpDefault }
         : to === 'done' ? { followUpOn: null, followUpReason: null } : {};
       tx.update(jobs).set({ status: to, outcome: opts.outcome ?? null, statusChangedAt: at, ...followUp }).where(eq(jobs.id, jobId)).run();
+      left = j.status === 'ingested';
       const ev = tx.insert(statusEvents)
         .values({
           jobId, fromStatus: j.status, toStatus: to, outcome: opts.outcome ?? null, note: opts.note ?? null, at, followUpSet,
@@ -644,13 +688,31 @@ export class JobsService implements OnModuleInit {
         .returning({ id: statusEvents.id }).get();
       // What the user decided on an Inbox job teaches the scorer (I5); every other move writes no signal.
       let kind: SignalKind | null = null;
-      if (by === 'user' && j.status === 'ingested' && to === 'applied') kind = 'applied';
+      // The agent's confirmed send decides its own applied signal (agentApplied: exactly one per job).
+      if (by === 'user' && to === 'applied' && (opts.agentSignal ?? j.status === 'ingested')) kind = 'applied';
       if (by === 'user' && j.status === 'ingested' && to === 'done' && opts.outcome === 'Abandoned') kind = 'pass';
       if (kind) this.signal(jobId, kind, ev.id);
       if (to === 'done') this.carryOnCopies(jobId);
       return kind !== null;
     });
     if (signalled) this.lessonsChanged();
+    if (left) this.leftInbox(jobId);
+  }
+
+  /**
+   * The agent's send the user confirmed (its run created at `since`): the user's answer says it went, so a pass recorded
+   * since then is dropped; the job gets an applied signal only when it has none (exactly one); from the Inbox or Done it
+   * moves to Applied, a job in Applied or past it keeps its status.
+   */
+  agentApplied(jobId: number, since: Date): void {
+    this.db.transaction(() => {
+      this.db.delete(ratingEvents).where(and(eq(ratingEvents.jobId, jobId), eq(ratingEvents.kind, 'pass'), gte(ratingEvents.at, since))).run();
+      const none = !this.db.select().from(ratingEvents).where(and(eq(ratingEvents.jobId, jobId), eq(ratingEvents.kind, 'applied'))).get();
+      const j = this.job(jobId);
+      if (j.status === 'ingested' || j.status === 'done') this.setStatus(jobId, 'applied', 'user', { agentSignal: none });
+      else if (none) this.signal(jobId, 'applied', this.newestEvent(jobId)?.id ?? null);
+    });
+    this.lessonsChanged();
   }
 
   /** The only path to `ingested`. Synchronous, so the check and the move cannot interleave with a user move. */
@@ -688,6 +750,7 @@ export class JobsService implements OnModuleInit {
         this.carryOn(jobId);
       }
     });
+    if (p.archived && !j.archivedAt) this.leftInbox(jobId);
   }
 
   /** "Not a duplicate": clears the flag, remembers the pair so a re-read does not flag it again, and carries on from where the flag stopped it. */
@@ -832,8 +895,10 @@ export class JobsService implements OnModuleInit {
     const all = this.db.select().from(jobs).orderBy(desc(jobs.id)).all();
     const { aiPaused } = this.enqueuer.state();
     const newest = this.newestEvents();
-    const mineOf = this.allRatings();
-    const summaries = all.map((j) => this.view(j, p.version, noProfile, p.homeCity, newest.get(j.id) ?? null, mineOf(j.id)).summary);
+      const mineOf = this.allRatings();
+      const applying = this.openRuns();
+      const sent = this.sentJobs();
+      const summaries = all.map((j) => this.view(j, p.version, noProfile, p.homeCity, newest.get(j.id) ?? null, mineOf(j.id), applying, sent).summary);
     return { jobs: summaries, ...(aiPaused && { aiPaused }), noProfile, rejected: this.rejectedEntries(all, newest), line: p.autoDismissBelow };
   }
 
@@ -855,8 +920,10 @@ export class JobsService implements OnModuleInit {
     const { summary, pipeline, parse, score, scoreRun, mine } = this.view(j, p.version, noProfile, p.homeCity);
     const roundRows = this.db.select().from(rounds).where(eq(rounds.jobId, id)).orderBy(asc(rounds.n)).all();
     const events = this.db.select().from(statusEvents).where(eq(statusEvents.jobId, id)).orderBy(asc(statusEvents.id)).all();
+    const sent = this.db.select().from(applyRuns).where(and(eq(applyRuns.jobId, id), eq(applyRuns.state, 'submitted'))).orderBy(desc(applyRuns.id)).limit(1).get();
     return {
       ...summary,
+      ...(sent?.fieldsJson && { applyRecord: { runId: sent.id, at: (sent.endedAt ?? sent.createdAt).toISOString(), record: applyRecordOf(JSON.parse(sent.fieldsJson) as RunJson) } }),
       parse,
       companyResearch: this.companySection(j, pipeline, summary.company),
       scoreDetail: score,
@@ -951,8 +1018,8 @@ export class JobsService implements OnModuleInit {
     return { keptUntil: new Date(t).toISOString(), stale: this.now() >= t };
   }
 
-  /** `newest`: the job's newest status event (list() passes it from one read of every event). */
-  private view(j: JobRow, profileVersion: number, noProfile: boolean, homeCity: string | null, newest = this.newestEvent(j.id), mine?: YourScores) {
+  /** `newest`: the job's newest status event, `mine`: the user's ratings, `applying`/`sent`: open apply runs and submitted jobs (list() passes each from one read). */
+  private view(j: JobRow, profileVersion: number, noProfile: boolean, homeCity: string | null, newest = this.newestEvent(j.id), mine?: YourScores, applying = this.openRuns(j.id), sent = this.sentJobs(j.id)) {
     const runList = this.db.select().from(runs).where(eq(runs.jobId, j.id)).orderBy(asc(runs.id)).all();
     const pipeline = runList.filter((r) => isPipelineKind(r.kind));
     const parse = barePosters(readOutput(newestDone(pipeline, 'read')));
@@ -990,6 +1057,9 @@ export class JobsService implements OnModuleInit {
       followUpOn: j.followUpOn, followUpReason: j.followUpReason,
     };
     if (next) summary.nextRound = { n: next.n, kind: next.kind, scheduledAt: next.scheduledAt?.toISOString() ?? null };
+    const run = applying.get(j.id);
+    if (run) summary.applying = run;
+    if (sent.has(j.id)) summary.agentApplied = true;
     if (active) {
       const kind = active.kind as PipelineKind;
       const [step, plain] = STEP[kind];

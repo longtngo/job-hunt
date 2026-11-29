@@ -1,0 +1,280 @@
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { http, HttpResponse } from 'msw';
+import type { ApplyData, ApplyRunView } from '@jh/shared';
+import { Tabs } from '@/components/ui/tabs';
+import { server } from '../../test/setup';
+import { renderWithClient } from '../../test/fixtures';
+import { TopBar } from '@/features/shell/TopBar';
+import { ApplyingPage } from './ApplyingPage';
+import { ApplyPanel } from './ApplyPanel';
+
+const run = (id: number, o: Partial<ApplyRunView> = {}): ApplyRunView => ({
+  id, jobId: 100 + id, company: `Co${id}`, title: 'Engineer', score: 7, state: 'queued', reason: null, turn: null, pos: id, filled: false, line: '',
+  startedAt: null, endedAt: null, jobBack: false, ...o,
+});
+const ENDED = '2026-11-27T16:05:00.000Z';
+const seeded = (o: Partial<ApplyData> = {}): ApplyData => ({
+  now: run(10, { company: 'Acme', title: 'Senior Engineer', score: 8.4, state: 'waiting', pos: null, line: 'salary question', startedAt: '2026-11-28T10:42:00.000Z' }),
+  queue: [run(11, { company: 'Lumen Health', score: 7.9 }), run(12, { company: 'Brightline Freight', score: 6.1 })],
+  finished: [
+    run(13, { company: 'Northwind', state: 'confirm', pos: null, endedAt: ENDED }),
+    run(14, { company: 'Datadog', state: 'submitted', pos: null, endedAt: ENDED }),
+    run(15, { company: 'Parcelwise', state: 'closed', reason: 'closed-by-you', filled: true, jobBack: true, pos: null, endedAt: ENDED }),
+    run(16, { company: 'Kestrel Bank', state: 'closed', reason: 'timed-out', jobBack: false, pos: null, endedAt: ENDED }),
+    run(17, { company: 'Orbital Freight', state: 'closed', reason: 'no-apply', jobBack: true, pos: null, endedAt: ENDED }),
+  ],
+  paused: false, needsYou: 2, ...o,
+});
+const serve = (d: ApplyData) => server.use(http.get('*/api/apply', () => HttpResponse.json(d)));
+/** Records each request's path, query and body; answers with the status. */
+const spy = (method: 'post' | 'delete', path: string, status = 204, body?: object) => {
+  const hits: string[] = [];
+  server.use(http[method](path, async ({ request }) => {
+    const u = new URL(request.url);
+    hits.push(`${u.pathname}${u.search} ${await request.text()}`.trim());
+    return status === 204 ? new HttpResponse(null, { status }) : HttpResponse.json(body ?? {}, { status });
+  }));
+  return hits;
+};
+const row = (company: RegExp | string) => screen.getByText(company).closest('article') as HTMLElement;
+const props = () => ({ onOpenRun: vi.fn(), onOpenJob: vi.fn(), onInbox: vi.fn() });
+
+describe('ApplyingPage', () => {
+  it('Now: one at a time, Pause the queue, the pill, the line with its start, and Show opens the run', async () => {
+    serve(seeded());
+    const p = props();
+    renderWithClient(<ApplyingPage {...p} />);
+    expect(await screen.findByRole('heading', { name: 'Now' })).toBeTruthy();
+    expect(screen.getByText('one at a time')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Pause the queue' })).toBeTruthy();
+    const now = row('Acme');
+    const pill = within(now).getByText('Waiting for you');
+    expect(pill.querySelector('i[aria-hidden="true"]')).toBeTruthy(); // v3's dot
+    expect(within(now).getByText(/^salary question · started \d/)).toBeTruthy();
+    expect(within(now).getByText('Senior Engineer')).toBeTruthy();
+    fireEvent.click(within(now).getByRole('button', { name: 'Show' }));
+    expect(p.onOpenRun).toHaveBeenCalledWith(10);
+  });
+
+  it('the Now pill reads as the panel\'s for the same run: no Apply button waits for you; your control says so', async () => {
+    for (const [o, text] of [[{ state: 'stopped', reason: 'no-apply' }, 'Waiting for you'], [{ state: 'running', control: 'user' }, 'You have control'], [{ state: 'running' }, 'Agent has control']] as const) {
+      const now = { ...seeded().now!, ...o } as ApplyRunView;
+      serve(seeded({ now }));
+      server.use(
+        http.get('*/api/apply/runs/:id', () => HttpResponse.json({ ...now, control: 'agent', steps: [], questions: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1, ...o })),
+        http.get('*/api/apply/live', async () => { await new Promise((r) => setTimeout(r, 30)); return new HttpResponse(null, { status: 204 }); }),
+      );
+      const { unmount } = renderWithClient(<><ApplyingPage {...props()} /><ApplyPanel runId={10} mode="side" onMode={vi.fn()} onClose={vi.fn()} onOpenJob={vi.fn()} onSettings={vi.fn()} /></>);
+      const panelPill = await within(await screen.findByRole('complementary', { name: 'Apply for me' })).findByText(text, { selector: '[data-pill]' });
+      const rowPill = await within(row('Acme')).findByText(text, { selector: '[data-pill]' });
+      expect(rowPill.getAttribute('data-pill')).toBe(panelPill.getAttribute('data-pill'));
+      unmount();
+    }
+  });
+
+  it('Up next: the count line, numbered after Now, Run next and Remove', async () => {
+    serve(seeded());
+    const next = spy('post', '*/api/apply/runs/:id/next');
+    renderWithClient(<ApplyingPage {...props()} />);
+    expect(await screen.findByRole('heading', { name: 'Up next' })).toBeTruthy();
+    expect(screen.getByText('2 queued, best fit first · they left the Inbox; Remove puts one back')).toBeTruthy();
+    expect(within(row('Lumen Health')).getByText('2.')).toBeTruthy();
+    expect(within(row('Brightline Freight')).getByText('3.')).toBeTruthy();
+    fireEvent.click(within(row('Brightline Freight')).getByRole('button', { name: 'Run next' }));
+    await waitFor(() => expect(next).toEqual(['/api/apply/runs/12/next']));
+  });
+
+  it('Up next numbers from 1 with nothing running', async () => {
+    serve(seeded({ now: null }));
+    renderWithClient(<ApplyingPage {...props()} />);
+    expect(within(await screen.findByRole('article', { name: /Lumen Health/ })).getByText('1.')).toBeTruthy();
+  });
+
+  it('Remove puts a queued run back; a 409 (it started) shows that row\'s Stop, which stops it', async () => {
+    serve(seeded());
+    const removed = spy('delete', '*/api/apply/runs/:id', 409, { message: 'That run has already started.' });
+    renderWithClient(<ApplyingPage {...props()} />);
+    const lumen = await screen.findByRole('article', { name: /Lumen Health/ });
+    expect(within(lumen).queryByRole('button', { name: 'Stop' })).toBeNull();
+    fireEvent.click(within(lumen).getByRole('button', { name: 'Remove' }));
+    await waitFor(() => expect(within(lumen).getByRole('button', { name: 'Stop' })).toBeTruthy());
+    expect(removed).toEqual(['/api/apply/runs/11?action=remove']);
+    expect(within(row('Brightline Freight')).queryByRole('button', { name: 'Stop' })).toBeNull(); // only the refused row
+    const stopped = spy('delete', '*/api/apply/runs/:id');
+    fireEvent.click(within(lumen).getByRole('button', { name: 'Stop' }));
+    await waitFor(() => expect(stopped).toEqual(['/api/apply/runs/11?action=stop']));
+  });
+
+  it('a Remove refused for another reason shows no Stop', async () => {
+    serve(seeded());
+    spy('delete', '*/api/apply/runs/:id', 500, { message: 'boom' });
+    renderWithClient(<ApplyingPage {...props()} />);
+    const lumen = await screen.findByRole('article', { name: /Lumen Health/ });
+    fireEvent.click(within(lumen).getByRole('button', { name: 'Remove' }));
+    await waitFor(() => expect(within(lumen).getByRole('button', { name: 'Remove' }).getAttribute('aria-disabled')).toBeNull());
+    expect(within(lumen).queryByRole('button', { name: 'Stop' })).toBeNull();
+  });
+
+  it('Pause the queue and Resume the queue toggle the paused flag', async () => {
+    let paused = false;
+    server.use(http.get('*/api/apply', () => HttpResponse.json(seeded({ paused }))));
+    const hits: unknown[] = [];
+    server.use(http.post('*/api/apply/pause', async ({ request }) => { const b = (await request.json()) as { paused: boolean }; hits.push(b); paused = b.paused; return new HttpResponse(null, { status: 204 }); }));
+    renderWithClient(<ApplyingPage {...props()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Pause the queue' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Resume the queue' }));
+    await screen.findByRole('button', { name: 'Pause the queue' });
+    expect(hits).toEqual([{ paused: true }, { paused: false }]);
+  });
+
+  it('Finished: last 7 days; submitted opens the job; confirm asks Did it go through?; closed reads its reason, Start over only when the job is back', async () => {
+    serve(seeded());
+    const confirm = spy('post', '*/api/apply/runs/:id/confirm');
+    const over = spy('post', '*/api/apply/runs/:id/start-over', 200, { id: 99 });
+    const p = props();
+    renderWithClient(<ApplyingPage {...p} />);
+    expect(await screen.findByRole('heading', { name: 'Finished' })).toBeTruthy();
+    expect(screen.getByText('last 7 days')).toBeTruthy();
+
+    const dd = row('Datadog');
+    expect(within(dd).getByText('Submitted')).toBeTruthy();
+    expect(within(dd).getByText(/ · now in Applied$/)).toBeTruthy();
+    fireEvent.click(within(dd).getByRole('button', { name: 'What was sent' }));
+    expect(p.onOpenJob).toHaveBeenCalledWith(114);
+
+    const nw = row('Northwind');
+    expect(within(nw).getByText('Did it go through?')).toBeTruthy();
+    fireEvent.click(within(nw).getByRole('button', { name: 'Yes' }));
+    await waitFor(() => expect(confirm).toEqual(['/api/apply/runs/13/confirm {"sent":true}']));
+    fireEvent.click(within(nw).getByRole('button', { name: 'No' }));
+    await waitFor(() => expect(confirm).toHaveLength(2));
+    expect(confirm[1]).toBe('/api/apply/runs/13/confirm {"sent":false}');
+    // It needs you, so it opens like the Now row: Show opens the panel on that run.
+    fireEvent.click(within(nw).getByRole('button', { name: 'Show' }));
+    expect(p.onOpenRun).toHaveBeenCalledWith(13);
+    // Only the run that asks has Show among the finished rows.
+    expect(within(dd).queryByRole('button', { name: 'Show' })).toBeNull();
+
+    // As v3: the reason in a badge, then the date and where the job went.
+    const pw = row('Parcelwise');
+    expect(within(pw).getByText('Stopped by you, not submitted').className).toMatch(/rounded-full/);
+    expect(within(pw).getByText(/^Nov 2[67] · back in the Inbox$/)).toBeTruthy();
+    fireEvent.click(within(pw).getByRole('button', { name: 'Start over' }));
+    await waitFor(() => expect(over).toEqual(['/api/apply/runs/15/start-over']));
+
+    const kb = row('Kestrel Bank');
+    expect(within(kb).getByText('Timed out, nothing sent').className).toMatch(/rounded-full/);
+    expect(within(kb).getByText(/^Nov 2[67]$/)).toBeTruthy();
+
+    // Couldn't apply is the red pill; the detail follows it, then the date.
+    const of = row('Orbital Freight');
+    expect(within(of).getByText("Couldn't apply").closest('[data-pill]')?.getAttribute('data-pill')).toBe('bad');
+    expect(within(of).getByText(/^no Apply button · Nov 2[67] · back in the Inbox$/)).toBeTruthy();
+    expect(within(of).getByRole('button', { name: 'Start over' })).toBeTruthy();
+    expect(within(kb).queryByRole('button', { name: 'Start over' })).toBeNull();
+  });
+
+  it('empty: Nothing to apply for, Go to Inbox, and no Finished yet', async () => {
+    serve(seeded({ now: null, queue: [], finished: [], needsYou: 0 }));
+    const p = props();
+    renderWithClient(<ApplyingPage {...p} />);
+    expect(await screen.findByRole('heading', { name: 'Nothing to apply for' })).toBeTruthy();
+    expect(screen.getByText('In the Inbox, press Apply for me on a job, or Select several and add them all at once. They wait here, one at a time.')).toBeTruthy();
+    expect(screen.getByText('No applications yet. Submitted ones move to Applied on the Board; stopped ones go back to the Inbox.')).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Now' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Up next' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Go to Inbox' }));
+    expect(p.onInbox).toHaveBeenCalled();
+  });
+
+  it('empty with finished runs lists them', async () => {
+    serve(seeded({ now: null, queue: [] }));
+    renderWithClient(<ApplyingPage {...props()} />);
+    expect(await screen.findByRole('heading', { name: 'Nothing to apply for' })).toBeTruthy();
+    expect(screen.getByText('Datadog')).toBeTruthy();
+    expect(screen.queryByText(/^No applications yet/)).toBeNull();
+  });
+});
+
+describe('TopBar', () => {
+  const bar = (applying: number, needsYou: number) =>
+    render(<Tabs value="inbox"><TopBar inboxCount={11} inboxNew={0} applying={applying} needsYou={needsYou} filter="" onFilter={() => undefined} onProfile={() => undefined} /></Tabs>);
+
+  it('shows Applying (3) and 1 needs you, between Inbox and Board', () => {
+    bar(3, 1);
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Inbox (11)', 'Applying (3) 1 needs you', 'Board', 'Searches']);
+  });
+
+  it('no chip when nothing needs you', () => {
+    bar(2, 0);
+    expect(screen.getByRole('tab', { name: 'Applying (2)' })).toBeTruthy();
+  });
+});
+
+describe('ApplyingPage: one request per click', () => {
+  it('Run next held pending: Remove on the same row still sends, exactly once', async () => {
+    serve(seeded());
+    let release = () => undefined as void;
+    const nexts: string[] = [];
+    server.use(http.post('*/api/apply/runs/:id/next', async ({ request }) => {
+      nexts.push(new URL(request.url).pathname);
+      await new Promise<void>((r) => { release = r; });
+      return new HttpResponse(null, { status: 204 });
+    }));
+    const removes = spy('delete', '*/api/apply/runs/:id');
+    renderWithClient(<ApplyingPage {...props()} />);
+    await screen.findByText('Lumen Health');
+    const lumen = row('Lumen Health');
+    fireEvent.click(within(lumen).getByRole('button', { name: 'Run next' }));
+    await waitFor(() => expect(nexts).toHaveLength(1));
+    const remove = within(lumen).getByRole('button', { name: 'Remove' }) as HTMLButtonElement;
+    expect(remove.getAttribute('aria-disabled')).toBeNull();
+    fireEvent.click(remove);
+    fireEvent.click(remove);
+    await waitFor(() => expect(removes).toHaveLength(1));
+    await new Promise((r) => setTimeout(r, 150));
+    expect(removes).toEqual(['/api/apply/runs/11?action=remove']);
+    release();
+  });
+
+  it.each([
+    ['Pause the queue', (): HTMLElement | undefined => undefined, 'post', '*/api/apply/pause'],
+    ['Resume the queue', (): HTMLElement | undefined => undefined, 'post', '*/api/apply/pause'],
+    ['Run next', () => row('Lumen Health'), 'post', '*/api/apply/runs/:id/next'],
+    ['Remove', () => row('Lumen Health'), 'delete', '*/api/apply/runs/:id'],
+    ['Yes', () => row('Northwind'), 'post', '*/api/apply/runs/:id/confirm'],
+    ['No', () => row('Northwind'), 'post', '*/api/apply/runs/:id/confirm'],
+    ['Start over', () => row('Parcelwise'), 'post', '*/api/apply/runs/:id/start-over'],
+  ] as const)('%s: two clicks in one tick send one request; a click after it settles sends again', async (name, scope, method, path) => {
+    serve(seeded({ paused: name === 'Resume the queue' }));
+    const hits = spy(method, path, method === 'post' && path.endsWith('start-over') ? 200 : 204, { id: 99 });
+    renderWithClient(<ApplyingPage {...props()} />);
+    await screen.findByRole('heading', { name: 'Finished' });
+    const b = () => within(scope() ?? document.body).getAllByRole('button', { name })[0];
+    fireEvent.click(b());
+    fireEvent.click(b());
+    await waitFor(() => expect(hits).toHaveLength(1));
+    await new Promise((r) => setTimeout(r, 150));
+    expect(hits).toHaveLength(1);
+    await waitFor(() => expect((b() as HTMLButtonElement).getAttribute('aria-disabled')).toBeNull());
+    fireEvent.click(b());
+    await waitFor(() => expect(hits).toHaveLength(2));
+  });
+
+  it('Stop (a queued run that started): two clicks in one tick send one request', async () => {
+    serve(seeded());
+    const removes = spy('delete', '*/api/apply/runs/:id', 409, { message: 'That run has started.' });
+    renderWithClient(<ApplyingPage {...props()} />);
+    const lumen = await screen.findByText('Lumen Health').then(() => row('Lumen Health'));
+    fireEvent.click(within(lumen).getByRole('button', { name: 'Remove' }));
+    const stop = await within(lumen).findByRole('button', { name: 'Stop' });
+    await waitFor(() => expect((stop as HTMLButtonElement).getAttribute('aria-disabled')).toBeNull());
+    const hits = spy('delete', '*/api/apply/runs/:id');
+    fireEvent.click(stop);
+    fireEvent.click(stop);
+    await waitFor(() => expect(hits).toHaveLength(1));
+    await new Promise((r) => setTimeout(r, 150));
+    expect(hits).toEqual(['/api/apply/runs/11?action=stop']);
+    expect(removes).toHaveLength(1);
+  });
+});

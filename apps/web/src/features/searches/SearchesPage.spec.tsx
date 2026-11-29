@@ -713,7 +713,7 @@ describe('SearchesPage null bodies', () => {
 });
 
 describe('TopBar Searches tab', () => {
-  const bar = (searching?: boolean) => renderWithClient(<Tabs value="inbox"><TopBar inboxCount={0} inboxNew={0} filter="" onFilter={vi.fn()} onProfile={vi.fn()} searching={searching} /></Tabs>);
+  const bar = (searching?: boolean) => renderWithClient(<Tabs value="inbox"><TopBar inboxCount={0} inboxNew={0} applying={0} needsYou={0} filter="" onFilter={vi.fn()} onProfile={vi.fn()} searching={searching} /></Tabs>);
   it('has a Searches tab with a dot while a run is going', () => {
     bar(true);
     expect(within(screen.getByRole('tab', { name: /^Searches/ })).getByRole('img', { name: '(a search is running)' })).toBeTruthy();
@@ -723,7 +723,7 @@ describe('TopBar Searches tab', () => {
     expect(within(screen.getByRole('tab', { name: 'Searches' })).queryByRole('img')).toBeNull();
   });
   it('the filter is gone while Searches is open (it filters jobs, not searches)', () => {
-    renderWithClient(<Tabs value="searches"><TopBar inboxCount={0} inboxNew={0} filter="" onFilter={vi.fn()} onProfile={vi.fn()} filterShown={false} /></Tabs>);
+    renderWithClient(<Tabs value="searches"><TopBar inboxCount={0} inboxNew={0} applying={0} needsYou={0} filter="" onFilter={vi.fn()} onProfile={vi.fn()} filterShown={false} /></Tabs>);
     expect(screen.queryByRole('searchbox', { name: 'Filter' })).toBeNull();
     bar();
     expect(screen.getByRole('searchbox', { name: 'Filter' })).toBeTruthy();

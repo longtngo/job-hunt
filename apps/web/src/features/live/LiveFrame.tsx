@@ -1,0 +1,64 @@
+import { useRef } from 'react';
+import { ArrowLeft, RotateCw } from 'lucide-react';
+import { ViewKey, type ViewInput } from '@jh/shared';
+import { Button } from '@/components/ui/button';
+import { api } from '@/api/client';
+import { cn } from '@/lib/utils';
+
+const W = 1366; // the view page's pixels (the API's viewport)
+const H = 900;
+const lim = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+
+/**
+ * One server-side Chrome page as a JPEG; clicks, wheel, keys, text and paste go back as ViewInput to `inputPath`, one
+ * request at a time so typed text keeps its order, and only while `enabled`. A transparent textarea over the frame takes
+ * the input, so on a phone a tap opens the keyboard. No jpeg shows `placeholder` instead.
+ */
+export function LiveFrame(p: {
+  jpeg: string | null; path: string; host: string; imgAlt: string; inputLabel: string; inputPath: string; enabled: boolean;
+  you?: boolean; toolbar?: { backLabel: string; reloadLabel: string }; placeholder?: React.ReactNode;
+}) {
+  const queue = useRef(Promise.resolve());
+  const send = (e: ViewInput) => { if (p.enabled) queue.current = queue.current.then(() => api<void>('POST', p.inputPath, e)).catch(() => undefined); };
+  // Array.from keeps surrogate pairs whole; 1000 code points are at most 2000 UTF-16 units, the API's limit.
+  const sendText = (s: string) => { const cs = Array.from(s); for (let i = 0; i < cs.length; i += 1000) send({ type: 'text', text: cs.slice(i, i + 1000).join('') }); };
+  const at = (e: React.MouseEvent) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    return { x: lim(((e.clientX - r.left) * W) / r.width, 0, W), y: lim(((e.clientY - r.top) * H) / r.height, 0, H) };
+  };
+  const flush = (t: HTMLTextAreaElement) => { if (t.value) sendText(t.value); t.value = ''; };
+
+  return (
+    <div className={cn('overflow-hidden rounded-lg border', p.you && 'ring-2 ring-blue-500')}>
+      <div className="flex items-center gap-1 bg-muted px-2 py-1 text-xs text-muted-foreground">
+        {p.toolbar && (
+          <>
+            <Button variant="ghost" size="icon-sm" aria-label={p.toolbar.backLabel} disabled={!p.enabled} onClick={() => send({ type: 'back' })}><ArrowLeft /></Button>
+            <Button variant="ghost" size="icon-sm" aria-label={p.toolbar.reloadLabel} disabled={!p.enabled} onClick={() => send({ type: 'reload' })}><RotateCw /></Button>
+          </>
+        )}
+        <span className="min-w-0 flex-1 truncate rounded-full bg-background px-3 py-1">{p.jpeg ? `${p.host}${p.path}` : ' '}</span>
+      </div>
+      <div className="relative aspect-[1366/900] w-full bg-muted/50">
+        {p.jpeg ? (
+          <>
+            <img src={`data:image/jpeg;base64,${p.jpeg}`} alt={p.imgAlt} className="absolute inset-0 size-full" draggable={false} />
+            {/* ponytail: wheel only, no touch-drag scrolling and no coalescing of wheel bursts; add them if phones need to scroll. */}
+            <textarea
+              aria-label={p.inputLabel}
+              className="absolute inset-0 size-full cursor-default resize-none bg-transparent text-base text-transparent caret-transparent outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+              autoCapitalize="off" autoCorrect="off" autoComplete="off" spellCheck={false}
+              onClick={(e) => { e.currentTarget.focus(); send({ type: 'click', ...at(e), clickCount: e.detail >= 2 ? 2 : 1 }); }}
+              onWheel={(e) => send({ type: 'wheel', ...at(e), dx: lim(e.deltaX, -10_000, 10_000), dy: lim(e.deltaY, -10_000, 10_000) })}
+              // Plain keys only: Shift+Tab still moves focus out, and the page never gets a modifier.
+              onKeyDown={(e) => { const key = ViewKey.safeParse(e.key); if (key.success && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); send({ type: 'key', key: key.data }); } }}
+              onChange={(e) => { if (!(e.nativeEvent as InputEvent).isComposing) flush(e.currentTarget); }}
+              onCompositionEnd={(e) => flush(e.currentTarget)}
+              onPaste={(e) => { e.preventDefault(); const t = e.clipboardData.getData('text'); if (t) sendText(t); }}
+            />
+          </>
+        ) : p.placeholder}
+      </div>
+    </div>
+  );
+}

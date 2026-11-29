@@ -24,6 +24,8 @@ async function serve(page: Page, listed = ids, opts: { failOk?: boolean; extra?:
     const req = route.request();
     const path = new URL(req.url()).pathname;
     if (path === '/api/searches') return route.fulfill({ json: { searches: [] } }); // the shell polls it
+    // The Applying tab's summary: nothing applying (the top bar reads its queue).
+    if (path === '/api/apply') return route.fulfill({ json: { now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
     if (path === '/api/jobs' && req.method() === 'GET') {
       // Enough To decide jobs that the page scrolls well past the Rejected heading.
       const jobs = Array.from({ length: 24 }, (_, i) => job(i + 1, { score: 9 - i / 10 })).concat(listed.map(rejectedJob), opts.extra ?? []).map(withStatus);
@@ -268,9 +270,13 @@ test('at 360px every button on the Inbox page is a 40 px touch target', async ({
 
 test('at 360px the banners\' buttons are 40 px touch targets', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 800 });
-  await page.route((u) => u.pathname.startsWith('/api/'), (route) => (new URL(route.request().url()).pathname === '/api/jobs'
-    ? route.fulfill({ json: { jobs: [job(1)], noProfile: true, aiPaused: { kind: 'ai_auth', message: 'x' }, rejected: [], line: 5 } })
-    : route.fulfill({ json: {} })));
+  await page.route((u) => u.pathname.startsWith('/api/'), (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/api/apply') return route.fulfill({ json: { now: null, queue: [], finished: [], paused: false, needsYou: 0 } }); // the top bar reads its queue
+    return path === '/api/jobs'
+      ? route.fulfill({ json: { jobs: [job(1)], noProfile: true, aiPaused: { kind: 'ai_auth', message: 'x' }, rejected: [], line: 5 } })
+      : route.fulfill({ json: {} });
+  });
   await page.goto('/');
   await page.getByLabel('Filter').fill('nothing matches this');
   for (const name of ['Resume', 'Set up profile', 'Clear filter']) expect((await page.getByRole('button', { name }).boundingBox())!.height, name).toBeGreaterThanOrEqual(40);

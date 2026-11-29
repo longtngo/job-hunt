@@ -1,0 +1,290 @@
+import { useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { MARKED, applyCopy, possessive, type ApplyDetails, type ApplyRunDetail, type FieldSource, type Question, type ReviewInfo, type SentField } from '@jh/shared';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
+import { useAnswer, useApplyAction, useApplyBasics, useApprove, useConfirmSent, useControl, useDraftAgain, useEnqueue, type Enqueued, useJob, useOnce, useProfile, usePutProfile, useSetStatus } from '@/api/hooks';
+import { dayLabel } from '@/lib/follow-up';
+import { cn } from '@/lib/utils';
+import { Callout, Note, Row } from './ApplyPanel';
+import { clock } from './StepList';
+
+export interface PanelCardsProps {
+  run: ApplyRunDetail;
+  /** See what was sent: the job's Detail. */
+  onOpenJob: (id: number) => void;
+  onClose: () => void;
+  /** Change when it stops: Settings, Apply for me. */
+  onSettings: () => void;
+}
+
+const ASK = 'grid gap-2 rounded-[9px] border border-mid bg-[color-mix(in_srgb,var(--mid-soft)_60%,var(--card))] p-3 text-sm';
+const LABEL = 'text-[11px] font-bold tracking-[.05em] uppercase';
+const LINK = 'h-auto p-0 text-xs underline';
+const FIELD = 'h-auto max-sm:min-h-10 bg-card px-[9px] py-1.5 text-[13.5px] md:text-[13.5px]';
+
+/** Where a sent value came from, as v3's table says it under the value. */
+const SOURCE: Record<FieldSource, string> = {
+  profile: 'your profile', 'resume-file': 'your resume', saved: 'saved answer', asked: 'you, this run', essay: 'drafted essay',
+  'essay-edited': 'your edited draft', typed: 'you typed it', guess: 'unsure: guessed', loose: 'unsure: closest option',
+};
+
+function QuestionCard({ r, q, first }: { r: ApplyRunDetail; q: Question; first: boolean }) {
+  const answer = useAnswer(r.id);
+  const ctl = useControl(r.id);
+  const again = useDraftAgain(r.id);
+  const { once, pending } = useOnce();
+  // The parent keys this card by the draft, so a new draft replaces what the box shows.
+  const [v, setV] = useState(q.draft ?? '');
+  const [remember, setRemember] = useState(true);
+  const busy = answer.isPending || ctl.isPending || again.isPending;
+  const essay = q.kind === 'essay';
+  // I6 and a secret field: never remembered, so the answer carries no remember and there is no box.
+  const keep = !essay && !q.secret;
+  const blank = !v.trim();
+  const label = first ? `The agent needs you · ${r.stepOf ? `page ${r.stepOf.n} of ${r.stepOf.m}` : `page ${r.page}`}` : 'Also on this page';
+  const use = () => once('use', () => answer.mutateAsync(keep ? { fieldId: q.fieldId, value: v, remember } : { fieldId: q.fieldId, value: v }));
+  const useBtn = <Button size="sm" disabled={busy || blank} onClick={use}>Use this answer</Button>;
+  if (essay) return (
+    <div className={ASK}>
+      <div className={cn(LABEL, 'text-mid')}>{label}</div>
+      <b className="[overflow-wrap:anywhere]">{q.label}</b>
+      <Textarea aria-label="Draft answer" className={cn(FIELD, 'min-h-[70px] resize-y')} value={v} onChange={(e) => setV(e.target.value)} />
+      <Note>Drafted from your resume and the job post. Edit it or write your own. Essays are not remembered; each job gets its own.</Note>
+      <Row>{useBtn}<Button size="sm" variant="outline" disabled={busy} onClick={() => once('again', () => again.mutateAsync(q.fieldId))}>Draft again</Button></Row>
+    </div>
+  );
+  return (
+    <div className={ASK}>
+      <div className={cn(LABEL, 'text-mid')}>{label}</div>
+      <div><b className="[overflow-wrap:anywhere]">{q.label}</b>{q.context && <Note>{q.context}</Note>}</div>
+      <Row>
+        {q.kind === 'choice'
+          ? (
+            <select aria-label="Your answer" className={cn('min-w-0 flex-[1_1_160px] rounded-lg border border-input', FIELD)} value={v} onChange={(e) => setV(e.target.value)}>
+              {/* The site's own placeholder when it has one, never both. */}
+              <option value="">{q.placeholder ?? 'Choose one'}</option>
+              {q.options.map((o) => <option key={o} value={o}>{o}</option>)}
+            </select>
+          )
+          : <Input aria-label="Your answer" className={cn('min-w-0 flex-[1_1_160px]', FIELD)} value={v} onChange={(e) => setV(e.target.value)} />}
+        {useBtn}
+      </Row>
+      {keep && (
+        <label className="flex items-start gap-[7px] text-[12.5px]">
+          <input type="checkbox" className="mt-0.5" checked={remember} onChange={(e) => setRemember(e.target.checked)} /> Remember for next time (Profile, Saved answers)
+        </label>
+      )}
+      <div className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+        Or <Button variant="link" className={LINK} disabled={busy} onClick={() => once('take', () => ctl.mutateAsync(true))}>take control and type it yourself</Button> ·{' '}
+        <Button variant="link" className={LINK} disabled={busy} onClick={() => once('skip', () => answer.mutateAsync({ fieldId: q.fieldId, skip: true }))}>leave it blank and stop before Submit</Button>
+      </div>
+    </div>
+  );
+}
+
+function TurnCard({ r }: { r: ApplyRunDetail }) {
+  const ctl = useControl(r.id);
+  const act = useApplyAction();
+  const { once, pending } = useOnce();
+  const t = r.turn;
+  // A turn this build does not know (or none) reads as stuck: Take control is always the way on.
+  const c = (t && t !== 'question' && applyCopy.turn[t]) || applyCopy.turn.stuck;
+  const busy = ctl.isPending || act.isPending;
+  return (
+    <div className="grid gap-2 rounded-[9px] border border-blue-600 bg-blue-50/70 p-3 text-sm dark:border-blue-400 dark:bg-blue-950/40">
+      <div className={cn(LABEL, 'text-blue-700 dark:text-blue-300')}>{t ? applyCopy.turn.label(t) : 'Your turn'}</div>
+      <div><b>{typeof c.title === 'function' ? c.title(r.company ?? '') : c.title}</b><Note>{c.note}</Note></div>
+      <Row>
+        <Button className="bg-blue-600 text-white hover:bg-blue-600/80" disabled={busy} onClick={() => once('take', () => ctl.mutateAsync(true))}>Take control</Button>
+        {t === 'sign-in' && <Button variant="outline" disabled={pending('stop')} onClick={() => once('stop', () => act.mutateAsync({ id: r.id, action: 'stop' }))}>Stop, I&apos;ll apply myself</Button>}
+      </Row>
+    </div>
+  );
+}
+
+/** Sent fields as v3's table: label (with its MARKED pill), value and where it came from. Values are text; a secret reads "(hidden)". */
+export function Fields({ fields }: { fields: SentField[] }) {
+  return (
+    <table className="w-full border-collapse text-[12.5px]">
+      <tbody>
+        {fields.map((f, i) => {
+          // A source this build does not know is marked check (the safe side).
+          const m = f.source in MARKED ? MARKED[f.source] : 'check';
+          return (
+            <tr key={i} data-marked={m ?? undefined} className={cn(m && 'bg-[color-mix(in_srgb,var(--mid-soft)_60%,transparent)]')}>
+              <td className="w-[38%] border-t px-1.5 py-[5px] align-top [overflow-wrap:anywhere] text-muted-foreground">
+                {f.label}{m && <> <span className="rounded-full bg-mid-soft px-[7px] py-px text-[10.5px] font-semibold whitespace-nowrap text-mid">{m}</span></>}
+              </td>
+              <td className={cn('border-t px-1.5 py-[5px] align-top [overflow-wrap:anywhere]', m === 'you answered' && 'font-semibold')}>
+                {f.value}<span className="block text-[11px] font-normal text-muted-foreground">{SOURCE[f.source] ?? f.source}</span>
+              </td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}
+const Summary = ({ children }: { children: React.ReactNode }) => <summary className="cursor-pointer text-[13px] font-semibold">{children}</summary>;
+
+function ReviewCard({ r, review, onSettings }: { r: ApplyRunDetail; review: ReviewInfo; onSettings: () => void }) {
+  const approve = useApprove(r.id);
+  const ctl = useControl(r.id);
+  const act = useApplyAction();
+  const { once, pending } = useOnce();
+  const c = applyCopy.review;
+  const co = r.company ?? '';
+  const busy = approve.isPending || ctl.isPending || act.isPending;
+  const button = review.final ? c.submit : c.send;
+  const reason = { always: c.reasons.always, skipped: c.reasons.skipped, answered: c.reasons.answered(review.answered, review.guessed), first: c.reasons.first(co, r.host ?? '') }[review.reason];
+  const pages = [...new Set(review.sentBefore.map((f) => f.page))];
+  return (
+    <>
+      <div className="grid gap-2 rounded-[9px] border border-primary bg-card p-3 text-sm">
+        <div className={cn(LABEL, 'text-primary')}>{c.label(co)}</div>
+        <div>
+          <b>{c.bold(review.answered + review.guessed, button)}</b>
+          <Note>{reason && `${reason} `}{c.tail(co)} <Button variant="link" className={LINK} onClick={onSettings}>{c.link}</Button></Note>
+        </div>
+        <Row>
+          <Button disabled={busy} onClick={() => once('send', () => approve.mutateAsync())}>{button}</Button>
+          <Button variant="outline" disabled={busy} onClick={() => once('take', () => ctl.mutateAsync(true))}>{c.take}</Button>
+          <Button variant="ghost" className="text-destructive" disabled={pending('stop')} onClick={() => once('stop', () => act.mutateAsync({ id: r.id, action: 'stop' }))}>{c.stop}</Button>
+        </Row>
+      </div>
+      {/* Review at the end: what earlier pages already sent, read-only, by page (none under per-page review). */}
+      {pages.length > 0 && (
+        <details>
+          <Summary>{c.before(review.sentBefore.length)}</Summary>
+          {pages.map((p) => (
+            <section key={p} aria-label={`Page ${p}`} className="mt-1.5">
+              <h4 className="text-xs font-semibold text-muted-foreground">Page {p}</h4>
+              <Fields fields={review.sentBefore.filter((f) => f.page === p)} />
+            </section>
+          ))}
+        </details>
+      )}
+      <details open>
+        <Summary>{c.table(review.fields.length)}</Summary>
+        <Fields fields={review.fields} />
+      </details>
+    </>
+  );
+}
+
+function Submitted({ r, onOpenJob, onClose }: { r: ApplyRunDetail } & Omit<PanelCardsProps, 'run' | 'onSettings'>) {
+  const job = useJob(r.jobId).data;
+  const qc = useQueryClient();
+  // Silent: the server's refusal (past the undo window) shows on the card, not as a toast.
+  const undo = useSetStatus({ silent: true });
+  const { once, pending } = useOnce();
+  // Words that end in a period take no second one after the closing quote.
+  const said = r.record?.confirmation ? `${possessive(r.company ?? '')} page said "${r.record.confirmation}"${r.record.confirmation.endsWith('.') ? '' : '.'} ` : '';
+  const moved = r.jobBack ? 'The job is back in the Inbox.' : `The job moved to Applied${job?.followUpOn ? ` with a follow-up on ${dayLabel(job.followUpOn, false)}` : ''}.`;
+  return (
+    <>
+      <Callout tone="hi"><b>Submitted at {r.endedAt ? clock(r.endedAt) : ''}.</b> {said}{moved}</Callout>
+      <Row>
+        <Button variant="outline" onClick={() => onOpenJob(r.jobId)}>See what was sent</Button>
+        <Button variant="outline" onClick={onClose}>Close</Button>
+        {/* The run is not polled once submitted: its jobBack is read again after a move back. */}
+        {!r.jobBack && <Button variant="ghost" disabled={undo.isPending} onClick={() => once('undo', async () => { await undo.mutateAsync({ id: r.jobId, status: 'ingested' }); await qc.invalidateQueries({ queryKey: ['apply'] }); })}>Undo the move to Applied</Button>}
+      </Row>
+      {undo.error && <p role="alert" className="text-xs text-lo">{undo.error.message}</p>}
+      <Note>Undo only moves the card back; the application itself was sent.</Note>
+    </>
+  );
+}
+
+function ConfirmCard({ r }: { r: ApplyRunDetail }) {
+  const confirm = useConfirmSent(r.id);
+  const { once, pending } = useOnce();
+  const c = applyCopy.confirm;
+  return (
+    <div className={ASK}>
+      <div><b>{c.title}</b><Note>{c.note}</Note></div>
+      <Row>
+        <Button disabled={confirm.isPending} onClick={() => once('yes', () => confirm.mutateAsync(true))}>{c.yes}</Button>
+        <Button variant="outline" disabled={confirm.isPending} onClick={() => once('no', () => confirm.mutateAsync(false))}>{c.no}</Button>
+      </Row>
+    </div>
+  );
+}
+
+/** The run's cards for questions, your turn, review, submitted and confirm (ApplyPanel's StateCard has the rest); none while you have control. */
+export function PanelCards(p: PanelCardsProps): React.JSX.Element | null {
+  const { run: r } = p;
+  if (r.state === 'submitted') return <Submitted r={r} onOpenJob={p.onOpenJob} onClose={p.onClose} />;
+  if (r.state === 'confirm') return <ConfirmCard r={r} />;
+  if (r.control === 'user') return null;
+  if (r.state === 'review' && r.review) return <ReviewCard r={r} review={r.review} onSettings={p.onSettings} />;
+  if (r.state !== 'waiting') return null;
+  if (r.questions.length) return <>{r.questions.map((q, i) => <QuestionCard key={`${q.fieldId}:${q.draft}`} r={r} q={q} first={i === 0} />)}</>;
+  // A question turn whose questions are all answered is about to go on: nothing to show.
+  return r.turn === 'question' ? null : <TurnCard r={r} />;
+}
+
+const BASICS = [['fullName', 'Full name'], ['email', 'Email'], ['phone', 'Phone'], ['city', 'City']] as const;
+type Basics = Record<(typeof BASICS)[number][0], string>;
+export const SKIP: Record<string, string> = {
+  'not-in-inbox': 'the job is no longer in the Inbox', 'already-submitted': 'you already applied through the agent', 'no-url': 'the job has no link to apply on',
+  'url-refused': "the agent doesn't open this job's link", open: 'the agent is already applying for this job',
+};
+
+function BasicsForm({ jobIds, start, onStarted, onCancel, apply }: { start: Basics; apply: ApplyDetails | undefined } & MissingBasicsProps) {
+  const [v, setV] = useState(start);
+  const [skipped, setSkipped] = useState<string | null>(null);
+  const put = usePutProfile();
+  const enqueue = useEnqueue();
+  const busy = put.isPending || enqueue.isPending;
+  const { once, pending } = useOnce();
+  // Every job in one request (the server orders and skips); any queued is a start, and the caller reports the refusals.
+  const go = async () => {
+    setSkipped(null);
+    const res = await enqueue.mutateAsync(jobIds);
+    if (res.queued.length) onStarted(res);
+    else setSkipped([...new Set(res.skipped.map((s) => SKIP[s.why] ?? 'the queue did not take it'))].join('; ') || 'the queue did not take it');
+  };
+  const save = () => {
+    // PUT replaces the whole apply object: every detail already kept goes back with the four (a blank one is left unset).
+    const next: ApplyDetails = { ...apply, basicsConfirmed: true };
+    for (const [k] of BASICS) { const s = v[k].trim(); if (s) next[k] = s; else delete next[k]; }
+    once('save', async () => { await put.mutateAsync({ apply: next }); await go(); });
+  };
+  return (
+    <div className={ASK}>
+      <div className={cn(LABEL, 'text-mid')}>Before the agent starts</div>
+      <div><b>Your application details are not set up yet.</b> Forms ask for these on almost every application. Read from your resume; check them once.</div>
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(170px,1fr))] gap-2">
+        {BASICS.map(([k, name]) => (
+          <label key={k} className="grid gap-1 text-[13px] font-medium">
+            {name}
+            <Input className={cn(FIELD, !v[k].trim() && 'border-mid')} value={v[k]} onChange={(e) => setV({ ...v, [k]: e.target.value })} />
+          </label>
+        ))}
+      </div>
+      <Note>Work authorization, sponsorship, employment status and the voluntary questions (gender, race, veteran, disability) are in Profile, Application details. Left blank, the agent asks you when a form needs one.</Note>
+      <Row>
+        {/* No profile read, no save: a PUT without the kept details would drop them. */}
+        <Button disabled={busy || !apply} onClick={save}>Save and start</Button>
+        <Button variant="outline" disabled={busy} onClick={() => once('start', go)}>Start anyway</Button>
+        <Button variant="ghost" onClick={onCancel}>Cancel</Button>
+      </Row>
+      {put.error && <p role="alert" className="text-xs text-lo">{put.error.message}</p>}
+      {skipped && <p role="alert" className="text-xs text-lo">Couldn&apos;t start: {skipped}.</p>}
+    </div>
+  );
+}
+
+export interface MissingBasicsProps { jobIds: number[]; onStarted: (res: Enqueued) => void; onCancel: () => void }
+/** Shown before the first Apply for me while `profile.apply.basicsConfirmed` is not true: the four basics, kept details first, else the resume's. */
+export function MissingBasics(p: MissingBasicsProps): React.JSX.Element {
+  const basics = useApplyBasics();
+  const profile = useProfile();
+  if (basics.isPending || profile.isPending) return <div className={ASK}><div className={cn(LABEL, 'text-mid')}>Before the agent starts</div><Note>Loading…</Note></div>;
+  const apply = profile.data?.apply;
+  const start = Object.fromEntries(BASICS.map(([k]) => [k, apply?.[k] ?? basics.data?.[k] ?? ''])) as Basics;
+  return <BasicsForm {...p} start={start} apply={apply} />;
+}

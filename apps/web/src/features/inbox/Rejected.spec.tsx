@@ -546,7 +546,7 @@ describe('under a filter, the last matching rejected job leaving hides the secti
   };
   const filtered = async (jobs: JobSummary[]) => {
     data = { jobs, rejected: [entry(1)], noProfile: false, line: 5 };
-    render(<QueryClientProvider client={testQueryClient()}><Tabs value="inbox"><TopBar inboxCount={0} inboxNew={0} filter="co1" onFilter={noop} onProfile={noop} /></Tabs><div role="tabpanel" data-state="active"><Filtered filter="co1" /></div><Toaster /></QueryClientProvider>);
+    render(<QueryClientProvider client={testQueryClient()}><Tabs value="inbox"><TopBar inboxCount={0} inboxNew={0} applying={0} needsYou={0} filter="co1" onFilter={noop} onProfile={noop} /></Tabs><div role="tabpanel" data-state="active"><Filtered filter="co1" /></div><Toaster /></QueryClientProvider>);
     await screen.findByRole('heading', { name: copy.rejected.title });
   };
   const leave = async (name: string) => {

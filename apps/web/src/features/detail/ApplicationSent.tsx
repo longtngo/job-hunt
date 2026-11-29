@@ -1,0 +1,42 @@
+import { useId, useState } from 'react';
+import type { JobDetail } from '@jh/shared';
+import { Button } from '@/components/ui/button';
+import { Fields } from '@/features/applying/PanelCards';
+import { clock } from '@/features/applying/StepList';
+import { dateTime, plural } from '@/lib/format';
+
+/** What the agent sent for this job (its newest submitted run), above Interview rounds. Values come as recorded: a secret reads "(hidden)". */
+export function ApplicationSent({ d, onOpenRun }: { d: JobDetail; onOpenRun: (runId: number) => void }) {
+  const id = useId();
+  // A run the user confirmed went through has a record but may have no screenshot: the route 404s and the image goes.
+  const [noShot, setNoShot] = useState(false);
+  if (!d.applyRecord) return null;
+  const { runId, at, record: r } = d.applyRecord;
+  const took = r.tookControl === 1 ? ', took control once' : r.tookControl > 1 ? `, took control ${r.tookControl} times` : '';
+  const pages = [...new Set(r.fields.map((f) => f.page))];
+  return (
+    <section aria-labelledby={id} className="grid gap-2 border-b py-3.5">
+      <div className="flex flex-wrap items-baseline gap-x-2">
+        <h3 id={id} className="text-sm font-semibold">Application sent by the agent</h3>
+        <span className="ml-auto text-xs text-muted-foreground">{dateTime(at)}</span>
+      </div>
+      <div className="text-xs [overflow-wrap:anywhere] text-muted-foreground">{`Sent to ${r.host} · ${plural(r.pages, 'page')} · ${plural(r.fields.length, 'field')} · you answered ${r.answered}${took}`}</div>
+      {!noShot && (
+        <figure className="overflow-hidden rounded-md border">
+          <img alt="Final page" src={`/api/apply/runs/${runId}/screenshot`} className="block w-full" onError={() => setNoShot(true)} />
+          <figcaption className="border-t px-2 py-1 text-[11px] text-muted-foreground">Final page, {clock(at)}</figcaption>
+        </figure>
+      )}
+      {pages.map((p) => (
+        <section key={p} aria-label={`Page ${p}`}>
+          <h4 className="text-xs font-semibold text-muted-foreground">Page {p}</h4>
+          <Fields fields={r.fields.filter((f) => f.page === p)} />
+        </section>
+      ))}
+      <div className="flex flex-wrap gap-1.5">
+        <Button size="sm" variant="outline" className="max-sm:min-h-10" asChild><a href={`/api/apply/runs/${runId}/record`} download>Download the record (JSON)</a></Button>
+        <Button size="sm" variant="outline" className="max-sm:min-h-10" onClick={() => onOpenRun(runId)}>Open the run&apos;s step log</Button>
+      </div>
+    </section>
+  );
+}

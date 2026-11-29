@@ -5,9 +5,13 @@ import { StrictMode, type ReactNode } from 'react';
 import { toast } from 'sonner';
 import { server } from '../test/setup';
 import { testQueryClient } from '../test/fixtures';
-import { hasPending, useActivity, useAddHit, useDeleteRound, useNotDuplicate, useResearchRound, useSetAdjust, useMarkViewed, usePatchJob, useCreateManual, useJob, useJobs, useLostSave, useMoveBack, useRun, useRuns, useSearches, useSearchRuns, useSetScores, useSetStatus } from './hooks';
-
+import {
+  hasPending, useActivity, useAddAnswer, useAnswer, useApply, useApplyAction, useApplyRun, useApprove, useConfirmSent, useControl, useCreateManual, useDeleteAnswer, useDeleteRound, useDraftAgain, useEnqueue,
+  useJob, useJobs, useKeepOpen, useMarkViewed, useMoveBack, useNotDuplicate, usePatchAnswer, usePatchJob, usePauseQueue, useResearchRound, useRun, useRunNext, useRuns, useSetAdjust, useSetScores, useSetStatus, useStartOver,
+  useLostSave, useSearches, useSearchRuns, useAddHit,
+} from './hooks';
 vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
+
 
 const wrap = (qc: QueryClient) => ({ children }: { children: ReactNode }) => <QueryClientProvider client={qc}>{children}</QueryClientProvider>;
 const j = (progress?: object) => ({ id: 1, status: 'initialized', ...(progress && { progress }) });
@@ -348,5 +352,123 @@ describe('useLostSave', () => {
     x.unmount(); y.unmount();
     sx.failed(); sy.failed();
     expect(vi.mocked(toast.error).mock.calls).toEqual([['X lost.', { id: 't-two-x' }], ['Y lost.', { id: 't-two-y' }]]);
+  });
+});
+
+describe('apply hooks', () => {
+  const view = (state: string) => ({ id: 5, jobId: 1, state });
+  const intervalOf = (qc: QueryClient, key: unknown[]) => {
+    const q = qc.getQueryCache().find({ queryKey: key, exact: true });
+    const f = q?.observers[0]?.options.refetchInterval;
+    return typeof f === 'function' && q ? f(q) : f;
+  };
+
+  it('useApply polls every 2 s while a run is in the slot or queued, else every 30 s', async () => {
+    let d: object = { now: view('running'), queue: [], finished: [], paused: false, needsYou: 0 };
+    server.use(http.get('*/api/apply', () => HttpResponse.json(d)));
+    const qc = new QueryClient();
+    renderHook(() => useApply(), { wrapper: wrap(qc) });
+    await waitFor(() => expect(qc.getQueryData(['apply'])).toBeTruthy());
+    expect(intervalOf(qc, ['apply'])).toBe(2000);
+    for (const [o, ms] of [[{ now: null, queue: [view('queued')] }, 2000], [{ now: null, queue: [] }, 30_000]] as const) {
+      d = { ...d, ...o };
+      await act(() => qc.refetchQueries({ queryKey: ['apply'], exact: true }));
+      expect(intervalOf(qc, ['apply'])).toBe(ms);
+    }
+  });
+
+  it('C4: the jobs refresh within one apply poll of any run changing state or the live run, and not otherwise', async () => {
+    let d: { now: object | null; queue: object[]; finished: object[] } = { now: view('running'), queue: [], finished: [] };
+    let jobsReads = 0;
+    server.use(
+      http.get('*/api/apply', () => HttpResponse.json({ ...d, paused: false, needsYou: 0 })),
+      http.get('*/api/jobs', () => { jobsReads++; return HttpResponse.json({ jobs: [], noProfile: false, rejected: [], line: 5 }); }),
+    );
+    const qc = new QueryClient();
+    renderHook(() => ({ apply: useApply(), jobs: useJobs() }), { wrapper: wrap(qc) });
+    await waitFor(() => expect(jobsReads).toBe(1));
+    const poll = () => act(() => qc.refetchQueries({ queryKey: ['apply'], exact: true }));
+    await poll(); // the same summary: nothing changed
+    await new Promise((r) => setTimeout(r, 50));
+    expect(jobsReads).toBe(1);
+    const steps: [typeof d, string][] = [
+      [{ now: view('stopped'), queue: [], finished: [] }, 'running -> stopped'],
+      [{ now: null, queue: [], finished: [view('closed')] }, 'stopped -> closed'],
+      [{ now: { ...view('running'), id: 6 }, queue: [], finished: [view('closed')] }, 'the live run id'],
+      [{ now: null, queue: [], finished: [view('submitted'), { ...view('closed'), id: 6 }] }, 'submitted'],
+    ];
+    let seen = jobsReads;
+    for (const [next, why] of steps) {
+      d = next;
+      await poll();
+      const want = ++seen;
+      await waitFor(() => expect(jobsReads, why).toBe(want));
+    }
+  });
+
+  it('useApplyRun polls every second while the run is open, stops once it ended, and asks nothing without an id', async () => {
+    let state = 'queued';
+    let n = 0;
+    server.use(http.get('*/api/apply/runs/:id', () => { n++; return HttpResponse.json(view(state)); }));
+    const qc = new QueryClient();
+    const { rerender } = renderHook(({ id }) => useApplyRun(id), { wrapper: wrap(qc), initialProps: { id: null as number | null } });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(n).toBe(0);
+    rerender({ id: 5 });
+    const key = ['apply', 'runs', 5];
+    for (const [s, ms] of [['queued', 1000], ['waiting', 1000], ['confirm', 1000], ['submitted', false], ['closed', false]] as const) {
+      state = s;
+      await act(() => qc.refetchQueries({ queryKey: key }));
+      expect([s, intervalOf(qc, key)]).toEqual([s, ms]);
+    }
+  });
+
+  it('each write calls its route and refreshes the Applying tab, the open run and the jobs', async () => {
+    const hits: string[] = [];
+    let reads = 0;
+    server.use(
+      http.get('*/api/apply', () => { reads++; return HttpResponse.json({ now: null, queue: [], finished: [], paused: false, needsYou: 0 }); }),
+      http.get('*/api/apply/runs/5', () => { reads++; return HttpResponse.json(view('closed')); }),
+      http.get('*/api/jobs', () => { reads++; return HttpResponse.json({ jobs: [], noProfile: false, rejected: [], line: 5 }); }),
+      http.all('*/api/apply/*', async ({ request }) => {
+        const u = new URL(request.url);
+        hits.push(`${request.method} ${u.pathname}${u.search} ${await request.text()}`.trim());
+        return HttpResponse.json({});
+      }),
+      http.post('*/api/apply', async ({ request }) => { hits.push(`POST /api/apply ${await request.text()}`); return HttpResponse.json({ queued: [], skipped: [] }); }),
+    );
+    const qc = new QueryClient();
+    const { result } = renderHook(() => ({
+      list: useApply(), run: useApplyRun(5), jobs: useJobs(),
+      enqueue: useEnqueue(), action: useApplyAction(), next: useRunNext(), pause: usePauseQueue(), over: useStartOver(),
+      answer: useAnswer(5), draft: useDraftAgain(5), control: useControl(5), approve: useApprove(5), confirm: useConfirmSent(5), keep: useKeepOpen(5),
+      add: useAddAnswer(), patch: usePatchAnswer(), del: useDeleteAnswer(),
+    }), { wrapper: wrap(qc) });
+    await waitFor(() => expect(reads).toBe(3));
+    const r = result.current;
+    const calls: [() => Promise<unknown>, string][] = [
+      [() => r.enqueue.mutateAsync([3, 4]), 'POST /api/apply {"ids":[3,4]}'],
+      [() => r.action.mutateAsync({ id: 5, action: 'remove' }), 'DELETE /api/apply/runs/5?action=remove'],
+      [() => r.action.mutateAsync({ id: 5, action: 'close' }), 'DELETE /api/apply/runs/5?action=close'],
+      [() => r.next.mutateAsync(5), 'POST /api/apply/runs/5/next'],
+      [() => r.pause.mutateAsync(true), 'POST /api/apply/pause {"paused":true}'],
+      [() => r.over.mutateAsync(5), 'POST /api/apply/runs/5/start-over'],
+      [() => r.answer.mutateAsync({ fieldId: 'f1', value: 'x', remember: false }), 'POST /api/apply/runs/5/answer {"fieldId":"f1","value":"x","remember":false}'],
+      [() => r.draft.mutateAsync('f2'), 'POST /api/apply/runs/5/draft {"fieldId":"f2"}'],
+      [() => r.control.mutateAsync(true), 'POST /api/apply/runs/5/control {"take":true}'],
+      [() => r.approve.mutateAsync(), 'POST /api/apply/runs/5/submit'],
+      [() => r.confirm.mutateAsync(false), 'POST /api/apply/runs/5/confirm {"sent":false}'],
+      [() => r.keep.mutateAsync(), 'POST /api/apply/runs/5/keep-open'],
+      [() => r.add.mutateAsync({ question: 'Q', answer: 'A' }), 'POST /api/apply/answers {"question":"Q","answer":"A"}'],
+      [() => r.patch.mutateAsync({ id: 7, question: 'Q', answer: 'B' }), 'PATCH /api/apply/answers/7 {"question":"Q","answer":"B"}'],
+      [() => r.del.mutateAsync(7), 'DELETE /api/apply/answers/7'],
+    ];
+    const readsNow = () => reads;
+    for (const [i, [call, want]] of calls.entries()) {
+      await act(call);
+      expect(hits.at(-1)).toBe(want);
+      const after = 3 * (i + 2); // the list, the run and the jobs each read again
+      await waitFor(() => expect(readsNow()).toBe(after));
+    }
   });
 });

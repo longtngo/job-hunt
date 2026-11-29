@@ -25,6 +25,8 @@ async function serve(page: Page) {
     const req = route.request();
     const path = new URL(req.url()).pathname;
     if (path === '/api/searches') return route.fulfill({ json: { searches: [] } }); // the shell polls it
+    // The Applying tab's summary: nothing applying (the top bar reads its queue).
+    if (path === '/api/apply') return route.fulfill({ json: { now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
     if (path === '/api/jobs' && req.method() === 'GET') return route.fulfill({ json: { jobs: [summary()], noProfile: false, rejected: [], line: 5 } });
     if (path === '/api/jobs/1/scores') {
       const body = req.postDataJSON() as Record<Key, number | null>;
