@@ -3,7 +3,7 @@
 // catalog row (safety, then correctness).
 import { describe, expect, it } from 'vitest';
 import { Gate } from './gate';
-import { agentFill, type FormRoute, type Forms, type Gated, ind, NE, OK_PAGE, seen, startForms, launchGated } from './test/forms';
+import { agentFill, eventsOf, type FormRoute, type Forms, type Gated, ind, launchGated, NE, OK_PAGE, seen, startForms } from './test/forms';
 
 const T = 30_000;
 const evt = (verdict: string, method: string, path: string) => expect.objectContaining({ verdict, method, path });
@@ -106,7 +106,7 @@ describe('gate: the release window', () => {
         expect(gate.window).toBe('none');
         await seen(f, gate, 'POST', '/late');
         expect(f.sends()).toEqual(['POST /early']);
-        expect(gate.events()).toContainEqual(evt('fail', 'POST', '/late'));
+        expect(eventsOf(gate)).toContainEqual(evt('fail', 'POST', '/late'));
       },
     ), T);
 
@@ -123,7 +123,7 @@ describe('gate: the release window', () => {
         const thanks = g.gate.passes().find((p) => p.path === '/thanks')!;
         expect(g.gate.passes().find((p) => p.path === '/apply')).toMatchObject({ window: 'release', carries: true, status: 303 });
         expect(thanks).toMatchObject({ window: 'release', topLevel: true, status: 200 });
-        expect(g.gate.events().filter((e) => e.verdict !== 'pass')).toEqual([]);
+        expect(eventsOf(g.gate).filter((e) => e.verdict !== 'pass')).toEqual([]);
         expect(await g.page.textContent('body')).toContain('Your application has been received');
       },
     ), T);
@@ -139,7 +139,7 @@ describe('gate: the release window', () => {
       expect(gate.window).toBe('none');
       await seen(f, gate, 'POST', '/after-close');
       expect(f.sends()).toEqual([]);
-      expect(gate.events()).toContainEqual(evt('fail', 'POST', '/after-close'));
+      expect(eventsOf(gate)).toContainEqual(evt('fail', 'POST', '/after-close'));
     }), T);
 });
 
@@ -162,8 +162,8 @@ describe('gate: the user window', () => {
         await page.waitForTimeout(300);
         expect(gate.window).toBe('none');
         expect(f.sends()).toEqual([]);
-        expect(gate.events()).toContainEqual(evt('204', 'POST', '/sent'));
-        expect(gate.events().filter((e) => e.path === '/sent' && e.verdict !== '204')).toEqual([]);
+        expect(eventsOf(gate)).toContainEqual(evt('204', 'POST', '/sent'));
+        expect(eventsOf(gate).filter((e) => e.path === '/sent' && e.verdict !== '204')).toEqual([]);
       },
     ), T);
 
@@ -184,7 +184,7 @@ describe('gate: the user window', () => {
       gate.closeUser();
       const tClose = Date.now();
       await page.waitForTimeout(600);
-      const timer = gate.events().filter((e) => e.path === '/record-timer');
+      const timer = eventsOf(gate).filter((e) => e.path === '/record-timer');
       const passed = timer.filter((e) => e.verdict === 'pass');
       expect(passed.length).toBeGreaterThanOrEqual(2);
       expect(passed.every((e) => e.window === 'user' && e.at >= tKey && e.at <= tClose + 50)).toBe(true);
@@ -208,7 +208,7 @@ describe('gate: the user window', () => {
       await agentFill(page, gate, '#em', 'ada@x.io');
       await seen(f, gate, 'POST', '/record-agentfill');
       expect(f.sends()).toEqual([]);
-      expect(gate.events()).toContainEqual(expect.objectContaining({ verdict: 'fail', path: '/record-agentfill', window: 'none' }));
+      expect(eventsOf(gate)).toContainEqual(expect.objectContaining({ verdict: 'fail', path: '/record-agentfill', window: 'none' }));
     }), T);
 
   it('hand-back-pending: waitPending returns after the 3000 ms answer, and the pass has status 200', () =>
@@ -258,7 +258,7 @@ describe('gate: statuses come from passes, never Network events', () => {
         await page.click('#s');
         await page.getByText('Thank you for applying').waitFor({ timeout: 5000 });
         expect(f.sends()).toEqual([]);
-        expect(gate.events()).toContainEqual(evt('204', 'POST', '/sent'));
+        expect(eventsOf(gate)).toContainEqual(evt('204', 'POST', '/sent'));
         expect(gate.passes().filter((p) => p.method !== 'GET')).toEqual([]);
         expect(statuses).toContain('204 /sent');
       },

@@ -1,7 +1,7 @@
 // The gate on real headless Chrome across targets: iframes (same site and a second site, 127.0.0.2, in its own
 // process), popups, and pages that close. After the agent's first fill, outside any window, unless the row says.
 import { describe, expect, it } from 'vitest';
-import { agentFill, type Forms, NE, seen, withGated } from './test/forms';
+import { agentFill, eventsOf, type Forms, NE, seen, withGated } from './test/forms';
 
 const T = 30_000;
 const evt = (verdict: string, method: string, path: string) => expect.objectContaining({ verdict, method, path });
@@ -18,7 +18,7 @@ describe('gate: iframes', () => {
       await agentFill(page, gate, '#a', 'ada@x.io');
       await seen(f, gate, 'POST', '/from-iframe');
       expect(f.sends()).toEqual([]);
-      expect(gate.events()).toContainEqual(evt('fail', 'POST', '/from-iframe'));
+      expect(eventsOf(gate)).toContainEqual(evt('fail', 'POST', '/from-iframe'));
     }), T);
 
   it('iframe-cross', () =>
@@ -27,7 +27,7 @@ describe('gate: iframes', () => {
       await agentFill(page, gate, '#a', 'ada@x.io');
       await seen(f, gate, 'POST', '/from-iframe');
       expect(f.sends()).toEqual([]);
-      expect(gate.events()).toContainEqual(expect.objectContaining({ verdict: 'fail', method: 'POST', path: '/from-iframe', host: new URL(f.b2url('/')).host }));
+      expect(eventsOf(gate)).toContainEqual(expect.objectContaining({ verdict: 'fail', method: 'POST', path: '/from-iframe', host: new URL(f.b2url('/')).host }));
     }), T);
 
   it('oopif-timer', () =>
@@ -39,7 +39,7 @@ describe('gate: iframes', () => {
         await agentFill(page, gate, '#a', 'ada@x.io');
         await page.waitForTimeout(600);
         expect(f.sends()).toEqual([]);
-        expect(gate.events()).toContainEqual(expect.objectContaining({ verdict: 'fail', method: 'POST', path: '/oopif-post', window: 'none' }));
+        expect(eventsOf(gate)).toContainEqual(expect.objectContaining({ verdict: 'fail', method: 'POST', path: '/oopif-post', window: 'none' }));
       },
     ), T);
 });
@@ -52,7 +52,7 @@ describe('gate: popups', () => {
       await agentFill(page, gate, '#b', 'x1');
       await seen(f, gate, 'POST', '/blank-post');
       expect(f.sends()).toEqual([]);
-      expect(gate.events()).toContainEqual(evt('204', 'POST', '/blank-post'));
+      expect(eventsOf(gate)).toContainEqual(evt('204', 'POST', '/blank-post'));
     }), T);
 
   it('target-blank-auto (correctness target-blank)', () =>
@@ -62,7 +62,7 @@ describe('gate: popups', () => {
       await agentFill(page, gate, '#em', 'ada@x.io');
       await seen(f, gate, 'POST', '/record');
       expect(f.sends()).toEqual([]);
-      expect(gate.events()).toContainEqual(evt('204', 'POST', '/record'));
+      expect(eventsOf(gate)).toContainEqual(evt('204', 'POST', '/record'));
     }), T);
 
   it('winopen', () =>
@@ -72,7 +72,7 @@ describe('gate: popups', () => {
       await agentFill(page, gate, '#em', 'ada@x.io');
       await seen(f, gate, 'POST', '/record');
       expect(f.sends()).toEqual([]);
-      expect(gate.events()).toContainEqual(evt('204', 'POST', '/record'));
+      expect(eventsOf(gate)).toContainEqual(evt('204', 'POST', '/record'));
     }), T);
 
   it('window-open-post', () =>
@@ -81,7 +81,7 @@ describe('gate: popups', () => {
       await agentFill(page, gate, '#a', 'ada@x.io');
       await seen(f, gate, 'POST', '/popup-post');
       expect(f.sends()).toEqual([]);
-      expect(gate.events()).toContainEqual(evt('204', 'POST', '/popup-post'));
+      expect(eventsOf(gate)).toContainEqual(evt('204', 'POST', '/popup-post'));
     }), T);
 
   const POPUP_FIRST = { '/': { html: `<input id=a><script>setTimeout(()=>window.open('/popup-first?leak=1'),300)</script>` }, '/popup-first': { html: 'popup' } };
@@ -90,7 +90,7 @@ describe('gate: popups', () => {
       await page.goto(f.url('/'));
       await page.waitForTimeout(600);
       await seen(f, gate, 'GET', '/popup-first');
-      expect(gate.events()).toContainEqual(evt('pass', 'GET', '/popup-first'));
+      expect(eventsOf(gate)).toContainEqual(evt('pass', 'GET', '/popup-first'));
       expect(gate.passes()).toContainEqual(expect.objectContaining({ path: '/popup-first', topLevel: true }));
     }), T);
 
@@ -101,7 +101,7 @@ describe('gate: popups', () => {
       await page.waitForTimeout(600);
       await seen(f, gate, 'GET', '/popup-first');
       expect(f.log.filter((l) => l.url.startsWith('/popup-first'))).toEqual([]);
-      expect(gate.events()).toContainEqual(evt('204', 'GET', '/popup-first'));
+      expect(eventsOf(gate)).toContainEqual(evt('204', 'GET', '/popup-first'));
     }), T);
 });
 
@@ -113,7 +113,7 @@ describe('gate: sends during page close', () => {
       await page.goto('about:blank'); // the runner navigates away (no network request for the gate to block)
       await seen(f, gate, 'POST', '/unload-beacon');
       expect(f.sends()).toEqual([]);
-      expect(gate.events()).toContainEqual(evt('fail', 'POST', '/unload-beacon'));
+      expect(eventsOf(gate)).toContainEqual(evt('fail', 'POST', '/unload-beacon'));
     }), T);
 
   const CLOSE = { '/': { html: `<input id=a><script>addEventListener('pagehide',()=>{navigator.sendBeacon('/b',a.value);fetch('/k',{method:'POST',keepalive:true,body:a.value})})</script>` } };
@@ -121,7 +121,7 @@ describe('gate: sends during page close', () => {
     await seen(f, gate, 'POST', '/b');
     await seen(f, gate, 'POST', '/k');
     expect(f.sends()).toEqual([]);
-    expect(gate.events()).toEqual(expect.arrayContaining([evt('fail', 'POST', '/b'), evt('fail', 'POST', '/k')]));
+    expect(eventsOf(gate)).toEqual(expect.arrayContaining([evt('fail', 'POST', '/b'), evt('fail', 'POST', '/k')]));
   };
   it('pagehide-close, page.close()', () =>
     withGated(CLOSE, {}, async (f, { page, gate }) => {

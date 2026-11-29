@@ -3,7 +3,7 @@ import type { BrowserContext, CDPSession, Page } from 'playwright';
 import { within } from '../reader/linkedin-lane';
 
 export type GateWindow = 'none' | 'nav' | 'release' | 'user';
-export type Verdict = 'pass' | 'fail' | '204';
+type Verdict = 'pass' | 'fail' | '204';
 export type Pass = {
   requestId: string;
   method: string;
@@ -97,7 +97,8 @@ export class Gate {
   private win: GateWindow = 'none';
   private values: string[] = [];
   private passList: Pass[] = [];
-  private eventList: GateEvent[] = [];
+  /** The passes by request id: the response stage finds its pass here. */
+  private passById = new Map<string, Pass>();
   private originList: string[] = [];
   private armed = false;
   /** Bumped on every window change, so a stale close() leaves a later window alone. */
@@ -108,9 +109,13 @@ export class Gate {
   private sendIds = new Set<string>();
   /** Set by the run: a non-GET whose body carries a filled value passed in the user window (it may be the application). */
   onUserSend?: () => void;
+  /** Every decision (pass, fail, 204), in any window. Nothing is kept here: a spec collects them. */
+  onEvent?: (e: GateEvent) => void;
 
   /** `appPorts`: the app's own ports (API, web), never needed by a run (a job URL may redirect to them). */
-  constructor(private readonly o: { now?: () => number; onEvent?: (e: GateEvent) => void; windowMinMs?: number; windowCapMs?: number; appPorts?: number[] } = {}) {}
+  constructor(private readonly o: { now?: () => number; onEvent?: (e: GateEvent) => void; windowMinMs?: number; windowCapMs?: number; appPorts?: number[] } = {}) {
+    this.onEvent = o.onEvent;
+  }
 
   /**
    * The app itself: a loopback host on one of `appPorts`, or any loopback /api/ path (a web dev server's proxy on a port
@@ -171,7 +176,7 @@ export class Gate {
       void (async () => {
         const { requestId, request } = e;
         if (e.responseStatusCode !== undefined || e.responseErrorReason !== undefined) {
-          const p = this.passList.find((x) => x.requestId === requestId);
+          const p = this.passById.get(requestId);
           if (p) Object.assign(p, { status: e.responseStatusCode ?? null, respondedAt: this.now() });
           // A redirect hop is not the answer: its follow-up request (redirectedRequestId) is tracked instead, below.
           const redirect = REDIRECTS.has(e.responseStatusCode ?? 0) && (e.responseHeaders ?? []).some((h) => h.name.toLowerCase() === 'location');
@@ -187,7 +192,7 @@ export class Gate {
         const verdict = decide({ method: request.method, resourceType: e.resourceType, topLevel: top }, { window, firstFill: this.ff });
         const at = this.now();
         const event: GateEvent = { verdict, method: request.method, host: url.host, path: url.pathname, resourceType: e.resourceType, window, at };
-        this.eventList.push(event);
+        this.onEvent?.(event);
         if (verdict === 'fail') return bc.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' });
         if (verdict === '204') return bc.send('Fetch.fulfillRequest', { requestId, responseCode: 204, responseHeaders: [] });
         // ponytail: postData is the only body source. Measured inline at 200 KB, for Blob and multipart File bodies, and
@@ -198,7 +203,7 @@ export class Gate {
         // rel is set only while the window is 'release'; a redirect hop of a tracked request is tracked too.
         if ((carrying && request.method !== 'GET') || (e.redirectedRequestId && rel?.ids.has(e.redirectedRequestId))) rel?.ids.add(requestId);
         sendIds.add(requestId); // only GETs pass outside a send window, and inFlight() counts non-GETs
-        this.passList.push({
+        const pass: Pass = {
           requestId,
           method: request.method,
           host: url.host,
@@ -211,9 +216,10 @@ export class Gate {
           status: null,
           at,
           respondedAt: null,
-        });
+        };
+        this.passList.push(pass);
+        this.passById.set(requestId, pass);
         if (e.resourceType === 'Document' && url.origin !== 'null' && !this.originList.includes(url.origin)) this.originList.push(url.origin);
-        if (window === 'release' || window === 'user') this.o.onEvent?.(event);
         if (window === 'user' && carrying && request.method !== 'GET') this.onUserSend?.();
         return bc.send('Fetch.continueRequest', { requestId });
       })().catch(() => bc.send('Fetch.failRequest', { requestId: e.requestId, errorReason: 'BlockedByClient' }).catch(() => undefined));
@@ -235,7 +241,7 @@ export class Gate {
     this.ff = false;
     this.values = [];
     this.passList = [];
-    this.eventList = [];
+    this.passById.clear();
     this.originList = [];
   }
 
@@ -257,10 +263,6 @@ export class Gate {
 
   passes(): Pass[] {
     return this.passList;
-  }
-
-  events(): GateEvent[] {
-    return this.eventList;
   }
 
   origins(): string[] {

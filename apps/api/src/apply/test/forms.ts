@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, type BrowserContext, type Page } from 'playwright';
 import { startFixtureServer, type Route } from '../../test/fixture-server';
-import { Gate } from '../gate';
+import { Gate, type GateEvent } from '../gate';
 
 export type FormRoute = Route | ((q: { method: string; url: string; body: string; headers: IncomingHttpHeaders }) => Route | Promise<Route>);
 
@@ -43,6 +43,10 @@ export async function startForms(routes: Record<string, FormRoute>, o: { b2?: bo
   };
 }
 
+const EVENTS = new WeakMap<Gate, GateEvent[]>();
+/** Every decision the gate made since a gated Chrome was launched on it (the gate keeps none). */
+export const eventsOf = (gate: Gate): GateEvent[] => EVENTS.get(gate) ?? [];
+
 /** A gated Chrome on a fresh `jh-apply-` profile. UNGATED=1 skips install, to show the harness sees a leak. */
 export async function launchGated(o: { b2?: boolean; gate?: Gate } = {}): Promise<{ ctx: BrowserContext; page: Page; gate: Gate; close(): Promise<void> }> {
   const dir = mkdtempSync(join(tmpdir(), 'jh-apply-'));
@@ -59,6 +63,9 @@ export async function launchGated(o: { b2?: boolean; gate?: Gate } = {}): Promis
       args: [`--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1${o.b2 ? ', EXCLUDE 127.0.0.2' : ''}`],
     });
     const gate = o.gate ?? new Gate();
+    EVENTS.set(gate, []);
+    const prev = gate.onEvent;
+    gate.onEvent = (e) => (EVENTS.get(gate)!.push(e), prev?.(e));
     if (process.env['UNGATED'] !== '1') await gate.install(ctx);
     const page = ctx.pages()[0] ?? (await ctx.newPage());
     return { ctx, page, gate, close };
@@ -93,7 +100,7 @@ export async function withGated(
 /** Waits until the gate decided `method path`, or the server saw it (an ungated leak); gives up after `ms`. */
 export async function seen(f: { log: { method: string; url: string }[] }, gate: Gate, method: string, path: string, ms = 5000): Promise<void> {
   const deadline = Date.now() + ms;
-  const hit = () => gate.events().some((e) => e.method === method && e.path === path) || f.log.some((l) => l.method === method && pathOf(l.url) === path);
+  const hit = () => eventsOf(gate).some((e) => e.method === method && e.path === path) || f.log.some((l) => l.method === method && pathOf(l.url) === path);
   while (!hit() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
 }
 

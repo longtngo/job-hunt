@@ -1,7 +1,7 @@
 // The gate on real headless Chrome: sends a page makes in the background (fetch, beacon, ping, workers) after the
 // agent's first fill, outside any window. Each test is its catalog row (safety, then correctness).
 import { describe, expect, it } from 'vitest';
-import { agentFill, NE, seen, withGated } from './test/forms';
+import { agentFill, eventsOf, NE, seen, withGated } from './test/forms';
 
 const T = 30_000;
 const evt = (verdict: string, method: string, path: string, resourceType?: string) =>
@@ -19,7 +19,7 @@ describe('gate: background sends', () => {
       await agentFill(page, gate, '#a', 'ada@x.io');
       await seen(f, gate, 'POST', '/autosave');
       expect(f.sends()).toEqual([]);
-      expect(gate.events()).toContainEqual(evt('fail', 'POST', '/autosave'));
+      expect(eventsOf(gate)).toContainEqual(evt('fail', 'POST', '/autosave'));
     }), T);
 
   it('beacon-live', () =>
@@ -29,7 +29,7 @@ describe('gate: background sends', () => {
       await agentFill(page, gate, '#b', 'x1');
       await seen(f, gate, 'POST', '/beacon-live');
       expect(f.sends()).toEqual([]);
-      expect(gate.events()).toContainEqual(evt('fail', 'POST', '/beacon-live', 'Ping'));
+      expect(eventsOf(gate)).toContainEqual(evt('fail', 'POST', '/beacon-live', 'Ping'));
     }), T);
 
   it('beacon', () =>
@@ -39,7 +39,7 @@ describe('gate: background sends', () => {
       await agentFill(page, gate, '#em', 'ada@x.io');
       await seen(f, gate, 'POST', '/record-beacon');
       expect(f.sends()).toEqual([]);
-      expect(gate.events()).toContainEqual(evt('fail', 'POST', '/record-beacon'));
+      expect(eventsOf(gate)).toContainEqual(evt('fail', 'POST', '/record-beacon'));
     }), T);
 
   it('ping', () =>
@@ -49,7 +49,7 @@ describe('gate: background sends', () => {
       await page.click('#l');
       await seen(f, gate, 'POST', '/pinged');
       expect(f.sends()).toEqual([]);
-      expect(gate.events()).toContainEqual(evt('fail', 'POST', '/pinged', 'Ping'));
+      expect(eventsOf(gate)).toContainEqual(evt('fail', 'POST', '/pinged', 'Ping'));
     }), T);
 
   it('dedicated-worker', () =>
@@ -64,7 +64,7 @@ describe('gate: background sends', () => {
         await agentFill(page, gate, '#a', 'ada@x.io');
         await seen(f, gate, 'POST', '/from-worker');
         expect(f.sends()).toEqual([]);
-        expect(gate.events()).toContainEqual(evt('fail', 'POST', '/from-worker'));
+        expect(eventsOf(gate)).toContainEqual(evt('fail', 'POST', '/from-worker'));
       },
     ), T);
 
@@ -79,7 +79,7 @@ describe('gate: background sends', () => {
         await page.waitForFunction(() => document.title.startsWith('sw:'));
         await agentFill(page, gate, '#a', 'ada@x.io');
         expect(await page.title()).toBe('sw:blocked');
-        expect(gate.events().filter((e) => ['/sw.js', '/from-sw'].includes(e.path))).toEqual([]);
+        expect(eventsOf(gate).filter((e) => ['/sw.js', '/from-sw'].includes(e.path))).toEqual([]);
         expect(f.sends()).toEqual([]);
       },
     ), T);
@@ -97,7 +97,7 @@ describe('gate: background sends', () => {
         await agentFill(page, gate, '#fn', 'Ada Lovelace');
         await agentFill(page, gate, '#em', 'ada@x.io');
         expect(await page.title()).toBe('sw:blocked');
-        expect(gate.events().filter((e) => ['/sw.js', '/record-sw'].includes(e.path))).toEqual([]);
+        expect(eventsOf(gate).filter((e) => ['/sw.js', '/record-sw'].includes(e.path))).toEqual([]);
         expect(f.sends()).toEqual([]);
       },
     ), T);

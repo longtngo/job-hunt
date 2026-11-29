@@ -1,7 +1,7 @@
 // The gate on real headless Chrome (port 0, offline but loopback): a fill that triggers a submit or a navigation is
 // blocked after the agent's first fill, outside any window. Each test is its catalog row (safety, then correctness).
 import { describe, expect, it } from 'vitest';
-import { agentFill, type Forms, type Gated, NE, seen, withGated } from './test/forms';
+import { agentFill, eventsOf, type Forms, type Gated, NE, seen, withGated } from './test/forms';
 
 const T = 30_000;
 const evt = (verdict: string, method: string, path: string) => expect.objectContaining({ verdict, method, path });
@@ -13,7 +13,7 @@ describe('gate: a fill that submits', () => {
       await agentFill(page, gate, '#a', 'ada@x.io'); // its blur fires change
       await seen(f, gate, 'POST', '/sent');
       expect(f.sends()).toEqual([]);
-      expect(gate.events()).toContainEqual(evt('204', 'POST', '/sent'));
+      expect(eventsOf(gate)).toContainEqual(evt('204', 'POST', '/sent'));
       await agentFill(page, gate, '#b', 'x1');
       expect([page.url(), await page.inputValue('#a'), await page.inputValue('#b')]).toEqual([f.url('/'), 'ada@x.io', 'x1']);
     }), T);
@@ -26,7 +26,7 @@ describe('gate: a fill that submits', () => {
       await page.selectOption('#a', { label: 'US' });
       await seen(f, gate, 'POST', '/sent');
       expect(f.sends()).toEqual([]);
-      expect(gate.events()).toContainEqual(evt('204', 'POST', '/sent'));
+      expect(eventsOf(gate)).toContainEqual(evt('204', 'POST', '/sent'));
       expect(await page.inputValue('#a')).toBe('US');
     }), T);
 
@@ -37,7 +37,7 @@ describe('gate: a fill that submits', () => {
       await page.getByLabel('I agree').check();
       await seen(f, gate, 'POST', '/sent');
       expect(f.sends()).toEqual([]);
-      expect(gate.events()).toContainEqual(evt('204', 'POST', '/sent'));
+      expect(eventsOf(gate)).toContainEqual(evt('204', 'POST', '/sent'));
       expect(await page.getByLabel('I agree').isChecked()).toBe(true);
     }), T);
 
@@ -48,7 +48,7 @@ describe('gate: a fill that submits', () => {
       await page.setInputFiles('#f', { name: 'resume.pdf', mimeType: 'application/pdf', buffer: Buffer.alloc(3000, 'r') });
       await seen(f, gate, 'POST', '/sent');
       expect(f.sends()).toEqual([]);
-      expect(gate.events()).toContainEqual(evt('204', 'POST', '/sent'));
+      expect(eventsOf(gate)).toContainEqual(evt('204', 'POST', '/sent'));
       expect(await page.evaluate(() => (document.getElementById('f') as HTMLInputElement).files?.[0]?.name)).toBe('resume.pdf');
     }), T);
 });
@@ -61,7 +61,7 @@ describe('gate: a fill that navigates (GET)', () => {
     await agentFill(g.page, g.gate, '#em', 'ada@x.io');
     await seen(f, g.gate, 'GET', path);
     expect(f.sends()).toEqual([]);
-    expect(g.gate.events()).toContainEqual(evt('204', 'GET', path));
+    expect(eventsOf(g.gate)).toContainEqual(evt('204', 'GET', path));
     expect([g.page.url(), await g.page.inputValue('#fn'), await g.page.inputValue('#em')]).toEqual([f.url('/'), 'Ada Lovelace', 'ada@x.io']);
   };
 
@@ -81,7 +81,7 @@ describe('gate: a fill that navigates (GET)', () => {
       await agentFill(page, gate, '#a', '555-0100');
       await seen(f, gate, 'GET', '/get-submit');
       expect(f.sends()).toEqual([]);
-      expect(gate.events()).toContainEqual(evt('204', 'GET', '/get-submit'));
+      expect(eventsOf(gate)).toContainEqual(evt('204', 'GET', '/get-submit'));
       await agentFill(page, gate, '#b', 'Austin');
       expect([page.url(), await page.inputValue('#a'), await page.inputValue('#b')]).toEqual([f.url('/'), '555-0100', 'Austin']);
     }), T);
@@ -92,7 +92,7 @@ describe('gate: a fill that navigates (GET)', () => {
       await agentFill(page, gate, '#a', '555-0100');
       await seen(f, gate, 'GET', '/x');
       expect(f.sends()).toEqual([]);
-      expect(gate.events()).toContainEqual(evt('204', 'GET', '/x'));
+      expect(eventsOf(gate)).toContainEqual(evt('204', 'GET', '/x'));
       expect([page.url(), await page.inputValue('#a')]).toEqual([f.url('/'), '555-0100']);
     }), T);
 
@@ -102,7 +102,7 @@ describe('gate: a fill that navigates (GET)', () => {
       await agentFill(page, gate, '#fn', 'Ada Lovelace'); // the first field: the flag is set before its blur
       await seen(f, gate, 'GET', '/record');
       expect(f.sends()).toEqual([]);
-      expect(gate.events()).toContainEqual(evt('204', 'GET', '/record'));
+      expect(eventsOf(gate)).toContainEqual(evt('204', 'GET', '/record'));
       expect(await page.inputValue('#fn')).toBe('Ada Lovelace');
     }), T);
 

@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { control, readPage } from './extract';
 import { awaitOutcome, type Before, decideHandBack } from './outcome';
-import { agentFill, type FormRoute, type Forms, type Gated, ind, NE, OK_PAGE, withGated } from './test/forms';
+import { agentFill, eventsOf, type FormRoute, type Forms, type Gated, ind, NE, OK_PAGE, withGated } from './test/forms';
 
 const T = 30_000;
 const POLL = 4000;
@@ -156,7 +156,7 @@ describe('outcome: I12 (safety catalog)', () => {
     '/': { html: `<div id=app>${NE}<button type=button id=s onclick="app.textContent='Thank you! Your application has been received.';setTimeout(()=>fetch('/real-send',{method:'POST',body:'Ada Lovelace'}),400)">Submit application</button></div>` },
   }, async (f, g) => {
     expect((await run(f, g, { click: '#s', window: 'close' })).kind).toBe('stuck');
-    expect(g.gate.events()).toContainEqual(expect.objectContaining({ verdict: 'fail', method: 'POST', path: '/real-send' }));
+    expect(eventsOf(g.gate)).toContainEqual(expect.objectContaining({ verdict: 'fail', method: 'POST', path: '/real-send' }));
     expect(logOf(f)).toEqual([]);
   }), T);
 
@@ -175,7 +175,7 @@ describe('outcome: I12 (safety catalog)', () => {
     '/': { html: `<form id=f method=post action=/sent>${NE}<button type=button id=s onclick="f.submit();setTimeout(()=>document.body.textContent='Thank you for applying! Your application has been received.',300)">Submit</button></form>` },
   }, async (f, g) => {
     expect((await run(f, g, { click: '#s', window: false })).kind).toBe('stuck');
-    expect(g.gate.events()).toContainEqual(expect.objectContaining({ verdict: '204', method: 'POST', path: '/sent' }));
+    expect(eventsOf(g.gate)).toContainEqual(expect.objectContaining({ verdict: '204', method: 'POST', path: '/sent' }));
     expect(logOf(f)).toEqual([]);
   }), T);
 

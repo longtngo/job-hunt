@@ -186,7 +186,7 @@ describe('Gate.install (fake CDP)', () => {
     expect(g.passes()).toEqual([]);
   });
 
-  it('a non-GET outside a window fails, and is logged but not reported to onEvent', async () => {
+  it('onEvent reports every decision, in or out of a window; the gate keeps no list of them (B6)', async () => {
     const seen: GateEvent[] = [];
     const f = fakeCtx();
     const g = new Gate({ onEvent: (e) => seen.push(e), now: () => 42 });
@@ -194,10 +194,11 @@ describe('Gate.install (fake CDP)', () => {
     f.paused('r1', 'P1', 'POST', 'XHR');
     expect(await f.answer('r1')).toBe('Fetch.failRequest');
     expect(f.sent.find((s) => s.method === 'Fetch.failRequest')!.params).toEqual({ requestId: 'r1', errorReason: 'BlockedByClient' });
-    expect(g.events()).toEqual([{ verdict: 'fail', method: 'POST', host: '127.0.0.1:9', path: '/p', resourceType: 'XHR', window: 'none', at: 42 }]);
+    expect(seen).toEqual([{ verdict: 'fail', method: 'POST', host: '127.0.0.1:9', path: '/p', resourceType: 'XHR', window: 'none', at: 42 }]);
     f.paused('r2', 'P1', 'GET', 'Image');
     expect(await f.answer('r2')).toBe('Fetch.continueRequest');
-    expect(seen).toEqual([]); // a pass outside a window is not reported either
+    expect(seen.map((e) => [e.verdict, e.method, e.window])).toEqual([['fail', 'POST', 'none'], ['pass', 'GET', 'none']]);
+    expect('events' in g).toBe(false);
   });
 
   it('a pass in a release window records the body check, then its status at the response stage, and is reported', async () => {
@@ -241,7 +242,7 @@ describe('Gate.install (fake CDP)', () => {
     f.paused('r1', 'P1', 'GET', 'Image');
     await f.answer('r1');
     g.reset();
-    expect([g.firstFill, g.window, g.passes(), g.events(), g.origins()]).toEqual([false, 'none', [], [], []]);
+    expect([g.firstFill, g.window, g.passes(), g.origins()]).toEqual([false, 'none', [], []]);
     (g as unknown as { win: GateWindow }).win = 'release';
     f.paused('r2', 'P1', 'POST', 'XHR', { postData: 'em=ada%40x.io' });
     await f.answer('r2');
@@ -466,21 +467,22 @@ describe('Gate: a slow frame lookup does not change which window decides (fake C
   /** An unknown frame's document: its lookup hangs to the 2 s bound. */
   const slow = async (o: { windowMinMs?: number; windowCapMs?: number } = {}) => {
     const f = fakeCtx({ treeHangs: true });
-    const g = new Gate(o);
+    const events: GateEvent[] = [];
+    const g = new Gate({ ...o, onEvent: (e) => events.push(e) });
     await g.install(f.ctx);
     g.markFirstFill();
     g.addFilled('ada@x.io');
     const doc = (id: string) => f.paused(id, 'NEW', 'POST', 'Document', { postData: 'em=ada%40x.io' });
-    return { f, g, doc };
+    return { f, g, doc, events };
   };
 
   it('paused in a release that closes during the lookup: passes in release', async () => {
-    const { f, g, doc } = await slow();
+    const { f, g, doc, events } = await slow();
     const w = g.openRelease();
     doc('r1');
     w.close();
     expect(await f.answer('r1')).toBe('Fetch.continueRequest');
-    expect(g.events()[0]).toMatchObject({ verdict: 'pass', window: 'release' });
+    expect(events[0]).toMatchObject({ verdict: 'pass', window: 'release' });
   }, 10_000);
 
   it('paused with no window, a release opening during the lookup: 204', async () => {

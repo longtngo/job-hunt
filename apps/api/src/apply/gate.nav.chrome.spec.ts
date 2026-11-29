@@ -1,7 +1,7 @@
 // The gate on real headless Chrome around navigation: the runner's own navigation window (goto, Apply click), and the
 // redirects and late frames a job post makes on its own. Each test is its catalog row (safety, then correctness).
 import { describe, expect, it } from 'vitest';
-import { agentFill, seen, withGated } from './test/forms';
+import { agentFill, eventsOf, seen, withGated } from './test/forms';
 
 const T = 30_000;
 const evt = (verdict: string, method: string, path: string) => expect.objectContaining({ verdict, method, path });
@@ -30,7 +30,7 @@ describe('gate: navigation and redirects', () => {
       close();
       await page.waitForURL(f.url('/after-meta'));
       await page.waitForSelector('#d');
-      expect(gate.events()).toContainEqual(evt('pass', 'GET', '/after-meta'));
+      expect(eventsOf(gate)).toContainEqual(evt('pass', 'GET', '/after-meta'));
     }), T);
 
   it('js-redirect: before the first fill the page-started redirect passes outside any window and lands', () =>
@@ -69,7 +69,7 @@ describe('gate: navigation and redirects', () => {
         close();
         await page.waitForURL(f.url('/single?redirected'));
         expect(f.sends()).toEqual([]);
-        expect(gate.events()).toEqual(expect.arrayContaining([evt('fail', 'POST', '/record-onload'), evt('pass', 'GET', '/single')]));
+        expect(eventsOf(gate)).toEqual(expect.arrayContaining([evt('fail', 'POST', '/record-onload'), evt('pass', 'GET', '/single')]));
       },
     ), T);
 
@@ -88,7 +88,7 @@ describe('gate: navigation and redirects', () => {
         await seen(f, gate, 'POST', '/record-applyclick');
         close();
         expect(f.sends()).toEqual([]);
-        expect(gate.events()).toContainEqual(expect.objectContaining({ verdict: 'fail', method: 'POST', path: '/record-applyclick', window: 'nav' }));
+        expect(eventsOf(gate)).toContainEqual(expect.objectContaining({ verdict: 'fail', method: 'POST', path: '/record-applyclick', window: 'nav' }));
         expect(gate.passes()).toContainEqual(expect.objectContaining({ method: 'GET', path: '/single', window: 'nav', topLevel: true }));
       },
     ), T);

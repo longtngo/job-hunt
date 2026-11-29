@@ -1,7 +1,7 @@
 // Known leaks the gate does not prevent (design limitation 12): GET subresources, WebSocket frames and subframe GET
 // documents still leave after the first fill. These assert the leak, so a change in it is noticed.
 import { describe, expect, it } from 'vitest';
-import { agentFill, NE, seen, startForms, withGated } from './test/forms';
+import { agentFill, eventsOf, NE, seen, startForms, withGated } from './test/forms';
 
 const T = 30_000;
 
@@ -55,7 +55,7 @@ describe('gate: known leaks (limitation 12)', () => {
         await agentFill(page, gate, '#em', 'ada@x.io');
         await seen(f, gate, 'GET', '/record');
         expect(f.sends()).toEqual(['GET /record?fn=Ada%20Lovelace&em=ada@x.io']);
-        expect(gate.events()).toContainEqual(expect.objectContaining({ verdict: 'pass', path: '/record', resourceType: 'Document' }));
+        expect(eventsOf(gate)).toContainEqual(expect.objectContaining({ verdict: 'pass', path: '/record', resourceType: 'Document' }));
       },
     ), T);
 });
