@@ -278,13 +278,13 @@ function scan(
 
   // A field with no name of its own takes the text before it, unless another field already has that text as its label;
   // then its title, then its placeholder.
-  const seen = new Set(units.map((u) => u.label));
+  const taken = new Set(units.map((u) => u.label));
   for (const u of units) {
     if (u.label) continue;
     const t = before(u.els[0].parentElement, u.els[0]);
-    if (t && !seen.has(t)) {
+    if (t && !taken.has(t)) {
       u.label = t;
-      seen.add(t);
+      taken.add(t);
     } else u.label = attrLabel(u.els[0]);
   }
 
@@ -399,12 +399,15 @@ function scan(
       ? [...document.forms]
       : [document.body];
     // ponytail: "name" is a text field labelled with the word name. Upgrade path: autocomplete=name tokens.
+    // A form with neither (name, phone, SSN) holds with 3 fillable fields (no select, no search box) and a forward control.
     const holds = (box: Element) => {
       const us = units.filter((u) => box.contains(u.els[0]));
+      const forward = () => [...box.querySelectorAll(box instanceof HTMLFormElement ? CONTROLS : BUTTONS)].some((el) => usable(el) && (isSubmit(el) || FORWARD.test(textOfControl(el).replace(/\bapply\b/gi, ''))));
       return (
         us.some((u) => u.kind === 'file') ||
         (us.some(isEmail) &&
-          us.some((u) => u.kind === 'text' && /\bname\b/i.test(u.label)))
+          us.some((u) => u.kind === 'text' && /\bname\b/i.test(u.label))) ||
+        (us.filter((u) => u.kind !== 'select' && !isSearch(u)).length >= 3 && forward())
       );
     };
     const box = boxes.find(holds);
@@ -495,14 +498,15 @@ function scan(
               : [],
         value,
         stamped,
-        userValue: value !== '' && value !== (a.written[id] === undefined ? undefined : strip(a.written[id])),
+        userValue: value !== '' && value !== strip(a.written[id] ?? ''),
         formValue:
           u.kind === 'radio' || u.kind === 'checkbox'
             ? ((u.els as HTMLInputElement[]).find((e) => e.checked)?.value ?? '')
             : u.kind === 'file'
               ? ''
               : (el as HTMLInputElement).value,
-        attrs: [el.id, el.getAttribute('autocomplete'), el.getAttribute('placeholder'), el.getAttribute('aria-label'), el.getAttribute('title'), before(el.parentElement, el)].map(norm).join(' '),
+        // Nearby text only when the field has no label of its own: it is the neighbour's otherwise.
+        attrs: [el.id, el.getAttribute('autocomplete'), el.getAttribute('placeholder'), el.getAttribute('aria-label'), el.getAttribute('title'), named(el) ? '' : before(el.parentElement, el)].map(norm).join(' ').slice(0, 300),
         section: sectionOf(el),
         placeholder:
           el instanceof HTMLSelectElement
@@ -528,22 +532,31 @@ function scan(
   const applies = controls.filter((el) => APPLY.test(trimmed(el)) && !NOT_APPLY.test(trimmed(el)) && usable(el));
   const apply = [...applies.filter((el) => EXACT_APPLY.test(trimmed(el))), ...applies.filter((el) => !EXACT_APPLY.test(trimmed(el)))].map((el) => asControl(el) as Control);
 
-  // A stamp on an element this read did not list (disabled, hidden since) is dropped: a group's locator is this read's options.
-  for (const e of document.querySelectorAll<HTMLElement>('[data-jh-f]')) if (!all.includes(e as Input)) delete e.dataset.jhF;
+  // An option this read did not list (disabled, hidden since) of a group it did read loses its stamp: a group's locator is
+  // this read's options. A field's own stamp stays whatever it is for one read: it returns with its id and its answer.
+  const read = new Set(fields.map((f) => f.id));
+  for (const e of document.querySelectorAll<HTMLElement>('input[type=radio][data-jh-f], input[type=checkbox][data-jh-f]'))
+    if (!all.includes(e as Input) && read.has(e.dataset.jhF ?? '')) delete e.dataset.jhF;
 
-  // Required custom controls with no readable input: a radiogroup or aria-required container, a button pair beside a hidden input.
+  // Required custom controls with no readable input: any aria-required element this read did not list (a radiogroup, a
+  // react-select's 2 px input), a button pair with its own label beside a hidden input (Ashby; a pager has none).
   const unread: string[] = [];
   if (formSeen) {
-    const hiddenPairs = [...document.querySelectorAll('input[type=hidden][required]')].flatMap((h) => {
-      const g = h.previousElementSibling;
-      return g && g.querySelectorAll('button').length >= 2 ? [g] : [];
-    });
-    const groups = [...document.querySelectorAll('[aria-required=true]:not(input, textarea, select)'), ...hiddenPairs];
-    for (const g of groups) {
-      if (!inScope(g) || all.some((e) => g.contains(e)) || !visible(g)) continue;
+    const nameOf = (g: Element) => {
       const by = (g.getAttribute('aria-labelledby') ?? '').split(/\s+/).map((id) => document.getElementById(id)).map((n) => (n ? joined(n) : '')).join(' ');
       const forLabel = g.id ? document.querySelector(`label[for="${CSS.escape(g.id)}"]`) : null;
-      const label = (norm(by) || norm(g.getAttribute('aria-label')) || (forLabel ? joined(forLabel) : '') || before(g.parentElement, g) || 'a required control').slice(0, 300);
+      return norm(by) || norm(g.getAttribute('aria-label')) || (forLabel ? joined(forLabel) : '');
+    };
+    const hiddenPairs = [...document.querySelectorAll('input[type=hidden][required]')].flatMap((h) => {
+      const g = h.previousElementSibling;
+      return g && g.querySelectorAll('button').length >= 2 && nameOf(g) ? [g] : [];
+    });
+    const groups = [...document.querySelectorAll('[aria-required=true]'), ...hiddenPairs];
+    for (const g of groups) {
+      const own = g.matches('input, textarea, select');
+      // An input is judged by CSS alone (a react-select's is 2 px wide); a honeypot or disabled one is not asked.
+      if (!inScope(g) || all.includes(g as Input) || all.some((e) => g.contains(e)) || (own ? !cssShown(g) || !enabled(g) || honeypot(g as Input) : !visible(g))) continue;
+      const label = (nameOf(g) || before(g.parentElement, g) || 'a required control').slice(0, 300);
       if (!unread.includes(label)) unread.push(label);
     }
   }
