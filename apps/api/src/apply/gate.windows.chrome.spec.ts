@@ -100,7 +100,8 @@ describe('gate: the release window', () => {
         await page.click('#n');
         await rel.closed;
         const ms = Date.now() - t0;
-        expect(ms).toBeGreaterThanOrEqual(1500);
+        // setTimeout runs on libuv's monotonic ms clock and Date.now on the wall clock: they can disagree by 1 ms.
+        expect(ms).toBeGreaterThanOrEqual(1499);
         expect(ms).toBeLessThan(2000);
         expect(gate.window).toBe('none');
         await seen(f, gate, 'POST', '/late');
@@ -229,7 +230,7 @@ describe('gate: the user window', () => {
         const t0 = Date.now();
         await gate.waitPending(15_000);
         const ms = Date.now() - t0;
-        expect(ms).toBeGreaterThanOrEqual(2000);
+        expect(ms).toBeGreaterThanOrEqual(1999);
         expect(ms).toBeLessThan(5000);
         expect(gate.inFlight()).toBe(0);
         expect(gate.passes().find((p) => p.path === '/slowpost')).toMatchObject({ window: 'user', status: 200 });
