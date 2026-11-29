@@ -17,7 +17,7 @@ import { SavedAnswers } from './saved-answers';
     SavedAnswers,
     ApplyService,
     { provide: APPLY_OPTS, useFactory: (): ApplyOpts => ({ cfg: readConfig() }) },
-    { provide: APPLY_GATE, useFactory: () => new Gate({ appPorts: appPortsOf(readConfig()) }) },
+    { provide: APPLY_GATE, useFactory: () => new Gate({ appPorts: appPortsOf(readConfig()), blockPrivate: !readConfig().fakeReader }) },
     { provide: APPLY_BROWSER, inject: [APPLY_GATE], useFactory: (gate: Gate) => applyBrowserFor(readConfig(), gate) },
   ],
 })

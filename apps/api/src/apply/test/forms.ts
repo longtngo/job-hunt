@@ -48,7 +48,7 @@ const EVENTS = new WeakMap<Gate, GateEvent[]>();
 export const eventsOf = (gate: Gate): GateEvent[] => EVENTS.get(gate) ?? [];
 
 /** A gated Chrome on a fresh `jh-apply-` profile. UNGATED=1 skips install, to show the harness sees a leak. */
-export async function launchGated(o: { b2?: boolean; gate?: Gate } = {}): Promise<{ ctx: BrowserContext; page: Page; gate: Gate; close(): Promise<void> }> {
+export async function launchGated(o: { b2?: boolean; gate?: Gate; rules?: string } = {}): Promise<{ ctx: BrowserContext; page: Page; gate: Gate; close(): Promise<void> }> {
   const dir = mkdtempSync(join(tmpdir(), 'jh-apply-'));
   let ctx: BrowserContext | undefined;
   const close = async () => {
@@ -60,7 +60,7 @@ export async function launchGated(o: { b2?: boolean; gate?: Gate } = {}): Promis
       channel: 'chrome',
       headless: true,
       serviceWorkers: 'block',
-      args: [`--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1${o.b2 ? ', EXCLUDE 127.0.0.2' : ''}`],
+      args: [`--host-resolver-rules=${o.rules ? `${o.rules}, ` : ''}MAP * ~NOTFOUND, EXCLUDE 127.0.0.1${o.b2 ? ', EXCLUDE 127.0.0.2' : ''}`],
     });
     const gate = o.gate ?? new Gate();
     EVENTS.set(gate, []);
@@ -81,7 +81,7 @@ export type Gated = Awaited<ReturnType<typeof launchGated>>;
 /** Starts the forms and a gated Chrome, runs `body`, and always closes both. */
 export async function withGated(
   routes: Record<string, FormRoute>,
-  o: { b2?: boolean; gate?: Gate },
+  o: { b2?: boolean; gate?: Gate; rules?: string },
   body: (f: Forms, g: Gated) => Promise<void>,
 ): Promise<void> {
   const f = await startForms(routes, o);

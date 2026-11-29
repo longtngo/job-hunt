@@ -74,6 +74,22 @@ LOOPBACK.addAddress('0.0.0.0', 'ipv4');
 LOOPBACK.addAddress('::1', 'ipv6');
 LOOPBACK.addAddress('::', 'ipv6'); // ::ffff:127.x and ::ffff:0:0 match the ipv4 rules
 
+/** Every address a page of the open web has no business reaching: loopback, private, link-local, ULA and unspecified. */
+const NON_PUBLIC = new BlockList();
+for (const [a, n] of [['127.0.0.0', 8], ['10.0.0.0', 8], ['172.16.0.0', 12], ['192.168.0.0', 16], ['169.254.0.0', 16]] as const) NON_PUBLIC.addSubnet(a, n, 'ipv4');
+NON_PUBLIC.addAddress('0.0.0.0', 'ipv4');
+NON_PUBLIC.addAddress('::1', 'ipv6');
+NON_PUBLIC.addAddress('::', 'ipv6');
+NON_PUBLIC.addSubnet('fe80::', 10, 'ipv6');
+NON_PUBLIC.addSubnet('fc00::', 7, 'ipv6');
+
+/** An address as Network.responseReceived reports it (an IPv6 one may be bracketed). */
+export function nonPublic(address: string): boolean {
+  const a = address.replace(/^\[|\]$/g, '');
+  const v = isIP(a);
+  return v !== 0 && NON_PUBLIC.check(a, v === 4 ? 'ipv4' : 'ipv6');
+}
+
 function isLoopback(hostname: string): boolean {
   const h = hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
   if (h === 'localhost' || h.endsWith('.localhost')) return true;
@@ -112,8 +128,11 @@ export class Gate {
   /** Every decision (pass, fail, 204), in any window. Nothing is kept here: a spec collects them. */
   onEvent?: (e: GateEvent) => void;
 
-  /** `appPorts`: the app's own ports (API, web), never needed by a run (a job URL may redirect to them). */
-  constructor(private readonly o: { now?: () => number; windowMinMs?: number; windowCapMs?: number; appPorts?: number[] } = {}) {}
+  /**
+   * `appPorts`: the app's own ports (API, web), never needed by a run (a job URL may redirect to them).
+   * `blockPrivate` (real mode; fake mode serves loopback fixtures): a response from a non-public address is aborted.
+   */
+  constructor(private readonly o: { now?: () => number; windowMinMs?: number; windowCapMs?: number; appPorts?: number[]; blockPrivate?: boolean } = {}) {}
 
   /**
    * The app itself: a loopback host on one of `appPorts`, or any loopback /api/ path (a web dev server's proxy on a port
@@ -167,6 +186,30 @@ export class Gate {
       await frameTrees();
       return !subframes.has(frameId);
     };
+
+    // The Fetch domain's response stage has no remote address (measured), so each page's own session reports it: a
+    // response from a non-public address is aborted (a document: its frame is left on about:blank; anything else: the
+    // page's loads stop). The request itself has already left.
+    // ponytail: pages only, attached after their first request; a worker or popup's first load is not covered.
+    // Upgrade path: auto-attach each target with waitForDebuggerOnStart and enable Network before it runs.
+    const watch = (p: Page) => {
+      const session = sessions.get(p) ?? ctx.newCDPSession(p);
+      sessions.set(p, session);
+      session.catch(() => sessions.get(p) === session && sessions.delete(p));
+      void session.then(async (s) => {
+        s.on('Network.responseReceived', ({ type, frameId, response }) => {
+          if (!response.remoteIPAddress || !nonPublic(response.remoteIPAddress)) return;
+          const u = new URL(response.url);
+          this.onEvent?.({ verdict: 'fail', method: 'GET', host: u.host, path: u.pathname, resourceType: type, window: this.win, at: this.now() });
+          void (type === 'Document' ? s.send('Page.navigate', { url: 'about:blank', ...(frameId && { frameId }) }) : s.send('Page.stopLoading')).catch(() => undefined);
+        });
+        await s.send('Network.enable');
+      }).catch(() => undefined);
+    };
+    if (this.o.blockPrivate) {
+      ctx.pages().forEach(watch);
+      ctx.on('page', watch);
+    }
 
     bc.on('Target.targetCreated', ({ targetInfo }) => learn(targetInfo));
     bc.on('Target.targetDestroyed', ({ targetId }) => (pageIds.delete(targetId), subframes.delete(targetId)));
