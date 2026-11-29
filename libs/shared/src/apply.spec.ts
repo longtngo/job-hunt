@@ -1,4 +1,4 @@
-import { APPLY_STATES, ApplyDetails, MARKED, applyCopy, awayApplying, needsYouOf, protectedApplying, possessive, type ApplyState, type ApplyReason } from './apply';
+import { APPLY_STATES, ApplyDetails, MARKED, applyCopy, awayApplying, needsYouOf, noUsableApply, protectedApplying, possessive, type ApplyState, type ApplyReason } from './apply';
 
 describe('apply', () => {
   it.each<[ApplyState, ApplyReason | null, boolean]>([
@@ -37,6 +37,8 @@ describe('apply', () => {
     expect(c.bold(3, 'Send this page')).toBe('Check the 3 marked fields, then press Send this page.');
   });
 
+  it.each([['no-apply', true], ['unreachable', true], ['by-you', false], ['timed-out', false], [null, false]] as const)('noUsableApply(%s) = %s', (reason, want) => expect(noUsableApply({ reason })).toBe(want));
+
   it('possessive: a name ending in s takes only the apostrophe', () => {
     expect(possessive('Northwind Robotics')).toBe("Northwind Robotics'");
     expect(possessive('ACME LABS')).toBe("ACME LABS'");
@@ -56,8 +58,8 @@ describe('apply', () => {
   it('not-sent copy follows whether the form was filled', () => {
     expect(applyCopy.notSent(true)).toBe('Not submitted.');
     expect(applyCopy.notSent(false)).toBe('Nothing was sent.');
-    expect(applyCopy.notSentShort(true)).toBe('not submitted');
-    expect(applyCopy.notSentShort(false)).toBe('nothing sent');
+    expect(applyCopy.finished({ state: 'closed', reason: 'closed-by-you', filled: true, jobBack: false }, '')).toBe('Stopped by you, not submitted');
+    expect(applyCopy.finished({ state: 'closed', reason: 'timed-out', filled: false, jobBack: false }, '')).toBe('Timed out, nothing sent');
     expect(applyCopy.timedOut(true, 10).join(' ')).toContain('Not submitted.');
     expect(applyCopy.timedOut(true, 10).join(' ')).not.toContain('discards');
     expect(applyCopy.timedOut(false, 10).join(' ')).toContain('Nothing was sent. The site discards');

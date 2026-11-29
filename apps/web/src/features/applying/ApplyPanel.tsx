@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { APPLY_SLOT_STATES, applyCopy, type ApplyRunDetail } from '@jh/shared';
+import { APPLY_SLOT_STATES, applyCopy, noUsableApply, type ApplyRunDetail } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { useApply, useApplyAction, useApplyRun, useControl, useKeepOpen, useOnce, useStartOver } from '@/api/hooks';
 import { cn } from '@/lib/utils';
@@ -9,7 +9,7 @@ import { RunLive } from './RunLive';
 import { Spin, StepList } from './StepList';
 
 export type PanelMode = 'side' | 'expanded' | 'floating';
-export interface ApplyPanelProps {
+interface ApplyPanelProps {
   runId: number; mode: PanelMode; onMode: (m: PanelMode) => void; onClose: () => void;
   /** Opens a job's Detail (See what was sent). */
   onOpenJob: (id: number) => void;
@@ -22,7 +22,7 @@ export interface ApplyPanelProps {
 const SLOT: readonly string[] = APPLY_SLOT_STATES;
 const ENDED: readonly string[] = ['confirm', 'submitted', 'closed'];
 /** Stopped because the post has no usable Apply: v3's error state. */
-const couldnt = (r: ApplyRunDetail) => r.state === 'stopped' && (r.reason === 'no-apply' || r.reason === 'unreachable');
+const couldnt = (r: ApplyRunDetail) => r.state === 'stopped' && noUsableApply(r);
 const youHave = (r: ApplyRunDetail) => r.control === 'user' && SLOT.includes(r.state);
 const mmss = (ms: number) => { const s = Math.max(0, Math.ceil(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 

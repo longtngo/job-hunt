@@ -6,7 +6,7 @@ export const APPLY_STATES = [...APPLY_OPEN_STATES, 'submitted', 'closed'] as con
 export type ApplyState = (typeof APPLY_STATES)[number];
 /** A job whose open run is in one of these has left the Inbox for the Applying tab. Stop puts the job back: a `stopped` run's job is in the
  * Inbox (I applied or Pass there closes the run), and so is any state not listed here. */
-export const APPLY_AWAY_STATES: readonly ApplyState[] = ['starting', 'running', 'waiting', 'review', 'submitting', 'queued', 'confirm'];
+const APPLY_AWAY_STATES: readonly ApplyState[] = ['starting', 'running', 'waiting', 'review', 'submitting', 'queued', 'confirm'];
 export const awayApplying = (j: { applying?: { state: ApplyState } }): boolean => !!j.applying && APPLY_AWAY_STATES.includes(j.applying.state);
 /** A job with any open run (the away states and `stopped`) is never auto-dismissed: the user may be finishing a stopped run's form by hand. */
 export const protectedApplying = (j: { applying?: { state: ApplyState } }): boolean => !!j.applying && (APPLY_OPEN_STATES as readonly ApplyState[]).includes(j.applying.state);
@@ -72,9 +72,12 @@ export type SavedAnswer = { id: number; key: string; question: string; answer: s
 export const ApplyMapOutput = z.object({ fields: z.array(z.object({ id: z.string(), value: z.string().nullable(), basis: z.enum(['profile', 'resume', 'saved', 'guess', 'unknown']), essay: z.boolean() })) });
 export const ApplyEssayOutput = z.object({ text: z.string() });
 
-/** Runs that wait on the user: waiting, review, confirm, or stopped because the post has no usable Apply (no-apply, unreachable). */
+/** The run's reason says the post has no usable Apply (no-apply, unreachable): stopped for it, the run waits on you; closed with it, it stays "Couldn't apply". */
+export const noUsableApply = (r: { reason: string | null }): boolean => r.reason === 'no-apply' || r.reason === 'unreachable';
+
+/** Runs that wait on the user: waiting, review, confirm, or stopped because the post has no usable Apply. */
 export function needsYouOf(r: Pick<ApplyRunView, 'state' | 'reason'>): boolean {
-  return r.state === 'waiting' || r.state === 'review' || r.state === 'confirm' || (r.state === 'stopped' && (r.reason === 'no-apply' || r.reason === 'unreachable'));
+  return r.state === 'waiting' || r.state === 'review' || r.state === 'confirm' || (r.state === 'stopped' && noUsableApply(r));
 }
 
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
@@ -85,7 +88,6 @@ const notSentShort = (filled: boolean) => (filled ? 'not submitted' : 'nothing s
 
 export const applyCopy = {
   notSent,
-  notSentShort,
   pill: { starting: 'Starting', agent: 'Agent has control', wait: 'Waiting for you', you: 'You have control', review: 'Paused before Submit', done: 'Submitted', bad: 'Stopped', notStarted: 'Not started' },
   review: {
     label: (company: string) => `Check this page before it goes to ${company}`,

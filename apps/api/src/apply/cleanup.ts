@@ -2,7 +2,7 @@
 // and the cookies added or changed since its first fill, except a login made during a wall turn.
 import type { BrowserContext } from 'playwright';
 
-export type CookieKey = { name: string; domain: string; path: string; value: string };
+type CookieKey = { name: string; domain: string; path: string; value: string };
 
 /**
  * Every site storage type but cookies (they have their own rule below). Probed on Chrome 157: each is accepted alone;

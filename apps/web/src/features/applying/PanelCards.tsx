@@ -10,7 +10,7 @@ import { cn } from '@/lib/utils';
 import { Callout, Note, Row } from './ApplyPanel';
 import { clock } from './StepList';
 
-export interface PanelCardsProps {
+interface PanelCardsProps {
   run: ApplyRunDetail;
   /** See what was sent: the job's Detail. */
   onOpenJob: (id: number) => void;
@@ -34,7 +34,7 @@ function QuestionCard({ r, q, first }: { r: ApplyRunDetail; q: Question; first: 
   const answer = useAnswer(r.id);
   const ctl = useControl(r.id);
   const again = useDraftAgain(r.id);
-  const { once, pending } = useOnce();
+  const { once } = useOnce();
   // The parent keys this card by the draft, so a new draft replaces what the box shows.
   const [v, setV] = useState(q.draft ?? '');
   const [remember, setRemember] = useState(true);
@@ -179,7 +179,7 @@ function Submitted({ r, onOpenJob, onClose }: { r: ApplyRunDetail } & Omit<Panel
   const qc = useQueryClient();
   // Silent: the server's refusal (past the undo window) shows on the card, not as a toast.
   const undo = useSetStatus({ silent: true });
-  const { once, pending } = useOnce();
+  const { once } = useOnce();
   // Words that end in a period take no second one after the closing quote.
   const said = r.record?.confirmation ? `${possessive(r.company ?? '')} page said "${r.record.confirmation}"${r.record.confirmation.endsWith('.') ? '' : '.'} ` : '';
   const moved = r.jobBack ? 'The job is back in the Inbox.' : `The job moved to Applied${job?.followUpOn ? ` with a follow-up on ${dayLabel(job.followUpOn, false)}` : ''}.`;
@@ -200,7 +200,7 @@ function Submitted({ r, onOpenJob, onClose }: { r: ApplyRunDetail } & Omit<Panel
 
 function ConfirmCard({ r }: { r: ApplyRunDetail }) {
   const confirm = useConfirmSent(r.id);
-  const { once, pending } = useOnce();
+  const { once } = useOnce();
   const c = applyCopy.confirm;
   return (
     <div className={ASK}>
@@ -239,7 +239,7 @@ function BasicsForm({ jobIds, start, onStarted, onCancel, apply }: { start: Basi
   const put = usePutProfile();
   const enqueue = useEnqueue();
   const busy = put.isPending || enqueue.isPending;
-  const { once, pending } = useOnce();
+  const { once } = useOnce();
   // Every job in one request (the server orders and skips); any queued is a start, and the caller reports the refusals.
   const go = async () => {
     setSkipped(null);

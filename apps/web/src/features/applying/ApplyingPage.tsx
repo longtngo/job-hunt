@@ -1,11 +1,12 @@
 import { useState } from 'react';
-import { APPLY_SLOT_STATES, applyCopy, type ApplyRunView, type ApplyState } from '@jh/shared';
+import { APPLY_SLOT_STATES, applyCopy, noUsableApply, type ApplyRunView, type ApplyState } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { ApiError } from '@/api/client';
 import { useApply, useApplyAction, useConfirmSent, useOnce, usePauseQueue, useRunNext, useStartOver } from '@/api/hooks';
 import { dateTime, shortDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { ScoreTile } from '@/features/shared/ScoreTile';
+import { clock } from './StepList';
 
 const PILL: Record<ApplyState, [label: string, tone: 'wait' | 'done' | 'bad' | 'plain']> = {
   queued: [applyCopy.pill.notStarted, 'plain'], starting: [applyCopy.pill.starting, 'plain'], running: [applyCopy.pill.agent, 'plain'],
@@ -26,16 +27,14 @@ export function RunPill({ state, label, tone: as }: { state: ApplyState; label?:
 }
 const SLOT: readonly string[] = APPLY_SLOT_STATES;
 /** The pill for a run, the same in the Now row and the run panel: your control first, then a post with no usable Apply waits for you (v3). */
-export function pillOf(r: Pick<ApplyRunView, 'state' | 'reason' | 'control'>): { label: string; tone: keyof typeof TONE } {
+function pillOf(r: Pick<ApplyRunView, 'state' | 'reason' | 'control'>): { label: string; tone: keyof typeof TONE } {
   if (r.control === 'user' && SLOT.includes(r.state)) return { label: applyCopy.pill.you, tone: 'you' };
-  if (r.state === 'stopped' && (r.reason === 'no-apply' || r.reason === 'unreachable')) return { label: applyCopy.pill.wait, tone: 'wait' };
+  if (r.state === 'stopped' && noUsableApply(r)) return { label: applyCopy.pill.wait, tone: 'wait' };
   const [label, tone] = PILL[r.state];
   return { label, tone };
 }
 export const RunStatePill = ({ r }: { r: Pick<ApplyRunView, 'state' | 'reason' | 'control'> }) => <RunPill state={r.state} {...pillOf(r)} />;
 const Badge = ({ children }: { children: React.ReactNode }) => <span className="inline-block rounded-full bg-muted px-[7px] py-px text-[11.5px] whitespace-nowrap text-muted-foreground">{children}</span>;
-
-const time = (iso: string) => new Date(iso).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
 
 function Row({ r, n, line, children }: { r: ApplyRunView; n?: number; line?: React.ReactNode; children: React.ReactNode }) {
   const name = `apply-run-${r.id}`;
@@ -82,7 +81,7 @@ const COULDNT = "Couldn't apply";
 function Finished({ r, onOpenJob, onOpenRun }: { r: ApplyRunView; onOpenJob: (id: number) => void; onOpenRun: (id: number) => void }) {
   const confirm = useConfirmSent(r.id);
   const over = useStartOver();
-  const { once, pending } = useOnce();
+  const { once } = useOnce();
   const ended = r.endedAt ?? '';
   if (r.state === 'confirm') return (
     <Row r={r} line={<><RunPill state="confirm" /> {applyCopy.confirm.title}</>}>
@@ -100,7 +99,7 @@ function Finished({ r, onOpenJob, onOpenRun }: { r: ApplyRunView; onOpenJob: (id
   // As v3: the reason in a badge (Couldn't apply in the red pill, its detail after it), then the date and where the job went.
   const reason = applyCopy.finished({ ...r, jobBack: false }, '');
   const back = applyCopy.finished(r, '').slice(reason.length); // " · back in the Inbox", or nothing
-  const couldnt = r.reason === 'no-apply' || r.reason === 'unreachable';
+  const couldnt = noUsableApply(r);
   const [head, detail] = couldnt ? [<RunPill state="closed" label={COULDNT} />, reason.slice(`${COULDNT} · `.length)] : [<Badge>{reason}</Badge>, ''];
   return (
     <Row r={r} line={<>{head} <span>{[detail, ended && shortDate(ended)].filter(Boolean).join(' · ')}{back}</span></>}>
@@ -109,12 +108,12 @@ function Finished({ r, onOpenJob, onOpenRun }: { r: ApplyRunView; onOpenJob: (id
   );
 }
 
-export interface ApplyingPageProps { onOpenRun: (id: number) => void; onOpenJob: (id: number) => void; onInbox: () => void }
+interface ApplyingPageProps { onOpenRun: (id: number) => void; onOpenJob: (id: number) => void; onInbox: () => void }
 
 export function ApplyingPage({ onOpenRun, onOpenJob, onInbox }: ApplyingPageProps) {
   const { data } = useApply();
   const pause = usePauseQueue();
-  const { once, pending } = useOnce();
+  const { once } = useOnce();
   if (!data) return null;
   const { now, queue, finished, paused } = data;
   const idle = !now && !queue.length;
@@ -132,7 +131,7 @@ export function ApplyingPage({ onOpenRun, onOpenJob, onInbox }: ApplyingPageProp
             <Button size="sm" variant="outline" disabled={pause.isPending} onClick={() => once('pause', () => pause.mutateAsync(!paused))}>{paused ? 'Resume the queue' : 'Pause the queue'}</Button>
           </Head>
           {now && (
-            <Row r={now} line={<><RunStatePill r={now} /> <span>{[now.line, now.startedAt && `started ${time(now.startedAt)}`].filter(Boolean).join(' · ')}</span></>}>
+            <Row r={now} line={<><RunStatePill r={now} /> <span>{[now.line, now.startedAt && `started ${clock(now.startedAt)}`].filter(Boolean).join(' · ')}</span></>}>
               <Button size="sm" onClick={() => onOpenRun(now.id)}>Show</Button>
             </Row>
           )}

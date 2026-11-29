@@ -3,7 +3,7 @@
 // Apply controls, wall, confirmation phrases and step indicator.
 import type { Page } from 'playwright';
 
-export type FieldKind =
+type FieldKind =
   | 'text'
   | 'email'
   | 'tel'
@@ -54,17 +54,17 @@ export type PageRead = {
 export const field = (id: string) => `[data-jh-f="${id}"]`;
 export const control = (id: string) => `[data-jh-c="${id}"]`;
 /** Tested after trimming non-letters at both ends. */
-export const APPLY_TEXT =
+const APPLY_TEXT =
   /^(apply|apply now|apply for this job|easy apply|start (your )?application)\b/i;
 /** Not an Apply control whatever it starts with: a sign-in method, a filter or a coupon. */
 const APPLY_NOT = /^apply\s+(with|using|via)\b|^apply\s+filters?\b|^apply\s+(coupon|code|promo)/i;
 /** An exact Apply ranks before "Easy Apply" and the rest. */
 const APPLY_EXACT = /^(apply|apply now|apply for this job)$/i;
-export const FORWARD_TEXT =
+const FORWARD_TEXT =
   /\b(next|continue|review|submit|send|apply|finish)\b/i;
 export const CONFIRMATION =
   /application (was |has been )?(received|submitted)|thank(s| you) for (applying|your application)|we('ve| have) received your application/gi;
-export const STEP_OF = /\b(?:step|page)\s+(\d+)\s+of\s+(\d+)\b/i;
+const STEP_OF = /\b(?:step|page)\s+(\d+)\s+of\s+(\d+)\b/i;
 
 type Known = {
   formKnown: boolean;
