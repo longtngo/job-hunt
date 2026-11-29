@@ -26,7 +26,7 @@ export type Field = {
   stamped: boolean /* had data-jh-f before this read */;
   userValue: boolean /* non-empty and not what the agent wrote */;
   formValue: string /* what the form sends for it as read: the control's value, a group's checked one, '' for none */;
-  attrs: string /* the element's id and autocomplete: with name and label, how a secret field is told */;
+  attrs: string /* the element's id, autocomplete, placeholder, aria-label, title and nearby text: with name and label, how a secret field is told */;
   placeholder: string | null /* a select's own empty choice (an option with an empty value, or disabled), still among options */;
   section: string /* its fieldset's legend, else the nearest heading before it in its form; '' for none */;
 };
@@ -49,6 +49,8 @@ export type PageRead = {
   text: string /* body innerText, first 4000 chars */;
   /** No application fields, but a visible 300x200 iframe (not a CAPTCHA) or an open shadow root with 2+ visible inputs. */
   embedded: boolean;
+  /** Labels of required custom controls (a radiogroup, a Yes/No button pair) the agent cannot read: reviewed whatever the policy. */
+  unread: string[];
 };
 
 export const field = (id: string) => `[data-jh-f="${id}"]`;
@@ -128,9 +130,11 @@ function scan(
     return out;
   };
   const joined = (root: Node) => textOf(root).join(' ');
-  /** The nearest text before `el` inside `box`. */
+  /** A required marker on its own ("*", "✱", "required", "(required)") is no text a label can be. */
+  const MARKER = /^(?:[*✱]+|\(?required\)?)$/i;
+  /** The nearest text before `el` inside `box`, marker-only text skipped. */
   const before = (box: Element | null, el: Node, skipIn: Element[] = []) =>
-    box ? (textOf(box, el, skipIn).pop() ?? '') : '';
+    box ? (textOf(box, el, skipIn).filter((t) => !MARKER.test(t)).pop() ?? '') : '';
 
   /** The box after scrolling `el` into view, and whether it misses the viewport. */
   const place = (el: Element) => {
@@ -176,7 +180,7 @@ function scan(
         ? 'select'
         : (KIND[el.type] ?? null);
 
-  /** The field's own names, in order: label, aria-labelledby, aria-label, placeholder, title; '' for none. */
+  /** The field's own names, in order: label, aria-labelledby, aria-label; '' for none. Nearby text, title and placeholder come after. */
   const named = (el: Input) => {
     const ls = [...(el.labels ?? [])];
     for (const l of [
@@ -191,12 +195,12 @@ function scan(
       .map((id) => document.getElementById(id));
     return (
       norm(by.map((n) => (n ? joined(n) : '')).join(' ')) ||
-      norm(el.getAttribute('aria-label')) ||
-      norm(el.getAttribute('placeholder')) ||
-      norm(el.getAttribute('title'))
+      norm(el.getAttribute('aria-label'))
     );
   };
-  const labelOf = (el: Input) => named(el) || before(el.parentElement, el);
+  /** What the page says only in attributes: title, then placeholder (a placeholder never wins over nearby text). */
+  const attrLabel = (el: Input) => norm(el.getAttribute('title')) || norm(el.getAttribute('placeholder'));
+  const labelOf = (el: Input) => named(el) || before(el.parentElement, el) || attrLabel(el);
   const checkable = (el: Input): el is HTMLInputElement =>
     el instanceof HTMLInputElement &&
     (el.type === 'radio' || el.type === 'checkbox');
@@ -272,14 +276,16 @@ function scan(
       (box ? before(box.parentElement, box) : '');
   }
 
-  // A field with no name of its own takes the text before it, unless another field already has that text as its label.
-  const taken = new Set(units.map((u) => u.label));
+  // A field with no name of its own takes the text before it, unless another field already has that text as its label;
+  // then its title, then its placeholder.
+  const seen = new Set(units.map((u) => u.label));
   for (const u of units) {
     if (u.label) continue;
     const t = before(u.els[0].parentElement, u.els[0]);
-    if (taken.has(t)) continue;
-    u.label = t;
-    taken.add(t);
+    if (t && !seen.has(t)) {
+      u.label = t;
+      seen.add(t);
+    } else u.label = attrLabel(u.els[0]);
   }
 
   // The application form (I13). A form whose only field is a search or email box is never it.
@@ -411,17 +417,22 @@ function scan(
   // Stamps: a stamp is ours only when it is a number this run could have issued; anything else is restamped.
   const ours = (v: string | null) =>
     v !== null && /^[1-9]\d*$/.test(v) && Number(v) < nextId;
-  // A page that clones a stamped row copies its stamp: an id is kept by the first elements that hold it in this read only.
-  const used = new Map<string, Element>();
+  // A page that clones a stamped row copies its attribute but not a property: the stamp stays on the element that
+  // was given it (the property says so), wherever the clone sits in the DOM, and the clone is stamped anew.
   const stamp = (els: Element[], attr: 'jhF' | 'jhC') => {
-    const taken = (v: string) => (used.get(`${attr}${v}`) ?? els[0]) !== els[0]; // held by another element already
+    const prop = `__${attr}`;
     const had =
       els
-        .map((e) => (e as HTMLElement).dataset[attr] ?? null)
-        .find((v) => ours(v) && !taken(v as string)) ?? null;
+        .map((e) => {
+          const v = (e as HTMLElement).dataset[attr] ?? null;
+          return ours(v) && (e as unknown as Record<string, unknown>)[prop] === v ? v : null;
+        })
+        .find((v) => v !== null) ?? null;
     const id = had ?? String(nextId++);
-    used.set(`${attr}${id}`, els[0]);
-    for (const e of els) (e as HTMLElement).dataset[attr] = id;
+    for (const e of els) {
+      (e as HTMLElement).dataset[attr] = id;
+      (e as unknown as Record<string, unknown>)[prop] = id;
+    }
     return { id, stamped: had !== null };
   };
 
@@ -473,9 +484,9 @@ function scan(
         kind: u.kind,
         label: u.label.slice(0, 300),
         name: el.getAttribute('name'),
-        required: u.els.some(
-          (e) => e.required || e.getAttribute('aria-required') === 'true',
-        ),
+        required:
+          u.els.some((e) => e.required || e.getAttribute('aria-required') === 'true') ||
+          /(?:\*|✱|\(required\))\s*$/i.test(u.label),
         options:
           el instanceof HTMLSelectElement
             ? [...el.options].map((o) => norm(o.text)).filter(Boolean)
@@ -484,14 +495,14 @@ function scan(
               : [],
         value,
         stamped,
-        userValue: value !== '' && value !== a.written[id],
+        userValue: value !== '' && value !== (a.written[id] === undefined ? undefined : strip(a.written[id])),
         formValue:
           u.kind === 'radio' || u.kind === 'checkbox'
             ? ((u.els as HTMLInputElement[]).find((e) => e.checked)?.value ?? '')
             : u.kind === 'file'
               ? ''
               : (el as HTMLInputElement).value,
-        attrs: `${el.id} ${el.getAttribute('autocomplete') ?? ''}`,
+        attrs: [el.id, el.getAttribute('autocomplete'), el.getAttribute('placeholder'), el.getAttribute('aria-label'), el.getAttribute('title'), before(el.parentElement, el)].map(norm).join(' '),
         section: sectionOf(el),
         placeholder:
           el instanceof HTMLSelectElement
@@ -516,6 +527,26 @@ function scan(
   const trimmed = (el: Element) => textOfControl(el).replace(/^[^\p{L}]+|[^\p{L}]+$/gu, '');
   const applies = controls.filter((el) => APPLY.test(trimmed(el)) && !NOT_APPLY.test(trimmed(el)) && usable(el));
   const apply = [...applies.filter((el) => EXACT_APPLY.test(trimmed(el))), ...applies.filter((el) => !EXACT_APPLY.test(trimmed(el)))].map((el) => asControl(el) as Control);
+
+  // A stamp on an element this read did not list (disabled, hidden since) is dropped: a group's locator is this read's options.
+  for (const e of document.querySelectorAll<HTMLElement>('[data-jh-f]')) if (!all.includes(e as Input)) delete e.dataset.jhF;
+
+  // Required custom controls with no readable input: a radiogroup or aria-required container, a button pair beside a hidden input.
+  const unread: string[] = [];
+  if (formSeen) {
+    const hiddenPairs = [...document.querySelectorAll('input[type=hidden][required]')].flatMap((h) => {
+      const g = h.previousElementSibling;
+      return g && g.querySelectorAll('button').length >= 2 ? [g] : [];
+    });
+    const groups = [...document.querySelectorAll('[aria-required=true]:not(input, textarea, select)'), ...hiddenPairs];
+    for (const g of groups) {
+      if (!inScope(g) || all.some((e) => g.contains(e)) || !visible(g)) continue;
+      const by = (g.getAttribute('aria-labelledby') ?? '').split(/\s+/).map((id) => document.getElementById(id)).map((n) => (n ? joined(n) : '')).join(' ');
+      const forLabel = g.id ? document.querySelector(`label[for="${CSS.escape(g.id)}"]`) : null;
+      const label = (norm(by) || norm(g.getAttribute('aria-label')) || (forLabel ? joined(forLabel) : '') || before(g.parentElement, g) || 'a required control').slice(0, 300);
+      if (!unread.includes(label)) unread.push(label);
+    }
+  }
 
   const inputs = [...document.querySelectorAll('input')];
   const wall: PageRead['wall'] = inputs.some(
@@ -586,6 +617,7 @@ function scan(
     stepOf: step ? { n: Number(step[1]), m: Number(step[2]) } : null,
     text: body.slice(0, 4000),
     embedded,
+    unread,
     nextId,
   };
 }

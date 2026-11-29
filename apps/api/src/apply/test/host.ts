@@ -32,7 +32,7 @@ export function fakeHost(o: { stop?: ApplyStop; reviewAt?: ApplyReviewAt; firstF
   const st = {
     ingested: true,
     closed: null as ApplyReason | null,
-    submitted: null as { jpeg: Buffer; confirmation: string } | null,
+    submitted: null as { jpeg: Buffer | null; confirmation: string } | null,
     /** The latest state. */
     get state(): (typeof states)[number] | undefined {
       return states[states.length - 1];
@@ -65,7 +65,7 @@ export function fakeHost(o: { stop?: ApplyStop; reviewAt?: ApplyReviewAt; firstF
       commitSubmitting: (): void => void calls.push('commitSubmitting'),
       step: (s: Omit<RunStep, 'at'>): void => void steps.push(s),
       record: (p: Partial<RunJson>): void => void records.push(p),
-      submitted: (jpeg: Buffer, confirmation: string): void => {
+      submitted: (jpeg: Buffer | null, confirmation: string): void => {
         calls.push('submitted');
         st.submitted = { jpeg, confirmation };
       },

@@ -16,11 +16,11 @@ const run = (o: Partial<ApplyRunDetail> = {}): ApplyRunDetail => ({
   filled: true, line: '', startedAt: AT, endedAt: null, jobBack: false, control: 'agent', steps: [], questions: [], review: null, closeAt: null,
   keepOpenMin: 10, record: null, host: 'job-boards.greenhouse.io', stepOf: { n: 2, m: 3 }, page: 2, ...o,
 });
-const q = (o: Partial<Question> = {}): Question => ({ fieldId: 'f1', label: 'What are your salary expectations for this role?', kind: 'text', options: [], required: true, reason: 'salary', context: 'The post lists $170K - $230K.', draft: null, secret: false, placeholder: null, ...o });
+const q = (o: Partial<Question> = {}): Question => ({ fieldId: 'f1', label: 'What are your salary expectations for this role?', kind: 'text', options: [], required: true, reason: 'salary', context: 'The post lists $170K - $230K.', draft: null, secret: false, rememberable: true, placeholder: null, ...o });
 const essay = q({ fieldId: 'f2', label: 'Why do you want to work here?', kind: 'essay', reason: 'essay', context: null, draft: 'I have spent four years…' });
 const field = (label: string, value: string, source: SentField['source'], page = 3): SentField => ({ page, label, value, source });
 const review = (o: Partial<ReviewInfo> = {}): ReviewInfo => ({
-  page: 3, final: true, reason: 'answered', answered: 2, guessed: 1, sentBefore: [],
+  page: 3, final: true, reason: 'answered', unread: [], answered: 2, guessed: 1, sentBefore: [],
   fields: [field('Email', 'a@b.test', 'profile'), field('Salary', '$195,000 base', 'asked'), field('Why us', 'Because', 'essay'), field('How did you hear', 'Company website', 'guess'), field('SSN', '(hidden)', 'profile')],
   ...o,
 });
@@ -214,6 +214,12 @@ describe('PanelCards: your turn', () => {
 
 describe('PanelCards: review', () => {
   const at = (o: Partial<ReviewInfo> = {}) => run({ state: 'review', turn: null, review: review(o) });
+
+  it('an unread required control: the reason and the note naming it (A12)', () => {
+    mount(<PanelCards run={at({ reason: 'unread', unread: ['Authorized to work?'] })} {...cbs()} />);
+    expect(screen.getByText("It stopped because part of this page couldn't be read.", { exact: false })).toBeTruthy();
+    expect(screen.getByText("Part of this page wasn't read: Authorized to work?. Check it before sending.")).toBeTruthy();
+  });
 
   it('final: Check this page before it goes to <company>, the marked count, Submit application; Submit sends it', async () => {
     const hits = serve();

@@ -138,7 +138,7 @@ function ReviewCard({ r, review, onSettings }: { r: ApplyRunDetail; review: Revi
   const co = r.company ?? '';
   const busy = approve.isPending || ctl.isPending || act.isPending;
   const button = review.final ? c.submit : c.send;
-  const reason = { always: c.reasons.always, skipped: c.reasons.skipped, answered: c.reasons.answered(review.answered, review.guessed), first: c.reasons.first(co, r.host ?? '') }[review.reason];
+  const reason = { always: c.reasons.always, skipped: c.reasons.skipped, answered: c.reasons.answered(review.answered, review.guessed), first: c.reasons.first(co, r.host ?? ''), unread: c.reasons.unread }[review.reason];
   const pages = [...new Set(review.sentBefore.map((f) => f.page))];
   return (
     <>
@@ -147,6 +147,7 @@ function ReviewCard({ r, review, onSettings }: { r: ApplyRunDetail; review: Revi
         <div>
           <b>{c.bold(review.answered + review.guessed, button)}</b>
           <Note>{reason && `${reason} `}{c.tail(co)} <Button variant="link" className={LINK} onClick={onSettings}>{c.link}</Button></Note>
+          {review.unread.length > 0 && <Note>{c.unread(review.unread)}</Note>}
         </div>
         <Row>
           <Button disabled={busy} onClick={() => once('send', () => approve.mutateAsync())}>{button}</Button>

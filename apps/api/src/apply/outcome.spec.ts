@@ -20,6 +20,7 @@ const read = (o: Partial<PageRead> = {}): PageRead => ({
   stepOf: null,
   text: '',
   embedded: false,
+  unread: [],
   ...o,
 });
 const pass = (o: Partial<Pass> = {}): Pass => ({

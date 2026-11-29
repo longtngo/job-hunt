@@ -383,7 +383,7 @@ describe('ApplyPanel', () => {
   });
 
   it('floating: company, pill and the need line; Answer and Back to panel go to the side, ✕ closes', async () => {
-    serve(() => detail({ state: 'waiting', questions: [{ fieldId: 'f1', label: 'What are your salary expectations?', kind: 'text', options: [], required: true, reason: 'salary', context: null, draft: null, secret: false, placeholder: null }] }));
+    serve(() => detail({ state: 'waiting', questions: [{ fieldId: 'f1', label: 'What are your salary expectations?', kind: 'text', options: [], required: true, reason: 'salary', context: null, draft: null, secret: false, rememberable: true, placeholder: null }] }));
     const p = props('floating');
     renderWithClient(<ApplyPanel {...p} />);
     const f = await screen.findByRole('dialog', { name: 'Apply for me, floating' });

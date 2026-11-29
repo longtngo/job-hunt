@@ -33,7 +33,7 @@ import { clearUnsent } from './cleanup';
 import { control, field, type Field, isSecret, type PageRead, readPage } from './extract';
 import type { Gate } from './gate';
 import { awaitOutcome, confirmationOf, decideHandBack } from './outcome';
-import { applyAi, type FillPlan, mapPromptInput, resolveRules, type ResolveCtx } from './resolve';
+import { applyAi, type FillPlan, isResume, mapPromptInput, resolveRules, type ResolveCtx } from './resolve';
 
 export interface RunHost {
   job(): { company: string; title: string; url: string; description: string; ingested: boolean }; // re-read from the DB on every call (I18)
@@ -44,7 +44,7 @@ export interface RunHost {
   commitSubmitting(): void; // synchronous, committed write of 'submitting' (I16)
   step(s: Omit<RunStep, 'at'>): void;
   record(patch: Partial<RunJson>): void;
-  submitted(screenshotJpeg: Buffer, confirmation: string): void;
+  submitted(screenshotJpeg: Buffer | null, confirmation: string): void; // null: no screenshot (a page too busy to take one)
   closed(reason: ApplyReason): void;
   changed(): void; // bump for pollers (frames, cards)
 }
@@ -64,6 +64,10 @@ const TIMING: Timing = { settleMs: 2000, pollMs: 15_000, actionMs: 1000, quietSe
 const SETTLE_CAP_MS = 15_000;
 /** A page read that has not answered by now is a failed read (a busy page); Stop ends it sooner. */
 const READ_MS = 10_000;
+/** A screenshot that has not come by now is none (a busy page). */
+const SHOT_MS = 10_000;
+/** The page as a jpeg, or null when it does not come within `ms`. */
+export const shoot = (page: Page, ms = SHOT_MS): Promise<Buffer | null> => page.screenshot({ type: 'jpeg', timeout: ms }).catch(() => null);
 /** Playwright's own default, made explicit; Stop aborts it sooner. */
 const GOTO_MS = 30_000;
 /** Apply clicks per run: an Apply that only reloads its own post must not loop (each click loads a new document). */
@@ -101,9 +105,11 @@ const movesOn = (names: string[]): boolean => names.length > 0 && names.every(no
  * application to an employer stop under `unsure` and `never`; under `unsure`, a value the user answered or typed, or
  * the agent guessed (MARKED), stops too. Under `end` (any other scope is `page`), a release whose control is notFinal
  * (every name of it) goes without review and carries the first such reason; any other is reviewed for its own reason, else the carried one.
- * The first application to an employer is reviewed on every page under any scope.
+ * The first application to an employer is reviewed on every page under any scope. A page with a required control the
+ * agent could not read (`unread`) is reviewed whatever the policy and scope.
  */
-export function needsReview(p: { stop: ApplyStop; reviewAt: ApplyReviewAt; forward: string[]; carried: ReviewInfo['reason'] | null; sources: FieldSource[]; skipped: boolean; firstForEmployer: boolean }): { review: ReviewInfo['reason'] | null; carried: ReviewInfo['reason'] | null } {
+export function needsReview(p: { stop: ApplyStop; reviewAt: ApplyReviewAt; forward: string[]; carried: ReviewInfo['reason'] | null; sources: FieldSource[]; skipped: boolean; firstForEmployer: boolean; unread: string[] }): { review: ReviewInfo['reason'] | null; carried: ReviewInfo['reason'] | null } {
+  if (p.unread.length) return { review: p.stop !== 'unsure' && p.stop !== 'never' ? 'always' : 'unread', carried: null };
   const own = ((): ReviewInfo['reason'] | null => {
     if (p.stop !== 'unsure' && p.stop !== 'never') return 'always';
     if (p.skipped) return 'skipped';
@@ -157,8 +163,6 @@ export class ApplyRunner {
   /** `end` scope: the first reason a released page would have stopped for, until the page that looks final. */
   // ponytail: one reason carried (the first), as ReviewInfo names one. Upgrade path: a list, if the card names each page's.
   private carried: ReviewInfo['reason'] | null = null;
-  /** Field ids (this run's stamps) that look secret: an answer to one is never remembered. */
-  private readonly secretIds = new Set<string>();
   private notReady: Record<string, number> = {};
   /** Releases per (URL path, form labels) since the last user control. */
   releases: Record<string, number> = {};
@@ -240,7 +244,7 @@ export class ApplyRunner {
     else if (a.value === undefined) throw new BadRequestException('value: Write an answer or skip the question.');
     else {
       this.answers[q.fieldId] = { value: a.value, source: q.kind !== 'essay' ? 'asked' : a.value === q.draft ? 'essay' : 'essay-edited' };
-      if (a.remember && !this.secretIds.has(q.fieldId)) remember(q.label, a.value, q.kind === 'essay'); // a secret is never saved
+      if (a.remember && q.rememberable) remember(q.label, a.value, q.kind === 'essay'); // a secret or voluntary answer is never saved
     }
     this.questions = this.questions.filter((x) => x !== q);
     this.o.host.changed();
@@ -350,7 +354,7 @@ export class ApplyRunner {
           this.pageFields = [];
           this.recordSent();
           host.step({ kind: 'ok', text: 'Submitted', sub: confirmationOf(read) || undefined });
-          host.submitted(await page.screenshot({ type: 'jpeg' }), confirmationOf(read));
+          host.submitted(await shoot(page), confirmationOf(read));
           this.state = 'submitted';
           return;
         }
@@ -511,6 +515,12 @@ export class ApplyRunner {
         return this.set('stopped', { reason: 'no-apply' });
       }
 
+      // A required file the agent has no way to attach (not the resume, or no resume on file) is the user's.
+      const file = r.fields.find((f) => f.kind === 'file' && f.required && !f.userValue && !(host.profile().resumePath && isResume(f)));
+      if (file) {
+        host.step({ kind: 'you', text: `The form needs a file the agent can't attach: ${file.label}` });
+        return this.set('waiting', { turn: 'file' });
+      }
       const plans = await this.resolve(r.fields);
       if (!plans) return; // aborted while asking
       // I14: the AI call and a question wait take time; what the user typed meanwhile is theirs, kept and never filled.
@@ -553,6 +563,7 @@ export class ApplyRunner {
         sources: fields.map((f) => f.source),
         skipped: fresh.fields.some((f) => 'skip' in (this.answers[f.id] ?? {})),
         firstForEmployer: host.firstForEmployer(new URL(after.url).host),
+        unread: after.unread,
       });
       if (reason) {
         // Names that disagree: the one that reads final is what the user is shown.
@@ -561,6 +572,7 @@ export class ApplyRunner {
           page: this.pageNo,
           final: looksFinal(shown),
           reason,
+          unread: after.unread,
           answered: fields.filter((f) => MARKED[f.source] === 'you answered').length,
           guessed: fields.filter((f) => MARKED[f.source] === 'check').length,
           fields,
@@ -588,21 +600,12 @@ export class ApplyRunner {
 
   /** readPage on the run page; a read that throws mid-navigation is tried again once after a settle. */
   private async read(): Promise<PageRead> {
-    const once = (formKnown = this.reachedByRelease) => {
-      const known = () => ({ formKnown, written: this.written, nextId: this.nextId });
-      // A busy page does not answer: the read is a failed one after READ_MS, and Stop ends the wait at once.
-      const bounded = async () => {
-        const p = readPage(this.page as Page, known());
-        p.catch(() => undefined);
-        if (!(await this.abortable(within(p, READ_MS)))) throw new Error('The page did not answer');
-        return p;
-      };
-      return bounded().catch(async () => {
+    const once = (formKnown = this.reachedByRelease) =>
+      this.bounded(formKnown).catch(async () => {
         this.ac.signal.throwIfAborted();
         await this.settle();
-        return bounded();
+        return this.bounded(formKnown);
       });
-    };
     let r = await once();
     this.nextId = r.nextId;
     // The same document the form was identified on stays the form (design §4 step 2), whatever a cold read says now.
@@ -613,6 +616,14 @@ export class ApplyRunner {
     if (r.formSeen) this.formDoc = r.doc;
     this.latest = r;
     return r;
+  }
+
+  /** One readPage on the run page: a busy page does not answer, so the read fails after READ_MS, and Stop ends the wait at once. */
+  private async bounded(formKnown: boolean): Promise<Awaited<ReturnType<typeof readPage>>> {
+    const p = readPage(this.page as Page, { formKnown, written: this.written, nextId: this.nextId });
+    p.catch(() => undefined);
+    if (!(await this.abortable(within(p, READ_MS)))) throw new Error('The page did not answer');
+    return p;
   }
 
   /** Load, then until settleMs pass with no main-frame navigation, all within SETTLE_CAP_MS; Stop ends it. */
@@ -653,7 +664,8 @@ export class ApplyRunner {
       const deadline = this.now() + APPLY_WAIT_MS;
       while (this.now() < deadline) {
         if (this.page !== page || page.url() !== r.url) return true;
-        const n = await readPage(page, { formKnown: false, written: this.written, nextId: this.nextId }).catch(() => null);
+        const n = await this.bounded(false).catch(() => null);
+        this.ac.signal.throwIfAborted();
         if (n) this.nextId = n.nextId;
         if (n && (n.doc !== r.doc || n.formSeen)) return true;
         await sleep(250, undefined, { signal: this.ac.signal });
@@ -672,7 +684,6 @@ export class ApplyRunner {
     const { host } = this.o;
     const prof = host.profile();
     const ctx = (): ResolveCtx => ({ details: prof.details, resumePath: prof.resumePath, saved: host.saved(), answers: this.answers });
-    for (const f of fields) if (isSecret(f)) this.secretIds.add(f.id);
     const { plans, leftover } = resolveRules(fields, ctx());
     const unmapped = leftover.filter((f) => !this.aiPlans[f.id]);
     if (unmapped.length) for (const p of applyAi(unmapped, await this.map(unmapped, ctx()))) this.aiPlans[p.fieldId] = p;
@@ -870,7 +881,7 @@ export class ApplyRunner {
     switch (out.kind) {
       case 'submitted':
         host.step({ kind: 'ok', text: 'Submitted', sub: out.confirmation || undefined });
-        host.submitted(await page.screenshot({ type: 'jpeg' }), out.confirmation);
+        host.submitted(await shoot(page), out.confirmation);
         this.state = 'submitted';
         return 'end';
       case 'review-step':

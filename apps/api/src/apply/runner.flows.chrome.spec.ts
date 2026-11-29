@@ -240,7 +240,7 @@ const FINAL = ['Submit application', 'Send', 'Apply', 'Finish', 'Complete', 'Sub
   'Continue and send', 'Next: apply', 'Proceed to finish', 'Continue to complete', 'Continue to review', 'Next, done'];
 
 describe('needsReview and looksFinal', () => {
-  const p = { stop: 'never' as ApplyStop, reviewAt: 'page' as const, forward: ['Submit application'], carried: null, sources: [] as never[], skipped: false, firstForEmployer: false };
+  const p = { stop: 'never' as ApplyStop, reviewAt: 'page' as const, forward: ['Submit application'], carried: null, sources: [] as never[], skipped: false, firstForEmployer: false, unread: [] as string[] };
   /** The page scope's reason (what `end` carries on a page that does not look final). */
   const r = (x: Partial<Omit<Parameters<typeof needsReview>[0], 'forward'>> & { forward?: string }) => needsReview({ ...p, ...x, forward: [x.forward ?? 'Submit application'] }).review;
   it('page scope: each policy and reason, whatever the control says; nothing carried', () => {
@@ -270,6 +270,12 @@ describe('needsReview and looksFinal', () => {
       expect(needsReview({ ...e, forward: [forward], stop: 'unsure', sources: ['profile'] })).toEqual({ review: null, carried: null });
       expect(needsReview({ ...e, forward: [forward], stop: 'never', sources: ['guess'] })).toEqual({ review: null, carried: null });
       expect(needsReview({ ...e, forward: [forward], stop: 'never', skipped: true })).toEqual({ review: null, carried: 'skipped' });
+      // sanitize 2 A12: a control the agent could not read is reviewed under every policy and scope, and carries nothing
+      const unread = ['Authorized?'];
+      expect(needsReview({ ...e, forward: [forward], stop: 'never', unread })).toEqual({ review: 'unread', carried: null });
+      expect(needsReview({ ...e, forward: [forward], stop: 'unsure', carried: 'answered', unread })).toEqual({ review: 'unread', carried: null });
+      expect(needsReview({ ...e, forward: [forward], stop: 'always', unread })).toEqual({ review: 'always', carried: null });
+      expect(needsReview({ ...p, forward: [forward], stop: 'never', unread })).toEqual({ review: 'unread', carried: null });
       expect(needsReview({ ...e, forward: [forward], stop: 'never', firstForEmployer: true })).toEqual({ review: 'first', carried: null }); // S4: the first application to an employer is reviewed on every page
       expect(needsReview({ ...e, forward: [forward], stop: 'unsure', carried: 'first', sources: ['guess'] })).toEqual({ review: null, carried: 'first' }); // the first carried stays
     }
