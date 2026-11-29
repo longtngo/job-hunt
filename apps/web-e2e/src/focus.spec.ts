@@ -127,6 +127,9 @@ test.describe('focus returns', () => {
     await page.getByRole('tab', { name: 'Board' }).click();
     await page.getByRole('region', { name: 'Applied' }).getByRole('article').focus();
     await page.keyboard.press('Space');
+    // dnd-kit's keyboard sensor adds its keydown listener in a setTimeout(0) after the drag starts; presses sent before it runs are
+    // dropped, so wait for one zero-delay timer, which runs after the sensor's.
+    await page.evaluate(() => new Promise((r) => setTimeout(r, 0)));
     const order = ['Applied', 'Screening', 'Interviewing', 'Offered', 'Negotiation', 'Done'];
     const target = () => page.evaluate(() => document.querySelector('section.outline-dashed')?.getAttribute('aria-label'));
     const seen: string[] = [];
