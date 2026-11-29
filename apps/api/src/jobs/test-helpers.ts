@@ -65,14 +65,14 @@ export const scoreOut = (score: number, breakdown?: Record<string, number>) => (
 
 export function seedRun(
   f: Fixture,
-  v: { jobId: number; kind: RunKind; state: string; output?: unknown; errorKind?: string; error?: string; profileVersion?: number; startedAt?: number; finishedAt?: number; intent?: 'refresh' },
+  v: { jobId: number; kind: RunKind; state: string; output?: unknown; errorKind?: string; error?: string; profileVersion?: number; startedAt?: number; finishedAt?: number; intent?: 'refresh'; outputRaw?: string },
 ) {
   // A done row started and finished (at the fixture clock unless given): the company record is ordered and dated by these.
   const at = (t: number | undefined) => (t === undefined ? (v.state === 'done' ? new Date(f.clock.t) : null) : new Date(t));
   f.handle.db
     .insert(runs)
     .values({
-      jobId: v.jobId, kind: v.kind, state: v.state, outputJson: v.output === undefined ? null : JSON.stringify(v.output),
+      jobId: v.jobId, kind: v.kind, state: v.state, outputJson: v.outputRaw ?? (v.output === undefined ? null : JSON.stringify(v.output)),
       errorKind: v.errorKind ?? null, error: v.error ?? null, profileVersion: v.profileVersion ?? null, createdAt: new Date(f.clock.t),
       startedAt: at(v.startedAt), finishedAt: at(v.finishedAt), intent: v.intent ?? null,
     })

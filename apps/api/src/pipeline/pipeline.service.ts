@@ -7,7 +7,7 @@ import { DB } from '../db/tokens';
 import type { Enqueuer } from '../jobs/enqueuer';
 import { PREREQ } from './prereq';
 import { dismissedOf, newestDone, onBoard, refreshCovered, roleCompanyKey, researchSinceRead, researchSkip, sameRoleJobs, type RunRow } from '../jobs/jobs.service';
-import { out } from '../learning/state';
+import { readOutput } from '../learning/state';
 import type { LinkedinLane } from '../reader/linkedin-lane';
 import { ReaderError } from '../reader/page-reader';
 import { AiTimeout } from '../ai/tasks';
@@ -334,7 +334,7 @@ export class PipelineService implements Enqueuer {
       if (run.kind === 'research' && (res.output as ResearchOutput | null)?.client) {
         // An aggregator post's client may be known only now: the same check, keyed with this research. A flag already set stays.
         const rs = this.jobRuns(run.jobId);
-        const post = out<ParseOutput>(newestDone(rs, 'read'));
+        const post = readOutput(newestDone(rs, 'read'));
         const original = post ? this.sameRole(run.jobId, post, rs) : undefined;
         if (original !== undefined) {
           const { changes } = tx.update(jobs).set({ duplicateOf: original }).where(and(eq(jobs.id, run.jobId), isNull(jobs.duplicateOf))).run();

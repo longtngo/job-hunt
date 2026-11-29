@@ -1,4 +1,5 @@
-import { BREAKDOWN_KEYS, LEARN_MIN, LearnedOutput, lessonStats, nets, pairs, round1, scoreBefore, type Bias, type RatingRow, type ScoreOutput } from '@jh/shared';
+import { Logger } from '@nestjs/common';
+import { BREAKDOWN_KEYS, LEARN_MIN, LearnedOutput, lessonStats, nets, pairs, ParseOutput, round1, scoreBefore, ScoreOutput as ScoreSchema, ScreenOutput as ScreenSchema, type Bias, type RatingRow, type ResearchOutput, type ScoreOutput, type ScreenOutput } from '@jh/shared';
 import { asc, desc, eq, inArray } from 'drizzle-orm';
 import type { DbHandle } from '../db/db';
 import { jobs, learnedPrefs, learnRuns, profile, ratingEvents, runs } from '../db/schema';
@@ -7,14 +8,102 @@ type LearnedPrefRow = typeof learnedPrefs.$inferSelect;
 export type LearnRunRow = typeof learnRuns.$inferSelect;
 const CHUNK = 5000; // SQLite's bound-parameter limit
 
-/** A run's stored output; null when it has none or it is not JSON (a malformed row never breaks a reader). Here, not in jobs.service,
- * so the learning state jobs.service reads imports nothing back from it. */
+const log = new Logger('stored-output');
+const warned = new Set<string>();
+/** One warning per distinct malformed output, not one per read: a list reads every row each time. Bounded at 500 keys. */
+const warnOnce = (raw: string, what: string) => {
+  const key = `${raw.length}:${raw.slice(0, 120)}`; // not the whole text: a few huge rows must not sit in memory
+  if (warned.has(key)) return;
+  if (warned.size >= 500) warned.clear(); // bounded; a repeat after a clear logs again, which is better than going silent
+  warned.add(key);
+  log.warn({ event: 'malformed-output', what, sample: raw.slice(0, 80) });
+};
+
+/** A run's stored output: an object, else null (none, not JSON, or JSON that is not an object: a number, string, array or boolean). A
+ * malformed row never breaks a reader; it is logged once. Here, not in jobs.service, so the learning state jobs.service reads imports nothing
+ * back from it. */
 export const out = <T>(r?: Pick<typeof runs.$inferSelect, 'outputJson'> | null): T | null => {
+  const raw = r?.outputJson;
+  if (!raw) return null;
   try {
-    return r?.outputJson ? (JSON.parse(r.outputJson) as T) : null;
+    const v: unknown = JSON.parse(raw);
+    if (v === null) return null;
+    if (typeof v === 'object' && !Array.isArray(v)) return v as T;
+    warnOnce(raw, 'not an object');
   } catch {
-    return null;
+    warnOnce(raw, 'not JSON');
   }
+  return null;
+};
+
+/** `o` with every field of `shape` that is present but of the wrong type neutralised: null, [] or '' when the field takes it, else removed.
+ * With `fill`, an absent field is neutralised too. Returns the same object when nothing was wrong. */
+function repair(shape: Record<string, { safeParse: (v: unknown) => { success: boolean } }>, o: Record<string, unknown>, fill: boolean): { value: Record<string, unknown>; fixed: string[] } {
+  const value = { ...o };
+  const fixed: string[] = [];
+  for (const [k, field] of Object.entries(shape)) {
+    if (field.safeParse(o[k]).success || (o[k] === undefined && !fill)) continue;
+    fixed.push(k);
+    const neutral = field.safeParse(undefined).success ? undefined : [null, [], ''].find((n) => field.safeParse(n).success);
+    if (neutral === undefined) delete value[k];
+    else value[k] = neutral;
+  }
+  return { value: fixed.length ? value : o, fixed };
+}
+
+/** A read run's stored output: `out`, with each field of the wrong type neutralised (a non-string salary reads as null). A field that is
+ * absent stays absent. */
+export const readOutput = (r?: Pick<typeof runs.$inferSelect, 'outputJson'> | null): ParseOutput | null => {
+  const o = out<Record<string, unknown>>(r);
+  if (!o) return null;
+  const { value, fixed } = repair(ParseOutput.shape, o, false);
+  if (fixed.length) warnOnce(r?.outputJson ?? '', `read output fields ${fixed.join(', ')}`);
+  return value as ParseOutput;
+};
+
+/** A research run's stored output: `out`, each field of the wrong type neutralised. A client that is not a named employer reads as no client
+ * (null: not enough info); facts that are not facts are dropped. */
+export const researchOutput = (r?: Pick<typeof runs.$inferSelect, 'outputJson'> | null): ResearchOutput | null => {
+  const o = out<Record<string, unknown>>(r);
+  if (!o) return null;
+  const value = { ...o };
+  const fixed: string[] = [];
+  // Lenient on purpose: a stored client or fact missing an optional field is old data, not damage. Only what a reader would throw on goes.
+  const isObj = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
+  if (value.client !== undefined && value.client !== null && !(isObj(value.client) && typeof value.client.name === 'string')) {
+    value.client = null;
+    fixed.push('client');
+  }
+  if (value.facts !== undefined && (!Array.isArray(value.facts) || !value.facts.every(isObj))) {
+    if (Array.isArray(value.facts)) value.facts = value.facts.filter(isObj);
+    else delete value.facts;
+    fixed.push('facts');
+  }
+  for (const k of ['companyKey', 'why'] as const) if (value[k] !== undefined && typeof value[k] !== 'string') {
+      delete value[k];
+      fixed.push(k);
+    }
+  if (fixed.length) warnOnce(r?.outputJson ?? '', `research output fields ${fixed.join(', ')}`);
+  return value as ResearchOutput;
+};
+
+/** A screen run's stored output: `out`, or null unless it has a boolean verdict. */
+export const screenOutput = (r?: Pick<typeof runs.$inferSelect, 'outputJson'> | null): ScreenOutput | null => {
+  const o = out<Record<string, unknown>>(r);
+  if (!o) return null;
+  const { value, fixed } = repair(ScreenSchema.shape, o, true);
+  if (fixed.length) warnOnce(r?.outputJson ?? '', `screen output fields ${fixed.join(', ')}`);
+  return typeof value.obviousMisfit === 'boolean' ? (value as ScreenOutput) : null;
+};
+
+/** A score run's stored output: `out`, fields of the wrong type neutralised and absent ones filled; null when it has no numeric score (such a
+ * run is no score). */
+export const scoreOutput = (r?: Pick<typeof runs.$inferSelect, 'outputJson'> | null): ScoreOutput | null => {
+  const o = out<Record<string, unknown>>(r);
+  if (!o) return null;
+  const { value, fixed } = repair(ScoreSchema.shape, o, true);
+  if (fixed.length) warnOnce(r?.outputJson ?? '', `score output fields ${fixed.join(', ')}`);
+  return typeof value.score === 'number' && Number.isFinite(value.score) ? (value as ScoreOutput) : null;
 };
 
 /** Rating events as the learning rules read them, in id order; one job's when `jobId` is given. */
@@ -82,7 +171,7 @@ export function gapCells(handle: DbHandle, rows: RatingRow[]) {
   const outputs = new Map<number, ScoreOutput | null>();
   const ids = [...new Set(ps.flatMap((p) => (p.scoreRunId === null ? [] : [p.scoreRunId])))];
   for (let i = 0; i < ids.length; i += CHUNK) {
-    for (const r of handle.db.select({ id: runs.id, outputJson: runs.outputJson }).from(runs).where(inArray(runs.id, ids.slice(i, i + CHUNK))).all()) outputs.set(r.id, out<ScoreOutput>(r));
+    for (const r of handle.db.select({ id: runs.id, outputJson: runs.outputJson }).from(runs).where(inArray(runs.id, ids.slice(i, i + CHUNK))).all()) outputs.set(r.id, scoreOutput(r));
   }
   const scoreOf = (id: number | null) => (id === null ? null : (outputs.get(id) ?? null));
   const netsOf = (o: ScoreOutput | null) => {
@@ -130,7 +219,7 @@ export function storedPairs(handle: DbHandle, rows: RatingRow[]) {
   const learnedRun = new Map<number, number | null>();
   for (let i = 0; i < ids.length; i += CHUNK) {
     const got = handle.db.select({ id: runs.id, outputJson: runs.outputJson }).from(runs).where(inArray(runs.id, ids.slice(i, i + CHUNK))).all();
-    for (const r of got) learnedRun.set(r.id, learnedOf(out<ScoreOutput>(r))?.runId ?? null);
+    for (const r of got) learnedRun.set(r.id, learnedOf(scoreOutput(r))?.runId ?? null);
   }
   // One pass in id order: the first done run that sent each job. A run up to `runId` sent it exactly when that first one is <= runId.
   const firstSent = new Map<number, number>();

@@ -14,7 +14,7 @@ import { DB } from '../db/tokens';
 import { cardCompany, CLOCK, JobsService } from '../jobs/jobs.service';
 import { AI_MODELS } from '../pipeline/pipeline.module';
 import { PipelineService } from '../pipeline/pipeline.service';
-import { activePrefs, gapCells, learnedOf, newestDoneRun, newestRun, out, overallCounts, ratingRows, storedPairs, useLearned, type LearnRunRow } from './state';
+import { activePrefs, gapCells, learnedOf, newestDoneRun, newestRun, overallCounts, readOutput, ratingRows, storedPairs, useLearned, type LearnRunRow } from './state';
 
 /** Per sent job: the user's rating minus the pre-adjustment AI value, per key, and whether its overall may count (I16). */
 /** `sent`: the lesson went to the model (only those can be cited); every rated job is here, for what the lessons show as a whole. */
@@ -235,7 +235,7 @@ export class LearningService implements OnModuleInit {
       // ponytail: the adjustments shown are those of the newest paired row's score run; cells set against older runs may differ.
       const newestPair = own.reduce<(typeof own)[number] | undefined>((a, p) => (!a || p.rowId > a.rowId ? p : a), undefined);
       const shown = netsOf(scoreOf(newestPair?.scoreRunId ?? null));
-      const parse = out<ParseOutput>(this.db.select().from(runs).where(and(eq(runs.jobId, l.jobId), eq(runs.kind, 'read'), eq(runs.state, 'done'))).orderBy(desc(runs.id)).get());
+      const parse = readOutput(this.db.select().from(runs).where(and(eq(runs.jobId, l.jobId), eq(runs.kind, 'read'), eq(runs.state, 'done'))).orderBy(desc(runs.id)).get());
       return {
         job: l.jobId,
         title: parse?.positionTitle ?? '',

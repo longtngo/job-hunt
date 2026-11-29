@@ -1,5 +1,5 @@
 import { Logger } from '@nestjs/common';
-import { existsSync, readFileSync, readlinkSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, readlinkSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -244,6 +244,23 @@ function running(pid: number): boolean {
   }
 }
 
+/** Whether any process of group `pgid` still runs (not gone, not a zombie): a SIGKILLed helper stays here until it is scheduled to exit. */
+function groupRunning(pgid: number): boolean {
+  try {
+    return readdirSync('/proc').some((d) => {
+      if (!/^\d+$/.test(d)) return false;
+      try {
+        const f = readFileSync(`/proc/${d}/stat`, 'utf8').split(') ')[1].split(' ');
+        return f[0] !== 'Z' && Number(f[2]) === pgid;
+      } catch {
+        return false; // exited between the listing and the read
+      }
+    });
+  } catch {
+    return false;
+  }
+}
+
 /** The li_at check on one context, bounded at 5 s ('timed-out'); rejects if the read fails or `signal` aborts. */
 function sessionOf(c: BrowserContext, signal?: AbortSignal): Promise<boolean | 'timed-out'> {
   signal?.throwIfAborted();
@@ -475,7 +492,7 @@ export class LinkedinBrowser {
    * Closes the context if it was ever launched. A launch still in flight is waited for first (it is bounded at 60 s), so
    * a wipe never deletes the profile under a Chrome that is still starting. A Chrome that does not close within 10 s
    * (frozen) is killed with its whole process group (its helpers would otherwise recreate the profile after a wipe), but
-   * only when the profile's lock still names the browser that launch started; then waits (up to 1 s) for it to be gone.
+   * only when the profile's lock still names the browser that launch started; then waits (up to 1 s) for it, and for its helpers, to be gone.
    */
   close(): Promise<void> {
     const ctx = this.ctx.take();
@@ -492,13 +509,16 @@ export class LinkedinBrowser {
     const ours = pid !== undefined && pid === this.pids.get(c);
     this.log.warn({ event: 'chrome-close', outcome: 'timed-out', boundMs: CLOSE_BOUND_MS, killed: ours, ...(!ours && { why: pid === undefined ? 'no-verified-pid' : 'not-launched-here' }) });
     if (!ours) return;
+    // Playwright starts Chrome as a process group leader; anything else gets only its own pid killed.
+    const group = groupOf(pid) === pid;
     try {
-      // Playwright starts Chrome as a process group leader; anything else gets only its own pid killed.
-      process.kill(groupOf(pid) === pid ? -pid : pid, 'SIGKILL');
+      process.kill(group ? -pid : pid, 'SIGKILL');
     } catch {
       // Gone already.
     }
-    for (let t = 0; t < KILL_WAIT_MS && running(pid); t += 20) await delay(20);
+    // The leader can be gone while a helper has its SIGKILL pending but has not yet been scheduled to exit (seen under load):
+    // wait for the whole group, or a helper could still write into the profile a wipe is about to delete.
+    for (let t = 0; t < KILL_WAIT_MS && (group ? groupRunning(pid) : running(pid)); t += 20) await delay(20);
   }
 
   /** Closes the context and deletes <home>/chrome-profile (Log out, Remove). */

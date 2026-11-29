@@ -11,7 +11,7 @@ import { readFile } from 'node:fs/promises';
 import { extractText } from 'unpdf';
 import type { DbHandle } from '../db/db';
 import { jobs, learnedPrefs, profile, ratingEvents, rounds, runs, statusEvents } from '../db/schema';
-import { activePrefs, learnedOf, out, ratingRows, scoreInputsChanged, storedPairs, useLearned } from '../learning/state';
+import { activePrefs, learnedOf, out, researchOutput, ratingRows, readOutput, scoreOutput, screenOutput, scoreInputsChanged, storedPairs, useLearned } from '../learning/state';
 import { DB } from '../db/tokens';
 import { toRound } from '../rounds/to-round';
 import { profileIsEmpty } from '../profile/empty';
@@ -84,7 +84,7 @@ export const companyRecord = (handle: DbHandle, k: string): RunRow | undefined =
  * itself when its output is the old shape ({facts}). None when that output found no client, is null or is malformed. `rs`: the job's runs. */
 export const shownResearch = (handle: DbHandle, rs: RunRow[]): RunRow | undefined => {
   const r = newestDone(rs, 'research');
-  const o = out<ResearchOutput>(r);
+  const o = researchOutput(r);
   if (isOldResearch(o)) return r;
   return o?.client && o.companyKey ? companyRecord(handle, o.companyKey) : undefined;
 };
@@ -101,7 +101,7 @@ const runMessage = (r: RunRow): string => r.error?.split('\n')[0] || errorMessag
 export const refreshCovered = (rs: RunRow[]): boolean => {
   const last = newestRun(rs, 'research');
   if (last?.state !== 'failed' || last.intent !== 'refresh') return false;
-  const o = out<ResearchOutput>(sinceRead(rs, 'research'));
+  const o = researchOutput(sinceRead(rs, 'research'));
   return !!o?.client || isOldResearch(o);
 };
 /** JobSummary.via: the post's posters; a parse made before the chain has none, so the poster the newest client search since the read named
@@ -110,7 +110,7 @@ const viaOf = (parse: ParseOutput, rs: RunRow[]): string[] => {
   if (parse.postedBy) return parse.postedBy.map((p) => p.name);
   const read = newestDone(rs, 'read');
   const posters = rs.filter((r) => read && r.kind === 'research' && r.state === 'done' && r.id > read.id)
-    .map((r) => (out<ResearchOutput>(r)?.client as { poster?: unknown } | null | undefined)?.poster)
+    .map((r) => (researchOutput(r)?.client as { poster?: unknown } | null | undefined)?.poster)
     .filter((p): p is string => typeof p === 'string' && p.trim() !== '');
   return posters.length ? [posters.at(-1)!] : [];
 };
@@ -118,7 +118,7 @@ const viaOf = (parse: ParseOutput, rs: RunRow[]): string[] => {
  * found none; else the post's employer unless it is a placeholder or the poster (pickClient with nothing typed or kept); else the post's
  * company. Whatever its source, a company whose companyKey is a poster's is 'poster' ("Ladders Inc" posted by Ladders, found or typed). */
 const companyOf = (parse: ParseOutput, rs: RunRow[], typed: boolean): { name: string; source: NonNullable<JobSummary['companySource']> } => {
-  const o = out<ResearchOutput>(sinceRead(rs, 'research'));
+  const o = researchOutput(sinceRead(rs, 'research'));
   // a typed company the research cannot use (a placeholder) is still the name the user gave the job.
   if (o?.client === null && !typed) return { name: copy.clientNotNamed, source: 'notNamed' };
   const name = o?.client?.name ?? pickClient({ clientOverride: null }, parse, null)?.name;
@@ -132,13 +132,13 @@ const typedRead = (byHand: boolean, pipeline: RunRow[]): boolean => byHand && !!
 /** A job's card company from all its runs (oldest first), as view() names it; null with no read. */
 export const cardCompany = (rs: RunRow[], byHand: boolean): string | null => {
   const pipeline = rs.filter((r) => isPipelineKind(r.kind));
-  const parse = barePosters(out<ParseOutput>(newestDone(pipeline, 'read')));
+  const parse = barePosters(readOutput(newestDone(pipeline, 'read')));
   return parse && companyOf(parse, pipeline, typedRead(byHand, pipeline)).name;
 };
 /** Design §4: the company a role is keyed by, as a companyKey (so "Stripe, Inc." and "Stripe" are one, whichever source named them),
  * classified positively; null when the employer is unknown or its key is empty. `clientOverride`: the name the user typed on the job. */
 export const roleCompanyKey = (parse: ParseOutput, rs: RunRow[], clientOverride: string | null = null): string | null => {
-  const o = out<ResearchOutput>(sinceRead(rs, 'research'));
+  const o = researchOutput(sinceRead(rs, 'research'));
   if (o?.client === null) return null; // "Client not named": nothing keys, not even a direct post's own name
   const name = o?.client?.name ?? pickClient({ clientOverride }, parse, null)?.name ?? (parse.postedBy === undefined ? parse.companyName : null);
   const bare = name && bareName(name); // the tail is cut before the placeholder check: "Confidential (Fintech)" is a placeholder
@@ -148,7 +148,7 @@ export const roleCompanyKey = (parse: ParseOutput, rs: RunRow[], clientOverride:
 const barePosters = (p: ParseOutput | null): ParseOutput | null => p?.postedBy ? { ...p, postedBy: p.postedBy.map((x) => ({ ...x, name: bareName(x.name) })) } : p;
 /** The research step's label (design §2 UI) and phase: the employer pickClient settles on, else the poster the client search looks behind. */
 const researchLabel = (j: JobRow, parse: ParseOutput | null, rs: RunRow[]): { label: string; phase: 'finding' | 'researching' } => {
-  const c = parse && pickClient(j, parse, out<ResearchOutput>(sinceRead(rs, 'research')));
+  const c = parse && pickClient(j, parse, researchOutput(sinceRead(rs, 'research')));
   const poster = parse?.postedBy?.[0]?.name;
   if (!c && poster) return { label: copy.researching.finding(poster), phase: 'finding' };
   return { label: c ? copy.researching.client(c.name) : copy.researching.company, phase: 'researching' };
@@ -163,7 +163,7 @@ export const researchSinceRead = (rs: RunRow[]): boolean => {
 export const researchSkip = (rs: RunRow[]): { reason: string } | null => {
   const read = newestDone(rs, 'read');
   const screen = newestDone(rs, 'screen');
-  const verdict = out<ScreenOutput>(screen);
+  const verdict = screenOutput(screen);
   if (!read || !screen || screen.id < read.id || verdict?.obviousMisfit !== true || researchSinceRead(rs)) return null;
   return { reason: verdict.reason };
 };
@@ -176,7 +176,7 @@ export function sameRoleJobs(db: DbHandle['db'], title: string, key: string, run
   return [...newest.values()].filter(({ out: o, job }) => {
     if (skip(job)) return false;
     try {
-      const p = out<ParseOutput>({ outputJson: o }); // malformed: no key, no match
+      const p = out<ParseOutput>({ outputJson: o }); // malformed: no key, no match (a field of the wrong type throws below: logged, no match)
       if (!p || roleKey('x', p.positionTitle) !== roleKey('x', title)) return false; // title first: no runs loaded
       return roleKey(roleCompanyKey(p, runsOf(job.id), job.clientOverride), p.positionTitle) === key;
     } catch (e) {
@@ -200,7 +200,7 @@ const stoppedAt = (pipeline: RunRow[]): 'screen' | 'score' | null => {
 export const dismissedOf = (j: Pick<JobRow, 'notDuplicates' | 'notDuplicateOf'>): number[] =>
   [...(j.notDuplicates ?? []), ...(j.notDuplicateOf === null ? [] : [j.notDuplicateOf])];
 /** The score a job shows: its newest done score run with real output; an output-less (empty-profile) run never hides it. */
-const newestRealScore = (rs: RunRow[]): RunRow | undefined => rs.filter((r) => r.kind === 'score' && r.state === 'done' && out(r) !== null).at(-1);
+const newestRealScore = (rs: RunRow[]): RunRow | undefined => rs.filter((r) => r.kind === 'score' && r.state === 'done' && scoreOutput(r) !== null).at(-1);
 /** JobSummary.movedBack (R9): an Inbox job whose newest status event is a move back out of Done. Only a move back writes done -> ingested
  * (a user move to a system status is refused; I applied's Undo deletes its event, leaving the move back newest again). */
 const isMovedBack = (j: Pick<JobRow, 'status'>, newest: StatusEventRow | null): boolean =>
@@ -246,7 +246,7 @@ export class JobsService implements OnModuleInit {
   /** What a job's effective score is made from: its pipeline runs, the newest score run with real output, and the user's ratings. */
   private scoreState(jobId: number, pipeline = this.pipelineRuns(jobId), mine = this.ratings(jobId)) {
     const scoreRun = newestRealScore(pipeline);
-    const ai = out<ScoreOutput>(scoreRun);
+    const ai = scoreOutput(scoreRun);
     return { pipeline, scoreRun, ai, mine, eff: effectiveScore(ai, mine) };
   }
 
@@ -693,7 +693,7 @@ export class JobsService implements OnModuleInit {
    * web names it in a sentence from these), and its title; null while it has no readable read. */
   private jobRef(o: JobRow): JobRef | null {
     const rs = this.pipelineRuns(o.id);
-    const post = barePosters(out<ParseOutput>(newestDone(rs, 'read')));
+    const post = barePosters(readOutput(newestDone(rs, 'read')));
     if (!post) return null;
     const c = companyOf(post, rs, typedRead(o.byHand, rs));
     return { id: o.id, company: c.name, companySource: c.source, via: viaOf(post, rs), url: o.url, status: o.status as Status, archived: o.archivedAt !== null, title: post.positionTitle };
@@ -763,7 +763,7 @@ export class JobsService implements OnModuleInit {
       throw new BadRequestException(companyKey(client) ? "That is a placeholder, not a company name. Type the employer's name." : "Type the company's name.");
     }
     // The company the research done since the read already settled on: the name is kept and nothing runs (I16).
-    const settled = last?.state === 'done' ? out<ResearchOutput>(last)?.client : undefined;
+    const settled = last?.state === 'done' ? researchOutput(last)?.client : undefined;
     const same = client !== undefined && !!settled && companyKey(settled.name) === companyKey(client);
     this.db.transaction(() => {
       if (kind === 'read' && fromLink) this.db.update(jobs).set({ sourceText: null }).where(eq(jobs.id, jobId)).run();
@@ -847,7 +847,7 @@ export class JobsService implements OnModuleInit {
     if (!scoreRun || !score) return null;
     // A screen or research queued now ends in a score run, so the re-score is already coming (the card shows its step).
     const LIVE_FOR_LINE = ['screen', 'research', 'score'];
-    const prev = out<ScoreOutput>(newestRealScore(pipeline.filter((r) => r.id < scoreRun.id)));
+    const prev = scoreOutput(newestRealScore(pipeline.filter((r) => r.id < scoreRun.id)));
     const rows = once(() => ratingRows(this.handle));
     const deleted = once(() => new Set(this.db.select({ id: learnedPrefs.id }).from(learnedPrefs).where(eq(learnedPrefs.state, 'deleted')).all().map((p) => p.id)));
     const rated = once(() => lessonStats(rows()).rated.length);
@@ -881,10 +881,10 @@ export class JobsService implements OnModuleInit {
   /** The Company section (design §4 View and DTO). Null while no research is done, or its output is malformed (counts as none). */
   private companySection(j: JobRow, pipeline: RunRow[], company: string | null): CompanyView | null {
     const r = newestDone(pipeline, 'research');
-    const o = out<ResearchOutput>(r);
+    const o = researchOutput(r);
     if (!r || !o) return null;
     const s = shownResearch(this.handle, pipeline);
-    const so = out<ResearchOutput>(s);
+    const so = researchOutput(s);
     const last = newestRun(pipeline, 'research')!; // r is a research run
     const read = newestDone(pipeline, 'read');
     return {
@@ -920,7 +920,7 @@ export class JobsService implements OnModuleInit {
   private view(j: JobRow, profileVersion: number, noProfile: boolean, homeCity: string | null, newest = this.newestEvent(j.id), mine?: YourScores) {
     const runList = this.db.select().from(runs).where(eq(runs.jobId, j.id)).orderBy(asc(runs.id)).all();
     const pipeline = runList.filter((r) => isPipelineKind(r.kind));
-    const parse = barePosters(out<ParseOutput>(newestDone(pipeline, 'read')));
+    const parse = barePosters(readOutput(newestDone(pipeline, 'read')));
     const { scoreRun, ai: score, mine: ratings, eff } = this.scoreState(j.id, pipeline, mine);
     const active = pipeline.filter((r) => r.state === 'queued' || r.state === 'running').at(-1);
     const skip = researchSkip(pipeline);
