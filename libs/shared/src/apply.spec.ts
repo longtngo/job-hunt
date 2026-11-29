@@ -48,6 +48,13 @@ describe('apply', () => {
     expect(applyCopy.turn['sign-in'].title('Acme')).toBe("Acme's careers site wants you to sign in.");
   });
 
+  it('sanitize 2: the file turn, the unread note and reason (A7, A12)', () => {
+    expect(applyCopy.turn.file.title).toBe("The form needs a file the agent can't attach.");
+    expect(applyCopy.turn.file.note).toContain('Take control and attach it');
+    expect(applyCopy.review.reasons.unread).toBe("It stopped because part of this page couldn't be read.");
+    expect(applyCopy.review.unread(['Authorized to work?', 'Pronouns'])).toBe("Part of this page wasn't read: Authorized to work?, Pronouns. Check it before sending.");
+  });
+
   it('review reasons omit a zero half', () => {
     const r = applyCopy.review.reasons;
     expect(r.answered(2, 1)).toBe('It stopped because you answered 2 questions and it guessed 1 field.');

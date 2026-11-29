@@ -2,7 +2,7 @@ import { prompts, type ApplyDetails, type SavedAnswer } from '@jh/shared';
 import { describe, expect, it } from 'vitest';
 import { type Field, isSecret } from './extract';
 import { savedKey } from './saved-answers';
-import { applyAi, isEssay, isSalary, isVoluntary, mapPromptInput, matchOption, resolveRules, type ResolveCtx } from './resolve';
+import { applyAi, isEssay, isResume, isSalary, isVoluntary, mapPromptInput, matchOption, resolveRules, type ResolveCtx } from './resolve';
 
 let n = 0;
 const f = (label: string, o: Partial<Field> = {}): Field => ({
@@ -232,7 +232,7 @@ describe('applyAi', () => {
       ],
     };
     expect(applyAi([req, opt, ok, box], ai)).toEqual([
-      { fieldId: req.id, action: 'ask', ask: { fieldId: req.id, label: 'Years of Rust', kind: 'text', options: [], required: true, reason: 'required', context: null, draft: null, secret: false, placeholder: null } },
+      { fieldId: req.id, action: 'ask', ask: { fieldId: req.id, label: 'Years of Rust', kind: 'text', options: [], required: true, reason: 'required', context: null, draft: null, secret: false, rememberable: true, placeholder: null } },
       { fieldId: opt.id, action: 'skip' },
       { fieldId: ok.id, action: 'fill', value: '6', source: 'guess' },
       { fieldId: box.id, action: 'check', value: 'I will relocate', source: 'guess' },
@@ -375,5 +375,59 @@ describe('final review: someone else\'s details by section (C1)', () => {
   it('the user\'s own answer to such a field is used', () => {
     const s = ref('Name', { required: true });
     expect(one(s, ctx({ answers: { [s.id]: { value: 'Grace Hopper', source: 'asked' } } })).plan).toMatchObject({ action: 'fill', value: 'Grace Hopper', source: 'asked' });
+  });
+});
+
+describe('sanitize 2, batch A', () => {
+  const file = (label: string, o: Partial<Field> = {}) => f(label, { kind: 'file', ...o });
+  it('A7: the resume goes to a file field its section or nearby text calls the resume (Greenhouse, Workday)', () => {
+    const gh = file('Attach', { section: 'Resume/CV *', required: true });
+    const wd = file('Select files', { section: 'Resume', attrs: 'cv' });
+    const near = file('', { attrs: 'upload_1 Curriculum vitae' });
+    for (const x of [gh, wd, near]) expect(one(x).plan).toMatchObject({ action: 'upload', value: '/r/resume.pdf', source: 'resume-file' });
+    expect(one(file('Cover Letter', { section: 'Resume/CV' })).plan.action).toBe('skip');
+    expect(one(file('Portfolio', { required: true })).plan.action).toBe('skip');
+    expect(isResume(file('Attach', { section: 'Resume/CV' }))).toBe(true);
+    expect(isResume(file('Portfolio'))).toBe(false);
+  });
+
+  it('A10: voluntary and exact options compare on normalised words', () => {
+    expect(matchOption(['Decline To Self Identify'], 'Decline to self-identify')).toEqual({ option: 'Decline To Self Identify', loose: false });
+    expect(matchOption(['Not a veteran', 'Decline  to self-identify.'], 'decline to self identify')).toEqual({ option: 'Decline  to self-identify.', loose: false });
+    expect(matchOption(['I do not want to answer'], 'I do not wish to answer')).toBeNull();
+    expect(matchOption(['—'], '?')).toBeNull();
+    const gender = f('Gender', { kind: 'select', options: ['Select...', 'Male', 'Decline To Self Identify'], required: true });
+    expect(one(gender, ctx({ details: { ...details, gender: 'Decline to self-identify' } })).plan).toMatchObject({ action: 'select', value: 'Decline To Self Identify', source: 'profile' });
+    const dis = f('Disability status', { kind: 'select', options: ['Yes', 'No', 'I do not want to answer'], required: true });
+    expect(one(dis, ctx({ details: { ...details, disability: 'I do not wish to answer' } })).plan).toMatchObject({ action: 'ask', ask: { reason: 'voluntary' } });
+  });
+
+  it('A11: more name labels fill from the profile', () => {
+    const names = (label: string) => one(f(label), ctx()).plan;
+    expect(names('Legal Name - First Name')).toMatchObject({ value: 'Ada', source: 'profile' });
+    expect(names('Legal Name - Last Name')).toMatchObject({ value: 'King Lovelace', source: 'profile' });
+    for (const l of ['Legal first name', 'Given name(s)']) expect(names(l)).toMatchObject({ value: 'Ada', source: 'profile' });
+    for (const l of ['Family name', 'Surname']) expect(names(l)).toMatchObject({ value: 'King Lovelace', source: 'profile' });
+    expect(one(f('Referrer first name')).plan).toBeUndefined();
+  });
+
+  it('A8: "currently authorized to work" fills from the profile', () => {
+    expect(one(f('Are you currently authorized to work in the US?')).plan).toMatchObject({ value: 'Yes', source: 'profile' });
+  });
+
+  it('A2: a voluntary word in any of the field texts asks it; every label source is tested for a secret', () => {
+    const near = f('Applicant', { attrs: 'x Gender' });
+    expect(one(near).plan).toMatchObject({ action: 'ask', ask: { reason: 'voluntary' } });
+    expect(mapPromptInput([near], details, []).fields).toEqual([]);
+    const ssn = f('Tax', { attrs: 'x Social Security Number', required: true });
+    expect(one(ssn).plan).toMatchObject({ action: 'ask', ask: { reason: 'required', secret: true } });
+  });
+
+  it('A13: a voluntary or secret question is not rememberable; the rest are', () => {
+    const q = (x: Field) => one(x).plan.ask;
+    expect(q(f('Gender', { kind: 'select', options: ['Male', 'Female'] }))).toMatchObject({ reason: 'voluntary', rememberable: false });
+    expect(q(f('Social Security Number', { required: true }))).toMatchObject({ secret: true, rememberable: false });
+    expect(q(f('Desired salary'))).toMatchObject({ reason: 'salary', rememberable: true });
+    expect(q(f('Why us?', { kind: 'textarea' }))).toMatchObject({ reason: 'essay', rememberable: true });
   });
 });

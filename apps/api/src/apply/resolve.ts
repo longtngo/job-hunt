@@ -21,14 +21,14 @@ const name = (d: ApplyDetails) => (d.fullName ?? '').split(/\s+/);
 // email" or "Phone (emergency contact)" must miss and fall through to saved answers, the AI or a question.
 const PROFILE: [RegExp, (d: ApplyDetails) => string | undefined][] = [
   [/^(full |legal |your )?name$/, (d) => d.fullName],
-  [/^(legal |your )?(first|given) name$/, (d) => name(d)[0]],
-  [/^(legal |your )?(last|family) name$|^surname$/, (d) => name(d).slice(1).join(' ')],
+  [/^(legal |your )?(name )?(first|given) names?$/, (d) => name(d)[0]],
+  [/^(legal |your )?(name )?(last|family) names?$|^surname$/, (d) => name(d).slice(1).join(' ')],
   [/^(your )?email( address)?$/, (d) => d.email],
   [/^(your )?(mobile |cell )?phone( number)?$/, (d) => d.phone],
   [/^(city|location|current location|city of residence)$/, (d) => d.city],
   [/^linkedin( profile| url| profile url)?$/, (d) => d.linkedin],
   [/^(website|portfolio|personal website|portfolio url)$/, (d) => d.website],
-  [/^(are you )?(legally )?authori[sz]ed to work in (the )?(us|usa|united states( of america)?)$/, (d) => d.authorizedUs],
+  [/^(are you )?(legally )?(currently )?authori[sz]ed to work in (the )?(us|usa|united states( of america)?)$/, (d) => d.authorizedUs],
   [/^(will|do|would) you (now or in the future )?require (visa |employment )?sponsorship( for (an )?(employment )?visa( status)?)?( now or in the future)?$/, (d) => d.sponsorship],
   [/^(current )?employment status$|^are you currently employed$/, (d) => d.employment],
   [/^((your )?(earliest |available )?start date|when can you start|earliest (possible )?start)$/, (d) => d.earliestStart],
@@ -49,18 +49,21 @@ const VOLUNTARY: [RegExp, 'gender' | 'race' | 'veteran' | 'disability' | null][]
 const CANDIDATE = ['fullName', 'email', 'phone', 'city', 'linkedin', 'website', 'earliestStart', 'authorizedUs', 'sponsorship', 'employment'] as const;
 
 export const isVoluntary = (label: string): boolean => VOLUNTARY.some(([re]) => re.test(label));
+/** Every text the page gave the field (label, id, placeholder, aria-label, title, nearby text), for the voluntary words. */
+const texts = (f: Field): string => `${f.label} ${f.attrs}`;
+/** A file field for the resume: its section, label or nearby text says resume, CV or curriculum (never a cover letter or portfolio). */
+export const isResume = (f: Field): boolean => /resume|\bcv\b|curriculum/i.test(`${f.section} ${f.label} ${f.attrs}`) && !/cover|portfolio/i.test(f.label);
 export const isSalary = (label: string): boolean => /salary|compensation|pay expectation|desired pay/i.test(label);
 export const isEssay = (f: Field): boolean =>
   f.kind === 'textarea' || (f.kind === 'text' && /why |cover letter|tell us|describe|\(\d+ words/i.test(f.label));
 
 const words = (s: string) => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 
-/** Exact: case-insensitive trimmed equality. Loose: every word of the shorter text is in the other; the best overlap wins, a tie is no match. */
+/** Exact: equal on words (case, hyphens, punctuation and spacing aside). Loose: every word of the shorter text is in the other; the best overlap wins, a tie is no match. */
 export function matchOption(options: string[], want: string): { option: string; loose: boolean } | null {
-  const w = want.trim().toLowerCase();
-  const exact = options.find((o) => o.trim().toLowerCase() === w);
-  if (exact !== undefined) return { option: exact, loose: false };
   const ww = words(want);
+  const exact = ww.length ? options.find((o) => words(o).join(' ') === ww.join(' ')) : undefined;
+  if (exact !== undefined) return { option: exact, loose: false };
   const scored = options.flatMap((o) => {
     const ow = words(o);
     const [short, long] = ow.length <= ww.length ? [ow, ww] : [ww, ow];
@@ -95,18 +98,19 @@ const ask = (f: Field, reason: Question['reason'], context: string | null = null
     context,
     draft: null,
     secret: isSecret(f),
+    rememberable: reason !== 'voluntary' && !isSecret(f),
     placeholder: f.placeholder,
   },
 });
 const skip = (f: Field): FillPlan => ({ fieldId: f.id, action: 'skip' });
 /** An answer that is no option of the field: asked again for the reason it was asked; an optional field is left blank. */
 const reask = (f: Field): FillPlan =>
-  isVoluntary(f.label) ? ask(f, 'voluntary') : isSalary(f.label) ? ask(f, 'salary') : f.required ? ask(f, 'required') : skip(f);
+  isVoluntary(texts(f)) ? ask(f, 'voluntary') : isSalary(f.label) ? ask(f, 'salary') : f.required ? ask(f, 'required') : skip(f);
 
 function rule(f: Field, c: ResolveCtx): FillPlan | null {
   if (f.userValue) return { fieldId: f.id, action: 'keep', value: f.value, source: 'typed' };
   if (f.kind === 'file')
-    return c.resumePath && /resume|\bcv\b/i.test(f.label) ? { fieldId: f.id, action: 'upload', value: c.resumePath, source: 'resume-file' } : skip(f);
+    return c.resumePath && isResume(f) ? { fieldId: f.id, action: 'upload', value: c.resumePath, source: 'resume-file' } : skip(f);
   const a = c.answers[f.id];
   if (a) return 'skip' in a ? skip(f) : (put(f, a.value, a.source) ?? reask(f));
   if (OTHERS.test(`${f.section} ${f.label}`)) return f.required ? ask(f, 'required', f.section || null) : skip(f);
@@ -114,7 +118,7 @@ function rule(f: Field, c: ResolveCtx): FillPlan | null {
   const p = NOT_YOURS.test(f.label.replace(/authori[sz]ed to work/gi, '')) ? undefined : PROFILE.find(([re]) => re.test(label));
   const byProfile = p && put(f, p[1](c.details), 'profile');
   if (byProfile) return byProfile;
-  const v = VOLUNTARY.find(([re]) => re.test(f.label));
+  const v = VOLUNTARY.find(([re]) => re.test(texts(f)));
   if (v) {
     // Voluntary answers are set only on an exact option match: a loose pick could state the opposite.
     const want = v[1] && c.details[v[1]];
@@ -163,7 +167,7 @@ export function mapPromptInput(
 ): Omit<Parameters<typeof prompts.applyMap>[0], 'job' | 'resume'> {
   return {
     fields: leftover
-      .filter((f) => !isVoluntary(f.label))
+      .filter((f) => !isVoluntary(texts(f)))
       .map((f) => ({ id: f.id, label: f.label, type: f.kind, required: f.required, ...(f.options.length ? { options: f.options } : {}) })),
     candidate: Object.fromEntries(CANDIDATE.flatMap((k) => (details[k] ? [[k, details[k]]] : []))),
     saved: saved.filter((s) => !isVoluntary(s.question) && !isSecret({ name: null, attrs: '', label: s.question }) && !longNumber(s.answer)).map((s) => ({ q: s.question, a: s.answer })),

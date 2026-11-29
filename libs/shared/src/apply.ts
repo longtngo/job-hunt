@@ -12,7 +12,7 @@ export const awayApplying = (j: { applying?: { state: ApplyState } }): boolean =
 export const protectedApplying = (j: { applying?: { state: ApplyState } }): boolean => !!j.applying && (APPLY_OPEN_STATES as readonly ApplyState[]).includes(j.applying.state);
 /** closed: timed-out | closed-by-you | crash | restart | browser | not-sent | removed | job-moved; stopped: by-you | no-apply | unreachable */
 export type ApplyReason = 'timed-out' | 'closed-by-you' | 'crash' | 'restart' | 'browser' | 'not-sent' | 'removed' | 'job-moved' | 'by-you' | 'no-apply' | 'unreachable';
-export type ApplyTurn = 'sign-in' | 'captcha' | 'code' | 'question' | 'not-ready' | 'no-move' | 'stuck';
+export type ApplyTurn = 'sign-in' | 'captcha' | 'code' | 'question' | 'not-ready' | 'no-move' | 'stuck' | 'file';
 export const ApplyStop = z.enum(['always', 'unsure', 'never']);
 export type ApplyStop = z.infer<typeof ApplyStop>;
 /** Review scope (Q-D): every page that sends (`page`), or once before the control that looks final (`end`). */
@@ -43,9 +43,9 @@ export const MARKED: Record<FieldSource, 'you answered' | 'check' | null> = {
 };
 export type SentField = { page: number; label: string; value: string; source: FieldSource };
 export type RunStep = { at: string; kind: 'ok' | 'now' | 'you' | 'youstep' | 'bad' | 'ask' | 'sent'; text: string; sub?: string };
-/** `secret`: the field looks secret, so an answer is never remembered; `placeholder`: a select's own empty choice ("Select..."), not among `options`. */
-export type Question = { fieldId: string; label: string; kind: 'text' | 'essay' | 'choice'; options: string[]; required: boolean; reason: 'salary' | 'required' | 'essay' | 'voluntary'; context: string | null; draft: string | null; secret: boolean; placeholder: string | null };
-export type ReviewInfo = { page: number; final: boolean; reason: 'always' | 'answered' | 'first' | 'skipped'; answered: number; guessed: number; fields: SentField[]; /** `end`: the earlier pages' sent fields ("Already sent"); `page`: none. */ sentBefore: SentField[] };
+/** `secret`: the field looks secret; `rememberable`: false for a secret or voluntary question, whose answer is never remembered; `placeholder`: a select's own empty choice ("Select..."), not among `options`. */
+export type Question = { fieldId: string; label: string; kind: 'text' | 'essay' | 'choice'; options: string[]; required: boolean; reason: 'salary' | 'required' | 'essay' | 'voluntary'; context: string | null; draft: string | null; secret: boolean; rememberable: boolean; placeholder: string | null };
+export type ReviewInfo = { page: number; final: boolean; reason: 'always' | 'answered' | 'first' | 'skipped' | 'unread'; /** Required controls the agent could not read, by label. */ unread: string[]; answered: number; guessed: number; fields: SentField[]; /** `end`: the earlier pages' sent fields ("Already sent"); `page`: none. */ sentBefore: SentField[] };
 export type ApplyRecord = { host: string; pages: number; fields: SentField[]; answered: number; tookControl: number; confirmation: string | null; sent: { method: string; path: string; status: number | null }[] };
 export interface ApplyRunView {
   id: number; jobId: number; company: string | null; title: string | null; score: number | null;
@@ -97,7 +97,9 @@ export const applyCopy = {
       answered: (a: number, g: number) => `It stopped because ${[a && `you answered ${plural(a, 'question')}`, g && `it guessed ${plural(g, 'field')}`].filter(Boolean).join(' and ')}.`,
       first: (company: string, host: string) => `It stopped because this is your first application to ${company} on ${host}.`,
       skipped: 'It stopped because you left a question blank.',
+      unread: "It stopped because part of this page couldn't be read.",
     },
+    unread: (labels: string[]) => `Part of this page wasn't read: ${labels.join(', ')}. Check it before sending.`,
     tail: (company: string) => `Sending it to ${company} cannot be undone.`,
     send: 'Send this page',
     submit: 'Submit application',
@@ -115,6 +117,7 @@ export const applyCopy = {
     code: { title: 'The site sent you a code.', note: 'The agent never types codes. Take control, type it, then hand back.' },
     'not-ready': { title: "The form isn't ready.", note: 'A field could not be filled twice. Take control and fill it, then hand back.' },
     'no-move': { title: "The form didn't move on.", note: 'The page may show an error. Take control and fix it, then hand back.' },
+    file: { title: "The form needs a file the agent can't attach.", note: 'Take control and attach it, then hand back. The steps name the field.' },
     stuck: { title: "The agent can't go on from here.", note: 'Take control and finish this page, then hand back.' },
   },
   confirm: { title: 'Did it go through?', note: 'The agent pressed a button that may have sent your application, but it saw no confirmation page.', yes: 'Yes, it was sent', no: 'No' },
