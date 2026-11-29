@@ -189,7 +189,8 @@ describe('Gate.install (fake CDP)', () => {
   it('onEvent reports every decision, in or out of a window; the gate keeps no list of them (B6)', async () => {
     const seen: GateEvent[] = [];
     const f = fakeCtx();
-    const g = new Gate({ onEvent: (e) => seen.push(e), now: () => 42 });
+    const g = new Gate({ now: () => 42 });
+    g.onEvent = (e) => seen.push(e);
     await g.install(f.ctx);
     f.paused('r1', 'P1', 'POST', 'XHR');
     expect(await f.answer('r1')).toBe('Fetch.failRequest');
@@ -205,7 +206,8 @@ describe('Gate.install (fake CDP)', () => {
     const seen: GateEvent[] = [];
     let t = 1;
     const f = fakeCtx();
-    const g = new Gate({ onEvent: (e) => seen.push(e), now: () => t++ });
+    const g = new Gate({ now: () => t++ });
+    g.onEvent = (e) => seen.push(e);
     await g.install(f.ctx);
     g.addFilled('ada@x.io');
     (g as unknown as { win: GateWindow }).win = 'release'; // the window methods arrive in Task 9
@@ -468,7 +470,8 @@ describe('Gate: a slow frame lookup does not change which window decides (fake C
   const slow = async (o: { windowMinMs?: number; windowCapMs?: number } = {}) => {
     const f = fakeCtx({ treeHangs: true });
     const events: GateEvent[] = [];
-    const g = new Gate({ ...o, onEvent: (e) => events.push(e) });
+    const g = new Gate(o);
+    g.onEvent = (e) => events.push(e);
     await g.install(f.ctx);
     g.markFirstFill();
     g.addFilled('ada@x.io');

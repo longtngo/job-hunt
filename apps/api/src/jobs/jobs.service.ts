@@ -329,7 +329,8 @@ export class JobsService implements OnModuleInit {
     return this.db.transaction(() => {
       const newest = this.newestEvents();
       const mineOf = this.allRatings();
-      const [applying, sent] = [this.openRuns(), this.sentJobs()];
+      const applying = this.openRuns();
+      const sent = this.sentJobs();
       const hits = this.db.select().from(jobs).orderBy(asc(jobs.id)).all()
         .map((j) => this.view(j, p.version, noProfile, p.homeCity, newest.get(j.id) ?? null, mineOf(j.id), applying, sent).summary)
         .filter((j) => !protectedApplying(j) && belowLine(j, { enabled: p.autoDismissOn, below }));
@@ -908,7 +909,8 @@ export class JobsService implements OnModuleInit {
     if (!ids.length) return [];
     const p = this.profileRow();
     const noProfile = profileIsEmpty(p);
-    const [applying, sent] = [this.openRuns(), this.sentJobs()];
+    const applying = this.openRuns();
+    const sent = this.sentJobs();
     return this.db.select().from(jobs).where(inArray(jobs.id, ids)).all()
       .map((j) => this.view(j, p.version, noProfile, p.homeCity, undefined, undefined, applying, sent).summary);
   }

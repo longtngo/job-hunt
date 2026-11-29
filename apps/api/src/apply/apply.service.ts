@@ -769,7 +769,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
 
   /** A stopped run that found no Apply button or no page keeps that reason when it closes, whatever closes it ("Couldn't apply"). */
   private endReason(from: string, was: string | null, reason: ApplyReason): ApplyReason {
-    return from === 'stopped' && was !== null && noUsableApply({ reason: was }) ? (was as ApplyReason) : reason;
+    return from === 'stopped' && noUsableApply({ reason: was }) ? (was as ApplyReason) : reason;
   }
 
   private json(r: Row): RunJson {

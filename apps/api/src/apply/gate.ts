@@ -113,9 +113,7 @@ export class Gate {
   onEvent?: (e: GateEvent) => void;
 
   /** `appPorts`: the app's own ports (API, web), never needed by a run (a job URL may redirect to them). */
-  constructor(private readonly o: { now?: () => number; onEvent?: (e: GateEvent) => void; windowMinMs?: number; windowCapMs?: number; appPorts?: number[] } = {}) {
-    this.onEvent = o.onEvent;
-  }
+  constructor(private readonly o: { now?: () => number; windowMinMs?: number; windowCapMs?: number; appPorts?: number[] } = {}) {}
 
   /**
    * The app itself: a loopback host on one of `appPorts`, or any loopback /api/ path (a web dev server's proxy on a port
