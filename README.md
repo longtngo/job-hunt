@@ -4,15 +4,26 @@ A local, single-user tracker for job applications. Paste job links and it reads 
 
 ## Prerequisites
 
-Node 26, pnpm, the Claude Code CLI (logged in), and Google Chrome.
+Node 26, pnpm 12 (`corepack enable`), the Claude Code CLI (logged in), and Google Chrome.
 
-## Run
+## Set up and run locally
 
 ```sh
+git clone git@github.com:longtngo/job-hunt.git
+cd job-hunt
 pnpm install
-pnpm nx serve api   # http://127.0.0.1:3333
-pnpm nx serve web   # http://localhost:4200
+pnpm dev            # API on http://127.0.0.1:3333, web on http://localhost:4200
 ```
+
+Or run each on its own: `pnpm nx serve api` and `pnpm nx serve web`. Data lives in `~/.job-hunt` (SQLite plus uploads). Migrations run when the API starts, and a backup is taken first.
+
+To try changes without touching your real data, point the API at a throwaway home and use the fake AI and reader:
+
+```sh
+JOB_HUNT_HOME=$(mktemp -d) JOB_HUNT_AI=fake JOB_HUNT_READER=fake pnpm nx serve api
+```
+
+Working on it: see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## First steps
 
