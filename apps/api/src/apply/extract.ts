@@ -56,6 +56,10 @@ export const control = (id: string) => `[data-jh-c="${id}"]`;
 /** Tested after trimming non-letters at both ends. */
 export const APPLY_TEXT =
   /^(apply|apply now|apply for this job|easy apply|start (your )?application)\b/i;
+/** Not an Apply control whatever it starts with: a sign-in method, a filter or a coupon. */
+const APPLY_NOT = /^apply\s+(with|using|via)\b|^apply\s+filters?\b|^apply\s+(coupon|code|promo)/i;
+/** An exact Apply ranks before "Easy Apply" and the rest. */
+const APPLY_EXACT = /^(apply|apply now|apply for this job)$/i;
 export const FORWARD_TEXT =
   /\b(next|continue|review|submit|send|apply|finish)\b/i;
 export const CONFIRMATION =
@@ -76,7 +80,7 @@ export async function readPage(
 ): Promise<PageRead & { nextId: number }> {
   const r = await page.evaluate(scan, {
     ...known,
-    res: [re(APPLY_TEXT), re(FORWARD_TEXT), re(CONFIRMATION), re(STEP_OF)],
+    res: [re(APPLY_TEXT), re(FORWARD_TEXT), re(CONFIRMATION), re(STEP_OF), re(APPLY_NOT), re(APPLY_EXACT)],
   });
   return { url: page.url(), ...r };
 }
@@ -85,12 +89,13 @@ export async function readPage(
 function scan(
   a: Known & { res: Re[] },
 ): Omit<PageRead, 'url'> & { nextId: number } {
-  const [APPLY, FORWARD, CONFIRM, STEP] = a.res.map(
+  const [APPLY, FORWARD, CONFIRM, STEP, NOT_APPLY, EXACT_APPLY] = a.res.map(
     (r) => new RegExp(r.s, r.f),
   );
   let nextId = a.nextId;
-  const norm = (t: string | null | undefined) =>
-    (t ?? '').replace(/\s+/g, ' ').trim();
+  /** Text read off the page: no control or bidi-override characters (a newline and a tab stay). */
+  const strip = (t: string) => t.replace(/[^\P{Cc}\n\t]|[\u202a-\u202e\u2066-\u2069]/gu, '');
+  const norm = (t: string | null | undefined) => strip((t ?? '').replace(/\s+/g, ' ')).trim();
   const NOT_TEXT = 'select, option, textarea, script, style, noscript';
   const CAPTCHA = /recaptcha|hcaptcha|turnstile|captcha/i;
   const cssShown = (el: Element) =>
@@ -171,7 +176,8 @@ function scan(
         ? 'select'
         : (KIND[el.type] ?? null);
 
-  const labelOf = (el: Input) => {
+  /** The field's own names, in order: label, aria-labelledby, aria-label, placeholder, title; '' for none. */
+  const named = (el: Input) => {
     const ls = [...(el.labels ?? [])];
     for (const l of [
       ls.find((x) => x.htmlFor !== '' && x.htmlFor === el.id),
@@ -183,9 +189,14 @@ function scan(
     const by = (el.getAttribute('aria-labelledby') ?? '')
       .split(/\s+/)
       .map((id) => document.getElementById(id));
-    const t = norm(by.map((n) => (n ? joined(n) : '')).join(' '));
-    return t || before(el.parentElement, el);
+    return (
+      norm(by.map((n) => (n ? joined(n) : '')).join(' ')) ||
+      norm(el.getAttribute('aria-label')) ||
+      norm(el.getAttribute('placeholder')) ||
+      norm(el.getAttribute('title'))
+    );
   };
+  const labelOf = (el: Input) => named(el) || before(el.parentElement, el);
   const checkable = (el: Input): el is HTMLInputElement =>
     el instanceof HTMLInputElement &&
     (el.type === 'radio' || el.type === 'checkbox');
@@ -228,7 +239,7 @@ function scan(
   for (const u of units) {
     const [first] = u.els;
     if (!(u.kind === 'radio' || u.kind === 'checkbox')) {
-      u.label = labelOf(first);
+      u.label = named(first);
       continue;
     }
     // The question: the fieldset's legend when the fieldset holds only this group, else the group's labelling text.
@@ -259,6 +270,16 @@ function scan(
       (u.els.length === 1 ? optionOf(first as HTMLInputElement) : '') ||
       before(box, first, optionLabels) ||
       (box ? before(box.parentElement, box) : '');
+  }
+
+  // A field with no name of its own takes the text before it, unless another field already has that text as its label.
+  const taken = new Set(units.map((u) => u.label));
+  for (const u of units) {
+    if (u.label) continue;
+    const t = before(u.els[0].parentElement, u.els[0]);
+    if (taken.has(t)) continue;
+    u.label = t;
+    taken.add(t);
   }
 
   // The application form (I13). A form whose only field is a search or email box is never it.
@@ -390,11 +411,15 @@ function scan(
   // Stamps: a stamp is ours only when it is a number this run could have issued; anything else is restamped.
   const ours = (v: string | null) =>
     v !== null && /^[1-9]\d*$/.test(v) && Number(v) < nextId;
+  // A page that clones a stamped row copies its stamp: an id is kept by the first element that holds it in this read only.
+  const used = new Set<string>();
   const stamp = (els: Element[], attr: 'jhF' | 'jhC') => {
     const had =
-      els.map((e) => (e as HTMLElement).dataset[attr] ?? null).find(ours) ??
-      null;
+      els
+        .map((e) => (e as HTMLElement).dataset[attr] ?? null)
+        .find((v) => ours(v) && !used.has(`${attr}${v}`)) ?? null;
     const id = had ?? String(nextId++);
+    used.add(`${attr}${id}`);
     for (const e of els) (e as HTMLElement).dataset[attr] = id;
     return { id, stamped: had !== null };
   };
@@ -441,11 +466,11 @@ function scan(
     .map((u) => {
       const el = u.els[0];
       const { id, stamped } = stamp(u.els, 'jhF');
-      const value = valueOf(u);
+      const value = strip(valueOf(u));
       return {
         id,
         kind: u.kind,
-        label: u.label,
+        label: u.label.slice(0, 300),
         name: el.getAttribute('name'),
         required: u.els.some(
           (e) => e.required || e.getAttribute('aria-required') === 'true',
@@ -487,13 +512,9 @@ function scan(
       FORWARD.test(textOfControl(el)),
   );
   const forward = asControl(last(submits) ?? last(byText));
-  const apply = controls
-    .filter(
-      (el) =>
-        APPLY.test(textOfControl(el).replace(/^[^\p{L}]+|[^\p{L}]+$/gu, '')) &&
-        usable(el),
-    )
-    .map((el) => asControl(el) as Control);
+  const trimmed = (el: Element) => textOfControl(el).replace(/^[^\p{L}]+|[^\p{L}]+$/gu, '');
+  const applies = controls.filter((el) => APPLY.test(trimmed(el)) && !NOT_APPLY.test(trimmed(el)) && usable(el));
+  const apply = [...applies.filter((el) => EXACT_APPLY.test(trimmed(el))), ...applies.filter((el) => !EXACT_APPLY.test(trimmed(el)))].map((el) => asControl(el) as Control);
 
   const inputs = [...document.querySelectorAll('input')];
   const wall: PageRead['wall'] = inputs.some(
@@ -546,7 +567,7 @@ function scan(
     }) ||
       shadowForm());
 
-  const body = document.body?.innerText ?? '';
+  const body = strip(document.body?.innerText ?? '');
   const step = STEP.exec(body);
   const root = document.documentElement;
   if (!root.dataset.jhDoc)

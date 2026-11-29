@@ -33,6 +33,10 @@ describe('savedKey', () => {
     expect(savedKey('  Are you   authorized to work in the US?* (Required) ')).toBe('are you authorized to work in the us');
     expect(savedKey('Salary (USD) expectations:')).toBe('salary usd expectations');
   });
+  it('keeps + # and . inside a word so C++, C# and C stay apart; a trailing dot goes', () => {
+    expect(['C++', 'C#', 'C', 'Node.js', 'Years of C++?'].map(savedKey)).toEqual(['c++', 'c#', 'c', 'node.js', 'years of c++']);
+    expect(savedKey('Full name.')).toBe('full name');
+  });
 });
 
 describe('SavedAnswers', () => {

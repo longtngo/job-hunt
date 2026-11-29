@@ -1,6 +1,7 @@
 import { prompts, type ApplyDetails, type SavedAnswer } from '@jh/shared';
 import { describe, expect, it } from 'vitest';
 import { type Field, isSecret } from './extract';
+import { savedKey } from './saved-answers';
 import { applyAi, isEssay, isSalary, isVoluntary, mapPromptInput, matchOption, resolveRules, type ResolveCtx } from './resolve';
 
 let n = 0;
@@ -29,6 +30,13 @@ describe('matchOption', () => {
     expect(matchOption(['Retired', 'Not currently employed'], 'Not employed')).toEqual({ option: 'Not currently employed', loose: true });
     expect(matchOption(['—', 'Other'], '?')).toBeNull();
     expect(matchOption(['Visa holder', 'US citizen'], 'I am a US citizen')).toEqual({ option: 'US citizen', loose: true });
+  });
+
+  it('loose needs every word of the shorter text in the option; a tie is no match (A8)', () => {
+    expect(matchOption(['United Kingdom', 'United States'], 'United States of America')).toEqual({ option: 'United States', loose: true });
+    expect(matchOption(['Not sure', 'Maybe'], 'Not applicable')).toBeNull();
+    expect(matchOption(['Yes, I am', 'Yes, but later'], 'Yes')).toBeNull();
+    expect(matchOption(['Yes, I am', 'No'], 'Yes')).toEqual({ option: 'Yes, I am', loose: true });
   });
 
   it('a Country select gets an option, never a non-option', () => {
@@ -159,6 +167,13 @@ describe('resolveRules', () => {
     expect(mapPromptInput([hisp, f('Sexual orientation')], details, [saved('Sexual orientation', 'x')])).toMatchObject({ fields: [], saved: [] });
     // a saved answer is never used for a voluntary field
     expect(one(f('Disability status'), ctx({ saved: [saved('Disability status', 'No')] })).plan.ask?.reason).toBe('voluntary');
+  });
+
+  it('a saved C++ answer does not fill the C# field (A7)', () => {
+    const c = ctx({ saved: [saved('C++', 'Expert', savedKey('C++'))] });
+    expect(one(f('C#'), c).plan).toBeUndefined();
+    expect(one(f('C'), c).plan).toBeUndefined();
+    expect(one(f('C++'), c).plan).toMatchObject({ action: 'fill', value: 'Expert', source: 'saved' });
   });
 
   it('saved answer used', () => {

@@ -5,7 +5,7 @@ import type { Page } from 'playwright';
 import { describe, expect, it } from 'vitest';
 import type { Field, PageRead } from './extract';
 import type { Pass } from './gate';
-import { awaitOutcome, type Before, decideHandBack, decideOutcome, type Evidence } from './outcome';
+import { awaitOutcome, type Before, confirmationOf, decideHandBack, decideOutcome, type Evidence } from './outcome';
 
 const f = (id: string, stamped = true): Field => ({ id, kind: 'text', label: id, name: id, required: false, options: [], value: '', stamped, userValue: false, formValue: '', attrs: '', placeholder: null, section: '' });
 const read = (o: Partial<PageRead> = {}): PageRead => ({
@@ -48,6 +48,14 @@ const ev = (o: Partial<Evidence> = {}): Evidence => ({
   quietMs: 0,
   inFlight: 0,
   ...o,
+});
+
+describe('confirmationOf (A9)', () => {
+  it('is capped at 500 chars', () => {
+    const line = `Thank you for applying. ${'x'.repeat(900)}`;
+    expect(confirmationOf(read({ text: `Hi\n${line}\nBye` }))).toHaveLength(500);
+    expect(confirmationOf(read({ text: 'Thank you for applying.' }))).toBe('Thank you for applying.');
+  });
 });
 
 describe('decideOutcome', () => {

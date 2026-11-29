@@ -33,11 +33,11 @@ const PROFILE: [RegExp, (d: ApplyDetails) => string | undefined][] = [
   [/^(current )?employment status$|^are you currently employed$/, (d) => d.employment],
   [/^((your )?(earliest |available )?start date|when can you start|earliest (possible )?start)$/, (d) => d.earliestStart],
 ];
-/** The detail a voluntary question is answered from; null: always asked. */
 /** A label naming someone else's details, or work ones; tested on the raw label, without the "authorized to work" phrase. */
 const NOT_YOURS = /referr|emergency|reference|employer|company|school|manager|extension|experience|office|relocat|hear about|\bwork\b/i;
 /** A section or label about another person (C1): never filled from the profile or saved answers, never to the AI. */
 const OTHERS = /\b(?:references?|referees?|emergency|next of kin|guarantors?|supervisors?|managers?|spouses?|parents?)\b/i;
+/** The detail a voluntary question is answered from; null: always asked. */
 const VOLUNTARY: [RegExp, 'gender' | 'race' | 'veteran' | 'disability' | null][] = [
   [/gender|\bsex\b/i, 'gender'],
   [/race|ethnic/i, 'race'],
@@ -54,21 +54,21 @@ export const isEssay = (f: Field): boolean =>
   f.kind === 'textarea' || (f.kind === 'text' && /why |cover letter|tell us|describe|\(\d+ words/i.test(f.label));
 
 const words = (s: string) => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
-const holds = (a: string[], b: string[]) => b.length > 0 && ` ${a.join(' ')} `.includes(` ${b.join(' ')} `);
 
-/** Exact: case-insensitive trimmed equality. Loose: one holds the other's words in a row, or both start with the same word. */
+/** Exact: case-insensitive trimmed equality. Loose: every word of the shorter text is in the other; the best overlap wins, a tie is no match. */
 export function matchOption(options: string[], want: string): { option: string; loose: boolean } | null {
   const w = want.trim().toLowerCase();
   const exact = options.find((o) => o.trim().toLowerCase() === w);
   if (exact !== undefined) return { option: exact, loose: false };
-  // ponytail: whole-word containment or a shared first word; a wrong loose pick is marked `check` for review.
-  // Upgrade path: score every option (word overlap) and refuse ties.
   const ww = words(want);
-  const loose = options.find((o) => {
+  const scored = options.flatMap((o) => {
     const ow = words(o);
-    return holds(ow, ww) || holds(ww, ow) || (ow.length > 0 && ow[0] === ww[0]);
+    const [short, long] = ow.length <= ww.length ? [ow, ww] : [ww, ow];
+    return short.length > 0 && short.every((x) => long.includes(x)) ? [{ o, n: short.length }] : [];
   });
-  return loose === undefined ? null : { option: loose, loose: true };
+  const top = Math.max(0, ...scored.map((s) => s.n));
+  const best = scored.filter((s) => s.n === top);
+  return best.length === 1 ? { option: best[0].o, loose: true } : null;
 }
 
 const actionOf = (f: Field): FillPlan['action'] => (f.kind === 'select' ? 'select' : OPTION_KINDS.has(f.kind) ? 'check' : 'fill');
@@ -110,7 +110,7 @@ function rule(f: Field, c: ResolveCtx): FillPlan | null {
   const a = c.answers[f.id];
   if (a) return 'skip' in a ? skip(f) : (put(f, a.value, a.source) ?? reask(f));
   if (OTHERS.test(`${f.section} ${f.label}`)) return f.required ? ask(f, 'required', f.section || null) : skip(f);
-  const label = savedKey(f.label.replace(/\((optional|e\.?\s?g\b[^)]*)\)/gi, ''));
+  const label = savedKey(f.label.replace(/\((optional|e\.?\s?g\b[^)]*)\)/gi, '')).replace(/\./g, ''); // "U.S." is "us" to the profile rules
   const p = NOT_YOURS.test(f.label.replace(/authori[sz]ed to work/gi, '')) ? undefined : PROFILE.find(([re]) => re.test(label));
   const byProfile = p && put(f, p[1](c.details), 'profile');
   if (byProfile) return byProfile;

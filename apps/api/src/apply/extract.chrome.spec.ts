@@ -502,14 +502,14 @@ describe('readPage: rules', () => {
   );
 
   it(
-    "apply: visible enabled controls in DOM order, arrows trimmed; never 'Applying' or 'I'm interested'",
+    "apply: visible enabled controls, an exact Apply first then DOM order, arrows trimmed; never 'Applying' or 'I'm interested'",
     () =>
       on(
         '<button>  ➜ Easy Apply</button><a href=/a>Applying tips</a><a href=/b>I&#39;m interested</a><input type=button value="Start your application">' +
           '<button disabled>Apply</button><div role=button>APPLY NOW!</div>',
         async (page) => {
           expect((await readPage(page, cold)).apply.map((c) => c.text)).toEqual(
-            ['➜ Easy Apply', 'Start your application', 'APPLY NOW!'],
+            ['APPLY NOW!', '➜ Easy Apply', 'Start your application'],
           );
         },
       ),

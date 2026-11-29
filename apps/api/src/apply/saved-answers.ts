@@ -6,12 +6,13 @@ import { savedAnswers } from '../db/schema';
 import { DB } from '../db/tokens';
 import { isSecret } from './extract';
 
-/** The lookup key of a form label: lowercase, no `*`, `(required)` or punctuation, single spaces. */
+/** The lookup key of a form label: lowercase, no `*`, `(required)` or punctuation, single spaces. `+`, `#` and `.` stay inside a word (C++, C#, C and Node.js differ); a dot ending a word goes. */
 export const savedKey = (label: string): string =>
   label
     .toLowerCase()
     .replace(/\(required\)/g, '')
-    .replace(/[^\p{L}\p{N}\s]/gu, '')
+    .replace(/[^\p{L}\p{N}\s+#.]/gu, '')
+    .replace(/\.+(?=\s|$)/g, '')
     .replace(/\s+/g, ' ')
     .trim();
 

@@ -38,8 +38,8 @@ function submitted(passes: Pass[], carrying: boolean, formSeen: boolean, before:
   return { kind: 'submitted', confirmation: confirmationOf(read) };
 }
 
-/** The read's first line with a confirmation phrase. `search` ignores the g flag's lastIndex; the text is the first 4000 chars, so a phrase past it gives ''. */
-export const confirmationOf = (read: PageRead): string => read.text.split('\n').find((l) => l.search(CONFIRMATION) >= 0)?.trim() ?? '';
+/** The read's first line with a confirmation phrase, capped at 500 chars. `search` ignores the g flag's lastIndex; the text is the first 4000 chars, so a phrase past it gives ''. */
+export const confirmationOf = (read: PageRead): string => read.text.split('\n').find((l) => l.search(CONFIRMATION) >= 0)?.trim().slice(0, 500) ?? '';
 
 /** null = not settled yet. In order: submitted, review step, fieldless after a send, moved on, then (final) the rest. */
 export function decideOutcome(e: Evidence, final: boolean, quietSettleMs = 5000): Outcome | null {
