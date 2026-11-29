@@ -16,9 +16,9 @@ pnpm nx serve web   # http://localhost:4200
 
 ## First steps
 
-Open Profile & settings, upload your resume, and set your preferences. Optionally add LinkedIn under Profile & settings, then Integrations: log in to LinkedIn inside the app, and give your profile by reading it from there, uploading LinkedIn's PDF (on your profile: More, then Save to PDF), or pasting the text. Then add job links.
+Open the profile menu (top right), then Profile & settings, upload your resume, and set your preferences. Optionally add LinkedIn under the profile menu, then Integrations: log in to LinkedIn inside the app, and give your profile by reading it from there, uploading LinkedIn's PDF (on your profile: More, then Save to PDF), or pasting the text. Then add job links.
 
-Upgrading: an existing home starts with LinkedIn at "No login", even if it already has your LinkedIn text. Open Profile & settings, then Integrations, and click Log in once.
+Upgrading: an existing home starts with LinkedIn at "No login", even if it already has your LinkedIn text. Open the profile menu (top right), then Integrations, and click Log in once.
 
 ## Environment
 

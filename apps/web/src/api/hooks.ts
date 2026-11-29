@@ -162,7 +162,7 @@ export const useAutoDismissNow = () => useApi((below: number) => api<{ moved: nu
 export const useAddLinkedin = () => useApi(() => api('POST', 'integrations/linkedin'), ['integrations'], { silent: true });
 export const useRemoveLinkedin = () => useApi(() => api('DELETE', 'integrations/linkedin'), ['integrations', 'profile'], { silent: true });
 export const useLinkedinTask = (kind: 'check' | 'profile') => useApi(() => api('POST', kind === 'check' ? 'integrations/linkedin/check' : 'integrations/linkedin/profile/read'), ['integrations'], { silent: true });
-export const useLinkedinLogout = () => useApi(() => api('POST', 'integrations/linkedin/logout'), ['integrations'], { silent: true });
+export const useLinkedinLogout = () => useApi(() => api('POST', 'integrations/linkedin/logout'), ['integrations', 'profile'], { silent: true });
 
 /** One answer from the live LinkedIn view; undefined when nothing changed within 15 s (204). */
 export const pollFrames = (after: number, signal?: AbortSignal) => api<ViewFrame | undefined>('GET', `integrations/linkedin/view/frame?after=${after}`, undefined, signal);

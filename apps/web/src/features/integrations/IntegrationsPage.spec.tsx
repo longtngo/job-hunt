@@ -160,6 +160,17 @@ describe('IntegrationsPage', () => {
     expect([check[0], prof[0], out[0]]).toEqual(['sent', 'sent', 'sent']);
   });
 
+  it('Log out refreshes the profile, whose saved name the server clears', async () => {
+    serve();
+    const out = spy('post', '*/api/integrations/linkedin/logout', 200);
+    const qc = testQueryClient();
+    const inv = vi.spyOn(qc, 'invalidateQueries');
+    render(<QueryClientProvider client={qc}><IntegrationsPage /></QueryClientProvider>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Log out' }));
+    await waitFor(() => expect(out).toHaveLength(1));
+    await waitFor(() => expect(inv).toHaveBeenCalledWith({ queryKey: ['profile'] }));
+  });
+
   it('Check now while a view is open shows the 409 message', async () => {
     serve();
     spy('post', '*/api/integrations/linkedin/check', 409, { message: 'Close the LinkedIn login first.' });

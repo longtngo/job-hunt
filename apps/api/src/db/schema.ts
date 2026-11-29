@@ -145,6 +145,7 @@ export const profile = sqliteTable('profile', {
   homeCity: text('home_city'),
   /** Whether the score prompt gets the preferences learned from the user's ratings. */
   useLearned: integer('use_learned', { mode: 'boolean' }).notNull().default(true),
+  linkedinName: text('linkedin_name'),
 });
 
 /** One run of the learner; at most one is 'running' (the partial unique index makes the check-and-insert atomic). */

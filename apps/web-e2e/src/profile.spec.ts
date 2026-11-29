@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { openSettings } from './support';
 
 const H = { 'x-job-hunt': '1' };
 
@@ -11,7 +12,7 @@ for (const width of [1280, 360])
       if (outcome === 'fails') await page.route('**/api/profile', (r) => (r.request().method() === 'PUT' ? r.fulfill({ status: 500, json: { message: 'boom' } }) : r.continue()));
       try {
         await page.goto('/');
-        await page.getByRole('button', { name: 'Profile & settings' }).click();
+        await openSettings(page);
         const city = page.getByLabel('Home city');
         const field = city.locator('xpath=..');
         const top = () => page.locator('label[for="new-dealbreaker"]').evaluate((e) => e.getBoundingClientRect().top + window.scrollY);

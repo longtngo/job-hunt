@@ -1,0 +1,1 @@
+ALTER TABLE `profile` ADD `linkedin_name` text;

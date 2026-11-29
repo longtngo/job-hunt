@@ -241,11 +241,11 @@ export class LinkedinViewer {
       v.feedSince = isFeed(u.hostname, u.pathname) ? (v.feedSince ?? now) : undefined;
       const onFeedMs = v.feedSince === undefined ? 0 : now - v.feedSince;
       if (v.end || !isLoggedInPage({ host: u.hostname, path: u.pathname, hasLiAt, hasPhoto: photo !== null, onFeedMs })) return;
-      this.profile.setLinkedinLogin('ok', 'view', { liAt: hasLiAt });
+      // Best effort (nice to have): LinkedIn's own alt text, saved with the login in one UPDATE.
+      const name = cleanName(alt);
+      this.profile.setLinkedinLogin('ok', 'view', { liAt: hasLiAt }, name);
       this.onLogin();
-      // Best effort (nice to have): LinkedIn's own alt text, whitespace collapsed, capped.
-      const name = alt?.replace(/\s+/g, ' ').trim().slice(0, 200);
-      await this.end(v, 'login', name || undefined);
+      await this.end(v, 'login', name ?? undefined);
     } catch (e) {
       // Mid-navigation or closing: the next tick retries. Logged once per view (it repeats every 2 s while navigating).
       if (!v.checkWarned) this.log.warn({ event: 'view-error', viewId: v.id, reason: 'login-check', error: errName(e) });
@@ -321,6 +321,10 @@ function pathOf(page: Page): string {
     return '';
   }
 }
+
+/** Strips bidi controls and U+200B/2060/FEFF (keeps ZWJ/ZWNJ: emoji sequences, Persian), collapses whitespace, caps at 200 characters; empty -> null. */
+export const cleanName = (alt: string | null | undefined): string | null =>
+  [...(alt?.replace(/[\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C\u200B\u2060\uFEFF]/g, '').replace(/\s+/g, ' ').trim() ?? '')].slice(0, 200).join('') || null;
 
 /** LinkedIn's own hosts and their subdomains: where the view may go (I9). */
 export const LINKEDIN_HOSTS = ['linkedin.com', 'licdn.com'];

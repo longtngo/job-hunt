@@ -1,6 +1,6 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createQueryClient } from '../api/query-client';
-import { render } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { DAY, type CompanyView, type JobDetail, type JobSummary, type LearningData } from '@jh/shared';
 
 export const job = (id: number, o: Partial<JobSummary> = {}): JobSummary => ({
@@ -56,3 +56,9 @@ export const testQueryClient = () => {
 
 export const renderWithClient = (ui: React.ReactElement) =>
   render(<QueryClientProvider client={testQueryClient()}>{ui}</QueryClientProvider>);
+
+/** Opens the avatar menu the way Radix opens it in jsdom (a primary-button pointerdown; click does not) and returns the menu. */
+export const openProfileMenu = async (): Promise<HTMLElement> => {
+  fireEvent.pointerDown(await screen.findByRole('button', { name: /^Profile menu/ }), { button: 0, ctrlKey: false });
+  return screen.findByRole('menu');
+};

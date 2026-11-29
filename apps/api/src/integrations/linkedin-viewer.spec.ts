@@ -8,11 +8,28 @@ import type { PipelineService } from '../pipeline/pipeline.service';
 import { ProfileService } from '../profile/profile.service';
 import { PHOTO, type LinkedinBrowser } from '../reader/linkedin-browser';
 import { LinkedinLane } from '../reader/linkedin-lane';
-import { allowedHost, guardNavigation, LINKEDIN_HOSTS, LinkedinViewer } from './linkedin-viewer';
+import { allowedHost, cleanName, guardNavigation, LINKEDIN_HOSTS, LinkedinViewer } from './linkedin-viewer';
 
 const flush = async () => {
   for (let i = 0; i < 50; i++) await Promise.resolve();
 };
+describe('cleanName', () => {
+  it.each([
+    ['  Ada\n Lovelace ', 'Ada Lovelace'],
+    ['\u202eAda\u200b', 'Ada'],
+    ['\u2066A\u2069\u200eb\u200f\u061c\u2060\ufeffc\u202a', 'Abc'],
+    ['Zo\u200de', 'Zo\u200de'],
+    ['\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645', '\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645'],
+    ['   ', null],
+    ['\u200b\u202e', null],
+    ['', null],
+    [null, null],
+    [undefined, null],
+    ['x'.repeat(300), 'x'.repeat(200)],
+    ['a'.repeat(199) + '\u{1F642}\u{1F642}', 'a'.repeat(199) + '\u{1F642}'],
+  ])('%j -> %j', (alt, want) => expect(cleanName(alt)).toBe(want));
+});
+
 const advance = async (ms: number) => {
   await vi.advanceTimersByTimeAsync(ms);
   await flush();
@@ -279,13 +296,30 @@ describe('lifecycle (I3)', () => {
     expect(viewer.state).toBe('none'); // on the navigation, not the 2 s poll
     await advance(2_000);
     await advance(2_000);
-    expect(set.mock.calls).toEqual([['ok', 'view', { liAt: true }]]);
+    expect(set.mock.calls).toEqual([['ok', 'view', { liAt: true }, 'Ada Lovelace']]);
+    expect(profile.get().name).toBe('Ada Lovelace');
     expect(profile.linkedin()).toMatchObject({ added: true, login: { state: 'ok' } });
     expect(releases).toBe(1);
     expect(lane.busy).toBe(false);
     expect(p.closed).toBe(true);
     expect(await viewer.frame(0)).toMatchObject({ state: 'logged-in', name: 'Ada Lovelace' });
     expect(viewer.state).toBe('none');
+  });
+
+  it('a second login whose photo alt is blank clears the name and the frame has no name', async () => {
+    const set = vi.spyOn(profile, 'setLinkedinLogin');
+    for (const alt of ['Ada', '  ']) {
+      const p = await openView();
+      chrome.cookie = true;
+      chrome.photoAlt = alt;
+      p.navigate('https://www.linkedin.com/feed/');
+      await flush();
+      await advance(2_000);
+      await advance(2_000);
+    }
+    expect(set.mock.calls).toEqual([['ok', 'view', { liAt: true }, 'Ada'], ['ok', 'view', { liAt: true }, null]]);
+    expect(profile.get().name).toBeNull();
+    expect(await viewer.frame(0)).not.toHaveProperty('name');
   });
 
   it('DELETE twice → one release', async () => {

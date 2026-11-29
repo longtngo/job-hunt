@@ -3,7 +3,7 @@
 @import 'shadcn/tailwind.css';
 @import '@fontsource-variable/geist';
 
-@custom-variant dark (@media (prefers-color-scheme: dark));
+@custom-variant dark (&:where(.dark, .dark *));
 
 @theme inline {
   --font-heading: var(--font-sans);
@@ -86,35 +86,33 @@
   color-scheme: light;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #111615;
-    --foreground: #e2e8e6;
-    --card: #1a201f;
-    --card-foreground: #e2e8e6;
-    --popover: #1a201f;
-    --popover-foreground: #e2e8e6;
-    --primary: #5fa693;
-    --primary-foreground: #0d1413;
-    --secondary: #151b1a;
-    --secondary-foreground: #e2e8e6;
-    --muted: #151b1a;
-    --muted-foreground: #93a19d;
-    --accent: #1f3530;
-    --accent-foreground: #e2e8e6;
-    --destructive: #e07c70;
-    --border: #2c3533;
-    --input: #2c3533;
-    --ring: #5fa693;
-    --pine: #5fa693;
-    --hi: #6cc08c;
-    --mid: #e0a64b;
-    --lo: #e07c70;
-    --hi-soft: #1c3326;
-    --mid-soft: #3a2e17;
-    --lo-soft: #3b2220;
-    color-scheme: dark;
-  }
+:root.dark {
+  --background: #111615;
+  --foreground: #e2e8e6;
+  --card: #1a201f;
+  --card-foreground: #e2e8e6;
+  --popover: #1a201f;
+  --popover-foreground: #e2e8e6;
+  --primary: #5fa693;
+  --primary-foreground: #0d1413;
+  --secondary: #151b1a;
+  --secondary-foreground: #e2e8e6;
+  --muted: #151b1a;
+  --muted-foreground: #93a19d;
+  --accent: #1f3530;
+  --accent-foreground: #e2e8e6;
+  --destructive: #e07c70;
+  --border: #2c3533;
+  --input: #2c3533;
+  --ring: #5fa693;
+  --pine: #5fa693;
+  --hi: #6cc08c;
+  --mid: #e0a64b;
+  --lo: #e07c70;
+  --hi-soft: #1c3326;
+  --mid-soft: #3a2e17;
+  --lo-soft: #3b2220;
+  color-scheme: dark;
 }
 
 @layer base {

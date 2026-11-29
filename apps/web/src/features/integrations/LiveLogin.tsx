@@ -84,6 +84,7 @@ export function LiveLogin({ onLoggedIn }: { onLoggedIn: (name?: string) => void 
           if (f.state === 'logged-in') {
             mine.current = false;
             void qc.invalidateQueries({ queryKey: ['integrations'] });
+            void qc.invalidateQueries({ queryKey: ['profile'] });
             return done.current(f.name);
           }
           if (f.state === 'closed') {

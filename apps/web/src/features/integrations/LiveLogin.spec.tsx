@@ -207,6 +207,14 @@ describe('LiveLogin', () => {
     expect(log.after.length).toBe(n);
   });
 
+  it('logged-in refreshes the profile, whose name the login just saved', async () => {
+    serve([open(1), { seq: 2, viewId: 'v1', state: 'logged-in', name: 'Long Ngo' }]);
+    const qc = testQueryClient();
+    const inv = vi.spyOn(qc, 'invalidateQueries');
+    rtlRender(<QueryClientProvider client={qc}><LiveLogin onLoggedIn={vi.fn()} /></QueryClientProvider>);
+    await waitFor(() => expect(inv).toHaveBeenCalledWith({ queryKey: ['profile'] }));
+  });
+
   it.each([['a failed poll', 'error'], ['a 404 (API restarted)', 404]] as const)('%s shows lost connection + Reconnect', async (_, a) => {
     serve([open(1), a]);
     render();

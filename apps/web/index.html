@@ -7,6 +7,11 @@
 
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <link rel="icon" type="image/x-icon" href="/favicon.ico" />
+    <!-- Paints the saved theme before first render. Must match next-themes: storage key "theme", defaultTheme "system" (next-themes' own script does not run under React 19 client rendering). -->
+    <script>
+      try { var t = localStorage.getItem('theme'); } catch (e) {}
+      if (t === 'dark' || (t !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches)) document.documentElement.classList.add('dark');
+    </script>
   </head>
   <body>
     <div id="root"></div>

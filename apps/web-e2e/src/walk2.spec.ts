@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { contrast, detail, frames, job } from './support';
+import { contrast, detail, frames, job, openSettings } from './support';
 
 // Defects found walking the app (2026-11-29). Writes are answered here and held open, so a request's pending state lasts as long as
 // the test needs; reads the test does not answer reach the shared e2e server, which these tests never write to.
@@ -46,7 +46,7 @@ test.beforeEach(({ page }) => page.setViewportSize({ width: 1280, height: 800 })
 test('Save preferences keeps focus while it saves, and a second press sends nothing', async ({ page }) => {
   const put = await hold(page, '/api/profile', 'PUT');
   await page.goto('/');
-  await page.getByRole('button', { name: 'Profile & settings' }).click();
+  await openSettings(page);
   const save = page.getByRole('button', { name: 'Save preferences' });
   await press(page, save);
   await expect(save).toBeFocused();

@@ -70,6 +70,7 @@ export class ProfileService {
       autoDismiss: { enabled: p.autoDismissOn, below: p.autoDismissBelow },
       homeCity: listedHomeCity(p.homeCity),
       useLearned: p.useLearned,
+      name: p.linkedinName ?? null,
     };
   }
 
@@ -91,10 +92,12 @@ export class ProfileService {
     this.store({ linkedinLogin: this.row().linkedinLogin ?? 'none' });
   }
 
-  /** `cause` and `extra` only feed the linkedin-state log line (never the row); `liAt` is left out when unknown. */
-  setLinkedinLogin(state: LinkedinLoginState, cause = 'other', extra: { wall?: string; liAt?: boolean } = {}): void {
+  /** `cause` and `extra` only feed the linkedin-state log line (never the row); `liAt` is left out when unknown.
+   * `name` rides the same UPDATE: logout always clears it, undefined keeps it. It stays out of store()'s `changed` (no version bump). */
+  setLinkedinLogin(state: LinkedinLoginState, cause = 'other', extra: { wall?: string; liAt?: boolean } = {}, name?: string | null): void {
     const from = this.linkedin().login.state;
-    this.store({ linkedinLogin: state, linkedinLoginAt: new Date() });
+    const linkedinName = state === 'none' ? null : name; // logout always clears; undefined keeps the saved name
+    this.store({ linkedinLogin: state, linkedinLoginAt: new Date(), ...(linkedinName !== undefined && { linkedinName }) });
     if (from !== state) this.log.log({ event: 'linkedin-state', from, to: state, cause, ...extra });
   }
 
@@ -110,7 +113,7 @@ export class ProfileService {
   }
 
   removeLinkedin(): void {
-    this.store({ linkedinLogin: null, linkedinLoginAt: null, linkedinReadOkAt: null, linkedinSource: null, linkedinText: null, linkedinImportedAt: null });
+    this.store({ linkedinLogin: null, linkedinLoginAt: null, linkedinReadOkAt: null, linkedinSource: null, linkedinText: null, linkedinImportedAt: null, linkedinName: null });
   }
 
   /** Bumps the profile version once, and only if `set` changes stored content (I11). */

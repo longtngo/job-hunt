@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query';
-import { noLearning, testQueryClient } from '../test/fixtures';
+import { noLearning, openProfileMenu, testQueryClient } from '../test/fixtures';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { copy, localDay, type JobSummary } from '@jh/shared';
@@ -13,7 +13,10 @@ const job = (id: number, o: Partial<JobSummary> = {}): JobSummary => ({
 });
 const serve = (body: object) => server.use(http.get('*/api/jobs', () => HttpResponse.json({ noProfile: false, rejected: [], line: 5, ...body })));
 const entry = (jobId: number, refresh = false) => ({ jobId, eventId: 100 + jobId, score: 3, below: 5, refresh, at: '2026-11-20T10:00:00.000Z' });
-const profileButton = () => screen.getByRole('button', { name: 'Profile & settings' });
+const integrations = () => server.use(http.get('*/api/integrations', () => HttpResponse.json({ linkedin: { added: false, login: null, profile: null, task: null, view: 'none' } })));
+const profileButton = () => screen.getByRole('button', { name: /^Profile menu/ });
+/** Opens the avatar menu and picks a page from it. */
+const goTo = async (page: 'Profile & settings' | 'Integrations') => { await openProfileMenu(); fireEvent.click(screen.getByRole('menuitem', { name: page })); };
 let qc: ReturnType<typeof testQueryClient>;
 const renderApp = () => {
   qc = testQueryClient();
@@ -26,6 +29,30 @@ describe('App shell', () => {
     http.get('*/api/learning', () => HttpResponse.json(noLearning)),
     http.get('*/api/searches', () => HttpResponse.json({ searches: [] })),
   ));
+  describe('theme', () => {
+    it('a stored dark choice puts the dark class on the page', async () => {
+      localStorage.setItem('theme', 'dark');
+      serve({ jobs: [] });
+      renderApp();
+      await waitFor(() => expect(document.documentElement.classList.contains('dark')).toBe(true));
+    });
+    it('with nothing stored it follows the system: dark when the OS prefers dark', async () => {
+      const real = window.matchMedia;
+      window.matchMedia = ((q: string) => ({ ...real(q), matches: q.includes('dark') })) as never;
+      try {
+        serve({ jobs: [] });
+        renderApp();
+        await waitFor(() => expect(document.documentElement.classList.contains('dark')).toBe(true));
+      } finally { window.matchMedia = real; }
+    });
+    it('a stored light choice leaves the page light', async () => {
+      localStorage.setItem('theme', 'light');
+      document.documentElement.classList.add('dark');
+      serve({ jobs: [] });
+      renderApp();
+      await waitFor(() => expect(document.documentElement.classList.contains('dark')).toBe(false));
+    });
+  });
   it('the Searches tab opens the Searches page and shows its dot while a run is going, even with no jobs', async () => {
     serve({ jobs: [] });
     server.use(http.get('*/api/searches', () => HttpResponse.json({ searches: [{ id: 1, name: 'S', queries: '', sites: '', everyHours: null, cap: 10, nextRunAt: null, running: true, last: null }] })), http.get('*/api/searches/1/runs', () => HttpResponse.json([])));
@@ -231,11 +258,11 @@ describe('App shell', () => {
     await screen.findByRole('tab', { name: 'Inbox (1)' });
     expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Inbox (1)', 'Board', 'Searches']);
     expect(profileButton().getAttribute('aria-current')).toBeNull();
-    fireEvent.click(profileButton());
+    await goTo('Profile & settings');
     expect(await screen.findByRole('button', { name: 'Save preferences' })).toBeTruthy();
     expect(profileButton().getAttribute('aria-current')).toBe('page');
     expect(profileButton().hasAttribute('aria-pressed')).toBe(false);
-    fireEvent.click(profileButton()); // a second click stays on the page it names
+    await goTo('Profile & settings'); // choosing it again stays on the page it names
     expect(profileButton().getAttribute('aria-current')).toBe('page');
     expect(screen.getByRole('button', { name: 'Save preferences' })).toBeTruthy();
     for (const name of ['Board', 'Inbox (1)']) {
@@ -243,7 +270,7 @@ describe('App shell', () => {
       await waitFor(() => expect(screen.getByRole('tab', { name }).getAttribute('aria-selected')).toBe('true'));
       expect(profileButton().getAttribute('aria-current')).toBeNull();
       expect(screen.queryByRole('button', { name: 'Save preferences' })).toBeNull();
-      fireEvent.click(profileButton());
+      await goTo('Profile & settings');
     }
   });
 
@@ -358,7 +385,7 @@ describe('App shell', () => {
       http.post('*/api/jobs', () => HttpResponse.json({ created: [], new: [], duplicates: [{ url: 'https://x.test/1', id: 1, status: 'ingested' }], archived: [], invalid: [], repeatedInBatch: [] })),
     );
     renderApp();
-    fireEvent.click(await screen.findByRole('button', { name: 'Profile & settings' }));
+    await goTo('Profile & settings');
     fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Integrations' }), { button: 0 });
     await waitFor(() => expect(screen.getByRole('tab', { name: 'Integrations' }).getAttribute('aria-selected')).toBe('true'));
     // Add jobs is the one way to open a job while Settings shows: Open on a link already on the board.
@@ -374,14 +401,53 @@ describe('App shell', () => {
 
   it('Settings opens on its Profile sub-tab each time you come back to it', async () => {
     serve({ jobs: [job(1)] });
-    server.use(http.get('*/api/integrations', () => HttpResponse.json({ linkedin: { added: false, login: null, profile: null, task: null, view: 'none' } })));
+    integrations();
     renderApp();
-    fireEvent.click(await screen.findByRole('button', { name: 'Profile & settings' }));
+    await goTo('Profile & settings');
     fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Integrations' }), { button: 0 });
     await waitFor(() => expect(screen.getByRole('tab', { name: 'Integrations' }).getAttribute('aria-selected')).toBe('true'));
     fireEvent.mouseDown(screen.getByRole('tab', { name: /^Inbox/ }), { button: 0 });
-    fireEvent.click(await screen.findByRole('button', { name: 'Profile & settings' }));
+    await goTo('Profile & settings');
     await waitFor(() => expect(screen.getByRole('tab', { name: 'Profile' }).getAttribute('aria-selected')).toBe('true'));
+  });
+
+  describe('profile menu', () => {
+    const selected = (name: string) => screen.getByRole('tab', { name }).getAttribute('aria-selected');
+
+    it('Integrations in the menu opens Settings on its Integrations sub-tab', async () => {
+      serve({ jobs: [job(1)] });
+      integrations();
+      renderApp();
+      await goTo('Integrations');
+      await waitFor(() => expect(selected('Integrations')).toBe('true'));
+      expect(profileButton().getAttribute('aria-current')).toBe('page');
+    });
+
+    it('Profile & settings in the menu brings Settings back to its Profile sub-tab from Integrations', async () => {
+      serve({ jobs: [job(1)] });
+      integrations();
+      renderApp();
+      await goTo('Integrations');
+      await waitFor(() => expect(selected('Integrations')).toBe('true'));
+      await goTo('Profile & settings');
+      await waitFor(() => expect(selected('Profile')).toBe('true'));
+    });
+
+    it('a saved name shows its initial on the avatar', async () => {
+      server.use(http.get('*/api/profile', () => HttpResponse.json({ name: 'Ada', preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, autoDismiss: { enabled: false, below: 5 } })));
+      serve({ jobs: [job(1)] });
+      renderApp();
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Profile menu, Ada' }).textContent).toBe('A'));
+    });
+
+    it('a profile answer without a name keeps the person icon', async () => {
+      serve({ jobs: [job(1)] });
+      renderApp();
+      await screen.findByRole('tab', { name: 'Inbox (1)' });
+      await waitFor(() => expect(qc.getQueryState(['profile'])?.status).toBe('success'));
+      expect(profileButton().getAttribute('aria-label')).toBe('Profile menu');
+      expect(profileButton().textContent).toBe('');
+    });
   });
 
   it('zero jobs: Profile tab still renders the profile, not the empty screen', async () => {

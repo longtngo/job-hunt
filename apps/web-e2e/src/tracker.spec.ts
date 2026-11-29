@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { openSettings } from './support';
 
 // One shared server and database, so the flow is a single serial story (and the tests in this file run one after another).
 test.describe.configure({ mode: 'serial' });
@@ -40,7 +41,7 @@ test('add links, fix a login-gated one, apply, drag through the board, finish as
   await expect(page.getByRole('article').filter({ hasText: 'The page needs a login' })).toHaveCount(1, WAIT);
 
   // A dealbreaker is a profile: the banner goes, and the two unscored jobs offer a re-score.
-  await page.getByRole('button', { name: 'Profile & settings' }).click();
+  await openSettings(page);
   await page.getByLabel('New dealbreaker').fill('unpaid');
   await page.getByRole('button', { name: 'Save preferences' }).click();
   await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible(WAIT);

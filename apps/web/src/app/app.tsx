@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { isSystemStatus, type JobSummary } from '@jh/shared';
+import { ThemeProvider } from 'next-themes';
 import { Tabs, TabsContent } from '@/components/ui/tabs';
 import { Toaster } from '@/components/ui/sonner';
 import { useJobs, useProfile, useSearches } from '@/api/hooks';
@@ -27,7 +28,9 @@ export function App() {
   const draft = useRef(EMPTY_DRAFT);
   const [savedId, setSavedId] = useState<number | null>(null);
   const { data, isError, refetch } = useJobs();
-  const homeCity = useProfile().data?.homeCity ?? null;
+  const profile = useProfile().data;
+  const homeCity = profile?.homeCity ?? null;
+  const profileName = profile?.name ?? null; // older answers carry no name
   const searching = !!useSearches().data?.searches?.some((s) => s.running);
 
   // A job saved by hand sorts last, often below the fold, and the Inbox row renders a frame after the switch from the Board: look
@@ -95,17 +98,20 @@ export function App() {
     </>
   );
 
+  // scriptProps type=application/json: React 19 warns about a script element it will not run, and next-themes' never runs on the client.
   return (
-    <Tabs value={tab} onValueChange={(v) => setTab(v as Tab)} className="h-screen gap-0">
-      <TopBar inboxCount={inboxCount} inboxNew={inboxNew} filter={filter} onFilter={setFilter} onProfile={toProfile} profileOpen={tab === 'profile'} onAdd={() => setAdding(true)} searching={searching} filterShown={tab !== 'searches'} />
-      {body}
-      {adding && (
-        <AddJobsDialog draft={draft.current} onDraft={(d) => { draft.current = d; }} homeCity={homeCity} onClose={() => setAdding(false)} onOpen={(id) => { setSelectedId(id); setAdding(false); }}
-          onAdded={(id) => { setAdding(false); setTab('inbox'); if (id != null) { draft.current = EMPTY_DRAFT; setSavedId(id); } }} />
-      )}
-      <DetailSheet id={selectedId} onClose={() => setSelectedId(null)} onOpen={setSelectedId} onLearned={() => { setSelectedId(null); setTab('profile'); setSettingsTab('profile'); setToLearning(true); }} />
-      <Toaster />
-    </Tabs>
+    <ThemeProvider attribute="class" scriptProps={{ type: 'application/json' }} defaultTheme="system" enableSystem disableTransitionOnChange>
+      <Tabs value={tab} onValueChange={(v) => setTab(v as Tab)} className="h-screen gap-0">
+        <TopBar inboxCount={inboxCount} inboxNew={inboxNew} filter={filter} onFilter={setFilter} onProfile={() => { setTab('profile'); setSettingsTab('profile'); }} onIntegrations={() => { setTab('profile'); setSettingsTab('integrations'); }} name={profileName} profileOpen={tab === 'profile'} onAdd={() => setAdding(true)} searching={searching} filterShown={tab !== 'searches'} />
+        {body}
+        {adding && (
+          <AddJobsDialog draft={draft.current} onDraft={(d) => { draft.current = d; }} homeCity={homeCity} onClose={() => setAdding(false)} onOpen={(id) => { setSelectedId(id); setAdding(false); }}
+            onAdded={(id) => { setAdding(false); setTab('inbox'); if (id != null) { draft.current = EMPTY_DRAFT; setSavedId(id); } }} />
+        )}
+        <DetailSheet id={selectedId} onClose={() => setSelectedId(null)} onOpen={setSelectedId} onLearned={() => { setSelectedId(null); setTab('profile'); setSettingsTab('profile'); setToLearning(true); }} />
+        <Toaster />
+      </Tabs>
+    </ThemeProvider>
   );
 }
 

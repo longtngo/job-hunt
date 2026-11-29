@@ -403,6 +403,8 @@ export interface ProfileData {
   homeCity: string | null;
   /** "Use these when scoring": the score prompt gets the learned preferences. */
   useLearned: boolean;
+  /** The name LinkedIn showed at the last live login; null when unknown, logged out or removed. */
+  name: string | null;
 }
 
 /** The Profile's "How the scorer learns from you" section (`GET /learning`). */

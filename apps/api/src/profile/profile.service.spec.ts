@@ -310,7 +310,7 @@ describe('PUT resumeText vs the uploaded file', () => {
 
 describe('GET', () => {
   it('shape: defaults, then filled', async () => {
-    expect(svc.get()).toEqual({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 5 }, homeCity: null, useLearned: true });
+    expect(svc.get()).toEqual({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 5 }, homeCity: null, useLearned: true, name: null });
     svc.update({ preferences: PREFS });
     await svc.uploadResume('cv.pdf', JOB_PDF);
     svc.update({ linkedinText: 'Ada Lovelace profile text' });
@@ -321,6 +321,33 @@ describe('GET', () => {
     expect(Object.keys(g).filter((k) => k.startsWith('linkedin'))).toEqual([]);
     expect(svc.linkedin().profile).toMatchObject({ chars: 'Ada Lovelace profile text'.length, source: 'paste' });
     expect(typeof svc.linkedin().profile?.addedAt).toBe('number');
+  });
+});
+
+describe('LinkedIn name', () => {
+  it('a view login saves the name without bumping the version; a null name clears it', () => {
+    const v = svc.get().version;
+    svc.setLinkedinLogin('ok', 'view', {}, 'Ada Lovelace');
+    expect(svc.get()).toMatchObject({ name: 'Ada Lovelace', version: v });
+    svc.setLinkedinLogin('ok', 'view', {}, null);
+    expect(svc.get().name).toBeNull();
+  });
+  it('a login write with no name keeps the saved name', () => {
+    svc.setLinkedinLogin('ok', 'view', {}, 'Ada');
+    svc.setLinkedinLogin('ok', 'read');
+    expect(svc.get().name).toBe('Ada');
+    svc.setLinkedinLogin('expired', 'read');
+    expect(svc.get().name).toBe('Ada');
+  });
+  it('logout clears the name even when a name is passed', () => {
+    svc.setLinkedinLogin('ok', 'view', {}, 'Ada');
+    svc.setLinkedinLogin('none', 'logout', {}, 'Bob');
+    expect(svc.get().name).toBeNull();
+  });
+  it('removing LinkedIn clears the name', () => {
+    svc.setLinkedinLogin('ok', 'view', {}, 'Ada');
+    svc.removeLinkedin();
+    expect(svc.get().name).toBeNull();
   });
 });
 

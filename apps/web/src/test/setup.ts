@@ -4,11 +4,13 @@ import { setupServer } from 'msw/node';
 export const server = setupServer();
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
 afterEach(() => server.resetHandlers());
+// A theme a test picked (next-themes stores it and sets the class and colour-scheme) never leaks into the next test.
+afterEach(() => { localStorage.removeItem('theme'); document.documentElement.classList.remove('dark'); document.documentElement.removeAttribute('style'); });
 afterAll(() => server.close());
 
-// jsdom has no matchMedia (sonner reads it).
+// jsdom has no matchMedia (sonner reads it; next-themes 0.4.6 also calls the legacy addListener/removeListener).
 const noop = () => undefined;
-window.matchMedia ??= ((q: string) => ({ matches: false, media: q, addEventListener: noop, removeEventListener: noop })) as never;
+window.matchMedia ??= ((q: string) => ({ matches: false, media: q, addEventListener: noop, removeEventListener: noop, addListener: noop, removeListener: noop })) as never;
 
 // jsdom lacks what Radix Select touches when opened.
 Element.prototype.hasPointerCapture ??= () => false;

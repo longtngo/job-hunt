@@ -1,4 +1,5 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { openSettings } from './support';
 
 // The learning scorer on the real e2e API (fake AI): five jobs are scored by the fake pipeline, rated in the detail panel, and the
 // Profile section is driven. It writes the profile (a dealbreaker, so jobs get scored) and puts it back at the end.
@@ -30,7 +31,7 @@ test('rate five jobs, see what it learned, edit the preferences, switch it off, 
       await page.keyboard.press('Escape');
     }
 
-    await page.getByRole('button', { name: 'Profile & settings' }).click();
+    await openSettings(page);
     const section = page.locator('#learning');
     await expect(section.getByText('Jobs you rated')).toBeVisible(WAIT);
     await expect(section.getByText('Jobs you rated').locator('xpath=following-sibling::div[1]')).toHaveText('5');
@@ -114,7 +115,7 @@ test('rate five jobs, see what it learned, edit the preferences, switch it off, 
     await expect(sw).toHaveAttribute('aria-checked', 'false');
     await expect(section.getByText('Off: jobs are scored on your profile alone.')).toBeVisible();
     await page.reload();
-    await page.getByRole('button', { name: 'Profile & settings' }).click();
+    await openSettings(page);
     await expect(page.locator('#learning').getByRole('switch', { name: 'Use these when scoring' })).toHaveAttribute('aria-checked', 'false', WAIT);
     await page.locator('#learning').getByRole('switch', { name: 'Use these when scoring' }).click();
     await expect(page.locator('#learning').getByRole('switch', { name: 'Use these when scoring' })).toHaveAttribute('aria-checked', 'true');
@@ -156,7 +157,7 @@ test.describe('focus never falls to the page when the learning data changes unde
     const a = document.activeElement;
     res(!a || a === document.body ? 'BODY' : a.tagName === 'H2' ? `heading ${a.textContent}` : a.tagName === 'UL' ? `list ${a.getAttribute('aria-labelledby')}` : `${a.getAttribute('role') ?? a.tagName} ${a.textContent}`);
   }))));
-  const open = async (page: Page) => { await page.goto('/'); await page.getByRole('button', { name: 'Profile & settings' }).click(); return page.locator('#learning'); };
+  const open = async (page: Page) => { await page.goto('/'); await openSettings(page); return page.locator('#learning'); };
 
   test('Try again after a failed load, when the reload works: the section heading', async ({ page }) => {
     answer = () => FAIL; // twice: the query retries once
