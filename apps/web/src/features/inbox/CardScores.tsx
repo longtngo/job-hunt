@@ -14,7 +14,6 @@ import { YoursBadge } from '@/features/shared/RatedBadge';
 type Key = (typeof BREAKDOWN_KEYS)[number];
 type Open = { key: Key; initial: string; text: string };
 const f1 = (n: number) => n.toFixed(1);
-const INERT = 'aria-disabled:pointer-events-none aria-disabled:opacity-50';
 
 export interface CardScoresProps {
   job: JobSummary;
@@ -93,7 +92,6 @@ export function CardScores({ job: j, entry, line, onClose, send, inert, ed }: Ca
   const valueOf = (k: Key) => `[data-k="${k}"] [data-value]`;
   const close = (k: Key) => { refocus.current = valueOf(k); setOpen(null); };
   const save = () => {
-    if (!canSave) return;
     const p = clears ? send(() => moveBack.mutateAsync({ eventId: entry.eventId, ...(changed && { scores: pending }) }), true) : send(() => setScores.mutateAsync(pending), false);
     if (!p) return;
     setError(null);
@@ -165,7 +163,7 @@ export function CardScores({ job: j, entry, line, onClose, send, inert, ed }: Ca
       </div>
       {error && <p role="alert" className="mt-2 rounded-md bg-lo-soft px-3 py-2 text-[13px] text-lo">{error}</p>}
       <Foot onClose={onClose}>
-        <Button size="sm" aria-disabled={inert || !canSave || undefined} className={INERT} onClick={save}>{clears ? copy.rejected.saveMove : copy.rejected.saveStay}</Button>
+        <Button size="sm" disabled={inert || !canSave} onClick={save}>{clears ? copy.rejected.saveMove : copy.rejected.saveStay}</Button>
       </Foot>
     </Frame>
   );

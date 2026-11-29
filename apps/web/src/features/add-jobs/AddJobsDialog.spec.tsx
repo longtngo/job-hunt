@@ -161,7 +161,7 @@ describe('AddJobsDialog', () => {
 
   it('Check button counts non-empty lines, is disabled when empty', () => {
     setup();
-    expect((screen.getByRole('button', { name: 'Check 0 links' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole('button', { name: 'Check 0 links' }).getAttribute('aria-disabled')).toBe('true');
     type('https://a.test/1\n\n  \nhttps://a.test/2');
     expect(screen.getByRole('button', { name: 'Check 2 links' })).toBeTruthy();
     type('https://a.test/1');
@@ -249,8 +249,8 @@ describe('AddJobsDialog', () => {
     type('x');
     await screen.findByRole('button', { name: 'Check 1 link' });
     fireEvent.click(screen.getByRole('button', { name: 'Check 1 link' }));
-    const add = (await screen.findByRole('button', { name: 'Add 0 new jobs' })) as HTMLButtonElement;
-    expect(add.disabled).toBe(true);
+    const add = (await screen.findByRole('button', { name: 'Nothing new to add' })) as HTMLButtonElement;
+    expect(add.getAttribute('aria-disabled')).toBe('true');
   });
 
   it('a failed add keeps the dialog open', async () => {

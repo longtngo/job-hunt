@@ -365,14 +365,14 @@ describe('Company section', () => {
     const s = within(section());
     const note = s.getByText('This research is from Oct 2, older than 30 days. Refreshing now; it is shown until the new one is ready.');
     expect(note.className).toContain('bg-mid-soft');
-    expect((s.getByRole('button', { name: 'Refreshing…' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(s.getByRole('button', { name: 'Refreshing…' }).getAttribute('aria-disabled')).toBe('true');
   });
 
   it('refreshing newer research: no amber note, only the button reads "Refreshing…"', async () => {
     await open(detail(21, { company: 'Datadog', companyResearch: company({ refreshing: true, research: research() }) }));
     const s = within(section());
     expect(s.queryByText(/Refreshing now/)).toBeNull();
-    expect((s.getByRole('button', { name: 'Refreshing…' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(s.getByRole('button', { name: 'Refreshing…' }).getAttribute('aria-disabled')).toBe('true');
   });
 
   it('refresh failed: the red note with Retry (intent refresh), the old research stays, no generic failure block', async () => {
@@ -419,9 +419,9 @@ describe('Company section', () => {
     fireEvent.click(s.getByRole('button', { name: 'Not the client? Set it' }));
     const box = s.getByRole('textbox', { name: 'Client company name' }) as HTMLInputElement;
     expect(box.maxLength).toBe(120);
-    expect((s.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true); // empty
+    expect(s.getByRole('button', { name: 'Save' }).getAttribute('aria-disabled')).toBe('true'); // empty
     fireEvent.change(box, { target: { value: '   ' } });
-    expect((s.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true); // blank
+    expect(s.getByRole('button', { name: 'Save' }).getAttribute('aria-disabled')).toBe('true'); // blank
     fireEvent.click(s.getByRole('button', { name: 'Cancel' }));
     expect(s.queryByRole('textbox', { name: 'Client company name' })).toBeNull();
     await settle();
@@ -500,10 +500,10 @@ describe('Company section', () => {
 
   it('Refresh is disabled while any research run is live (a plain one too), and reads Refresh unless a refresh runs', async () => {
     const r = await open(detail(63, { company: 'Datadog', progress: researching('Datadog'), companyResearch: company({ research: research() }) }));
-    expect((within(section()).getByRole('button', { name: 'Refresh' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(within(section()).getByRole('button', { name: 'Refresh' }).getAttribute('aria-disabled')).toBe('true');
     r.unmount();
     await open(detail(64, { company: 'Datadog', progress: { step: 4, label: 'Scoring fit' }, companyResearch: company({ research: research() }) }));
-    expect((within(section()).getByRole('button', { name: 'Refresh' }) as HTMLButtonElement).disabled).toBe(false);
+    expect(within(section()).getByRole('button', { name: 'Refresh' }).getAttribute('aria-disabled')).toBe(null);
   });
 
   it('the name box is a form: Save submits it, Escape cancels and focus returns to the button that opened it', async () => {
@@ -762,7 +762,7 @@ describe('research failure view', () => {
 describe('action bar research button', () => {
   it('"Re-run research" sends intent refresh and is disabled while a run is live; "Research now" stays plain', async () => {
     const r = await open(detail(50, { progress: { step: 4, label: 'Scoring fit' } }));
-    expect((screen.getByRole('button', { name: 'Re-run research' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole('button', { name: 'Re-run research' }).getAttribute('aria-disabled')).toBe('true');
     r.unmount();
     await open(detail(51, { companyResearch: null, researchSkipped: { reason: 'Sales role.' } }));
     fireEvent.click(screen.getByRole('button', { name: 'Research now' }));

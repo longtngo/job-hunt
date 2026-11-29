@@ -92,7 +92,7 @@ function PrefRow({ p, onGone, restoring }: { p: Pref; onGone: (p: Pref, gone: bo
       <li>
         <form className={rowBox} onSubmit={(e) => { e.preventDefault(); save(draft); }} onKeyDown={(e) => { if (e.key === 'Escape') cancel(); }}>
           <Input {...textProps} autoFocus aria-label={L.editLabel} value={draft} onChange={(e) => setDraft(e.target.value)} />
-          <Button type="submit" size="sm" className="aria-disabled:opacity-50" aria-disabled={patch.isPending}>{L.save}</Button>
+          <Button type="submit" size="sm" aria-disabled={patch.isPending}>{L.save}</Button>
           <Button type="button" size="sm" variant="outline" onClick={cancel}>{L.cancel}</Button>
           {failed === 'save' && <div className="basis-full"><Alert>{withReason(L.saveError, patch.error)}</Alert></div>}
         </form>
@@ -103,8 +103,8 @@ function PrefRow({ p, onGone, restoring }: { p: Pref; onGone: (p: Pref, gone: bo
       <span className="min-w-0 flex-[1_1_220px]">{p.text}<br /><span className="text-[11.5px] text-muted-foreground">{p.origin === 'user' || p.support == null ? L.writtenByYou : L.fromRated(p.support)}</span></span>
       <span className="flex gap-2">
         {/* Ignored while this row's delete is out (as Delete is while a save is): its error shows only with the editor closed. */}
-        <Button ref={editBtn} size="sm" variant="outline" className="aria-disabled:opacity-50" aria-disabled={deleting} onClick={() => { if (deleting) return; setDraft(p.text); setFailed(null); }}>{L.edit}</Button>
-        <Button ref={delBtn} size="sm" variant="ghost" className="text-destructive aria-disabled:opacity-50" aria-disabled={patch.isPending} onClick={del}>{L.del}</Button>
+        <Button ref={editBtn} size="sm" variant="outline" aria-disabled={deleting} onClick={() => { if (deleting) return; setDraft(p.text); setFailed(null); }}>{L.edit}</Button>
+        <Button ref={delBtn} size="sm" variant="ghost" className="text-destructive" aria-disabled={patch.isPending} onClick={del}>{L.del}</Button>
       </span>
       {failed === 'delete' && <div className="basis-full"><Alert>{L.deleteError}</Alert></div>}
     </li>
@@ -121,7 +121,7 @@ function GoneRow({ p, onUndo, onRestored }: { p: Pref; onUndo: () => void; onRes
   return (
     <li className={rowBox}>
       <span className="min-w-0 flex-[1_1_220px]"><s className="text-muted-foreground">{p.text}</s><br /><span className="text-[11.5px] text-muted-foreground">{L.deleted}</span></span>
-      <Button ref={undoBtn} size="sm" variant="outline" className="aria-disabled:opacity-50" aria-disabled={patch.isPending} onClick={undo}>{L.undo}</Button>
+      <Button ref={undoBtn} size="sm" variant="outline" aria-disabled={patch.isPending} onClick={undo}>{L.undo}</Button>
       {patch.isError && <div className="basis-full"><Alert>{withReason(L.undoError, patch.error)}</Alert></div>}
     </li>
   );
@@ -148,7 +148,7 @@ function AddPref() {
   return (
     <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); submit(draft); }} onKeyDown={(e) => { if (e.key === 'Escape') close(); }}>
       <Input {...textProps} autoFocus aria-label={L.addPref} placeholder={L.addPlaceholder} value={draft} onChange={(e) => setDraft(e.target.value)} />
-      <Button type="submit" size="sm" className="aria-disabled:opacity-50" aria-disabled={add.isPending}>{L.add}</Button>
+      <Button type="submit" size="sm" aria-disabled={add.isPending}>{L.add}</Button>
       {add.isError && <div className="basis-full"><Alert>{withReason(L.saveError, add.error)}</Alert></div>}
     </form>
   );
@@ -223,16 +223,16 @@ function Learned({ d }: { d: LearningData }) {
           <b>{L.droppedTitle}</b> {L.dropped(a.dropped.within, a.dropped.of, a.dropped.wasWithin, a.dropped.wasOf)}
           <span className="mt-2 flex flex-wrap gap-2">
             <Button size="sm" variant="outline" onClick={() => list.current?.focus()}>{L.review}</Button>
-            <Button size="sm" variant="outline" className="aria-disabled:opacity-50" aria-disabled={busy} onClick={() => run1(true)}>{L.learnAgain(d.rated)}</Button>
+            <Button size="sm" variant="outline" aria-disabled={busy} onClick={() => run1(true)}>{L.learnAgain(d.rated)}</Button>
           </span>
         </div>
       )}</div>
       <div ref={runningLine} data-run-line tabIndex={-1} role="status" className={status ? `${muted} mt-3 outline-none` : 'outline-none'}>{status}</div>
       {run?.state === 'running' ? null
-        : run?.state === 'failed' ? <div className={`${callout} mt-3 flex flex-wrap items-center gap-2.5 bg-lo-soft text-lo`}>{L.failed(run.error ?? '')}<Button key="learn" data-learn size="sm" variant="outline" className="aria-disabled:opacity-50" aria-disabled={busy} onClick={() => run1()}>{L.tryAgain}</Button></div>
+        : run?.state === 'failed' ? <div className={`${callout} mt-3 flex flex-wrap items-center gap-2.5 bg-lo-soft text-lo`}>{L.failed(run.error ?? '')}<Button key="learn" data-learn size="sm" variant="outline" aria-disabled={busy} onClick={() => run1()}>{L.tryAgain}</Button></div>
         // Learning is on demand (design section 2): Learn now whenever no run runs; the ready line only before the first run.
         // One key for Try again and Learn now: a run done before the page looks again turns one into the other in place, keeping focus.
-        : <div className={`${muted} mt-3 flex flex-wrap items-center gap-2.5`}>{run === null && L.ready}<Button key="learn" size="sm" variant="outline" className="aria-disabled:opacity-50" aria-disabled={busy} onClick={() => run1()}>{L.learnNow}</Button></div>}
+        : <div className={`${muted} mt-3 flex flex-wrap items-center gap-2.5`}>{run === null && L.ready}<Button key="learn" size="sm" variant="outline" aria-disabled={busy} onClick={() => run1()}>{L.learnNow}</Button></div>}
       {learn.isError && <div className="mt-2"><Alert>{learn.error instanceof ApiError && learn.error.status === 409 ? reason(learn.error) : L.learnError}</Alert></div>}
       <div className="mt-3 flex flex-wrap gap-2.5">
         <div className="min-w-0 flex-[1_1_200px] rounded-lg border px-3 py-2.5">
@@ -310,7 +310,7 @@ function Content() {
   const { data: d, isError, refetch, isFetching, errorUpdatedAt } = useLearning();
   // A reload with no data puts the query back to pending: the error stays shown (with Try again, so it keeps focus) until it answers.
   if (!d && (isError || errorUpdatedAt > 0))
-    return <div className="flex flex-wrap items-center gap-2.5 text-sm"><span role="alert">{L.loadError}</span><Button size="sm" variant="outline" className="aria-disabled:opacity-50" aria-disabled={isFetching} onClick={() => { if (!isFetching) void refetch(); }}>{L.tryAgain}</Button></div>;
+    return <div className="flex flex-wrap items-center gap-2.5 text-sm"><span role="alert">{L.loadError}</span><Button size="sm" variant="outline" aria-disabled={isFetching} onClick={() => { if (!isFetching) void refetch(); }}>{L.tryAgain}</Button></div>;
   if (!d) return <Skeleton className="h-24 w-full" />;
   if (d.rated >= LEARN_MIN) return <Learned d={d} />;
   return (

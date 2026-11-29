@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { useRunSearch, useSearchRuns, useSearches } from '@/api/hooks';
 import { dateTime, plural } from '@/lib/format';
 import { cn } from '@/lib/utils';
-import { INERT, RunCard } from './RunCard';
+import { RunCard } from './RunCard';
 import { SearchForm, everyLabel } from './SearchForm';
 
 const EMPTY = 'No searches yet. A search looks for new job posts on a schedule and adds the ones that fit.';
@@ -99,15 +99,16 @@ function Selected({ search: s, reason, onOpen, onDeleted }: { search: SearchView
   const run = useRunSearch();
   // The run card whose Try again started this run (null: Run now), so a refusal shows beside the button that was pressed.
   const [from, setFrom] = useState<number | null>(null);
-  // aria-disabled, never disabled: a focused button that turns disabled drops focus to the page (the run it starts makes `reason` true), so the press itself is refused.
-  const start = (runId: number | null) => { if (run.isPending || reason) return; setFrom(runId); run.mutate(s.id); };
+  // Shared by Run now and each run card's Try again: refuse while a run is out or Claude is paused.
+  const blocked = run.isPending || !!reason;
+  const start = (runId: number | null) => { if (blocked) return; setFrom(runId); run.mutate(s.id); };
   const closeSetup = () => { setEditing(false); editRef.current?.focus(); };
   return (
     <section className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <h2 data-land="heading" tabIndex={-1} className="min-w-0 flex-1 text-lg font-semibold [overflow-wrap:anywhere] outline-none">{s.name}</h2>
         {reason && <span className="text-xs text-muted-foreground">{reason}</span>}
-        <Button aria-disabled={run.isPending || !!reason || undefined} className={INERT} onClick={() => start(null)}>Run now</Button>
+        <Button disabled={blocked} onClick={() => start(null)}>Run now</Button>
       </div>
       {run.error && from === null && <p role="alert" className="text-sm text-destructive">{run.error.message}</p>}
       <div className="grid grid-cols-[minmax(0,1fr)] gap-2.5 rounded-xl border bg-card p-4">

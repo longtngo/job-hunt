@@ -96,7 +96,7 @@ describe('Inbox', () => {
       view([job(1, { isNew: true }), job(2, { isNew: true })]);
       fireEvent.click(mark()!);
       await waitFor(() => expect(mark()!.getAttribute('aria-disabled')).toBe('true'));
-      expect((mark() as HTMLButtonElement).disabled).toBe(false);
+      expect(mark()!.hasAttribute('disabled')).toBe(false);
       fireEvent.click(mark()!);
       release();
       await waitFor(() => expect(mark()!.getAttribute('aria-disabled')).toBeNull());

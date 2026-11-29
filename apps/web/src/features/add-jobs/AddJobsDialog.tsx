@@ -87,7 +87,7 @@ export function AddJobsDialog({ onClose, onOpen, onAdded, draft: start, onDraft:
             <DialogFooter>
               <Button variant="outline" onClick={cancel}>Cancel</Button>
               {result
-                ? <Button onClick={add} disabled={!n || create.isPending}>Add {plural(n, 'new job')}</Button>
+                ? <Button onClick={add} disabled={!n || create.isPending}>{n ? `Add ${plural(n, 'new job')}` : 'Nothing new to add'}</Button>
                 : <Button onClick={check} disabled={!lines.length || create.isPending}>Check {plural(lines.length, 'link')}</Button>}
             </DialogFooter>
           </TabsContent>

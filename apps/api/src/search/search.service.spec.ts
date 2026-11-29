@@ -117,6 +117,41 @@ function job(url: string, company = 'Acme', title = 'Engineer'): number {
   return id;
 }
 
+describe('an empty query', () => {
+  // Titles/locations/lines: which of them carry text decides whether the web search is paid for.
+  const cases: [string, object, string, boolean][] = [
+    ['whitespace-only titles', { titles: ' \t ', locations: [] }, '', false],
+    ['a whitespace-only location', { titles: '', locations: ['  '] }, ' \n ', false],
+    ['a location with text', { titles: '', locations: [' ', 'NYC'] }, '', true],
+    ['a title with text', { titles: ' Staff ', locations: [] }, '', true],
+    ['query lines with text', { titles: '', locations: [] }, '\n q \n', true],
+  ];
+  it.each(cases)('%s', async (_n, prefs, queries, runs) => {
+    setPrefs({ workMode: 'remote-only', ...prefs });
+    const s = svc.create(input({ queries }));
+    ai.replies.push([hit(1)]);
+    const { runId } = svc.start(s.id, 'manual');
+    await settled(runId);
+    if (runs) return expect(runRow(runId).state).toBe('done');
+    expect(runRow(runId)).toMatchObject({ state: 'failed', error: copy.search.noQuery, costUsd: null, found: 0 });
+    expect(ai.calls()).toBe(0);
+  });
+
+  it('a scheduled trigger fails once, advances the schedule and is not run again by the next tick', async () => {
+    setPrefs({ titles: '', locations: [] });
+    const s = svc.create(input({ queries: '' }));
+    db().update(searches).set({ nextRunAt: new Date(f.clock.t - H) }).run();
+    svc.tick();
+    const runId = allRuns()[0].id;
+    await settled(runId);
+    svc.tick();
+    expect(allRuns()).toHaveLength(1);
+    expect(runRow(runId)).toMatchObject({ state: 'failed', error: copy.search.noQuery });
+    expect(searchRow(s.id).nextRunAt!.getTime()).toBeGreaterThan(f.clock.t);
+    expect(ai.calls()).toBe(0);
+  });
+});
+
 describe('start (I1)', () => {
   it('a second start while one runs is refused; the unique index refuses a second running row', async () => {
     const a = svc.create(input());

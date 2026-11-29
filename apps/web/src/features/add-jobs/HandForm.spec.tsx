@@ -171,10 +171,10 @@ describe('HandForm', () => {
       expect(sentence()).toBe('Already on your board: Datadog · Senior Software Engineer, in Done (Abandoned) since Nov 20.');
       expect(screen.getByText('Already on your board:').tagName).toBe('STRONG');
       expect(document.activeElement).toBe(screen.getByRole('alert')); // the fields were disabled while saving, so focus had dropped
-      expect(saveBtn().disabled).toBe(true);
+      expect(saveBtn().getAttribute('aria-disabled')).toBe('true');
       fill('Notes', 'x');
       expect(screen.queryByRole('alert')).toBeNull();
-      expect(saveBtn().disabled).toBe(false);
+      expect(saveBtn().getAttribute('aria-disabled')).toBe(null);
     });
 
     it('Add anyway posts again with anyway: true and reports the id', async () => {
@@ -185,6 +185,24 @@ describe('HandForm', () => {
       await waitFor(() => expect(onAdded).toHaveBeenCalledWith(43));
       expect(posts[1]).toEqual({ ...posts[0], anyway: true });
       expect(posts[0].anyway).toBeUndefined();
+    });
+
+    // The fieldset[disabled] disables Cancel and Save job natively while the save is out; each also reads as inert (aria-disabled) and does nothing when pressed.
+    it('while the save is in flight Cancel and Save job do nothing and Save job reads Saving…', async () => {
+      let release!: () => void;
+      const held = new Promise<void>((r) => (release = r));
+      const { posts, onCancel } = setup((b) => (b.anyway ? held.then(() => HttpResponse.json({ created: { id: 43 } }, { status: 201 })) : { duplicate: DATADOG, sameLink: false }));
+      fill('Company', 'Datadog'); fill('Job title', 'Senior Software Engineer');
+      save();
+      fireEvent.click(await screen.findByRole('button', { name: 'Add anyway' }));
+      await waitFor(() => expect(posts).toHaveLength(2));
+      // Open it and Add anyway are unmounted while a save is out (a new save clears the duplicate answer), so only these two can be pressed.
+      for (const name of ['Cancel', 'Saving…']) expect(screen.getByRole('button', { name }).getAttribute('aria-disabled')).toBe('true');
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Saving…' }));
+      expect(onCancel).not.toHaveBeenCalled();
+      expect(posts).toHaveLength(2);
+      release();
     });
 
     it('Open it opens the matched job', async () => {

@@ -148,8 +148,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, rej
             <div className={cn('mb-3 flex flex-wrap items-baseline gap-x-3 gap-y-1', failed.length > 0 && 'mt-5')}>
               <h2 id="inbox-todecide" data-focus-home tabIndex={-1} className="text-lg font-semibold outline-none">To decide</h2>
               <span className="text-sm text-muted-foreground">{researched} researched, best fit first{newReady > 0 && ` · ${newReady} new`}</span>
-              {/* aria-disabled, not disabled: a browser drops focus to <body> about a frame after the focused button turns disabled. */}
-              {shownNew.length > 1 && <Button size="sm" variant="outline" aria-disabled={mark.isPending || undefined} className="ml-auto aria-disabled:pointer-events-none aria-disabled:opacity-50" onClick={(e) => markAll(e.currentTarget)}>Mark all viewed</Button>}
+              {shownNew.length > 1 && <Button size="sm" variant="outline" disabled={mark.isPending} className="ml-auto" onClick={(e) => markAll(e.currentTarget)}>Mark all viewed</Button>}
             </div>
             {ready.length ? ready.map(row) : <p className="text-sm text-muted-foreground">Nothing researched yet.</p>}
             {working.length > 0 && <div className="mt-5 mb-2 text-sm font-semibold text-muted-foreground">Being read and researched ({working.length})</div>}

@@ -46,6 +46,27 @@ document.addEventListener('focusin', () => { if (pressing) moves++; }, true);
 document.addEventListener('keydown', (e) => { if (editable(e.target)) moves++; }, true);
 document.addEventListener('input', () => { moves++; }, true);
 
+/** Call at a press: returns a check, true once the user has moved focus off the pressed control while it was still on the page (a click
+ * on another control or on blank page, a Tab). Focus lost because the control itself went away is not the user's move. */
+export function watchMoved() {
+  const at = document.activeElement;
+  let moved = false;
+  // A microtask later: a removed control may blur before it is detached.
+  at?.addEventListener('blur', () => queueMicrotask(() => { if (at.isConnected) moved = true; }), { once: true });
+  return () => moved;
+}
+
+/** After a press whose control goes away: once `gone()` (frame by frame, 60 frames), run `act` if focus is lost and `moved()` (from
+ * `watchMoved`, taken at the press) is false. Never gone within the cap: nothing moves. */
+export function afterGone(gone: () => boolean, act: () => void, moved: () => boolean) {
+  let left = 60;
+  const look = () => {
+    if (!gone()) return void (--left > 0 && requestAnimationFrame(look));
+    if (!moved() && focusLost(null)) act();
+  };
+  requestAnimationFrame(look);
+}
+
 /** Call from a toast's Undo, at the press, with the undo's promise: once the job is back, focus its card or row (`sel`) without scrolling,
  * unless the user has moved focus since. Moved: a user focus move since the press, or focus on something other than body, what had it when
  * Undo was pressed, what sonner hands it back to, or `also` (where the caller's own code may have put it meanwhile). Waits for sonner's

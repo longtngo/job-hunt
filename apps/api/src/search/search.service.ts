@@ -155,8 +155,11 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
     try {
       const s = this.search(st.searchId);
       const prefs = JSON.parse(this.db.select({ prefsJson: profile.prefsJson }).from(profile).where(eq(profile.id, 1)).get()!.prefsJson) as Partial<Preferences>;
+      // Nothing to build a query from: the prompt would be the work mode alone, and the web search would be paid for it.
+      const queries = lines(s.queries);
+      if (!queries.length && !prefs.titles?.trim() && !(prefs.locations ?? []).some((l) => l.trim())) throw new Error(copy.search.noQuery);
       const prompt = prompts.search({
-        queries: lines(s.queries), sites: lines(s.sites), titles: prefs.titles ?? '', locations: prefs.locations ?? [], workMode: prefs.workMode,
+        queries, sites: lines(s.sites), titles: prefs.titles ?? '', locations: prefs.locations ?? [], workMode: prefs.workMode,
         today: localDay(new Date(this.now())),
       });
       // runTask aborts at the bound, but a model that ignores the abort would hold the run open: the race fails it anyway, and

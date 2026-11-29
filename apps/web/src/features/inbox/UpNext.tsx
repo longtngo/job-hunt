@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { usePatchJob } from '@/api/hooks';
 import { dayLabel, dueLabel, upNext } from '@/lib/follow-up';
 import { companyLabel, jobAndTitle } from '@/lib/format';
-import { focusAfterUndo } from '@/lib/return-focus';
+import { afterGone, focusAfterUndo, focusFallback, watchMoved } from '@/lib/return-focus';
 import { statusLabel } from '@/features/shared/MetaLine';
 
 /** Jobs whose follow-up day has come, oldest first; hidden when none has. */
@@ -14,17 +14,32 @@ export function UpNext({ jobs, onOpen }: { jobs: JobSummary[]; onOpen: (id: numb
   const due = upNext(jobs, today);
   // The row leaves the list, so a toast says what happened and Undo puts back the day and the reason (clearing the day drops the reason).
   // mutateAsync, as "I applied": a second click before the first settles keeps both toasts. Errors toast from the MutationCache.
-  const move = (j: JobSummary, followUpOn: string | null) =>
-    patch.mutateAsync({ id: j.id, followUpOn }).then(
-      () => toast(`Follow-up for ${jobAndTitle(j)} ${followUpOn ? `moved to ${dayLabel(followUpOn)}` : 'cleared'}.`, {
+  const move = (j: JobSummary, followUpOn: string | null) => {
+    // At the press: the row that will take this one's place (the next, else the previous), and whether the user moves focus meanwhile.
+    const i = due.findIndex((d) => d.id === j.id);
+    const heir = (due[i + 1] ?? due[i - 1])?.id;
+    const moved = watchMoved();
+    return patch.mutateAsync({ id: j.id, followUpOn }).then(
+      () => {
+        afterGone(
+          () => !document.querySelector(`li[data-job-id="${j.id}"]`),
+          () => {
+            const b = document.querySelector<HTMLElement>(`li[data-job-id="${heir}"] [data-act="${followUpOn ? 'week' : 'done'}"]`);
+            if (b) b.focus(); else focusFallback();
+          },
+          moved,
+        );
+        toast(`Follow-up for ${jobAndTitle(j)} ${followUpOn ? `moved to ${dayLabel(followUpOn)}` : 'cleared'}.`, {
         duration: 6000,
         action: {
           label: 'Undo',
           onClick: () => focusAfterUndo(`li[data-job-id="${j.id}"]`, patch.mutateAsync({ id: j.id, followUpOn: j.followUpOn, ...(j.followUpReason && { followUpReason: j.followUpReason }) })),
         },
-      }),
+      });
+      },
       () => undefined,
     );
+  };
   if (!due.length) return null;
   const title = `Up next (${due.length})`;
   return (
@@ -43,8 +58,8 @@ export function UpNext({ jobs, onOpen }: { jobs: JobSummary[]; onOpen: (id: numb
             </div>
             <div className="flex gap-1.5">
               <Button size="sm" variant="outline" onClick={() => onOpen(j.id)}>Open</Button>
-              <Button size="sm" variant="outline" disabled={patch.isPending} onClick={() => move(j, null)}>Done for now</Button>
-              <Button size="sm" variant="outline" disabled={patch.isPending} onClick={() => move(j, addDays(today, 7))}>+1 week</Button>
+              <Button size="sm" variant="outline" data-act="done" disabled={patch.isPending} onClick={() => move(j, null)}>Done for now</Button>
+              <Button size="sm" variant="outline" data-act="week" disabled={patch.isPending} onClick={() => move(j, addDays(today, 7))}>+1 week</Button>
             </div>
           </li>
         ))}

@@ -1,7 +1,6 @@
 import { useRef, useState } from 'react';
 import { SEARCH_EVERY, type SearchView } from '@jh/shared';
 import { Button } from '@/components/ui/button';
-import { INERT } from './RunCard';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
@@ -12,7 +11,7 @@ const EVERY_LABEL: Record<(typeof SEARCH_EVERY)[number], string> = { 12: 'Every 
 export const everyLabel = (h: number | null) => (h == null ? 'Off' : (EVERY_LABEL[h as keyof typeof EVERY_LABEL] ?? `Every ${h} hours`));
 
 const Field = ({ id, label, hint, error, children }: { id: string; label: string; hint?: string; error?: string; children: React.ReactNode }) => (
-  <div className="grid gap-1.5">
+  <div className="grid content-start gap-1.5">
     <Label htmlFor={id}>{label}</Label>
     {children}
     {(error ?? hint) && <p id={`${id}-m`} className={error ? 'text-xs text-destructive' : 'text-xs text-muted-foreground'}>{error ?? hint}</p>}
@@ -27,6 +26,7 @@ export function SearchForm({ search, onSaved, onCancel, onDeleted }: { search: S
   const save = useSaveSearch();
   const del = useDeleteSearch();
   const deleteRef = useRef<HTMLButtonElement>(null);
+  const keep = () => { setConfirm(false); deleteRef.current?.focus(); };
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => setF({ ...f, [k]: e.target.value });
 
   const submit = (e: React.FormEvent) => {
@@ -70,10 +70,10 @@ export function SearchForm({ search, onSaved, onCancel, onDeleted }: { search: S
       </div>
       <p className="text-xs text-muted-foreground">Each run: about $0.70 to search, plus about $0.80 for each job it adds.</p>
       {confirm && search && (
-        <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg bg-lo-soft px-3 py-2 text-sm">
-          <span className="min-w-0 flex-1 basis-48">Delete this search? Its run history goes too. Jobs it added stay.</span>
-          <Button type="button" size="sm" variant="destructive"  aria-disabled={del.isPending || undefined} className={INERT} onClick={() => !del.isPending && del.mutateAsync(search.id).then(onDeleted, () => undefined)}>Delete</Button>
-          <Button type="button" size="sm" variant="outline" onClick={() => { setConfirm(false); deleteRef.current?.focus(); }}>Keep it</Button>
+        <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg bg-lo-soft px-3 py-2 text-sm" onKeyDown={(e) => { if (e.key === 'Escape') keep(); }}>
+          <span id="delete-search-question" className="min-w-0 flex-1 basis-48">Delete this search? Its run history goes too. Jobs it added stay.</span>
+          <Button type="button" size="sm" variant="destructive" disabled={del.isPending} className="bg-destructive text-white hover:bg-destructive/90 dark:bg-destructive dark:text-black dark:hover:bg-destructive/90" onClick={() => del.mutateAsync(search.id).then(onDeleted, () => undefined)}>Delete</Button>
+          <Button type="button" size="sm" variant="outline" autoFocus aria-describedby="delete-search-question" onClick={keep}>Keep it</Button>
         </div>
       )}
       {error && <p role="alert" className="text-sm text-destructive">{error.message}</p>}
@@ -81,7 +81,7 @@ export function SearchForm({ search, onSaved, onCancel, onDeleted }: { search: S
         {search && <Button ref={deleteRef} type="button" variant="ghost" className="text-destructive" onClick={() => setConfirm(true)}>Delete search</Button>}
         <span className="flex-1" />
         <Button type="button" variant="outline" onClick={onCancel}>Cancel</Button>
-        <Button type="submit" aria-disabled={save.isPending || undefined} className={INERT}>Save</Button>
+        <Button type="submit" disabled={save.isPending}>Save</Button>
       </div>
     </form>
   );

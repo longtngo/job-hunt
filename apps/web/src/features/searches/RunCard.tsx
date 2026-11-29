@@ -7,8 +7,6 @@ import { Badge } from '@/features/shared/MetaLine';
 import { dateTime, linkLabel, plural } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
-/** A button that is busy keeps focus: aria-disabled instead of disabled, and its handler refuses the press. */
-export const INERT = 'aria-disabled:pointer-events-none aria-disabled:opacity-50';
 const PAGE = 12;
 const CATCH_UP = 'Missed while the app was closed, ran at start';
 /** Design: the run shows what its added jobs cost next (the same figure as the form's cost line). */
@@ -19,7 +17,7 @@ type Filter = (typeof FILTERS)[number][0];
 
 const took = (r: SearchRunView) => {
   const s = Math.max(0, Math.round((Date.parse(r.finishedAt ?? r.startedAt) - Date.parse(r.startedAt)) / 1000));
-  return `${Math.floor(s / 60)} min ${s % 60} s`;
+  return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
 };
 const summary = (r: SearchRunView) =>
   `${plural(r.found, 'link')} found, ${r.added} added, ${r.hits.filter((h) => h.verdict === 'dropped').length} dropped. ${took(r)}${r.costUsd == null ? '' : `, $${r.costUsd.toFixed(2)} to search`}. ${ESTIMATE}`;
@@ -57,7 +55,7 @@ export function RunCard({ run, open, onOpenChange, canRun, pending, onRun, runEr
           : run.state === 'failed' ? (
             <div className="flex flex-wrap items-center gap-2 rounded-lg bg-lo-soft px-3 py-2 text-sm">
               <span className="min-w-0 flex-1 basis-48">Search failed: {run.error}</span>
-              <Button size="sm" aria-disabled={pending || !canRun || undefined} className={INERT} onClick={onRun}>Try again</Button>
+              <Button size="sm" disabled={pending || !canRun} onClick={onRun}>Try again</Button>
               {runError && <p role="alert" className="basis-full text-destructive">{runError}</p>}
             </div>
           ) : <Hits run={run} onOpen={onOpen} />}
@@ -112,7 +110,7 @@ function Hits({ run, onOpen }: { run: SearchRunView; onOpen: (id: number) => voi
       {run.added === 0 && <p className="rounded-lg bg-mid-soft px-3 py-2 text-sm">Nothing new this time.</p>}
       {reasons.length > 0 && (
         <ul aria-label="Reasons" className="flex flex-wrap gap-1.5">
-          {reasons.map(([r, n]) => <li key={r}><Badge>{r} {n}</Badge></li>)}
+          {reasons.map(([r, n]) => <li key={r}><Badge>{r} · {n}</Badge></li>)}
         </ul>
       )}
       <div role="group" aria-label="Show" className="flex flex-wrap gap-1.5">
@@ -130,7 +128,7 @@ function Hits({ run, onOpen }: { run: SearchRunView; onOpen: (id: number) => voi
             <div className="flex flex-wrap items-center gap-1.5">
               <Badge className={cn('max-w-full break-words whitespace-normal', h.verdict === 'added' ? 'bg-hi-soft text-hi' : h.verdict === 'over_cap' && 'bg-mid-soft text-mid')}>{h.text}</Badge>
               {h.jobId != null && <Button ref={(el) => { if (el) opens.current.set(h.id, el); else opens.current.delete(h.id); }} size="sm" variant="outline" onClick={() => h.jobId != null && onOpen(h.jobId)}>Open</Button>}
-              {h.canAdd && <Button size="sm" variant="outline" aria-disabled={(add.isPending && add.variables === h.id) || undefined} className={INERT} onClick={() => !(add.isPending && add.variables === h.id) && add.mutate(h.id, { onSuccess: () => setAdded(h.id) })}>Add anyway</Button>}
+              {h.canAdd && <Button size="sm" variant="outline" disabled={add.isPending && add.variables === h.id} onClick={() => add.mutate(h.id, { onSuccess: () => setAdded(h.id) })}>Add anyway</Button>}
             </div>
           </li>
         ))}

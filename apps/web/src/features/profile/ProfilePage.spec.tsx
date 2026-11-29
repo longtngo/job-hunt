@@ -181,9 +181,9 @@ describe('ProfilePage', () => {
     expect(input.hasAttribute('hidden')).toBe(false); // sr-only, not display:none
     expect(input.className).toContain('sr-only');
     fireEvent.change(input, { target: { files: [new File(['x'], 'n.pdf')] } });
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Uploading…' }).hasAttribute('disabled')).toBe(true));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Uploading…' }).getAttribute('aria-disabled') === 'true').toBe(true));
     release();
-    await waitFor(() => expect((screen.getByRole('button', { name: 'Replace' }) as HTMLButtonElement).disabled).toBe(false));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Replace' }).getAttribute('aria-disabled')).toBe(null));
   });
 
   it('a failed Save shows one notice: inline text, no toast', async () => {
@@ -433,11 +433,13 @@ describe('Auto-dismiss card', () => {
     renderWithClient(<ProfilePage />);
     fireEvent.click(await screen.findByRole('switch', { name: 'Auto-dismiss low scores' }));
     expect(await screen.findByText('Saving…')).toBeTruthy();
-    expect((sw() as HTMLButtonElement).disabled).toBe(true);
+    expect(sw().getAttribute('aria-disabled')).toBe('true');
     expect(sw().getAttribute('aria-checked')).toBe('true'); // shows the change being saved
+    fireEvent.click(sw()); // a press while saving is refused
+    expect(sw().getAttribute('aria-checked')).toBe('true');
     release();
     expect(await screen.findByText('Saved', undefined, { timeout: 2000 })).toBeTruthy();
-    expect((sw() as HTMLButtonElement).disabled).toBe(false);
+    expect(sw().getAttribute('aria-disabled')).toBe(null);
   });
 
   it.each(['0', '11', '5.5', '-1', ''])('typing %j shows the error and sends nothing', async (v) => {
@@ -515,7 +517,7 @@ describe('Auto-dismiss card', () => {
     }));
     renderWithClient(<ProfilePage />);
     fireEvent.click(await screen.findByRole('button', { name: 'Dismiss 3 now' }));
-    await waitFor(() => expect((screen.getByRole('button', { name: 'Dismissing…' }) as HTMLButtonElement).disabled).toBe(true));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Dismissing…' }).getAttribute('aria-disabled')).toBe('true'));
     release();
     expect(await screen.findByText('Moved 3 jobs to Done as Abandoned.')).toBeTruthy();
     expect(posts).toEqual([{ below: 6 }]);
@@ -605,12 +607,12 @@ describe('Auto-dismiss card', () => {
     stateful({ enabled: true, below: 5 }, () => new Promise<undefined>((r) => (release = () => r(undefined))));
     serveJobs(below);
     renderWithClient(<ProfilePage />);
-    expect(((await screen.findByRole('button', { name: 'Dismiss 2 now' })) as HTMLButtonElement).disabled).toBe(false);
+    expect((await screen.findByRole('button', { name: 'Dismiss 2 now' })).getAttribute('aria-disabled')).toBe(null);
     fireEvent.change(line(), { target: { value: '8' } });
     expect(await screen.findByText('Saving…')).toBeTruthy();
-    expect((screen.getByRole('button', { name: 'Dismiss 2 now' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole('button', { name: 'Dismiss 2 now' }).getAttribute('aria-disabled')).toBe('true');
     release();
-    expect(((await screen.findByRole('button', { name: 'Dismiss 3 now' })) as HTMLButtonElement).disabled).toBe(false);
+    expect((await screen.findByRole('button', { name: 'Dismiss 3 now' })).getAttribute('aria-disabled')).toBe(null);
   });
 
   it('a new save clears an old sweep error', async () => {
@@ -715,7 +717,7 @@ describe('Home city', () => {
     expect(await screen.findByText("Couldn't save. Your choice was undone.", undefined, { timeout: 2000 })).toBeTruthy();
     expect(screen.queryByText('Internal server error')).toBeNull();
     expect(city().value).toBe('Austin, TX');
-    expect((screen.getByRole('button', { name: 'Save preferences' }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByRole('button', { name: 'Save preferences' }).getAttribute('aria-disabled')).toBe(null);
   });
 
   it('three quick changes send one PUT with the last city, and the select stays enabled and focused', async () => {

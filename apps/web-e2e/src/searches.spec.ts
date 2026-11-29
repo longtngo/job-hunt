@@ -9,6 +9,7 @@ test('a run with a cap of 1 adds one job, and Add anyway adds the one over the c
   await page.getByRole('tab', { name: /^Searches/ }).click();
   await page.getByRole('button', { name: 'New search' }).click();
   await page.getByLabel('Name').fill('Remote roles');
+  await page.locator('#search-queries').fill('remote typescript roles'); // an empty line needs profile titles, which this project does not own
   await page.getByLabel('How often').selectOption({ label: 'Daily' });
   await page.getByLabel('Up to this many new jobs per run').fill('1');
   await page.getByRole('button', { name: 'Save' }).click();

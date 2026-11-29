@@ -262,6 +262,7 @@ export const copy = {
     already: 'A search is already running.',
     running: 'This search is running. Wait for it to finish.',
     restarted: 'Stopped when the app closed.',
+    noQuery: 'Nothing to search for. Add a line under Searches, or set target titles or locations in Profile & settings.',
     payOff: 'Pay filter off: your minimum pay was not read.',
     privateRedirect: 'Redirects to a private address',
     privateAddress: 'Private address',

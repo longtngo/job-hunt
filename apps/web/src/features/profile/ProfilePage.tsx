@@ -193,9 +193,9 @@ function AutoDismissCard({ saved }: { saved: AutoDismiss }) {
   return (
     <Box title="Auto-dismiss" hint="When a job's fit score lands below your line, it moves to Done as Abandoned, with a note saying why. Only jobs still in your Inbox.">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2.5 text-sm">
-        <button type="button" role="switch" aria-checked={shown.enabled} aria-label="Auto-dismiss low scores" disabled={put.isPending}
-          onClick={() => save(withDraft({ ...shown, enabled: !shown.enabled }))}
-          className="relative h-[22px] w-10 flex-none rounded-full bg-input transition-colors after:absolute after:left-[3px] after:top-[3px] after:size-4 after:rounded-full after:bg-white after:transition-[left] aria-checked:bg-primary aria-checked:after:left-[21px] disabled:opacity-50" />
+        <button type="button" role="switch" aria-checked={shown.enabled} aria-label="Auto-dismiss low scores" aria-disabled={put.isPending || undefined}
+          onClick={() => { if (!put.isPending) save(withDraft({ ...shown, enabled: !shown.enabled })); }}
+          className="relative h-[22px] w-10 flex-none rounded-full bg-input transition-colors after:absolute after:left-[3px] after:top-[3px] after:size-4 after:rounded-full after:bg-white after:transition-[left] aria-checked:bg-primary aria-checked:after:left-[21px] aria-disabled:opacity-50" />
         <Label htmlFor="ad-below">Dismiss jobs scoring below</Label>
         <Input id="ad-below" type="number" min={1} max={10} aria-label="Dismiss below" className="w-18" disabled={!shown.enabled}
           aria-invalid={invalid} value={draft ?? String(shown.below)} onChange={(e) => change(e.target.value)} />

@@ -1,6 +1,7 @@
 import { copy, type ErrorKind } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { useResumeAi } from '@/api/hooks';
+import { afterGone, focusFallback, focusLost, watchMoved } from '@/lib/return-focus';
 
 const TONE = { bad: 'bg-lo-soft', warn: 'bg-mid-soft', neutral: 'bg-muted' };
 const Banner = ({ tone = 'warn', children }: { tone?: keyof typeof TONE; children: React.ReactNode }) => (
@@ -10,10 +11,19 @@ const Banner = ({ tone = 'warn', children }: { tone?: keyof typeof TONE; childre
 
 export function AiPausedBanner({ paused }: { paused: { kind: ErrorKind; message: string } }) {
   const resume = useResumeAi();
+  const press = () => {
+    const moved = watchMoved();
+    // The banner leaves once the status is refetched. Focus goes to the page's resting place; the Board at 1280 has none, so the tab.
+    // mutateAsync: the banner may unmount before a per-call onSuccess would run. Errors toast from the MutationCache.
+    resume.mutateAsync(undefined).then(() => afterGone(() => !document.querySelector('[data-resume]'), () => {
+      focusFallback();
+      if (focusLost(null)) document.querySelector<HTMLElement>('[role="tab"][data-state="active"]')?.focus();
+    }, moved), () => undefined);
+  };
   return (
     <Banner tone="bad">
       {copy.errorMessage(paused.kind, { message: paused.message })}
-      <Button size="sm" onClick={() => resume.mutate(undefined)} disabled={resume.isPending}>Resume</Button>
+      <Button size="sm" data-resume onClick={press} disabled={resume.isPending}>Resume</Button>
     </Banner>
   );
 }

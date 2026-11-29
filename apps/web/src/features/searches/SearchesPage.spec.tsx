@@ -178,7 +178,7 @@ describe('SearchesPage', () => {
     const onOpen = show();
     expect(await screen.findByText('5 links found, 1 added, 3 dropped. 2 min 41 s, $0.94 to search. Research and scoring: about $0.80 per added job.')).toBeTruthy();
     const chips = screen.getByRole('list', { name: 'Reasons' });
-    expect(within(chips).getAllByRole('listitem').map((c) => c.textContent)).toEqual(['Post is gone 2', 'Already in the app 1']);
+    expect(within(chips).getAllByRole('listitem').map((c) => c.textContent)).toEqual(['Post is gone · 2', 'Already in the app · 1']);
     // rows: company - title, host+path, verdict
     expect(within(row('Co1 - Title 1')).getByText('boards.greenhouse.io/co1/jobs/1')).toBeTruthy();
     expect(within(row('Co2 - Title 2')).getByText('Post is gone (HTTP 404)')).toBeTruthy();
@@ -199,7 +199,7 @@ describe('SearchesPage', () => {
     runs = { 1: [run(1, { found: 3, hits: [np(1, 'Its address could not be checked in time'), np(2, 'Private address'), np(3, 'Not a single job post')] })] };
     show();
     const chips = await screen.findByRole('list', { name: 'Reasons' });
-    expect(within(chips).getAllByRole('listitem').map((c) => c.textContent)).toEqual(['Its address could not be checked in time 1', 'Private address 1', 'Not a single job post 1']);
+    expect(within(chips).getAllByRole('listitem').map((c) => c.textContent)).toEqual(['Its address could not be checked in time · 1', 'Private address · 1', 'Not a single job post · 1']);
   });
 
   it('a hit with no company reads as its title alone', async () => {
@@ -214,7 +214,7 @@ describe('SearchesPage', () => {
     data = { searches: [search(1)] };
     runs = { 1: [run(1, { found: 1, added: 1, costUsd: null, finishedAt: '2026-11-28T07:00:09.000Z', hits: [hit(1)] })] };
     show();
-    expect(await screen.findByText('1 link found, 1 added, 0 dropped. 0 min 9 s. Research and scoring: about $0.80 per added job.')).toBeTruthy();
+    expect(await screen.findByText('1 link found, 1 added, 0 dropped. 9 s. Research and scoring: about $0.80 per added job.')).toBeTruthy();
   });
 
   it('a failed search list shows the error and Retry loads it again', async () => {
@@ -510,6 +510,17 @@ describe('SearchesPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(calls).toEqual([{ method: 'PUT', path: '/api/searches/1', body: { name: 'Search 1', queries: '', sites: '', everyHours: 24, cap: 25 } }]));
     expect(await screen.findByText('Built from your profile · whole web · Daily · up to 25 per run')).toBeTruthy();
+  });
+
+  it('the delete confirm describes Keep it with its question, so the question is read with the focused button', async () => {
+    data = { searches: [search(1)] };
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit setup' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete search' }));
+    const keep = screen.getByRole('button', { name: 'Keep it' });
+    const id = keep.getAttribute('aria-describedby');
+    expect(id).toBeTruthy();
+    expect(document.getElementById(id as string)?.textContent).toBe('Delete this search? Its run history goes too. Jobs it added stay.');
   });
 
   it('Delete search asks first, then deletes and leaves the empty state', async () => {

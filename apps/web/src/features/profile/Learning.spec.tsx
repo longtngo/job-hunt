@@ -557,7 +557,7 @@ describe('Learning', () => {
       await waitFor(() => expect(again.getAttribute('aria-disabled')).toBe('true'));
       expect(document.activeElement).toBe(again);
       release();
-      await waitFor(() => expect(again.getAttribute('aria-disabled')).toBe('false'));
+      await waitFor(() => expect(again.getAttribute('aria-disabled')).not.toBe('true'));
       expect(again.isConnected).toBe(true);
       expect(document.activeElement).toBe(again);
     });

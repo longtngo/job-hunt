@@ -179,7 +179,7 @@ test.describe('focus never falls to the page when the learning data changes unde
     await again.focus();
     await again.click();
     await expect.poll(() => failedGets).toBe(before + 2); // the reload and its one retry
-    await expect(again).toHaveAttribute('aria-disabled', 'false');
+    await expect(again).not.toHaveAttribute('aria-disabled', 'true');
     expect(await focused(page)).toBe('BUTTON Try again');
   });
 

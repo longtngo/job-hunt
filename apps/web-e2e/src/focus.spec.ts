@@ -1,18 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
+import { detail, job } from './support';
 
 // Where focus lands after a panel, dialog or row control goes away: only a real browser shows it (keypress clicks, removal, Radix).
 // The API is answered here, not by the shared e2e server: the other specs count the jobs on screen.
-const job = (id: number, company: string, o: object = {}) => ({
-  id, url: `https://example.com/focus/${id}`, status: 'ingested', outcome: null, company, companySource: 'post', via: [], title: 'Engineer',
-  workMode: 'Remote', location: 'Berlin', salary: null, salaryShort: null, techs: ['Go'], score: 9 - id / 10, stale: false, unscored: false, dealbreakerHit: false,
-  statusChangedAt: '2026-11-01T10:00:00.000Z', roundCount: 0, why: 'Fits.', archived: false, isNew: false, byHand: false, ratedByYou: 0, scoreYours: false, researchSkipped: null, duplicateOf: null,
-  followUpOn: null, followUpReason: null, ...o,
-});
-const detail = (j: ReturnType<typeof job>) => ({
-  ...j, notes: '', timeline: [], noProfile: false, rounds: [], profileVersion: null, scoredAt: null, pasted: false, parse: null, companyResearch: null,
-  scoreDetail: { score: j.score, rationale: 'Fits.', strengths: [], gaps: [], dealbreakersHit: [] }, yourScores: {},
-});
-
 async function serve(page: Page, jobs: ReturnType<typeof job>[]) {
   // A predicate, not '**/api/**': the dev server serves the app's own src/api/*.ts modules under that glob.
   await page.route((u) => u.pathname.startsWith('/api/'), async (route) => {

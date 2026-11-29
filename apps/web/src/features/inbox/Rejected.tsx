@@ -25,8 +25,6 @@ const PAGE = 10;
 const MORE = 20;
 const UNDO_MS = 6000;
 const HEADING = '#inbox-rejected';
-// aria-disabled, not disabled: a browser drops focus to <body> about a frame after the focused button turns disabled.
-const INERT = 'aria-disabled:pointer-events-none aria-disabled:opacity-50';
 const cardSel = (jobId: number) => `section[aria-labelledby="inbox-rejected"] article[data-job-id="${jobId}"]`;
 
 /** Where focus goes once `from` has left the page: what `to` finds then (it runs after the refetch), else nothing. */
@@ -126,7 +124,7 @@ export function RejectedSection({ entries, jobs, line, onOpen, say: sayTo }: Rej
       <div className="mb-1 flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <h2 id="inbox-rejected" tabIndex={-1} className="text-lg font-semibold outline-none">{copy.rejected.title}</h2>
         <span className="text-sm text-muted-foreground">{copy.rejected.header(n, sameLine ? line : null)}</span>
-        {n > 1 && <Button size="sm" variant="outline" aria-disabled={ok.isPending || cardsOut > 0 || undefined} className={INERT} onClick={(e) => okAll(e.currentTarget)}>{copy.rejected.okAll(n)}</Button>}
+        {n > 1 && <Button size="sm" variant="outline" disabled={ok.isPending || cardsOut > 0} onClick={(e) => okAll(e.currentTarget)}>{copy.rejected.okAll(n)}</Button>}
       </div>
       <p className="mb-2.5 text-xs text-muted-foreground">{n ? copy.rejected.hint : copy.rejected.empty(line)}</p>
       {!sayTo && <p role="status" className="sr-only">{said}</p>}
@@ -215,11 +213,11 @@ function RejectedCard({ entry: e, job: j, line, onOpen, onGone, held, begin, end
       </div>
       <div className="flex flex-col items-end justify-between gap-2 px-3.5 py-2.5 max-[700px]:col-span-full max-[700px]:items-start max-[700px]:border-t" onClick={(c) => c.stopPropagation()}>
         <div className="flex flex-wrap justify-end gap-1.5">
-          <Button size="sm" data-ok aria-disabled={inert || undefined} className={INERT}
+          <Button size="sm" data-ok disabled={inert}
             onClick={() => act(() => ok.mutateAsync({ items }), { text: copy.rejected.okToast(name), undo: () => undoOk.mutateAsync({ items }) })}>
             {copy.rejected.ok}
           </Button>
-          <Button size="sm" variant="outline" aria-disabled={inert || undefined} className={INERT}
+          <Button size="sm" variant="outline" disabled={inert}
             onClick={() => act(() => back.mutateAsync({ eventId: e.eventId }), { text: copy.rejected.backToast(name), undo: undoMove })}>
             {copy.rejected.notRight}
           </Button>

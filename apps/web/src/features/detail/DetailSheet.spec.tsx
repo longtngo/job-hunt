@@ -318,12 +318,12 @@ describe('DetailSheet', () => {
     ['running', { step: 4 as const, label: 'Scoring' }],
   ])('Re-read the post is disabled while a pipeline run is %s', async (_, progress) => {
     await open(detail(1, { status: 'ingested', progress }));
-    expect((screen.getByRole('button', { name: 'Re-read the post' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole('button', { name: 'Re-read the post' }).getAttribute('aria-disabled')).toBe('true');
   });
 
   it('Re-read the post is enabled when nothing runs, even after a failed re-run', async () => {
     await open(detail(1, { status: 'ingested', error: { run: 'research', kind: 'ai_quota', message: 'x' } }));
-    expect((screen.getByRole('button', { name: 'Re-read the post' }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByRole('button', { name: 'Re-read the post' }).getAttribute('aria-disabled')).toBe(null);
   });
 
   it('a failed Archive keeps the sheet open', async () => {
@@ -534,7 +534,7 @@ describe('DetailSheet', () => {
       const add = screen.getByRole('button', { name: 'Add person' }) as HTMLButtonElement;
       for (let i = 0; i < 9; i++) fireEvent.click(add);
       expect(screen.getAllByLabelText(/^Name \d+$/)).toHaveLength(10);
-      expect(add.disabled).toBe(true);
+      expect(add.getAttribute('aria-disabled')).toBe('true');
     });
 
     it('without a date scheduledAt is null; without a kind it does not post', async () => {
@@ -571,14 +571,14 @@ describe('DetailSheet', () => {
       await open(withRound());
       await settle(50);
       expect(screen.queryByText('Researching…')).toBeNull();
-      expect((screen.getByRole('button', { name: 'Research this round' }) as HTMLButtonElement).disabled).toBe(false);
+      expect(screen.getByRole('button', { name: 'Research this round' }).getAttribute('aria-disabled')).toBe(null);
     });
 
     it.each(['queued', 'running'])('round card: a %s run for this round disables the button, which reads Researching…', async (state) => {
       serveRuns('round', [rr(2, state)]);
       await open(withRound());
       const b = (await screen.findByRole('button', { name: 'Researching…' })) as HTMLButtonElement;
-      expect(b.disabled).toBe(true);
+      expect(b.getAttribute('aria-disabled')).toBe('true');
       expect(screen.queryByRole('button', { name: 'Research this round' })).toBeNull();
     });
 
@@ -587,7 +587,7 @@ describe('DetailSheet', () => {
       server.use(http.post('*/api/rounds/:id/research', () => new Promise<Response>((r) => { release = () => r(new HttpResponse(null, { status: 200 })); })));
       await open(withRound());
       fireEvent.click(screen.getByRole('button', { name: 'Research this round' }));
-      expect(((await screen.findByRole('button', { name: 'Researching…' })) as HTMLButtonElement).disabled).toBe(true);
+      expect((await screen.findByRole('button', { name: 'Researching…' })).getAttribute('aria-disabled')).toBe('true');
       release();
       expect(await screen.findByRole('button', { name: 'Research this round' })).toBeTruthy();
     });
@@ -766,7 +766,7 @@ describe('DetailSheet', () => {
       serveRuns('round', [rr(2, 'running')]);
       await open(withRound());
       await screen.findByRole('button', { name: 'Researching…' });
-      expect((screen.getByRole('button', { name: 'Delete round' }) as HTMLButtonElement).disabled).toBe(true);
+      expect(screen.getByRole('button', { name: 'Delete round' }).getAttribute('aria-disabled')).toBe('true');
     });
 
     it('a delete while the add form is open sends focus to the form, not the panel', async () => {
@@ -812,7 +812,7 @@ describe('DetailSheet', () => {
       server.use(http.post('*/api/jobs/:id/source', rec('POST')));
       await open(failed());
       const read = screen.getByRole('button', { name: 'Read it' }) as HTMLButtonElement;
-      expect(read.disabled).toBe(true);
+      expect(read.getAttribute('aria-disabled')).toBe('true');
       fireEvent.change(screen.getByLabelText('Paste the job post text'), { target: { value: 'Senior dev at X' } });
       fireEvent.click(read);
       await waitFor(() => expect(calls).toEqual([{ method: 'POST', url: '/api/jobs/2/source', body: { text: 'Senior dev at X' } }]));
@@ -1196,7 +1196,7 @@ describe('DetailSheet', () => {
     it('with a link it keeps Open original post and Re-read', async () => {
       await open(hand({ url: 'https://x.test/j' }));
       expect(screen.getByRole('link', { name: 'Open original post' })).toBeTruthy();
-      expect((screen.getByRole('button', { name: 'Re-read the post' }) as HTMLButtonElement).disabled).toBe(false);
+      expect(screen.getByRole('button', { name: 'Re-read the post' }).getAttribute('aria-disabled')).toBe(null);
       expect(screen.getByText(/Added by hand/)).toBeTruthy();
     });
     it('a job read from a link says "Link added"', async () => {

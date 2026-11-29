@@ -62,7 +62,7 @@ describe('AddIntegrationDialog', () => {
     const radio = screen.getByRole('radio', { name: /LinkedIn/ }) as HTMLInputElement;
     expect([radio.disabled, radio.checked]).toEqual([true, false]);
     expect(screen.getByText('Already added.')).toBeTruthy();
-    expect(btn('Next').disabled).toBe(true);
+    expect(btn('Next').getAttribute('aria-disabled')).toBe('true');
   });
 
   it('step 1 Cancel closes without starting anything', async () => {

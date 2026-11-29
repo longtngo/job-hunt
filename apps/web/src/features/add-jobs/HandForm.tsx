@@ -72,7 +72,7 @@ export function HandForm({ draft, onDraft, onOpen, onAdded, onCancel, homeCity =
 
   return (
     <form ref={form} noValidate onSubmit={(e) => { e.preventDefault(); save(); }}>
-      {/* contents: the fieldset only disables everything while saving; the form's grid lays the fields out. */}
+      {/* contents: the fieldset natively disables every field and button (Buttons too) while saving; the form's grid lays the fields out. */}
       <fieldset disabled={create.isPending} className="contents">
         <div className="grid gap-3 sm:grid-cols-2">
           {field('company', 'Company', <Input placeholder="e.g. Datadog" aria-required="true" {...ctl('company')} />)}
@@ -102,8 +102,8 @@ export function HandForm({ draft, onDraft, onOpen, onAdded, onCancel, homeCity =
           {errText && <p role="alert" tabIndex={-1} ref={take} className="rounded-lg outline-none focus-visible:ring-3 focus-visible:ring-ring/50 bg-lo-soft px-3 py-2 break-words text-lo sm:col-span-2">{errText}</p>}
         </div>
         <DialogFooter className="mt-4 flex-row justify-end">
-          <Button type="button" variant="outline" onClick={onCancel}>Cancel</Button>
-          <Button type="submit" disabled={!!dup}>{create.isPending ? 'Saving…' : err ? 'Try again' : 'Save job'}</Button>
+          <Button type="button" variant="outline" disabled={create.isPending} onClick={onCancel}>Cancel</Button>
+          <Button type="submit" disabled={!!dup || create.isPending}>{create.isPending ? 'Saving…' : err ? 'Try again' : 'Save job'}</Button>
         </DialogFooter>
       </fieldset>
     </form>

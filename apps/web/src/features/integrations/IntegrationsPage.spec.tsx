@@ -94,7 +94,7 @@ describe('IntegrationsPage', () => {
     unmount();
     serve({ task: { kind: 'check', running: true } });
     renderWithClient(<IntegrationsPage />);
-    expect(((await screen.findByRole('button', { name: 'Checking…' })) as HTMLButtonElement).disabled).toBe(true);
+    expect((await screen.findByRole('button', { name: 'Checking…' })).getAttribute('aria-disabled')).toBe('true');
   });
 
   it('a profile error belongs to the profile part, not the login part', async () => {
@@ -144,7 +144,7 @@ describe('IntegrationsPage', () => {
     serve({ task: { kind: 'profile', running: true } });
     renderWithClient(<IntegrationsPage />);
     expect(await screen.findByText('Reading your LinkedIn profile. This can take a few minutes because of the pause between LinkedIn visits.')).toBeTruthy();
-    expect((btn('Reading…') as HTMLButtonElement).disabled).toBe(true);
+    expect(btn('Reading…').getAttribute('aria-disabled')).toBe('true');
   });
 
   it('Check now, Read my profile and Log out POST with the x-job-hunt header', async () => {
@@ -197,7 +197,7 @@ describe('IntegrationsPage', () => {
     fireEvent.click(btn('Paste text'));
     const box = screen.getByLabelText('LinkedIn profile text');
     fireEvent.change(box, { target: { value: '   ' } });
-    expect((btn('Save text') as HTMLButtonElement).disabled).toBe(true);
+    expect(btn('Save text').getAttribute('aria-disabled')).toBe('true');
     fireEvent.change(box, { target: { value: 'Staff engineer at Acme' } });
     fireEvent.click(btn('Save text'));
     await waitFor(() => expect(sent).toEqual([JSON.stringify({ linkedinText: 'Staff engineer at Acme' })]));
@@ -209,7 +209,7 @@ describe('IntegrationsPage', () => {
     renderWithClient(<IntegrationsPage />);
     fireEvent.click(await screen.findByRole('button', { name: 'Paste text' }));
     fireEvent.change(screen.getByLabelText('LinkedIn profile text'), { target: { value: 'a'.repeat(50_001) } });
-    expect((btn('Save text') as HTMLButtonElement).disabled).toBe(true);
+    expect(btn('Save text').getAttribute('aria-disabled')).toBe('true');
     expect(screen.getByText('Too long: at most 50,000 characters.')).toBeTruthy();
   });
 
