@@ -46,16 +46,26 @@ describe('stamps (A6)', () => {
       const first = await readPage(page, cold);
       expect(first.fields).toHaveLength(1);
       await page.evaluate(() => {
-        const row = document.getElementById('row')!.cloneNode(true) as HTMLElement;
+        const orig = document.getElementById('row') as HTMLElement;
+        const row = orig.cloneNode(true) as HTMLElement;
         row.id = 'row2';
-        row.querySelector('input')!.id = 'b';
-        row.querySelector('label')!.htmlFor = 'b';
-        document.getElementById('row')!.after(row);
+        (row.querySelector('input') as HTMLInputElement).id = 'b';
+        (row.querySelector('label') as HTMLLabelElement).htmlFor = 'b';
+        orig.after(row);
       });
       const second = await readPage(page, { ...cold, nextId: first.nextId });
       const ids = second.fields.map((f) => f.id);
       expect(new Set(ids).size).toBe(ids.length);
       expect(ids).toHaveLength(2);
+    }), T);
+});
+
+describe('control stamps (A6)', () => {
+  it('one button that is both the forward and an Apply control keeps one id, the one on the element', () =>
+    on('<form method=post><label for=n>Phone</label><input id=n name=n type=tel><button id=b>Apply</button></form>', async (page) => {
+      const r = await readPage(page, cold);
+      expect(r.forward?.id).toBe(r.apply[0].id);
+      expect(await page.locator('#b').getAttribute('data-jh-c')).toBe(r.forward?.id);
     }), T);
 });
 
@@ -69,7 +79,7 @@ describe('text off the page (A9)', () => {
         expect(r.fields[0].label).toHaveLength(300);
         expect(r.fields[1].label).toBe('Name');
         expect(r.fields[2].options).toEqual(['Yes', 'No']);
-        expect(r.text).not.toMatch(/[\u0000-\u0008\u000b\u000c\u000e-\u001f‪-‮⁦-⁩]/);
+        expect([...r.text].filter((c) => (/\p{Cc}/u.test(c) && c !== '\n' && c !== '\t') || (c >= '\u202a' && c <= '\u202e') || (c >= '\u2066' && c <= '\u2069'))).toEqual([]);
       },
     ), T);
 });

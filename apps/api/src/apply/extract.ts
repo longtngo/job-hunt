@@ -411,15 +411,16 @@ function scan(
   // Stamps: a stamp is ours only when it is a number this run could have issued; anything else is restamped.
   const ours = (v: string | null) =>
     v !== null && /^[1-9]\d*$/.test(v) && Number(v) < nextId;
-  // A page that clones a stamped row copies its stamp: an id is kept by the first element that holds it in this read only.
-  const used = new Set<string>();
+  // A page that clones a stamped row copies its stamp: an id is kept by the first elements that hold it in this read only.
+  const used = new Map<string, Element>();
   const stamp = (els: Element[], attr: 'jhF' | 'jhC') => {
+    const taken = (v: string) => (used.get(`${attr}${v}`) ?? els[0]) !== els[0]; // held by another element already
     const had =
       els
         .map((e) => (e as HTMLElement).dataset[attr] ?? null)
-        .find((v) => ours(v) && !used.has(`${attr}${v}`)) ?? null;
+        .find((v) => ours(v) && !taken(v as string)) ?? null;
     const id = had ?? String(nextId++);
-    used.add(`${attr}${id}`);
+    used.set(`${attr}${id}`, els[0]);
     for (const e of els) (e as HTMLElement).dataset[attr] = id;
     return { id, stamped: had !== null };
   };

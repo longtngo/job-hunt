@@ -17,10 +17,9 @@ vi.mock('./extract', async (orig) => {
     ...m,
     readPage: async (...a: Parameters<typeof m.readPage>) => {
       if (fail.hold) {
-        const h = fail.hold;
-        fail.hold = null;
+        // Every read waits until release(), as on a busy page: the hand-back's own read too (it is bounded and Stop ends it).
         fail.held = true;
-        await h;
+        await fail.hold;
       }
       if (a[1].formKnown && fail.forced > 0) {
         fail.forced--;
@@ -85,7 +84,7 @@ function next(h: FakeHost) {
 async function holdRead(start: () => void): Promise<() => void> {
   let release = () => undefined as void;
   fail.held = false;
-  fail.hold = new Promise<void>((r) => (release = r));
+  fail.hold = new Promise<void>((r) => (release = () => ((fail.hold = null), r())));
   start();
   const deadline = Date.now() + 20_000;
   while (!fail.held) {
