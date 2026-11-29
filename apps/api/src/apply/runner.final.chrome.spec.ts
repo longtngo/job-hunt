@@ -5,12 +5,11 @@ import type { Page } from 'playwright';
 import { describe, expect, it } from 'vitest';
 import type { Gate } from './gate';
 import type { ApplyRunner } from './runner';
-import { NE, OK_PAGE } from './test/forms';
+import { NE, OK_PAGE, wait } from './test/forms';
 import { answering, type FakeHost, posts, withRunner } from './test/host';
 
 const T = 60_000;
 const form = (action: string, inner = NE, button = 'Submit application') => `<form id=f method=post action=${action}>${inner}<button type=submit>${button}</button></form>`;
-const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function until(ok: () => boolean, what: string, ms = 10_000): Promise<void> {
   const deadline = Date.now() + ms;
   while (!ok()) {

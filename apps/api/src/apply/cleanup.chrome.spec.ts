@@ -4,7 +4,7 @@ import type { Page } from 'playwright';
 import { describe, expect, it } from 'vitest';
 import type { ApplyReason } from '@jh/shared';
 import { clearUnsent, STORAGE_TYPES } from './cleanup';
-import { ind, NE } from './test/forms';
+import { ind, NE, wait } from './test/forms';
 import { answering, type FakeHost, withRunner } from './test/host';
 import type { ApplyRunner } from './runner';
 
@@ -14,7 +14,6 @@ const form = (action: string, inner: string, button = 'Submit application') => `
 const phone = (oninput: string) => `<label for=ph>Phone</label><input id=ph name=ph type=tel oninput="${oninput}">`;
 /** Stashes the typed value in a cookie and local storage. */
 const STASH = phone("document.cookie='v='+this.value+'; path=/'; localStorage.v=this.value");
-const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const cookieNames = async (ctx: { cookies(): Promise<{ name: string }[]> }) => (await ctx.cookies()).map((c) => c.name).sort();
 
 /** Run 1 fills the form and reaches review, then closes `reason`; `body` gets a fresh page as run 2's. */

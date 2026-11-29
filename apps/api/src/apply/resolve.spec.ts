@@ -2,7 +2,7 @@ import { prompts, type ApplyDetails, type SavedAnswer } from '@jh/shared';
 import { describe, expect, it } from 'vitest';
 import { type Field, isSecret } from './extract';
 import { savedKey } from './saved-answers';
-import { applyAi, isEssay, isResume, isSalary, isVoluntary, mapPromptInput, matchOption, resolveRules, type ResolveCtx } from './resolve';
+import { applyAi, isEssay, isSalary, isVoluntary, mapPromptInput, matchOption, resolveRules, type ResolveCtx } from './resolve';
 
 let n = 0;
 const f = (label: string, o: Partial<Field> = {}): Field => ({
@@ -387,8 +387,6 @@ describe('sanitize 2, batch A', () => {
     for (const x of [gh, wd, near]) expect(one(x).plan).toMatchObject({ action: 'upload', value: '/r/resume.pdf', source: 'resume-file' });
     expect(one(file('Cover Letter', { section: 'Resume/CV' })).plan.action).toBe('skip');
     expect(one(file('Portfolio', { required: true })).plan.action).toBe('skip');
-    expect(isResume(file('Attach', { section: 'Resume/CV' }))).toBe(true);
-    expect(isResume(file('Portfolio'))).toBe(false);
   });
 
   it('A10: voluntary and exact options compare on normalised words', () => {

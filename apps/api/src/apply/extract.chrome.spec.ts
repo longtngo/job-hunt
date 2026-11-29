@@ -1,8 +1,7 @@
 // readPage on real headless Chrome (port 0, offline but loopback): one page per catalog row (correctness, then the
 // safety catalog's hidden EEO fields), then the rules each guard in extract.ts enforces.
-import type { Page } from 'playwright';
 import { describe, expect, it } from 'vitest';
-import { ind, NE, OK_PAGE, withGated } from './test/forms';
+import { ind, NE, OK_PAGE, on, withGated } from './test/forms';
 import { CONFIRMATION, control, field, readPage } from './extract';
 
 const T = 30_000;
@@ -16,12 +15,6 @@ const SINGLE =
   '<label for=d>Country <select id=d name=d><option>United States</option><option>Canada</option></select></label>' +
   '<button type=submit>Submit application</button></form>';
 
-/** Serves `html` at `/p`, opens it in a gated Chrome and hands the page to `body`. */
-const on = (html: string, body: (page: Page) => Promise<void>) =>
-  withGated({ '/p': { html } }, {}, async (f, { page }) => {
-    await page.goto(f.url('/p'));
-    await body(page);
-  });
 const labels = (r: { fields: { label: string }[] }) =>
   r.fields.map((x) => x.label);
 

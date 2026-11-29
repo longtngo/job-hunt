@@ -6,7 +6,7 @@ import { HttpException } from '@nestjs/common';
 import type { CDPSession } from 'playwright';
 import { describe, expect, it, vi } from 'vitest';
 import type { ApplyRunner } from './runner';
-import { ind, NE, OK_PAGE } from './test/forms';
+import { ind, NE, OK_PAGE, wait } from './test/forms';
 import { answering, type FakeHost, posts, withRunner } from './test/host';
 
 /** The forced second read of the identified form's document throws `forced` times (a navigation between the reads). */
@@ -46,7 +46,6 @@ const SLOW = {
   '/done': { html: OK_PAGE },
 };
 const RECEIVED = { html: '<h1>Thank you! We have received your application.</h1>' };
-const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const status = (f: () => unknown): number | string => {
   try {
     f();
