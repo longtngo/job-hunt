@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { copy, type JobSummary, type RejectedEntry } from '@jh/shared';
 import { Button } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
 import { useMoveBack, useOkRejected, useUndoMoveBack, useUndoOk } from '@/api/hooks';
 import { companyLabel, jobInSentence, shortDate } from '@/lib/format';
 import { focusAfterUndo } from '@/lib/return-focus';
@@ -187,6 +188,9 @@ function RejectedCard({ entry: e, job: j, line, onOpen, onGone, held, begin, end
   const closeEditor = () => { setEditing(false); ed.reset(); change.current?.focus(); };
   const tile = editing && ed.overall ? ed.overall : { score: j.score, yours: j.scoreYours };
   const live = editing ? ed.overall?.score ?? null : null;
+  const following = live != null && live.toFixed(1) !== e.score.toFixed(1);
+  // The reason is green once the live score clears the line: a red box saying "now clears" would contradict itself.
+  const liveClears = following && Number(live.toFixed(1)) >= line;
 
   return (
     <article
@@ -207,7 +211,7 @@ function RejectedCard({ entry: e, job: j, line, onOpen, onGone, held, begin, end
         </div>
         <div className="text-[13px]">{j.title}</div>
         <MetaLine job={j} days={copy.rejected.movedOn(shortDate(e.at))} outcome={false} />
-        <div className="mt-1.5 rounded-md bg-lo-soft px-2 py-1 text-[12.5px] text-lo">{live != null && live.toFixed(1) !== e.score.toFixed(1) ? copy.rejected.liveReason(live, line) : copy.rejected.reason(e.score, e.below, e.refresh, e.below !== line)}</div>
+        <div data-reason className={cn('mt-1.5 rounded-md px-2 py-1 text-[12.5px]', liveClears ? 'bg-hi-soft text-hi' : 'bg-lo-soft text-lo')}>{following ? copy.rejected.liveReason(live, line) : copy.rejected.reason(e.score, e.below, e.refresh, e.below !== line)}</div>
       </div>
       <div className="flex flex-col items-end justify-between gap-2 px-3.5 py-2.5 max-[700px]:col-span-full max-[700px]:items-start max-[700px]:border-t" onClick={(c) => c.stopPropagation()}>
         <div className="flex flex-wrap justify-end gap-1.5">

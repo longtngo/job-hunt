@@ -23,20 +23,35 @@ const NAV_REASONS: [RegExp, string][] = [
   [/ERR_NAME_NOT_RESOLVED|ERR_NAME_RESOLUTION_FAILED/, "the site's address was not found"],
   [/ERR_CONNECTION_REFUSED/, 'the site refused the connection'],
   [/ERR_CONNECTION_TIMED_OUT|ERR_TIMED_OUT|Timeout \d+ms exceeded/i, 'the site took too long to answer'],
-  [/ERR_CONNECTION_RESET|ERR_CONNECTION_CLOSED|ERR_CONNECTION_ABORTED|ERR_EMPTY_RESPONSE|ERR_HTTP2_PROTOCOL_ERROR|ERR_ABORTED/, 'the connection to the site was cut'],
+  [/ERR_CONNECTION_RESET|ERR_CONNECTION_CLOSED|ERR_CONNECTION_ABORTED|ERR_EMPTY_RESPONSE|ERR_HTTP2_PROTOCOL_ERROR/, 'the connection to the site was cut'],
+  [/ERR_ABORTED/, 'the page load was interrupted'],
   [/ERR_INTERNET_DISCONNECTED|ERR_NETWORK_CHANGED|ERR_NETWORK_ACCESS_DENIED|ERR_ADDRESS_UNREACHABLE|ERR_PROXY_CONNECTION_FAILED|ERR_TUNNEL_CONNECTION_FAILED/, 'this computer could not reach the internet or the site'],
   [/ERR_CERT_|ERR_SSL_|ERR_BAD_SSL_CLIENT_AUTH_CERT|SSL_ERROR/, "the site's security certificate is not valid"],
   [/ERR_TOO_MANY_REDIRECTS/, 'the site redirects in a loop'],
   [/ERR_INVALID_URL|Cannot navigate to invalid URL|ERR_UNKNOWN_URL_SCHEME|ERR_UNSAFE_PORT/, 'the link is not a web address this app can open'],
   [/ERR_BLOCKED_BY_|ERR_ACCESS_DENIED/, 'the site blocked the request'],
-  [/Target page, context or browser has been closed|browser has been closed|ERR_FAILED/, 'the browser closed before the page loaded'],
+  [/Target page, context or browser has been closed|browser has been closed/, 'the browser closed before the page loaded'],
+  [/ERR_FAILED/, 'the page could not be loaded'],
 ];
+const PLAIN = "Couldn't open that link.";
 export function navFailure(e: unknown): PlainReadError | null {
-  const text = e instanceof Error ? e.message : String(e);
+  // The reason is read from the error's own words: the link (and Playwright's call log, which repeats it) can hold a code or a word of its own.
+  const text = (e instanceof Error ? e.message : String(e)).split(/\nCall log:/)[0].replace(/\bhttps?:\/\/\S+/gi, '');
   const hit = NAV_REASONS.find(([re]) => re.test(text));
   if (hit) return new PlainReadError(`Couldn't open that link: ${hit[1]}.`);
-  return /^page\.(goto|waitFor)|net::ERR_/.test(text) ? new PlainReadError("Couldn't open that link.") : null;
+  return /^page\.(goto|waitFor)|net::ERR_/.test(text) ? new PlainReadError(PLAIN) : null;
 }
+
+/** A failure's class name, the only part of it that is safe to log (its message can hold the link). */
+export const errName = (e: unknown) => (e instanceof Error ? (/^[A-Za-z]{1,40}$/.test(e.name) ? e.name : 'Error') : 'error');
+
+const hostOf = (url: string) => {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return 'unknown';
+  }
+};
 
 export interface PageReader {
   read(url: string, signal: AbortSignal): Promise<{ text: string }>;
@@ -102,7 +117,21 @@ export class PlaywrightReader implements PageReader {
 
   private async readHeadless(url: string, signal: AbortSignal) {
     signal.throwIfAborted();
-    const page = await (await this.browser.get()).newPage();
+    const host = hostOf(url);
+    // Whatever fails below is stored and shown as plain words (I13): the raw text holds the link with its query, Chrome's log and paths.
+    const plain = (e: unknown, fallback: string, fromNav = true) => {
+      if (signal.aborted) return signal.reason;
+      if (e instanceof ReaderError || e instanceof PlainReadError) return e;
+      // The log names the error and the host only, as the LinkedIn reader's does.
+      this.log.warn({ event: 'link-read-failed', host, error: errName(e) });
+      return (fromNav ? navFailure(e) : null) ?? new PlainReadError(fallback);
+    };
+    let page: Page;
+    try {
+      page = await (await this.browser.get()).newPage();
+    } catch (e) {
+      throw plain(e, "Couldn't start Chrome to read that link.", false); // a launch failure is not the link's
+    }
     const onAbort = () => void page.close().catch(() => undefined);
     signal.addEventListener('abort', onAbort, { once: true });
     try {
@@ -114,11 +143,7 @@ export class PlaywrightReader implements PageReader {
       const redirectedToSignIn = page.url() !== url && SIGN_IN.test(new URL(page.url()).pathname);
       return await extract(page, res?.status(), new URL(url).hostname, 'needs_login', redirectedToSignIn);
     } catch (e) {
-      if (signal.aborted) throw signal.reason;
-      const plain = e instanceof ReaderError || e instanceof PlainReadError ? null : navFailure(e);
-      // The raw error goes to the log only: it holds the URL and Chrome's code.
-      if (plain) this.log.warn({ event: 'link-read-failed', error: e instanceof Error ? e.message : String(e) });
-      throw plain ?? e;
+      throw plain(e, PLAIN);
     } finally {
       signal.removeEventListener('abort', onAbort);
       await page.close().catch(() => undefined);

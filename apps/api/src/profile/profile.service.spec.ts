@@ -129,6 +129,101 @@ describe('I11 profile version', () => {
     expect(svc.get().autoDismiss).toEqual({ enabled: true, below: 7 });
   });
 
+  describe('a Home city change marks only the scores whose pay band it moves', () => {
+    const GEO = '$180,000 - $240,000 USD; $210,000 - $270,000 NYC/SF';
+    const scored = async (salary: string | null, city: string | null | undefined) => {
+      const id = mkJob();
+      await flush();
+      handle.db.delete(runs).where(eq(runs.jobId, id)).run(); // the fixture's own runs: the rows below are the job's whole history
+      handle.db.insert(runs).values({ jobId: id, kind: 'read', state: 'done', createdAt: new Date(), outputJson: JSON.stringify({ ...(OUT.read as object), salary }), finishedAt: new Date() }).run();
+      handle.db.insert(runs).values({ jobId: id, kind: 'score', state: 'done', createdAt: new Date(), profileVersion: 2, outputJson: JSON.stringify({ ...(OUT.score as object), ...(city !== undefined && { homeCity: city }) }), finishedAt: new Date() }).run();
+      return id;
+    };
+    const stale = () => jobsSvc.list().jobs.filter((j) => j.stale).map((j) => j.id).sort();
+
+    it('a banded salary scored for another city is stale (the count, the list and Re-score agree); an unbanded one is not', async () => {
+      svc.update({ resumeText: 'cv' }); // non-empty profile at version 2
+      svc.update({ homeCity: 'Austin, TX' });
+      const banded = await scored(GEO, 'Austin, TX');
+      await scored('$150K - $200K', 'Austin, TX');
+      await scored(null, 'Austin, TX');
+      expect(svc.get().staleCount).toBe(0);
+      svc.update({ homeCity: 'New York, NY' });
+      expect(row().version).toBe(2); // the version is not what marks it
+      expect(svc.get().staleCount).toBe(1);
+      expect(stale()).toEqual([banded]);
+      expect(svc.rescoreStale()).toEqual({ queued: 1 });
+    });
+    it('a malformed score or read row never breaks the count or Re-score (the list skips it the same way)', async () => {
+      svc.update({ resumeText: 'cv' });
+      svc.update({ homeCity: 'Austin, TX' });
+      const bad = await scored(GEO, 'Austin, TX');
+      const good = await scored(GEO, 'Austin, TX');
+      const badRead = await scored(GEO, 'Austin, TX');
+      handle.sqlite.prepare("UPDATE runs SET output_json = '{bad' WHERE job_id = ? AND kind = 'score'").run(bad);
+      handle.sqlite.prepare("UPDATE runs SET output_json = '{bad' WHERE job_id = ? AND kind = 'read'").run(badRead);
+      svc.update({ homeCity: 'New York, NY' });
+      expect(svc.get().staleCount).toBe(1);
+      expect(stale()).toEqual([good]);
+      expect(svc.rescoreStale()).toEqual({ queued: 2 }); // the stale one, and the one whose only score does not read (unscored, as the list shows it)
+    });
+    it('the newest done read\'s salary decides: an older banded read, a newer flat one, and a failed newest one', async () => {
+      svc.update({ resumeText: 'cv' });
+      svc.update({ homeCity: 'Austin, TX' });
+      const id = await scored(GEO, 'Austin, TX');
+      const read = (salary: string | null, state: string) => handle.db.insert(runs).values({ jobId: id, kind: 'read', state, createdAt: new Date(), outputJson: JSON.stringify({ ...(OUT.read as object), salary }), finishedAt: new Date() }).run();
+      read('$150K - $200K', 'done'); // the newest done read is flat: no band to move
+      read(GEO, 'failed'); // a failed newer one is not read
+      svc.update({ homeCity: 'New York, NY' });
+      expect(svc.get().staleCount).toBe(0);
+      expect(stale()).toEqual([]);
+    });
+    it('a newest score row that does not read falls back to the older one in the count, as the list does; a non-text salary is no salary', async () => {
+      svc.update({ resumeText: 'cv' });
+      svc.update({ homeCity: 'Austin, TX' });
+      const id = await scored(GEO, 'Austin, TX');
+      handle.db.insert(runs).values({ jobId: id, kind: 'score', state: 'done', createdAt: new Date(), profileVersion: 2, outputJson: '{bad', finishedAt: new Date() }).run();
+      const odd = await scored(GEO, 'Austin, TX');
+      handle.sqlite.prepare("UPDATE runs SET output_json = ? WHERE job_id = ? AND kind = 'read'").run(JSON.stringify({ salary: 5 }), odd);
+      svc.update({ homeCity: 'New York, NY' });
+      expect(svc.get().staleCount).toBe(1); // the count survives it; only the stale job counts, `odd` has no salary to move
+      expect(svc.rescoreStale()).toEqual({ queued: 1 });
+    });
+    it('an archived job is neither shown stale nor counted', async () => {
+      svc.update({ resumeText: 'cv' });
+      svc.update({ homeCity: 'Austin, TX' });
+      const id = await scored(GEO, 'Austin, TX');
+      handle.sqlite.prepare('UPDATE jobs SET archived_at = ? WHERE id = ?').run(Date.now(), id);
+      svc.update({ homeCity: 'New York, NY' });
+      expect(svc.get().staleCount).toBe(0);
+      expect(stale()).toEqual([]);
+    });
+    it('changing back to the city a score read clears it', async () => {
+      svc.update({ resumeText: 'cv' });
+      svc.update({ homeCity: 'Austin, TX' });
+      await scored(GEO, 'Austin, TX');
+      svc.update({ homeCity: 'New York, NY' });
+      expect(svc.get().staleCount).toBe(1);
+      svc.update({ homeCity: 'Austin, TX' });
+      expect(svc.get().staleCount).toBe(0);
+    });
+    it('a score that recorded no city (scored before it was kept) is never stale for one', async () => {
+      svc.update({ resumeText: 'cv' });
+      await scored(GEO, undefined);
+      svc.update({ homeCity: 'New York, NY' });
+      expect(svc.get().staleCount).toBe(0);
+      expect(stale()).toEqual([]);
+    });
+    it('setting a city on a score that read none is stale; clearing it again is stale for one that read a city', async () => {
+      svc.update({ resumeText: 'cv' });
+      const a = await scored(GEO, null);
+      svc.update({ homeCity: 'New York, NY' });
+      expect(stale()).toEqual([a]);
+      svc.update({ homeCity: null });
+      expect(stale()).toEqual([]);
+    });
+  });
+
   it('homeCity on a never-saved profile keeps the version', () => {
     expect(row().prefsJson).toBe('{}');
     expect(svc.update({ homeCity: 'Austin, TX' }).homeCity).toBe('Austin, TX');

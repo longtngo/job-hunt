@@ -1,4 +1,4 @@
-import { HOME_CITY_NAMES, payNote, shortSalary } from './salary';
+import { bandMoved, HOME_CITY_NAMES, payNote, shortSalary } from './salary';
 
 const GEO = '$180K-$220K (NYC/SF); $160K-$200K (other US)';
 describe('shortSalary', () => {
@@ -97,4 +97,28 @@ describe('payNote (R1)', () => {
     expect(payNote(geo, 'Atlantis')).toBeNull();
     expect(payNote(null, 'New York, NY')).toBeNull();
   });
+});
+
+describe('bandMoved: a Home city change that moves the pay band a score read', () => {
+  const geo = '$180,000 - $240,000 USD; $210,000 - $270,000 NYC/SF';
+  it('true when the two cities read different bands', () => {
+    expect(bandMoved(geo, 'Austin, TX', 'New York, NY')).toBe(true);
+    expect(bandMoved(geo, null, 'New York, NY')).toBe(true);
+    expect(bandMoved(geo, 'New York, NY', null)).toBe(true);
+  });
+  it('false when both read the same band, or the salary has none', () => {
+    expect(bandMoved(geo, 'New York, NY', 'San Francisco, CA')).toBe(false);
+    expect(bandMoved('$150K - $200K', 'Austin, TX', 'New York, NY')).toBe(false);
+    expect(bandMoved('Competitive', 'Austin, TX', 'New York, NY')).toBe(false);
+    expect(bandMoved(null, 'Austin, TX', 'New York, NY')).toBe(false);
+    expect(bandMoved(geo, 'New York, NY', 'New York, NY')).toBe(false);
+  });
+});
+
+describe('"Up to" salaries', () => {
+  it.each([
+    ['Up to $300K', 'Up to $300K/yr'],
+    ['Up to $85/hr', 'Up to $85/hr'],
+    ['Up to $85 an hour', 'Up to $85/hr'],
+  ])('%s -> %s', (posted, short) => expect(shortSalary(posted, null)).toBe(short));
 });

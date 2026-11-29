@@ -20,6 +20,8 @@ describe('api errors', () => {
   it('says what happened in plain words when the body has no message: never a bare status, never raw text', async () => {
     fail(502, '', false);
     expect((await err())?.message).toBe("The app's server isn't answering. Try again in a moment.");
+    fail(504, '', false);
+    expect((await err())?.message).toBe("The app's server isn't answering. Try again in a moment.");
     fail(503, 'upstream down', false);
     expect((await err())?.message).toBe("The app's server isn't answering. Try again in a moment.");
     fail(500, { error: 'x' });

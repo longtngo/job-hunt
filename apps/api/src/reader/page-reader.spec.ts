@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { chromium } from 'playwright';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -373,11 +374,89 @@ describe('navFailure', () => {
     ['page.goto: Cannot navigate to invalid URL', "Couldn't open that link: the link is not a web address this app can open."],
     ['page.goto: Target page, context or browser has been closed', "Couldn't open that link: the browser closed before the page loaded."],
     ['page.goto: net::ERR_SOMETHING_NEW at https://x.example/?q=1', "Couldn't open that link."],
+    ['page.goto: net::ERR_NAME_RESOLUTION_FAILED at https://x.example/', "Couldn't open that link: the site's address was not found."],
+    ['page.goto: net::ERR_TIMED_OUT at https://x.example/', "Couldn't open that link: the site took too long to answer."],
+    ['page.goto: net::ERR_HTTP2_PROTOCOL_ERROR at https://x.example/', "Couldn't open that link: the connection to the site was cut."],
+    ['page.goto: net::ERR_ADDRESS_UNREACHABLE at https://x.example/', "Couldn't open that link: this computer could not reach the internet or the site."],
+    ['page.goto: net::ERR_SSL_PROTOCOL_ERROR at https://x.example/', "Couldn't open that link: the site's security certificate is not valid."],
+    ['page.goto: net::ERR_INVALID_URL at https://x.example/', "Couldn't open that link: the link is not a web address this app can open."],
+    ['page.goto: net::ERR_UNSAFE_PORT at https://x.example/', "Couldn't open that link: the link is not a web address this app can open."],
+    ['page.goto: net::ERR_BLOCKED_BY_CLIENT at https://x.example/', "Couldn't open that link: the site blocked the request."],
+    ['page.goto: net::ERR_ACCESS_DENIED at https://x.example/', "Couldn't open that link: the site blocked the request."],
   ])('%s', (raw, shown) => {
     expect(msg(raw)).toBe(shown);
     expect(msg(raw)).not.toMatch(/x\.example|net::|page\.goto/);
   });
   it('is null for an error that is no navigation failure', () => expect(navFailure(new Error('boom'))).toBeNull());
+  it('reads the reason from the error, never from the link: a code or a word inside the URL picks nothing', () => {
+    expect(msg('page.goto: net::ERR_NAME_NOT_RESOLVED at https://x.example/?next=ERR_CERT_INVALID&t=Timeout 5ms exceeded\nCall log:\n  - navigating to "https://x.example/ERR_CONNECTION_REFUSED"'))
+      .toBe("Couldn't open that link: the site's address was not found.");
+  });
+  it('the link and the call log never pick a reason: only the error line is read', () => {
+    expect(msg('page.goto: net::ERR_FAILED at https://x.example/Timeout 5ms exceeded')).toBe("Couldn't open that link: the page could not be loaded.");
+    expect(msg('page.goto: net::ERR_FAILED at https://x.example/\nCall log:\n  - navigating to "https://x.example/", waiting until "load"\n  - net::ERR_CONNECTION_REFUSED')).toBe("Couldn't open that link: the page could not be loaded.");
+  });
+  it('an interrupted load and a generic Chrome failure say what is known, not a wrong cause', () => {
+    expect(msg('page.goto: net::ERR_ABORTED at https://x.example/')).toBe("Couldn't open that link: the page load was interrupted.");
+    expect(msg('page.goto: net::ERR_FAILED at https://x.example/')).toBe("Couldn't open that link: the page could not be loaded.");
+  });
+});
+
+describe('PlaywrightReader: whatever fails, the stored and shown text is plain', () => {
+  const LINK = 'https://job.example/post?token=SECRET';
+  const page = (over: Record<string, unknown>) => ({
+    goto: async () => ({ status: () => 200 }), waitForLoadState: async () => undefined, url: () => LINK, close: async () => undefined,
+    $: async () => null, innerText: async () => 'x'.repeat(500), ...over,
+  });
+  const readWith = (p: unknown, launch?: () => Promise<unknown>) => {
+    const reader = new PlaywrightReader({
+      linkedin: new LinkedinBrowser({ home: '/nonexistent-never-used', lane: passLane(), launch: () => Promise.reject(new Error('LinkedIn must not launch')) }),
+      launchHeadless: (async () => (launch ? launch() : { newPage: async () => p, on: () => undefined, close: async () => undefined })) as never,
+    });
+    return fails(reader.read(LINK, live()));
+  };
+  it.each([
+    ['an error no table row names', { goto: async () => { throw new Error(`weird failure at ${LINK}`); } }],
+    ['a TypeError from reading the page', { innerText: async () => { throw new TypeError(`Cannot read properties of null (reading ${LINK})`); } }],
+    ['a plain string', { goto: async () => { throw `boom ${LINK}`; } }],
+    ['an error with the link in its stack only', { goto: async () => { const e = new Error('boom'); e.stack = `Error: boom\n    at ${LINK}`; throw e; } }],
+  ])('%s -> PlainReadError, no link in message or stack', async (_n, over) => {
+    const e = (await readWith(page(over))) as Error;
+    expect(e).toBeInstanceOf(PlainReadError);
+    expect(e.message).toBe("Couldn't open that link.");
+    expect(`${e.message}\n${e.stack}`).not.toMatch(/SECRET|job\.example/);
+  });
+  it('a Chrome launch failure -> plain wording too, without Chrome log or paths', async () => {
+    const e = (await readWith(null, () => Promise.reject(new Error('Executable does not exist at /home/u/.cache/chrome\n<launch log>')))) as Error;
+    expect(e).toBeInstanceOf(PlainReadError);
+    expect(e.message).toBe("Couldn't start Chrome to read that link.");
+    expect(`${e.message}\n${e.stack}`).not.toMatch(/\.cache\/chrome|launch log|Executable/);
+  });
+  it('a launch failure whose text reads like a network error is still the launch, never the link', async () => {
+    const e = (await readWith(null, () => Promise.reject(new Error('browserType.launch: Timeout 180000ms exceeded.\nnet::ERR_INTERNET_DISCONNECTED')))) as Error;
+    expect(e.message).toBe("Couldn't start Chrome to read that link.");
+  });
+  it('a failure whose class name carries the link logs and stores nothing of it', async () => {
+    const odd = Object.assign(new Error('boom'), { name: `Weird ${LINK}` });
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    try {
+      await readWith(page({ goto: async () => { throw odd; } }));
+      expect(JSON.stringify(warn.mock.calls)).not.toMatch(/SECRET|job\.example\/post/);
+    } finally { warn.mockRestore(); }
+  });
+  it('our own kinds pass through unchanged', async () => {
+    const e = (await readWith(page({ goto: async () => ({ status: () => 404 }) }))) as ReaderError;
+    expect(e).toBeInstanceOf(ReaderError);
+    expect(e.kind).toBe('removed');
+  });
+  it('the log names the error and the host, never the link', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    await readWith(page({ goto: async () => { throw new Error(`weird failure at ${LINK}`); } }));
+    const logged = JSON.stringify(warn.mock.calls);
+    warn.mockRestore();
+    expect(logged).toContain('job.example');
+    expect(logged).not.toMatch(/SECRET|weird failure/);
+  });
 });
 
 describe('FakeReader', () => {

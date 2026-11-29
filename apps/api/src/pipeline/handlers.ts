@@ -196,14 +196,17 @@ export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'rea
       );
       if (!learned) {
         const res = await runTask(models, 'score', prompt, ScoreCall, signal);
-        return { ...res, output: normalizeScore(res.output, dealbreakers) };
+        return { ...res, output: { ...normalizeScore(res.output, dealbreakers), homeCity } };
       }
       const res = await runTask(models, 'score', prompt, ScoreLearnedCall, signal);
       const { adjustments, ...rest } = res.output;
       const scored = normalizeScore(rest, dealbreakers);
       const sent = learned.prefs.map((p) => p.id);
-      const capped = capLearned(scored, normalizeAdjustments(adjustments, sent, scored.breakdown), bias, (id) => origins.get(id) === 'learned');
-      return { ...res, output: { ...capped.scored, learned: { sent, runId: learned.runId, adjustments: capped.adjustments } } };
+      const asked = normalizeAdjustments(adjustments, sent, scored.breakdown);
+      const capped = capLearned(scored, asked, bias, (id) => origins.get(id) === 'learned');
+      // The stored output keeps only what was kept: this is the one trace that the cap cut or dropped what the model asked for.
+      if (JSON.stringify(capped.adjustments) !== JSON.stringify(asked)) log.log({ event: 'learned-capped', runId: run.id, jobId: run.jobId, asked: asked.length, kept: capped.adjustments.length });
+      return { ...res, output: { ...capped.scored, learned: { sent, runId: learned.runId, adjustments: capped.adjustments }, homeCity } };
       } finally {
         forgetScoreInputs(handle, run.id);
       }

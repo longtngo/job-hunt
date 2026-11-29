@@ -130,11 +130,13 @@ export const ScoreOutput = z.object({
   breakdown: Breakdown.optional(),
   /** The learned preferences this run sent and what they moved; runs without any have none. */
   learned: LearnedOutput.optional(),
+  /** The Home city the pay band was read for (null: none set); runs scored before it was recorded have none and are never stale for it. */
+  homeCity: z.string().nullable().optional(),
 });
 export type ScoreOutput = z.infer<typeof ScoreOutput>;
-/** What the score step parses: the stored fields but `learned`, which only the handler writes (a model's own is stripped). The prompt
+/** What the score step parses: the stored fields but `learned` and `homeCity`, which only the handler writes (a model's own is stripped). The prompt
  * asks for the breakdown, but a reply without one still scores (none shown). */
-export const ScoreCall = ScoreOutput.omit({ learned: true });
+export const ScoreCall = ScoreOutput.omit({ learned: true, homeCity: true });
 /** The score call when learned preferences are sent: the model's adjustments, normalised against the ids sent before they are stored. */
 export const ScoreLearnedCall = ScoreCall.extend({
   // The SDK sends this schema to the model, so it keeps the item's shape; but a bad item never fails the score (design section 9): it
@@ -418,6 +420,8 @@ export interface LearningData {
 }
 
 /** Per-field bounds for a job entered by hand. */
+/** Nothing is learned, and no preference reaches a score prompt, below this many rated jobs (here so the copy can name it). */
+export const LEARN_MIN = 5;
 export const MANUAL_MAX = { company: 200, title: 200, url: 2000, location: 200, salary: 500, description: 50_000, notes: 50_000 } as const;
 const trimmed = (max: number) => z.string().transform((s) => s.trim()).pipe(z.string().max(max));
 export const ManualJobInput = z.strictObject({

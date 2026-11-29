@@ -98,6 +98,30 @@ describe('your scores in the fit breakdown', () => {
     expect(screen.getByText(copy.yours.hint)).toBeTruthy();
   });
 
+  describe("an overall equal to the AI's is no rating", () => {
+    it('with none of yours: nothing is sent', async () => {
+      await open(detail(1, { score: 5, scoreDetail: AI }));
+      enter(editOverall(copy.yours.setOverall, '5'));
+      await settle(30);
+      expect(puts).toEqual([]);
+    });
+    it('with an overall of yours: it clears it', async () => {
+      await open(detail(1, { score: 8, ratedByYou: 1, yourScores: { overall: 8 }, scoreDetail: AI }));
+      enter(editOverall(copy.yours.changeOverall, '5'));
+      await waitFor(() => expect(puts).toEqual([{ overall: null }]));
+    });
+    it('with a criterion of yours: the overall is yours, even at the AI value (it wins over the criteria)', async () => {
+      await open(partly());
+      enter(editOverall(copy.yours.setOverall, '5'));
+      await waitFor(() => expect(puts).toEqual([{ overall: 5 }]));
+    });
+    it('another value is saved', async () => {
+      await open(detail(1, { score: 5, scoreDetail: AI }));
+      enter(editOverall(copy.yours.setOverall, '6'));
+      await waitFor(() => expect(puts).toEqual([{ overall: 6 }]));
+    });
+  });
+
   it('only the AI: no struck overall, the AI caption, no tick', async () => {
     await open(detail(1, { score: 5, scoreDetail: AI }));
     expect(within(overall()).queryByText(/^AI /)).toBeNull();
@@ -256,7 +280,7 @@ describe('your scores in the fit breakdown', () => {
     expect(row('Culture').textContent).toBe('CultureNot savedRetry 8');
     // The AI's value shows in the bar until it saves.
     expect((row('Culture').querySelector('[data-testid="bar"]') as HTMLElement).style.width).toBe('60%');
-    expect(screen.getByRole('alert').textContent).toBe("Couldn't save your 8 for Culture: the server did not answer. The AI's score shows until it saves.");
+    expect(screen.getByRole('alert').textContent).toBe("Couldn't save your 8 for Culture: it did not go through. The AI's score shows until it saves.");
     expect(toast.error).not.toHaveBeenCalled();
     fireEvent.click(within(row('Culture')).getByRole('button', { name: 'Retry 8' }));
     await waitFor(() => expect(row('Culture').textContent).toBe('CultureAI 6.08yours'));
@@ -319,7 +343,7 @@ describe('your scores in the fit breakdown', () => {
     await open(partly());
     enter(edit('Pay', '6', '2'));
     await screen.findByRole('alert');
-    expect(screen.getByRole('alert').textContent).toBe("Couldn't save your 6 for Pay: the server did not answer. Your earlier 2 shows until it saves.");
+    expect(screen.getByRole('alert').textContent).toBe("Couldn't save your 6 for Pay: it did not go through. Your earlier 2 shows until it saves.");
     expect(row('Pay').textContent).toBe('PayNot savedRetry 6');
   });
 
@@ -328,7 +352,7 @@ describe('your scores in the fit breakdown', () => {
     await open(partly());
     fireEvent.click(within(row('Pay')).getByRole('button', { name: 'Reset Pay' }));
     await screen.findByRole('alert');
-    expect(screen.getByRole('alert').textContent).toBe("Couldn't reset your Pay score: the server did not answer.");
+    expect(screen.getByRole('alert').textContent).toBe("Couldn't reset your Pay score: it did not go through.");
     expect(row('Pay').textContent).toBe('PayAI 3.02yours');
     expect(within(row('Pay')).getByRole('button', { name: 'Reset Pay' })).toBeTruthy();
   });
@@ -461,7 +485,7 @@ describe('your scores in the fit breakdown', () => {
     const box = editOverall(copy.yours.setOverall, '9');
     enter(box);
     await within(overall()).findByText(copy.yours.notSaved);
-    expect(screen.getByRole('alert').textContent).toBe("Couldn't save your 9 for Overall: the server did not answer. The AI's score shows until it saves.");
+    expect(screen.getByRole('alert').textContent).toBe("Couldn't save your 9 for Overall: it did not go through. The AI's score shows until it saves.");
     fireEvent.click(within(overall()).getByRole('button', { name: 'Retry 9' }));
     await waitFor(() => expect(within(overall()).getByRole('button', { name: copy.yours.changeOverall })).toBeTruthy());
     expect(puts).toEqual([{ overall: 9 }, { overall: 9 }]);
@@ -469,8 +493,8 @@ describe('your scores in the fit breakdown', () => {
 
   // The row and its alert unmount with Why (collapsed) or the panel (closed): a save failing after that says so in a toast.
   it.each([
-    ['a Set', () => enter(edit('Culture', '9')), `Couldn't save your 9 for Culture on ${jobInSentence(detail(1))}: the server did not answer. Nothing was changed.`, 'scores-1-culture'],
-    ['a ↺', () => fireEvent.click(within(row('Pay')).getByRole('button', { name: 'Reset Pay' })), `Couldn't reset your Pay score on ${jobInSentence(detail(1))}: the server did not answer. Nothing was changed.`, 'scores-1-pay'],
+    ['a Set', () => enter(edit('Culture', '9')), `Couldn't save your 9 for Culture on ${jobInSentence(detail(1))}: it did not go through. Nothing was changed.`, 'scores-1-culture'],
+    ['a ↺', () => fireEvent.click(within(row('Pay')).getByRole('button', { name: 'Reset Pay' })), `Couldn't reset your Pay score on ${jobInSentence(detail(1))}: it did not go through. Nothing was changed.`, 'scores-1-pay'],
   ])('%s failing after Why collapsed toasts what failed, on which job, and that nothing changed', async (_, act1, text, id) => {
     const h = hold();
     replies = [{ gate: h.gate, status: 500 }];
@@ -599,14 +623,14 @@ describe('your scores in the fit breakdown', () => {
     const box = screen.getByRole('textbox', { name: 'Your overall' });
     fireEvent.change(box, { target: { value: '9' } });
     enter(box);
-    expect((await screen.findByRole('alert')).textContent).toBe(`Couldn't save your 9 for Overall: the server did not answer. ${shows} shows until it saves.`);
+    expect((await screen.findByRole('alert')).textContent).toBe(`Couldn't save your 9 for Overall: it did not go through. ${shows} shows until it saves.`);
   });
 
   it("a failed Set of an unrated criterion on a job with other ratings still says the AI's score shows", async () => {
     replies = [{ status: 500 }];
     await open(partly());
     enter(edit('Skills', '9'));
-    expect((await screen.findByRole('alert')).textContent).toBe("Couldn't save your 9 for Skills: the server did not answer. The AI's score shows until it saves.");
+    expect((await screen.findByRole('alert')).textContent).toBe("Couldn't save your 9 for Skills: it did not go through. The AI's score shows until it saves.");
   });
 
   it('the dealbreaker line reads the new copy once any rating exists', async () => {
@@ -865,7 +889,7 @@ describe("Back to the AI's scores", () => {
     await waitFor(() => expect(puts).toEqual([ALL_NULL]));
     fireEvent.click(screen.getByRole('button', { name: /^Why / }));
     h.open();
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(`Couldn't go back to the AI's scores on ${jobInSentence(detail(1))}: the server did not answer. Nothing was changed.`, { id: 'scores-1-back' }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(`Couldn't go back to the AI's scores on ${jobInSentence(detail(1))}: it did not go through. Nothing was changed.`, { id: 'scores-1-back' }));
   });
 
   it("one that finds nothing to clear still clears a failed Set made before it", async () => {

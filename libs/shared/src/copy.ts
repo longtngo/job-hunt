@@ -1,4 +1,4 @@
-import { MANUAL_MAX, type BreakdownKey, type ErrorKind, type PipelineKind } from './schemas';
+import { LEARN_MIN, MANUAL_MAX, type BreakdownKey, type ErrorKind, type PipelineKind } from './schemas';
 
 /** `notRun`: the blocking prerequisite never ran (or archive cut it), rather than failed. */
 export interface ErrorCtx { host?: string; chars?: number; status?: number; prerequisite?: string; notRun?: boolean; message?: string; minutes?: number }
@@ -102,7 +102,7 @@ export const copy = {
     okAllToast: (n: number) => `Cleared ${n} jobs. They stay in Done on the Board.`,
     backToast: (company: string) => `${company} moved back to To decide.`,
     saveToast: (company: string) => `${company} is back in To decide with your scores.`,
-    saveError: "Couldn't save your scores: the server did not answer. Nothing was changed.",
+    saveError: "Couldn't save your scores: it did not go through. Nothing was changed.",
     // A toast: the card's editor that would show the error is gone.
     saveLost: (company: string) => `Couldn't save your scores for ${company}. Nothing was changed.`,
     loadError: "Couldn't load the scores.",
@@ -120,17 +120,17 @@ export const copy = {
     hint: 'Click a score to set your own, a whole number 0-10.',
     back: "Back to the AI's scores",
     backToast: "Back to the AI's scores.",
-    backError: "Couldn't go back to the AI's scores: the server did not answer.",
+    backError: "Couldn't go back to the AI's scores: it did not go through.",
     undo: 'Undo',
     saving: (label: string) => `Saving your ${label} score…`,
     savingBadge: 'saving…',
     // `above`: the overall box shows a score that is not the AI's (recomputed, or the mean of yours), so the alert points at it.
-    error: (n: number, label: string, earlier?: number, above = false) => `Couldn't save your ${n} for ${label}: the server did not answer. ${earlier != null ? `Your earlier ${earlier}` : above ? 'The score above' : "The AI's score"} shows until it saves.`,
-    resetError: (label: string) => `Couldn't reset your ${label} score: the server did not answer.`,
+    error: (n: number, label: string, earlier?: number, above = false) => `Couldn't save your ${n} for ${label}: it did not go through. ${earlier != null ? `Your earlier ${earlier}` : above ? 'The score above' : "The AI's score"} shows until it saves.`,
+    resetError: (label: string) => `Couldn't reset your ${label} score: it did not go through.`,
     // Toasts for a save that failed once its panel was gone: nothing will retry it, so they name the job and say nothing changed.
-    lostError: (n: number, label: string, job: string) => `Couldn't save your ${n} for ${label} on ${job}: the server did not answer. Nothing was changed.`,
-    lostResetError: (label: string, job: string) => `Couldn't reset your ${label} score on ${job}: the server did not answer. Nothing was changed.`,
-    lostBackError: (job: string) => `Couldn't go back to the AI's scores on ${job}: the server did not answer. Nothing was changed.`,
+    lostError: (n: number, label: string, job: string) => `Couldn't save your ${n} for ${label} on ${job}: it did not go through. Nothing was changed.`,
+    lostResetError: (label: string, job: string) => `Couldn't reset your ${label} score on ${job}: it did not go through. Nothing was changed.`,
+    lostBackError: (job: string) => `Couldn't go back to the AI's scores on ${job}: it did not go through. Nothing was changed.`,
     notSaved: 'Not saved',
     retry: (n: number) => `Retry ${n}`,
     invalid: 'Enter a whole number from 0 to 10.',
@@ -164,7 +164,7 @@ export const copy = {
     deletedShaped: 'A preference you deleted shaped this score. Re-score to drop it.',
     matchedOnly: (n: number) => `On only ${n} of your last 10 rated jobs were the AI's scores within 1 point of yours on average.`,
     nothing: 'Not adjusted: nothing the scorer learned changes this job.',
-    below: (n: number) => (n === 0 ? 'Not adjusted. Rate this job yourself to start teaching the scorer.' : `Not adjusted yet: you have rated ${n} of 5 jobs. Rate ${5 - n} more ${n === 4 ? 'job' : 'jobs'} before your ratings change scores.`),
+    below: (n: number) => (n === 0 ? 'Not adjusted. Rate this job yourself to start teaching the scorer.' : `Not adjusted yet: you have rated ${n} of ${LEARN_MIN} jobs. Rate ${LEARN_MIN - n} more ${LEARN_MIN - n === 1 ? 'job' : 'jobs'} before your ratings change scores.`),
     off: 'Not adjusted: Use these when scoring is off.',
     noPrefs: 'Not adjusted: the scorer has nothing learned to use yet.',
     scoredBefore: 'Scored before the scorer learned from your ratings. Re-score to adjust it.',

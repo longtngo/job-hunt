@@ -52,10 +52,9 @@ const NEUTRAL = /^(?:base|base salary|salary|salary range|pay|pay range|compensa
 // Either end may drop its sign ("$190-230K"); the first needs a sign or a code ("USD 150000-180000"), checked in segment().
 const amt = () => String.raw`(?:(USD|GBP|EUR)\s*)?([$£€])?\s?(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(\s?[kK])?`;
 const AMT = amt();
-const AMT2 = amt();
 const UNIT = String.raw`(?:\s*/\s*(yr|year|hr|hour))?`;
 const CODE = String.raw`(?:\s*(USD|GBP|EUR))?`;
-const RANGE = `${AMT}${UNIT}${CODE}(?:\\s*(?:-|–|—|to)\\s*${AMT2}${UNIT}${CODE})?`;
+const RANGE = `${AMT}${UNIT}${CODE}(?:\\s*(?:-|–|—|to)\\s*${AMT}${UNIT}${CODE})?`;
 const PERIOD = String.raw`(?:\s*(?:per year|a year|yearly|annually|per annum|annual|base salary|base|salary|(per hour|an hour|hourly)))?`;
 const ADDON = String.raw`(?:\s*(?:,\s*)?(?:plus|\+|and|with)\s+(?:(?:a|an|pre-IPO|eligibility for|annual|performance)\s+)*(?:equity|stock|options|bonus|benefits|commission)(?:\s+(?:package|options))?)*`;
 const SEG = new RegExp(`^(?:([^:$£€]+):\\s*)?${RANGE}${PERIOD}(?:\\s*\\(([^()]*)\\))?(?:\\s*\\(([^()]*)\\))?${ADDON}(?:\\s+([A-Za-z][A-Za-z .,/&]*))??\\s*[.]?$`, 'i');
@@ -160,3 +159,8 @@ export function payNote(posted: string | null, homeCity: string | null): string 
     ? `Home city: ${city}. The pay band for it is ${band}. Judge pay against that band, not another band in the posted salary.`
     : `Home city: ${city}. If the posted salary has a band for that city, judge pay against it.`;
 }
+
+/** A score read the band for `scored`; the Home city is now `now`. True when the posted salary reads a different band for the two, so the
+ * score is out of date; false for a salary with no bands (or one the card cannot read: it names no band to move). */
+export const bandMoved = (posted: string | null, scored: string | null, now: string | null): boolean =>
+  shortSalary(posted, scored) !== shortSalary(posted, now); // a city outside the list reads as none, as the card does

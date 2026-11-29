@@ -305,6 +305,13 @@ describe('Inbox', () => {
     expect(paused.querySelector('i')).toBeNull();
   });
 
+  it('a hand job counts the steps that run: "Step 1 of 3", and the bar fills by that count', () => {
+    view([job(1, { status: 'initialized', score: null, progress: { step: 2, at: 1, of: 3, label: 'Researching company' } })]);
+    const running = screen.getAllByRole('article')[0];
+    expect(within(running).getByText('Step 1 of 3: Researching company')).toBeTruthy();
+    expect(running.querySelector('i')!.getAttribute('style')).toContain('width: 18%'); // 1 of 3, less the 15% the bar leaves
+  });
+
   it('failed jobs sit in their own group above To decide; the working group holds only jobs with progress', () => {
     view([
       job(1, { status: 'initialized', score: null, progress: { step: 1, label: 'Reading' } }),

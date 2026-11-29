@@ -1053,6 +1053,20 @@ describe('DetailSheet', () => {
       await waitFor(() => expect(patches()).toEqual([{ followUpOn: '2026-12-15' }, { followUpOn: '2026-12-20' }]));
     });
 
+    it('a day picked from the calendar saves at once, with no blur; after typing, a pick still does (the pointer ends the typing)', async () => {
+      await open(detail(1, { status: 'applied', followUpOn: '2026-12-01' }));
+      const date = row().getByLabelText('Follow-up date') as HTMLInputElement;
+      fireEvent.change(date, { target: { value: '2026-12-10' } }); // no key pressed in the field: a pick
+      await waitFor(() => expect(patches()).toEqual([{ followUpOn: '2026-12-10' }]));
+      fireEvent.keyDown(date, { key: '2' });
+      fireEvent.change(date, { target: { value: '2026-12-11' } }); // typed: waits
+      await settle(30);
+      expect(patches()).toHaveLength(1);
+      fireEvent.pointerDown(date);
+      fireEvent.change(date, { target: { value: '2026-12-12' } }); // then a pick from the calendar
+      await waitFor(() => expect(patches()).toEqual([{ followUpOn: '2026-12-10' }, { followUpOn: '2026-12-12' }]));
+    });
+
     it('a failed save is sent again on the next Enter; a typed day outside 2000-2100 goes back to the saved one', async () => {
       await open(detail(1, { status: 'applied', followUpOn: '2026-12-01' }));
       const date = row().getByLabelText('Follow-up date') as HTMLInputElement;

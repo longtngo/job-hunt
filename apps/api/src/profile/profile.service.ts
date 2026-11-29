@@ -1,5 +1,5 @@
 import { BadRequestException, Inject, Injectable, Logger } from '@nestjs/common';
-import { LINKEDIN_MAX, listedHomeCity, Preferences, type AutoDismiss, type LinkedinIntegration, type LinkedinLoginState, type LinkedinSource, type ProfileData } from '@jh/shared';
+import { bandMoved, LINKEDIN_MAX, listedHomeCity, Preferences, type AutoDismiss, type LinkedinIntegration, type LinkedinLoginState, type LinkedinSource, type ProfileData } from '@jh/shared';
 import { eq, sql } from 'drizzle-orm';
 import { mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -16,9 +16,11 @@ export const PROFILE_HOME = Symbol('PROFILE_HOME');
 const canon = (p: Preferences) => JSON.stringify(Preferences.parse(p));
 /** Per active (not archived, R10) job: its newest real score's profile version (realId null: it never had one) and whether any score run finished. */
 const SCORES = `SELECT j.id AS jobId, r.id AS realId, r.profile_version AS version,
+ CASE WHEN json_valid(r.output_json) THEN json_type(r.output_json, '$.homeCity') END AS cityType, CASE WHEN json_valid(r.output_json) THEN json_extract(r.output_json, '$.homeCity') END AS city,
+ (SELECT CASE WHEN json_valid(output_json) AND json_type(output_json, '$.salary') = 'text' THEN json_extract(output_json, '$.salary') END FROM runs WHERE job_id = j.id AND kind = 'read' AND state = 'done' ORDER BY id DESC LIMIT 1) AS salary,
     EXISTS (SELECT 1 FROM runs WHERE job_id = j.id AND kind = 'score' AND state = 'done') AS anyDone
   FROM jobs j LEFT JOIN runs r ON r.id = (SELECT MAX(id) FROM runs WHERE job_id = j.id AND kind = 'score' AND state = 'done'
-    AND output_json IS NOT NULL AND output_json <> 'null')
+    AND output_json IS NOT NULL AND output_json <> 'null' AND json_valid(output_json))
   WHERE j.archived_at IS NULL`;
 
 @Injectable()
@@ -40,10 +42,10 @@ export class ProfileService {
   private staleAndUnscored(p: ReturnType<ProfileService['row']>): { stale: number[]; unscored: number[] } {
     const out: { stale: number[]; unscored: number[] } = { stale: [], unscored: [] };
     if (profileIsEmpty(p)) return out;
-    for (const r of this.handle.sqlite.prepare(SCORES).all() as { jobId: number; realId: number | null; version: number | null; anyDone: number }[]) {
+    for (const r of this.handle.sqlite.prepare(SCORES).all() as { jobId: number; realId: number | null; version: number | null; cityType: string | null; city: string | null; salary: string | null; anyDone: number }[]) {
       if (r.realId === null) {
         if (r.anyDone) out.unscored.push(r.jobId);
-      } else if (r.version !== null && r.version < p.version) out.stale.push(r.jobId);
+      } else if ((r.version !== null && r.version < p.version) || (r.cityType !== null && bandMoved(r.salary, r.city, p.homeCity))) out.stale.push(r.jobId);
     }
     return out;
   }
@@ -125,7 +127,7 @@ export class ProfileService {
     // Pasted LinkedIn text; blank or null removes it.
     const li = b.linkedinText === undefined ? undefined : b.linkedinText?.trim() || null;
     // Typed text replaces the uploaded file as the resume source, so the file name must not linger.
-    this.store({ ...(b.preferences && { prefsJson: canon(b.preferences) }), ...(b.resumeText !== undefined && { resumeText: b.resumeText, resumeFile: null }), ...(li !== undefined && { linkedinText: li, linkedinImportedAt: li ? new Date() : null, linkedinSource: li ? 'paste' : null, ...(li && { linkedinLogin: this.row().linkedinLogin ?? 'none' }) }), ...(b.autoDismiss && { autoDismissOn: b.autoDismiss.enabled, autoDismissBelow: b.autoDismiss.below }), ...(b.homeCity !== undefined && { homeCity: b.homeCity }), ...(b.useLearned !== undefined && { useLearned: b.useLearned }) }); // autoDismiss, homeCity and useLearned stay out of store()'s `changed`: none bumps the profile version (a city never marks scores stale)
+    this.store({ ...(b.preferences && { prefsJson: canon(b.preferences) }), ...(b.resumeText !== undefined && { resumeText: b.resumeText, resumeFile: null }), ...(li !== undefined && { linkedinText: li, linkedinImportedAt: li ? new Date() : null, linkedinSource: li ? 'paste' : null, ...(li && { linkedinLogin: this.row().linkedinLogin ?? 'none' }) }), ...(b.autoDismiss && { autoDismissOn: b.autoDismiss.enabled, autoDismissBelow: b.autoDismiss.below }), ...(b.homeCity !== undefined && { homeCity: b.homeCity }), ...(b.useLearned !== undefined && { useLearned: b.useLearned }) }); // autoDismiss, homeCity and useLearned stay out of store()'s `changed`: none bumps the profile version (a city marks a score stale only through its own recorded city and band: bandMoved)
     return this.get();
   }
 

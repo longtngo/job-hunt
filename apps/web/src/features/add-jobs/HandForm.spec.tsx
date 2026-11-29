@@ -236,7 +236,7 @@ describe('HandForm', () => {
       fillLinear();
       fill('Notes', 'keep me');
       save();
-      expect((await screen.findByRole('alert')).textContent).toBe("Couldn't save the job: the server did not answer. What you typed is kept.");
+      expect((await screen.findByRole('alert')).textContent).toBe("Couldn't save the job: it did not go through. What you typed is kept.");
       expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
       expect(field('Company').value).toBe('Linear');
       expect(document.activeElement).toBe(screen.getByRole('alert'));
@@ -248,7 +248,26 @@ describe('HandForm', () => {
       setup(() => HttpResponse.json({ message: 'Internal server error' }, { status: 500 }));
       fillLinear();
       save();
-      expect((await screen.findByRole('alert')).textContent).toBe("Couldn't save the job: the server did not answer. What you typed is kept.");
+      expect((await screen.findByRole('alert')).textContent).toBe("Couldn't save the job: it did not go through. What you typed is kept.");
+    });
+
+    it('a 4xx with no reason of its own reads as one sentence, not a capital after the colon', async () => {
+      setup(() => new HttpResponse('', { status: 400 }));
+      fillLinear();
+      save();
+      expect((await screen.findByRole('alert')).textContent).toBe("Couldn't save the job: the request didn't go through. What you typed is kept.");
+    });
+
+    it.each([
+      ['LinkedIn links are read one at a time.', 'LinkedIn links are read one at a time'],
+      ['Stripe is already in your list.', 'Stripe is already in your list'],
+      ['Title is too long.', 'Title is too long'],
+      ['Is that a job post?', 'Is that a job post'],
+    ])("the server's own reason keeps its first letter: %s", async (message, shown) => {
+      setup(() => HttpResponse.json({ message }, { status: 409 }));
+      fillLinear();
+      save();
+      expect((await screen.findByRole('alert')).textContent).toBe(`Couldn't save the job: ${shown}. What you typed is kept.`);
     });
 
     it('a 400 shows the inline error and no toast', async () => {

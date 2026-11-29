@@ -4,6 +4,7 @@ export class ApiError extends Error {
 
 // Nest errors are JSON with a message (string, or an array from validation). Anything else (a proxy's empty 502, an HTML error page) says
 // in plain words what happened, never a bare status; every caller and every toast reads through here.
+export const NO_REASON = "The request didn't go through.";
 const DOWN = "The app's server isn't answering. Try again in a moment.";
 function errorText(raw: string, status: number): string {
   try {
@@ -12,7 +13,7 @@ function errorText(raw: string, status: number): string {
     if (Array.isArray(m) && m.length && m.every((x) => typeof x === 'string')) return m.join('; ');
   } catch { /* not JSON */ }
   if (status === 502 || status === 503 || status === 504) return DOWN;
-  return status >= 500 ? 'Something went wrong on the server. Try again.' : "The request didn't go through.";
+  return status >= 500 ? 'Something went wrong on the server. Try again.' : NO_REASON;
 }
 
 // Resolved against the page origin so relative paths also work under Node's fetch (tests).

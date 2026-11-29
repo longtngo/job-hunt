@@ -25,7 +25,7 @@ describe('your scores copy, word for word from the agreed UI', () => {
     expect(copy.yours.setOverall).toBe('Set your overall');
     expect(copy.yours.captionOverall).toBe('You set the overall yourself; it wins over the criteria.');
     expect(copy.yours.saving('Pay')).toBe('Saving your Pay score…');
-    expect(copy.yours.error(8, 'Culture')).toBe("Couldn't save your 8 for Culture: the server did not answer. The AI's score shows until it saves.");
+    expect(copy.yours.error(8, 'Culture')).toBe("Couldn't save your 8 for Culture: it did not go through. The AI's score shows until it saves.");
     expect(copy.yours.notSaved).toBe('Not saved');
     expect(copy.yours.retry(8)).toBe('Retry 8');
     expect(copy.yours.badge).toBe('yours');
@@ -119,7 +119,7 @@ describe('rejected copy', () => {
     expect(r.cancel).toBe('Cancel');
     expect(r.saveMove).toBe('Save and move to To decide');
     expect(r.saveStay).toBe('Save my scores');
-    expect(r.saveError).toBe("Couldn't save your scores: the server did not answer. Nothing was changed.");
+    expect(r.saveError).toBe("Couldn't save your scores: it did not go through. Nothing was changed.");
     expect(r.saveLost('Acme')).toBe("Couldn't save your scores for Acme. Nothing was changed.");
     expect(r.undoWaits).toBe('Undo runs once OK all finishes.');
     expect(r.undoBack('Acme')).toBe('Acme is back in Rejected automatically.');
@@ -137,5 +137,13 @@ describe('learning copy', () => {
     expect(copy.learning.learnedFrom(1, 1, 1, 1, 1)).toBe('Learned from 1 rating, 1 applied, 1 passed, 1 rejection you confirmed and 1 you moved back.');
     expect(copy.learning.learnedFrom(25, 12, 9, 6, 0)).toBe('Learned from 25 ratings, 12 applied, 9 passed, 6 rejections you confirmed.');
     expect(copy.learning.learnedFrom(0, 0, 0, 0, 0)).toBe('Learned from 0 ratings, 0 applied, 0 passed, 0 rejections you confirmed.');
+  });
+});
+
+describe('Rejected liveReason: the line is inclusive', () => {
+  it('a score equal to the line clears it; one tenth under does not', () => {
+    expect(copy.rejected.liveReason(5, 5)).toBe('Score 5.0 now clears your line of 5.');
+    expect(copy.rejected.liveReason(4.96, 5)).toBe('Score 5.0 now clears your line of 5.');
+    expect(copy.rejected.liveReason(4.94, 5)).toBe('Score 4.9 is below your line of 5.');
   });
 });

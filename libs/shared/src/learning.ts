@@ -1,8 +1,7 @@
-import { BREAKDOWN_KEYS, type Adjustment, type ScoreOutput, type Breakdown, type BreakdownKey, type LearnedOutput, type SignalKind } from './schemas';
+import { BREAKDOWN_KEYS, LEARN_MIN, type Adjustment, type ScoreOutput, type Breakdown, type BreakdownKey, type LearnedOutput, type SignalKind } from './schemas';
 import { SCORE_KEYS, type ScoreKey, type YourScores } from './your-scores';
 
-/** Nothing is learned, and no preference reaches a score prompt, below this many rated jobs. */
-export const LEARN_MIN = 5;
+export { LEARN_MIN };
 /** Auto learning runs once this many new lessons have come in since the last run. */
 export const LEARN_EVERY = 5;
 export const PREFS_MAX = 8;
@@ -231,7 +230,7 @@ function capAdjustments(adjs: Adjustment[], bias: Bias, taught: (preferenceId: n
     if (!taught(a.preferenceId)) { out.push(a); continue; } // the candidate's own written preference is their instruction, not a lesson
     const side = a.delta < 0 ? 'lower' : 'higher';
     const room = Math.abs(bias[a.criterion]?.[side] ?? 0) - Math.abs(used[`${a.criterion}.${side}`] ?? 0);
-    if (a.delta === 0 || room <= 0) continue;
+    if (room <= 0) continue;
     const delta = round1(Math.sign(a.delta) * Math.min(Math.abs(a.delta), room));
     if (delta === 0) continue;
     used[`${a.criterion}.${side}`] = (used[`${a.criterion}.${side}`] ?? 0) + delta;
@@ -261,8 +260,11 @@ export function capLearned(scored: ScoreOutput, adjs: Adjustment[], bias: Bias, 
     breakdown[k] = value;
     back += value - bd[k];
   }
-  const score = clamp(round1(scored.score + back / 5));
-  return { scored: { ...scored, breakdown, score: scored.dealbreakersHit.length ? Math.min(score, 2) : score }, adjustments: kept };
+  // A dealbreaker hit holds the score at 2 or less. A score at the cap was clamped from higher, so a cut cannot be read off it: it stays;
+  // one under the cap is the score itself and moves with the cut.
+  const moved = clamp(round1(scored.score + back / 5));
+  const score = scored.dealbreakersHit.length ? (scored.score >= 2 ? scored.score : Math.min(moved, 2)) : moved;
+  return { scored: { ...scored, breakdown, score }, adjustments: kept };
 }
 
 /** The overall before learned adjustments: `score` with a fifth of the nets' sum taken back, kept in 0-10 (not rounded). */

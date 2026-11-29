@@ -611,7 +611,7 @@ describe('LinkedinBrowser.read outcome callback (fake clock)', () => {
     expect(e).not.toBeInstanceOf(ReaderError);
     expect((e as Error).message).toBe('HTTP 429 from www.linkedin.com');
     const raw = await fails(drive(mk(fakeChrome({ gotoError: 'net::ERR_FAILED at https://www.linkedin.com/x?token=SECRET-QUERY' })).read(JOB, live())));
-    expect((raw as Error).message).toBe("Couldn't open that link: the browser closed before the page loaded.");
+    expect((raw as Error).message).toBe("Couldn't open that link: the page could not be loaded.");
     const odd = await fails(drive(mk(fakeChrome({ gotoError: 'something odd at https://www.linkedin.com/x?token=SECRET-QUERY' })).read(JOB, live())));
     expect((odd as Error).message).toBe('LinkedIn page could not be read (Error).');
   });
@@ -714,9 +714,14 @@ describe('LinkedinBrowser.check', () => {
       expect(warns).toEqual([{ event: 'chrome-launch', outcome: 'failed', cause: 'locked', error: 'Error' }]);
     });
 
-    it('a read whose Chrome cannot start keeps only the error name in its message (I13)', async () => {
+    it('a Chrome that cannot start is never blamed on the link, even when its text reads like a closed browser', async () => {
+      const e = await fails(failing(() => Promise.reject(new Error('browserType.launchPersistentContext: Target page, context or browser has been closed'))).read('https://www.linkedin.com/jobs/view/1/', live()));
+      expect((e as Error).message).toBe("Couldn't start Chrome to read that link.");
+    });
+
+    it('a read whose Chrome cannot start says so in plain words, with none of Chrome\'s text (I13)', async () => {
       const e = await fails(failing(() => Promise.reject(new Error("Executable doesn't exist at /secret path"))).read('https://www.linkedin.com/jobs/view/1/', live()));
-      expect((e as Error).message).toBe('LinkedIn page could not be read (ChromeStartError).');
+      expect((e as Error).message).toBe("Couldn't start Chrome to read that link.");
     });
   });
 

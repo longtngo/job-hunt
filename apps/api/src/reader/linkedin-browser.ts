@@ -5,7 +5,7 @@ import { hostname } from 'node:os';
 import { join, resolve } from 'node:path';
 import { chromium, type BrowserContext, type Page } from 'playwright';
 import { sleep, within, type LinkedinLane } from './linkedin-lane';
-import { extract, lazy, navFailure, PlainReadError, ReaderError } from './page-reader';
+import { errName, extract, lazy, navFailure, PlainReadError, ReaderError } from './page-reader';
 
 export type PersistentLauncher = (dir: string, opts: Parameters<typeof chromium.launchPersistentContext>[1]) => Promise<BrowserContext>;
 export type CheckResult = { kind: 'ok' | 'wall' } | { kind: 'error'; reason: 'chrome_locked' | 'chrome_start' | 'network' | 'unknown' };
@@ -58,7 +58,9 @@ export class ChromeStartError extends Error {
  * the URL with its query or a launch error with Chrome's log, keeps only its name: the run row stores the message (I13).
  */
 const storable = (e: unknown) =>
-  e instanceof ReaderError || e instanceof PlainReadError ? e : navFailure(e) ?? new Error(`LinkedIn page could not be read (${errName(e)}).`);
+  e instanceof ReaderError || e instanceof PlainReadError ? e
+    : e instanceof ChromeStartError ? new PlainReadError("Couldn't start Chrome to read that link.")
+    : navFailure(e) ?? new Error(`LinkedIn page could not be read (${errName(e)}).`);
 
 /** A read or check that outlived its one deadline: the body is abandoned, its page closed, the lane released. */
 class DeadlineError extends PlainReadError {
@@ -70,7 +72,7 @@ class DeadlineError extends PlainReadError {
 const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /** An error's name only, never its text (which may carry a URL with its query, I13). */
-export const errName = (e: unknown) => (e instanceof Error ? e.name : 'error');
+export { errName };
 
 /**
  * Runs in the page: body text length, and the text length of the section/article around the smallest element whose

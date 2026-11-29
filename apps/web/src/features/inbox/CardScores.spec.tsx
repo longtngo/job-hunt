@@ -122,16 +122,27 @@ describe('Change scores in a rejected card', () => {
 
   it('the reason line follows the live score while editing, and goes back to why it moved once the editor is shut', async () => {
     await start();
-    const reason = () => card().querySelector('div.mt-1\\.5.bg-lo-soft') as HTMLElement;
+    const reason = () => card().querySelector('div[data-reason]') as HTMLElement;
     expect(reason().textContent).toBe(copy.rejected.reason(3, 5, false));
     set('Location', '9');
     set('Skills', '6');
     expect(reason().textContent).toBe(copy.rejected.liveReason(5.2, 5));
     expect(reason().textContent).not.toMatch(/below/);
+    expect(reason().className).toContain('bg-hi-soft'); // clearing the line reads green, not as a failure
     set('Skills', '4');
     expect(reason().textContent).toMatch(/^Score \d\.\d is below your line of 5\.$/);
+    expect(reason().className).toContain('bg-lo-soft');
     fireEvent.click(changeBtn());
     expect(reason().textContent).toBe(copy.rejected.reason(3, 5, false));
+  });
+
+  it('the reason is green at exactly the line (5.0 clears it), not only above it', async () => {
+    await start();
+    set('Skills', '10'); // the AI's 3: +7
+    set('Location', '4'); // the AI's 1: +3  -> 3 + 10/5 = 5.0
+    const reason = card().querySelector('div[data-reason]') as HTMLElement;
+    expect(reason.textContent).toBe(copy.rejected.liveReason(5, 5));
+    expect(reason.className).toContain('bg-hi-soft');
   });
 
   it('a value equal to the AI is no rating: no yours badge, no change, nothing to save', async () => {
@@ -267,6 +278,39 @@ describe('Change scores in a rejected card', () => {
     expect(row('Culture').textContent).toBe('Culture7.0');
     fireEvent.click(saveBtn(copy.rejected.saveStay));
     await waitFor(() => expect(calls).toEqual([{ method: 'PUT', url: '/api/jobs/1/scores', body: { culture: null } }]));
+  });
+
+  it("a saved rating set to the AI's value shows a ↺ like the panel's: it puts the saved rating back and the draft is empty again", async () => {
+    d = { ...d, yourScores: { culture: 8 } };
+    await start();
+    set('Culture', '7');
+    const undo = within(row('Culture')).getByRole('button', { name: 'Reset Culture' });
+    expect(undo.getAttribute('title')).toBe('Back to your saved Culture');
+    fireEvent.click(undo);
+    expect(row('Culture').textContent).toBe(`CultureAI 7.08${copy.yours.badge}`);
+    expect(within(row('Culture')).queryByRole('button', { name: 'Reset Culture' })).toBeNull();
+    expect(saveBtn(copy.rejected.saveStay).getAttribute('aria-disabled')).toBe('true'); // nothing changed
+    expect(document.activeElement).toBe(value('Culture'));
+  });
+  it("a criterion you never rated, set to the AI's value, has nothing to undo: no ↺", async () => {
+    await start();
+    set('Level', '6');
+    expect(within(row('Level')).queryByRole('button', { name: 'Reset Level' })).toBeNull();
+  });
+
+  it("an open box whose text equals the AI's value, saved without Set, is no rating either: it clears a saved one, or sends nothing", async () => {
+    d = { ...d, yourScores: { culture: 8 } };
+    await start();
+    fireEvent.click(value('Culture'));
+    type('Culture', '7'); // the AI gave culture 7; Save pressed with the box still open
+    fireEvent.click(saveBtn(copy.rejected.saveStay));
+    await waitFor(() => expect(calls).toEqual([{ method: 'PUT', url: '/api/jobs/1/scores', body: { culture: null } }]));
+  });
+  it("an open box typed to the AI's value on a criterion you never rated leaves Save inert", async () => {
+    await start();
+    fireEvent.click(value('Level'));
+    type('Level', '6');
+    expect(disabled(saveBtn(copy.rejected.saveStay))).toBe(true);
   });
 
   it('a score you saved earlier reads yours with no ↺ (↺ drops only a draft), and counts in the overall', async () => {

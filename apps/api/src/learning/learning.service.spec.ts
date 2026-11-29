@@ -602,11 +602,49 @@ describe('learnedBias (R2)', () => {
     for (let i = 0; i < 3; i++) f.svc.setScores(job(), { overall: 9 }); // the AI's 7: +2
     expect(learnedBias(f.handle)).toMatchObject({ culture: { higher: 2 }, pay: { higher: 2 }, skills: { higher: 2 } });
   });
+  it('an overall-only job whose score run hit a dealbreaker or was moved by a preference counts for nothing, as the learner drops it', () => {
+    const adj = { sent: [1], runId: null, adjustments: [{ criterion: 'skills', delta: 1, preferenceId: 1, because: 'b' }] };
+    for (let i = 0; i < 3; i++) f.svc.setScores(job({ hit: ['Onsite'] }), { overall: 9 });
+    for (let i = 0; i < 3; i++) f.svc.setScores(job({ learned: adj }), { overall: 9 });
+    expect(learnedBias(f.handle)).toEqual({});
+    f.svc.setScores(job(), { overall: 9 });
+    expect(learnedBias(f.handle).pay).toBeDefined();
+  });
+  it('a direction is the mean of its cells at a gap of 1 or more; 0.9 is not one', () => {
+    f.svc.setScores(job(), { pay: 4 }); // AI 6: -2
+    f.svc.setScores(job(), { pay: 3 }); // -3
+    f.svc.setScores(job(), { pay: 5.1 }); // -0.9: no cell
+    f.svc.setScores(job(), { pay: 7 }); // +1: a cell, at the threshold
+    expect(learnedBias(f.handle).pay).toEqual({ lower: -2.5, higher: 1 });
+  });
   it('a criterion cell counts by direction; a gap under 1 point counts for neither', () => {
     f.svc.setScores(job(), { pay: 4 }); // AI 6: -2
     f.svc.setScores(job(), { pay: 8 }); // +2
     f.svc.setScores(job(), { pay: 6.5 }); // +0.5
     expect(learnedBias(f.handle).pay).toEqual({ lower: -2, higher: 2 });
+  });
+});
+
+describe('learnedBias across the chunk of score runs it reads at once', () => {
+  it('5,001 rated jobs (one past a chunk) all count, as the first 5,000 do', () => {
+    const first = job();
+    f.svc.setScores(first, { pay: 4 }); // a real rating row, to copy its shape: AI 6, yours 4
+    const row = db().select().from(ratingEvents).where(eq(ratingEvents.jobId, first)).get()!;
+    const run = db().select().from(runs).where(and(eq(runs.jobId, first), eq(runs.kind, 'score'))).get()!;
+    const at = new Date(f.clock.t);
+    const out = run.outputJson;
+    for (let i = 0; i < 5000; i++) {
+      const { id } = db().insert(jobs).values({ url: `https://c.com/j/${i}`, urlKey: `c.com/j/${i}`, status: 'ingested', statusChangedAt: at, createdAt: at }).returning({ id: jobs.id }).get();
+      const r = db().insert(runs).values({ jobId: id, kind: 'score', state: 'done', outputJson: out, createdAt: at, finishedAt: at }).returning({ id: runs.id }).get();
+      db().insert(ratingEvents).values({ ...row, id: undefined, jobId: id, scoreRunId: r.id, at }).run();
+    }
+    expect(learnedBias(f.handle).pay).toEqual({ lower: -2 });
+    // The last job's score run is in the second chunk: it moved pay +2, so its 9 is a gap of 9 - (6 - 2) = 5 against what the AI said before.
+    const lastRun = db().select().from(runs).orderBy(asc(runs.id)).all().at(-1)!;
+    const moved = { ...JSON.parse(out!), learned: { sent: [1], runId: null, adjustments: [{ criterion: 'pay', delta: 2, preferenceId: 1, because: 'b' }] } };
+    db().update(runs).set({ outputJson: JSON.stringify(moved) }).where(eq(runs.id, lastRun.id)).run();
+    db().update(ratingEvents).set({ value: 9 }).where(eq(ratingEvents.scoreRunId, lastRun.id)).run();
+    expect(learnedBias(f.handle).pay).toEqual({ lower: -2, higher: 5 });
   });
 });
 
@@ -669,6 +707,126 @@ describe('stability across runs (m7)', () => {
     expect(active()).toHaveLength(8);
     expect(active()).toContain('Culture');
     expect(active()).not.toContain('Pay');
+  });
+});
+
+describe('a kept preference and a restated one at the cap', () => {
+  const cultureHigh = () => {
+    const id = job();
+    f.svc.setScores(id, { culture: 9 });
+    return id;
+  };
+  const run = async (items: Item[]) => {
+    const { runId } = svc.learn({ fresh: false, trigger: 'manual' });
+    await ai.release({ preferences: items });
+    await settled(runId);
+  };
+
+  it('a preference the model leaves out is recounted from the lessons on every run, not left at its old number', async () => {
+    const [p1, p2] = [payLow(), payLow()];
+    cultureHigh(); cultureHigh(); cultureHigh(); rated(1);
+    const pay = learnedPref('Pay');
+    const culture = db().insert(learnedPrefs).values({ text: 'Culture', criterion: 'culture', direction: 'higher', origin: 'learned', support: 2, createdAt: new Date(), updatedAt: new Date() }).returning().get().id;
+    await run([item('Pay again', [p1, p2], { from: `p${pay}` })]);
+    expect(db().select().from(learnedPrefs).where(eq(learnedPrefs.id, culture)).get()).toMatchObject({ state: 'active', support: 3, rev: 0 });
+  });
+
+  it('a new item on the same criterion the other way replaces a kept preference, never sits beside it', async () => {
+    const hi = [0, 1].map(() => { const id = job(); f.svc.setScores(id, { pay: 8 }); return id; }); // the AI's 6: +2
+    payLow(); payLow(); rated(1);
+    learnedPref('Pay lower');
+    await run([item('Pay higher', hi, { direction: 'higher' })]);
+    expect(active()).toEqual(['Pay higher']);
+  });
+
+  it('at the cap, the new item that replaces a kept preference on the other direction is not the one trimmed', async () => {
+    const hi = [0, 1].map(() => { const id = job(); f.svc.setScores(id, { pay: 8 }); return id; });
+    payLow(); payLow();
+    const culture = [cultureHigh(), cultureHigh(), cultureHigh()];
+    rated(1);
+    for (let i = 0; i < 7; i++) svc.addPref(`mine ${i}`); // 7 + Pay lower = the cap: one slot is left once Pay lower is replaced
+    learnedPref('Pay lower');
+    await run([item('Culture', culture, { criterion: 'culture', direction: 'higher' }), item('Pay higher', hi, { direction: 'higher' })]);
+    expect(active()).toContain('Pay higher');
+    expect(active()).not.toContain('Pay lower');
+    expect(active()).toHaveLength(8);
+  });
+
+  it('a kept preference is judged on every rated job, not only the 60 the prompt sends', async () => {
+    const [p1, p2] = [payLow(), payLow()];
+    for (let i = 0; i < 70; i++) cultureHigh();
+    const culture = db().insert(learnedPrefs).values({ text: 'Culture', criterion: 'culture', direction: 'higher', origin: 'learned', support: 2, createdAt: new Date(), updatedAt: new Date() }).returning().get().id;
+    const pay = learnedPref('Pay');
+    await run([item('Pay again', [p1, p2], { from: `p${pay}` })]);
+    expect(db().select().from(learnedPrefs).where(eq(learnedPrefs.id, culture)).get()).toMatchObject({ state: 'active', support: 70 });
+  });
+
+  it('a cited job that was not sent does not count toward an item', async () => {
+    const p1 = payLow();
+    const unsent = payLow();
+    for (let i = 0; i < 70; i++) cultureHigh(); // the newest 70 weigh equal and fill the 60 slots first: the two pay jobs are not sent
+    await run([item('Pay', [p1, unsent])]);
+    expect(active()).toEqual([]);
+  });
+
+  it('a preference the model rewrote under another criterion is replaced, not left beside its rewrite, even while its lessons still show it', async () => {
+    const [p1, p2] = [payLow(), payLow()];
+    const skills = [0, 1].map(() => { const id = job(); f.svc.setScores(id, { skills: 9 }); return id; });
+    rated(1);
+    const pay = learnedPref('Pay'); // 2 pay-low jobs still show it
+    await run([item('Skills now', skills, { criterion: 'skills', direction: 'higher', from: `p${pay}` })]);
+    expect(p1 + p2).toBeGreaterThan(0);
+    expect(active()).toEqual(['Skills now']);
+  });
+
+  it('an item that restates a preference by id keeps its slot at the cap even when the model moved it to another criterion', async () => {
+    const skills = [0, 1].map(() => { const id = job(); f.svc.setScores(id, { skills: 9 }); return id; }); // the AI's 7: +2
+    const culture = [cultureHigh(), cultureHigh(), cultureHigh()];
+    rated(1);
+    for (let i = 0; i < 7; i++) svc.addPref(`mine ${i}`);
+    const pay = learnedPref('Pay');
+    await run([item('Culture', culture, { criterion: 'culture', direction: 'higher' }), item('Skills now', skills, { criterion: 'skills', direction: 'higher', from: `p${pay}` })]);
+    expect(active()).toContain('Skills now');
+    expect(active()).not.toContain('Culture');
+  });
+
+  it('a new item on the criterion of a preference that is NOT being replaced does not count as restating it', async () => {
+    const [p1, p2] = [payLow(), payLow()];
+    const culture = [cultureHigh(), cultureHigh(), cultureHigh()];
+    rated(1);
+    for (let i = 0; i < 6; i++) svc.addPref(`mine ${i}`);
+    const pay = learnedPref('Pay');
+    const { runId } = svc.learn({ fresh: false, trigger: 'manual' });
+    svc.editPref(pay, 'Pay, as I word it'); // the user's now: the run must not replace it
+    await ai.release({ preferences: [item('Pay', [p1, p2]), item('Culture', culture, { criterion: 'culture', direction: 'higher' })] });
+    await settled(runId);
+    expect(active()).toContain('Culture');
+    expect(active()).toContain('Pay, as I word it');
+    expect(active()).not.toContain('Pay');
+  });
+
+  it('a new item on a criterion a user preference already covers does not jump ahead of a restated one at the cap', async () => {
+    const [p1, p2] = [payLow(), payLow()];
+    const culture = [cultureHigh(), cultureHigh(), cultureHigh()];
+    rated(1);
+    for (let i = 0; i < 6; i++) svc.addPref(`mine ${i}`);
+    const pay = learnedPref('Pay');
+    learnedPref('Skills lower').valueOf();
+    await run([item('Culture', culture, { criterion: 'culture', direction: 'higher' }), item('Pay again', [p1, p2], { from: `p${pay}` })]);
+    expect(active()).toContain('Pay again');
+    expect(active()).toHaveLength(8);
+  });
+
+  it('a restated preference keeps its slot at the cap: a new one with more support is the one trimmed', async () => {
+    const [p1, p2] = [payLow(), payLow()];
+    const culture = [cultureHigh(), cultureHigh(), cultureHigh()];
+    rated(1);
+    for (let i = 0; i < 7; i++) svc.addPref(`mine ${i}`);
+    const pay = learnedPref('Pay');
+    await run([item('Culture', culture, { criterion: 'culture', direction: 'higher' }), item('Pay again', [p1, p2], { from: `p${pay}` })]);
+    expect(active()).toContain('Pay again');
+    expect(active()).not.toContain('Culture');
+    expect(active()).toHaveLength(8);
   });
 });
 

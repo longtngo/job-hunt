@@ -301,6 +301,16 @@ describe('capLearned (R2)', () => {
   it('a dealbreaker keeps the score at 2 or less', () => {
     expect(capLearned(sc({ score: 2, dealbreakersHit: ['x'] }), [a('pay', -3)], { pay: { lower: -2 } }, all).scored.score).toBe(2);
   });
+  it('a dealbreaker score is not moved by cutting a boost: the clamp already sits on it (it read 1.4, not 2)', () => {
+    const r = capLearned(sc({ score: 2, dealbreakersHit: ['x'], breakdown: { skills: 7, level: 7, location: 7, pay: 8, culture: 7 } }), [a('pay', 4)], { pay: { higher: 1 } }, all);
+    expect(r.adjustments.map((x) => x.delta)).toEqual([1]);
+    expect(r.scored.score).toBe(2);
+  });
+  it('a dealbreaker score under the cap moves with a cut (penalty cut: 0.9 -> 1.3), still never over 2', () => {
+    const r = capLearned(sc({ score: 0.9, dealbreakersHit: ['x'], breakdown: { skills: 7, level: 7, location: 7, pay: 3, culture: 7 } }), [a('pay', -3)], { pay: { lower: -1 } }, all);
+    expect(r.scored.score).toBe(1.3);
+    expect(capLearned(sc({ score: 1.9, dealbreakersHit: ['x'], breakdown: { skills: 7, level: 7, location: 7, pay: 3, culture: 7 } }), [a('pay', -5)], { pay: { lower: -1 } }, all).scored.score).toBe(2);
+  });
   it('a taught cut beside a written adjustment keeps stored = before + kept net', () => {
     const r = capLearned(sc({ breakdown: { skills: 7, level: 7, location: 7, pay: 8.5, culture: 7 } }), [a('pay', -1.8, 3), a('pay', 2.4, 1)], {}, (id) => id === 1);
     expect(r.adjustments.map((x) => x.delta)).toEqual([-1.8]);

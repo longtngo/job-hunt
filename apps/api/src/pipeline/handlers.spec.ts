@@ -241,6 +241,16 @@ describe('score: pay against the Home city band (R1)', () => {
   it('no salary adds no line', async () => {
     expect(await prompt(null, 'New York, NY')).not.toContain('Home city:');
   });
+  it.each([['New York, NY', 'New York, NY'], [null, null]])('the stored score records the city it read (%s)', async (home, recorded) => {
+    const s = withSalary(GEO, home);
+    const res = await handlers({ handle, now: Date.now, reader: new FakeReader(), models: s.models }).score(s.run, { signal: live(), profile: PROFILE({}) });
+    expect(res.output).toHaveProperty('homeCity', recorded);
+  });
+  it('an unlisted stored city records as none', async () => {
+    const s = withSalary(GEO, 'Atlantis');
+    const res = await handlers({ handle, now: Date.now, reader: new FakeReader(), models: s.models }).score(s.run, { signal: live(), profile: PROFILE({}) });
+    expect(res.output).toHaveProperty('homeCity', null);
+  });
 });
 
 describe('score with learned preferences', () => {
@@ -313,6 +323,27 @@ describe('score with learned preferences', () => {
       expect(res.output?.learned?.adjustments).toEqual([{ criterion: 'pay', delta: -2, preferenceId: s.pref.id, because: 'much lower' }]);
       expect(res.output).toMatchObject({ breakdown: { ...BD, pay: 7 }, score: 7.6 });
       expect(s.prompts.score[0]).toContain('pay -2.0');
+    });
+    it('the learned path records the Home city it read too', async () => {
+      db().update(profile).set({ homeCity: 'Austin, TX' }).where(eq(profile.id, 1)).run();
+      const s = run({});
+      expect((await score(s.models, s.run)).output).toHaveProperty('homeCity', 'Austin, TX');
+    });
+    it('a cut is logged once with the counts', async () => {
+      const logged = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+      try {
+        const s = run({});
+        await score(s.models, s.run);
+        expect(logged.mock.calls.map((c) => c[0])).toEqual([{ event: 'learned-capped', runId: s.run.id, jobId: s.run.jobId, asked: 1, kept: 1 }]);
+      } finally { logged.mockRestore(); }
+    });
+    it('a score the cap did not touch logs nothing', async () => {
+      const logged = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+      try {
+        const s = run({ adjustments: [] });
+        await score(s.models, s.run);
+        expect(logged).not.toHaveBeenCalled();
+      } finally { logged.mockRestore(); }
     });
     it('a criterion the lessons show nothing on, or one the wrong way, is not moved', async () => {
       const s = run({ adjustments: [{ criterion: 'culture', delta: -1, preferenceId: 'PREF', because: 'x' }, { criterion: 'pay', delta: 1, preferenceId: 'PREF', because: 'wrong way' }] });

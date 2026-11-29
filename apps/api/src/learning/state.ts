@@ -5,6 +5,7 @@ import { jobs, learnedPrefs, learnRuns, profile, ratingEvents, runs } from '../d
 
 type LearnedPrefRow = typeof learnedPrefs.$inferSelect;
 export type LearnRunRow = typeof learnRuns.$inferSelect;
+const CHUNK = 5000; // SQLite's bound-parameter limit
 
 /** A run's stored output; null when it has none or it is not JSON (a malformed row never breaks a reader). Here, not in jobs.service,
  * so the learning state jobs.service reads imports nothing back from it. */
@@ -67,17 +68,23 @@ export const learnedOf = (o: ScoreOutput | null): LearnedOutput | undefined => {
   return r.success ? r.data : undefined;
 };
 
+/** A job rated on the overall alone counts toward the criteria only when its score run moved nothing and hit no dealbreaker: else the
+ * pre-adjustment overall is a derived number (design P1). The one rule the learner (distill) and the bias (learnedBias) share. */
+export const overallCounts = (o: ScoreOutput | null, netsOf: (o: ScoreOutput | null) => Record<string, number>): boolean =>
+  !!o && Object.values(netsOf(o)).every((x) => x === 0) && o.dealbreakersHit.length === 0;
+
 /** Every rated cell with the AI value it was rated against BEFORE any learned adjustment, and the user's gap from it. The same rows
  * agreement pairs each cell with, without agreement's learned-from-this-job drop: the learn prompt wants every rated cell. */
 export function gapCells(handle: DbHandle, rows: RatingRow[]) {
   const ps = pairs(rows, () => null, () => new Set());
   const byId = new Map(rows.map((r) => [r.id, r]));
+  // Every score run the cells were set against, in one statement per CHUNK ids rather than one per rated job: a score reads this each time.
   const outputs = new Map<number, ScoreOutput | null>();
-  const scoreOf = (id: number | null) => {
-    if (id === null) return null;
-    if (!outputs.has(id)) outputs.set(id, out<ScoreOutput>(handle.db.select().from(runs).where(eq(runs.id, id)).get()));
-    return outputs.get(id)!;
-  };
+  const ids = [...new Set(ps.flatMap((p) => (p.scoreRunId === null ? [] : [p.scoreRunId])))];
+  for (let i = 0; i < ids.length; i += CHUNK) {
+    for (const r of handle.db.select({ id: runs.id, outputJson: runs.outputJson }).from(runs).where(inArray(runs.id, ids.slice(i, i + CHUNK))).all()) outputs.set(r.id, out<ScoreOutput>(r));
+  }
+  const scoreOf = (id: number | null) => (id === null ? null : (outputs.get(id) ?? null));
   const netsOf = (o: ScoreOutput | null) => {
     const l = learnedOf(o);
     return l && o?.breakdown ? nets(l.adjustments, o.breakdown) : {};
@@ -94,11 +101,17 @@ export function gapCells(handle: DbHandle, rows: RatingRow[]) {
 /** What the lessons show per criterion and direction (see Bias): a rated cell counts the way learning counts evidence, at a gap of 1 or
  * more in integer tenths. A learned adjustment may not exceed this (capLearned). */
 export function learnedBias(handle: DbHandle): Bias {
-  const { cells } = gapCells(handle, ratingRows(handle));
+  const { cells, scoreOf, netsOf } = gapCells(handle, ratingRows(handle));
   const mean = (gs: number[]) => round1(gs.reduce((s, g) => s + g, 0) / gs.length);
   const out: Bias = {};
-  // A job rated on the overall alone speaks for every criterion, as learning counts its evidence (`counts`).
-  const overallOnly = new Set([...new Set(cells.map((c) => c.p.jobId))].filter((j) => cells.filter((c) => c.p.jobId === j).every((c) => c.p.key === 'overall')));
+  // A job rated on the overall alone speaks for every criterion, as learning counts its evidence (`counts`), on the same terms.
+  const first = new Map<number, (typeof cells)[number]>();
+  const other = new Set<number>(); // jobs with a cell on a criterion
+  for (const c of cells) {
+    if (!first.has(c.p.jobId)) first.set(c.p.jobId, c);
+    if (c.p.key !== 'overall') other.add(c.p.jobId);
+  }
+  const overallOnly = new Set([...first].filter(([j, c]) => !other.has(j) && overallCounts(scoreOf(c.p.scoreRunId), netsOf)).map(([j]) => j));
   for (const k of BREAKDOWN_KEYS) {
     const gaps = cells.filter((c) => c.p.key === k || (c.p.key === 'overall' && overallOnly.has(c.p.jobId))).map((c) => c.gap);
     const lower = gaps.filter((g) => Math.round(g * 10) <= -10);
@@ -107,8 +120,6 @@ export function learnedBias(handle: DbHandle): Bias {
   }
   return out;
 }
-
-const CHUNK = 5000;
 
 /** Agreement pairs over the stored rows (I11): a cell is dropped when its score run had learned from its job. The score runs the cells
  * were set against are read in one statement per CHUNK ids (SQLite's bound-parameter limit), each learned-from set built once. */

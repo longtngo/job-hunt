@@ -6,7 +6,7 @@ import { DialogFooter } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { ApiError } from '@/api/client';
+import { ApiError, NO_REASON } from '@/api/client';
 import type { useCreateManual } from '@/api/hooks';
 import { columnLabel } from '@/features/shared/MetaLine';
 import { jobAndTitle, shortDate } from '@/lib/format';
@@ -16,7 +16,7 @@ export const EMPTY_DRAFT: HandDraft = { company: '', title: '', url: '', locatio
 
 type Key = keyof HandDraft;
 const SALARY_HINT = 'Type it as posted; the card shows it short, like $177K/yr - $284K/yr.';
-const NO_ANSWER = "Couldn't save the job: the server did not answer. What you typed is kept.";
+const NO_ANSWER = "Couldn't save the job: it did not go through. What you typed is kept.";
 const opt = (s: string) => s.trim() || undefined;
 // Saving disabled every field, so focus fell to <body>; the answer takes it. Module scope: a stable ref runs on mount only.
 const take = (el: HTMLElement | null) => el?.focus();
@@ -31,7 +31,7 @@ export function HandForm({ draft, onDraft, onOpen, onAdded, onCancel, homeCity =
   const dup = create.data && 'duplicate' in create.data ? create.data : null;
   const err = create.error;
   // A 4xx carries the server's reason; anything else (no answer, a 5xx) has none worth showing.
-  const errText = err && (err instanceof ApiError && err.status >= 400 && err.status < 500 ? `Couldn't save the job: ${err.message.replace(/\.$/, '')}. What you typed is kept.` : NO_ANSWER);
+  const errText = err && (err instanceof ApiError && err.status >= 400 && err.status < 500 ? `Couldn't save the job: ${(err.message === NO_REASON ? err.message.replace(/^T/, 't') : err.message).replace(/[.!?]$/, '')}. What you typed is kept.` : NO_ANSWER);
   const salary = draft.salary.trim();
   const short = shortSalary(salary, homeCity);
 

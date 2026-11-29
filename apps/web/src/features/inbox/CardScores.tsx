@@ -41,7 +41,13 @@ export function useCardDraft(id: number | null) {
   const d = q.data;
   // The open box adds its text only once it is a valid change from what it opened with: an untouched box never makes the AI's value yours.
   const typed = open && open.text !== open.initial ? parseScore(open.text) : null;
-  const pending: YourScoresPatch = open && typeof typed === 'number' ? { ...draft, [open.key]: typed } : draft;
+  // A value equal to the AI's is no rating (as Set does): typed and saved with the box still open, it clears yours, or adds nothing.
+  const aiOf = (k: Key) => { const r = d?.scoreDetail?.breakdown?.[k]; return r == null ? null : Number(r.toFixed(1)); };
+  const withTyped = (k: Key, n: number): YourScoresPatch => {
+    const { [k]: _, ...rest } = draft;
+    return n !== aiOf(k) ? { ...rest, [k]: n } : d?.yourScores[k] == null ? rest : { ...rest, [k]: null };
+  };
+  const pending: YourScoresPatch = open && typeof typed === 'number' ? withTyped(open.key, typed) : draft;
   const bad = open != null && parseScore(open.text) === 'bad';
   const overall = d ? effectiveScore(d.scoreDetail, { ...d.yourScores, ...pending } as YourScores) : null; // a null overall is no overall
   const reset = () => { setDraft({}); setOpen(null); };
@@ -109,11 +115,13 @@ export function CardScores({ job: j, entry, line, onClose, send, inert, ed }: Ca
     const ai = raw == null ? null : Number(raw.toFixed(1));
     const mine = k in pending ? pending[k] ?? null : d.yourScores[k] ?? null; // a null in the draft clears a saved rating
     const shown = mine ?? ai;
+    const drop = () => { setDraft(({ [k]: _, ...m }) => m); refocus.current = valueOf(k); };
     // The detail panel's row on a draft: there each Set saves at once, here it writes the draft, and ↺ drops this card's change.
     return (
       <ScoreRowLook key={k} label={label} ai={ai} mine={mine} li={{ 'data-k': k } as React.ComponentProps<'li'>}
         onOpen={() => { const t = shown == null ? '' : String(shown); setOpen({ key: k, initial: t, text: t }); }}
-        reset={k in draft ? () => { setDraft(({ [k]: _, ...m }) => m); refocus.current = valueOf(k); } : null}
+        reset={k in draft ? drop : null}
+        undo={draft[k] === null ? drop : null}
         resetTitle={d.yourScores[k] != null ? `Back to your saved ${label}` : `Back to the AI's ${label}`}
         editor={open?.key === k ? <ScoreEditor label={`Your ${label} score`} value={shown} closeLabel="Close box" onText={(text) => setOpen({ ...open, text })}
           onClose={() => close(k)} onSet={(n) => { setDraft(({ [k]: _, ...m }) => (n !== ai ? { ...m, [k]: n } : d.yourScores[k] == null ? m : { ...m, [k]: null })); close(k); }} /> : null} />

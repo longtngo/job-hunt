@@ -146,9 +146,9 @@ export const ScoreBar = ({ shown, mine, ai }: { shown: number | null; mine: numb
 
 /** A criterion row as drawn, shared by the detail panel (each Set saves) and the rejected card's editor (each Set writes a draft).
  * `editor` stands in the value cell while its box is open; `reset` offers ↺ (hidden while saving); `notSaved` replaces the cell. */
-export function ScoreRowLook({ label, ai, mine, before = null, onOpen, editor, saving = false, reset, resetTitle = `Back to the AI's ${label}`, notSaved, line, li }: {
+export function ScoreRowLook({ label, ai, mine, before = null, onOpen, editor, saving = false, reset, undo, resetTitle = `Back to the AI's ${label}`, notSaved, line, li }: {
   label: string; ai: number | null; mine: number | null; before?: number | null; onOpen: () => void; editor: React.ReactNode; saving?: boolean;
-  reset?: (() => void) | null; resetTitle?: string; notSaved?: React.ReactNode; line?: React.ReactNode; li?: React.ComponentProps<'li'>;
+  reset?: (() => void) | null; /** On a row showing the AI's value: puts back what a draft cleared (the card's; the panel saves at once). */ undo?: (() => void) | null; resetTitle?: string; notSaved?: React.ReactNode; line?: React.ReactNode; li?: React.ComponentProps<'li'>;
 }) {
   const shown = mine ?? ai;
   const { act, name } = rowName(label, mine, ai, before);
@@ -163,7 +163,7 @@ export function ScoreRowLook({ label, ai, mine, before = null, onOpen, editor, s
       {reset && !saving && <Button size="sm" variant="ghost" className="size-6 p-0 text-muted-foreground" title={resetTitle} aria-label={`Reset ${label}`} onClick={reset}><RotateCcw className="size-3.5" /></Button>}
     </span>
   );
-  else cell = <span className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">{before != null && <s className="text-muted-foreground"><span className="sr-only">Before your ratings </span>{f1(before)}</s>}{valueBtn(ai != null ? f1(ai) : <span className="text-muted-foreground">rate</span>)}{saving && <YoursBadge>{copy.yours.savingBadge}</YoursBadge>}</span>;
+  else cell = <span className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">{before != null && <s className="text-muted-foreground"><span className="sr-only">Before your ratings </span>{f1(before)}</s>}{valueBtn(ai != null ? f1(ai) : <span className="text-muted-foreground">rate</span>)}{saving && <YoursBadge>{copy.yours.savingBadge}</YoursBadge>}{undo && <Button size="sm" variant="ghost" className="size-6 p-0 text-muted-foreground" title={resetTitle} aria-label={`Reset ${label}`} onClick={undo}><RotateCcw className="size-3.5" /></Button>}</span>;
   return (
     <li {...li} className="col-span-3 grid min-h-[26px] grid-cols-subgrid items-center gap-y-1 text-[12.5px]">
       <span className="text-muted-foreground">{label}</span>

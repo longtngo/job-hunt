@@ -14,10 +14,11 @@ import { DB } from '../db/tokens';
 import { cardCompany, CLOCK, JobsService } from '../jobs/jobs.service';
 import { AI_MODELS } from '../pipeline/pipeline.module';
 import { PipelineService } from '../pipeline/pipeline.service';
-import { activePrefs, gapCells, learnedOf, newestDoneRun, newestRun, out, ratingRows, storedPairs, useLearned, type LearnRunRow } from './state';
+import { activePrefs, gapCells, learnedOf, newestDoneRun, newestRun, out, overallCounts, ratingRows, storedPairs, useLearned, type LearnRunRow } from './state';
 
 /** Per sent job: the user's rating minus the pre-adjustment AI value, per key, and whether its overall may count (I16). */
-type Evidence = Map<number, { gap: Partial<Record<ScoreKey, number>>; overallOnly: boolean }>;
+/** `sent`: the lesson went to the model (only those can be cited); every rated job is here, for what the lessons show as a whole. */
+type Evidence = Map<number, { gap: Partial<Record<ScoreKey, number>>; overallOnly: boolean; sent: boolean }>;
 const MAX_ITEMS = 6;
 /** The call's own timer fails a live run at `timeoutMs`; a row still running past it plus this margin is one whose failed-state write was
  * lost, and nothing will finish it. A late timer takes milliseconds; the write's tries take at most about 18 s (3 x 5 s busy wait + 2 x 1 s). */
@@ -170,18 +171,25 @@ export class LearningService implements OnModuleInit {
         if (from !== null && !replaced.includes(from)) return [];
         const text = p.text.trim();
         if (chars(text) < 1 || chars(text) > PREF_TEXT_MAX) return [];
-        const support = [...new Set(p.jobs)].filter((j) => counts(evidence, j, p.criterion, p.direction)).length;
+        const support = [...new Set(p.jobs)].filter((j) => evidence.get(j)?.sent && counts(evidence, j, p.criterion, p.direction)).length;
         return support >= 2 ? [{ text, criterion: p.criterion, direction: p.direction, support, from }] : [];
       }).slice(0, MAX_ITEMS);
       // Stable across runs (m7): a current preference the model did not restate, and did not rewrite under another id, stays while the lessons still
       // show it (2 or more jobs in its direction). One the model restated is replaced by its new text; a fresh run starts from nothing.
-      const stays = new Set(run.fresh ? [] : active.filter((p) => replaced.includes(p.id) && p.criterion !== null && p.direction !== null
-        && !items.some((i) => i.from === p.id || (i.criterion === p.criterion && i.direction === p.direction))
-        && [...evidence.keys()].filter((j) => counts(evidence, j, p.criterion as BreakdownKey, p.direction as 'higher' | 'lower')).length >= 2).map((p) => p.id));
-      for (const id of stays) replaced.splice(replaced.indexOf(id), 1);
+      const shows = (p: typeof learnedPrefs.$inferSelect) => [...evidence.keys()].filter((j) => counts(evidence, j, p.criterion as BreakdownKey, p.direction as 'higher' | 'lower')).length;
+      const kept = run.fresh ? [] : active.filter((p) => replaced.includes(p.id) && p.criterion !== null && p.direction !== null
+        && !items.some((i) => i.from === p.id || i.criterion === p.criterion) // a new item on the criterion, either way, replaces it: both would contradict
+        && shows(p) >= 2);
+      for (const p of kept) {
+        replaced.splice(replaced.indexOf(p.id), 1);
+        // The number the Profile shows is what the lessons show now, not what it was when the preference was written.
+        if (shows(p) !== p.support) this.db.update(learnedPrefs).set({ support: shows(p) }).where(eq(learnedPrefs.id, p.id)).run();
+      }
       const room = Math.max(0, PREFS_MAX - (active.length - replaced.length));
-      // Best supported first (stable on ties), inserted in the model's order.
-      const keep = new Set([...items].sort((a, b) => b.support - a.support).slice(0, room));
+      // Restated ones first, then best supported (stable on ties), inserted in the model's order.
+      // An item restating a current preference goes first: trimming it would leave the lessons with nothing where it stood.
+      const restates = (i: (typeof items)[number]) => i.from !== null || active.some((p) => i.criterion === p.criterion && replaced.includes(p.id));
+      const keep = new Set([...items].sort((a, b) => Number(restates(b)) - Number(restates(a)) || b.support - a.support).slice(0, room));
       if (replaced.length) this.db.update(learnedPrefs).set({ state: 'replaced', updatedAt: at }).where(inArray(learnedPrefs.id, replaced)).run();
       const made = items.filter((i) => keep.has(i));
       if (made.length) {
@@ -205,21 +213,25 @@ export class LearningService implements OnModuleInit {
       .map((x) => x.l);
     const { cells, scoreOf, netsOf } = gapCells(this.handle, rows);
     const evidence: Evidence = new Map();
-    const sent = order.map((l): DistillLesson => {
-      const mine = cells.filter((c) => c.p.jobId === l.jobId);
-      const own = mine.map((c) => c.p);
-      const aiPre: Partial<Record<ScoreKey, number>> = {};
+    const sentIds = new Set(order.map((l) => l.jobId));
+    const byJob = new Map<number, typeof cells>();
+    for (const c of cells) byJob.set(c.p.jobId, [...(byJob.get(c.p.jobId) ?? []), c]);
+    const gapsOf = (l: Lesson) => {
+      const mine = byJob.get(l.jobId) ?? [];
       const gap: Partial<Record<ScoreKey, number>> = {};
-      for (const c of mine) {
-        aiPre[c.p.key] = round1(c.before);
-        gap[c.p.key] = c.gap;
-      }
+      for (const c of mine) gap[c.p.key] = c.gap;
       // The overall counts only for a job rated on nothing else whose score run moved nothing and hit no dealbreaker: else the
       // pre-adjustment overall is a derived number (design P1).
-      const overall = own.find((p) => p.key === 'overall');
-      const o = overall ? scoreOf(overall.scoreRunId) : null;
-      const overallOnly = !!o && Object.keys(l.ratings).every((k) => k === 'overall') && Object.values(netsOf(o)).every((x) => x === 0) && o.dealbreakersHit.length === 0;
-      evidence.set(l.jobId, { gap, overallOnly });
+      const overall = mine.find((c) => c.p.key === 'overall');
+      const o = overall ? scoreOf(overall.p.scoreRunId) : null;
+      return { mine, gap, overallOnly: Object.keys(l.ratings).every((k) => k === 'overall') && overallCounts(o, netsOf) };
+    };
+    for (const l of rated) { const { gap, overallOnly } = gapsOf(l); evidence.set(l.jobId, { gap, overallOnly, sent: sentIds.has(l.jobId) }); }
+    const sent = order.map((l): DistillLesson => {
+      const { mine } = gapsOf(l);
+      const own = mine.map((c) => c.p);
+      const aiPre: Partial<Record<ScoreKey, number>> = {};
+      for (const c of mine) aiPre[c.p.key] = round1(c.before);
       // ponytail: the adjustments shown are those of the newest paired row's score run; cells set against older runs may differ.
       const newestPair = own.reduce<(typeof own)[number] | undefined>((a, p) => (!a || p.rowId > a.rowId ? p : a), undefined);
       const shown = netsOf(scoreOf(newestPair?.scoreRunId ?? null));
