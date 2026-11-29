@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { AutoDismiss } from './auto-dismiss';
-import { DAY } from './dates';
+import { DAY, MAX_DAY, MIN_DAY, addDays } from './dates';
 import type { Agreement, LearnedLine } from './learning';
 import type { YourScores } from './your-scores';
 
@@ -181,7 +181,8 @@ export const RoundPerson = z.strictObject({
 export type RoundPerson = z.infer<typeof RoundPerson>;
 const RoundFields = {
   kind: z.string().min(1).max(120),
-  scheduledAt: z.iso.datetime().nullable(),
+  // The form bounds the local day to MIN_DAY..MAX_DAY; in UTC that can land a day either side, so the instant gets a day of slack.
+  scheduledAt: z.iso.datetime().refine((s) => s.slice(0, 10) >= addDays(MIN_DAY, -1) && s.slice(0, 10) <= addDays(MAX_DAY, 1), 'must be a date in 2000-2100').nullable(),
   people: z.array(RoundPerson).max(10),
   notes: z.string(),
 };

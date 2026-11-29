@@ -528,6 +528,23 @@ describe('DetailSheet', () => {
       expect(screen.getByLabelText('Date and time').getAttribute('max')).toMatch(/^\d{4}-/);
     });
 
+    it('a round date outside 2000-2100 fails the field check, so the form is not sent', async () => {
+      await open(detail(1));
+      fireEvent.click(screen.getByRole('button', { name: 'Add round' }));
+      const when = screen.getByLabelText('Date and time') as HTMLInputElement;
+      expect([when.min, when.max]).toEqual(['2000-01-01T00:00', '2100-12-31T23:59']);
+      fireEvent.change(screen.getByLabelText('Kind'), { target: { value: 'Technical' } });
+      fireEvent.change(when, { target: { value: '0002-11-24T13:00' } });
+      expect(when.validity.rangeUnderflow).toBe(true);
+      fireEvent.click(screen.getByRole('button', { name: 'Save round' }));
+      fireEvent.change(when, { target: { value: '2101-01-01T00:00' } });
+      expect(when.validity.rangeOverflow).toBe(true);
+      fireEvent.click(screen.getByRole('button', { name: 'Save round' }));
+      fireEvent.change(when, { target: { value: '2026-11-24T13:00' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save round' }));
+      await waitFor(() => expect(calls).toHaveLength(1)); // only the in-range save went out
+    });
+
     it('Add person stops at the API cap of 10 people', async () => {
       await open(detail(1));
       fireEvent.click(screen.getByRole('button', { name: 'Add round' }));

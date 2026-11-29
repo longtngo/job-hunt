@@ -1,5 +1,5 @@
 import { useId, useRef, useState } from 'react';
-import { copy, ROUND_OUTCOMES, RoundOutput, RoundPerson, type JobDetail, type Round, type RoundInput, type RunRow } from '@jh/shared';
+import { copy, MAX_DAY, MIN_DAY, ROUND_OUTCOMES, RoundOutput, RoundPerson, type JobDetail, type Round, type RoundInput, type RunRow } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -17,7 +17,8 @@ const useOpening = () => { const o = useRef(0); if (!o.current) o.current = ++op
 type Row = { name: string; role: string; linkedinUrl: string };
 const blank: Row = { name: '', role: '', linkedinUrl: '' };
 // datetime-local wants local wall time without a zone; the API wants an instant, so the form's value goes back out through toISOString.
-// The max caps Chrome's year segment at four digits; without it a date typed straight through runs on into the year.
+// The max caps Chrome's year segment at four digits; without it a date typed straight through runs on into the year. min and max
+// are the API's 2000-2100 bound: the browser refuses to submit a day outside them.
 const toLocal = (iso: string) => new Date(new Date(iso).getTime() - new Date(iso).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 
 const LABEL: Record<string, string> = { name: 'name', role: 'role', linkedinUrl: 'LinkedIn link' };
@@ -83,7 +84,7 @@ function RoundForm({ initial, pending, error, onSubmit, onCancel, formRef }: { i
     <form ref={formRef} onSubmit={submit} className="my-2 grid gap-2 rounded-md border p-3">
       <div className="grid gap-2 sm:grid-cols-2">
         <div className="grid gap-1"><Label htmlFor="r-kind">Kind</Label><Input id="r-kind" value={kind} placeholder="Technical: live coding" onChange={(e) => setKind(e.target.value)} /></div>
-        <div className="grid gap-1"><Label htmlFor="r-when">Date and time</Label><Input id="r-when" type="datetime-local" max="9999-12-31T23:59" value={when} onChange={(e) => setWhen(e.target.value)} /></div>
+        <div className="grid gap-1"><Label htmlFor="r-when">Date and time</Label><Input id="r-when" type="datetime-local" min={`${MIN_DAY}T00:00`} max={`${MAX_DAY}T23:59`} value={when} onChange={(e) => setWhen(e.target.value)} /></div>
       </div>
       {rows.map((r, i) => (
         <div key={i} role="group" aria-label={`Interviewer ${i + 1}`} className={cn('flex items-start gap-2', i > 0 && 'max-sm:border-t max-sm:pt-2')}>

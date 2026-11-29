@@ -1,11 +1,20 @@
 import { asSchema } from 'ai';
 import type { CompanyView, JobDetail } from './schemas';
 import { DAY } from './dates';
-import { isOldResearch, Outcome, RESEARCH_TTL_DAYS, researchExpiresAt, ParseCall, ParseOutput, ResearchCall, ResearchOutput, TOPICS, TOPIC_GROUPS, RunKind, ScoreCall, ScoreLearnedCall, ScreenOutput, ScoreOutput, SYSTEM_STATUSES, Status, ViewInput } from './schemas';
+import { isOldResearch, Outcome, RESEARCH_TTL_DAYS, researchExpiresAt, ParseCall, ParseOutput, ResearchCall, ResearchOutput, RoundInput, RoundPatch, TOPICS, TOPIC_GROUPS, RunKind, ScoreCall, ScoreLearnedCall, ScreenOutput, ScoreOutput, SYSTEM_STATUSES, Status, ViewInput } from './schemas';
 
 const JOB1 = {"companyName":"Ladders (posting for a client company)","positionTitle":"Forward Deployed Engineer","location":"United States","workMode":"Remote","salary":"$180K/yr - $240K/yr","technologies":["AI/ML","LLM-based methods","APIs","Distributed systems","Backend","Frontend","Infrastructure"],"description":"A Forward Deployed Engineer role at the intersection of software engineering, customer delivery, and applied AI, for a client in the Enterprise Technology space. Responsibilities include engaging directly with customers to identify workflows and pain points, developing core platform features and customer-specific integrations, building and deploying AI-enabled applications and workflow automation, translating customer needs into technical requirements, overseeing delivery from prototype to production, integrating with customer systems and data sources, collaborating with cross-functional teams, and debugging deployed environments. Requires 8+ years of software engineering experience, proficiency in applying AI/ML techniques (especially LLM-based methods), scalable system design experience, strong backend/distributed systems/API background, full-stack comfort, ability to navigate ambiguous customer environments, and strong communication and debugging skills.","benefits":["Career advancement opportunities with strong performance","100% employer-paid comprehensive health care for employees and families","14 weeks of paid maternity and paternity leave at normal pay","Unlimited PTO with management approval","Professional development and continued learning opportunities","Optional 401K, FSA, and equity incentives available","Mental health benefits through Tara Mind"],"companyClaims":["Equal opportunity employer","Encourages applicants even if they don't meet every qualification"]};
 
 describe('schemas', () => {
+  it('a round date is an instant in 2000-2100, with a day of slack for time zones', () => {
+    const ok = (s: string) => RoundInput.safeParse({ kind: 'Phone', scheduledAt: s, people: [] }).success;
+    expect(['2026-11-24T21:00:00.000Z', '1999-12-31T10:00:00.000Z', '2101-01-01T07:59:00.000Z'].map(ok)).toEqual([true, true, true]);
+    expect(['0002-11-24T21:00:00.000Z', '1999-12-30T23:59:00.000Z', '2101-01-02T00:00:00.000Z', '9999-12-31T23:59:00.000Z'].map(ok)).toEqual([false, false, false, false]);
+    expect(RoundInput.safeParse({ kind: 'Phone', scheduledAt: '0002-01-01T00:00:00.000Z', people: [] }).error?.issues[0].message).toBe('must be a date in 2000-2100');
+    expect(RoundPatch.safeParse({ scheduledAt: '0002-01-01T00:00:00.000Z' }).success).toBe(false);
+    expect(RoundPatch.safeParse({ scheduledAt: null }).success).toBe(true);
+  });
+
   it('research expires RESEARCH_TTL_DAYS after it finished', () => {
     expect(DAY).toBe(86_400_000);
     expect(researchExpiresAt(1_000)).toBe(1_000 + RESEARCH_TTL_DAYS * 86_400_000);
