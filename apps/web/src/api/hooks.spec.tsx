@@ -5,7 +5,7 @@ import { StrictMode, type ReactNode } from 'react';
 import { toast } from 'sonner';
 import { server } from '../test/setup';
 import { testQueryClient } from '../test/fixtures';
-import { hasPending, useJob, useJobs, useLostSave, useMoveBack, useRun, useRuns, useSetScores, useSetStatus } from './hooks';
+import { hasPending, useAddHit, useJob, useJobs, useLostSave, useMoveBack, useRun, useRuns, useSearches, useSearchRuns, useSetScores, useSetStatus } from './hooks';
 
 vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
 
@@ -115,6 +115,78 @@ describe('hooks', () => {
     await waitFor(() => expect(runs).toBe(1));
     await act(() => result.current.m.mutateAsync({ id: 1, kind: 'research' }));
     await waitFor(() => expect(runs).toBe(2));
+  });
+});
+
+describe('useSearches', () => {
+  const s = (id: number, running: boolean) => ({ id, name: `S${id}`, queries: '', sites: '', everyHours: null, cap: 10, nextRunAt: null, running, last: null });
+  let list: object;
+  let jobsN: number;
+  const mount = async (first: object) => {
+    list = first;
+    jobsN = 0;
+    server.use(
+      http.get('*/api/searches', () => HttpResponse.json(list)),
+      http.get('*/api/jobs', () => (jobsN++, HttpResponse.json({ jobs: [], noProfile: false, rejected: [], line: 5 }))),
+    );
+    const qc = new QueryClient();
+    const { result } = renderHook(() => ({ s: useSearches(), j: useJobs() }), { wrapper: wrap(qc) });
+    await waitFor(() => expect(result.current.s.data && jobsN === 1).toBe(true));
+    return qc;
+  };
+
+  it('a run that ends refreshes the jobs at once (the Inbox shows what it added)', async () => {
+    await mount({ searches: [s(1, true)] });
+    list = { searches: [s(1, false)] };
+    await waitFor(() => expect(jobsN).toBe(2), { timeout: 3500 });
+  });
+
+  it('a run that ends as the next one starts still refreshes the jobs', async () => {
+    await mount({ searches: [s(1, true), s(2, false)] });
+    list = { searches: [s(1, false), s(2, true)] };
+    await waitFor(() => expect(jobsN).toBe(2), { timeout: 3500 });
+  });
+
+  it('a list with no run ending does not refresh the jobs: still running, idle, or one just starting', async () => {
+    const qc = await mount({ searches: [s(1, false)] });
+    const again = async () => {
+      await act(() => qc.refetchQueries({ queryKey: ['searches'] }));
+      await new Promise((r) => setTimeout(r, 200));
+      expect(jobsN).toBe(1);
+    };
+    await again(); // idle stays idle
+    list = { searches: [s(1, true)] };
+    await again(); // one starts
+    await again(); // still running
+  });
+
+  it('a run that started and ended between two polls refreshes the jobs and that search\'s run history', async () => {
+    let runsN = 0;
+    server.use(http.get('*/api/searches/1/runs', () => (runsN++, HttpResponse.json([]))));
+    const qc = await mount({ searches: [{ ...s(1, false), last: { at: '2026-11-28T07:00:00.000Z', state: 'done', added: 1 } }] });
+    renderHook(() => useSearchRuns(1, false), { wrapper: wrap(qc) });
+    await waitFor(() => expect(runsN).toBe(1));
+    list = { searches: [{ ...s(1, false), last: { at: '2026-11-28T09:00:00.000Z', state: 'done', added: 2 } }] };
+    await act(() => qc.refetchQueries({ queryKey: ['searches'], exact: true }));
+    await waitFor(() => expect([jobsN, runsN]).toEqual([2, 2]));
+  });
+
+  it('a malformed list does not throw, and polls at the idle rate', async () => {
+    const qc = await mount({});
+    const q = qc.getQueryCache().find({ queryKey: ['searches'] })!;
+    const f = q.observers[0].options.refetchInterval;
+    expect(typeof f === 'function' ? f(q as never) : f).toBe(30_000);
+    expect(q.state.status).toBe('success');
+  });
+
+  it('Add anyway refreshes the jobs', async () => {
+    server.use(http.post('*/api/searches/hits/7/add', () => HttpResponse.json({ jobId: 1 })));
+    await mount({ searches: [] });
+    const qc = new QueryClient();
+    const { result } = renderHook(() => ({ j: useJobs(), m: useAddHit() }), { wrapper: wrap(qc) });
+    await waitFor(() => expect(jobsN).toBe(2));
+    await act(() => result.current.m.mutateAsync(7));
+    await waitFor(() => expect(jobsN).toBe(3));
   });
 });
 

@@ -1,0 +1,822 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { BadRequestException, ConflictException, Logger, NotFoundException } from '@nestjs/common';
+import { copy, errorMessage, type SearchHit, type SearchInput } from '@jh/shared';
+import { LoadAPIKeyError } from 'ai';
+import { MockLanguageModelV4 } from 'ai/test';
+import { asc, eq } from 'drizzle-orm';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fakeModels, type Models } from '../ai/models';
+import { jobs, profile, runs, searches, searchHits, searchRuns } from '../db/schema';
+import { makeFixture, seedRun, type Fixture } from '../jobs/test-helpers';
+import { chromium } from 'playwright';
+import { handlers } from '../pipeline/handlers';
+import type { PipelineService } from '../pipeline/pipeline.service';
+import type { LinkedinBrowser } from '../reader/linkedin-browser';
+import { PlaywrightReader } from '../reader/page-reader';
+import { startFixtureServer, type Route } from '../test/fixture-server';
+import type { Fetcher } from './liveness';
+import { SearchService } from './search.service';
+
+/** A search model: each call takes the next queued reply (hits, an Error to throw, or 'hold' to wait for `release`). */
+function searchAi() {
+  const replies: (SearchHit[] | Error | 'hold')[] = [];
+  const waits: ((o: SearchHit[] | Error) => void)[] = [];
+  const prompts: string[] = [];
+  let calls = 0;
+  const models: Models = {
+    ...fakeModels(),
+    search: () =>
+      new MockLanguageModelV4({
+        modelId: 'mock-search',
+        doGenerate: async (opts) => {
+          calls++;
+          prompts.push(opts.prompt.flatMap((m) => (Array.isArray(m.content) ? (m.content as { text?: string }[]) : [])).map((c) => c.text ?? '').join('\n'));
+          let o = replies.shift() ?? [];
+          if ((o as unknown) === 'abortable') {
+            await new Promise((_, rej) => opts.abortSignal?.addEventListener('abort', () => rej(opts.abortSignal!.reason)));
+          }
+          if (o === 'hold') o = await new Promise<SearchHit[] | Error>((r) => waits.push(r));
+          if (o instanceof Error) throw o;
+          return {
+            content: [{ type: 'text', text: JSON.stringify({ hits: o }) }],
+            finishReason: { unified: 'stop', raw: 'stop' },
+            usage: { inputTokens: { total: 0, noCache: 0, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 0, text: 0, reasoning: 0 } },
+            providerMetadata: { 'claude-code': { costUsd: 0.5 } },
+            warnings: [],
+          };
+        },
+      }),
+  };
+  const release = async (o: SearchHit[] | Error) => {
+    await vi.waitFor(() => expect(waits.length).toBeGreaterThan(0));
+    waits.shift()!(o);
+  };
+  return { models, replies, release, prompts, calls: () => calls };
+}
+
+const hit = (i: number, o: Partial<SearchHit> = {}): SearchHit => ({
+  url: `https://boards.greenhouse.io/co${i}/jobs/${i}`, title: `Role ${i}`, company: `Co ${i}`, location: null, workMode: null, salary: null, snippet: 's', postedAt: null, ...o,
+});
+const input = (o: Partial<SearchInput> = {}): SearchInput => ({ name: 'S', queries: 'q', sites: '', everyHours: 24, cap: 10, ...o });
+
+let f: Fixture;
+let ai: ReturnType<typeof searchAi>;
+let paused: { kind: 'ai_auth'; message: string } | undefined;
+const pipe = { state: () => ({ inFlightAi: 0, ...(paused && { aiPaused: paused }) }), pauseAi: vi.fn() };
+/** url -> status; unlisted urls answer 200. */
+let statuses: Map<string, number | string>;
+const fetcher: Fetcher = async (url) => {
+  const s = statuses.get(url) ?? 200;
+  return typeof s === 'string' ? { status: 302, headers: { get: (n) => (n === 'location' ? s : null) } } : { status: s, headers: { get: () => null } };
+};
+let svc: SearchService;
+const make = (fetch: Fetcher | null = fetcher) => {
+  const s = new SearchService(f.handle, pipe as unknown as PipelineService, ai.models, () => f.clock.t, f.svc, fetch);
+  s.lookup = async () => [{ address: '93.184.216.34' }];
+  return s;
+};
+beforeEach(async () => {
+  f = await makeFixture();
+  ai = searchAi();
+  paused = undefined;
+  statuses = new Map();
+  svc = make();
+  svc.onModuleInit();
+});
+afterEach(() => {
+  svc.onModuleDestroy();
+  f.cleanup();
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
+  vi.useRealTimers();
+});
+
+const db = () => f.handle.db;
+const H = 3_600_000;
+const runRow = (id: number) => db().select().from(searchRuns).where(eq(searchRuns.id, id)).get()!;
+const settled = (id: number) => vi.waitFor(() => expect(runRow(id).state).not.toBe('running'));
+const hitRows = (runId: number) => db().select().from(searchHits).where(eq(searchHits.runId, runId)).orderBy(asc(searchHits.id)).all();
+const allRuns = () => db().select().from(searchRuns).orderBy(asc(searchRuns.id)).all();
+const searchRow = (id: number) => db().select().from(searches).where(eq(searches.id, id)).get()!;
+const jobCount = () => db().select().from(jobs).all().length;
+const setPrefs = (p: object) => db().update(profile).set({ prefsJson: JSON.stringify(p) }).where(eq(profile.id, 1)).run();
+/** Runs a manual search to the end with these hits; returns the run id. */
+async function run(hits: SearchHit[], o: Partial<SearchInput> = {}) {
+  const s = svc.create(input(o));
+  ai.replies.push(hits);
+  const { runId } = svc.start(s.id, 'manual');
+  await settled(runId);
+  return runId;
+}
+/** A job whose link is `url`, with a done read naming company and title. */
+function job(url: string, company = 'Acme', title = 'Engineer'): number {
+  const { id } = f.svc.create([url], false).created[0];
+  seedRun(f, { jobId: id, kind: 'read', state: 'done', output: { companyName: company, positionTitle: title, location: null, workMode: null, salary: null, description: '', technologies: [], benefits: [], companyClaims: [], postedBy: [], employer: null } });
+  f.svc.markIngested(id);
+  return id;
+}
+
+describe('start (I1)', () => {
+  it('a second start while one runs is refused; the unique index refuses a second running row', async () => {
+    const a = svc.create(input());
+    const b = svc.create(input());
+    ai.replies.push('hold');
+    const { runId } = svc.start(a.id, 'manual');
+    expect(() => svc.start(b.id, 'manual')).toThrow(new ConflictException(copy.search.already));
+    expect(() => db().insert(searchRuns).values({ searchId: b.id, trigger: 'manual', state: 'running', startedAt: new Date() }).run()).toThrow();
+    await ai.release([hit(1)]);
+    await settled(runId);
+    expect(runRow(runId)).toMatchObject({ state: 'done', found: 1, added: 1, costUsd: 0.5, phase: null });
+    expect(allRuns()).toHaveLength(1);
+    expect(ai.calls()).toBe(1);
+  });
+
+  it('an unknown search is 404 and starts nothing', () => {
+    expect(() => svc.start(999, 'manual')).toThrow('Search 999 not found');
+    expect(allRuns()).toHaveLength(0);
+  });
+});
+
+describe('hand off (I2, I3, I9)', () => {
+  it('30 survivors, cap 10: one create with 10 urls, 10 added, 20 over_cap', async () => {
+    const create = vi.spyOn(f.svc, 'create');
+    const hits = Array.from({ length: 30 }, (_, i) => hit(i));
+    const runId = await run(hits);
+    const real = create.mock.calls.filter(([, dry]) => !dry);
+    expect(real).toHaveLength(1);
+    expect(real[0][0]).toEqual(hits.slice(0, 10).map((h) => h.url));
+    const rows = hitRows(runId);
+    expect(rows.filter((r) => r.verdict === 'added').map((r) => r.url)).toEqual(hits.slice(0, 10).map((h) => h.url));
+    expect(rows.filter((r) => r.verdict === 'over_cap')).toHaveLength(20);
+    expect(jobCount()).toBe(10);
+    expect(runRow(runId)).toMatchObject({ found: 30, added: 10 });
+    expect(rows.filter((r) => r.verdict === 'added').every((r) => r.jobId !== null)).toBe(true);
+  });
+
+  it('every hit gets exactly one row in search order; every dropped row has a reason', async () => {
+    job('https://jobs.lever.co/x/in-app');
+    const hits = [hit(1), hit(1), { ...hit(2), url: 'not a url' }, { ...hit(3), url: 'http://127.0.0.1:3410/x' }, { ...hit(4), url: 'https://jobs.lever.co/x/in-app' }, hit(5), hit(6)];
+    const runId = await run(hits, { cap: 1 });
+    const rows = hitRows(runId);
+    expect(rows.map((r) => r.url)).toEqual(hits.map((h) => h.url));
+    expect(rows.map((r) => [r.verdict, r.reason])).toEqual([
+      ['added', null], ['dropped', 'repeated'], ['dropped', 'not_a_post'], ['dropped', 'not_a_post'], ['dropped', 'in_app'], ['over_cap', null], ['over_cap', null],
+    ]);
+  });
+
+  it('a search with no hits finishes with no rows', async () => {
+    const runId = await run([]);
+    expect(runRow(runId)).toMatchObject({ state: 'done', found: 0, added: 0 });
+    expect(hitRows(runId)).toHaveLength(0);
+  });
+
+  it('create throwing in the hand-off fails the run: no hit rows, no jobs (one txn), and the next run works', async () => {
+    const real = f.svc.create.bind(f.svc);
+    const spy = vi.spyOn(f.svc, 'create').mockImplementation((urls, dry) => {
+      if (dry) return real(urls, dry);
+      real(urls.slice(0, 1), false); // one job written before the throw: the txn must roll it back
+      throw new Error('disk full');
+    });
+    const runId = await run([hit(1), hit(2)]);
+    // The search call was paid: its cost and what it found survive the failure.
+    expect(runRow(runId)).toMatchObject({ state: 'failed', error: errorMessage('unknown', { message: 'disk full' }), costUsd: 0.5, found: 2 });
+    expect(hitRows(runId)).toHaveLength(0);
+    expect(jobCount()).toBe(0);
+    spy.mockRestore();
+    const again = await run([hit(1), hit(2)]);
+    expect(runRow(again)).toMatchObject({ state: 'done', added: 2 });
+  });
+
+  it('nothing in search/ inserts jobs itself (I9)', () => {
+    const dir = __dirname;
+    const src = readdirSync(dir).filter((n) => n.endsWith('.ts') && !n.endsWith('.spec.ts')).map((n) => readFileSync(join(dir, n), 'utf8'));
+    expect(src.length).toBeGreaterThan(0);
+    expect(src.join('\n')).not.toMatch(/insert\(\s*jobs\b/);
+  });
+
+  it('hostile titles and companies are stored and shown verbatim', async () => {
+    const names = ['A B', 'line\nbreak', '$HOME', 'a|b', '[x]', '*', '-rf'];
+    // Titles differ past the punctuation: "A B" and "a|b" are one role key otherwise.
+    const hits = names.map((n, i) => hit(i, { title: `${n} ${i}`, company: n }));
+    const runId = await run(hits);
+    expect(hitRows(runId).map((r) => [r.title, r.company, r.verdict])).toEqual(names.map((n, i) => [`${n} ${i}`, n, 'added']));
+    expect(svc.runs(searchRow(1).id)[0].hits.map((h) => h.company)).toEqual(names);
+  });
+});
+
+describe('filter', () => {
+  it('a link that is a job in any status, archived included, is in_app and never created again (I4)', async () => {
+    const archived = job('https://jobs.lever.co/a/1', 'Arch', 'One');
+    f.svc.patch(archived, { archived: true });
+    const done = job('https://jobs.lever.co/a/2', 'Fin', 'Two');
+    f.svc.setStatus(done, 'done', 'user', { outcome: 'Rejected' });
+    const dismissed = job('https://jobs.lever.co/a/3', 'Dis', 'Three');
+    f.svc.setStatus(dismissed, 'done', 'system', { outcome: 'Abandoned', note: 'below the line' });
+    const bare = f.svc.create(['https://jobs.lever.co/a/4'], false).created[0].id; // no read yet
+    const before = jobCount();
+    const runId = await run([hit(1, { url: 'https://jobs.lever.co/a/1' }), hit(2, { url: 'https://jobs.lever.co/a/2/' }), hit(3, { url: 'https://jobs.lever.co/a/3' }), hit(4, { url: 'https://jobs.lever.co/a/4' })]);
+    expect(jobCount()).toBe(before);
+    expect(hitRows(runId).map((r) => [r.verdict, r.reason, r.detail])).toEqual([
+      ['dropped', 'in_app', 'Arch - One (Archived)'],
+      ['dropped', 'in_app', 'Fin - Two (Done, Rejected)'],
+      ['dropped', 'in_app', 'Dis - Three (Done, Abandoned)'],
+      ['dropped', 'in_app', 'https://jobs.lever.co/a/4 (Being read)'],
+    ]);
+    expect(bare).toBeGreaterThan(0);
+  });
+
+  it('an archived link is dropped before the hand-off, so it takes no cap slot and is never fetched (I4)', async () => {
+    const archived = job('https://jobs.lever.co/a/1', 'Arch', 'One');
+    f.svc.patch(archived, { archived: true });
+    const fetched: string[] = [];
+    svc.onModuleDestroy();
+    svc = make(async (url, init) => (fetched.push(url), fetcher(url, init)));
+    svc.onModuleInit();
+    const before = jobCount();
+    const runId = await run([hit(1, { url: 'https://jobs.lever.co/a/1' }), hit(2)], { cap: 1 });
+    expect(hitRows(runId).map((r) => [r.verdict, r.reason, r.detail])).toEqual([['dropped', 'in_app', 'Arch - One (Archived)'], ['added', null, null]]);
+    expect(jobCount()).toBe(before + 1);
+    expect(fetched).toEqual([hit(2).url]);
+  });
+
+  it('a 404 is gone, an unsafe redirect is not_a_post, a 403 passes; gone is sticky for the next run, same_role is not', async () => {
+    const urls = [hit(1).url, hit(2).url, hit(3).url];
+    statuses.set(urls[0], 404).set(urls[1], 'http://localhost/x').set(urls[2], 403);
+    const r1 = await run([hit(1), hit(2), hit(3), hit(1)]);
+    expect(hitRows(r1).map((r) => [r.verdict, r.reason, r.detail])).toEqual([
+      ['dropped', 'gone', 'HTTP 404'], ['dropped', 'not_a_post', copy.search.privateRedirect], ['added', null, null], ['dropped', 'repeated', null],
+    ]);
+    statuses.clear();
+    const r2 = await run([hit(1), hit(2)]);
+    expect(hitRows(r2).map((r) => [r.verdict, r.reason, r.detail])).toEqual([['dropped', 'seen', 'Post is gone (HTTP 404)'], ['added', null, null]]);
+  });
+
+  it('with no fetcher, liveness is skipped: every survivor passes', async () => {
+    svc.onModuleDestroy();
+    svc = make(null);
+    statuses.set(hit(1).url, 404);
+    const runId = await run([hit(1)]);
+    expect(hitRows(runId)[0].verdict).toBe('added');
+  });
+
+  it('same_role: a job in the app with the role drops the hit with its label; a dead copy never hides a live one (I12)', async () => {
+    job('https://jobs.lever.co/old/1', 'Initech', 'Platform Engineer');
+    statuses.set(hit(2).url, 404);
+    const runId = await run([
+      hit(1, { company: 'Initech, Inc.', title: 'Platform Engineer' }),
+      hit(2, { company: 'Globex', title: 'Staff Engineer' }),
+      hit(3, { company: 'Globex', title: 'Staff Engineer' }),
+      hit(4, { company: 'Globex', title: 'Staff Engineer' }),
+    ]);
+    expect(hitRows(runId).map((r) => [r.verdict, r.reason, r.detail])).toEqual([
+      ['dropped', 'same_role', 'Initech - Platform Engineer (Inbox)'],
+      ['dropped', 'gone', 'HTTP 404'],
+      ['added', null, null],
+      ['dropped', 'same_role', 'Globex - Staff Engineer'],
+    ]);
+  });
+
+  it('a link in the app holds its role for later hits even before its read (in_app counts in pass 2)', async () => {
+    f.svc.create(['https://jobs.lever.co/x/1'], false);
+    const runId = await run([hit(1, { url: 'https://jobs.lever.co/x/1', company: 'Globex', title: 'Staff' }), hit(2, { company: 'Globex', title: 'Staff' })]);
+    expect(hitRows(runId).map((r) => [r.reason, r.detail])).toEqual([['in_app', 'https://jobs.lever.co/x/1 (Being read)'], ['same_role', 'Globex - Staff']]);
+  });
+
+  it('roleIndex: the first job by id labels a role; the typed client keys it; a malformed read keys nothing and breaks nothing', async () => {
+    job('https://jobs.lever.co/r/1', 'Initech', 'Platform Engineer');
+    const second = job('https://jobs.lever.co/r/2', 'Initech', 'Platform Engineer');
+    f.svc.setStatus(second, 'applied', 'user');
+    const viaAgency = job('https://jobs.lever.co/r/3', 'Hays', 'Data Lead');
+    db().update(jobs).set({ clientOverride: 'Umbrella' }).where(eq(jobs.id, viaAgency)).run();
+    const bad = f.svc.create(['https://jobs.lever.co/r/4'], false).created[0].id;
+    seedRun(f, { jobId: bad, kind: 'read', state: 'done', output: { companyName: 7, positionTitle: { x: 1 }, postedBy: 3 } });
+    expect(f.svc.roleIndex()).toEqual(new Map([
+      ['initech\nplatform engineer', 'Initech - Platform Engineer (Inbox)'],
+      ['umbrella\ndata lead', expect.stringContaining('Data Lead (Inbox)')],
+    ]));
+    const runId = await run([hit(1, { company: 'Umbrella', title: 'Data Lead' })]);
+    expect(hitRows(runId)[0].reason).toBe('same_role');
+  });
+
+  it('pay: a readable minimum drops a lower top; an unreadable one turns the rule off and notes it', async () => {
+    setPrefs({ minSalary: '$170,000' });
+    const low = hit(1, { salary: '$120,000 - $143,706' });
+    const r1 = await run([low, hit(2, { salary: '$200k' })]);
+    expect(hitRows(r1).map((r) => [r.reason, r.detail])).toEqual([['pay', 'Top $143,706, you want $170,000'], [null, null]]);
+    expect(runRow(r1).note).toBeNull();
+    // A later search with a lower minimum still drops it as seen, and says why it was dropped first.
+    setPrefs({ minSalary: '$100,000' });
+    const again = await run([low]);
+    expect(hitRows(again).map((r) => [r.reason, r.detail])).toEqual([['seen', 'Pay below your minimum (Top $143,706, you want $170,000)']]);
+    expect(svc.runs(runRow(again).searchId)[0].hits[0].text).toBe('Dropped by an earlier search: Pay below your minimum (Top $143,706, you want $170,000)');
+    setPrefs({ minSalary: '£90k' });
+    const r2 = await run([hit(3, { salary: '$1' })]);
+    expect(runRow(r2).note).toBe(copy.search.payOff);
+    expect(hitRows(r2)[0].verdict).toBe('added');
+    setPrefs({ minSalary: '  ' });
+    const r3 = await run([]);
+    expect(runRow(r3).note).toBeNull();
+  });
+
+  it('remote-only drops an on-site hit', async () => {
+    setPrefs({ workMode: 'remote-only' });
+    const runId = await run([hit(1, { workMode: 'On-site' }), hit(2, { workMode: null })]);
+    expect(hitRows(runId).map((r) => [r.verdict, r.reason])).toEqual([['dropped', 'not_remote'], ['added', null]]);
+  });
+});
+
+describe('host safety step', () => {
+  const at = (i: number) => hit(i, { url: `https://h${i}.example.com/j` });
+
+  it('25 survivors whose fetches all hang past the 30 s budget: the one whose name resolves to 10.0.0.5 is dropped, never created', async () => {
+    vi.useFakeTimers();
+    svc.onModuleDestroy();
+    svc = make(() => new Promise(() => undefined));
+    svc.lookup = async (h) => [{ address: h === 'h20.example.com' ? '10.0.0.5' : '93.184.216.34' }];
+    const s = svc.create(input({ cap: 30 }));
+    ai.replies.push(Array.from({ length: 25 }, (_, i) => at(i)));
+    const { runId } = svc.start(s.id, 'manual');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(runRow(runId)).toMatchObject({ state: 'done', found: 25, added: 24 });
+    const rows = hitRows(runId);
+    expect(rows.filter((r) => r.verdict !== 'added').map((r) => [r.url, r.reason, r.detail])).toEqual([[at(20).url, 'not_a_post', copy.search.privateAddress]]);
+    expect(db().select().from(jobs).all().map((j) => j.url)).not.toContain(at(20).url);
+  });
+
+  // The host step ends at 15 s; a link it never reached is not handed off, even when the HTTP step's own budget runs out before its hop check.
+  it('35 hosts whose first lookups hang: the links the host step never reached are dropped, the private one among them never created', async () => {
+    vi.useFakeTimers();
+    const looked: [string, number][] = [];
+    const t0 = Date.now();
+    // The host step's lookup hangs; a later one (the HTTP step's per-hop check) answers public at once.
+    svc.lookup = (h) => {
+      const again = looked.some(([x]) => x === h);
+      looked.push([h, Date.now() - t0]);
+      return h === 'intranet.example.com' ? Promise.resolve([{ address: '127.0.0.1' }]) : again ? Promise.resolve([{ address: '93.184.216.34' }]) : new Promise(() => undefined);
+    };
+    const s = svc.create(input({ cap: 25 }));
+    const priv = hit(99, { url: 'https://intranet.example.com/jobs/1' });
+    ai.replies.push([...Array.from({ length: 35 }, (_, i) => at(i)), priv]);
+    const { runId } = svc.start(s.id, 'manual');
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(runRow(runId).state).toBe('done');
+    const rows = hitRows(runId);
+    const skipped = rows.filter((r) => r.detail === copy.search.hostUnchecked);
+    expect(skipped.map((r) => r.url)).toContain(priv.url);
+    expect(skipped.every((r) => r.verdict === 'dropped' && r.reason === 'not_a_post')).toBe(true);
+    expect(skipped.length).toBeLessThan(36);
+    expect(rows.filter((r) => r.verdict !== 'dropped').length).toBe(36 - skipped.length); // a lookup that timed out at 5 s passes (ruling)
+    expect(db().select().from(jobs).all().map((j) => j.url)).not.toContain(priv.url);
+    // Nor sent on to the HTTP step: its per-hop check (from 15 s) would look their hosts up again; the checked ones hang there before that.
+    const late = new Set(looked.filter(([, t]) => t >= 15_000).map(([h]) => h));
+    expect(skipped.filter((r) => late.has(new URL(r.url).hostname))).toEqual([]);
+  });
+
+  it('a lookup hung past 5 s passes', async () => {
+    vi.useFakeTimers();
+    svc.lookup = (h) => (h === 'h1.example.com' ? new Promise(() => undefined) : Promise.resolve([{ address: '93.184.216.34' }]));
+    const s = svc.create(input());
+    ai.replies.push([at(1), at(2)]);
+    const { runId } = svc.start(s.id, 'manual');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(runRow(runId)).toMatchObject({ state: 'done', added: 2 });
+  });
+
+  it('several units: only the private host is dropped, and the HTTP step never looks it up again', async () => {
+    const lookup = vi.fn(async (h: string) => [{ address: h === 'h2.example.com' ? '192.168.1.1' : '93.184.216.34' }]);
+    svc.lookup = lookup;
+    statuses.set(at(3).url, 404);
+    const runId = await run([at(1), at(2), at(3)]);
+    expect(hitRows(runId).map((r) => [r.verdict, r.reason, r.detail])).toEqual([['added', null, null], ['dropped', 'not_a_post', copy.search.privateAddress], ['dropped', 'gone', 'HTTP 404']]);
+    expect(lookup.mock.calls.filter(([h]) => h === 'h2.example.com')).toHaveLength(1);
+  });
+
+  it('a redirect to a private address keeps its own detail', async () => {
+    statuses.set(at(1).url, 'http://127.0.0.1/');
+    const runId = await run([at(1)]);
+    expect(hitRows(runId).map((r) => [r.reason, r.detail])).toEqual([['not_a_post', copy.search.privateRedirect]]);
+  });
+
+  it('a link whose redirect chain the HTTP budget cut short is dropped as unchecked, never created, and Add anyway refuses it', async () => {
+    vi.useFakeTimers();
+    svc.onModuleDestroy();
+    svc = make((url, init) =>
+      url === at(1).url
+        ? Promise.resolve({ status: 302, headers: { get: (n) => (n === 'location' ? 'https://slow.example.com/next' : null) } })
+        : url.includes('slow') ? new Promise((_, rej) => init.signal.addEventListener('abort', () => rej(new Error('aborted')))) : fetcher(url, init));
+    const s = svc.create(input());
+    ai.replies.push([at(1), at(2)]);
+    const { runId } = svc.start(s.id, 'manual');
+    await vi.advanceTimersByTimeAsync(60_000);
+    vi.useRealTimers();
+    expect(hitRows(runId).map((r) => [r.verdict, r.reason, r.detail])).toEqual([['dropped', 'not_a_post', copy.search.redirectUnchecked], ['added', null, null]]);
+    expect(db().select().from(jobs).all().map((j) => j.url)).toEqual([at(2).url]);
+    const view = svc.runs(s.id)[0].hits[0];
+    expect(view).toMatchObject({ text: 'Could not be checked in time', canAdd: false });
+    await expect(svc.addAnyway(view.id)).rejects.toThrow(copy.search.cantAdd);
+  });
+
+  it.each(['lookup', 'fetch'] as const)('shutdown during the %s step fails the run as stopped: no jobs, no hits', async (step) => {
+    let reached = false;
+    svc.onModuleDestroy();
+    svc = make(step === 'fetch' ? (_u, init) => ((reached = true), new Promise((_, rej) => init.signal.addEventListener('abort', () => rej(new Error('aborted'))))) : fetcher);
+    if (step === 'lookup') svc.lookup = () => ((reached = true), new Promise(() => undefined));
+    const s = svc.create(input());
+    ai.replies.push([at(1), at(2)]);
+    const { runId } = svc.start(s.id, 'manual');
+    await vi.waitFor(() => expect(reached).toBe(true));
+    svc.onModuleDestroy();
+    await settled(runId);
+    expect(runRow(runId)).toMatchObject({ state: 'failed', error: copy.search.restarted, costUsd: 0.5, found: 2 });
+    expect(jobCount()).toBe(0);
+    expect(hitRows(runId)).toHaveLength(0);
+  });
+});
+
+describe('failures', () => {
+  it('phase reads searching during the call and filtering during liveness', async () => {
+    let free: () => void = () => undefined;
+    svc.onModuleDestroy();
+    svc = make(async () => {
+      await new Promise<void>((r) => (free = r));
+      return { status: 200, headers: { get: () => null } };
+    });
+    const s = svc.create(input());
+    ai.replies.push('hold');
+    const { runId } = svc.start(s.id, 'manual');
+    expect(runRow(runId).phase).toBe('searching');
+    await ai.release([hit(1)]);
+    await vi.waitFor(() => expect(runRow(runId).phase).toBe('filtering'));
+    free();
+    await settled(runId);
+    expect(runRow(runId)).toMatchObject({ state: 'done', phase: null, added: 1 });
+  });
+
+  it('a link that became a job between the dry run and the hand-off is dropped in_app, not added twice', async () => {
+    const id = job(hit(1).url, 'Raced', 'Role');
+    const real = f.svc.create.bind(f.svc);
+    vi.spyOn(f.svc, 'create').mockImplementation((urls, dry) => (dry ? real([], true) : real(urls, dry))); // the dry run saw nothing
+    const runId = await run([hit(1), hit(2)]);
+    expect(hitRows(runId).map((r) => [r.verdict, r.reason, r.detail])).toEqual([['dropped', 'in_app', 'Raced - Role (Inbox)'], ['added', null, null]]);
+    expect(runRow(runId).added).toBe(1);
+    expect(id).toBe(1);
+  });
+
+  it('a run no longer running when the call returns writes no jobs and no hits', async () => {
+    const logs = vi.spyOn(Logger.prototype, 'log');
+    const s = svc.create(input());
+    ai.replies.push('hold');
+    const { runId } = svc.start(s.id, 'manual');
+    db().update(searchRuns).set({ state: 'failed', error: 'elsewhere' }).run();
+    await ai.release([hit(1)]);
+    await vi.waitFor(() => expect(logs).toHaveBeenCalledWith(expect.objectContaining({ event: 'search-done', runId })));
+    expect(jobCount()).toBe(0);
+    expect(hitRows(runId)).toHaveLength(0);
+    expect(runRow(runId).error).toBe('elsewhere');
+  });
+
+  it('shutdown aborts the call: the run fails', async () => {
+    ai.replies.push('abortable' as never);
+    const s = svc.create(input());
+    const { runId } = svc.start(s.id, 'manual');
+    await vi.waitFor(() => expect(ai.calls()).toBe(1));
+    svc.onModuleDestroy();
+    await settled(runId);
+    expect(runRow(runId).state).toBe('failed');
+  });
+
+  it('shutdown frees a call whose model ignores the abort: the run fails at once, not at the 10-minute bound', async () => {
+    svc.timeoutMs = 600_000;
+    ai.replies.push('hold');
+    const s = svc.create(input());
+    const { runId } = svc.start(s.id, 'manual');
+    await vi.waitFor(() => expect(ai.calls()).toBe(1));
+    svc.onModuleDestroy();
+    await settled(runId);
+    expect(runRow(runId)).toMatchObject({ state: 'failed' });
+  });
+
+  it('a timeout fails the run with the timeout message', async () => {
+    svc.timeoutMs = 30;
+    const s = svc.create(input());
+    ai.replies.push('hold');
+    const { runId } = svc.start(s.id, 'manual');
+    await settled(runId);
+    expect(runRow(runId).error).toBe(errorMessage('ai_timeout', { message: 'x', minutes: 30 / 60_000 }));
+    expect(pipe.pauseAi).not.toHaveBeenCalled();
+  });
+
+  it('a plain error fails the run, does not pause, and leaves the schedule advanced', async () => {
+    const s = svc.create(input());
+    ai.replies.push(new Error('boom'));
+    db().update(searches).set({ nextRunAt: new Date(f.clock.t - H) }).run();
+    svc.tick();
+    const runId = allRuns()[0].id;
+    await settled(runId);
+    expect(runRow(runId)).toMatchObject({ state: 'failed', trigger: 'catch_up' });
+    expect(pipe.pauseAi).not.toHaveBeenCalled();
+    expect(searchRow(s.id).nextRunAt!.getTime()).toBe(f.clock.t + 24 * H);
+  });
+});
+
+describe('schedule (I6, I7, I8, I14)', () => {
+  it('a running row at boot is failed and not re-run (I6)', () => {
+    const s = svc.create(input());
+    db().insert(searchRuns).values({ searchId: s.id, trigger: 'schedule', state: 'running', startedAt: new Date(f.clock.t - H) }).run();
+    db().update(searches).set({ nextRunAt: new Date(f.clock.t + 23 * H) }).run(); // advanced at its start
+    svc.onModuleInit();
+    expect(allRuns()).toMatchObject([{ state: 'failed', error: copy.search.restarted }]);
+    svc.tick();
+    expect(allRuns()).toHaveLength(1);
+  });
+
+  it('a search 3 days overdue runs once as catch_up; next = start + 24h (I7)', async () => {
+    const s = svc.create(input());
+    db().update(searches).set({ nextRunAt: new Date(f.clock.t - 72 * H) }).run();
+    f.clock.t += 60_000;
+    svc.tick();
+    await settled(allRuns()[0].id);
+    const start = allRuns()[0].startedAt.getTime();
+    expect(allRuns()).toMatchObject([{ trigger: 'catch_up', state: 'done' }]);
+    expect(searchRow(s.id).nextRunAt!.getTime()).toBe(start + 24 * H);
+    svc.tick();
+    expect(allRuns()).toHaveLength(1);
+    f.clock.t = start + 24 * H;
+    svc.tick();
+    await settled(allRuns()[1].id);
+    expect(allRuns()[1].trigger).toBe('schedule');
+  });
+
+  it('the tick takes the oldest due search, and skips while a run runs', async () => {
+    const a = svc.create(input({ name: 'a' }));
+    const b = svc.create(input({ name: 'b' }));
+    db().update(searches).set({ nextRunAt: new Date(f.clock.t - H) }).where(eq(searches.id, a.id)).run();
+    db().update(searches).set({ nextRunAt: new Date(f.clock.t - 2 * H) }).where(eq(searches.id, b.id)).run();
+    const errors = vi.spyOn(Logger.prototype, 'error');
+    ai.replies.push('hold');
+    svc.tick();
+    svc.tick();
+    expect(allRuns().map((r) => r.searchId)).toEqual([b.id]);
+    expect(errors).not.toHaveBeenCalled(); // skipped, not refused by start
+    await ai.release([]);
+    await settled(allRuns()[0].id);
+    svc.tick();
+    await settled(allRuns()[1].id);
+    expect(allRuns().map((r) => r.searchId)).toEqual([b.id, a.id]);
+  });
+
+  it('the timer ticks every 60 s', () => {
+    vi.useFakeTimers();
+    const tick = vi.spyOn(svc, 'tick').mockImplementation(() => undefined);
+    svc.startTimer();
+    vi.advanceTimersByTime(59_999);
+    expect(tick).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(tick).toHaveBeenCalledTimes(1);
+    svc.stopTimer();
+    vi.advanceTimersByTime(120_000);
+    expect(tick).toHaveBeenCalledTimes(1);
+  });
+
+  it('paused: start is refused and the tick skips (I8)', () => {
+    const s = svc.create(input());
+    db().update(searches).set({ nextRunAt: new Date(f.clock.t - H) }).run();
+    paused = { kind: 'ai_auth', message: 'logged out' };
+    expect(() => svc.start(s.id, 'manual')).toThrow(new ConflictException(errorMessage('ai_auth', { message: 'logged out' })));
+    const errors = vi.spyOn(Logger.prototype, 'error');
+    svc.tick();
+    expect(allRuns()).toHaveLength(0);
+    expect(errors).not.toHaveBeenCalled();
+    expect(svc.list().aiPaused).toEqual(paused);
+  });
+
+  it('a scheduled run failing as a pause pauses Claude and stays due; it runs after Resume (I8)', async () => {
+    const s = svc.create(input());
+    const due = new Date(f.clock.t - H);
+    db().update(searches).set({ nextRunAt: due }).run();
+    ai.replies.push(new LoadAPIKeyError({ message: 'logged out' }));
+    f.clock.t += 60_000;
+    svc.tick();
+    await settled(allRuns()[0].id);
+    expect(pipe.pauseAi).toHaveBeenCalledWith('ai_auth', 'logged out');
+    expect(searchRow(s.id).nextRunAt).toEqual(due);
+    paused = { kind: 'ai_auth', message: 'logged out' };
+    svc.tick();
+    expect(allRuns()).toHaveLength(1);
+    paused = undefined;
+    svc.tick();
+    await settled(allRuns()[1].id);
+    expect(allRuns()[1]).toMatchObject({ state: 'done' });
+  });
+
+  it('a pause failure does not restore when the frequency changed meanwhile, nor for a manual run', async () => {
+    const s = svc.create(input());
+    const due = new Date(f.clock.t - H);
+    db().update(searches).set({ nextRunAt: due }).run();
+    ai.replies.push('hold');
+    svc.tick();
+    svc.update(s.id, input({ everyHours: 168 }));
+    const changed = searchRow(s.id).nextRunAt;
+    await ai.release(new LoadAPIKeyError({ message: 'x' }));
+    await settled(allRuns()[0].id);
+    expect(searchRow(s.id).nextRunAt).toEqual(changed);
+
+    const m = svc.create(input());
+    f.clock.t += H; // the manual start's next_run_at differs from the one create set
+    ai.replies.push(new LoadAPIKeyError({ message: 'x' }));
+    const { runId } = svc.start(m.id, 'manual');
+    await settled(runId);
+    expect(searchRow(m.id).nextRunAt!.getTime()).toBe(f.clock.t + 24 * H);
+  });
+
+  it('a pause failure does not restore once the search was turned off', async () => {
+    const s = svc.create(input());
+    db().update(searches).set({ nextRunAt: new Date(f.clock.t - H) }).run();
+    ai.replies.push('hold');
+    svc.tick();
+    svc.update(s.id, input({ everyHours: null }));
+    await ai.release(new LoadAPIKeyError({ message: 'x' }));
+    await settled(allRuns()[0].id);
+    expect(searchRow(s.id).nextRunAt).toBeNull();
+  });
+
+  it('a new daily search is not due a minute later; off is never due (I14)', () => {
+    const s = svc.create(input());
+    expect(s.nextRunAt).toBe(new Date(f.clock.t + 24 * H).toISOString());
+    expect(svc.create(input({ everyHours: null })).nextRunAt).toBeNull();
+    f.clock.t += 60_000;
+    svc.tick();
+    expect(allRuns()).toHaveLength(0);
+  });
+
+  it('a deleted search that is due first never blocks the live one behind it', async () => {
+    const gone = svc.create(input({ everyHours: 24 }));
+    const live = svc.create(input({ everyHours: 24 }));
+    svc.remove(gone.id);
+    db().update(searches).set({ nextRunAt: new Date(f.clock.t - 2 * H) }).where(eq(searches.id, gone.id)).run();
+    db().update(searches).set({ nextRunAt: new Date(f.clock.t - H) }).where(eq(searches.id, live.id)).run();
+    ai.replies.push([]);
+    svc.tick();
+    expect(allRuns().map((r) => r.searchId)).toEqual([live.id]);
+    await settled(allRuns()[0].id);
+  });
+
+  it('update: turning on is now + every; another frequency is last start + every; off is null; same frequency keeps it', async () => {
+    const s = svc.create(input({ everyHours: null }));
+    const runId = (ai.replies.push([]), svc.start(s.id, 'manual')).runId;
+    await settled(runId);
+    const start = runRow(runId).startedAt.getTime();
+    f.clock.t += 5 * H;
+    expect(svc.update(s.id, input({ everyHours: 24 })).nextRunAt).toBe(new Date(f.clock.t + 24 * H).toISOString());
+    expect(svc.update(s.id, input({ everyHours: 24, name: 'same' })).nextRunAt).toBe(new Date(f.clock.t + 24 * H).toISOString());
+    expect(svc.update(s.id, input({ everyHours: 12, name: 'renamed' })).nextRunAt).toBe(new Date(start + 12 * H).toISOString());
+    expect(svc.update(s.id, input({ everyHours: 12, cap: 3 }))).toMatchObject({ nextRunAt: new Date(start + 12 * H).toISOString(), cap: 3 });
+    expect(svc.update(s.id, input({ everyHours: null })).nextRunAt).toBeNull();
+    const fresh = svc.create(input({ everyHours: 24 }));
+    expect(svc.update(fresh.id, input({ everyHours: 72 })).nextRunAt).toBe(new Date(f.clock.t + 72 * H).toISOString());
+  });
+});
+
+describe('remove (I13)', () => {
+  it('refused while its run runs; afterwards the search is gone from every route, its runs and hits stay (the reader guard\'s marker)', async () => {
+    const other = svc.create(input());
+    const otherRun = await run([hit(9)]);
+    const s = svc.create(input({ everyHours: 24 }));
+    ai.replies.push('hold');
+    const { runId } = svc.start(s.id, 'manual');
+    expect(() => svc.remove(s.id)).toThrow(new ConflictException(copy.search.running));
+    expect(svc.list().searches.find((x) => x.id === s.id)?.running).toBe(true);
+    await ai.release([hit(1), hit(2)]);
+    await settled(runId);
+    const hits = hitRows(runId);
+    svc.remove(s.id);
+    expect(svc.list().searches.map((x) => x.id)).toEqual([other.id, other.id + 1]);
+    for (const call of [() => svc.runs(s.id), () => svc.update(s.id, input()), () => svc.start(s.id, 'manual'), () => svc.remove(s.id)]) {
+      expect(call).toThrow(new NotFoundException(copy.search.notFound('Search', s.id)));
+    }
+    await expect(svc.addAnyway(hits[0].id)).rejects.toThrow(new NotFoundException(copy.search.notFound('Link', hits[0].id)));
+    expect(allRuns().map((r) => r.id)).toEqual([otherRun, runId]);
+    // Due long ago, and the only search: the tick never starts it.
+    svc.remove(other.id);
+    svc.remove(runRow(otherRun).searchId);
+    db().update(searches).set({ nextRunAt: new Date(0) }).where(eq(searches.id, s.id)).run();
+    svc.tick();
+    expect(allRuns().map((r) => r.id)).toEqual([otherRun, runId]);
+    expect(hitRows(runId)).toEqual(hits);
+    expect(jobCount()).toBe(3); // the jobs a run added stay
+  });
+
+  // Real Chrome: the job a deleted search added is still read public-only, so a 302 to a private address is still refused.
+  it('a job a deleted search added still refuses a redirect to a private address on a re-read', { timeout: 30_000 }, async () => {
+    const routes: Record<string, Route> = { '/302-ip': { location: 'http://127.0.0.1:PORT/secret' }, '/secret': { html: `<p>${'PRIVATE PAGE TEXT. '.repeat(40)}</p>` } };
+    const srv = await startFixtureServer(routes);
+    routes['/302-ip'].location = `http://127.0.0.1:${srv.port}/secret`;
+    const reader = new PlaywrightReader({
+      linkedin: {} as LinkedinBrowser,
+      idleCapMs: 500,
+      launchHeadless: (o) => chromium.launch({ ...o, args: ['--host-resolver-rules=MAP jobs.example.com 127.0.0.1'] }),
+      lookup: async () => [{ address: '93.184.216.34' }],
+    });
+    try {
+      const url = `http://jobs.example.com:${srv.port}/302-ip`;
+      const runId = await run([hit(1, { url })]);
+      const jobId = hitRows(runId)[0].jobId!;
+      svc.remove(runRow(runId).searchId);
+      const read = db().insert(runs).values({ jobId, kind: 'read', state: 'running', attempts: 1, createdAt: new Date() }).returning().get();
+      await expect(handlers({ handle: f.handle, reader, models: ai.models, now: Date.now }).read(read, { signal: new AbortController().signal }))
+        .rejects.toMatchObject({ kind: 'removed', message: copy.search.privateLink });
+      expect(srv.hits.filter((h) => h === '/secret')).toEqual([]);
+    } finally {
+      await reader.close();
+      await srv.close();
+    }
+  });
+});
+
+describe('add anyway', () => {
+  it('a gone link becomes a job once; in_app, not_a_post and repeated are refused; over_cap adds', async () => {
+    job('https://jobs.lever.co/x/in-app');
+    statuses.set(hit(1).url, 410);
+    const runId = await run([hit(1), { ...hit(2), url: 'https://jobs.lever.co/x/in-app' }, { ...hit(3), url: 'http://10.0.0.1/' }, hit(4), hit(4), hit(5)], { cap: 1 });
+    const [gone, inApp, unsafe, added, repeated, over] = hitRows(runId);
+    const view = svc.runs(searchRow(1).id)[0].hits;
+    expect(view.map((h) => h.canAdd)).toEqual([true, false, false, false, false, true]);
+    expect(view.map((h) => h.text)).toEqual([copy.search.reason('gone', 'HTTP 410'), inApp.detail && copy.search.reason('in_app', inApp.detail), copy.search.reason('not_a_post', null), copy.search.added, copy.search.reason('repeated', null), copy.search.overCap]);
+    const { jobId } = await svc.addAnyway(gone.id);
+    expect(db().select().from(jobs).where(eq(jobs.id, jobId)).get()!.url).toBe(hit(1).url);
+    expect(hitRows(runId)[0].addedAnywayJobId).toBe(jobId);
+    expect(svc.runs(searchRow(1).id)[0].hits[0]).toMatchObject({ canAdd: false, jobId });
+    await expect(svc.addAnyway(gone.id)).rejects.toThrow(BadRequestException);
+    for (const h of [inApp, unsafe, added, repeated]) await expect(svc.addAnyway(h.id)).rejects.toThrow(BadRequestException);
+    expect((await svc.addAnyway(over.id)).jobId).toBeGreaterThan(jobId);
+    await expect(svc.addAnyway(12345)).rejects.toThrow('Link 12345 not found');
+  });
+
+  // pay, not_remote and seen drop before the host check, so Add anyway runs it (I10): a web link never reaches the reader unchecked.
+  it('a dropped link whose name resolves to a private address is refused, and creates nothing; a public one in the same run adds', async () => {
+    setPrefs({ minSalary: '$200k', workMode: 'remote-only' });
+    svc.lookup = async (h) => [{ address: h.startsWith('intranet') ? '10.0.0.5' : '93.184.216.34' }];
+    const runId = await run([
+      hit(1, { url: 'https://intranet1.corp.example/jobs/1', salary: '$100k' }),
+      hit(2, { url: 'https://intranet2.corp.example/jobs/2', workMode: 'On-site' }),
+      hit(3, { salary: '$100k' }),
+    ]);
+    const [pay, onSite, pub] = hitRows(runId);
+    expect([pay.reason, onSite.reason, pub.reason]).toEqual(['pay', 'not_remote', 'pay']);
+    for (const h of [pay, onSite]) await expect(svc.addAnyway(h.id)).rejects.toThrow(copy.search.cantAddPrivate);
+    expect(jobCount()).toBe(0);
+    expect(hitRows(runId).map((h) => h.addedAnywayJobId)).toEqual([null, null, null]);
+    expect((await svc.addAnyway(pub.id)).jobId).toBeGreaterThan(0);
+    expect(jobCount()).toBe(1);
+  });
+
+  it.each(['during', 'after'] as const)('shutdown %s the host check refuses Add anyway and creates nothing', async (when) => {
+    setPrefs({ minSalary: '$200k' });
+    const runId = await run([hit(1, { url: 'https://intranet1.corp.example/jobs/1', salary: '$100k' })]);
+    let reached = false;
+    svc.lookup = () => ((reached = true), new Promise(() => undefined));
+    if (when === 'after') svc.onModuleDestroy();
+    const p = svc.addAnyway(hitRows(runId)[0].id);
+    if (when === 'during') {
+      await vi.waitFor(() => expect(reached).toBe(true));
+      svc.onModuleDestroy();
+    }
+    await expect(p).rejects.toThrow(copy.search.restarted);
+    expect(jobCount()).toBe(0);
+  });
+
+  it('a link that became a job since the run returns that job', async () => {
+    const runId = await run([hit(1), hit(2)], { cap: 1 });
+    const over = hitRows(runId)[1];
+    const id = job(hit(2).url);
+    expect(await svc.addAnyway(over.id)).toEqual({ jobId: id });
+    expect(hitRows(runId)[1].addedAnywayJobId).toBe(id);
+    expect(svc.runs(searchRow(1).id)[0].hits[1]).toMatchObject({ canAdd: false, jobId: id });
+  });
+});
+
+describe('list', () => {
+  it('shows each search with its last run', async () => {
+    const runId = await run([hit(1)]);
+    expect(svc.list()).toEqual({
+      searches: [{ id: 1, name: 'S', queries: 'q', sites: '', everyHours: 24, cap: 10, nextRunAt: new Date(f.clock.t + 24 * H).toISOString(), running: false, last: { at: runRow(runId).startedAt.toISOString(), state: 'done', added: 1 } }],
+    });
+    expect(svc.runs(1)).toMatchObject([{ id: runId, trigger: 'manual', state: 'done', found: 1, added: 1, costUsd: 0.5, hits: [{ verdict: 'added', canAdd: false }] }]);
+  });
+
+  it("a run's time is its start, not its finish (the run card shows the start)", async () => {
+    const runId = await run([hit(1)]);
+    db().update(searchRuns).set({ finishedAt: new Date(runRow(runId).startedAt.getTime() + 61_000) }).where(eq(searchRuns.id, runId)).run();
+    expect(svc.list().searches[0].last?.at).toBe(runRow(runId).startedAt.toISOString());
+    expect(runRow(runId).finishedAt!.getTime()).toBeGreaterThan(runRow(runId).startedAt.getTime());
+  });
+
+  it('sends the split queries, sites and profile to the prompt', async () => {
+    setPrefs({ titles: 'Staff', locations: ['NYC'], workMode: 'remote-only' });
+    await run([], { queries: ' a \n\n b ', sites: 'lever.co\n' });
+    expect(ai.prompts[0]).toContain('Query: a; b\nPrefer posts on: lever.co.');
+    await run([], { queries: '\n' });
+    expect(ai.prompts[1]).toContain('Query: Staff remote-only NYC\n');
+  });
+});

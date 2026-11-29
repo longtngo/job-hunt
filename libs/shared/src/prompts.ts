@@ -101,6 +101,11 @@ Candidate's own preferences: ${json(i.own)}
 Current learned preferences: ${pid(i.current)}
 Deleted preferences, with the date deleted: ${json(i.deleted)}${fence('lessons', i.lessons.map(lessonLine).join('\n'))}`,
 
+  /** The scheduled web search (design probe "b"): one call, hits only, nothing judged. */
+  search: (i: { queries: string[]; sites: string[]; titles: string; locations: string[]; workMode?: string; today: string }) =>
+    `Search the web for current job posts. Query: ${i.queries.length ? i.queries.join('; ') : [i.titles, i.workMode, ...i.locations].filter(Boolean).join(' ')}${i.sites.length ? `\nPrefer posts on: ${i.sites.join(', ')}.` : ''}
+Today is ${i.today}. Only posts that are open now: prefer results dated in the last 14 days, and skip any result whose date or snippet shows it is older or closed. Return every distinct job post you find (aim for up to 25), each the URL of the individual post (not a search page), with the title, company, location, work mode, salary and posting date exactly as the search result shows them (null when not shown), and the result's snippet. Do not open the pages; use only what search returns. Do not judge fit.`,
+
   round: (job: { companyName: string; positionTitle: string }, round: { n: number; kind: string }, pages: string[]) =>
     `Prepare the candidate for interview round ${round.n} (${round.kind}) for ${json(job.positionTitle)} at ${json(job.companyName)}. Summarise each interviewer from the pages below, then give likely topics and tips. ${RULES}\n\n${pages.map((p, i) => `--- page ${i + 1} ---\n${p}`).join('\n')}`,
 };

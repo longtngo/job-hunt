@@ -6,7 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { startFixtureServer } from '../test/fixture-server';
+import { startFixtureServer, type Route } from '../test/fixture-server';
 import { LinkedinBrowser, type PersistentLauncher } from './linkedin-browser';
 import { LinkedinLane } from './linkedin-lane';
 import { FakeReader, navFailure, PlainReadError, PlaywrightReader, ReaderError } from './page-reader';
@@ -83,6 +83,13 @@ describe('PlaywrightReader headless (real system Chrome, local fixture server)',
     const { text } = await reader.read(srv.url('/job'), live());
     expect(text).toContain('Engineer');
     expect(text).toContain(DESC.trim());
+  });
+
+  it('sends a normal Chrome user agent, not "HeadlessChrome"', async () => {
+    srv.agents.length = 0;
+    await reader.read(srv.url('/job'), live());
+    expect(srv.agents[0]).toMatch(/ Chrome\/\d+\./);
+    expect(srv.agents[0]).not.toContain('HeadlessChrome');
   });
 
   it('hostile path characters survive the round trip', async () => {
@@ -183,6 +190,107 @@ describe('PlaywrightReader headless (real system Chrome, local fixture server)',
     await reader.read(srv.url('/job'), live());
     await closing;
     expect(launches).toBe(3);
+  });
+});
+
+// A search's link (publicOnly): jobs.example.com is "public" (the injected lookup answers a public address; Chrome maps it to the fixture),
+// intranet.example.com resolves to 10.0.0.5, slow.example.com never resolves, and the fixture itself on 127.0.0.1 is the private target.
+describe('PlaywrightReader publicOnly (real system Chrome): no request reaches a private address', { timeout: 30_000 }, () => {
+  let srv: Awaited<ReturnType<typeof startFixtureServer>>;
+  let reader: PlaywrightReader;
+  const SECRET = 'PRIVATE PAGE TEXT. '.repeat(40);
+  const pub = (path: string) => `http://jobs.example.com:${srv.port}${path}`;
+  beforeAll(async () => {
+    const routes: Record<string, Route> = {
+      '/job': { html: page(`<p>${DESC}</p>`) },
+      '/302': { location: '/secret' }, // relative: resolves to jobs.example.com, public; only the absolute ones below leave it
+      '/302-ip': { location: 'http://127.0.0.1:PORT/secret' },
+      '/302-name': { location: 'http://intranet.example.com:PORT/secret' },
+      '/302-slow': { location: 'http://slow.example.com:PORT/secret' },
+      // Adds a frame 100 ms after load, so the read reaches its idle cap while that frame's check is still out (a held main-frame
+      // navigation needs no wait: measured, page.$ blocks on it and then throws).
+      '/frame-late': { html: page(`<p>${DESC}</p><script>onload = () => setTimeout(() => document.body.append(Object.assign(document.createElement('iframe'), { src: 'http://late.example.com:PORT/secret' })), 100)</script>`) },
+      '/meta': { html: page(`<meta http-equiv="refresh" content="0;url=http://127.0.0.1:PORT/secret"><p>${DESC}</p>`) },
+      '/js': { html: page(`<p>${DESC}</p><script>location.href = 'http://127.0.0.1:PORT/secret'</script>`) },
+      '/frame': { html: page(`<p>${DESC}</p><iframe src="http://127.0.0.1:PORT/secret"></iframe>`) },
+      '/secret': { html: page(`<p>${SECRET}</p>`) },
+    };
+    srv = await startFixtureServer(routes);
+    // The routes name the port, known only once listening (the server reads the same object per request).
+    for (const r of Object.values(routes)) {
+      r.location &&= r.location.replace('PORT', String(srv.port));
+      r.html &&= r.html.replace('PORT', String(srv.port));
+    }
+    reader = new PlaywrightReader({
+      linkedin: new LinkedinBrowser({ home: '/nonexistent-never-used', lane: passLane(), launch: () => Promise.reject(new Error('LinkedIn must not launch')) }),
+      idleCapMs: 1500,
+      launchHeadless: (o) => chromium.launch({ ...o, args: ['--host-resolver-rules=MAP jobs.example.com 127.0.0.1, MAP intranet.example.com 127.0.0.1, MAP slow.example.com 127.0.0.1, MAP late.example.com 127.0.0.1'] }),
+      lookup: (h) =>
+        h === 'jobs.example.com' ? Promise.resolve([{ address: '93.184.216.34' }])
+          : h === 'intranet.example.com' ? Promise.resolve([{ address: '10.0.0.5' }])
+            : h === 'late.example.com' ? new Promise((r) => setTimeout(r, 3000, [{ address: '10.0.0.6' }])) // answers after the 1.5 s idle cap
+              : new Promise(() => undefined),
+    });
+  });
+  afterAll(async () => {
+    await reader.close();
+    await srv.close();
+  });
+  const secretHits = () => srv.hits.filter((h) => h === '/secret').length;
+
+  it('a public page reads as usual, and a redirect that stays public is followed', async () => {
+    expect((await reader.read(pub('/job'), live(), { publicOnly: true })).text).toContain(DESC.trim());
+    expect((await reader.read(pub('/302'), live(), { publicOnly: true })).text).toContain(SECRET.trim()); // same host: public
+  });
+
+  it.each(['/302-ip', '/302-name', '/meta', '/js', '/frame'])('%s to a private address fails as removed, and the private page is never requested', async (path) => {
+    const before = secretHits();
+    const e = (await fails(reader.read(pub(path), live(), { publicOnly: true }))) as ReaderError;
+    expect(e).toBeInstanceOf(ReaderError);
+    expect(e).toMatchObject({ kind: 'removed', message: 'This link leads to a private address.' });
+    expect(secretHits()).toBe(before);
+  });
+
+  it('a private first URL fails the same way without a request', async () => {
+    const before = srv.hits.length;
+    expect(await fails(reader.read(srv.url('/job'), live(), { publicOnly: true }))).toMatchObject({ kind: 'removed', message: 'This link leads to a private address.' });
+    expect(srv.hits.length).toBe(before);
+  });
+
+  it('a hop whose lookup outlasts its 5 s bound is refused (the safe side)', async () => {
+    const before = secretHits();
+    expect(await fails(reader.read(pub('/302-slow'), live(), { publicOnly: true }))).toMatchObject({ message: 'This link leads to a private address.' });
+    expect(secretHits()).toBe(before);
+  });
+
+  it('a frame whose check answers private only after the idle cap still fails the read (it waits for every check)', async () => {
+    const before = secretHits();
+    expect(await fails(reader.read(pub('/frame-late'), live(), { publicOnly: true }))).toMatchObject({ message: 'This link leads to a private address.' });
+    expect(secretHits()).toBe(before);
+  });
+
+  it('several reads at once: each page keeps its own guard (a guarded one refuses, a pasted one and a public one read)', async () => {
+    const [guarded, pasted, ok] = await Promise.allSettled([
+      reader.read(pub('/302-ip'), live(), { publicOnly: true }), reader.read(pub('/302-ip'), live()), reader.read(pub('/job'), live(), { publicOnly: true }),
+    ]);
+    expect(guarded).toMatchObject({ status: 'rejected', reason: { message: 'This link leads to a private address.' } });
+    expect(pasted).toMatchObject({ status: 'fulfilled', value: { text: expect.stringContaining(SECRET.trim()) } });
+    expect(ok).toMatchObject({ status: 'fulfilled', value: { text: expect.stringContaining(DESC.trim()) } });
+  });
+
+  it('abort while a hop\'s check is held -> rejects with the abort reason, promptly', async () => {
+    const ctl = new AbortController();
+    const reason = new Error('superseded');
+    const t = Date.now();
+    setTimeout(() => ctl.abort(reason), 300);
+    expect(await fails(reader.read(pub('/302-slow'), ctl.signal, { publicOnly: true }))).toBe(reason);
+    expect(Date.now() - t).toBeLessThan(2000);
+  });
+
+  it('a pasted link (publicOnly off) still reads a redirect to a private address, as before', async () => {
+    const before = secretHits();
+    expect((await reader.read(pub('/302-ip'), live())).text).toContain(SECRET.trim());
+    expect(secretHits()).toBe(before + 1);
   });
 });
 
@@ -411,7 +519,7 @@ describe('PlaywrightReader: whatever fails, the stored and shown text is plain',
   const readWith = (p: unknown, launch?: () => Promise<unknown>) => {
     const reader = new PlaywrightReader({
       linkedin: new LinkedinBrowser({ home: '/nonexistent-never-used', lane: passLane(), launch: () => Promise.reject(new Error('LinkedIn must not launch')) }),
-      launchHeadless: (async () => (launch ? launch() : { newPage: async () => p, on: () => undefined, close: async () => undefined })) as never,
+      launchHeadless: (async () => (launch ? launch() : { newPage: async () => ({ evaluate: async () => 'HeadlessChrome/1', close: async () => undefined }), newContext: async () => ({ newPage: async () => p, close: async () => undefined }), on: () => undefined, close: async () => undefined })) as never,
     });
     return fails(reader.read(LINK, live()));
   };

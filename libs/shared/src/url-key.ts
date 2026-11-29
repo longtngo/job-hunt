@@ -28,7 +28,7 @@ export function urlKey(raw: string): { key: string; canonicalUrl: string } | { i
     return { invalid: true };
   }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return { invalid: true };
-  const host = u.host.toLowerCase().replace(/^www\./, '');
+  const host = u.host.toLowerCase().replace(/\.(:\d+)?$/, '$1').replace(/^www\./, '');
 
   if (isLinkedinHost(u.hostname)) {
     const param = LI_JOBS.test(u.pathname) ? u.searchParams.get('currentJobId') : null;

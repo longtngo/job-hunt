@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, type OnModuleInit } from '@nestjs/common';
 import {
-  addDays, PIPELINE_STEPS, roleKey, autoDismissAfterRefreshNote, bareName, leadingUrl, autoDismissNote, companyKey, isOldResearch, localDay, rejectName, researchExpiresAt, belowLine, copy, shortSalary, bandMoved, errorMessage, clearsLine, isSystemStatus, urlKey, effectiveScore, hasRatings, foldRatings, agreement, learnedLine, lessonStats,
+  addDays, PIPELINE_STEPS, roleKey, statusLabel, autoDismissAfterRefreshNote, bareName, leadingUrl, autoDismissNote, companyKey, isOldResearch, localDay, rejectName, researchExpiresAt, belowLine, copy, shortSalary, bandMoved, errorMessage, clearsLine, isSystemStatus, urlKey, effectiveScore, hasRatings, foldRatings, agreement, learnedLine, lessonStats,
   type Client, type CompanyView, type RejectedEntry, type SignalKind, type CreateJobsResult, type CreateManualResult, type ManualJobInput, type ErrorKind, type JobDetail, type JobRef, type LearnedLine, type JobSummary, type JobsData, type Outcome, type ParseOutput,
   type PipelineKind, type ResearchOutput, type RunKind, type RunRow as RunDto, type ScoreOutput, type ScreenOutput, type Status, type ScoreKey, type RatingRow, type YourScores, type YourScoresPatch,
 } from '@jh/shared';
@@ -559,6 +559,41 @@ export class JobsService implements OnModuleInit {
       }).run();
       return { created: { id } };
     });
+  }
+
+  /** Role key -> label of the first job (by id) whose newest done read names that role, keyed as createManual keys it; one pass over all runs. */
+  roleIndex(): Map<string, string> {
+    const byJob = new Map<number, RunRow[]>();
+    for (const r of this.db.select().from(runs).orderBy(asc(runs.id)).all()) {
+      if (!isPipelineKind(r.kind)) continue;
+      const rs = byJob.get(r.jobId);
+      if (rs) rs.push(r);
+      else byJob.set(r.jobId, [r]);
+    }
+    const index = new Map<string, string>();
+    for (const j of this.db.select().from(jobs).orderBy(asc(jobs.id)).all()) {
+      const rs = byJob.get(j.id) ?? [];
+      try {
+        const p = out<ParseOutput>(newestDone(rs, 'read'));
+        const k = p && roleKey(roleCompanyKey(p, rs, j.clientOverride), p.positionTitle);
+        if (k && !index.has(k)) index.set(k, this.label(j, rs));
+      } catch (e) {
+        this.log.warn({ event: 'duplicate-scan', jobId: j.id, error: String(e) }); // a row that breaks the schema keys nothing
+      }
+    }
+    return index;
+  }
+
+  /** "<company> - <title> (<status>)" as the job's card shows it (a done job: "Done, <outcome>"); its link while it has no read. */
+  jobLabel(id: number): string {
+    return this.label(this.job(id), this.pipelineRuns(id));
+  }
+
+  private label(j: JobRow, rs: RunRow[]): string {
+    const p = out<ParseOutput>(newestDone(rs, 'read'));
+    // A done job shows its outcome: "Done, Rejected" (only Done carries one; every other status write clears it).
+    const status = j.archivedAt ? copy.search.archived : `${statusLabel(j.status)}${j.outcome ? `, ${j.outcome}` : ''}`;
+    return `${p ? `${cardCompany(rs, j.byHand)} - ${p.positionTitle}` : j.url} (${status})`;
   }
 
   /** `today` is the user's calendar day (the browser's), for the follow-up a move to Applied sets; else the server's local day. */

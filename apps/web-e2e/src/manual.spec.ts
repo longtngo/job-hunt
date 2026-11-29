@@ -19,6 +19,7 @@ async function serve(page: Page) {
   await page.route((u) => u.pathname.startsWith('/api/'), async (route) => {
     const req = route.request();
     const path = new URL(req.url()).pathname;
+    if (path === '/api/searches') return route.fulfill({ json: { searches: [] } }); // the shell polls it
     if (req.method() === 'POST') posts.push(path);
     if (path === '/api/jobs' && req.method() === 'GET') return route.fulfill({ json: { jobs: [job(1), job(2), ...(saved ? [added] : [])], noProfile: false, rejected: [], line: 5 } });
     if (path === '/api/jobs/manual') { saved = true; return route.fulfill({ status: 201, json: { created: { id: 99 } } }); }

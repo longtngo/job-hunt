@@ -1,3 +1,4 @@
+import type { SearchReason } from './search';
 import { LEARN_MIN, MANUAL_MAX, type BreakdownKey, type ErrorKind, type PipelineKind } from './schemas';
 
 /** `notRun`: the blocking prerequisite never ran (or archive cut it), rather than failed. */
@@ -21,11 +22,15 @@ const waiting = {
   queued: { read: 'Waiting to read the post', screen: 'Waiting for the quick check', research: 'Waiting to research the company', score: 'Waiting to score the fit' },
 };
 
+const SYSTEM_LABEL: Record<string, string> = { initialized: 'Being read', ingested: 'Inbox' };
+/** A status in the user's words, everywhere one is shown: the system statuses are "Being read" and "Inbox". */
+export const statusLabel = (status: string) => SYSTEM_LABEL[status] ?? status.charAt(0).toUpperCase() + status.slice(1);
+
 export function errorMessage(kind: ErrorKind, ctx: ErrorCtx = {}): string {
   switch (kind) {
     case 'needs_login': return ctx.host ? `The page needs a login (${ctx.host}).` : 'The page needs a login.';
     case 'too_little_text': return `Page showed only ${ctx.chars ?? 0} characters.`;
-    case 'removed': return ctx.status ? `This posting looks removed (HTTP ${ctx.status}).` : 'This link shows no job posting; it may be closed.';
+    case 'removed': return ctx.message ?? (ctx.status ? `This posting looks removed (HTTP ${ctx.status}).` : 'This link shows no job posting; it may be closed.');
     case 'linkedin_login': return 'LinkedIn asked to sign in. Log in to LinkedIn under Profile & settings, Integrations, then Retry.';
     case 'chrome_locked': return "The app's LinkedIn browser is busy. Try again in a moment.";
     case 'site_blocked': return 'This site blocks automated reading.';
@@ -252,6 +257,38 @@ export const copy = {
     saveError: "Couldn't save. Your text is still here.",
     deleteError: "Couldn't delete that preference.",
     undoError: "Couldn't undo.",
+  },
+  search: {
+    already: 'A search is already running.',
+    running: 'This search is running. Wait for it to finish.',
+    restarted: 'Stopped when the app closed.',
+    payOff: 'Pay filter off: your minimum pay was not read.',
+    privateRedirect: 'Redirects to a private address',
+    privateAddress: 'Private address',
+    hostUnchecked: 'Its address could not be checked in time',
+    redirectUnchecked: 'Could not be checked in time',
+    /** A search's link whose page, a redirect hop, a refresh or a frame leads to a private address (the read fails as removed). */
+    privateLink: 'This link leads to a private address.',
+    cantAdd: 'This link cannot be added.',
+    cantAddPrivate: 'This link points to a private address, so it cannot be added.',
+    notFound: (what: 'Search' | 'Link', id: number) => `${what} ${id} not found`,
+    added: 'Added',
+    overCap: 'Over the cap',
+    archived: 'Archived',
+    reason: (r: SearchReason, detail: string | null): string => {
+      const d = detail?.trim() || null;
+      const paren = (s: string) => (d ? `${s} (${d})` : s);
+      return {
+        not_a_post: d ?? 'Not a single job post', // the host check's own words when it dropped the link
+        repeated: 'Listed twice in this search',
+        in_app: d ? `Already in the app: ${d}` : 'Already in the app',
+        seen: d ? `Dropped by an earlier search: ${d}` : 'Dropped by an earlier search',
+        not_remote: paren('Not remote'),
+        pay: paren('Pay below your minimum'),
+        gone: paren('Post is gone'),
+        same_role: d ? `Same role as ${d}` : 'Same role as another job',
+      }[r];
+    },
   },
   staleProfile: 'This score used an older version of your profile.',
   fitNeedsProfile: 'Fit scores need a profile',

@@ -25,7 +25,7 @@ const tables = (s: Database.Database) =>
 describe('openDb', () => {
   it('fresh home: creates dirs, tables, profile row, pragmas; no backup', async () => {
     const h = await openDb(home);
-    expect(tables(h.sqlite)).toEqual(['jobs', 'learn_runs', 'learned_prefs', 'profile', 'rating_events', 'rounds', 'runs', 'status_events']);
+    expect(tables(h.sqlite)).toEqual(['jobs', 'learn_runs', 'learned_prefs', 'profile', 'rating_events', 'rounds', 'runs', 'search_hits', 'search_runs', 'searches', 'status_events']);
     expect(existsSync(join(home, 'ai-cwd'))).toBe(true);
     expect(backups()).toEqual([]);
     expect(h.sqlite.prepare('select id, version, prefs_json p from profile').all()).toEqual([
@@ -48,6 +48,27 @@ describe('openDb', () => {
     ins('done');
     ins('done');
     expect(() => ins('running')).toThrow(/UNIQUE/);
+    h.close();
+  });
+
+  it('allows one running search run at a time, and its hit rows keep their foreign keys', async () => {
+    const h = await openDb(home);
+    h.sqlite.prepare("insert into searches(name,queries,sites,cap,created_at,updated_at) values ('s','q','',10,0,0)").run();
+    const ins = (state: string) => h.sqlite.prepare("insert into search_runs(search_id,trigger,state,found,added,started_at) values (1,'manual',?,0,0,0)").run(state);
+    ins('running');
+    ins('done');
+    expect(() => ins('running')).toThrow(/UNIQUE/);
+    expect(() => h.sqlite.prepare("insert into search_runs(search_id,trigger,state,found,added,started_at) values (9,'manual','done',0,0,0)").run()).toThrow(/FOREIGN KEY/);
+    const hit = (run: number, job: number | null) =>
+      h.sqlite.prepare("insert into search_hits(run_id,url,url_key,title,snippet,verdict,job_id) values (?,'u','k','t','s','added',?)").run(run, job);
+    hit(1, null);
+    expect(() => hit(7, null)).toThrow(/FOREIGN KEY/);
+    expect(() => hit(1, 5)).toThrow(/FOREIGN KEY/);
+    const anyway = (job: number) => h.sqlite.prepare("update search_hits set added_anyway_job_id=? where id=1").run(job);
+    expect(() => anyway(5)).toThrow(/FOREIGN KEY/);
+    h.sqlite.prepare("insert into jobs(url,url_key,status,status_changed_at,created_at) values ('u','k','initialized',0,0)").run();
+    expect(anyway(1).changes).toBe(1);
+    expect(h.sqlite.prepare("select name from sqlite_master where type='index' and name='search_hits_url_key'").all()).toHaveLength(1);
     h.close();
   });
 

@@ -49,8 +49,8 @@ const OTHER_US = /^(?:all\s+)?(?:other|rest of(?: the)?|remaining)\s+(?:us|u\.s\
 const LEVEL = /^(?:(?:level|lvl|grade)\s*\d+|(?:l|ic|p|e)\d+)$/i;
 const NEUTRAL = /^(?:base|base salary|salary|salary range|pay|pay range|compensation|annual salary|annual base salary)$/i;
 
-// Either end may drop its sign ("$190-230K"); the first needs a sign or a code ("USD 150000-180000"), checked in segment().
-const amt = () => String.raw`(?:(USD|GBP|EUR)\s*)?([$£€])?\s?(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(\s?[kK])?`;
+// Either end may drop its sign ("$190-230K"); the first needs a sign or a code ("USD 150000-180000"), checked in segment(). `US$` is dollars.
+const amt = () => String.raw`(?:(USD|GBP|EUR)\s*|US(?=\$))?([$£€])?\s?(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(\s?[kK])?`;
 const AMT = amt();
 const UNIT = String.raw`(?:\s*/\s*(yr|year|hr|hour))?`;
 const CODE = String.raw`(?:\s*(USD|GBP|EUR))?`;
@@ -129,13 +129,26 @@ function band(rs: Seg[], homeCity: string | null): string {
 }
 
 const MAX_POSTED = 500;
-export function shortSalary(posted: string | null, homeCity: string | null): string | null {
-  if (!posted) return posted;
-  if (posted.length > MAX_POSTED) return posted; // bounds the regex work on a hostile text
+/** The posted text's segments when every one reads whole (and none is of an unknown label), else null. */
+function readAll(posted: string): Seg[] | null {
+  if (posted.length > MAX_POSTED) return null; // bounds the regex work on a hostile text
   const parts = posted.split(/\s*(?:;|\n|\|)\s*|(?<=\))\s*,\s*(?=(?:USD\s*)?[$£€]\d)|\.\s+(?=[A-Z])/).filter((p) => p.trim());
   const rs = parts.map(segment);
   const read = rs.filter((r): r is Seg => r !== null);
-  if (!read.length || read.length !== rs.length || read.some((r) => r.kind === 'unknown')) return posted;
+  return read.length && read.length === rs.length && !read.some((r) => r.kind === 'unknown') ? read : null;
+}
+
+/** The top end of every segment (`hi ?? lo`) when the whole text reads, else null; null too when the segments differ in currency. */
+export function postedTops(posted: string): { tops: number[]; cur: string; hourly: boolean } | null {
+  const read = readAll(posted);
+  if (!read || read.some((r) => r.cur !== read[0].cur)) return null;
+  return { tops: read.map((r) => r.hi ?? r.lo), cur: read[0].cur, hourly: read.some((r) => r.hourly) };
+}
+
+export function shortSalary(posted: string | null, homeCity: string | null): string | null {
+  if (!posted) return posted;
+  const read = readAll(posted);
+  if (!read) return posted;
   if (read.length === 1) {
     const [r] = read;
     if (r.kind === 'none' || r.kind === 'level') return fmt(r, true);

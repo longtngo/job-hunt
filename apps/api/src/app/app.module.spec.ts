@@ -8,6 +8,7 @@ import type { DbHandle } from '../db/db';
 import { DB } from '../db/tokens';
 import { JobsService } from '../jobs/jobs.service';
 import { PIPELINE_LINKEDIN_GATE, PipelineService } from '../pipeline/pipeline.service';
+import { SearchService } from '../search/search.service';
 import { LinkedinBrowser } from '../reader/linkedin-browser';
 import { LinkedinLane } from '../reader/linkedin-lane';
 import { FakeReader, PlaywrightReader } from '../reader/page-reader';
@@ -114,4 +115,26 @@ it('shutdown stops the pipeline before the database closes, and closes the reade
   expect(order[0]).toBe('stop');
   expect(order).toEqual(expect.arrayContaining(['reader', 'linkedin']));
   expect(order.indexOf('db')).toBeGreaterThan(order.indexOf('stop'));
+});
+
+it('shutdown stops the search timer before the database closes', async () => {
+  const app = await boot();
+  const order: string[] = [];
+  const search = app.get(SearchService);
+  const handle = app.get<DbHandle>(DB);
+  const stop = search.stopTimer.bind(search);
+  vi.spyOn(search, 'stopTimer').mockImplementation(() => (order.push('search'), stop()));
+  const close = handle.close.bind(handle);
+  vi.spyOn(handle, 'close').mockImplementation(() => (order.push('db'), close()));
+  await app.close();
+  expect(order.indexOf('search')).toBeGreaterThanOrEqual(0);
+  expect(order.indexOf('db')).toBeGreaterThan(order.indexOf('search'));
+});
+
+it('bootstrap starts the search timer', async () => {
+  const start = vi.spyOn(SearchService.prototype, 'startTimer');
+  const app = await boot();
+  expect(start).toHaveBeenCalledTimes(1);
+  await app.close();
+  start.mockRestore();
 });

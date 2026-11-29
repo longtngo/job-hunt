@@ -1,4 +1,4 @@
-import { bandMoved, HOME_CITY_NAMES, payNote, shortSalary } from './salary';
+import { bandMoved, HOME_CITY_NAMES, payNote, postedTops, shortSalary } from './salary';
 
 const GEO = '$180K-$220K (NYC/SF); $160K-$200K (other US)';
 describe('shortSalary', () => {
@@ -8,6 +8,7 @@ describe('shortSalary', () => {
     ['$190K-230K base salary, plus pre-IPO equity package', '$190K/yr - $230K/yr'],
     ['$187,500–$364,000 USD (Level 4); $232,500–$442,000 USD (Level 5), plus eligibility for equity and benefits', '$188K - $364K/yr + more'],
     ['USD $127,800.00 - USD $339,000.00 /Yr', '$128K/yr - $339K/yr'],
+    ['US$120,000 - US$150,000', '$120K/yr - $150K/yr'],
     ['$151,000.00 - $242,000.00 (US salary range)', '$151K/yr - $242K/yr (US)'],
     ['$188.8K/yr - $265K/yr ($188,800 – $265,000 annually)', '$189K/yr - $265K/yr'],
     ['$150,000', '$150K/yr'],
@@ -79,6 +80,24 @@ describe('shortSalary', () => {
     expect([at(500).length, long.length]).toEqual([500, 501]);
     expect(shortSalary(at(500), null)).toBe('$150K/yr - $200K/yr');
     expect(shortSalary(long, null)).toBe(long);
+  });
+});
+
+describe('postedTops', () => {
+  it.each([
+    ['$84,533.00/yr - $143,706.00/yr', { tops: [143706], cur: '$', hourly: false }],
+    ['$150,000', { tops: [150000], cur: '$', hourly: false }],
+    ['$85/hr', { tops: [85], cur: '$', hourly: true }],
+    ['$180K-$220K (NYC/SF); $160K-$200K (other US)', { tops: [220000, 200000], cur: '$', hourly: false }],
+    ['£80K-£100K', { tops: [100000], cur: '£', hourly: false }],
+    ['US$120k', { tops: [120000], cur: '$', hourly: false }],
+    ['USD 133k–200k', { tops: [200000], cur: '$', hourly: false }],
+  ])('reads %j', (posted, want) => expect(postedTops(posted)).toEqual(want));
+  it.each([['US£120k'], ['AU$120k'], ['competitive'], [''], ['$150K; see the careers page'], ['Mars: $150K-$200K']])('is null for %j', (posted) =>
+    expect(postedTops(posted)).toBeNull());
+  it('is null when one segment does not read, or the currencies differ', () => {
+    expect(postedTops('$150K-$200K; competitive')).toBeNull();
+    expect(postedTops('$150K-$200K; £100K-£120K')).toBeNull();
   });
 });
 

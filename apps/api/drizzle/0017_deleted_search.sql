@@ -1,0 +1,1 @@
+ALTER TABLE `searches` ADD `deleted_at` integer;

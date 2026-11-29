@@ -64,6 +64,13 @@ describe('urlKey', () => {
     }
   });
 
+  it('a trailing-dot host keys like the same host without it, port or www included; another host stays apart', () => {
+    const k = (u: string) => (urlKey(u) as { key: string }).key;
+    expect(k('https://jobs.lever.co./x')).toBe(k('https://jobs.lever.co/x'));
+    expect(k('https://www.example.com.:8080/x')).toBe('example.com:8080/x');
+    expect(k('https://jobs.lever.co.x/x')).not.toBe(k('https://jobs.lever.co/x'));
+  });
+
   it('key keeps non-default port, drops scheme', () => {
     expect(urlKey('http://Jobs.Example.com:8080/x/')).toMatchObject({ key: 'jobs.example.com:8080/x' });
   });

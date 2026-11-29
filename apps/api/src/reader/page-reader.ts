@@ -1,6 +1,7 @@
-import { errorMessage, isLinkedinUrl, type ErrorCtx } from '@jh/shared';
+import { copy, errorMessage, isLinkedinUrl, type ErrorCtx } from '@jh/shared';
 import { Logger } from '@nestjs/common';
-import { chromium, type Browser, type Page } from 'playwright';
+import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
+import { privateHost, within, type Lookup } from '../search/liveness';
 import type { LinkedinBrowser } from './linkedin-browser';
 
 export type ReaderKind = 'needs_login' | 'linkedin_login' | 'removed' | 'too_little_text' | 'chrome_locked' | 'site_blocked';
@@ -54,7 +55,8 @@ const hostOf = (url: string) => {
 };
 
 export interface PageReader {
-  read(url: string, signal: AbortSignal): Promise<{ text: string }>;
+  /** `publicOnly`: no request of the page may reach a private address (a link a search found); LinkedIn pages ignore it. */
+  read(url: string, signal: AbortSignal, opts?: { publicOnly?: boolean }): Promise<{ text: string }>;
 }
 
 type HeadlessLauncher = (opts: Parameters<typeof chromium.launch>[0]) => Promise<Browser>;
@@ -62,6 +64,37 @@ type HeadlessLauncher = (opts: Parameters<typeof chromium.launch>[0]) => Promise
 const MIN_CHARS = 400;
 const IDLE_CAP_MS = 20_000;
 const SIGN_IN = /\/(log-?in|sign-?in|sign_in|sso|auth|oauth)(\/|$)/i;
+const LOOKUP_MS = 5_000;
+
+/** Holds every request of `page` in Chrome until its host is known public, and fails it otherwise: a private host, a lookup past
+ * LOOKUP_MS, or a scheme with network that is not http(s) (the safe side). Measured in real Chrome: page.route never sees a redirect hop,
+ * while a CDP Fetch session at the Request stage sees and stops a 302 hop, a meta refresh, a JS navigation and a subframe before any
+ * request is sent. Returns: was a document (the page or a frame) refused, once every check so far has answered. */
+async function refusePrivate(page: Page, lookup?: Lookup): Promise<() => Promise<boolean>> {
+  const cdp = await page.context().newCDPSession(page);
+  const hosts = new Map<string, Promise<boolean>>();
+  const pending = new Set<Promise<unknown>>();
+  let refused = false;
+  const isPrivate = async (raw: string) => {
+    const u = new URL(raw);
+    if (u.protocol === 'data:' || u.protocol === 'blob:') return false;
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return true;
+    const p = hosts.get(u.hostname) ?? within(privateHost(u.hostname, lookup), LOOKUP_MS, true);
+    hosts.set(u.hostname, p);
+    return p;
+  };
+  cdp.on('Fetch.requestPaused', (e) => {
+    const p = isPrivate(e.request.url).catch(() => true).then((bad) => {
+      if (bad && e.resourceType === 'Document') refused = true;
+      return cdp.send(bad ? 'Fetch.failRequest' : 'Fetch.continueRequest', bad ? { requestId: e.requestId, errorReason: 'BlockedByClient' } : { requestId: e.requestId });
+    }).catch(() => undefined); // the page closed meanwhile
+    pending.add(p);
+    void p.finally(() => pending.delete(p));
+  });
+  await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
+  return async () => (await Promise.all(pending), refused);
+}
+const privateLink = () => new ReaderError('removed', { message: copy.search.privateLink });
 
 type ReadablePage = Pick<Page, 'url' | 'innerText' | '$'>;
 
@@ -101,9 +134,11 @@ export function lazy<T>(launch: () => Promise<T>, onDeath: (t: T, reset: () => v
 
 export class PlaywrightReader implements PageReader {
   private readonly browser;
+  /** Per browser: its own user agent with "HeadlessChrome" made "Chrome" (some sites answer 403 to the headless one). */
+  private readonly agents = new WeakMap<Browser, Promise<string>>();
   private readonly log = new Logger('reader');
 
-  constructor(private readonly opts: { linkedin: LinkedinBrowser; idleCapMs?: number; launchHeadless?: HeadlessLauncher }) {
+  constructor(private readonly opts: { linkedin: LinkedinBrowser; idleCapMs?: number; launchHeadless?: HeadlessLauncher; lookup?: Lookup }) {
     const headless = opts.launchHeadless ?? ((o) => chromium.launch(o));
     this.browser = lazy(
       () => headless({ channel: 'chrome', headless: true }),
@@ -111,11 +146,11 @@ export class PlaywrightReader implements PageReader {
     );
   }
 
-  read(url: string, signal: AbortSignal): Promise<{ text: string }> {
-    return isLinkedinUrl(url) ? this.opts.linkedin.read(url, signal) : this.readHeadless(url, signal);
+  read(url: string, signal: AbortSignal, opts: { publicOnly?: boolean } = {}): Promise<{ text: string }> {
+    return isLinkedinUrl(url) ? this.opts.linkedin.read(url, signal) : this.readHeadless(url, signal, !!opts.publicOnly);
   }
 
-  private async readHeadless(url: string, signal: AbortSignal) {
+  private async readHeadless(url: string, signal: AbortSignal, publicOnly: boolean) {
     signal.throwIfAborted();
     const host = hostOf(url);
     // Whatever fails below is stored and shown as plain words (I13): the raw text holds the link with its query, Chrome's log and paths.
@@ -126,28 +161,52 @@ export class PlaywrightReader implements PageReader {
       this.log.warn({ event: 'link-read-failed', host, error: errName(e) });
       return (fromNav ? navFailure(e) : null) ?? new PlainReadError(fallback);
     };
+    let context: BrowserContext | undefined;
     let page: Page;
     try {
-      page = await (await this.browser.get()).newPage();
+      const browser = await this.browser.get();
+      context = await browser.newContext({ userAgent: await this.agent(browser) });
+      page = await context.newPage();
     } catch (e) {
+      await context?.close().catch(() => undefined);
       throw plain(e, "Couldn't start Chrome to read that link.", false); // a launch failure is not the link's
     }
     const onAbort = () => void page.close().catch(() => undefined);
     signal.addEventListener('abort', onAbort, { once: true });
+    let refused: (() => Promise<boolean>) | undefined;
     try {
       // An abort during the launch/newPage awaits above fired before the listener existed.
       signal.throwIfAborted();
+      if (publicOnly) refused = await refusePrivate(page, this.opts.lookup);
       const res = await page.goto(url, { waitUntil: 'load' });
       // Network idle is best effort: pages that poll forever are read once the cap passes.
       await page.waitForLoadState('networkidle', { timeout: this.opts.idleCapMs ?? IDLE_CAP_MS }).catch(() => undefined);
+      if (await refused?.()) throw privateLink();
       const redirectedToSignIn = page.url() !== url && SIGN_IN.test(new URL(page.url()).pathname);
       return await extract(page, res?.status(), new URL(url).hostname, 'needs_login', redirectedToSignIn);
     } catch (e) {
+      if (signal.aborted) throw signal.reason;
+      if (await refused?.()) throw privateLink(); // a refused first URL or redirect hop fails the goto itself
       throw plain(e, PLAIN);
     } finally {
       signal.removeEventListener('abort', onAbort);
-      await page.close().catch(() => undefined);
+      await context.close().catch(() => undefined);
     }
+  }
+
+  private agent(browser: Browser): Promise<string> {
+    let p = this.agents.get(browser);
+    if (!p) {
+      p = browser.newPage().then(async (page) => {
+        try {
+          return (await page.evaluate(() => navigator.userAgent)).replace('HeadlessChrome', 'Chrome');
+        } finally {
+          await page.close().catch(() => undefined);
+        }
+      });
+      this.agents.set(browser, p);
+    }
+    return p;
   }
 
   /** Shutdown: closes the headless browser if it was ever launched (the LinkedIn browser is closed by its owner). */

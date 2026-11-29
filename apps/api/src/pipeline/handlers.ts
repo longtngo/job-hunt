@@ -95,7 +95,8 @@ export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'rea
   return {
     read: async (run, { signal }) => {
       const j = job(run.jobId);
-      const text = j.sourceText ?? (await reader.read(j.url, signal)).text;
+      // No page of a job link is read from a private address (LinkedIn pages ignore it); pasted text is not read at all.
+      const text = j.sourceText ?? (await reader.read(j.url, signal, { publicOnly: true })).text;
       // A closed posting often redirects to the careers listing with HTTP 200: only the parse step can tell, and it fails
       // the read as removed so no research or score is spent on a page that is not a job. Text the user pasted or
       // uploaded is their own fallback and is never refused.

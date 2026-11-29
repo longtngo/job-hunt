@@ -1,10 +1,11 @@
 import { createClaudeCode } from 'ai-sdk-provider-claude-code';
 import type { LanguageModel } from 'ai';
-import { TOPICS } from '@jh/shared';
+import { TOPICS, type SearchCall } from '@jh/shared';
+import type { z } from 'zod';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
-export type Task = 'parse' | 'screen' | 'client' | 'research' | 'score' | 'round' | 'learn';
+export type Task = 'parse' | 'screen' | 'client' | 'research' | 'score' | 'round' | 'learn' | 'search';
 export type Models = Record<Task, () => LanguageModel>;
 
 export const TOOLS: Record<Task, string[]> = {
@@ -15,19 +16,20 @@ export const TOOLS: Record<Task, string[]> = {
   score: [],
   round: ['WebSearch'],
   learn: [],
+  search: ['WebSearch'],
 };
 
-/** One sonnet model per task, run in `<home>/ai-cwd` so the CLI never sees a project. */
+/** One model per task (haiku for search, which only lists what web search returns; sonnet for the rest), run in `<home>/ai-cwd` so the CLI never sees a project. */
 export function aiModels(home: string): Models {
   const cwd = join(home, 'ai-cwd');
   mkdirSync(cwd, { recursive: true });
   const provider = createClaudeCode();
   const make = (task: Task) => () =>
-    provider('sonnet', { tools: TOOLS[task], cwd, permissionMode: 'bypassPermissions', maxTurns: 12,
+    provider(task === 'search' ? 'haiku' : 'sonnet', { tools: TOOLS[task], cwd, permissionMode: 'bypassPermissions', maxTurns: 12,
       // Only the app's own tools: no user/project MCP servers, and no prompts (resume, LinkedIn text) kept in ~/.claude/projects.
       strictMcpConfig: true, persistSession: false,
     });
-  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), score: make('score'), round: make('round'), learn: make('learn') };
+  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search') };
 }
 
 const FIXED: Record<Task, unknown> = {
@@ -44,6 +46,12 @@ const FIXED: Record<Task, unknown> = {
   },
   round: { people: [], likelyTopics: ['Systems'], tips: ['Be concise'] },
   learn: { preferences: [] },
+  search: {
+    hits: [
+      { url: 'https://boards.greenhouse.io/acme/jobs/1', title: 'Senior Engineer', company: 'Acme', location: 'Remote', workMode: 'Remote', salary: null, snippet: 'Fake hit.', postedAt: null },
+      { url: 'https://jobs.lever.co/beta/2', title: 'Staff Engineer', company: 'Beta', location: 'Remote', workMode: 'Remote', salary: null, snippet: 'Fake hit.', postedAt: null },
+    ],
+  } satisfies z.infer<typeof SearchCall>,
 };
 
 const promptText = (prompt: { content: unknown }[]): string =>
@@ -118,5 +126,5 @@ export function fakeModels(): Models {
       warnings: [],
     }),
   });
-  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), score: make('score'), round: make('round'), learn: make('learn') };
+  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search') };
 }

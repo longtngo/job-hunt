@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { isSystemStatus, type JobSummary } from '@jh/shared';
 import { Tabs, TabsContent } from '@/components/ui/tabs';
 import { Toaster } from '@/components/ui/sonner';
-import { useJobs, useProfile } from '@/api/hooks';
+import { useJobs, useProfile, useSearches } from '@/api/hooks';
 import { AiPausedBanner, NoMatchBanner, NoProfileBanner } from '@/features/shell/Banners';
 import { EmptyScreen, ErrorScreen, LoadingScreen } from '@/features/shell/StateScreens';
 import { AddJobsDialog } from '@/features/add-jobs/AddJobsDialog';
@@ -11,9 +11,10 @@ import { SettingsPage, type SettingsTab } from '@/features/profile/SettingsPage'
 import { Board } from '@/features/board/Board';
 import { DetailSheet } from '@/features/detail/DetailSheet';
 import { Inbox } from '@/features/inbox/Inbox';
+import { SearchesPage } from '@/features/searches/SearchesPage';
 import { TopBar } from '@/features/shell/TopBar';
 
-type Tab = 'inbox' | 'board' | 'profile';
+type Tab = 'inbox' | 'board' | 'searches' | 'profile';
 
 const matches = (j: JobSummary, q: string) => [j.company, j.title, j.url, j.location, j.workMode, j.salary, j.salaryShort, ...j.techs, ...j.via].some((s) => s?.toLowerCase().includes(q));
 
@@ -27,6 +28,7 @@ export function App() {
   const [savedId, setSavedId] = useState<number | null>(null);
   const { data, isError, refetch } = useJobs();
   const homeCity = useProfile().data?.homeCity ?? null;
+  const searching = !!useSearches().data?.searches?.some((s) => s.running);
 
   // A job saved by hand sorts last, often below the fold, and the Inbox row renders a frame after the switch from the Board: look
   // for it frame by frame, then bring it into view and focus it (focus only, so it stays new).
@@ -81,20 +83,21 @@ export function App() {
     <>
       {data.aiPaused && <AiPausedBanner paused={data.aiPaused} />}
       {data.noProfile && <NoProfileBanner onProfile={toProfile} />}
-      {!live.length ? (tab !== 'profile' && <EmptyScreen onAdd={() => setAdding(true)} onProfile={toProfile} />) : (
+      {!live.length ? ((tab === 'inbox' || tab === 'board') && <EmptyScreen onAdd={() => setAdding(true)} onProfile={toProfile} />) : (
         <>
-          {tab !== 'inbox' && !shown.length && <NoMatchBanner filter={filter.trim()} onClear={() => setFilter('')} />}
+          {(tab === 'board' || tab === 'profile') && !shown.length && <NoMatchBanner filter={filter.trim()} onClear={() => setFilter('')} />}
           <TabsContent value="inbox" className="min-h-0 overflow-auto"><Inbox jobs={shown} rejected={data.rejected.filter((e) => shown.some((j) => j.id === e.jobId))} line={data.line} filter={filter.trim()} onClearFilter={() => setFilter('')} selectedId={selectedId} onOpen={setSelectedId} onAdd={() => setAdding(true)} onBoard={() => setTab('board')} noProfile={data.noProfile} /></TabsContent>
           <TabsContent value="board" className="min-h-0 overflow-auto"><Board jobs={shown} onOpen={setSelectedId} noProfile={data.noProfile} /></TabsContent>
         </>
       )}
+      <TabsContent value="searches" className="min-h-0 overflow-auto"><SearchesPage onOpen={setSelectedId} /></TabsContent>
       <TabsContent value="profile" className="min-h-0 overflow-auto"><SettingsPage tab={settingsTab} onTab={setSettingsTab} /></TabsContent>
     </>
   );
 
   return (
     <Tabs value={tab} onValueChange={(v) => setTab(v as Tab)} className="h-screen gap-0">
-      <TopBar inboxCount={inboxCount} inboxNew={inboxNew} filter={filter} onFilter={setFilter} onProfile={toProfile} profileOpen={tab === 'profile'} onAdd={() => setAdding(true)} />
+      <TopBar inboxCount={inboxCount} inboxNew={inboxNew} filter={filter} onFilter={setFilter} onProfile={toProfile} profileOpen={tab === 'profile'} onAdd={() => setAdding(true)} searching={searching} filterShown={tab !== 'searches'} />
       {body}
       {adding && (
         <AddJobsDialog draft={draft.current} onDraft={(d) => { draft.current = d; }} homeCity={homeCity} onClose={() => setAdding(false)} onOpen={(id) => { setSelectedId(id); setAdding(false); }}

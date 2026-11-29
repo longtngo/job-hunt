@@ -6,7 +6,13 @@ export type Route = { status?: number; html?: string; location?: string; hang?: 
 /** Local HTTP fixture on port 0. Routes match the raw request path (query included). */
 export async function startFixtureServer(routes: Record<string, Route>) {
   const open = new Set<ServerResponse>();
+  /** Every request path, in order. */
+  const hits: string[] = [];
+  /** The User-Agent header of every request, in order. */
+  const agents: string[] = [];
   const server = createServer((req, res) => {
+    hits.push(req.url ?? '');
+    agents.push(req.headers['user-agent'] ?? '');
     const r = routes[req.url ?? ''];
     if (!r) return void res.writeHead(500).end('no fixture route');
     if (r.hang) return void open.add(res); // never answers; closed with the server
@@ -16,6 +22,9 @@ export async function startFixtureServer(routes: Record<string, Route>) {
   await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
   const { port } = server.address() as AddressInfo;
   return {
+    hits,
+    agents,
+    port,
     origin: `http://127.0.0.1:${port}`,
     url: (path: string) => `http://127.0.0.1:${port}${path}`,
     close: () =>

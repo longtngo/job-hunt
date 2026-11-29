@@ -9,3 +9,4 @@ export * from './dates';
 export * from './salary';
 export * from './your-scores';
 export * from './learning';
+export * from './search';

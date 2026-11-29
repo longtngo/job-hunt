@@ -113,6 +113,20 @@
       "when": 1795836980071,
       "tag": "0015_learning",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "6",
+      "when": 1795876346571,
+      "tag": "0016_search",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "6",
+      "when": 1795896760869,
+      "tag": "0017_deleted_search",
+      "breakpoints": true
     }
   ]
 }

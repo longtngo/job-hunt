@@ -189,3 +189,62 @@ export const learnedPrefs = sqliteTable('learned_prefs', {
   updatedAt: ts('updated_at').notNull(),
   deletedAt: ts('deleted_at'),
 });
+
+/** A saved web search: what to look for, where, how often, and how many links one run may add. */
+export const searches = sqliteTable('searches', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  name: text('name').notNull(),
+  queries: text('queries').notNull(),
+  sites: text('sites').notNull(),
+  /** Null = manual only; else 12 | 24 | 72 | 168. */
+  everyHours: integer('every_hours'),
+  cap: integer('cap').notNull().default(15),
+  nextRunAt: ts('next_run_at'),
+  createdAt: ts('created_at').notNull(),
+  updatedAt: ts('updated_at').notNull(),
+  /** Set by Delete search: the row, its runs and hits stay so a job it added keeps the reader's private-address guard; every route hides it. */
+  deletedAt: ts('deleted_at'),
+});
+
+/** One run of a search; at most one is 'running' (the partial unique index makes the check-and-insert atomic). */
+export const searchRuns = sqliteTable(
+  'search_runs',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    searchId: integer('search_id').notNull().references(() => searches.id),
+    trigger: text('trigger').$type<'schedule' | 'catch_up' | 'manual'>().notNull(),
+    state: text('state').$type<'running' | 'done' | 'failed'>().notNull(),
+    phase: text('phase'),
+    error: text('error'),
+    costUsd: real('cost_usd'),
+    found: integer('found').notNull().default(0),
+    added: integer('added').notNull().default(0),
+    note: text('note'),
+    startedAt: ts('started_at').notNull(),
+    finishedAt: ts('finished_at'),
+  },
+  (t) => [uniqueIndex('search_runs_one_running').on(t.state).where(sql`${t.state} = 'running'`)],
+);
+
+/** Every link a run returned, with what became of it. */
+export const searchHits = sqliteTable(
+  'search_hits',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    runId: integer('run_id').notNull().references(() => searchRuns.id),
+    url: text('url').notNull(),
+    urlKey: text('url_key').notNull(),
+    title: text('title').notNull(),
+    company: text('company'),
+    location: text('location'),
+    workMode: text('work_mode'),
+    salary: text('salary'),
+    snippet: text('snippet').notNull(),
+    verdict: text('verdict').$type<'added' | 'dropped' | 'over_cap'>().notNull(),
+    reason: text('reason'),
+    detail: text('detail'),
+    jobId: integer('job_id').references(() => jobs.id),
+    addedAnywayJobId: integer('added_anyway_job_id').references(() => jobs.id),
+  },
+  (t) => [index('search_hits_url_key').on(t.urlKey)],
+);

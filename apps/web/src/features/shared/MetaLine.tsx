@@ -1,11 +1,9 @@
-import { copy, daysSince, isSystemStatus, localDay, type JobSummary } from '@jh/shared';
+import { copy, daysSince, isSystemStatus, localDay, statusLabel, type JobSummary } from '@jh/shared';
 import { dayLabel } from '@/lib/follow-up';
 import { shortDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
-const SYSTEM_LABEL: Record<string, string> = { initialized: 'Being read', ingested: 'Inbox' };
-/** A status in the user's words, everywhere one is shown: the system statuses are "Being read" and "Inbox". */
-export const statusLabel = (status: string) => SYSTEM_LABEL[status] ?? status.charAt(0).toUpperCase() + status.slice(1);
+export { statusLabel };
 /** The column a card says it is in: a job being read sits in the Inbox. */
 export const columnLabel = (status: string) => (isSystemStatus(status) ? 'Inbox' : statusLabel(status));
 // A browser clock behind the server's would give a negative count: read as Today.

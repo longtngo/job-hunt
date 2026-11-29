@@ -1,0 +1,71 @@
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import { Test } from '@nestjs/testing';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { configureApp } from '../app/configure';
+import { fakeModels } from '../ai/models';
+import { makeFixture, type Fixture } from '../jobs/test-helpers';
+import type { PipelineService } from '../pipeline/pipeline.service';
+import { SearchController } from './search.controller';
+import { SearchService } from './search.service';
+
+let f: Fixture;
+let app: NestExpressApplication;
+let base: string;
+beforeEach(async () => {
+  f = await makeFixture();
+  const svc = new SearchService(f.handle, { state: () => ({ inFlightAi: 0 }), pauseAi: () => undefined } as unknown as PipelineService, fakeModels(), () => f.clock.t, f.svc, null);
+  svc.onModuleInit();
+  const mod = await Test.createTestingModule({ controllers: [SearchController], providers: [{ provide: SearchService, useValue: svc }] }).compile();
+  app = mod.createNestApplication<NestExpressApplication>();
+  configureApp(app);
+  await app.listen(0, '127.0.0.1');
+  base = `${await app.getUrl()}/api`;
+});
+afterEach(async () => {
+  await app.close();
+  f.cleanup();
+});
+
+const json = async (method: string, path: string, body?: unknown, headers: Record<string, string> = { 'x-job-hunt': '1' }) => {
+  const r = await fetch(base + path, { method, headers: { 'content-type': 'application/json', ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const t = await r.text();
+  return { status: r.status, body: t ? JSON.parse(t) : undefined };
+};
+const input = { name: 'S', queries: 'q', sites: '', everyHours: 24, cap: 10 };
+
+describe('searches API', () => {
+  it('POST then GET lists it; PUT updates; DELETE removes', async () => {
+    const made = await json('POST', '/searches', input);
+    expect(made).toMatchObject({ status: 201, body: { id: expect.any(Number), name: 'S', cap: 10 } });
+    expect((await json('GET', '/searches')).body.searches).toHaveLength(1);
+    expect(await json('PUT', `/searches/${made.body.id}`, { ...input, name: 'T' })).toMatchObject({ status: 200, body: { name: 'T' } });
+    expect((await json('DELETE', `/searches/${made.body.id}`)).status).toBe(204);
+    expect((await json('GET', '/searches')).body.searches).toHaveLength(0);
+  });
+
+  it('a bad body is 400 on create and update; a missing search is 404; a non-numeric id is 400', async () => {
+    expect((await json('POST', '/searches', { ...input, cap: 0 })).status).toBe(400);
+    expect((await json('POST', '/searches', { ...input, extra: 1 })).status).toBe(400);
+    const { body } = await json('POST', '/searches', input);
+    expect((await json('PUT', `/searches/${body.id}`, { ...input, cap: 0 })).status).toBe(400);
+    expect((await json('PUT', '/searches/999', input)).status).toBe(404);
+    expect((await json('GET', '/searches/999/runs')).status).toBe(404);
+    expect((await json('GET', '/searches/x/runs')).status).toBe(400);
+  });
+
+  it('run is 202, then the runs list shows it; hits/:id/add reaches addAnyway (404 for an unknown hit)', async () => {
+    const { body } = await json('POST', '/searches', input);
+    expect(await json('POST', `/searches/${body.id}/run`)).toMatchObject({ status: 202, body: { runId: expect.any(Number) } });
+    const runs = (await json('GET', `/searches/${body.id}/runs`)).body;
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toMatchObject({ trigger: 'manual' });
+    expect(await json('POST', '/searches/hits/999/add')).toMatchObject({ status: 404 });
+    await vi.waitFor(async () => expect((await json('GET', `/searches/${body.id}/runs`)).body[0].state).not.toBe('running'));
+  });
+
+  it('a write without the x-job-hunt header is refused; a read is not', async () => {
+    expect((await json('POST', '/searches', input, {})).status).toBe(403);
+    expect((await json('POST', '/searches/1/run', undefined, {})).status).toBe(403);
+    expect((await json('GET', '/searches', undefined, {})).status).toBe(200);
+  });
+});

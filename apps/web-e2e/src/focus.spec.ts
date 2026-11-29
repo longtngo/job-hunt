@@ -18,6 +18,7 @@ async function serve(page: Page, jobs: ReturnType<typeof job>[]) {
   await page.route((u) => u.pathname.startsWith('/api/'), async (route) => {
     const req = route.request();
     const path = new URL(req.url()).pathname;
+    if (path === '/api/searches') return route.fulfill({ json: { searches: [] } }); // the shell polls it
     const id = Number(path.split('/')[3]);
     const body = req.postDataJSON() as Record<string, unknown> | null;
     if (path === '/api/jobs' && req.method() === 'GET') return route.fulfill({ json: { jobs, noProfile: false, rejected: [], line: 5 } });

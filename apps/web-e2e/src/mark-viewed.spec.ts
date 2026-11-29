@@ -17,6 +17,7 @@ async function serve(page: Page, post: Post) {
   await page.route((u) => u.pathname.startsWith('/api/'), async (route) => {
     const req = route.request();
     const path = new URL(req.url()).pathname;
+    if (path === '/api/searches') return route.fulfill({ json: { searches: [] } }); // the shell polls it
     if (path === '/api/jobs' && req.method() === 'GET') {
       if (viewed) await post.refetch;
       return route.fulfill({ json: { jobs: [1, 2, 3].map((i) => job(i, { isNew: !viewed })), noProfile: false, rejected: [], line: 5 } });

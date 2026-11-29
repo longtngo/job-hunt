@@ -1,4 +1,4 @@
-import { companyKey, DAY, json, ParseOutput, type ScoreOutput } from '@jh/shared';
+import { companyKey, copy, DAY, json, ParseOutput, type ScoreOutput } from '@jh/shared';
 import { APICallError, LoadAPIKeyError } from 'ai';
 import { MockLanguageModelV4 } from 'ai/test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -10,11 +10,14 @@ import { classify } from '../ai/classify';
 import { fakeModels, type Models, type Task } from '../ai/models';
 import { openDb, type DbHandle } from '../db/db';
 import { and, eq } from 'drizzle-orm';
-import { jobs, learnedPrefs, learnRuns, profile, ratingEvents, rounds, runs } from '../db/schema';
+import { jobs, learnedPrefs, learnRuns, profile, ratingEvents, rounds, runs, searches, searchHits, searchRuns } from '../db/schema';
 import type { Enqueuer } from '../jobs/enqueuer';
 import type { RunRow } from '../jobs/jobs.service';
 import { LinkedinLane } from '../reader/linkedin-lane';
-import { FakeReader, ReaderError, type PageReader } from '../reader/page-reader';
+import { chromium } from 'playwright';
+import { startFixtureServer, type Route } from '../test/fixture-server';
+import type { LinkedinBrowser } from '../reader/linkedin-browser';
+import { FakeReader, PlaywrightReader, ReaderError, type PageReader } from '../reader/page-reader';
 import { handlers, needsLinkedinLane } from './handlers';
 import { scoreInputsChanged } from '../learning/state';
 import { companyRecord, JobsService } from '../jobs/jobs.service';
@@ -40,7 +43,7 @@ const PARSE: ParseOutput = {
 
 /** Models whose task outputs are scripted (an Error throws); every prompt is recorded per task. */
 function scripted(outputs: Partial<Record<Task, unknown>> = {}) {
-  const prompts: Record<Task, string[]> = { parse: [], screen: [], client: [], research: [], score: [], round: [], learn: [] };
+  const prompts: Record<Task, string[]> = { parse: [], screen: [], client: [], research: [], score: [], round: [], learn: [], search: [] };
   const base = fakeModels();
   const models = { ...base } as Models;
   for (const task of Object.keys(outputs) as Task[]) {
@@ -74,8 +77,9 @@ function scripted(outputs: Partial<Record<Task, unknown>> = {}) {
 
 function spyReader(inner: Pick<PageReader, 'read'> = new FakeReader()) {
   const urls: string[] = [];
-  const reader: Pick<PageReader, 'read'> = { read: (url, signal) => (urls.push(url), inner.read(url, signal)) };
-  return { reader, urls };
+  const opts: unknown[] = [];
+  const reader: Pick<PageReader, 'read'> = { read: (url, signal, o) => (urls.push(url), opts.push(o), inner.read(url, signal)) };
+  return { reader, urls, opts };
 }
 
 const db = () => handle.db;
@@ -112,6 +116,46 @@ describe('read', () => {
     await handlers({ handle, now: Date.now, reader, models }).read(addRun(j.id, 'read'), { signal: live() });
     expect(urls).toEqual(['https://a.com/j/1']);
     expect(prompts.parse[0]).toContain('POST FROM THE PAGE');
+  });
+
+  it('every job URL is read public-only: a pasted one, a search\'s, and an Add anyway one', async () => {
+    const { reader, urls, opts } = spyReader();
+    const { models } = scripted();
+    const [pasted, added, anyway] = [addJob('https://a.com/j/1'), addJob('https://a.com/j/2'), addJob('https://a.com/j/3')];
+    const at = new Date();
+    const s = db().insert(searches).values({ name: 'S', queries: 'q', sites: '', cap: 10, createdAt: at, updatedAt: at }).returning().get();
+    const r = db().insert(searchRuns).values({ searchId: s.id, trigger: 'manual', state: 'done', startedAt: at }).returning().get();
+    const hit = { runId: r.id, urlKey: 'k', title: 't', snippet: 's' };
+    db().insert(searchHits).values([
+      { ...hit, url: added.url, verdict: 'added', jobId: added.id },
+      { ...hit, url: anyway.url, verdict: 'dropped', reason: 'pay', addedAnywayJobId: anyway.id },
+    ]).run();
+    const h = handlers({ handle, now: Date.now, reader, models });
+    for (const j of [pasted, added, anyway]) await h.read(addRun(j.id, 'read'), { signal: live() });
+    expect(urls).toEqual([pasted.url, added.url, anyway.url]);
+    expect(opts).toEqual([{ publicOnly: true }, { publicOnly: true }, { publicOnly: true }]);
+  });
+
+  // Real Chrome: a pasted link whose server redirects to a private address.
+  it('a pasted job whose URL redirects to a private address fails as removed, and the private page is never requested', { timeout: 30_000 }, async () => {
+    const routes: Record<string, Route> = { '/302-ip': { location: '' }, '/secret': { html: `<p>${'PRIVATE PAGE TEXT. '.repeat(40)}</p>` } };
+    const srv = await startFixtureServer(routes);
+    routes['/302-ip'].location = `http://127.0.0.1:${srv.port}/secret`;
+    const reader = new PlaywrightReader({
+      linkedin: {} as LinkedinBrowser,
+      idleCapMs: 500,
+      launchHeadless: (o) => chromium.launch({ ...o, args: ['--host-resolver-rules=MAP jobs.example.com 127.0.0.1'] }),
+      lookup: async () => [{ address: '93.184.216.34' }],
+    });
+    try {
+      const j = addJob(`http://jobs.example.com:${srv.port}/302-ip`);
+      await expect(handlers({ handle, now: Date.now, reader, models: scripted().models }).read(addRun(j.id, 'read'), { signal: live() }))
+        .rejects.toMatchObject({ kind: 'removed', message: copy.search.privateLink });
+      expect(srv.hits.filter((h) => h === '/secret')).toEqual([]);
+    } finally {
+      await reader.close();
+      await srv.close();
+    }
   });
 
   it('a linked page the parse step says is no job posting (a careers listing) fails as removed, with no status', async () => {

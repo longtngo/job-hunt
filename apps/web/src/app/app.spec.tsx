@@ -24,7 +24,27 @@ describe('App shell', () => {
   beforeEach(() => server.use(
     http.get('*/api/profile', () => HttpResponse.json({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, autoDismiss: { enabled: false, below: 5 } })),
     http.get('*/api/learning', () => HttpResponse.json(noLearning)),
+    http.get('*/api/searches', () => HttpResponse.json({ searches: [] })),
   ));
+  it('the Searches tab opens the Searches page and shows its dot while a run is going, even with no jobs', async () => {
+    serve({ jobs: [] });
+    server.use(http.get('*/api/searches', () => HttpResponse.json({ searches: [{ id: 1, name: 'S', queries: '', sites: '', everyHours: null, cap: 10, nextRunAt: null, running: true, last: null }] })), http.get('*/api/searches/1/runs', () => HttpResponse.json([])));
+    renderApp();
+    const tab = await screen.findByRole('tab', { name: /^Searches/ });
+    await waitFor(() => expect(within(tab).getByRole('img', { name: '(a search is running)' })).toBeTruthy());
+    fireEvent.mouseDown(tab);
+    expect(await screen.findByRole('heading', { name: 'S' })).toBeTruthy();
+    expect(screen.queryByText('No jobs yet')).toBeNull();
+  });
+  it('a malformed search list does not crash the shell', async () => {
+    serve({ jobs: [job(1)] });
+    server.use(http.get('*/api/searches', () => HttpResponse.json({})));
+    renderApp();
+    expect(await screen.findByRole('tab', { name: 'Inbox (1)' })).toBeTruthy();
+    await waitFor(() => expect(qc.getQueryState(['searches'])?.status).toBe('success'));
+    expect(screen.getByRole('tab', { name: 'Inbox (1)' })).toBeTruthy();
+    expect(within(screen.getByRole('tab', { name: /^Searches/ })).queryByRole('img')).toBeNull();
+  });
   it('Inbox is the default tab, counts initialized + ingested jobs', async () => {
     serve({
       jobs: [job(1), job(2), job(3, { status: 'initialized', progress: { step: 1, label: 'Reading' } }), job(4), job(5),
@@ -209,7 +229,7 @@ describe('App shell', () => {
     serve({ jobs: [job(1)] });
     renderApp();
     await screen.findByRole('tab', { name: 'Inbox (1)' });
-    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Inbox (1)', 'Board']);
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Inbox (1)', 'Board', 'Searches']);
     expect(profileButton().getAttribute('aria-current')).toBeNull();
     fireEvent.click(profileButton());
     expect(await screen.findByRole('button', { name: 'Save preferences' })).toBeTruthy();

@@ -3,10 +3,13 @@ import { nxE2EPreset } from '@nx/playwright/preset';
 import { workspaceRoot } from '@nx/devkit';
 
 // e2e ports (dev uses 3333/4200).
-const API_PORT = 3390;
-const WEB_PORT = 4290;
+// Override both when another worktree on the machine already uses the defaults.
+const API_PORT = Number(process.env.E2E_API_PORT ?? 3390);
+const WEB_PORT = Number(process.env.E2E_WEB_PORT ?? 4290);
 // Specs that write the profile through the real API, or read it as empty.
 const SHARED_PROFILE = /(tracker|integrations|learning|profile)\.spec\.ts$/;
+// Adds two real, unscored jobs: tracker.spec.ts counts the unscored jobs, so this file runs after every other one.
+const LAST = /searches\.spec\.ts$/;
 
 export default defineConfig({
   ...nxE2EPreset(import.meta.dirname, { testDir: './src' }),
@@ -46,7 +49,7 @@ export default defineConfig({
       name: 'chromium',
       // System Chrome; bundled browsers are not installed.
       use: { ...devices['Desktop Chrome'], channel: 'chrome' },
-      testIgnore: SHARED_PROFILE,
+      testIgnore: [SHARED_PROFILE, LAST],
     },
     {
       // Files run in parallel on one API and one database, and the profile is one row. These files change it or need it
@@ -57,6 +60,12 @@ export default defineConfig({
       // After the other files: a profile writer never runs beside a spec that needs the profile empty.
       dependencies: ['chromium'],
       workers: 1,
+    },
+    {
+      name: 'last',
+      use: { ...devices['Desktop Chrome'], channel: 'chrome' },
+      testMatch: LAST,
+      dependencies: ['shared-profile'],
     },
   ],
 });

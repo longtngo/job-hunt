@@ -17,6 +17,7 @@ beforeEach(() => {
     http.get('*/api/jobs', () => HttpResponse.json({ jobs, noProfile: false, rejected: [], line: 5 })),
     http.get('*/api/jobs/:id', ({ params }) => HttpResponse.json(details[Number(params.id)] ?? detail(Number(params.id), jobs.find((j) => j.id === Number(params.id))))),
     http.get('*/api/jobs/:id/runs', () => HttpResponse.json([])),
+    http.get('*/api/searches', () => HttpResponse.json({ searches: [] })),
     http.get('*/api/profile', () => HttpResponse.json({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, autoDismiss: { enabled: false, below: 5 } })),
     http.patch('*/api/jobs/:id/status', async ({ params, request }) => {
       const b = (await request.json()) as { status: JobSummary['status'] };

@@ -23,6 +23,7 @@ async function serve(page: Page, listed = ids, opts: { failOk?: boolean; extra?:
   await page.route((u) => u.pathname.startsWith('/api/'), async (route) => {
     const req = route.request();
     const path = new URL(req.url()).pathname;
+    if (path === '/api/searches') return route.fulfill({ json: { searches: [] } }); // the shell polls it
     if (path === '/api/jobs' && req.method() === 'GET') {
       // Enough To decide jobs that the page scrolls well past the Rejected heading.
       const jobs = Array.from({ length: 24 }, (_, i) => job(i + 1, { score: 9 - i / 10 })).concat(listed.map(rejectedJob), opts.extra ?? []).map(withStatus);

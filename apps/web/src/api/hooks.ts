@@ -1,5 +1,5 @@
 import { useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
-import { localDay, type AutoDismiss, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobsData, type LearningData, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type Status, type YourScores, type YourScoresPatch, type ViewFrame } from '@jh/shared';
+import { localDay, type AutoDismiss, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobsData, type LearningData, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchInput, type SearchRunView, type SearchView } from '@jh/shared';
 import { toast } from 'sonner';
 import { useMounted } from '@/lib/use-mounted';
 import { api } from './client';
@@ -166,3 +166,38 @@ export const useLinkedinLogout = () => useApi(() => api('POST', 'integrations/li
 
 /** One answer from the live LinkedIn view; undefined when nothing changed within 15 s (204). */
 export const pollFrames = (after: number, signal?: AbortSignal) => api<ViewFrame | undefined>('GET', `integrations/linkedin/view/frame?after=${after}`, undefined, signal);
+
+// Scheduled searches. One key prefix, so a search mutation refreshes the list and every open run history. The page shows each error inline,
+// except Add anyway's (the toast).
+export function useSearches() {
+  const qc = useQueryClient();
+  return useQuery({
+    queryKey: ['searches'],
+    queryFn: async () => {
+      const prev = qc.getQueryData<SearchesData>(['searches'])?.searches;
+      const before = new Map(Array.isArray(prev) ? prev.map((s) => [s.id, s]) : []);
+      const d = await api<SearchesData>('GET', 'searches');
+      // A run that ended (seen running, or started and ended between two polls) may have added jobs and has a new card: the Inbox and
+      // that search's history show them now, not on their own polls.
+      const ended = (Array.isArray(d?.searches) ? d.searches : []).filter((s) => {
+        const b = before.get(s.id);
+        return b && !s.running && (b.running || b.last?.at !== s.last?.at || b.last?.state !== s.last?.state);
+      });
+      if (ended.length) void qc.invalidateQueries({ queryKey: ['jobs'] });
+      for (const s of ended) void qc.invalidateQueries({ queryKey: ['searches', 'runs', s.id] });
+      return d;
+    },
+    refetchInterval: (q) => (q.state.data?.searches?.some((s) => s.running) ? 2000 : 30_000),
+  });
+}
+/** `live`: the search list says this search runs, so a run started by the schedule shows without waiting for its own poll. */
+export const useSearchRuns = (id: number, live: boolean) =>
+  useQuery({ queryKey: ['searches', 'runs', id], queryFn: () => api<SearchRunView[]>('GET', `searches/${id}/runs`), refetchInterval: (q) => (live || q.state.data?.[0]?.state === 'running' ? 2000 : false) });
+export const useSaveSearch = () => useApi(({ id, input }: { id: number | null; input: SearchInput }) => api<SearchView>(id == null ? 'POST' : 'PUT', id == null ? 'searches' : `searches/${id}`, input), ['searches'], { silent: true });
+/** The deleted search's runs leave the cache before the list refreshes, so they are never refetched (the API answers 404 for them). */
+export function useDeleteSearch() {
+  const qc = useQueryClient();
+  return useApi((id: number) => api('DELETE', `searches/${id}`).then(() => qc.removeQueries({ queryKey: ['searches', 'runs', id] })), ['searches'], { silent: true });
+}
+export const useRunSearch = () => useApi((id: number) => api('POST', `searches/${id}/run`), ['searches'], { silent: true });
+export const useAddHit = () => useApi((hitId: number) => api<{ jobId: number }>('POST', `searches/hits/${hitId}/add`), ['searches']);
