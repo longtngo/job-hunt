@@ -514,7 +514,7 @@ describe('a send (I5)', () => {
 });
 
 describe('answers (I6)', () => {
-  const q = (fieldId: string, label: string, kind: Question['kind']): Question => ({ fieldId, label, kind, options: [], required: true, reason: kind === 'essay' ? 'essay' : 'required', context: null, draft: null, secret: false, rememberable: true, placeholder: null });
+  const q = (fieldId: string, label: string, kind: Question['kind']): Question => ({ fieldId, label, kind, options: [], required: true, reason: kind === 'essay' ? 'essay' : 'required', context: null, draft: null, rememberable: true, placeholder: null });
 
   it('answer with remember upserts; without remember nothing is kept', async () => {
     const { runId } = svc.enqueue([job()]).queued[0];

@@ -210,7 +210,7 @@ describe('resolveRules', () => {
 
 describe('question view', () => {
   it('a plain question is not secret; a select keeps its placeholder out of the options and says it', () => {
-    expect(one(f('Desired salary', { required: true })).plan.ask).toMatchObject({ secret: false, placeholder: null });
+    expect(one(f('Desired salary', { required: true })).plan.ask).toMatchObject({ placeholder: null });
     const sel = f('Compensation expectations', { kind: 'select', options: ['Select...', '<100k', '100k+'], placeholder: 'Select...' });
     expect(one(sel).plan.ask).toMatchObject({ kind: 'choice', options: ['<100k', '100k+'], placeholder: 'Select...' });
     expect(one(f('Compensation expectations', { kind: 'select', options: ['<100k', '100k+'] })).plan.ask).toMatchObject({ options: ['<100k', '100k+'], placeholder: null });
@@ -232,7 +232,7 @@ describe('applyAi', () => {
       ],
     };
     expect(applyAi([req, opt, ok, box], ai)).toEqual([
-      { fieldId: req.id, action: 'ask', ask: { fieldId: req.id, label: 'Years of Rust', kind: 'text', options: [], required: true, reason: 'required', context: null, draft: null, secret: false, rememberable: true, placeholder: null } },
+      { fieldId: req.id, action: 'ask', ask: { fieldId: req.id, label: 'Years of Rust', kind: 'text', options: [], required: true, reason: 'required', context: null, draft: null, rememberable: true, placeholder: null } },
       { fieldId: opt.id, action: 'skip' },
       { fieldId: ok.id, action: 'fill', value: '6', source: 'guess' },
       { fieldId: box.id, action: 'check', value: 'I will relocate', source: 'guess' },
@@ -288,7 +288,7 @@ describe('secret fields (never to the AI, never guessed)', () => {
   it('a required one is asked; an optional one skipped; none reaches mapPromptInput', () => {
     for (const s of secrets) {
       const { plan, leftover } = one(s);
-      expect(plan).toMatchObject({ fieldId: s.id, action: 'ask', ask: { reason: 'required', label: s.label, secret: true } });
+      expect(plan).toMatchObject({ fieldId: s.id, action: 'ask', ask: { reason: 'required', label: s.label } });
       expect(leftover).toEqual([]);
       const opt = { ...s, id: `${s.id}o`, required: false };
       expect(one(opt)).toEqual({ plan: { fieldId: opt.id, action: 'skip' }, leftover: [] });
@@ -420,13 +420,13 @@ describe('sanitize 2, batch A', () => {
     expect(one(near).plan).toMatchObject({ action: 'ask', ask: { reason: 'voluntary' } });
     expect(mapPromptInput([near], details, []).fields).toEqual([]);
     const ssn = f('Tax', { attrs: 'x Social Security Number', required: true });
-    expect(one(ssn).plan).toMatchObject({ action: 'ask', ask: { reason: 'required', secret: true } });
+    expect(one(ssn).plan).toMatchObject({ action: 'ask', ask: { reason: 'required', rememberable: false } });
   });
 
   it('A13: a voluntary or secret question is not rememberable; the rest are', () => {
     const q = (x: Field) => one(x).plan.ask;
     expect(q(f('Gender', { kind: 'select', options: ['Male', 'Female'] }))).toMatchObject({ reason: 'voluntary', rememberable: false });
-    expect(q(f('Social Security Number', { required: true }))).toMatchObject({ secret: true, rememberable: false });
+    expect(q(f('Social Security Number', { required: true }))).toMatchObject({ rememberable: false });
     expect(q(f('Desired salary'))).toMatchObject({ reason: 'salary', rememberable: true });
     expect(q(f('Why us?', { kind: 'textarea' }))).toMatchObject({ reason: 'essay', rememberable: true });
   });

@@ -43,8 +43,8 @@ export const MARKED: Record<FieldSource, 'you answered' | 'check' | null> = {
 };
 export type SentField = { page: number; label: string; value: string; source: FieldSource };
 export type RunStep = { at: string; kind: 'ok' | 'now' | 'you' | 'youstep' | 'bad' | 'ask' | 'sent'; text: string; sub?: string };
-/** `secret`: the field looks secret; `rememberable`: false for a secret or voluntary question, whose answer is never remembered; `placeholder`: a select's own empty choice ("Select..."), not among `options`. */
-export type Question = { fieldId: string; label: string; kind: 'text' | 'essay' | 'choice'; options: string[]; required: boolean; reason: 'salary' | 'required' | 'essay' | 'voluntary'; context: string | null; draft: string | null; secret: boolean; rememberable: boolean; placeholder: string | null };
+/** `rememberable`: false for a secret or voluntary question, whose answer is never remembered; `placeholder`: a select's own empty choice ("Select..."), not among `options`. */
+export type Question = { fieldId: string; label: string; kind: 'text' | 'essay' | 'choice'; options: string[]; required: boolean; reason: 'salary' | 'required' | 'essay' | 'voluntary'; context: string | null; draft: string | null; rememberable: boolean; placeholder: string | null };
 export type ReviewInfo = { page: number; final: boolean; reason: 'always' | 'answered' | 'first' | 'skipped' | 'unread'; /** Required controls the agent could not read, by label. */ unread: string[]; answered: number; guessed: number; fields: SentField[]; /** `end`: the earlier pages' sent fields ("Already sent"); `page`: none. */ sentBefore: SentField[] };
 export type ApplyRecord = { host: string; pages: number; fields: SentField[]; answered: number; tookControl: number; confirmation: string | null; sent: { method: string; path: string; status: number | null }[] };
 export interface ApplyRunView {
@@ -99,7 +99,7 @@ export const applyCopy = {
       skipped: 'It stopped because you left a question blank.',
       unread: "It stopped because part of this page couldn't be read.",
     },
-    unread: (labels: string[]) => `Part of this page wasn't read: ${labels.join(', ')}. Check it before sending.`,
+    unread: (labels: string[]) => `Part of this page wasn't read: ${labels.join(', ')}${/[.?!:]$/.test(labels.join(', ')) ? '' : '.'} Check it before sending.`,
     tail: (company: string) => `Sending it to ${company} cannot be undone.`,
     send: 'Send this page',
     submit: 'Submit application',
@@ -133,7 +133,7 @@ export const applyCopy = {
       case 'no-apply': return `Couldn't apply · no Apply button${back}`;
       case 'unreachable': return `Couldn't apply · couldn't open the post${back}`;
       case 'needs-file': return `Couldn't apply · needs a file${back}`;
-      case 'crash': return `The page closed. ${notSent(r.filled)}${back}`;
+      case 'crash': return `The page stopped responding. ${notSent(r.filled)}${back}`;
       case 'browser': return `Couldn't start the browser.${back}`;
       case 'restart': return `Stopped: the app restarted, ${notSentShort(r.filled)}${back}`;
       case 'removed': return `Removed from the queue${back}`;
@@ -147,7 +147,7 @@ export const applyCopy = {
     never: 'The agent still stops for sign-ins, CAPTCHAs and questions it cannot answer. It still stops on the first application to an employer.',
   },
   /** `min`: the run's keep-open minutes (Settings, 1-120); the card shows from the last minute, so the form has been idle min - 1 of them. */
-  stopped: (filled: boolean, min: number) => [`Stopped. ${notSent(filled)}`, `The filled form stays open so you can finish it yourself. It closes after ${plural(min, 'minute')} without use; any click or key in it restarts the ${plural(min, 'minute')}.`] as const,
+  stopped: (filled: boolean, min: number) => [`Stopped. ${notSent(filled)}`, `${filled ? 'The filled form stays open so you can finish it yourself.' : 'Nothing was filled in, so there is nothing to finish here.'} It closes after ${plural(min, 'minute')} without use; any click or key in it restarts the ${plural(min, 'minute')}.`] as const,
   closing: (mmss: string, filled: boolean, min: number) => `Closes in ${mmss}. ${notSent(filled)} The form has had no clicks or keys for ${min > 1 ? plural(min - 1, 'minute') : 'under a minute'}; any use keeps it open another ${plural(min, 'minute')}.`,
   /** [bold, rest] as v3's card shows them. */
   timedOut: (filled: boolean, min: number) => [

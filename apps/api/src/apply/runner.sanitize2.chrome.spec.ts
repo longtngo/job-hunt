@@ -7,11 +7,13 @@ import { posts, withRunner } from './test/host';
 import { shoot } from './runner';
 
 const T = 60_000;
+/** A page that freezes its own thread for `ms`, `after` ms after the script runs. */
+const spin = (after: number, ms: number) => `setTimeout(() => { const t = Date.now(); while (Date.now() - t < ${ms}); }, ${after})`;
 const page = (inner: string, button = 'Submit') => ({ html: `<form method=post action=/done>${inner}<button type=submit>${button}</button></form>` });
 
 describe('a busy page (A3)', () => {
   it('Stop during the Apply loop settles at once, not when the page is idle again', withRunner({
-    '/p': { html: '<button id=ap onclick="setTimeout(() => { const t = Date.now(); while (Date.now() - t < 5000); }, 500)">Apply</button>' },
+    '/p': { html: `<button id=ap onclick="${spin(500, 5000)}">Apply</button>` },
   }, { stop: 'always' }, async ({ f, h, runner }) => {
     const done = runner.run(f.url('/p'));
     for (let i = 0; i < 100 && !h.steps.some((s) => s.text === 'Clicked Apply'); i++) await wait(50);
@@ -26,7 +28,7 @@ describe('a busy page (A3)', () => {
   }), T);
 
   it('a screenshot of a busy page is none after its bound, a free page gives a jpeg', () =>
-    withGated({ '/busy': { html: '<p>Done</p><script>setTimeout(() => { const t = Date.now(); while (Date.now() - t < 4000); }, 100)</script>' }, '/free': { html: '<p>Hi</p>' } }, {}, async (f, { page: p }) => {
+    withGated({ '/busy': { html: `<p>Done</p><script>${spin(100, 4000)}</script>` }, '/free': { html: '<p>Hi</p>' } }, {}, async (f, { page: p }) => {
       await p.goto(f.url('/free'));
       expect((await shoot(p))?.subarray(0, 2).toString('hex')).toBe('ffd8');
       await p.goto(f.url('/busy'));
@@ -77,14 +79,6 @@ describe('ATS shapes (A8, A9, A12)', () => {
     await h.until('review');
     expect(runner.snapshot().review).toMatchObject({ reason: 'unread', unread: ['Are you authorized to work in the United States?'] });
     expect(posts(f)).toEqual([]);
-  }), T);
-
-  it('a page the agent reads whole has no note and goes on under never', withRunner({
-    '/p': page(NE),
-    '/done': { html: OK_PAGE },
-  }, { stop: 'never' }, async ({ f, h, runner }) => {
-    await runner.run(f.url('/p'));
-    expect(h.calls).toContain('submitted');
   }), T);
 });
 

@@ -1,12 +1,13 @@
 // Sanitize round 3 on real headless Chrome behind the gate: the resume in one slot (C1), a file the agent cannot attach
 // stops the run (C2), labels without the required mark and "Resume" for a generic file label (L1, L3).
 import { describe, expect, it } from 'vitest';
+import type { ApplyRunner } from './runner';
 import { NE, OK_PAGE } from './test/forms';
 import { posts, withRunner } from './test/host';
 
 const T = 60_000;
 const page = (inner: string, button = 'Submit') => ({ html: `<form method=post action=/done enctype=multipart/form-data>${inner}<button type=submit>${button}</button></form>` });
-const filesOf = (r: { page: import('playwright').Page | null }) => r.page?.evaluate(() => [...document.querySelectorAll<HTMLInputElement>('input[type=file]')].map((i) => i.files?.length ?? 0));
+const filesOf = (r: ApplyRunner) => r.page?.evaluate(() => [...document.querySelectorAll<HTMLInputElement>('input[type=file]')].map((i) => i.files?.length ?? 0));
 
 describe('the resume goes to one slot (C1)', () => {
   const docs = '<h3>Resume &amp; Documents</h3><label for=r>Resume *</label><input id=r type=file name=r><label for=t>Transcript</label><input id=t type=file name=t><label for=w>Writing sample</label><input id=w type=file name=w><button type=button>Attach</button><input type=file name=extra id=extra>';

@@ -109,7 +109,6 @@ const ask = (f: Field, reason: Question['reason'], context: string | null = null
     reason,
     context,
     draft: null,
-    secret: isSecret(f),
     rememberable: reason !== 'voluntary' && !isSecret(f),
     placeholder: f.placeholder,
   },

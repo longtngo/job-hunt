@@ -106,7 +106,7 @@ function StateCard({ r, closingIn, onClose, onSettings }: { r: ApplyRunDetail; c
       <>
         <Callout tone="muted"><b>{bold}</b> {rest}</Callout>
         <Row>
-          <Button variant="outline" disabled={busy} onClick={take}>Open it and finish myself</Button>
+          {r.filled && <Button variant="outline" disabled={busy} onClick={take}>Open it and finish myself</Button>}
           {startOver}
           <Button variant="ghost" disabled={pending('close')} onClick={() => once('close', () => act.mutateAsync({ id: r.id, action: 'close' }))}>Close</Button>
         </Row>

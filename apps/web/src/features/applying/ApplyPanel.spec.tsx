@@ -137,7 +137,7 @@ describe('ApplyPanel', () => {
     ['Hand back to the agent', 'Stop', { control: 'user' }],
     ['Try again', 'Stop', { state: 'stopped', reason: 'no-apply' }],
     ['Keep it open and finish myself', 'Close now', { state: 'stopped', reason: 'by-you', closeAt: new Date(Date.now() + 50_000).toISOString() }],
-    ['Open it and finish myself', 'Close', { state: 'stopped', reason: 'by-you', closeAt: new Date(Date.now() + 20 * 60_000).toISOString() }],
+    ['Open it and finish myself', 'Close', { state: 'stopped', reason: 'by-you', filled: true, closeAt: new Date(Date.now() + 20 * 60_000).toISOString() }],
   ] as const)('%s held pending: %s still sends, exactly once', async (held, out, o) => {
     const hits = serve(() => detail(o as Partial<ApplyRunDetail>));
     let release = () => undefined as void;
@@ -164,7 +164,7 @@ describe('ApplyPanel', () => {
     ['Take control', {}, 'POST /api/apply/runs/1/control'],
     ['Stop', {}, 'DELETE /api/apply/runs/1?action=stop'],
     ['Hand back to the agent', { control: 'user' }, 'POST /api/apply/runs/1/control'],
-    ['Open it and finish myself', { state: 'stopped', reason: 'by-you', closeAt: new Date(Date.now() + 20 * 60_000).toISOString() }, 'POST /api/apply/runs/1/control'],
+    ['Open it and finish myself', { state: 'stopped', reason: 'by-you', filled: true, closeAt: new Date(Date.now() + 20 * 60_000).toISOString() }, 'POST /api/apply/runs/1/control'],
     ['Start over', { state: 'stopped', reason: 'by-you', closeAt: new Date(Date.now() + 20 * 60_000).toISOString() }, 'POST /api/apply/runs/1/start-over'],
     ['Try again', { state: 'stopped', reason: 'no-apply' }, 'POST /api/apply/runs/1/control'],
     ['Keep it open and finish myself', { state: 'stopped', reason: 'by-you', closeAt: new Date(Date.now() + 50_000).toISOString() }, 'POST /api/apply/runs/1/keep-open'],
@@ -203,8 +203,10 @@ describe('ApplyPanel', () => {
     serve(() => detail({ state: 'stopped', reason: 'by-you', filled: false, jobBack: false }));
     renderWithClient(<ApplyPanel {...props()} />);
     expect(await screen.findByText('Stopped. Nothing was sent.')).toBeTruthy();
-    expect(screen.getByText(/closes after 10 minutes/)).toBeTruthy();
+    expect(screen.getByText(/Nothing was filled in.*closes after 10 minutes/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Start over' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Open it and finish myself' })).toBeNull();
+    expect(screen.getAllByRole('button', { name: 'Close' }).length).toBeGreaterThan(0);
   });
 
   it('closing: from a minute before closeAt, Closes in m:ss ticks each second; Keep it open keeps it open, then takes control', async () => {
@@ -392,7 +394,7 @@ describe('ApplyPanel', () => {
   });
 
   it('floating: company, pill and the need line; Answer and Back to panel go to the side, ✕ closes', async () => {
-    serve(() => detail({ state: 'waiting', questions: [{ fieldId: 'f1', label: 'What are your salary expectations?', kind: 'text', options: [], required: true, reason: 'salary', context: null, draft: null, secret: false, rememberable: true, placeholder: null }] }));
+    serve(() => detail({ state: 'waiting', questions: [{ fieldId: 'f1', label: 'What are your salary expectations?', kind: 'text', options: [], required: true, reason: 'salary', context: null, draft: null, rememberable: true, placeholder: null }] }));
     const p = props('floating');
     renderWithClient(<ApplyPanel {...p} />);
     const f = await screen.findByRole('dialog', { name: 'Apply for me, floating' });

@@ -51,6 +51,8 @@ describe('apply', () => {
   it('sanitize 2: the unread note and reason (A12)', () => {
     expect(applyCopy.review.reasons.unread).toBe("It stopped because part of this page couldn't be read.");
     expect(applyCopy.review.unread(['Authorized to work?', 'Pronouns'])).toBe("Part of this page wasn't read: Authorized to work?, Pronouns. Check it before sending.");
+    // L2: no second full stop after a label that already ends in . ? ! or :
+    for (const end of ['?', '!', ':', '.']) expect(applyCopy.review.unread([`Pronouns${end}`])).toBe(`Part of this page wasn't read: Pronouns${end} Check it before sending.`);
   });
 
   it('review reasons omit a zero half', () => {
@@ -75,6 +77,9 @@ describe('apply', () => {
     expect(applyCopy.closing('0:58', true, 1)).toBe('Closes in 0:58. Not submitted. The form has had no clicks or keys for under a minute; any use keeps it open another 1 minute.');
     expect(applyCopy.timedOut(false, 10).join(' ')).toMatch(/^Closed after 10 minutes without use\. /);
     expect(applyCopy.timedOut(true, 1).join(' ')).toMatch(/^Closed after 1 minute without use\. Not submitted\. This job/);
+    // L6: nothing filled, nothing to finish; a hung page that ends on its own stopped responding
+    expect(applyCopy.stopped(false, 25)).toEqual(['Stopped. Nothing was sent.', 'Nothing was filled in, so there is nothing to finish here. It closes after 25 minutes without use; any click or key in it restarts the 25 minutes.']);
+    expect(applyCopy.finished({ state: 'closed', reason: 'crash', filled: false, jobBack: true }, '')).toBe('The page stopped responding. Nothing was sent. · back in the Inbox');
     expect(applyCopy.stopped(true, 25)).toEqual(['Stopped. Not submitted.', 'The filled form stays open so you can finish it yourself. It closes after 25 minutes without use; any click or key in it restarts the 25 minutes.']);
   });
 
@@ -83,7 +88,7 @@ describe('apply', () => {
     expect(f('submitted', null)).toBe('Nov 21, 16:05 · now in Applied');
     expect(f('closed', 'closed-by-you', true, true)).toBe('Stopped by you, not submitted · back in the Inbox');
     expect(f('closed', 'timed-out')).toBe('Timed out, nothing sent');
-    expect(f('closed', 'crash', true)).toBe('The page closed. Not submitted.');
+    expect(f('closed', 'crash', true)).toBe('The page stopped responding. Not submitted.');
     expect(f('stopped', 'no-apply')).toBe("Couldn't apply · no Apply button");
     expect(f('stopped', 'needs-file', false, true)).toBe("Couldn't apply · needs a file · back in the Inbox");
     expect(f('closed', 'job-moved')).toBe('Removed: the job moved');
