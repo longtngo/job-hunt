@@ -2,7 +2,7 @@
 import type { ApplyDetails } from '@jh/shared';
 import { describe, expect, it } from 'vitest';
 import type { Field } from './extract';
-import { canAttach, isVoluntary, resolveRules, type ResolveCtx } from './resolve';
+import { isVoluntary, resolveRules, resumeSlot, type ResolveCtx } from './resolve';
 
 let n = 0;
 const f = (label: string, o: Partial<Field> = {}): Field => ({
@@ -23,16 +23,17 @@ describe('C1: the resume goes to one slot, the best-labelled', () => {
     expect(uploads([f('Select files', { section: 'Resume', attrs: 'cv' })])).toEqual([true]);
     expect(uploads([f('Upload', { section: 'Resume' }), f('Attach', { section: 'Resume' })])).toEqual([true, false]);
   });
-  it('the exclusion runs on label, section and attrs; a labelled non-resume never takes it from its section', () => {
+  it('the exclusion runs on label, section and attrs; a labelled other document never takes it from its section', () => {
     expect(uploads([f('Attach', { section: 'Transcript and resume' })])).toEqual([false]);
     expect(uploads([f('', { attrs: 'cover_letter resume' })])).toEqual([false]);
-    expect(uploads([f('Your documents', { section: 'Resume' })])).toEqual([false]);
-    expect(uploads([f('Your documents', { section: 'Resume' }), f('Attach', { section: 'Resume' })])).toEqual([false, true]);
+    expect(uploads([f('Portfolio', { section: 'Resume' }), f('Attach', { section: 'Resume' })])).toEqual([false, true]);
   });
-  it('canAttach: the resume path is set and the field is the resume', () => {
-    expect(canAttach(f('Resume'), '/r/resume.pdf')).toBe(true);
-    expect(canAttach(f('Resume'), null)).toBe(false);
-    expect(canAttach(f('Portfolio', { required: true }), '/r/resume.pdf')).toBe(false);
+  it('resumeSlot: none without a resume path or a resume field; with two, the first labelled for it', () => {
+    const [a, b, c] = [f('Portfolio', { required: true }), f('Attach', { section: 'Resume' }), f('CV')];
+    expect(resumeSlot([a, b, c], '/r/resume.pdf')).toBe(c.id);
+    expect(resumeSlot([a, b], '/r/resume.pdf')).toBe(b.id);
+    expect(resumeSlot([a, b, c], null)).toBeUndefined();
+    expect(resumeSlot([a], '/r/resume.pdf')).toBeUndefined();
   });
 });
 

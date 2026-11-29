@@ -4,7 +4,7 @@
 import type { ApplyDetails, ApplyMapOutput, FieldSource, prompts, Question, SavedAnswer } from '@jh/shared';
 import type { z } from 'zod';
 import { type Field, isSecret } from './extract';
-import { savedKey } from './saved-answers';
+import { longNumber, PHONE, savedKey } from './saved-answers';
 
 export type FillPlan = { fieldId: string; action: 'fill' | 'select' | 'check' | 'upload' | 'keep' | 'skip' | 'ask'; value?: string; source?: FieldSource; ask?: Question };
 export type ResolveCtx = {
@@ -24,7 +24,7 @@ const PROFILE: [RegExp, (d: ApplyDetails) => string | undefined][] = [
   [/^(legal |your )?(name )?(first|given) names?$/, (d) => name(d)[0]],
   [/^(legal |your )?(name )?(last|family) names?$|^surname$/, (d) => name(d).slice(1).join(' ')],
   [/^(your )?email( address)?$/, (d) => d.email],
-  [/^(your )?(mobile |cell )?phone( number)?$/, (d) => d.phone],
+  [PHONE, (d) => d.phone],
   [/^(city|location|current location|city of residence)$/, (d) => d.city],
   [/^linkedin( profile| url| profile url)?$/, (d) => d.linkedin],
   [/^(website|portfolio|personal website|portfolio url)$/, (d) => d.website],
@@ -52,17 +52,15 @@ export const isVoluntary = (label: string): boolean => VOLUNTARY.some(([re]) => 
 /** Every text the page gave the field (label, id, placeholder, aria-label, title, nearby text), for the voluntary words. */
 const texts = (f: Field): string => `${f.label} ${f.attrs}`;
 const RESUME = /resume|\bcv\b|curriculum/i;
-/** A label that names no document: a button or a drop zone's own words (a required mark aside). */
-export const isGenericFile = (label: string): boolean => /^(?:attach|upload|select files?|choose files?|browse|drop files?)\W*$/i.test(label.replace(/\s*(?:[*✱]|\(required\))\s*$/i, ''));
 /** Another document, whatever the section says. */
-const OTHER_DOC = /cover|portfolio|transcript|sample|certificate|reference/i;
-/** A file field for the resume: its own label says resume, CV or curriculum; with no label or a generic one, its section or nearby text does. Never another document. */
-export const isResume = (f: Field): boolean => {
-  if (OTHER_DOC.test(`${f.label} ${f.section} ${f.attrs}`)) return false;
-  return RESUME.test(f.label.trim() && !isGenericFile(f.label) ? f.label : `${f.section} ${f.label} ${f.attrs}`);
+const OTHER_DOC = /cover|portfolio|transcript|sample|certificate|reference|photo|\bid\b/i;
+/** A file field for the resume: its own label says resume, CV or curriculum; else its section or nearby text does and its label names no other document. */
+const isResume = (f: Field): boolean => RESUME.test(f.label) || (RESUME.test(`${f.section} ${f.attrs}`) && !OTHER_DOC.test(`${f.label} ${f.section} ${f.attrs}`));
+/** The one file field of the page that gets the resume: the first whose own label names it, else the first that can take it. */
+export const resumeSlot = (fields: Field[], resumePath: string | null): string | undefined => {
+  const slots = resumePath ? fields.filter((f) => f.kind === 'file' && !f.userValue && isResume(f)) : [];
+  return (slots.find((f) => RESUME.test(f.label)) ?? slots[0])?.id;
 };
-/** The agent can put the resume in this field. */
-export const canAttach = (f: Field, resumePath: string | null): boolean => !!resumePath && isResume(f);
 /** A label without its trailing required mark ("*", "✱", "(required)"): what a review or record shows. */
 export const unmarked = (label: string): string => label.replace(/(?:\s*(?:[*✱]+|\(required\)))+\s*$/i, '');
 export const isSalary = (label: string): boolean => /salary|compensation|pay expectation|desired pay/i.test(label);
@@ -150,9 +148,7 @@ function rule(f: Field, c: ResolveCtx, resumeId?: string): FillPlan | null {
 export function resolveRules(fields: Field[], ctx: ResolveCtx): { plans: FillPlan[]; leftover: Field[] } {
   const plans: FillPlan[] = [];
   const leftover: Field[] = [];
-  // The resume goes to one field of the page: the one whose own label names it, else the first that can take it.
-  const slots = fields.filter((f) => f.kind === 'file' && !f.userValue && canAttach(f, ctx.resumePath));
-  const resumeId = (slots.find((f) => !isGenericFile(f.label) && f.label.trim()) ?? slots[0])?.id;
+  const resumeId = resumeSlot(fields, ctx.resumePath);
   for (const f of fields) {
     const p = rule(f, ctx, resumeId);
     if (p) plans.push(p);
@@ -169,9 +165,6 @@ export function applyAi(leftover: Field[], ai: z.infer<typeof ApplyMapOutput> | 
     return p ?? (f.required ? ask(f, 'required') : skip(f));
   });
 }
-
-/** A run of 7+ digits once spaces, dashes and dots are gone: an account, card or ID number whatever its question says. */
-const longNumber = (v: string) => /\d{7,}/.test(v.replace(/[\s.-]/g, ''));
 
 /** The applyMap input apart from job and resume: no voluntary detail, field or saved answer (I15), no secret or long-number saved answer. */
 export function mapPromptInput(

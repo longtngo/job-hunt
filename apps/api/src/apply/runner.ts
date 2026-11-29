@@ -34,7 +34,7 @@ import { clearUnsent } from './cleanup';
 import { control, field, type Field, isSecret, type PageRead, readPage } from './extract';
 import type { Gate } from './gate';
 import { awaitOutcome, confirmationOf, decideHandBack } from './outcome';
-import { applyAi, canAttach, type FillPlan, isGenericFile, mapPromptInput, resolveRules, type ResolveCtx, unmarked } from './resolve';
+import { applyAi, type FillPlan, mapPromptInput, resolveRules, resumeSlot, type ResolveCtx, unmarked } from './resolve';
 
 export interface RunHost {
   job(): { company: string; title: string; url: string; description: string; ingested: boolean }; // re-read from the DB on every call (I18)
@@ -517,7 +517,7 @@ export class ApplyRunner {
       }
 
       // A required file the agent cannot attach (not the resume, or no resume on file): the headless page has no file chooser, so the run stops.
-      const file = r.fields.find((f) => f.kind === 'file' && f.required && !f.userValue && !canAttach(f, host.profile().resumePath));
+      const file = r.fields.find((f) => f.kind === 'file' && f.required && !f.userValue && f.id !== resumeSlot(r.fields, host.profile().resumePath));
       if (file) {
         host.step({ kind: 'bad', text: `This form asks for a file the agent can't attach: ${unmarked(file.label)}. ${applyCopy.notSent(gate.firstFill)} Open the post in your browser to finish.` });
         return this.set('stopped', { reason: 'needs-file' });
@@ -790,7 +790,7 @@ export class ApplyRunner {
       if (!(ACTS.has(p.action) || p.action === 'keep') || p.value === undefined || !p.source || !f) return [];
       const value = isSecret(f) ? HIDDEN : p.action === 'upload' ? basename(p.value) : p.value; // a secret is filled, never shown or recorded
       const label = unmarked(f.label);
-      return [{ sent: { page: this.pageNo, label: p.action === 'upload' && isGenericFile(label) ? 'Resume' : label, value, source: p.source }, name: f.name }];
+      return [{ sent: { page: this.pageNo, label: p.action === 'upload' ? 'Resume' : label, value, source: p.source }, name: f.name }];
     });
   }
 
