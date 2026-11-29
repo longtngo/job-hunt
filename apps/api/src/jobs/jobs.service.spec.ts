@@ -395,6 +395,18 @@ describe('sweep: dismissBelowLine', () => {
     expect(ids.map((id) => status(id).status)).toEqual(['done', 'done', 'initialized']);
   });
 
+  it('reads the open apply runs and the sent jobs once for the whole sweep, not once per job (B5)', () => {
+    line(true, 5);
+    const ids = [scored('https://a.com/j/1', 1), scored('https://b.com/j/1', 2), scored('https://c.com/j/1', 9)];
+    const priv = f.svc as unknown as { openRuns: (id?: number) => unknown; sentJobs: (id?: number) => unknown };
+    const open = vi.spyOn(priv, 'openRuns');
+    const sent = vi.spyOn(priv, 'sentJobs');
+    expect(f.svc.dismissBelowLine(5)).toEqual({ moved: 2 });
+    expect(open.mock.calls.filter(([id]) => id !== undefined)).toEqual([]);
+    expect(sent.mock.calls.filter(([id]) => id !== undefined)).toEqual([]);
+    expect(ids.map((id) => status(id).status)).toEqual(['done', 'done', 'initialized']);
+  });
+
   it('off: 400', () => {
     line(false, 5);
     const a = scored('https://a.com/j/1', 1);

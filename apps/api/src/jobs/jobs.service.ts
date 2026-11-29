@@ -329,8 +329,9 @@ export class JobsService implements OnModuleInit {
     return this.db.transaction(() => {
       const newest = this.newestEvents();
       const mineOf = this.allRatings();
+      const [applying, sent] = [this.openRuns(), this.sentJobs()];
       const hits = this.db.select().from(jobs).orderBy(asc(jobs.id)).all()
-        .map((j) => this.view(j, p.version, noProfile, p.homeCity, newest.get(j.id) ?? null, mineOf(j.id)).summary)
+        .map((j) => this.view(j, p.version, noProfile, p.homeCity, newest.get(j.id) ?? null, mineOf(j.id), applying, sent).summary)
         .filter((j) => !protectedApplying(j) && belowLine(j, { enabled: p.autoDismissOn, below }));
       for (const j of hits) this.dismiss(j.id, j.score!, below); // belowLine passed only scored jobs
       return { moved: hits.length };
@@ -900,6 +901,16 @@ export class JobsService implements OnModuleInit {
       const sent = this.sentJobs();
       const summaries = all.map((j) => this.view(j, p.version, noProfile, p.homeCity, newest.get(j.id) ?? null, mineOf(j.id), applying, sent).summary);
     return { jobs: summaries, ...(aiPaused && { aiPaused }), noProfile, rejected: this.rejectedEntries(all, newest), line: p.autoDismissBelow };
+  }
+
+  /** The list summaries of `ids` only (the apply queue's rows), with the open runs and sent jobs read once. */
+  summariesOf(ids: number[]): JobSummary[] {
+    if (!ids.length) return [];
+    const p = this.profileRow();
+    const noProfile = profileIsEmpty(p);
+    const [applying, sent] = [this.openRuns(), this.sentJobs()];
+    return this.db.select().from(jobs).where(inArray(jobs.id, ids)).all()
+      .map((j) => this.view(j, p.version, noProfile, p.homeCity, undefined, undefined, applying, sent).summary);
   }
 
   /** I1: a job is listed iff it is Done, not archived, its newest status event is a below-the-line dismissal, its outcome is still that

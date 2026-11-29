@@ -4,7 +4,7 @@ import { isIP } from 'node:net';
 import { join } from 'node:path';
 import { ConflictException, HttpException, Inject, Injectable, Logger, NotFoundException, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import {
-  APPLY_OPEN_STATES, APPLY_SLOT_STATES, companyKey, needsYouOf,
+  APPLY_OPEN_STATES, APPLY_SLOT_STATES, companyKey, needsYouOf, noUsableApply,
   type AnswerInput, type ApplyData, type ApplyDetails, type ApplyFrame, type ApplyReason, type ApplyReviewAt, type ApplyRunDetail, type ApplyRunView, type ApplyState, type ApplyStop, type ApplyTurn, type JobSummary, type RunStep, type ViewInput,
 } from '@jh/shared';
 import { and, asc, eq, gte, inArray, isNotNull, or, sql } from 'drizzle-orm';
@@ -46,6 +46,9 @@ const SLOT: readonly string[] = APPLY_SLOT_STATES;
 const OPEN: readonly string[] = APPLY_OPEN_STATES;
 const WEEK = 7 * 24 * 3600_000;
 const FRAME_WAIT_MS = 15_000;
+/** The screencast sends at most 10 frames a second; with no /apply/live poll for 20 s (above one 15 s wait) nobody is looking, and it stops. */
+const CAST_GAP_MS = 100;
+const CAST_IDLE_MS = 20_000;
 const EMPTY: RunJson = { host: null, pages: 1, fields: [], answered: 0, tookControl: 0, confirmation: null, sent: [], filled: false, screenshot: null };
 const LOOPBACK = /^(localhost|.*\.localhost)$/;
 
@@ -71,6 +74,8 @@ type Live = {
   timer?: ReturnType<typeof setTimeout>;
   launchFailed: boolean;
   cast?: { page: Page; cdp: Promise<CDPSession> };
+  /** The last /apply/live poll (or the run's start): the screencast runs only while someone polls. */
+  polledAt: number;
   frame?: { jpeg: string; path: string; host: string };
 };
 
@@ -250,6 +255,11 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
     const j = this.db.select().from(jobs).where(eq(jobs.id, r.jobId)).get();
     if (!j || j.status !== 'ingested' || j.archivedAt) throw new ConflictException('The job is no longer in the Inbox.');
     const open = this.openRun(r.jobId);
+    // The user sent the form under control: whether it went through is theirs to answer, and Start over would close the run unasked.
+    if (open && this.json(open).maybeSent) {
+      if (this.live?.id === open.id) void this.live.runner.close('closed-by-you').catch((e: unknown) => this.warn('close-error', e)); // the runner moves to confirm
+      throw new ConflictException('This one may have been sent. Answer Did it go through? first.');
+    }
     if (r.state === 'submitted' || (open && (open.state === 'confirm' || open.state === 'submitting'))) throw new ConflictException('That run may have sent the application.');
     const l = open && this.live?.id === open.id ? this.live : null;
     const at = new Date(this.now());
@@ -353,7 +363,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
     const rows = this.db.select().from(applyRuns)
       .where(or(inArray(applyRuns.state, [...APPLY_OPEN_STATES]), and(isNotNull(applyRuns.endedAt), gte(applyRuns.endedAt, since))))
       .orderBy(asc(applyRuns.pos), asc(applyRuns.id)).all();
-    const sums = this.summaries();
+    const sums = this.summaries(rows.map((r) => r.jobId));
     const now = rows.find((r) => SLOT.includes(r.state));
     const finished = rows.filter((r) => r.state === 'confirm' || r.state === 'submitted' || r.state === 'closed')
       // Did it go through? first, then newest first.
@@ -375,7 +385,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
     const snap = l?.runner.snapshot();
     const json = l?.json ?? (r.fieldsJson ? this.json(r) : null);
     return {
-      ...this.view(r, this.summaries()),
+      ...this.view(r, this.summaries([r.jobId])),
       control: l?.runner.control ?? 'agent',
       steps: l?.steps ?? this.steps(r),
       questions: snap?.questions ?? [],
@@ -391,9 +401,20 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
 
   /** The live run's newest frame once anything changed after `after`; null after 15 s of no change. */
   async frame(after: number): Promise<ApplyFrame | null> {
-    if (!(await this.changes.wait(after, FRAME_WAIT_MS))) return null;
+    this.polled();
+    const woke = await this.changes.wait(after, FRAME_WAIT_MS);
+    this.polled();
+    if (!woke) return null;
     const l = this.live;
     return { seq: this.changes.seq, runId: l?.id ?? null, ...l?.frame };
+  }
+
+  /** A viewer is looking: the screencast runs (again, after it stopped for want of one). */
+  private polled(): void {
+    const l = this.live;
+    if (!l) return;
+    l.polledAt = this.now();
+    if (!l.cast) this.watch(l);
   }
 
   screenshot(runId: number): Buffer {
@@ -436,7 +457,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
   private start(r: Row, url: string): void {
     const d = this.jobs.detail(r.jobId);
     this.db.update(applyRuns).set({ state: 'starting', startedAt: new Date(this.now()) }).where(eq(applyRuns.id, r.id)).run();
-    const l = { id: r.id, gen: this.generation, jobId: r.jobId, job: { company: d.company ?? '', title: d.title ?? '', description: d.parse?.description ?? '' }, turn: null, steps: [], json: { ...EMPTY }, stopped: false, handing: null, stoppedAt: 0, lastInput: 0, keepMin: 10, closeAt: null, launchFailed: false } as Omit<Live, 'runner'> as Live;
+    const l = { id: r.id, gen: this.generation, jobId: r.jobId, job: { company: d.company ?? '', title: d.title ?? '', description: d.parse?.description ?? '' }, turn: null, steps: [], json: { ...EMPTY }, stopped: false, handing: null, polledAt: this.now(), stoppedAt: 0, lastInput: 0, keepMin: 10, closeAt: null, launchFailed: false } as Omit<Live, 'runner'> as Live;
     l.runner = this.newRunner({
       context: () => this.context().catch((e: unknown) => {
         l.launchFailed = true;
@@ -571,8 +592,8 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
   /** Q-C: no submitted run to this job's company on `host`. */
   private firstForEmployer(l: Live, host: string): boolean {
     const key = companyKey(l.job.company);
-    const sent = this.db.select().from(applyRuns).where(eq(applyRuns.state, 'submitted')).all();
-    // ponytail: one job detail per submitted run; a single user's few. Upgrade path: store the company on the run.
+    // The host is in SQL; the company is not a column (it comes from the job's parse), so it is read per run on this host only.
+    const sent = this.db.select().from(applyRuns).where(and(eq(applyRuns.state, 'submitted'), sql`json_extract(${applyRuns.fieldsJson}, '$.host') = ${host}`)).all();
     return !sent.some((r) => this.json(r).host === host && (r.jobId === l.jobId || companyKey(this.jobs.detail(r.jobId).company ?? '') === key));
   }
 
@@ -688,7 +709,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
   /** Screencasts the run page, following it when it changes (a popup). */
   private watch(l: Live): void {
     const page = l.runner.page;
-    if (!page || l.cast?.page === page) return;
+    if (!page || l.cast?.page === page || this.now() - l.polledAt > CAST_IDLE_MS) return;
     this.unwatch(l);
     const cdp = page.context().newCDPSession(page);
     l.cast = { page, cdp };
@@ -696,6 +717,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
       .then((s) =>
         startScreencast(s, (jpeg) => {
           if (this.live !== l || l.cast?.page !== page) return;
+          if (this.now() - l.polledAt > CAST_IDLE_MS) return this.unwatch(l); // nobody is polling: no frame is kept or announced
           let u: URL | null = null;
           try {
             u = new URL(page.url());
@@ -704,7 +726,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
           }
           l.frame = { jpeg, path: u?.pathname ?? '', host: u?.host ?? '' };
           this.changes.bump();
-        }),
+        }, CAST_GAP_MS),
       )
       .catch(() => undefined);
   }
@@ -746,7 +768,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
 
   /** A stopped run that found no Apply button or no page keeps that reason when it closes, whatever closes it ("Couldn't apply"). */
   private endReason(from: string, was: string | null, reason: ApplyReason): ApplyReason {
-    return from === 'stopped' && (was === 'no-apply' || was === 'unreachable') ? was : reason;
+    return from === 'stopped' && was !== null && noUsableApply({ reason: was }) ? (was as ApplyReason) : reason;
   }
 
   private json(r: Row): RunJson {
@@ -761,9 +783,8 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
     return this.db.select().from(profile).where(eq(profile.id, 1)).get()!;
   }
 
-  private summaries(): Map<number, JobSummary> {
-    // ponytail: the whole jobs list per read (2 s polls); fine for one user's board. Upgrade path: summaries of these jobs only.
-    return new Map(this.jobs.list().jobs.map((j) => [j.id, j]));
+  private summaries(jobIds: number[]): Map<number, JobSummary> {
+    return new Map(this.jobs.summariesOf(jobIds).map((j) => [j.id, j]));
   }
 
   private view(r: Row, sums: Map<number, JobSummary>): ApplyRunView {

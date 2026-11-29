@@ -40,12 +40,19 @@ export async function dispatchInput(cdp: CDPSession, page: Page, e: ViewInput, s
 }
 
 /**
- * Every frame, acked on receipt: Chrome sends a frame only when the page paints, so a throttle (everyNthFrame) can drop
- * the last change before the page goes still, and a still page might never show.
+ * Every frame, acked on receipt, or with `ackGapMs` at least that long after the previous ack: Chrome keeps a few frames in
+ * flight and sends the next only as one is acked, so spaced acks cap the rate, and the last change still arrives (Chrome sends
+ * a frame whenever the page painted since). A throttle (everyNthFrame) could drop the last change before the page goes still,
+ * and a still page might never show.
  */
-export async function startScreencast(cdp: CDPSession, onFrame: (data: string) => void): Promise<void> {
+export async function startScreencast(cdp: CDPSession, onFrame: (data: string) => void, ackGapMs = 0): Promise<void> {
+  let nextAck = 0;
   cdp.on('Page.screencastFrame', (f) => {
-    cdp.send('Page.screencastFrameAck', { sessionId: f.sessionId }).catch(() => undefined);
+    const ack = () => void cdp.send('Page.screencastFrameAck', { sessionId: f.sessionId }).catch(() => undefined);
+    const at = Math.max(Date.now(), nextAck);
+    nextAck = at + ackGapMs;
+    if (ackGapMs) setTimeout(ack, at - Date.now());
+    else ack();
     onFrame(f.data);
   });
   await cdp.send('Page.startScreencast', { format: 'jpeg', quality: 60, maxWidth: 1366, maxHeight: 900 });

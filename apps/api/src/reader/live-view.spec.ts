@@ -95,6 +95,26 @@ describe('startScreencast', () => {
   });
 });
 
+describe('startScreencast with an ack gap', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('acks are at least the gap apart however many frames arrive at once; each frame is still handed over', async () => {
+    vi.useFakeTimers();
+    const f = fake();
+    const got: string[] = [];
+    await startScreencast(f.cdp, (d) => got.push(d), 100);
+    const acks = () => f.sent.filter(([m]) => m === 'Page.screencastFrameAck').length;
+    for (const s of [1, 2, 3]) f.handlers['Page.screencastFrame']({ sessionId: s, data: `J${s}` });
+    expect(got).toEqual(['J1', 'J2', 'J3']);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(acks()).toBe(1);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(acks()).toBe(2);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(acks()).toBe(3);
+  });
+});
+
 describe('Changes', () => {
   afterEach(() => vi.useRealTimers());
 

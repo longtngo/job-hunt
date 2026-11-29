@@ -24,6 +24,10 @@ class FakeRunner {
   /** Ends the agent's current step (run or hand-back) with an error, as a thrown step would; `finish` ends it quietly. */
   fail: (e: unknown) => void = () => undefined;
   finish: () => void = () => undefined;
+  /** As the real runner: a hand-back's step ends when Stop aborts it (A2). */
+  settleOnStop = false;
+  /** As the real runner after a user send under control: a close asks "Did it go through?" instead of closing (p16). */
+  maybeSent = false;
   constructor(readonly o: RunnerOpts, readonly log: string[], readonly n: number) {}
   private step(): Promise<void> {
     return new Promise<void>((resolve, reject) => {
@@ -44,9 +48,11 @@ class FakeRunner {
   async stop(): Promise<void> {
     this.note('stop');
     this.o.host.setState('stopped', { reason: 'by-you' });
+    if (this.settleOnStop) this.finish();
   }
   async close(r: ApplyReason): Promise<void> {
     this.note(`close ${r}`);
+    if (this.maybeSent) return this.o.host.setState('confirm');
     this.o.host.closed(r);
   }
   takeControl(): void {
@@ -1089,5 +1095,136 @@ describe('round C2: a chore that never settles is abandoned at 60 s', () => {
     await flush();
     expect(closes).toBe(before); // no reset queued: the new run's Chrome is untouched
     expect(run(b).state).toBe('running');
+  });
+});
+
+describe('sanitize round 1, batch B', () => {
+  const FAKE = { toFake: ['setTimeout', 'clearTimeout', 'Date'] as ('setTimeout' | 'clearTimeout' | 'Date')[] };
+  const keepOpen1 = () => f.handle.db.update(profile).set({ applyKeepOpenMin: 1 }).where(eq(profile.id, 1)).run();
+
+  it('B1: Start over on a stopped run the user may have sent from is refused and the run asks Did it go through?', async () => {
+    const a = job();
+    const { runId } = svc.enqueue([a]).queued[0];
+    await flush();
+    host(1).setState('stopped', { reason: 'by-you' });
+    host(1).record({ maybeSent: true });
+    runners[0].maybeSent = true;
+    expect(() => svc.startOver(runId)).toThrow(new ConflictException('This one may have been sent. Answer Did it go through? first.'));
+    await flush();
+    expect(run(runId)).toMatchObject({ state: 'confirm', reason: null });
+    expect(runsOf(a)).toHaveLength(1); // no new queued run
+  });
+
+  it('A2 (service): a hand-back on a busy page, then Stop: the hand-back settles and keep-open arms', async () => {
+    svc.onModuleDestroy();
+    vi.useFakeTimers(FAKE);
+    keepOpen1();
+    svc = build({ minuteMs: 300 });
+    const { runId } = svc.enqueue([job()]).queued[0];
+    await flush();
+    runners[0].settleOnStop = true;
+    await svc.control(runId, true);
+    await svc.control(runId, false); // the page is busy: the hand-back would never settle by itself
+    await svc.stop(runId);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(svc.detail(runId).closeAt).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(301);
+    expect(run(runId)).toMatchObject({ state: 'closed', reason: 'timed-out' });
+  });
+
+  describe('B2: the run rows read their jobs only', () => {
+    it('summary() and detail() ask for the run jobs\' summaries, never the whole list', async () => {
+      const [a, b, c] = [job(), job(), job()];
+      svc.enqueue([a, b]);
+      await flush();
+      const list = vi.spyOn(f.svc, 'list');
+      const only = vi.spyOn(f.svc, 'summariesOf');
+      const s = svc.summary();
+      svc.detail(s.now!.id);
+      expect(list).not.toHaveBeenCalled();
+      expect(only.mock.calls.map(([ids]) => [...ids].sort())).toEqual([[a, b], [s.now!.jobId]]);
+      const all = f.svc.list().jobs;
+      for (const v of [s.now!, ...s.queue]) {
+        const j = all.find((x) => x.id === v.jobId)!;
+        expect([v.company, v.title, v.score, v.jobBack]).toEqual([j.company, j.title, j.score, j.status === 'ingested' && !j.archived]);
+      }
+      expect(f.svc.summariesOf([a, c])).toEqual(all.filter((x) => [a, c].includes(x.id)).sort((x, y) => x.id - y.id));
+      expect(f.svc.summariesOf([])).toEqual([]);
+    });
+  });
+
+  describe('B3: the screencast follows the viewer', () => {
+    /** A page whose CDP sessions are recorded; `frame(n, data)` is Chrome sending one. */
+    const castPage = () => {
+      const sessions: { handlers: Record<string, (f: unknown) => void>; detached: boolean; sent: string[] }[] = [];
+      const page = {
+        url: () => 'https://acme.example/apply',
+        context: () => ({
+          newCDPSession: async () => {
+            const sess = { handlers: {} as Record<string, (f: unknown) => void>, detached: false, sent: [] as string[] };
+            sessions.push(sess);
+            return { on: (ev: string, h: (x: unknown) => void) => void (sess.handlers[ev] = h), send: async (m: string) => void sess.sent.push(m), detach: async () => void (sess.detached = true) };
+          },
+        }),
+      };
+      return { sessions, page, frame: (n: number, data: string) => sessions[n].handlers['Page.screencastFrame']({ sessionId: 1, data }) };
+    };
+    const start = async () => {
+      svc.onModuleDestroy();
+      vi.useFakeTimers({ toFake: ['Date'] });
+      svc = build();
+      svc.enqueue([job()]);
+      await flush();
+      const cast = castPage();
+      (runners[0] as unknown as { page: unknown }).page = cast.page;
+      host(1).changed();
+      await flush();
+      return cast;
+    };
+    const live = () => (svc as unknown as { live: { frame?: { jpeg: string }; cast?: unknown } }).live!;
+
+    it('a viewer that polled within 20 s keeps the cast going', async () => {
+      const c = await start();
+      expect(c.sessions).toHaveLength(1);
+      expect(c.sessions[0].sent).toContain('Page.startScreencast');
+      vi.setSystemTime(Date.now() + 10_000);
+      await svc.frame(0); // a poll
+      vi.setSystemTime(Date.now() + 15_000); // 25 s since the run started, 15 s since the poll
+      c.frame(0, 'A');
+      expect(live().frame?.jpeg).toBe('A');
+      expect(c.sessions[0].detached).toBe(false);
+    });
+
+    it('no poll for 20 s: the cast stops at the next frame; the next poll restarts it and gets a frame', async () => {
+      const c = await start();
+      vi.setSystemTime(Date.now() + 21_000);
+      c.frame(0, 'B');
+      await flush();
+      expect(c.sessions[0].detached).toBe(true);
+      expect(live().cast).toBeUndefined();
+      expect(live().frame).toBeUndefined(); // nobody is looking: the frame was not kept
+      host(1).changed(); // a runner change does not bring it back
+      await flush();
+      expect(c.sessions).toHaveLength(1);
+      const { seq } = (await svc.frame(0))!; // a poll
+      await flush();
+      expect(c.sessions).toHaveLength(2);
+      const next = svc.frame(seq);
+      c.frame(1, 'C');
+      expect((await next)?.jpeg).toBe('C');
+    });
+  });
+
+  it('B4: Q-C reads only the submitted runs on the page\'s host, one query', async () => {
+    const { runId } = svc.enqueue([job()]).queued[0];
+    await flush();
+    const submitted = (host: string) => f.handle.db.insert(applyRuns).values({ jobId: job(), state: 'submitted', fieldsJson: JSON.stringify({ host }), createdAt: new Date() }).run();
+    for (let i = 0; i < 5; i++) submitted('boards.other.example');
+    submitted('jobs.acme.example');
+    const read = vi.spyOn(svc as unknown as { json: (r: unknown) => unknown }, 'json');
+    expect(host(1).firstForEmployer('jobs.acme.example')).toBe(false); // the same company (none on file) already sent there
+    expect(host(1).firstForEmployer('careers.new.example')).toBe(true);
+    expect(read).toHaveBeenCalledTimes(1); // only the one run on the page's host was ever read
+    expect(run(runId).state).toBe('running');
   });
 });
