@@ -21,7 +21,7 @@ export const IsoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, { message: 'must 
   .refine((d) => d >= MIN_DAY && d <= MAX_DAY, 'must be a date in 2000-2100');
 
 /** The calendar day of `d` in this process's timezone: the browser's on the web, the server's own on the API. */
-export const localDay = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+export const localDay = (d = new Date()) => `${String(d.getFullYear()).padStart(4, '0')}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 
 export const addDays = (iso: string, n: number) => {
   const [y, m, d] = parts(iso);

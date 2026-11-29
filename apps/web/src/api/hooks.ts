@@ -1,5 +1,5 @@
 import { useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
-import { localDay, type AutoDismiss, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobsData, type LearningData, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchInput, type SearchRunView, type SearchView } from '@jh/shared';
+import { localDay, type AutoDismiss, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobsData, type LearningData, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchInput, type SearchRunView, type SearchView, type ActivityData } from '@jh/shared';
 import { toast } from 'sonner';
 import { useMounted } from '@/lib/use-mounted';
 import { api } from './client';
@@ -8,6 +8,9 @@ export const hasPending = (d?: JobsData) => !!d && (!!d.aiPaused || d.jobs.some(
 
 export const useJobs = () =>
   useQuery({ queryKey: ['jobs'], queryFn: () => api<JobsData>('GET', 'jobs'), refetchInterval: (q) => (hasPending(q.state.data) ? 2000 : 30_000), refetchOnWindowFocus: true }); // idle: catches jobs added from another tab or the API
+
+export const useActivity = () =>
+  useQuery({ queryKey: ['activity'], queryFn: () => api<ActivityData>('GET', 'activity'), refetchInterval: 30_000, refetchOnWindowFocus: true });
 
 export const useJob = (id: number | null) =>
   useQuery({ queryKey: ['job', id], enabled: id != null, queryFn: () => api<JobDetail>('GET', `jobs/${id}`), refetchInterval: (q) => (q.state.data?.progress ? 2000 : false), refetchOnWindowFocus: true });
@@ -44,14 +47,16 @@ export function useLostSave() {
   };
 }
 
-// Every mutation refreshes the list and all open details (prefix match on ['job']).
-function useApi<V, R = unknown>(fn: (v: V) => Promise<R>, extra: string[] = [], meta?: { silent: true }, scope?: { id: string }) {
+// Every mutation refreshes the list, all open details (prefix match on ['job']) and the Activity report, except one that writes no activity event
+// (`writesActivity` says so for its variables).
+const REFRESHED = ['jobs', 'job', 'activity'];
+function useApi<V, R = unknown>(fn: (v: V) => Promise<R>, extra: string[] = [], meta?: { silent: true }, scope?: { id: string }, writesActivity: (v: V) => boolean = () => true) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: fn,
     meta,
     scope, // one scope id runs its mutations one at a time, in the order they were made
-    onSuccess: () => Promise.all(['jobs', 'job', ...extra].map((k) => qc.invalidateQueries({ queryKey: [k] }))),
+    onSuccess: (_r, v) => Promise.all([...REFRESHED.filter((k) => k !== 'activity' || writesActivity(v)), ...extra].map((k) => qc.invalidateQueries({ queryKey: [k] }))),
   });
 }
 
@@ -62,7 +67,7 @@ const setStatusIn = (d: JobsData | undefined, { id, status, outcome }: SetStatus
 // Optimistic: the card moves at once; on error only THIS job's previous row is restored, so a concurrent successful move is not undone.
 export function useSetStatus() {
   const qc = useQueryClient();
-  const refresh = () => Promise.all(['jobs', 'job'].map((k) => qc.invalidateQueries({ queryKey: [k] })));
+  const refresh = () => Promise.all(REFRESHED.map((k) => qc.invalidateQueries({ queryKey: [k] })));
   return useMutation({
     // A move to Applied sets a follow-up a week from the user's own calendar day, so it carries the browser's today.
     mutationFn: ({ id, ...b }: SetStatus) => api('PATCH', `jobs/${id}/status`, b.status === 'applied' ? { ...b, today: localDay() } : b),
@@ -88,22 +93,26 @@ export function useCreateManual() {
   return useMutation({
     mutationFn: (b: ManualJobInput) => api<CreateManualResult>('POST', 'jobs/manual', b),
     meta: { silent: true },
-    onSuccess: (r) => ('duplicate' in r ? undefined : Promise.all(['jobs', 'job'].map((k) => qc.invalidateQueries({ queryKey: [k] })))),
+    onSuccess: (r) => ('duplicate' in r ? undefined : Promise.all(REFRESHED.map((k) => qc.invalidateQueries({ queryKey: [k] })))),
   });
 }
 // `intent` and `client` go with a research run, one at a time (the server answers 400 to both). `silent`: the caller shows the error itself.
 type RunBody = { id: number; kind: RunKind; fromLink?: boolean } & ({ intent?: 'refresh' | 'stale'; client?: never } | { client: string; intent?: never });
-export const useMarkViewed = (meta?: { silent: true }) => useApi((b: { ids: number[] }) => api('POST', 'jobs/viewed', b), [], meta);
-export const useRun = (meta?: { silent: true }) => useApi(({ id, ...b }: RunBody) => api('POST', `jobs/${id}/run`, b), ['runs'], meta);
+export const useMarkViewed = (meta?: { silent: true }) => useApi((b: { ids: number[] }) => api('POST', 'jobs/viewed', b), [], meta, undefined, () => false); // a viewed mark writes no event
+export const useRun = (meta?: { silent: true }) => useApi(({ id, ...b }: RunBody) => api('POST', `jobs/${id}/run`, b), ['runs'], meta, undefined, queuesOnly);
 // Don't adjust this job (false) and Adjust it again (true); each queues a score run. The detail line shows the error inline.
-export const useSetAdjust = () => useApi(({ id, adjust }: { id: number; adjust: boolean }) => api('PUT', `jobs/${id}/adjust`, { adjust }), ['runs'], { silent: true });
-export const useNotDuplicate = () => useApi((id: number) => api('POST', `jobs/${id}/not-duplicate`), ['runs']);
-export const usePatchJob = () => useApi(({ id, ...b }: { id: number; notes?: string; archived?: boolean; followUpOn?: string | null; followUpReason?: string }) => api('PATCH', `jobs/${id}`, b));
+export const useSetAdjust = () => useApi(({ id, adjust }: { id: number; adjust: boolean }) => api('PUT', `jobs/${id}/adjust`, { adjust }), ['runs'], { silent: true }, undefined, queuesOnly);
+export const useNotDuplicate = () => useApi((id: number) => api('POST', `jobs/${id}/not-duplicate`), ['runs'], undefined, undefined, queuesOnly);
+type JobPatch = { id: number; notes?: string; archived?: boolean; followUpOn?: string | null; followUpReason?: string };
+const QUIET_KEYS = new Set(['id', 'notes', 'followUpOn', 'followUpReason']);
+const writesEvent = (v: JobPatch) => !Object.keys(v).every((k) => QUIET_KEYS.has(k)); // notes and follow-up writes record no event; any other key is taken to write one
+const queuesOnly = () => false; // a run is only queued: its event appears when it ends, and the poll picks that up
+export const usePatchJob = () => useApi(({ id, ...b }: JobPatch) => api('PATCH', `jobs/${id}`, b), [], undefined, undefined, writesEvent);
 export const useSetSource = () => useApi(({ id, ...b }: { id: number } & ({ pdfPath: string } | { text: string })) => api('POST', `jobs/${id}/source`, b), [], { silent: true }); // FailedSource shows the error inline
 export const useAddRound = () => useApi(({ id, input }: { id: number; input: RoundInput }) => api('POST', `jobs/${id}/rounds`, input), [], { silent: true }); // RoundForm shows the error inline
 export const usePatchRound = () => useApi(({ id, ...b }: { id: number } & RoundPatch) => api('PATCH', `rounds/${id}`, b), [], { silent: true }); // RoundForm and RoundCard show the error inline
 export const useDeleteRound = () => useApi((id: number) => api('DELETE', `rounds/${id}`), ['runs'], { silent: true }); // RoundCard shows the error inline
-export const useResearchRound = () => useApi((roundId: number) => api('POST', `rounds/${roundId}/research`), ['runs']);
+export const useResearchRound = () => useApi((roundId: number) => api('POST', `rounds/${roundId}/research`), ['runs'], undefined, undefined, queuesOnly);
 export const usePutProfile = () => useApi((b: { preferences?: Preferences; homeCity?: string | null; resumeText?: string; linkedinText?: string | null; autoDismiss?: AutoDismiss; useLearned?: boolean }) => api('PUT', 'profile', b), ['profile', 'integrations', 'learning'], { silent: true }, { id: 'profile-put' }); // Preferences, Home city and Auto-dismiss show the error inline (a toast if the card is gone); every profile PUT runs one at a time, so a later choice is never overtaken
 export const useUploadResume = () => useApi((file: File) => { const f = new FormData(); f.append('file', file); return api('POST', 'profile/resume', f); }, ['profile'], { silent: true }); // ProfilePage shows the error inline
 export const useUploadLinkedin = () => useApi((file: File) => { const f = new FormData(); f.append('file', file); return api('POST', 'profile/linkedin', f); }, ['profile', 'integrations'], { silent: true }); // the LinkedIn row shows the error inline
@@ -183,7 +192,7 @@ export function useSearches() {
         const b = before.get(s.id);
         return b && !s.running && (b.running || b.last?.at !== s.last?.at || b.last?.state !== s.last?.state);
       });
-      if (ended.length) void qc.invalidateQueries({ queryKey: ['jobs'] });
+      if (ended.length) for (const k of ['jobs', 'activity']) void qc.invalidateQueries({ queryKey: [k] });
       for (const s of ended) void qc.invalidateQueries({ queryKey: ['searches', 'runs', s.id] });
       return d;
     },

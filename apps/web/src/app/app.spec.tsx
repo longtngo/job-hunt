@@ -28,6 +28,7 @@ describe('App shell', () => {
     http.get('*/api/profile', () => HttpResponse.json({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, autoDismiss: { enabled: false, below: 5 } })),
     http.get('*/api/learning', () => HttpResponse.json(noLearning)),
     http.get('*/api/searches', () => HttpResponse.json({ searches: [] })),
+    http.get('*/api/activity', () => HttpResponse.json({ events: [] })),
   ));
   describe('theme', () => {
     it('a stored dark choice puts the dark class on the page', async () => {
@@ -52,6 +53,25 @@ describe('App shell', () => {
       renderApp();
       await waitFor(() => expect(document.documentElement.classList.contains('dark')).toBe(false));
     });
+  });
+  it('the Activity tab follows Searches, hides the top-bar Filter, and keeps its filters across tabs; it renders with no jobs', async () => {
+    serve({ jobs: [] });
+    server.use(http.get('*/api/activity', () => HttpResponse.json({ events: [{ at: `${localDay()}T10:00:00`, kind: 'added', who: 'you', jobId: 1, failed: false, applied: false, text: 'Added', detail: null }] })));
+    renderApp();
+    const names = (await screen.findAllByRole('tab')).map((t) => t.textContent);
+    expect(names.indexOf('Activity')).toBe(names.findIndex((n) => n?.startsWith('Searches')) + 1);
+    expect(screen.getByLabelText('Filter')).toBeTruthy();
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Activity' }));
+    expect(await screen.findByRole('heading', { name: 'Activity' })).toBeTruthy();
+    expect(screen.queryByLabelText('Filter')).toBeNull();
+    const job = () => screen.getByRole('radio', { name: 'Job' });
+    expect(job().getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(job());
+    expect(job().getAttribute('aria-checked')).toBe('true');
+    fireEvent.mouseDown(screen.getByRole('tab', { name: /^Inbox/ }));
+    expect(screen.queryByRole('heading', { name: 'Activity' })).toBeNull();
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Activity' }));
+    expect((await screen.findByRole('radio', { name: 'Job' })).getAttribute('aria-checked')).toBe('true');
   });
   it('the Searches tab opens the Searches page and shows its dot while a run is going, even with no jobs', async () => {
     serve({ jobs: [] });
@@ -256,7 +276,7 @@ describe('App shell', () => {
     serve({ jobs: [job(1)] });
     renderApp();
     await screen.findByRole('tab', { name: 'Inbox (1)' });
-    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Inbox (1)', 'Board', 'Searches']);
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Inbox (1)', 'Board', 'Searches', 'Activity']);
     expect(profileButton().getAttribute('aria-current')).toBeNull();
     await goTo('Profile & settings');
     expect(await screen.findByRole('button', { name: 'Save preferences' })).toBeTruthy();

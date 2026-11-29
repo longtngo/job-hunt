@@ -66,6 +66,19 @@ describe('localDay', () => {
   });
 });
 
+describe('localDay years', () => {
+  it('pads the year to four digits, so day keys sort as text', () => {
+    const d = new Date(0);
+    d.setFullYear(2, 10, 20); // new Date(2, ...) would read year 2 as 1902
+    expect(localDay(d)).toBe('0002-11-20');
+    d.setFullYear(999, 0, 5);
+    expect(localDay(d)).toBe('0999-01-05');
+    d.setFullYear(1000, 0, 5);
+    expect(localDay(d)).toBe('1000-01-05');
+    expect(localDay(new Date(2026, 10, 20))).toBe('2026-11-20');
+  });
+});
+
 describe('daysSince', () => {
   it('counts local calendar days, not elapsed 24-hour periods, on both sides of midnight', () => {
     process.env['TZ'] = 'America/New_York';

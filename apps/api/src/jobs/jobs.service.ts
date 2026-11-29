@@ -95,7 +95,7 @@ export const isOwnResearch = (r: RunRow, jobId: number, rs: RunRow[]): boolean =
   return r.jobId === jobId && !!read && r.id > read.id;
 };
 /** A failed run's user-facing text: line 1 of its stored error is already that text (Ruling R4), else its error kind's message. */
-const runMessage = (r: RunRow): string => r.error?.split('\n')[0] || errorMessage(r.errorKind as ErrorKind);
+export const runMessage = (r: Pick<RunRow, 'error' | 'errorKind'>): string => r.error?.split('\n')[0] || errorMessage(r.errorKind as ErrorKind);
 /** I12: the newest research run is a failed refresh and the research done since the newest read still stands (it has a client, so a
  * record, or is old-shape research). Such a failure never blocks the score and shows only as the Company section's note. */
 export const refreshCovered = (rs: RunRow[]): boolean => {

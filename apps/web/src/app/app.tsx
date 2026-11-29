@@ -12,10 +12,12 @@ import { SettingsPage, type SettingsTab } from '@/features/profile/SettingsPage'
 import { Board } from '@/features/board/Board';
 import { DetailSheet } from '@/features/detail/DetailSheet';
 import { Inbox } from '@/features/inbox/Inbox';
+import { ActivityPage } from '@/features/activity/ActivityPage';
+import { DEFAULT_FILTERS } from '@/features/activity/logic';
 import { SearchesPage } from '@/features/searches/SearchesPage';
 import { TopBar } from '@/features/shell/TopBar';
 
-type Tab = 'inbox' | 'board' | 'searches' | 'profile';
+type Tab = 'inbox' | 'board' | 'searches' | 'activity' | 'profile';
 
 const matches = (j: JobSummary, q: string) => [j.company, j.title, j.url, j.location, j.workMode, j.salary, j.salaryShort, ...j.techs, ...j.via].some((s) => s?.toLowerCase().includes(q));
 
@@ -23,6 +25,8 @@ export function App() {
   const [tab, setTab] = useState<Tab>('inbox');
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [filter, setFilter] = useState('');
+  // Held here so the filters survive switching tabs and go on reload.
+  const [activity, setActivity] = useState(DEFAULT_FILTERS);
   const [adding, setAdding] = useState(false);
   // A ref: typing in the hand form must not render the App and its list (AddJobsDialog holds the draft it shows).
   const draft = useRef(EMPTY_DRAFT);
@@ -94,6 +98,7 @@ export function App() {
         </>
       )}
       <TabsContent value="searches" className="min-h-0 overflow-auto"><SearchesPage onOpen={setSelectedId} /></TabsContent>
+      <TabsContent value="activity" className="min-h-0 overflow-auto"><ActivityPage filters={activity} onFilters={setActivity} onOpen={setSelectedId} onAdd={() => setAdding(true)} /></TabsContent>
       <TabsContent value="profile" className="min-h-0 overflow-auto"><SettingsPage tab={settingsTab} onTab={setSettingsTab} /></TabsContent>
     </>
   );
@@ -102,7 +107,7 @@ export function App() {
   return (
     <ThemeProvider attribute="class" scriptProps={{ type: 'application/json' }} defaultTheme="system" enableSystem disableTransitionOnChange>
       <Tabs value={tab} onValueChange={(v) => setTab(v as Tab)} className="h-screen gap-0">
-        <TopBar inboxCount={inboxCount} inboxNew={inboxNew} filter={filter} onFilter={setFilter} onProfile={() => { setTab('profile'); setSettingsTab('profile'); }} onIntegrations={() => { setTab('profile'); setSettingsTab('integrations'); }} name={profileName} profileOpen={tab === 'profile'} onAdd={() => setAdding(true)} searching={searching} filterShown={tab !== 'searches'} />
+        <TopBar inboxCount={inboxCount} inboxNew={inboxNew} filter={filter} onFilter={setFilter} onProfile={() => { setTab('profile'); setSettingsTab('profile'); }} onIntegrations={() => { setTab('profile'); setSettingsTab('integrations'); }} name={profileName} profileOpen={tab === 'profile'} onAdd={() => setAdding(true)} searching={searching} filterShown={tab !== 'searches' && tab !== 'activity'} />
         {body}
         {adding && (
           <AddJobsDialog draft={draft.current} onDraft={(d) => { draft.current = d; }} homeCity={homeCity} onClose={() => setAdding(false)} onOpen={(id) => { setSelectedId(id); setAdding(false); }}

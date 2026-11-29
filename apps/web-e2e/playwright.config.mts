@@ -8,8 +8,8 @@ const API_PORT = Number(process.env.E2E_API_PORT ?? 3390);
 const WEB_PORT = Number(process.env.E2E_WEB_PORT ?? 4290);
 // Specs that write the profile through the real API, or read it as empty.
 const SHARED_PROFILE = /(tracker|integrations|learning|profile)\.spec\.ts$/;
-// Adds two real, unscored jobs: tracker.spec.ts counts the unscored jobs, so this file runs after every other one.
-const LAST = /searches\.spec\.ts$/;
+// These files add real, unscored jobs (searches adds two, activity one): tracker.spec.ts counts the unscored jobs, so they run after every other file.
+const LAST = /(searches|activity)\.spec\.ts$/;
 
 export default defineConfig({
   ...nxE2EPreset(import.meta.dirname, { testDir: './src' }),

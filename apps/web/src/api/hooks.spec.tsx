@@ -5,7 +5,7 @@ import { StrictMode, type ReactNode } from 'react';
 import { toast } from 'sonner';
 import { server } from '../test/setup';
 import { testQueryClient } from '../test/fixtures';
-import { hasPending, useAddHit, useJob, useJobs, useLostSave, useMoveBack, useRun, useRuns, useSearches, useSearchRuns, useSetScores, useSetStatus } from './hooks';
+import { hasPending, useActivity, useAddHit, useDeleteRound, useNotDuplicate, useResearchRound, useSetAdjust, useMarkViewed, usePatchJob, useCreateManual, useJob, useJobs, useLostSave, useMoveBack, useRun, useRuns, useSearches, useSearchRuns, useSetScores, useSetStatus } from './hooks';
 
 vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
 
@@ -104,6 +104,75 @@ describe('hooks', () => {
     expect(bodies).toEqual([{ status: 'applied', today: '2026-11-21' }, { status: 'applied', today: '2026-11-22' }, { status: 'screening' }]);
   });
 
+  it('every mutation also refreshes the Activity report (a delete, status move, manual add)', async () => {
+    let n = 0;
+    server.use(
+      http.get('*/api/activity', () => HttpResponse.json({ events: [], n: ++n })),
+      http.delete('*/api/rounds/1', () => HttpResponse.json({})),
+      http.patch('*/api/jobs/1/status', async ({ request }) => HttpResponse.json(await request.json())),
+      http.post('*/api/jobs/manual', () => HttpResponse.json({ jobId: 2 })),
+    );
+    const qc = new QueryClient();
+    const { result } = renderHook(() => ({ a: useActivity(), del: useDeleteRound(), st: useSetStatus(), man: useCreateManual() }), { wrapper: wrap(qc) });
+    await waitFor(() => expect(n).toBe(1));
+    await act(() => result.current.del.mutateAsync(1));
+    await waitFor(() => expect(n).toBe(2));
+    await act(() => result.current.st.mutateAsync({ id: 1, status: 'applied' }));
+    await waitFor(() => expect(n).toBe(3));
+    await act(() => result.current.man.mutateAsync({ company: 'C', title: 'T' } as never));
+    await waitFor(() => expect(n).toBe(4));
+  });
+
+  it('edits that write no activity event leave the Activity report alone: mark viewed and a notes-only patch', async () => {
+    let act_ = 0;
+    let jobsN = 0;
+    server.use(
+      http.get('*/api/activity', () => HttpResponse.json({ events: [], n: ++act_ })),
+      http.get('*/api/jobs', () => HttpResponse.json({ jobs: [], rejected: [], noProfile: false, line: 5, n: ++jobsN })),
+      http.post('*/api/jobs/viewed', () => HttpResponse.json({})),
+      http.patch('*/api/jobs/1', () => HttpResponse.json({})),
+    );
+    const qc = new QueryClient();
+    const { result } = renderHook(() => ({ a: useActivity(), j: useJobs(), view: useMarkViewed(), patch: usePatchJob() }), { wrapper: wrap(qc) });
+    await waitFor(() => expect([act_, jobsN]).toEqual([1, 1]));
+    await act(() => result.current.view.mutateAsync({ ids: [1] }));
+    await waitFor(() => expect(jobsN).toBe(2)); // the list still refreshes
+    await act(() => result.current.patch.mutateAsync({ id: 1, notes: 'n' }));
+    await waitFor(() => expect(jobsN).toBe(3));
+    expect(act_).toBe(1);
+    await act(() => result.current.patch.mutateAsync({ id: 1, archived: true }));
+    await waitFor(() => expect(act_).toBe(2)); // an archive writes an event
+    await act(() => result.current.patch.mutateAsync({ id: 1, notes: 'n', archived: false }));
+    await waitFor(() => expect(act_).toBe(3)); // notes with anything else is not notes-only
+  });
+
+  it('a follow-up-only patch and the edits that only queue a run leave Activity alone; an archive and a delete refetch it', async () => {
+    let act_ = 0;
+    server.use(
+      http.get('*/api/activity', () => HttpResponse.json({ events: [], n: ++act_ })),
+      http.patch('*/api/jobs/1', () => HttpResponse.json({})),
+      http.post('*/api/jobs/1/run', () => HttpResponse.json({})),
+      http.put('*/api/jobs/1/adjust', () => HttpResponse.json({})),
+      http.post('*/api/jobs/1/not-duplicate', () => HttpResponse.json({})),
+      http.post('*/api/rounds/1/research', () => HttpResponse.json({})),
+      http.delete('*/api/rounds/1', () => HttpResponse.json({})),
+    );
+    const qc = new QueryClient();
+    const { result } = renderHook(() => ({ a: useActivity(), patch: usePatchJob(), run: useRun(), adj: useSetAdjust(), nd: useNotDuplicate(), rr: useResearchRound(), del: useDeleteRound() }), { wrapper: wrap(qc) });
+    await waitFor(() => expect(act_).toBe(1));
+    const still = async (go: () => Promise<unknown>) => { await act(go); await new Promise((r) => setTimeout(r, 50)); expect(act_).toBe(1); };
+    await still(() => result.current.patch.mutateAsync({ id: 1, followUpOn: '2026-12-01', followUpReason: 'x' }));
+    await still(() => result.current.patch.mutateAsync({ id: 1, followUpOn: null, notes: 'n' }));
+    await still(() => result.current.run.mutateAsync({ id: 1, kind: 'research' }));
+    await still(() => result.current.adj.mutateAsync({ id: 1, adjust: true }));
+    await still(() => result.current.nd.mutateAsync(1));
+    await still(() => result.current.rr.mutateAsync(1));
+    await act(() => result.current.patch.mutateAsync({ id: 1, followUpOn: null, archived: true }));
+    await waitFor(() => expect(act_).toBe(2)); // one key outside the list writes an event
+    await act(() => result.current.del.mutateAsync(1));
+    await waitFor(() => expect(act_).toBe(3));
+  });
+
   it('useRun also refreshes the run index', async () => {
     let runs = 0;
     server.use(
@@ -139,6 +208,16 @@ describe('useSearches', () => {
     await mount({ searches: [s(1, true)] });
     list = { searches: [s(1, false)] };
     await waitFor(() => expect(jobsN).toBe(2), { timeout: 3500 });
+  });
+
+  it('a run that ends also refreshes the Activity report', async () => {
+    let act_ = 0;
+    server.use(http.get('*/api/activity', () => HttpResponse.json({ events: [], n: ++act_ })));
+    const qc = await mount({ searches: [s(1, true)] });
+    renderHook(() => useActivity(), { wrapper: wrap(qc) });
+    await waitFor(() => expect(act_).toBe(1));
+    list = { searches: [s(1, false)] };
+    await waitFor(() => expect(act_).toBe(2), { timeout: 3500 });
   });
 
   it('a run that ends as the next one starts still refreshes the jobs', async () => {

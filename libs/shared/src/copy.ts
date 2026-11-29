@@ -58,6 +58,9 @@ const scoreArrow = (before: number | null, after: number) => (before == null ? '
 export const copy = {
   runFailed,
   researchSkipped,
+  /** The first Timeline entry of a job: read from a link, or typed by hand. Also the activity log's creation event. */
+  linkAdded: 'Link added',
+  addedByHand: 'Added by hand',
   duplicateOf: (company: string, title: string) => `Looks like the same role as ${company} - ${title} (already on your board).`,
   /** The reason on the follow-up a move to Applied sets. */
   followUpDefault: 'No reply yet?',

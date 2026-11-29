@@ -13,6 +13,7 @@ export const TopBar = ({ inboxCount, inboxNew, filter, onFilter, onProfile, onIn
       <TabsTrigger value="inbox">Inbox ({inboxCount}){inboxNew > 0 && <> <NewChip className="ml-1">{inboxNew} new</NewChip></>}</TabsTrigger>
       <TabsTrigger value="board">Board</TabsTrigger>
       <TabsTrigger value="searches">Searches{searching && <span role="img" aria-label="(a search is running)" className="size-2 rounded-full bg-primary" />}</TabsTrigger>
+      <TabsTrigger value="activity">Activity</TabsTrigger>
     </TabsList>
     {filterShown && <Input type="search" className="order-last w-full md:order-none md:w-auto md:min-w-56 md:max-w-xs md:flex-1" placeholder="Filter by company, title, tech, place" aria-label="Filter" value={filter} onChange={(e) => onFilter(e.target.value)} />}
     <div className="ml-auto flex items-center gap-2">

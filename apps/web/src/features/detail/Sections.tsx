@@ -604,7 +604,7 @@ export function Timeline({ d }: { d: JobDetail }) {
       {d.timeline.map((e, i) => (
         <li key={i} className="py-0.5 pl-3 text-[13px]">
           <time className="mr-2 text-muted-foreground">{shortDate(e.at)}</time>
-          {e.fromStatus ? `Moved to ${statusLabel(e.toStatus)}` : d.byHand ? 'Added by hand' : 'Link added'}{e.outcome && ` (${e.outcome})`}{e.note && `: ${e.note}`}
+          {e.fromStatus ? `Moved to ${statusLabel(e.toStatus)}` : d.byHand ? copy.addedByHand : copy.linkAdded}{e.outcome && ` (${e.outcome})`}{e.note && `: ${e.note}`}
         </li>
       ))}
     </ul>
