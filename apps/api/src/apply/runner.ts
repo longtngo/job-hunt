@@ -27,6 +27,7 @@ import type { z } from 'zod';
 import type { Models } from '../ai/models';
 import { runTask } from '../ai/tasks';
 import type { RunJson } from '../db/schema';
+import { within } from '../reader/linkedin-lane';
 import { dispatchInput } from '../reader/live-view';
 import { clearUnsent } from './cleanup';
 import { control, field, type Field, isSecret, type PageRead, readPage } from './extract';
@@ -61,6 +62,8 @@ export type RunnerOpts = {
 /** Design §9 timers: settle 2 s of no main-frame navigation, release poll 15 s, field action 1 s, fieldless settle 5 s. */
 const TIMING: Timing = { settleMs: 2000, pollMs: 15_000, actionMs: 1000, quietSettleMs: 5000, pendingCapMs: 15_000 };
 const SETTLE_CAP_MS = 15_000;
+/** A page read that has not answered by now is a failed read (a busy page); Stop ends it sooner. */
+const READ_MS = 10_000;
 /** Playwright's own default, made explicit; Stop aborts it sooner. */
 const GOTO_MS = 30_000;
 /** Apply clicks per run: an Apply that only reloads its own post must not loop (each click loads a new document). */
@@ -422,7 +425,12 @@ export class ApplyRunner {
       this.o.host.record({ maybeSent: true }); // committed now: a restart reads it (I8)
     };
     this.ctx = await this.o.context();
+    this.ac.signal.throwIfAborted(); // Stop or close during a cold launch: no page, no running state
     const page = await this.ctx.newPage();
+    if (this.ac.signal.aborted) {
+      await page.close().catch(() => undefined);
+      this.ac.signal.throwIfAborted();
+    }
     this.adopt(page);
     // A popup the run page opens (target=_blank Apply) becomes the run page (P3).
     this.onPage = (p) => void p.opener().then((op) => op && op === this.runPage && this.adopt(p), () => undefined);
@@ -582,7 +590,18 @@ export class ApplyRunner {
   private async read(): Promise<PageRead> {
     const once = (formKnown = this.reachedByRelease) => {
       const known = () => ({ formKnown, written: this.written, nextId: this.nextId });
-      return readPage(this.page as Page, known()).catch(async () => (await this.settle(), readPage(this.page as Page, known())));
+      // A busy page does not answer: the read is a failed one after READ_MS, and Stop ends the wait at once.
+      const bounded = async () => {
+        const p = readPage(this.page as Page, known());
+        p.catch(() => undefined);
+        if (!(await this.abortable(within(p, READ_MS)))) throw new Error('The page did not answer');
+        return p;
+      };
+      return bounded().catch(async () => {
+        this.ac.signal.throwIfAborted();
+        await this.settle();
+        return bounded();
+      });
     };
     let r = await once();
     this.nextId = r.nextId;
@@ -731,13 +750,8 @@ export class ApplyRunner {
     const value = p.value as string;
     let loc = page.locator(field(f.id));
     if (p.action === 'check') {
-      // The group's input whose option text is the value (radios and checkboxes share one stamp).
-      const i = await loc.evaluateAll((els, v) => els.findIndex((e) => {
-        const el = e as HTMLInputElement;
-        const next = el.nextSibling;
-        const t = (el.labels?.[0]?.innerText ?? '') || (next?.nodeType === Node.TEXT_NODE ? (next.textContent ?? '') : '') || el.value;
-        return t.replace(/\s+/g, ' ').trim() === v;
-      }), value);
+      // The group's input whose option is the value: the read's options are in the stamped elements' order.
+      const i = f.options.indexOf(value);
       if (i < 0) return false;
       loc = loc.nth(i);
     } else loc = loc.first();
