@@ -1332,7 +1332,16 @@ describe('DetailSheet', () => {
       serve(detail(1, { status: 'ingested', applying: { runId: 9, state: 'stopped' } }));
       renderWithClient(<DetailSheet id={1} onClose={vi.fn()} onOpenRun={onOpenRun} />);
       fireEvent.click(await screen.findByRole('button', { name: 'Open run' }));
-      expect(onOpenRun).toHaveBeenCalledWith(9);
+      expect(onOpenRun).toHaveBeenCalledWith(9, 1);
+    });
+
+    it('💬 Side chat opens the job\'s chat, then closes the popup', async () => {
+      const onChat = vi.fn(), onClose = vi.fn();
+      serve(detail(1, { status: 'ingested' }));
+      renderWithClient(<DetailSheet id={1} onClose={onClose} onChat={onChat} />);
+      fireEvent.click(await screen.findByRole('button', { name: '💬 Side chat' }));
+      expect(onChat).toHaveBeenCalledWith(1);
+      expect(onClose).toHaveBeenCalledTimes(1);
     });
 
     it('a job with no open run has no Open run', async () => {
@@ -1348,7 +1357,7 @@ describe('DetailSheet', () => {
       const rounds = screen.getByRole('button', { name: /Interview rounds/ });
       expect(sent.compareDocumentPosition(rounds) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       fireEvent.click(within(sent).getByRole('button', { name: "Open the run's step log" }));
-      expect(onOpenRun).toHaveBeenCalledWith(5);
+      expect(onOpenRun).toHaveBeenCalledWith(5, 1);
     });
   });
 });

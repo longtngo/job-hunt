@@ -51,7 +51,7 @@ describe('ApplicationSent', () => {
     const onOpenRun = vi.fn();
     render(<ApplicationSent d={job(record())} onOpenRun={onOpenRun} />);
     fireEvent.click(screen.getByRole('button', { name: "Open the run's step log" }));
-    expect(onOpenRun).toHaveBeenCalledWith(42);
+    expect(onOpenRun).toHaveBeenCalledWith(42, 7);
   });
 
   it('a run with no screenshot (the route 404s) drops the image and its stamp', () => {

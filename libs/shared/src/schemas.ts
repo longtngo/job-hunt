@@ -258,6 +258,8 @@ export interface JobSummary {
   /** The newest failed pipeline run, shown until a later run of the same kind replaces it. */
   error?: { run: PipelineKind; kind: ErrorKind; message: string };
   archived: boolean;
+  /** The job's side chat has at least one message. */
+  hasChat: boolean;
 }
 
 /** Another job as a sentence names it: its company with the source and posters the web needs to name a job with no client found by its

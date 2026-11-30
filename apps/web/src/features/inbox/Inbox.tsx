@@ -13,6 +13,7 @@ import { HandLine, handLineShown } from '@/features/shared/HandLine';
 import { OutcomeDialog } from '@/features/shared/OutcomeDialog';
 import { DuplicateNote } from '@/features/shared/DuplicateNote';
 import { Progress } from '@/features/shared/Progress';
+import { ChatButton } from '@/features/chat/ChatButton';
 import { RatedBadge } from '@/features/shared/RatedBadge';
 import { ScoreTile } from '@/features/shared/ScoreTile';
 import { inboxGroups } from './groups';
@@ -25,7 +26,9 @@ import { NoMatchBanner } from '@/features/shell/Banners';
 export interface InboxProps {
   jobs: JobSummary[]; selectedId: number | null; onOpen: (id: number) => void; onAdd: () => void; onBoard: () => void; noProfile?: boolean;
   /** Opens an apply run in the run panel (Task 21's Apply for me). */
-  onOpenRun?: (id: number) => void;
+  onOpenRun?: (runId: number, jobId: number) => void;
+  /** Opens the job's side chat (the card's 💬). */
+  onChat?: (jobId: number) => void;
   /** Jobs rejected automatically, only those whose job is in `jobs`. */
   rejected: RejectedEntry[];
   /** The user's auto-dismiss line. */
@@ -34,7 +37,7 @@ export interface InboxProps {
   filter?: string; onClearFilter?: () => void;
 }
 
-export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onOpenRun = () => undefined, rejected, line, filter = '', onClearFilter = () => undefined }: InboxProps) {
+export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onOpenRun = () => undefined, onChat = () => undefined, rejected, line, filter = '', onClearFilter = () => undefined }: InboxProps) {
   const setStatus = useSetStatus();
   const mark = useMarkViewed();
   const [passing, setPassing] = useState<JobSummary | null>(null);
@@ -101,7 +104,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
     const res = await enqueue.mutateAsync(ids);
     report(res, bulk);
     const q = res.queued.find((x) => x.jobId === ids[0]);
-    if (!bulk && q) onOpenRun(q.runId);
+    if (!bulk && q) onOpenRun(q.runId, q.jobId);
     if (bulk && res.queued.length) endSelect();
   };
   // ponytail: reads the profile the App keeps cached, no fetch of its own; with none cached yet the basics card shows (it loads the profile).
@@ -130,7 +133,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
           setBasics(null);
           report(res, b.bulk);
           if (b.bulk) endSelect();
-          else onOpenRun(res.queued[0].runId);
+          else onOpenRun(res.queued[0].runId, res.queued[0].jobId);
         }}
       />
     </div>
@@ -164,6 +167,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
         <div className="flex items-center gap-1.5">
           <div className="min-w-0 truncate font-semibold">{companyLabel(j)}</div>
           {j.isNew && <NewChip />}
+          <ChatButton jobId={j.id} company={companyLabel(j)} hasChat={j.hasChat} onChat={onChat} />
         </div>
         <div className="text-[13px]">{j.title}</div>
         {j.status === 'initialized' ? <Progress job={j} onFix={onOpen} /> : (
@@ -180,7 +184,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
       </div>
       {j.status === 'ingested' && (
         <div className="flex items-center gap-1.5 px-3.5 py-2.5 max-[700px]:col-span-full max-[700px]:border-t" onClick={(e) => e.stopPropagation()}>
-          {run && <Button size="sm" variant="link" className="px-1" onClick={() => onOpenRun(run.runId)}>Open run</Button>}
+          {run && <Button size="sm" variant="link" className="px-1" onClick={() => onOpenRun(run.runId, j.id)}>Open run</Button>}
           {j.agentApplied && !run && <Button size="sm" onClick={() => onOpen(j.id)}>View application</Button>}
           {apply && <Button size="sm" disabled={pending(`apply-${j.id}`)} onClick={() => start([j.id], false)}>Apply for me</Button>}
           <Button size="sm" variant={apply || j.agentApplied ? 'outline' : 'default'} onClick={() => applied(j)}>I applied</Button>

@@ -6,7 +6,7 @@ export class ApiError extends Error {
 // in plain words what happened, never a bare status; every caller and every toast reads through here.
 export const NO_REASON = "The request didn't go through.";
 const DOWN = "The app's server isn't answering. Try again in a moment.";
-function errorText(raw: string, status: number): string {
+export function errorText(raw: string, status: number): string {
   try {
     const m: unknown = JSON.parse(raw)?.message;
     if (typeof m === 'string' && m) return m;

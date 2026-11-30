@@ -72,7 +72,8 @@ async function addJob(request: APIRequestContext, path: string): Promise<number>
   return id;
 }
 
-const panelOf = (page: Page) => page.getByRole('complementary', { name: 'Apply for me' });
+// A run opens as a side panel tab: a region inside the side panel's own aside.
+const panelOf = (page: Page) => page.getByRole('region', { name: 'Apply for me', exact: true });
 /** Picks each Settings, Apply for me choice and waits until the profile has it (the run reads the saved profile). */
 const settings = async (page: Page, request: APIRequestContext, choices: [label: string, key: string, value: string][]) => {
   await openSettings(page);

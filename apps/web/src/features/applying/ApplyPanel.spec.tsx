@@ -48,6 +48,25 @@ const btn = (name: string | RegExp) => screen.getByRole('button', { name });
 describe('ApplyPanel', () => {
   afterEach(() => vi.useRealTimers());
 
+  it('tab: the side body without the aside, Expand and Close; Pop out stays', async () => {
+    serve(() => detail());
+    renderWithClient(<ApplyPanel {...props('tab')} />);
+    const p = await screen.findByRole('region', { name: 'Apply for me' });
+    expect(screen.queryByRole('complementary', { name: 'Apply for me' })).toBeNull();
+    expect(await within(p).findByText('Applying: Northwind Robotics')).toBeTruthy();
+    expect(within(p).getByRole('button', { name: 'Pop out' })).toBeTruthy();
+    expect(within(p).getByRole('button', { name: 'Stop' })).toBeTruthy();
+    expect(within(p).queryByRole('button', { name: '⤢ Expand' })).toBeNull();
+    expect(within(p).queryByRole('button', { name: 'Close' })).toBeNull();
+  });
+
+  it('tab: while the run loads there is no Close either', () => {
+    serve(() => detail());
+    renderWithClient(<ApplyPanel {...props('tab')} />);
+    expect(screen.queryByRole('button', { name: 'Close' })).toBeNull();
+    expect(screen.getByText('Loading…')).toBeTruthy();
+  });
+
   it('side: head, title, pill, Take control / Stop, Expand / Pop out / Close, the page and What the agent did with times', async () => {
     serve(() => detail({ state: 'starting', steps: [{ at: AT, kind: 'now', text: 'Opening the job post', sub: 'job-boards.greenhouse.io' }] }));
     renderWithClient(<ApplyPanel {...props()} />);

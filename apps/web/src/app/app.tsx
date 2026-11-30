@@ -11,7 +11,11 @@ import { AddJobsDialog } from '@/features/add-jobs/AddJobsDialog';
 import { EMPTY_DRAFT } from '@/features/add-jobs/HandForm';
 import { SettingsPage, type SettingsTab } from '@/features/profile/SettingsPage';
 import { ApplyingPage } from '@/features/applying/ApplyingPage';
-import { ApplyPanel, type PanelMode } from '@/features/applying/ApplyPanel';
+import { matches } from '@/lib/match';
+import { ApplyPanel } from '@/features/applying/ApplyPanel';
+import { SidePanel } from '@/features/side-panel/SidePanel';
+import { useSidePanel, visible } from '@/features/side-panel/useSidePanel';
+import { SideChat } from '@/features/chat/SideChat';
 import { Board } from '@/features/board/Board';
 import { DetailSheet } from '@/features/detail/DetailSheet';
 import { Inbox } from '@/features/inbox/Inbox';
@@ -22,7 +26,6 @@ import { TopBar } from '@/features/shell/TopBar';
 
 type Tab = 'inbox' | 'applying' | 'board' | 'searches' | 'activity' | 'profile';
 
-const matches = (j: JobSummary, q: string) => [j.company, j.title, j.url, j.location, j.workMode, j.salary, j.salaryShort, ...j.techs, ...j.via].some((s) => s?.toLowerCase().includes(q));
 
 export function App() {
   const [tab, setTab] = useState<Tab>('inbox');
@@ -36,10 +39,13 @@ export function App() {
   const [savedId, setSavedId] = useState<number | null>(null);
   const { data, isError, refetch } = useJobs();
   const apply = useApply().data;
-  // The run panel shows this run in this mode; opening a run shows it in the side panel.
-  const [applyRunId, setApplyRunId] = useState<number | null>(null);
-  const [panelMode, setPanelMode] = useState<PanelMode>('side');
-  const openRun = (id: number) => { setApplyRunId(id); setPanelMode('side'); };
+  // The side panel's tabs (Apply runs and side chats); an expanded or floating run is a tab that is out of the strip.
+  const panel = useSidePanel();
+  const { state, dispatch } = panel;
+  const openRun = (runId: number, jobId: number) => dispatch({ type: 'openRun', runId, jobId });
+  const openChat = (jobId: number) => dispatch({ type: 'openChat', jobId });
+  const expanded = state.tabs.some((t) => t.kind === 'apply' && t.mode === 'expanded');
+  const shownSide = state.open && visible(state).length > 0;
   const profile = useProfile().data;
   const homeCity = profile?.homeCity ?? null;
   const profileName = profile?.name ?? null; // older answers carry no name
@@ -92,7 +98,15 @@ export function App() {
   const inboxNew = live.filter((j) => isInbox(j) && j.isNew).length;
   const toProfile = () => setTab('profile');
   // Below 900 px the panel replaces the app, so a link that navigates it floats the panel to show the destination.
-  const floatBelow900 = () => { if (window.matchMedia('(max-width: 900px)').matches) setPanelMode('floating'); };
+  const floatBelow900 = () => {
+    if (!window.matchMedia('(max-width: 900px)').matches) return;
+    // The expanded run fills the phone and is no visible tab: it floats first; else the active apply tab; else the panel hides.
+    const a = state.tabs.find((t) => t.kind === 'apply' && t.mode === 'expanded') ?? (state.active != null ? state.tabs[state.active] : undefined);
+    if (a?.kind === 'apply') dispatch({ type: 'setMode', runId: a.runId, mode: 'floating' });
+    // A chat tab left visible by the float would keep the panel open over the page just chosen: hide it too (the dock reopens it).
+    dispatch({ type: 'hide' });
+  };
+  const applyProps = { onOpenJob: setSelectedId, onSettings: () => { setTab('profile'); setSettingsTab('apply'); floatBelow900(); }, onApplying: () => { setTab('applying'); floatBelow900(); } };
 
   let body: React.ReactNode;
   if (isError && !data) body = <ErrorScreen onRetry={() => refetch()} />;
@@ -104,8 +118,8 @@ export function App() {
       {!live.length ? ((tab === 'inbox' || tab === 'board') && <EmptyScreen onAdd={() => setAdding(true)} onProfile={toProfile} />) : (
         <>
           {(tab === 'board' || tab === 'profile') && !shown.length && <NoMatchBanner filter={filter.trim()} onClear={() => setFilter('')} />}
-          <TabsContent value="inbox" className="min-h-0 overflow-auto"><Inbox jobs={shown} rejected={data.rejected.filter((e) => shown.some((j) => j.id === e.jobId))} line={data.line} filter={filter.trim()} onClearFilter={() => setFilter('')} selectedId={selectedId} onOpen={setSelectedId} onAdd={() => setAdding(true)} onBoard={() => setTab('board')} noProfile={data.noProfile} onOpenRun={openRun} /></TabsContent>
-          <TabsContent value="board" className="min-h-0 overflow-auto"><Board jobs={shown} onOpen={setSelectedId} noProfile={data.noProfile} /></TabsContent>
+          <TabsContent value="inbox" className="min-h-0 overflow-auto"><Inbox jobs={shown} rejected={data.rejected.filter((e) => shown.some((j) => j.id === e.jobId))} line={data.line} filter={filter.trim()} onClearFilter={() => setFilter('')} selectedId={selectedId} onOpen={setSelectedId} onAdd={() => setAdding(true)} onBoard={() => setTab('board')} noProfile={data.noProfile} onOpenRun={openRun} onChat={openChat} /></TabsContent>
+          <TabsContent value="board" className="min-h-0 overflow-auto"><Board jobs={shown} onOpen={setSelectedId} onChat={openChat} noProfile={data.noProfile} /></TabsContent>
         </>
       )}
       <TabsContent value="searches" className="min-h-0 overflow-auto"><SearchesPage onOpen={setSelectedId} /></TabsContent>
@@ -123,17 +137,18 @@ export function App() {
         {/* As v3: the side panel sits beside the app (which it replaces below 900 px, so See the Applying tab floats it there), the
             expanded run screen replaces it. */}
         <div className="flex min-h-0 flex-1">
-          <div className={cn('flex min-w-0 flex-1 flex-col', applyRunId != null && (panelMode === 'expanded' ? 'hidden' : panelMode === 'side' && 'max-[900px]:hidden'))}>
+          <div className={cn('flex min-w-0 flex-1 flex-col', expanded ? 'hidden' : shownSide && 'max-[900px]:hidden')}>
             <TopBar inboxCount={inboxCount} inboxNew={inboxNew} applying={(apply?.now ? 1 : 0) + (apply?.queue.length ?? 0)} needsYou={apply?.needsYou ?? 0} filter={filter} onFilter={setFilter} onProfile={() => { setTab('profile'); setSettingsTab('profile'); }} onIntegrations={() => { setTab('profile'); setSettingsTab('integrations'); }} name={profileName} profileOpen={tab === 'profile'} onAdd={() => setAdding(true)} searching={searching} filterShown={tab !== 'searches' && tab !== 'activity'} />
             {body}
           </div>
-          {applyRunId != null && <ApplyPanel runId={applyRunId} mode={panelMode} onMode={setPanelMode} onClose={() => setApplyRunId(null)} onOpenJob={setSelectedId} onSettings={() => { setTab('profile'); setSettingsTab('apply'); floatBelow900(); }} onApplying={() => { setTab('applying'); floatBelow900(); }} />}
+          {state.tabs.map((t, i) => t.kind === 'apply' && t.mode !== 'side' && <ApplyPanel key={t.runId} {...applyProps} runId={t.runId} mode={t.mode} onMode={(m) => m !== 'tab' && dispatch({ type: 'setMode', runId: t.runId, mode: m })} onClose={() => dispatch({ type: 'close', index: i })} />)}
+          <SidePanel panel={panel} expanded={expanded} applyProps={applyProps} renderChat={(jobId, hidden) => <SideChat jobId={jobId} hidden={hidden} />} />
         </div>
         {adding && (
           <AddJobsDialog draft={draft.current} onDraft={(d) => { draft.current = d; }} homeCity={homeCity} onClose={() => setAdding(false)} onOpen={(id) => { setSelectedId(id); setAdding(false); }}
             onAdded={(id) => { setAdding(false); setTab('inbox'); if (id != null) { draft.current = EMPTY_DRAFT; setSavedId(id); } }} />
         )}
-        <DetailSheet id={selectedId} onClose={() => setSelectedId(null)} onOpen={setSelectedId} onOpenRun={openRun} onLearned={() => { setSelectedId(null); setTab('profile'); setSettingsTab('profile'); setToLearning(true); }} />
+        <DetailSheet id={selectedId} onClose={() => setSelectedId(null)} onOpen={setSelectedId} onOpenRun={openRun} onChat={openChat} onLearned={() => { setSelectedId(null); setTab('profile'); setSettingsTab('profile'); setToLearning(true); }} />
         <Toaster />
       </Tabs>
     </ThemeProvider>

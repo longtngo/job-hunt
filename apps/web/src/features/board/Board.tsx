@@ -13,7 +13,7 @@ import { inboxGroups } from '@/features/inbox/groups';
 import { doneHideDays, isOld, visibleDone } from './doneFilter';
 import { collision, phoneColumn, savePhoneColumn, usePhone } from './layout';
 
-export function Board({ jobs, onOpen, noProfile }: { jobs: JobSummary[]; onOpen: (id: number) => void; noProfile?: boolean }) {
+export function Board({ jobs, onOpen, onChat, noProfile }: { jobs: JobSummary[]; onOpen: (id: number) => void; onChat: (id: number) => void; noProfile?: boolean }) {
   const setStatus = useSetStatus();
   const [showOld, setShowOld] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -101,6 +101,7 @@ export function Board({ jobs, onOpen, noProfile }: { jobs: JobSummary[]; onOpen:
                 jobs={shown}
                 attention={attention}
                 onOpen={onOpen}
+                onChat={onChat}
                 noProfile={noProfile}
                 phone={phone}
                 footer={old > 0 && (

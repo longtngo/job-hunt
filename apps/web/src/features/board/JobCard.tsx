@@ -7,11 +7,12 @@ import { Progress } from '@/features/shared/Progress';
 import { HandLine, handLineShown } from '@/features/shared/HandLine';
 import { RatedBadge } from '@/features/shared/RatedBadge';
 import { ScoreTile } from '@/features/shared/ScoreTile';
+import { ChatButton } from '@/features/chat/ChatButton';
 
 // `draggable` only styles the cursor; Column's dnd-kit wrapper does the dragging.
-export interface JobCardProps { job: JobSummary; onOpen: (id: number) => void; draggable: boolean; selected?: boolean; noProfile?: boolean }
+export interface JobCardProps { job: JobSummary; onOpen: (id: number) => void; draggable: boolean; selected?: boolean; noProfile?: boolean; onChat?: (jobId: number) => void }
 
-export function JobCard({ job: j, onOpen, draggable, selected, noProfile }: JobCardProps) {
+export function JobCard({ job: j, onOpen, draggable, selected, noProfile, onChat }: JobCardProps) {
   const working = !!j.progress || !!j.error;
   const initial = j.status === 'initialized';
   return (
@@ -30,6 +31,7 @@ export function JobCard({ job: j, onOpen, draggable, selected, noProfile }: JobC
         <div className="flex items-start gap-1.5">
           <div className="line-clamp-2 min-w-0 break-words font-semibold" title={companyLabel(j)}>{companyLabel(j)}</div>
           {j.isNew && <NewChip />}
+          {onChat && <ChatButton jobId={j.id} company={companyLabel(j)} hasChat={j.hasChat} onChat={onChat} />}
         </div>
         <div className="line-clamp-2 text-[13px]">{j.title}</div>
         {!(working && initial) && <><MetaLine job={j} /><RatedBadge job={j} /></>}

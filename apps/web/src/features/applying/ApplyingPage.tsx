@@ -77,7 +77,7 @@ function Queued({ r, n }: { r: ApplyRunView; n: number }) {
 
 const COULDNT = "Couldn't apply";
 
-function Finished({ r, onOpenJob, onOpenRun }: { r: ApplyRunView; onOpenJob: (id: number) => void; onOpenRun: (id: number) => void }) {
+function Finished({ r, onOpenJob, onOpenRun }: { r: ApplyRunView; onOpenJob: (id: number) => void; onOpenRun: (runId: number, jobId: number) => void }) {
   const confirm = useConfirmSent(r.id);
   const over = useStartOver();
   const { once } = useOnce();
@@ -87,7 +87,7 @@ function Finished({ r, onOpenJob, onOpenRun }: { r: ApplyRunView; onOpenJob: (id
       <Button size="sm" variant="outline" disabled={confirm.isPending} onClick={() => once('yes', () => confirm.mutateAsync(true))}>Yes</Button>
       <Button size="sm" variant="ghost" disabled={confirm.isPending} onClick={() => once('no', () => confirm.mutateAsync(false))}>No</Button>
       {/* It needs you as the Now row does: Show opens the panel on it. */}
-      <Button size="sm" onClick={() => onOpenRun(r.id)}>Show</Button>
+      <Button size="sm" onClick={() => onOpenRun(r.id, r.jobId)}>Show</Button>
     </Row>
   );
   if (r.state === 'submitted') return (
@@ -107,7 +107,7 @@ function Finished({ r, onOpenJob, onOpenRun }: { r: ApplyRunView; onOpenJob: (id
   );
 }
 
-interface ApplyingPageProps { onOpenRun: (id: number) => void; onOpenJob: (id: number) => void; onInbox: () => void }
+interface ApplyingPageProps { onOpenRun: (runId: number, jobId: number) => void; onOpenJob: (id: number) => void; onInbox: () => void }
 
 export function ApplyingPage({ onOpenRun, onOpenJob, onInbox }: ApplyingPageProps) {
   const { data } = useApply();
@@ -131,7 +131,7 @@ export function ApplyingPage({ onOpenRun, onOpenJob, onInbox }: ApplyingPageProp
           </Head>
           {now && (
             <Row r={now} line={<><RunStatePill r={now} /> <span>{[now.line, now.startedAt && `started ${clock(now.startedAt)}`].filter(Boolean).join(' · ')}</span></>}>
-              <Button size="sm" onClick={() => onOpenRun(now.id)}>Show</Button>
+              <Button size="sm" onClick={() => onOpenRun(now.id, now.jobId)}>Show</Button>
             </Row>
           )}
           {queue.length > 0 && (

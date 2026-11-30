@@ -6,7 +6,7 @@ import { DAY, type CompanyView, type JobDetail, type JobSummary, type LearningDa
 export const job = (id: number, o: Partial<JobSummary> = {}): JobSummary => ({
   id, url: `https://x.test/${id}`, status: 'ingested', outcome: null, company: `Co${id}`, companySource: 'post', via: [], title: 'Engineer',
   workMode: 'Remote', location: 'Berlin', salary: '$100k', salaryShort: '$100k', techs: ['Go'], score: 7, stale: false, unscored: false, dealbreakerHit: false,
-  statusChangedAt: '2026-11-01', roundCount: 0, why: null, archived: false, isNew: false, movedBack: false, byHand: false, ratedByYou: 0, scoreYours: false, researchSkipped: null, duplicateOf: null, followUpOn: null, followUpReason: null, ...o,
+  statusChangedAt: '2026-11-01', roundCount: 0, why: null, archived: false, isNew: false, movedBack: false, byHand: false, ratedByYou: 0, scoreYours: false, researchSkipped: null, duplicateOf: null, followUpOn: null, followUpReason: null, hasChat: false, ...o,
 });
 
 /** The Profile's learning section with nothing rated yet; a page that renders the Profile needs an answer for it. */

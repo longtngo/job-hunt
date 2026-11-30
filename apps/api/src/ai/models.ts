@@ -5,7 +5,7 @@ import type { z } from 'zod';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
-export type Task = 'parse' | 'screen' | 'client' | 'research' | 'score' | 'round' | 'learn' | 'search' | 'applyMap' | 'applyEssay';
+export type Task = 'parse' | 'screen' | 'client' | 'research' | 'score' | 'round' | 'learn' | 'search' | 'applyMap' | 'applyEssay' | 'chat';
 export type Models = Record<Task, () => LanguageModel>;
 
 export const TOOLS: Record<Task, string[]> = {
@@ -19,6 +19,8 @@ export const TOOLS: Record<Task, string[]> = {
   search: ['WebSearch'],
   applyMap: [],
   applyEssay: [],
+  // No WebFetch (I11): a fetched page is attacker-controlled text the side chat would read next to the resume.
+  chat: ['WebSearch'],
 };
 
 /** One model per task (haiku for search, which only lists what web search returns; sonnet for the rest), run in `<home>/ai-cwd` so the CLI never sees a project. */
@@ -31,7 +33,7 @@ export function aiModels(home: string): Models {
       // Only the app's own tools: no user/project MCP servers, and no prompts (resume, LinkedIn text) kept in ~/.claude/projects.
       strictMcpConfig: true, persistSession: false,
     });
-  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), applyMap: make('applyMap'), applyEssay: make('applyEssay') };
+  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), applyMap: make('applyMap'), applyEssay: make('applyEssay'), chat: make('chat') };
 }
 
 const FIXED: Record<Task, unknown> = {
@@ -56,6 +58,7 @@ const FIXED: Record<Task, unknown> = {
   } satisfies z.infer<typeof SearchCall>,
   applyMap: { fields: [] },
   applyEssay: { text: 'Fake essay draft.' },
+  chat: { text: 'Fake reply.' },
 };
 
 const promptText = (prompt: { content: unknown }[]): string =>
@@ -112,6 +115,64 @@ const fakeScreen = (text: string) => {
   return reason ? { obviousMisfit: true, reason } : FIXED.screen;
 };
 
+/** Every chat call the fake model received, for tests: the system text and the messages. */
+export const fakeChatCalls: { system: string; messages: unknown[] }[] = [];
+const textOf = (m: { content: unknown }): string =>
+  typeof m.content === 'string' ? m.content : (m.content as { type: string; text?: string }[]).filter((c) => c.type === 'text').map((c) => c.text).join('');
+type StreamPart = Awaited<ReturnType<Extract<LanguageModel, { specificationVersion: 'v4' }>['doStream']>>['stream'] extends ReadableStream<infer P> ? P : never;
+const USAGE = {
+  inputTokens: { total: 0, noCache: 0, cacheRead: 0, cacheWrite: 0 },
+  outputTokens: { total: 0, text: 0, reasoning: 0 },
+};
+/** A marker word on its own: `FAKE-FAIL` is not found inside `FAKE-FAIL-START`, nor either inside a longer word. */
+const token = (t: string) => new RegExp(`(?<![\\w-])${t}(?![\\w-])`);
+/** The fake chat stream: `Fake reply about <company>: <last user text>` in three deltas. The company is read from the system prompt's job JSON;
+ * `FAKE-FAIL-START` rejects the call, `FAKE-FAIL` errors after one chunk, `FAKE-SLOW` waits 30 s between chunks and ends when the call is aborted. */
+const fakeChatStream = async (options: { prompt: { role: string; content: unknown }[]; abortSignal?: AbortSignal }) => {
+  const system = options.prompt.filter((m) => m.role === 'system').map(textOf).join('\n');
+  fakeChatCalls.push({ system, messages: options.prompt.filter((m) => m.role !== 'system') });
+  const last = textOf(options.prompt.filter((m) => m.role === 'user').at(-1) ?? { content: '' });
+  if (token('FAKE-FAIL-START').test(last)) throw new Error('fake start failure');
+  const company = decoded(new RegExp(`"company":"${STR}"`), system) ?? '';
+  const words = `Fake reply about ${company}: ${last}`.split(/(?<= )/);
+  const [a, b, c] = [words.slice(0, 1).join(''), words.slice(1, 4).join(''), words.slice(4).join('')];
+  const fail = token('FAKE-FAIL').test(last);
+  const id = 't1';
+  const delta = (d: string) => ({ type: 'text-delta' as const, id, delta: d });
+  const chunks: StreamPart[] = fail
+    ? [{ type: 'stream-start' as const, warnings: [] }, { type: 'text-start' as const, id }, delta('Fake '), { type: 'error' as const, error: new Error('fake mid failure') }]
+    : [{ type: 'stream-start' as const, warnings: [] }, { type: 'text-start' as const, id }, delta(a), delta(b), delta(c), { type: 'text-end' as const, id },
+      { type: 'finish' as const, usage: USAGE, finishReason: { unified: 'stop' as const, raw: 'stop' } }];
+  const delayMs = last.includes('FAKE-SLOW') ? 30_000 : 0;
+  // One abortable timer before each chunk after the first; abort and cancel() clear it, so nothing outlives the call.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  const settle = () => {
+    clearTimeout(timer);
+    if (onAbort) options.abortSignal?.removeEventListener('abort', onAbort);
+  };
+  let i = 0;
+  const stream = new ReadableStream<StreamPart>({
+    pull: (controller) =>
+      new Promise<void>((resolve) => {
+        const emit = () => {
+          settle();
+          controller.enqueue(chunks[i++]);
+          if (i === chunks.length) controller.close();
+          resolve();
+        };
+        const signal = options.abortSignal;
+        if (signal?.aborted) { controller.error(signal.reason); return resolve(); }
+        onAbort = () => { settle(); controller.error(signal?.reason); resolve(); };
+        signal?.addEventListener('abort', onAbort);
+        if (i === 0 || delayMs === 0) emit();
+        else timer = setTimeout(emit, delayMs);
+      }),
+    cancel: settle,
+  });
+  return { stream };
+};
+
 /** Deterministic models for JOB_HUNT_AI=fake and tests. A plain model object: production code must not import `ai/test`. */
 export function fakeModels(): Models {
   const make = (task: Task) => (): LanguageModel => ({
@@ -119,7 +180,7 @@ export function fakeModels(): Models {
     provider: 'fake',
     modelId: 'fake',
     supportedUrls: {},
-    doStream: () => Promise.reject(new Error('fake model does not stream')),
+    doStream: task === 'chat' ? fakeChatStream : () => Promise.reject(new Error('fake model does not stream')),
     doGenerate: async (options) => ({
       content: [{ type: 'text', text: JSON.stringify(task === 'parse' ? fakeParse(promptText(options.prompt)) : task === 'screen' ? fakeScreen(promptText(options.prompt)) : task === 'client' ? fakeClient(promptText(options.prompt)) : task === 'score' ? fakeScore(promptText(options.prompt)) : FIXED[task]) }],
       finishReason: { unified: 'stop', raw: 'stop' },
@@ -130,5 +191,5 @@ export function fakeModels(): Models {
       warnings: [],
     }),
   });
-  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), applyMap: make('applyMap'), applyEssay: make('applyEssay') };
+  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), applyMap: make('applyMap'), applyEssay: make('applyEssay'), chat: make('chat') };
 }

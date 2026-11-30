@@ -78,6 +78,13 @@ export class ProfileService {
     };
   }
 
+  /** What the side chat's prompt is given about you: resume, LinkedIn text and preferences, read live (never cached). */
+  chatProfile(): { resumeText: string | null; linkedinText: string | null; preferences: Preferences } {
+    const p = this.row();
+    const preferences = Preferences.partial().parse(JSON.parse(p.prefsJson));
+    return { resumeText: p.resumeText, linkedinText: p.linkedinText, preferences: { ...preferences, dealbreakers: preferences.dealbreakers ?? [] } as Preferences };
+  }
+
   linkedinText(): { text: string | null } {
     return { text: this.row().linkedinText ?? null };
   }

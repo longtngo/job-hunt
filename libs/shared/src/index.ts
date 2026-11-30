@@ -12,3 +12,4 @@ export * from './learning';
 export * from './search';
 export * from './activity';
 export * from './apply';
+export * from './chat';

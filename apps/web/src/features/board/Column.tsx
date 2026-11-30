@@ -15,7 +15,7 @@ const EMPTY: Partial<Record<Status, string>> = {
 export const canDrag = (j: JobSummary) => j.status !== 'initialized';
 
 // A phone moves cards through the detail status menu instead, so its cards leave touch scrolling to the browser.
-function DraggableCard({ job, onOpen, selectedId, noProfile, phone }: { job: JobSummary; onOpen: (id: number) => void; selectedId?: number | null; noProfile?: boolean; phone: boolean }) {
+function DraggableCard({ job, onOpen, onChat, selectedId, noProfile, phone }: { job: JobSummary; onOpen: (id: number) => void; onChat: (id: number) => void; selectedId?: number | null; noProfile?: boolean; phone: boolean }) {
   const drag = canDrag(job) && !phone;
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({ id: job.id, disabled: !drag });
   // The article inside is the focus target and opens on Enter; the wrapper only carries the drag listeners.
@@ -34,7 +34,7 @@ function DraggableCard({ job, onOpen, selectedId, noProfile, phone }: { job: Job
       // The moving copy is the Board's drag overlay (above every column); the card left behind is dimmed.
       className={cn(drag && 'touch-none', isDragging && 'opacity-40')}
     >
-      <JobCard job={job} onOpen={onOpen} draggable={drag} selected={selectedId === job.id} noProfile={noProfile} />
+      <JobCard job={job} onOpen={onOpen} onChat={onChat} draggable={drag} selected={selectedId === job.id} noProfile={noProfile} />
     </div>
   );
 }
@@ -45,6 +45,7 @@ export interface ColumnProps {
   system: boolean;
   dragging: boolean;
   onOpen: (id: number) => void;
+  onChat: (id: number) => void;
   footer?: React.ReactNode;
   noProfile?: boolean;
   /** Failed jobs listed at the top under "Needs your attention" (the Inbox column). */
@@ -55,13 +56,13 @@ export interface ColumnProps {
 
 const Heading = ({ children }: { children: React.ReactNode }) => <div className="px-1 pt-0.5 text-xs font-semibold text-muted-foreground">{children}</div>;
 
-export function Column({ status, jobs, system, dragging, onOpen, footer, noProfile, attention = [], phone = false }: ColumnProps) {
+export function Column({ status, jobs, system, dragging, onOpen, onChat, footer, noProfile, attention = [], phone = false }: ColumnProps) {
   const { setNodeRef, isOver } = useDroppable({ id: status, disabled: system });
   const count = attention.length + jobs.length;
   const newCount = [...attention, ...jobs].filter((j) => j.isNew).length;
   const empty = phone && status === 'applied' ? 'Jobs you mark as applied appear here.' : (EMPTY[status] ?? 'Nothing here.');
   const shut = collapses({ phone, count, footer: !!footer });
-  const card = (j: JobSummary) => <DraggableCard key={j.id} job={j} onOpen={onOpen} noProfile={noProfile} phone={phone} />;
+  const card = (j: JobSummary) => <DraggableCard key={j.id} job={j} onOpen={onOpen} onChat={onChat} noProfile={noProfile} phone={phone} />;
   return (
     <section
       ref={setNodeRef}

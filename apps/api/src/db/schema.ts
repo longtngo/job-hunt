@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { APPLY_OPEN_STATES, APPLY_SLOT_STATES, type ApplyRecord } from '@jh/shared';
-import { index, integer, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
+import { check, index, integer, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 
 const ts = (name: string) => integer(name, { mode: 'timestamp_ms' });
 
@@ -302,3 +302,25 @@ export const savedAnswers = sqliteTable('saved_answers', {
   /** Company name of the last use. */
   lastUsedOn: text('last_used_on'),
 });
+
+/** The side chat about one job; an assistant row carries how its answer ended, a user row never does. */
+export const chatMessages = sqliteTable(
+  'chat_messages',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    jobId: integer('job_id')
+      .notNull()
+      .references(() => jobs.id),
+    role: text('role', { enum: ['user', 'assistant'] }).notNull(),
+    text: text('text').notNull(),
+    outcome: text('outcome', { enum: ['done', 'stopped', 'error'] }),
+    error: text('error'),
+    costUsd: real('cost_usd'),
+    createdAt: ts('created_at').notNull(),
+  },
+  (t) => [
+    index('chat_messages_job_id_idx').on(t.jobId),
+    check('chat_role_outcome', sql`role in ('user','assistant') and (outcome in ('done','stopped','error') or outcome is null)`),
+    check('chat_assistant_has_outcome', sql`(role = 'assistant') = (outcome is not null)`),
+  ],
+);

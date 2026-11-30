@@ -11,7 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { extractText } from 'unpdf';
 import type { DbHandle } from '../db/db';
-import { applyRuns, jobs, learnedPrefs, profile, ratingEvents, rounds, runs, statusEvents, type RunJson } from '../db/schema';
+import { applyRuns, chatMessages, jobs, learnedPrefs, profile, ratingEvents, rounds, runs, statusEvents, type RunJson } from '../db/schema';
 import { activePrefs, learnedOf, out, researchOutput, ratingRows, readOutput, scoreOutput, screenOutput, scoreInputsChanged, storedPairs, useLearned } from '../learning/state';
 import { DB } from '../db/tokens';
 import { toRound } from '../rounds/to-round';
@@ -252,6 +252,10 @@ export class JobsService implements OnModuleInit {
     return new Map(rows.map((r) => [r.jobId, { runId: r.runId, state: r.state as ApplyState }]));
   }
 
+  /** Jobs with at least one chat message (one job when `jobId` is given). */
+  private chattedJobs(jobId?: number): Set<number> {
+    return new Set(this.db.selectDistinct({ jobId: chatMessages.jobId }).from(chatMessages).where(jobId === undefined ? undefined : eq(chatMessages.jobId, jobId)).all().map((r) => r.jobId));
+  }
   /** The jobs the agent submitted an application for (one query). */
   private sentJobs(jobId?: number): Set<number> {
     const sent = eq(applyRuns.state, 'submitted');
@@ -333,8 +337,9 @@ export class JobsService implements OnModuleInit {
       const mineOf = this.allRatings();
       const applying = this.openRuns();
       const sent = this.sentJobs();
+      const chatted = this.chattedJobs();
       const hits = this.db.select().from(jobs).orderBy(asc(jobs.id)).all()
-        .map((j) => this.view(j, p.version, noProfile, p.homeCity, newest.get(j.id) ?? null, mineOf(j.id), applying, sent).summary)
+        .map((j) => this.view(j, p.version, noProfile, p.homeCity, newest.get(j.id) ?? null, mineOf(j.id), applying, sent, chatted).summary)
         .filter((j) => !protectedApplying(j) && belowLine(j, { enabled: p.autoDismissOn, below }));
       for (const j of hits) this.dismiss(j.id, j.score!, below); // belowLine passed only scored jobs
       return { moved: hits.length };
@@ -517,7 +522,8 @@ export class JobsService implements OnModuleInit {
     return this.handle.db;
   }
 
-  private job(id: number): JobRow {
+  /** One job row, or a 404: the cheap existence check (detail() builds the whole view). */
+  job(id: number): JobRow {
     const j = this.db.select().from(jobs).where(eq(jobs.id, id)).get();
     if (!j) throw new NotFoundException(`Job ${id} not found`);
     return j;
@@ -906,7 +912,8 @@ export class JobsService implements OnModuleInit {
       const mineOf = this.allRatings();
       const applying = this.openRuns();
       const sent = this.sentJobs();
-      const summaries = all.map((j) => this.view(j, p.version, noProfile, p.homeCity, newest.get(j.id) ?? null, mineOf(j.id), applying, sent).summary);
+      const chatted = this.chattedJobs();
+      const summaries = all.map((j) => this.view(j, p.version, noProfile, p.homeCity, newest.get(j.id) ?? null, mineOf(j.id), applying, sent, chatted).summary);
     return { jobs: summaries, ...(aiPaused && { aiPaused }), noProfile, rejected: this.rejectedEntries(all, newest), line: p.autoDismissBelow };
   }
 
@@ -917,8 +924,9 @@ export class JobsService implements OnModuleInit {
     const noProfile = profileIsEmpty(p);
     const applying = this.openRuns();
     const sent = this.sentJobs();
+    const chatted = this.chattedJobs();
     return this.db.select().from(jobs).where(inArray(jobs.id, ids)).all()
-      .map((j) => this.view(j, p.version, noProfile, p.homeCity, undefined, undefined, applying, sent).summary);
+      .map((j) => this.view(j, p.version, noProfile, p.homeCity, undefined, undefined, applying, sent, chatted).summary);
   }
 
   /** I1: a job is listed iff it is Done, not archived, its newest status event is a below-the-line dismissal, its outcome is still that
@@ -1037,8 +1045,8 @@ export class JobsService implements OnModuleInit {
     return { keptUntil: new Date(t).toISOString(), stale: this.now() >= t };
   }
 
-  /** `newest`: the job's newest status event, `mine`: the user's ratings, `applying`/`sent`: open apply runs and submitted jobs (list() passes each from one read). */
-  private view(j: JobRow, profileVersion: number, noProfile: boolean, homeCity: string | null, newest = this.newestEvent(j.id), mine?: YourScores, applying = this.openRuns(j.id), sent = this.sentJobs(j.id)) {
+  /** `newest`: the job's newest status event, `mine`: the user's ratings, `applying`/`sent`/`chatted`: open apply runs, submitted jobs and jobs with a chat (list() passes each from one read). */
+  private view(j: JobRow, profileVersion: number, noProfile: boolean, homeCity: string | null, newest = this.newestEvent(j.id), mine?: YourScores, applying = this.openRuns(j.id), sent = this.sentJobs(j.id), chatted = this.chattedJobs(j.id)) {
     const runList = this.db.select().from(runs).where(eq(runs.jobId, j.id)).orderBy(asc(runs.id)).all();
     const pipeline = runList.filter((r) => isPipelineKind(r.kind));
     const parse = barePosters(readOutput(newestDone(pipeline, 'read')));
@@ -1073,7 +1081,7 @@ export class JobsService implements OnModuleInit {
       statusChangedAt: j.statusChangedAt.toISOString(),
       roundCount: roundRows.length, why: score?.rationale ?? null, archived: j.archivedAt !== null, researchSkipped: skip,
       duplicateOf: this.duplicateOf(j, pipeline),
-      followUpOn: j.followUpOn, followUpReason: j.followUpReason,
+      followUpOn: j.followUpOn, followUpReason: j.followUpReason, hasChat: chatted.has(j.id),
     };
     if (next) summary.nextRound = { n: next.n, kind: next.kind, scheduledAt: next.scheduledAt?.toISOString() ?? null };
     const run = applying.get(j.id);

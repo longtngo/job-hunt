@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { autoDismissAfterRefreshNote, autoDismissNote, companyKey, copy, DAY, RESEARCH_TTL_DAYS } from '@jh/shared';
-import { applyRuns, jobs, learnedPrefs, profile, ratingEvents, rounds, runs, statusEvents } from '../db/schema';
+import { applyRuns, chatMessages, jobs, learnedPrefs, profile, ratingEvents, rounds, runs, statusEvents } from '../db/schema';
 import { cardCompany, dismissedOf } from './jobs.service';
 import { makeFixture, scoreOut, seedRun, type Fixture } from './test-helpers';
 import { forgetScoreInputs, noteScoreInputs, scorePrefs } from '../learning/state';
@@ -3334,5 +3334,17 @@ describe('agentApplied: exactly one applied signal and no pass from the run (fix
     f.svc.agentApplied(b, new Date(f.clock.t));
     f.svc.agentApplied(b, new Date(f.clock.t));
     expect({ st: status(b).status, sig: sig(b) }).toEqual({ st: 'interviewing', sig: ['applied'] });
+  });
+});
+
+describe('hasChat', () => {
+  const chat = (jobId: number) => f.handle.db.insert(chatMessages).values({ jobId, role: 'user', text: 'hi', createdAt: new Date(f.clock.t) }).run();
+  it('is false before a chat row and true after, in list, summariesOf and detail; only for that job', () => {
+    const [a, b] = [mk('https://a.com/j/1'), mk('https://a.com/j/2')];
+    const flags = () => [f.svc.list().jobs.map((j) => [j.id, j.hasChat]).sort(), f.svc.summariesOf([a, b]).map((j) => [j.id, j.hasChat]).sort(), [[a, f.svc.detail(a).hasChat], [b, f.svc.detail(b).hasChat]]];
+    expect(flags()).toEqual([[[a, false], [b, false]], [[a, false], [b, false]], [[a, false], [b, false]]]);
+    chat(a);
+    chat(a);
+    expect(flags()).toEqual([[[a, true], [b, false]], [[a, true], [b, false]], [[a, true], [b, false]]]);
   });
 });

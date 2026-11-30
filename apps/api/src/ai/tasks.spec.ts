@@ -22,7 +22,7 @@ const reply = (text: string) => ({
   warnings: [],
 });
 const modelsOf = (m: MockLanguageModelV4) =>
-  ({ parse: () => m, screen: () => m, client: () => m, research: () => m, score: () => m, round: () => m, learn: () => m, search: () => m, applyMap: () => m, applyEssay: () => m });
+  ({ parse: () => m, screen: () => m, client: () => m, research: () => m, score: () => m, round: () => m, learn: () => m, search: () => m, applyMap: () => m, applyEssay: () => m, chat: () => m });
 
 describe('runTask', () => {
   it('returns the parsed output, the model id, and sends maxRetries 0 plus an abort signal', async () => {
@@ -74,7 +74,7 @@ describe('runTask', () => {
     expect(classify(err)).toBe('ai_timeout');
   });
 
-  it.each([['parse', 300_000], ['screen', 300_000], ['research', 600_000], ['score', 300_000], ['round', 600_000], ['learn', 600_000], ['search', 600_000], ['applyMap', 120_000], ['applyEssay', 120_000]] as const)(
+  it.each([['parse', 300_000], ['screen', 300_000], ['research', 600_000], ['score', 300_000], ['round', 600_000], ['learn', 600_000], ['search', 600_000], ['applyMap', 120_000], ['applyEssay', 120_000], ['chat', 180_000]] as const)(
     '%s has a %i ms bound, and its timeout message names that bound',
     (task, ms) => {
       expect(TIMEOUT_MS[task]).toBe(ms);
@@ -127,7 +127,7 @@ describe('runTask', () => {
   it('uses the model of the requested task only', async () => {
     const a = new MockLanguageModelV4({ modelId: 'a', doGenerate: reply('{"a":"1"}') });
     const b = new MockLanguageModelV4({ modelId: 'b', doGenerate: reply('{"a":"2"}') });
-    const models = { parse: () => a, screen: () => a, client: () => a, research: () => b, score: () => a, round: () => a, learn: () => a, search: () => a, applyMap: () => a, applyEssay: () => a };
+    const models = { parse: () => a, screen: () => a, client: () => a, research: () => b, score: () => a, round: () => a, learn: () => a, search: () => a, applyMap: () => a, applyEssay: () => a, chat: () => a };
     expect((await runTask(models, 'research', 'p', schema, live())).model).toBe('b');
     expect(a.doGenerateCalls).toHaveLength(0);
   });
@@ -146,6 +146,7 @@ describe('models', () => {
       search: ['WebSearch'],
       applyMap: [],
       applyEssay: [],
+      chat: ['WebSearch'],
     });
   });
 
@@ -175,7 +176,7 @@ describe('models', () => {
   it('fakeModels emit output valid for each task schema', async () => {
     const f = fakeModels();
     const schemas = { parse: ParseCall, screen: ScreenOutput, client: ClientCall, research: ResearchCall, score: ScoreCall, round: RoundOutput, learn: Distilled, search: SearchCall, applyMap: ApplyMapOutput, applyEssay: ApplyEssayOutput };
-    for (const t of Object.keys(schemas) as Task[]) {
+    for (const t of Object.keys(schemas) as (keyof typeof schemas)[]) {
       const res = await runTask(f, t, 'p', schemas[t], live());
       expect(schemas[t].safeParse(res.output).success).toBe(true);
     }

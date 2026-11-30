@@ -25,7 +25,7 @@ const tables = (s: Database.Database) =>
 describe('openDb', () => {
   it('fresh home: creates dirs, tables, profile row, pragmas; no backup', async () => {
     const h = await openDb(home);
-    expect(tables(h.sqlite)).toEqual(['apply_runs', 'jobs', 'learn_runs', 'learned_prefs', 'profile', 'rating_events', 'rounds', 'runs', 'saved_answers', 'search_hits', 'search_runs', 'searches', 'status_events']);
+    expect(tables(h.sqlite)).toEqual(['apply_runs', 'chat_messages', 'jobs', 'learn_runs', 'learned_prefs', 'profile', 'rating_events', 'rounds', 'runs', 'saved_answers', 'search_hits', 'search_runs', 'searches', 'status_events']);
     expect(existsSync(join(home, 'ai-cwd'))).toBe(true);
     expect(backups()).toEqual([]);
     expect(h.sqlite.prepare('select id, version, prefs_json p from profile').all()).toEqual([
@@ -85,6 +85,7 @@ describe('openDb', () => {
     expect(idx('runs')).toContain('runs_job_id_idx');
     expect(idx('rounds')).toContain('rounds_job_id_idx');
     expect(idx('rating_events')).toContain('rating_events_job_id_idx');
+    expect(idx('chat_messages')).toContain('chat_messages_job_id_idx');
     h.close();
   });
 
@@ -232,6 +233,36 @@ describe('openDb', () => {
     before.close();
     const h = await openDb(home);
     expect(h.sqlite.prepare('select version, apply_stop, apply_review_at from profile').all()).toEqual([{ version: 7, apply_stop: 'always', apply_review_at: 'page' }]);
+    h.close();
+  });
+
+  it('chat_messages: role and outcome must agree, and the job must exist', async () => {
+    const h = await openDb(home);
+    h.sqlite.prepare("insert into jobs(url,url_key,status,status_changed_at,created_at) values ('u','k','initialized',0,0)").run();
+    const ins = (role: string, outcome: string | null, job = 1) =>
+      h.sqlite.prepare('insert into chat_messages(job_id,role,text,outcome,created_at) values (?,?,?,?,0)').run(job, role, 't', outcome);
+    for (const [r, o] of [['assistant', null], ['user', 'done'], ['system', null], ['assistant', 'bogus']] as const) {
+      expect(() => ins(r, o)).toThrow(/CHECK constraint failed/);
+    }
+    ins('user', null);
+    for (const o of ['done', 'stopped', 'error']) ins('assistant', o);
+    expect(() => ins('user', null, 9)).toThrow(/FOREIGN KEY/);
+    h.close();
+  });
+
+  it('a 0020 database upgrades through 0021 and gains chat_messages', async () => {
+    const old = join(home, 'old-migrations');
+    cpSync(resolve(__dirname, '../../drizzle'), old, { recursive: true });
+    const jp = join(old, 'meta/_journal.json');
+    const j = JSON.parse(readFileSync(jp, 'utf8'));
+    j.entries = j.entries.filter((e: { tag: string }) => e.tag < '0021'); // up to 0020: before chat
+    writeFileSync(jp, JSON.stringify(j));
+    const before = new Database(join(home, 'jobs.sqlite'));
+    migrate(drizzle(before), { migrationsFolder: old });
+    expect(tables(before)).not.toContain('chat_messages');
+    before.close();
+    const h = await openDb(home);
+    expect(tables(h.sqlite)).toContain('chat_messages');
     h.close();
   });
 

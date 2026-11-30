@@ -9,7 +9,7 @@ import { PanelCards } from './PanelCards';
 import { RunLive } from './RunLive';
 import { Spin, StepList } from './StepList';
 
-export type PanelMode = 'side' | 'expanded' | 'floating';
+export type PanelMode = 'side' | 'expanded' | 'floating' | 'tab';
 interface ApplyPanelProps {
   runId: number; mode: PanelMode; onMode: (m: PanelMode) => void; onClose: () => void;
   /** Opens a job's Detail (See what was sent). */
@@ -129,7 +129,7 @@ function StateCard({ r, closingIn, onClose, onSettings }: { r: ApplyRunDetail; c
   return null;
 }
 
-/** The run's page, its cards and its steps, in the side panel, the expanded run screen, or a floating view. */
+/** The run's page, its cards and its steps: the side panel's own `aside`, a tab of the side panel (no aside, no Expand, no Close), the expanded run screen, or a floating view. */
 export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings, onApplying }: ApplyPanelProps) {
   const { data: r, isError } = useApplyRun(runId);
   const queue = (useApply().data?.queue ?? []).filter((q) => q.id !== runId);
@@ -152,15 +152,17 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
   useEffect(() => {
     if (shown.current === mode) return;
     shown.current = mode;
-    ({ side: expand, expanded: back, floating: dock })[mode].current?.focus();
+    ({ side: expand, tab: expand /* dead in tab mode (no Expand button); kept for the Record type */, expanded: back, floating: dock })[mode].current?.focus();
   }, [mode]);
 
-  const close = <Button size="sm" variant="ghost" onClick={onClose}>Close</Button>;
+  const tab = mode === 'tab';
+  const Root = tab ? 'section' : 'aside'; // a tab sits inside the side panel's own aside
+  const close = tab ? null : <Button size="sm" variant="ghost" onClick={onClose}>Close</Button>;
   if (!r) return (
-    <aside aria-label="Apply for me" className="flex w-[540px] max-w-full shrink-0 flex-col gap-2 border-l bg-popover p-3.5 max-[900px]:flex-1 max-[900px]:border-l-0">
-      <div className="flex justify-end">{close}</div>
+    <Root aria-label="Apply for me" className={cn('flex flex-col gap-2 bg-popover p-3.5', tab ? 'min-h-0 flex-1' : 'w-[540px] max-w-full shrink-0 border-l max-[900px]:flex-1 max-[900px]:border-l-0')}>
+      {close && <div className="flex justify-end">{close}</div>}
       <p className="text-sm text-muted-foreground">{isError ? "Couldn't load this run." : 'Loading…'}</p>
-    </aside>
+    </Root>
   );
 
   const left = r.state === 'stopped' && r.closeAt ? Date.parse(r.closeAt) - now : Infinity;
@@ -209,12 +211,12 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
   );
 
   return (
-    <aside aria-label="Apply for me" className="flex min-h-0 w-[540px] max-w-full shrink-0 flex-col overflow-auto border-l bg-popover max-[900px]:w-auto max-[900px]:flex-1 max-[900px]:border-l-0">
+    <Root aria-label="Apply for me" className={cn('flex min-h-0 flex-col overflow-auto bg-popover', tab ? 'flex-1' : 'w-[540px] max-w-full shrink-0 border-l max-[900px]:w-auto max-[900px]:flex-1 max-[900px]:border-l-0')}>
       <div className="grid gap-1.5 border-b px-3.5 py-3">
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="font-semibold [overflow-wrap:anywhere]">Applying: {company}</span>
           <span className="ml-auto flex flex-wrap gap-1.5">
-            <Button ref={expand} size="sm" variant="ghost" title="Full screen run view" onClick={() => onMode('expanded')}>⤢ Expand</Button>
+            {!tab && <Button ref={expand} size="sm" variant="ghost" title="Full screen run view" onClick={() => onMode('expanded')}>⤢ Expand</Button>}
             <Button size="sm" variant="ghost" title="Float the view over the app" onClick={() => onMode('floating')}>Pop out</Button>
             {close}
           </span>
@@ -233,6 +235,6 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
         {cards}
         {steps}
       </div>
-    </aside>
+    </Root>
   );
 }

@@ -30,6 +30,14 @@ beforeEach(() => {
 });
 
 describe('Inbox', () => {
+  it('a row\'s 💬 opens that job\'s chat and not the row', () => {
+    const onOpen = vi.fn(), onChat = vi.fn();
+    view([job(3, { company: 'Acme', hasChat: true })], { onOpen, onChat });
+    fireEvent.click(screen.getByRole('button', { name: 'Side chat about Acme' }));
+    expect(onChat).toHaveBeenCalledWith(3);
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
   it('lists ingested jobs by score descending', () => {
     view([job(1, { score: 4.1 }), job(2, { score: 8.6 }), job(3, { score: 1.5 })]);
     expect(screen.getAllByRole('article').map((a) => a.textContent?.match(/\d\.\d/)?.[0])).toEqual(['8.6', '4.1', '1.5']);
@@ -444,7 +452,7 @@ describe('Inbox', () => {
   it('on phones (under 640 px) every row button is at least 40 px tall: the row sets the touch-size class (measured in Chrome)', () => {
     view([job(1), job(2, { status: 'initialized', score: null, error: { run: 'read', kind: 'removed', message: 'gone' } })]);
     for (const a of screen.getAllByRole('article')) expect(a.className).toContain('max-sm:[&_button]:min-h-10');
-    expect(screen.getAllByRole('button').filter((b) => b.closest('article')).length).toBe(5); // Apply for me, I applied, Pass, Retry, Give PDF or text all sit inside a row
+    expect(screen.getAllByRole('button').filter((b) => b.closest('article')).length).toBe(7); // the 💬 on each row, Apply for me, I applied, Pass, Retry, Give PDF or text all sit inside a row
     for (const b of within(screen.getByRole('navigation')).getAllByRole('button')) expect(b.className).toMatch(/(^|\s)max-sm:min-h-10(\s|$)/); // the rail's chips too
   });
 
@@ -837,7 +845,7 @@ describe('Apply for me and Select', () => {
     const row = document.querySelector('article[data-job-id="2"]') as HTMLElement;
     expect(within(row).queryByRole('button', { name: 'Apply for me' })).toBeNull();
     fireEvent.click(within(row).getByRole('button', { name: 'Open run' }));
-    expect(onOpenRun).toHaveBeenCalledWith(7);
+    expect(onOpenRun).toHaveBeenCalledWith(7, 2);
     expect(onOpen).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Select' }));
     expect(within(row).queryByRole('checkbox')).toBeNull();
@@ -849,7 +857,7 @@ describe('Apply for me and Select', () => {
     const onOpenRun = vi.fn(), onOpen = vi.fn();
     at([job(5)], { onOpenRun, onOpen });
     fireEvent.click(apply());
-    await waitFor(() => expect(onOpenRun).toHaveBeenCalledWith(105));
+    await waitFor(() => expect(onOpenRun).toHaveBeenCalledWith(105, 5));
     expect(posts).toEqual([[5]]);
     expect(onOpen).not.toHaveBeenCalled();
   });
@@ -1055,7 +1063,7 @@ describe('Apply for me and Select', () => {
       at([job(5)], { onOpenRun }, false);
       fireEvent.click(apply());
       fireEvent.click(await screen.findByRole('button', { name: 'Save and start' }));
-      await waitFor(() => expect(onOpenRun).toHaveBeenCalledWith(105));
+      await waitFor(() => expect(onOpenRun).toHaveBeenCalledWith(105, 5));
       expect(posts).toEqual([[5]]);
       await waitFor(() => expect(screen.queryByText('Before the agent starts')).toBeNull());
     });

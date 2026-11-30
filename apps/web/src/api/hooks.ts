@@ -51,7 +51,7 @@ export function useLostSave() {
 // Every mutation refreshes the list, all open details (prefix match on ['job']) and the Activity report, except one that writes no activity event
 // (`writesActivity` says so for its variables).
 const REFRESHED = ['jobs', 'job', 'activity'];
-function useApi<V, R = unknown>(fn: (v: V) => Promise<R>, extra: string[] = [], meta?: { silent: true }, scope?: { id: string }, writesActivity: (v: V) => boolean = () => true) {
+export function useApi<V, R = unknown>(fn: (v: V) => Promise<R>, extra: string[] = [], meta?: { silent: true }, scope?: { id: string }, writesActivity: (v: V) => boolean = () => true) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: fn,

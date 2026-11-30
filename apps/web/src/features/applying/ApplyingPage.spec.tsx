@@ -53,7 +53,7 @@ describe('ApplyingPage', () => {
     expect(within(now).getByText(/^salary question · started \d/)).toBeTruthy();
     expect(within(now).getByText('Senior Engineer')).toBeTruthy();
     fireEvent.click(within(now).getByRole('button', { name: 'Show' }));
-    expect(p.onOpenRun).toHaveBeenCalledWith(10);
+    expect(p.onOpenRun).toHaveBeenCalledWith(10, 110);
   });
 
   it('the Now pill reads as the panel\'s for the same run: no Apply button waits for you; your control says so', async () => {
@@ -151,7 +151,7 @@ describe('ApplyingPage', () => {
     expect(confirm[1]).toBe('/api/apply/runs/13/confirm {"sent":false}');
     // It needs you, so it opens like the Now row: Show opens the panel on that run.
     fireEvent.click(within(nw).getByRole('button', { name: 'Show' }));
-    expect(p.onOpenRun).toHaveBeenCalledWith(13);
+    expect(p.onOpenRun).toHaveBeenCalledWith(13, 113);
     // Only the run that asks has Show among the finished rows.
     expect(within(dd).queryByRole('button', { name: 'Show' })).toBeNull();
 

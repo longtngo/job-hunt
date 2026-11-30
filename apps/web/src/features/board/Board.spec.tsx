@@ -25,10 +25,10 @@ let store: ReturnType<typeof job>[];
 let patches: { id: string; body: Record<string, unknown> }[];
 let qcRef: ReturnType<typeof useQueryClient>;
 
-function Harness({ onOpen = () => undefined }: { onOpen?: (id: number) => void }) {
+function Harness({ onOpen = () => undefined, onChat = () => undefined }: { onOpen?: (id: number) => void; onChat?: (id: number) => void }) {
   qcRef = useQueryClient();
   const { data } = useJobs();
-  return data ? <Board jobs={data.jobs} onOpen={onOpen} /> : null;
+  return data ? <Board jobs={data.jobs} onOpen={onOpen} onChat={onChat} /> : null;
 }
 const view = async (jobs: typeof store, onOpen?: (id: number) => void) => {
   store = jobs;
@@ -54,6 +54,15 @@ beforeEach(() => {
 afterEach(() => localStorage.clear());
 
 describe('Board', () => {
+  it('a card\'s 💬 opens that job\'s chat and not the detail', async () => {
+    const onOpen = vi.fn(), onChat = vi.fn();
+    store = [job(7, { company: 'Acme', hasChat: true })];
+    renderWithClient(<Harness onOpen={onOpen} onChat={onChat} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Side chat about Acme' }));
+    expect(onChat).toHaveBeenCalledWith(7);
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
   it('renders 8 columns with name, count and own empty copy; Initialized and Ingested say automatic', async () => {
     await view([job(1, { status: 'ingested' }), job(2, { status: 'ingested' })]);
     const names = ['Being read', 'Inbox', 'Applied', 'Screening', 'Interviewing', 'Offered', 'Negotiation', 'Done'];
@@ -548,7 +557,7 @@ describe('Board', () => {
     });
     it('no footer when nothing is old', async () => {
       await view([job(1, { status: 'done', statusChangedAt: ago(1) })]);
-      expect(within(col('Done')).queryByRole('button')).toBeNull();
+      expect(within(col('Done')).queryByRole('button', { name: /^(Show|Hide them)$/ })).toBeNull();
     });
   });
 });
