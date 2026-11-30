@@ -407,9 +407,16 @@ function scan(
     const PERSONAL = /\b(?:(?:first|last|given|family|full|legal|middle)\s*names?|surname|phone|mobile|cell|address|city|birth|dob|ssn|social security)\b/i;
     const holds = (box: Element) => {
       const ctl = [...box.querySelectorAll(box instanceof HTMLFormElement ? CONTROLS : BUTTONS)].filter(usable);
-      // A sign-up (subscribe, join, alert) or anything in a footer, nav or header is never the application form.
-      if (box.closest('footer, nav, header, [role=contentinfo], [role=navigation]') || ctl.some((el) => SIGNUP.test(textOfControl(el)))) return false;
       const us = units.filter((u) => box.contains(u.els[0]));
+      // A newsletter: a form with no file input and nothing but name parts, an email and a consent box, that says
+      // subscribe, join or alert on its own submit button or sits in a footer, nav or header. A real form is never one.
+      if (
+        box instanceof HTMLFormElement &&
+        us.every((u) => u.kind !== 'file' && (isEmail(u) || u.kind === 'checkbox' || (u.kind === 'text' && /\bname\b|^(?:first|last|given|family|full|surname)/i.test(u.label)))) &&
+        ([...box.querySelectorAll('button:not([type=button]):not([type=reset]), input[type=submit]')].filter(usable).some((el) => SIGNUP.test(textOfControl(el))) ||
+          box.closest('footer, nav, header, [role=contentinfo], [role=navigation]'))
+      )
+        return false;
       const fillable = us.filter((u) => u.kind !== 'select' && !isSearch(u));
       const forward = () => ctl.some((el) => FORWARD.test(textOfControl(el).replace(/\bapply\b/gi, '')));
       const applies = [...document.querySelectorAll(CONTROLS)].filter(isApply);
@@ -497,7 +504,11 @@ function scan(
     .map((u) => {
       const el = u.els[0];
       // A live counter ("(12/500)", "12/500 characters") is no part of the question.
-      const label = norm(u.label.replace(/\s*\(?\b\d+\s*\/\s*\d+(?:\s*characters?)?\)?/gi, '')).slice(0, 300);
+      // A counter that ends the label and matches the field's maxlength (when it has one).
+      const ctr = /\s*\(?\b(\d+)\s*\/\s*(\d+)(?:\s*characters)?\)?\s*(?=[*✱]?\s*$)/i.exec(u.label);
+      const max = (el as HTMLInputElement).maxLength;
+      const counted = ctr !== null && (u.kind === 'text' || u.kind === 'textarea') && (max < 0 || max === Number(ctr[2]));
+      const label = norm(counted ? u.label.replace(ctr[0], ' ') : u.label).slice(0, 300);
       // The same question with a required mark added or dropped is the same node's field.
       const { id, stamped, was } = stamp(u.els, 'jhF', label.replace(/(?:\s*(?:\*|✱|\(required\)))+$/i, ''));
       const value = strip(valueOf(u));

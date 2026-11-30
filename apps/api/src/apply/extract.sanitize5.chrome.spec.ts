@@ -90,3 +90,35 @@ describe('F2: a mark or a counter on a label is not a relabel', () => {
       expect(f).toMatchObject({ label: 'Why us? *', required: true });
     }), T);
 });
+
+describe('round 6: only a newsletter is skipped, a real form is read wherever it sits', () => {
+  const FILE = '<label for=r>Resume</label><input id=r type=file name=r>';
+  const NE2 = '<label for=n>Full name</label><input id=n name=n><label for=e>Email</label><input id=e name=e type=email>';
+  const pg = (inner: string, button = 'Submit application') => `<form method=post>${NE2}${FILE}${inner}<button type=submit>${button}</button></form>`;
+  const READ: [string, string][] = [
+    ['a form inside <header>', `<header>${pg('')}</header>`],
+    ['a form inside <nav>', `<nav>${pg('')}</nav>`],
+    ['a form inside role=navigation', `<div role=navigation>${pg('')}</div>`],
+    ['Submit "Join our team"', pg('', 'Join our team')],
+    ['Submit "Sign up and apply"', pg('', 'Sign up and apply')],
+    ['a "Create alert" link inside the form', pg('<a href=/alerts>Create alert</a>')],
+    ['no form, loose fields, a footer Subscribe button', `<footer><button type=button>Subscribe</button></footer>${NE2}${FILE}<button type=button>Submit application</button>`],
+  ];
+  for (const [what, html] of READ)
+    it(`${what}: the form is read`, () => on(html, async (page) => expect((await readPage(page, unknown)).formSeen).toBe(true)), T);
+
+  const LAB: [string, string, string][] = [
+    ['Notice period (1/2 weeks)', '', 'Notice period (1/2 weeks)'],
+    ['Are you available 24/7?', '', 'Are you available 24/7?'],
+    ['Reference 1/2 name', '', 'Reference 1/2 name'],
+    ['Cover letter (0/500)', '', 'Cover letter'],
+    ['Why us? 12/500 characters', '', 'Why us? 12/500 characters'.replace(' 12/500 characters', '')],
+    ['Why us? (3/500)', ' maxlength=500', 'Why us?'],
+    ['Why us? (3/500)', ' maxlength=200', 'Why us? (3/500)'],
+  ];
+  for (const [label, attr, shown] of LAB)
+    it(`label "${label}"${attr}: shown "${shown}"`, () =>
+      on(`<form method=post><label for=a>${label}</label><textarea id=a name=a${attr}></textarea><button type=submit>Submit</button></form>`, async (page) => {
+        expect((await readPage(page, cold)).fields[0].label).toBe(shown);
+      }), T);
+});
