@@ -2,7 +2,7 @@ import { prompts, type ApplyDetails, type SavedAnswer } from '@jh/shared';
 import { describe, expect, it } from 'vitest';
 import { type Field, isSecret } from './extract';
 import { savedKey } from './saved-answers';
-import { applyAi, isEssay, isSalary, isVoluntary, mapPromptInput, matchOption, resolveRules, type ResolveCtx } from './resolve';
+import { applyAi, isEssay, isSalary, isVoluntary, mapPromptInput, matchOption, resolveRules, type ResolveCtx, unmarked } from './resolve';
 
 let n = 0;
 const f = (label: string, o: Partial<Field> = {}): Field => ({
@@ -435,5 +435,15 @@ describe('voluntary words are whole words', () => {
     for (const l of ['Grace period', 'Embrace change', 'Terrace', 'Brace yourself', 'Surplus', 'Essex office']) expect([l, isVoluntary(l)]).toEqual([l, false]);
     for (const l of ['Race', 'Race/Ethnicity', 'Your race', 'Gender', 'Gender identity', 'Veteran status', 'Are you a protected veteran?', 'Disability status', 'Hispanic or Latino', 'Sexual orientation', 'Pronouns', 'LGBTQ+', 'Transgender', 'Sex'])
       expect([l, isVoluntary(l)]).toEqual([l, true]);
+  });
+});
+
+describe('the required mark', () => {
+  it('strips trailing marks and stays linear on a long run of stars (a hostile label)', () => {
+    expect(unmarked('Full name * (required) ✱ ')).toBe('Full name');
+    expect(unmarked('Rate (1-5)')).toBe('Rate (1-5)');
+    const t = Date.now();
+    expect(unmarked(`Full name${'*'.repeat(300)} x`)).toBe(`Full name${'*'.repeat(300)} x`);
+    expect(Date.now() - t).toBeLessThan(200);
   });
 });

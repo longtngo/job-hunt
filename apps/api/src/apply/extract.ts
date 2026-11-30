@@ -68,7 +68,7 @@ export const CONFIRMATION =
   /application (was |has been )?(received|submitted)|thank(s| you) for (applying|your application)|we('ve| have) received your application/gi;
 const STEP_OF = /\b(?:step|page)\s+(\d+)\s+of\s+(\d+)\b/i;
 /** A required mark ("*", "✱", "(required)") at the end of a label, with the space before it. */
-export const REQUIRED_MARK = /(?:\s*(?:[*✱]+|\(required\)))+\s*$/i;
+export const REQUIRED_MARK = /(?:\s*(?:[*✱]|\(required\)))+\s*$/i;
 
 type Known = {
   formKnown: boolean;
