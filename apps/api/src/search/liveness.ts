@@ -92,7 +92,7 @@ export async function privateUrls(
 
 const MAX_REDIRECTS = 5;
 
-/** url -> `{gone}` (HTTP 404/410, or a greenhouse `error=true` redirect), `{unsafe}` (a hop names a private host), `{unchecked}` (a redirect was
+/** url -> `{gone}` (HTTP 404/410, or a greenhouse `error=true` redirect, named for the reason chip), `{unsafe}` (a hop names a private host), `{unchecked}` (a redirect was
  * followed but the chain never finished its checks: a bound, the signal, an error or too many hops; its next host is unknown), else null.
  * Never reads a body. */
 export async function checkGone(
@@ -130,7 +130,7 @@ export async function checkGone(
         const u = new URL(url);
         if (await privateHost(u.hostname, lookup)) return { unsafe: true };
         // A greenhouse error page answers 200: judge the URL itself, no fetch needed.
-        if (/(^|\.)greenhouse\.io$/i.test(u.hostname) && u.searchParams.get('error') === 'true') return { gone: url };
+        if (/(^|\.)greenhouse\.io$/i.test(u.hostname) && u.searchParams.get('error') === 'true') return { gone: 'closed on Greenhouse' };
         const res = await doFetch(url, { redirect: 'manual', signal: ac.signal, headers: {} });
         void res.body?.cancel().catch(() => undefined);
         if (res.status === 404 || res.status === 410) return { gone: `HTTP ${res.status}` };

@@ -39,10 +39,10 @@ describe('checkGone', () => {
     expect(r.body.cancel).toHaveBeenCalled();
   });
 
-  it('302 to greenhouse ?error=true is gone with the final URL', async () => {
+  it('302 to greenhouse ?error=true is gone, closed on Greenhouse (a readable reason, not the redirect URL)', async () => {
     const final = 'https://boards.greenhouse.io/acme?error=true';
     const { fetch } = stub({ 'https://a.com/j': { status: 302, location: final }, [final]: { status: 200 } });
-    expect((await checkGone(['https://a.com/j'], { fetch, lookup: pub })).get('https://a.com/j')).toEqual({ gone: final });
+    expect((await checkGone(['https://a.com/j'], { fetch, lookup: pub })).get('https://a.com/j')).toEqual({ gone: 'closed on Greenhouse' });
   });
 
   it('a relative Location resolves against the current URL', async () => {
