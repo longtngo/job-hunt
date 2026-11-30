@@ -218,12 +218,12 @@ describe('openDb', () => {
     h.close();
   });
 
-  it('a 0018 database upgrades through 0019: the stored profile keeps its stop policy and reads review scope page', async () => {
+  it('a 0019 database upgrades through 0020: the stored profile keeps its stop policy and reads review scope page', async () => {
     const old = join(home, 'old-migrations');
     cpSync(resolve(__dirname, '../../drizzle'), old, { recursive: true });
     const jp = join(old, 'meta/_journal.json');
     const j = JSON.parse(readFileSync(jp, 'utf8'));
-    j.entries = j.entries.filter((e: { tag: string }) => e.tag < '0019'); // up to 0018: before apply_review_at
+    j.entries = j.entries.filter((e: { tag: string }) => e.tag < '0020'); // up to 0019: before apply_review_at
     writeFileSync(jp, JSON.stringify(j));
     const before = new Database(join(home, 'jobs.sqlite'));
     migrate(drizzle(before), { migrationsFolder: old });

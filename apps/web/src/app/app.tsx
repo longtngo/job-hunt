@@ -124,10 +124,10 @@ export function App() {
             expanded run screen replaces it. */}
         <div className="flex min-h-0 flex-1">
           <div className={cn('flex min-w-0 flex-1 flex-col', applyRunId != null && (panelMode === 'expanded' ? 'hidden' : panelMode === 'side' && 'max-[900px]:hidden'))}>
-            <TopBar inboxCount={inboxCount} inboxNew={inboxNew} applying={(apply?.now ? 1 : 0) + (apply?.queue.length ?? 0)} needsYou={apply?.needsYou ?? 0} filter={filter} onFilter={setFilter} onProfile={toProfile} onIntegrations={() => { setTab('profile'); setSettingsTab('integrations'); }} name={profileName} profileOpen={tab === 'profile'} onAdd={() => setAdding(true)} searching={searching} filterShown={tab !== 'searches' && tab !== 'activity'} />
+            <TopBar inboxCount={inboxCount} inboxNew={inboxNew} applying={(apply?.now ? 1 : 0) + (apply?.queue.length ?? 0)} needsYou={apply?.needsYou ?? 0} filter={filter} onFilter={setFilter} onProfile={() => { setTab('profile'); setSettingsTab('profile'); }} onIntegrations={() => { setTab('profile'); setSettingsTab('integrations'); }} name={profileName} profileOpen={tab === 'profile'} onAdd={() => setAdding(true)} searching={searching} filterShown={tab !== 'searches' && tab !== 'activity'} />
             {body}
           </div>
-          {applyRunId != null && <ApplyPanel runId={applyRunId} mode={panelMode} onMode={setPanelMode} onClose={() => setApplyRunId(null)} onOpenJob={setSelectedId} onSettings={() => { setTab('profile'); setSettingsTab('apply'); }} onApplying={() => { setTab('applying'); if (window.matchMedia('(max-width: 900px)').matches) setPanelMode('floating'); }} />}
+          {applyRunId != null && <ApplyPanel runId={applyRunId} mode={panelMode} onMode={setPanelMode} onClose={() => setApplyRunId(null)} onOpenJob={setSelectedId} onSettings={() => { setTab('profile'); setSettingsTab('apply'); floatBelow900(); }} onApplying={() => { setTab('applying'); floatBelow900(); }} />}
         </div>
         {adding && (
           <AddJobsDialog draft={draft.current} onDraft={(d) => { draft.current = d; }} homeCity={homeCity} onClose={() => setAdding(false)} onOpen={(id) => { setSelectedId(id); setAdding(false); }}

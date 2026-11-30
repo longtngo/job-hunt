@@ -141,7 +141,7 @@ describe('App shell', () => {
     expect((await screen.findByRole('tab', { name: 'Apply for me' })).getAttribute('aria-selected')).toBe('true');
     expect(await screen.findByRole('heading', { name: 'Before Submit' })).toBeTruthy();
     fireEvent.mouseDown(screen.getByRole('tab', { name: /^Inbox/ }), { button: 0 });
-    fireEvent.click(profileButton());
+    await goTo('Profile & settings');
     expect((await screen.findByRole('tab', { name: 'Profile' })).getAttribute('aria-selected')).toBe('true');
   });
 
@@ -150,7 +150,7 @@ describe('App shell', () => {
     ['Settings, Apply for me', { state: 'closed', reason: 'timed-out' }],
   ])("at phone width the run panel's %s floats the panel so Settings shows", async (link, o) => {
     const real = window.matchMedia;
-    window.matchMedia = ((q: string) => ({ matches: q === '(max-width: 900px)', media: q, addEventListener: () => undefined, removeEventListener: () => undefined })) as never;
+    window.matchMedia = ((q: string) => ({ ...real(q), matches: q === '(max-width: 900px)', media: q, addEventListener: () => undefined, removeEventListener: () => undefined })) as never;
     try {
       const r = { id: 1, jobId: 1, company: 'Co1', title: 'Engineer', score: 7, reason: null, turn: null, pos: null, filled: true, line: '', startedAt: null, endedAt: '2026-11-28T10:00:00.000Z', jobBack: true, ...o };
       serve({ jobs: [job(1, { applying: { runId: 1, state: 'review' } })] });

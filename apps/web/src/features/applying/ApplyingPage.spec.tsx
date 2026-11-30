@@ -202,7 +202,7 @@ describe('TopBar', () => {
 
   it('shows Applying (3) and 1 needs you, between Inbox and Board', () => {
     bar(3, 1);
-    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Inbox (11)', 'Applying (3) 1 needs you', 'Board', 'Searches']);
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Inbox (11)', 'Applying (3) 1 needs you', 'Board', 'Searches', 'Activity']);
   });
 
   it('no chip when nothing needs you', () => {
