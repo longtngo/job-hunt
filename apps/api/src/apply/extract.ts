@@ -29,6 +29,7 @@ export type Field = {
   attrs: string /* the element's id, autocomplete, placeholder, aria-label, title and nearby text: with name and label, how a secret field is told */;
   placeholder: string | null /* a select's own empty choice (an option with an empty value, or disabled), still among options */;
   section: string /* its fieldset's legend, else the nearest heading before it in its form; '' for none */;
+  maxLength?: number /* a text input's or textarea's maxlength, when it has one */;
 };
 /** A field whose name, id, autocomplete or label looks secret: never recorded from a body, never sent to the AI or guessed. */
 // Letter-bounded where a word is short or common ("pin" in opinion, "code" in zip code, "tax" in tax status).
@@ -209,8 +210,10 @@ function scan(
   const checkable = (el: Input): el is HTMLInputElement =>
     el instanceof HTMLInputElement &&
     (el.type === 'radio' || el.type === 'checkbox');
+  // A radio, checkbox or file input styled away (Ashby's 1 px resume input) is shown through a visible label of its own; an
+  // unlabeled hidden file input (Ashby's "Autofill from resume") is not a field.
   const shownField = (el: Input) =>
-    visible(el) || (checkable(el) && [...(el.labels ?? [])].some(visible));
+    visible(el) || ((checkable(el) || (el instanceof HTMLInputElement && el.type === 'file')) && [...(el.labels ?? [])].some(visible));
   const optionOf = (el: HTMLInputElement) => {
     const next = el.nextSibling;
     return (
@@ -537,6 +540,7 @@ function scan(
           el instanceof HTMLSelectElement
             ? ([...el.options].map((o) => (o.value === '' || o.disabled ? norm(o.text) : '')).find(Boolean) ?? null)
             : null,
+        ...((el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) && el.maxLength > 0 ? { maxLength: el.maxLength } : {}),
       };
     });
 

@@ -27,7 +27,7 @@ const FIELD = 'h-auto max-sm:min-h-10 bg-card px-[9px] py-1.5 text-[13.5px] md:t
 /** Where a sent value came from, as v3's table says it under the value. */
 const SOURCE: Record<FieldSource, string> = {
   profile: 'your profile', 'resume-file': 'your resume', saved: 'saved answer', asked: 'you, this run', essay: 'drafted essay',
-  'essay-edited': 'your edited draft', typed: 'you typed it', guess: 'unsure: guessed', loose: 'unsure: closest option',
+  'essay-edited': 'your edited draft', drafted: 'drafted by the agent', typed: 'you typed it', guess: 'unsure: guessed', loose: 'unsure: closest option',
 };
 
 function Leave({ busy, onSkip, bare }: { busy: boolean; onSkip: () => void; bare?: boolean }) {
@@ -58,8 +58,9 @@ function QuestionCard({ r, q, first }: { r: ApplyRunDetail; q: Question; first: 
     <div className={ASK}>
       <div className={cn(LABEL, 'text-mid')}>{label}</div>
       <b className="[overflow-wrap:anywhere]">{q.label}</b>
+      {q.context && <Note>{q.context}</Note>}
       <Textarea aria-label="Draft answer" className={cn(FIELD, 'min-h-[70px] resize-y')} value={v} onChange={(e) => setV(e.target.value)} />
-      <Note>Drafted from your resume and the job post. Edit it or write your own; Redraft from my edit polishes what you wrote. Essays are not remembered; each job gets its own.</Note>
+      <Note>{q.draft ? 'Drafted from your resume and the job post. Edit it or write your own; Redraft from my edit polishes what you wrote.' : 'The agent could not draft this one. Write your answer, or Draft again.'} Essays are not remembered; each job gets its own.</Note>
       <Row>{useBtn}<Button size="sm" variant="outline" disabled={busy} onClick={() => once('again', () => again.mutateAsync(edited ? { fieldId: q.fieldId, mine: v } : { fieldId: q.fieldId }))}>{edited ? 'Redraft from my edit' : 'Draft again'}</Button></Row>
       {!q.required && <Leave busy={busy} onSkip={skip} />}
     </div>

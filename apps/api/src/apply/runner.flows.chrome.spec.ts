@@ -90,30 +90,42 @@ describe('runner flows (correctness catalog)', () => {
     expect(body.length).toBeLessThan(3600);
   }), T);
 
-  it('single-unsure: Cover letter asked, answered, review reason answered, approve, submitted', withRunner({
+  it('single-unsure: the Cover letter is drafted into the form, no question; review reason answered (a check), approve, submitted', withRunner({
+    '/single': { html: '<h1>Thank you for your interest in Acme!</h1>' + form('/done', NE + '<label for=c>Cover letter</label><textarea id=c name=c></textarea><label for=d>Country <select id=d name=d><option>United States</option><option>Canada</option></select></label>', 'Submit application') },
+    '/done': { html: OK_PAGE },
+  }, { stop: 'unsure', models: fakeModels() }, async ({ f, h, runner }) => {
+    const done = runner.run(f.url('/single'));
+    await h.until('review');
+    expect(h.calls).not.toContain('waiting');
+    expect(h.steps.find((s) => s.text.startsWith('Drafting'))).toMatchObject({ kind: 'now', text: 'Drafting 1 answer', sub: 'Cover letter' });
+    expect(await runner.page?.inputValue('#c')).toBe('Fake essay draft.');
+    const review = runner.snapshot().review;
+    expect(review).toMatchObject({ page: 1, final: true, reason: 'answered', answered: 0, guessed: 1 });
+    expect(review?.fields).toEqual(expect.arrayContaining([{ page: 1, label: 'Cover letter', value: 'Fake essay draft.', source: 'drafted' }, { page: 1, label: 'Full name', value: 'Ada Lovelace', source: 'profile' }]));
+    expect(posts(f)).toEqual([]);
+    runner.approve();
+    await done;
+    expect(h.calls.at(-1)).toBe('submitted');
+    expect(f.log.find((l) => l.method === 'POST')?.body).toContain('c=Fake+essay+draft.');
+  }), T);
+
+  it('an essay whose draft fails is asked with an empty box; your answer goes as essay-edited', withRunner({
     '/single': { html: '<h1>Thank you for your interest in Acme!</h1>' + form('/done', NE + '<label for=c>Cover letter</label><textarea id=c name=c></textarea><label for=d>Country <select id=d name=d><option>United States</option><option>Canada</option></select></label>', 'Submit application') },
     '/done': { html: OK_PAGE },
   }, { stop: 'unsure' }, async ({ f, h, runner }) => {
     const done = runner.run(f.url('/single'));
     await h.until('waiting');
-    expect(h.state?.turn).toBe('question');
     const qs = runner.snapshot().questions;
-    expect(qs.map((q) => [q.label, q.reason, q.kind])).toEqual([['Cover letter', 'essay', 'essay']]);
-    expect(qs[0].draft).toBe('Fake essay draft.');
+    expect(qs.map((q) => [q.label, q.kind, q.draft])).toEqual([['Cover letter', 'essay', null]]);
     expect(() => runner.answer({ fieldId: 'nope', value: 'x' }, () => undefined)).toThrow('not asked');
     const remembered: unknown[] = [];
-    runner.answer({ fieldId: qs[0].fieldId, value: 'Fake essay draft.', remember: true }, (...a) => remembered.push(a));
-    expect(remembered).toEqual([['Cover letter', 'Fake essay draft.', true]]);
+    runner.answer({ fieldId: qs[0].fieldId, value: 'I build things.', remember: true }, (...a) => remembered.push(a));
+    expect(remembered).toEqual([['Cover letter', 'I build things.', true]]);
     await h.until('review');
-    const review = runner.snapshot().review;
-    expect(review).toMatchObject({ page: 1, final: true, reason: 'answered', answered: 1, guessed: 0 });
-    expect(review?.fields).toEqual(expect.arrayContaining([{ page: 1, label: 'Cover letter', value: 'Fake essay draft.', source: 'essay' }, { page: 1, label: 'Full name', value: 'Ada Lovelace', source: 'profile' }]));
-    expect(posts(f)).toEqual([]);
+    expect(runner.snapshot().review?.fields).toEqual(expect.arrayContaining([{ page: 1, label: 'Cover letter', value: 'I build things.', source: 'essay-edited' }]));
     runner.approve();
     await done;
     expect(h.calls.at(-1)).toBe('submitted');
-    expect(posts(f)).toEqual(['POST /done']);
-    expect(f.log.find((l) => l.method === 'POST')?.body).toContain('c=Fake+essay+draft.');
   }), T);
 
   it('a choice answer that is no option is asked again', withRunner({
@@ -143,23 +155,47 @@ describe('runner flows (correctness catalog)', () => {
     expect(posts(f)).toEqual(['POST /noconf']);
   }), T);
 
-  it('two essays: one Drafting step, both drafted; Take control keeps the drafts readable, the questions go', withRunner({
+  it('two essays: one Drafting step, both written into the form as drafted; nothing asked', withRunner({
     '/single': { html: form('/done', NE + '<label for=c>Cover letter</label><textarea id=c name=c></textarea><label for=w>Why Acme?</label><textarea id=w name=w></textarea>', 'Submit application') },
-  }, { stop: 'unsure' }, async ({ f, h, runner }) => {
+  }, { stop: 'unsure', models: fakeModels() }, async ({ f, h, runner }) => {
+    void runner.run(f.url('/single'));
+    await h.until('review');
+    expect(h.steps.filter((s) => s.text.startsWith('Drafting'))).toEqual([expect.objectContaining({ kind: 'now', text: 'Drafting 2 answers', sub: 'Cover letter, Why Acme?' })]);
+    expect([await runner.page?.inputValue('#c'), await runner.page?.inputValue('#w')]).toEqual(['Fake essay draft.', 'Fake essay draft.']);
+    expect(runner.snapshot().review?.fields.filter((x) => x.source === 'drafted').map((x) => x.label)).toEqual(['Cover letter', 'Why Acme?']);
+  }), T);
+
+  const limitPrompts: string[] = [];
+  it('maxlength: the prompt is told the limit; a draft over it is asked with the draft and the limit, never cut', withRunner({
+    '/single': { html: form('/done', NE + '<label for=c>Cover letter</label><textarea id=c name=c maxlength=5></textarea><label for=w>Why Acme?</label><textarea id=w name=w maxlength=400></textarea>', 'Submit application') },
+  }, { stop: 'unsure', models: essayCapture(limitPrompts) }, async ({ f, h, runner }) => {
     void runner.run(f.url('/single'));
     await h.until('waiting');
-    expect(h.steps.find((s) => s.text.startsWith('Drafting'))).toMatchObject({ kind: 'now', text: 'Drafting 2 answers', sub: 'Cover letter, Why Acme?' });
-    expect(runner.snapshot().questions.map((q) => q.draft)).toEqual(['Fake essay draft.', 'Fake essay draft.']);
+    expect(limitPrompts.map((p) => p.match(/at most (\d+) characters/)?.[1]).sort()).toEqual(['400', '5']);
+    expect(runner.snapshot().questions).toEqual([expect.objectContaining({ label: 'Cover letter', draft: 'Fake essay draft.', context: 'The form takes at most 5 characters; this draft has 17. Shorten it.' })]);
+    runner.answer({ fieldId: runner.snapshot().questions[0].fieldId, value: 'Short' }, () => undefined);
+    await h.until('review');
+    expect([await runner.page?.inputValue('#c'), await runner.page?.inputValue('#w')]).toEqual(['Short', 'Fake essay draft.']);
+  }), T);
+
+  it('an asked essay redrafted: Take control keeps its draft readable, the questions go', withRunner({
+    '/single': { html: form('/done', NE + '<label for=c>Cover letter</label><textarea id=c name=c></textarea>', 'Submit application') },
+  }, { stop: 'unsure', models: essayCapture([], 1) }, async ({ f, h, runner }) => {
+    void runner.run(f.url('/single'));
+    await h.until('waiting');
+    const [q] = runner.snapshot().questions;
+    expect(q.draft).toBeNull();
+    await runner.draftAgain(q.fieldId);
     expect(runner.snapshot().drafts).toEqual([]);
     runner.takeControl();
     expect(runner.snapshot().questions).toEqual([]);
-    expect(runner.snapshot().drafts).toEqual([{ label: 'Cover letter', text: 'Fake essay draft.' }, { label: 'Why Acme?', text: 'Fake essay draft.' }]);
+    expect(runner.snapshot().drafts).toEqual([{ label: 'Cover letter', text: 'Fake essay draft.' }]);
   }), T);
 
   const essayPrompts: string[] = [];
   it('draftAgain with your edit rewrites it; your text unchanged from the draft, or blank, asks for a fresh draft', withRunner({
     '/single': { html: form('/done', NE + '<label for=c>Cover letter</label><textarea id=c name=c></textarea>', 'Submit application') },
-  }, { models: essayCapture(essayPrompts) }, async ({ f, h, runner }) => {
+  }, { models: essayCapture(essayPrompts, 1) }, async ({ f, h, runner }) => {
     void runner.run(f.url('/single'));
     await h.until('waiting');
     const [q] = runner.snapshot().questions;
@@ -173,7 +209,7 @@ describe('runner flows (correctness catalog)', () => {
 
   it('a blank question (skip) stops for review under never, reason skipped; draftAgain redrafts essays only', withRunner({
     '/single': { html: form('/done', NE + '<label for=c>Cover letter</label><textarea id=c name=c></textarea>', 'Submit application') },
-  }, {}, async ({ f, h, runner }) => {
+  }, { models: essayCapture([], 1) }, async ({ f, h, runner }) => {
     void runner.run(f.url('/single'));
     await h.until('waiting');
     const [q] = runner.snapshot().questions;
@@ -539,8 +575,9 @@ describe('runner review round 1', () => {
 });
 
 /** An applyMap model that guesses for every field it is asked about (the catalog's "unsure" value). */
-/** fakeModels whose essay model records each prompt's text. */
-function essayCapture(prompts: string[]): Models {
+/** fakeModels whose essay model records each prompt's text and fails its first `failFirst` calls (the essay is then asked). */
+function essayCapture(prompts: string[], failFirst = 0): Models {
+  let calls = 0;
   const base = fakeModels();
   const model = base.applyEssay() as Exclude<LanguageModel, string>;
   type Call = { prompt: { content: unknown }[] };
@@ -551,6 +588,7 @@ function essayCapture(prompts: string[]): Models {
       ...model,
       doGenerate: async (o: Call) => {
         prompts.push(o.prompt.flatMap((m) => (Array.isArray(m.content) ? (m.content as { text?: string }[]) : [])).map((c) => c.text ?? '').join('\n'));
+        if (++calls <= failFirst) throw new Error('draft failed');
         return gen(o);
       },
     }) as unknown as LanguageModel,

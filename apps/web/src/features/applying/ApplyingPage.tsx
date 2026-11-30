@@ -35,14 +35,17 @@ function pillOf(r: Pick<ApplyRunView, 'state' | 'reason' | 'control'>): { label:
 export const RunStatePill = ({ r }: { r: Pick<ApplyRunView, 'state' | 'reason' | 'control'> }) => <RunPill state={r.state} {...pillOf(r)} />;
 const Badge = ({ children }: { children: React.ReactNode }) => <span className="inline-block rounded-full bg-muted px-[7px] py-px text-[11.5px] whitespace-nowrap text-muted-foreground">{children}</span>;
 
-function Row({ r, n, line, children }: { r: ApplyRunView; n?: number; line?: React.ReactNode; children: React.ReactNode }) {
+/** One run; its company and title open the job's detail. */
+function Row({ r, n, line, onOpenJob, children }: { r: ApplyRunView; n?: number; line?: React.ReactNode; onOpenJob: (id: number) => void; children: React.ReactNode }) {
   const name = `apply-run-${r.id}`;
   return (
     <article aria-labelledby={name} className="mb-2 grid grid-cols-[60px_minmax(0,1fr)_auto] overflow-hidden rounded-lg border bg-card max-[700px]:grid-cols-[52px_minmax(0,1fr)] max-[700px]:[&_button]:min-h-10">
       <ScoreTile score={r.score} className="text-[21px]" />
       <div className="min-w-0 px-3.5 py-2.5">
-        <div className="truncate font-semibold">{n != null && <span className="font-normal text-muted-foreground">{n}. </span>}<span id={name}>{r.company}</span></div>
-        <div className="text-[13px]">{r.title}</div>
+        <button type="button" title="Open the job" className="block w-full min-w-0 cursor-pointer text-left hover:underline focus-visible:underline" onClick={() => onOpenJob(r.jobId)}>
+          <div className="truncate font-semibold">{n != null && <span className="font-normal text-muted-foreground">{n}. </span>}<span id={name}>{r.company}</span></div>
+          <div className="text-[13px]">{r.title}</div>
+        </button>
         {line && <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[12.5px] text-muted-foreground">{line}</div>}
       </div>
       <div className="flex flex-wrap items-center gap-1.5 px-3.5 py-2.5 empty:hidden max-[700px]:col-span-2 max-[700px]:border-t">{children}</div>
@@ -59,14 +62,14 @@ const Head = ({ title, note, children }: { title: string; note: string; children
 );
 
 /** One queued run; a Remove the server refuses with 409 (the run started meanwhile) shows Stop instead. */
-function Queued({ r, n }: { r: ApplyRunView; n: number }) {
+function Queued({ r, n, onOpenJob }: { r: ApplyRunView; n: number; onOpenJob: (id: number) => void }) {
   const act = useApplyAction();
   const next = useRunNext();
   const { once, pending } = useOnce();
   const [started, setStarted] = useState(false);
   const remove = () => once('remove', () => act.mutateAsync({ id: r.id, action: 'remove' }).catch((e: unknown) => { setStarted(e instanceof ApiError && e.status === 409); throw e; }));
   return (
-    <Row r={r} n={n}>
+    <Row r={r} n={n} onOpenJob={onOpenJob}>
       <Button size="sm" variant="outline" disabled={next.isPending} onClick={() => once('next', () => next.mutateAsync(r.id))}>Run next</Button>
       {started
         ? <Button size="sm" variant="outline" disabled={pending('stop')} onClick={() => once('stop', () => act.mutateAsync({ id: r.id, action: 'stop' }))}>Stop</Button>
@@ -83,7 +86,7 @@ function Finished({ r, onOpenJob, onOpenRun }: { r: ApplyRunView; onOpenJob: (id
   const { once } = useOnce();
   const ended = r.endedAt ?? '';
   if (r.state === 'confirm') return (
-    <Row r={r} line={<><RunPill state="confirm" /> {applyCopy.confirm.title}</>}>
+    <Row r={r} onOpenJob={onOpenJob} line={<><RunPill state="confirm" /> {applyCopy.confirm.title}</>}>
       <Button size="sm" variant="outline" disabled={confirm.isPending} onClick={() => once('yes', () => confirm.mutateAsync(true))}>Yes</Button>
       <Button size="sm" variant="ghost" disabled={confirm.isPending} onClick={() => once('no', () => confirm.mutateAsync(false))}>No</Button>
       {/* It needs you as the Now row does: Show opens the panel on it. */}
@@ -91,7 +94,7 @@ function Finished({ r, onOpenJob, onOpenRun }: { r: ApplyRunView; onOpenJob: (id
     </Row>
   );
   if (r.state === 'submitted') return (
-    <Row r={r} line={<><RunPill state="submitted" /> <span>{applyCopy.finished(r, ended && dateTime(ended))}</span></>}>
+    <Row r={r} onOpenJob={onOpenJob} line={<><RunPill state="submitted" /> <span>{applyCopy.finished(r, ended && dateTime(ended))}</span></>}>
       <Button size="sm" variant="outline" onClick={() => onOpenJob(r.jobId)}>What was sent</Button>
     </Row>
   );
@@ -101,7 +104,7 @@ function Finished({ r, onOpenJob, onOpenRun }: { r: ApplyRunView; onOpenJob: (id
   const couldnt = noUsableApply(r);
   const [head, detail] = couldnt ? [<RunPill state="closed" label={COULDNT} />, reason.slice(`${COULDNT} · `.length)] : [<Badge>{reason}</Badge>, ''];
   return (
-    <Row r={r} line={<>{head} <span>{[detail, ended && shortDate(ended)].filter(Boolean).join(' · ')}{back}</span></>}>
+    <Row r={r} onOpenJob={onOpenJob} line={<>{head} <span>{[detail, ended && shortDate(ended)].filter(Boolean).join(' · ')}{back}</span></>}>
       {r.jobBack && <Button size="sm" variant="outline" disabled={over.isPending} onClick={() => once('start-over', () => over.mutateAsync(r.id))}>Start over</Button>}
     </Row>
   );
@@ -130,14 +133,14 @@ export function ApplyingPage({ onOpenRun, onOpenJob, onInbox }: ApplyingPageProp
             <Button size="sm" variant="outline" disabled={pause.isPending} onClick={() => once('pause', () => pause.mutateAsync(!paused))}>{paused ? 'Resume the queue' : 'Pause the queue'}</Button>
           </Head>
           {now && (
-            <Row r={now} line={<><RunStatePill r={now} /> <span>{[now.line, now.startedAt && `started ${clock(now.startedAt)}`].filter(Boolean).join(' · ')}</span></>}>
+            <Row r={now} onOpenJob={onOpenJob} line={<><RunStatePill r={now} /> <span>{[now.line, now.startedAt && `started ${clock(now.startedAt)}`].filter(Boolean).join(' · ')}</span></>}>
               <Button size="sm" onClick={() => onOpenRun(now.id, now.jobId)}>Show</Button>
             </Row>
           )}
           {queue.length > 0 && (
             <>
               <Head title="Up next" note={`${queue.length} queued, best fit first · they left the Inbox; Remove puts one back`} />
-              {queue.map((r, i) => <Queued key={r.id} r={r} n={i + (now ? 2 : 1)} />)}
+              {queue.map((r, i) => <Queued key={r.id} r={r} n={i + (now ? 2 : 1)} onOpenJob={onOpenJob} />)}
             </>
           )}
         </>

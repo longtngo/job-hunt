@@ -710,21 +710,41 @@ export class ApplyRunner {
     plans.push(...leftover.map((f) => this.aiPlans[f.id]));
     const byId = new Map(fields.map((f, i) => [f.id, i]));
     plans.sort((a, b) => (byId.get(a.fieldId) ?? 0) - (byId.get(b.fieldId) ?? 0));
+    const reresolve = () => {
+      for (const [i, p] of plans.entries()) if (p.action === 'ask') plans[i] = resolveRules([fields[byId.get(p.fieldId) ?? 0]], ctx()).plans[0] ?? p;
+    };
+    // Essays are answered inline: each draft (one AI call of several seconds, run together under one step) is written into
+    // the form as `drafted`, reviewed as a check. Only an essay whose draft failed is asked, with nothing in its box.
+    const essays = plans.filter((p) => p.action === 'ask' && p.ask?.kind === 'essay').map((p) => p.ask as Question);
+    const maxOf = (q: Question) => fields[byId.get(q.fieldId) ?? -1]?.maxLength;
+    /** An essay drafted past its field's maxlength: asked with its draft and the limit, never cut by the page. */
+    const over = new Map<string, { draft: string; context: string }>();
+    if (essays.length) {
+      host.step({ kind: 'now', text: `Drafting ${essays.length === 1 ? '1 answer' : `${essays.length} answers`}`, sub: essays.map((q) => q.label).join(', ') });
+      await Promise.all(
+        essays.map(async (q) => {
+          const max = maxOf(q);
+          const d = await this.draft(q.label, prof.resumeText, job, null, max);
+          // A draft over the field's maxlength would be cut by the page: asked with the draft in its box instead.
+          if (d?.trim() && (!max || Array.from(d).length <= max)) this.answers[q.fieldId] = { value: d, source: 'drafted' };
+          else if (d?.trim()) over.set(q.fieldId, { draft: d, context: `The form takes at most ${max} characters; this draft has ${Array.from(d).length}. Shorten it.` });
+        }),
+      );
+      reresolve();
+      for (const p of plans) {
+        const o = p.action === 'ask' && p.ask ? over.get(p.fieldId) : undefined;
+        if (o && p.ask) Object.assign(p.ask, o);
+      }
+    }
     for (;;) {
       const asks = plans.filter((p) => p.action === 'ask').map((p) => p.ask as Question);
       if (!asks.length) return plans;
-      const undrafted = asks.filter((q) => q.kind === 'essay' && q.draft === null);
-      if (undrafted.length) {
-        // Each draft is one AI call of several seconds: shown as a step, and run together rather than one after another.
-        host.step({ kind: 'now', text: `Drafting ${undrafted.length === 1 ? '1 answer' : `${undrafted.length} answers`}`, sub: undrafted.map((q) => q.label).join(', ') });
-        await Promise.all(undrafted.map(async (q) => (q.draft = await this.draft(q.label, prof.resumeText, job))));
-      }
       this.questions = asks;
       host.step({ kind: 'ask', text: `Asked ${asks.length === 1 ? '1 question' : `${asks.length} questions`}`, sub: asks.map((q) => q.label).join(', ') });
       await this.until('waiting', { turn: 'question' });
       this.set('running');
       // Each answered field is resolved again; an answer that is no option of it is asked again.
-      for (const [i, p] of plans.entries()) if (p.action === 'ask') plans[i] = resolveRules([fields[byId.get(p.fieldId) ?? 0]], ctx()).plans[0] ?? p;
+      reresolve();
     }
   }
 
@@ -736,8 +756,8 @@ export class ApplyRunner {
     return out?.output ?? null;
   }
 
-  private async draft(question: string, resume: string | null, job: RunJob, mine: string | null = null) {
-    const prompt = prompts.applyEssay({ question, job: { ...jobRef(job), description: job.description }, resume, mine });
+  private async draft(question: string, resume: string | null, job: RunJob, mine: string | null = null, max?: number) {
+    const prompt = prompts.applyEssay({ question, job: { ...jobRef(job), description: job.description }, resume, mine, max });
     const out = await runTask(this.o.models, 'applyEssay', prompt, ApplyEssayOutput, this.ac.signal).catch(() => null);
     this.ac.signal.throwIfAborted();
     return out?.output.text ?? null;

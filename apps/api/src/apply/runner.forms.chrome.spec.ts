@@ -130,6 +130,22 @@ describe('voluntary answers are not remembered', () => {
   }), T);
 });
 
+describe('a resume input styled away (Ashby)', () => {
+  // Ashby: "Autofill from resume" is an unlabeled hidden file input; the Resume field's own input is 1 px behind an
+  // "Upload File" button, with a <label for>. The reader used to drop both as invisible, so no resume went.
+  const SHOWN_AWAY = 'position:absolute;width:1px;height:1px;overflow:hidden';
+  it('the resume goes to the labeled 1 px input, never to the unlabeled autofill one', withRunner({
+    '/p': filePage(`<div>Autofill from resume <button type=button>Upload file</button><input type=file style="${SHOWN_AWAY}"></div>` + NE +
+      `<label for=_systemfield_resume>Resume *</label><div><button type=button>Upload File</button> or drag and drop here<input type=file id=_systemfield_resume style="${SHOWN_AWAY}"></div>`),
+    '/done': { html: OK_PAGE },
+  }, { stop: 'always' }, async ({ f, h, runner }) => {
+    void runner.run(f.url('/p'));
+    await h.until('review');
+    expect(await filesOf(runner)).toEqual([0, 1]);
+    expect(runner.snapshot().review?.fields.map((x) => [x.label, x.value])).toContainEqual(['Resume', 'resume.pdf']);
+  }), T);
+});
+
 describe('the resume goes to one slot', () => {
   const docs = '<h3>Resume &amp; Documents</h3><label for=r>Resume *</label><input id=r type=file name=r><label for=t>Transcript</label><input id=t type=file name=t><label for=w>Writing sample</label><input id=w type=file name=w><button type=button>Attach</button><input type=file name=extra id=extra>';
   it('Resume & Documents: only the Resume slot gets the file', withRunner({ '/p': filePage(NE + docs), '/done': { html: OK_PAGE } }, { stop: 'always' }, async ({ f, h, runner }) => {

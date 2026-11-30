@@ -56,6 +56,18 @@ describe('ApplyingPage', () => {
     expect(p.onOpenRun).toHaveBeenCalledWith(10, 110);
   });
 
+  it('every item, in Now, Up next and Finished, opens its job from its company and title', async () => {
+    serve(seeded());
+    const p = props();
+    renderWithClient(<ApplyingPage {...p} />);
+    await screen.findByRole('heading', { name: 'Now' });
+    for (const [company, jobId] of [['Acme', 110], ['Lumen Health', 111], ['Datadog', 114], ['Kestrel Bank', 116]] as const) {
+      fireEvent.click(within(row(company)).getByRole('button', { name: new RegExp(company) }));
+      expect(p.onOpenJob).toHaveBeenLastCalledWith(jobId);
+    }
+    expect(p.onOpenRun).not.toHaveBeenCalled();
+  });
+
   it('the Now pill reads as the panel\'s for the same run: no Apply button waits for you; your control says so', async () => {
     for (const [o, text] of [[{ state: 'stopped', reason: 'no-apply' }, 'Waiting for you'], [{ state: 'running', control: 'user' }, 'You have control'], [{ state: 'running' }, 'Agent has control']] as const) {
       const now = { ...seeded().now!, ...o } as ApplyRunView;

@@ -20,7 +20,7 @@ describe('apply', () => {
   });
 
   it('MARKED', () => {
-    expect(MARKED).toEqual({ profile: null, 'resume-file': null, saved: null, asked: 'you answered', essay: 'you answered', 'essay-edited': 'you answered', typed: 'you answered', guess: 'check', loose: 'check' });
+    expect(MARKED).toEqual({ profile: null, 'resume-file': null, saved: null, asked: 'you answered', essay: 'you answered', 'essay-edited': 'you answered', drafted: 'check', typed: 'you answered', guess: 'check', loose: 'check' });
   });
 
   it('ApplyDetails rejects a value outside its options and keeps a partial', () => {

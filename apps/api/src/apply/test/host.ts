@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, renameSync, statSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ApplyReason, ApplyReviewAt, ApplyStop, ApplyTurn, RunStep, SavedAnswer } from '@jh/shared';
-import { fakeModels } from '../../ai/models';
+import type { LanguageModel } from 'ai';
+import { fakeModels, type Models } from '../../ai/models';
 import type { RunJson } from '../../db/schema';
 import { ApplyRunner, type RunHost, type RunnerOpts } from '../runner';
 import { type FormRoute, type Forms, type Gated, withGated } from './forms';
@@ -100,13 +101,23 @@ export function withRunner(
   return () =>
     withGated(routes, { b2: o.b2 }, async (f, g) => {
       const h = fakeHost(o);
-      const runner = new ApplyRunner({ context: async () => g.ctx, gate: g.gate, models: o.models ?? fakeModels(), host: h.host, beforeRelease: o.beforeRelease, timing: TIMING });
+      const runner = new ApplyRunner({ context: async () => g.ctx, gate: g.gate, models: o.models ?? essaysAsked(), host: h.host, beforeRelease: o.beforeRelease, timing: TIMING });
       try {
         await body({ f, g, h, runner });
       } finally {
         await runner.close('closed-by-you').catch(() => undefined);
       }
     });
+}
+
+/**
+ * fakeModels whose essay draft fails, so an essay is asked with an empty box (as when the AI is down): the specs that need
+ * a question to wait on use a Cover letter. The inline-drafting specs pass fakeModels() itself.
+ */
+export function essaysAsked(): Models {
+  const base = fakeModels();
+  const model = base.applyEssay() as Exclude<LanguageModel, string>;
+  return { ...base, applyEssay: () => ({ ...model, doGenerate: () => Promise.reject(new Error('no essay draft in this spec')) }) as unknown as LanguageModel };
 }
 
 /** The POSTs that reached the server, as `POST /path`. */

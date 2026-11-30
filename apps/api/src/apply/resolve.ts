@@ -1,5 +1,6 @@
 // Resolving form values (design §4 step 4, I10, I11, I14, I15): the user's own values are kept, then this run's
-// answers, profile rules, voluntary fields from the profile only, saved answers; salary and essays are asked; the rest
+// answers (an essay the agent drafted is one), profile rules, voluntary fields from the profile only, saved answers; salary and
+// undrafted essays are asked; the rest
 // goes to the AI, whose values land on options only, and whatever it does not know is asked (required) or skipped.
 import type { ApplyDetails, ApplyMapOutput, FieldSource, prompts, Question, SavedAnswer } from '@jh/shared';
 import type { z } from 'zod';
@@ -11,7 +12,7 @@ export type ResolveCtx = {
   details: ApplyDetails;
   resumePath: string | null;
   saved: SavedAnswer[];
-  answers: Record<string, { value: string; source: 'asked' | 'essay' | 'essay-edited' } | { skip: true }>;
+  answers: Record<string, { value: string; source: 'asked' | 'essay' | 'essay-edited' | 'drafted' } | { skip: true }>;
 };
 
 const OPTION_KINDS = new Set<Field['kind']>(['select', 'radio', 'checkbox']);
