@@ -1,8 +1,8 @@
-// Sanitize round 3, resolving: the resume goes to one slot (C1), voluntary words need word boundaries (C5).
+// Resolving the resume: it goes to one file slot, the best-labelled, and no other document ever takes it.
 import type { ApplyDetails } from '@jh/shared';
 import { describe, expect, it } from 'vitest';
 import type { Field } from './extract';
-import { isVoluntary, resolveRules, resumeSlot, type ResolveCtx } from './resolve';
+import { resolveRules, resumeSlot, type ResolveCtx } from './resolve';
 
 let n = 0;
 const f = (label: string, o: Partial<Field> = {}): Field => ({
@@ -12,7 +12,7 @@ const details: ApplyDetails = { fullName: 'Ada Lovelace', email: 'ada@x.io' };
 const ctx = (o: Partial<ResolveCtx> = {}): ResolveCtx => ({ details, resumePath: '/r/resume.pdf', saved: [], answers: {}, ...o });
 const uploads = (fields: Field[], c = ctx()) => resolveRules(fields, c).plans.map((p) => p.action === 'upload');
 
-describe('C1: the resume goes to one slot, the best-labelled', () => {
+describe('the resume goes to one slot, the best-labelled', () => {
   const docs = { section: 'Resume & Documents' };
   it('under "Resume & Documents" only the Resume slot gets the file', () => {
     const fields = [f('Resume *', { ...docs, required: true }), f('Transcript', docs), f('Writing sample', docs), f('Attach', docs), f('Certificate of study', docs), f('References', docs)];
@@ -37,10 +37,13 @@ describe('C1: the resume goes to one slot, the best-labelled', () => {
   });
 });
 
-describe('C5: voluntary words are whole words', () => {
-  it('grace, embrace and terrace are not race; real labels still are', () => {
-    for (const l of ['Grace period', 'Embrace change', 'Terrace', 'Brace yourself', 'Surplus', 'Essex office']) expect([l, isVoluntary(l)]).toEqual([l, false]);
-    for (const l of ['Race', 'Race/Ethnicity', 'Your race', 'Gender', 'Gender identity', 'Veteran status', 'Are you a protected veteran?', 'Disability status', 'Hispanic or Latino', 'Sexual orientation', 'Pronouns', 'LGBTQ+', 'Transgender', 'Sex'])
-      expect([l, isVoluntary(l)]).toEqual([l, true]);
+describe('a generic label inside a resume section is the resume', () => {
+  it('each generic label under "Resume/CV" uploads', () => {
+    for (const l of ['Upload a file', 'Attach a file', 'Drop file here', 'Add file', 'Upload PDF', 'Drag and drop or click to upload', 'Your documents'])
+      expect([l, uploads([f(l, { section: 'Resume/CV' })])]).toEqual([l, [true]]);
+  });
+  it('another document never does: Transcript under "Resume & Documents", Photo ID, Cover letter', () => {
+    for (const l of ['Transcript', 'Photo', 'ID', 'Cover letter', 'Writing sample', 'Certificate', 'References', 'Portfolio'])
+      expect([l, uploads([f(l, { section: 'Resume & Documents' })])]).toEqual([l, [false]]);
   });
 });

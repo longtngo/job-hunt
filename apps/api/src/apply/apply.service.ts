@@ -794,7 +794,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
     return new Map(this.jobs.summariesOf(jobIds).map((j) => [j.id, j]));
   }
 
-  private view(r: Row, sums: Map<number, JobSummary>): ApplyRunView {
+  private view(r: Row, sums: Map<number, JobSummary>): ApplyRunView & { control: 'agent' | 'user' } {
     const s = sums.get(r.jobId);
     const l = this.live?.id === r.id ? this.live : null;
     const steps = l?.steps ?? this.steps(r);

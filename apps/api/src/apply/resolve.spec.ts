@@ -429,3 +429,11 @@ describe('sanitize 2, batch A', () => {
     expect(q(f('Why us?', { kind: 'textarea' }))).toMatchObject({ reason: 'essay', rememberable: true });
   });
 });
+
+describe('voluntary words are whole words', () => {
+  it('grace, embrace and terrace are not race; real labels still are', () => {
+    for (const l of ['Grace period', 'Embrace change', 'Terrace', 'Brace yourself', 'Surplus', 'Essex office']) expect([l, isVoluntary(l)]).toEqual([l, false]);
+    for (const l of ['Race', 'Race/Ethnicity', 'Your race', 'Gender', 'Gender identity', 'Veteran status', 'Are you a protected veteran?', 'Disability status', 'Hispanic or Latino', 'Sexual orientation', 'Pronouns', 'LGBTQ+', 'Transgender', 'Sex'])
+      expect([l, isVoluntary(l)]).toEqual([l, true]);
+  });
+});

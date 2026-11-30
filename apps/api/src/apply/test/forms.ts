@@ -118,6 +118,14 @@ export async function agentFill(page: Page, gate: Gate, sel: string, v: string):
 }
 
 export const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Polls `ok` every 25 ms; throws `<what> not reached` after `ms`. */
+export async function until(ok: () => boolean, what: string, ms = 10_000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!ok()) {
+    if (Date.now() > deadline) throw new Error(`${what} not reached`);
+    await wait(25);
+  }
+}
 /** A read that knows the form (`formKnown`): only its fields are under test. */
 export const cold = { formKnown: true, written: {}, nextId: 1 };
 /** `html` served at /p in a gated Chrome, the page opened on it. */

@@ -1,0 +1,189 @@
+// The runner on real headless Chrome behind the gate, over ATS-shaped pages: the Apply control, radios, files (the resume
+// goes to one slot; a file it cannot attach stops the run), labels in review, a form with no email or file input, a footer
+// newsletter, a character counter, voluntary answers never remembered. The pages are the reviewers' shapes.
+import { describe, expect, it } from 'vitest';
+import type { ApplyRunner } from './runner';
+import { NE, OK_PAGE } from './test/forms';
+import { answering, posts, withRunner } from './test/host';
+
+const T = 60_000;
+const form = (action: string, inner = NE, button = 'Submit') => `<form method=post action=${action}>${inner}<button type=submit>${button}</button></form>`;
+const single = { html: form('/done') };
+const page = (inner: string, button = 'Submit') => ({ html: `<form method=post action=/done>${inner}<button type=submit>${button}</button></form>` });
+/** A page whose form posts multipart, as a file input needs. */
+const filePage = (inner: string, button = 'Submit') => ({ html: `<form method=post action=/done enctype=multipart/form-data>${inner}<button type=submit>${button}</button></form>` });
+const filesOf = (r: ApplyRunner) => r.page?.evaluate(() => [...document.querySelectorAll<HTMLInputElement>('input[type=file]')].map((i) => i.files?.length ?? 0));
+
+describe('the Apply control', () => {
+  it('Apply with LinkedIn is never clicked while Apply now is there', withRunner({
+    '/p': { html: '<a href=/li>Apply with LinkedIn</a> <a href=/single>Apply now</a>' },
+    '/single': single,
+    '/done': { html: OK_PAGE },
+  }, { stop: 'always' }, async ({ f, h, runner }) => {
+    void runner.run(f.url('/p'));
+    await h.until('review');
+    expect(h.steps.map((s) => s.text)).toContain('Clicked Apply now');
+    expect(f.log.map((l) => l.url)).not.toContain('/li');
+  }), T);
+
+  it('a page with only Apply with LinkedIn stops no-apply without a click', withRunner({
+    '/p': { html: '<a href=/li>Apply with LinkedIn</a>' },
+  }, { stop: 'always' }, async ({ f, h, runner }) => {
+    await runner.run(f.url('/p'));
+    expect(h.state).toEqual({ s: 'stopped', reason: 'no-apply' });
+    expect(h.steps.map((s) => s.text).filter((t) => t.startsWith('Clicked'))).toEqual([]);
+    expect(f.log.map((l) => l.url)).not.toContain('/li');
+  }), T);
+});
+
+describe('a radio under text-transform', () => {
+  it('the option is picked whatever the label looks like', withRunner({
+    '/p': { html: form('/done', NE + '<fieldset><legend>Are you authorized to work in the US?</legend><label style="text-transform:uppercase"><input type=radio name=auth value=y>Yes</label><label style="text-transform:uppercase"><input type=radio name=auth value=n>No</label></fieldset>') },
+    '/done': { html: OK_PAGE },
+  }, { stop: 'always' }, async ({ f, h, runner }) => {
+    void runner.run(f.url('/p'));
+    await h.until('review');
+    expect(await runner.page?.locator('input[value=y]').isChecked()).toBe(true);
+    expect(h.steps.map((s) => s.text).filter((t) => t.endsWith('was not ready'))).toEqual([]);
+  }), T);
+});
+
+describe('files: the resume is attached', () => {
+  const gh = '<fieldset><legend>Resume/CV <span>*</span></legend><button type=button>Attach</button><input type=file name=resume id=resume_file required></fieldset>';
+  const wd = '<h3>Resume</h3><label for=cv>Select files</label><input id=cv type=file name=cv>';
+  for (const [name, inner] of [['Greenhouse', gh], ['Workday', wd]] as const)
+    it(`${name}: the resume is attached`, withRunner({ '/p': page(NE + inner), '/done': { html: OK_PAGE } }, { stop: 'always' }, async ({ f, h, runner }) => {
+      void runner.run(f.url('/p'));
+      await h.until('review');
+      expect(await runner.page?.evaluate(() => document.querySelector<HTMLInputElement>('input[type=file]')?.files?.length)).toBe(1);
+      expect(runner.snapshot().review?.fields.map((x) => x.value)).toContain('resume.pdf');
+    }), T);
+});
+
+describe('ATS shapes', () => {
+  it('Lever: the radio group is labelled by its question and the profile answers it', withRunner({
+    '/p': page(NE + '<div class=custom><div class=application-label>Are you currently authorized to work in the US?<span class=required>✱</span></div><ul><li><label><input type=radio name=a value=Yes required><span>Yes</span></label></li><li><label><input type=radio name=a value=No><span>No</span></label></li></ul></div>'),
+    '/done': { html: OK_PAGE },
+  }, { stop: 'always' }, async ({ f, h, runner }) => {
+    void runner.run(f.url('/p'));
+    await h.until('review');
+    expect(runner.snapshot().review?.fields).toContainEqual({ page: 1, label: 'Are you currently authorized to work in the US?', value: 'Yes', source: 'profile' });
+  }), T);
+
+  it('"Years of experience *" with no required attribute is asked, not skipped', withRunner({
+    '/p': { html: `<form method=post action=/done novalidate>${NE}<label for=y>Years of experience *</label><input id=y name=y><button type=submit>Submit</button></form>` },
+    '/done': { html: OK_PAGE },
+  }, { stop: 'never' }, async ({ f, h, runner }) => {
+    void runner.run(f.url('/p'));
+    await h.until('waiting');
+    expect(runner.snapshot().questions.map((q) => [q.label, q.required])).toEqual([['Years of experience *', true]]);
+  }), T);
+
+  it('Ashby: a Yes/No button pair is a review with a note, whatever the policy', withRunner({
+    '/p': page(NE + '<div><label for=q9>Are you authorized to work in the United States?</label><div id=q9 class=yesno><button type=button>Yes</button><button type=button>No</button></div><input type=hidden name=q9 required></div>'),
+    '/done': { html: OK_PAGE },
+  }, { stop: 'never', reviewAt: 'end' }, async ({ f, h, runner }) => {
+    void runner.run(f.url('/p'));
+    await h.until('review');
+    expect(runner.snapshot().review).toMatchObject({ reason: 'unread', unread: ['Are you authorized to work in the United States?'] });
+    expect(posts(f)).toEqual([]);
+  }), T);
+});
+
+describe('voluntary answers are not remembered', () => {
+  it('answer with remember on a voluntary question is not offered to remember()', withRunner({
+    '/p': page(NE + '<label for=g>Gender</label><select id=g name=g><option value="">Select</option><option>Male</option><option>Female</option></select>'),
+    '/done': { html: OK_PAGE },
+  }, { stop: 'always' }, async ({ f, h, runner }) => {
+    void runner.run(f.url('/p'));
+    await h.until('waiting');
+    const [q] = runner.snapshot().questions;
+    expect(q).toMatchObject({ reason: 'voluntary', rememberable: false });
+    const remember = vi.fn();
+    runner.answer({ fieldId: q.fieldId, value: 'Male', remember: true }, remember);
+    expect(remember).not.toHaveBeenCalled();
+  }), T);
+});
+
+describe('the resume goes to one slot', () => {
+  const docs = '<h3>Resume &amp; Documents</h3><label for=r>Resume *</label><input id=r type=file name=r><label for=t>Transcript</label><input id=t type=file name=t><label for=w>Writing sample</label><input id=w type=file name=w><button type=button>Attach</button><input type=file name=extra id=extra>';
+  it('Resume & Documents: only the Resume slot gets the file', withRunner({ '/p': filePage(NE + docs), '/done': { html: OK_PAGE } }, { stop: 'always' }, async ({ f, h, runner }) => {
+    void runner.run(f.url('/p'));
+    await h.until('review');
+    expect(await filesOf(runner)).toEqual([1, 0, 0, 0]);
+  }), T);
+});
+
+describe('a file the agent cannot attach stops the run', () => {
+  const portfolio = '<label for=pf>Portfolio *</label><input id=pf type=file name=pf required>';
+  it('a required Portfolio file: stopped needs-file, nothing sent, the label in the step', withRunner({ '/p': filePage(NE + portfolio), '/done': { html: OK_PAGE } }, { stop: 'never' }, async ({ f, h, runner }) => {
+    await runner.run(f.url('/p'));
+    expect(h.state).toEqual({ s: 'stopped', reason: 'needs-file' });
+    expect(h.steps).toContainEqual({ kind: 'bad', text: "This form asks for a file the agent can't attach: Portfolio. Nothing was sent. Open the post in your browser to finish." });
+    expect(posts(f)).toEqual([]);
+  }), T);
+  it('an optional Portfolio file is skipped and the form goes on', withRunner({ '/p': filePage(NE + portfolio.replace(' required', '').replace(' *', '')), '/done': { html: OK_PAGE } }, { stop: 'never' }, async ({ f, h, runner }) => {
+    await runner.run(f.url('/p'));
+    expect(h.calls).toContain('submitted');
+  }), T);
+});
+
+describe('labels in review', () => {
+  it('a trailing required mark is not part of the label; a generic file label reads Resume', withRunner({
+    '/p': filePage('<label for=n>Full name *</label><input id=n name=n required><label for=e>Email (required)</label><input id=e name=e type=email required><h3>Resume</h3><label for=cv>Select files</label><input id=cv type=file name=cv>'),
+    '/done': { html: OK_PAGE },
+  }, { stop: 'always' }, async ({ f, h, runner }) => {
+    void runner.run(f.url('/p'));
+    await h.until('review');
+    expect(runner.snapshot().review?.fields.map((x) => [x.label, x.value])).toEqual([['Full name', 'Ada Lovelace'], ['Email', 'ada@x.io'], ['Resume', 'resume.pdf']]);
+  }), T);
+});
+
+describe('a form with no email or file input', () => {
+  it('name, phone and SSN: the form is read and the SSN asked, not "no Apply button"', withRunner({
+    '/p': filePage('<label for=n>Full name</label><input id=n name=n><label for=p>Phone</label><input id=p name=p><label for=s>SSN *</label><input id=s name=s required>'),
+    '/done': { html: OK_PAGE },
+  }, { stop: 'never' }, async ({ f, h, runner }) => {
+    void runner.run(f.url('/p'));
+    await h.until('waiting');
+    expect(h.state).toEqual({ s: 'waiting', turn: 'question' });
+    expect(runner.snapshot().questions.map((q) => q.label)).toEqual(['SSN *']);
+  }), T);
+});
+
+describe('one resume goes to one required file field', () => {
+  it('Resume * and CV * both required: the second gets no file, so the run stops needs-file with nothing sent', withRunner({
+    '/p': filePage(NE + '<label for=r>Resume *</label><input id=r type=file name=r required><label for=c>CV *</label><input id=c type=file name=c required>'),
+    '/done': { html: OK_PAGE },
+  }, { stop: 'never' }, async ({ f, h, runner }) => {
+    await runner.run(f.url('/p'));
+    expect(h.state).toEqual({ s: 'stopped', reason: 'needs-file' });
+    expect(h.steps.some((s) => s.text.includes("can't attach: CV"))).toBe(true);
+    expect(posts(f)).toEqual([]);
+  }), T);
+});
+
+describe('a footer newsletter beside Apply', () => {
+  it('Apply is clicked and the newsletter is never posted', withRunner({
+    '/job': { html: "<h1>Engineer</h1><button type=button onclick=\"location='/apply'\">Apply now</button><footer><form method=post action=/news><label for=n>First name</label><input id=n name=n><label for=e>Email</label><input id=e name=e type=email><button type=submit>Subscribe</button></form></footer>" },
+    '/news': { html: '<p>Subscribed.</p>' },
+    '/apply': { html: '<form method=post action=/done><label for=fn>Full name *</label><input id=fn name=fn><label for=em>Email *</label><input id=em name=em type=email><button type=submit>Submit application</button></form>' },
+    '/done': { html: OK_PAGE },
+  }, { stop: 'never' }, async ({ f, h, runner }) => {
+    await runner.run(f.url('/job'));
+    expect(f.log.some((l) => l.url === '/apply')).toBe(true);
+    expect(posts(f)).toEqual(['POST /done']);
+    expect(posts(f)).not.toContain('POST /news');
+  }), 60_000);
+});
+
+describe('a live character counter in the label', () => {
+  it('the essay keeps its source essay-edited and its review label has no counter', withRunner({
+    '/p': { html: `<form method=post action=/done>${NE}<label for=w id=l>Why us? (0/500) *</label><textarea id=w name=w required oninput="document.getElementById('l').textContent='Why us? ('+this.value.length+'/500) *'"></textarea><button type=submit>Submit</button></form>` },
+    '/done': { html: OK_PAGE },
+  }, { stop: 'never', reviewAt: 'page', firstForEmployer: () => true }, async ({ f, h, runner }) => {
+    void runner.run(f.url('/p'));
+    await answering(h, runner, 'review', 'a long answer here', 25_000);
+    expect(runner.snapshot().review?.fields).toContainEqual(expect.objectContaining({ label: 'Why us?', value: 'a long answer here', source: 'essay-edited' }));
+  }), 60_000);
+});
