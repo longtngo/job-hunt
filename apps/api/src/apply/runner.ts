@@ -18,6 +18,7 @@ import {
   prompts,
   type Question,
   type ReviewInfo,
+  type RunState,
   type RunStep,
   type SavedAnswer,
   type SentField,
@@ -42,7 +43,7 @@ export interface RunHost {
   profile(): { details: ApplyDetails; resumePath: string | null; resumeText: string | null; stop: ApplyStop; reviewAt: ApplyReviewAt };
   saved(): SavedAnswer[];
   firstForEmployer(host: string): boolean; // no submitted run to this job's company on this host (Q-C)
-  setState(s: 'running' | 'waiting' | 'review' | 'stopped' | 'confirm', o?: { reason?: ApplyReason; turn?: ApplyTurn }): void;
+  setState(s: RunState, o?: { reason?: ApplyReason; turn?: ApplyTurn }): void;
   commitSubmitting(): void; // synchronous, committed write of 'submitting' (I16)
   step(s: Omit<RunStep, 'at'>): void;
   record(patch: Partial<RunJson>): void;
@@ -87,6 +88,11 @@ const WALL_TURN: Record<NonNullable<PageRead['wall']>, { turn: ApplyTurn; text: 
   captcha: { turn: 'captcha', text: 'CAPTCHA' },
   code: { turn: 'code', text: 'The site asked for a code' },
 };
+
+/** The job as the host reads it. */
+type RunJob = ReturnType<RunHost['job']>;
+/** The job as an AI prompt names it: company and title only. */
+const jobRef = (j: Pick<RunJob, 'company' | 'title'>) => ({ company: j.company, title: j.title });
 
 /** The post did not load: Chrome's error page, or the new tab's blank page. */
 const unloaded = (page: Page): boolean => page.url().startsWith('chrome-error://') || page.url() === 'about:blank';
@@ -147,7 +153,7 @@ export class ApplyRunner {
   private runPage?: Page;
   private readonly pages: Page[] = [];
   private onPage?: (p: Page) => void;
-  private state: 'running' | 'waiting' | 'review' | 'stopped' | 'confirm' | 'submitted' = 'running';
+  private state: RunState | 'submitted' = 'running';
   private closing = false;
   private questions: Question[] = [];
   private review: ReviewInfo | null = null;
@@ -256,7 +262,7 @@ export class ApplyRunner {
   async draftAgain(fieldId: string): Promise<void> {
     const q = this.questions.find((x) => x.fieldId === fieldId && x.kind === 'essay');
     if (this.state !== 'waiting' || !q) throw new ConflictException('That field is not an essay question.');
-    q.draft = await this.draft(q.label);
+    q.draft = await this.draft(q.label, this.o.host.profile().resumeText, this.o.host.job());
     this.o.host.changed();
   }
 
@@ -355,9 +361,7 @@ export class ApplyRunner {
           this.sent.push(...(await this.wentFields(p, read)));
           this.pageFields = [];
           this.recordSent();
-          host.step({ kind: 'ok', text: 'Submitted', sub: confirmationOf(read) || undefined });
-          host.submitted(await shoot(page), confirmationOf(read));
-          this.state = 'submitted';
+          await this.finishSubmitted(page, confirmationOf(read));
           return;
         }
         if (out === 'confirm') return this.toConfirm();
@@ -371,12 +375,20 @@ export class ApplyRunner {
     });
   }
 
+  /** The send went through: the step, the screenshot and the host's record, then this run is submitted. */
+  private async finishSubmitted(page: Page, confirmation: string): Promise<void> {
+    const { host } = this.o;
+    host.step({ kind: 'ok', text: 'Submitted', sub: confirmation || undefined });
+    host.submitted(await shoot(page), confirmation);
+    this.set('submitted');
+  }
+
   /** The send may have happened: the pages close, then the user is asked whether it went through. */
   private toConfirm(): Promise<void> {
     this.ac.abort(new Error('confirm'));
     this.state = 'confirm'; // Stop, Take control and hand-back refuse from here; the write waits for the pages to close
     this.handing = null;
-    return (this.confirming ??= this.closePages().then(() => {
+    return (this.confirming ??= this.closePages(true).then(() => {
       this.recordSent(); // what went before the pages closed (a Stop mid-send included)
       this.set('confirm');
     }));
@@ -405,11 +417,12 @@ export class ApplyRunner {
       // A run at confirm had its browser closed (its session files deleted): the clear runs on the context now open.
       const ctx = unsent && this.ctx ? (this.state === 'confirm' ? await this.o.context() : this.ctx) : undefined;
       const open = this.wallStart && ctx ? { start: this.wallStart, end: await ctx.cookies() } : null;
-      await this.closePages(); // first: a page's pagehide may still write storage or a cookie
+      await this.closePages(unsent); // first: a page's pagehide may still write storage or a cookie
       // A No at confirm reaches here only once no run holds the slot (ApplyService.confirm defers it): a later run's own
       // storage on the same site is never cleared under it. The origins are on the run row until cleared (a restart clears them on boot).
       if (unsent && ctx && this.ended?.origins.length) {
-        const later = { start: await this.ended.cookies, end: await ctx.cookies() };
+        const [start, end] = await Promise.all([this.ended.cookies, ctx.cookies()]);
+        const later = { start, end };
         await clearUnsent(ctx, { origins: this.ended.origins, atFirstFill: this.atFirstFill, walls: [...this.walls, later, ...(open ? [open] : [])] });
         this.o.host.record({ cleanup: [] }); // done: a restart has nothing left to clear
       }
@@ -518,12 +531,14 @@ export class ApplyRunner {
       }
 
       // A required file the agent cannot attach (not the resume, or no resume on file): the headless page has no file chooser, so the run stops.
-      const file = r.fields.find((f) => f.kind === 'file' && f.required && !f.userValue && f.id !== resumeSlot(r.fields, host.profile().resumePath));
+      const prof = host.profile(); // one read per page: the file check, the rules, the AI and an essay draft all see it
+      const job = host.job();
+      const file = r.fields.find((f) => f.kind === 'file' && f.required && !f.userValue && f.id !== resumeSlot(r.fields, prof.resumePath));
       if (file) {
         host.step({ kind: 'bad', text: `This form asks for a file the agent can't attach: ${unmarked(file.label)}. ${applyCopy.notSent(gate.firstFill)} Open the post in your browser to finish.` });
         return this.set('stopped', { reason: 'needs-file' });
       }
-      const plans = await this.resolve(r.fields);
+      const plans = await this.resolve(r.fields, prof, job);
       if (!plans) return; // aborted while asking
       // I14: the AI call and a question wait take time; what the user typed meanwhile is theirs, kept and never filled.
       // A field that appeared meanwhile has no plan yet: the read after the fill sends it back for one.
@@ -679,20 +694,19 @@ export class ApplyRunner {
   }
 
   /** Rules, then the AI for what is left; every question asked and answered. Null when aborted. */
-  private async resolve(fields: Field[]): Promise<FillPlan[] | null> {
+  private async resolve(fields: Field[], prof: ReturnType<RunHost['profile']>, job: RunJob): Promise<FillPlan[] | null> {
     const { host } = this.o;
-    const prof = host.profile();
     const ctx = (): ResolveCtx => ({ details: prof.details, resumePath: prof.resumePath, saved: host.saved(), answers: this.answers });
     const { plans, leftover } = resolveRules(fields, ctx());
     const unmapped = leftover.filter((f) => !this.aiPlans[f.id]);
-    if (unmapped.length) for (const p of applyAi(unmapped, await this.map(unmapped, ctx()))) this.aiPlans[p.fieldId] = p;
+    if (unmapped.length) for (const p of applyAi(unmapped, await this.map(unmapped, ctx(), prof.resumeText, job))) this.aiPlans[p.fieldId] = p;
     plans.push(...leftover.map((f) => this.aiPlans[f.id]));
     const byId = new Map(fields.map((f, i) => [f.id, i]));
     plans.sort((a, b) => (byId.get(a.fieldId) ?? 0) - (byId.get(b.fieldId) ?? 0));
     for (;;) {
       const asks = plans.filter((p) => p.action === 'ask').map((p) => p.ask as Question);
       if (!asks.length) return plans;
-      for (const q of asks) if (q.kind === 'essay' && q.draft === null) q.draft = await this.draft(q.label);
+      for (const q of asks) if (q.kind === 'essay' && q.draft === null) q.draft = await this.draft(q.label, prof.resumeText, job);
       this.questions = asks;
       host.step({ kind: 'ask', text: `Asked ${asks.length === 1 ? '1 question' : `${asks.length} questions`}`, sub: asks.map((q) => q.label).join(', ') });
       await this.until('waiting', { turn: 'question' });
@@ -703,20 +717,16 @@ export class ApplyRunner {
   }
 
   /** applyMap over the leftover fields (120 s, aborted by the run); an error or timeout is null: every field unknown. */
-  private async map(leftover: Field[], ctx: ResolveCtx) {
-    const { host, models } = this.o;
-    const job = host.job();
-    const prompt = prompts.applyMap({ ...mapPromptInput(leftover, ctx.details, ctx.saved), job: { company: job.company, title: job.title }, resume: host.profile().resumeText });
-    const out = await runTask(models, 'applyMap', prompt, ApplyMapOutput, this.ac.signal).catch(() => null);
+  private async map(leftover: Field[], ctx: ResolveCtx, resume: string | null, job: RunJob) {
+    const prompt = prompts.applyMap({ ...mapPromptInput(leftover, ctx.details, ctx.saved), job: jobRef(job), resume });
+    const out = await runTask(this.o.models, 'applyMap', prompt, ApplyMapOutput, this.ac.signal).catch(() => null);
     this.ac.signal.throwIfAborted();
     return out?.output ?? null;
   }
 
-  private async draft(question: string): Promise<string | null> {
-    const { host, models } = this.o;
-    const job = host.job();
-    const prompt = prompts.applyEssay({ question, job: { company: job.company, title: job.title, description: job.description }, resume: host.profile().resumeText });
-    const out = await runTask(models, 'applyEssay', prompt, ApplyEssayOutput, this.ac.signal).catch(() => null);
+  private async draft(question: string, resume: string | null, job: RunJob) {
+    const prompt = prompts.applyEssay({ question, job: { ...jobRef(job), description: job.description }, resume });
+    const out = await runTask(this.o.models, 'applyEssay', prompt, ApplyEssayOutput, this.ac.signal).catch(() => null);
     this.ac.signal.throwIfAborted();
     return out?.output.text ?? null;
   }
@@ -880,9 +890,7 @@ export class ApplyRunner {
     this.recordSent();
     switch (out.kind) {
       case 'submitted':
-        host.step({ kind: 'ok', text: 'Submitted', sub: out.confirmation || undefined });
-        host.submitted(await shoot(page), out.confirmation);
-        this.state = 'submitted';
+        await this.finishSubmitted(page, out.confirmation);
         return 'end';
       case 'review-step':
       case 'moved-on':
@@ -892,7 +900,7 @@ export class ApplyRunner {
         host.step({ kind: 'ok', text: out.kind === 'moved-on' ? 'Next page' : 'Review page: released under the policy' });
         return 'go on';
       case 'confirm':
-        await this.closePages();
+        await this.closePages(true);
         this.set('confirm');
         return 'end';
       case 'no-move':
@@ -919,7 +927,11 @@ export class ApplyRunner {
 
   // --- state ---
 
-  private set(s: 'running' | 'waiting' | 'review' | 'stopped' | 'confirm', o?: { reason?: ApplyReason; turn?: ApplyTurn }): void {
+  private set(s: RunState | 'submitted', o?: { reason?: ApplyReason; turn?: ApplyTurn }): void {
+    if (s === 'submitted') {
+      this.state = s; // the host marked it (host.submitted): nothing to tell it
+      return;
+    }
     // An end: no kept body outlives it; confirm (an end of the run) keeps no filled value either. A stopped page may resume.
     if (s === 'confirm') this.o.gate.forget();
     else if (s === 'stopped') this.o.gate.dropBodies();
@@ -950,7 +962,8 @@ export class ApplyRunner {
     this.cdp = undefined;
   }
 
-  private async closePages(): Promise<void> {
+  /** Closes the pages; `cookies`: the end may be cleared later (unsent, or at confirm), so the jar as the pages leave it is kept. */
+  private async closePages(cookies: boolean): Promise<void> {
     this.dropCdp();
     if (this.onPage) this.ctx?.off('page', this.onPage);
     // Each close is bounded: one held by a just-committed navigation took 28 s. A stuck one closes the whole context
@@ -958,8 +971,8 @@ export class ApplyRunner {
     const stuck = await Promise.all(this.pages.map(async (p) => !(await within(p.close(), PAGE_CLOSE_MS))));
     if (stuck.some(Boolean)) void this.ctx?.close().catch(() => undefined);
     if (this.ended || !this.ctx) return;
-    const cookies = this.ctx.cookies();
-    cookies.catch(() => undefined); // awaited (and its failure seen) only by an unsent close
-    this.ended = { origins: [...this.o.gate.origins()], cookies };
+    const jar = cookies ? this.ctx.cookies() : Promise.resolve([]);
+    jar.catch(() => undefined); // awaited (and its failure seen) only by an unsent close
+    this.ended = { origins: [...this.o.gate.origins()], cookies: jar };
   }
 }

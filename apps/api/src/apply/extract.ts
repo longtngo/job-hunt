@@ -67,6 +67,8 @@ const FORWARD_TEXT =
 export const CONFIRMATION =
   /application (was |has been )?(received|submitted)|thank(s| you) for (applying|your application)|we('ve| have) received your application/gi;
 const STEP_OF = /\b(?:step|page)\s+(\d+)\s+of\s+(\d+)\b/i;
+/** A required mark ("*", "✱", "(required)") at the end of a label, with the space before it. */
+export const REQUIRED_MARK = /(?:\s*(?:[*✱]+|\(required\)))+\s*$/i;
 
 type Known = {
   formKnown: boolean;
@@ -82,7 +84,7 @@ export async function readPage(
 ): Promise<PageRead & { nextId: number }> {
   const r = await page.evaluate(scan, {
     ...known,
-    res: [re(APPLY_TEXT), re(FORWARD_TEXT), re(CONFIRMATION), re(STEP_OF), re(APPLY_NOT), re(APPLY_EXACT)],
+    res: [re(APPLY_TEXT), re(FORWARD_TEXT), re(CONFIRMATION), re(STEP_OF), re(APPLY_NOT), re(APPLY_EXACT), re(REQUIRED_MARK)],
   });
   return { url: page.url(), ...r };
 }
@@ -91,7 +93,7 @@ export async function readPage(
 function scan(
   a: Known & { res: Re[] },
 ): Omit<PageRead, 'url'> & { nextId: number } {
-  const [APPLY, FORWARD, CONFIRM, STEP, NOT_APPLY, EXACT_APPLY] = a.res.map(
+  const [APPLY, FORWARD, CONFIRM, STEP, NOT_APPLY, EXACT_APPLY, MARK] = a.res.map(
     (r) => new RegExp(r.s, r.f),
   );
   let nextId = a.nextId;
@@ -130,6 +132,15 @@ function scan(
     return out;
   };
   const joined = (root: Node) => textOf(root).join(' ');
+  /** The text of the elements an aria-labelledby names (its ids), '' for none. */
+  const labelledBy = (el: Element) =>
+    norm(
+      (el.getAttribute('aria-labelledby') ?? '')
+        .split(/\s+/)
+        .map((id) => document.getElementById(id))
+        .map((n) => (n ? joined(n) : ''))
+        .join(' '),
+    );
   /** A required marker on its own ("*", "✱", "required", "(required)") is no text a label can be. */
   const MARKER = /^(?:[*✱]+|\(?required\)?)$/i;
   /** The nearest text before `el` inside `box`, marker-only text skipped. */
@@ -190,13 +201,7 @@ function scan(
       const t = l ? joined(l) : '';
       if (t) return t;
     }
-    const by = (el.getAttribute('aria-labelledby') ?? '')
-      .split(/\s+/)
-      .map((id) => document.getElementById(id));
-    return (
-      norm(by.map((n) => (n ? joined(n) : '')).join(' ')) ||
-      norm(el.getAttribute('aria-label'))
-    );
+    return labelledBy(el) || norm(el.getAttribute('aria-label'));
   };
   /** What the page says only in attributes: title, then placeholder (a placeholder never wins over nearby text). */
   const attrLabel = (el: Input) => norm(el.getAttribute('title')) || norm(el.getAttribute('placeholder'));
@@ -252,18 +257,8 @@ function scan(
       fs && all.every((e) => !fs.contains(e) || u.els.includes(e))
         ? fs.querySelector(':scope > legend')
         : null;
-    const rg = first
-      .closest('[role=radiogroup], [role=group]')
-      ?.getAttribute('aria-labelledby');
-    const byRg = rg
-      ? norm(
-          rg
-            .split(/\s+/)
-            .map((id) => document.getElementById(id))
-            .map((n) => (n ? joined(n) : ''))
-            .join(' '),
-        )
-      : '';
+    const group = first.closest('[role=radiogroup], [role=group]');
+    const byRg = group ? labelledBy(group) : '';
     let box = first.parentElement;
     while (box && !u.els.every((e) => box?.contains(e)))
       box = box.parentElement;
@@ -317,20 +312,24 @@ function scan(
   };
   const usable = (el: Element) => enabled(el) && visible(el);
   const trimmed = (el: Element) => textOfControl(el).replace(/^[^\p{L}]+|[^\p{L}]+$/gu, '');
-  const isApply = (el: Element) => APPLY.test(trimmed(el)) && !NOT_APPLY.test(trimmed(el)) && usable(el);
+  const isApply = (el: Element) => {
+    const t = trimmed(el);
+    return APPLY.test(t) && !NOT_APPLY.test(t) && usable(el);
+  };
   /** Controls that may move a page-scoped read forward: never a link (nav "Apply"). */
   const BUTTONS =
     'button, [role=button], input[type=button], input[type=submit]';
   const isSubmit = (el: Element) =>
     (el instanceof HTMLButtonElement || el instanceof HTMLInputElement) &&
     el.type === 'submit';
-  /** The form has a usable control whose text is a forward word (or, with `submit`, any usable submit control). */
-  const goesForward = (f: HTMLFormElement, submit = false) =>
-    [...f.querySelectorAll(CONTROLS)].some(
+  /** Some usable control of `els` has a forward word for its text ("apply" not counted with `ignoreApply`), or with `submit` is a submit control. */
+  const forwardIn = (els: Iterable<Element>, o: { ignoreApply?: boolean; submit?: boolean } = {}) =>
+    [...els].some(
       (el) =>
         usable(el) &&
-        ((submit && isSubmit(el)) || FORWARD.test(textOfControl(el))),
+        ((o.submit === true && isSubmit(el)) || FORWARD.test(o.ignoreApply ? textOfControl(el).replace(/\bapply\b/gi, '') : textOfControl(el))),
     );
+  const goesForward = (f: HTMLFormElement, submit = false) => forwardIn(f.querySelectorAll(CONTROLS), { submit });
 
   const excluded = new Set<HTMLFormElement>();
   // Counted over every readable field, shown or not, so hidden voluntary fields keep an Email-only page a form. A
@@ -376,18 +375,13 @@ function scan(
     const asks = (u: Unit) => !isSearch(u);
     const has = (f: HTMLFormElement, p: (u: Unit) => boolean) =>
       units.some((u) => u.form === f && asks(u) && p(u));
-    const forwardIn = (els: Iterable<Element>, t = (s: string) => s) =>
-      [...els].some((el) => usable(el) && FORWARD.test(t(textOfControl(el))));
     const pageForward = () =>
       forwardIn(
         [...document.querySelectorAll(BUTTONS)].filter(
           (el) => !el.closest('form'),
         ),
       );
-    const stepWord = (f: HTMLFormElement) =>
-      forwardIn(f.querySelectorAll(CONTROLS), (s) =>
-        s.replace(/\bapply\b/gi, ''),
-      );
+    const stepWord = (f: HTMLFormElement) => forwardIn(f.querySelectorAll(CONTROLS), { ignoreApply: true });
     scope =
       forms.find((f) => has(f, (u) => u.kind !== 'select')) ??
       (units.some((u) => u.form === null && asks(u)) ? 'page' : null) ??
@@ -401,24 +395,24 @@ function scan(
       ? [...document.forms]
       : [document.body];
     // ponytail: "name" is a text field labelled with the word name. Upgrade path: autocomplete=name tokens.
-    // A form with neither holds only on a page with no Apply control: 3 fillable fields (no select, no search box), 2 of
+    // A form with neither is the form only on a page with no Apply control: 3 fillable fields (no select, no search box), 2 of
     // them personal details (name, phone, address, city, birth, SSN), and a forward word on a control (not a bare submit).
     const SIGNUP = /\b(?:subscribe|join|sign\s*up|notify|get updates|create alert)\b/i;
     const PERSONAL = /\b(?:(?:first|last|given|family|full|legal|middle)\s*names?|surname|phone|mobile|cell|address|city|birth|dob|ssn|social security)\b/i;
-    const holds = (box: Element) => {
+    const unitsIn = (box: Element) => units.filter((u) => box.contains(u.els[0]));
+    // A newsletter: a form with no file input and nothing but name parts, an email and a consent box, that says
+    // subscribe, join or alert on its own submit button or sits in a footer, nav or header. A real form is never one.
+    const isNewsletter = (box: Element, us: Unit[]) =>
+      box instanceof HTMLFormElement &&
+      us.every((u) => u.kind !== 'file' && (isEmail(u) || u.kind === 'checkbox' || (u.kind === 'text' && /\bname\b|^(?:first|last|given|family|full|surname)/i.test(u.label)))) &&
+      ([...box.querySelectorAll('button:not([type=button]):not([type=reset]), input[type=submit]')].filter(usable).some((el) => SIGNUP.test(textOfControl(el))) ||
+        box.closest('footer, nav, header, [role=contentinfo], [role=navigation]') !== null);
+    const looksLikeForm = (box: Element) => {
       const ctl = [...box.querySelectorAll(box instanceof HTMLFormElement ? CONTROLS : BUTTONS)].filter(usable);
-      const us = units.filter((u) => box.contains(u.els[0]));
-      // A newsletter: a form with no file input and nothing but name parts, an email and a consent box, that says
-      // subscribe, join or alert on its own submit button or sits in a footer, nav or header. A real form is never one.
-      if (
-        box instanceof HTMLFormElement &&
-        us.every((u) => u.kind !== 'file' && (isEmail(u) || u.kind === 'checkbox' || (u.kind === 'text' && /\bname\b|^(?:first|last|given|family|full|surname)/i.test(u.label)))) &&
-        ([...box.querySelectorAll('button:not([type=button]):not([type=reset]), input[type=submit]')].filter(usable).some((el) => SIGNUP.test(textOfControl(el))) ||
-          box.closest('footer, nav, header, [role=contentinfo], [role=navigation]'))
-      )
-        return false;
+      const us = unitsIn(box);
+      if (isNewsletter(box, us)) return false;
       const fillable = us.filter((u) => u.kind !== 'select' && !isSearch(u));
-      const forward = () => ctl.some((el) => FORWARD.test(textOfControl(el).replace(/\bapply\b/gi, '')));
+      const forward = () => forwardIn(ctl, { ignoreApply: true });
       const applies = [...document.querySelectorAll(CONTROLS)].filter(isApply);
       // An Apply control beside the form (not its own button, not a sort or search picker's) says the form is something else.
       const hasApply = applies.some((el) => !box.contains(el) && el.closest('form')?.method !== 'get');
@@ -432,7 +426,7 @@ function scan(
         (fillable.length >= 3 && fillable.filter((u) => PERSONAL.test(u.label)).length >= 2 && forward() && !applies.length)
       );
     };
-    const box = boxes.find(holds);
+    const box = boxes.find(looksLikeForm);
     if (box) {
       formSeen = true;
       scope = box instanceof HTMLFormElement ? box : 'page';
@@ -510,7 +504,7 @@ function scan(
       const counted = ctr !== null && (u.kind === 'text' || u.kind === 'textarea') && (max < 0 || max === Number(ctr[2]));
       const label = norm(counted ? u.label.replace(ctr[0], ' ') : u.label).slice(0, 300);
       // The same question with a required mark added or dropped is the same node's field.
-      const { id, stamped, was } = stamp(u.els, 'jhF', label.replace(/(?:\s*(?:\*|✱|\(required\)))+$/i, ''));
+      const { id, stamped, was } = stamp(u.els, 'jhF', label.replace(MARK, ''));
       const value = strip(valueOf(u));
       return {
         id,
@@ -519,7 +513,7 @@ function scan(
         name: el.getAttribute('name'),
         required:
           u.els.some((e) => e.required || e.getAttribute('aria-required') === 'true') ||
-          /(?:\*|✱|\(required\))\s*$/i.test(u.label),
+          MARK.test(u.label),
         options:
           el instanceof HTMLSelectElement
             ? [...el.options].map((o) => norm(o.text)).filter(Boolean)
@@ -560,7 +554,8 @@ function scan(
   );
   const forward = asControl(last(submits) ?? last(byText));
   const applies = controls.filter(isApply);
-  const apply = [...applies.filter((el) => EXACT_APPLY.test(trimmed(el))), ...applies.filter((el) => !EXACT_APPLY.test(trimmed(el)))].map((el) => asControl(el) as Control);
+  const exactApply = (el: Element) => Number(EXACT_APPLY.test(trimmed(el)));
+  const apply = applies.sort((a, b) => exactApply(b) - exactApply(a)).map((el) => asControl(el) as Control); // an exact Apply first, the page's order kept
 
   // An option this read did not list (disabled, hidden since) of a group it did read loses its stamp: a group's locator is
   // this read's options. A field's own stamp stays whatever it is for one read: it returns with its id and its answer.
@@ -573,9 +568,8 @@ function scan(
   const unread: string[] = [];
   if (formSeen) {
     const nameOf = (g: Element) => {
-      const by = (g.getAttribute('aria-labelledby') ?? '').split(/\s+/).map((id) => document.getElementById(id)).map((n) => (n ? joined(n) : '')).join(' ');
       const forLabel = g.id ? document.querySelector(`label[for="${CSS.escape(g.id)}"]`) : null;
-      return norm(by) || norm(g.getAttribute('aria-label')) || (forLabel ? joined(forLabel) : '');
+      return labelledBy(g) || norm(g.getAttribute('aria-label')) || (forLabel ? joined(forLabel) : '');
     };
     const hiddenPairs = [...document.querySelectorAll('input[type=hidden][required]')].flatMap((h) => {
       const g = h.previousElementSibling;

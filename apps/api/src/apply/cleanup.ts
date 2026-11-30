@@ -21,19 +21,24 @@ const same = (a: CookieKey, b: CookieKey) => id(a, b) && a.value === b.value;
  */
 export async function clearUnsent(ctx: BrowserContext, o: { origins: string[]; atFirstFill: CookieKey[] | null; walls: { start: CookieKey[]; end: CookieKey[] }[] }): Promise<void> {
   const errors: unknown[] = [];
-  const page = await ctx.newPage();
-  try {
-    const s = await ctx.newCDPSession(page);
-    for (const origin of o.origins)
-      await s.send('Storage.clearDataForOrigin', { origin, storageTypes: STORAGE_TYPES }).catch((e: unknown) => errors.push(e));
-  } finally {
-    await page.close();
-  }
-  if (o.atFirstFill) {
+  const origins = async () => {
+    const page = await ctx.newPage();
+    try {
+      const s = await ctx.newCDPSession(page);
+      await Promise.all(o.origins.map((origin) => s.send('Storage.clearDataForOrigin', { origin, storageTypes: STORAGE_TYPES }).catch((e: unknown) => errors.push(e))));
+    } finally {
+      await page.close();
+    }
+  };
+  const cookies = async () => {
+    if (!o.atFirstFill) return;
     const before = o.atFirstFill;
     const logins = o.walls.flatMap((w) => w.end.filter((c) => !w.start.some((s) => same(s, c))));
     for (const c of await ctx.cookies())
       if (!before.some((k) => same(k, c)) && !logins.some((k) => id(k, c))) await ctx.clearCookies({ name: c.name, domain: c.domain, path: c.path });
-  }
+  };
+  // Apart, so neither waits for the other; both finish before the first failure is thrown.
+  const failed = (await Promise.allSettled([origins(), cookies()])).find((r) => r.status === 'rejected');
+  if (failed) throw failed.reason;
   if (errors.length) throw new Error(`Some site storage was not cleared (${errors.length} of ${o.origins.length} origins): ${String(errors[0])}`);
 }

@@ -7,7 +7,7 @@ import {
   APPLY_OPEN_STATES, APPLY_SLOT_STATES, companyKey, needsYouOf, noUsableApply,
   type AnswerInput, type ApplyData, type ApplyDetails, type ApplyFrame, type ApplyReason, type ApplyReviewAt, type ApplyRunDetail, type ApplyRunView, type ApplyState, type ApplyStop, type ApplyTurn, type JobSummary, type RunStep, type ViewInput,
 } from '@jh/shared';
-import { and, asc, eq, gte, inArray, isNotNull, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, isNotNull, max, min, or, sql } from 'drizzle-orm';
 import type { BrowserContext, CDPSession, Cookie, Page } from 'playwright';
 import type { z } from 'zod';
 import type { Models } from '../ai/models';
@@ -15,7 +15,7 @@ import type { Config } from '../config';
 import type { DbHandle } from '../db/db';
 import { applyRuns, jobs, profile, type RunJson } from '../db/schema';
 import { DB } from '../db/tokens';
-import { applyRecordOf, CLOCK, JobsService } from '../jobs/jobs.service';
+import { applyRecordOf, CLOCK, inInbox, JobsService } from '../jobs/jobs.service';
 import { AI_MODELS } from '../pipeline/pipeline.module';
 import { ProfileService } from '../profile/profile.service';
 import { Changes, startScreencast } from '../reader/live-view';
@@ -42,6 +42,8 @@ export type ApplyOpts = {
 };
 
 type Row = typeof applyRuns.$inferSelect;
+/** Why a job was not queued. */
+type SkipWhy = 'not-in-inbox' | 'already-submitted' | 'no-url' | 'url-refused' | 'open';
 const SLOT: readonly string[] = APPLY_SLOT_STATES;
 const OPEN: readonly string[] = APPLY_OPEN_STATES;
 const WEEK = 7 * 24 * 3600_000;
@@ -198,14 +200,14 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
 
   // --- the queue ---
 
-  enqueue(ids: number[]): { queued: { jobId: number; runId: number }[]; skipped: { id: number; why: 'not-in-inbox' | 'already-submitted' | 'no-url' | 'url-refused' | 'open' }[] } {
+  enqueue(ids: number[]): { queued: { jobId: number; runId: number }[]; skipped: { id: number; why: SkipWhy }[] } {
     if ((JSON.parse(this.prof().applyJson) as ApplyDetails).basicsConfirmed !== true) throw new ConflictException('Confirm your application details first.');
     const byId = new Map(this.jobs.list().jobs.map((j) => [j.id, j]));
-    const skipped: { id: number; why: 'not-in-inbox' | 'already-submitted' | 'no-url' | 'url-refused' | 'open' }[] = [];
+    const skipped: { id: number; why: SkipWhy }[] = [];
     const take: JobSummary[] = [];
     for (const id of new Set(ids)) {
       const j = byId.get(id);
-      if (!j || j.status !== 'ingested' || j.archived) skipped.push({ id, why: 'not-in-inbox' });
+      if (!j || !inInbox(j)) skipped.push({ id, why: 'not-in-inbox' });
       else if (j.agentApplied) skipped.push({ id, why: 'already-submitted' }); // an Undo of the move to Applied brings the job back, not a second application
       else if (!j.url) skipped.push({ id, why: 'no-url' });
       else if (urlRefused(j.url, this.opts.cfg)) skipped.push({ id, why: 'url-refused' });
@@ -215,9 +217,8 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
     take.sort((a, b) => (b.score ?? -Infinity) - (a.score ?? -Infinity));
     const queued: { jobId: number; runId: number }[] = [];
     for (const j of take) {
-      const max = this.db.select({ m: sql<number | null>`max(${applyRuns.pos})` }).from(applyRuns).where(eq(applyRuns.state, 'queued')).get()?.m ?? 0;
       try {
-        const r = this.db.insert(applyRuns).values({ jobId: j.id, state: 'queued', pos: max + 1, createdAt: new Date(this.now()) }).returning({ id: applyRuns.id }).get();
+        const r = this.db.insert(applyRuns).values({ jobId: j.id, state: 'queued', pos: this.queuedPos(this.db, 'last'), createdAt: new Date(this.now()) }).returning({ id: applyRuns.id }).get();
         queued.push({ jobId: j.id, runId: r.id });
       } catch (e) {
         // I9: the one-open-run index refuses a job with an open run.
@@ -254,7 +255,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
   startOver(runId: number): number {
     const r = this.row(runId);
     const j = this.db.select().from(jobs).where(eq(jobs.id, r.jobId)).get();
-    if (!j || j.status !== 'ingested' || j.archivedAt) throw new ConflictException('The job is no longer in the Inbox.');
+    if (!j || !inInbox(j)) throw new ConflictException('The job is no longer in the Inbox.');
     const open = this.openRun(r.jobId);
     // The user sent the form under control: whether it went through is theirs to answer, and Start over would close the run unasked.
     if (open && this.json(open).maybeSent) {
@@ -269,8 +270,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
         const n = tx.update(applyRuns).set({ state: 'closed', reason: this.endReason(open.state, open.reason, 'closed-by-you'), endedAt: at }).where(and(eq(applyRuns.id, open.id), eq(applyRuns.state, open.state))).run().changes;
         if (!n) throw new ConflictException('That run changed meanwhile.');
       }
-      const min = tx.select({ m: sql<number | null>`min(${applyRuns.pos})` }).from(applyRuns).where(eq(applyRuns.state, 'queued')).get()?.m ?? 1;
-      return tx.insert(applyRuns).values({ jobId: r.jobId, state: 'queued', pos: min - 1, createdAt: at }).returning({ id: applyRuns.id }).get().id;
+      return tx.insert(applyRuns).values({ jobId: r.jobId, state: 'queued', pos: this.queuedPos(tx, 'first'), createdAt: at }).returning({ id: applyRuns.id }).get().id;
     });
     if (l) {
       // Its pages close (and what the sites kept is cleared) before the next run starts.
@@ -283,8 +283,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
 
   next(runId: number): void {
     this.row(runId);
-    const min = this.db.select({ m: sql<number | null>`min(${applyRuns.pos})` }).from(applyRuns).where(eq(applyRuns.state, 'queued')).get()?.m ?? 1;
-    const n = this.db.update(applyRuns).set({ pos: min - 1 }).where(and(eq(applyRuns.id, runId), eq(applyRuns.state, 'queued'))).run().changes;
+    const n = this.db.update(applyRuns).set({ pos: this.queuedPos(this.db, 'first') }).where(and(eq(applyRuns.id, runId), eq(applyRuns.state, 'queued'))).run().changes;
     if (!n) throw new ConflictException('That run is not queued.');
     this.changed();
   }
@@ -387,7 +386,6 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
     const json = l?.json ?? (r.fieldsJson ? this.json(r) : null);
     return {
       ...this.view(r, this.summaries([r.jobId])),
-      control: l?.runner.control ?? 'agent',
       steps: l?.steps ?? this.steps(r),
       questions: snap?.questions ?? [],
       review: snap?.review ?? null,
@@ -446,7 +444,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
       const r = this.db.select().from(applyRuns).where(eq(applyRuns.state, 'queued')).orderBy(asc(applyRuns.pos), asc(applyRuns.id)).get();
       if (!r) return;
       const j = this.db.select().from(jobs).where(eq(jobs.id, r.jobId)).get();
-      if (!j || j.status !== 'ingested' || j.archivedAt || !j.url) {
+      if (!j || !inInbox(j) || !j.url) {
         this.end(r.id, 'queued', 'job-moved');
         this.changes.bump(); // not changed(): no nested tick
         continue;
@@ -515,14 +513,15 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
     }).catch((e: unknown) => this.warn('close-error', e));
   }
 
-  /** A run whose generation is stale (a chore timed out since it started) never touches the slot or the browser again. */
+  /** A run whose generation is stale (a chore timed out since it started) never touches the slot or the browser again. Reads are never refused. */
   private hostFor(l: Live): RunHost {
-    const h = this.rawHostFor(l);
-    const guard = <A extends unknown[]>(name: string, f: (...a: A) => void) => (...a: A): void => {
+    const raw = this.rawHostFor(l);
+    const reads = new Set<string>(['job', 'profile', 'saved', 'firstForEmployer']);
+    const guard = (name: string, f: (...a: unknown[]) => void) => (...a: unknown[]): void => {
       if (l.gen === this.generation) return f(...a);
       this.log.warn({ event: 'stale-host-call', run: l.id, call: name });
     };
-    return { ...h, setState: guard('setState', h.setState), commitSubmitting: guard('commitSubmitting', h.commitSubmitting), step: guard('step', h.step), record: guard('record', h.record), submitted: guard('submitted', h.submitted), closed: guard('closed', h.closed), changed: guard('changed', h.changed) };
+    return Object.fromEntries(Object.entries(raw).map(([k, f]) => [k, reads.has(k) ? f : guard(k, f as (...a: unknown[]) => void)])) as unknown as RunHost;
   }
 
   private rawHostFor(l: Live): RunHost {
@@ -530,7 +529,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
     return {
       job: () => {
         const j = this.db.select().from(jobs).where(eq(jobs.id, l.jobId)).get();
-        return { ...l.job, url: j?.url ?? '', ingested: !!j && j.status === 'ingested' && !j.archivedAt };
+        return { ...l.job, url: j?.url ?? '', ingested: !!j && inInbox(j) };
       },
       profile: () => {
         const p = this.prof();
@@ -646,7 +645,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
   /** I18: the job left the Inbox (moved or archived): its open run closes job-moved. */
   private async onJobLeft(jobId: number): Promise<void> {
     const j = this.db.select().from(jobs).where(eq(jobs.id, jobId)).get();
-    if (j && j.status === 'ingested' && !j.archivedAt) return; // moved back meanwhile
+    if (j && inInbox(j)) return; // moved back meanwhile
     const r = this.openRun(jobId);
     if (!r) return;
     if (this.live?.id === r.id) return this.live.runner.close('job-moved');
@@ -759,6 +758,12 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
     return l;
   }
 
+  /** The pos of a new queued run: before the first queued one, or after the last. */
+  private queuedPos(db: Pick<typeof this.db, 'select'>, at: 'first' | 'last'): number {
+    const m = db.select({ m: at === 'first' ? min(applyRuns.pos) : max(applyRuns.pos) }).from(applyRuns).where(eq(applyRuns.state, 'queued')).get()?.m ?? null;
+    return at === 'first' ? (m ?? 1) - 1 : (m ?? 0) + 1;
+  }
+
   private openRun(jobId: number): Row | undefined {
     return this.db.select().from(applyRuns).where(and(eq(applyRuns.jobId, jobId), inArray(applyRuns.state, [...APPLY_OPEN_STATES]))).get();
   }
@@ -800,7 +805,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
       // ponytail: the newest step's text is the row's line; the web adds page and start time. Upgrade path: a composed line.
       line: steps.at(-1)?.text ?? '',
       startedAt: r.startedAt?.toISOString() ?? null, endedAt: r.endedAt?.toISOString() ?? null,
-      jobBack: !!s && s.status === 'ingested' && !s.archived,
+      jobBack: !!s && inInbox(s),
       control: l?.runner.control ?? 'agent',
     };
   }

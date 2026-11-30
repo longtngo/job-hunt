@@ -3,7 +3,7 @@
 // goes to the AI, whose values land on options only, and whatever it does not know is asked (required) or skipped.
 import type { ApplyDetails, ApplyMapOutput, FieldSource, prompts, Question, SavedAnswer } from '@jh/shared';
 import type { z } from 'zod';
-import { type Field, isSecret } from './extract';
+import { type Field, isSecret, REQUIRED_MARK } from './extract';
 import { longNumber, PHONE, savedKey } from './saved-answers';
 
 export type FillPlan = { fieldId: string; action: 'fill' | 'select' | 'check' | 'upload' | 'keep' | 'skip' | 'ask'; value?: string; source?: FieldSource; ask?: Question };
@@ -62,7 +62,7 @@ export const resumeSlot = (fields: Field[], resumePath: string | null): string |
   return (slots.find((f) => RESUME.test(f.label)) ?? slots[0])?.id;
 };
 /** A label without its trailing required mark ("*", "✱", "(required)"): what a review or record shows. */
-export const unmarked = (label: string): string => label.replace(/(?:\s*(?:[*✱]+|\(required\)))+\s*$/i, '');
+export const unmarked = (label: string): string => label.replace(REQUIRED_MARK, '');
 export const isSalary = (label: string): boolean => /salary|compensation|pay expectation|desired pay/i.test(label);
 export const isEssay = (f: Field): boolean =>
   f.kind === 'textarea' || (f.kind === 'text' && /why |cover letter|tell us|describe|\(\d+ words/i.test(f.label));

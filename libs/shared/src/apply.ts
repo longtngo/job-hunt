@@ -5,6 +5,8 @@ export const APPLY_SLOT_STATES = ['starting', 'running', 'waiting', 'review', 's
 export const APPLY_OPEN_STATES = [...APPLY_SLOT_STATES, 'queued', 'confirm'] as const;
 export const APPLY_STATES = [...APPLY_OPEN_STATES, 'submitted', 'closed'] as const;
 export type ApplyState = (typeof APPLY_STATES)[number];
+/** The states the runner reports to its host; `submitted` goes through the host's `submitted()` and `closed` through `closed()`. */
+export type RunState = Extract<ApplyState, 'running' | 'waiting' | 'review' | 'stopped' | 'confirm'>;
 /** A job whose open run is in one of these has left the Inbox for the Applying tab. Stop puts the job back: a `stopped` run's job is in the
  * Inbox (I applied or Pass there closes the run), and so is any state not listed here. */
 const APPLY_AWAY_STATES: readonly ApplyState[] = ['starting', 'running', 'waiting', 'review', 'submitting', 'queued', 'confirm'];

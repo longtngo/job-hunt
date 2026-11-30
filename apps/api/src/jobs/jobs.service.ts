@@ -187,6 +187,8 @@ export function sameRoleJobs(db: DbHandle['db'], title: string, key: string, run
   }).map((r) => r.job);
 }
 /** A job a copy can be flagged against: open on the board, so not archived and not Done. */
+/** In the Inbox: ingested and not archived (a row has `archivedAt`, a summary `archived`). */
+export const inInbox = (j: { status: string; archivedAt?: Date | null; archived?: boolean }): boolean => j.status === 'ingested' && !j.archivedAt && !j.archived;
 export const onBoard = (j: Pick<JobRow, 'archivedAt' | 'status'>): boolean => j.archivedAt === null && j.status !== 'done';
 /** Where a job flagged as the same role as another stops: nothing ran after its newest pipeline run, a finished read or (a client found
  * by search) a finished research. A failed refresh the research still covers (I12) is passed over. The step that carries it on; null
