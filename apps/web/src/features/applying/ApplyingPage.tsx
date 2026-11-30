@@ -3,10 +3,9 @@ import { APPLY_SLOT_STATES, applyCopy, noUsableApply, type ApplyRunView, type Ap
 import { Button } from '@/components/ui/button';
 import { ApiError } from '@/api/client';
 import { useApply, useApplyAction, useConfirmSent, useOnce, usePauseQueue, useRunNext, useStartOver } from '@/api/hooks';
-import { dateTime, shortDate } from '@/lib/format';
+import { clock, dateTime, shortDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { ScoreTile } from '@/features/shared/ScoreTile';
-import { clock } from './StepList';
 
 const PILL: Record<ApplyState, [label: string, tone: 'wait' | 'done' | 'bad' | 'plain']> = {
   queued: [applyCopy.pill.notStarted, 'plain'], starting: [applyCopy.pill.starting, 'plain'], running: [applyCopy.pill.agent, 'plain'],

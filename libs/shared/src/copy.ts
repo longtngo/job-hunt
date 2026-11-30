@@ -5,6 +5,8 @@ import { LEARN_MIN, MANUAL_MAX, type BreakdownKey, type ErrorKind, type Pipeline
 export interface ErrorCtx { host?: string; chars?: number; status?: number; prerequisite?: string; notRun?: boolean; message?: string; minutes?: number }
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+/** `3 jobs`, `1 job`. */
+export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 const banner = {
   ai_auth: () => 'Claude is logged out. Run `claude` in a terminal and log in, then Resume.',

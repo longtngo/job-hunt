@@ -28,6 +28,7 @@ import type { z } from 'zod';
 import type { Models } from '../ai/models';
 import { runTask } from '../ai/tasks';
 import type { RunJson } from '../db/schema';
+import { untilAborted } from '../reader/linkedin-browser';
 import { within } from '../reader/linkedin-lane';
 import { dispatchInput } from '../reader/live-view';
 import { clearUnsent } from './cleanup';
@@ -649,10 +650,7 @@ export class ApplyRunner {
 
   /** `p`, or the run's abort reason as soon as Stop or close aborts the run (`p` keeps running). */
   private abortable<T>(p: Promise<T>): Promise<T> {
-    const signal = this.ac.signal;
-    // ponytail: each call leaves one once-listener on the run's signal until it aborts (a few dozen per run).
-    // Upgrade path: remove the listener when `p` settles.
-    return Promise.race([p, new Promise<never>((_, reject) => (signal.aborted ? reject(signal.reason) : signal.addEventListener('abort', () => reject(signal.reason), { once: true })))]);
+    return untilAborted(p, this.ac.signal);
   }
 
   /** Clicks Apply in a navigation window; true when a new document, URL, popup or form appeared within APPLY_WAIT_MS. */
@@ -957,15 +955,7 @@ export class ApplyRunner {
     if (this.onPage) this.ctx?.off('page', this.onPage);
     // Each close is bounded: one held by a just-committed navigation took 28 s. A stuck one closes the whole context
     // (not waited for: the service's reset closes the browser at every run end) and the run goes on.
-    const stuck = await Promise.all(this.pages.map(async (p) => {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const late = new Promise<boolean>((r) => (timer = setTimeout(() => r(true), PAGE_CLOSE_MS)));
-      try {
-        return await Promise.race([p.close().then(() => false, () => false), late]);
-      } finally {
-        clearTimeout(timer);
-      }
-    }));
+    const stuck = await Promise.all(this.pages.map(async (p) => !(await within(p.close(), PAGE_CLOSE_MS))));
     if (stuck.some(Boolean)) void this.ctx?.close().catch(() => undefined);
     if (this.ended || !this.ctx) return;
     const cookies = this.ctx.cookies();

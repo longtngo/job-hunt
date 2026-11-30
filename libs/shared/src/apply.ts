@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { plural } from './copy';
 
 export const APPLY_SLOT_STATES = ['starting', 'running', 'waiting', 'review', 'submitting', 'stopped'] as const;
 export const APPLY_OPEN_STATES = [...APPLY_SLOT_STATES, 'queued', 'confirm'] as const;
@@ -80,7 +81,6 @@ export function needsYouOf(r: Pick<ApplyRunView, 'state' | 'reason'>): boolean {
   return r.state === 'waiting' || r.state === 'review' || r.state === 'confirm' || (r.state === 'stopped' && noUsableApply(r));
 }
 
-const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
 /** "Acme's", and "Northwind Robotics'" for a name ending in s. */
 export const possessive = (name: string) => (name ? `${name}'${/s$/i.test(name) ? '' : 's'}` : '');
 const notSent = (filled: boolean) => (filled ? 'Not submitted.' : 'Nothing was sent.');

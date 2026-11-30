@@ -1,6 +1,7 @@
 import { BlockList, isIP } from 'node:net';
 import type { BrowserContext, CDPSession, Page } from 'playwright';
 import { within } from '../reader/linkedin-lane';
+import { privateAddress } from '../search/liveness';
 
 export type GateWindow = 'none' | 'nav' | 'release' | 'user';
 type Verdict = 'pass' | 'fail' | '204';
@@ -74,34 +75,11 @@ LOOPBACK.addAddress('0.0.0.0', 'ipv4');
 LOOPBACK.addAddress('::1', 'ipv6');
 LOOPBACK.addAddress('::', 'ipv6'); // ::ffff:127.x and ::ffff:0:0 match the ipv4 rules
 
-/** Every address a page of the open web has no business reaching: loopback, private, link-local, ULA, CGNAT (a tailnet) and unspecified. */
-const NON_PUBLIC = new BlockList();
-for (const [a, n] of [['127.0.0.0', 8], ['10.0.0.0', 8], ['172.16.0.0', 12], ['192.168.0.0', 16], ['169.254.0.0', 16], ['100.64.0.0', 10]] as const) NON_PUBLIC.addSubnet(a, n, 'ipv4');
-NON_PUBLIC.addAddress('0.0.0.0', 'ipv4');
-NON_PUBLIC.addAddress('::1', 'ipv6');
-NON_PUBLIC.addAddress('::', 'ipv6');
-NON_PUBLIC.addSubnet('fe80::', 10, 'ipv6');
-NON_PUBLIC.addSubnet('fc00::', 7, 'ipv6');
-NON_PUBLIC.addSubnet('fec0::', 10, 'ipv6'); // site-local, deprecated
-NON_PUBLIC.addSubnet('::', 96, 'ipv6'); // IPv4-compatible (::127.0.0.1), deprecated; also covers :: and ::1
-const NAT64 = new BlockList();
-NAT64.addSubnet('64:ff9b::', 96, 'ipv6');
-
-/** An address as Network.responseReceived reports it (an IPv6 one may be bracketed). */
-export function nonPublic(address: string): boolean {
+/** An address as Network.responseReceived reports it (an IPv6 one may be bracketed): non-public is the search's private-address rule, a non-IP is not an address. */
+export const nonPublic = (address: string): boolean => {
   const a = address.replace(/^\[|\]$/g, '');
-  const v = isIP(a);
-  if (v === 0) return false;
-  if (v === 6 && NAT64.check(a, 'ipv6')) {
-    // The last 32 bits are the IPv4 address a NAT64 gateway connects to.
-    const [l = '', r = ''] = new URL(`http://[${a}]`).hostname.slice(1, -1).split('::');
-    const [a1, a2] = [l, r].map((x) => x.split(':').filter(Boolean));
-    const g = [...a1, ...Array<string>(8 - a1.length - a2.length).fill('0'), ...a2];
-    const [hi, lo] = g.slice(6).map((x) => parseInt(x, 16));
-    return nonPublic(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
-  }
-  return NON_PUBLIC.check(a, v === 4 ? 'ipv4' : 'ipv6');
-}
+  return isIP(a) !== 0 && privateAddress(a);
+};
 
 function isLoopback(hostname: string): boolean {
   const h = hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();

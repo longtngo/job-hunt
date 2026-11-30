@@ -1,7 +1,15 @@
 import { copy, type JobSummary } from '@jh/shared';
 
-/** `3 jobs`, `1 job`. */
-export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+export { plural } from '@jh/shared';
+
+/** A time of day from an ISO time: `3:05 PM`. */
+export const clock = (iso: string) => new Date(iso).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+
+/** Milliseconds as a countdown: `1:05`. */
+export const mmss = (ms: number) => {
+  const s = Math.max(0, Math.ceil(ms / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+};
 
 export const shortDate = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 

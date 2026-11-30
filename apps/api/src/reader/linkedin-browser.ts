@@ -196,7 +196,7 @@ async function chromeUserAgent(args: string[]): Promise<string> {
  * Rejects with the signal's reason as soon as it aborts, else settles as `p` does. `p` keeps running: its own steps
  * (markStart, a closed page) end it, and the race's subscription handles its late failure.
  */
-function untilAborted<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
+export function untilAborted<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
   let onAbort = () => undefined as void;
   const aborted = signal.aborted
     ? Promise.reject(signal.reason)

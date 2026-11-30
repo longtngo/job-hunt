@@ -3,7 +3,7 @@ import { APPLY_SLOT_STATES, applyCopy, noUsableApply, type ApplyRunDetail } from
 import { Button } from '@/components/ui/button';
 import { useApply, useApplyAction, useApplyRun, useControl, useKeepOpen, useOnce, useStartOver } from '@/api/hooks';
 import { cn } from '@/lib/utils';
-import { plural } from '@/lib/format';
+import { mmss, plural } from '@/lib/format';
 import { RunStatePill } from './ApplyingPage';
 import { PanelCards } from './PanelCards';
 import { RunLive } from './RunLive';
@@ -25,7 +25,6 @@ const ENDED: readonly string[] = ['confirm', 'submitted', 'closed'];
 /** Stopped because the post has no usable Apply: v3's error state. */
 const couldnt = (r: ApplyRunDetail) => r.state === 'stopped' && noUsableApply(r);
 const youHave = (r: ApplyRunDetail) => r.control === 'user' && SLOT.includes(r.state);
-const mmss = (ms: number) => { const s = Math.max(0, Math.ceil(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 
 export const Callout = ({ tone, children }: { tone: 'muted' | 'mid' | 'lo' | 'hi'; children: React.ReactNode }) => (
   <div className={cn('rounded-[7px] px-3 py-2 text-[13px]', { muted: 'bg-muted text-muted-foreground', mid: 'bg-mid-soft text-mid', lo: 'bg-lo-soft text-lo', hi: 'bg-hi-soft text-hi' }[tone])}>{children}</div>

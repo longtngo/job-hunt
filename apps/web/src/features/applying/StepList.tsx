@@ -1,11 +1,11 @@
 import type { RunStep } from '@jh/shared';
+import { clock } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
 const IC: Record<RunStep['kind'], [icon: string, tone: string]> = {
   ok: ['✓', 'text-hi'], sent: ['✓', 'text-hi'], now: ['•', 'text-muted-foreground'], you: ['!', 'text-muted-foreground'],
   youstep: ['◆', 'text-blue-700 dark:text-blue-300'], bad: ['✕', 'text-lo'], ask: ['⏸', 'text-mid'],
 };
-export const clock = (iso: string) => new Date(iso).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
 export const Spin = () => <span aria-hidden="true" className="inline-block size-[13px] flex-none animate-spin rounded-full border-2 border-current border-t-transparent align-[-2px]" />;
 
 /** v3's "What the agent did": each step with its icon, text, detail line and time (the last step reads "now" while the run is live). */

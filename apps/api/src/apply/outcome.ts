@@ -2,6 +2,7 @@
 // come only from the gate's own record of passes, never from Network events (the gate's 204s show there).
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Page } from 'playwright';
+import { untilAborted } from '../reader/linkedin-browser';
 import { within } from '../reader/linkedin-lane';
 import { CONFIRMATION, readPage, type PageRead } from './extract';
 import type { Gate, Pass } from './gate';
@@ -78,32 +79,26 @@ export async function awaitOutcome(
   const now = o.now ?? Date.now;
   const deadline = before.at + (o.pollMs ?? 15000);
   let nextId = o.nextId;
-  const done = new AbortController(); // removes the abort listener when this call returns
-  const aborted = new Promise<never>((_, reject) => o.signal.addEventListener('abort', () => reject(o.signal.reason), { once: true, signal: done.signal }));
-  try {
-    for (;;) {
-      o.signal.throwIfAborted();
-      const final = now() >= deadline;
-      // A read that throws (mid-navigation) or does not answer in time (busy page) is a failed read; Stop ends the wait.
-      const read = readPage(page, { formKnown: o.formKnown, written: o.written, nextId }).catch(() => null);
-      const r = (await Promise.race([within(read, final ? FINAL_READ_MS : deadline - now()), aborted])) ? await read : null;
-      const passes = gate.passes().filter((p) => p.at >= before.at);
-      const windowPasses = passes.filter((p) => p.method !== 'GET');
-      if (r) {
-        nextId = r.nextId;
-        const t = now();
-        const last = Math.max(before.at, ...passes.map((p) => Math.max(p.at, p.respondedAt ?? 0)));
-        const e = { windowPasses, runCarrying: gate.hasCarryingPass(), before, read: r, elapsedMs: t - before.at, quietMs: t - last, inFlight: gate.inFlight() };
-        const out = decideOutcome(e, final, o.quietSettleMs);
-        if (out) return { ...out, nextId };
-      } else if (final) {
-        // No page to read at the end: anything passed may have been a send, so ask; with nothing passed, nothing was sent.
-        return { kind: windowPasses.length > 0 ? 'confirm' : 'stuck', nextId };
-      }
-      await sleep(o.tickMs ?? 250, undefined, { signal: o.signal });
+  for (;;) {
+    o.signal.throwIfAborted();
+    const final = now() >= deadline;
+    // A read that throws (mid-navigation) or does not answer in time (busy page) is a failed read; Stop ends the wait.
+    const read = readPage(page, { formKnown: o.formKnown, written: o.written, nextId }).catch(() => null);
+    const r = (await untilAborted(within(read, final ? FINAL_READ_MS : deadline - now()), o.signal)) ? await read : null;
+    const passes = gate.passes().filter((p) => p.at >= before.at);
+    const windowPasses = passes.filter((p) => p.method !== 'GET');
+    if (r) {
+      nextId = r.nextId;
+      const t = now();
+      const last = Math.max(before.at, ...passes.map((p) => Math.max(p.at, p.respondedAt ?? 0)));
+      const e = { windowPasses, runCarrying: gate.hasCarryingPass(), before, read: r, elapsedMs: t - before.at, quietMs: t - last, inFlight: gate.inFlight() };
+      const out = decideOutcome(e, final, o.quietSettleMs);
+      if (out) return { ...out, nextId };
+    } else if (final) {
+      // No page to read at the end: anything passed may have been a send, so ask; with nothing passed, nothing was sent.
+      return { kind: windowPasses.length > 0 ? 'confirm' : 'stuck', nextId };
     }
-  } finally {
-    done.abort();
+    await sleep(o.tickMs ?? 250, undefined, { signal: o.signal });
   }
 }
 

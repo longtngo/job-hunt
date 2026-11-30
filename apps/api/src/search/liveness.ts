@@ -11,10 +11,10 @@ type Gone = { gone: string } | { unsafe: true } | { unchecked: true } | null;
 
 export const realFetch: Fetcher = (url, init) => fetch(url, { ...init, headers: { ...init.headers, 'User-Agent': 'Mozilla/5.0' } });
 
-// Private address classes; BlockList also checks an IPv4-mapped IPv6 address against the IPv4 rules.
+// Private address classes (::/96 is loopback, unspecified and IPv4-compatible; fec0::/10 is site-local); BlockList also checks an IPv4-mapped IPv6 address against the IPv4 rules.
 const PRIVATE = new BlockList();
 for (const [net, bits] of [['127.0.0.0', 8], ['10.0.0.0', 8], ['172.16.0.0', 12], ['192.168.0.0', 16], ['169.254.0.0', 16], ['100.64.0.0', 10], ['0.0.0.0', 8]] as const) PRIVATE.addSubnet(net, bits, 'ipv4');
-for (const [net, bits] of [['::1', 128], ['::', 128], ['fc00::', 7], ['fe80::', 10]] as const) PRIVATE.addSubnet(net, bits, 'ipv6');
+for (const [net, bits] of [['::', 96], ['fc00::', 7], ['fe80::', 10], ['fec0::', 10]] as const) PRIVATE.addSubnet(net, bits, 'ipv6');
 
 /** The IPv4 address an IPv6 one carries as IPv4-compatible (::/96), NAT64 (64:ff9b::/96) or 6to4 (2002::/16), else null. */
 const carriedV4 = (v6: string): string | null => {
@@ -28,7 +28,7 @@ const carriedV4 = (v6: string): string | null => {
 };
 
 /** True when any address is private, or is not a plain IP (not an IP, or one with a zone: unrecognised falls to the safe side). */
-const privateAddress = (address: string): boolean => {
+export const privateAddress = (address: string): boolean => {
   const family = isIP(address);
   if (family === 4) return PRIVATE.check(address, 'ipv4');
   if (family === 0 || address.includes('%') || PRIVATE.check(address, 'ipv6')) return true;

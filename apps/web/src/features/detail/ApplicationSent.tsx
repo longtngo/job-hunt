@@ -2,8 +2,7 @@ import { useId, useState } from 'react';
 import type { JobDetail } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Fields } from '@/features/applying/PanelCards';
-import { clock } from '@/features/applying/StepList';
-import { dateTime, plural } from '@/lib/format';
+import { clock, dateTime, plural } from '@/lib/format';
 
 /** What the agent sent for this job (its newest submitted run), above Interview rounds. Values come as recorded: a secret reads "(hidden)". */
 export function ApplicationSent({ d, onOpenRun }: { d: JobDetail; onOpenRun: (runId: number) => void }) {

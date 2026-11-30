@@ -5,10 +5,10 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { useAnswer, useApplyAction, useApplyBasics, useApprove, useConfirmSent, useControl, useDraftAgain, useEnqueue, type Enqueued, useJob, useOnce, useProfile, usePutProfile, useSetStatus } from '@/api/hooks';
+import { clock } from '@/lib/format';
 import { dayLabel } from '@/lib/follow-up';
 import { cn } from '@/lib/utils';
 import { Callout, Note, Row } from './ApplyPanel';
-import { clock } from './StepList';
 
 interface PanelCardsProps {
   run: ApplyRunDetail;
