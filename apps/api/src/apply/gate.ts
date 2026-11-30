@@ -24,14 +24,43 @@ export type GateEvent = { verdict: Verdict; method: string; host: string; path: 
 
 /**
  * The gate's rule (design §4, I1). Fails closed: an unknown method or resource type is treated as a non-GET, and only a
- * GET is ever let through outside a send window.
+ * GET is ever let through outside a send window, except a subresource POST that is a read-only GraphQL query while the
+ * run is `untouched` (no fill, no filled value and no send window yet): Ashby loads its form that way.
  */
-export function decide(r: { method: string; resourceType: string; topLevel: boolean }, s: { window: GateWindow; firstFill: boolean }): Verdict {
+export function decide(
+  r: { method: string; resourceType: string; topLevel: boolean; graphqlQuery?: boolean },
+  s: { window: GateWindow; firstFill: boolean; untouched?: boolean },
+): Verdict {
   if (s.window === 'release' || s.window === 'user') return 'pass';
   const doc = r.resourceType === 'Document' && r.topLevel;
-  if (r.method !== 'GET') return doc ? '204' : 'fail';
+  if (r.method !== 'GET') return doc ? '204' : r.method === 'POST' && r.graphqlQuery === true && s.untouched === true && !s.firstFill ? 'pass' : 'fail';
   if (doc && s.firstFill && s.window !== 'nav') return '204';
   return 'pass';
+}
+
+/**
+ * Whether a POST body is one read-only GraphQL request: a JSON object with a `query` string that starts with `query` or
+ * `{` and names no mutation or subscription anywhere, in the parsed string or the raw body, which has no \u escape (a
+ * field so named fails it: the safe side).
+ */
+export function isGraphqlQuery(body: string | undefined, contentType: string | undefined): boolean {
+  if (!body || !/^application\/json\s*(;|$)/i.test(contentType ?? '')) return false;
+  // The raw body too: a duplicate `query` key (JSON.parse keeps the last; a server may keep the first) or a \u escape could
+  // hide a mutation from the parsed string.
+  if (/\\u|\b(mutation|subscription)\b/i.test(body)) return false;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return false;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return false;
+  const q = (parsed as Record<string, unknown>)['query'];
+  if (typeof q !== 'string') return false;
+  // Leading comment lines skipped for the start; the forbidden words are searched in the raw text (a `#` inside a string
+  // literal would otherwise hide what follows it).
+  const head = q.replace(/^(?:\s*#[^\n\r]*)*/, '').trimStart();
+  return /^(query\b|\{)/.test(head) && !/\b(mutation|subscription)\b/i.test(q);
 }
 
 /**
@@ -101,6 +130,8 @@ const REDIRECTS = new Set([301, 302, 303, 307, 308]);
  */
 export class Gate {
   private ff = false;
+  /** A release or user window has opened this run: from then on only send windows pass a subresource non-GET. */
+  private sent = false;
   private win: GateWindow = 'none';
   private values: string[] = [];
   private passList: Pass[] = [];
@@ -219,9 +250,11 @@ export class Gate {
         if (this.blocks(request.url)) return bc.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' });
         const url = new URL(request.url);
         // The window when the request was paused decides it, not the one open after the (up to 2 s) frame lookup.
-        const [window, rel, sendIds] = [this.win, this.rel, this.sendIds];
+        const [window, rel, sendIds, untouched] = [this.win, this.rel, this.sendIds, !this.ff && !this.sent && this.values.length === 0];
         const top = await topLevel(e.frameId, e.resourceType);
-        const verdict = decide({ method: request.method, resourceType: e.resourceType, topLevel: top }, { window, firstFill: this.ff });
+        const contentType = Object.entries(request.headers).find(([k]) => k.toLowerCase() === 'content-type')?.[1];
+        const graphqlQuery = untouched && request.method === 'POST' && isGraphqlQuery(request.postData, contentType);
+        const verdict = decide({ method: request.method, resourceType: e.resourceType, topLevel: top, graphqlQuery }, { window, firstFill: this.ff, untouched });
         const at = this.now();
         const event: GateEvent = { verdict, method: request.method, host: url.host, path: url.pathname, resourceType: e.resourceType, window, at };
         this.onEvent?.(event);
@@ -230,11 +263,11 @@ export class Gate {
         // ponytail: postData is the only body source. Measured inline at 200 KB, for Blob and multipart File bodies, and
         // Fetch.getRequestPostData does not exist on a browser session; a body without it carries nothing (the safe side).
         // Upgrade path: decode request.postDataEntries (base64) if a body ever arrives without postData.
-        const contentType = Object.entries(request.headers).find(([k]) => k.toLowerCase() === 'content-type')?.[1];
         const carrying = carries(request.postData ?? '', contentType, this.values);
         // rel is set only while the window is 'release'; a redirect hop of a tracked request is tracked too.
         if ((carrying && request.method !== 'GET') || (e.redirectedRequestId && rel?.ids.has(e.redirectedRequestId))) rel?.ids.add(requestId);
-        sendIds.add(requestId); // only GETs pass outside a send window, and inFlight() counts non-GETs
+        // Only a send window's passes are waited for: an untouched GraphQL query that never answers holds no hand-back.
+        if (window === 'release' || window === 'user') sendIds.add(requestId);
         const pass: Pass = {
           requestId,
           method: request.method,
@@ -271,6 +304,7 @@ export class Gate {
     this.open('none');
     this.armed = false;
     this.ff = false;
+    this.sent = false;
     this.values = [];
     this.passList = [];
     this.passById.clear();
@@ -385,7 +419,10 @@ export class Gate {
   /** One window at a time: ends the current one (a release resolves its closed), then opens `w`. */
   private open(w: GateWindow): number {
     this.rel?.end();
-    if (w === 'release' || w === 'user') this.sendIds = new Set();
+    if (w === 'release' || w === 'user') {
+      this.sendIds = new Set();
+      this.sent = true;
+    }
     this.win = w;
     return ++this.gen;
   }

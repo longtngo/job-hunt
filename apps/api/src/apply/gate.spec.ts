@@ -1,6 +1,6 @@
 import type { BrowserContext } from 'playwright';
 import { describe, expect, it } from 'vitest';
-import { carries, decide, Gate, type GateEvent, type GateWindow } from './gate';
+import { carries, decide, Gate, type GateEvent, type GateWindow, isGraphqlQuery } from './gate';
 
 describe('decide', () => {
   const row = (method: string, resourceType: string, topLevel: boolean, window: GateWindow, firstFill: boolean) =>
@@ -21,6 +21,43 @@ describe('decide', () => {
     ['method PROPFIND', 'PROPFIND', 'Other', false, 'none', false, 'fail'],
     ['method get (not GET)', 'get', 'Image', false, 'none', false, 'fail'],
   ] as const)('%s', (_n, method, type, top, window, ff, want) => expect(row(method, type, top, window, ff)).toBe(want));
+
+  // Untouched (no fill, no filled value, no send window yet): a GraphQL query POST passes, as Ashby's form load needs.
+  it.each([
+    ['GraphQL query XHR untouched, none', 'POST', 'XHR', false, true, 'none', false, true, 'pass'],
+    ['GraphQL query Fetch untouched, nav', 'POST', 'Fetch', false, true, 'nav', false, true, 'pass'],
+    ['other POST untouched, nav (one-click apply)', 'POST', 'Fetch', false, false, 'nav', false, true, 'fail'],
+    ['GraphQL query not untouched', 'POST', 'XHR', false, true, 'none', false, false, 'fail'],
+    ['GraphQL query untouched but first fill', 'POST', 'XHR', false, true, 'none', true, true, 'fail'],
+    ['GraphQL query as PUT', 'PUT', 'XHR', false, true, 'none', false, true, 'fail'],
+    ['GraphQL query as top-level Document', 'POST', 'Document', true, true, 'none', false, true, '204'],
+  ] as const)('%s', (_n, method, resourceType, topLevel, graphqlQuery, window, firstFill, untouched, want) =>
+    expect(decide({ method, resourceType, topLevel, graphqlQuery }, { window, firstFill, untouched })).toBe(want));
+});
+
+describe('isGraphqlQuery', () => {
+  const j = (o: unknown) => JSON.stringify(o);
+  it.each([
+    ['Ashby query', j({ operationName: 'ApiJobPosting', variables: { a: 1 }, query: 'query ApiJobPosting($a: String!) { x }' }), 'application/json', true],
+    ['shorthand query', j({ query: '  { x }' }), 'application/json; charset=utf-8', true],
+    ['comment first', j({ query: '# hi\nquery Q { x }' }), 'application/json', true],
+    ['mutation', j({ query: 'mutation Submit { x }' }), 'application/json', false],
+    ['query then mutation in one document', j({ operationName: 'S', query: 'query Q { x } mutation S { y }' }), 'application/json', false],
+    ['subscription', j({ query: 'subscription S { x }' }), 'application/json', false],
+    ['mutation after a # in a string', j({ query: 'query Q { a(s: "#") } mutation M { x }' }), 'application/json', false],
+    ['mutation inside a comment (safe side)', j({ query: '# mutation\nquery Q { x }' }), 'application/json', false],
+    ['field named mutation (safe side)', j({ query: 'query Q { mutation }' }), 'application/json', false],
+    ['batch array', j([{ query: 'query Q { x }' }]), 'application/json', false],
+    ['no query field', j({ operationName: 'Q', extensions: { persistedQuery: {} } }), 'application/json', false],
+    ['not JSON content type', j({ query: 'query Q { x }' }), 'text/plain', false],
+    ['urlencoded', 'query=query+Q+%7B+x+%7D', 'application/x-www-form-urlencoded', false],
+    ['bad JSON', '{query', 'application/json', false],
+    ['duplicate query key hiding a mutation', '{"query":"mutation M{x}","query":"query Q{x}"}', 'application/json', false],
+    ['escaped mutation in a duplicate key', '{"query":"\\u006dutation M{x}","query":"query Q{x}"}', 'application/json', false],
+    ['application/jsonx', j({ query: 'query Q { x }' }), 'application/jsonx', false],
+    ['application/json-patch+json', j({ query: 'query Q { x }' }), 'application/json-patch+json', false],
+    ['no body', undefined, 'application/json', false],
+  ] as const)('%s', (_n, body, ct, want) => expect(isGraphqlQuery(body, ct)).toBe(want));
 });
 
 describe('carries', () => {
@@ -192,6 +229,7 @@ describe('Gate.install (fake CDP)', () => {
     const g = new Gate({ now: () => 42 });
     g.onEvent = (e) => seen.push(e);
     await g.install(f.ctx);
+    g.markFirstFill(); // an untouched run would pass the POST
     f.paused('r1', 'P1', 'POST', 'XHR');
     expect(await f.answer('r1')).toBe('Fetch.failRequest');
     expect(f.sent.find((s) => s.method === 'Fetch.failRequest')!.params).toEqual({ requestId: 'r1', errorReason: 'BlockedByClient' });

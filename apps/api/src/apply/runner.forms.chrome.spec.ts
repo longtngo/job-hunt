@@ -90,6 +90,31 @@ describe('ATS shapes', () => {
   }), T);
 });
 
+describe('a form loaded over a POST (Ashby)', () => {
+  // Ashby's application tab is a shell that POSTs a GraphQL query for the form, then autosaves each change. Before the gate
+  // let an untouched query through, the page showed "Application submission is unavailable" and the run found no form.
+  const SHELL = `<div id=app>Loading</div><script>
+fetch('/gql', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ operationName: 'ApiJobPosting', variables: {}, query: 'query ApiJobPosting { x }' }) })
+  .then((r) => r.json())
+  .then((j) => {
+    document.getElementById('app').innerHTML = j.html;
+    document.querySelectorAll('input').forEach((i) => i.addEventListener('change', () => fetch('/autosave', { method: 'POST', body: i.value })));
+  })
+  .catch(() => (document.getElementById('app').textContent = 'Application submission is unavailable at this time, please try again later.'));
+</script>`;
+
+  it('the form renders and is filled; the autosave of a filled value never leaves', withRunner({
+    '/ashby': { html: SHELL },
+    '/gql': { html: JSON.stringify({ html: form('/done') }), contentType: 'application/json' },
+    '/done': { html: OK_PAGE },
+  }, { stop: 'always' }, async ({ f, h, runner }) => {
+    void runner.run(f.url('/ashby'));
+    await h.until('review');
+    expect(await runner.page?.inputValue('#em')).toBe('ada@x.io');
+    expect(posts(f)).toEqual(['POST /gql']);
+  }), T);
+});
+
 describe('voluntary answers are not remembered', () => {
   it('answer with remember on a voluntary question is not offered to remember()', withRunner({
     '/p': page(NE + '<label for=g>Gender</label><select id=g name=g><option value="">Select</option><option>Male</option><option>Female</option></select>'),
