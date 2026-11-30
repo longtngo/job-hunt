@@ -488,13 +488,19 @@ describe('MissingBasics', () => {
     expect(hits[0].body).toEqual({ apply: { fullName: 'Alex Q. Rivera', email: 'alex@example.com', gender: 'Male', basicsConfirmed: true } });
   });
 
-  it('no profile read: Save and start stays off (a save would drop the kept details); Start anyway still works', async () => {
-    serve();
-    server.use(http.get('*/api/profile', () => HttpResponse.json({ message: 'boom' }, { status: 500 })));
+  it('no profile read: the load error and a Retry, no Start anyway, nothing enqueued; Retry loads the form', async () => {
+    const hits = serve();
+    let fail = true;
+    server.use(http.get('*/api/profile', () => (fail ? HttpResponse.json({ message: 'boom' }, { status: 500 }) : HttpResponse.json({ apply: { gender: 'Male' } }))));
     show();
-    await screen.findByLabelText('Phone');
-    expect((btn('Save and start') as HTMLButtonElement).getAttribute('aria-disabled')).toBe('true');
-    expect((btn('Start anyway') as HTMLButtonElement).getAttribute('aria-disabled')).toBeNull();
+    expect(await screen.findByText('boom')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Start anyway' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Save and start' })).toBeNull();
+    fail = false;
+    fireEvent.click(btn('Retry'));
+    expect(await screen.findByLabelText('Phone')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Start anyway' })).toBeNull();
+    expect(hits.filter((h) => h.method !== 'GET')).toEqual([]);
   });
 
   it('a failed save shows its error and starts nothing', async () => {
@@ -509,15 +515,14 @@ describe('MissingBasics', () => {
     expect(p.onStarted).not.toHaveBeenCalled();
   });
 
-  it('Start anyway only enqueues; Cancel calls onCancel', async () => {
+  it('Cancel calls onCancel and there is no Start anyway', async () => {
     const hits = serve();
     const p = show();
     await screen.findByLabelText('Phone');
-    fireEvent.click(btn('Start anyway'));
-    await waitFor(() => expect(p.onStarted).toHaveBeenCalledWith(QUEUED));
-    expect(hits).toEqual([{ method: 'POST', path: '/api/apply', body: { ids: [101] } }]);
+    expect(screen.queryByRole('button', { name: 'Start anyway' })).toBeNull();
     fireEvent.click(btn('Cancel'));
     expect(p.onCancel).toHaveBeenCalledOnce();
+    expect(hits).toEqual([]);
   });
 
   it('several jobs go in one request; onStarted gets what was queued and what was refused', async () => {
@@ -527,7 +532,7 @@ describe('MissingBasics', () => {
     server.use(http.post('*/api/apply', async ({ request }) => { bodies.push(await request.json()); return HttpResponse.json(res); }));
     const p = { onStarted: vi.fn(), onCancel: vi.fn() };
     mount(<MissingBasics jobIds={[101, 102]} {...p} />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Start anyway' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Save and start' }));
     await waitFor(() => expect(p.onStarted).toHaveBeenCalledWith(res));
     expect(bodies).toEqual([{ ids: [101, 102] }]);
   });
@@ -537,10 +542,10 @@ describe('MissingBasics', () => {
     let refuse = true;
     server.use(http.post('*/api/apply', () => HttpResponse.json(refuse ? { queued: [], skipped: [{ id: 101, why: 'open' }] } : QUEUED)));
     const p = show();
-    fireEvent.click(await screen.findByRole('button', { name: 'Start anyway' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Save and start' }));
     expect(await screen.findByText("Couldn't start: the agent is already applying for this job.")).toBeTruthy();
     refuse = false;
-    fireEvent.click(btn('Start anyway'));
+    fireEvent.click(btn('Save and start'));
     await waitFor(() => expect(p.onStarted).toHaveBeenCalledWith(QUEUED));
     expect(screen.queryByText(/Couldn't start/)).toBeNull();
   });
@@ -550,7 +555,7 @@ describe('MissingBasics', () => {
     server.use(http.post('*/api/apply', () => HttpResponse.json({ queued: [], skipped: [{ id: 101, why: 'open' }] })));
     const p = show();
     await screen.findByLabelText('Phone');
-    fireEvent.click(btn('Start anyway'));
+    fireEvent.click(btn('Save and start'));
     expect(await screen.findByText("Couldn't start: the agent is already applying for this job.")).toBeTruthy();
     expect(p.onStarted).not.toHaveBeenCalled();
   });
@@ -613,7 +618,7 @@ describe('one write per click', () => {
     await waitFor(() => expect(hits).toHaveLength(2));
   });
 
-  it.each([['Save and start', ['PUT']], ['Start anyway', ['POST']]] as const)('MissingBasics %s: two clicks in one tick start once', async (name, first) => {
+  it.each([['Save and start', ['PUT']]] as const)('MissingBasics %s: two clicks in one tick start once', async (name, first) => {
     const hits = serve({ once: true });
     const onStarted = vi.fn();
     mount(<><MissingBasics jobIds={[101]} onStarted={onStarted} onCancel={vi.fn()} /><Toaster /></>);

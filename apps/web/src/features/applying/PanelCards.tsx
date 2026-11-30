@@ -275,9 +275,7 @@ function BasicsForm({ jobIds, start, onStarted, onCancel, apply }: { start: Basi
       </div>
       <Note>Work authorization, sponsorship, employment status and the voluntary questions (gender, race, veteran, disability) are in Profile, Application details. Left blank, the agent asks you when a form needs one.</Note>
       <Row>
-        {/* No profile read, no save: a PUT without the kept details would drop them. */}
-        <Button disabled={busy || !apply} onClick={save}>Save and start</Button>
-        <Button variant="outline" disabled={busy} onClick={() => once('start', go)}>Start anyway</Button>
+        <Button disabled={busy} onClick={save}>Save and start</Button>
         <Button variant="ghost" onClick={onCancel}>Cancel</Button>
       </Row>
       {put.error && <p role="alert" className="text-xs text-lo">{put.error.message}</p>}
@@ -291,6 +289,18 @@ interface MissingBasicsProps { jobIds: number[]; onStarted: (res: Enqueued) => v
 export function MissingBasics(p: MissingBasicsProps): React.JSX.Element {
   const basics = useApplyBasics();
   const profile = useProfile();
+  // No profile read, no save (a PUT without the kept details would drop them), and the server refuses a start without confirmed details.
+  if (profile.isError)
+    return (
+      <div className={ASK}>
+        <div className={cn(LABEL, 'text-mid')}>Before the agent starts</div>
+        <p role="alert" className="text-xs text-lo">{profile.error.message}</p>
+        <Row>
+          <Button onClick={() => void profile.refetch()}>Retry</Button>
+          <Button variant="ghost" onClick={p.onCancel}>Cancel</Button>
+        </Row>
+      </div>
+    );
   if (basics.isPending || profile.isPending) return <div className={ASK}><div className={cn(LABEL, 'text-mid')}>Before the agent starts</div><Note>Loading…</Note></div>;
   const apply = profile.data?.apply;
   const start = Object.fromEntries(BASICS.map(([k]) => [k, apply?.[k] ?? basics.data?.[k] ?? ''])) as Basics;

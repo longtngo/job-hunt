@@ -805,6 +805,7 @@ describe('Apply for me and Select', () => {
       }),
       http.get('*/api/apply/basics', () => HttpResponse.json({ fullName: 'Alex Rivera', email: 'alex@example.com', phone: null, city: null })),
       http.get('*/api/profile', () => HttpResponse.json({ apply: {} })),
+      http.put('*/api/profile', () => new HttpResponse(null, { status: 204 })),
     );
   });
   // The App has the profile cached: confirmed basics start at once, anything else asks first.
@@ -1016,7 +1017,7 @@ describe('Apply for me and Select', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Select' }));
       for (const c of ['Co1', 'Co2', 'Co3', 'Co4']) fireEvent.click(box(c));
       fireEvent.click(apply('Apply for me (4)'));
-      fireEvent.click(await screen.findByRole('button', { name: 'Start anyway' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Save and start' }));
       expect(await screen.findByText("Queued 3; couldn't start Co2: the agent doesn't open this job's link.")).toBeTruthy();
       expect(posts).toEqual([[2, 3, 4, 1]]);
       expect(screen.queryByText('Before the agent starts')).toBeNull();
@@ -1031,7 +1032,7 @@ describe('Apply for me and Select', () => {
       fireEvent.click(box('Co1'));
       fireEvent.click(box('Co2'));
       fireEvent.click(apply('Apply for me (2)'));
-      fireEvent.click(await screen.findByRole('button', { name: 'Start anyway' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Save and start' }));
       expect(await screen.findByText("Couldn't start: the agent is already applying for this job; the job is no longer in the Inbox.")).toBeTruthy();
       expect(screen.getByText('Before the agent starts')).toBeTruthy();
       expect(screen.getAllByRole('checkbox')).toHaveLength(2);
@@ -1053,7 +1054,7 @@ describe('Apply for me and Select', () => {
       const onOpenRun = vi.fn();
       at([job(5)], { onOpenRun }, false);
       fireEvent.click(apply());
-      fireEvent.click(await screen.findByRole('button', { name: 'Start anyway' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Save and start' }));
       await waitFor(() => expect(onOpenRun).toHaveBeenCalledWith(105));
       expect(posts).toEqual([[5]]);
       await waitFor(() => expect(screen.queryByText('Before the agent starts')).toBeNull());
@@ -1067,7 +1068,7 @@ describe('Apply for me and Select', () => {
       fireEvent.click(box('Co3'));
       fireEvent.click(box('Co2'));
       fireEvent.click(apply('Apply for me (3)'));
-      fireEvent.click(await screen.findByRole('button', { name: 'Start anyway' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Save and start' }));
       await waitFor(() => expect(posts).toEqual([[2, 3, 1]]));
       await waitFor(() => expect(screen.queryByRole('checkbox')).toBeNull());
       expect(screen.queryByText('Before the agent starts')).toBeNull();
