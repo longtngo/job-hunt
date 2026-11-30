@@ -33,7 +33,7 @@ export type Field = {
 /** A field whose name, id, autocomplete or label looks secret: never recorded from a body, never sent to the AI or guessed. */
 // Letter-bounded where a word is short or common ("pin" in opinion, "code" in zip code, "tax" in tax status).
 const SECRET =
-  /captcha|password|passwd|personnummer|sozialversicherungsnummer|num[eé]ro de s[eé]curit[eé] sociale|(?<![a-z])(?:birth|passport|secret(?!ar)|maiden|aadhaa?r|medicare|routing|iban|swift[- _]?(?:code|bic|number|no)|cvv|cvc)|(?<![a-z])(?:pwd?|passcode|otp|one[- _]?time|(?:verification|security|access|auth|sms|sort)[- _]?code|security[- _]?question|token|[cx]srf|pin|ssn|social[- _]?(?:security|insurance)|national[- _]?(?:id|insurance)|ni[- _]?(?:number|no)|tax[- _]?(?:id|number|file[- _]?number|identification)|tax[- _]?payer[- _]?(?:id|number)|tfn|steuer[- _]?id|cpf|pesel|bsn|government[- _]?id|id[- _]?(?:number|no)|alien[- _]?reg(?:istration)?|a[-_]number|(?:visa|work[- _]?permit|health[- _]?insurance|medical[- _]?aid)[- _]?(?:number|no)|security[- _]?answer|sin(?!-)|tin|card[- _]?expir(?:y|ation)|expir(?:y|ation)[- _]?date[- _]?of[- _]?(?:the[- _]?)?card|bday|dob|driver(?:['’]?s)?[- _]?licen[cs]e|licen[cs]e[- _]?(?:number|no)|(?:bank[- _]?)?account[- _]?(?:number|no)|bank[- _]?account|bic|(?:credit|debit)[- _]?card|card[- _]?(?:number|no)|pan(?!-)|nric|nhs(?:[- _]?(?:number|no))?|personal[- _]?(?:id|number|identity))(?![a-z])/i;
+  /captcha|password|passwd|personnummer|geburtsdatum|date de naissance|fecha de nacimiento|codice fiscale|sozialversicherungsnummer|num[eé]ro de s[eé]curit[eé] sociale|(?<![a-z])(?:birth|passport|secret(?!ar)|maiden|aadhaa?r|medicare|routing|iban|swift[- _]?(?:code|bic|number|no)|cvv|cvc)|(?<![a-z])(?:pwd?|dni|nie|nif|passcode|otp|one[- _]?time|(?:verification|security|access|auth|sms|sort)[- _]?code|security[- _]?question|token|[cx]srf|pin|ssn|social[- _]?(?:security|insurance)|national[- _]?(?:id|insurance)|ni[- _]?(?:number|no)|tax[- _]?(?:id|number|file[- _]?number|identification)|tax[- _]?payer[- _]?(?:id|number)|tfn|steuer[- _]?id|cpf|pesel|bsn|government[- _]?id|id[- _]?(?:number|no)|alien[- _]?reg(?:istration)?|a[-_]number|(?:visa|work[- _]?permit|health[- _]?insurance|medical[- _]?aid)[- _]?(?:number|no)|security[- _]?answer|sin(?!-)|tin|card[- _]?expir(?:y|ation)|expir(?:y|ation)[- _]?date[- _]?of[- _]?(?:the[- _]?)?card|bday|dob|driver(?:['’]?s)?[- _]?licen[cs]e|licen[cs]e[- _]?(?:number|no)|(?:bank[- _]?)?account[- _]?(?:number|no)|bank[- _]?account|bic|(?:credit|debit)[- _]?card|card[- _]?(?:number|no)|pan(?!-)|nric|nhs(?:[- _]?(?:number|no))?|personal[- _]?(?:id|number|identity))(?![a-z])/i;
 export const isSecret = (f: Pick<Field, 'name' | 'attrs' | 'label'>): boolean => SECRET.test(`${f.name} ${f.attrs} ${f.label}`);
 export type Control = { id: string /* data-jh-c value */; text: string; names: string[] /* every name it has: visible text, aria-label, value; or its text */ };
 export type PageRead = {
@@ -403,16 +403,26 @@ function scan(
     // ponytail: "name" is a text field labelled with the word name. Upgrade path: autocomplete=name tokens.
     // A form with neither holds only on a page with no Apply control: 3 fillable fields (no select, no search box), 2 of
     // them personal details (name, phone, address, city, birth, SSN), and a forward word on a control (not a bare submit).
+    const SIGNUP = /\b(?:subscribe|join|sign\s*up|notify|get updates|create alert)\b/i;
     const PERSONAL = /\b(?:(?:first|last|given|family|full|legal|middle)\s*names?|surname|phone|mobile|cell|address|city|birth|dob|ssn|social security)\b/i;
     const holds = (box: Element) => {
+      const ctl = [...box.querySelectorAll(box instanceof HTMLFormElement ? CONTROLS : BUTTONS)].filter(usable);
+      // A sign-up (subscribe, join, alert) or anything in a footer, nav or header is never the application form.
+      if (box.closest('footer, nav, header, [role=contentinfo], [role=navigation]') || ctl.some((el) => SIGNUP.test(textOfControl(el)))) return false;
       const us = units.filter((u) => box.contains(u.els[0]));
       const fillable = us.filter((u) => u.kind !== 'select' && !isSearch(u));
-      const forward = () => [...box.querySelectorAll(box instanceof HTMLFormElement ? CONTROLS : BUTTONS)].some((el) => usable(el) && FORWARD.test(textOfControl(el).replace(/\bapply\b/gi, '')));
+      const forward = () => ctl.some((el) => FORWARD.test(textOfControl(el).replace(/\bapply\b/gi, '')));
+      const applies = [...document.querySelectorAll(CONTROLS)].filter(isApply);
+      // An Apply control beside the form (not its own button, not a sort or search picker's) says the form is something else.
+      const hasApply = applies.some((el) => !box.contains(el) && el.closest('form')?.method !== 'get');
+      const hasName = us.some((u) => u.kind === 'text' && /\bname\b/i.test(u.label));
+      // With an Apply control on the page, a file input or name + email + one more personal detail; without, the lighter rules.
+      if (hasApply)
+        return us.some((u) => u.kind === 'file') || (us.some(isEmail) && hasName && us.filter((u) => PERSONAL.test(u.label) || isEmail(u)).length >= 3);
       return (
         us.some((u) => u.kind === 'file') ||
-        (us.some(isEmail) &&
-          us.some((u) => u.kind === 'text' && /\bname\b/i.test(u.label))) ||
-        (fillable.length >= 3 && fillable.filter((u) => PERSONAL.test(u.label)).length >= 2 && forward() && ![...document.querySelectorAll(CONTROLS)].some(isApply))
+        (us.some(isEmail) && hasName) ||
+        (fillable.length >= 3 && fillable.filter((u) => PERSONAL.test(u.label)).length >= 2 && forward() && !applies.length)
       );
     };
     const box = boxes.find(holds);
@@ -486,8 +496,10 @@ function scan(
     .filter((u) => inScope(u.els[0]))
     .map((u) => {
       const el = u.els[0];
-      const label = u.label.slice(0, 300);
-      const { id, stamped, was } = stamp(u.els, 'jhF', label);
+      // A live counter ("(12/500)", "12/500 characters") is no part of the question.
+      const label = norm(u.label.replace(/\s*\(?\b\d+\s*\/\s*\d+(?:\s*characters?)?\)?/gi, '')).slice(0, 300);
+      // The same question with a required mark added or dropped is the same node's field.
+      const { id, stamped, was } = stamp(u.els, 'jhF', label.replace(/(?:\s*(?:\*|✱|\(required\)))+$/i, ''));
       const value = strip(valueOf(u));
       return {
         id,
