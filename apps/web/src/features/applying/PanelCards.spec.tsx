@@ -13,7 +13,7 @@ const AT = '2026-11-28T10:47:00.000Z';
 const CO = '-Acme $|[*] Co';
 const run = (o: Partial<ApplyRunDetail> = {}): ApplyRunDetail => ({
   id: 1, jobId: 101, company: CO, title: 'Senior Backend Engineer', score: 8.4, state: 'waiting', reason: null, turn: 'question', pos: null,
-  filled: true, line: '', startedAt: AT, endedAt: null, jobBack: false, control: 'agent', steps: [], questions: [], review: null, closeAt: null,
+  filled: true, line: '', startedAt: AT, endedAt: null, jobBack: false, control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null,
   keepOpenMin: 10, record: null, host: 'job-boards.greenhouse.io', stepOf: { n: 2, m: 3 }, page: 2, ...o,
 });
 const q = (o: Partial<Question> = {}): Question => ({ fieldId: 'f1', label: 'What are your salary expectations for this role?', kind: 'text', options: [], required: true, reason: 'salary', context: 'The post lists $170K - $230K.', draft: null, rememberable: true, placeholder: null, ...o });
@@ -193,6 +193,27 @@ describe('PanelCards: questions', () => {
     expect(screen.queryByText(/The agent needs you/)).toBeNull();
     rerender(<PanelCards run={run({ questions: [q()], state: 'running' })} {...cbs()} />);
     expect(screen.queryByText(/The agent needs you/)).toBeNull();
+  });
+
+  it("while you have control: the agent's drafts stay, read-only, each with Copy", async () => {
+    serve();
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    const drafts = [{ label: 'Why are you leaving?', text: 'I want to build agents.' }, { label: 'Your #1 outcome?', text: 'Shipped the first AI agent.' }];
+    mount(<PanelCards run={run({ control: 'user', state: 'running', drafts })} {...cbs()} />);
+    const box = screen.getByRole('textbox', { name: 'Draft: Why are you leaving?' }) as HTMLTextAreaElement;
+    expect([box.value, box.readOnly]).toEqual(['I want to build agents.', true]);
+    expect(screen.getByRole('textbox', { name: 'Draft: Your #1 outcome?' })).toBeTruthy();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Copy' })[1]);
+    expect(writeText).toHaveBeenCalledWith('Shipped the first AI agent.');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Copied' })).toBeTruthy());
+    expect(screen.queryByRole('button', { name: 'Use this answer' })).toBeNull();
+  });
+
+  it('the drafts show only while you have control', () => {
+    serve();
+    mount(<PanelCards run={run({ questions: [q()], drafts: [{ label: 'Why are you leaving?', text: 'x' }] })} {...cbs()} />);
+    expect(screen.queryByRole('textbox', { name: 'Draft: Why are you leaving?' })).toBeNull();
   });
 });
 

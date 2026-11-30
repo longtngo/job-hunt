@@ -388,6 +388,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
       ...this.view(r, this.summaries([r.jobId])),
       steps: l?.steps ?? this.steps(r),
       questions: snap?.questions ?? [],
+      drafts: snap?.drafts ?? [],
       review: snap?.review ?? null,
       closeAt: l?.closeAt ? new Date(l.closeAt).toISOString() : null,
       keepOpenMin: l?.stopped ? l.keepMin : this.prof().applyKeepOpenMin,

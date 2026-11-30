@@ -12,7 +12,7 @@ const detail = (o: Partial<ApplyRunDetail> = {}): ApplyRunDetail => ({
   id: 1, jobId: 101, company: 'Northwind Robotics', title: 'Senior Backend Engineer', score: 8.4, state: 'running', reason: null, turn: null, pos: null,
   filled: false, line: 'Typing your phone number', startedAt: AT, endedAt: null, jobBack: true,
   control: 'agent', steps: [{ at: AT, kind: 'ok', text: 'Opened the job post', sub: 'job-boards.greenhouse.io' }, { at: AT, kind: 'now', text: 'Typing your phone number' }],
-  questions: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: 'job-boards.greenhouse.io', stepOf: null, page: 1, ...o,
+  questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: 'job-boards.greenhouse.io', stepOf: null, page: 1, ...o,
 });
 const view = (id: number, company: string): ApplyRunView => ({ id, jobId: 100 + id, company, title: 'Engineer', score: 7, state: 'queued', reason: null, turn: null, pos: id, filled: false, line: '', startedAt: null, endedAt: null, jobBack: false });
 

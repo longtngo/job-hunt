@@ -130,7 +130,7 @@ describe('App shell', () => {
     serve({ jobs: [job(1, { applying: { runId: 1, state: 'review' } })] });
     server.use(
       http.get('*/api/apply', () => HttpResponse.json({ now: r, queue: [], finished: [], paused: false, needsYou: 1 })),
-      http.get('*/api/apply/runs/1', () => HttpResponse.json({ ...r, control: 'agent', steps: [], questions: [], closeAt: null, keepOpenMin: 10, record: null, host: 'x.test', stepOf: null, page: 1, review: null, ...o })),
+      http.get('*/api/apply/runs/1', () => HttpResponse.json({ ...r, control: 'agent', steps: [], questions: [], drafts: [], closeAt: null, keepOpenMin: 10, record: null, host: 'x.test', stepOf: null, page: 1, review: null, ...o })),
       http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })),
     );
     renderApp();
@@ -156,7 +156,7 @@ describe('App shell', () => {
       serve({ jobs: [job(1, { applying: { runId: 1, state: 'review' } })] });
       server.use(
         http.get('*/api/apply', () => HttpResponse.json({ now: r, queue: [], finished: [], paused: false, needsYou: 1 })),
-        http.get('*/api/apply/runs/1', () => HttpResponse.json({ ...r, control: 'agent', steps: [], questions: [], closeAt: null, keepOpenMin: 10, record: null, host: 'x.test', stepOf: null, page: 1, review: null, ...o })),
+        http.get('*/api/apply/runs/1', () => HttpResponse.json({ ...r, control: 'agent', steps: [], questions: [], drafts: [], closeAt: null, keepOpenMin: 10, record: null, host: 'x.test', stepOf: null, page: 1, review: null, ...o })),
         http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })),
       );
       renderApp();
@@ -176,7 +176,7 @@ describe('App shell', () => {
     serve({ jobs: [job(1, { applying: { runId: 1, state: 'running' } })] });
     server.use(
       http.get('*/api/apply', () => HttpResponse.json({ now: r, queue: [], finished: [], paused: false, needsYou: 0 })),
-      http.get('*/api/apply/runs/1', () => HttpResponse.json({ ...r, control: 'agent', steps: [], questions: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1 })),
+      http.get('*/api/apply/runs/1', () => HttpResponse.json({ ...r, control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1 })),
       http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })),
     );
     renderApp();
@@ -207,7 +207,7 @@ describe('App shell', () => {
       serve({ jobs: [job(1, { applying: { runId: 1, state: 'review' } })] });
       server.use(
         http.get('*/api/apply', () => HttpResponse.json({ now: r, queue: [], finished: [], paused: false, needsYou: 1 })),
-        http.get('*/api/apply/runs/1', () => HttpResponse.json({ ...r, control: 'agent', steps: [], questions: [], closeAt: null, keepOpenMin: 10, record: null, host: 'x.test', stepOf: null, page: 1, review: null, ...o })),
+        http.get('*/api/apply/runs/1', () => HttpResponse.json({ ...r, control: 'agent', steps: [], questions: [], drafts: [], closeAt: null, keepOpenMin: 10, record: null, host: 'x.test', stepOf: null, page: 1, review: null, ...o })),
         http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })),
         http.get('*/api/jobs/:id/chat', () => HttpResponse.json({ messages: [], busy: false })),
         http.get('*/api/jobs/:id', () => HttpResponse.json(detail(1, { status: 'ingested', company: 'Co1', applying: { runId: 1, state: 'review' } }))),
@@ -238,7 +238,7 @@ describe('App shell', () => {
       serve({ jobs: [job(1, { applying: { runId: 1, state: 'review' } })] });
       server.use(
         http.get('*/api/apply', () => HttpResponse.json({ now: r, queue: [], finished: [], paused: false, needsYou: 1 })),
-        http.get('*/api/apply/runs/1', () => HttpResponse.json({ ...r, control: 'agent', steps: [], questions: [], closeAt: null, keepOpenMin: 10, record: null, host: 'x.test', stepOf: null, page: 1, review: null, ...o })),
+        http.get('*/api/apply/runs/1', () => HttpResponse.json({ ...r, control: 'agent', steps: [], questions: [], drafts: [], closeAt: null, keepOpenMin: 10, record: null, host: 'x.test', stepOf: null, page: 1, review: null, ...o })),
         http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })),
       );
       renderApp();
@@ -260,7 +260,7 @@ describe('App shell', () => {
     serve({ jobs: [job(1, { applying: { runId: 1, state: 'running' } }), job(2)] });
     server.use(
       http.get('*/api/apply', () => HttpResponse.json({ now: r, queue: [], finished: [], paused: false, needsYou: 0 })),
-      http.get('*/api/apply/runs/1', () => HttpResponse.json({ ...r, control: 'agent', steps: [], questions: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1 })),
+      http.get('*/api/apply/runs/1', () => HttpResponse.json({ ...r, control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1 })),
       http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })),
       http.get('*/api/jobs/:id/chat', () => HttpResponse.json({ messages: [], busy: false })),
       http.get('*/api/jobs/:id', () => HttpResponse.json(detail(1, { status: 'ingested', company: 'Co1' }))),
@@ -295,7 +295,7 @@ describe('App shell', () => {
     serve({ jobs: [job(1, { applying: { runId: 1, state: 'running' } })] });
     server.use(
       http.get('*/api/apply', () => HttpResponse.json({ now: r, queue: [], finished: [], paused: false, needsYou: 0 })),
-      http.get('*/api/apply/runs/1', () => HttpResponse.json({ ...r, control: 'agent', steps: [], questions: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1 })),
+      http.get('*/api/apply/runs/1', () => HttpResponse.json({ ...r, control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1 })),
       http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })),
     );
     renderApp();
@@ -313,7 +313,7 @@ describe('App shell', () => {
     serve({ jobs: [job(1, { applying: { runId: 1, state: 'stopped' } })] });
     server.use(
       http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [r], paused: false, needsYou: 0 })),
-      http.get('*/api/apply/runs/1', () => HttpResponse.json({ ...r, control: 'agent', steps: [], questions: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1 })),
+      http.get('*/api/apply/runs/1', () => HttpResponse.json({ ...r, control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1 })),
       http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })),
       http.get('*/api/jobs/:id/chat', () => HttpResponse.json({ messages: [], busy: false })),
       http.get('*/api/jobs/:id', () => HttpResponse.json(detail(1, { status: 'ingested', company: 'Co1', applying: { runId: 1, state: 'stopped' } }))),

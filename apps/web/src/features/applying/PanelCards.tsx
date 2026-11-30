@@ -221,12 +221,31 @@ function ConfirmCard({ r }: { r: ApplyRunDetail }) {
   );
 }
 
-/** The run's cards for questions, your turn, review, submitted and confirm (ApplyPanel's StateCard has the rest); none while you have control. */
+/** While you have control: the essay drafts the agent wrote, read-only, each with Copy (paste in the page sends it). */
+function Drafts({ drafts }: { drafts: ApplyRunDetail['drafts'] }) {
+  const [copied, setCopied] = useState<number | null>(null);
+  const copy = (i: number, text: string) => void navigator.clipboard?.writeText(text).then(() => setCopied(i), () => undefined);
+  return (
+    <>
+      {drafts.map((d, i) => (
+        <div key={d.label} className={ASK}>
+          <div className={cn(LABEL, 'text-mid')}>Agent's draft</div>
+          <b className="[overflow-wrap:anywhere]">{d.label}</b>
+          <Textarea aria-label={`Draft: ${d.label}`} readOnly className={cn(FIELD, 'min-h-[70px] resize-y')} value={d.text} />
+          <Row><Button size="sm" variant="outline" onClick={() => copy(i, d.text)}>{copied === i ? 'Copied' : 'Copy'}</Button></Row>
+        </div>
+      ))}
+      <Note>Copy a draft, click the field in the page and paste.</Note>
+    </>
+  );
+}
+
+/** The run's cards for questions, your turn, review, submitted and confirm (ApplyPanel's StateCard has the rest); only the drafts while you have control. */
 export function PanelCards(p: PanelCardsProps): React.JSX.Element | null {
   const { run: r } = p;
   if (r.state === 'submitted') return <Submitted r={r} onOpenJob={p.onOpenJob} onClose={p.onClose} />;
   if (r.state === 'confirm') return <ConfirmCard r={r} />;
-  if (r.control === 'user') return null;
+  if (r.control === 'user') return r.drafts.length ? <Drafts drafts={r.drafts} /> : null;
   if (r.state === 'review' && r.review) return <ReviewCard r={r} review={r.review} onSettings={p.onSettings} />;
   if (r.state !== 'waiting') return null;
   if (r.questions.length) return <>{r.questions.map((q, i) => <QuestionCard key={`${q.fieldId}:${q.draft}`} r={r} q={q} first={i === 0} />)}</>;

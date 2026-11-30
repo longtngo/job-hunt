@@ -61,7 +61,7 @@ describe('ApplyingPage', () => {
       const now = { ...seeded().now!, ...o } as ApplyRunView;
       serve(seeded({ now }));
       server.use(
-        http.get('*/api/apply/runs/:id', () => HttpResponse.json({ ...now, control: 'agent', steps: [], questions: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1, ...o })),
+        http.get('*/api/apply/runs/:id', () => HttpResponse.json({ ...now, control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1, ...o })),
         http.get('*/api/apply/live', async () => { await new Promise((r) => setTimeout(r, 30)); return new HttpResponse(null, { status: 204 }); }),
       );
       const { unmount } = renderWithClient(<><ApplyingPage {...props()} /><ApplyPanel runId={10} mode="side" onMode={vi.fn()} onClose={vi.fn()} onOpenJob={vi.fn()} onSettings={vi.fn()} /></>);

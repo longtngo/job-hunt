@@ -156,6 +156,8 @@ export class ApplyRunner {
   private state: RunState | 'submitted' = 'running';
   private closing = false;
   private questions: Question[] = [];
+  /** Essay drafts by question label, kept from each Take control for the run (snapshot().drafts). */
+  private readonly drafts = new Map<string, string>();
   private review: ReviewInfo | null = null;
   private stepOf: { n: number; m: number } | null = null;
   private pageNo = 1;
@@ -221,8 +223,9 @@ export class ApplyRunner {
     return this.ctl;
   }
 
-  snapshot(): { questions: Question[]; review: ReviewInfo | null; stepOf: { n: number; m: number } | null; page: number; host: string | null; filled: boolean } {
-    return { questions: this.questions, review: this.review, stepOf: this.stepOf, page: this.pageNo, host: this.formHost, filled: this.o.gate.firstFill };
+  snapshot(): { questions: Question[]; drafts: { label: string; text: string }[]; review: ReviewInfo | null; stepOf: { n: number; m: number } | null; page: number; host: string | null; filled: boolean } {
+    const drafts = [...this.drafts].map(([label, text]) => ({ label, text }));
+    return { questions: this.questions, drafts, review: this.review, stepOf: this.stepOf, page: this.pageNo, host: this.formHost, filled: this.o.gate.firstFill };
   }
 
   /** Resolves when the run reaches submitted, confirm, closed, stopped or a waiting turn the user has to take. */
@@ -294,6 +297,8 @@ export class ApplyRunner {
     // A period whose hand-back was not decided (a hand-back interrupted) keeps its start: its sends still count.
     this.period ??= { mark: this.o.gate.passes().length, before: this.latest, formSeen: this.formDoc !== null };
     this.ctl = 'user';
+    // The essay drafts asked so far stay readable while you type (the questions go: nothing is asked under your control).
+    for (const q of this.questions) if (q.kind === 'essay' && q.draft) this.drafts.set(q.label, q.draft);
     this.questions = [];
     this.review = null;
     if (this.state === 'waiting' || this.state === 'review') this.set('running'); // nothing is asked or waits for an OK now
@@ -706,7 +711,12 @@ export class ApplyRunner {
     for (;;) {
       const asks = plans.filter((p) => p.action === 'ask').map((p) => p.ask as Question);
       if (!asks.length) return plans;
-      for (const q of asks) if (q.kind === 'essay' && q.draft === null) q.draft = await this.draft(q.label, prof.resumeText, job);
+      const undrafted = asks.filter((q) => q.kind === 'essay' && q.draft === null);
+      if (undrafted.length) {
+        // Each draft is one AI call of several seconds: shown as a step, and run together rather than one after another.
+        host.step({ kind: 'now', text: `Drafting ${undrafted.length === 1 ? '1 answer' : `${undrafted.length} answers`}`, sub: undrafted.map((q) => q.label).join(', ') });
+        await Promise.all(undrafted.map(async (q) => (q.draft = await this.draft(q.label, prof.resumeText, job))));
+      }
       this.questions = asks;
       host.step({ kind: 'ask', text: `Asked ${asks.length === 1 ? '1 question' : `${asks.length} questions`}`, sub: asks.map((q) => q.label).join(', ') });
       await this.until('waiting', { turn: 'question' });

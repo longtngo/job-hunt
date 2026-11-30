@@ -61,6 +61,8 @@ export interface ApplyRunView {
 }
 export interface ApplyRunDetail extends ApplyRunView {
   control: 'agent' | 'user'; steps: RunStep[]; questions: Question[]; review: ReviewInfo | null; closeAt: string | null; keepOpenMin: number;
+  /** This run's essay drafts by question, kept from each Take control so you can copy them while you type (latest per question). */
+  drafts: { label: string; text: string }[];
   record: ApplyRecord | null; host: string | null; stepOf: { n: number; m: number } | null; page: number;
 }
 export interface ApplyData { now: ApplyRunView | null; queue: ApplyRunView[]; finished: ApplyRunView[]; paused: boolean; needsYou: number }

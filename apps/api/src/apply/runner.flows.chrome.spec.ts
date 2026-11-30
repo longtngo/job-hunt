@@ -143,6 +143,19 @@ describe('runner flows (correctness catalog)', () => {
     expect(posts(f)).toEqual(['POST /noconf']);
   }), T);
 
+  it('two essays: one Drafting step, both drafted; Take control keeps the drafts readable, the questions go', withRunner({
+    '/single': { html: form('/done', NE + '<label for=c>Cover letter</label><textarea id=c name=c></textarea><label for=w>Why Acme?</label><textarea id=w name=w></textarea>', 'Submit application') },
+  }, { stop: 'unsure' }, async ({ f, h, runner }) => {
+    void runner.run(f.url('/single'));
+    await h.until('waiting');
+    expect(h.steps.find((s) => s.text.startsWith('Drafting'))).toMatchObject({ kind: 'now', text: 'Drafting 2 answers', sub: 'Cover letter, Why Acme?' });
+    expect(runner.snapshot().questions.map((q) => q.draft)).toEqual(['Fake essay draft.', 'Fake essay draft.']);
+    expect(runner.snapshot().drafts).toEqual([]);
+    runner.takeControl();
+    expect(runner.snapshot().questions).toEqual([]);
+    expect(runner.snapshot().drafts).toEqual([{ label: 'Cover letter', text: 'Fake essay draft.' }, { label: 'Why Acme?', text: 'Fake essay draft.' }]);
+  }), T);
+
   it('a blank question (skip) stops for review under never, reason skipped; draftAgain redrafts essays only', withRunner({
     '/single': { html: form('/done', NE + '<label for=c>Cover letter</label><textarea id=c name=c></textarea>', 'Submit application') },
   }, {}, async ({ f, h, runner }) => {
