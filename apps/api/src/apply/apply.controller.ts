@@ -10,7 +10,7 @@ const After = z.coerce.number().int().min(0);
 const Enqueue = z.strictObject({ ids: z.array(z.number().int().positive()).min(1).max(1000) });
 const Paused = z.strictObject({ paused: z.boolean() });
 const Action = z.enum(['remove', 'stop', 'close']);
-const Draft = z.strictObject({ fieldId: AnswerInput.shape.fieldId });
+const Draft = z.strictObject({ fieldId: AnswerInput.shape.fieldId, mine: AnswerInput.shape.value });
 const Take = z.strictObject({ take: z.boolean() });
 const Sent = z.strictObject({ sent: z.boolean() });
 
@@ -65,7 +65,8 @@ export class ApplyController {
   }
 
   @Post('runs/:id/draft') @HttpCode(204) async draft(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
-    await this.svc.draftAgain(id, parse(Draft, body).fieldId);
+    const d = parse(Draft, body);
+    await this.svc.draftAgain(id, d.fieldId, d.mine);
   }
 
   @Post('runs/:id/control') @HttpCode(204) async control(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {

@@ -156,6 +156,21 @@ describe('runner flows (correctness catalog)', () => {
     expect(runner.snapshot().drafts).toEqual([{ label: 'Cover letter', text: 'Fake essay draft.' }, { label: 'Why Acme?', text: 'Fake essay draft.' }]);
   }), T);
 
+  const essayPrompts: string[] = [];
+  it('draftAgain with your edit rewrites it; your text unchanged from the draft, or blank, asks for a fresh draft', withRunner({
+    '/single': { html: form('/done', NE + '<label for=c>Cover letter</label><textarea id=c name=c></textarea>', 'Submit application') },
+  }, { models: essayCapture(essayPrompts) }, async ({ f, h, runner }) => {
+    void runner.run(f.url('/single'));
+    await h.until('waiting');
+    const [q] = runner.snapshot().questions;
+    await runner.draftAgain(q.fieldId, 'I was laid off by UniUni.');
+    expect(essayPrompts.at(-1)).toContain('<their-answer>\nI was laid off by UniUni.\n</their-answer>');
+    for (const mine of [runner.snapshot().questions[0].draft ?? '', '  ', undefined]) {
+      await runner.draftAgain(q.fieldId, mine);
+      expect(essayPrompts.at(-1)).toMatch(/^Draft an answer/);
+    }
+  }), T);
+
   it('a blank question (skip) stops for review under never, reason skipped; draftAgain redrafts essays only', withRunner({
     '/single': { html: form('/done', NE + '<label for=c>Cover letter</label><textarea id=c name=c></textarea>', 'Submit application') },
   }, {}, async ({ f, h, runner }) => {
@@ -524,6 +539,24 @@ describe('runner review round 1', () => {
 });
 
 /** An applyMap model that guesses for every field it is asked about (the catalog's "unsure" value). */
+/** fakeModels whose essay model records each prompt's text. */
+function essayCapture(prompts: string[]): Models {
+  const base = fakeModels();
+  const model = base.applyEssay() as Exclude<LanguageModel, string>;
+  type Call = { prompt: { content: unknown }[] };
+  const gen = model.doGenerate as unknown as (o: Call) => Promise<object>;
+  return {
+    ...base,
+    applyEssay: () => ({
+      ...model,
+      doGenerate: async (o: Call) => {
+        prompts.push(o.prompt.flatMap((m) => (Array.isArray(m.content) ? (m.content as { text?: string }[]) : [])).map((c) => c.text ?? '').join('\n'));
+        return gen(o);
+      },
+    }) as unknown as LanguageModel,
+  };
+}
+
 function guessing(prompts: string[] = []): Models {
   const base = fakeModels();
   const model = base.applyMap() as Exclude<LanguageModel, string>;

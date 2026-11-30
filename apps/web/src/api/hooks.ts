@@ -264,7 +264,8 @@ export const useRunNext = () => useApi((id: number) => api('POST', `apply/runs/$
 export const usePauseQueue = () => useApi((paused: boolean) => api('POST', 'apply/pause', { paused }), ['apply']);
 export const useStartOver = () => useApi((id: number) => api<{ id: number }>('POST', `apply/runs/${id}/start-over`), ['apply']);
 export const useAnswer = (runId: number) => useApi((b: AnswerInput) => api('POST', `apply/runs/${runId}/answer`, b), ['apply']);
-export const useDraftAgain = (runId: number) => useApi((fieldId: string) => api('POST', `apply/runs/${runId}/draft`, { fieldId }), ['apply']);
+/** `mine`: your edited box, rewritten instead of a fresh draft. */
+export const useDraftAgain = (runId: number) => useApi((b: { fieldId: string; mine?: string }) => api('POST', `apply/runs/${runId}/draft`, b), ['apply']);
 export const useControl = (runId: number) => useApi((take: boolean) => api('POST', `apply/runs/${runId}/control`, { take }), ['apply']);
 export const useApprove = (runId: number) => useApi(() => api('POST', `apply/runs/${runId}/submit`), ['apply']);
 export const useConfirmSent = (runId: number) => useApi((sent: boolean) => api('POST', `apply/runs/${runId}/confirm`, { sent }), ['apply']);

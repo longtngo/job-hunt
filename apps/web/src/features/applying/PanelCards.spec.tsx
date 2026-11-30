@@ -142,19 +142,28 @@ describe('PanelCards: questions', () => {
     await waitFor(() => expect(hits[1]).toEqual({ method: 'POST', path: '/api/apply/runs/1/answer', body: { fieldId: 'f1', skip: true } }));
   });
 
-  it('an essay: the draft in a textarea, the note, no Remember; Use this answer never sends remember; Draft again asks for a new draft', async () => {
+  it('an essay: the draft in a textarea, the note, no Remember; Use this answer never sends remember; Draft again asks for a new draft, or rewrites your edit', async () => {
     const hits = serve();
     mount(<PanelCards run={run({ questions: [essay] })} {...cbs()} />);
     const box = screen.getByRole('textbox', { name: 'Draft answer' }) as HTMLTextAreaElement;
     expect(box.tagName).toBe('TEXTAREA');
     expect(box.value).toBe('I have spent four years…');
-    expect(screen.getByText('Drafted from your resume and the job post. Edit it or write your own. Essays are not remembered; each job gets its own.')).toBeTruthy();
+    expect(screen.getByText('Drafted from your resume and the job post. Edit it or write your own; Redraft from my edit polishes what you wrote. Essays are not remembered; each job gets its own.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Redraft from my edit' })).toBeNull();
     expect(screen.queryByRole('checkbox')).toBeNull();
     fireEvent.change(box, { target: { value: 'My own words' } });
     fireEvent.click(btn('Use this answer'));
     await waitFor(() => expect(hits).toEqual([{ method: 'POST', path: '/api/apply/runs/1/answer', body: { fieldId: 'f2', value: 'My own words' } }]));
-    fireEvent.click(btn('Draft again'));
-    await waitFor(() => expect(hits[1]).toEqual({ method: 'POST', path: '/api/apply/runs/1/draft', body: { fieldId: 'f2' } }));
+    expect(screen.queryByRole('button', { name: 'Draft again' })).toBeNull();
+    fireEvent.click(btn('Redraft from my edit'));
+    await waitFor(() => expect(hits[1]).toEqual({ method: 'POST', path: '/api/apply/runs/1/draft', body: { fieldId: 'f2', mine: 'My own words' } }));
+    // Back to the agent's draft, or emptied: a fresh draft, nothing of yours sent.
+    for (const [i, value] of ['I have spent four years…', '  '].entries()) {
+      fireEvent.change(box, { target: { value } });
+      await waitFor(() => expect(btn('Draft again').hasAttribute('disabled')).toBe(false));
+      fireEvent.click(btn('Draft again'));
+      await waitFor(() => expect(hits[2 + i]).toEqual({ method: 'POST', path: '/api/apply/runs/1/draft', body: { fieldId: 'f2' } }));
+    }
   });
 
   it('an optional essay can be left blank; a required one cannot', async () => {

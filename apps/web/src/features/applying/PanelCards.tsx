@@ -48,6 +48,8 @@ function QuestionCard({ r, q, first }: { r: ApplyRunDetail; q: Question; first: 
   // Essays, secret fields and voluntary questions (rememberable false) are never remembered: no box, and the answer carries no remember.
   const keep = !essay && q.rememberable;
   const blank = !v.trim();
+  // Your edit in the box (not the agent's draft, not empty) is what Draft again rewrites.
+  const edited = !blank && v !== (q.draft ?? '');
   const label = first ? `The agent needs you · ${r.stepOf ? `page ${r.stepOf.n} of ${r.stepOf.m}` : `page ${r.page}`}` : 'Also on this page';
   const use = () => once('use', () => answer.mutateAsync(keep ? { fieldId: q.fieldId, value: v, remember } : { fieldId: q.fieldId, value: v }));
   const skip = () => once('skip', () => answer.mutateAsync({ fieldId: q.fieldId, skip: true }));
@@ -57,8 +59,8 @@ function QuestionCard({ r, q, first }: { r: ApplyRunDetail; q: Question; first: 
       <div className={cn(LABEL, 'text-mid')}>{label}</div>
       <b className="[overflow-wrap:anywhere]">{q.label}</b>
       <Textarea aria-label="Draft answer" className={cn(FIELD, 'min-h-[70px] resize-y')} value={v} onChange={(e) => setV(e.target.value)} />
-      <Note>Drafted from your resume and the job post. Edit it or write your own. Essays are not remembered; each job gets its own.</Note>
-      <Row>{useBtn}<Button size="sm" variant="outline" disabled={busy} onClick={() => once('again', () => again.mutateAsync(q.fieldId))}>Draft again</Button></Row>
+      <Note>Drafted from your resume and the job post. Edit it or write your own; Redraft from my edit polishes what you wrote. Essays are not remembered; each job gets its own.</Note>
+      <Row>{useBtn}<Button size="sm" variant="outline" disabled={busy} onClick={() => once('again', () => again.mutateAsync(edited ? { fieldId: q.fieldId, mine: v } : { fieldId: q.fieldId }))}>{edited ? 'Redraft from my edit' : 'Draft again'}</Button></Row>
       {!q.required && <Leave busy={busy} onSkip={skip} />}
     </div>
   );

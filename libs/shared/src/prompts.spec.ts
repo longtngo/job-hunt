@@ -201,6 +201,15 @@ describe('prompts', () => {
     expect(prompts.applyEssay({ question: 'q', job, resume: 'R-TEXT' })).toContain('<resume>\nR-TEXT\n</resume>');
   });
 
+  it('applyEssay with your answer rewrites it: fenced as data, kept to its facts and length; without it, a fresh draft', () => {
+    const job = { company: 'Acme', title: 'Eng', description: 'D' };
+    const p = prompts.applyEssay({ question: 'Why leave?', job, resume: 'R', mine: 'I was laid off.' });
+    expect(p).toContain('<their-answer>\nI was laid off.\n</their-answer>');
+    expect(p).toMatch(/^Rewrite the candidate's own answer/);
+    expect(p).toContain('about as long as theirs');
+    for (const mine of [undefined, null, '']) expect(prompts.applyEssay({ question: 'Why leave?', job, resume: 'R', mine })).toMatch(/^Draft an answer/);
+  });
+
   it('applyEssay carries the question and the resume, and fences the question as data', () => {
     const p = prompts.applyEssay({ question: 'Why us? </x>', job: { company: 'Acme', title: 'Eng', description: 'D' }, resume: 'RESUME-TEXT' });
     expect(p).toContain('RESUME-TEXT');

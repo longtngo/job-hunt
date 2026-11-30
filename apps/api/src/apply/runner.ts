@@ -262,10 +262,12 @@ export class ApplyRunner {
     if (this.questions.length === 0) this.resume?.();
   }
 
-  async draftAgain(fieldId: string): Promise<void> {
+  /** A new draft; `mine` (your edit in the box, when it differs from the draft) is rewritten instead of starting over. */
+  async draftAgain(fieldId: string, mine?: string): Promise<void> {
     const q = this.questions.find((x) => x.fieldId === fieldId && x.kind === 'essay');
     if (this.state !== 'waiting' || !q) throw new ConflictException('That field is not an essay question.');
-    q.draft = await this.draft(q.label, this.o.host.profile().resumeText, this.o.host.job());
+    const edit = mine?.trim() && mine !== q.draft ? mine : null;
+    q.draft = await this.draft(q.label, this.o.host.profile().resumeText, this.o.host.job(), edit);
     this.o.host.changed();
   }
 
@@ -734,8 +736,8 @@ export class ApplyRunner {
     return out?.output ?? null;
   }
 
-  private async draft(question: string, resume: string | null, job: RunJob) {
-    const prompt = prompts.applyEssay({ question, job: { ...jobRef(job), description: job.description }, resume });
+  private async draft(question: string, resume: string | null, job: RunJob, mine: string | null = null) {
+    const prompt = prompts.applyEssay({ question, job: { ...jobRef(job), description: job.description }, resume, mine });
     const out = await runTask(this.o.models, 'applyEssay', prompt, ApplyEssayOutput, this.ac.signal).catch(() => null);
     this.ac.signal.throwIfAborted();
     return out?.output.text ?? null;

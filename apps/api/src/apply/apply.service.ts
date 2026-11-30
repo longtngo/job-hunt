@@ -348,8 +348,8 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
     this.slot(runId).runner.answer(a, (label, value, essay) => this.saved.remember(label, value, { essay }));
   }
 
-  async draftAgain(runId: number, fieldId: string): Promise<void> {
-    await this.slot(runId).runner.draftAgain(fieldId);
+  async draftAgain(runId: number, fieldId: string, mine?: string): Promise<void> {
+    await this.slot(runId).runner.draftAgain(fieldId, mine);
   }
 
   approve(runId: number): void {
