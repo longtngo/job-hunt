@@ -1,6 +1,7 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { openSettings } from './support';
 
 // Apply for me end to end on the e2e API (fake AI, fake reader): the apply browser is offline except for loopback, so every post and form
 // is served here on 127.0.0.1. No path is under /api (the gate blocks a loopback /api path). One server and one database, so the tests
@@ -74,7 +75,7 @@ async function addJob(request: APIRequestContext, path: string): Promise<number>
 const panelOf = (page: Page) => page.getByRole('complementary', { name: 'Apply for me' });
 /** Picks each Settings, Apply for me choice and waits until the profile has it (the run reads the saved profile). */
 const settings = async (page: Page, request: APIRequestContext, choices: [label: string, key: string, value: string][]) => {
-  await page.getByRole('button', { name: 'Profile & settings' }).click();
+  await openSettings(page);
   await page.getByRole('tab', { name: 'Apply for me' }).click();
   for (const [label, key, value] of choices) {
     // A click, not check(): the radio is controlled, so its checked state follows the save a render later.
@@ -204,7 +205,7 @@ test('review each page under Always stop: the remembered answer fills page 1, bo
   await panel.getByRole('button', { name: 'Close' }).first().click();
   await page.getByRole('tab', { name: /^Applying/ }).click();
   await expect(page.getByRole('tabpanel').getByText(/now in Applied/)).toHaveCount(3, WAIT);
-  await page.getByRole('button', { name: 'Profile & settings' }).click();
+  await openSettings(page);
   await page.getByRole('tab', { name: 'Profile' }).click();
   const saved = page.getByRole('listitem').filter({ hasText: YEARS });
   await expect(saved).toContainText('Used 1 time · last Acme', WAIT);
