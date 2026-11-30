@@ -59,7 +59,7 @@ function KeepOpen({ saved }: { saved: number }) {
         <span>minutes since you last used it</span>
       </div>
       <p id="keep-open-note" className={NOTE}>1 to 120. Each click or key in the form starts it again. When it runs out the tab closes and the application is not submitted.</p>
-      {bad && <p role="alert" className="text-sm text-destructive">{put.error.message}</p>}
+      {bad && <p role="alert" className="text-sm text-destructive">{put.error.message.replace(/^applyKeepOpenMin: /, "")}</p>}
     </div>
   );
 }

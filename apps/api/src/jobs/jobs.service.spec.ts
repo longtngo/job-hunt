@@ -3308,6 +3308,20 @@ describe('agentApplied: exactly one applied signal and no pass from the run (fix
     expect({ st: status(a).status, sig: sig(a) }).toEqual({ st: 'applied', sig: ['applied'] });
   });
 
+  it("Undo of the agent's move to Applied keeps the applied signal; a hand-made one drops it; a hand re-mark adds no second", () => {
+    const a = inbox('https://a.com/j/5');
+    f.svc.agentApplied(a, new Date(f.clock.t));
+    expect({ st: status(a).status, sig: sig(a) }).toEqual({ st: 'applied', sig: ['applied'] });
+    f.svc.setStatus(a, 'ingested', 'user');
+    expect({ st: status(a).status, sig: sig(a) }).toEqual({ st: 'ingested', sig: ['applied'] });
+    f.svc.setStatus(a, 'applied', 'user');
+    expect(sig(a)).toEqual(['applied']);
+    const b = inbox('https://a.com/j/4');
+    f.svc.setStatus(b, 'applied', 'user');
+    f.svc.setStatus(b, 'ingested', 'user');
+    expect({ st: status(b).status, sig: sig(b) }).toEqual({ st: 'ingested', sig: [] });
+  });
+
   it('from the Inbox: one applied signal; a pass from before the run stays; past Applied the status stays', () => {
     const a = inbox('https://a.com/j/7');
     f.svc.setStatus(a, 'done', 'user', { outcome: 'Abandoned' });

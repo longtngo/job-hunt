@@ -388,10 +388,10 @@ export class JobsService implements OnModuleInit {
   }
 
   /** One signal row: what the user did to the job (`kind`) on status event `statusEventId`, with the scores and runs in force. */
-  private signal(jobId: number, kind: SignalKind, statusEventId: number | null): void {
+  private signal(jobId: number, kind: SignalKind, statusEventId: number | null, by: 'user' | 'agent' = 'user'): void {
     const { pipeline, scoreRun, ai, eff } = this.scoreState(jobId);
     this.db.insert(ratingEvents).values({
-      jobId, kind, by: 'user', criterion: null, value: null, aiScore: ai?.score ?? null, score: eff.score,
+      jobId, kind, by, criterion: null, value: null, aiScore: ai?.score ?? null, score: eff.score,
       scoreRunId: scoreRun?.id ?? null, readRunId: newestDone(pipeline, 'read')?.id ?? null, statusEventId, at: new Date(this.now()),
     }).run();
   }
@@ -663,7 +663,9 @@ export class JobsService implements OnModuleInit {
         if (j.archivedAt) throw new BadRequestException('An archived job cannot be moved back to the Inbox');
         // The toast lasts about 6 s; this bounds an Undo from a stale second tab.
         if (this.now() - last.at.getTime() > UNDO_WINDOW) throw new BadRequestException('Too late to undo that move');
-        const dropped = tx.delete(ratingEvents).where(eq(ratingEvents.statusEventId, last.id)).run().changes > 0; // its applied signal; foreign keys need it gone first
+        // Its applied signal goes with it, unless the agent's confirmed send made the move: that application really went out, so the signal stays (detached from the event).
+        tx.update(ratingEvents).set({ statusEventId: null }).where(and(eq(ratingEvents.statusEventId, last.id), eq(ratingEvents.by, 'agent'))).run();
+        const dropped = tx.delete(ratingEvents).where(eq(ratingEvents.statusEventId, last.id)).run().changes > 0; // foreign keys need it gone first
         tx.delete(statusEvents).where(eq(statusEvents.id, last.id)).run();
         // The job had no follow-up before the move set one, so none is put back; one the user changed since (patch) stays.
         const followUp = last.followUpSet ? { followUpOn: null, followUpReason: null } : {};
@@ -691,9 +693,11 @@ export class JobsService implements OnModuleInit {
       // What the user decided on an Inbox job teaches the scorer (I5); every other move writes no signal.
       let kind: SignalKind | null = null;
       // The agent's confirmed send decides its own applied signal (agentApplied: exactly one per job).
-      if (by === 'user' && to === 'applied' && (opts.agentSignal ?? j.status === 'ingested')) kind = 'applied';
+      // A hand move after an Undo of the agent's send adds no second one (it is kept: exactly one per job).
+      const hasAgent = () => !!tx.select().from(ratingEvents).where(and(eq(ratingEvents.jobId, jobId), eq(ratingEvents.kind, 'applied'), eq(ratingEvents.by, 'agent'))).get();
+      if (by === 'user' && to === 'applied' && (opts.agentSignal ?? (j.status === 'ingested' && !hasAgent()))) kind = 'applied';
       if (by === 'user' && j.status === 'ingested' && to === 'done' && opts.outcome === 'Abandoned') kind = 'pass';
-      if (kind) this.signal(jobId, kind, ev.id);
+      if (kind) this.signal(jobId, kind, ev.id, opts.agentSignal ? 'agent' : 'user');
       if (to === 'done') this.carryOnCopies(jobId);
       return kind !== null;
     });
@@ -712,7 +716,7 @@ export class JobsService implements OnModuleInit {
       const none = !this.db.select().from(ratingEvents).where(and(eq(ratingEvents.jobId, jobId), eq(ratingEvents.kind, 'applied'))).get();
       const j = this.job(jobId);
       if (j.status === 'ingested' || j.status === 'done') this.setStatus(jobId, 'applied', 'user', { agentSignal: none });
-      else if (none) this.signal(jobId, 'applied', this.newestEvent(jobId)?.id ?? null);
+      else if (none) this.signal(jobId, 'applied', this.newestEvent(jobId)?.id ?? null, 'agent');
     });
     this.lessonsChanged();
   }

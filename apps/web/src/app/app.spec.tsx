@@ -145,6 +145,32 @@ describe('App shell', () => {
     expect((await screen.findByRole('tab', { name: 'Profile' })).getAttribute('aria-selected')).toBe('true');
   });
 
+  it.each([
+    ['Change when it stops', { state: 'review', review: { page: 1, final: true, reason: 'always', unread: [], answered: 0, guessed: 0, fields: [], sentBefore: [] } }],
+    ['Settings, Apply for me', { state: 'closed', reason: 'timed-out' }],
+  ])("at phone width the run panel's %s floats the panel so Settings shows", async (link, o) => {
+    const real = window.matchMedia;
+    window.matchMedia = ((q: string) => ({ matches: q === '(max-width: 900px)', media: q, addEventListener: () => undefined, removeEventListener: () => undefined })) as never;
+    try {
+      const r = { id: 1, jobId: 1, company: 'Co1', title: 'Engineer', score: 7, reason: null, turn: null, pos: null, filled: true, line: '', startedAt: null, endedAt: '2026-11-28T10:00:00.000Z', jobBack: true, ...o };
+      serve({ jobs: [job(1, { applying: { runId: 1, state: 'review' } })] });
+      server.use(
+        http.get('*/api/apply', () => HttpResponse.json({ now: r, queue: [], finished: [], paused: false, needsYou: 1 })),
+        http.get('*/api/apply/runs/1', () => HttpResponse.json({ ...r, control: 'agent', steps: [], questions: [], closeAt: null, keepOpenMin: 10, record: null, host: 'x.test', stepOf: null, page: 1, review: null, ...o })),
+        http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })),
+      );
+      renderApp();
+      fireEvent.mouseDown(await screen.findByRole('tab', { name: /^Applying/ }), { button: 0 });
+      fireEvent.click(await screen.findByRole('button', { name: 'Show' }));
+      fireEvent.click(await within(await screen.findByRole('complementary', { name: 'Apply for me' })).findByRole('button', { name: link }));
+      expect(await screen.findByRole('dialog', { name: 'Apply for me, floating' })).toBeTruthy();
+      expect(screen.queryByRole('complementary', { name: 'Apply for me' })).toBeNull();
+      expect(await screen.findByRole('heading', { name: 'Before Submit' })).toBeTruthy();
+    } finally {
+      window.matchMedia = real;
+    }
+  });
+
   it('Show opens the run panel beside the app; Expand replaces the app, Pop out floats it over the app, Close removes it', async () => {
     const r = { id: 1, jobId: 1, company: 'Co1', title: 'Engineer', score: 7, state: 'running', reason: null, turn: null, pos: null, filled: false, line: '', startedAt: null, endedAt: null, jobBack: true };
     serve({ jobs: [job(1, { applying: { runId: 1, state: 'running' } })] });

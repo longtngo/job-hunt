@@ -239,6 +239,12 @@ describe('ApplyPanel', () => {
     expect(screen.getByText('Closes in 1:00.')).toBeTruthy();
   });
 
+  it('timed out with 1 minute kept says "1 minute"', async () => {
+    serve(() => detail({ state: 'closed', reason: 'timed-out', filled: true, endedAt: AT, keepOpenMin: 1 }));
+    renderWithClient(<ApplyPanel {...props()} />);
+    expect((await screen.findByRole('button', { name: 'Settings, Apply for me' })).parentElement!.textContent).toBe('Change the 1 minute in Settings, Apply for me.');
+  });
+
   it('timed out: closed after the minutes, Not submitted, no discard sentence when typed; Start over and Close', async () => {
     const hits = serve(() => detail({ state: 'closed', reason: 'timed-out', filled: true, endedAt: AT }));
     const p = props();

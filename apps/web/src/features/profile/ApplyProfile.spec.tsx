@@ -80,7 +80,7 @@ describe('ApplySettings', () => {
     fireEvent.change(input, { target: { value: '0' } });
     expect(puts).toEqual([]); // typing alone sends nothing
     fireEvent.blur(input);
-    expect((await screen.findByRole('alert')).textContent).toBe(msg);
+    expect((await screen.findByRole('alert')).textContent).toBe('Enter a whole number of minutes from 1 to 120.'); // without the field key
     expect(input.value).toBe('0');
     expect(input.getAttribute('aria-invalid')).toBe('true');
     input.focus();

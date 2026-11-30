@@ -3,6 +3,7 @@ import { APPLY_SLOT_STATES, applyCopy, noUsableApply, type ApplyRunDetail } from
 import { Button } from '@/components/ui/button';
 import { useApply, useApplyAction, useApplyRun, useControl, useKeepOpen, useOnce, useStartOver } from '@/api/hooks';
 import { cn } from '@/lib/utils';
+import { plural } from '@/lib/format';
 import { RunStatePill } from './ApplyingPage';
 import { PanelCards } from './PanelCards';
 import { RunLive } from './RunLive';
@@ -120,7 +121,7 @@ function StateCard({ r, closingIn, onClose, onSettings }: { r: ApplyRunDetail; c
       <>
         <Callout tone="muted"><b>{bold}</b> {rest}</Callout>
         <Row>{startOver}<Button variant="ghost" onClick={onClose}>Close</Button></Row>
-        <Note>Change the {r.keepOpenMin} minutes in <Button variant="link" className="h-auto p-0 text-xs underline" onClick={onSettings}>Settings, Apply for me</Button>.</Note>
+        <Note>Change the {plural(r.keepOpenMin, 'minute')} in <Button variant="link" className="h-auto p-0 text-xs underline" onClick={onSettings}>Settings, Apply for me</Button>.</Note>
       </>
     );
   }

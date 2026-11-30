@@ -91,6 +91,8 @@ export function App() {
   const inboxCount = live.filter(isInbox).length;
   const inboxNew = live.filter((j) => isInbox(j) && j.isNew).length;
   const toProfile = () => setTab('profile');
+  // Below 900 px the panel replaces the app, so a link that navigates it floats the panel to show the destination.
+  const floatBelow900 = () => { if (window.matchMedia('(max-width: 900px)').matches) setPanelMode('floating'); };
 
   let body: React.ReactNode;
   if (isError && !data) body = <ErrorScreen onRetry={() => refetch()} />;
