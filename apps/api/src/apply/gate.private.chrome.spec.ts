@@ -19,6 +19,17 @@ describe('nonPublic', () => {
   });
 });
 
+describe('nonPublic: CGNAT, site-local, IPv4-compatible and NAT64 spellings (F4)', () => {
+  it('are not public', () => {
+    for (const ip of ['100.64.0.1', '100.127.255.255', 'fec0::1', '::127.0.0.1', '::7f00:1', '::a00:1', '[::7f00:1]', '64:ff9b::7f00:1', '64:ff9b::a00:1', '64:ff9b::c0a8:101', '[64:ff9b::a9fe:a9fe]', '64:ff9b::6440:1', '64:ff9b::'])
+      expect([ip, nonPublic(ip)]).toEqual([ip, true]);
+  });
+  it('a public address in those ranges\' neighbourhood still is', () => {
+    for (const ip of ['100.63.255.255', '100.128.0.1', '64:ff9b::808:808', '64:ff9b:1::1', '2001:db8::1'])
+      expect([ip, nonPublic(ip)]).toEqual([ip, false]);
+  });
+});
+
 describe('a name that resolves to loopback (X3)', () => {
   const routes = { '/p': { html: '<p id=m>SECRET-INTERNAL</p>' } };
   it('real mode: the document is aborted, the page left blank, the decision reported', () =>
