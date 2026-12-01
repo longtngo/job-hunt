@@ -1,13 +1,12 @@
 import type { ClientRect, CollisionDetection } from '@dnd-kit/core';
-import { collapses, collision, phoneColumn, savePhoneColumn } from './layout';
+import { collapses, collision, foldedColumn, phoneColumn, saveFolded, savePhoneColumn } from './layout';
 
-const base = { phone: false, count: 0, footer: false };
+const base = { count: 0, footer: false };
 
 describe('collapses', () => {
   it('an empty column on a wide screen collapses', () => expect(collapses(base)).toBe(true));
   it('a column with cards keeps its width', () => expect(collapses({ ...base, count: 1 })).toBe(false));
   it('a footer (Done with only old jobs hidden) keeps the column open so Show stays reachable', () => expect(collapses({ ...base, footer: true })).toBe(false));
-  it('a phone never collapses: it shows one column, full width', () => expect(collapses({ ...base, phone: true })).toBe(false));
 });
 
 describe('phone column memory', () => {
@@ -55,5 +54,40 @@ describe('collision', () => {
     const idx = seen.map((s) => ids.indexOf(s));
     expect(idx.every((v, i) => v >= 0 && (i === 0 || v >= idx[i - 1]))).toBe(true);
     expect(new Set(seen)).toEqual(new Set(ids));
+  });
+});
+
+describe('folded columns', () => {
+  beforeEach(() => localStorage.removeItem('jh.boardFolded'));
+  afterEach(() => vi.restoreAllMocks());
+  it('remembers a fold per column; an untouched one is undefined', () => {
+    saveFolded('applied', true);
+    expect(foldedColumn('applied')).toBe(true);
+    expect(foldedColumn('screening')).toBeUndefined();
+  });
+  it('keeps every column\'s own choice, open and folded', () => {
+    saveFolded('applied', true);
+    saveFolded('screening', false);
+    expect(JSON.parse(localStorage.getItem('jh.boardFolded') ?? '')).toEqual({ applied: true, screening: false });
+  });
+  it.each(['{bad', '[1]', 'null', '{"applied":"yes"}', '{"applied":1}'])('ignores %s', (raw) => {
+    localStorage.setItem('jh.boardFolded', raw);
+    expect(foldedColumn('applied')).toBeUndefined();
+  });
+  it('a save over unreadable storage starts afresh', () => {
+    localStorage.setItem('jh.boardFolded', '[1]');
+    saveFolded('applied', true);
+    expect(JSON.parse(localStorage.getItem('jh.boardFolded') ?? '')).toEqual({ applied: true });
+  });
+  it('a save over stored non-JSON still saves', () => {
+    localStorage.setItem('jh.boardFolded', '{bad');
+    saveFolded('applied', true);
+    expect(foldedColumn('applied')).toBe(true);
+  });
+  it('blocked storage reads undefined and a save does not throw', () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('blocked'); });
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('blocked'); });
+    expect(foldedColumn('applied')).toBeUndefined();
+    expect(() => saveFolded('applied', true)).not.toThrow();
   });
 });

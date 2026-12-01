@@ -12,10 +12,8 @@ const since = (days: number) => (days === 0 ? 'Today' : days === 1 ? '1 day' : `
 export const Badge = ({ className, ...p }: React.ComponentProps<'span'>) => (
   <span className={cn('inline-block rounded-full border border-transparent bg-muted px-[7px] py-px text-[11.5px] text-muted-foreground', className)} {...p} />
 );
-/** The mark for jobs whose detail has not been opened yet: "New" on a card, "<k> new" on the Inbox tab. */
-export const NewChip = ({ className, children = 'New' }: { className?: string; children?: React.ReactNode }) => (
-  <Badge className={cn('flex-none bg-primary text-[10.5px] font-bold text-primary-foreground', className)}>{children}</Badge>
-);
+/** The mark for jobs whose detail has not been opened yet: "New" on a card. */
+export const NewChip = () => <Badge className="flex-none bg-primary text-[10.5px] font-bold text-primary-foreground">New</Badge>;
 const nextText = (n: NonNullable<JobSummary['nextRound']>) =>
   `Next: ${n.kind}${n.scheduledAt ? `, ${shortDate(n.scheduledAt)}` : ''}`;
 

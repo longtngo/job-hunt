@@ -234,6 +234,18 @@ describe('Inbox', () => {
     expect(within(screen.getByRole('article')).getByText('acme.example/jobs/42')).toBeTruthy();
   });
 
+  it('row actions sit in column 2 under the text; the tile spans both rows (phone resets keep the full-width footer)', () => {
+    view([job(5)]);
+    const article = screen.getByRole('article');
+    expect(article.className).toContain('grid-cols-[60px_minmax(0,1fr)]');
+    expect(article.className).not.toContain('_auto]');
+    const actions = screen.getByRole('button', { name: 'I applied' }).parentElement!;
+    for (const c of ['col-start-2', 'flex-wrap', 'max-[700px]:col-span-full', 'max-[700px]:border-t', 'max-[700px]:pt-2.5']) expect(actions.classList.contains(c), c).toBe(true);
+    const tile = screen.getByTestId('score');
+    expect(tile.classList.contains('row-span-2')).toBe(true);
+    expect(tile.classList.contains('max-[700px]:row-span-1')).toBe(true);
+  });
+
   it('I applied PATCHes status applied with no dialog', async () => {
     view([job(5)]);
     fireEvent.click(screen.getByRole('button', { name: 'I applied' }));

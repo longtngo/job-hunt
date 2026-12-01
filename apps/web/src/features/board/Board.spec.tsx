@@ -37,6 +37,7 @@ const view = async (jobs: typeof store, onOpen?: (id: number) => void) => {
 };
 const col = (name: string) => screen.getByRole('region', { name, hidden: true });
 const drop = (id: number, over: string | null) => act(async () => onDragEnd({ active: { id }, over: over ? { id: over } : null } as never));
+const keyDrop = (id: number, over: string) => act(async () => onDragEnd({ active: { id }, over: { id: over }, activatorEvent: new KeyboardEvent('keydown', { code: 'Space' }) } as never));
 
 beforeEach(() => {
   patches = [];
@@ -69,10 +70,10 @@ describe('Board', () => {
     expect(screen.getAllByRole('region').map((r) => r.getAttribute('aria-label'))).toEqual(names);
     expect(within(col('Inbox')).getByText('2')).toBeTruthy();
     expect(within(col('Being read')).getByText('0')).toBeTruthy();
-    // Empty columns collapse on a wide screen; their copy is the strip's tooltip.
-    expect(col('Being read').title).toBe('Links you add appear here while they are read and researched.');
-    expect(col('Applied').title).toBe('Drag a card here after you apply.');
-    expect(col('Screening').title).toBe('Nothing here.');
+    // Empty columns collapse on a wide screen; their copy is the strip button's tooltip.
+    expect(within(col('Being read')).getByRole('button').title).toBe('Open Being read. Links you add appear here while they are read and researched.');
+    expect(within(col('Applied')).getByRole('button').title).toBe('Open Applied. Drag a card here after you apply.');
+    expect(within(col('Screening')).getByRole('button').title).toBe('Open Screening. Nothing here.');
     expect(within(col('Inbox')).getByText('automatic')).toBeTruthy();
     expect(within(col('Applied')).queryByText('automatic')).toBeNull();
   });
@@ -131,6 +132,184 @@ describe('Board', () => {
     it('no column picker on a wide screen', async () => {
       await view([job(1, { status: 'ingested' })]);
       expect(screen.queryByRole('group', { name: 'Column' })).toBeNull();
+    });
+  });
+
+  describe('wide screen: a column title folds and opens it', () => {
+    beforeEach(() => localStorage.removeItem('jh.boardFolded'));
+    const stored = () => localStorage.getItem('jh.boardFolded');
+    it('the title folds an open column and opens it again', async () => {
+      await view([job(1, { status: 'ingested' })]);
+      const fold = within(col('Inbox')).getByRole('button', { name: /^Inbox\s*\d/ });
+      expect(fold.getAttribute('aria-expanded')).toBe('true');
+      fireEvent.click(fold);
+      expect(col('Inbox').hasAttribute('data-collapsed')).toBe(true);
+      expect(within(col('Inbox')).getByText('1')).toBeTruthy();
+      fireEvent.click(within(col('Inbox')).getByRole('button', { name: 'Open Inbox' }));
+      expect(col('Inbox').hasAttribute('data-collapsed')).toBe(false);
+    });
+    it('an empty strip names its empty copy and opens on click, remembered', async () => {
+      await view([job(1, { status: 'ingested' })]);
+      expect(within(col('Screening')).getByRole('button', { name: 'Open Screening. Nothing here.' })).toBeTruthy();
+      const applied = within(col('Applied')).getByRole('button', { name: 'Open Applied. Drag a card here after you apply.' });
+      expect(applied.getAttribute('aria-expanded')).toBe('false');
+      fireEvent.click(applied);
+      expect(col('Applied').hasAttribute('data-collapsed')).toBe(false);
+      expect(within(col('Applied')).getByRole('button', { name: /^Applied\s*\d/ }).getAttribute('aria-expanded')).toBe('true');
+      expect(stored()).toBe('{"applied":false}');
+    });
+    it('the open header keeps its count in its accessible name', async () => {
+      await view([job(1, { status: 'ingested' }), job(2, { status: 'ingested' })]);
+      expect(within(col('Inbox')).getByRole('button', { name: /^Inbox\s*2/ }).title).toBe('Fold Inbox');
+    });
+    it('a folded Done holding only hidden old jobs offers just Open, not "Nothing here"', async () => {
+      localStorage.setItem('jh.boardFolded', '{"done":true}');
+      await view([job(1, { status: 'done', statusChangedAt: ago(30) })]);
+      expect(col('Done').hasAttribute('data-collapsed')).toBe(true);
+      expect(within(col('Done')).getByRole('button').getAttribute('aria-label')).toBe('Open Done');
+    });
+    it('a card dropped on a folded column lands and the column stays folded with the new count', async () => {
+      await view([job(1, { status: 'ingested' }), job(2, { status: 'applied' })]);
+      fireEvent.click(within(col('Applied')).getByRole('button', { name: /^Applied\s*\d/ }));
+      await drop(1, 'applied');
+      await waitFor(() => expect(patches).toEqual([{ id: '1', body: expect.objectContaining({ status: 'applied' }) }]));
+      await waitFor(() => expect(within(col('Applied')).getByText('2')).toBeTruthy());
+      expect(col('Applied').hasAttribute('data-collapsed')).toBe(true);
+    });
+    describe('a keyboard drop onto a folded column', () => {
+      const foldedApplied = async () => {
+        await view([job(1, { status: 'ingested' }), job(2, { status: 'applied' })]);
+        fireEvent.click(within(col('Applied')).getByRole('button', { name: /^Applied\s*\d/ }));
+        await keyDrop(1, 'applied');
+        await waitFor(() => expect(within(col('Applied')).getByText('2')).toBeTruthy());
+      };
+      it('puts focus on that column\'s strip button', async () => {
+        await foldedApplied();
+        expect(document.activeElement).toBe(within(col('Applied')).getByRole('button', { name: /^Open Applied/ }));
+      });
+      it('leaves nothing pending: opening the strip and starting then cancelling a drag does not pull focus to the card', async () => {
+        await foldedApplied();
+        fireEvent.click(within(col('Applied')).getByRole('button', { name: /^Open Applied/ }));
+        const header = within(col('Applied')).getByRole('button', { name: /^Applied\s*\d/ });
+        header.focus();
+        const card = screen.getByText('Co2').closest('article')!;
+        fireEvent.keyDown(card, { key: ' ', code: 'Space' });
+        await waitFor(() => expect(document.body.textContent).toMatch(LIFTED));
+        fireEvent.keyDown(card, { key: 'Escape', code: 'Escape' });
+        await waitFor(() => expect(document.body.textContent).not.toMatch(LIFTED));
+        expect(document.activeElement).not.toBe(screen.getByText('Co1').closest('article'));
+      });
+    });
+    it('a keyboard drop into an empty (rule-folded) column focuses the moved card', async () => {
+      await view([job(1, { status: 'ingested' }), job(2, { status: 'applied' })]);
+      await keyDrop(1, 'screening');
+      await waitFor(() => expect(within(col('Screening')).getByText('Co1')).toBeTruthy());
+      await waitFor(() => expect(document.activeElement).toBe(within(col('Screening')).getByText('Co1').closest('article')));
+    });
+    it('a rejected keyboard drop leaves nothing pending: a later pointer move of the job there does not steal focus', async () => {
+      await view([job(1, { status: 'ingested' }), job(2, { status: 'applied' })]);
+      let reject = true;
+      server.use(http.patch('*/api/jobs/:id/status', async ({ params, request }) => {
+        if (reject) return HttpResponse.json({ message: 'Cannot move there' }, { status: 400 });
+        const body = (await request.json()) as Record<string, unknown>;
+        store = store.map((j) => (String(j.id) === params.id ? { ...j, status: body.status as never } : j));
+        return HttpResponse.json({});
+      }));
+      await keyDrop(1, 'screening');
+      await waitFor(() => expect(toast.error).toHaveBeenCalled());
+      await waitFor(() => expect(within(col('Inbox')).getByText('Co1')).toBeTruthy());
+      reject = false;
+      await drop(1, 'screening');
+      await waitFor(() => expect(within(col('Screening')).getByText('Co1')).toBeTruthy());
+      await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+      expect(document.activeElement).not.toBe(within(col('Screening')).getByText('Co1').closest('article'));
+    });
+    it('a rejected keyboard drop does not clear another card\'s pending keyboard drop: that card still gets focus', async () => {
+      await view([job(1, { status: 'ingested' }), job(2, { status: 'ingested' }), job(3, { status: 'applied' })]);
+      let releaseA!: () => void; const gateA = new Promise<void>((r) => { releaseA = r; });
+      server.use(http.patch('*/api/jobs/:id/status', async ({ params, request }) => {
+        const body = (await request.json()) as Record<string, unknown>;
+        if (params.id === '1') { await gateA; return HttpResponse.json({ message: 'Cannot move there' }, { status: 400 }); }
+        store = store.map((j) => (String(j.id) === params.id ? { ...j, status: body.status as never } : j));
+        return HttpResponse.json({});
+      }));
+      await keyDrop(1, 'screening');
+      let releaseB!: () => void; const gateB = new Promise<void>((r) => { releaseB = r; });
+      const orig = qcRef.cancelQueries.bind(qcRef); let n = 0;
+      vi.spyOn(qcRef, 'cancelQueries').mockImplementation(async (...a) => { if (n++ === 0) await gateB; return orig(...a); });
+      (document.activeElement as HTMLElement | null)?.blur();
+      await act(async () => { onDragEnd({ active: { id: 2 }, over: { id: 'screening' }, activatorEvent: new KeyboardEvent('keydown', { code: 'Space' }) } as never); releaseA(); await new Promise((r) => setTimeout(r, 150)); });
+      expect(toast.error).toHaveBeenCalled();
+      await act(async () => { releaseB(); await new Promise((r) => setTimeout(r, 150)); });
+      await waitFor(() => expect(within(col('Screening')).getByText('Co2')).toBeTruthy());
+      expect(document.activeElement).toBe(within(col('Screening')).getByText('Co2').closest('article'));
+    });
+    it('a rejected keyboard drop superseded by another move still leaves nothing pending: a later move there does not steal focus', async () => {
+      await view([job(1, { status: 'ingested' }), job(2, { status: 'applied' }), job(3, { status: 'ingested' })]);
+      let release!: () => void; const gate = new Promise<void>((r) => { release = r; });
+      let rejectOne = true;
+      server.use(http.patch('*/api/jobs/:id/status', async ({ params, request }) => {
+        const body = (await request.json()) as Record<string, unknown>;
+        if (params.id === '1' && rejectOne) { await gate; return HttpResponse.json({ message: 'Cannot move there' }, { status: 400 }); }
+        store = store.map((j) => (String(j.id) === params.id ? { ...j, status: body.status as never } : j));
+        return HttpResponse.json({});
+      }));
+      await keyDrop(1, 'screening');
+      await drop(3, 'applied');
+      await waitFor(() => expect(within(col('Applied')).getByText('Co3')).toBeTruthy());
+      release();
+      await waitFor(() => expect(toast.error).toHaveBeenCalled());
+      await waitFor(() => expect(within(col('Inbox')).getByText('Co1')).toBeTruthy());
+      (document.activeElement as HTMLElement | null)?.blur();
+      rejectOne = false;
+      await drop(1, 'screening');
+      await waitFor(() => expect(within(col('Screening')).getByText('Co1')).toBeTruthy());
+      await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+      expect(document.activeElement).not.toBe(within(col('Screening')).getByText('Co1').closest('article'));
+    });
+    it('focus stays on the header or strip button through fold, open, fold', async () => {
+      await view([job(2, { status: 'applied' })]);
+      const header = within(col('Applied')).getByRole('button', { name: /^Applied\s*\d/ });
+      header.focus();
+      fireEvent.click(header);
+      const strip = within(col('Applied')).getByRole('button', { name: /^Open Applied/ });
+      expect(document.activeElement).toBe(strip);
+      fireEvent.click(strip);
+      expect(document.activeElement).toBe(within(col('Applied')).getByRole('button', { name: /^Applied\s*\d/ }));
+    });
+    it('a fold is remembered across a remount', async () => {
+      localStorage.setItem('jh.boardFolded', '{"applied":true}');
+      await view([job(2, { status: 'applied' })]);
+      expect(col('Applied').hasAttribute('data-collapsed')).toBe(true);
+    });
+    it('a never-touched column with cards stays open', async () => {
+      await view([job(2, { status: 'applied' })]);
+      expect(col('Applied').hasAttribute('data-collapsed')).toBe(false);
+    });
+    it('a folded strip says how many are new and how many need attention', async () => {
+      await view([job(1, { status: 'ingested', isNew: true }), job(2, { status: 'ingested', isNew: true })]);
+      fireEvent.click(within(col('Inbox')).getByRole('button', { name: /^Inbox\s*\d/ }));
+      expect(within(col('Inbox')).getByRole('button', { name: 'Open Inbox, 2 new' })).toBeTruthy();
+    });
+    it('a folded strip counts failed jobs as needing attention', async () => {
+      await view([job(3, { status: 'ingested' }), job(2, { status: 'initialized', score: null, error: { run: 'read', kind: 'removed', message: 'gone' } })]);
+      fireEvent.click(within(col('Inbox')).getByRole('button', { name: /^Inbox\s*\d/ }));
+      expect(within(col('Inbox')).getByRole('button').getAttribute('aria-label')).toBe('Open Inbox, 1 need attention');
+    });
+    it('a folded column with cards has no section tooltip', async () => {
+      await view([job(2, { status: 'applied' })]);
+      fireEvent.click(within(col('Applied')).getByRole('button', { name: /^Applied\s*\d/ }));
+      expect(col('Applied').getAttribute('title')).toBeNull();
+    });
+    it('a phone ignores a stored fold and shows no fold button', async () => {
+      const real = window.matchMedia;
+      window.matchMedia = ((q: string) => ({ matches: q === '(width < 640px)', media: q, addEventListener: () => undefined, removeEventListener: () => undefined })) as never;
+      try {
+        localStorage.setItem('jh.boardFolded', '{"ingested":true}');
+        await view([job(2, { status: 'ingested' })]);
+        expect(col('Inbox').hasAttribute('data-collapsed')).toBe(false);
+        expect(within(col('Inbox')).queryByRole('button', { name: /^(Fold|Open) Inbox/ })).toBeNull();
+      } finally { window.matchMedia = real; sessionStorage.clear(); }
     });
   });
 
@@ -233,7 +412,7 @@ describe('Board', () => {
     expect(within(col('Inbox')).getByText('Needs your attention (1)')).toBeTruthy();
     expect(within(col('Inbox')).queryByText('Researched jobs wait in your Inbox.')).toBeNull();
     expect(within(col('Inbox')).queryByText(/To decide/)).toBeNull();
-    expect(col('Being read').title).toBe('Links you add appear here while they are read and researched.');
+    expect(within(col('Being read')).getByRole('button').title).toBe('Open Being read. Links you add appear here while they are read and researched.');
   });
 
   it('a possible duplicate sits in the Inbox column\'s "Needs your attention" section with its note and both buttons', async () => {

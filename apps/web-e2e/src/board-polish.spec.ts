@@ -1,0 +1,112 @@
+import { expect, test, type Page } from '@playwright/test';
+import { contrast, job, noOverflow } from './support';
+
+// The API is answered here (see mark-viewed.spec.ts), so the layout is measured on known jobs.
+async function serve(page: Page, jobs: object[], apply: object = {}) {
+  await page.route((u) => u.pathname.startsWith('/api/'), (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/api/searches') return route.fulfill({ json: { searches: [] } });
+    if (path === '/api/apply') return route.fulfill({ json: { now: null, queue: [], finished: [], paused: false, needsYou: 0, ...apply } });
+    if (path === '/api/jobs' && route.request().method() === 'GET') return route.fulfill({ json: { jobs, noProfile: false, rejected: [], line: 5 } });
+    return route.fulfill({ json: [] });
+  });
+}
+// ponytail: the grey badge's background is translucent (oklab, alpha .1) and contrast() refuses those; this paints each colour on a
+// canvas to get sRGB, laying the badge over the tab list's solid colour. Ceiling: one tab list backdrop; upgrade path: teach support.ts
+// contrast() to composite translucent backgrounds if a second spec needs it.
+const greyContrast = (loc: ReturnType<Page['locator']>) => loc.evaluate((el) => {
+  const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!;
+  const px = (c: string, under?: number[]) => {
+    ctx.clearRect(0, 0, 1, 1);
+    if (under) { ctx.fillStyle = `rgb(${under})`; ctx.fillRect(0, 0, 1, 1); }
+    ctx.fillStyle = c; ctx.fillRect(0, 0, 1, 1);
+    return [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3);
+  };
+  const lum = (v: number[]) => { const [r, g, b] = v.map((x) => { const s = x / 255; return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  let under: number[] | undefined;
+  for (let e = el.parentElement; e && !under; e = e.parentElement) { const c = getComputedStyle(e).backgroundColor; const v = px(c); if (c !== 'rgba(0, 0, 0, 0)' && px(c, [1, 2, 3]).join() === v.join()) under = v; }
+  const bg = px(getComputedStyle(el).backgroundColor, under ?? [255, 255, 255]);
+  const [a, b] = [lum(px(getComputedStyle(el).color, bg)), lum(bg)];
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+});
+const box = async (l: ReturnType<Page['locator']>) => (await l.boundingBox())!;
+
+test.describe('Inbox row', () => {
+  const why = 'A long reason this job fits you, '.repeat(12);
+  for (const [width, height] of [[1440, 900], [360, 800]]) {
+    test(`actions sit under the text, text keeps the width at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await serve(page, [job(1, 'Acme', { why })]);
+      await page.goto('/');
+      const row = page.locator('article[data-job-id="1"]');
+      const text = row.getByText('A long reason');
+      const actions = row.getByRole('button', { name: 'I applied' }).locator('..');
+      await expect(actions).toBeVisible();
+      const [r, t, a] = [await box(row), await box(text), await box(actions)];
+      expect(a.y).toBeGreaterThanOrEqual(t.y + t.height - 1);
+      if (width === 1440) expect(t.width).toBeGreaterThanOrEqual(r.width - 60 - 30);
+      else {
+        expect(Math.abs(a.x - r.x)).toBeLessThanOrEqual(2); // the article's 1 px border
+        expect(await noOverflow(page)).toBe(true);
+      }
+    });
+  }
+});
+
+test('Board: a column title folds and opens it, remembered after reload', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await serve(page, [job(1, 'Acme'), job(2, 'Beta', { status: 'applied' })]);
+  await page.goto('/');
+  await page.getByRole('tab', { name: 'Board' }).click();
+  const applied = page.getByRole('region', { name: 'Applied' });
+  const fold = applied.getByRole('button', { name: /^Applied\s*\d/ });
+  await expect(fold).toHaveAttribute('aria-expanded', 'true');
+  await fold.click();
+  await expect(applied).toHaveAttribute('data-collapsed', 'true');
+  expect((await box(applied)).width).toBeLessThanOrEqual(48);
+  await page.reload();
+  await page.getByRole('tab', { name: 'Board' }).click();
+  await expect(applied).toHaveAttribute('data-collapsed', 'true');
+  await page.getByRole('button', { name: /^Open Applied/ }).click();
+  await expect(applied).not.toHaveAttribute('data-collapsed');
+  await expect(applied.getByRole('button', { name: /^Applied\s*\d/ })).toHaveAttribute('aria-expanded', 'true');
+  // An empty column starts as a strip and opens on a click.
+  const screening = page.getByRole('region', { name: 'Screening' });
+  await expect(screening).toHaveAttribute('data-collapsed', 'true');
+  await page.getByRole('button', { name: /^Open Screening/ }).click();
+  await expect(screening).not.toHaveAttribute('data-collapsed');
+});
+
+test('Tabs: count badges are legible and green for new jobs', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await serve(page, [job(1, 'Acme', { isNew: true }), job(2, 'Beta')], { queue: [{ jobId: 1 }], needsYou: 1 });
+  await page.goto('/');
+  const inbox = page.getByRole('tab', { name: /^Inbox/ });
+  const badge = inbox.locator('[class*="bg-primary"]');
+  await expect(badge).toHaveText(/^2/);
+  await expect(inbox).toHaveAccessibleName(/^Inbox 2 ?, 1 new$/);
+  const [bg, token] = await page.evaluate(() => {
+    const p = document.createElement('i');
+    p.style.background = 'var(--primary)';
+    document.body.append(p);
+    const t = getComputedStyle(p).backgroundColor;
+    p.remove();
+    return [getComputedStyle(document.querySelector('[role="tab"] [class*="bg-primary"]')!).backgroundColor, t];
+  });
+  expect(bg).toBe(token);
+  const applying = page.getByRole('tab', { name: /^Applying/ });
+  await expect(applying).toHaveAccessibleName(/^Applying 1 ?, 1 needs you$/);
+  expect(await contrast(badge)).toBeGreaterThanOrEqual(4.5);
+  expect(await contrast(applying.locator('[class*="bg-mid-soft"]'))).toBeGreaterThanOrEqual(4.5);
+});
+
+// The grey badge sits on the active tab (background) and on an inactive one (the list's muted colour): both must read.
+test('Tabs: the grey count badge reaches 4.5 contrast on an active and an inactive tab', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await serve(page, [job(1, 'Acme'), job(2, 'Beta')], { queue: [{ jobId: 1 }] }); // Applying's badge is grey too (nothing needs you)
+  await page.goto('/');
+  const grey = (name: RegExp) => page.getByRole('tab', { name }).locator('[class*="bg-foreground/10"]');
+  await expect(grey(/^Inbox/)).toHaveText('2');
+  expect(await greyContrast(grey(/^Inbox/))).toBeGreaterThanOrEqual(4.5); // active
+  expect(await greyContrast(grey(/^Applying/))).toBeGreaterThanOrEqual(4.5); // inactive
+});

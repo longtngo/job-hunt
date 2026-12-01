@@ -89,9 +89,9 @@ describe('App shell', () => {
     serve({ jobs: [job(1)] });
     server.use(http.get('*/api/searches', () => HttpResponse.json({})));
     renderApp();
-    expect(await screen.findByRole('tab', { name: 'Inbox (1)' })).toBeTruthy();
+    expect(await screen.findByRole('tab', { name: 'Inbox 1' })).toBeTruthy();
     await waitFor(() => expect(qc.getQueryState(['searches'])?.status).toBe('success'));
-    expect(screen.getByRole('tab', { name: 'Inbox (1)' })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'Inbox 1' })).toBeTruthy();
     expect(within(screen.getByRole('tab', { name: /^Searches/ })).queryByRole('img')).toBeNull();
   });
   it('Inbox is the default tab, counts initialized + ingested jobs', async () => {
@@ -100,7 +100,7 @@ describe('App shell', () => {
         job(6, { status: 'applied' }), job(7, { archived: true })],
     });
     renderApp();
-    const tab = await screen.findByRole('tab', { name: 'Inbox (5)' });
+    const tab = await screen.findByRole('tab', { name: 'Inbox 5' });
     expect(tab.getAttribute('aria-selected')).toBe('true');
     expect(screen.getByRole('heading', { name: 'Job hunt' })).toBeTruthy();
   });
@@ -110,9 +110,9 @@ describe('App shell', () => {
     serve({ jobs: [job(1, { applying: { runId: 1, state: 'waiting' } }), job(2, { applying: { runId: 2, state: 'queued' } }), job(3, { applying: { runId: 3, state: 'confirm' }, isNew: true }), job(4), job(5, { isNew: true }), job(6, { applying: { runId: 6, state: 'stopped' }, isNew: true })] });
     server.use(http.get('*/api/apply', () => HttpResponse.json({ now: r(1, 'waiting'), queue: [r(2, 'queued')], finished: [r(3, 'confirm')], paused: false, needsYou: 2 })));
     renderApp();
-    expect(await screen.findByRole('tab', { name: 'Applying (2) 2 needs you' })).toBeTruthy();
+    expect(await screen.findByRole('tab', { name: 'Applying 2, 2 needs you' })).toBeTruthy();
     // A stopped run's job is back in the Inbox (Stop puts the job back).
-    expect(screen.getByRole('tab', { name: 'Inbox (3) 2 new' })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'Inbox 3, 2 new' })).toBeTruthy();
     fireEvent.mouseDown(screen.getByRole('tab', { name: /^Applying/ }), { button: 0 });
     expect(await screen.findByRole('heading', { name: 'Now' })).toBeTruthy();
     // The filter does not apply to the Applying tab, so it says nothing about no match there.
@@ -349,15 +349,15 @@ describe('App shell', () => {
         job(5, { isNew: true, archived: true }), job(6, { isNew: true, status: 'done' })],
     });
     renderApp();
-    expect(await screen.findByRole('tab', { name: 'Inbox (4) 3 new' })).toBeTruthy();
+    expect(await screen.findByRole('tab', { name: 'Inbox 4, 3 new' })).toBeTruthy();
     fireEvent.change(screen.getByLabelText('Filter'), { target: { value: 'Co4' } });
-    expect(screen.getByRole('tab', { name: 'Inbox (4) 3 new' })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'Inbox 4, 3 new' })).toBeTruthy();
   });
 
   it('with no new jobs the Inbox tab shows only its count', async () => {
     serve({ jobs: [job(1), job(2)] });
     renderApp();
-    expect(await screen.findByRole('tab', { name: 'Inbox (2)' })).toBeTruthy();
+    expect(await screen.findByRole('tab', { name: 'Inbox 2' })).toBeTruthy();
   });
 
   it('Mark all viewed is in the Inbox tab only', async () => {
@@ -386,7 +386,7 @@ describe('App shell', () => {
     renderApp();
     expect(await screen.findByText("Can't reach the job hunt server")).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
-    await screen.findByRole('tab', { name: 'Inbox (1)' });
+    await screen.findByRole('tab', { name: 'Inbox 1' });
     expect(screen.queryByText("Can't reach the job hunt server")).toBeNull();
   });
 
@@ -524,8 +524,8 @@ describe('App shell', () => {
   it('Profile & settings opens the profile and marks it the current page (navigation, not a toggle); Inbox or Board returns', async () => {
     serve({ jobs: [job(1)] });
     renderApp();
-    await screen.findByRole('tab', { name: 'Inbox (1)' });
-    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Inbox (1)', 'Applying (0)', 'Board', 'Searches', 'Activity']);
+    await screen.findByRole('tab', { name: 'Inbox 1' });
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Inbox 1', 'Applying 0', 'Board', 'Searches', 'Activity']);
     expect(profileButton().getAttribute('aria-current')).toBeNull();
     await goTo('Profile & settings');
     expect(await screen.findByRole('button', { name: 'Save preferences' })).toBeTruthy();
@@ -534,7 +534,7 @@ describe('App shell', () => {
     await goTo('Profile & settings'); // choosing it again stays on the page it names
     expect(profileButton().getAttribute('aria-current')).toBe('page');
     expect(screen.getByRole('button', { name: 'Save preferences' })).toBeTruthy();
-    for (const name of ['Board', 'Inbox (1)']) {
+    for (const name of ['Board', 'Inbox 1']) {
       fireEvent.mouseDown(screen.getByRole('tab', { name }), { button: 0 });
       await waitFor(() => expect(screen.getByRole('tab', { name }).getAttribute('aria-selected')).toBe('true'));
       expect(profileButton().getAttribute('aria-current')).toBeNull();
@@ -712,7 +712,7 @@ describe('App shell', () => {
     it('a profile answer without a name keeps the person icon', async () => {
       serve({ jobs: [job(1)] });
       renderApp();
-      await screen.findByRole('tab', { name: 'Inbox (1)' });
+      await screen.findByRole('tab', { name: 'Inbox 1' });
       await waitFor(() => expect(qc.getQueryState(['profile'])?.status).toBe('success'));
       expect(profileButton().getAttribute('aria-label')).toBe('Profile menu');
       expect(profileButton().textContent).toBe('');
@@ -744,12 +744,12 @@ describe('App shell', () => {
     const row = await screen.findByText('Acme');
     fireEvent.click(within(row.closest('article') as HTMLElement).getByRole('button', { name: 'I applied' }));
     expect(await screen.findByText('Moved Acme to Applied.')).toBeTruthy();
-    await waitFor(() => expect(screen.getByRole('tab', { name: 'Inbox (1)' })).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Inbox 1' })).toBeTruthy());
     expect(screen.queryByText('Acme')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
     await waitFor(() => expect(patches).toEqual([{ status: 'applied', today: localDay() }, { status: 'ingested' }]));
     expect(await screen.findByText('Acme')).toBeTruthy();
-    await waitFor(() => expect(screen.getByRole('tab', { name: 'Inbox (2)' })).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Inbox 2' })).toBeTruthy());
   });
 
   it('Open the other in the detail panel switches the panel to the other job', async () => {
@@ -778,7 +778,7 @@ describe('App shell', () => {
   it('I10: jobs rejected automatically are Done, never counted in the Inbox tab', async () => {
     serve({ jobs: [job(1), job(2, { status: 'done' }), job(3, { status: 'done' })], rejected: [entry(2), entry(3)] });
     renderApp();
-    expect(await screen.findByRole('tab', { name: 'Inbox (1)' })).toBeTruthy();
+    expect(await screen.findByRole('tab', { name: 'Inbox 1' })).toBeTruthy();
     expect(screen.getByText('2 moved to Done below your line of 5')).toBeTruthy();
   });
 
@@ -939,7 +939,7 @@ describe('App shell', () => {
     it('after a save the new Inbox row has focus and stays focused; the job is not opened, so it stays new (R9, I16)', async () => {
       serveSave();
       renderApp();
-      await screen.findByRole('tab', { name: 'Inbox (1)' });
+      await screen.findByRole('tab', { name: 'Inbox 1' });
       const scroll = vi.fn();
       const orig = Element.prototype.scrollIntoView;
       Element.prototype.scrollIntoView = scroll; // jsdom has no layout, so it has none to stub
@@ -1003,7 +1003,7 @@ describe('App shell', () => {
     it('stops looking after about a second, so a row a filter hid does not take focus when the filter is cleared', async () => {
       serveSave();
       renderApp();
-      await screen.findByRole('tab', { name: 'Inbox (1)' });
+      await screen.findByRole('tab', { name: 'Inbox 1' });
       fireEvent.change(screen.getByLabelText('Filter'), { target: { value: 'Co1' } });
       await saveAcme();
       await frames(80);

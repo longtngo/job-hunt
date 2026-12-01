@@ -1,9 +1,10 @@
 import { useDraggable, useDroppable } from '@dnd-kit/core';
 import type { JobSummary, Status } from '@jh/shared';
+import { useState } from 'react';
 import { cn } from '@/lib/utils';
 import { statusLabel } from '@/features/shared/MetaLine';
 import { JobCard } from './JobCard';
-import { collapses } from './layout';
+import { collapses, foldedColumn, saveFolded } from './layout';
 
 const EMPTY: Partial<Record<Status, string>> = {
   initialized: 'Links you add appear here while they are read and researched.',
@@ -61,14 +62,22 @@ export function Column({ status, jobs, system, dragging, onOpen, onChat, footer,
   const count = attention.length + jobs.length;
   const newCount = [...attention, ...jobs].filter((j) => j.isNew).length;
   const empty = phone && status === 'applied' ? 'Jobs you mark as applied appear here.' : (EMPTY[status] ?? 'Nothing here.');
-  const shut = collapses({ phone, count, footer: !!footer });
+  // The user's own fold (kept on this device) beats the count; a phone shows one full column and never folds.
+  const [mine, setMine] = useState(() => foldedColumn(status));
+  const shut = !phone && (mine ?? collapses({ count, footer: !!footer }));
+  const toggle = () => { setMine(!shut); saveFolded(status, !shut); };
+  const label = `Open ${statusLabel(status)}${newCount ? `, ${newCount} new` : ''}${attention.length ? `, ${attention.length} need attention` : ''}${count === 0 && !footer ? `. ${empty}` : ''}`;
+  const head = 'flex items-baseline gap-1.5 px-3 pb-1.5 pt-2.5 font-semibold';
+  // Wide: the title row folds the column. Phone: a plain row, the chips pick the column.
+  const header = (c: React.ReactNode) => phone
+    ? <div className={head}>{c}</div>
+    : <button type="button" aria-expanded title={`Fold ${statusLabel(status)}`} onClick={toggle} className={cn(head, 'w-full cursor-pointer text-left')}>{c}</button>;
   const card = (j: JobSummary) => <DraggableCard key={j.id} job={j} onOpen={onOpen} onChat={onChat} noProfile={noProfile} phone={phone} />;
   return (
     <section
       ref={setNodeRef}
       aria-label={statusLabel(status)}
       data-status={status}
-      title={shut ? empty : undefined}
       data-collapsed={shut || undefined}
       className={cn(
         'flex min-h-0 flex-col rounded-lg bg-muted',
@@ -79,16 +88,18 @@ export function Column({ status, jobs, system, dragging, onOpen, onChat, footer,
       )}
     >
       {shut ? (
-        <>
-          <span className="text-muted-foreground tabular-nums">0</span>
+        <button type="button" aria-expanded={false} aria-label={label} title={label} onClick={toggle} className="flex w-full flex-1 cursor-pointer flex-col items-center gap-2">
+          <span className="text-muted-foreground tabular-nums">{count}</span>
           <span className="font-semibold whitespace-nowrap [writing-mode:vertical-rl]">{statusLabel(status)}</span>
-        </>
+        </button>
       ) : (
         <>
-        <div className="flex items-baseline gap-1.5 px-3 pb-1.5 pt-2.5 font-semibold">
-          {statusLabel(status)} <span className="font-normal text-muted-foreground tabular-nums">{count}</span>
-          {system && <span className="ml-auto text-xs font-normal text-muted-foreground">{newCount ? `${newCount} new` : 'automatic'}</span>}
-        </div>
+        {header(
+          <>
+            {statusLabel(status)} <span className="font-normal text-muted-foreground tabular-nums">{count}</span>
+            {system && <span className="ml-auto text-xs font-normal text-muted-foreground">{newCount ? `${newCount} new` : 'automatic'}</span>}
+          </>,
+        )}
         <div className="flex min-h-10 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-2.5 pt-1">
           {attention.length > 0 && (
             <>

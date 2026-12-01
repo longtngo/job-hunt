@@ -212,14 +212,34 @@ describe('TopBar', () => {
   const bar = (applying: number, needsYou: number) =>
     render(<Tabs value="inbox"><TopBar inboxCount={11} inboxNew={0} applying={applying} needsYou={needsYou} filter="" onFilter={() => undefined} onProfile={() => undefined} /></Tabs>);
 
-  it('shows Applying (3) and 1 needs you, between Inbox and Board', () => {
+  it('shows Applying 3 and 1 needs you, between Inbox and Board', () => {
     bar(3, 1);
-    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Inbox (11)', 'Applying (3) 1 needs you', 'Board', 'Searches', 'Activity']);
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Inbox 11', 'Applying 3, 1 needs you', 'Board', 'Searches', 'Activity']);
   });
 
-  it('no chip when nothing needs you', () => {
+  it('the count is a badge: green with a "3 new" title for new jobs, amber when a run needs you, grey with no title otherwise', () => {
+    render(<Tabs value="inbox"><TopBar inboxCount={4} inboxNew={3} applying={2} needsYou={1} filter="" onFilter={() => undefined} onProfile={() => undefined} /></Tabs>);
+    const [inbox, applying] = screen.getAllByRole('tab');
+    const ib = inbox.querySelector('span') as HTMLElement;
+    expect(ib.className).toContain('bg-primary');
+    expect(ib.getAttribute('title')).toBe('3 new');
+    const ab = applying.querySelector('span') as HTMLElement;
+    expect(ab.className).toContain('bg-mid-soft');
+    expect(ab.getAttribute('title')).toBe('1 needs you');
+  });
+
+  it('a badge with nothing new or needing you is grey and has no title', () => {
     bar(2, 0);
-    expect(screen.getByRole('tab', { name: 'Applying (2)' })).toBeTruthy();
+    for (const t of screen.getAllByRole('tab').slice(0, 2)) {
+      const b = t.querySelector('span') as HTMLElement;
+      expect(b.className).toContain('bg-foreground/10');
+      expect(b.hasAttribute('title')).toBe(false);
+    }
+  });
+
+  it('a grey badge, nothing more, when nothing needs you', () => {
+    bar(2, 0);
+    expect(screen.getByRole('tab', { name: 'Applying 2' })).toBeTruthy();
   });
 });
 

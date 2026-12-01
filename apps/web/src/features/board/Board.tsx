@@ -37,11 +37,16 @@ export function Board({ jobs, onOpen, onChat, noProfile }: { jobs: JobSummary[];
     setDragging(true);
   };
 
-  // A keyboard drop keeps focus on the card, re-rendered in its new column once the move shows.
+  // A keyboard drop keeps focus on the card, re-rendered in its new column once the move shows (or on the strip of a folded one).
   const dropped = useRef<{ id: number; to: Status } | null>(null);
   useEffect(() => {
     const d = dropped.current;
-    const card = d && board.current?.querySelector<HTMLElement>(`[data-status="${d.to}"] article[data-job-id="${d.id}"]`);
+    // Decide only once the move shows: an empty column folds by rule and opens when the card lands.
+    if (!d || jobs.find((j) => j.id === d.id)?.status !== d.to) return;
+    const column = board.current?.querySelector<HTMLElement>(`[data-status="${d.to}"]`);
+    // A folded column renders no cards: focus its strip instead of waiting for a card that will not come.
+    if (column?.hasAttribute('data-collapsed')) { dropped.current = null; column.querySelector<HTMLElement>('button')?.focus(); return; }
+    const card = column?.querySelector<HTMLElement>(`article[data-job-id="${d.id}"]`);
     if (card) { dropped.current = null; card.focus(); }
   });
 
@@ -54,8 +59,13 @@ export function Board({ jobs, onOpen, onChat, noProfile }: { jobs: JobSummary[];
     if (!to.success || !j || isSystemStatus(to.data) || to.data === j.status || !canDrag(j)) return;
     if (to.data === 'done') setPending(j);
     else {
-      if (activatorEvent instanceof KeyboardEvent) dropped.current = { id: j.id, to: to.data };
-      move({ id: j.id, status: to.data });
+      const mine = activatorEvent instanceof KeyboardEvent ? { id: j.id, to: to.data } : null;
+      if (mine) dropped.current = mine;
+      // A rejected move rolls back: drop its focus claim so a later move of the card there does not steal focus. Per-call mutate
+      // callbacks run only for the latest call, so a superseded move would keep the claim; each promise settles on its own.
+      // Errors still toast from the MutationCache; the catch only handles the claim.
+      if (mine) setStatus.mutateAsync({ id: j.id, status: to.data }).catch(() => { if (dropped.current === mine) dropped.current = null; });
+      else move({ id: j.id, status: to.data });
     }
   };
 
