@@ -106,18 +106,38 @@ function isNonSendOp(body: string | undefined): boolean {
   return typeof op === 'string' && ASHBY_NON_SEND_OPS.has(op);
 }
 
+/** A URL parameter name some server reads as the operation: decoded, trimmed, cut at a `[` or `.` (PHP, qs and Rack nest those); a malformed escape counts. */
+const opParam = (raw: string) => {
+  let k: string;
+  try {
+    k = decodeURIComponent(raw.replace(/\+/g, ' '));
+  } catch {
+    return true;
+  }
+  const name = /^(query|id|documentid|doc_id|queryid|extensions)$/i;
+  // PHP also rewrites a space, `.` or `[` in a name to `_` (`doc.id` reaches it as `doc_id`).
+  return name.test(k.trim().split(/[[.]/)[0]!) || name.test(k.trim().replace(/[ .[]/g, '_'));
+};
+
 /**
  * Whether a POST body is one read-only GraphQL request: a JSON object with a `query` string that starts with `query` or
  * `{` and names no mutation or subscription anywhere, in the parsed string or the raw body, which has no \u escape (a
  * field so named fails it: the safe side).
  */
-export function isGraphqlQuery(body: string | undefined, contentType: string | undefined): boolean {
+export function isGraphqlQuery(body: string | undefined, contentType: string | undefined, url?: string): boolean {
   if (!body || !/^application\/json\s*(;|$)/i.test(contentType ?? '')) return false;
+  // Some servers read the operation from the URL before the body: a URL parameter that can name one fails.
+  if (url !== undefined && new URL(url).search.slice(1).split(/[&;]/).some((pair) => opParam(pair.split('=')[0]!))) return false;
   // The raw body too: a duplicate `query` key (JSON.parse keeps the last; a server may keep the first) or a \u escape could
   // hide a mutation from the parsed string.
-  if (hasEscape(body) || /\b(mutation|subscription)\b/i.test(body)) return false;
+  // An escape pair (`\n`, `\t`) is read as a space, so a keyword right after one still has a word boundary.
+  if (hasEscape(body) || /\b(mutation|subscription)\b/i.test(body.replace(/\\./g, ' '))) return false;
+  // A persisted-query hash in any copy of `extensions` (a duplicate key hides the first from the parse).
+  if (/"persistedQuery"/i.test(body)) return false;
   const parsed = jsonObject(body);
   if (!parsed) return false;
+  // Only the standard keys: any other (`id`, `documentId`, `doc_id`) may name a stored operation a server runs in place of `query`.
+  if (!Object.keys(parsed).every((k) => k === 'query' || k === 'operationName' || k === 'variables' || k === 'extensions')) return false;
   const q = parsed['query'];
   if (typeof q !== 'string') return false;
   // Leading comment lines skipped for the start; the forbidden words are searched in the raw text (a `#` inside a string
@@ -328,7 +348,7 @@ export class Gate {
         // The window when the request was paused decides it, not the one open after the (up to 2 s) frame lookup.
         const [window, rel, sendIds, untouched] = [this.win, this.rel, this.sendIds, !this.ff && !this.sent && this.values.length === 0];
         const top = await topLevel(e.frameId, e.resourceType);
-        const graphqlQuery = untouched && request.method === 'POST' && isGraphqlQuery(request.postData, contentType);
+        const graphqlQuery = untouched && request.method === 'POST' && isGraphqlQuery(request.postData, contentType, request.url);
         const verdict = decide({ method: request.method, resourceType: e.resourceType, topLevel: top, graphqlQuery }, { window, firstFill: this.ff, untouched });
         const at = this.now();
         const event: GateEvent = { verdict, method: request.method, host: url.host, path: url.pathname, resourceType: e.resourceType, window, at };
@@ -363,7 +383,7 @@ export class Gate {
         // Ashby's own submit carries no value (the values went earlier as drafts): it counts when a carrying draft went to the
         // same host earlier and this is not a read-only GraphQL query (beacons and typeahead queries are not a send).
         const afterDraft = () =>
-          this.passList.some((p) => p.draft && p.carries && p.host === url.host) && !isGraphqlQuery(request.postData, contentType) && !isNonSendOp(request.postData);
+          this.passList.some((p) => p.draft && p.carries && p.host === url.host) && !isGraphqlQuery(request.postData, contentType, request.url) && !isNonSendOp(request.postData);
         if (window === 'user' && request.method !== 'GET' && (carrying || afterDraft())) this.onUserSend?.();
         return bc.send('Fetch.continueRequest', { requestId });
       })().catch(() => bc.send('Fetch.failRequest', { requestId: e.requestId, errorReason: 'BlockedByClient' }).catch(() => undefined));

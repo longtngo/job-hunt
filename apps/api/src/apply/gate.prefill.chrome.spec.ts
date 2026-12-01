@@ -9,7 +9,7 @@ const evt = (verdict: string, method: string, path: string) => expect.objectCont
 /** The name/email form, a button that POSTs a GraphQL query to /gql and one that POSTs a mutation to /mut, each with the name field as a variable. */
 const send = (id: string, path: string, query: string) =>
   `<button id=${id} onclick="fetch('${path}',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({query:'${query}',variables:{q:document.getElementById('fn').value}})})">${id}</button>`;
-const PAGE = `<form method=post action=/sent>${NE}</form>${send('go', '/gql', 'query Q { x }')}${send('mut', '/mut', 'mutation M { x }')}`;
+const PAGE = `<form method=post action=/sent>${NE}</form>${send('go', '/gql', 'query Q { x }')}${send('mut', '/mut', 'mutation M { x }')}${send('urlop', '/gql?query=mutation%20M%7Bx%7D', 'query Q { x }')}`;
 const routes = { '/': { html: PAGE }, '/gql': { html: '{}', contentType: 'application/json' }, '/mut': { html: '{}', contentType: 'application/json' } };
 const gqlSent = (f: Forms) => f.log.filter((l) => l.method === 'POST' && l.url.startsWith('/gql'));
 
@@ -35,6 +35,15 @@ describe('gate: before the run touches the form', () => {
       await seen(f, g.gate, 'POST', '/mut');
       expect(f.sends()).toEqual([]);
       expect(eventsOf(g.gate)).toContainEqual(evt('fail', 'POST', '/mut'));
+    }), T);
+
+  it('an untouched query whose URL names an operation is blocked (a server may run the URL one)', () =>
+    withGated(routes, {}, async (f, g) => {
+      await g.page.goto(f.url('/'));
+      await g.page.click('#urlop');
+      await seen(f, g.gate, 'POST', '/gql');
+      expect(f.sends()).toEqual([]);
+      expect(eventsOf(g.gate)).toContainEqual(evt('fail', 'POST', '/gql'));
     }), T);
 
   it('an untouched query that never answers is not waited for at hand-back', () =>

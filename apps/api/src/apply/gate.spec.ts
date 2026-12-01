@@ -292,9 +292,23 @@ describe('draftOf', () => {
 
 describe('isGraphqlQuery', () => {
   const j = (o: unknown) => JSON.stringify(o);
+  it('a URL parameter a server may read as the operation fails, whatever the body', () => {
+    const body = j({ operationName: 'Q', variables: {}, query: 'query Q { a }' });
+    expect(isGraphqlQuery(body, 'application/json', 'https://x.io/graphql?op=Q')).toBe(true);
+    for (const k of ['query', 'Query', 'id', 'documentId', 'doc_id', 'queryId', 'extensions', 'op=Q;query', '+query', 'extensions[persistedQuery][sha256Hash]', 'query[]', '%71uery', 'query.x', 'doc.id', 'doc+id', 'doc[id', '%ZZ']) expect(isGraphqlQuery(body, 'application/json', `https://x.io/graphql?${k}=mutation%20M%7Bx%7D`)).toBe(false);
+  });
   it.each([
     ['Ashby query', j({ operationName: 'ApiJobPosting', variables: { a: 1 }, query: 'query ApiJobPosting($a: String!) { x }' }), 'application/json', true],
     ['shorthand query', j({ query: '  { x }' }), 'application/json; charset=utf-8', true],
+    ['a duplicate query key hides a mutation after an escaped newline', '{"query":"\\nmutation X{s}","query":"query{a}"}', 'application/json', false],
+    ['an escaped mutation in a Query key', '{"query":"query{a}","Query":"\\nmutation M{x}"}', 'application/json', false],
+    ['an escaped mutation in extensions', '{"query":"query{a}","extensions":{"x":"\\nmutation M{x}"}}', 'application/json', false],
+    ['a persisted-query hash beside the query', j({ query: 'query{a}', extensions: { persistedQuery: { sha256Hash: 'h' } } }), 'application/json', false],
+    ['a duplicate extensions key hides a persisted-query hash', '{"query":"query{a}","extensions":{"persistedQuery":{"sha256Hash":"h"}},"extensions":{}}', 'application/json', false],
+    ['an id beside the query', j({ query: 'query{a}', id: 'x' }), 'application/json', false],
+    ['a doc_id beside the query', j({ query: 'query{a}', doc_id: 'x' }), 'application/json', false],
+    ['Apollo extensions without a persisted query', j({ query: 'query{a}', extensions: { clientLibrary: { name: 'apollo' } } }), 'application/json', true],
+    ['a documentId beside the query', j({ query: 'query{a}', documentId: 'd1' }), 'application/json', false],
     ['comment first', j({ query: '# hi\nquery Q { x }' }), 'application/json', true],
     ['mutation', j({ query: 'mutation Submit { x }' }), 'application/json', false],
     ['query then mutation in one document', j({ operationName: 'S', query: 'query Q { x } mutation S { y }' }), 'application/json', false],
@@ -928,6 +942,11 @@ describe('Gate: Ashby drafts (fake CDP)', () => {
     it('a read-only query to the draft host after a carrying draft is not a send', async () => {
       const q = JSON.stringify({ operationName: 'ApiAutocompleteGeoLocation', variables: {}, query: 'query ApiAutocompleteGeoLocation { x }' });
       expect(await userSubmit(true, {}, submit({ url: 'https://jobs.ashbyhq.com/api/non-user-graphql?op=ApiAutocompleteGeoLocation', postData: q }))).toBe(0);
+    });
+
+    it('a query whose URL names an operation, after a carrying draft, is a user send', async () => {
+      const q = JSON.stringify({ operationName: 'ApiAutocompleteGeoLocation', variables: {}, query: 'query ApiAutocompleteGeoLocation { x }' });
+      expect(await userSubmit(true, {}, submit({ url: 'https://jobs.ashbyhq.com/api/non-user-graphql?query=mutation%20M%7Bx%7D', postData: q }))).toBe(1);
     });
 
     it('a value-less non-draft POST in the user window after a carrying draft is a user send, once', async () => {
