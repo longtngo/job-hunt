@@ -201,6 +201,14 @@ describe('prompts', () => {
     expect(prompts.applyEssay({ question: 'q', job, resume: 'R-TEXT' })).toContain('<resume>\nR-TEXT\n</resume>');
   });
 
+  it('text keeps its @ as written: the prompt builders never rewrite it (the CLI runs with attachments off instead)', () => {
+    const job = { company: 'Acme', title: 'Eng', description: 'Mail @hiring or see @~/x' };
+    expect(json('GitHub: @samrivera')).toBe('"GitHub: @samrivera"');
+    expect(prompts.applyEssay({ question: 'Links? @q', job, resume: 'GitHub: @samrivera', mine: 'I am @sam' })).toContain('<resume>\nGitHub: @samrivera\n</resume>');
+    expect(prompts.parse('see @~/x')).toMatch(/\nsee @~\/x$/);
+    expect(prompts.round(parse, { n: 1, kind: 'technical' }, ['@lead'])).toContain('--- page 1 ---\n@lead');
+  });
+
   it('applyEssay with your answer rewrites it: fenced as data, kept to its facts and length; without it, a fresh draft', () => {
     const job = { company: 'Acme', title: 'Eng', description: 'D' };
     const p = prompts.applyEssay({ question: 'Why leave?', job, resume: 'R', mine: 'I was laid off.' });

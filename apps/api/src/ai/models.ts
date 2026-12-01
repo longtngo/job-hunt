@@ -23,16 +23,24 @@ export const TOOLS: Record<Task, string[]> = {
   chat: ['WebSearch'],
 };
 
+/** The CLI settings for one task: every call the app makes goes through here. */
+export const settingsFor = (task: Task, cwd: string) => ({
+  tools: TOOLS[task], cwd, permissionMode: 'bypassPermissions' as const, maxTurns: 12,
+  // Only the app's own tools: no user/project MCP servers, and no prompts (resume, LinkedIn text) kept in ~/.claude/projects.
+  strictMcpConfig: true, persistSession: false,
+  // Prompts carry employer text (job posts, form questions, pages) as written. The CLI attaches any file a prompt names as `@<path>`
+  // after whitespace (`~`, absolute, relative, quoted, `#L1-5`, a directory), with no tool needed and whatever `tools` says: a post saying
+  // "@~/.ssh/id_ed25519" would put that key in the model's context, and a draft could send it to the employer. This switch turns off the
+  // CLI's attachment step, which also resolves MCP resource mentions (`@server:uri`). Merged over the inherited environment.
+  env: { CLAUDE_CODE_DISABLE_ATTACHMENTS: '1' },
+});
+
 /** One model per task (haiku for search, which only lists what web search returns; sonnet for the rest), run in `<home>/ai-cwd` so the CLI never sees a project. */
 export function aiModels(home: string): Models {
   const cwd = join(home, 'ai-cwd');
   mkdirSync(cwd, { recursive: true });
   const provider = createClaudeCode();
-  const make = (task: Task) => () =>
-    provider(task === 'search' ? 'haiku' : 'sonnet', { tools: TOOLS[task], cwd, permissionMode: 'bypassPermissions', maxTurns: 12,
-      // Only the app's own tools: no user/project MCP servers, and no prompts (resume, LinkedIn text) kept in ~/.claude/projects.
-      strictMcpConfig: true, persistSession: false,
-    });
+  const make = (task: Task) => () => provider(task === 'search' ? 'haiku' : 'sonnet', settingsFor(task, cwd));
   return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), applyMap: make('applyMap'), applyEssay: make('applyEssay'), chat: make('chat') };
 }
 
