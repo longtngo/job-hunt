@@ -53,6 +53,17 @@ describe('nearby text', () => {
       expect(isSecret(x)).toBe(true);
       expect(y.attrs.length).toBeLessThanOrEqual(300);
     }), T);
+  it('a group named by its own legend has main\'s attrs: no question text appended', () =>
+    on(form('<fieldset><legend>Preferred shift</legend><label><input type=radio id=sd name=s value=d>Day</label><label><input type=radio id=sn name=s value=n>Night</label></fieldset>'), async (page) => {
+      const [f] = (await readPage(page, cold)).fields;
+      expect([f.label, f.attrs.includes('Preferred shift')]).toEqual(['Preferred shift', false]);
+    }), T);
+  it('a lone consent box under Ashby\'s title with a long option text keeps its secret id, a long one too; attrs stay within 300 characters plus the whole option text', () => {
+    const box = (id: string, name: string) => `<div data-field-path=${name}q><label for=${name}q>Consent</label><label><input type=checkbox id=${id} name=${name}>${'Please read this notice. '.repeat(13)}</label></div>`;
+    return on(form(box('ssn-ok', 'q1') + box(`${'a'.repeat(100)}-ssn`, 'q2')), async (page) => {
+      expect((await readPage(page, cold)).fields.map((f) => [f.attrs.length <= 301 + 'Please read this notice. '.length * 13, isSecret(f)])).toEqual([[true, true], [true, true]]);
+    });
+  }, T);
 });
 
 describe('marker-only text and required marks', () => {

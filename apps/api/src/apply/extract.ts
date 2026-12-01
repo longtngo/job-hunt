@@ -26,7 +26,7 @@ export type Field = {
   stamped: boolean /* had data-jh-f before this read */;
   userValue: boolean /* non-empty and not what the agent wrote */;
   formValue: string /* what the form sends for it as read: the control's value, a group's checked one, '' for none */;
-  attrs: string /* the element's id, autocomplete, placeholder, aria-label, title and nearby text: with name and label, how a secret field is told */;
+  attrs: string /* the element's id, autocomplete, placeholder, aria-label, title and nearby text (300 characters), then, under Ashby's question title, the field's own text: with name and label, how a secret or voluntary field is told */;
   placeholder: string | null /* a select's own empty choice (an option with an empty value, or disabled), still among options */;
   section: string /* its fieldset's legend, else the nearest heading before it in its form; '' for none */;
   maxLength?: number /* a text input's or textarea's maxlength, when it has one */;
@@ -229,7 +229,38 @@ function scan(
     kind: FieldKind;
     label: string;
     form: HTMLFormElement | null;
+    /** In Ashby's question: a field's own label, its legend or its title carries a shown CSS star, or its title a text one. */
+    marked?: boolean;
+    /** In Ashby's question, the field's own text as main read it when the title replaced it (a group's question text, a
+     *  text field's title or placeholder): its voluntary words, and a group's personal-detail text. */
+    plain?: string;
   };
+  // Ashby draws its required star as CSS content on a label's ::after, which no text read sees. It counts only when it
+  // can be seen: shown, not see-through, not zero-sized, not clipped or moved off the page.
+  // ponytail: a left or top past minus the viewport covers the -9999px idiom; a large negative right or bottom, or a
+  // star covered by another element, is not detected.
+  // Upgrade path: hit-test a real element given the ::after's computed style.
+  const cssMarked = (l: Element | null) => {
+    if (!l || !cssShown(l)) return false;
+    const s = getComputedStyle(l, '::after');
+    const far = Math.max(innerWidth, innerHeight);
+    return (
+      s.display !== 'none' &&
+      s.visibility === 'visible' &&
+      Number(s.opacity) > 0 &&
+      !/^rgba\(.*,\s*0\)$|\/\s*0\)$/.test(s.color) &&
+      parseFloat(s.fontSize) > 0 &&
+      s.clipPath === 'none' &&
+      s.clip === 'auto' &&
+      // A placed star resolves its offsets to page positions (a large top far down a long form), so only a large
+      // negative left or top moves it off the page.
+      [s.left, s.top].every((v) => !(parseFloat(v) <= -far)) &&
+      MARK.test(s.content.replace(/^(["'])(.*)\1$/, '$2'))
+    );
+  };
+  // Every rule below that main lacks (Ashby's title, the CSS star, the consent join) applies only inside Ashby's
+  // per-question container; everywhere else the reader computes what main does.
+  const inAshby = (u: Unit) => u.els[0].closest('[data-field-path]') !== null;
   const units: Unit[] = [];
   const groups = new Map<string, Unit>();
   for (const el of document.querySelectorAll<Input>(
@@ -248,9 +279,53 @@ function scan(
     if (key) groups.set(key, u);
   }
   const all = units.flatMap((u) => u.els);
+  // Ashby's question title (a label whose `for=` names no element, only its own [data-field-path] container) names the
+  // field it sits over, found by walking up from the field until an ancestor holds a label before it; any other control
+  // on the way means the label may be that control's, and any other label is no title, so there is none.
+  const STOP =
+    'input:not([type=hidden]), select, textarea, button, [role=combobox], [aria-required]';
+  const questionLabel = (el: Element, own: Element[]) => {
+    for (let a = el.parentElement; a; a = a.parentElement) {
+      if ([...a.querySelectorAll(STOP)].some((s) => !own.includes(s)))
+        return null;
+      const ls = [...a.querySelectorAll('label')].filter(
+        (l) =>
+          l.control === null &&
+          l.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING,
+      );
+      if (!ls.length) continue;
+      const l = ls[ls.length - 1];
+      return l.htmlFor !== '' &&
+        document.getElementById(l.htmlFor) === null &&
+        l.closest('[data-field-path]')?.getAttribute('data-field-path') ===
+          l.htmlFor &&
+        l.closest('[data-field-path]') === el.closest('[data-field-path]')
+        ? l
+        : null;
+    }
+    return null;
+  };
+  // A typeahead's popup toggle (Ashby: <div><input role=combobox><button>) is the field's own, not another control.
+  const ownOf = (u: Unit): Element[] =>
+    u.els[0].matches('input[role=combobox]')
+      ? [
+          ...u.els,
+          ...(u.els[0].parentElement?.querySelectorAll(':scope > button') ??
+            []),
+        ]
+      : u.els;
+  /** The unit's Ashby title's text, '' for none or outside Ashby; a CSS or text star on it marks the unit required. */
+  const orphanOf = (u: Unit) => {
+    const l = inAshby(u) ? questionLabel(u.els[0], ownOf(u)) : null;
+    const t = l ? joined(l) : '';
+    u.marked ||= cssMarked(l) || MARK.test(t);
+    return t.replace(MARK, '');
+  };
   for (const u of units) {
     const [first] = u.els;
     if (!(u.kind === 'radio' || u.kind === 'checkbox')) {
+      // An option's label is no question's: only a text field's own label marks it.
+      u.marked = inAshby(u) && [...(first.labels ?? [])].some(cssMarked);
       u.label = named(first);
       continue;
     }
@@ -260,6 +335,7 @@ function scan(
       fs && all.every((e) => !fs.contains(e) || u.els.includes(e))
         ? fs.querySelector(':scope > legend')
         : null;
+    u.marked ||= inAshby(u) && cssMarked(legend);
     const group = first.closest('[role=radiogroup], [role=group]');
     const byRg = group ? labelledBy(group) : '';
     let box = first.parentElement;
@@ -272,18 +348,33 @@ function scan(
       (u.els.length === 1 ? optionOf(first as HTMLInputElement) : '') ||
       before(box, first, optionLabels) ||
       (box ? before(box.parentElement, box) : '');
+    // Ashby's title names the group over its own text, which stays as `plain`; a lone consent checkbox reads the title
+    // and the option agreed to as one label.
+    const q = legend || byRg ? '' : orphanOf(u);
+    if (!q) continue;
+    u.plain = u.label;
+    u.label =
+      u.kind === 'checkbox' && u.els.length === 1
+        ? `${q}${/[?:]$/.test(q) ? ' ' : ': '}${optionOf(first as HTMLInputElement)}`
+        : q;
   }
 
   // A field with no name of its own takes the text before it, unless another field already has that text as its label;
-  // then its title, then its placeholder.
-  const taken = new Set(units.map((u) => u.label));
+  // then a text field Ashby's title over it (its own title or placeholder kept as `plain`), then its title, then its
+  // placeholder.
+  const taken = new Set(units.map((u) => u.plain ?? u.label));
   for (const u of units) {
     if (u.label) continue;
     const t = before(u.els[0].parentElement, u.els[0]);
     if (t && !taken.has(t)) {
       u.label = t;
       taken.add(t);
-    } else u.label = attrLabel(u.els[0]);
+      continue;
+    }
+    const q = orphanOf(u);
+    const own = attrLabel(u.els[0]);
+    u.label = q || own;
+    if (q && own) u.plain = own;
   }
 
   // The application form (I13). A form whose only field is a search or email box is never it.
@@ -402,7 +493,11 @@ function scan(
     // them personal details (name, phone, address, city, birth, SSN), and a forward word on a control (not a bare submit).
     const SIGNUP = /\b(?:subscribe|join|sign\s*up|notify|get updates|create alert)\b/i;
     const PERSONAL = /\b(?:(?:first|last|given|family|full|legal|middle)\s*names?|surname|phone|mobile|cell|address|city|birth|dob|ssn|social security)\b/i;
-    const unitsIn = (box: Element) => units.filter((u) => box.contains(u.els[0]));
+    // A group under Ashby's title is a personal detail, an email field or a newsletter part by its own text, as main read
+    // it, never by the title (a consent box's question names the email address and phone it agrees to).
+    const ownText = (u: Unit): Unit =>
+      u.kind === 'radio' || u.kind === 'checkbox' ? { ...u, label: u.plain ?? u.label } : u;
+    const unitsIn = (box: Element) => units.filter((u) => box.contains(u.els[0])).map(ownText);
     // A newsletter: a form with no file input and nothing but name parts, an email and a consent box, that says
     // subscribe, join or alert on its own submit button or sits in a footer, nav or header. A real form is never one.
     const isNewsletter = (box: Element, us: Unit[]) =>
@@ -516,7 +611,8 @@ function scan(
         name: el.getAttribute('name'),
         required:
           u.els.some((e) => e.required || e.getAttribute('aria-required') === 'true') ||
-          MARK.test(u.label),
+          MARK.test(u.label) ||
+          !!u.marked,
         options:
           el instanceof HTMLSelectElement
             ? [...el.options].map((o) => norm(o.text)).filter(Boolean)
@@ -533,8 +629,12 @@ function scan(
             : u.kind === 'file'
               ? ''
               : (el as HTMLInputElement).value,
-        // Nearby text only when the field has no label of its own: it is the neighbour's otherwise.
-        attrs: [el.id, el.getAttribute('autocomplete'), el.getAttribute('placeholder'), el.getAttribute('aria-label'), el.getAttribute('title'), named(el) ? '' : before(el.parentElement, el)].map(norm).join(' ').slice(0, 300),
+        // Nearby text only when the field has no label of its own: it is the neighbour's otherwise. Main's attrs, then past
+        // their 300-character cut the field's own text when Ashby's title replaced it, so neither a long id nor a long
+        // question can push the other's words (secret, voluntary) out.
+        attrs:
+          [el.id, el.getAttribute('autocomplete'), el.getAttribute('placeholder'), el.getAttribute('aria-label'), el.getAttribute('title'), named(el) ? '' : before(el.parentElement, el)].map(norm).join(' ').slice(0, 300) +
+          (u.plain ? ` ${norm(u.plain)}` : ''),
         section: sectionOf(el),
         placeholder:
           el instanceof HTMLSelectElement
