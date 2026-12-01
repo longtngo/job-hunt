@@ -1,6 +1,6 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { openSettings } from './support';
 
 // Apply for me end to end on the e2e API (fake AI, fake reader): the apply browser is offline except for loopback, so every post and form
@@ -85,6 +85,14 @@ const settings = async (page: Page, request: APIRequestContext, choices: [label:
     await expect.poll(async () => ((await (await request.get('/api/profile')).json()) as Record<string, unknown>)[key], WAIT).toBe(value);
   }
 };
+/** The agent drafted the essay into the form itself (no question): the review row has it, marked for a check. */
+const expectDrafted = async (panel: Locator) => {
+  const row = panel.getByRole('row').filter({ hasText: 'Why do you want to work here?' });
+  await expect(row).toBeVisible();
+  await expect(row).toContainText(ESSAY);
+  await expect(row).toContainText('drafted by the agent');
+  await expect(row).toHaveAttribute('data-marked', 'check');
+};
 const startFromInbox = async (page: Page, id: number) => {
   await page.getByRole('tab', { name: /^Inbox/ }).click();
   await page.locator(`article[data-job-id="${id}"]`).getByRole('button', { name: 'Apply for me' }).click();
@@ -110,15 +118,15 @@ test('Apply for me fills, reviews and submits a local form', async ({ page, requ
   await expect(page.getByRole('heading', { name: 'Now' })).toBeVisible();
   await expect(page.getByRole('tabpanel').getByRole('article').filter({ hasText: 'Acme' })).toHaveCount(1);
 
-  // The essay is drafted and used; the page waits for the OK, and nothing is sent until then.
-  await expect(panel.getByRole('textbox', { name: 'Draft answer' })).toHaveValue(ESSAY, WAIT);
-  await panel.getByRole('button', { name: 'Use this answer' }).click();
+  // The essay is drafted into the form, never asked; the page waits for the OK, and nothing is sent until then.
   await expect(panel.getByText('Check this page before it goes to Acme')).toBeVisible(WAIT);
+  await expect(panel.getByRole('textbox', { name: 'Draft answer' })).toHaveCount(0);
+  await expectDrafted(panel);
   expect(sent('/done')).toEqual([]);
   await panel.getByRole('button', { name: 'Submit application' }).click();
   await expect(panel.getByText(/^Submitted at /)).toBeVisible(WAIT);
   expect(sent('/done')).toHaveLength(1);
-  expect(sent('/done')[0].body).toContain(ESSAY);
+  expect(sent('/done')[0].body).toContain(`why=${ESSAY}`);
   expect(sent('/done')[0].body).toContain('ada@example.com');
 
   // Board: under Applied; its detail has the record.
@@ -149,12 +157,11 @@ test('review once before Submit: a question remembered, take control and hand ba
   await panel.getByRole('textbox', { name: 'Your answer' }).fill('6');
   await panel.getByRole('button', { name: 'Use this answer' }).click();
 
-  // Under "once, before Submit" page 1's Next goes without review; page 2's essay, then the one review, with page 1 as already sent.
-  await expect(panel.getByRole('textbox', { name: 'Draft answer' })).toHaveValue(ESSAY, WAIT);
+  // Under "once, before Submit" page 1's Next goes without review; page 2's essay is drafted, then the one review, with page 1 as already sent.
+  await expect(panel.getByText('Check this page before it goes to Acme')).toBeVisible(WAIT);
+  await expectDrafted(panel);
   expect(sent('/b/step2')).toHaveLength(1);
   expect(sent('/b/step2')[0].body).toContain('yrs=6');
-  await panel.getByRole('button', { name: 'Use this answer' }).click();
-  await expect(panel.getByText('Check this page before it goes to Acme')).toBeVisible(WAIT);
   await expect(panel.getByText(/^Already sent \(\d+ fields?\)$/)).toBeVisible();
 
   // Take control, then hand back: the agent reads the page again and comes back to the same review.
@@ -168,7 +175,7 @@ test('review once before Submit: a question remembered, take control and hand ba
   await panel.getByRole('button', { name: 'Submit application' }).click();
   await expect(panel.getByText('Did it go through?')).toBeVisible(WAIT);
   expect(sent('/b/done')).toHaveLength(1);
-  expect(sent('/b/done')[0].body).toContain(ESSAY);
+  expect(sent('/b/done')[0].body).toContain(`why=${ESSAY}`);
   await panel.getByRole('button', { name: 'Yes, it was sent' }).click();
   await expect.poll(async () => ((await (await request.get(`/api/jobs/${id}`)).json()) as { status: string }).status, WAIT).toBe('applied');
 });
@@ -191,16 +198,16 @@ test('review each page under Always stop: the remembered answer fills page 1, bo
   expect(sent('/c/step2')).toEqual([]);
   await panel.getByRole('button', { name: 'Send this page' }).click();
 
-  // Page 2: the essay, then its own review (nothing already sent under per-page review), then Submit.
-  await expect(panel.getByRole('textbox', { name: 'Draft answer' })).toHaveValue(ESSAY, WAIT);
-  expect(sent('/c/step2')[0].body).toContain('yrs=6');
-  await panel.getByRole('button', { name: 'Use this answer' }).click();
+  // Page 2: the essay is drafted, then its own review (nothing already sent under per-page review), then Submit.
   await expect(panel.getByRole('button', { name: 'Submit application' })).toBeVisible(WAIT);
+  await expectDrafted(panel);
+  expect(sent('/c/step2')[0].body).toContain('yrs=6');
   await expect(panel.getByText(/^Already sent/)).toHaveCount(0);
   expect(sent('/c/done')).toEqual([]);
   await panel.getByRole('button', { name: 'Submit application' }).click();
   await expect(panel.getByText(/^Submitted at /)).toBeVisible(WAIT);
   expect(sent('/c/done')).toHaveLength(1);
+  expect(sent('/c/done')[0].body).toContain(`why=${ESSAY}`);
 
   // The Applying tab lists all three as finished and now in Applied; Saved answers keeps the years, used once (run B's own answer is asked, not saved).
   await panel.getByRole('button', { name: 'Close' }).first().click();
