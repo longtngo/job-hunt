@@ -50,7 +50,7 @@ export type RunStep = { at: string; kind: 'ok' | 'now' | 'you' | 'youstep' | 'ba
 /** `rememberable`: false for a secret or voluntary question, whose answer is never remembered; `placeholder`: a select's own empty choice ("Select..."), not among `options`. */
 export type Question = { fieldId: string; label: string; kind: 'text' | 'essay' | 'choice'; options: string[]; required: boolean; reason: 'salary' | 'required' | 'essay' | 'voluntary'; context: string | null; draft: string | null; rememberable: boolean; placeholder: string | null };
 export type ReviewInfo = { page: number; final: boolean; reason: 'always' | 'answered' | 'first' | 'skipped' | 'unread'; /** Required controls the agent could not read, by label. */ unread: string[]; answered: number; guessed: number; fields: SentField[]; /** `end`: the earlier pages' sent fields ("Already sent"); `page`: none. */ sentBefore: SentField[] };
-export type ApplyRecord = { host: string; pages: number; fields: SentField[]; answered: number; tookControl: number; confirmation: string | null; sent: { method: string; path: string; status: number | null }[] };
+export type ApplyRecord = { host: string; pages: number; fields: SentField[]; answered: number; tookControl: number; confirmation: string | null; sent: { method: string; path: string; status: number | null; /** An Ashby autosave or upload: listed, never a send. */ draft?: true }[] };
 export interface ApplyRunView {
   id: number; jobId: number; company: string | null; title: string | null; score: number | null;
   state: ApplyState; reason: ApplyReason | null; turn: ApplyTurn | null; pos: number | null; filled: boolean; line: string;

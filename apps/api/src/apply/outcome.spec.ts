@@ -5,7 +5,7 @@ import type { Page } from 'playwright';
 import { describe, expect, it } from 'vitest';
 import type { Field, PageRead } from './extract';
 import type { Pass } from './gate';
-import { awaitOutcome, type Before, confirmationOf, decideHandBack, decideOutcome, type Evidence } from './outcome';
+import { awaitOutcome, type Before, confirmationOf, decideHandBack, decideOutcome, type Evidence, sentRecord } from './outcome';
 
 const f = (id: string, stamped = true): Field => ({ id, kind: 'text', label: id, name: id, required: false, options: [], value: '', stamped, userValue: false, formValue: '', attrs: '', placeholder: null, section: '' });
 const read = (o: Partial<PageRead> = {}): PageRead => ({
@@ -222,6 +222,11 @@ describe('awaitOutcome (stub page)', () => {
     expect(out.kind).toBe('stuck');
   });
 
+  it('a draft in the window is not a send: THANKS with only a carrying draft is stuck, not submitted', async () => {
+    const out = await awaitOutcome(stub([THANKS_R]).page, gate([pass({ at, draft: true, status: null, respondedAt: null })]), { read: FORM, formSeen: true, at }, opts());
+    expect(out.kind).toBe('stuck');
+  });
+
   it('keeps reading until pollMs, then the final read decides (no-move)', async () => {
     let t = at;
     const { page, calls } = stub([FORM_R]);
@@ -280,5 +285,31 @@ describe('awaitOutcome (stub page)', () => {
     const { page, calls } = stub([THANKS_R]);
     await expect(awaitOutcome(page, gate([pass({ at })]), { read: FORM, formSeen: true, at }, { ...opts(), signal: ac.signal })).rejects.toThrow();
     expect(calls).toEqual([]);
+  });
+});
+
+describe('drafts are not sends (I2, I5)', () => {
+  const draft = pass({ requestId: 'd1', window: 'user', draft: true, carries: true, status: null, respondedAt: null });
+  const real = pass({ requestId: 'r2', window: 'user', carries: false, status: 200 });
+  const hb = (passes: Pass[], runCarrying: boolean) => decideHandBack({ userPasses: passes, runCarrying, formSeenBefore: true, before: FORM, read: THANKS });
+
+  it('a draft that carried the value plus a token-only real submit is submitted (runCarrying counts the draft)', () => {
+    expect(hb([draft, real], true)).toBe('submitted');
+  });
+
+  it('with only the draft pass nothing was sent: continue', () => {
+    expect(hb([draft], true)).toBe('continue');
+  });
+
+  it('sentRecord lists every draft with draft: true (any window) and every release/user pass without it, not nav-window non-drafts', () => {
+    const agentDraft = pass({ requestId: 'd2', window: 'nav', draft: true, status: null, path: '/auto' });
+    const agentPost = pass({ requestId: 'a', window: 'nav', path: '/x' });
+    const get = pass({ requestId: 'g', method: 'GET', window: 'release', path: '/c' });
+    expect(sentRecord([agentDraft, agentPost, draft, real, get])).toEqual([
+      { method: 'POST', path: '127.0.0.1/auto', status: null, draft: true },
+      { method: 'POST', path: '127.0.0.1/done', status: null, draft: true },
+      { method: 'POST', path: '127.0.0.1/done', status: 200 },
+      { method: 'GET', path: '127.0.0.1/c', status: 200 },
+    ]);
   });
 });

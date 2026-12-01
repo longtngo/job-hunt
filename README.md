@@ -33,7 +33,7 @@ Upgrading: an existing home starts with LinkedIn at "No login", even if it alrea
 
 ## Apply for me
 
-In the Inbox, press Apply for me on a job (or select several): an agent fills and submits the application in its own Chrome, one job at a time, and the Applying tab shows each run live. It runs in a second Chrome profile, `apply-profile` under `JOB_HUNT_HOME`, kept apart from the LinkedIn login; it never touches that one. You can take control, answer its questions, and review a page before it is sent. Settings, Apply for me sets when it stops and how long a stopped page stays open.
+In the Inbox, press Apply for me on a job (or select several): an agent fills and submits the application in its own Chrome, one job at a time, and the Applying tab shows each run live. It runs in a second Chrome profile, `apply-profile` under `JOB_HUNT_HOME`, kept apart from the LinkedIn login; it never touches that one. You can take control, answer its questions, and review a page before it is sent. On Ashby-hosted forms the answers and the resume are saved to Ashby as a draft as they are filled, before the agent or you press the final submit; the application itself is sent only by that submit. Settings, Apply for me sets when it stops and how long a stopped page stays open.
 
 ## Environment
 

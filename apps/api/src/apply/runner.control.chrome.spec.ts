@@ -101,6 +101,9 @@ async function firstFill(runner: ApplyRunner, ms = 20_000): Promise<void> {
   }
 }
 
+const fakeDraft = (over: Record<string, unknown> = {}) =>
+  ({ requestId: 'dr1', method: 'POST', host: 'jobs.ashbyhq.com', path: '/api/non-user-graphql', resourceType: 'XHR', topLevel: false, window: 'none', carries: true, draft: true, status: 200, at: 1, respondedAt: 2, ...over }) as never;
+
 describe('take control (I2)', () => {
   it('delayed-enable: take control at 300 ms aborts the in-flight 1 s fill; the field is unchanged at 3 s', withRunner({
     // em is read-only (enabled, so it is read) until 700 ms after the agent's first fill: the fill waits inside its 1 s.
@@ -455,6 +458,105 @@ describe('hand back', () => {
     expect(f.log.filter((l) => l.method === 'POST').map((l) => l.body)).toEqual(['fn=Ada+Lovelace&em=ada%40x.io', 'csrf=t0k3n']);
   }), T);
 
+  it('a carrying pass in the gate that the run flag has not seen (a draft) still makes a token-only user submit submitted (S1)', withAlways({
+    '/ms/1': { html: form('/ms/2', ind(1, 2) + NE, 'Next') },
+    '/ms/2': { html: '<p>Review your application</p><form method=post action=/done><input type=hidden name=csrf value=t0k3n><button>Submit application</button></form>' },
+    '/done': { html: OK_PAGE },
+  }, {}, async ({ f, g, h, runner }) => {
+    void runner.run(f.url('/ms/1'));
+    await h.until('review');
+    const page2 = next(h);
+    runner.approve();
+    await page2('review');
+    runner.takeControl();
+    for (const x of g.gate.passes()) x.carries = false; // only the gate's own record (the draft) carries
+    g.gate.passes().push(fakeDraft());
+    runner.runCarrying = false; // the flag is only updated after a release: a draft is a carrying pass it never saw
+    await click(runner, 'button');
+    await runner.page?.waitForURL(/\/done$/);
+    await runner.handBack();
+    expect(h.calls.at(-1)).toBe('submitted');
+  }), T);
+
+  describe('drafts around a release and an unsent end (S2, S4)', () => {
+    const SLOW_OK = { '/real': { html: form('/slow-ok') }, '/slow-ok': { ...RECEIVED, delayMs: 3000 } };
+
+    it('S2: the pending drafts are awaited before the release is committed', withRunner(SLOW_OK, { stop: 'never' }, async ({ f, g, h, runner }) => {
+      let atWait: string[] | null = null;
+      g.gate.waitDrafts = async () => void (atWait ??= [...h.calls]);
+      await runner.run(f.url('/real'));
+      expect(h.calls).toContain('submitted');
+      expect(atWait).not.toBeNull();
+      expect(atWait).not.toContain('commitSubmitting');
+      expect(h.calls).toContain('commitSubmitting');
+    }), T);
+
+    it('T2: the job is checked after the draft wait, right before the click (moved during the wait: job-moved, nothing committed)', withRunner(SLOW_OK, { stop: 'never' }, async ({ f, g, h, runner }) => {
+      g.gate.waitDrafts = async () => void (h.ingested = false);
+      await runner.run(f.url('/real'));
+      expect(h.closed).toBe('job-moved');
+      expect(h.calls).not.toContain('commitSubmitting');
+      expect(posts(f)).toEqual([]);
+    }), T);
+    it('S2: Stop while the drafts are awaited is a plain stop (nothing was committed or sent)', withRunner(SLOW_OK, { stop: 'never' }, async ({ f, g, h, runner }) => {
+      let entered = false;
+      g.gate.waitDrafts = () => ((entered = true), new Promise<void>(() => undefined));
+      const done = runner.run(f.url('/real'));
+      const deadline = Date.now() + 20_000;
+      while (!entered && Date.now() < deadline) await wait(25);
+      expect(entered).toBe(true);
+      await runner.stop();
+      expect(await Promise.race([done.then(() => 'ended'), wait(3000).then(() => 'hung')])).toBe('ended'); // the wait is abortable
+      expect(h.state).toEqual({ s: 'stopped', reason: 'by-you' });
+      expect(h.calls).not.toContain('commitSubmitting');
+      expect(posts(f)).toEqual([]);
+    }), T);
+
+    it('S2: a slow draft wait does not eat the outcome poll (the 4 s poll starts at the click)', withRunner(SLOW_OK, { stop: 'never' }, async ({ f, g, h, runner }) => {
+      g.gate.waitDrafts = async () => void (await wait(1500)); // 1.5 s wait + a 3 s answer: past a poll that began before the wait, inside one that began after
+      await runner.run(f.url('/real'));
+      expect(h.calls).toContain('submitted');
+    }), T);
+
+    for (const how of ['stop', 'close'] as const)
+      it(`S4: ${how} at review records the drafts that reached Ashby, marked draft; with none, nothing is recorded`, withAlways({ '/single': SINGLE }, {}, async ({ f, g, h, runner }) => {
+        void runner.run(f.url('/single'));
+        await answering(h, runner, 'review');
+        const sent = () => h.records.filter((r) => r.sent !== undefined);
+        expect(sent()).toEqual([]);
+        g.gate.passes().push(fakeDraft());
+        if (how === 'stop') await runner.stop();
+        else await runner.close('closed-by-you');
+        expect(sent().at(-1)?.sent).toEqual([{ method: 'POST', path: 'jobs.ashbyhq.com/api/non-user-graphql', status: 200, draft: true }]);
+      }), T);
+
+    it('T3b: a draft passed in the release window gets no "Sent" step', withRunner(SLOW_OK, { stop: 'never' }, async ({ f, g, h, runner }) => {
+      g.gate.waitDrafts = async () => void g.gate.passes().push(fakeDraft({ window: 'release', at: Date.now() + 60_000 }));
+      await runner.run(f.url('/real'));
+      expect(h.calls).toContain('submitted');
+      expect(g.gate.passes().some((x) => x.draft && x.window === 'release')).toBe(true);
+      expect(h.steps.map((x) => x.text).filter((x) => x.startsWith('Sent ') && x.includes('jobs.ashbyhq.com'))).toEqual([]);
+    }), T);
+
+    it('S4: close after the run ended (submitted) does not write the record again', withRunner(SLOW_OK, { stop: 'never' }, async ({ f, g, h, runner }) => {
+      await runner.run(f.url('/real'));
+      expect(h.calls).toContain('submitted');
+      g.gate.passes().push(fakeDraft());
+      const before = h.records.length;
+      await runner.close('closed-by-you');
+      expect(h.records.slice(before).filter((r) => r.sent !== undefined)).toEqual([]);
+    }), T);
+
+    for (const how of ['stop', 'close'] as const)
+      it(`S4 control: ${how} at review with no draft records no send list`, withAlways({ '/single': SINGLE }, {}, async ({ f, h, runner }) => {
+        void runner.run(f.url('/single'));
+        await answering(h, runner, 'review');
+        if (how === 'stop') await runner.stop();
+        else await runner.close('closed-by-you');
+        expect(h.records.filter((r) => r.sent !== undefined)).toEqual([]);
+      }), T);
+  });
+
   it('valid: a hand-back resets the release count; the agent releases twice more', withRunner({
     '/valid': (q) => ({ html: `${q.method === 'POST' ? '<p>Phone is invalid</p>' : ''}${form('/valid')}` }),
   }, { stop: 'never' }, async ({ f, h, runner }) => {
@@ -601,6 +703,19 @@ describe('stop and Try again', () => {
     expect(closedAt).toBe(true);
     expect(g.gate.passes().filter((x) => x.body)).toEqual([]); // confirm is an end: the kept body is dropped
     expect(h.states.map((s) => s.s)).not.toContain('stopped');
+  }), T);
+
+  it('T3a: a draft in the user window of a hand-back period is no send: Stop during the check is stopped, not confirm', withAlways({ '/real': { html: form('/slow-ok') }, '/slow-ok': RECEIVED }, {}, async ({ f, g, h, runner }) => {
+    void runner.run(f.url('/real'));
+    await h.until('review');
+    runner.takeControl();
+    g.gate.passes().push(fakeDraft({ window: 'user' }));
+    g.gate.waitPending = () => new Promise<void>(() => undefined); // the hand-back check stays open
+    void runner.handBack().catch(() => undefined);
+    await wait(300);
+    await runner.stop();
+    expect(h.state).toEqual({ s: 'stopped', reason: 'by-you' });
+    expect(h.states.map((x) => x.s)).not.toContain('confirm');
   }), T);
 
   it('take control during that check, hand back again: the first period\'s send still counts (submitted)', withAlways(SLOW_OK, {}, async ({ f, h, runner }) => {

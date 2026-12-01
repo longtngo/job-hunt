@@ -2,6 +2,7 @@ import { BlockList, isIP } from 'node:net';
 import type { BrowserContext, CDPSession, Page } from 'playwright';
 import { within } from '../reader/linkedin-lane';
 import { privateAddress } from '../search/liveness';
+import { ASHBY_DRAFT_OPS } from './ashby-ops';
 
 export type GateWindow = 'none' | 'nav' | 'release' | 'user';
 type Verdict = 'pass' | 'fail' | '204';
@@ -14,6 +15,8 @@ export type Pass = {
   topLevel: boolean;
   window: GateWindow;
   carries: boolean;
+  /** An Ashby autosave or upload (design §4): continued in any window, never a send, and it keeps no body. */
+  draft?: true;
   /** A carrying non-GET's body, kept for the run's record of what went (a few per run). */
   body?: { text: string; contentType?: string };
   status: number | null;
@@ -38,6 +41,71 @@ export function decide(
   return 'pass';
 }
 
+/** A request header's value, its name matched case-insensitively (`name` lower-case). */
+const header = (headers: Record<string, string>, name: string) => Object.entries(headers).find(([k]) => k.toLowerCase() === name)?.[1];
+
+/** A real `\u` escape in a JSON body (an odd run of backslashes before `u`): it can spell a keyword or key the raw-text guards look for. An escaped backslash then `u` (a path like C:\\users) is not one. */
+const hasEscape = (body: string) => /(?<!\\)(?:\\\\)*\\u/.test(body);
+
+/** The body parsed when it is a JSON object (not an array, scalar or bad JSON), else null. */
+function jsonObject(body: string): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(body);
+    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+const ASHBY_ORIGIN = 'https://jobs.ashbyhq.com';
+const ASHBY_BUCKET = 'ashbyhq-infra-prd-main-app-uploaded-files-us-east-1.s3.us-east-1.amazonaws.com';
+
+/**
+ * Whether a request is one of Ashby's draft requests (design §4): an autosave, upload handle or file link GraphQL
+ * mutation whose query is exactly the pinned text, or the resume's multipart POST to Ashby's one bucket, from an Ashby page.
+ * Positive match only; anything else is not a draft.
+ */
+export function draftOf(r: { url: string; method: string; resourceType: string; headers: Record<string, string>; postData?: string }): boolean {
+  if (r.method !== 'POST' || (r.resourceType !== 'XHR' && r.resourceType !== 'Fetch')) return false;
+  let u: URL;
+  try {
+    u = new URL(r.url);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== 'https:' || u.port !== '') return false;
+  if (header(r.headers, 'origin') !== ASHBY_ORIGIN) return false;
+  const contentType = header(r.headers, 'content-type') ?? '';
+  if (u.hostname === ASHBY_BUCKET) return u.pathname === '/' && u.search === '' && /^multipart\/form-data\s*(;|$)/i.test(contentType);
+  if (u.hostname !== 'jobs.ashbyhq.com' || u.pathname !== '/api/non-user-graphql' || !/^application\/json\s*(;|$)/i.test(contentType)) return false;
+  const body = r.postData;
+  // Exactly one of each key token and no \u escape: a hidden second `query` could be the one the server runs.
+  if (!body || hasEscape(body) || body.match(/"operationName"/g)?.length !== 1 || body.match(/"query"/g)?.length !== 1) return false;
+  const parsed = jsonObject(body);
+  // Only the three standard keys: a `documentId` or persisted-query hash is something a server may run in place of `query`.
+  if (!parsed || !Object.keys(parsed).every((k) => k === 'operationName' || k === 'variables' || k === 'query')) return false;
+  const op = parsed['operationName'];
+  // The URL names the operation too (or nothing): a `?query=` or a second parameter is something the server may read instead.
+  if (typeof op !== 'string' || !Object.prototype.hasOwnProperty.call(ASHBY_DRAFT_OPS, op)) return false;
+  if (u.search !== '' && u.search !== `?op=${encodeURIComponent(op)}`) return false;
+  return parsed['query'] === ASHBY_DRAFT_OPS[op];
+}
+
+/** Ashby's own mutations that are neither a draft save nor the final submit: a cookie-consent record and file edits. */
+const ASHBY_NON_SEND_OPS: ReadonlySet<string> = new Set([
+  'ApiRecordCookieConsent',
+  'ApiRemoveFileFromFormValue',
+  'ApiAddManyFilesToFormValue',
+  'ApiAutofillApplicationFormWithUploadedResume',
+]);
+
+/** Whether a POST body is a JSON object naming exactly one `operationName`, no `\u` escape, that is one of the non-send ops. */
+function isNonSendOp(body: string | undefined): boolean {
+  if (!body || hasEscape(body) || body.match(/"operationName"/g)?.length !== 1) return false;
+  const op = jsonObject(body)?.['operationName'];
+  return typeof op === 'string' && ASHBY_NON_SEND_OPS.has(op);
+}
+
 /**
  * Whether a POST body is one read-only GraphQL request: a JSON object with a `query` string that starts with `query` or
  * `{` and names no mutation or subscription anywhere, in the parsed string or the raw body, which has no \u escape (a
@@ -47,15 +115,10 @@ export function isGraphqlQuery(body: string | undefined, contentType: string | u
   if (!body || !/^application\/json\s*(;|$)/i.test(contentType ?? '')) return false;
   // The raw body too: a duplicate `query` key (JSON.parse keeps the last; a server may keep the first) or a \u escape could
   // hide a mutation from the parsed string.
-  if (/\\u|\b(mutation|subscription)\b/i.test(body)) return false;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(body);
-  } catch {
-    return false;
-  }
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return false;
-  const q = (parsed as Record<string, unknown>)['query'];
+  if (hasEscape(body) || /\b(mutation|subscription)\b/i.test(body)) return false;
+  const parsed = jsonObject(body);
+  if (!parsed) return false;
+  const q = parsed['query'];
   if (typeof q !== 'string') return false;
   // Leading comment lines skipped for the start; the forbidden words are searched in the raw text (a `#` inside a string
   // literal would otherwise hide what follows it).
@@ -125,7 +188,7 @@ const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 /**
  * The apply browser's one network gate: a browser-level CDP Fetch handler that sees every target's requests (pages,
  * popups' first request, cross-site iframes, workers, sends during page close). Outside a send window it aborts every
- * non-GET and, after the run's first fill, every top-level document; a blocked document gets a 204 so the page and its
+ * non-GET (the exception: an Ashby draft, an autosave or upload, passes in any window and is recorded as a draft, never a send) and, after the run's first fill, every top-level document; a blocked document gets a 204 so the page and its
  * values stay. Statuses come only from its own record of passes, never from Network events (its 204s show there).
  */
 export class Gate {
@@ -249,10 +312,22 @@ export class Gate {
         // Before anything else: every hop and type, in every window (the API takes the agent's own goto as Sec-Fetch-Site: none).
         if (this.blocks(request.url)) return bc.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' });
         const url = new URL(request.url);
+        const contentType = header(request.headers, 'content-type');
+        // A draft is never a send: it skips sendIds, rel and onUserSend, and keeps no body.
+        if (draftOf({ ...request, resourceType: e.resourceType })) {
+          const at = this.now();
+          this.onEvent?.({ verdict: 'pass', method: request.method, host: url.host, path: url.pathname, resourceType: e.resourceType, window: this.win, at });
+          const draft: Pass = {
+            requestId, method: request.method, host: url.host, path: url.pathname, resourceType: e.resourceType, topLevel: false, window: this.win,
+            carries: carries(request.postData ?? '', contentType, this.values), draft: true, status: null, at, respondedAt: null,
+          };
+          this.passList.push(draft);
+          this.passById.set(requestId, draft);
+          return bc.send('Fetch.continueRequest', { requestId });
+        }
         // The window when the request was paused decides it, not the one open after the (up to 2 s) frame lookup.
         const [window, rel, sendIds, untouched] = [this.win, this.rel, this.sendIds, !this.ff && !this.sent && this.values.length === 0];
         const top = await topLevel(e.frameId, e.resourceType);
-        const contentType = Object.entries(request.headers).find(([k]) => k.toLowerCase() === 'content-type')?.[1];
         const graphqlQuery = untouched && request.method === 'POST' && isGraphqlQuery(request.postData, contentType);
         const verdict = decide({ method: request.method, resourceType: e.resourceType, topLevel: top, graphqlQuery }, { window, firstFill: this.ff, untouched });
         const at = this.now();
@@ -285,7 +360,11 @@ export class Gate {
         this.passList.push(pass);
         this.passById.set(requestId, pass);
         if (e.resourceType === 'Document' && url.origin !== 'null' && !this.originList.includes(url.origin)) this.originList.push(url.origin);
-        if (window === 'user' && carrying && request.method !== 'GET') this.onUserSend?.();
+        // Ashby's own submit carries no value (the values went earlier as drafts): it counts when a carrying draft went to the
+        // same host earlier and this is not a read-only GraphQL query (beacons and typeahead queries are not a send).
+        const afterDraft = () =>
+          this.passList.some((p) => p.draft && p.carries && p.host === url.host) && !isGraphqlQuery(request.postData, contentType) && !isNonSendOp(request.postData);
+        if (window === 'user' && request.method !== 'GET' && (carrying || afterDraft())) this.onUserSend?.();
         return bc.send('Fetch.continueRequest', { requestId });
       })().catch(() => bc.send('Fetch.failRequest', { requestId: e.requestId, errorReason: 'BlockedByClient' }).catch(() => undefined));
     });
@@ -360,7 +439,8 @@ export class Gate {
 
   /**
    * An agent release: window 'release' until the later of windowMinMs and the first response of a non-GET passed in
-   * it whose body carries a filled value, and never past windowCapMs. Never closed on network quiet.
+   * it whose body carries a filled value, and never past windowCapMs. Never closed on network quiet. Ashby's submit carries
+   * no value (the values went as drafts), so on Ashby the window runs to windowCapMs or close().
    */
   openRelease(): { close(): void; closed: Promise<void> } {
     const gen = this.open('release');
@@ -411,9 +491,19 @@ export class Gate {
 
   /** Until no non-GET pass is waiting for its response, or capMs. */
   async waitPending(capMs: number): Promise<void> {
+    await this.pollWhile(() => this.inFlight() > 0, capMs);
+  }
+
+  /** Until no draft younger than capMs is waiting for its response, or capMs. An older one never answers (a navigation cancelled it). */
+  async waitDrafts(capMs: number): Promise<void> {
+    await this.pollWhile(() => this.passList.some((p) => p.draft && p.respondedAt === null && p.at > this.now() - capMs), capMs);
+  }
+
+  /** While `pending()` holds, or capMs. */
+  private async pollWhile(pending: () => boolean, capMs: number): Promise<void> {
     const deadline = Date.now() + capMs;
     // ponytail: a 25 ms poll, so the wait ends up to 25 ms late. Upgrade path: resolve waiters from the response stage.
-    while (this.inFlight() > 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, Math.min(25, deadline - Date.now())));
+    while (pending() && Date.now() < deadline) await new Promise((r) => setTimeout(r, Math.min(25, deadline - Date.now())));
   }
 
   /** One window at a time: ends the current one (a release resolves its closed), then opens `w`. */

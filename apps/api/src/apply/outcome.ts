@@ -1,6 +1,7 @@
 // The outcome check after a release (design §4 runner step 7, I12) and after the user hands back control. Statuses
 // come only from the gate's own record of passes, never from Network events (the gate's 204s show there).
 import { setTimeout as sleep } from 'node:timers/promises';
+import type { ApplyRecord } from '@jh/shared';
 import type { Page } from 'playwright';
 import { untilAborted } from '../reader/linkedin-browser';
 import { within } from '../reader/linkedin-lane';
@@ -86,7 +87,7 @@ export async function awaitOutcome(
     const read = readPage(page, { formKnown: o.formKnown, written: o.written, nextId }).catch(() => null);
     const r = (await untilAborted(within(read, final ? FINAL_READ_MS : deadline - now()), o.signal)) ? await read : null;
     const passes = gate.passes().filter((p) => p.at >= before.at);
-    const windowPasses = passes.filter((p) => p.method !== 'GET');
+    const windowPasses = sendsOf(passes);
     if (r) {
       nextId = r.nextId;
       const t = now();
@@ -107,8 +108,20 @@ export async function awaitOutcome(
  * (`runCarrying`, as ms-session); confirm when the form was seen and a carrying non-GET passed during the control.
  */
 export function decideHandBack(e: { userPasses: Pass[]; runCarrying: boolean; formSeenBefore: boolean; before: PageRead; read: PageRead }): 'submitted' | 'confirm' | 'continue' {
-  const sends = e.userPasses.filter((p) => p.method !== 'GET');
+  const sends = sendsOf(e.userPasses);
   const carrying = sends.some((p) => p.carries);
   if (submitted(sends, e.runCarrying || carrying, e.formSeenBefore, e.before, e.read)) return 'submitted';
   return e.formSeenBefore && carrying ? 'confirm' : 'continue';
+}
+
+/** The passes that may have sent the application: non-GET and not an Ashby draft (a draft is autosave or upload, never a send). */
+export function sendsOf(passes: Pass[]): Pass[] {
+  return passes.filter((p) => p.method !== 'GET' && !p.draft);
+}
+
+/** The record's `sent` list: every release or user pass, plus every draft in any window, drafts marked. */
+export function sentRecord(passes: Pass[]): ApplyRecord['sent'] {
+  return passes
+    .filter((p) => p.draft || p.window === 'release' || p.window === 'user')
+    .map((p) => ({ method: p.method, path: `${p.host}${p.path}`, status: p.status, ...(p.draft && { draft: true as const }) }));
 }

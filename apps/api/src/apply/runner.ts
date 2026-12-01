@@ -35,7 +35,7 @@ import { dispatchInput } from '../reader/live-view';
 import { clearUnsent } from './cleanup';
 import { control, field, type Field, isSecret, type PageRead, readPage } from './extract';
 import type { Gate } from './gate';
-import { awaitOutcome, confirmationOf, decideHandBack } from './outcome';
+import { awaitOutcome, confirmationOf, decideHandBack, sendsOf, sentRecord } from './outcome';
 import { applyAi, type FillPlan, mapPromptInput, resolveRules, resumeSlot, type ResolveCtx, unmarked } from './resolve';
 
 export interface RunHost {
@@ -288,6 +288,7 @@ export class ApplyRunner {
     this.ac.abort(new Error('stopped'));
     this.handing = null; // a hand-back still waiting for the aborted step does not go on (I2)
     this.set('stopped', { reason: 'by-you' });
+    this.recordDrafts();
   }
 
   /** Aborts the agent's step (AI call, waits, the in-flight action); the user drives until handBack(). */
@@ -360,9 +361,9 @@ export class ApplyRunner {
         signal.throwIfAborted();
         const p = this.period;
         const userPasses = p ? gate.passes().slice(p.mark).filter((x) => x.window === 'user') : [];
+        this.runCarrying ||= gate.hasCarryingPass();
         const out = decideHandBack({ userPasses, runCarrying: this.runCarrying, formSeenBefore: !!p?.formSeen, before: p?.before ?? read, read });
         this.period = null;
-        this.runCarrying ||= gate.hasCarryingPass();
         if (out === 'submitted') {
           const page = this.page as Page;
           this.sent.push(...(await this.wentFields(p, read)));
@@ -401,9 +402,9 @@ export class ApplyRunner {
     }));
   }
 
-  /** A non-GET passed in the open control period. */
+  /** Whether a non-GET, non-draft pass went in the user window of the open control period. */
   private periodSends(): boolean {
-    return !!this.period && this.o.gate.passes().slice(this.period.mark).some((p) => p.window === 'user' && p.method !== 'GET');
+    return !!this.period && sendsOf(this.o.gate.passes().slice(this.period.mark)).some((p) => p.window === 'user');
   }
 
   /**
@@ -417,6 +418,7 @@ export class ApplyRunner {
     if (this.releasing || (this.maybeSent && this.state !== 'confirm' && this.state !== 'submitted')) return this.toConfirm();
     this.closing = true;
     this.handing = null;
+    if (this.state !== 'confirm' && this.state !== 'submitted') this.recordDrafts(); // before forget(): a run declined at review still records its drafts
     this.o.gate.forget();
     this.ac.abort(new Error('closed'));
     const unsent = this.state === 'confirm' ? reason === 'not-sent' : this.state !== 'submitted' && UNSENT.has(reason);
@@ -869,6 +871,7 @@ export class ApplyRunner {
   /** The release (design §4.6-4.7): I18 re-check, release cap, I16 commit, the forward click in a release window, then the outcome. */
   private async release(before: PageRead, fields: SentField[]): Promise<'go on' | 'end'> {
     const { host } = this.o;
+    await this.abortable(this.o.gate.waitDrafts(5000)); // a pending autosave or upload lands before the click is committed: Stop meanwhile is a plain stop
     if (!host.job().ingested) {
       await this.close('job-moved');
       return 'end';
@@ -915,7 +918,7 @@ export class ApplyRunner {
     }
     this.nextId = out.nextId;
     this.runCarrying = gate.hasCarryingPass();
-    const passes = gate.passes().filter((p) => p.window === 'release' && p.at >= at);
+    const passes = gate.passes().filter((p) => p.window === 'release' && p.at >= at && !p.draft);
     for (const p of passes) host.step({ kind: 'sent', text: `Sent ${p.method} ${p.host}${p.path} (${p.status ?? 'no answer'})` });
     this.sent.push(...fields);
     this.pageFields = [];
@@ -943,7 +946,12 @@ export class ApplyRunner {
     }
   }
 
-  /** The fields sent so far and every request passed in a send window (release or user). */
+  /** A run that ends without a send (Stop, or closed at review) still records the Ashby drafts that reached Ashby. */
+  private recordDrafts(): void {
+    if (this.o.gate.passes().some((p) => p.draft)) this.recordSent();
+  }
+
+  /** The fields sent so far and every request passed in a send window (release or user), plus every Ashby draft in any window (the exception, marked as a draft). */
   private recordSent(): void {
     const { gate, host } = this.o;
     gate.dropBodies(); // read by wentFields already: nothing keeps a sent body past the record
@@ -952,7 +960,7 @@ export class ApplyRunner {
       pages: this.pageNo,
       fields: this.sent,
       answered: this.sent.filter((f) => MARKED[f.source] === 'you answered').length,
-      sent: gate.passes().filter((p) => p.window === 'release' || p.window === 'user').map((p) => ({ method: p.method, path: `${p.host}${p.path}`, status: p.status })),
+      sent: sentRecord(gate.passes()),
       filled: gate.firstFill,
     });
   }

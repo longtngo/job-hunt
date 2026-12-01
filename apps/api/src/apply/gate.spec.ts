@@ -1,6 +1,7 @@
 import type { BrowserContext } from 'playwright';
 import { describe, expect, it } from 'vitest';
-import { carries, decide, Gate, type GateEvent, type GateWindow, isGraphqlQuery } from './gate';
+import { ASHBY_DRAFT_OPS } from './ashby-ops';
+import { carries, decide, draftOf, Gate, type GateEvent, type GateWindow, isGraphqlQuery } from './gate';
 
 describe('decide', () => {
   const row = (method: string, resourceType: string, topLevel: boolean, window: GateWindow, firstFill: boolean) =>
@@ -35,6 +36,260 @@ describe('decide', () => {
     expect(decide({ method, resourceType, topLevel, graphqlQuery }, { window, firstFill, untouched })).toBe(want));
 });
 
+describe('draftOf', () => {
+  type Req = Parameters<typeof draftOf>[0];
+  const GQL = 'https://jobs.ashbyhq.com/api/non-user-graphql';
+  const BUCKET =
+    'ashbyhq-infra-prd-main-app-uploaded-files-us-east-1.s3.us-east-1.amazonaws.com';
+  const ashby = (op: string, body?: string, over: Partial<Req> = {}): Req => ({
+    url: `${GQL}?op=${encodeURIComponent(op)}`,
+    method: 'POST',
+    resourceType: 'XHR',
+    headers: {
+      Origin: 'https://jobs.ashbyhq.com',
+      'content-type': 'application/json',
+    },
+    postData:
+      body ??
+      JSON.stringify({
+        operationName: op,
+        variables: { a: 1 },
+        query: ASHBY_DRAFT_OPS[op],
+      }),
+    ...over,
+  });
+  const s3 = (
+    over: Partial<Req> = {},
+    headers: Record<string, string> = {},
+  ): Req => ({
+    url: `https://${BUCKET}/`,
+    method: 'POST',
+    resourceType: 'XHR',
+    headers: {
+      Origin: 'https://jobs.ashbyhq.com',
+      'Content-Type': 'multipart/form-data; boundary=----x',
+      ...headers,
+    },
+    postData: 'ignored',
+    ...over,
+  });
+  const set = ASHBY_DRAFT_OPS['ApiSetFormValue']!;
+  it.each([
+    ['ApiSetFormValue', ashby('ApiSetFormValue'), true],
+    ['ApiCreateFileUploadHandle', ashby('ApiCreateFileUploadHandle'), true],
+    ['ApiSetFormValueToFile', ashby('ApiSetFormValueToFile'), true],
+    [
+      'lower-case origin',
+      ashby('ApiSetFormValue', undefined, {
+        headers: {
+          origin: 'https://jobs.ashbyhq.com',
+          'Content-Type': 'application/json; charset=utf-8',
+        },
+      }),
+      true,
+    ],
+    [
+      'resourceType Fetch',
+      ashby('ApiSetFormValue', undefined, { resourceType: 'Fetch' }),
+      true,
+    ],
+    ['S3 multipart POST', s3(), true],
+    [
+      'submit with its own text',
+      ashby(
+        'ApiSubmitSingleApplicationFormAction',
+        JSON.stringify({
+          operationName: 'ApiSubmitSingleApplicationFormAction',
+          query: 'mutation ApiSubmitSingleApplicationFormAction { x }',
+        }),
+      ),
+      false,
+    ],
+    [
+      'draft name, submit text',
+      ashby(
+        'ApiSetFormValue',
+        JSON.stringify({
+          operationName: 'ApiSetFormValue',
+          query:
+            'mutation ApiSetFormValue { ApiSubmitSingleApplicationFormAction(a:1){ok} }',
+        }),
+      ),
+      false,
+    ],
+    [
+      'pinned text plus a second operation',
+      ashby(
+        'ApiSetFormValue',
+        JSON.stringify({
+          operationName: 'ApiSetFormValue',
+          query: `${set}\nmutation ApiSubmitSingleApplicationFormAction { x }`,
+        }),
+      ),
+      false,
+    ],
+    [
+      'two query keys',
+      ashby(
+        'ApiSetFormValue',
+        `{"operationName":"ApiSetFormValue","query":${JSON.stringify(set)},"query":"mutation X { y }"}`,
+      ),
+      false,
+    ],
+    [
+      'hidden first query, pinned last',
+      ashby(
+        'ApiSetFormValue',
+        `{"operationName":"ApiSetFormValue","query":"mutation X { ApiSubmitSingleApplicationFormAction }","query":${JSON.stringify(set)},"variables":{}}`,
+      ),
+      false,
+    ],
+    [
+      'escaped duplicate key',
+      ashby(
+        'ApiSetFormValue',
+        `{"operationName":"ApiSetFormValue","\\u0071uery":"mutation X { y }","query":${JSON.stringify(set)}}`,
+      ),
+      false,
+    ],
+    [
+      'two operationName keys',
+      ashby(
+        'ApiSetFormValue',
+        `{"operationName":"X","operationName":"ApiSetFormValue","query":${JSON.stringify(set)}}`,
+      ),
+      false,
+    ],
+    [
+      'JSON array body',
+      ashby(
+        'ApiSetFormValue',
+        `[${JSON.stringify({ operationName: 'ApiSetFormValue', query: set })}]`,
+      ),
+      false,
+    ],
+    [
+      'query op',
+      ashby(
+        'ApiJobPosting',
+        JSON.stringify({
+          operationName: 'ApiJobPosting',
+          query: 'query ApiJobPosting { x }',
+        }),
+      ),
+      false,
+    ],
+    [
+      'no body',
+      ashby('ApiSetFormValue', undefined, { postData: undefined }),
+      false,
+    ],
+    ['bad JSON', ashby('ApiSetFormValue', '{"operationName":"query"'), false],
+    [
+      'text/plain',
+      ashby('ApiSetFormValue', undefined, {
+        headers: {
+          Origin: 'https://jobs.ashbyhq.com',
+          'content-type': 'text/plain',
+        },
+      }),
+      false,
+    ],
+    [
+      'no content-type',
+      ashby('ApiSetFormValue', undefined, {
+        headers: { Origin: 'https://jobs.ashbyhq.com' },
+      }),
+      false,
+    ],
+    [
+      'http',
+      ashby('ApiSetFormValue', undefined, {
+        url: GQL.replace('https', 'http'),
+      }),
+      false,
+    ],
+    [
+      'port 8443',
+      ashby('ApiSetFormValue', undefined, {
+        url: 'https://jobs.ashbyhq.com:8443/api/non-user-graphql',
+      }),
+      false,
+    ],
+    [
+      'other path',
+      ashby('ApiSetFormValue', undefined, {
+        url: 'https://jobs.ashbyhq.com/api/other',
+      }),
+      false,
+    ],
+    [
+      'host suffix',
+      ashby('ApiSetFormValue', undefined, {
+        url: 'https://jobs.ashbyhq.com.evil.io/api/non-user-graphql',
+      }),
+      false,
+    ],
+    [
+      'unparsable url',
+      ashby('ApiSetFormValue', undefined, { url: 'not a url' }),
+      false,
+    ],
+    [
+      'evil origin',
+      ashby('ApiSetFormValue', undefined, {
+        headers: {
+          Origin: 'https://evil.io',
+          'content-type': 'application/json',
+        },
+      }),
+      false,
+    ],
+    [
+      'origin missing',
+      ashby('ApiSetFormValue', undefined, {
+        headers: { 'content-type': 'application/json' },
+      }),
+      false,
+    ],
+    ['PUT', ashby('ApiSetFormValue', undefined, { method: 'PUT' }), false],
+    [
+      'Document',
+      ashby('ApiSetFormValue', undefined, { resourceType: 'Document' }),
+      false,
+    ],
+    [
+      'S3 evil bucket',
+      s3({ url: 'https://ashbyhq-evil.s3.us-east-1.amazonaws.com/' }),
+      false,
+    ],
+    ['S3 other path', s3({ url: `https://${BUCKET}/x` }), false],
+    ['S3 http', s3({ url: `http://${BUCKET}/` }), false],
+    ['S3 port', s3({ url: `https://${BUCKET}:8443/` }), false],
+    [
+      'S3 json content-type',
+      s3({}, { 'Content-Type': 'application/json' }),
+      false,
+    ],
+    ['S3 with a query string', s3({ url: `https://${BUCKET}/?x=1` }), false],
+    ['S3 evil origin', s3({}, { Origin: 'https://evil.io' }), false],
+    ['S3 PUT', s3({ method: 'PUT' }), false],
+    ['S3 Document', s3({ resourceType: 'Document' }), false],
+    ['operationName names an inherited property (constructor)', ashby('constructor', JSON.stringify({ operationName: 'constructor', query: set })), false],
+    ['an extra top-level key (documentId)', ashby('ApiSetFormValue', JSON.stringify({ operationName: 'ApiSetFormValue', variables: {}, query: set, documentId: 'd1' })), false],
+    ['extensions.persistedQuery', ashby('ApiSetFormValue', JSON.stringify({ operationName: 'ApiSetFormValue', variables: {}, query: set, extensions: { persistedQuery: { sha256Hash: 'x' } } })), false],
+    ['search is ?query=', ashby('ApiSetFormValue', undefined, { url: `${GQL}?query=mutation%20X` }), false],
+    ['?op= names another operation than the body', ashby('ApiSetFormValue', undefined, { url: `${GQL}?op=ApiSubmitSingleApplicationFormAction` }), false],
+    ['extra search parameter', ashby('ApiSetFormValue', undefined, { url: `${GQL}?op=ApiSetFormValue&x=1` }), false],
+    ['empty ?op=', ashby('ApiSetFormValue', undefined, { url: `${GQL}?op=` }), false],
+    ['operationName is an array (it would coerce to the op name)', ashby('ApiSetFormValue', `{"operationName":["ApiSetFormValue"],"variables":{},"query":${JSON.stringify(set)}}`), false],
+    ['a bare ?', ashby('ApiSetFormValue', undefined, { url: `${GQL}?` }), true],
+    ['a path value with \\u inside it (C:\\users\\ada)', ashby('ApiSetFormValue', JSON.stringify({ operationName: 'ApiSetFormValue', variables: { v: 'C:\\users\\ada' }, query: set })), true],
+    ['a real \\u escape', ashby('ApiSetFormValue', `{"operationName":"ApiSetFormValue","variables":{"v":"\\u0065"},"query":${JSON.stringify(set)}}`), false],
+    ['an escaped backslash then a real escape', ashby('ApiSetFormValue', `{"operationName":"ApiSetFormValue","variables":{"v":"\\\\\\u0065"},"query":${JSON.stringify(set)}}`), false],
+  ] as const)('%s', (_n, req, want) => expect(draftOf(req)).toBe(want));
+});
+
 describe('isGraphqlQuery', () => {
   const j = (o: unknown) => JSON.stringify(o);
   it.each([
@@ -53,6 +308,8 @@ describe('isGraphqlQuery', () => {
     ['urlencoded', 'query=query+Q+%7B+x+%7D', 'application/x-www-form-urlencoded', false],
     ['bad JSON', '{query', 'application/json', false],
     ['duplicate query key hiding a mutation', '{"query":"mutation M{x}","query":"query Q{x}"}', 'application/json', false],
+    ['a backslash-u inside a plain value (C:\\users)', j({ query: 'query Q { x }', variables: { p: 'C:\\users\\ada' } }), 'application/json', true],
+    ['an escaped backslash then a real escape', '{"query":"query Q { x }","v":"\\\\\\u0065"}', 'application/json', false],
     ['escaped mutation in a duplicate key', '{"query":"\\u006dutation M{x}","query":"query Q{x}"}', 'application/json', false],
     ['application/jsonx', j({ query: 'query Q { x }' }), 'application/jsonx', false],
     ['application/json-patch+json', j({ query: 'query Q { x }' }), 'application/json-patch+json', false],
@@ -599,4 +856,219 @@ describe('blocks: the app itself (API or web) on loopback', () => {
     expect(new Gate({ appPorts: [] }).blocks('http://127.0.0.1:3430/api/apply')).toBe(true);
   });
   it('an unparsable URL is blocked (fail closed)', () => expect(g.blocks('http://[zz/')).toBe(true));
+});
+
+describe('Gate: Ashby drafts (fake CDP)', () => {
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const headers = { Origin: 'https://jobs.ashbyhq.com', 'content-type': 'application/json' };
+  const draftBody = (extra = '') =>
+    JSON.stringify({ operationName: 'ApiSetFormValue', variables: { v: `Ada Lovelace${extra}` }, query: ASHBY_DRAFT_OPS['ApiSetFormValue'] });
+  const draftReq = (over: Record<string, unknown> = {}) => ({ url: 'https://jobs.ashbyhq.com/api/non-user-graphql?op=ApiSetFormValue', headers, postData: draftBody(), ...over });
+  const setup = async (now?: () => number) => {
+    const f = fakeCtx();
+    const g = new Gate(now ? { now, windowMinMs: 200, windowCapMs: 600 } : { windowMinMs: 200, windowCapMs: 600 });
+    await g.install(f.ctx);
+    const events: GateEvent[] = [];
+    g.onEvent = (e) => events.push(e);
+    g.markFirstFill();
+    g.addFilled('Ada Lovelace');
+    return { f, g, events };
+  };
+
+  it('an honest autosave with no window is continued and recorded as a draft without a body', async () => {
+    const { f, g, events } = await setup();
+    f.paused('d1', 'P1', 'POST', 'XHR', draftReq());
+    expect(await f.answer('d1')).toBe('Fetch.continueRequest');
+    expect(g.passes()).toHaveLength(1);
+    expect(g.passes()[0]).toMatchObject({ draft: true, carries: true, window: 'none', topLevel: false, status: null });
+    expect(g.passes()[0]).not.toHaveProperty('body');
+    expect(events.map((e) => e.verdict)).toEqual(['pass']);
+  });
+
+  it('in a user window it is not a user send', async () => {
+    const { f, g } = await setup();
+    let sends = 0;
+    g.onUserSend = () => sends++;
+    g.armUser();
+    g.noteUserAction('click');
+    f.paused('d1', 'P1', 'POST', 'XHR', draftReq());
+    expect(await f.answer('d1')).toBe('Fetch.continueRequest');
+    expect(sends).toBe(0);
+    expect(g.inFlight()).toBe(0);
+    expect(g.passes()[0]).toMatchObject({ draft: true, window: 'user' });
+  });
+
+  describe('a user submit after a carrying draft (S1)', () => {
+    // Ashby's own value-less submit: a mutation POST to the draft host.
+    const submit = (over: Record<string, unknown> = {}) => ({
+      url: 'https://jobs.ashbyhq.com/api/non-user-graphql?op=ApiSubmitSingleApplicationFormAction',
+      headers,
+      postData: JSON.stringify({ operationName: 'ApiSubmitSingleApplicationFormAction', variables: {}, query: 'mutation ApiSubmitSingleApplicationFormAction { x }' }),
+      ...over,
+    });
+    const userSubmit = async (draftFirst: boolean, over: Record<string, unknown> = {}, later: Record<string, unknown> = submit()) => {
+      const { f, g } = await setup();
+      let sends = 0;
+      g.onUserSend = () => sends++;
+      if (draftFirst) {
+        f.paused('d1', 'P1', 'POST', 'XHR', draftReq(over));
+        await f.answer('d1');
+      }
+      g.armUser();
+      g.noteUserAction('click');
+      f.paused('u1', 'P1', 'POST', 'XHR', later);
+      expect(await f.answer('u1')).toBe('Fetch.continueRequest');
+      return sends;
+    };
+
+    it('a beacon to another host after a carrying draft is not a send', async () => {
+      expect(await userSubmit(true, {}, { url: 'https://telemetry.example/collect', headers: {}, postData: 'e=1' })).toBe(0);
+    });
+
+    it('a read-only query to the draft host after a carrying draft is not a send', async () => {
+      const q = JSON.stringify({ operationName: 'ApiAutocompleteGeoLocation', variables: {}, query: 'query ApiAutocompleteGeoLocation { x }' });
+      expect(await userSubmit(true, {}, submit({ url: 'https://jobs.ashbyhq.com/api/non-user-graphql?op=ApiAutocompleteGeoLocation', postData: q }))).toBe(0);
+    });
+
+    it('a value-less non-draft POST in the user window after a carrying draft is a user send, once', async () => {
+      expect(await userSubmit(true)).toBe(1);
+    });
+
+    const opBody = (op: string) => JSON.stringify({ operationName: op, variables: {}, query: `mutation ${op} { x }` });
+    it.each(['ApiRecordCookieConsent', 'ApiRemoveFileFromFormValue', 'ApiAddManyFilesToFormValue', 'ApiAutofillApplicationFormWithUploadedResume'])(
+      'Ashby\'s own %s mutation after a carrying draft is not a send',
+      async (op) => {
+        expect(await userSubmit(true, {}, submit({ url: `https://jobs.ashbyhq.com/api/non-user-graphql?op=${op}`, postData: opBody(op) }))).toBe(0);
+      },
+    );
+
+    it('the real submit mutation is still a send', async () => {
+      expect(await userSubmit(true, {}, submit({ postData: opBody('ApiSubmitSingleApplicationFormAction') }))).toBe(1);
+    });
+
+    it('a body with a duplicate operationName key is not recognised as consent, so it counts', async () => {
+      // JSON.parse keeps the last key, so consent is the one the parse sees: only the key-count check makes this count.
+      const dup = '{"operationName":"ApiSubmitSingleApplicationFormAction","operationName":"ApiRecordCookieConsent","variables":{},"query":"mutation X { x }"}';
+      expect(await userSubmit(true, {}, submit({ postData: dup }))).toBe(1);
+    });
+
+    it('a \\u-escaped consent body is not recognised, so it counts', async () => {
+      const esc = '{"operationName":"ApiRecordCookie\\u0043onsent","variables":{},"query":"mutation X { x }"}';
+      expect(await userSubmit(true, {}, submit({ postData: esc }))).toBe(1);
+    });
+
+    it('control: with no earlier draft a value-less POST is not a user send', async () => {
+      expect(await userSubmit(false)).toBe(0);
+    });
+
+    it('a draft that carried no filled value does not make a later value-less POST a send', async () => {
+      expect(await userSubmit(true, { postData: draftBody().replace('Ada Lovelace', 'Grace H') })).toBe(0);
+    });
+
+    it('a carrying draft passed in an earlier window still counts in the user window (any window)', async () => {
+      const { f, g } = await setup();
+      let sends = 0;
+      g.onUserSend = () => sends++;
+      const rel = g.openRelease();
+      f.paused('d1', 'P1', 'POST', 'XHR', draftReq());
+      await f.answer('d1');
+      rel.close();
+      g.armUser();
+      g.noteUserAction('key');
+      f.paused('u1', 'P1', 'POST', 'XHR', submit());
+      await f.answer('u1');
+      expect(sends).toBe(1);
+    });
+
+    it('a GET in the user window after a carrying draft is not a send', async () => {
+      const { f, g } = await setup();
+      let sends = 0;
+      g.onUserSend = () => sends++;
+      f.paused('d1', 'P1', 'POST', 'XHR', draftReq());
+      await f.answer('d1');
+      g.armUser();
+      g.noteUserAction('click');
+      f.paused('u1', 'P1', 'GET', 'XHR');
+      await f.answer('u1');
+      expect(sends).toBe(0);
+    });
+
+  });
+
+  it('in a release window it is continued and not waited for', async () => {
+    const { f, g } = await setup();
+    const rel = g.openRelease();
+    f.paused('d1', 'P1', 'POST', 'XHR', draftReq());
+    expect(await f.answer('d1')).toBe('Fetch.continueRequest');
+    expect(g.inFlight()).toBe(0);
+    // not a release carrier either: its response does not end the window early
+    f.respond('d1');
+    let closed = false;
+    void rel.closed.then(() => (closed = true));
+    await sleep(300); // past the 200 ms minimum: a carrier's response would have closed it
+    expect(closed).toBe(false);
+    rel.close();
+  });
+
+  it('a draft-shaped request that fails draftOf is blocked', async () => {
+    const { f, g } = await setup();
+    f.paused('d1', 'P1', 'POST', 'XHR', draftReq({ headers: { ...headers, Origin: 'https://evil.example' } }));
+    expect(await f.answer('d1')).toBe('Fetch.failRequest');
+    expect(g.passes()).toHaveLength(0);
+  });
+
+  describe('waitDrafts', () => {
+    it('resolves at once with no drafts', async () => {
+      const { g } = await setup();
+      const t0 = Date.now();
+      await g.waitDrafts(5000);
+      expect(Date.now() - t0).toBeLessThan(50);
+    });
+
+    it('waits for a fresh unanswered draft until it responds', async () => {
+      const { f, g } = await setup();
+      f.paused('d1', 'P1', 'POST', 'XHR', draftReq());
+      await f.answer('d1');
+      setTimeout(() => f.respond('d1', 200), 100);
+      const t0 = Date.now();
+      await g.waitDrafts(5000);
+      const took = Date.now() - t0;
+      expect(took).toBeGreaterThanOrEqual(90);
+      expect(took).toBeLessThan(400);
+      expect(g.passes()[0]!.respondedAt).not.toBeNull();
+    });
+
+    it('stops waiting for a draft that ages past the cap while waiting', async () => {
+      let t = 0;
+      const { f, g } = await setup(() => t);
+      f.paused('d1', 'P1', 'POST', 'XHR', draftReq());
+      await f.answer('d1');
+      setTimeout(() => (t = 10_000), 40);
+      const t0 = Date.now();
+      await g.waitDrafts(400);
+      expect(Date.now() - t0).toBeLessThan(200);
+    });
+
+    it('does not wait for a draft already older than the cap', async () => {
+      let t = 0;
+      const { f, g } = await setup(() => t);
+      f.paused('d1', 'P1', 'POST', 'XHR', draftReq());
+      await f.answer('d1');
+      t = 10_000;
+      const t0 = Date.now();
+      await g.waitDrafts(5000);
+      expect(Date.now() - t0).toBeLessThan(50);
+    });
+
+    it('ignores an unanswered non-draft pass', async () => {
+      const { f, g } = await setup();
+      g.armUser();
+      g.noteUserAction('click');
+      f.paused('r1', 'P1', 'POST', 'XHR', { postData: 'em=Ada+Lovelace', headers: { 'content-type': 'application/x-www-form-urlencoded' } });
+      await f.answer('r1');
+      const t0 = Date.now();
+      await g.waitDrafts(5000);
+      expect(Date.now() - t0).toBeLessThan(50);
+    });
+  });
 });
