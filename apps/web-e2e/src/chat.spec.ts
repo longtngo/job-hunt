@@ -20,7 +20,12 @@ async function seed(request: APIRequestContext, company: string, status?: 'appli
 const chatBtn = (page: Page, company: string) => page.getByRole('button', { name: `Side chat about ${company}`, exact: true });
 const chatTabs = (page: Page) => page.getByRole('tab', { name: /💬 Chat/ });
 const panelOf = (page: Page) => page.getByRole('complementary', { name: 'Side panel' });
-const ask = async (page: Page, text: string) => { await page.getByLabel('Message').fill(text); await page.getByLabel('Message').press('Enter'); };
+// Enter sends only once the chat is loaded and idle (before that it does nothing): Send is enabled then.
+const ask = async (page: Page, text: string) => {
+  await page.getByLabel('Message').fill(text);
+  await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeEnabled(WAIT);
+  await page.getByLabel('Message').press('Enter');
+};
 const width = async (page: Page) => (await panelOf(page).boundingBox())!.width;
 
 test('a Board card opens its chat without the detail popup; the chat and the filled button survive a reload', async ({ page, request }) => {
@@ -96,7 +101,7 @@ test('Stop ends a slow answer with "Stopped." and leaves the composer ready', as
   await expect(page.getByText('Stopped.')).toBeVisible({ timeout: 3000 });
   await expect(page.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0);
   await page.getByLabel('Message').fill('again');
-  await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeEnabled(WAIT);
 });
 
 test('a failed answer says so and offers Try again', async ({ page, request }) => {
