@@ -200,7 +200,7 @@ describe('confirm records the sends that went', () => {
       void runner[act]();
       await done;
       expect(h.state).toEqual({ s: 'confirm' });
-      expect(h.records.at(-1)?.sent?.map((x) => `${x.method} ${new URL(`http://${x.path}`).pathname}`)).toEqual(['POST /done']);
+      expect(h.records.at(-1)?.sent?.map((x) => `${x.method} ${new URL(`http://${x.path}`).pathname}`).filter((x) => x !== 'GET /favicon.ico')).toEqual(['POST /done']); // Chrome's own favicon GET may land in the window
     }), T);
 });
 

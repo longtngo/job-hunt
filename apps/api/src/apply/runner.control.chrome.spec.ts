@@ -287,7 +287,7 @@ describe('hand back', () => {
     expect(h.calls.at(-1)).toBe('submitted');
     expect(posts(f)).toEqual(['POST /done']);
     const rec = h.records.at(-1);
-    expect(rec?.sent?.map((x) => `${x.method} ${new URL(`http://${x.path}`).pathname}`)).toEqual(['POST /done']);
+    expect(rec?.sent?.map((x) => `${x.method} ${new URL(`http://${x.path}`).pathname}`).filter((x) => x !== 'GET /favicon.ico')).toEqual(['POST /done']); // Chrome's own favicon GET may land in the window
     expect(rec?.fields?.map((x) => x.label)).toEqual(['Full name', 'Email', 'Cover letter']); // Country went as its untouched default
     expect(g.gate.passes().filter((x) => x.body)).toEqual([]); // the kept body is dropped once the record is built
     expect(status(() => runner.takeControl())).toBe(409);
