@@ -10,6 +10,9 @@ test('a run with a cap of 1 adds one job, and Add anyway adds the one over the c
   await page.getByRole('button', { name: 'New search' }).click();
   await page.getByLabel('Name').fill('Remote roles');
   await page.locator('#search-queries').fill('remote typescript roles'); // an empty line needs profile titles, which this project does not own
+  await page.getByRole('complementary', { name: 'Where to look' }).getByRole('button', { name: 'Add jobs.lever.co' }).click();
+  await expect(page.locator('#search-sites')).toHaveValue(/jobs\.lever\.co/);
+  await expect(page.getByRole('group', { name: 'Suggested sites' })).toBeHidden(); // wide: the panel, not the chips
   await page.getByLabel('How often').selectOption({ label: 'Daily' });
   await page.getByLabel('Up to this many new jobs per run').fill('1');
   await page.getByRole('button', { name: 'Save' }).click();
@@ -37,4 +40,14 @@ test('a run with a cap of 1 adds one job, and Add anyway adds the one over the c
     const { jobs } = (await (await page.request.get('/api/jobs')).json()) as { jobs: { url: string }[] };
     return jobs.map((j) => j.url).filter((u) => FOUND.includes(u)).sort();
   }, { timeout: 30_000 }).toEqual(FOUND);
+});
+
+test('a narrow new-search form shows the chips, not the panel', async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 800 });
+  await page.goto('/');
+  await page.getByRole('tab', { name: /^Searches/ }).click();
+  await page.getByRole('button', { name: 'New search' }).click();
+  await page.locator('#search-queries').fill('remote typescript roles');
+  await expect(page.getByRole('group', { name: 'Suggested sites' })).toBeVisible();
+  await expect(page.getByRole('complementary', { name: 'Where to look' })).toBeHidden();
 });

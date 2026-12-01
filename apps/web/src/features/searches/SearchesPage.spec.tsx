@@ -65,6 +65,8 @@ beforeEach(() => {
     }),
     http.post('*/api/searches/hits/:id/add', async ({ request }) => { await record(request); return HttpResponse.json({ jobId: 77 }); }),
     http.get('*/api/jobs', () => HttpResponse.json({ jobs: [], rejected: [], noProfile: false, line: 5 })),
+    http.get('*/api/profile', () => HttpResponse.json({ preferences: { workMode: 'remote-only', titles: '', locations: [] } })),
+    http.get('*/api/integrations', () => HttpResponse.json({ linkedin: { login: { state: 'none', at: null, readOkAt: null } } })),
   );
 });
 
@@ -81,6 +83,14 @@ describe('SearchesPage', () => {
     expect(screen.getByText('Each run: about $0.70 to search, plus about $0.80 for each job it adds.')).toBeTruthy();
     // a new search has nothing to delete
     expect(screen.queryByRole('button', { name: 'Delete search' })).toBeNull();
+  });
+
+  it('puts the Sites hint directly under the Sites box', async () => {
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'New search' }));
+    const hint = screen.getByLabelText('Sites (optional)').nextElementSibling as HTMLElement;
+    expect(hint.textContent).toBe('One per line. Empty searches the whole web.');
+    expect(hint.nextElementSibling?.textContent).toContain('Why these, and all sites');
   });
 
   it('creates a search with the typed fields and selects it', async () => {
@@ -470,8 +480,15 @@ describe('SearchesPage', () => {
 
     it('Save', async () => {
       hang('post', '*/api/searches');
+      server.use(
+        http.get('*/api/profile', () => HttpResponse.json({ preferences: { workMode: 'any', titles: 'Designer', locations: [] } })),
+        http.get('*/api/integrations', () => HttpResponse.json({ linkedin: { login: { state: 'ok', at: null, readOkAt: null } } })),
+      );
       show();
       fireEvent.click(await screen.findByRole('button', { name: 'New search' }));
+      // The suggestions under the form load the profile and integrations: let both settle before the test acts, or they settle outside act().
+      await screen.findAllByText('Your searches are empty, so these follow your profile: any work mode.');
+      await screen.findAllByText('Reads through your signed-in LinkedIn');
       fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'S' } });
       await pressTwice(screen.getByRole('button', { name: 'Save' }));
     });
@@ -727,5 +744,54 @@ describe('TopBar Searches tab', () => {
     expect(screen.queryByRole('searchbox', { name: 'Filter' })).toBeNull();
     bar();
     expect(screen.getByRole('searchbox', { name: 'Filter' })).toBeTruthy();
+  });
+
+  describe('site suggestions', () => {
+    const panel = () => within(screen.getByRole('complementary', { name: 'Where to look' }));
+    const sites = () => screen.getByLabelText('Sites (optional)') as HTMLTextAreaElement;
+    const openNew = async (queries: string) => {
+      show();
+      fireEvent.click(await screen.findByRole('button', { name: 'New search' }));
+      fireEvent.change(screen.getByLabelText('Searches'), { target: { value: queries } });
+    };
+
+    it('Add puts the domain in Sites and Save sends it', async () => {
+      await openNew('remote typescript roles');
+      fireEvent.click(await panel().findByRole('button', { name: 'Add jobs.lever.co' }));
+      expect(sites().value.endsWith('jobs.lever.co')).toBe(true);
+      fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'N' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() => expect((calls[0]?.body as { sites: string }).sites).toContain('jobs.lever.co'));
+    });
+
+    it('a full Sites box shows the message and stays unchanged; editing Sites clears it', async () => {
+      await openNew('remote typescript roles');
+      const before = 'a'.repeat(995);
+      fireEvent.change(sites(), { target: { value: before } });
+      fireEvent.click(await panel().findByRole('button', { name: 'Add jobs.lever.co' }));
+      expect(sites().value).toBe(before);
+      const msg = await screen.findAllByText(/^Sites is full/);
+      expect(msg.length).toBeGreaterThan(0);
+      fireEvent.change(sites(), { target: { value: before + 'b' } });
+      expect(screen.queryAllByText(/^Sites is full/)).toHaveLength(0);
+    });
+    it('a successful add clears the full message', async () => {
+      await openNew('remote typescript roles');
+      fireEvent.change(sites(), { target: { value: 'a'.repeat(990) } });
+      fireEvent.click(await panel().findByRole('button', { name: 'Add jobs.lever.co' }));
+      expect((await screen.findAllByText(/^Sites is full/)).length).toBeGreaterThan(0);
+      fireEvent.click(await panel().findByRole('button', { name: 'Add remote.co' }));
+      expect(sites().value).toBe('a'.repeat(990) + '\nremote.co');
+      expect(screen.queryAllByText(/^Sites is full/)).toHaveLength(0);
+    });
+
+    it('Edit setup: Add then Save PUTs the domain', async () => {
+      data = { searches: [search(1, { queries: 'remote typescript roles', sites: 'x.io' })] };
+      show();
+      fireEvent.click(await screen.findByRole('button', { name: 'Edit setup' }));
+      fireEvent.click(await panel().findByRole('button', { name: 'Add jobs.lever.co' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() => expect(calls[0]).toMatchObject({ method: 'PUT', path: '/api/searches/1', body: { sites: 'x.io\njobs.lever.co' } }));
+    });
   });
 });
