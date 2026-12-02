@@ -457,14 +457,28 @@ describe('runner review round 1', () => {
     expect(h.state).toEqual({ s: 'stopped', reason: 'by-you' });
   }), T);
 
-  it('settle: a post that never stops navigating is bounded (15 s per settle) and Stop ends it at once', withRunner({
+  it('settle: a post that never stops navigating is bounded (at most 4 settles of 15 s each) and stops as no-apply', withRunner({
     '/hop': { html: "<p>Hop</p><script>setTimeout(()=>location.replace('/hop?'+Date.now()),300)</script>" },
   }, {}, async ({ f, h, runner }) => {
-    const t0 = Date.now();
+    // Design worst case: the load settle, the one re-settle before no-apply, and one retry settle for each of the two reads that
+    // threw mid-navigation. Count them (the number does not depend on machine load, unlike elapsed time); past the cap, Stop the run.
+    const MAX_SETTLES = 4;
+    const took: number[] = [];
+    // Calls, not finished settles: a settle past the cap is Stopped and never finishes, but still counts.
+    let calls = 0;
+    const r = runner as unknown as { settle: () => Promise<void> };
+    const settle = r.settle.bind(runner);
+    r.settle = async () => {
+      if (++calls > MAX_SETTLES) return void runner.stop();
+      const t = Date.now();
+      try { await settle(); } finally { took.push(Date.now() - t); }
+    };
     await runner.run(f.url('/hop'));
     expect(h.state).toEqual({ s: 'stopped', reason: 'no-apply' });
-    expect(Date.now() - t0).toBeLessThan(2 * 15_000 + 3000);
-  }), 60_000);
+    expect(took.length).toBeGreaterThanOrEqual(2);
+    expect(calls).toBeLessThanOrEqual(MAX_SETTLES);
+    for (const ms of took) expect(ms).toBeLessThan(15_000 + 2000); // each settle ends at its own 15 s cap
+  }), 120_000);
 
   it('Stop during settle returns at once', withRunner({
     '/hop': { html: "<p>Hop</p><script>setTimeout(()=>location.replace('/hop?'+Date.now()),300)</script>" },
