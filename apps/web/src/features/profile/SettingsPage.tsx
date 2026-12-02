@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { AiToolsPage } from '@/features/ai-tools/AiToolsPage';
 import { IntegrationsPage } from '@/features/integrations/IntegrationsPage';
 import { ApplySettings } from './ApplySettings';
 import { ProfilePage } from './ProfilePage';
@@ -18,7 +19,7 @@ const useNarrow = () => {
   return narrow;
 };
 
-export type SettingsTab = 'profile' | 'apply' | 'integrations';
+export type SettingsTab = 'profile' | 'apply' | 'integrations' | 'ai-tools';
 
 // Under 640 px the tab list is a row above the content; from sm up it is a column on the left. `tab`: the App's choice (See what the
 // scorer learned must land on Profile, Change when it stops on Apply for me); without it the page keeps its own.
@@ -30,10 +31,12 @@ export function SettingsPage({ tab, onTab }: { tab?: SettingsTab; onTab?: (t: Se
         <TabsTrigger value="profile">Profile</TabsTrigger>
         <TabsTrigger value="apply">Apply for me</TabsTrigger>
         <TabsTrigger value="integrations">Integrations</TabsTrigger>
+        <TabsTrigger value="ai-tools">AI tools</TabsTrigger>
       </TabsList>
       <TabsContent value="profile" className="min-w-0"><ProfilePage /></TabsContent>
       <TabsContent value="apply" className="min-w-0"><ApplySettings /></TabsContent>
       <TabsContent value="integrations" className="min-w-0"><IntegrationsPage /></TabsContent>
+      <TabsContent value="ai-tools" className="min-w-0"><AiToolsPage /></TabsContent>
     </Tabs>
   );
 }

@@ -110,6 +110,8 @@ const ask = (f: Field, reason: Question['reason'], context: string | null = null
     draft: null,
     rememberable: reason !== 'voluntary' && !isSecret(f),
     placeholder: f.placeholder,
+    lookups: 0,
+    folders: [],
   },
 });
 const skip = (f: Field): FillPlan => ({ fieldId: f.id, action: 'skip' });

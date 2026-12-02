@@ -64,9 +64,9 @@ export class ApplyController {
     this.svc.answer(id, parse(AnswerInput, body));
   }
 
-  @Post('runs/:id/draft') @HttpCode(204) async draft(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
+  @Post('runs/:id/draft') @HttpCode(200) async draft(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
     const d = parse(Draft, body);
-    await this.svc.draftAgain(id, d.fieldId, d.mine);
+    return { drafted: await this.svc.draftAgain(id, d.fieldId, d.mine) };
   }
 
   @Post('runs/:id/control') @HttpCode(204) async control(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {

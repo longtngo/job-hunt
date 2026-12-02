@@ -324,3 +324,23 @@ export const chatMessages = sqliteTable(
     check('chat_assistant_has_outcome', sql`(role = 'assistant') = (outcome is not null)`),
   ],
 );
+
+/** A Model Context Protocol server the agent may call. One `reports` row at most; any number of `custom`. */
+export const mcpServers = sqliteTable(
+  'mcp_servers',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    name: text('name').notNull(),
+    /** 'reports' | 'custom' */
+    kind: text('kind').notNull(),
+    /** JSON: { bin, root, include, folders } for reports, { argv } for custom. */
+    configJson: text('config_json').notNull(),
+    enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
+    /** JSON array of McpFeature ids. */
+    featuresJson: text('features_json').notNull().default('[]'),
+    /** JSON of the last McpTest. */
+    testJson: text('test_json'),
+    createdAt: ts('created_at').notNull(),
+  },
+  (t) => [uniqueIndex('mcp_servers_one_reports').on(t.kind).where(sql`${t.kind} = 'reports'`)],
+);

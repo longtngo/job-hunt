@@ -13,4 +13,11 @@ describe('StepList', () => {
     rerender(<StepList steps={steps} startedAt={AT} live={false} />);
     expect(screen.queryByText('now')).toBeNull();
   });
+
+  it('shows the server\'s drafting step text and its sub unchanged', () => {
+    const text = 'Drafting 3 answers';
+    render(<StepList steps={[{ at: AT, kind: 'now', text, sub: 'Why us, Biggest win, Anything else' }]} startedAt={AT} live />);
+    expect(screen.getByText(text)).toBeTruthy();
+    expect(screen.getByText('Why us, Biggest win, Anything else')).toBeTruthy();
+  });
 });

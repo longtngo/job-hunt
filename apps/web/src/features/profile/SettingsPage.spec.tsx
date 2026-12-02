@@ -16,11 +16,11 @@ beforeEach(() => server.use(
 ));
 
 describe('SettingsPage', () => {
-  it('has a vertical tab list Profile, Apply for me and Integrations; Profile has no LinkedIn card; each tab shows its page', async () => {
+  it('has a vertical tab list Profile, Apply for me, Integrations and AI tools; Profile has no LinkedIn card; each tab shows its page', async () => {
     renderWithClient(<SettingsPage />);
     const list = screen.getByRole('tablist');
     expect(list.getAttribute('aria-orientation')).toBe('vertical');
-    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Profile', 'Apply for me', 'Integrations']);
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Profile', 'Apply for me', 'Integrations', 'AI tools']);
     expect(screen.getByRole('tab', { name: 'Profile' }).getAttribute('aria-selected')).toBe('true');
     expect(await screen.findByLabelText('Resume file')).toBeTruthy();
     expect(screen.queryByText('LinkedIn profile')).toBeNull();

@@ -4,15 +4,11 @@ import { LINKEDIN_MAX, type LinkedinIntegration } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { useLinkedinLogout, useLinkedinTask, useLinkedinText, useLostSave, usePutProfile, useUploadLinkedin } from '@/api/hooks';
+import { ago } from '@/lib/format';
 import { RemoveDialog } from './RemoveDialog';
 
 const date = (ms: number) => new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 const dateTime = (ms: number) => new Date(ms).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-const ago = (ms: number) => {
-  const m = Math.max(0, Math.round((Date.now() - ms) / 60_000));
-  const [n, unit] = m < 60 ? [m, 'minute'] : m < 1440 ? [Math.round(m / 60), 'hour'] : [Math.round(m / 1440), 'day'];
-  return n === 0 ? 'just now' : `${n} ${unit}${n === 1 ? '' : 's'} ago`;
-};
 const SOURCE = { linkedin: 'Read from LinkedIn', pdf: 'Added from a PDF', paste: 'Pasted' } as const;
 const CHIP = { ok: ['Logged in', 'bg-hi-soft text-hi'], expired: ['Login expired', 'bg-lo-soft text-lo'], none: ['No login', 'bg-muted text-muted-foreground'] } as const;
 const note = 'text-sm text-muted-foreground';
@@ -33,7 +29,7 @@ function Login({ li, onLogin }: { li: LinkedinIntegration; onLogin: () => void }
   const run = (m: { mutateAsync: () => Promise<unknown> }, id: string, lost: string) => { check.reset(); logout.reset(); m.mutateAsync().catch(track(id, lost).failed); };
   return (
     <Part title="Login">
-      {state === 'ok' && <p className={note}>Logged in, in the app's own browser.{at != null && ` Checked ${dateTime(at)}`}{readOkAt != null && `; last LinkedIn read worked ${ago(readOkAt)}`}.</p>}
+      {state === 'ok' && <p className={note}>Logged in, in the app's own browser.{at != null && ` Checked ${dateTime(at)}`}{readOkAt != null && `; last LinkedIn read worked ${ago(readOkAt, Math.round)}`}.</p>}
       {state === 'expired' && <div role="alert" className="rounded-lg bg-lo-soft px-3 py-2 text-sm text-lo">LinkedIn signed the app's browser out{at != null && ` (it asked to sign in at ${dateTime(at)})`}. LinkedIn job links fail until you log in again.</div>}
       {state === 'none' && <p className={note}>No login: LinkedIn job links are read without one, so most need Give PDF or text.</p>}
       {failed && <p className="mt-2 text-sm text-destructive">{failed}</p>}

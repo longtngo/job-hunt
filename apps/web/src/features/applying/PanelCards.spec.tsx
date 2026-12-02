@@ -16,7 +16,7 @@ const run = (o: Partial<ApplyRunDetail> = {}): ApplyRunDetail => ({
   filled: true, line: '', startedAt: AT, endedAt: null, jobBack: false, control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null,
   keepOpenMin: 10, record: null, host: 'job-boards.greenhouse.io', stepOf: { n: 2, m: 3 }, page: 2, ...o,
 });
-const q = (o: Partial<Question> = {}): Question => ({ fieldId: 'f1', label: 'What are your salary expectations for this role?', kind: 'text', options: [], required: true, reason: 'salary', context: 'The post lists $170K - $230K.', draft: null, rememberable: true, placeholder: null, ...o });
+const q = (o: Partial<Question> = {}): Question => ({ fieldId: 'f1', label: 'What are your salary expectations for this role?', kind: 'text', options: [], required: true, reason: 'salary', context: 'The post lists $170K - $230K.', draft: null, rememberable: true, placeholder: null, lookups: 0, folders: [], ...o });
 const essay = q({ fieldId: 'f2', label: 'Why do you want to work here?', kind: 'essay', reason: 'essay', context: null, draft: 'I have spent four years…' });
 const field = (label: string, value: string, source: SentField['source'], page = 3): SentField => ({ page, label, value, source });
 const review = (o: Partial<ReviewInfo> = {}): ReviewInfo => ({
@@ -164,6 +164,90 @@ describe('PanelCards: questions', () => {
       fireEvent.click(btn('Draft again'));
       await waitFor(() => expect(hits[2 + i]).toEqual({ method: 'POST', path: '/api/apply/runs/1/draft', body: { fieldId: 'f2' } }));
     }
+  });
+
+  it('an essay shows its report lookups and folders; none when 0; one reads "1 report lookup"', () => {
+    const { rerender } = mount(<PanelCards run={run({ questions: [{ ...essay, lookups: 6, folders: ['agent-skills', 'resource-broker'] }] })} {...cbs()} />);
+    expect(screen.getByText('Draft · used 6 report lookups (agent-skills, resource-broker). Check it before you use it.')).toBeTruthy();
+    rerender(<PanelCards run={run({ questions: [{ ...essay, lookups: 1, folders: ['agent-skills'] }] })} {...cbs()} />);
+    expect(screen.getByText('Draft · used 1 report lookup (agent-skills). Check it before you use it.')).toBeTruthy();
+    rerender(<PanelCards run={run({ questions: [{ ...essay, lookups: 2, folders: [] }] })} {...cbs()} />);
+    expect(screen.getByText('Draft · used 2 report lookups. Check it before you use it.')).toBeTruthy();
+    rerender(<PanelCards run={run({ questions: [essay] })} {...cbs()} />);
+    expect(screen.queryByText(/report lookup/)).toBeNull();
+  });
+
+  it('a blank draft that made lookups still shows the lookups line, with the could-not-draft note', () => {
+    mount(<PanelCards run={run({ questions: [{ ...essay, draft: null, lookups: 1, folders: ['atlas'] }] })} {...cbs()} />);
+    expect(screen.getByText('Draft · used 1 report lookup (atlas). Check it before you use it.')).toBeTruthy();
+    expect(screen.getByText(/The agent could not draft this one/)).toBeTruthy();
+  });
+
+  it('with report lookups the note says the draft used your reports and drops the Redraft sentence; with none it is unchanged', () => {
+    const { rerender } = mount(<PanelCards run={run({ questions: [{ ...essay, lookups: 2, folders: ['atlas'] }] })} {...cbs()} />);
+    expect(screen.getByText('Drafted from your resume, the job post and your reports. Edit it or write your own. Essays are not remembered; each job gets its own.')).toBeTruthy();
+    rerender(<PanelCards run={run({ questions: [essay] })} {...cbs()} />);
+    expect(screen.getByText('Drafted from your resume and the job post. Edit it or write your own; Redraft from my edit polishes what you wrote. Essays are not remembered; each job gets its own.')).toBeTruthy();
+  });
+
+  it('the draft box is read-only while Draft again or Redraft is pending, so typing is not lost', async () => {
+    serve();
+    let release = () => undefined as void;
+    server.use(http.post('*/api/apply/runs/:id/draft', async () => { await new Promise<void>((r) => { release = r; }); return HttpResponse.json({ drafted: true }); }));
+    mount(<PanelCards run={run({ questions: [essay] })} {...cbs()} />);
+    const box = screen.getByRole('textbox', { name: 'Draft answer' }) as HTMLTextAreaElement;
+    expect(box.readOnly).toBe(false);
+    fireEvent.click(btn('Draft again'));
+    await waitFor(() => expect(box.readOnly).toBe(true));
+    release();
+    await waitFor(() => expect(box.readOnly).toBe(false));
+  });
+
+  it('Draft again answering { drafted: false } says the earlier draft is kept, and the next click clears it', async () => {
+    serve();
+    let drafted = false;
+    server.use(http.post('*/api/apply/runs/:id/draft', () => HttpResponse.json({ drafted })));
+    mount(<PanelCards run={run({ questions: [essay] })} {...cbs()} />);
+    fireEvent.click(btn('Draft again'));
+    await screen.findByText("Couldn't draft a new answer; your earlier draft is kept.");
+    drafted = true;
+    fireEvent.click(btn('Draft again'));
+    await waitFor(() => expect(screen.queryByText("Couldn't draft a new answer; your earlier draft is kept.")).toBeNull());
+  });
+
+  it('an essay over the form\'s limit: its limit, lookups and draft notes; a failed Draft again keeps the draft in the box', async () => {
+    serve();
+    server.use(http.post('*/api/apply/runs/:id/draft', () => HttpResponse.json({ drafted: false })));
+    const over = { ...essay, draft: 'A long draft.', context: 'The form takes at most 5 characters; this draft has 13. Shorten it.', lookups: 2, folders: ['atlas'] };
+    mount(<PanelCards run={run({ questions: [over] })} {...cbs()} />);
+    expect(screen.getByText('The form takes at most 5 characters; this draft has 13. Shorten it.')).toBeTruthy();
+    expect(screen.getByText('Draft · used 2 report lookups (atlas). Check it before you use it.')).toBeTruthy();
+    expect(screen.getByText(/^Drafted from your resume, the job post and your reports\./)).toBeTruthy();
+    fireEvent.click(btn('Draft again'));
+    await screen.findByText("Couldn't draft a new answer; your earlier draft is kept.");
+    expect((screen.getByRole('textbox', { name: 'Draft answer' }) as HTMLTextAreaElement).value).toBe('A long draft.');
+  });
+
+  it('an essay the agent could not draft says so, with no lookups line; a failed Draft again says the earlier answer is kept', async () => {
+    serve();
+    server.use(http.post('*/api/apply/runs/:id/draft', () => HttpResponse.json({ drafted: false })));
+    mount(<PanelCards run={run({ questions: [{ ...essay, draft: null }] })} {...cbs()} />);
+    expect(screen.getByText('The agent could not draft this one. Write your answer, or Draft again. Essays are not remembered; each job gets its own.')).toBeTruthy();
+    expect(screen.queryByText(/report lookup/)).toBeNull();
+    fireEvent.click(btn('Draft again'));
+    await screen.findByText("Couldn't draft a new answer; your earlier draft is kept.");
+    expect((screen.getByRole('textbox', { name: 'Draft answer' }) as HTMLTextAreaElement).value).toBe('');
+  });
+
+  it('Redraft from my edit answering { drafted: false } says the earlier draft is kept', async () => {
+    serve();
+    let body: unknown;
+    server.use(http.post('*/api/apply/runs/:id/draft', async ({ request }) => { body = await request.json(); return HttpResponse.json({ drafted: false }); }));
+    mount(<PanelCards run={run({ questions: [essay] })} {...cbs()} />);
+    fireEvent.change(screen.getByRole('textbox', { name: 'Draft answer' }), { target: { value: 'My own words' } });
+    fireEvent.click(btn('Redraft from my edit'));
+    await screen.findByText("Couldn't draft a new answer; your earlier draft is kept.");
+    expect(body).toEqual({ fieldId: 'f2', mine: 'My own words' });
   });
 
   it('an optional essay can be left blank; a required one cannot', async () => {
@@ -329,6 +413,12 @@ describe('PanelCards: review', () => {
     expect(within(row('SSN')).getByText('(hidden)')).toBeTruthy();
     expect(screen.queryByDisplayValue('(hidden)')).toBeNull();
     expect(screen.queryAllByRole('textbox')).toEqual([]);
+  });
+
+  it('a drafted answer row shows no lookups line: a draft that read your reports is asked, never filled', () => {
+    serve();
+    mount(<PanelCards run={at({ fields: [field('Why us', 'Because', 'drafted')] })} {...cbs()} />);
+    expect(screen.queryByText(/report lookup/)).toBeNull();
   });
 
   it('end: the earlier pages under Already sent, by page, read-only; this page under What will be sent', () => {

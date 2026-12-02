@@ -6,19 +6,20 @@ export interface Config {
   port: number;
   fakeAi: boolean;
   fakeReader: boolean;
+  allowCustomMcp: boolean;
 }
 
-/** Only "fake" selects a fake; unset or empty is real mode; any other value is a typo that must not silently run real mode. */
-function isFake(env: NodeJS.ProcessEnv, name: 'JOB_HUNT_AI' | 'JOB_HUNT_READER'): boolean {
+/** Only `onValue` turns a flag on; unset or empty is off; any other value is a typo that must not silently pick a side. */
+function flag(env: NodeJS.ProcessEnv, name: string, onValue: string): boolean {
   const v = env[name];
   if (v === undefined || v === '') return false;
-  if (v === 'fake') return true;
-  throw new Error(`Invalid ${name}: "${v}". Set it to "fake" or leave it unset.`);
+  if (v === onValue) return true;
+  throw new Error(`Invalid ${name}: "${v}". Set it to "${onValue}" or leave it unset.`);
 }
 
 export function readConfig(env: NodeJS.ProcessEnv = process.env): Config {
-  const fakeAi = isFake(env, 'JOB_HUNT_AI');
-  const fakeReader = isFake(env, 'JOB_HUNT_READER');
+  const fakeAi = flag(env, 'JOB_HUNT_AI', 'fake');
+  const fakeReader = flag(env, 'JOB_HUNT_READER', 'fake');
   const explicitHome = env.JOB_HUNT_HOME;
   // I17: tests must never touch the real home.
   if ((fakeAi || fakeReader) && !explicitHome) {
@@ -36,5 +37,6 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): Config {
     port,
     fakeAi,
     fakeReader,
+    allowCustomMcp: flag(env, 'JOB_HUNT_ALLOW_CUSTOM_MCP', '1'),
   };
 }

@@ -1,6 +1,19 @@
-import { copy, type JobSummary } from '@jh/shared';
+import { copy, plural, type JobSummary } from '@jh/shared';
 
 export { plural } from '@jh/shared';
+
+/** A count with its thousands grouped: `41,938`. */
+export const count = (n: number) => n.toLocaleString();
+
+/** How long ago a time was: `just now`, `5 minutes ago`, `2 days ago`. `round` picks how a partial unit counts (floor: whole units only). */
+export const ago = (ms: number, round: (n: number) => number = Math.floor) => {
+  const m = Math.max(0, round((Date.now() - ms) / 60_000));
+  const [n, unit] = m < 60 ? [m, 'minute'] : m < 1440 ? [round(m / 60), 'hour'] : [round(m / 1440), 'day'];
+  return n === 0 ? 'just now' : `${plural(n, unit)} ago`;
+};
+
+/** A file count with its noun: `1 file`, `41,938 files`. */
+export const fileCount = (n: number) => `${count(n)} ${n === 1 ? 'file' : 'files'}`;
 
 /** A time of day from an ISO time: `3:05 PM`. */
 export const clock = (iso: string) => new Date(iso).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });

@@ -24,7 +24,7 @@ export const resumeFile = (): string => {
   return resume;
 };
 
-export function fakeHost(o: { stop?: ApplyStop; reviewAt?: ApplyReviewAt; firstForEmployer?: (host: string) => boolean; saved?: SavedAnswer[] } = {}) {
+export function fakeHost(o: { stop?: ApplyStop; reviewAt?: ApplyReviewAt; firstForEmployer?: (host: string) => boolean; saved?: SavedAnswer[]; include?: string[] } = {}) {
   const calls: string[] = [];
   const states: { s: State; reason?: ApplyReason; turn?: ApplyTurn }[] = [];
   const steps: Omit<RunStep, 'at'>[] = [];
@@ -55,6 +55,7 @@ export function fakeHost(o: { stop?: ApplyStop; reviewAt?: ApplyReviewAt; firstF
         reviewAt: o.reviewAt ?? 'page',
       }),
       saved: () => o.saved ?? [],
+      include: () => o.include ?? [],
       firstForEmployer: (h: string): boolean => {
         firstCalls.push(h);
         return o.firstForEmployer?.(h) ?? false;

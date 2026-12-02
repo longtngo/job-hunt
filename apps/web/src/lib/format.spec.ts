@@ -1,6 +1,12 @@
-import { companyLabel, dateTime, jobInSentence, linkLabel, plural, shortDate } from './format';
+import { companyLabel, count, dateTime, jobInSentence, linkLabel, plural, shortDate } from './format';
 
 describe('format', () => {
+  it('count groups thousands, so every file count reads alike', () => {
+    expect(count(41938)).toBe((41938).toLocaleString());
+    expect(count(41938)).toMatch(/^41\D938$/);
+    expect(count(7)).toBe('7');
+  });
+
   it('plural counts with the word', () => {
     expect(plural(0, 'job')).toBe('0 jobs');
     expect(plural(1, 'job')).toBe('1 job');

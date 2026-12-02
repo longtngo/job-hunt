@@ -1,0 +1,49 @@
+import { AddServer, MCP_FEATURES, PatchServer, ProbeBody, parseCommand } from './mcp';
+
+describe('parseCommand', () => {
+  it('splits plain words', () => {
+    expect(parseCommand('npx -y @acme/notes-mcp --dir /home/long/notes')).toEqual({ ok: true, argv: ['npx', '-y', '@acme/notes-mcp', '--dir', '/home/long/notes'] });
+  });
+  it('honours quotes, with spaces as data', () => {
+    expect(parseCommand(`node "/a b/s.js" 'x y'`)).toEqual({ ok: true, argv: ['node', '/a b/s.js', 'x y'] });
+  });
+  it.each([
+    ['a; b', 'Shell syntax is not allowed: ";"'],
+    ['a $HOME', '"$"'], ['a `id`', '"`"'], ['a | b', '"|"'], ['a > f', '">"'], ['a *', '"*"'], ['a \\', '"\\"'],
+    ['a "b;c"', '";"'], ["a 'x\ny'", 'Control'],
+    ['~/x', '~'], ['a ~/x', '~'], ['a "~/x"', '~'],
+    ['a "b', 'Unbalanced'], ["a 'b", 'Unbalanced'], ['a"b"', 'quote'], ['a "b"c', 'quote'],
+    ['a\0b', 'Control'], ['a‮b', 'Control'], ['a⁦b', 'Control'], ['a\u0085b', 'Control'], ['a\tb', 'Control'],
+    ['', 'Enter'], ['   ', 'Enter'], ["a ''", 'Empty'],
+    ['a​b', 'not allowed'], ['a b', 'not allowed'], ['a "b c"', 'not allowed'],
+  ])('refuses %j', (text, reason) => {
+    const r = parseCommand(text);
+    expect(r.ok).toBe(false);
+    expect(r.ok ? '' : r.reason).toContain(reason);
+  });
+  it('accepts a leading dash, brackets and = as plain data', () => {
+    expect(parseCommand('-rf [x] a=b')).toEqual({ ok: true, argv: ['-rf', '[x]', 'a=b'] });
+  });
+});
+
+describe('schemas', () => {
+  it('lists essay and chat, chat unshipped', () => {
+    expect(MCP_FEATURES.map((f) => f.id)).toEqual(['essay', 'chat']);
+  });
+  it('AddServer is strict and discriminated', () => {
+    expect(AddServer.safeParse({ kind: 'custom', name: 'n', command: 'a' }).success).toBe(true);
+    expect(AddServer.safeParse({ kind: 'custom', name: 'n', command: 'a', root: '/x' }).success).toBe(false);
+    expect(AddServer.safeParse({ kind: 'reports', name: 'n', root: '/x' }).success).toBe(false);
+    expect(AddServer.safeParse({ kind: 'reports', name: 'n', root: '/x', include: [] }).success).toBe(true);
+  });
+  it('PatchServer rejects unknown keys and features', () => {
+    expect(PatchServer.safeParse({ enabled: true, features: ['essay'] }).success).toBe(true);
+    expect(PatchServer.safeParse({ features: ['nope'] }).success).toBe(false);
+    expect(PatchServer.safeParse({ id: 3 }).success).toBe(false);
+  });
+  it('ProbeBody on Reports takes only a root', () => {
+    expect(ProbeBody.safeParse({ kind: 'reports', root: '/x' }).success).toBe(true);
+    expect(ProbeBody.safeParse({ kind: 'reports', root: '/x', name: 'n' }).success).toBe(false);
+    expect(ProbeBody.safeParse({ kind: 'reports', root: '/x', include: [] }).success).toBe(false);
+  });
+});

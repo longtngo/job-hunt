@@ -1,0 +1,4 @@
+#!/usr/bin/env node
+// Hermetic stand-in for the real reports-mcp: the API's stub server in `root` mode, which lists the folders under --root=. It ignores --all, --include and --max-calls.
+process.argv.splice(2, 0, 'root');
+await import('../../../api/src/ai-tools/test/stub-server.mjs');

@@ -25,7 +25,7 @@ const tables = (s: Database.Database) =>
 describe('openDb', () => {
   it('fresh home: creates dirs, tables, profile row, pragmas; no backup', async () => {
     const h = await openDb(home);
-    expect(tables(h.sqlite)).toEqual(['apply_runs', 'chat_messages', 'jobs', 'learn_runs', 'learned_prefs', 'profile', 'rating_events', 'rounds', 'runs', 'saved_answers', 'search_hits', 'search_runs', 'searches', 'status_events']);
+    expect(tables(h.sqlite)).toEqual(['apply_runs', 'chat_messages', 'jobs', 'learn_runs', 'learned_prefs', 'mcp_servers', 'profile', 'rating_events', 'rounds', 'runs', 'saved_answers', 'search_hits', 'search_runs', 'searches', 'status_events']);
     expect(existsSync(join(home, 'ai-cwd'))).toBe(true);
     expect(backups()).toEqual([]);
     expect(h.sqlite.prepare('select id, version, prefs_json p from profile').all()).toEqual([
@@ -263,6 +263,27 @@ describe('openDb', () => {
     before.close();
     const h = await openDb(home);
     expect(tables(h.sqlite)).toContain('chat_messages');
+    h.close();
+  });
+
+  it('a 0021 database (side chat) upgrades through 0022, gains mcp_servers and keeps its chat', async () => {
+    const old = join(home, 'old-migrations');
+    cpSync(resolve(__dirname, '../../drizzle'), old, { recursive: true });
+    const jp = join(old, 'meta/_journal.json');
+    const j = JSON.parse(readFileSync(jp, 'utf8'));
+    expect(j.entries.map((e: { tag: string }) => e.tag).slice(-2)).toEqual(['0021_chat', '0022_mcp_servers']);
+    j.entries = j.entries.filter((e: { tag: string }) => e.tag < '0022'); // up to 0021: before mcp_servers
+    writeFileSync(jp, JSON.stringify(j));
+    const before = new Database(join(home, 'jobs.sqlite'));
+    migrate(drizzle(before), { migrationsFolder: old });
+    expect(tables(before)).toContain('chat_messages');
+    expect(tables(before)).not.toContain('mcp_servers');
+    before.prepare("insert into jobs(url,url_key,status,status_changed_at,created_at) values ('u','k','initialized',0,0)").run();
+    before.prepare("insert into chat_messages(job_id,role,text,created_at) values (1,'user','hi',0)").run();
+    before.close();
+    const h = await openDb(home);
+    expect(tables(h.sqlite)).toContain('mcp_servers');
+    expect(h.sqlite.prepare('select text from chat_messages').pluck().all()).toEqual(['hi']);
     h.close();
   });
 

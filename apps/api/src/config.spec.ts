@@ -12,6 +12,7 @@ describe('readConfig', () => {
       port: 3333,
       fakeAi: false,
       fakeReader: false,
+      allowCustomMcp: false,
     });
   });
 
@@ -35,6 +36,7 @@ describe('readConfig', () => {
       port: 3390,
       fakeAi: true,
       fakeReader: true,
+      allowCustomMcp: false,
     });
   });
 
@@ -50,5 +52,17 @@ describe('readConfig', () => {
 
   it.each(['abc', '0', '70000', '12.5', '-1'])('rejects PORT=%s', (p) => {
     expect(() => readConfig({ PORT: p })).toThrow(/PORT/);
+  });
+
+  it('allowCustomMcp: unset and empty are off, "1" is on', () => {
+    expect(readConfig({}).allowCustomMcp).toBe(false);
+    expect(readConfig({ JOB_HUNT_ALLOW_CUSTOM_MCP: '' }).allowCustomMcp).toBe(false);
+    expect(readConfig({ JOB_HUNT_ALLOW_CUSTOM_MCP: '1' }).allowCustomMcp).toBe(true);
+  });
+
+  it.each(['yes', 'true', '0', ' 1'])('allowCustomMcp: %j is a typo and throws', (v) => {
+    expect(() => readConfig({ JOB_HUNT_ALLOW_CUSTOM_MCP: v })).toThrow(
+      `Invalid JOB_HUNT_ALLOW_CUSTOM_MCP: "${v}". Set it to "1" or leave it unset.`,
+    );
   });
 });

@@ -1,10 +1,11 @@
 import { generateText, Output } from 'ai';
 import { LEARN_TIMEOUT_MS, type ScoreOutput } from '@jh/shared';
 import type { z } from 'zod';
-import type { Models, Task } from './models';
+import { mcpAttached, type Models, type Task } from './models';
+import { toolCallsOf } from './tool-calls';
 
 /** Per-task bound: tool-using runs (web research, interview rounds) get 10 minutes. */
-export const TIMEOUT_MS: Record<Task, number> = { parse: 300_000, screen: 300_000, client: 300_000, research: 600_000, score: 300_000, round: 600_000, learn: LEARN_TIMEOUT_MS, search: 600_000, applyMap: 120_000, applyEssay: 120_000, chat: 180_000 };
+export const TIMEOUT_MS: Record<Task, number> = { parse: 300_000, screen: 300_000, client: 300_000, research: 600_000, score: 300_000, round: 600_000, learn: LEARN_TIMEOUT_MS, search: 600_000, applyMap: 120_000, applyEssay: 240_000, chat: 180_000 };
 
 /** runTask's own per-task bound fired (not the run's signal): classify recognises it by class, never by message or name. */
 export class AiTimeout extends Error {
@@ -22,7 +23,7 @@ export async function runTask<S extends z.ZodType>(
   schema: S,
   signal: AbortSignal,
   timeoutMs = TIMEOUT_MS[task],
-): Promise<{ output: z.infer<S>; model: string; costUsd: number | null }> {
+): Promise<{ output: z.infer<S>; model: string; costUsd: number | null; toolCalls: { name: string; path?: string }[]; mcpAttached: boolean }> {
   const model = models[task]();
   const timeout = AbortSignal.timeout(timeoutMs);
   let result;
@@ -34,7 +35,7 @@ export async function runTask<S extends z.ZodType>(
   }
   // The claude-code provider reports the call's cost in its metadata; any other shape is no cost, never NaN.
   const cost = (result.providerMetadata?.['claude-code'] as { costUsd?: unknown } | undefined)?.costUsd;
-  return { output: result.output as z.infer<S>, model: typeof model === 'string' ? model : model.modelId, costUsd: typeof cost === 'number' && Number.isFinite(cost) ? cost : null };
+  return { output: result.output as z.infer<S>, model: typeof model === 'string' ? model : model.modelId, costUsd: typeof cost === 'number' && Number.isFinite(cost) ? cost : null, toolCalls: toolCallsOf(result.steps), mcpAttached: mcpAttached(model) };
 }
 
 /** Keeps only dealbreakers that are profile chips; any hit caps the score at 2. */

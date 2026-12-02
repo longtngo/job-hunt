@@ -1,9 +1,10 @@
-import { createClaudeCode } from 'ai-sdk-provider-claude-code';
+import { createClaudeCode, type ClaudeCodeSettings } from 'ai-sdk-provider-claude-code';
 import type { LanguageModel } from 'ai';
-import { TOPICS, type SearchCall } from '@jh/shared';
+import { TOPICS, type McpFeature, type SearchCall } from '@jh/shared';
 import type { z } from 'zod';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import type { enabledFor } from '../ai-tools/ai-tools.service';
 
 export type Task = 'parse' | 'screen' | 'client' | 'research' | 'score' | 'round' | 'learn' | 'search' | 'applyMap' | 'applyEssay' | 'chat';
 export type Models = Record<Task, () => LanguageModel>;
@@ -23,26 +24,44 @@ export const TOOLS: Record<Task, string[]> = {
   chat: ['WebSearch'],
 };
 
-/** The CLI settings for one task: every call the app makes goes through here. */
-export const settingsFor = (task: Task, cwd: string) => ({
-  tools: TOOLS[task], cwd, permissionMode: 'bypassPermissions' as const, maxTurns: 12,
-  // Only the app's own tools: no user/project MCP servers, and no prompts (resume, LinkedIn text) kept in ~/.claude/projects.
-  strictMcpConfig: true, persistSession: false,
-  // Prompts carry employer text (job posts, form questions, pages) as written. The CLI attaches any file a prompt names as `@<path>`
-  // after whitespace (`~`, absolute, relative, quoted, `#L1-5`, a directory), with no tool needed and whatever `tools` says: a post saying
-  // "@~/.ssh/id_ed25519" would put that key in the model's context, and a draft could send it to the employer. This switch turns off the
-  // CLI's attachment step, which also resolves MCP resource mentions (`@server:uri`). Merged over the inherited environment.
-  env: { CLAUDE_CODE_DISABLE_ATTACHMENTS: '1' },
-});
+/** The MCP feature whose ticked servers a task may use. */
+const FEATURE_OF: Partial<Record<Task, McpFeature>> = { applyEssay: 'essay' };
 
-/** One model per task (haiku for search, which only lists what web search returns; sonnet for the rest), run in `<home>/ai-cwd` so the CLI never sees a project. */
-export function aiModels(home: string): Models {
+type Servers = ReturnType<typeof enabledFor>;
+
+/** The CLI settings for one task (every call the app makes goes through here). Ticked servers add their stdio config, `dontAsk` (only the allowed tools run) and an allow-list of their tool names. */
+export function settingsFor(task: Task, servers: Servers, cwd: string): ClaudeCodeSettings {
+  const base = { tools: TOOLS[task], cwd, permissionMode: 'bypassPermissions' as const, maxTurns: 12,
+    // Only the app's own tools: no user/project MCP servers, and no prompts (resume, LinkedIn text) kept in ~/.claude/projects.
+    strictMcpConfig: true, persistSession: false,
+    // Prompts carry employer text (job posts, form questions, pages) as written. The CLI attaches any file a prompt names as `@<path>`
+    // after whitespace (`~`, absolute, relative, quoted, `#L1-5`, a directory), with no tool needed and whatever `tools` says: a post saying
+    // "@~/.ssh/id_ed25519" would put that key in the model's context, and a draft could send it to the employer. This switch turns off the
+    // CLI's attachment step, which also resolves MCP resource mentions (`@server:uri`). Merged over the inherited environment. In `base`,
+    // so the MCP arm below keeps it.
+    env: { CLAUDE_CODE_DISABLE_ATTACHMENTS: '1' },
+  };
+  if (!servers.length) return base;
+  return { ...base, permissionMode: 'dontAsk', maxTurns: 16,
+    mcpServers: Object.fromEntries(servers.map((s) => [s.key, { type: 'stdio' as const, command: s.argv[0], args: s.argv.slice(1), env: s.env }])),
+    allowedTools: [...TOOLS[task], ...servers.flatMap((s) => s.tools.map((t) => `mcp__${s.key}__${t}`))],
+  };
+}
+
+/** One model per task (haiku for search, which only lists what web search returns; sonnet for the rest), run in `<home>/ai-cwd` so the CLI never sees a project. `mcpFor` is asked on every model built, so a changed table applies to the next call. */
+export function aiModels(home: string, mcpFor: (f: McpFeature) => Servers = () => []): Models {
   const cwd = join(home, 'ai-cwd');
   mkdirSync(cwd, { recursive: true });
   const provider = createClaudeCode();
-  const make = (task: Task) => () => provider(task === 'search' ? 'haiku' : 'sonnet', settingsFor(task, cwd));
+  const make = (task: Task) => () => {
+    const feature = FEATURE_OF[task];
+    return provider(task === 'search' ? 'haiku' : 'sonnet', settingsFor(task, feature ? mcpFor(feature) : [], cwd));
+  };
   return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), applyMap: make('applyMap'), applyEssay: make('applyEssay'), chat: make('chat') };
 }
+
+/** Whether MCP servers are attached to this model (its settings carry `mcpServers`): their instructions and tool descriptions reach the model with no tool call at all. */
+export const mcpAttached = (m: unknown): boolean => Object.keys((m as { settings?: { mcpServers?: object } } | null)?.settings?.mcpServers ?? {}).length > 0;
 
 const FIXED: Record<Task, unknown> = {
   parse: {

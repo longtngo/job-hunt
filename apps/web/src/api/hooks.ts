@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
-import { APPLY_OPEN_STATES, localDay, type AnswerInput, type ApplyData, type ApplyDetails, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobsData, type LearningData, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchInput, type SearchRunView, type SearchView, type ActivityData } from '@jh/shared';
+import { APPLY_OPEN_STATES, localDay, type AnswerInput, type ApplyData, type ApplyDetails, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobsData, type LearningData, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchInput, type SearchRunView, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder } from '@jh/shared';
 import { toast } from 'sonner';
 import { useMounted } from '@/lib/use-mounted';
 import { api } from './client';
@@ -264,8 +264,8 @@ export const useRunNext = () => useApi((id: number) => api('POST', `apply/runs/$
 export const usePauseQueue = () => useApi((paused: boolean) => api('POST', 'apply/pause', { paused }), ['apply']);
 export const useStartOver = () => useApi((id: number) => api<{ id: number }>('POST', `apply/runs/${id}/start-over`), ['apply']);
 export const useAnswer = (runId: number) => useApi((b: AnswerInput) => api('POST', `apply/runs/${runId}/answer`, b), ['apply']);
-/** `mine`: your edited box, rewritten instead of a fresh draft. */
-export const useDraftAgain = (runId: number) => useApi((b: { fieldId: string; mine?: string }) => api('POST', `apply/runs/${runId}/draft`, b), ['apply']);
+/** `mine`: your edited box, rewritten instead of a fresh draft. `drafted: false`: no new draft, the earlier one is kept. */
+export const useDraftAgain = (runId: number) => useApi((b: { fieldId: string; mine?: string }) => api<{ drafted: boolean }>('POST', `apply/runs/${runId}/draft`, b), ['apply']);
 export const useControl = (runId: number) => useApi((take: boolean) => api('POST', `apply/runs/${runId}/control`, { take }), ['apply']);
 export const useApprove = (runId: number) => useApi(() => api('POST', `apply/runs/${runId}/submit`), ['apply']);
 export const useConfirmSent = (runId: number) => useApi((sent: boolean) => api('POST', `apply/runs/${runId}/confirm`, { sent }), ['apply']);
@@ -274,3 +274,19 @@ export const useKeepOpen = (runId: number) => useApi(() => api('POST', `apply/ru
 export const useAddAnswer = () => useApi((b: SavedAnswerInput) => api<SavedAnswer>('POST', 'apply/answers', b), ['apply'], { silent: true });
 export const usePatchAnswer = () => useApi(({ id, ...b }: { id: number } & SavedAnswerInput) => api<SavedAnswer>('PATCH', `apply/answers/${id}`, b), ['apply'], { silent: true });
 export const useDeleteAnswer = () => useApi((id: number) => api('DELETE', `apply/answers/${id}`), ['apply']);
+
+// AI tools (MCP servers). Every write refreshes the list. The add form shows its own error (a failed start has output to show); the rest toast.
+export type AiToolsData = { servers: McpServerView[]; customAllowed: boolean; reportsRoot: string };
+export type AiProbe = { folders?: ReportsFolder[]; tail: string };
+export const useAiTools = () => useQuery({ queryKey: ['ai-tools'], queryFn: () => api<AiToolsData>('GET', 'ai-tools') });
+/** The folders under a Reports root (a probe starts the server, so it is cached under its own key, which a write does not refresh). */
+export const useAiProbe = (root: string | null, enabled = true) =>
+  useQuery({ queryKey: ['ai-probe', root], enabled: enabled && !!root, staleTime: 60_000, queryFn: () => api<AiProbe>('POST', 'ai-tools/probe', { kind: 'reports', root }) });
+function useAiMutation<V, R = unknown>(fn: (v: V) => Promise<R>, meta?: { silent: true }) {
+  const qc = useQueryClient();
+  return useMutation({ mutationFn: fn, meta, onSuccess: () => qc.invalidateQueries({ queryKey: ['ai-tools'] }) });
+}
+export const useAddMcpServer = () => useAiMutation((b: AddServer) => api<McpServerView>('POST', 'ai-tools/servers', b), { silent: true });
+export const usePatchMcpServer = () => useAiMutation(({ id, ...b }: { id: number } & PatchServer) => api<McpServerView>('PATCH', `ai-tools/servers/${id}`, b));
+export const useRemoveMcpServer = () => useAiMutation((id: number) => api('DELETE', `ai-tools/servers/${id}`));
+export const useTestMcpServer = () => useAiMutation((id: number) => api<McpServerView>('POST', `ai-tools/servers/${id}/test`));

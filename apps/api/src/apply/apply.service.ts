@@ -13,7 +13,7 @@ import type { z } from 'zod';
 import type { Models } from '../ai/models';
 import type { Config } from '../config';
 import type { DbHandle } from '../db/db';
-import { applyRuns, jobs, profile, type RunJson } from '../db/schema';
+import { applyRuns, jobs, mcpServers, profile, type RunJson } from '../db/schema';
 import { DB } from '../db/tokens';
 import { applyRecordOf, CLOCK, inInbox, JobsService } from '../jobs/jobs.service';
 import { AI_MODELS } from '../pipeline/pipeline.module';
@@ -348,8 +348,8 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
     this.slot(runId).runner.answer(a, (label, value, essay) => this.saved.remember(label, value, { essay }));
   }
 
-  async draftAgain(runId: number, fieldId: string, mine?: string): Promise<void> {
-    await this.slot(runId).runner.draftAgain(fieldId, mine);
+  async draftAgain(runId: number, fieldId: string, mine?: string): Promise<boolean> {
+    return this.slot(runId).runner.draftAgain(fieldId, mine);
   }
 
   approve(runId: number): void {
@@ -517,7 +517,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
   /** A run whose generation is stale (a chore timed out since it started) never touches the slot or the browser again. Reads are never refused. */
   private hostFor(l: Live): RunHost {
     const raw = this.rawHostFor(l);
-    const reads = new Set<string>(['job', 'profile', 'saved', 'firstForEmployer']);
+    const reads = new Set<string>(['job', 'profile', 'saved', 'firstForEmployer', 'include']);
     const guard = (name: string, f: (...a: unknown[]) => void) => (...a: unknown[]): void => {
       if (l.gen === this.generation) return f(...a);
       this.log.warn({ event: 'stale-host-call', run: l.id, call: name });
@@ -537,6 +537,10 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
         return { details: JSON.parse(p.applyJson) as ApplyDetails, resumePath: p.resumeFile ? join(this.opts.cfg.home, 'resume', p.resumeFile) : null, resumeText: p.resumeText, stop: p.applyStop as ApplyStop, reviewAt: p.applyReviewAt as ApplyReviewAt }; // needsReview reads anything but 'end' as page
       },
       saved: () => this.saved.list(),
+      include: () => {
+        const r = this.db.select().from(mcpServers).where(eq(mcpServers.kind, 'reports')).get();
+        return r ? (JSON.parse(r.configJson) as { include: string[] }).include : [];
+      },
       firstForEmployer: (host) => this.firstForEmployer(l, host),
       setState: (s, o) => {
         if (!isLive()) return;

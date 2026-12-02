@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { useAnswer, useApplyAction, useApplyBasics, useApprove, useConfirmSent, useControl, useDraftAgain, useEnqueue, type Enqueued, useJob, useOnce, useProfile, usePutProfile, useSetStatus } from '@/api/hooks';
-import { clock } from '@/lib/format';
+import { clock, plural } from '@/lib/format';
 import { dayLabel } from '@/lib/follow-up';
 import { cn } from '@/lib/utils';
 import { Callout, Note, Row } from './ApplyPanel';
@@ -35,6 +35,10 @@ function Leave({ busy, onSkip, bare }: { busy: boolean; onSkip: () => void; bare
   return bare ? b : <div className="text-xs text-muted-foreground">Or {b}</div>;
 }
 
+const Lookups = ({ lookups, folders }: { lookups: number; folders: string[] }) => (
+  <Note>Draft · used {plural(lookups, 'report lookup')}{folders.length > 0 && ` (${folders.join(', ')})`}. Check it before you use it.</Note>
+);
+
 function QuestionCard({ r, q, first }: { r: ApplyRunDetail; q: Question; first: boolean }) {
   const answer = useAnswer(r.id);
   const ctl = useControl(r.id);
@@ -59,9 +63,11 @@ function QuestionCard({ r, q, first }: { r: ApplyRunDetail; q: Question; first: 
       <div className={cn(LABEL, 'text-mid')}>{label}</div>
       <b className="[overflow-wrap:anywhere]">{q.label}</b>
       {q.context && <Note>{q.context}</Note>}
-      <Textarea aria-label="Draft answer" className={cn(FIELD, 'min-h-[70px] resize-y')} value={v} onChange={(e) => setV(e.target.value)} />
-      <Note>{q.draft ? 'Drafted from your resume and the job post. Edit it or write your own; Redraft from my edit polishes what you wrote.' : 'The agent could not draft this one. Write your answer, or Draft again.'} Essays are not remembered; each job gets its own.</Note>
+      <Textarea aria-label="Draft answer" className={cn(FIELD, 'min-h-[70px] resize-y')} value={v} readOnly={again.isPending} onChange={(e) => setV(e.target.value)} />
+      {q.lookups > 0 && <Lookups lookups={q.lookups} folders={q.folders} />}
+      <Note>{!q.draft ? 'The agent could not draft this one. Write your answer, or Draft again.' : q.lookups > 0 ? 'Drafted from your resume, the job post and your reports. Edit it or write your own.' : 'Drafted from your resume and the job post. Edit it or write your own; Redraft from my edit polishes what you wrote.'} Essays are not remembered; each job gets its own.</Note>
       <Row>{useBtn}<Button size="sm" variant="outline" disabled={busy} onClick={() => once('again', () => again.mutateAsync(edited ? { fieldId: q.fieldId, mine: v } : { fieldId: q.fieldId }))}>{edited ? 'Redraft from my edit' : 'Draft again'}</Button></Row>
+      {again.data?.drafted === false && <p role="alert" className="text-xs text-lo">Couldn&apos;t draft a new answer; your earlier draft is kept.</p>}
       {!q.required && <Leave busy={busy} onSkip={skip} />}
     </div>
   );

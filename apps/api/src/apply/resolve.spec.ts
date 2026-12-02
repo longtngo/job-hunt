@@ -232,7 +232,7 @@ describe('applyAi', () => {
       ],
     };
     expect(applyAi([req, opt, ok, box], ai)).toEqual([
-      { fieldId: req.id, action: 'ask', ask: { fieldId: req.id, label: 'Years of Rust', kind: 'text', options: [], required: true, reason: 'required', context: null, draft: null, rememberable: true, placeholder: null } },
+      { fieldId: req.id, action: 'ask', ask: { fieldId: req.id, label: 'Years of Rust', kind: 'text', options: [], required: true, reason: 'required', context: null, draft: null, rememberable: true, placeholder: null, lookups: 0, folders: [] } },
       { fieldId: opt.id, action: 'skip' },
       { fieldId: ok.id, action: 'fill', value: '6', source: 'guess' },
       { fieldId: box.id, action: 'check', value: 'I will relocate', source: 'guess' },

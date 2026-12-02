@@ -2,7 +2,7 @@
 // and fill it, ask what it cannot answer, stop for review per the policy, release (click forward) and check the outcome.
 import { setTimeout as sleep } from 'node:timers/promises';
 import { basename } from 'node:path';
-import { BadRequestException, ConflictException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Logger } from '@nestjs/common';
 import {
   type AnswerInput,
   ApplyEssayOutput,
@@ -42,6 +42,7 @@ export interface RunHost {
   job(): { company: string; title: string; url: string; description: string; ingested: boolean }; // re-read from the DB on every call (I18)
   profile(): { details: ApplyDetails; resumePath: string | null; resumeText: string | null; stop: ApplyStop; reviewAt: ApplyReviewAt };
   saved(): SavedAnswer[];
+  include(): string[]; // the Reports row's include list; a draft's folders are filtered to it
   firstForEmployer(host: string): boolean; // no submitted run to this job's company on this host (Q-C)
   setState(s: RunState, o?: { reason?: ApplyReason; turn?: ApplyTurn }): void;
   commitSubmitting(): void; // synchronous, committed write of 'submitting' (I16)
@@ -156,6 +157,8 @@ export class ApplyRunner {
   private state: RunState | 'submitted' = 'running';
   private closing = false;
   private questions: Question[] = [];
+  private readonly drafting = new Set<string>();
+  private readonly log = new Logger('apply');
   /** Essay drafts by question label, kept from each Take control for the run (snapshot().drafts). */
   private readonly drafts = new Map<string, string>();
   private review: ReviewInfo | null = null;
@@ -262,13 +265,32 @@ export class ApplyRunner {
     if (this.questions.length === 0) this.resume?.();
   }
 
-  /** A new draft; `mine` (your edit in the box, when it differs from the draft) is rewritten instead of starting over. */
-  async draftAgain(fieldId: string, mine?: string): Promise<void> {
+  /**
+   * A new draft; `mine` (your edit in the box, when it differs from the draft) is rewritten instead of starting over.
+   * Whether a new draft was written: not when it failed or came back empty, or the question was answered meanwhile; the earlier draft is kept.
+   */
+  async draftAgain(fieldId: string, mine?: string): Promise<boolean> {
     const q = this.questions.find((x) => x.fieldId === fieldId && x.kind === 'essay');
     if (this.state !== 'waiting' || !q) throw new ConflictException('That field is not an essay question.');
+    if (this.drafting.has(fieldId)) throw new ConflictException('A new draft is already being written.');
     const edit = mine?.trim() && mine !== q.draft ? mine : null;
-    q.draft = await this.draft(q.label, this.o.host.profile().resumeText, this.o.host.job(), edit);
-    this.o.host.changed();
+    const signal = this.ac.signal; // Stop or Take control meanwhile is this signal, whatever this.ac is by then
+    this.drafting.add(fieldId);
+    try {
+      const d = await this.draft(q.label, this.o.host.profile().resumeText, this.o.host.job(), edit).catch((e: unknown) => {
+        if (signal.aborted) throw new ConflictException('The run stopped.');
+        throw e;
+      });
+      if (signal.aborted) throw new ConflictException('The run stopped.');
+      if (!this.questions.includes(q) || !d.text?.trim()) return false;
+      // A redraft from your edit adds to the lookups already made; a fresh one starts over.
+      const more = edit !== null;
+      Object.assign(q, { draft: d.text, lookups: (more ? q.lookups : 0) + d.lookups, folders: more ? [...new Set([...q.folders, ...d.folders])] : d.folders });
+      this.o.host.changed();
+      return true;
+    } finally {
+      this.drafting.delete(fieldId);
+    }
   }
 
   approve(): void {
@@ -715,21 +737,27 @@ export class ApplyRunner {
     const reresolve = () => {
       for (const [i, p] of plans.entries()) if (p.action === 'ask') plans[i] = resolveRules([fields[byId.get(p.fieldId) ?? 0]], ctx()).plans[0] ?? p;
     };
-    // Essays are answered inline: each draft (one AI call of several seconds, run together under one step) is written into
-    // the form as `drafted`, reviewed as a check. Only an essay whose draft failed is asked, with nothing in its box.
+    // Essays are answered inline: each draft (one AI call of several seconds, run together under one step) made with no
+    // MCP server attached that fits is written into the form as `drafted`, reviewed as a check. A draft made with any
+    // server attached is never filled by the agent (Ashby would autosave it, and `never` would submit it): it is asked,
+    // with the draft in its box, and typed into the form only once you use it. An essay whose draft failed is asked, empty.
     const essays = plans.filter((p) => p.action === 'ask' && p.ask?.kind === 'essay').map((p) => p.ask as Question);
     const maxOf = (q: Question) => fields[byId.get(q.fieldId) ?? -1]?.maxLength;
-    /** An essay drafted past its field's maxlength: asked with its draft and the limit, never cut by the page. */
-    const over = new Map<string, { draft: string; context: string }>();
+    /** An essay not filled: past its field's maxlength (asked with its draft and the limit, never cut by the page), or drafted with an MCP server attached. */
+    const over = new Map<string, { draft?: string; context?: string; lookups: number; folders: string[] }>();
     if (essays.length) {
       host.step({ kind: 'now', text: `Drafting ${essays.length === 1 ? '1 answer' : `${essays.length} answers`}`, sub: essays.map((q) => q.label).join(', ') });
       await Promise.all(
         essays.map(async (q) => {
           const max = maxOf(q);
-          const d = await this.draft(q.label, prof.resumeText, job, null, max);
-          // A draft over the field's maxlength would be cut by the page: asked with the draft in its box instead.
-          if (d?.trim() && (!max || Array.from(d).length <= max)) this.answers[q.fieldId] = { value: d, source: 'drafted' };
-          else if (d?.trim()) over.set(q.fieldId, { draft: d, context: `The form takes at most ${max} characters; this draft has ${Array.from(d).length}. Shorten it.` });
+          const { text: d, lookups, folders, serversAttached } = await this.draft(q.label, prof.resumeText, job, null, max);
+          // A draft over the field's maxlength would be cut by the page; one made with any MCP server attached (Reports or a custom one, unredacted) must be checked first:
+          // both are asked with the draft in its box (and its report lookups) instead of filled.
+          const fits = !max || Array.from(d ?? '').length <= max;
+          if (d?.trim() && fits && lookups === 0 && !serversAttached) this.answers[q.fieldId] = { value: d, source: 'drafted' };
+          else if (d?.trim() && fits) over.set(q.fieldId, { draft: d, lookups, folders });
+          else if (d?.trim()) over.set(q.fieldId, { draft: d, context: `The form takes at most ${max} characters; this draft has ${Array.from(d).length}. Shorten it.`, lookups, folders });
+          else if (lookups > 0) over.set(q.fieldId, { lookups, folders }); // blank or failed after lookups: asked with an empty box, the lookups still shown
         }),
       );
       reresolve();
@@ -758,11 +786,21 @@ export class ApplyRunner {
     return out?.output ?? null;
   }
 
-  private async draft(question: string, resume: string | null, job: RunJob, mine: string | null = null, max?: number) {
+  /** One essay draft (`mine`: your edit, rewritten; `max`: the field's maxlength, told to the model): the text (null on an error or timeout), the report lookups it made, the folders it read, and whether any MCP server was attached to the call (the ask-or-fill gate: a server's instructions reach the model with no tool call). Logs counts only. */
+  private async draft(question: string, resume: string | null, job: RunJob, mine: string | null = null, max?: number): Promise<{ text: string | null; lookups: number; folders: string[]; serversAttached: boolean }> {
     const prompt = prompts.applyEssay({ question, job: { ...jobRef(job), description: job.description }, resume, mine, max });
-    const out = await runTask(this.o.models, 'applyEssay', prompt, ApplyEssayOutput, this.ac.signal).catch(() => null);
+    const t0 = Date.now();
+    let error: string | null = null;
+    const out = await runTask(this.o.models, 'applyEssay', prompt, ApplyEssayOutput, this.ac.signal).catch((e: unknown) => {
+      error = e instanceof Error ? e.name : 'unknown';
+      return null;
+    });
+    const mcp = (out?.toolCalls ?? []).filter((c) => c.name.startsWith('mcp__reports__'));
+    const include = new Set(this.o.host.include());
+    const folders = [...new Set(mcp.flatMap((c) => (c.path ? [c.path.split('/')[0]] : [])))].filter((x) => include.has(x));
+    this.log.log({ event: 'draft', lookups: mcp.length, ms: Date.now() - t0, costUsd: out?.costUsd ?? null, error });
     this.ac.signal.throwIfAborted();
-    return out?.output.text ?? null;
+    return { text: out?.output.text ?? null, lookups: mcp.length, folders, serversAttached: out?.mcpAttached ?? false };
   }
 
   /**

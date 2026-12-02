@@ -1,4 +1,5 @@
 import { Inject, Module, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
+import { enabledFor } from '../ai-tools/ai-tools.service';
 import { classify } from '../ai/classify';
 import { aiModels, fakeModels, type Models } from '../ai/models';
 import { readConfig, type Config } from '../config';
@@ -35,9 +36,10 @@ export const linkedinBrowserFor = (cfg: Pick<Config, 'home' | 'fakeReader'>, lan
     },
     {
       provide: AI_MODELS,
-      useFactory: (): Models => {
+      inject: [DB],
+      useFactory: (handle: DbHandle): Models => {
         const { home, fakeAi } = readConfig();
-        return fakeAi ? fakeModels() : aiModels(home);
+        return fakeAi ? fakeModels() : aiModels(home, (f) => enabledFor(handle, readConfig(), f));
       },
     },
     {

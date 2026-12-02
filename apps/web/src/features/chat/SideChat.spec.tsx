@@ -15,7 +15,7 @@ const JobsObserver = () => { useJobs(); return null; };
 const AT = '2026-11-30T10:00:00.000Z';
 const CO = '-Acme $|[*] Co';
 const msg = (id: number, role: ChatMessage['role'], text: string, o: Partial<ChatMessage> = {}): ChatMessage => ({ id, role, text, outcome: role === 'assistant' ? 'done' : null, error: null, at: `2026-11-30T10:00:0${id}.000Z`, ...o });
-const essay: Question = { fieldId: 'f2', label: 'Why do you want to work here?', kind: 'essay', options: [], required: true, reason: 'essay', context: null, draft: null, rememberable: true, placeholder: null };
+const essay: Question = { fieldId: 'f2', label: 'Why do you want to work here?', kind: 'essay', options: [], required: true, reason: 'essay', context: null, draft: null, rememberable: true, placeholder: null, lookups: 0, folders: [] };
 const text: Question = { ...essay, fieldId: 'f1', label: 'Salary?', kind: 'text' };
 
 type Hit = { method: string; path: string; body: unknown };

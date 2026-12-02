@@ -1,5 +1,5 @@
 export class ApiError extends Error {
-  constructor(public status: number, message: string) { super(message); }
+  constructor(public status: number, message: string, public tail?: string) { super(message); } // `tail`: a failed server start's output (the AI tools add route)
 }
 
 // Nest errors are JSON with a message (string, or an array from validation). Anything else (a proxy's empty 502, an HTML error page) says
@@ -16,6 +16,10 @@ export function errorText(raw: string, status: number): string {
   return status >= 500 ? 'Something went wrong on the server. Try again.' : NO_REASON;
 }
 
+function tailOf(raw: string): string | undefined {
+  try { const t: unknown = JSON.parse(raw)?.tail; return typeof t === 'string' ? t : undefined; } catch { return undefined; }
+}
+
 // Resolved against the page origin so relative paths also work under Node's fetch (tests).
 export async function api<T = unknown>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const isForm = body instanceof FormData;
@@ -25,7 +29,10 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
     headers: { 'x-job-hunt': '1', ...(body !== undefined && !isForm && { 'content-type': 'application/json' }) },
     ...(body !== undefined && { body: isForm ? body : JSON.stringify(body) }),
   }).catch((e: unknown) => { throw (e as Error)?.name === 'AbortError' ? e : new ApiError(503, DOWN); }); // a refused connection reads as the proxy's 503, so callers treat both outages alike
-  if (!res.ok) throw new ApiError(res.status, errorText(await res.text().catch(() => ''), res.status));
+  if (!res.ok) {
+    const raw = await res.text().catch(() => '');
+    throw new ApiError(res.status, errorText(raw, res.status), tailOf(raw));
+  }
   const text = await res.text();
   return (text ? JSON.parse(text) : undefined) as T;
 }

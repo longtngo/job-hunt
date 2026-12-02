@@ -28,7 +28,7 @@ describe('runTask', () => {
   it('returns the parsed output, the model id, and sends maxRetries 0 plus an abort signal', async () => {
     const m = new MockLanguageModelV4({ modelId: 'mock-1', doGenerate: reply('{"a":"x"}') });
     const res = await runTask(modelsOf(m), 'parse', 'p', schema, live());
-    expect(res).toEqual({ output: { a: 'x' }, model: 'mock-1', costUsd: null });
+    expect(res).toEqual({ output: { a: 'x' }, model: 'mock-1', costUsd: null, toolCalls: [], mcpAttached: false });
     expect(m.doGenerateCalls).toHaveLength(1);
     expect(m.doGenerateCalls[0].abortSignal).toBeInstanceOf(AbortSignal);
     expect(m.doGenerateCalls[0].abortSignal?.aborted).toBe(false);
@@ -41,6 +41,15 @@ describe('runTask', () => {
     for (const bad of ['0.5', Number.NaN, Number.POSITIVE_INFINITY, null, undefined]) {
       expect((await runTask(withCost(bad), 'parse', 'p', schema, live())).costUsd).toBeNull();
     }
+  });
+
+  it('lists the run\'s MCP tool calls', async () => {
+    const m = new MockLanguageModelV4({ doGenerate: { ...reply('{"a":"x"}'), content: [
+      { type: 'tool-call', toolCallId: 't1', toolName: 'mcp__reports__read', input: '{"path":"atlas/x.md"}', providerExecuted: true },
+      { type: 'tool-result', toolCallId: 't1', toolName: 'mcp__reports__read', result: 'ok', providerExecuted: true },
+      { type: 'text', text: '{"a":"x"}' },
+    ] } as never });
+    expect((await runTask(modelsOf(m), 'parse', 'p', schema, live())).toolCalls).toEqual([{ name: 'mcp__reports__read', path: 'atlas/x.md' }]);
   });
 
   it('does not retry a failing call', async () => {
@@ -74,7 +83,7 @@ describe('runTask', () => {
     expect(classify(err)).toBe('ai_timeout');
   });
 
-  it.each([['parse', 300_000], ['screen', 300_000], ['research', 600_000], ['score', 300_000], ['round', 600_000], ['learn', 600_000], ['search', 600_000], ['applyMap', 120_000], ['applyEssay', 120_000], ['chat', 180_000]] as const)(
+  it.each([['parse', 300_000], ['screen', 300_000], ['research', 600_000], ['score', 300_000], ['round', 600_000], ['learn', 600_000], ['search', 600_000], ['applyMap', 120_000], ['applyEssay', 240_000], ['chat', 180_000]] as const)(
     '%s has a %i ms bound, and its timeout message names that bound',
     (task, ms) => {
       expect(TIMEOUT_MS[task]).toBe(ms);

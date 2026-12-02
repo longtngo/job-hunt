@@ -35,7 +35,7 @@ const fakeService = () => {
     close: rejects(async () => undefined),
     next: throws(() => undefined),
     answer: throws(() => undefined),
-    draftAgain: rejects(async () => undefined),
+    draftAgain: rejects(async () => true),
     control: rejects(async () => undefined),
     input: rejects(async () => undefined),
     approve: throws(() => undefined),
@@ -122,13 +122,24 @@ describe('/apply routes', () => {
     expect(svc.enqueue).toHaveBeenCalledWith([3, 4]);
     expect(await json('POST', '/apply/runs/1/start-over')).toMatchObject({ status: 201, body: { id: 42 } });
     expect(svc.startOver).toHaveBeenCalledWith(1);
-    for (const [method, path, body, fn, args] of WRITES.slice(1, -1)) {
+    for (const [method, path, body, fn, args] of WRITES.slice(1, -1).filter((w) => w[3] !== 'draftAgain')) {
       vi.clearAllMocks();
       expect([path, (await json(method, path, body)).status]).toEqual([path, 204]);
       // Exactly its own method, once, with the parsed values.
       expect([path, Object.entries(svc).filter(([, m]) => m.mock.calls.length).map(([k, m]) => `${k}x${m.mock.calls.length}`)]).toEqual([path, [`${fn}x1`]]);
       expect([path, svc[fn].mock.calls[0]]).toEqual([path, args]);
     }
+  });
+
+  it('draft: 200 with { drafted }', async () => {
+    expect(await json('POST', '/apply/runs/1/draft', { fieldId: 'f1' })).toMatchObject({ status: 200, body: { drafted: true } });
+    expect(svc.draftAgain).toHaveBeenCalledWith(1, 'f1', undefined);
+    svc.draftAgain.mockResolvedValueOnce(false);
+    expect(await json('POST', '/apply/runs/1/draft', { fieldId: 'f1' })).toMatchObject({ status: 200, body: { drafted: false } });
+    // Redraft from my edit: your text reaches the runner, and the answer is the same 200 { drafted }.
+    svc.draftAgain.mockResolvedValueOnce(false);
+    expect(await json('POST', '/apply/runs/1/draft', { fieldId: 'f1', mine: 'My own words' })).toMatchObject({ status: 200, body: { drafted: false } });
+    expect(svc.draftAgain).toHaveBeenLastCalledWith(1, 'f1', 'My own words');
   });
 
   it('stale run id -> 409 (input, submit, control, answer on an ended run)', async () => {

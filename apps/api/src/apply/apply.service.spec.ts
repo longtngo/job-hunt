@@ -73,8 +73,10 @@ class FakeRunner {
     if (!q) throw new ConflictException('That field is not asked.');
     if (a.remember && a.value !== undefined) remember(q.label, a.value, q.kind === 'essay');
   }
-  async draftAgain(): Promise<void> {
-    this.note('draft');
+  drafted = true;
+  async draftAgain(fieldId: string, mine?: string): Promise<boolean> {
+    this.note(mine === undefined ? `draft ${fieldId}` : `draft ${fieldId} mine=${mine}`);
+    return this.drafted;
   }
   approve(): void {
     this.note('approve');
@@ -521,8 +523,19 @@ describe('a send (I5)', () => {
   });
 });
 
+describe('host include list', () => {
+  it('reads the Reports row include list, and is empty with no row', async () => {
+    svc.enqueue([job()]);
+    await flush();
+    const host = runners[0].o.host;
+    expect(host.include()).toEqual([]);
+    f.handle.sqlite.prepare("insert into mcp_servers (name, kind, config_json, enabled, features_json, created_at) values ('Reports', 'reports', ?, 1, '[\"essay\"]', 1)").run(JSON.stringify({ bin: '/x', root: '/r', include: ['atlas', 'notes'] }));
+    expect(host.include()).toEqual(['atlas', 'notes']);
+  });
+});
+
 describe('answers (I6)', () => {
-  const q = (fieldId: string, label: string, kind: Question['kind']): Question => ({ fieldId, label, kind, options: [], required: true, reason: kind === 'essay' ? 'essay' : 'required', context: null, draft: null, rememberable: true, placeholder: null });
+  const q = (fieldId: string, label: string, kind: Question['kind']): Question => ({ fieldId, label, kind, options: [], required: true, reason: kind === 'essay' ? 'essay' : 'required', context: null, draft: null, rememberable: true, placeholder: null, lookups: 0, folders: [] });
 
   it('answer with remember upserts; without remember nothing is kept', async () => {
     const { runId } = svc.enqueue([job()]).queued[0];
@@ -540,6 +553,15 @@ describe('answers (I6)', () => {
     runners[0].questions = [q('f1', 'Why us?', 'essay')];
     svc.answer(runId, { fieldId: 'f1', value: 'Because.', remember: true });
     expect(f.handle.db.select().from(savedAnswers).all()).toEqual([]);
+  });
+
+  it('Draft again passes your edit to the current run and returns its drafted answer', async () => {
+    const { runId } = svc.enqueue([job()]).queued[0];
+    await flush();
+    expect(await svc.draftAgain(runId, 'f1')).toBe(true);
+    runners[0].drafted = false;
+    expect(await svc.draftAgain(runId, 'f1', 'My own words')).toBe(false);
+    expect(runners[0].calls.filter((c) => c.startsWith('draft'))).toEqual(['draft f1', 'draft f1 mine=My own words']);
   });
 
   it('a run that is not the current one is 409 for every run action', async () => {
