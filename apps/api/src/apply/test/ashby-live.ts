@@ -5,7 +5,7 @@
 
 /** Ashby's required star is CSS content on a hashed class, so a page that reuses these containers needs this rule. */
 export const ASHBY_CSS =
-  '<style>[class*=_required_]::after{content:"*"}</style>';
+  '<style>[class*=_required_]::after{content:"*"}.ashby-application-form-input-yesno input{display:none}</style>';
 
 export const ASHBY_LIVE = {
   typeaheadRequired:

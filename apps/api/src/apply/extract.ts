@@ -14,7 +14,8 @@ type FieldKind =
   | 'select'
   | 'radio'
   | 'checkbox'
-  | 'file';
+  | 'file'
+  | 'buttons' /* Ashby's Yes/No pair: 2-4 aria-pressed buttons beside an input the page hides */;
 export type Field = {
   id: string /* data-jh-f value */;
   kind: FieldKind;
@@ -79,20 +80,39 @@ type Known = {
 type Re = { s: string; f: string };
 const re = (r: RegExp): Re => ({ s: r.source, f: r.flags });
 
+/** What "shown" means for an element: the one rule the page read and the review watch both use. */
+export const SHOWN = { checkVisibilityCSS: true, visibilityProperty: true };
+
+const pageArgs = (known: Known, probe?: Probe) => ({
+  ...known,
+  shown: SHOWN,
+  res: [re(APPLY_TEXT), re(FORWARD_TEXT), re(CONFIRMATION), re(STEP_OF), re(APPLY_NOT), re(APPLY_EXACT), re(REQUIRED_MARK)],
+  probe,
+});
+
 export async function readPage(
   page: Page,
   known: Known,
 ): Promise<PageRead & { nextId: number }> {
-  const r = await page.evaluate(scan, {
-    ...known,
-    res: [re(APPLY_TEXT), re(FORWARD_TEXT), re(CONFIRMATION), re(STEP_OF), re(APPLY_NOT), re(APPLY_EXACT), re(REQUIRED_MARK)],
-  });
+  const r = await page.evaluate(scan, pageArgs(known));
   return { url: page.url(), ...r };
+}
+
+/** Which pair to probe: the one under its input's name, else the one stamped with its id. */
+type Probe = { name: string | null; id: string };
+
+/**
+ * Whether each button of a pair is pressed, in order: [] when the pair is not shown. The pair is found by the page read's
+ * own rule (it runs the reader's `pairOf` in the page, so the two cannot differ). A name two pairs share finds none.
+ */
+export async function pairPressed(page: Page, probe: Probe): Promise<boolean[]> {
+  const r = await page.evaluate(scan, pageArgs({ formKnown: false, written: {}, nextId: 0 }, probe));
+  return (r as unknown as { pressed: boolean[] }).pressed;
 }
 
 /** Runs in the page: self-contained, no closures over module scope. */
 function scan(
-  a: Known & { res: Re[] },
+  a: Known & { res: Re[]; shown: typeof SHOWN; probe?: Probe },
 ): Omit<PageRead, 'url'> & { nextId: number } {
   const [APPLY, FORWARD, CONFIRM, STEP, NOT_APPLY, EXACT_APPLY, MARK] = a.res.map(
     (r) => new RegExp(r.s, r.f),
@@ -103,11 +123,7 @@ function scan(
   const norm = (t: string | null | undefined) => strip((t ?? '').replace(/\s+/g, ' ')).trim();
   const NOT_TEXT = 'select, option, textarea, script, style, noscript';
   const CAPTCHA = /recaptcha|hcaptcha|turnstile|captcha/i;
-  const cssShown = (el: Element) =>
-    el.checkVisibility({
-      checkVisibilityCSS: true,
-      visibilityProperty: true,
-    } as CheckVisibilityOptions);
+  const cssShown = (el: Element) => el.checkVisibility(a.shown as CheckVisibilityOptions);
 
   /** Text nodes under `root` in order: none inside select/option/textarea, none the page hides. */
   const textOf = (root: Node, upTo?: Node, skipIn: Element[] = []) => {
@@ -171,6 +187,8 @@ function scan(
   const enabled = (el: Element) => !el.matches(':disabled');
 
   type Input = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
+  /** A field's element: an input, or one button of a `buttons` pair. */
+  type Own = Input | HTMLButtonElement;
   const KIND: Record<string, FieldKind> = {
     text: 'text',
     search: 'text',
@@ -193,7 +211,7 @@ function scan(
         : (KIND[el.type] ?? null);
 
   /** The field's own names, in order: label, aria-labelledby, aria-label; '' for none. Nearby text, title and placeholder come after. */
-  const named = (el: Input) => {
+  const named = (el: Own) => {
     const ls = [...(el.labels ?? [])];
     for (const l of [
       ls.find((x) => x.htmlFor !== '' && x.htmlFor === el.id),
@@ -205,7 +223,7 @@ function scan(
     return labelledBy(el) || norm(el.getAttribute('aria-label'));
   };
   /** What the page says only in attributes: title, then placeholder (a placeholder never wins over nearby text). */
-  const attrLabel = (el: Input) => norm(el.getAttribute('title')) || norm(el.getAttribute('placeholder'));
+  const attrLabel = (el: Own) => norm(el.getAttribute('title')) || norm(el.getAttribute('placeholder'));
   const labelOf = (el: Input) => named(el) || before(el.parentElement, el) || attrLabel(el);
   const checkable = (el: Input): el is HTMLInputElement =>
     el instanceof HTMLInputElement &&
@@ -225,8 +243,10 @@ function scan(
 
   // One unit per field; radios and checkboxes grouped by (form, name).
   type Unit = {
-    els: Input[];
+    els: Own[];
     kind: FieldKind;
+    /** A `buttons` unit's hidden input: read for its name and required flag, never stamped. */
+    input?: HTMLInputElement;
     label: string;
     form: HTMLFormElement | null;
     /** In Ashby's question: a field's own label, its legend or its title carries a shown CSS star, or its title a text one. */
@@ -261,11 +281,61 @@ function scan(
   // Every rule below that main lacks (Ashby's title, the CSS star, the consent join) applies only inside Ashby's
   // per-question container; everywhere else the reader computes what main does.
   const inAshby = (u: Unit) => u.els[0].closest('[data-field-path]') !== null;
+  // Ashby's Yes/No pair, inside its question container only: an input it hides (hidden or tabindex=-1) whose box (its
+  // parent, else the element before it) holds 2-4 shown buttons that each say whether they are pressed, and no other
+  // control. A toolbar's pressed buttons have no such input.
+  const PAIR_OTHER =
+    'input, select, textarea, button, a[href], [role=button], [role=combobox], [contenteditable]';
+  const pairOf = (el: HTMLInputElement): HTMLButtonElement[] | null => {
+    if (
+      !el.closest('[data-field-path]') ||
+      !(el.type === 'hidden' || el.getAttribute('tabindex')?.trim() === '-1')
+    )
+      return null;
+    for (const box of [el.parentElement, el.previousElementSibling]) {
+      const bs = box ? [...box.querySelectorAll('button')] : [];
+      if (
+        box &&
+        bs.length >= 2 &&
+        bs.length <= 4 &&
+        bs.every((b) => b.hasAttribute('aria-pressed') && cssShown(b)) &&
+        [...box.querySelectorAll(PAIR_OTHER)].every(
+          (e) => e === el || bs.includes(e as HTMLButtonElement),
+        )
+      )
+        return bs;
+    }
+    return null;
+  };
+  const pairIn = (el: Element) =>
+    el instanceof HTMLInputElement && !shownField(el) && enabled(el) ? pairOf(el) : null;
+  if (a.probe) {
+    const { name, id } = a.probe;
+    let bs: Element[] = [];
+    if (name === null) bs = [...document.querySelectorAll('[data-jh-f]')].filter((e) => e.getAttribute('data-jh-f') === id);
+    else {
+      // The reader's rule scrolls each input into view to place it; the user is reading review, so every box it may have
+      // scrolled goes back where it was within this same task (no frame is painted in between), and the decision stays the reader's.
+      const ins = [...document.querySelectorAll('[data-field-path] input')].filter((e) => e.getAttribute('name') === name);
+      const boxes = [document.scrollingElement, ...ins.flatMap((e) => { const up: Element[] = []; for (let p = e.parentElement; p; p = p.parentElement) up.push(p); return up; })];
+      const at = [...new Set(boxes)].filter((b) => b !== null).map((b) => [b, b.scrollLeft, b.scrollTop] as const);
+      const ps = ins.map(pairIn).filter((p) => p !== null);
+      // Unconditional: on a smooth-scrolling page the scroll has only started, and an instant scroll cancels it.
+      for (const [b, l, t] of at) b.scrollTo({ left: l, top: t, behavior: 'instant' });
+      if (ps.length === 1) bs = ps[0];
+    }
+    return { pressed: bs.map((b) => b.getAttribute('aria-pressed') === 'true') } as never;
+  }
   const units: Unit[] = [];
   const groups = new Map<string, Unit>();
   for (const el of document.querySelectorAll<Input>(
     'input, textarea, select',
   )) {
+    const pair = pairIn(el);
+    if (pair) {
+      units.push({ els: pair, kind: 'buttons', input: el as HTMLInputElement, label: '', form: el.form });
+      continue;
+    }
     const kind = kindOf(el);
     if (!kind || !enabled(el) || !shownField(el)) continue;
     const key = checkable(el) && el.name ? `${kind}\n${el.name}` : null;
@@ -306,14 +376,17 @@ function scan(
     return null;
   };
   // A typeahead's popup toggle (Ashby: <div><input role=combobox><button>) is the field's own, not another control.
+  // A pair's input is its own too (the walk would stop at it).
   const ownOf = (u: Unit): Element[] =>
-    u.els[0].matches('input[role=combobox]')
-      ? [
-          ...u.els,
-          ...(u.els[0].parentElement?.querySelectorAll(':scope > button') ??
-            []),
-        ]
-      : u.els;
+    u.input
+      ? [...u.els, u.input]
+      : u.els[0].matches('input[role=combobox]')
+        ? [
+            ...u.els,
+            ...(u.els[0].parentElement?.querySelectorAll(':scope > button') ??
+              []),
+          ]
+        : u.els;
   /** The unit's Ashby title's text, '' for none or outside Ashby; a CSS or text star on it marks the unit required. */
   const orphanOf = (u: Unit) => {
     const l = inAshby(u) ? questionLabel(u.els[0], ownOf(u)) : null;
@@ -323,7 +396,7 @@ function scan(
   };
   for (const u of units) {
     const [first] = u.els;
-    if (!(u.kind === 'radio' || u.kind === 'checkbox')) {
+    if (!(u.kind === 'radio' || u.kind === 'checkbox' || u.kind === 'buttons')) {
       // An option's label is no question's: only a text field's own label marks it.
       u.marked = inAshby(u) && [...(first.labels ?? [])].some(cssMarked);
       u.label = named(first);
@@ -496,7 +569,7 @@ function scan(
     // A group under Ashby's title is a personal detail, an email field or a newsletter part by its own text, as main read
     // it, never by the title (a consent box's question names the email address and phone it agrees to).
     const ownText = (u: Unit): Unit =>
-      u.kind === 'radio' || u.kind === 'checkbox' ? { ...u, label: u.plain ?? u.label } : u;
+      u.kind === 'radio' || u.kind === 'checkbox' || u.kind === 'buttons' ? { ...u, label: u.plain ?? u.label } : u;
     const unitsIn = (box: Element) => units.filter((u) => box.contains(u.els[0])).map(ownText);
     // A newsletter: a form with no file input and nothing but name parts, an email and a consent box, that says
     // subscribe, join or alert on its own submit button or sits in a footer, nav or header. A real form is never one.
@@ -569,6 +642,11 @@ function scan(
         .map((o) => norm(o.text))
         .join(', ');
     }
+    // ponytail: exactly one aria-pressed="true" button is an answer; none, several, or "mixed" read as none. Upgrade path: a tri-state kind if a site uses it.
+    if (u.kind === 'buttons') {
+      const on = u.els.filter((b) => b.getAttribute('aria-pressed') === 'true');
+      return on.length === 1 ? textOfControl(on[0]) : '';
+    }
     if (u.kind === 'radio' || u.kind === 'checkbox') {
       return (u.els as HTMLInputElement[])
         .filter((e) => e.checked && !e.defaultChecked)
@@ -583,7 +661,7 @@ function scan(
   };
 
   /** The fieldset legend, else the nearest heading before `el` inside its form (a page heading is the job's, not a section). */
-  const sectionOf = (el: Input): string => {
+  const sectionOf = (el: Own): string => {
     const legend = el.closest('fieldset')?.querySelector(':scope > legend');
     const t = legend ? joined(legend) : '';
     if (t || !el.form) return t;
@@ -608,27 +686,31 @@ function scan(
         id,
         kind: u.kind,
         label,
-        name: el.getAttribute('name'),
+        name: (u.input ?? el).getAttribute('name'),
         required:
-          u.els.some((e) => e.required || e.getAttribute('aria-required') === 'true') ||
+          [...u.els, ...(u.input ? [u.input] : [])].some((e) => ('required' in e && e.required) || e.getAttribute('aria-required') === 'true') ||
           MARK.test(u.label) ||
           !!u.marked,
         options:
-          el instanceof HTMLSelectElement
-            ? [...el.options].map((o) => norm(o.text)).filter(Boolean)
-            : checkable(el)
-              ? (u.els as HTMLInputElement[]).map(optionOf)
-              : [],
+          u.kind === 'buttons'
+            ? u.els.map(textOfControl)
+            : el instanceof HTMLSelectElement
+              ? [...el.options].map((o) => norm(o.text)).filter(Boolean)
+              : checkable(el as Input)
+                ? (u.els as HTMLInputElement[]).map(optionOf)
+                : [],
         value,
         stamped,
         // What the agent wrote for the question this node had before its relabel is nobody's value.
         userValue: value !== '' && value !== strip(a.written[id] ?? '') && value !== strip(a.written[was ?? ''] ?? ''),
         formValue:
-          u.kind === 'radio' || u.kind === 'checkbox'
-            ? ((u.els as HTMLInputElement[]).find((e) => e.checked)?.value ?? '')
-            : u.kind === 'file'
-              ? ''
-              : (el as HTMLInputElement).value,
+          u.kind === 'buttons'
+            ? value
+            : u.kind === 'radio' || u.kind === 'checkbox'
+              ? ((u.els as HTMLInputElement[]).find((e) => e.checked)?.value ?? '')
+              : u.kind === 'file'
+                ? ''
+                : (el as HTMLInputElement).value,
         // Nearby text only when the field has no label of its own: it is the neighbour's otherwise. Main's attrs, then past
         // their 300-character cut the field's own text when Ashby's title replaced it, so neither a long id nor a long
         // question can push the other's words (secret, voluntary) out.
@@ -664,8 +746,10 @@ function scan(
   // An option this read did not list (disabled, hidden since) of a group it did read loses its stamp: a group's locator is
   // this read's options. A field's own stamp stays whatever it is for one read: it returns with its id and its answer.
   const read = new Set(fields.map((f) => f.id));
-  for (const e of document.querySelectorAll<HTMLElement>('input[type=radio][data-jh-f], input[type=checkbox][data-jh-f]'))
-    if (!all.includes(e as Input) && read.has(e.dataset.jhF ?? '')) delete e.dataset.jhF;
+  for (const e of document.querySelectorAll<HTMLElement>('input[type=radio][data-jh-f], input[type=checkbox][data-jh-f], button[data-jh-f]'))
+    // A button is stamped only as part of a pair this read took (only an Ashby pair has one), so one outside every pair
+    // drops its stamp whether or not its question is read now.
+    if (!all.includes(e as Input) && (e.localName === 'button' || read.has(e.dataset.jhF ?? ''))) delete e.dataset.jhF;
 
   // Required custom controls with no readable input: any aria-required element this read did not list (a radiogroup, a
   // react-select's 2 px input), a button pair with its own label beside a hidden input (Ashby; a pager has none).
@@ -679,12 +763,26 @@ function scan(
       const g = h.previousElementSibling;
       return g && g.querySelectorAll('button').length >= 2 && nameOf(g) ? [g] : [];
     });
-    const groups = [...document.querySelectorAll('[aria-required=true]'), ...hiddenPairs];
+    // Ashby only: a pair the reader did not take (a button lost its aria-pressed) beside the input it hides with
+    // tabindex=-1 is listed by its question, with no aria-pressed or required condition.
+    const titled = new Map<Element, string>();
+    for (const h of document.querySelectorAll('[data-field-path] input[tabindex="-1"]'))
+      for (const g of [h.previousElementSibling, h.parentElement]) {
+        const bs = g ? [...g.querySelectorAll('button')] : [];
+        if (!g || bs.length < 2) continue;
+        const q = questionLabel(bs[0], [...bs, h]);
+        const name = nameOf(g) || (q ? joined(q).replace(MARK, '').trim() : '');
+        if (name) {
+          titled.set(g, name);
+          break;
+        }
+      }
+    const groups = [...document.querySelectorAll('[aria-required=true]'), ...hiddenPairs, ...titled.keys()];
     for (const g of groups) {
       const own = g.matches('input, textarea, select');
       // An input is judged by CSS alone (a react-select's is 2 px wide); a honeypot or disabled one is not asked.
       if (!inScope(g) || all.some((e) => g.contains(e)) || (own ? !cssShown(g) || !enabled(g) || honeypot(g as Input) : !visible(g))) continue;
-      const label = (nameOf(g) || before(g.parentElement, g) || 'a required control').slice(0, 300);
+      const label = (nameOf(g) || titled.get(g) || before(g.parentElement, g) || 'a required control').slice(0, 300);
       if (!unread.includes(label)) unread.push(label);
     }
   }

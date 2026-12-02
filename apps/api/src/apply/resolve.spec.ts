@@ -447,3 +447,31 @@ describe('the required mark', () => {
     expect(Date.now() - t).toBeLessThan(200);
   });
 });
+
+describe('a Yes/No pair', () => {
+  const pair = (label: string, o: Partial<Field> = {}) => f(label, { kind: 'buttons', options: ['Yes', 'No'], required: true, ...o });
+  it('is answered from the profile with one of its options', () => {
+    const p = pair('Are you authorized to work in the United States?');
+    expect(one(p).plan).toEqual({ fieldId: p.id, action: 'check', value: 'Yes', source: 'profile' });
+  });
+  it('goes to the AI, then is asked as a choice', () => {
+    const r = one(pair('Have you heard of TRM before applying?'));
+    expect(r.leftover).toHaveLength(1);
+    expect(applyAi(r.leftover, null)[0].ask).toMatchObject({ kind: 'choice', options: ['Yes', 'No'], reason: 'required' });
+  });
+  it('asks when the AI value matches no option', () => {
+    const q = pair('Q');
+    expect(applyAi([q], { fields: [{ id: q.id, value: 'Maybe', basis: 'resume' }] } as never)[0].action).toBe('ask');
+  });
+  it('asks a voluntary pair, never from the profile', () => {
+    const v = f('Self-identification', { kind: 'buttons', options: ['Yes', 'No'], attrs: 'Are you a protected veteran?' });
+    expect(one(v).plan).toMatchObject({ action: 'ask', ask: { kind: 'choice', reason: 'voluntary', rememberable: false } });
+  });
+  it('asks a voluntary pair even when the profile holds an exact option', () => {
+    const c = ctx({ details: { ...details, disability: 'Yes' } });
+    const q = pair('Do you require an accommodation due to a disability?');
+    expect(one(q, c).plan).toMatchObject({ action: 'ask', ask: { kind: 'choice', reason: 'voluntary' } });
+    const t = f('Self-identification', { kind: 'buttons', options: ['Yes', 'No'], attrs: 'Do you have a disability?' });
+    expect(one(t, c).plan).toMatchObject({ action: 'ask', ask: { reason: 'voluntary' } });
+  });
+});

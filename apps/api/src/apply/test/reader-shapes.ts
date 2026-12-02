@@ -376,3 +376,151 @@ export const SHAPES: string =
       row('rd1', ASHBY_LIVE.radio) +
       row('rd2', ASHBY_LIVE.consentRadio),
   );
+
+/** Ashby's live Yes/No pair under the question path `name` (its path, `for=` and input name all follow). */
+const yn = (name: string, html = ASHBY_LIVE.yesno) =>
+  html.split('ffa8fd47-46f4-4545-a9e6-efcc6fec85d7').join(name);
+/** The pair's own box (buttons and input), without Ashby's title. */
+const ynBox = (name: string) => {
+  const h = yn(name);
+  return h.slice(
+    h.indexOf('<div class="_container_1svni_28'),
+    -'</div>'.length,
+  );
+};
+
+const B = (t: string) => `<button type=button aria-pressed=false>${t}</button>`;
+const HID = (name: string) => `<input type=hidden name=${name}>`;
+/** An Ashby question whose box holds `buttons` and `input`. */
+const np = (name: string, buttons: string, input: string) =>
+  `<div data-field-path=${name}><label for=${name}>Question ${name}</label><div>${buttons}${input}</div></div>`;
+
+/** Yes/No pairs and the button rows that are not one. Every button counts its clicks: a read must make none. */
+export const YESNO: string =
+  ASHBY_CSS +
+  form(
+    row('yn1', yn('yn1')) +
+      row(
+        'yn2',
+        yn('yn2').replace(
+          'aria-pressed="false" data-option="no"',
+          'aria-pressed="true" data-option="no"',
+        ),
+      ) +
+      // A button that lost its aria-pressed: no pair, so the question is listed for review.
+      row(
+        'yn4',
+        yn('yn4').replace(
+          ' aria-pressed="false" data-option="no"',
+          ' data-option="no"',
+        ),
+      ) +
+      // Outside Ashby's question container the pair reads as on main.
+      row(
+        'yn3',
+        yn('yn3')
+          .replace(' data-field-path="yn3"', '')
+          .replace(
+            'Do you have at least 8 years of operating software?',
+            'Third question?',
+          ),
+      ) +
+      // Ashby's title over a description keeps the description for the voluntary words.
+      row(
+        'yn5',
+        `<div data-field-path=yn5><label class=ashby-application-form-question-title for=yn5>Self-identification</label><p>Are you a protected veteran?</p>${ynBox('yn5')}</div>`,
+      ) +
+      row(
+        'yn6',
+        yn('yn6')
+          .replace(
+            'Do you have at least 8 years of operating software?',
+            'Are you a protected veteran?',
+          )
+          .replace('_required_f7cvd_91 ', ''),
+      ) +
+      // Outside Ashby's container a labelled button box beside a tabindex=-1 input is as on main: not read, not listed.
+      row(
+        'yn9',
+        '<div><div aria-label="Outside question?"><button type=button>Yes</button><button type=button>No</button><input type=checkbox tabindex=-1 name=yn9 style=display:none></div></div>',
+      ) +
+      // A missed pair whose title carries a text star, with a description between it and the box.
+      row(
+        'yn10',
+        '<div data-field-path=yn10><label for=yn10>Tenth question? *</label><p>Help</p><div><button type=button aria-pressed=false>Yes</button><button type=button>No</button><input type=checkbox tabindex=-1 name=yn10 style=display:none></div></div>',
+      ) +
+      // A toolbar's pressed buttons with no input of their own, or beside a text field, are no pair.
+      row(
+        'tb1',
+        '<div data-field-path=tb1><label for=tb1>Notes</label><div><button type=button aria-pressed=false>Bold</button><button type=button aria-pressed=false>Italic</button></div></div>',
+      ) +
+      row(
+        'tb2',
+        '<div data-field-path=tb2><div><button type=button aria-pressed=false>Bold</button><button type=button aria-pressed=false>Italic</button><input name=t2 placeholder=Body><input type=hidden name=h2></div></div>',
+      ) +
+      // A hidden input after its box of buttons (its parent holds a help link too), required by its own flag.
+      row(
+        'yn7',
+        '<div data-field-path=yn7><label for=yn7>Seventh?</label><a href=#help>Help</a><div><button type=button aria-pressed=false>Yes</button><button type=button aria-pressed=true>No</button></div><input type=hidden name=yn7 required></div>',
+      ) +
+      // A legend over the pair names it, over the description between them.
+      row(
+        'yn8',
+        '<div data-field-path=yn8><fieldset><legend>Legend question</legend><p>Its description</p><div><button type=button aria-pressed=false>Yes</button><button type=button aria-pressed=false>No</button><input type=hidden name=yn8></div></fieldset></div>',
+      ) +
+      // No pair: a button that says nothing of being pressed, or is not shown; 1 or 5 buttons; an input the page hides
+      // that is neither hidden nor tabindex=-1, or is disabled, or a textarea; a shown tabindex=-1 checkbox (a checkbox).
+      row(
+        'np1',
+        np('np1', `${B('Yes')}<button type=button>No</button>`, HID('np1')),
+      ) +
+      row(
+        'np2',
+        np(
+          'np2',
+          `${B('Yes')}<button type=button aria-pressed=false style=display:none>No</button>`,
+          HID('np2'),
+        ),
+      ) +
+      row('np3', np('np3', B('Yes'), HID('np3'))) +
+      row(
+        'np4',
+        np('np4', ['A', 'B', 'C', 'D', 'E'].map(B).join(''), HID('np4')),
+      ) +
+      row(
+        'np5',
+        np(
+          'np5',
+          `${B('Yes')}${B('No')}`,
+          '<input type=checkbox name=np5 style=display:none>',
+        ),
+      ) +
+      row(
+        'np6',
+        np(
+          'np6',
+          `${B('Yes')}${B('No')}`,
+          '<input type=hidden name=np6 disabled>',
+        ),
+      ) +
+      row(
+        'np7',
+        np(
+          'np7',
+          `${B('Yes')}${B('No')}`,
+          '<input type=checkbox tabindex=-1 name=np7>',
+        ),
+      ) +
+      row(
+        'np8',
+        np(
+          'np8',
+          `${B('Yes')}${B('No')}`,
+          '<textarea tabindex=-1 name=np8 style=display:none></textarea>',
+        ),
+      ),
+  )
+    .split('<button ')
+    .join(
+      '<button onclick="this.dataset.clicks=(+(this.dataset.clicks||0))+1" ',
+    );

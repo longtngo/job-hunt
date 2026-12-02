@@ -24,7 +24,7 @@ import {
   type SentField,
   type ViewInput,
 } from '@jh/shared';
-import type { BrowserContext, CDPSession, Cookie, Frame, Page } from 'playwright';
+import type { BrowserContext, CDPSession, Cookie, Frame, Locator, Page } from 'playwright';
 import type { z } from 'zod';
 import type { Models } from '../ai/models';
 import { runTask } from '../ai/tasks';
@@ -33,7 +33,7 @@ import { untilAborted } from '../reader/linkedin-browser';
 import { within } from '../reader/linkedin-lane';
 import { dispatchInput } from '../reader/live-view';
 import { clearUnsent } from './cleanup';
-import { control, field, type Field, isSecret, type PageRead, readPage } from './extract';
+import { control, field, type Field, isSecret, type PageRead, pairPressed, readPage } from './extract';
 import type { Gate } from './gate';
 import { awaitOutcome, confirmationOf, decideHandBack, sendsOf, sentRecord } from './outcome';
 import { applyAi, type FillPlan, mapPromptInput, resolveRules, resumeSlot, type ResolveCtx, unmarked } from './resolve';
@@ -137,6 +137,16 @@ type Answers = ResolveCtx['answers'];
 const PLAIN = new Set<Field['kind']>(['text', 'email', 'tel', 'url', 'number', 'date', 'textarea', 'select', 'radio', 'checkbox']);
 /** A plan that puts a value into the page (the rest keep, skip or ask). */
 const ACTS = new Set<FillPlan['action']>(['fill', 'select', 'check', 'upload']);
+/** A Yes/No pair with its planned value and its key. */
+type Pair = { f: Field; value: string; key: string };
+/**
+ * The one key of a field's own records (what the agent wrote, its not-ready count, a Yes/No click sent): its stamp, except
+ * a Yes/No pair's, which is its hidden input's name, since a page that re-renders the pair stamps it anew but keeps the name.
+ * ponytail: a name two pairs share is treated as no name (the stamp), so such pairs lose re-render tolerance.
+ * Upgrade path: name plus the pair's position among same-named pairs, if a live form ever shares one.
+ */
+const keyOf = (f: Field, fields: Field[]): string =>
+  f.kind === 'buttons' && f.name && fields.filter((x) => x.kind === 'buttons' && x.name === f.name).length === 1 ? `name:${f.name}` : f.id;
 /** What a record or review shows for a secret field's value. */
 const HIDDEN = '(hidden)';
 /** Close reasons that end a run unsent (design "Run ends without a send"). */
@@ -190,6 +200,10 @@ export class ApplyRunner {
   private pageFields: { sent: SentField; name: string | null }[] = [];
   /** The AI's plan per field id: a step tried again does not ask the AI again (ids are this run's stamps). */
   private aiPlans: Record<string, FillPlan> = {};
+  /** A Yes/No pair by its key (its input name), where the read last saw it: its stamp, document and question. A rebuilt pair's answer and AI plan follow it, but never to another question. */
+  private pairs: Record<string, { id: string; doc: string; label: string }> = {};
+  /** The key and question of each Yes/No pair stamp the read has seen, so a plan made for an earlier stamp of a pair still matches it. */
+  private pairKey: Record<string, { key: string; label: string }> = {};
   private resume?: () => void;
   private ctl: 'agent' | 'user' = 'agent';
   /** From host.commitSubmitting() until the release's outcome is handled: Stop or Take control here is `confirm`. */
@@ -395,6 +409,13 @@ export class ApplyRunner {
           return;
         }
         if (out === 'confirm') return this.toConfirm();
+        // A Yes/No pair you left unpressed is the agent's to press again, as a text field you cleared is its to fill.
+        for (const f of read.fields)
+          if (f.kind === 'buttons' && f.value === '') {
+            const k = keyOf(f, read.fields);
+            delete this.written[k];
+            delete this.notReady[k]; // its re-press gets its own two tries
+          }
         this.releases = {};
         this.set('running');
         done();
@@ -524,7 +545,33 @@ export class ApplyRunner {
     let rounds = 0;
     /** Another round on this page (back to the read), or false past ROUND_CAP. */
     const again = () => ++rounds <= ROUND_CAP;
-    const unplanned = (read: PageRead, plans: FillPlan[]) => read.fields.some((f) => !plans.some((p) => p.fieldId === f.id));
+    /** The plan for a field: by stamp, and for a Yes/No pair also by key (a rebuilt pair is the same question). */
+    const planOf = (read: PageRead, plans: FillPlan[], f: Field) => {
+      const k = keyOf(f, read.fields);
+      return plans.find((x) => x.fieldId === f.id || (this.pairKey[x.fieldId]?.key === k && this.pairKey[x.fieldId]?.label === f.label));
+    };
+    const unplanned = (read: PageRead, plans: FillPlan[]) => read.fields.some((f) => !planOf(read, plans, f));
+    /**
+     * What review shows for a Yes/No pair is what the page shows: a pair whose pressed option is not its planned value is
+     * not answered but not ready (tried again; twice is the user's turn), never shown or released as filled.
+     */
+    const shownPairs = (read: PageRead, plans: FillPlan[]): Pair[] =>
+      read.fields.flatMap((f) => {
+        const p = planOf(read, plans, f);
+        if (!p || !(ACTS.has(p.action) || p.action === 'keep') || p.value === undefined) return [];
+        return f.kind === 'buttons' ? [{ f, value: p.value, key: keyOf(f, read.fields) }] : [];
+      });
+    const notReadyOf = async ({ f, key }: Pair): Promise<'stop' | 'retry'> => {
+      this.notReady[key] = (this.notReady[key] ?? 0) + 1;
+      host.step({ kind: 'bad', text: `${f.label} was not ready` });
+      if (this.notReady[key] >= 2) return 'stop';
+      await sleep(this.t.actionMs, undefined, { signal: this.ac.signal });
+      return 'retry';
+    };
+    const unshown = async (read: PageRead, plans: FillPlan[]): Promise<'stop' | 'retry' | null> => {
+      const off = shownPairs(read, plans).find((x) => x.value !== x.f.value);
+      return off ? notReadyOf(off) : null;
+    };
     const stuck = () => {
       host.step({ kind: 'you', text: 'The form keeps changing' });
       this.set('waiting', { turn: 'stuck' });
@@ -596,6 +643,12 @@ export class ApplyRunner {
         if (again()) continue; // a fill revealed fields (a conditional question): resolve or ask them before any release
         return stuck();
       }
+      const before = await unshown(after, plans);
+      if (before === 'stop') return this.set('waiting', { turn: 'not-ready' });
+      if (before) {
+        if (again()) continue;
+        return stuck();
+      }
       if (!after.forward) {
         host.step({ kind: 'you', text: "The agent can't find the button that goes on" });
         return this.set('waiting', { turn: 'stuck' });
@@ -627,13 +680,34 @@ export class ApplyRunner {
           sentBefore: reviewAt === 'end' ? this.sent : [],
         };
         host.step({ kind: 'you', text: `Waiting for your OK before ${shown}` });
+        // The invariant holds for as long as review is shown: a pair that stops showing its planned option ends the review
+        // (never released: the run goes back to the read).
+        const rv = this.review;
+        let off: Pair | null = null;
+        void this.watchPairs(page, shownPairs(after, plans), () => this.review === rv).then((f) => {
+          if (!f || this.review !== rv) return;
+          off = f;
+          this.resume?.();
+        });
         await this.until('review');
         this.review = null;
         this.set('running');
+        if (off) {
+          host.step({ kind: 'now', text: 'The page changed while it waited for your OK' });
+          if ((await notReadyOf(off)) === 'stop') return this.set('waiting', { turn: 'not-ready' });
+          if (again()) continue; // the round cap bounds this loop too, whatever the page does
+          return stuck();
+        }
         // What was OK'd is this page as it was: a forward control or fields that changed meanwhile go back to the read.
         const now = await this.read();
         if (!now.forward || now.forward.id !== after.forward.id || unplanned(now, plans)) {
           host.step({ kind: 'now', text: 'The page changed while it waited for your OK' });
+          if (again()) continue;
+          return stuck();
+        }
+        const ok = await unshown(now, plans);
+        if (ok === 'stop') return this.set('waiting', { turn: 'not-ready' });
+        if (ok) {
           if (again()) continue;
           return stuck();
         }
@@ -644,6 +718,16 @@ export class ApplyRunner {
       if (out !== 'go on') return;
       rounds = 0;
     }
+  }
+
+  /**
+   * A page released on: a Yes/No question's records are keyed by its input name, which the next page may reuse, so they
+   * are this page's only. Stamp-keyed records never collide (stamps are never reissued). A new document reached without a
+   * release is the user's (the gate answers any other navigation after the first fill with a 204): read() clears a pair's
+   * records there when its document or question changed, and hand-back clears an unpressed pair's records.
+   */
+  private newPage(): void {
+    for (const r of [this.written, this.notReady, this.pairs]) for (const k of Object.keys(r)) if (k.startsWith('name:')) delete r[k];
   }
 
   /** readPage on the run page; a read that throws mid-navigation is tried again once after a settle. */
@@ -662,6 +746,32 @@ export class ApplyRunner {
       this.nextId = r.nextId;
     }
     if (r.formSeen) this.formDoc = r.doc;
+    // A Yes/No pair's writer is read by its key, not its stamp: a re-rendered pair the agent pressed is still the agent's.
+    for (const f of r.fields) {
+      if (f.kind !== 'buttons') continue;
+      const k = keyOf(f, r.fields);
+      // A name two pairs share has no name key: what was recorded under it is neither pair's (it would outlive them, and
+      // come back to whichever pair is alone with the name next).
+      if (f.name && !k.startsWith('name:')) for (const rec of [this.written, this.notReady, this.pairs]) delete rec[`name:${f.name}`];
+      const was = this.pairs[k];
+      // Another question (or document) under the name: what was recorded for the old one is not this one's.
+      const same = was?.doc === r.doc && was.label === f.label;
+      if (was && !same) {
+        delete this.written[k];
+        delete this.notReady[k];
+      }
+      f.userValue = f.value !== '' && f.value !== this.written[k] && f.value !== this.written[f.id];
+      if (!k.startsWith('name:')) continue;
+      // A page that rebuilds a pair stamps it anew: the answer and the AI's plan for its earlier stamp are the new one's.
+      if (was && same) {
+        const a = this.answers[was.id];
+        if (a) this.answers[f.id] = a;
+        const ai = this.aiPlans[was.id];
+        if (ai) this.aiPlans[f.id] = { ...ai, fieldId: f.id, ...(ai.ask && { ask: { ...ai.ask, fieldId: f.id } }) };
+      }
+      this.pairs[k] = { id: f.id, doc: r.doc, label: f.label };
+      this.pairKey[f.id] = { key: k, label: f.label };
+    }
     this.latest = r;
     return r;
   }
@@ -824,21 +934,22 @@ export class ApplyRunner {
         host.record({ filled: true }); // "not submitted" from here, whenever the run ends
       }
       if (p.action !== 'upload') gate.addFilled(p.value);
-      if (await this.act(page, f, p)) {
-        this.written[f.id] = p.action === 'upload' ? basename(p.value) : p.value;
+      const k = keyOf(f, fields);
+      if (await this.act(page, f, p, k)) {
+        this.written[k] = p.action === 'upload' ? basename(p.value) : p.value;
         n++;
         continue;
       }
-      this.notReady[f.id] = (this.notReady[f.id] ?? 0) + 1;
+      this.notReady[k] = (this.notReady[k] ?? 0) + 1;
       host.step({ kind: 'bad', text: `${f.label} was not ready` });
-      if (this.notReady[f.id] >= 2) return 'stop';
+      if (this.notReady[k] >= 2) return 'stop';
       missed = true;
     }
     if (n) host.step({ kind: 'ok', text: `Filled ${n === 1 ? '1 field' : `${n} fields`}` });
     return missed ? 'retry' : 'ok';
   }
 
-  private async act(page: Page, f: Field, p: FillPlan): Promise<boolean> {
+  private async act(page: Page, f: Field, p: FillPlan, key: string): Promise<boolean> {
     const value = p.value as string;
     let loc = page.locator(field(f.id));
     if (p.action === 'check') {
@@ -854,13 +965,66 @@ export class ApplyRunner {
       const o = { timeout: this.t.actionMs, signal: this.ac.signal };
       if (p.action === 'fill') await loc.fill(value, o);
       else if (p.action === 'select') await loc.selectOption({ label: value }, o);
-      else if (p.action === 'check') await loc.check(o);
+      else if (p.action === 'check') await (f.kind === 'buttons' ? this.press(loc, key, value, o) : loc.check(o));
       else await loc.setInputFiles(value, o);
       return true;
     } catch {
       this.ac.signal.throwIfAborted();
       return false;
     }
+  }
+
+  /**
+   * While `on()`, checks every actionMs that each pair shows exactly its planned option pressed; resolves with the first
+   * that does not (a check that fails counts as not shown), or null once `on()` ends. A Stop or Take control ends it.
+   */
+  private async watchPairs(page: Page, pairs: Pair[], on: () => boolean): Promise<Pair | null> {
+    // ponytail: a poll at actionMs, not a page-side observer; a flip shows in review for up to actionMs.
+    // Upgrade path: a MutationObserver on aria-pressed exposed to the runner, if that window ever matters.
+    const signal = this.ac.signal;
+    while (pairs.length && on()) {
+      if (!(await sleep(this.t.actionMs, true, { signal }).catch(() => false))) return null;
+      for (const x of pairs) {
+        const i = x.f.options.indexOf(x.value);
+        // The pair is found by its key on each check (a re-render replaces the stamped buttons): its input's name, else its stamp.
+        const name = x.key === x.f.id ? null : x.f.name;
+        const ok = await pairPressed(page, { name, id: x.f.id })
+          .then((on) => on.length > i && on.every((p, j) => p === (j === i)))
+          .catch(() => false);
+        if (!ok) return x;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Presses a Yes/No button and waits (within actionMs) for the page to show it pressed; a timeout throws into act's
+   * catch. A pair already pressed is not clicked (this only matters when the page presses the button itself between the
+   * read and the click). A click that reached the button (its marker says so) is recorded as
+   * written, so a press the page shows late is read back as the agent's (planned again, not kept as typed), and the retry
+   * only waits for it. A click that never reached the button is not recorded, so the retry clicks again.
+   */
+  private async press(loc: Locator, key: string, value: string, o: { timeout: number; signal: AbortSignal }): Promise<true> {
+    if ((await loc.getAttribute('aria-pressed', o)) === 'true') return true;
+    if (this.written[key] !== value) {
+      type Marked = HTMLElement & { jhClicked?: boolean; jhOff?: () => void };
+      // A marker says whether the click reached the button, whether click() returned or threw. It listens on window in
+      // the capture phase, which runs before any page listener on document or below could stop the event.
+      await loc.evaluate((b: Marked) => {
+        const on = (e: Event) => e.composedPath().includes(b) && (b.jhClicked = true);
+        b.jhClicked = false;
+        b.jhOff = () => window.removeEventListener('click', on, true);
+        window.addEventListener('click', on, true);
+      }, undefined, o);
+      const failed = await loc.click(o).then(() => null, (e: unknown) => e);
+      // Only a marker read as false is a click that never landed (tried again). True, or unknown (the read failed, or a
+      // button we never armed), counts as landed: on a toggling page a second click would un-press it.
+      const landed = await loc.evaluate((b: Marked) => (b.jhOff?.(), b.jhClicked !== false), undefined, { timeout: o.timeout }).catch(() => true);
+      if (landed) this.written[key] = value;
+      if (failed) throw failed;
+    }
+    await loc.and(loc.page().locator('[aria-pressed=true]')).waitFor({ state: 'attached', ...o });
+    return true;
   }
 
   /** What this page sends: every field the agent set or kept, with its source (and its form name). */
@@ -969,6 +1133,7 @@ export class ApplyRunner {
       case 'moved-on':
         this.reachedByRelease = true;
         this.pageNo++;
+        this.newPage();
         this.set('running');
         host.step({ kind: 'ok', text: out.kind === 'moved-on' ? 'Next page' : 'Review page: released under the policy' });
         return 'go on';

@@ -15,7 +15,7 @@ export type ResolveCtx = {
   answers: Record<string, { value: string; source: 'asked' | 'essay' | 'essay-edited' | 'drafted' } | { skip: true }>;
 };
 
-const OPTION_KINDS = new Set<Field['kind']>(['select', 'radio', 'checkbox']);
+const OPTION_KINDS = new Set<Field['kind']>(['select', 'radio', 'checkbox', 'buttons']);
 const name = (d: ApplyDetails) => (d.fullName ?? '').split(/\s+/);
 // Profile rules match the whole label (lowercase, no punctuation; only the "(required)", "(optional)" and "(e.g. ...)"
 // parentheticals dropped, since any other one may name someone else): a rule's value is sent unreviewed, so "Referrer
@@ -135,7 +135,8 @@ function rule(f: Field, c: ResolveCtx, resumeId?: string): FillPlan | null {
     // Voluntary answers are set only on an exact option match: a loose pick could state the opposite.
     const want = v[1] && c.details[v[1]];
     const m = want ? matchOption(f.options, want) : null;
-    return m && !m.loose ? { fieldId: f.id, action: actionOf(f), value: m.option, source: 'profile' } : ask(f, 'voluntary');
+    // A Yes/No button pair is always asked: its options are Yes/No, so an exact match could still state the opposite of the question.
+    return m && !m.loose && f.kind !== 'buttons' ? { fieldId: f.id, action: actionOf(f), value: m.option, source: 'profile' } : ask(f, 'voluntary');
   }
   const key = savedKey(f.label);
   const s = key ? c.saved.find((x) => x.key === key) : undefined;
