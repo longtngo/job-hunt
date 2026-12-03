@@ -24,6 +24,11 @@ export type Field = {
   name: string | null;
   required: boolean;
   options: string[];
+  /** An Ashby checkbox group (grouped by its fieldset): the input name of each option, aligned with `options`. */
+  optionNames?: string[];
+  /** With `optionNames`: each input's value attribute (`on` by default) and whether it was ticked as read. */
+  optionValues?: string[];
+  optionTicked?: boolean[];
   value: string;
   stamped: boolean /* had data-jh-f before this read */;
   userValue: boolean /* non-empty and not what the agent wrote */;
@@ -244,7 +249,7 @@ function scan(
     );
   };
 
-  // One unit per field; radios and checkboxes grouped by (form, name).
+  // One unit per field; radios and checkboxes grouped by (form, name), except an Ashby checkbox inside its question's own fieldset (grouped by that fieldset).
   type Unit = {
     els: Own[];
     kind: FieldKind;
@@ -257,6 +262,8 @@ function scan(
     /** In Ashby's question, the field's own text as main read it when the title replaced it (a group's question text, a
      *  text field's title or placeholder): its voluntary words, and a group's personal-detail text. */
     plain?: string;
+    /** Grouped by its own fieldset: each option is an input of its own name. */
+    byFieldset?: boolean;
   };
   // Ashby draws its required star as CSS content on a label's ::after, which no text read sees. It counts only when it
   // can be seen: shown, not see-through, not zero-sized, not clipped or moved off the page.
@@ -330,7 +337,7 @@ function scan(
     return { pressed: bs.map((b) => b.getAttribute('aria-pressed') === 'true') } as never;
   }
   const units: Unit[] = [];
-  const groups = new Map<string, Unit>();
+  const groups = new Map<string | Element, Unit>();
   for (const el of document.querySelectorAll<Input>(
     'input, textarea, select',
   )) {
@@ -341,13 +348,17 @@ function scan(
     }
     const kind = kindOf(el);
     if (!kind || !enabled(el) || !shownField(el)) continue;
-    const key = checkable(el) && el.name ? `${kind}\n${el.name}` : null;
+    // Ashby names each checkbox of a group by its option text: one inside its question's own fieldset is grouped by that
+    // fieldset (the element itself, so no name string can collide), else by name as everywhere.
+    const ashbyQ = kind === 'checkbox' ? el.closest('[data-field-path]') : null;
+    const fs = ashbyQ && el.closest('fieldset');
+    const key = fs && ashbyQ?.contains(fs) ? fs : checkable(el) && el.name ? `${kind}\n${el.name}` : null;
     const g = key ? groups.get(key) : undefined;
     if (g && g.form === el.form) {
       g.els.push(el);
       continue;
     }
-    const u: Unit = { els: [el], kind, label: '', form: el.form };
+    const u: Unit = { els: [el], kind, label: '', form: el.form, ...(key instanceof Element ? { byFieldset: true } : {}) };
     units.push(u);
     if (key) groups.set(key, u);
   }
@@ -408,7 +419,7 @@ function scan(
     // The question: the fieldset's legend when the fieldset holds only this group, else the group's labelling text.
     const fs = first.closest('fieldset');
     const legend =
-      fs && all.every((e) => !fs.contains(e) || u.els.includes(e))
+      fs && (!inAshby(u) || first.closest('[data-field-path]')?.contains(fs)) && all.every((e) => !fs.contains(e) || u.els.includes(e))
         ? fs.querySelector(':scope > legend')
         : null;
     u.marked ||= inAshby(u) && cssMarked(legend);
@@ -689,7 +700,8 @@ function scan(
         id,
         kind: u.kind,
         label,
-        name: (u.input ?? el).getAttribute('name'),
+        // A fieldset group's inputs are named by their options (a first option "Passport" is no secret question): the group is its container's path.
+        name: u.byFieldset ? (el.closest('[data-field-path]')?.getAttribute('data-field-path') ?? null) : (u.input ?? el).getAttribute('name'),
         required:
           [...u.els, ...(u.input ? [u.input] : [])].some((e) => ('required' in e && e.required) || e.getAttribute('aria-required') === 'true') ||
           MARK.test(u.label) ||
@@ -702,6 +714,13 @@ function scan(
               : checkable(el as Input)
                 ? (u.els as HTMLInputElement[]).map(optionOf)
                 : [],
+        ...(u.byFieldset
+          ? {
+              optionNames: (u.els as HTMLInputElement[]).map((e) => e.name),
+              optionValues: (u.els as HTMLInputElement[]).map((e) => e.value),
+              optionTicked: (u.els as HTMLInputElement[]).map((e) => e.checked),
+            }
+          : {}),
         value,
         stamped,
         // What the agent wrote for the question this node had before its relabel is nobody's value.

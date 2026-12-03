@@ -263,6 +263,33 @@ describe('mapPromptInput', () => {
   });
 });
 
+describe('voluntary by option texts (I15)', () => {
+  const comm = f('Which communities do you belong to?', { kind: 'checkbox', options: ['I am a protected veteran', 'Person with disability', 'None of these'] });
+  it('a question whose options name a voluntary topic is asked and never reaches the AI', () => {
+    expect(one(comm).plan).toMatchObject({ action: 'ask', ask: { reason: 'voluntary', options: comm.options } });
+    expect(mapPromptInput([comm], { ...details, veteran: 'I am a protected veteran' }, []).fields).toEqual([]);
+    // even with a profile detail that exactly matches an option, an option-only match is asked
+    expect(one(comm, ctx({ details: { ...details, veteran: 'I am a protected veteran' } })).plan.action).toBe('ask');
+    expect(isVoluntary('Which communities do you belong to?')).toBe(false);
+  });
+  it('a non-voluntary option list stays out', () => {
+    const c = f('Country', { kind: 'select', options: ['United States', 'Canada'] });
+    expect(one(c).leftover).toEqual([c]);
+    expect(mapPromptInput([c], details, []).fields).toHaveLength(1);
+  });
+  it('an answer that is no option is asked again as voluntary, not skipped or required', () => {
+    const p = one(comm, ctx({ answers: { [comm.id]: { value: 'Something else', source: 'asked' } } })).plan;
+    expect(p).toMatchObject({ action: 'ask', ask: { reason: 'voluntary' } });
+  });
+  it('a text field has no options to read', () => {
+    expect(one(f('Anything', { kind: 'text', options: ['Veteran'] })).leftover).toHaveLength(1);
+  });
+  it('the label alone picks the profile key: options never change it', () => {
+    const g = f('Gender', { kind: 'select', options: ['Male', 'Female', 'I am a protected veteran'] });
+    expect(one(g, ctx({ details: { ...details, gender: 'Male', veteran: 'I am a protected veteran' } })).plan).toMatchObject({ action: 'select', value: 'Male', source: 'profile' });
+  });
+});
+
 describe('label tests', () => {
   it('isVoluntary, isSalary, isEssay', () => {
     expect(['Gender', 'Sex', 'Race', 'Ethnicity', 'Veteran status', 'Disability'].every(isVoluntary)).toBe(true);

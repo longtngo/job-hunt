@@ -135,6 +135,9 @@ export function needsReview(p: { stop: ApplyStop; reviewAt: ApplyReviewAt; forwa
 
 type Answers = ResolveCtx['answers'];
 /** Field kinds a user-submitted record may add (never file). */
+/** One input of a fieldset checkbox group: its form name, option text, value attribute, and whether the page showed it ticked. */
+type Choice = { name: string; text: string; value: string; was: boolean };
+const choicesOf = (f: Field): Choice[] => (f.optionNames ?? []).map((name, i) => ({ name, text: f.options[i], value: f.optionValues?.[i] ?? 'on', was: f.optionTicked?.[i] ?? false }));
 const PLAIN = new Set<Field['kind']>(['text', 'email', 'tel', 'url', 'number', 'date', 'textarea', 'select', 'radio', 'checkbox']);
 /** A plan that puts a value into the page (the rest keep, skip or ask). */
 const ACTS = new Set<FillPlan['action']>(['fill', 'select', 'check', 'upload']);
@@ -271,7 +274,7 @@ export class ApplyRunner {
   private policy: { stop: ApplyStop; reviewAt: ApplyReviewAt } = { stop: 'always', reviewAt: 'page' };
   private sent: SentField[] = [];
   /** What the current page sends as the agent prepared it: in `sent` once released, or once the user's hand-back submitted it. */
-  private pageFields: { sent: SentField; name: string | null }[] = [];
+  private pageFields: { sent: SentField; name: string | null; opts?: Choice[] }[] = [];
   /** The AI's plan per field id: a step tried again does not ask the AI again (ids are this run's stamps). */
   private aiPlans: Record<string, FillPlan> = {};
   /** A Yes/No pair by its key (its input name), where the read last saw it: its stamp, document and question. A rebuilt pair's answer and AI plan follow it, but never to another question. */
@@ -1135,13 +1138,13 @@ export class ApplyRunner {
   }
 
   /** What this page sends: every field the agent set or kept, with its source (and its form name). */
-  private sentPairs(fields: Field[], plans: FillPlan[]): { sent: SentField; name: string | null }[] {
+  private sentPairs(fields: Field[], plans: FillPlan[]): { sent: SentField; name: string | null; opts?: Choice[] }[] {
     return plans.flatMap((p) => {
       const f = fields.find((x) => x.id === p.fieldId);
       if (!(ACTS.has(p.action) || p.action === 'keep') || p.value === undefined || !p.source || !f) return [];
       const value = isSecret(f) ? HIDDEN : p.action === 'upload' ? basename(p.value) : p.value; // a secret is filled, never shown or recorded
       const label = unmarked(f.label);
-      return [{ sent: { page: this.pageNo, label: p.action === 'upload' ? 'Resume' : label, value, source: p.source }, name: f.name }];
+      return [{ sent: { page: this.pageNo, label: p.action === 'upload' ? 'Resume' : label, value, source: p.source }, name: f.name, ...(f.optionNames ? { opts: choicesOf(f) } : {}) }];
     });
   }
 
@@ -1153,6 +1156,8 @@ export class ApplyRunner {
    */
   private async wentFields(p: { mark: number; before: PageRead | null } | null, read: PageRead): Promise<SentField[]> {
     const went = new Map<string, string>();
+    const all = new Map<string, string[]>();
+    let formBody = false;
     // A kept body is a carrying non-GET's (gate.ts), and a period's passes are the user window's.
     const submit = p ? this.o.gate.passes().slice(p.mark).filter((x) => x.body).at(-1) : undefined;
     const ct = submit?.body?.contentType ?? '';
@@ -1161,17 +1166,46 @@ export class ApplyRunner {
     // ponytail: postData decodes a binary multipart part as text; only string entries are read. Upgrade path: JSON bodies.
     if (submit?.body && (type.startsWith('application/x-www-form-urlencoded') || type.startsWith('multipart/form-data'))) {
       const fd = await new Response(submit.body.text, { headers: { 'content-type': ct } }).formData().catch(() => null);
-      for (const [k, v] of fd?.entries() ?? []) if (typeof v === 'string') went.set(k, v);
+      for (const [k, v] of fd?.entries() ?? []) if (typeof v === 'string') {
+        went.set(k, v);
+        all.set(k, [...(all.get(k) ?? []), v]);
+      }
+      formBody = fd !== null;
     }
-    const out = this.pageFields.map(({ sent, name }) => {
+    // A checkbox group's inputs are named by their option: the record holds the options its own inputs sent, and nothing
+    // when a form body went with none of them. Only a urlencoded or multipart body is read: Ashby's own JSON submit records the plan.
+    // An option name another group also uses ("Other") counts only when this group's own value has that option; a box the
+    // page ticked by default counts only when it is the group's own pick.
+    const uses = new Map<string, number>();
+    for (const g of (p?.before ?? read).fields) for (const n of g.optionNames ?? []) uses.set(n, (uses.get(n) ?? 0) + 1);
+    const has = (own: string, t: string) => `, ${own}, `.includes(`, ${t}, `);
+    const ticked = (opts: Choice[], own: string) =>
+      opts
+        .filter((c) => (all.get(c.name) ?? []).some((v) => v === 'on' || v === c.value) && (has(own, c.text) || ((uses.get(c.name) ?? 0) < 2 && !c.was)))
+        .map((c) => c.text)
+        .join(', ');
+    const out = this.pageFields.map(({ sent, name, opts }) => {
+      if (opts) {
+        if (!formBody || sent.value === HIDDEN) return sent;
+        const value = ticked(opts, sent.value);
+        return { ...sent, value, source: value === sent.value ? sent.source : ('typed' as const) };
+      }
       const v = name === null ? undefined : went.get(name);
       return v === undefined || sent.value === HIDDEN ? sent : { ...sent, value: v, source: v === sent.value ? sent.source : ('typed' as const) };
     });
-    const planned = new Set(this.pageFields.map((x) => x.name));
+    const planned = new Set(this.pageFields.flatMap((x) => [x.name, ...(x.opts?.map((c) => c.name) ?? [])]));
+    const seen = new Set<string>();
     for (const [k, v] of went) {
       if (planned.has(k)) continue;
       // A read field is shown and enabled (extract); `kind` excludes password, hidden and file inputs.
-      const f = (p?.before ?? read).fields.find((x) => x.name === k);
+      const f = (p?.before ?? read).fields.find((x) => x.name === k || x.optionNames?.includes(k));
+      if (f?.optionNames) {
+        if (seen.has(f.id)) continue;
+        seen.add(f.id);
+        const value = ticked(choicesOf(f), f.value);
+        if (value && PLAIN.has(f.kind) && !isSecret(f)) out.push({ page: this.pageNo, label: unmarked(f.label), value, source: 'typed' });
+        continue;
+      }
       if (f && PLAIN.has(f.kind) && !isSecret(f) && v !== f.formValue) out.push({ page: this.pageNo, label: unmarked(f.label), value: v, source: 'typed' });
     }
     return out;

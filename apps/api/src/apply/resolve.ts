@@ -51,7 +51,9 @@ const CANDIDATE = ['fullName', 'email', 'phone', 'city', 'linkedin', 'website', 
 
 export const isVoluntary = (label: string): boolean => VOLUNTARY.some(([re]) => re.test(label));
 /** Every text the page gave the field (label, id, placeholder, aria-label, title, nearby text), for the voluntary words. */
-const texts = (f: Field): string => `${f.label} ${f.attrs}`;
+const ownTexts = (f: Field): string => `${f.label} ${f.attrs}`;
+/** The same, plus the option texts of an option field: a question whose options name a voluntary topic is voluntary whatever it is titled (defensive: only option kinds carry options). */
+const texts = (f: Field): string => (OPTION_KINDS.has(f.kind) ? `${ownTexts(f)}\n${f.options.join('\n')}` : ownTexts(f));
 const RESUME = /resume|\bcv\b|curriculum/i;
 /** Another document, whatever the section says. */
 const OTHER_DOC = /cover|portfolio|transcript|sample|certificate|reference|photo|\bid\b/i;
@@ -130,10 +132,12 @@ function rule(f: Field, c: ResolveCtx, resumeId?: string): FillPlan | null {
   const p = NOT_YOURS.test(f.label.replace(/authori[sz]ed to work/gi, '')) ? undefined : PROFILE.find(([re]) => re.test(label));
   const byProfile = p && put(f, p[1](c.details), 'profile');
   if (byProfile) return byProfile;
-  const v = VOLUNTARY.find(([re]) => re.test(texts(f)));
-  if (v) {
+  // The label picks the profile key; option texts alone only make it voluntary, so it is always asked.
+  const own = VOLUNTARY.find(([re]) => re.test(ownTexts(f)));
+  const voluntary = !!own || isVoluntary(texts(f));
+  if (voluntary) {
     // Voluntary answers are set only on an exact option match: a loose pick could state the opposite.
-    const want = v[1] && c.details[v[1]];
+    const want = own?.[1] && c.details[own[1]];
     const m = want ? matchOption(f.options, want) : null;
     // A Yes/No button pair is always asked: its options are Yes/No, so an exact match could still state the opposite of the question.
     return m && !m.loose && f.kind !== 'buttons' ? { fieldId: f.id, action: actionOf(f), value: m.option, source: 'profile' } : ask(f, 'voluntary');
