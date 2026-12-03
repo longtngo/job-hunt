@@ -22,7 +22,7 @@ export type Evidence = {
   before: Before;
   read: PageRead;
   elapsedMs: number;
-  quietMs: number /* since the last request activity */;
+  quietMs: number /* since the last non-draft request activity */;
   inFlight: number;
 };
 
@@ -91,7 +91,8 @@ export async function awaitOutcome(
     if (r) {
       nextId = r.nextId;
       const t = now();
-      const last = Math.max(before.at, ...passes.map((p) => Math.max(p.at, p.respondedAt ?? 0)));
+      // A draft (autosave, upload or lookup) is not request activity of the send: it never holds the settle.
+      const last = Math.max(before.at, ...passes.filter((p) => !p.draft).map((p) => Math.max(p.at, p.respondedAt ?? 0)));
       const e = { windowPasses, runCarrying: gate.hasCarryingPass(), before, read: r, elapsedMs: t - before.at, quietMs: t - last, inFlight: gate.inFlight() };
       const out = decideOutcome(e, final, o.quietSettleMs);
       if (out) return { ...out, nextId };

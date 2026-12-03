@@ -273,6 +273,8 @@ export class ApplyRunner {
   /** The stop policy and review scope, fixed when the run starts (a Settings change applies to the next run). */
   private policy: { stop: ApplyStop; reviewAt: ApplyReviewAt } = { stop: 'always', reviewAt: 'page' };
   private sent: SentField[] = [];
+  /** The run's record as last written: Stop then close writes it once. */
+  private recorded = '';
   /** What the current page sends as the agent prepared it: in `sent` once released, or once the user's hand-back submitted it. */
   private pageFields: { sent: SentField; name: string | null; opts?: Choice[] }[] = [];
   /** The AI's plan per field id: a step tried again does not ask the AI again (ids are this run's stamps). */
@@ -571,6 +573,12 @@ export class ApplyRunner {
       if (this.maybeSent || !this.period?.formSeen) return;
       this.maybeSent = true;
       this.o.host.record({ maybeSent: true }); // committed now: a restart reads it (I8)
+    };
+    const blocked = new Set<string>(); // once per run per op
+    this.o.gate.onDraftBlocked = (op) => {
+      if (blocked.has(op)) return;
+      blocked.add(op);
+      this.o.host.step({ kind: 'bad', text: `Ashby did not save an answer as you typed (blocked: ${op})` });
     };
     this.ctx = await this.o.context();
     this.ac.signal.throwIfAborted(); // Stop or close during a cold launch: no page, no running state
@@ -1298,15 +1306,19 @@ export class ApplyRunner {
   /** The fields sent so far and every request passed in a send window (release or user), plus every Ashby draft in any window (the exception, marked as a draft). */
   private recordSent(): void {
     const { gate, host } = this.o;
-    gate.dropBodies(); // read by wentFields already: nothing keeps a sent body past the record
-    host.record({
+    const record = {
       host: this.formHost,
       pages: this.pageNo,
       fields: this.sent,
       answered: this.sent.filter((f) => MARKED[f.source] === 'you answered').length,
       sent: sentRecord(gate.passes()),
       filled: gate.firstFill,
-    });
+    };
+    gate.dropBodies(); // read by wentFields already: nothing keeps a sent body past the record
+    const text = JSON.stringify(record);
+    if (text === this.recorded) return; // already written with this content
+    this.recorded = text;
+    host.record(record);
   }
 
   // --- state ---

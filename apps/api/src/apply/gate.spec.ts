@@ -294,8 +294,19 @@ describe('draftOf', () => {
     ['operationName is an array (it would coerce to the op name)', ashby('ApiSetFormValue', `{"operationName":["ApiSetFormValue"],"variables":{},"query":${JSON.stringify(set)}}`), false],
     ['a bare ?', ashby('ApiSetFormValue', undefined, { url: `${GQL}?` }), true],
     ['a path value with \\u inside it (C:\\users\\ada)', ashby('ApiSetFormValue', JSON.stringify({ operationName: 'ApiSetFormValue', variables: { v: 'C:\\users\\ada' }, query: set })), true],
-    ['a real \\u escape', ashby('ApiSetFormValue', `{"operationName":"ApiSetFormValue","variables":{"v":"\\u0065"},"query":${JSON.stringify(set)}}`), false],
-    ['an escaped backslash then a real escape', ashby('ApiSetFormValue', `{"operationName":"ApiSetFormValue","variables":{"v":"\\\\\\u0065"},"query":${JSON.stringify(set)}}`), false],
+    // An answer's text is a value: what it holds never refuses the autosave; only the top-level keys are checked.
+    ['a real \\u escape in a value', ashby('ApiSetFormValue', `{"operationName":"ApiSetFormValue","variables":{"v":"\\u0065"},"query":${JSON.stringify(set)}}`), true],
+    ['an escaped backslash then a real escape in a value', ashby('ApiSetFormValue', `{"operationName":"ApiSetFormValue","variables":{"v":"\\\\\\u0065"},"query":${JSON.stringify(set)}}`), true],
+    ['a value that is the word query', ashby('ApiSetFormValue', JSON.stringify({ operationName: 'ApiSetFormValue', variables: { value: 'query' }, query: set })), true],
+    ['a value that is the word operationName', ashby('ApiSetFormValue', JSON.stringify({ operationName: 'ApiSetFormValue', variables: { value: 'operationName' }, query: set })), true],
+    ['a value with a control character (a\\u0001b)', ashby('ApiSetFormValue', JSON.stringify({ operationName: 'ApiSetFormValue', variables: { value: 'a\u0001b' }, query: set })), true],
+    ['a value with a lone surrogate', ashby('ApiSetFormValue', JSON.stringify({ operationName: 'ApiSetFormValue', variables: { value: 'x\ud800y' }, query: set })), true],
+    ['a nested key named query and a hostile value', ashby('ApiSetFormValue', JSON.stringify({ operationName: 'ApiSetFormValue', variables: { query: ' -$|[*\n "query":' }, query: set })), true],
+    ['an escaped top-level key (\\u006fperationName)', ashby('ApiSetFormValue', `{"\\u006fperationName":"ApiSetFormValue","variables":{},"query":${JSON.stringify(set)}}`), false],
+    ['two variables keys', ashby('ApiSetFormValue', `{"operationName":"ApiSetFormValue","variables":{},"variables":{},"query":${JSON.stringify(set)}}`), false],
+    ['no operationName key', ashby('ApiSetFormValue', JSON.stringify({ variables: {}, query: set })), false],
+    // A nested array before a hidden first query: the key scan must track `[`/`]` depth or the duplicate is missed.
+    ['an array value, then a hidden first query and the pinned one', ashby('ApiSetFormValue', `{"operationName":"ApiSetFormValue","variables":{"value":["a","b"]},"query":"mutation X { submit }","query":${JSON.stringify(set)}}`), false],
   ] as const)('%s', (_n, req, want) => expect(draftOf(req)).toBe(want));
 });
 
@@ -1007,6 +1018,56 @@ describe('Gate: Ashby drafts (fake CDP)', () => {
       },
     );
 
+    // The op name is not trusted alone: the query text must be that one mutation and nothing else.
+    const consent = (query: string, raw?: string) => submit({ url: 'https://jobs.ashbyhq.com/api/non-user-graphql?op=ApiRecordCookieConsent', postData: raw ?? JSON.stringify({ operationName: 'ApiRecordCookieConsent', variables: {}, query }) });
+    it.each([
+      ['a different mutation', 'mutation X { submit }'],
+      ['an anonymous mutation', 'mutation { submit }'],
+      ['the op plus a second mutation', 'mutation ApiRecordCookieConsent { x }\nmutation ApiSubmitSingleApplicationFormAction { submit }'],
+      ['the op as a subscription', 'subscription ApiRecordCookieConsent { x }'],
+      ['a query text that names the op only in a comment', '# mutation ApiRecordCookieConsent\nmutation X { submit }'],
+    ])('a consent op name with %s is a send', async (_n, query) => {
+      expect(await userSubmit(true, {}, consent(query))).toBe(1);
+    });
+
+    it('a consent body with two query keys (the first a different mutation) is a send', async () => {
+      const raw = '{"operationName":"ApiRecordCookieConsent","variables":{},"query":"mutation X { submit }","query":"mutation ApiRecordCookieConsent { x }"}';
+      expect(await userSubmit(true, {}, consent('', raw))).toBe(1);
+    });
+
+    it('a consent body with an escaped duplicate query key (\\u0071uery, a different mutation) is a send', async () => {
+      const raw = '{"operationName":"ApiRecordCookieConsent","variables":{},"\\u0071uery":"mutation X { submit }","query":"mutation ApiRecordCookieConsent { x }"}';
+      expect(await userSubmit(true, {}, consent('', raw))).toBe(1);
+    });
+
+    it.each([
+      ['documentId', { documentId: 'd1' }],
+      ['extensions.persistedQuery', { extensions: { persistedQuery: { sha256Hash: 'x' } } }],
+    ])('a consent body with an extra top-level key (%s) is a send', async (_n, extra) => {
+      expect(await userSubmit(true, {}, consent('', JSON.stringify({ operationName: 'ApiRecordCookieConsent', variables: {}, query: 'mutation ApiRecordCookieConsent { x }', ...extra })))).toBe(1);
+    });
+
+    it.each([
+      ['a mutation after a leading query', 'query Q { x } mutation ApiRecordCookieConsent { y }', 1],
+      ['the op after leading whitespace', '\n  mutation ApiRecordCookieConsent { x }', 0],
+      ['an upper-case second keyword', 'mutation ApiRecordCookieConsent { x } MUTATION', 1],
+    ])('consent with %s: sends counted %#', async (_n, query, want) => {
+      expect(await userSubmit(true, {}, consent(query))).toBe(want);
+    });
+
+    it('a consent body whose op name is \\u-escaped, with the right query, is a send (the escape is refused, the safe side)', async () => {
+      const raw = '{"operationName":"ApiRecordCookie\\u0043onsent","variables":{},"query":"mutation ApiRecordCookieConsent { x }"}';
+      expect(await userSubmit(true, {}, consent('', raw))).toBe(1);
+    });
+
+    it('a consent body with no query text is a send', async () => {
+      expect(await userSubmit(true, {}, consent('', JSON.stringify({ operationName: 'ApiRecordCookieConsent', variables: {} })))).toBe(1);
+    });
+
+    it('a consent body whose query is an array of the op text is a send', async () => {
+      expect(await userSubmit(true, {}, consent('', JSON.stringify({ operationName: 'ApiRecordCookieConsent', variables: {}, query: ['mutation ApiRecordCookieConsent { x }'] })))).toBe(1);
+    });
+
     it('the real submit mutation is still a send', async () => {
       expect(await userSubmit(true, {}, submit({ postData: opBody('ApiSubmitSingleApplicationFormAction') }))).toBe(1);
     });
@@ -1080,6 +1141,74 @@ describe('Gate: Ashby drafts (fake CDP)', () => {
     f.paused('d1', 'P1', 'POST', 'XHR', draftReq({ headers: { ...headers, Origin: 'https://evil.example' } }));
     expect(await f.answer('d1')).toBe('Fetch.failRequest');
     expect(g.passes()).toHaveLength(0);
+  });
+
+  describe('onDraftBlocked: a blocked Ashby GraphQL POST from an Ashby page names its op', () => {
+    const blockedOps = async (reqs: Record<string, unknown>[]) => {
+      const { f, g } = await setup();
+      const ops: string[] = [];
+      g.onDraftBlocked = (op) => ops.push(op);
+      for (const [i, r] of reqs.entries()) {
+        f.paused(`b${i}`, 'P1', 'POST', 'XHR', r);
+        await f.answer(`b${i}`);
+      }
+      return ops;
+    };
+    const tampered = (op = 'ApiSetFormValue') =>
+      draftReq({ postData: JSON.stringify({ operationName: op, variables: { v: 'Ada Lovelace' }, query: `${ASHBY_DRAFT_OPS['ApiSetFormValue']} ` }) });
+
+    it('a crafted autosave the gate blocks is reported with its op, each time', async () => {
+      expect(await blockedOps([tampered(), tampered()])).toEqual(['ApiSetFormValue', 'ApiSetFormValue']);
+    });
+
+    it('a passed autosave is not reported', async () => {
+      expect(await blockedOps([draftReq()])).toEqual([]);
+    });
+
+    it('a blocked PUT of the same body is not reported', async () => {
+      const { f, g } = await setup();
+      const ops: string[] = [];
+      g.onDraftBlocked = (op) => ops.push(op);
+      f.paused('p1', 'P1', 'PUT', 'XHR', tampered());
+      expect(await f.answer('p1')).toBe('Fetch.failRequest');
+      expect(ops).toEqual([]);
+    });
+
+    it('a blocked POST to another Ashby path is not reported', async () => {
+      expect(await blockedOps([{ ...tampered(), url: 'https://jobs.ashbyhq.com/api/other?op=ApiSetFormValue' }])).toEqual([]);
+    });
+
+    it('an operationName that is an array of a draft op is not reported', async () => {
+      expect(await blockedOps([draftReq({ postData: JSON.stringify({ operationName: ['ApiSetFormValue'], variables: {}, query: 'x' }) })])).toEqual([]);
+    });
+
+    it('the same non-draft Ashby POST passed in the user window is not reported', async () => {
+      const { f, g } = await setup();
+      const ops: string[] = [];
+      g.onDraftBlocked = (op) => ops.push(op);
+      g.armUser();
+      g.noteUserAction('click');
+      f.paused('u1', 'P1', 'POST', 'XHR', tampered());
+      expect(await f.answer('u1')).toBe('Fetch.continueRequest');
+      expect(ops).toEqual([]);
+    });
+
+    it('a blocked POST to another host, or to Ashby from another page, is not reported', async () => {
+      const other = { url: 'https://example.com/api/non-user-graphql', headers, postData: draftBody() };
+      expect(await blockedOps([other, draftReq({ headers: { ...headers, Origin: 'https://evil.example' } })])).toEqual([]);
+    });
+
+    it('a blocked ApiSetFormValue-shaped request is reported once', async () => {
+      expect(await blockedOps([tampered('ApiSetFormValue')])).toEqual(['ApiSetFormValue']);
+    });
+
+    // Only Ashby's answer-saving draft ops: cookie consent, the location lookup, a submit or any other name is no lost answer.
+    it.each(['ApiRecordCookieConsent', 'ApiAutocompleteGeoLocation', 'ApiSubmitSingleApplicationFormAction', 'constructor', ' -$|[*', 'a\nb', 'x'.repeat(101)])(
+      'a blocked %j is not reported',
+      async (op) => {
+        expect(await blockedOps([tampered(op)])).toEqual([]);
+      },
+    );
   });
 
   describe('waitDrafts', () => {

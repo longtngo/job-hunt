@@ -59,6 +59,29 @@ function jsonObject(body: string): Record<string, unknown> | null {
   }
 }
 
+/** The top-level keys of a body already parsed as a JSON object (jsonObject), as written: escapes not decoded, duplicates kept. */
+function rawKeys(body: string): string[] {
+  const keys: string[] = [];
+  let depth = 0;
+  // Valid JSON (checked above): a string token, then `:` when it is a key; brackets track the depth.
+  for (const m of body.matchAll(/"(?:[^"\\]|\\.)*"(?=\s*(:)?)|[{[]|[}\]]/g)) {
+    if (m[0] === '{' || m[0] === '[') depth++;
+    else if (m[0] === '}' || m[0] === ']') depth--;
+    else if (depth === 1 && m[1]) keys.push(m[0].slice(1, -1));
+  }
+  return keys;
+}
+
+/**
+ * Whether a body already parsed as a JSON object has only the standard top-level keys as written (operationName, variables,
+ * query), none twice: a `documentId` or persisted-query hash may run in place of `query`, and a hidden second `query` could
+ * be the one the server runs. Only top-level keys are checked: a nested `operationName` (inside variables) is deliberately ignored.
+ */
+function standardKeys(body: string): boolean {
+  const keys = rawKeys(body);
+  return new Set(keys).size === keys.length && keys.every((k) => k === 'operationName' || k === 'variables' || k === 'query');
+}
+
 const ASHBY_ORIGIN = 'https://jobs.ashbyhq.com';
 const ASHBY_BUCKET = 'ashbyhq-infra-prd-main-app-uploaded-files-us-east-1.s3.us-east-1.amazonaws.com';
 
@@ -80,12 +103,10 @@ export function draftOf(r: { url: string; method: string; resourceType: string; 
   const contentType = header(r.headers, 'content-type') ?? '';
   if (u.hostname === ASHBY_BUCKET) return u.pathname === '/' && u.search === '' && /^multipart\/form-data\s*(;|$)/i.test(contentType);
   if (u.hostname !== 'jobs.ashbyhq.com' || u.pathname !== '/api/non-user-graphql' || !/^application\/json\s*(;|$)/i.test(contentType)) return false;
-  const body = r.postData;
-  // Exactly one of each key token and no \u escape: a hidden second `query` could be the one the server runs.
-  if (!body || hasEscape(body) || body.match(/"operationName"/g)?.length !== 1 || body.match(/"query"/g)?.length !== 1) return false;
+  const body = r.postData ?? '';
+  // Keys spelled with an escape are not standard as written. Values are not searched: an answer may hold any text.
   const parsed = jsonObject(body);
-  // Only the three standard keys: a `documentId` or persisted-query hash is something a server may run in place of `query`.
-  if (!parsed || !Object.keys(parsed).every((k) => k === 'operationName' || k === 'variables' || k === 'query')) return false;
+  if (!parsed || !standardKeys(body)) return false;
   const op = parsed['operationName'];
   // The URL names the operation too (or nothing): a `?query=` or a second parameter is something the server may read instead.
   if (typeof op !== 'string' || !Object.prototype.hasOwnProperty.call(ASHBY_DRAFT_OPS, op)) return false;
@@ -101,11 +122,23 @@ const ASHBY_NON_SEND_OPS: ReadonlySet<string> = new Set([
   'ApiAutofillApplicationFormWithUploadedResume',
 ]);
 
-/** Whether a POST body is a JSON object naming exactly one `operationName`, no `\u` escape, that is one of the non-send ops. */
+/**
+ * Whether a POST body is one of the non-send ops: a JSON object whose top-level keys are only operationName, variables and
+ * query, none twice, with no `\u` escape, whose
+ * `operationName` is a listed op and whose query is that one mutation, `mutation <op>`, naming no other mutation or
+ * subscription anywhere (a comment included).
+ * ponytail: the query's shape is checked, not its exact text: the four ops' texts were never captured (only the draft ops'
+ * were), so `mutation ApiRecordCookieConsent { <a submit field> }` still reads as consent.
+ * Upgrade path: capture the four texts from Ashby's page and pin them like ASHBY_DRAFT_OPS (`query === pinned`).
+ */
 function isNonSendOp(body: string | undefined): boolean {
-  if (!body || hasEscape(body) || body.match(/"operationName"/g)?.length !== 1) return false;
-  const op = jsonObject(body)?.['operationName'];
-  return typeof op === 'string' && ASHBY_NON_SEND_OPS.has(op);
+  if (!body) return false;
+  const parsed = jsonObject(body);
+  // Any \u escape, even in a value, is refused: a refused body counts as a send (the run asks), the safe side.
+  if (!parsed || hasEscape(body) || !standardKeys(body)) return false;
+  const { operationName: op, query: q } = parsed;
+  if (typeof op !== 'string' || !ASHBY_NON_SEND_OPS.has(op) || typeof q !== 'string') return false;
+  return /^\s*mutation\s+(\w+)\s*[({]/.exec(q)?.[1] === op && q.match(/\b(mutation|subscription)\b/gi)?.length === 1;
 }
 
 /** A URL parameter name some server reads as the operation: decoded, trimmed, cut at a `[` or `.` (PHP, qs and Rack nest those); a malformed escape counts. */
@@ -232,6 +265,8 @@ export class Gate {
   private sendIds = new Set<string>();
   /** Set by the run: a non-GET whose body carries a filled value passed in the user window (it may be the application). */
   onUserSend?: () => void;
+  /** Set by the run: a POST to Ashby's GraphQL URL from an Ashby page, naming one of Ashby's answer-saving draft ops (not the lookup), was blocked: an answer did not save. `op` is that op. */
+  onDraftBlocked?: (op: string) => void;
   /** Every decision (pass, fail, 204), in any window. Nothing is kept here: a spec collects them. */
   onEvent?: (e: GateEvent) => void;
 
@@ -357,7 +392,13 @@ export class Gate {
         const at = this.now();
         const event: GateEvent = { verdict, method: request.method, host: url.host, path: url.pathname, resourceType: e.resourceType, window, at };
         this.onEvent?.(event);
-        if (verdict === 'fail') return bc.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' });
+        if (verdict === 'fail') {
+          if (request.method === 'POST' && url.origin === ASHBY_ORIGIN && url.pathname === '/api/non-user-graphql' && header(request.headers, 'origin') === ASHBY_ORIGIN) {
+            const op = jsonObject(request.postData ?? '')?.['operationName'];
+            if (typeof op === 'string' && Object.prototype.hasOwnProperty.call(ASHBY_DRAFT_OPS, op) && op !== ASHBY_LOOKUP_OP) this.onDraftBlocked?.(op);
+          }
+          return bc.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' });
+        }
         if (verdict === '204') return bc.send('Fetch.fulfillRequest', { requestId, responseCode: 204, responseHeaders: [] });
         // ponytail: postData is the only body source. Measured inline at 200 KB, for Blob and multipart File bodies, and
         // Fetch.getRequestPostData does not exist on a browser session; a body without it carries nothing (the safe side).
@@ -385,7 +426,9 @@ export class Gate {
         this.passById.set(requestId, pass);
         if (e.resourceType === 'Document' && url.origin !== 'null' && !this.originList.includes(url.origin)) this.originList.push(url.origin);
         // Ashby's own submit carries no value (the values went earlier as drafts): it counts when a carrying draft went to the
-        // same host earlier and this is not a read-only GraphQL query (beacons and typeahead queries are not a send).
+        // same host earlier and this is not a read-only GraphQL query (beacons and typeahead queries are not a send) or one of
+        // Ashby's non-send mutations, checked by its query text. So an ApiSubmit* mutation, any other mutation, and anything
+        // not recognised count (the run asks).
         const afterDraft = () =>
           this.passList.some((p) => p.draft && !p.lookup && p.carries && p.host === url.host) && !isGraphqlQuery(request.postData, contentType, request.url) && !isNonSendOp(request.postData);
         if (window === 'user' && request.method !== 'GET' && (carrying || afterDraft())) this.onUserSend?.();

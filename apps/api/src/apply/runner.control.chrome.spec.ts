@@ -530,6 +530,25 @@ describe('hand back', () => {
         expect(sent().at(-1)?.sent).toEqual([{ method: 'POST', path: 'jobs.ashbyhq.com/api/non-user-graphql', status: 200, draft: true }]);
       }), T);
 
+    it('Stop then close at review writes the drafts record once', withAlways({ '/single': SINGLE }, {}, async ({ f, g, h, runner }) => {
+      void runner.run(f.url('/single'));
+      await answering(h, runner, 'review');
+      g.gate.passes().push(fakeDraft());
+      await runner.stop();
+      await runner.close('closed-by-you');
+      expect(h.records.filter((r) => r.sent !== undefined)).toHaveLength(1);
+    }), T);
+
+    it('control: a draft that lands between Stop and close changes the record, so close writes it again', withAlways({ '/single': SINGLE }, {}, async ({ f, g, h, runner }) => {
+      void runner.run(f.url('/single'));
+      await answering(h, runner, 'review');
+      g.gate.passes().push(fakeDraft());
+      await runner.stop();
+      g.gate.passes().push(fakeDraft({ requestId: 'dr2' }));
+      await runner.close('closed-by-you');
+      expect(h.records.filter((r) => r.sent !== undefined).map((r) => r.sent?.length)).toEqual([1, 2]);
+    }), T);
+
     it('S4: stop at review with only a location lookup recorded writes no sent record', withAlways({ '/single': SINGLE }, {}, async ({ f, g, h, runner }) => {
       void runner.run(f.url('/single'));
       await answering(h, runner, 'review');
@@ -544,6 +563,16 @@ describe('hand back', () => {
       g.gate.passes().push(fakeDraft({ requestId: 'l1', path: '/lookup', lookup: true }), fakeDraft());
       await runner.stop();
       expect(h.records.filter((r) => r.sent !== undefined).at(-1)?.sent).toEqual([{ method: 'POST', path: 'jobs.ashbyhq.com/api/non-user-graphql', status: 200, draft: true }]);
+    }), T);
+
+    it('a blocked Ashby autosave shows one bad step per op in the run', withAlways({ '/single': SINGLE }, {}, async ({ f, g, h, runner }) => {
+      void runner.run(f.url('/single'));
+      await answering(h, runner, 'review');
+      for (const op of ['ApiSetFormValue', 'ApiSetFormValue', 'ApiSetFormValueToFile']) g.gate.onDraftBlocked?.(op);
+      expect(h.steps.filter((s) => s.text.startsWith('Ashby did not save'))).toEqual([
+        expect.objectContaining({ kind: 'bad', text: 'Ashby did not save an answer as you typed (blocked: ApiSetFormValue)' }),
+        expect.objectContaining({ kind: 'bad', text: 'Ashby did not save an answer as you typed (blocked: ApiSetFormValueToFile)' }),
+      ]);
     }), T);
 
     it('T3b: a draft passed in the release window gets no "Sent" step', withRunner(SLOW_OK, { stop: 'never' }, async ({ f, g, h, runner }) => {

@@ -254,6 +254,23 @@ describe('awaitOutcome (stub page)', () => {
     expect(settled.kind).toBe('confirm');
   });
 
+  it('an autosave or lookup 200 ms after the click does not extend quiet time', async () => {
+    // The clock moves 50 ms per read: quiet from the send's answer (at+10) reaches 150 ms on read 4; from the draft's (at+250), on read 8.
+    const run = async (extra: Pass[]) => {
+      let t = at;
+      const r = { ...THANKS_R, phrases: 0 };
+      const page = { url: () => 'http://127.0.0.1/p', evaluate: async (_fn: unknown, arg: { nextId: number }) => ((t += 50), { ...r, nextId: arg.nextId + 1 }) } as unknown as Page;
+      const out = await awaitOutcome(page, gate([pass({ at, respondedAt: at + 10 }), ...extra]), { read: FORM, formSeen: true, at }, { ...opts({ now: () => t }), quietSettleMs: 150, pollMs: 10_000 });
+      return { kind: out.kind, reads: (t - at) / 50 };
+    };
+    const draft = { requestId: 'd1', host: 'jobs.ashbyhq.com', resourceType: 'XHR', topLevel: false, draft: true as const, at: at + 200, respondedAt: at + 250 };
+    expect(await run([])).toEqual({ kind: 'confirm', reads: 4 });
+    expect(await run([pass(draft)])).toEqual({ kind: 'confirm', reads: 4 });
+    expect(await run([pass({ ...draft, lookup: true })])).toEqual({ kind: 'confirm', reads: 4 });
+    // Control: a send at the same time does extend it.
+    expect(await run([pass({ ...draft, draft: undefined })])).toEqual({ kind: 'confirm', reads: 8 });
+  });
+
   /** A page whose main thread never answers: evaluate never settles. */
   const hung = { url: () => 'http://127.0.0.1/p', evaluate: () => new Promise(() => undefined) } as unknown as Page;
 
