@@ -238,9 +238,14 @@ function scan(
     el instanceof HTMLInputElement &&
     (el.type === 'radio' || el.type === 'checkbox');
   // A radio, checkbox or file input styled away (Ashby's 1 px resume input) is shown through a visible label of its own; an
-  // unlabeled hidden file input (Ashby's "Autofill from resume") is not a field.
+  // unlabeled hidden file input (Ashby's "Autofill from resume") is not a field. A Lever question's file input (opacity 0, laid
+  // under the visible link of its own) is shown when that link is.
+  const LEVER_Q = 'form#application-form .application-question';
+  const isFile = (el: Element): el is HTMLInputElement => el instanceof HTMLInputElement && el.type === 'file';
   const shownField = (el: Input) =>
-    visible(el) || ((checkable(el) || (el instanceof HTMLInputElement && el.type === 'file')) && [...(el.labels ?? [])].some(visible));
+    visible(el) ||
+    ((checkable(el) || isFile(el)) && [...(el.labels ?? [])].some(visible)) ||
+    (isFile(el) && el.closest(LEVER_Q) !== null && el.parentElement !== null && visible(el.parentElement));
   const optionOf = (el: HTMLInputElement) => {
     const next = el.nextSibling;
     return (
@@ -353,13 +358,16 @@ function scan(
     // fieldset (the element itself, so no name string can collide), else by name as everywhere.
     const ashbyQ = kind === 'checkbox' ? el.closest('[data-field-path]') : null;
     const fs = ashbyQ && el.closest('fieldset');
-    const key = fs && ashbyQ?.contains(fs) ? fs : checkable(el) && el.name ? `${kind}\n${el.name}` : null;
+    // Checkbox only: Lever's radio questions share one name already. Lever's checkboxes of one question (the nameless "Custom" among them) are grouped by the question's own element.
+    const leverQ = kind === 'checkbox' && !ashbyQ ? el.closest(LEVER_Q) : null;
+    const byFs = fs && ashbyQ?.contains(fs) ? fs : null;
+    const key = byFs ?? leverQ ?? (checkable(el) && el.name ? `${kind}\n${el.name}` : null);
     const g = key ? groups.get(key) : undefined;
     if (g && g.form === el.form) {
       g.els.push(el);
       continue;
     }
-    const u: Unit = { els: [el], kind, label: '', form: el.form, ...(key instanceof Element ? { byFieldset: true } : {}) };
+    const u: Unit = { els: [el], kind, label: '', form: el.form, ...(byFs ? { byFieldset: true } : {}) };
     units.push(u);
     if (key) groups.set(key, u);
   }
@@ -463,6 +471,23 @@ function scan(
     const own = attrLabel(u.els[0]);
     u.label = q || own;
     if (q && own) u.plain = own;
+  }
+
+  // Lever's question text (.application-label, in the same .application-question) is the label of the question's first field,
+  // over whatever was read before (a placeholder, an option's text, the whole wrapping label); its star marks it required.
+  // A later field of the question (Pronouns' "Custom" text box) keeps its own label but carries the question text in `plain`,
+  // so its attrs name the topic (voluntary, secret). Ashby's containers are not Lever's.
+  // ponytail: keyed on Lever's class names; a markup rename reverts to main's reading. Upgrade path: a re-capture and a new selector.
+  const leverTitled = new Set<Element>();
+  for (const u of units) {
+    const q = inAshby(u) ? null : u.els[0].closest(LEVER_Q);
+    if (!q) continue;
+    const l = q.querySelector('.application-label');
+    const t = l ? joined(l) : '';
+    if (!t) continue;
+    if (leverTitled.has(q)) u.plain = t;
+    else u.label = t;
+    leverTitled.add(q);
   }
 
   // The application form (I13). A form whose only field is a search or email box is never it.
