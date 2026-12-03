@@ -172,7 +172,8 @@ function scan(
 
   /** The box after scrolling `el` into view, and whether it misses the viewport. */
   const place = (el: Element) => {
-    el.scrollIntoView({ block: 'center', inline: 'center' });
+    // 'instant': a page's CSS scroll-behavior: smooth would leave the box below read before the scroll lands.
+    el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
     const b = el.getBoundingClientRect();
     const off =
       b.right <= 0 ||
@@ -534,11 +535,23 @@ function scan(
     if (els.length === 1 && (isSearch(els[0]) || isEmail(els[0]) || picker))
       excluded.add(form);
   }
-  // An explicit GET form or a role=search form is a search, never the application form.
+  // A role=search form is always a search; a GET form is one unless spared.
+  // A GET form is spared when it looks like an application a script submits (Greenhouse): a file input and two required
+  // questions (a thank-you page's search or talent form has not both). ponytail: a GET application under that bar still reads 0 fields warm; upgrade path: a stronger shape rule.
+  const isGet = (f: HTMLFormElement) => f.getAttribute('method')?.trim().toLowerCase() === 'get';
+  // Required QUESTIONS, not elements: hidden inputs are skipped, a radio or checkbox group counts once by name, and an
+  // aria-required wrapper counts only when it holds no counted control. aria-hidden helpers (Greenhouse's requiredInput) are skipped;
+  // unnamed radios and checkboxes count once per fieldset.
+  const REQ = '[required], [aria-required=true i]';
+  const requiredQuestions = (f: HTMLFormElement) => {
+    const ctl = [...f.querySelectorAll<HTMLInputElement>('input, select, textarea')].filter((e) => e.matches(REQ) && e.type !== 'hidden' && !e.closest('[aria-hidden=true]'));
+    const keys = new Set(ctl.map((e) => ((e.type === 'radio' || e.type === 'checkbox') ? (e.name ? `${e.type}:${e.name}` : e.closest('fieldset') ?? e) : e)));
+    const wrappers = [...f.querySelectorAll(REQ)].filter((e) => !e.matches('input, select, textarea') && !ctl.some((c) => e.contains(c)));
+    return keys.size + wrappers.length;
+  };
+  const spared = (f: HTMLFormElement) => f.querySelector('input[type=file]') !== null && requiredQuestions(f) >= 2;
   const dropped = (f: HTMLFormElement) =>
-    excluded.has(f) ||
-    f.getAttribute('method')?.trim().toLowerCase() === 'get' ||
-    f.matches('[role=search]');
+    excluded.has(f) || f.matches('[role=search]') || (isGet(f) && !spared(f));
   // 'page': whatever is outside every form, for loose fields or a page with no form left to be the application form.
   let scope: HTMLFormElement | 'page' | null = null;
   const inScope = (el: Element) =>
@@ -548,11 +561,15 @@ function scan(
   let formSeen = false;
   if (a.formKnown) {
     formSeen = true;
-    // The first form holding a visible non-search, non-select field; else loose fields; else a fieldless form whose
+    // The first non-GET form holding a visible non-search, non-select field; else a spared GET form with one (a script-submitted
+    // application: it beats a picker, a cookie box or a review step, which the cold read ignores too); else loose fields; else a fieldless form whose
     // button is a forward word (a review step); else a form of selects only (a sort form loses to all of these), but
     // beside a usable forward button outside every form only when its own control says next, continue, review,
     // submit, send or finish ("Go", "Sort", "OK" and "Apply" are what a language or sort picker says); else the page.
-    const forms = [...document.forms].filter((f) => !dropped(f));
+    const kept = [...document.forms].filter((f) => !dropped(f));
+    // Spared GET forms rank right after the first non-GET form with a field, ahead of loose fields and the fallbacks; the spare rule (file input and two required) already drops searches, alerts and filters.
+    const forms = kept.filter((f) => !isGet(f));
+    const getForms = kept.filter(isGet);
     const asks = (u: Unit) => !isSearch(u);
     const has = (f: HTMLFormElement, p: (u: Unit) => boolean) =>
       units.some((u) => u.form === f && asks(u) && p(u));
@@ -565,6 +582,7 @@ function scan(
     const stepWord = (f: HTMLFormElement) => forwardIn(f.querySelectorAll(CONTROLS), { ignoreApply: true });
     scope =
       forms.find((f) => has(f, (u) => u.kind !== 'select')) ??
+      getForms.find((f) => has(f, (u) => u.kind !== 'select')) ??
       (units.some((u) => u.form === null && asks(u)) ? 'page' : null) ??
       forms.find((f) => !units.some((u) => u.form === f) && goesForward(f)) ??
       forms.find(

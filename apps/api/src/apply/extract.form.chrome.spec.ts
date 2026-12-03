@@ -210,3 +210,113 @@ describe('required custom controls that are not read', () => {
       expect((await readPage(page, cold)).unread).toEqual([]);
     }), T);
 });
+
+describe('a page with smooth scrolling', () => {
+  const PAGE = `<style>html{scroll-behavior:smooth}</style><div style="height:3000px"></div>${post(
+    '<label for=n>Name</label><input id=n name=n required><label for=e>Email</label><input id=e name=e type=email required><label for=r>Resume</label><input id=r name=r type=file>',
+    'Submit application',
+  )}`;
+  for (const formKnown of [false, true])
+    it(`reads the form below the fold (formKnown ${formKnown})`, () =>
+      on(PAGE, async (page) => {
+        const r = await readPage(page, { ...unknown, formKnown });
+        expect([r.formSeen, r.fields.map((f) => f.label)]).toEqual([true, ['Name', 'Email', 'Resume']]);
+      }), T);
+});
+
+describe('a GET form that is the application (script-submitted)', () => {
+  const GET = `<form method="get" id="application-form"><label for=n>Name</label><input id=n name=n><label for=e>Email</label><input id=e name=e aria-required="true"><label for=r>Resume</label><input id=r name=r type=file required><button type=submit>Submit application</button></form>`;
+  it('is read warm, with its own submit as the forward control, beside an Apply button above it', () =>
+    on(`<button type=button>Apply</button>${GET}`, async (page) => {
+      const r = await readPage(page, cold);
+      expect([r.formSeen, r.fields.map((f) => f.label), r.forward?.text]).toEqual([true, ['Name', 'Email', 'Resume'], 'Submit application']);
+    }), T);
+  const POST = post('<label for=pn>Name</label><input id=pn name=pn><label for=pe>Email</label><input id=pe name=pe type=email>', 'Submit application');
+  const warm = (html: string, expected: string[]) =>
+    on(html, async (page) => {
+      const r = await readPage(page, cold);
+      expect([r.fields.map((f) => f.label), r.forward?.text]).toEqual([expected, 'Submit application']);
+    });
+  const get = (inner: string, button: string) => `<form method=get>${inner}<button type=submit>${button}</button></form>`;
+  const PF = ['Name', 'Email'];
+  it('a GET search box beside a POST application form: the POST form', () =>
+    warm(get('<label for=q>Search jobs</label><input id=q name=q>', 'Search') + POST, PF), T);
+  it('a GET form of selects only stays dropped', () =>
+    warm(get('<label for=s>Sort</label><select id=s name=s><option>a</option><option>b</option></select>', 'Sort') + POST, PF), T);
+  it('a required two-field job search before the POST form loses', () =>
+    warm(get('<label for=k>Keywords</label><input id=k name=k required><label for=l>Location</label><input id=l name=l required>', 'Find jobs') + POST, PF), T);
+  it('a filter with a required radio pair before the POST form loses', () =>
+    warm(get('<fieldset><legend>Type</legend><label><input type=radio name=t value=a required>Full</label><label><input type=radio name=t value=b required>Part</label></fieldset>', 'Filter') + POST, PF), T);
+  it('an alert form with two aria-required fields before the POST form loses', () =>
+    warm(get('<label for=a>Title</label><input id=a name=a aria-required=true><label for=b>Frequency</label><input id=b name=b aria-required=true>', 'Create alert') + POST, PF), T);
+  it('a role=search form with two required fields is dropped, even alone', () =>
+    on(`<form method=get role=search><label for=k>Name</label><input id=k name=k required><label for=l>Resume</label><input id=l name=l type=file required><button type=submit>Submit application</button></form>`, async (page) => {
+      expect((await readPage(page, cold)).fields).toEqual([]);
+    }), T);
+  it('two aria-required fields and no file input are not enough, alone (control)', () =>
+    on(get('<label for=a>Name</label><input id=a name=a aria-required=true><label for=b>Email</label><input id=b name=b aria-required=true>', 'Submit application'), async (page) => {
+      expect((await readPage(page, cold)).fields).toEqual([]);
+    }), T);
+  it('a file input and two aria-required fields (one the file) are an application, alone', () =>
+    on(get('<label for=a>Name</label><input id=a name=a aria-required=true><label for=b>Resume</label><input id=b name=b type=file aria-required=true>', 'Submit application'), async (page) => {
+      expect((await readPage(page, cold)).fields.map((f) => f.label)).toEqual(['Name', 'Resume']);
+    }), T);
+  it('a file input with one required element is not enough, alone', () =>
+    on(get('<label for=a>Name</label><input id=a name=a><label for=b>Resume</label><input id=b name=b type=file required>', 'Submit application'), async (page) => {
+      expect((await readPage(page, cold)).fields).toEqual([]);
+    }), T);
+  const SEARCH = get('<label for=k>Keywords</label><input id=k name=k required><label for=l>Location</label><input id=l name=l required>', 'Find jobs');
+  // Greenhouse-shaped: file input plus two required, so the shape rule spares it. It is tried right after the first non-GET form with a field.
+  const APP = get('<label for=an>Name</label><input id=an name=an required><label for=ae>Email</label><input id=ae name=ae type=email required><label for=ac>CV</label><input id=ac name=ac type=file>', 'Submit application');
+  const REVIEW = '<form method=post><button type=submit>Submit application</button></form>';
+  const STEP = '<form method=post><label for=g>Gender</label><select id=g name=g><option>a</option><option>b</option></select><label for=v>Veteran</label><select id=v name=v><option>a</option><option>b</option></select><button type=submit>Continue</button></form>';
+  const LOOSE = '<label for=ln>Loose name</label><input id=ln name=ln><label for=le>Loose email</label><input id=le name=le type=email>';
+  const APPF = ['Name', 'Email', 'CV'];
+  const labels = (html: string, want: string[]) => on(html, async (page) => expect((await readPage(page, cold)).fields.map((f) => f.label)).toEqual(want));
+  it('a spared GET form beats a fieldless POST review step', () => labels(REVIEW + APP, APPF), T);
+  it('a spared GET form beats a selects-only POST step', () => labels(STEP + APP, APPF), T);
+  it('a spared GET form beats loose fields', () => labels(LOOSE + APP, APPF), T);
+  it('a spared GET form beats a POST language picker with Go', () =>
+    labels('<form method=post><label for=lg>Language</label><select id=lg name=lg><option>en</option><option>fr</option></select><button type=submit>Go</button></form>' + APP, APPF), T);
+  it('a spared GET form beats a loose Accept cookies checkbox', () =>
+    labels('<label><input type=checkbox name=ck>Accept cookies</label>' + APP, APPF), T);
+  // Known gap, filed as a non-blocking suggestion: a POST footer newsletter with fields still wins over a spared GET form.
+  it('a POST footer newsletter after a spared GET form wins today (known gap)', () =>
+    labels(APP + '<footer><form method=post><label for=nf>First name</label><input id=nf name=nf><label for=ne>Email</label><input id=ne name=ne type=email><button type=submit>Subscribe</button></form></footer>', ['First name', 'Email']), T);
+  it('a plain GET job search (two required, no file) above a review step, a selects-only step or loose fields loses: it is dropped', async () => {
+    await on(SEARCH + REVIEW, async (page) => expect((await readPage(page, cold)).fields).toEqual([]));
+    await labels(SEARCH + STEP, ['Gender', 'Veteran']);
+    await labels(SEARCH + LOOSE, ['Loose name', 'Loose email']);
+  }, T);
+  it('a thank-you page with a required GET job search reads no fields', () =>
+    on('<p>Thank you! Your application has been received.</p>' + SEARCH, async (page) => {
+      expect((await readPage(page, cold)).fields).toEqual([]);
+    }), T);
+  const TY = '<p>Thank you! Your application has been received.</p>';
+  const FILE = '<label for=tr>Resume</label><input id=tr name=tr type=file>';
+  const talent = (q: string) => on(TY + get(FILE + q, 'Join'), async (page) => expect((await readPage(page, cold)).fields).toEqual([]));
+  it('a talent form with one question counted twice reads no fields: required input in an aria-required wrapper, one required radio pair, two hidden required inputs', async () => {
+    await talent('<div aria-required=true><label for=tn>Name</label><input id=tn name=tn required></div>');
+    await talent('<fieldset><legend>Pick</legend><label><input type=radio name=t value=a required>A</label><label><input type=radio name=t value=b required>B</label></fieldset>');
+    await talent('<label for=tn>Name</label><input id=tn name=tn required><input type=hidden name=h1 required><input type=hidden name=h2 required>');
+  }, T);
+  it('a talent form with one Greenhouse dropdown (combobox plus its aria-hidden required helper) or one fieldset of unnamed required boxes reads no fields', async () => {
+    await talent('<label for=co>Country</label><div><input id=co role=combobox aria-required=true aria-autocomplete=list></div><input required tabindex=-1 aria-hidden=true class=requiredInput style="opacity:0;height:1px">');
+    await talent('<fieldset><legend>Pick</legend><label><input type=checkbox required>A</label><label><input type=checkbox required>B</label></fieldset>');
+  }, T);
+  it('two questions are an application whatever their markup: a text field plus a wrapper-only aria-required group; aria-required="TRUE"', async () => {
+    await labels(get(FILE + '<label for=an>Name</label><input id=an name=an required><div role=group aria-required=true aria-label=Pick><button type=button>A</button><button type=button>B</button></div>', 'Apply now'), ['Resume', 'Name']);
+    await labels(get(FILE + '<label for=an>Name</label><input id=an name=an aria-required="TRUE"><label for=ae>Email</label><input id=ae name=ae aria-required="True">', 'Apply now'), ['Resume', 'Name', 'Email']);
+  }, T);
+  it('a thank-you page with a GET talent form (file input, nothing required) reads no fields', () =>
+    on('<p>Thank you! Your application has been received.</p>' + get('<label for=n>Name</label><input id=n name=n><label for=r>Resume</label><input id=r name=r type=file>', 'Join'), async (page) => {
+      expect((await readPage(page, cold)).fields).toEqual([]);
+    }), T);
+});
+
+describe('a GET form under the application bar', () => {
+  it('one required field and no file input is dropped: no fields warm', () =>
+    on(`<form method=get><label for=n>Name</label><input id=n name=n required><label for=e>Email</label><input id=e name=e><button type=submit>Submit application</button></form>`, async (page) => {
+      expect((await readPage(page, cold)).fields).toEqual([]);
+    }), T);
+});
