@@ -2,6 +2,7 @@ import type { BrowserContext } from 'playwright';
 import { describe, expect, it } from 'vitest';
 import { ASHBY_DRAFT_OPS } from './ashby-ops';
 import { carries, decide, draftOf, Gate, type GateEvent, type GateWindow, isGraphqlQuery } from './gate';
+import { sentRecord } from './outcome';
 
 describe('decide', () => {
   const row = (method: string, resourceType: string, topLevel: boolean, window: GateWindow, firstFill: boolean) =>
@@ -35,6 +36,10 @@ describe('decide', () => {
   ] as const)('%s', (_n, method, resourceType, topLevel, graphqlQuery, window, firstFill, untouched, want) =>
     expect(decide({ method, resourceType, topLevel, graphqlQuery }, { window, firstFill, untouched })).toBe(want));
 });
+
+// Ashby's own text, kept apart from ASHBY_DRAFT_OPS so editing the pin turns the allow row red.
+const LOOKUP =
+  'query ApiAutocompleteGeoLocation($text: String!, $locationTypes: [GeoLocationType!]) {\n  result: autocompleteGeoLocation(text: $text, locationTypes: $locationTypes) {\n    ...AutocompleteLocationResultParts\n    __typename\n  }\n}\n\nfragment AutocompleteGeoLocationParts on GeoLocation {\n  name\n  type\n  providerLocationId\n  __typename\n}\n\nfragment AutocompleteLocationParts on AutocompleteLocation {\n  name\n  geoLocationPath {\n    ...AutocompleteGeoLocationParts\n    __typename\n  }\n  __typename\n}\n\nfragment AutocompleteLocationResultParts on AutocompleteLocationResult {\n  suggestions {\n    ...AutocompleteLocationParts\n    __typename\n  }\n  __typename\n}';
 
 describe('draftOf', () => {
   type Req = Parameters<typeof draftOf>[0];
@@ -94,6 +99,10 @@ describe('draftOf', () => {
       true,
     ],
     ['S3 multipart POST', s3(), true],
+    ['ApiAutocompleteGeoLocation', ashby('ApiAutocompleteGeoLocation', JSON.stringify({ operationName: 'ApiAutocompleteGeoLocation', variables: { text: 'Ber' }, query: LOOKUP })), true],
+    ['ApiAutocompleteGeoLocation, one query character changed', ashby('ApiAutocompleteGeoLocation', JSON.stringify({ operationName: 'ApiAutocompleteGeoLocation', variables: { text: 'Ber' }, query: LOOKUP.replace('suggestions', 'suggestionz') })), false],
+    ['ApiAutocompleteGeoLocation, another Origin', ashby('ApiAutocompleteGeoLocation', JSON.stringify({ operationName: 'ApiAutocompleteGeoLocation', variables: { text: 'Ber' }, query: LOOKUP }), { headers: { Origin: 'https://evil.example', 'content-type': 'application/json' } }), false],
+    ['ApiAutocompleteGeoLocation, an extra body key', ashby('ApiAutocompleteGeoLocation', JSON.stringify({ operationName: 'ApiAutocompleteGeoLocation', variables: {}, query: LOOKUP, documentId: 'd1' })), false],
     [
       'submit with its own text',
       ashby(
@@ -899,6 +908,38 @@ describe('Gate: Ashby drafts (fake CDP)', () => {
     expect(events.map((e) => e.verdict)).toEqual(['pass']);
   });
 
+  it('the location lookup after the first fill is continued and recorded as a draft', async () => {
+    const { f, g } = await setup();
+    const body = JSON.stringify({ operationName: 'ApiAutocompleteGeoLocation', variables: { text: 'Ber' }, query: LOOKUP });
+    f.paused('d1', 'P1', 'POST', 'XHR', draftReq({ url: 'https://jobs.ashbyhq.com/api/non-user-graphql?op=ApiAutocompleteGeoLocation', postData: body }));
+    expect(await f.answer('d1')).toBe('Fetch.continueRequest');
+    expect(g.passes()[0]).toMatchObject({ draft: true, lookup: true, window: 'none' });
+  });
+
+  it('a lookup that carries a filled value does not count as a carrying pass', async () => {
+    const { f, g } = await setup();
+    const body = JSON.stringify({ operationName: 'ApiAutocompleteGeoLocation', variables: { text: 'Ada Lovelace' }, query: LOOKUP });
+    f.paused('d1', 'P1', 'POST', 'XHR', draftReq({ url: 'https://jobs.ashbyhq.com/api/non-user-graphql?op=ApiAutocompleteGeoLocation', postData: body }));
+    await f.answer('d1');
+    expect(g.passes()[0]).toMatchObject({ lookup: true, carries: true });
+    expect(g.hasCarryingPass()).toBe(false);
+  });
+
+  it('a bucket POST whose JSON body names the lookup is a draft, not a lookup, and is recorded', async () => {
+    const { f, g } = await setup();
+    const body = JSON.stringify({ operationName: 'ApiAutocompleteGeoLocation', variables: { text: 'Ada Lovelace' }, query: LOOKUP });
+    f.paused('d1', 'P1', 'POST', 'XHR', {
+      url: `https://${'ashbyhq-infra-prd-main-app-uploaded-files-us-east-1.s3.us-east-1.amazonaws.com'}/`,
+      headers: { Origin: 'https://jobs.ashbyhq.com', 'content-type': 'multipart/form-data; boundary=----x' },
+      postData: body,
+    });
+    expect(await f.answer('d1')).toBe('Fetch.continueRequest');
+    const p = g.passes()[0];
+    expect(p).toMatchObject({ draft: true });
+    expect(p).not.toHaveProperty('lookup');
+    expect(sentRecord(g.passes())).toHaveLength(1);
+  });
+
   it('in a user window it is not a user send', async () => {
     const { f, g } = await setup();
     let sends = 0;
@@ -947,6 +988,11 @@ describe('Gate: Ashby drafts (fake CDP)', () => {
     it('a query whose URL names an operation, after a carrying draft, is a user send', async () => {
       const q = JSON.stringify({ operationName: 'ApiAutocompleteGeoLocation', variables: {}, query: 'query ApiAutocompleteGeoLocation { x }' });
       expect(await userSubmit(true, {}, submit({ url: 'https://jobs.ashbyhq.com/api/non-user-graphql?query=mutation%20M%7Bx%7D', postData: q }))).toBe(1);
+    });
+
+    it('a lookup that happens to carry a filled value is not a carrying draft: a later value-less submit is no send', async () => {
+      const body = JSON.stringify({ operationName: 'ApiAutocompleteGeoLocation', variables: { text: 'Ada Lovelace' }, query: LOOKUP });
+      expect(await userSubmit(true, { url: 'https://jobs.ashbyhq.com/api/non-user-graphql?op=ApiAutocompleteGeoLocation', postData: body })).toBe(0);
     });
 
     it('a value-less non-draft POST in the user window after a carrying draft is a user send, once', async () => {
@@ -1066,6 +1112,31 @@ describe('Gate: Ashby drafts (fake CDP)', () => {
       const t0 = Date.now();
       await g.waitDrafts(400);
       expect(Date.now() - t0).toBeLessThan(200);
+    });
+
+    it('does not wait for a location lookup that never answers', async () => {
+      const { f, g } = await setup();
+      const body = JSON.stringify({ operationName: 'ApiAutocompleteGeoLocation', variables: { text: 'Ber' }, query: LOOKUP });
+      f.paused('d1', 'P1', 'POST', 'XHR', draftReq({ url: 'https://jobs.ashbyhq.com/api/non-user-graphql?op=ApiAutocompleteGeoLocation', postData: body }));
+      await f.answer('d1');
+      const t0 = Date.now();
+      await g.waitDrafts(5000);
+      expect(Date.now() - t0).toBeLessThan(50);
+    });
+
+    it('a lookup that never answers does not stop it waiting for a pending autosave', async () => {
+      const { f, g } = await setup();
+      const body = JSON.stringify({ operationName: 'ApiAutocompleteGeoLocation', variables: { text: 'Ber' }, query: LOOKUP });
+      f.paused('l1', 'P1', 'POST', 'XHR', draftReq({ url: 'https://jobs.ashbyhq.com/api/non-user-graphql?op=ApiAutocompleteGeoLocation', postData: body }));
+      await f.answer('l1');
+      f.paused('d1', 'P2', 'POST', 'XHR', draftReq());
+      await f.answer('d1');
+      setTimeout(() => f.respond('d1', 200), 100);
+      const t0 = Date.now();
+      await g.waitDrafts(5000);
+      const took = Date.now() - t0;
+      expect(took).toBeGreaterThanOrEqual(90);
+      expect(took).toBeLessThan(400);
     });
 
     it('does not wait for a draft already older than the cap', async () => {

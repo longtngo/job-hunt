@@ -475,3 +475,14 @@ describe('a Yes/No pair', () => {
     expect(one(t, c).plan).toMatchObject({ action: 'ask', ask: { reason: 'voluntary' } });
   });
 });
+
+describe('a typeahead', () => {
+  it('is asked as free text, with no options', () => {
+    expect(applyAi([f('Country', { kind: 'combobox', required: true })], null)[0].ask).toMatchObject({ kind: 'text', options: [] });
+  });
+  it('is filled with the answer given', () => {
+    const q = f('Country', { kind: 'combobox' });
+    const c = ctx({ answers: { [q.id]: { value: 'United States of America', source: 'asked' } } });
+    expect(one(q, c).plan).toMatchObject({ action: 'fill', value: 'United States of America', source: 'asked' });
+  });
+});

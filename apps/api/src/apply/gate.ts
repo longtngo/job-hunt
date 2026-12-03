@@ -2,7 +2,7 @@ import { BlockList, isIP } from 'node:net';
 import type { BrowserContext, CDPSession, Page } from 'playwright';
 import { within } from '../reader/linkedin-lane';
 import { privateAddress } from '../search/liveness';
-import { ASHBY_DRAFT_OPS } from './ashby-ops';
+import { ASHBY_DRAFT_OPS, ASHBY_LOOKUP_OP } from './ashby-ops';
 
 export type GateWindow = 'none' | 'nav' | 'release' | 'user';
 type Verdict = 'pass' | 'fail' | '204';
@@ -15,8 +15,10 @@ export type Pass = {
   topLevel: boolean;
   window: GateWindow;
   carries: boolean;
-  /** An Ashby autosave or upload (design §4): continued in any window, never a send, and it keeps no body. */
+  /** An Ashby autosave, upload or location lookup (design §4): continued in any window, never a send, and it keeps no body. */
   draft?: true;
+  /** The draft is Ashby's location lookup (a read): not waited on, not in the record, not a carrying save. */
+  lookup?: true;
   /** A carrying non-GET's body, kept for the run's record of what went (a few per run). */
   body?: { text: string; contentType?: string };
   status: number | null;
@@ -62,7 +64,7 @@ const ASHBY_BUCKET = 'ashbyhq-infra-prd-main-app-uploaded-files-us-east-1.s3.us-
 
 /**
  * Whether a request is one of Ashby's draft requests (design §4): an autosave, upload handle or file link GraphQL
- * mutation whose query is exactly the pinned text, or the resume's multipart POST to Ashby's one bucket, from an Ashby page.
+ * mutation, or the location lookup query, whose query is exactly the pinned text, or the resume's multipart POST to Ashby's one bucket, from an Ashby page.
  * Positive match only; anything else is not a draft.
  */
 export function draftOf(r: { url: string; method: string; resourceType: string; headers: Record<string, string>; postData?: string }): boolean {
@@ -208,7 +210,7 @@ const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 /**
  * The apply browser's one network gate: a browser-level CDP Fetch handler that sees every target's requests (pages,
  * popups' first request, cross-site iframes, workers, sends during page close). Outside a send window it aborts every
- * non-GET (the exception: an Ashby draft, an autosave or upload, passes in any window and is recorded as a draft, never a send) and, after the run's first fill, every top-level document; a blocked document gets a 204 so the page and its
+ * non-GET (the exception: an Ashby draft, an autosave, upload or location lookup, passes in any window and is recorded as a draft, never a send) and, after the run's first fill, every top-level document; a blocked document gets a 204 so the page and its
  * values stay. Statuses come only from its own record of passes, never from Network events (its 204s show there).
  */
 export class Gate {
@@ -340,6 +342,8 @@ export class Gate {
           const draft: Pass = {
             requestId, method: request.method, host: url.host, path: url.pathname, resourceType: e.resourceType, topLevel: false, window: this.win,
             carries: carries(request.postData ?? '', contentType, this.values), draft: true, status: null, at, respondedAt: null,
+            // Only the GraphQL branch of draftOf can accept the lookup; the bucket branch accepts any multipart body.
+            ...(url.hostname === 'jobs.ashbyhq.com' && jsonObject(request.postData ?? '')?.['operationName'] === ASHBY_LOOKUP_OP && { lookup: true as const }),
           };
           this.passList.push(draft);
           this.passById.set(requestId, draft);
@@ -383,7 +387,7 @@ export class Gate {
         // Ashby's own submit carries no value (the values went earlier as drafts): it counts when a carrying draft went to the
         // same host earlier and this is not a read-only GraphQL query (beacons and typeahead queries are not a send).
         const afterDraft = () =>
-          this.passList.some((p) => p.draft && p.carries && p.host === url.host) && !isGraphqlQuery(request.postData, contentType, request.url) && !isNonSendOp(request.postData);
+          this.passList.some((p) => p.draft && !p.lookup && p.carries && p.host === url.host) && !isGraphqlQuery(request.postData, contentType, request.url) && !isNonSendOp(request.postData);
         if (window === 'user' && request.method !== 'GET' && (carrying || afterDraft())) this.onUserSend?.();
         return bc.send('Fetch.continueRequest', { requestId });
       })().catch(() => bc.send('Fetch.failRequest', { requestId: e.requestId, errorReason: 'BlockedByClient' }).catch(() => undefined));
@@ -446,7 +450,7 @@ export class Gate {
   }
 
   hasCarryingPass(): boolean {
-    return this.passList.some((p) => p.carries);
+    return this.passList.some((p) => p.carries && !p.lookup);
   }
 
   /** The runner's own navigation (goto, Apply click): window 'nav' until the returned close(). */
@@ -516,7 +520,7 @@ export class Gate {
 
   /** Until no draft younger than capMs is waiting for its response, or capMs. An older one never answers (a navigation cancelled it). */
   async waitDrafts(capMs: number): Promise<void> {
-    await this.pollWhile(() => this.passList.some((p) => p.draft && p.respondedAt === null && p.at > this.now() - capMs), capMs);
+    await this.pollWhile(() => this.passList.some((p) => p.draft && !p.lookup && p.respondedAt === null && p.at > this.now() - capMs), capMs);
   }
 
   /** While `pending()` holds, or capMs. */

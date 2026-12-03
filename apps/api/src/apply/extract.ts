@@ -15,7 +15,8 @@ type FieldKind =
   | 'radio'
   | 'checkbox'
   | 'file'
-  | 'buttons' /* Ashby's Yes/No pair: 2-4 aria-pressed buttons beside an input the page hides */;
+  | 'buttons' /* Ashby's Yes/No pair: 2-4 aria-pressed buttons beside an input the page hides */
+  | 'combobox' /* a text input with a suggestion list (role=combobox, aria-autocomplete=list): typed into, the option picked from the list */;
 export type Field = {
   id: string /* data-jh-f value */;
   kind: FieldKind;
@@ -208,7 +209,9 @@ function scan(
       ? 'textarea'
       : el instanceof HTMLSelectElement
         ? 'select'
-        : (KIND[el.type] ?? null);
+        : (el.type === 'text' || el.type === 'search') && el.matches('[data-field-path] [role=combobox][aria-autocomplete=list]')
+          ? 'combobox'
+          : (KIND[el.type] ?? null);
 
   /** The field's own names, in order: label, aria-labelledby, aria-label; '' for none. Nearby text, title and placeholder come after. */
   const named = (el: Own) => {

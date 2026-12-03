@@ -127,6 +127,21 @@ describe('readPage: question shapes', () => {
             .soft([row, f && isVoluntary(`${f.label} ${f.attrs}`)], row)
             .toEqual([row, true]);
         }
+        // An autocomplete box is a typeahead (no options); a role=combobox input without aria-autocomplete, of another type, or outside Ashby's [data-field-path] question keeps its kind.
+        for (const [row, kind] of [
+          ['ta1', 'combobox'],
+          ['ta2', 'combobox'],
+          ['ta3', 'text'],
+          ['tb', 'text'],
+          ['ta4', 'email'],
+          ['ta5', 'text'],
+          ['ta6', 'text'],
+          ['ta7', 'combobox'],
+        ] as const) {
+          const id = await page.locator(`[data-row=${row}] [data-jh-f]`).first().getAttribute('data-jh-f');
+          const f = r.fields.find((x) => x.id === id);
+          expect.soft([row, f?.kind, f?.options], row).toEqual([row, kind, []]);
+        }
         // The passport typeahead's title makes it secret: optional it is skipped, required it is asked.
         const ta2Id = await page
           .locator('[data-row=ta2] [data-jh-f]')

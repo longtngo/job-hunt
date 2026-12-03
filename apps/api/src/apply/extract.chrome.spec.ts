@@ -671,6 +671,19 @@ describe('readPage: rules', () => {
   );
 
   it(
+    'with formKnown: a search form whose box is a role=combobox autocomplete outside Ashby is still skipped',
+    () =>
+      on(
+        '<form><input type=search role=combobox aria-autocomplete=list name=a></form>' +
+          '<form><label for=e>Why us?</label><textarea id=e></textarea></form>',
+        async (page) => {
+          expect(labels(await readPage(page, warm))).toEqual(['Why us?']);
+        },
+      ),
+    T,
+  );
+
+  it(
     'the code wall ignores type=hidden inputs',
     () =>
       on(

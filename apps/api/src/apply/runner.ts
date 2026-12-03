@@ -36,7 +36,7 @@ import { clearUnsent } from './cleanup';
 import { control, field, type Field, isSecret, type PageRead, pairPressed, readPage } from './extract';
 import type { Gate } from './gate';
 import { awaitOutcome, confirmationOf, decideHandBack, sendsOf, sentRecord } from './outcome';
-import { applyAi, type FillPlan, mapPromptInput, resolveRules, resumeSlot, type ResolveCtx, unmarked } from './resolve';
+import { applyAi, type FillPlan, mapPromptInput, matchOption, resolveRules, resumeSlot, type ResolveCtx, unmarked } from './resolve';
 
 export interface RunHost {
   job(): { company: string; title: string; url: string; description: string; ingested: boolean }; // re-read from the DB on every call (I18)
@@ -152,6 +152,77 @@ const HIDDEN = '(hidden)';
 /** Close reasons that end a run unsent (design "Run ends without a send"). */
 const UNSENT = new Set<ApplyReason>(['closed-by-you', 'timed-out', 'job-moved', 'removed', 'not-sent']);
 
+/** Why a pick did not set the box: no list, no matching option, a list that never settled, or a click the page did not take. */
+export type PickMiss = 'no-list' | 'no-match' | 'unsettled' | 'not-taken';
+
+/**
+ * Sets an Ashby typeahead only by clicking one of its listed options, and counts it set only when the box reads that
+ * option back AND the page acted on the click (the box collapsed or its list went). Anything else (no list, an
+ * unsettled list, no winner, a click that did nothing, a different read-back, a timeout) leaves the box empty and
+ * returns `got: null`; `seen` is the options it listed. An abort clears the box, then rejects.
+ * Bounded at up to about 3.5 x timeout (measured 2.7-3.3 x when the list arrives late and the click is ignored); about 1 x on a page that answers at once. Each wait (typing, the list, the settle, the click, the read-back, the clearing) has its own budget.
+ */
+export async function pick(input: Locator, value: string, o: { timeout: number; signal: AbortSignal }): Promise<{ got: string | null; seen: string[]; why: PickMiss | null }> {
+  const clean = (s: string) => s.trim().replace(/\s+/g, ' ');
+  let seen: string[] = [];
+  let got: string | null = null;
+  let why: PickMiss | null = 'no-list';
+  try {
+    await input.fill('', o);
+    await input.pressSequentially(value, o);
+    // aria-controls appears only once typing expands the box, and names a listbox portalled elsewhere on the page.
+    // The first list gets its own timeout from the end of typing; it then counts as shown once its visible texts are
+    // the same on 3 reads in a row, 200 ms apart, within a second timeout (a stale list is replaced).
+    let list: Locator | null = null;
+    let same = 0;
+    let prev = '';
+    let until = Date.now() + o.timeout;
+    let appeared = false;
+    while (same < 2 && Date.now() < until) {
+      const id = await input.getAttribute('aria-controls', o);
+      list = id ? input.page().locator(`[id=${JSON.stringify(id)}]`) : null;
+      seen = list ? (await list.locator('[role=option]').filter({ visible: true }).allInnerTexts()).map(clean) : [];
+      if (seen.length && !appeared) {
+        appeared = true;
+        until = Date.now() + o.timeout;
+      }
+      const key = JSON.stringify(seen);
+      same = seen.length && key === prev ? same + 1 : 0;
+      prev = key;
+      if (same < 2) await sleep(appeared ? 200 : 50, undefined, { signal: o.signal });
+    }
+    const m = same >= 2 && list && matchOption(seen, value);
+    why = !seen.length ? 'no-list' : same < 2 ? 'unsettled' : m ? 'not-taken' : 'no-match';
+    if (list && m) {
+      await list.getByRole('option', { name: m.option, exact: true }).first().click(o);
+      // The page may act a moment after the click: wait out the same timeout for the box to read the option and the
+      // box or its list to close (a click that did nothing leaves a typed value that already equals the option).
+      const until = Date.now() + o.timeout;
+      for (;;) {
+        const closed = (await input.getAttribute('aria-expanded', o)) !== 'true' || !(await list.isVisible());
+        if (closed && clean(await input.inputValue(o)) === m.option) {
+          got = m.option;
+          why = null;
+          break;
+        }
+        if (Date.now() >= until) break;
+        await sleep(50, undefined, { signal: o.signal });
+      }
+    }
+  } catch {
+    // An abort leaves nothing typed behind: clear without the signal, briefly, then reject.
+    if (o.signal.aborted) await input.fill('', { timeout: 500 }).catch(() => undefined);
+  }
+  if (got === null) {
+    await input.fill('', o).catch(async () => {
+      // An abort landing during this clear must not leave the typed text: clear once more without the signal, then reject.
+      if (o.signal.aborted) await input.fill('', { timeout: 500 }).catch(() => undefined);
+      o.signal.throwIfAborted();
+    });
+  }
+  return { got, seen, why };
+}
+
 export class ApplyRunner {
   private readonly t: Timing;
   private readonly now: () => number;
@@ -178,6 +249,8 @@ export class ApplyRunner {
   /** Stamps this run issued and the values the agent wrote, by field id (I14). */
   private nextId = 1;
   private written: Record<string, string> = {};
+  /** The plan value that produced each typeahead pick (by key): a changed one is picked again. */
+  private pickedFor: Record<string, string> = {};
   /** Once a release reached a page, every page is the application form when it has a field (design §4.2). */
   private reachedByRelease = false;
   /** The document (per-document token) this run identified the application form on: a re-read of it is still the form. */
@@ -921,7 +994,7 @@ export class ApplyRunner {
     const { gate, host } = this.o;
     let missed = false;
     let n = 0;
-    for (const p of plans) {
+    for (const [i, p] of plans.entries()) {
       // A value the user typed is a filled value too: a send carrying it counts for I12.
       if (p.action === 'keep' && p.value) gate.addFilled(p.value);
       const f = fields.find((x) => x.id === p.fieldId);
@@ -933,10 +1006,27 @@ export class ApplyRunner {
         this.atFirstFill = jar;
         host.record({ filled: true }); // "not submitted" from here, whenever the run ends
       }
-      if (p.action !== 'upload') gate.addFilled(p.value);
+      // A typeahead counts what it picked, never what it typed: the read-back is the value, once it is set.
+      const picks = f.kind === 'combobox' && p.action === 'fill';
+      if (p.action !== 'upload' && !picks) gate.addFilled(p.value);
       const k = keyOf(f, fields);
-      if (await this.act(page, f, p, k)) {
-        this.written[k] = p.action === 'upload' ? basename(p.value) : p.value;
+      // A typeahead the agent already picked for this same plan value is set: picking again could miss and wipe it.
+      // (A box someone else changed reads as the user's and is planned as keep before this; an emptied box is picked
+      // again; a changed answer is picked again.)
+      const asked = p.value;
+      if (picks && f.value !== '' && asked === this.pickedFor[k]) {
+        gate.addFilled(f.value);
+        plans[i] = { ...p, value: f.value };
+        continue;
+      }
+      const got = await this.act(page, f, p, k);
+      if (got !== null) {
+        if (picks) {
+          gate.addFilled(got);
+          plans[i] = { ...p, value: got }; // replaced, never mutated: the plan object is cached in aiPlans
+          this.pickedFor[k] = asked;
+        }
+        this.written[k] = p.action === 'upload' ? basename(got) : got;
         n++;
         continue;
       }
@@ -949,28 +1039,45 @@ export class ApplyRunner {
     return missed ? 'retry' : 'ok';
   }
 
-  private async act(page: Page, f: Field, p: FillPlan, key: string): Promise<boolean> {
+  /** Puts the plan's value into the page: the value set (a typeahead's is the option it picked), or null when not ready. */
+  private async act(page: Page, f: Field, p: FillPlan, key: string): Promise<string | null> {
     const value = p.value as string;
     let loc = page.locator(field(f.id));
     if (p.action === 'check') {
       // The group's input whose option is the value: the read's options are in the stamped elements' order.
       const i = f.options.indexOf(value);
-      if (i < 0) return false;
+      if (i < 0) return null;
       loc = loc.nth(i);
     } else loc = loc.first();
     try {
       const shown = p.action === 'upload' || p.action === 'check' || (await loc.isVisible());
-      if (!shown || !(await loc.isEnabled())) return false;
+      if (!shown || !(await loc.isEnabled())) return null;
       // The run's signal cancels the in-flight action (I2): Take control or Stop never lets it land later.
       const o = { timeout: this.t.actionMs, signal: this.ac.signal };
+      if (f.kind === 'combobox' && p.action === 'fill') {
+        const { got, seen, why } = await pick(loc, value, o);
+        if (got === null) {
+          const label = unmarked(f.label);
+          const text =
+            why === 'unsettled'
+              ? `${label}: the options kept changing for "${value}"`
+              : why === 'not-taken'
+                ? `${label}: picked "${matchOption(seen, value)?.option}" but the page did not take it`
+                : `${label}: no option for "${value}" (options: ${seen.join(', ') || 'none'})`;
+          this.o.host.step({ kind: 'bad', text });
+          return null;
+        }
+        // The box's own value, not the option's cleaned text: the next read compares it with what the agent wrote.
+        return await loc.inputValue(o);
+      }
       if (p.action === 'fill') await loc.fill(value, o);
       else if (p.action === 'select') await loc.selectOption({ label: value }, o);
       else if (p.action === 'check') await (f.kind === 'buttons' ? this.press(loc, key, value, o) : loc.check(o));
       else await loc.setInputFiles(value, o);
-      return true;
+      return value;
     } catch {
       this.ac.signal.throwIfAborted();
-      return false;
+      return null;
     }
   }
 
@@ -1151,7 +1258,7 @@ export class ApplyRunner {
 
   /** A run that ends without a send (Stop, or closed at review) still records the Ashby drafts that reached Ashby. */
   private recordDrafts(): void {
-    if (this.o.gate.passes().some((p) => p.draft)) this.recordSent();
+    if (this.o.gate.passes().some((p) => p.draft && !p.lookup)) this.recordSent();
   }
 
   /** The fields sent so far and every request passed in a send window (release or user), plus every Ashby draft in any window (the exception, marked as a draft). */

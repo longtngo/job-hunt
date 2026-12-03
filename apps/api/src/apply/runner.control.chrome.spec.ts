@@ -530,6 +530,22 @@ describe('hand back', () => {
         expect(sent().at(-1)?.sent).toEqual([{ method: 'POST', path: 'jobs.ashbyhq.com/api/non-user-graphql', status: 200, draft: true }]);
       }), T);
 
+    it('S4: stop at review with only a location lookup recorded writes no sent record', withAlways({ '/single': SINGLE }, {}, async ({ f, g, h, runner }) => {
+      void runner.run(f.url('/single'));
+      await answering(h, runner, 'review');
+      g.gate.passes().push(fakeDraft({ lookup: true }));
+      await runner.stop();
+      expect(h.records.filter((r) => r.sent !== undefined)).toEqual([]);
+    }), T);
+
+    it('S4: stop at review with a lookup and an autosave records the autosave only', withAlways({ '/single': SINGLE }, {}, async ({ f, g, h, runner }) => {
+      void runner.run(f.url('/single'));
+      await answering(h, runner, 'review');
+      g.gate.passes().push(fakeDraft({ requestId: 'l1', path: '/lookup', lookup: true }), fakeDraft());
+      await runner.stop();
+      expect(h.records.filter((r) => r.sent !== undefined).at(-1)?.sent).toEqual([{ method: 'POST', path: 'jobs.ashbyhq.com/api/non-user-graphql', status: 200, draft: true }]);
+    }), T);
+
     it('T3b: a draft passed in the release window gets no "Sent" step', withRunner(SLOW_OK, { stop: 'never' }, async ({ f, g, h, runner }) => {
       g.gate.waitDrafts = async () => void g.gate.passes().push(fakeDraft({ window: 'release', at: Date.now() + 60_000 }));
       await runner.run(f.url('/real'));

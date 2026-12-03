@@ -301,6 +301,17 @@ describe('drafts are not sends (I2, I5)', () => {
     expect(hb([draft], true)).toBe('continue');
   });
 
+  it('sentRecord leaves a location lookup out, in any window', () => {
+    const lookup = pass({ requestId: 'l', window: 'user', draft: true, lookup: true, status: null, path: '/lookup' });
+    expect(sentRecord([lookup, draft])).toEqual([{ method: 'POST', path: '127.0.0.1/done', status: null, draft: true }]);
+  });
+
+  it('sentRecord with a lookup and an autosave records the autosave only', () => {
+    const lookup = pass({ requestId: 'l', window: 'none', draft: true, lookup: true, status: null, path: '/lookup' });
+    const save = pass({ requestId: 's', window: 'none', draft: true, status: 200, path: '/save' });
+    expect(sentRecord([lookup, save])).toEqual([{ method: 'POST', path: '127.0.0.1/save', status: 200, draft: true }]);
+  });
+
   it('sentRecord lists every draft with draft: true (any window) and every release/user pass without it, not nav-window non-drafts', () => {
     const agentDraft = pass({ requestId: 'd2', window: 'nav', draft: true, status: null, path: '/auto' });
     const agentPost = pass({ requestId: 'a', window: 'nav', path: '/x' });

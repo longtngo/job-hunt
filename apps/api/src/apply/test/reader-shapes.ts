@@ -187,6 +187,22 @@ export const SHAPES: string =
         '<div data-field-path=ta3q><label for=ta3q>Sibling question</label><div><button type=button>Go</button></div><div><input role=combobox name=ta3 placeholder=Pick><button type=button>v</button></div></div>',
       ) +
       row(
+        'ta5',
+        '<div><label for=ta5q>Search jobs</label><input id=ta5q type=search role=combobox aria-autocomplete=list name=ta5></div>',
+      ) +
+      row(
+        'ta7',
+        '<div data-field-path=ta7q><label for=ta7q>Region</label><div><input id=ta7q type=search role=combobox aria-autocomplete=list name=ta7></div></div>',
+      ) +
+      row(
+        'ta6',
+        '<div data-field-path=ta6q><label for=ta6q>Free box</label><div><input name=ta6 aria-autocomplete=list placeholder=Pick></div></div>',
+      ) +
+      row(
+        'ta4',
+        '<div data-field-path=ta4q><label for=ta4q>Work email</label><div><input type=email role=combobox aria-autocomplete=list name=ta4 placeholder=Mail></div></div>',
+      ) +
+      row(
         'c6',
         '<div><label>Privacy notice</label><label><input type=checkbox name=c6>I agree</label></div>',
       ) +

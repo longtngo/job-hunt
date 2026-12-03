@@ -114,14 +114,14 @@ export function decideHandBack(e: { userPasses: Pass[]; runCarrying: boolean; fo
   return e.formSeenBefore && carrying ? 'confirm' : 'continue';
 }
 
-/** The passes that may have sent the application: non-GET and not an Ashby draft (a draft is autosave or upload, never a send). */
+/** The passes that may have sent the application: non-GET and not an Ashby draft (a draft is autosave, upload or location lookup, never a send). */
 export function sendsOf(passes: Pass[]): Pass[] {
   return passes.filter((p) => p.method !== 'GET' && !p.draft);
 }
 
-/** The record's `sent` list: every release or user pass, plus every draft in any window, drafts marked. */
+/** The record's `sent` list: every release or user pass, plus every draft in any window, drafts marked; a location lookup is a read and is left out. */
 export function sentRecord(passes: Pass[]): ApplyRecord['sent'] {
   return passes
-    .filter((p) => p.draft || p.window === 'release' || p.window === 'user')
+    .filter((p) => !p.lookup && (p.draft || p.window === 'release' || p.window === 'user'))
     .map((p) => ({ method: p.method, path: `${p.host}${p.path}`, status: p.status, ...(p.draft && { draft: true as const }) }));
 }
