@@ -4,7 +4,7 @@ import { join, relative } from 'node:path';
 import { BadRequestException, ConflictException, Logger, NotFoundException } from '@nestjs/common';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openDb, type DbHandle } from '../db/db';
-import { AiToolsService, enabledFor, type AiToolsOpts } from './ai-tools.service';
+import { AiToolsService, enabledFor, tickedFor, type AiToolsOpts } from './ai-tools.service';
 
 const stub = join(__dirname, 'test/stub-server.mjs');
 let home: string;
@@ -62,7 +62,7 @@ describe('Reports', () => {
     expect(v.argv).toEqual([join(bin, 'reports-mcp'), `--root=${join(home, 'reports')}`, '--include=atlas', '--max-calls=8']); // the row shows the command it runs
     expect(v.folders).toEqual([{ name: 'atlas', files: 5 }, { name: 'job-hunt', files: 3 }]); // the probed list is kept, so the list view needs no probe
     expect(enabledFor(handle, opts.cfg, 'essay', home)).toEqual([
-      { key: 'reports', argv: [join(bin, 'reports-mcp'), `--root=${join(home, 'reports')}`, '--include=atlas', '--max-calls=8'], env: expect.objectContaining({ PATH: process.env.PATH }), tools: ['search', 'read', 'list'] },
+      { key: 'reports', name: 'Reports', include: ['atlas'], argv: [join(bin, 'reports-mcp'), `--root=${join(home, 'reports')}`, '--include=atlas', '--max-calls=8'], env: expect.objectContaining({ PATH: process.env.PATH }), tools: ['search', 'read', 'list'] },
     ]);
     expect(enabledFor(handle, opts.cfg, 'chat', home)).toEqual([]);
   });
@@ -223,7 +223,7 @@ describe('custom servers and the flag (B5): every site, off then on', () => {
     opts.cfg.allowCustomMcp = true;
     const { id } = await svc.add({ ...c, command: custom() });
     await svc.patch(id, { features: ['essay'] });
-    expect(enabledFor(handle, opts.cfg, 'essay', home)).toEqual([{ key: `s${id}`, argv: [process.execPath, stub, 'ok'], env: expect.objectContaining({ PATH: process.env.PATH }), tools: ['search', 'read', 'list'] }]);
+    expect(enabledFor(handle, opts.cfg, 'essay', home)).toEqual([{ key: `s${id}`, name: expect.any(String), include: [], argv: [process.execPath, stub, 'ok'], env: expect.objectContaining({ PATH: process.env.PATH }), tools: ['search', 'read', 'list'] }]);
     opts.cfg.allowCustomMcp = false;
     await rejects(svc.patch(id, { name: 'x' }), BadRequestException, OFF);
     await rejects(svc.patch(id, { command: custom() }), BadRequestException, OFF);
@@ -298,6 +298,12 @@ describe('Reports row with a foreign root after the flag goes off', () => {
     handle.sqlite.prepare('update mcp_servers set config_json = ?').run(JSON.stringify({ ...JSON.parse(rows()[0].config_json), root: join(home, 'gone') }));
     expect(enabledFor(handle, opts.cfg, 'essay', home)).toEqual([]); // unreadable root is refused
   });
+  it('tickedFor: a Reports row whose root is refused says its test failed, not that custom servers are off', async () => {
+    await foreign();
+    opts.cfg.allowCustomMcp = false;
+    handle.sqlite.prepare('update mcp_servers set features_json = ?').run(JSON.stringify(['chat']));
+    expect(tickedFor(handle, opts.cfg, 'chat', home).map((x) => x.why)).toEqual(['test-failed']);
+  });
   it('test is refused with the checkRoot 400; ~/reports and flag-on still work', async () => {
     const id = await foreign();
     expect((await svc.test(id)).test?.ok).toBe(true); // on
@@ -363,5 +369,31 @@ describe('logging (B9)', () => {
     expect(lines.length).toBeGreaterThan(0);
     for (const l of lines) expect(l).toMatch(/^(added|tested) id=\d+ ok=(true|false) ms=\d+$|^removed id=\d+$/);
     expect(lines.join('\n')).not.toMatch(/boom|stub|search|reports-mcp/);
+  });
+});
+
+describe('tickedFor', () => {
+  it('tickedFor lists ticked servers why', async () => {
+    const r = (await addReports()).id;
+    await svc.patch(r, { features: ['chat'] });
+    expect(tickedFor(handle, opts.cfg, 'chat', home)).toEqual([{ key: 'reports', name: 'Reports', scope: ['atlas'] }]);
+    expect(tickedFor(handle, opts.cfg, 'essay', home)).toEqual([]); // unticked row absent
+    await svc.patch(r, { enabled: false });
+    expect(tickedFor(handle, opts.cfg, 'chat', home)).toEqual([{ key: 'reports', name: 'Reports', scope: ['atlas'], why: 'off' }]);
+    await svc.patch(r, { enabled: true });
+    install('exit1');
+    await svc.test(r);
+    expect(tickedFor(handle, opts.cfg, 'chat', home)[0].why).toBe('test-failed');
+    install('ok');
+    await svc.test(r);
+    opts.cfg.allowCustomMcp = true;
+    const c = (await svc.add({ kind: 'custom', name: 'Mine', command: custom() })).id;
+    await svc.patch(c, { features: ['chat'] });
+    expect(tickedFor(handle, opts.cfg, 'chat', home).map((s) => [s.key, s.why])).toEqual([['reports', undefined], [`s${c}`, undefined]]);
+    expect(tickedFor(handle, opts.cfg, 'chat', home)[1].scope).toEqual(['search', 'read', 'list']);
+    opts.cfg.allowCustomMcp = false;
+    expect(tickedFor(handle, opts.cfg, 'chat', home).map((s) => [s.key, s.why])).toEqual([['reports', undefined], [`s${c}`, 'custom-off']]);
+    handle.sqlite.prepare('update mcp_servers set test_json = ? where id = ?').run(JSON.stringify({ at: Date.now(), ok: false, ms: 1, tools: [], tail: '' }), c);
+    expect(tickedFor(handle, opts.cfg, 'chat', home).find((s) => s.key === `s${c}`)?.why).toBe('custom-off'); // flag off outranks a failed test
   });
 });

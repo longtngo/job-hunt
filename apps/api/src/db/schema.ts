@@ -316,6 +316,8 @@ export const chatMessages = sqliteTable(
     outcome: text('outcome', { enum: ['done', 'stopped', 'error'] }),
     error: text('error'),
     costUsd: real('cost_usd'),
+    /** JSON of the answer's Trace (tool calls, servers down); null on rows saved before it existed. */
+    traceJson: text('trace_json'),
     createdAt: ts('created_at').notNull(),
   },
   (t) => [

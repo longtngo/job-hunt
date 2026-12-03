@@ -7,7 +7,7 @@ import { workspaceRoot } from '@nx/devkit';
 const API_PORT = Number(process.env.E2E_API_PORT ?? 3390);
 const WEB_PORT = Number(process.env.E2E_WEB_PORT ?? 4290);
 // Specs that write the profile through the real API, or read it as empty.
-const SHARED_PROFILE = /(tracker|integrations|learning|profile|apply)\.spec\.ts$/;
+const SHARED_PROFILE = /(tracker|integrations|learning|profile|apply|chat-mcp)\.spec\.ts$/;
 // These files add real, unscored jobs (searches adds two, activity one): tracker.spec.ts counts unscored jobs, so run after other file.
 const LAST = /(searches|activity)\.spec\.ts$/;
 

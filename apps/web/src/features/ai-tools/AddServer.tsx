@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import { parseCommand } from '@jh/shared';
+import { parseCommand, type McpServerView } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -57,7 +57,7 @@ export function CommandField({ value, onChange }: { value: string; onChange: (v:
   );
 }
 
-function ReportsForm({ root: initial, onBack, onClose }: { root: string; onBack: () => void; onClose: () => void }) {
+function ReportsForm({ root: initial, onBack, onClose, onAdded }: { root: string; onBack: () => void; onClose: () => void; onAdded: (s: McpServerView) => void }) {
   const [root, setRoot] = useState(initial);
   const [checked, setChecked] = useState(initial); // the root the folder list was read for: a blur commits it
   const probe = useAiProbe(checked);
@@ -79,12 +79,12 @@ function ReportsForm({ root: initial, onBack, onClose }: { root: string; onBack:
           : <ProbeProblem probe={probe} />}
       </div>
       <p className="text-sm text-muted-foreground">{REDACTION}</p>
-      <FormFooter error={add.error} disabled={!folders || add.isPending || root !== checked} onAdd={() => add.mutate({ kind: 'reports', name: 'Reports', root: checked, include: ticked }, { onSuccess: onClose })} onBack={onBack} onClose={onClose} />
+      <FormFooter error={add.error} disabled={!folders || add.isPending || root !== checked} onAdd={() => add.mutate({ kind: 'reports', name: 'Reports', root: checked, include: ticked }, { onSuccess: onAdded })} onBack={onBack} onClose={onClose} />
     </div>
   );
 }
 
-function CustomForm({ onBack, onClose }: { onBack: () => void; onClose: () => void }) {
+function CustomForm({ onBack, onClose, onAdded }: { onBack: () => void; onClose: () => void; onAdded: (s: McpServerView) => void }) {
   const [name, setName] = useState('');
   const [command, setCommand] = useState('');
   const add = useAddMcpServer();
@@ -94,18 +94,19 @@ function CustomForm({ onBack, onClose }: { onBack: () => void; onClose: () => vo
       <b>Add custom MCP server</b>
       <div className="grid gap-1.5"><Label htmlFor={nameId}>Name</Label><Input id={nameId} value={name} onChange={(e) => setName(e.target.value)} /></div>
       <CommandField value={command} onChange={setCommand} />
-      <FormFooter error={add.error} disabled={!name.trim() || !parseCommand(command).ok || add.isPending} onAdd={() => add.mutate({ kind: 'custom', name, command }, { onSuccess: onClose })} onBack={onBack} onClose={onClose} />
+      <FormFooter error={add.error} disabled={!name.trim() || !parseCommand(command).ok || add.isPending} onAdd={() => add.mutate({ kind: 'custom', name, command }, { onSuccess: onAdded })} onBack={onBack} onClose={onClose} />
     </div>
   );
 }
 
 /** Add server, inline in the box: choose Reports or Custom, then that form. */
-export function AddServer({ data, onClose }: { data: AiToolsData; onClose: () => void }) {
+export function AddServer({ data, onClose, onAdded }: { data: AiToolsData; onClose: () => void; onAdded: (s: McpServerView) => void }) {
   const [choice, setChoice] = useState<'reports' | 'custom' | null>(null);
   const [step, setStep] = useState<'choose' | 'form'>('choose');
   const hasReports = data.servers.some((s) => s.kind === 'reports');
-  if (step === 'form' && choice === 'reports') return <ReportsForm root={data.reportsRoot} onBack={() => setStep('choose')} onClose={onClose} />;
-  if (step === 'form' && choice === 'custom') return <CustomForm onBack={() => setStep('choose')} onClose={onClose} />;
+  const added = (s: McpServerView) => { onAdded(s); onClose(); };
+  if (step === 'form' && choice === 'reports') return <ReportsForm root={data.reportsRoot} onBack={() => setStep('choose')} onClose={onClose} onAdded={added} />;
+  if (step === 'form' && choice === 'custom') return <CustomForm onBack={() => setStep('choose')} onClose={onClose} onAdded={added} />;
   const opt = (id: 'reports' | 'custom', title: string, note: string, disabled: boolean) => (
     <label className={`flex gap-3 rounded-lg border p-3 ${disabled ? 'opacity-50' : ''}`}>
       <input type="radio" name="mcp-kind" checked={choice === id} disabled={disabled} onChange={() => setChoice(id)} />

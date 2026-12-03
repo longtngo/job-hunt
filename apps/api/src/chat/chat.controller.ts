@@ -1,4 +1,4 @@
-import { Controller, Delete, Get, HttpCode, Param, ParseIntPipe, Post, Body, Res } from '@nestjs/common';
+import { Controller, Delete, Get, HttpCode, Param, ParseIntPipe, Post, Body, Headers, Res } from '@nestjs/common';
 import type { ServerResponse } from 'node:http';
 import { ChatService } from './chat.service';
 
@@ -10,8 +10,8 @@ export class ChatController {
     return this.chat.get(id);
   }
 
-  @Post() send(@Param('id', ParseIntPipe) id: number, @Body() body: unknown, @Res() res: ServerResponse) {
-    return this.chat.send(id, body, res);
+  @Post() send(@Param('id', ParseIntPipe) id: number, @Body() body: unknown, @Res() res: ServerResponse, @Headers('accept') accept?: string) {
+    return this.chat.send(id, body, res, accept);
   }
 
   @Post('stop') @HttpCode(204) stop(@Param('id', ParseIntPipe) id: number) {

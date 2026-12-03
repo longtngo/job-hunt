@@ -7,7 +7,7 @@ import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeChatCalls, fakeModels } from '../ai/models';
 import { configureApp } from '../app/configure';
-import { chatMessages, profile } from '../db/schema';
+import { chatMessages, mcpServers, profile } from '../db/schema';
 import { DB } from '../db/tokens';
 import { ENQUEUER } from '../jobs/enqueuer';
 import { CLOCK, JobsService } from '../jobs/jobs.service';
@@ -16,7 +16,7 @@ import { AI_MODELS } from '../pipeline/pipeline.module';
 import { PipelineService } from '../pipeline/pipeline.service';
 import { PROFILE_HOME, ProfileService } from '../profile/profile.service';
 import { ChatController } from './chat.controller';
-import { CHAT_TIMEOUT_MS, ChatService } from './chat.service';
+import { CHAT_SERVERS, CHAT_TIMEOUT_MS, ChatService } from './chat.service';
 
 let f: Fixture;
 let app: NestExpressApplication;
@@ -64,7 +64,8 @@ const emptyModels = (text = '') => {
   });
   return { ...m, chat } as unknown as ReturnType<typeof fakeModels>;
 };
-const boot = async (timeoutMs: number, models = fakeModels()) => {
+const noServers = { enabled: () => [], ticked: () => [] };
+const boot = async (timeoutMs: number, models = fakeModels(), servers: object = noServers) => {
   const mod = await Test.createTestingModule({
     controllers: [ChatController],
     providers: [
@@ -76,6 +77,7 @@ const boot = async (timeoutMs: number, models = fakeModels()) => {
       { provide: PROFILE_HOME, useValue: f.home },
       { provide: AI_MODELS, useValue: models },
       { provide: CHAT_TIMEOUT_MS, useValue: timeoutMs },
+      { provide: CHAT_SERVERS, useValue: servers },
     ],
   }).compile();
   app = mod.createNestApplication<NestExpressApplication>();
@@ -96,12 +98,12 @@ afterEach(async () => {
   f.cleanup();
 });
 
-const req = (method: string, path: string, body?: unknown, header = true) =>
-  fetch(base + path, { method, headers: { 'content-type': 'application/json', ...(header && { 'x-job-hunt': '1' }) }, body: body === undefined ? undefined : JSON.stringify(body) });
+const req = (method: string, path: string, body?: unknown, header = true, accept?: string) =>
+  fetch(base + path, { method, headers: { 'content-type': 'application/json', ...(header && { 'x-job-hunt': '1' }), ...(accept !== undefined && { accept }) }, body: body === undefined ? undefined : JSON.stringify(body) });
 const rows = (id = a) => f.handle.db.select().from(chatMessages).where(eq(chatMessages.jobId, id)).orderBy(chatMessages.id).all();
 const shape = (id = a) => rows(id).map((r) => [r.role, r.outcome, r.text]);
-const send = async (text: string, id = a) => {
-  const r = await req('POST', `/jobs/${id}/chat`, { text });
+const send = async (text: string, id = a, accept?: string) => {
+  const r = await req('POST', `/jobs/${id}/chat`, { text }, true, accept);
   return { r, body: await r.text() };
 };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -113,7 +115,30 @@ const startSlow = async (id = a) => {
   return { done: p };
 };
 
+const NDJSON = 'application/x-ndjson';
+const events = (body: string) => body.split('\n').filter(Boolean).map((l) => JSON.parse(l) as { type: string; text: string });
+const joined = (body: string) => events(body).filter((e) => e.type === 'text').map((e) => e.text).join('');
+
 describe('send', () => {
+  it('C19: plain text unless the exact token', async () => {
+    for (const accept of [undefined, '*/*', 'application/*', 'application/json, text/plain, */*', 'application/x-ndjsonx', 'application/x-ndjson-foo']) {
+      const { r, body } = await send('hi', a, accept);
+      expect([accept, r.headers.get('content-type')?.startsWith('text/plain'), body]).toEqual([accept, true, 'Fake reply about Acme: hi']);
+    }
+    for (const accept of [NDJSON, 'text/plain, application/x-ndjson;q=1', 'Application/X-NDJSON ; charset=utf-8']) {
+      const { r, body } = await send('hi', a, accept);
+      expect([accept, r.headers.get('content-type')]).toEqual([accept, 'application/x-ndjson; charset=utf-8']);
+      expect(joined(body)).toBe('Fake reply about Acme: hi');
+    }
+  });
+
+  it('C18: blocks are separated by one blank line, in the stream and in the saved text', async () => {
+    for (const [q, want] of [['FAKE-PRETEXT', 'Let me check your reports.\n\nFINAL ANSWER TEXT'], ['FAKE-EMPTYBLOCK', 'A\n\nB'], ['FAKE-WSFIRST', 'Hi']]) {
+      const { body } = await send(q, a, NDJSON);
+      expect([q, joined(body), rows().at(-1)!.text]).toEqual([q, want, want]);
+    }
+  });
+
   it('done: headers, body, one user and one done row, busy false when the body ends (I10)', async () => {
     const { r, body } = await send('hi');
     expect(r.status).toBe(200);
@@ -229,6 +254,18 @@ describe('failures before the model call (I3)', () => {
     expect(rows().at(-1)!.error).toBe('bad prefs');
     expect((await send('again')).r.status).toBe(200);
     expect(spy).toHaveBeenCalledTimes(2);
+  });
+
+  it('servers.enabled() throwing: the send ends as an error row and the next GET is not busy', async () => {
+    await app.close();
+    let boom = true;
+    await boot(60_000, fakeModels(), { enabled: () => { if (boom) throw new Error('bad servers row'); return []; }, ticked: () => [] });
+    const { r } = await send('hi');
+    expect(r.status).toBe(200);
+    expect(shape()).toEqual([['user', null, 'hi'], ['assistant', 'error', '']]);
+    expect((await (await req('GET', `/jobs/${a}/chat`)).json()).busy).toBe(false);
+    boom = false;
+    expect((await send('again')).r.status).toBe(200);
   });
 
   it('providerMetadata rejecting after a full reply is still done, with no cost', async () => {
@@ -394,5 +431,171 @@ describe('prompt (I5) and logs (I14)', () => {
     const done = JSON.parse(lines.find((l) => l.startsWith('chat-done'))!.slice('chat-done '.length));
     expect(done).toMatchObject({ jobId: a, outcome: 'done', historyRows: 0, toolCalls: 0, chars: 'Fake reply about Acme: a secret question'.length, errorKind: null });
     expect(done.promptChars).toBeGreaterThan(100);
+  });
+});
+
+describe('GET trace and sources', () => {
+  const add = (traceJson: string | null) => f.handle.db.insert(chatMessages).values({ jobId: a, role: 'assistant', text: 'x', outcome: 'done', traceJson, createdAt: new Date() }).run();
+  const get = async () => (await req('GET', `/jobs/${a}/chat`)).json();
+  it('GET returns sources and empty trace old rows', async () => {
+    await app.close();
+    const src = [{ key: 'reports', name: 'Reports', scope: ['atlas'] }];
+    await boot(60_000, fakeModels(), { enabled: () => [], ticked: () => src });
+    add(null);
+    const g = await get();
+    expect(g.messages[0].trace).toEqual({ v: 1, calls: [], down: [] });
+    expect(g.sources).toEqual(src);
+  });
+  it('C1: GET keeps a ticked server that is not in use, with its why', async () => {
+    await app.close();
+    const src = [{ key: 'reports', name: 'Reports', scope: ['atlas'], why: 'off' as const }, { key: 's2', name: 'GitHub', scope: [] }];
+    await boot(60_000, fakeModels(), { enabled: () => [], ticked: () => src });
+    expect((await get()).sources).toEqual(src);
+  });
+  it('GET survives servers.ticked() throwing: sources is empty and a code-only line is logged', async () => {
+    await app.close();
+    await boot(60_000, fakeModels(), { enabled: () => [], ticked: () => { throw new Error('secret server text'); } });
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const r = await req('GET', `/jobs/${a}/chat`);
+    expect(r.status).toBe(200);
+    expect((await r.json()).sources).toEqual([]);
+    const lines = warn.mock.calls.map((c) => String(c[0])).filter((l) => l.startsWith('chat-sources-unreadable'));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).not.toContain('secret');
+  });
+  it('GET survives unreadable traces', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    add('{');
+    add('{"v":2}');
+    const r = await req('GET', `/jobs/${a}/chat`);
+    expect(r.status).toBe(200);
+    expect((await r.json()).messages.map((m: { trace: unknown }) => m.trace)).toEqual([{ v: 1, calls: [], down: [] }, { v: 1, calls: [], down: [] }]);
+    const lines = warn.mock.calls.map((c) => String(c[0])).filter((l) => l.startsWith('chat-trace-unreadable'));
+    expect(lines).toHaveLength(2);
+    expect(lines.join()).not.toContain('v":2');
+  });
+  it('GET server row deleted', async () => {
+    f.handle.db.insert(mcpServers).values({ name: 'GitHub', kind: 'custom', configJson: '{}', createdAt: new Date() }).run();
+    const call = { id: 'c1', source: 's1', sourceName: 'GitHub', tool: 'search', arg: 'q', status: 'done', ms: 5 };
+    add(JSON.stringify({ v: 1, calls: [call], down: [] }));
+    f.handle.db.delete(mcpServers).run();
+    const g = await get();
+    expect(g.messages[0].trace.calls[0].sourceName).toBe('GitHub');
+    expect(g.sources).toEqual([]);
+  });
+});
+
+describe('tool calls', () => {
+  const reports = { id: 1, key: 'reports', name: 'Reports', include: ['atlas', 'job-hunt'], argv: ['x'], env: {}, tools: ['search', 'read'] };
+  const rebootWith = async (timeoutMs = 60_000, models = fakeModels()) => {
+    await app.close();
+    await boot(timeoutMs, models, { enabled: () => [reports], ticked: () => [] });
+  };
+  const lines = () => {
+    const out: string[] = [];
+    for (const m of ['log', 'error', 'warn', 'debug', 'verbose'] as const) vi.spyOn(Logger.prototype, m).mockImplementation((...x: unknown[]) => void out.push(x.map(String).join(' ')));
+    return out;
+  };
+  type Ev = { type: string; call?: { id: string; status: string; ms: number | null; reason?: { code: string; n?: number }; result?: unknown }; down?: unknown };
+  const evs = (body: string) => body.split('\n').filter(Boolean).map((l) => JSON.parse(l) as Ev);
+  const trace = () => JSON.parse(rows().at(-1)!.traceJson!) as { calls: { id: string; source: string; tool: string; arg: string; status: string; result?: unknown; reason?: { code: string; n?: number } }[]; down: unknown[] };
+
+  it('FAKE-TOOLS: call events upsert by id, and the saved trace matches', async () => {
+    await rebootWith();
+    const { body } = await send('FAKE-TOOLS', a, NDJSON);
+    const f1 = evs(body).filter((e) => e.call?.id === 'f1');
+    expect(f1.map((e) => e.call!.status)).toEqual(['running', 'done']);
+    expect(f1[1].call!.ms).toBeGreaterThanOrEqual(0);
+    const t = trace();
+    expect(t.calls.map((c) => [c.source, c.tool, c.status])).toEqual([['reports', 'search', 'done'], ['reports', 'read', 'done'], ['web', 'search', 'done']]);
+    expect(t.calls[0].result).toEqual({ text: '2 matches', folders: ['atlas', 'job-hunt'] });
+  });
+
+  it.each(['FAKE-DOWN', 'FAKE-PENDING'])('C5: %s emits down before the first text', async (m) => {
+    await rebootWith();
+    const { body } = await send(m, a, NDJSON);
+    const ls = body.split('\n').filter(Boolean);
+    const d = ls.indexOf('{"type":"down","down":{"key":"reports","name":"Reports"}}');
+    expect(d).toBeGreaterThanOrEqual(0);
+    expect(d).toBeLessThan(ls.findIndex((l) => l.startsWith('{"type":"text"')));
+    expect(trace().down).toEqual([{ key: 'reports', name: 'Reports' }]);
+  });
+
+  it('C7: FAKE-TOOL-FAIL is still done', async () => {
+    await rebootWith();
+    await send('FAKE-TOOL-FAIL', a, NDJSON);
+    expect(rows().at(-1)!.outcome).toBe('done');
+    expect(trace().calls[0]).toMatchObject({ status: 'failed', reason: { code: 'timeout', n: 30 } });
+  });
+
+  it('FAKE-DENIED is denied permission; FAKE-WEBERR is failed web-error', async () => {
+    await rebootWith();
+    await send('FAKE-DENIED', a, NDJSON);
+    expect(trace().calls[0]).toMatchObject({ status: 'denied', reason: { code: 'permission' } });
+    await send('FAKE-WEBERR', a, NDJSON);
+    expect(trace().calls[0]).toMatchObject({ status: 'failed', reason: { code: 'web-error' } });
+  });
+
+  describe('C3: sweep by cause', () => {
+    const swept = (c: { status: string; reason?: { code: string } }) => [c.status, c.reason?.code];
+    it('stop', async () => {
+      await rebootWith();
+      const p = send('FAKE-HANG', a, NDJSON);
+      for (let i = 0; i < 100 && !(await (await req('GET', `/jobs/${a}/chat`)).json()).busy; i++) await sleep(10);
+      await sleep(50);
+      await req('POST', `/jobs/${a}/chat/stop`);
+      const { body } = await p;
+      expect(rows().at(-1)!.outcome).toBe('stopped');
+      expect(trace().calls.map(swept)).toEqual([['failed', 'stopped']]);
+      expect(evs(body).filter((e) => e.type === 'call').map((e) => e.call!.status)).toEqual(['running', 'failed']);
+    });
+    it('answer timeout', async () => {
+      await rebootWith(300);
+      await send('FAKE-HANG', a, NDJSON);
+      expect(trace().calls.map(swept)).toEqual([['failed', 'answer-timeout']]);
+    });
+    it('stream error', async () => {
+      await rebootWith();
+      await send('FAKE-STREAMERR', a, NDJSON);
+      expect(trace().calls.map(swept)).toEqual([['failed', 'stream-error']]);
+    });
+  });
+
+  it('no text after calls keeps the trace on the error row', async () => {
+    await rebootWith();
+    await send('FAKE-NOTEXT', a, NDJSON);
+    const r = rows().at(-1)!;
+    expect([r.outcome, r.error]).toEqual(['error', 'The AI came back empty.']);
+    expect(trace().calls).toHaveLength(1);
+  });
+
+  it('C4 + C9: nothing raw leaves the service', async () => {
+    await rebootWith();
+    const out = lines();
+    const bodies: string[] = [];
+    const traces: string[] = [];
+    for (const m of ['FAKE-TOOLS', 'FAKE-TOOL-FAIL', 'FAKE-DENIED']) {
+      bodies.push((await send(m, a, NDJSON)).body);
+      const t = trace();
+      traces.push(JSON.stringify({ ...t, calls: t.calls.map(({ arg: _arg, ...c }) => c) }));
+      for (const c of t.calls) expect(c.arg.length).toBeLessThanOrEqual(120);
+    }
+    const raw = ['event sourcing', 'ingest-lock', 'runbooks/', 'Fennel Labs ledger', 'tool_use_error', "don't ask mode", 'PreToolUse:', 'MCP server "'];
+    const logged = out.filter((l) => l.startsWith('chat')).join('\n');
+    // `arg` is stored by design, so it is the one place these may appear; the stream carries it too (the row label).
+    const noArg = bodies.map((b) => evs(b).map((e) => (e.call ? { ...e, call: { ...e.call, arg: '' } } : e))).map((e) => JSON.stringify(e)).join('\n');
+    for (const s of raw) for (const [name, hay] of [['stream', noArg], ['trace', traces.join('\n')], ['log', logged]]) expect([s, name, hay.includes(s)]).toEqual([s, name, false]);
+    expect(out.some((l) => l.startsWith('chat-call') && l.includes('"reason":"timeout"'))).toBe(true);
+    const done = JSON.parse(out.find((l) => l.startsWith('chat-done'))!.slice('chat-done '.length));
+    expect(done).toMatchObject({ lookups: 3, failed: 0, denied: 0, mcp: [{ key: 'reports', status: 'connected' }] });
+  });
+
+  it('C1: the servers given to the model are CHAT_SERVERS.enabled()', async () => {
+    const m = fakeModels();
+    const seen: string[][] = [];
+    const chat = (o?: { servers: { key: string }[] }) => { seen.push((o?.servers ?? []).map((s) => s.key)); return (m.chat as (o?: unknown) => object)(o); };
+    await rebootWith(60_000, { ...m, chat } as unknown as ReturnType<typeof fakeModels>);
+    await send('hi');
+    expect(seen).toEqual([['reports']]);
   });
 });

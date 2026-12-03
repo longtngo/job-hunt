@@ -70,7 +70,10 @@ export function App() {
 
   // Settings opens on Profile each time you come to it, as when it was remounted per visit.
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('profile');
+  const [addSource, setAddSource] = useState(false);
   useEffect(() => { if (tab !== 'profile') setSettingsTab('profile'); }, [tab]);
+  // A pending "Add a source…" dies with the visit: leaving AI tools (or Settings) before it opened must not reopen the form later.
+  useEffect(() => { if (tab !== 'profile' || settingsTab !== 'ai-tools') setAddSource(false); }, [tab, settingsTab]);
   // See what the scorer learned: the Profile's learning section, once the panel has gone (its focus trap would take focus back, and
   // its close hands focus out) and the section is drawn. Measured: the panel goes 230-260 ms after the press; past 2 s the user has
   // moved on, and focus must not jump later.
@@ -106,6 +109,7 @@ export function App() {
     // A chat tab left visible by the float would keep the panel open over the page just chosen: hide it too (the dock reopens it).
     dispatch({ type: 'hide' });
   };
+  const openAiTools = () => { setTab('profile'); setSettingsTab('ai-tools'); floatBelow900(); };
   const applyProps = { onOpenJob: setSelectedId, onSettings: () => { setTab('profile'); setSettingsTab('apply'); floatBelow900(); }, onApplying: () => { setTab('applying'); floatBelow900(); } };
 
   let body: React.ReactNode;
@@ -126,7 +130,7 @@ export function App() {
       {/* The Applying tab keeps its own page (finished runs, its empty state) with no live jobs left, as Profile does. */}
       <TabsContent value="applying" className="min-h-0 overflow-auto"><ApplyingPage onOpenRun={openRun} onOpenJob={setSelectedId} onInbox={() => setTab('inbox')} /></TabsContent>
       <TabsContent value="activity" className="min-h-0 overflow-auto"><ActivityPage filters={activity} onFilters={setActivity} onOpen={setSelectedId} onAdd={() => setAdding(true)} /></TabsContent>
-      <TabsContent value="profile" className="min-h-0 overflow-auto"><SettingsPage tab={settingsTab} onTab={setSettingsTab} /></TabsContent>
+      <TabsContent value="profile" className="min-h-0 overflow-auto"><SettingsPage tab={settingsTab} onTab={setSettingsTab} addSource={addSource} onAddSourceDone={() => setAddSource(false)} /></TabsContent>
     </>
   );
 
@@ -142,7 +146,7 @@ export function App() {
             {body}
           </div>
           {state.tabs.map((t, i) => t.kind === 'apply' && t.mode !== 'side' && <ApplyPanel key={t.runId} {...applyProps} runId={t.runId} mode={t.mode} onMode={(m) => m !== 'tab' && dispatch({ type: 'setMode', runId: t.runId, mode: m })} onClose={() => dispatch({ type: 'close', index: i })} />)}
-          <SidePanel panel={panel} expanded={expanded} applyProps={applyProps} renderChat={(jobId, hidden) => <SideChat jobId={jobId} hidden={hidden} />} />
+          <SidePanel panel={panel} expanded={expanded} applyProps={applyProps} renderChat={(jobId, hidden) => <SideChat jobId={jobId} hidden={hidden} onAddSource={() => { openAiTools(); setAddSource(true); }} onManageSources={openAiTools} />} />
         </div>
         {adding && (
           <AddJobsDialog draft={draft.current} onDraft={(d) => { draft.current = d; }} homeCity={homeCity} onClose={() => setAdding(false)} onOpen={(id) => { setSelectedId(id); setAdding(false); }}

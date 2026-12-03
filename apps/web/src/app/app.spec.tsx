@@ -308,6 +308,43 @@ describe('App shell', () => {
     expect(screen.queryByRole('button', { name: 'Close the side panel' })).toBeNull(); // the tab is gone, not docked
   });
 
+  it('Add a source… opens AI tools with the add form', async () => {
+    serve({ jobs: [job(1)] });
+    server.use(
+      http.get('*/api/jobs/:id/chat', () => HttpResponse.json({ messages: [], busy: false, sources: [] })),
+      http.get('*/api/jobs/:id', () => HttpResponse.json(detail(1, { company: 'Co1' }))),
+      http.get('*/api/ai-tools', () => HttpResponse.json({ servers: [], customAllowed: true })),
+    );
+    renderApp();
+    fireEvent.click(await screen.findByRole('button', { name: 'Side chat about Co1' }));
+    fireEvent.click(await screen.findByRole('button', { name: /contexts available/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Add a source…/ }));
+    expect(await screen.findByRole('button', { name: 'Next' })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'AI tools' }).getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('Add a source… left unopened (AI tools still loading) does not open the form on a later visit', async () => {
+    serve({ jobs: [job(1)] });
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    server.use(
+      http.get('*/api/jobs/:id/chat', () => HttpResponse.json({ messages: [], busy: false, sources: [] })),
+      http.get('*/api/jobs/:id', () => HttpResponse.json(detail(1, { company: 'Co1' }))),
+      http.get('*/api/ai-tools', async () => { await gate; return HttpResponse.json({ servers: [], customAllowed: true }); }),
+    );
+    renderApp();
+    fireEvent.click(await screen.findByRole('button', { name: 'Side chat about Co1' }));
+    fireEvent.click(await screen.findByRole('button', { name: /contexts available/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Add a source…/ }));
+    fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Chat' }), { button: 0 });
+    fireEvent.click(screen.getByRole('tab', { name: 'Chat' }));
+    release();
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'AI tools' }), { button: 0 });
+    fireEvent.click(screen.getByRole('tab', { name: 'AI tools' }));
+    expect(await screen.findByRole('button', { name: 'Add server' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Next' })).toBeNull();
+  });
+
   it('Open run adds an Apply tab, 💬 a Chat tab beside it, the popup\'s Side chat focuses that tab; Expand keeps the chat tab; Close the side panel removes all', async () => {
     const r = { id: 1, jobId: 1, company: 'Co1', title: 'Engineer', score: 7, state: 'stopped', reason: 'by-you', turn: null, pos: null, filled: false, line: '', startedAt: null, endedAt: null, jobBack: true };
     serve({ jobs: [job(1, { applying: { runId: 1, state: 'stopped' } })] });

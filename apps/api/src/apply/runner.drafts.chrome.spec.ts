@@ -145,6 +145,32 @@ describe('essay drafts', () => {
     expect(runner.snapshot().questions[0]).toMatchObject({ draft: 'Hi there', lookups: 3, folders: ['atlas'] });
   }), T);
 
+  it('a search-only essay draft shows its folders', withRunner(ONE, { include: ['atlas'] }, async ({ f, h, runner }) => {
+    const output = JSON.stringify({ matches: [{ path: 'atlas/a.md', line: 1, text: 'x' }], next: null, timedOut: false });
+    const m = new MockLanguageModelV4({ doGenerate: { content: [
+      { type: 'tool-call', toolCallId: 'q0', toolName: 'mcp__reports__search', input: JSON.stringify({ query: 'rust' }), providerExecuted: true },
+      { type: 'tool-result', toolCallId: 'q0', toolName: 'mcp__reports__search', result: output, providerExecuted: true },
+      { type: 'text', text: JSON.stringify({ text: 'Hi there' }) },
+    ], finishReason: stop, usage, warnings: [] } as never });
+    (runner as unknown as { o: { models: Models } }).o.models = modelsOf(m);
+    void runner.run(f.url('/one'));
+    await h.until('waiting');
+    expect(runner.snapshot().questions[0]).toMatchObject({ draft: 'Hi there', lookups: 1, folders: ['atlas'] });
+  }), T);
+
+  it('a search-only essay draft shows its folders when the provider hands the result as an object', withRunner(ONE, { include: ['atlas'] }, async ({ f, h, runner }) => {
+    const output = { matches: [{ path: 'atlas/a.md', line: 1, text: 'x' }], next: null, timedOut: false };
+    const m = new MockLanguageModelV4({ doGenerate: { content: [
+      { type: 'tool-call', toolCallId: 'q0', toolName: 'mcp__reports__search', input: JSON.stringify({ query: 'rust' }), providerExecuted: true },
+      { type: 'tool-result', toolCallId: 'q0', toolName: 'mcp__reports__search', result: output, providerExecuted: true },
+      { type: 'text', text: JSON.stringify({ text: 'Hi there' }) },
+    ], finishReason: stop, usage, warnings: [] } as never });
+    (runner as unknown as { o: { models: Models } }).o.models = modelsOf(m);
+    void runner.run(f.url('/one'));
+    await h.until('waiting');
+    expect(runner.snapshot().questions[0]).toMatchObject({ draft: 'Hi there', lookups: 1, folders: ['atlas'] });
+  }), T);
+
   it('a blank draft after lookups is asked with an empty box and still carries its lookups and folders', withRunner(ONE, { include: ['atlas', 'notes'] }, async ({ f, h, runner }) => {
     const m = new MockLanguageModelV4({ doGenerate: calls('   ', 'atlas/a.md', 'atlas/b.md') });
     (runner as unknown as { o: { models: Models } }).o.models = modelsOf(m);

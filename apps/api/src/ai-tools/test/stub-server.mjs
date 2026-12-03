@@ -1,4 +1,4 @@
-// Stub MCP stdio server for the ai-tools specs. Mode by argv[2]: ok | pages | commas | hiddenname | exit1 | silent | badname | env | root (lists the folders under --root=, for the e2e) | slow <gate> (does not start until the file <gate> exists).
+// Stub MCP stdio server for the ai-tools specs. Mode by argv[2]: ok | pages | commas | hiddenname | exit1 | silent | badname | env | root (lists the folders under --root=, for the e2e) | slow <gate> (does not start until the file <gate> exists) | hangread (read never answers; search fails with text that imitates a timeout) | die2 (the second call exits without answering) | budget | refuse (search: `query must be`, read: `not found`), the last four for the chat MCP probe.
 import { existsSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -19,7 +19,18 @@ if (mode === 'silent') {
   const text = (o) => ({ content: [{ type: 'text', text: JSON.stringify(o) }] });
   const s = new McpServer({ name: 'stub', version: '0.0.1' });
   const names = mode === 'badname' ? ['ok,Read'] : ['search', 'read'];
-  for (const n of names) s.registerTool(n, { description: n }, async () => text({}));
+  const bad = (t) => ({ isError: true, content: [{ type: 'text', text: t }] });
+  let calls = 0;
+  const serve = async (n) => {
+    calls++;
+    if (mode === 'die2' && calls === 2) process.exit(3);
+    if (mode === 'budget') return bad('Tool budget of 8 calls spent: answer now from what you have.');
+    if (mode === 'refuse') return bad(n === 'search' ? 'query must be at least 2 characters' : 'not found');
+    if (mode === 'hangread') return n === 'read' ? new Promise(() => undefined) : bad('rg: MCP server "reports" tool "read" timed out after 3s');
+    if (mode === 'answers') return text(n === 'search' ? { matches: [{ path: 'atlas/a.md', line: 1, text: 'x' }, { path: 'job-hunt/b.md', line: 2, text: 'y' }], next: null, timedOut: false } : { path: 'atlas/a.md', text: 'x', from: 1, to: 1, totalLines: 412, next: null });
+    return text({});
+  };
+  for (const n of names) s.registerTool(n, { description: n }, () => serve(n));
   if (mode !== 'badname')
     s.registerTool('list', { description: 'list', inputSchema: { cursor: z.string().optional() } }, async ({ cursor }) => {
       const f = (name, files) => ({ kind: 'folder', name, files });

@@ -126,3 +126,11 @@
     @apply font-sans;
   }
 }
+
+/* The running call's line in the side chat: a highlight sweeps across the text. */
+@keyframes live-tool-shine { from { background-position: 100% 0; } to { background-position: 0 0; } }
+.live-tool-shine {
+  background: linear-gradient(90deg, var(--muted-foreground) 0%, var(--muted-foreground) 40%, var(--foreground) 50%, var(--muted-foreground) 60%, var(--muted-foreground) 100%) 100% 0 / 300% 100%;
+  -webkit-background-clip: text; background-clip: text; color: transparent; animation: live-tool-shine 2.2s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) { .live-tool-shine { animation: none; } }

@@ -22,9 +22,9 @@ const chatTabs = (page: Page) => page.getByRole('tab', { name: /💬 Chat/ });
 const panelOf = (page: Page) => page.getByRole('complementary', { name: 'Side panel' });
 // Enter sends only once the chat is loaded and idle (before that it does nothing): Send is enabled then.
 const ask = async (page: Page, text: string) => {
-  await page.getByLabel('Message').fill(text);
+  await page.getByRole('textbox', { name: 'Message' }).fill(text);
   await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeEnabled(WAIT);
-  await page.getByLabel('Message').press('Enter');
+  await page.getByRole('textbox', { name: 'Message' }).press('Enter');
 };
 const width = async (page: Page) => (await panelOf(page).boundingBox())!.width;
 
@@ -40,7 +40,7 @@ test('a Board card opens its chat without the detail popup; the chat and the fil
   await ask(page, 'Why do you want to work at Acme?');
   const reply = page.getByText('Fake reply about Acme: Why do you want to work at Acme?');
   await expect(reply).toHaveCount(1, WAIT);
-  await expect(page.getByRole('button', { name: 'Copy' })).toBeVisible(WAIT); // saved, not streaming
+  await expect(page.locator('[data-side="assistant"]').getByRole('button', { name: 'Copy message' })).toBeVisible(WAIT); // saved, not streaming
   await expect(reply).toHaveCount(1); // again once saved: the live bubble must not stay beside the saved row
 
   await page.reload();
@@ -100,7 +100,7 @@ test('Stop ends a slow answer with "Stopped." and leaves the composer ready', as
   await page.getByRole('button', { name: 'Stop', exact: true }).click();
   await expect(page.getByText('Stopped.')).toBeVisible({ timeout: 3000 });
   await expect(page.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0);
-  await page.getByLabel('Message').fill('again');
+  await page.getByRole('textbox', { name: 'Message' }).fill('again');
   await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeEnabled(WAIT);
 });
 
@@ -127,7 +127,7 @@ test('at 390 px the panel replaces the app; Back to app shows the app and keeps 
   await ask(page, 'hello phone');
   const hello = page.getByText('Fake reply about Fern Phone: hello phone');
   await expect(hello).toHaveCount(1, WAIT);
-  await expect(page.getByRole('button', { name: 'Copy' })).toBeVisible(WAIT);
+  await expect(page.locator('[data-side="assistant"]').getByRole('button', { name: 'Copy message' })).toBeVisible(WAIT);
   await expect(hello).toHaveCount(1); // once saved: no live bubble beside the saved row
   // What this proves: Back to app only hides the panel. The chat's own root element is marked, then must still be that same
   // element after Back to app and the reopen (a recreated or unmounted chat loses the mark), and a slow reply started before

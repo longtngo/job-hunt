@@ -1,4 +1,4 @@
-import { companyLabel, count, dateTime, jobInSentence, linkLabel, plural, shortDate } from './format';
+import { companyLabel, count, dateTime, formatMessageTime, jobInSentence, linkLabel, plural, shortDate } from './format';
 
 describe('format', () => {
   it('count groups thousands, so every file count reads alike', () => {
@@ -35,5 +35,17 @@ describe('format', () => {
     expect(jobInSentence(j)).toBe(companyLabel(j));
     expect(jobInSentence(j)).toBe('Client not named');
     expect(jobInSentence(j, true)).toBe('Client not named');
+  });
+});
+
+describe('formatMessageTime', () => {
+  const now = new Date(2026, 11, 2, 9, 50).getTime();
+  const at = (...a: [number, number, number, number, number, number?]) => new Date(...a).toISOString();
+  it('is the time today, yesterday at the time, then a short date', () => {
+    expect(formatMessageTime(at(2026, 11, 2, 9, 41), now)).toBe('9:41 AM');
+    expect(formatMessageTime(at(2026, 11, 1, 16, 12), now)).toBe('yesterday at 4:12 PM');
+    expect(formatMessageTime(at(2026, 11, 1, 23, 59, 59), now)).toBe('yesterday at 11:59 PM');
+    expect(formatMessageTime(at(2026, 10, 30, 16, 12), now)).toBe('11/30 4:12 PM');
+    expect(formatMessageTime(at(2025, 10, 30, 16, 12), now)).toBe('11/30/2025 4:12 PM');
   });
 });

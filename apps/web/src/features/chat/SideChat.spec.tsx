@@ -1,46 +1,51 @@
 import { Profiler } from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
-import type { ApplyRunDetail, ChatMessage, Question } from '@jh/shared';
+import { EMPTY_TRACE, type ApplyRunDetail, type ChatMessage, type ChatSource, type Question, type ToolCall } from '@jh/shared';
 import { server } from '../../test/setup';
 import { company, detail, testQueryClient } from '../../test/fixtures';
 import { Toaster } from '@/components/ui/sonner';
 import { useJobs } from '@/api/hooks';
 import { SideChat } from './SideChat';
+import { setChatMeta } from './chatMeta';
 
 /** The app's board keeps the jobs query mounted, so sendChat's last step (refetching jobs) takes a network round trip after the chat rows land. */
 const JobsObserver = () => { useJobs(); return null; };
 
 const AT = '2026-11-30T10:00:00.000Z';
 const CO = '-Acme $|[*] Co';
-const msg = (id: number, role: ChatMessage['role'], text: string, o: Partial<ChatMessage> = {}): ChatMessage => ({ id, role, text, outcome: role === 'assistant' ? 'done' : null, error: null, at: `2026-11-30T10:00:0${id}.000Z`, ...o });
+const msg = (id: number, role: ChatMessage['role'], text: string, o: Partial<ChatMessage> = {}): ChatMessage => ({ id, role, text, outcome: role === 'assistant' ? 'done' : null, error: null, at: `2026-11-30T10:00:0${id}.000Z`, trace: EMPTY_TRACE, ...o });
 const essay: Question = { fieldId: 'f2', label: 'Why do you want to work here?', kind: 'essay', options: [], required: true, reason: 'essay', context: null, draft: null, rememberable: true, placeholder: null, lookups: 0, folders: [] };
 const text: Question = { ...essay, fieldId: 'f1', label: 'Salary?', kind: 'text' };
 
+const callOf = (o: Partial<ToolCall> = {}): ToolCall => ({ id: 'c1', source: 'reports', sourceName: 'Reports', tool: 'read', arg: 'atlas/x.md', status: 'running', ms: null, ...o });
+const nd = (...es: object[]) => es.map((e) => `${JSON.stringify(e)}\n`);
+const saved = (calls: ToolCall[], down: { key: string; name: string }[] = []) => ({ trace: { v: 1 as const, calls, down } });
+
 type Hit = { method: string; path: string; body: unknown };
 /** `reply`: the POST's chunks (20 ms apart); a thrown 'drop' cuts the body after them. The GET answers after 30 ms. */
-function serve(o: { rows?: ChatMessage[]; busy?: boolean; job?: Parameters<typeof detail>[1]; resume?: string | null; run?: Partial<ApplyRunDetail> | null; chatStatus?: number; post?: () => Response | Promise<Response> } = {}) {
+function serve(o: { rows?: ChatMessage[]; busy?: boolean; sources?: ChatSource[]; job?: Parameters<typeof detail>[1]; resume?: string | null; run?: Partial<ApplyRunDetail> | null; chatStatus?: number; post?: () => Response | Promise<Response> } = {}) {
   const hits: Hit[] = [];
   const st = { rows: o.rows ?? [], busy: o.busy ?? false };
-  const reply = (chunks: string[], end: 'done' | 'drop') => async () => {
+  const reply = (chunks: string[], end: 'done' | 'drop', saved: Partial<ChatMessage> = {}, type = 'text/plain') => async () => {
     const stream = new ReadableStream({
       async start(c) {
         const enc = new TextEncoder();
         for (const ch of chunks) { await new Promise((r) => setTimeout(r, 20)); c.enqueue(enc.encode(ch)); }
         await new Promise((r) => setTimeout(r, 20));
         if (end === 'drop') { c.error(new Error('cut')); return; }
-        st.rows.push(msg(st.rows.length + 1, 'assistant', chunks.join('')));
+        st.rows.push(msg(st.rows.length + 1, 'assistant', chunks.join(''), saved));
         st.busy = false;
         c.close();
       },
     });
-    return new HttpResponse(stream, { headers: { 'content-type': 'text/plain' } });
+    return new HttpResponse(stream, { headers: { 'content-type': type } });
   };
   server.use(
     http.get('*/api/jobs/:id/chat', async () => {
       await new Promise((r) => setTimeout(r, 30));
-      return o.chatStatus ? HttpResponse.json({ message: 'gone' }, { status: o.chatStatus }) : HttpResponse.json({ messages: st.rows, busy: st.busy });
+      return o.chatStatus ? HttpResponse.json({ message: 'gone' }, { status: o.chatStatus }) : HttpResponse.json({ messages: st.rows, busy: st.busy, sources: o.sources ?? [{ key: 'reports', name: 'Reports', scope: [] }] });
     }),
     http.delete('*/api/jobs/:id/chat', ({ request }) => { hits.push({ method: 'DELETE', path: new URL(request.url).pathname, body: null }); st.rows = []; return new HttpResponse(null, { status: 204 }); }),
     http.get('*/api/jobs/:id', () => HttpResponse.json(detail(101, { company: CO, title: 'Senior Engineer', ...(o.run !== null && { applying: { runId: 9, state: o.run?.state ?? 'waiting' } }), ...o.job }))),
@@ -67,11 +72,15 @@ function mount(jobId = 101) {
   const onRender = () => { for (const p of probes) (counts[p] ??= []).push(document.body.textContent!.split(p).length - 1); };
   const qc = testQueryClient();
   const view = render(
-    <QueryClientProvider client={qc}><Toaster /><JobsObserver /><Profiler id="p" onRender={onRender}><SideChat jobId={jobId} hidden={false} /></Profiler></QueryClientProvider>,
+    <QueryClientProvider client={qc}><Toaster /><JobsObserver /><Profiler id="p" onRender={onRender}><SideChat jobId={jobId} hidden={false} onAddSource={() => undefined} onManageSources={() => undefined} /></Profiler></QueryClientProvider>,
   );
   return { ...view, qc, counts, probe: (p: string) => { probes.push(p); } };
 }
 const box = () => screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement;
+/** The newest answer's copy button (a user message has one too). */
+const copies = () => [...document.querySelectorAll<HTMLButtonElement>('[data-side="assistant"] button[aria-label="Copy message"]')];
+const lastCopy = () => { const c = copies(); if (!c.length) throw new Error('no answer copy button'); return c.at(-1)!; };
+const findCopy = () => waitFor(lastCopy);
 const typeIn = (v: string) => fireEvent.change(box(), { target: { value: v } });
 
 describe('SideChat', () => {
@@ -79,7 +88,7 @@ describe('SideChat', () => {
     serve();
     mount();
     expect(await screen.findByText('Ask anything about this job')).toBeTruthy();
-    expect(screen.getByText('The AI reads the post, the company research, the score and your resume. Paste a question from the application to get a draft.')).toBeTruthy();
+    expect(screen.getByText('The AI reads the post, the company research, the score, your resume and your reports, and can search the web. Paste a question from the application to get a draft.')).toBeTruthy();
     expect(await screen.findByText(`💬 Context from · ${CO} · Senior Engineer`)).toBeTruthy();
     const names = (await screen.findAllByRole('button')).map((b) => b.textContent).filter((t) => /\?$|bullets$/.test(t ?? '') && !t!.startsWith('Ask about'));
     expect(names).toEqual([`Why do you want to work at ${CO}?`, 'What should I know before the interview?', 'Is the pay worth it for this role?', 'Summarise the research in 5 bullets']);
@@ -115,7 +124,7 @@ describe('SideChat', () => {
       expect(await screen.findByText('Tell me more')).toBeTruthy(); // pending question
       await waitFor(() => expect(screen.getByText('Hello')).toBeTruthy()); // partial text
       await waitFor(() => expect(screen.getByText('Hello world')).toBeTruthy());
-      await waitFor(() => expect(screen.getByRole('button', { name: 'Copy' })).toBeTruthy());
+      await waitFor(() => expect(lastCopy()).toBeTruthy());
       await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeTruthy());
       await new Promise((r) => setTimeout(r, 100)); // a late second copy would show here
       expect(Math.max(...counts['Hello world']!)).toBe(1);
@@ -125,6 +134,69 @@ describe('SideChat', () => {
       const from = counts['Hello']!.findIndex((n) => n > 0);
       expect(from).toBeGreaterThanOrEqual(0);
       expect(counts['Hello']!.slice(from).every((n) => n === 1)).toBe(true);
+    });
+
+    it('I15 with calls: one work log and one live text while streaming, then one saved group and one text on every commit', async () => {
+      const running = callOf();
+      const done = callOf({ status: 'done', ms: 400 });
+      const chunks = nd({ type: 'call', call: running }, { type: 'call', call: done }, { type: 'text', text: 'Hello ' }, { type: 'text', text: 'world' });
+      const r: { reply?: ReturnType<typeof serve>['reply'] } = {};
+      r.reply = serve({ post: () => r.reply!(chunks, 'done', { ...saved([done]), text: 'Hello world' }, 'application/x-ndjson')() }).reply;
+      const { counts, probe } = mount();
+      probe('Hello world');
+      probe('atlas/x.md');
+      await screen.findByText('Ask anything about this job');
+      typeIn('Tell me more');
+      fireEvent.keyDown(box(), { key: 'Enter' });
+      await waitFor(() => expect(screen.getByRole('button', { name: /Rea(ding|d) atlas\/x\.md/ })).toBeTruthy());
+      await waitFor(() => expect(screen.getByText('Hello world')).toBeTruthy());
+      await waitFor(() => expect(copies()).toHaveLength(1));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeTruthy());
+      await new Promise((r) => setTimeout(r, 100));
+      expect(Math.max(...counts['Hello world']!)).toBe(1);
+      expect(counts['Hello world']!.at(-1)).toBe(1);
+      expect(Math.max(...counts['atlas/x.md']!)).toBe(1); // never a live group beside the saved one
+      expect(counts['atlas/x.md']!.at(-1)).toBe(1);
+      expect(screen.getAllByRole('button', { name: /^Read atlas\/x\.md/ })).toHaveLength(1);
+    });
+
+    it('text arriving while calls still run keeps the live header, not a failed summary', async () => {
+      const a = callOf({ id: 'c1' }), b = callOf({ id: 'c2', source: 'web', sourceName: 'Web', tool: 'search', arg: 'acme' });
+      const r: { reply?: ReturnType<typeof serve>['reply'] } = {};
+      r.reply = serve({ post: () => r.reply!(nd({ type: 'call', call: a }, { type: 'call', call: b }, { type: 'text', text: 'Hello' }), 'drop', {}, 'application/x-ndjson')() }).reply;
+      mount();
+      await screen.findByText('Ask anything about this job');
+      typeIn('Hi');
+      fireEvent.keyDown(box(), { key: 'Enter' });
+      await screen.findByText('Hello');
+      expect(document.body.textContent).not.toMatch(/failed|Tried/);
+      expect(screen.getByRole('button', { name: /Searching the web for/ })).toBeTruthy();
+    });
+
+    it('Working for stays while the answer streams and goes when the saved row lands', async () => {
+      const r: { reply?: ReturnType<typeof serve>['reply'] } = {};
+      r.reply = serve({ post: () => r.reply!(nd({ type: 'text', text: 'Hello ' }, { type: 'text', text: 'world' }), 'done', {}, 'application/x-ndjson')() }).reply;
+      mount();
+      await screen.findByText('Ask anything about this job');
+      typeIn('Hi');
+      fireEvent.keyDown(box(), { key: 'Enter' });
+      await screen.findByText('Hello');
+      expect(screen.getByText(/^Working for \d+s$/)).toBeTruthy();
+      await waitFor(() => expect(screen.getByText('Hello world')).toBeTruthy());
+      await findCopy();
+      await waitFor(() => expect(screen.queryByText(/^Working for/)).toBeNull());
+    });
+
+    it('events that are not objects with a known type are ignored', async () => {
+      const chunks = ['null\n', '7\n', '{"type":"mystery"}\n', '{"type":"call"}\n', '{"type":"text","text":5}\n', ...nd({ type: 'text', text: 'Fine' })];
+      const r: { reply?: ReturnType<typeof serve>['reply'] } = {};
+      r.reply = serve({ post: () => r.reply!(chunks, 'done', { text: 'Fine' }, 'application/x-ndjson')() }).reply;
+      mount();
+      await screen.findByText('Ask anything about this job');
+      typeIn('Hi');
+      fireEvent.keyDown(box(), { key: 'Enter' });
+      expect(await screen.findByText('Fine')).toBeTruthy();
+      expect(screen.queryByText("Couldn't get an answer.")).toBeNull();
     });
 
     it('I15 dropped read: the partial text stays while the server is busy, then one copy when the row lands', async () => {
@@ -173,7 +245,7 @@ describe('SideChat', () => {
       await screen.findByText('Ask anything about this job');
       typeIn('Tell me more');
       fireEvent.keyDown(box(), { key: 'Enter' });
-      await screen.findByRole('button', { name: 'Copy' });
+      await findCopy();
       await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeTruthy());
       st.busy = true;
       st.rows = [...st.rows, msg(9, 'user', 'From another tab')];
@@ -182,6 +254,14 @@ describe('SideChat', () => {
       await screen.findByRole('button', { name: 'Stop' });
       expect(counts['Hello world']!.at(-1)).toBe(1);
     });
+  });
+
+  it('rows with no trace field (an older API) render the answer with no work log', async () => {
+    const { trace: _t, ...bare } = msg(2, 'assistant', 'Old answer');
+    serve({ rows: [msg(1, 'user', 'Q'), bare as ChatMessage] });
+    mount();
+    expect(await screen.findByText('Old answer')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Read|Search/ })).toBeNull();
   });
 
   it('an error row shows the callout, and Try again posts {retry:true}', async () => {
@@ -202,7 +282,7 @@ describe('SideChat', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await waitFor(() => expect(hits).toContainEqual({ method: 'POST', path: '/api/jobs/101/chat', body: { retry: true } }));
     expect(screen.queryByText('No answer came back.')).toBeNull();
-    expect(await screen.findByRole('button', { name: 'Copy' })).toBeTruthy();
+    expect(await findCopy()).toBeTruthy();
     expect(screen.getAllByText('Hello world')).toHaveLength(1);
     expect(screen.queryByText('No answer came back.')).toBeNull();
   });
@@ -240,7 +320,7 @@ describe('SideChat', () => {
   it('a tab shown again after its reply landed while hidden scrolls to the newest text', async () => {
     serve({ rows: [msg(1, 'user', 'Old?'), msg(2, 'assistant', 'Old answer')] });
     const qc = testQueryClient();
-    const ui = (hidden: boolean) => <QueryClientProvider client={qc}><SideChat jobId={101} hidden={hidden} /></QueryClientProvider>;
+    const ui = (hidden: boolean) => <QueryClientProvider client={qc}><SideChat jobId={101} hidden={hidden} onAddSource={() => undefined} onManageSources={() => undefined} /></QueryClientProvider>;
     const view = render(ui(false));
     await screen.findByText('Old answer');
     const el = view.container.querySelector('.overflow-auto') as HTMLDivElement;
@@ -268,7 +348,7 @@ describe('SideChat', () => {
       http.get('*/api/apply/runs/:id', () => { runGets++; return HttpResponse.json({ id: 9, jobId: 101, state: 'waiting', questions: [essay] }); }),
     );
     const qc = testQueryClient();
-    const ui = (hidden: boolean) => <QueryClientProvider client={qc}><SideChat jobId={101} hidden={hidden} /></QueryClientProvider>;
+    const ui = (hidden: boolean) => <QueryClientProvider client={qc}><SideChat jobId={101} hidden={hidden} onAddSource={() => undefined} onManageSources={() => undefined} /></QueryClientProvider>;
     const view = render(ui(true));
     await waitFor(() => expect(qc.getQueryData(['chat', 101])).toBeTruthy());
     await new Promise((r) => setTimeout(r, 100));
@@ -281,7 +361,7 @@ describe('SideChat', () => {
   it('a tab shown again reads the chat at once: a reply started elsewhere while it was hidden shows Stop', async () => {
     const { st } = serve({ rows: [msg(1, 'user', 'Old?'), msg(2, 'assistant', 'Old answer')] });
     const qc = testQueryClient();
-    const ui = (hidden: boolean) => <QueryClientProvider client={qc}><SideChat jobId={101} hidden={hidden} /></QueryClientProvider>;
+    const ui = (hidden: boolean) => <QueryClientProvider client={qc}><SideChat jobId={101} hidden={hidden} onAddSource={() => undefined} onManageSources={() => undefined} /></QueryClientProvider>;
     const view = render(ui(false));
     await screen.findByText('Old answer');
     view.rerender(ui(true));
@@ -297,21 +377,22 @@ describe('SideChat', () => {
     const gate = new Promise<void>((r) => { release = r; });
     server.use(http.get('*/api/jobs/:id', async () => { await gate; return HttpResponse.json(detail(101, { company: CO, companyResearch: { research: { facts: [{ key: 'k', value: 'v', asOf: null, sources: [] }] } } } as never)); }));
     const qc = testQueryClient();
-    const ui = (hidden: boolean) => <QueryClientProvider client={qc}><SideChat jobId={101} hidden={hidden} /></QueryClientProvider>;
+    const ui = (hidden: boolean) => <QueryClientProvider client={qc}><SideChat jobId={101} hidden={hidden} onAddSource={() => undefined} onManageSources={() => undefined} /></QueryClientProvider>;
     const view = render(ui(true));
     await screen.findByText('Ask anything about this job');
     view.rerender(ui(false));
+    fireEvent.click(screen.getByRole('button', { name: /contexts available/ }));
     expect(screen.queryByText('Research not done yet')).toBeNull();
     expect(screen.queryByRole('button', { name: /^Why do you want to work at/ })).toBeNull();
     release();
-    expect(await screen.findByText('Research: 1 fact')).toBeTruthy();
+    expect(await screen.findByText('1 fact')).toBeTruthy();
     expect(screen.getByRole('button', { name: `Why do you want to work at ${CO}?` })).toBeTruthy();
   });
 
   it('a reply that ends while its tab is hidden is saved once and shown once, with no Stop, when the tab is shown', async () => {
     serve();
     const qc = testQueryClient();
-    const ui = (hidden: boolean) => <QueryClientProvider client={qc}><SideChat jobId={101} hidden={hidden} /></QueryClientProvider>;
+    const ui = (hidden: boolean) => <QueryClientProvider client={qc}><SideChat jobId={101} hidden={hidden} onAddSource={() => undefined} onManageSources={() => undefined} /></QueryClientProvider>;
     const view = render(ui(false));
     await screen.findByText('Ask anything about this job');
     typeIn('Why?');
@@ -321,7 +402,7 @@ describe('SideChat', () => {
     await waitFor(() => expect(qc.getQueryData<{ messages: ChatMessage[] }>(['chat', 101])?.messages.at(-1)?.role).toBe('assistant'));
     await new Promise((r) => setTimeout(r, 50));
     view.rerender(ui(false));
-    expect(await screen.findByRole('button', { name: 'Copy' })).toBeTruthy();
+    expect(await findCopy()).toBeTruthy();
     expect(screen.getAllByText('Hello world')).toHaveLength(1);
     expect(screen.getAllByText('Why?')).toHaveLength(1);
     expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
@@ -351,14 +432,15 @@ describe('SideChat', () => {
     expect(await screen.findByText('Hello')).toBeTruthy(); // streaming: the refetch has not run yet
     expect(screen.queryByText("Couldn't get an answer.")).toBeNull();
     expect(await screen.findByText('Hello world')).toBeTruthy();
-    expect(await screen.findByRole('button', { name: 'Copy' })).toBeTruthy();
+    expect(await findCopy()).toBeTruthy();
     expect(screen.queryByText("Couldn't get an answer.")).toBeNull();
   });
 
   it('says "1 fact" for one fact', async () => {
     serve({ job: { companyResearch: company({ research: { ...company().research!, facts: company().research!.facts.slice(0, 1) } }) } });
     mount();
-    expect(await screen.findByText('Research: 1 fact')).toBeTruthy();
+    fireEvent.click(await screen.findByRole('button', { name: /contexts available/ }));
+    expect(await screen.findByText('1 fact')).toBeTruthy();
   });
 
   it('sends nothing before the chat has loaded', async () => {
@@ -383,7 +465,7 @@ describe('SideChat', () => {
     serve({ rows: [msg(1, 'user', 'Why?'), msg(2, 'assistant', '\n', { outcome: 'stopped' })] });
     mount();
     expect(await screen.findByText('Stopped.')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Copy' })).toBeNull();
+    expect(copies()).toHaveLength(0);
   });
 
   it('a stopped row shows Stopped. and its text', async () => {
@@ -393,15 +475,81 @@ describe('SideChat', () => {
     expect(screen.getByText('Stopped.')).toBeTruthy();
   });
 
-  it('Copy writes the reply text and reads Copied', async () => {
+  it('Copy writes the reply text and shows a check', async () => {
     serve({ rows: [msg(1, 'user', 'Why?'), msg(2, 'assistant', 'Because\n\nof pay')] });
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
     mount();
-    fireEvent.click(await screen.findByRole('button', { name: 'Copy' }));
+    const btn = await findCopy();
+    await act(async () => { fireEvent.click(btn); }); // the clipboard promise settles inside act
     expect(writeText).toHaveBeenCalledWith('Because\n\nof pay');
-    expect(await screen.findByRole('button', { name: 'Copied' })).toBeTruthy();
-    expect(await screen.findByRole('button', { name: 'Copy' }, { timeout: 3000 })).toBeTruthy(); // back after a moment
+    expect(lastCopy().querySelector('svg.lucide-check')).toBeTruthy();
+    await act(async () => { await new Promise((r) => setTimeout(r, 1600)); });
+    expect(lastCopy().querySelector('svg.lucide-copy')).toBeTruthy(); // back after a moment
+  });
+
+  it('C10: an answer renders as text', async () => {
+    const t = '![x](https://e.example/?q=secret) <img src=https://e.example/a>';
+    serve({ rows: [msg(1, 'user', 'Why?'), msg(2, 'assistant', t)] });
+    const { container } = mount();
+    expect(await screen.findByText(t)).toBeTruthy();
+    expect(container.querySelector('img')).toBeNull();
+  });
+
+  it('the note opens the answer', async () => {
+    serve({ rows: [msg(1, 'user', 'Why?'), msg(2, 'assistant', 'Because.', saved([], [{ key: 'reports', name: 'Reports' }]))] });
+    const { container } = mount();
+    await screen.findByText('Because.');
+    const answer = container.querySelector('[data-answer]')!;
+    expect(answer.textContent!.startsWith('Your reports were not available (the server did not start), so this answer uses the job post, the research and your resume.')).toBe(true);
+  });
+
+  it('a reload mid-answer shows no live group and one saved group after', async () => {
+    const calls = [callOf({ id: 'a', status: 'done', ms: 100 }), callOf({ id: 'b', status: 'done', ms: 100, arg: 'atlas/y.md' })];
+    const { st } = serve({ rows: [msg(1, 'user', 'Why?')], busy: true });
+    mount();
+    await screen.findByText('Why?');
+    expect(screen.queryByRole('region', { name: 'Tool calls' })).toBeNull();
+    expect(screen.queryByText(/read 2 files/)).toBeNull();
+    st.busy = false;
+    st.rows.push(msg(2, 'assistant', 'Answer', saved(calls)));
+    await screen.findByText('Answer', {}, { timeout: 4000 });
+    expect(screen.getAllByText('Read 2 files', { exact: false })).toHaveLength(1);
+  });
+
+  it('an error row keeps its rows above the card', async () => {
+    const calls = [callOf({ status: 'done', ms: 100 })];
+    serve({ rows: [msg(1, 'user', 'Why?'), msg(2, 'assistant', '', { outcome: 'error', error: 'boom.', ...saved(calls) })] });
+    mount();
+    const card = await screen.findByText("Couldn't get an answer.");
+    const row = screen.getByRole('button', { name: /^Read atlas\/x\.md/ });
+    expect(row.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('the empty state names reports only when the reports source is available', async () => {
+    serve({ sources: [] });
+    mount();
+    expect(await screen.findByText('The AI reads the post, the company research, the score and your resume, and can search the web. Paste a question from the application to get a draft.')).toBeTruthy();
+  });
+
+  describe('meta row', () => {
+    afterEach(() => { act(() => setChatMeta('hover')); });
+    it('is hover-only by default and always visible when the setting says so', async () => {
+      serve({ rows: [msg(1, 'user', 'Why?'), msg(2, 'assistant', 'Because')] });
+      mount();
+      await screen.findByText('Because');
+      expect(lastCopy().parentElement!.className).toContain('opacity-0');
+      act(() => setChatMeta('always'));
+      expect(lastCopy().parentElement!.className).not.toContain('opacity-0');
+    });
+    it('puts time then copy for you and copy then time for the answer', async () => {
+      serve({ rows: [msg(1, 'user', 'Why?'), msg(2, 'assistant', 'Because')] });
+      mount();
+      await screen.findByText('Because');
+      const order = (side: string) => [...document.querySelector(`[data-side="${side}"]`)!.children].map((c) => c.tagName);
+      expect(order('user')).toEqual(['TIME', 'BUTTON']);
+      expect(order('assistant')).toEqual(['BUTTON', 'TIME']);
+    });
   });
 
   it('Clear asks to confirm, then deletes; Cancel deletes nothing', async () => {
@@ -419,15 +567,17 @@ describe('SideChat', () => {
   it('shows what the AI reads, and the research-running note', async () => {
     serve({ job: { notes: 'call Sam', progress: { step: 3, label: 'x', phase: 'researching' }, companyResearch: company() }, resume: 'cv.pdf' });
     mount();
-    for (const c of ['Job post', 'Research: 3 facts', 'Score 7/10', 'Your resume', 'Your notes']) expect(await screen.findByText(c)).toBeTruthy();
+    fireEvent.click(await screen.findByRole('button', { name: /contexts available/ }));
+    for (const c of ['Job post', '3 facts', '7/10', 'cv.pdf']) expect(await screen.findByText(c)).toBeTruthy();
     expect(screen.getByText('Company research is still running. Answers use the post, the score and your resume until it finishes.')).toBeTruthy();
   });
 
-  it('with no research, score, resume or notes: only Job post and the amber chip, no note', async () => {
+  it('with no research, score or resume: only the post and "Research not done yet", no note', async () => {
     serve({ job: { score: null, notes: '  ', companyResearch: null }, resume: null });
     mount();
+    fireEvent.click(await screen.findByRole('button', { name: /contexts available/ }));
     expect(await screen.findByText('Research not done yet')).toBeTruthy();
-    for (const c of [/^Score/, 'Your resume', 'Your notes', /still running/]) expect(screen.queryByText(c)).toBeNull();
+    for (const c of ['Score', 'Your resume', /still running/]) expect(screen.queryByText(c)).toBeNull();
   });
 
   it('an essay question chip puts the draft request in the composer; a text question has no chip', async () => {
@@ -467,7 +617,8 @@ describe('SideChat', () => {
     typeIn('Mine?');
     fireEvent.keyDown(box(), { key: 'Enter' });
     await screen.findByText('Bad gateway');
-    await waitFor(() => expect(view.container.querySelectorAll('.justify-self-start')).toHaveLength(2)); // the saved answer and the live reply bubble
+    expect(await screen.findByText(/^Working for \d+s$/)).toBeTruthy(); // the live reply, beside the saved answer
+    expect(view.container.querySelectorAll('[data-answer]')).toHaveLength(1);
   });
 
   it('no chips when the apply run is for another job', async () => {
@@ -503,7 +654,8 @@ describe('SideChat', () => {
     await waitFor(() => expect(box().value).toBe('Mine?')); // the refusal hands the text back (a toast may linger from an earlier test)
     expect(await screen.findByText('Their question?')).toBeTruthy();
     expect(screen.queryAllByText('Mine?', { selector: 'p' })).toHaveLength(0); // no unsaved question bubble
-    expect(view.container.querySelectorAll('.justify-self-start')).toHaveLength(1); // only the saved answer, no empty reply bubble
+    expect(view.container.querySelectorAll('[data-answer]')).toHaveLength(1); // only the saved answer
+    expect(screen.queryByText(/^Working for/)).toBeNull(); // no live reply
   });
 
   it('Enter sends, Shift+Enter does not, a blank box does not', async () => {

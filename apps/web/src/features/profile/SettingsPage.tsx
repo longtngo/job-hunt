@@ -3,6 +3,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { AiToolsPage } from '@/features/ai-tools/AiToolsPage';
 import { IntegrationsPage } from '@/features/integrations/IntegrationsPage';
 import { ApplySettings } from './ApplySettings';
+import { ChatSettings } from './ChatSettings';
 import { ProfilePage } from './ProfilePage';
 
 const NARROW = '(max-width: 639px)';
@@ -19,11 +20,11 @@ const useNarrow = () => {
   return narrow;
 };
 
-export type SettingsTab = 'profile' | 'apply' | 'integrations' | 'ai-tools';
+export type SettingsTab = 'profile' | 'apply' | 'integrations' | 'ai-tools' | 'chat';
 
 // Under 640 px the tab list is a row above the content; from sm up it is a column on the left. `tab`: the App's choice (See what the
 // scorer learned must land on Profile, Change when it stops on Apply for me); without it the page keeps its own.
-export function SettingsPage({ tab, onTab }: { tab?: SettingsTab; onTab?: (t: SettingsTab) => void }) {
+export function SettingsPage({ tab, onTab, addSource, onAddSourceDone }: { tab?: SettingsTab; onTab?: (t: SettingsTab) => void; addSource?: boolean; onAddSourceDone?: () => void }) {
   const narrow = useNarrow();
   return (
     <Tabs value={tab} onValueChange={(v) => onTab?.(v as SettingsTab)} defaultValue="profile" orientation={narrow ? 'horizontal' : 'vertical'} className="mx-auto w-full max-w-4xl flex-col gap-0 p-4 sm:flex-row sm:gap-6">
@@ -32,11 +33,13 @@ export function SettingsPage({ tab, onTab }: { tab?: SettingsTab; onTab?: (t: Se
         <TabsTrigger value="apply">Apply for me</TabsTrigger>
         <TabsTrigger value="integrations">Integrations</TabsTrigger>
         <TabsTrigger value="ai-tools">AI tools</TabsTrigger>
+        <TabsTrigger value="chat">Chat</TabsTrigger>
       </TabsList>
       <TabsContent value="profile" className="min-w-0"><ProfilePage /></TabsContent>
       <TabsContent value="apply" className="min-w-0"><ApplySettings /></TabsContent>
       <TabsContent value="integrations" className="min-w-0"><IntegrationsPage /></TabsContent>
-      <TabsContent value="ai-tools" className="min-w-0"><AiToolsPage /></TabsContent>
+      <TabsContent value="ai-tools" className="min-w-0"><AiToolsPage openAdd={addSource} onOpened={onAddSourceDone} /></TabsContent>
+      <TabsContent value="chat" className="min-w-0"><ChatSettings /></TabsContent>
     </Tabs>
   );
 }

@@ -5,9 +5,13 @@ import type { z } from 'zod';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { enabledFor } from '../ai-tools/ai-tools.service';
+import { breaker } from './breaker';
 
 export type Task = 'parse' | 'screen' | 'client' | 'research' | 'score' | 'round' | 'learn' | 'search' | 'applyMap' | 'applyEssay' | 'chat';
-export type Models = Record<Task, () => LanguageModel>;
+export type Server = ReturnType<typeof enabledFor>[number];
+/** The side chat's per-answer inputs: its ticked servers, and a callback for the CLI's MCP connection status. */
+type ChatModelOpts = { servers: Server[]; onMcpStatus?: (servers: { name: string; status: string }[]) => void };
+export type Models = Record<Exclude<Task, 'chat'>, () => LanguageModel> & { chat: (o?: ChatModelOpts) => LanguageModel };
 
 export const TOOLS: Record<Task, string[]> = {
   parse: [],
@@ -24,13 +28,11 @@ export const TOOLS: Record<Task, string[]> = {
   chat: ['WebSearch'],
 };
 
-/** The MCP feature whose ticked servers a task may use. */
+/** The MCP feature whose ticked servers a task may use. The chat path takes its servers from `ChatModelOpts`, never from `mcpFor`. */
 const FEATURE_OF: Partial<Record<Task, McpFeature>> = { applyEssay: 'essay' };
 
-type Servers = ReturnType<typeof enabledFor>;
-
 /** The CLI settings for one task (every call the app makes goes through here). Ticked servers add their stdio config, `dontAsk` (only the allowed tools run) and an allow-list of their tool names. */
-export function settingsFor(task: Task, servers: Servers, cwd: string): ClaudeCodeSettings {
+export function settingsFor(task: Task, servers: Server[], cwd: string): ClaudeCodeSettings {
   const base = { tools: TOOLS[task], cwd, permissionMode: 'bypassPermissions' as const, maxTurns: 12,
     // Only the app's own tools: no user/project MCP servers, and no prompts (resume, LinkedIn text) kept in ~/.claude/projects.
     strictMcpConfig: true, persistSession: false,
@@ -42,22 +44,25 @@ export function settingsFor(task: Task, servers: Servers, cwd: string): ClaudeCo
     env: { CLAUDE_CODE_DISABLE_ATTACHMENTS: '1' },
   };
   if (!servers.length) return base;
+  const allowedTools = [...TOOLS[task], ...servers.flatMap((s) => s.tools.map((t) => `mcp__${s.key}__${t}`))];
   return { ...base, permissionMode: 'dontAsk', maxTurns: 16,
+    env: { ...base.env, MCP_TOOL_TIMEOUT: '30000', MCP_TIMEOUT: '10000' },
+    hooks: breaker(servers.map((s) => s.key), allowedTools), allowedTools,
     mcpServers: Object.fromEntries(servers.map((s) => [s.key, { type: 'stdio' as const, command: s.argv[0], args: s.argv.slice(1), env: s.env }])),
-    allowedTools: [...TOOLS[task], ...servers.flatMap((s) => s.tools.map((t) => `mcp__${s.key}__${t}`))],
   };
 }
 
 /** One model per task (haiku for search, which only lists what web search returns; sonnet for the rest), run in `<home>/ai-cwd` so the CLI never sees a project. `mcpFor` is asked on every model built, so a changed table applies to the next call. */
-export function aiModels(home: string, mcpFor: (f: McpFeature) => Servers = () => []): Models {
+export function aiModels(home: string, mcpFor: (f: McpFeature) => Server[] = () => []): Models {
   const cwd = join(home, 'ai-cwd');
   mkdirSync(cwd, { recursive: true });
   const provider = createClaudeCode();
-  const make = (task: Task) => () => {
+  const make = (task: Exclude<Task, 'chat'>) => () => {
     const feature = FEATURE_OF[task];
     return provider(task === 'search' ? 'haiku' : 'sonnet', settingsFor(task, feature ? mcpFor(feature) : [], cwd));
   };
-  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), applyMap: make('applyMap'), applyEssay: make('applyEssay'), chat: make('chat') };
+  const chat = (o?: ChatModelOpts) => provider('sonnet', { ...settingsFor('chat', o?.servers ?? [], cwd), onMcpStatusChange: (e) => o?.onMcpStatus?.(e.servers) });
+  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), applyMap: make('applyMap'), applyEssay: make('applyEssay'), chat };
 }
 
 /** Whether MCP servers are attached to this model (its settings carry `mcpServers`): their instructions and tool descriptions reach the model with no tool call at all. */
@@ -155,22 +160,58 @@ const USAGE = {
 const token = (t: string) => new RegExp(`(?<![\\w-])${t}(?![\\w-])`);
 /** The fake chat stream: `Fake reply about <company>: <last user text>` in three deltas. The company is read from the system prompt's job JSON;
  * `FAKE-FAIL-START` rejects the call, `FAKE-FAIL` errors after one chunk, `FAKE-SLOW` waits 30 s between chunks and ends when the call is aborted. */
-const fakeChatStream = async (options: { prompt: { role: string; content: unknown }[]; abortSignal?: AbortSignal }) => {
+const PERMISSION_DENIED = (tool: string) => `Permission to use ${tool} has been denied because Claude Code is running in don't ask mode. IMPORTANT: You *may* attempt to accomplish this action using other tools that might naturally be used to accomplish this goal, e.g. using head instead of cat. But you *should not* attempt to work around this denial in malicious ways, e.g. do not use your ability to run tests to execute non-test actions. You should only try to work around this restriction in reasonable ways that do not attempt to bypass the intent behind this denial. If you believe this capability is essential to complete the user's request, STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed.`;
+const WEB_LINKS = 'Web search results for query: "Fennel Labs ledger"\n\nLinks: [{"title":"Our ledger on Kafka","url":"https://fennellabs.example/blog/ledger"},{"title":"Fennel talk","url":"https://www.infoq.example/fennel"}]\n\nFennel runs a double-entry ledger on Kafka.\n\n\nREMINDER: You MUST include the sources above in your response to the user using markdown hyperlinks.';
+const WEB_ERROR = 'Web search results for query: "Fennel Labs"\n\nWeb search error: unavailable\n\n\nREMINDER: You MUST include the sources above in your response to the user using markdown hyperlinks.';
+const fakeChatStream = (opts?: ChatModelOpts) => async (options: { prompt: { role: string; content: unknown }[]; abortSignal?: AbortSignal }) => {
   const system = options.prompt.filter((m) => m.role === 'system').map(textOf).join('\n');
   fakeChatCalls.push({ system, messages: options.prompt.filter((m) => m.role !== 'system') });
   const last = textOf(options.prompt.filter((m) => m.role === 'user').at(-1) ?? { content: '' });
   if (token('FAKE-FAIL-START').test(last)) throw new Error('fake start failure');
+  const has = (m: string) => token(m).test(last);
+  const servers = opts?.servers ?? [];
+  const K = servers[0]?.key ?? 'reports';
+  const state = has('FAKE-DOWN') ? 'failed' : has('FAKE-PENDING') ? 'pending' : 'connected';
+  const names = state === 'connected' || servers.length ? servers.map((s) => s.key) : [K];
+  opts?.onMcpStatus?.(names.map((name) => ({ name, status: state })));
   const company = decoded(new RegExp(`"company":"${STR}"`), system) ?? '';
   const words = `Fake reply about ${company}: ${last}`.split(/(?<= )/);
   const [a, b, c] = [words.slice(0, 1).join(''), words.slice(1, 4).join(''), words.slice(4).join('')];
-  const fail = token('FAKE-FAIL').test(last);
-  const id = 't1';
-  const delta = (d: string) => ({ type: 'text-delta' as const, id, delta: d });
-  const chunks: StreamPart[] = fail
-    ? [{ type: 'stream-start' as const, warnings: [] }, { type: 'text-start' as const, id }, delta('Fake '), { type: 'error' as const, error: new Error('fake mid failure') }]
-    : [{ type: 'stream-start' as const, warnings: [] }, { type: 'text-start' as const, id }, delta(a), delta(b), delta(c), { type: 'text-end' as const, id },
-      { type: 'finish' as const, usage: USAGE, finishReason: { unified: 'stop' as const, raw: 'stop' } }];
-  const delayMs = last.includes('FAKE-SLOW') ? 30_000 : 0;
+  const fail = has('FAKE-FAIL');
+  let n = 0;
+  /** A text block: `text-start`, one delta per string, `text-end`. */
+  const block = (...deltas: string[]): StreamPart[] => { const id = `t${++n}`; return [{ type: 'text-start', id }, ...deltas.map((delta) => ({ type: 'text-delta' as const, id, delta })), { type: 'text-end', id }]; };
+  /** A provider-run tool call and its answer: the result as the provider delivers it (an MCP JSON text arrives parsed, an object; WebSearch text stays a string), or a `tool-error` when `error` is true. No `result` leaves the call unanswered. */
+  let f = 0;
+  const tool = (toolName: string, input: object, result?: unknown, error = false): StreamPart[] => {
+    const toolCallId = `f${++f}`;
+    const call: StreamPart = { type: 'tool-call', toolCallId, toolName, input: JSON.stringify(input), providerExecuted: true, dynamic: true };
+    return result === undefined ? [call] : [call,
+      { type: 'tool-result', toolCallId, toolName, result: result as never, isError: error || undefined, dynamic: true }];
+  };
+  const search = () => tool(`mcp__${K}__search`, { query: 'event sourcing' }, { matches: [{ path: 'atlas/2026-10/ingest-lock.md', line: 12, text: 'x' }, { path: 'job-hunt/notes.md', line: 3, text: 'y' }], next: null, timedOut: false });
+  const READ = { path: 'runbooks/long-running-processes.md' };
+  const reply = () => block(a, b, c);
+  const finish: StreamPart = { type: 'finish', usage: USAGE, finishReason: { unified: 'stop', raw: 'stop' } };
+  const body: StreamPart[] =
+    fail ? [{ type: 'text-start', id: 't1' }, { type: 'text-delta', id: 't1', delta: 'Fake ' }, { type: 'error', error: new Error('fake mid failure') }]
+    : has('FAKE-TOOLS') ? [...search(), ...tool(`mcp__${K}__read`, { path: 'atlas/2026-10/ingest-lock.md' }, { path: 'atlas/2026-10/ingest-lock.md', text: 'x', from: 1, to: 1, totalLines: 412, next: null }), ...tool('WebSearch', { query: 'Fennel Labs ledger' }, WEB_LINKS), ...reply(), finish]
+    : has('FAKE-LONGARG') ? [...tool('WebSearch', { query: last.replace('FAKE-LONGARG', '').trim() }, WEB_LINKS), ...reply(), finish]
+    : has('FAKE-LONGHANG') ? [...tool('WebSearch', { query: last.replace('FAKE-LONGHANG', '').trim() }), ...reply(), finish]
+    : has('FAKE-LONGERR') ? [{ type: 'error', error: new Error('E'.repeat(400)) }]
+    : has('FAKE-HANG') ? [...tool(`mcp__${K}__read`, READ), ...reply(), finish]
+    : has('FAKE-TOOL-FAIL') ? [...tool(`mcp__${K}__read`, READ, `MCP server "${K}" tool "read" sent no response or progress for 30s; aborting.`, true), ...reply(), finish]
+    : has('FAKE-DENIED') ? [...tool(`mcp__${K}__list`, { path: '' }, PERMISSION_DENIED(`mcp__${K}__list`), true), ...reply(), finish]
+    : has('FAKE-PRETEXT') ? [...block('Let me check your reports.'), ...search(), ...block('FINAL ANSWER TEXT'), finish]
+    : has('FAKE-EMPTYBLOCK') ? [...block('A'), ...block(' '), ...block('B'), ...block(''), finish]
+    : has('FAKE-WSFIRST') ? [...block(' \n'), ...block('Hi'), finish]
+    : has('FAKE-WEBERR') ? [...tool('WebSearch', { query: 'Fennel Labs' }, WEB_ERROR), ...reply(), finish]
+    : has('FAKE-STREAMERR') ? [...tool(`mcp__${K}__read`, { path: 'atlas/a.md' }), { type: 'error', error: new Error('fake mid failure') }]
+    : has('FAKE-NOTEXT') ? [...search(), finish]
+    : [...reply(), finish];
+  const chunks: StreamPart[] = [{ type: 'stream-start', warnings: [] }, ...body];
+  // FAKE-HANG waits after its tool call (chunk 1), FAKE-SLOW after the first chunk; abort ends either wait.
+  const holdFrom = has('FAKE-HANG') || has('FAKE-LONGHANG') ? 2 : last.includes('FAKE-SLOW') ? 1 : Infinity;
   // One abortable timer before each chunk after the first; abort and cancel() clear it, so nothing outlives the call.
   let timer: ReturnType<typeof setTimeout> | undefined;
   let onAbort: (() => void) | undefined;
@@ -192,8 +233,8 @@ const fakeChatStream = async (options: { prompt: { role: string; content: unknow
         if (signal?.aborted) { controller.error(signal.reason); return resolve(); }
         onAbort = () => { settle(); controller.error(signal?.reason); resolve(); };
         signal?.addEventListener('abort', onAbort);
-        if (i === 0 || delayMs === 0) emit();
-        else timer = setTimeout(emit, delayMs);
+        if (i < holdFrom) emit();
+        else timer = setTimeout(emit, 30_000);
       }),
     cancel: settle,
   });
@@ -202,12 +243,12 @@ const fakeChatStream = async (options: { prompt: { role: string; content: unknow
 
 /** Deterministic models for JOB_HUNT_AI=fake and tests. A plain model object: production code must not import `ai/test`. */
 export function fakeModels(): Models {
-  const make = (task: Task) => (): LanguageModel => ({
+  const make = (task: Task) => (o?: ChatModelOpts): LanguageModel => ({
     specificationVersion: 'v4',
     provider: 'fake',
     modelId: 'fake',
     supportedUrls: {},
-    doStream: task === 'chat' ? fakeChatStream : () => Promise.reject(new Error('fake model does not stream')),
+    doStream: task === 'chat' ? fakeChatStream(o) : () => Promise.reject(new Error('fake model does not stream')),
     doGenerate: async (options) => ({
       content: [{ type: 'text', text: JSON.stringify(task === 'parse' ? fakeParse(promptText(options.prompt)) : task === 'screen' ? fakeScreen(promptText(options.prompt)) : task === 'client' ? fakeClient(promptText(options.prompt)) : task === 'score' ? fakeScore(promptText(options.prompt)) : FIXED[task]) }],
       finishReason: { unified: 'stop', raw: 'stop' },

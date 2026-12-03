@@ -271,7 +271,7 @@ describe('openDb', () => {
     cpSync(resolve(__dirname, '../../drizzle'), old, { recursive: true });
     const jp = join(old, 'meta/_journal.json');
     const j = JSON.parse(readFileSync(jp, 'utf8'));
-    expect(j.entries.map((e: { tag: string }) => e.tag).slice(-2)).toEqual(['0021_chat', '0022_mcp_servers']);
+    expect(j.entries.map((e: { tag: string }) => e.tag).slice(-3, -1)).toEqual(['0021_chat', '0022_mcp_servers']);
     j.entries = j.entries.filter((e: { tag: string }) => e.tag < '0022'); // up to 0021: before mcp_servers
     writeFileSync(jp, JSON.stringify(j));
     const before = new Database(join(home, 'jobs.sqlite'));
@@ -284,6 +284,26 @@ describe('openDb', () => {
     const h = await openDb(home);
     expect(tables(h.sqlite)).toContain('mcp_servers');
     expect(h.sqlite.prepare('select text from chat_messages').pluck().all()).toEqual(['hi']);
+    h.close();
+  });
+
+  it('migrations apply DB at 0022 and add nullable trace_json', async () => {
+    const old = join(home, 'old-migrations');
+    cpSync(resolve(__dirname, '../../drizzle'), old, { recursive: true });
+    const jp = join(old, 'meta/_journal.json');
+    const j = JSON.parse(readFileSync(jp, 'utf8'));
+    expect(j.entries.at(-1).tag).toBe('0023_chat_trace');
+    j.entries = j.entries.filter((e: { tag: string }) => e.tag < '0023');
+    writeFileSync(jp, JSON.stringify(j));
+    const before = new Database(join(home, 'jobs.sqlite'));
+    migrate(drizzle(before), { migrationsFolder: old });
+    expect(before.prepare("select count(*) from pragma_table_info('chat_messages') where name = 'trace_json'").pluck().get()).toBe(0);
+    before.prepare("insert into jobs(url,url_key,status,status_changed_at,created_at) values ('u','k','initialized',0,0)").run();
+    before.prepare("insert into chat_messages(job_id,role,text,created_at) values (1,'user','hi',0)").run();
+    before.close();
+    const h = await openDb(home);
+    expect(h.sqlite.prepare("select \"notnull\" from pragma_table_info('chat_messages') where name = 'trace_json'").pluck().get()).toBe(0);
+    expect(h.sqlite.prepare('select text, trace_json from chat_messages').all()).toEqual([{ text: 'hi', trace_json: null }]);
     h.close();
   });
 

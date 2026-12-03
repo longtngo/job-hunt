@@ -28,6 +28,7 @@ import type { BrowserContext, CDPSession, Cookie, Frame, Locator, Page } from 'p
 import type { z } from 'zod';
 import type { Models } from '../ai/models';
 import { runTask } from '../ai/tasks';
+import { foldersOf } from '../ai/tool-calls';
 import type { RunJson } from '../db/schema';
 import { untilAborted } from '../reader/linkedin-browser';
 import { within } from '../reader/linkedin-lane';
@@ -979,8 +980,7 @@ export class ApplyRunner {
       return null;
     });
     const mcp = (out?.toolCalls ?? []).filter((c) => c.name.startsWith('mcp__reports__'));
-    const include = new Set(this.o.host.include());
-    const folders = [...new Set(mcp.flatMap((c) => (c.path ? [c.path.split('/')[0]] : [])))].filter((x) => include.has(x));
+    const folders = foldersOf(mcp.flatMap((c) => [...(c.path ? [c.path] : []), ...(c.resultPaths ?? [])]), this.o.host.include());
     this.log.log({ event: 'draft', lookups: mcp.length, ms: Date.now() - t0, costUsd: out?.costUsd ?? null, error });
     this.ac.signal.throwIfAborted();
     return { text: out?.output.text ?? null, lookups: mcp.length, folders, serversAttached: out?.mcpAttached ?? false };

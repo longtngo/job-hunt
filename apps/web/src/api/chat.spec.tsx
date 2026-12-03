@@ -35,7 +35,7 @@ describe('sendChat', () => {
     const qc = chatClient();
     const jobs = vi.spyOn(qc, 'invalidateQueries');
     const got: string[] = [];
-    await sendChat(qc, 7, input, (c) => got.push(c));
+    await sendChat(qc, 7, input, (e) => e.type === 'text' && got.push(e.text));
     expect(seen).toEqual({ h: '1', ct: 'application/json', body: { text: 'hi' } });
     expect(got.join('')).toBe('ab');
     expect(gets).toBe(1);
@@ -64,9 +64,62 @@ describe('sendChat', () => {
       http.get('*/api/jobs/7/chat', async () => { await new Promise((r) => setTimeout(r, 50)); gets++; return HttpResponse.json({ messages: [], busy: false }); }),
     );
     const got: string[] = [];
-    await expect(sendChat(chatClient(), 7, input, (c) => got.push(c))).resolves.toBeUndefined();
+    await expect(sendChat(chatClient(), 7, input, (e) => e.type === 'text' && got.push(e.text))).resolves.toBeUndefined();
     expect(gets).toBe(1);
     expect(got.length).toBeLessThanOrEqual(1);
+  });
+});
+
+const nd = { headers: { 'content-type': 'application/x-ndjson; charset=utf-8' } };
+const ev = (body: Uint8Array[], init: ResponseInit = nd) => {
+  server.use(http.post('*/api/jobs/7/chat', () => new HttpResponse(new ReadableStream({ start(c) { body.forEach((b) => c.enqueue(b)); c.close(); } }), init)), http.get('*/api/jobs/7/chat', () => HttpResponse.json({ messages: [], busy: false })));
+  const got: unknown[] = [];
+  return { got, run: () => sendChat(chatClient(), 7, input, (e) => got.push(e)) };
+};
+
+describe('sendChat events', () => {
+  const a = { type: 'text', text: 'héllo' };
+  const b = { type: 'call', call: { key: 'k', name: 'n' } };
+  const bytes = enc.encode(`${JSON.stringify(a)}\n${JSON.stringify(b)}\n`);
+
+  it('an event split at every byte offset arrives once', async () => {
+    for (let i = 1; i < bytes.length; i++) {
+      const t = ev([bytes.slice(0, i), bytes.slice(i)]);
+      await t.run();
+      expect(t.got).toEqual([a, b]);
+    }
+  });
+
+  it('a garbage line does not end the stream', async () => {
+    const t = ev([enc.encode('{"type":"text","text":"a"}\nnot json\n{"type":"text","text":"b"}\n')]);
+    await t.run();
+    expect(t.got).toEqual([{ type: 'text', text: 'a' }, { type: 'text', text: 'b' }]);
+  });
+
+  it('a last event with no newline is parsed at stream end', async () => {
+    const t = ev([enc.encode('{"type":"text","text":"a"}')]);
+    await t.run();
+    expect(t.got).toEqual([{ type: 'text', text: 'a' }]);
+  });
+
+  it('a text/plain reply is text, never parsed', async () => {
+    const t = ev([enc.encode('{"type":"text","text":"x"}')], { headers: { 'content-type': 'text/plain; charset=utf-8' } });
+    await t.run();
+    expect(t.got).toEqual([{ type: 'text', text: '{"type":"text","text":"x"}' }]);
+  });
+
+  it('a multi-byte character split across plain-text chunks decodes once', async () => {
+    const e = enc.encode('é');
+    const t = ev([e.slice(0, 1), e.slice(1)], { headers: { 'content-type': 'text/plain' } });
+    await t.run();
+    expect(t.got.map((x) => (x as { text: string }).text).join('')).toBe('é');
+  });
+
+  it('the request asks for NDJSON', async () => {
+    let accept: string | null = null;
+    server.use(http.post('*/api/jobs/7/chat', ({ request }) => { accept = request.headers.get('accept'); return new HttpResponse(null); }), http.get('*/api/jobs/7/chat', () => HttpResponse.json({ messages: [], busy: false })));
+    await sendChat(chatClient(), 7, input, vi.fn());
+    expect(accept).toBe('application/x-ndjson');
   });
 });
 

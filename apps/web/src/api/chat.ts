@@ -1,5 +1,5 @@
 import { useQuery, type QueryClient } from '@tanstack/react-query';
-import type { ChatData, ChatInput } from '@jh/shared';
+import type { ChatData, ChatEvent, ChatInput } from '@jh/shared';
 import { api, ApiError, errorText } from './client';
 import { useApi } from './hooks';
 
@@ -11,20 +11,36 @@ export const useChat = (jobId: number, opts: { hidden?: boolean; streaming?: boo
     refetchOnWindowFocus: !opts.hidden,
   });
 
-/** Posts one message and feeds the streamed reply to `onText`. A reply that fails or is cut off is told by the refetched rows, not here:
+/** Posts one message and feeds the streamed reply to `onEvent`: NDJSON events, or an older API's plain text as text events. A reply that fails or is cut off is told by the refetched rows, not here:
  * the refetch only runs while a `useChat(jobId)` query is mounted; it is awaited before this resolves, on every end including a body read that throws (swallowed). */
 // ponytail: raw fetch, not `api`, because the reply is a stream that `api` would buffer whole.
-export async function sendChat(qc: QueryClient, jobId: number, input: ChatInput, onText: (chunk: string) => void): Promise<void> {
+export async function sendChat(qc: QueryClient, jobId: number, input: ChatInput, onEvent: (e: ChatEvent) => void): Promise<void> {
   try {
     const res = await fetch(new URL(`/api/jobs/${jobId}/chat`, window.location.origin), {
       method: 'POST',
-      headers: { 'x-job-hunt': '1', 'content-type': 'application/json' },
+      headers: { 'x-job-hunt': '1', 'content-type': 'application/json', accept: 'application/x-ndjson' },
       body: JSON.stringify(input),
     });
     if (!res.ok) throw new ApiError(res.status, errorText(await res.text().catch(() => ''), res.status));
     try {
-      const reader = res.body?.pipeThrough(new TextDecoderStream()).getReader();
-      if (reader) for (let r = await reader.read(); !r.done; r = await reader.read()) onText(r.value);
+      const ndjson = res.headers.get('content-type')?.startsWith('application/x-ndjson');
+      // A garbage line is skipped, not fatal; a non-NDJSON reply is plain text, never parsed.
+      const line = (l: string) => { if (!l.trim()) return; try { onEvent(JSON.parse(l)); } catch { /* skip */ } };
+      const reader = res.body?.getReader();
+      const dec = new TextDecoder();
+      let buf = '';
+      if (reader) {
+        for (let r = await reader.read(); !r.done; r = await reader.read()) {
+          const t = dec.decode(r.value, { stream: true });
+          if (!ndjson) { if (t) onEvent({ type: 'text', text: t }); continue; }
+          const lines = (buf + t).split('\n');
+          buf = lines.pop()!;
+          lines.forEach(line);
+        }
+        const tail = dec.decode();
+        if (ndjson) line(buf + tail);
+        else if (tail) onEvent({ type: 'text', text: tail });
+      }
     } catch { /* a cut-off stream: the refetched rows tell what was saved */ }
   } finally {
     await qc.refetchQueries({ queryKey: ['chat', jobId] });

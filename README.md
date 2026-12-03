@@ -37,7 +37,7 @@ In the Inbox, press Apply for me on a job (or select several): an agent fills an
 
 ## AI tools (MCP)
 
-Settings, AI tools lets essay drafts draw on your own reports. Install `reports-mcp` (source: `/home/long/src/personal/reports-mcp`) on the service's PATH, then add it in Settings, AI tools.
+Settings, AI tools lets essay drafts and the Side chat draw on your own reports. Each server is ticked per feature there; the Side chat can also search the web. Install `reports-mcp` (source: `/home/long/src/personal/reports-mcp`) on the service's PATH, then add it in Settings, AI tools.
 
 ## Environment
 

@@ -4,7 +4,7 @@ import { chatJobOf, historyOf, type ChatRow } from './chat.service';
 
 let n = 0;
 const row = (role: 'user' | 'assistant', text: string, outcome: ChatRow['outcome'] = role === 'user' ? null : 'done'): ChatRow =>
-  ({ id: ++n, jobId: 1, role, text, outcome, error: null, costUsd: null, createdAt: new Date(0) });
+  ({ id: ++n, jobId: 1, role, text, outcome, error: null, costUsd: null, traceJson: null, createdAt: new Date(0) });
 
 describe('historyOf', () => {
   it('a stopped reply of only whitespace is not an answered turn', () => {

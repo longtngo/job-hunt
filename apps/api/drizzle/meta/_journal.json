@@ -162,6 +162,13 @@
       "when": 1796079210306,
       "tag": "0022_mcp_servers",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "6",
+      "when": 1796246397440,
+      "tag": "0023_chat_trace",
+      "breakpoints": true
     }
   ]
 }

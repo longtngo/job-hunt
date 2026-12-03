@@ -34,6 +34,8 @@ pnpm nx e2e web-e2e
 
 Unit tests use Vitest; end-to-end tests use Playwright on your installed Chrome, each run with a fresh data home and the fake AI and reader.
 
+After bumping `ai-sdk-provider-claude-code`, `@anthropic-ai/claude-agent-sdk` or the Claude CLI, run the chat MCP probe: `JH_CLI_PROBE=1 TMPDIR=<scratch> pnpm nx test api -- src/ai/test/chat-mcp.probe.spec.ts --maxWorkers=1`.
+
 ## Push and open a pull request
 
 Commit messages follow Conventional Commits (`feat:`, `fix:`, `test:`, ...).

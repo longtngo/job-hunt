@@ -2,8 +2,19 @@ import { z } from 'zod';
 
 export type ChatRole = 'user' | 'assistant';
 export type ChatOutcome = 'done' | 'stopped' | 'error';
-export interface ChatMessage { id: number; role: ChatRole; text: string; outcome: ChatOutcome | null; error: string | null; at: string }
-export interface ChatData { messages: ChatMessage[]; busy: boolean }
+export type ReasonCode = 'timeout' | 'closed' | 'error' | 'breaker' | 'not-found' | 'bad-range' | 'refused' | 'web-error' | 'budget' | 'permission' | 'stopped' | 'answer-timeout' | 'stream-error';
+export type ToolCall = {
+  id: string; source: string; sourceName: string; tool: string; arg: string;
+  status: 'running' | 'done' | 'failed' | 'denied'; ms: number | null;
+  result?: { text: string; folders?: string[]; hosts?: string[] };
+  reason?: { code: ReasonCode; n?: number; trip?: { code: 'timeout' | 'closed'; n?: number } };
+};
+export type Trace = { v: 1; calls: ToolCall[]; down: { key: string; name: string }[] };
+export const EMPTY_TRACE: Trace = { v: 1, calls: [], down: [] };
+export type ChatSource = { key: string; name: string; scope: string[]; why?: 'off' | 'test-failed' | 'custom-off' };
+export type ChatEvent = { type: 'text'; text: string } | { type: 'call'; call: ToolCall } | { type: 'down'; down: { key: string; name: string } };
+export interface ChatMessage { id: number; role: ChatRole; text: string; outcome: ChatOutcome | null; error: string | null; at: string; trace: Trace }
+export interface ChatData { messages: ChatMessage[]; busy: boolean; sources: ChatSource[] }
 
 export const CHAT_TEXT_MAX = 8000;
 /** The history budget in characters, including the new question. */

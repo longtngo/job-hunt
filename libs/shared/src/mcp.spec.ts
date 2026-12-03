@@ -27,7 +27,7 @@ describe('parseCommand', () => {
 });
 
 describe('schemas', () => {
-  it('lists essay and chat, chat unshipped', () => {
+  it('lists essay and chat', () => {
     expect(MCP_FEATURES.map((f) => f.id)).toEqual(['essay', 'chat']);
   });
   it('AddServer is strict and discriminated', () => {

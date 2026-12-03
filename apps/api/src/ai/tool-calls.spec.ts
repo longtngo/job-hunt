@@ -1,4 +1,4 @@
-import { toolCallsOf } from './tool-calls';
+import { foldersOf, toolCallsOf } from './tool-calls';
 
 const call = (id: string, toolName: string, input: unknown) => ({ type: 'tool-call', toolCallId: id, toolName, input });
 const result = (id: string) => ({ type: 'tool-result', toolCallId: id });
@@ -18,5 +18,30 @@ describe('toolCallsOf', () => {
   });
   it('pairs a result with its call across steps', () => {
     expect(toolCallsOf([{ content: [call('1', 'mcp__reports__read', {})] }, { content: [result('1')] }])).toEqual([{ name: 'mcp__reports__read' }]);
+  });
+  it('reads search result paths', () => {
+    const output = JSON.stringify({ matches: [{ path: 'atlas/a.md', line: 1, text: 'x' }], next: null, timedOut: false });
+    const steps = [{ content: [call('1', 'mcp__reports__search', { query: 'q' }), { type: 'tool-result', toolCallId: '1', output }] }];
+    expect(toolCallsOf(steps)).toEqual([{ name: 'mcp__reports__search', resultPaths: ['atlas/a.md'] }]);
+  });
+  it('gives no resultPaths when a search output is not JSON', () => {
+    const steps = [{ content: [call('1', 'mcp__reports__search', {}), { type: 'tool-result', toolCallId: '1', output: 'not json' }] }];
+    expect(toolCallsOf(steps)).toEqual([{ name: 'mcp__reports__search' }]);
+  });
+});
+
+describe('toolCallsOf with the provider\'s object output', () => {
+  const run = (output: unknown) => toolCallsOf([{ content: [call('1', 'mcp__reports__search', { query: 'q' }), { type: 'tool-result', toolCallId: '1', output }] }]);
+  it('reads search paths from an object', () => {
+    expect(run({ matches: [{ path: 'atlas/a.md' }, { path: 3 }, { path: 'x/b.md' }], next: null })).toEqual([{ name: 'mcp__reports__search', resultPaths: ['atlas/a.md', 'x/b.md'] }]);
+  });
+  it('gives none for a truncated string, null, a number or non-array matches, and never throws', () => {
+    for (const o of ['{"matches":[...[truncated 9 chars]', null, 7, { matches: 'x' }, { matches: {} }]) expect(run(o)).toEqual([{ name: 'mcp__reports__search' }]);
+  });
+});
+
+describe('foldersOf', () => {
+  it('lists first segments once, in first-seen order, only those included', () => {
+    expect(foldersOf(['atlas/a.md', 'x/b.md', 'atlas/c.md', '[hidden]/d.md', 'job-hunt/e.md'], ['atlas', 'job-hunt'])).toEqual(['atlas', 'job-hunt']);
   });
 });

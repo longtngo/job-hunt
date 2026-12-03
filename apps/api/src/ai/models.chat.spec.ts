@@ -2,6 +2,7 @@ import { streamText, type LanguageModel } from 'ai';
 
 type LanguageModelV4 = Extract<LanguageModel, { specificationVersion: 'v4' }>;
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { classify, resultOf } from '../chat/chat-trace';
 import { fakeChatCalls, fakeModels, TOOLS } from './models';
 
 const SYSTEM = 'Job: {"company":"Acme","title":"Dev"}\nResearch: []';
@@ -88,5 +89,103 @@ describe('chat model task', () => {
       expect(vi.getTimerCount()).toBe(0);
     });
     it('when aborted before the call', () => slow('before'));
+  });
+});
+
+describe('chat model tool markers', () => {
+  const call = (text: string, onMcpStatus?: (s: { name: string; status: string }[]) => void, key = 'reports', signal?: AbortSignal) =>
+    streamText({ model: fakeModels().chat({ servers: [{ key } as never], onMcpStatus }), system: SYSTEM, messages: [{ role: 'user', content: text }], onError: () => undefined, abortSignal: signal });
+  const all = async (r: ReturnType<typeof call>) => { const out: Record<string, unknown>[] = []; for await (const p of r.fullStream) out.push(p as never); return out; };
+  const kinds = (p: Record<string, unknown>[]) => p.map((x) => x.type as string).filter((t) => !/^(start|start-step|finish-step|tool-input-.*)$/.test(t));
+  const types = async (text: string) => kinds(await all(call(text)));
+  const BLOCK1 = ['text-start', 'text-delta', 'text-end'];
+  const BLOCK3 = ['text-start', 'text-delta', 'text-delta', 'text-delta', 'text-end'];
+  const SEARCH = ['tool-call', 'tool-result'];
+
+  it('FAKE-TOOLS: search, read, WebSearch, then the usual three deltas', async () => {
+    const p = await all(call('FAKE-TOOLS'));
+    expect(kinds(p)).toEqual([...SEARCH, ...SEARCH, ...SEARCH, ...BLOCK3, 'finish']);
+    const res = p.filter((x) => x.type === 'tool-result');
+    expect(res.map((x) => x.toolName)).toEqual(['mcp__reports__search', 'mcp__reports__read', 'WebSearch']);
+    expect(res.map((x) => x.toolCallId)).toEqual(['f1', 'f2', 'f3']);
+    expect(res.every((x) => x.providerExecuted === true && x.dynamic === true)).toBe(true);
+    expect(res.map((x) => typeof x.output)).toEqual(['object', 'object', 'string']); // as the provider delivers them
+    expect(res[0].output).toEqual({ matches: [{ path: 'atlas/2026-10/ingest-lock.md', line: 12, text: 'x' }, { path: 'job-hunt/notes.md', line: 3, text: 'y' }], next: null, timedOut: false });
+    expect(res[1].output).toEqual({ path: 'atlas/2026-10/ingest-lock.md', text: 'x', from: 1, to: 1, totalLines: 412, next: null });
+    expect(res[2].output).toMatch(/^Web search results for query: "Fennel Labs ledger"\n\nLinks: \[\{"title":"[^"]+","url":"https:[^"]+"\},\{"title":"[^"]+","url":"https:[^"]+"\}\]\n\n/);
+    expect(p.filter((x) => x.type === 'tool-call').map((x) => x.input)).toEqual([{ query: 'event sourcing' }, { path: 'atlas/2026-10/ingest-lock.md' }, { query: 'Fennel Labs ledger' }]);
+  });
+  it('uses the first server key, or reports', async () => {
+    expect((await all(call('FAKE-TOOLS', undefined, 's7'))).find((x) => x.type === 'tool-call')?.toolName).toBe('mcp__s7__search');
+    const none = streamText({ model: fakeModels().chat(), system: SYSTEM, messages: [{ role: 'user', content: 'FAKE-TOOLS' }], onError: () => undefined });
+    expect((await all(none as never)).find((x) => x.type === 'tool-call')?.toolName).toBe('mcp__reports__search');
+  });
+  it('FAKE-TOOL-FAIL, FAKE-DENIED: a tool-error, then text', async () => {
+    for (const [m, name, msg] of [['FAKE-TOOL-FAIL', 'mcp__reports__read', 'MCP server "reports" tool "read" sent no response or progress for 30s; aborting.'], ['FAKE-DENIED', 'mcp__reports__list', "Permission to use mcp__reports__list has been denied because Claude Code is running in don't ask mode."]] as const) {
+      const p = await all(call(m));
+      expect(kinds(p)).toEqual(['tool-call', 'tool-error', ...BLOCK3, 'finish']);
+      const e = p.find((x) => x.type === 'tool-error')!;
+      expect(e.toolName).toBe(name);
+      expect(String(e.error)).toContain(msg);
+    }
+  });
+  it('FAKE-WEBERR: a WebSearch result carrying the upstream error text', async () => {
+    const r = (await all(call('FAKE-WEBERR'))).find((x) => x.type === 'tool-result')!;
+    expect(r.output).toBe('Web search results for query: "Fennel Labs"\n\nWeb search error: unavailable\n\n\nREMINDER: You MUST include the sources above in your response to the user using markdown hyperlinks.');
+  });
+  it('FAKE-STREAMERR: a tool call, then an error', async () => {
+    const p = await all(call('FAKE-STREAMERR'));
+    expect(p.map((x) => x.type)).toContain('tool-call');
+    expect(p.some((x) => x.type === 'error')).toBe(true);
+    expect(p.some((x) => x.type === 'text-delta')).toBe(false);
+    expect(p.some((x) => x.type === 'tool-result' || x.type === 'tool-error')).toBe(false); // its call stays unanswered
+  });
+  it('FAKE-HANG: a tool call, then waits until aborted', async () => {
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 50);
+    const t = Date.now();
+    const p = await all(call('FAKE-HANG', undefined, 'reports', ac.signal));
+    expect(Date.now() - t).toBeLessThan(1000);
+    expect(p.find((x) => x.type === 'tool-call')?.input).toEqual({ path: 'runbooks/long-running-processes.md' });
+    expect(p.some((x) => x.type === 'tool-result' || x.type === 'tool-error' || x.type === 'text-delta')).toBe(false);
+  });
+
+  describe('parts read back through the trace helpers', () => {
+    const servers = [{ key: 'reports', name: 'Reports', include: ['atlas', 'job-hunt'] } as never];
+    const ctx = { keys: ['reports'], down: [], earlier: [] };
+    it('FAKE-TOOL-FAIL is a 30 s timeout', async () => {
+      const e = (await all(call('FAKE-TOOL-FAIL'))).find((x) => x.type === 'tool-error')!;
+      expect(classify(e.toolName as string, e.error as string, ctx)).toEqual({ status: 'failed', reason: { code: 'timeout', n: 30 } });
+    });
+    it('FAKE-DENIED is a permission denial', async () => {
+      const e = (await all(call('FAKE-DENIED'))).find((x) => x.type === 'tool-error')!;
+      expect(classify(e.toolName as string, e.error as string, ctx)).toEqual({ status: 'denied', reason: { code: 'permission' } });
+    });
+    it('FAKE-WEBERR is a web-error', async () => {
+      const r = (await all(call('FAKE-WEBERR'))).find((x) => x.type === 'tool-result')!;
+      expect(resultOf(r.toolName as string, r.output, servers)).toEqual({ status: 'failed', reason: { code: 'web-error' } });
+    });
+    it('FAKE-TOOLS summaries', async () => {
+      const r = (await all(call('FAKE-TOOLS'))).filter((x) => x.type === 'tool-result').map((x) => resultOf(x.toolName as string, x.output, servers));
+      expect(r[0]).toEqual({ status: 'done', result: { text: '2 matches', folders: ['atlas', 'job-hunt'] } });
+      expect(r[1]).toMatchObject({ status: 'done', result: { text: '412 lines' } });
+      expect(r[2]).toMatchObject({ status: 'done', result: { text: '2 results' } });
+    });
+  });
+
+  describe('onMcpStatus, before any part', () => {
+    const status = async (text: string) => {
+      const seen: unknown[] = [];
+      const { stream } = await (fakeModels().chat({ servers: [{ key: 'reports' } as never, { key: 's2' } as never], onMcpStatus: (s) => seen.push(s) }) as LanguageModelV4).doStream({ prompt: [{ role: 'user', content: [{ type: 'text', text }] }] });
+      expect(seen).toHaveLength(1); // already called when the stream is handed back, before the first read
+      void stream.cancel();
+      return seen[0];
+    };
+    it('connected for every server by default', async () => expect(await status('hi')).toEqual([{ name: 'reports', status: 'connected' }, { name: 's2', status: 'connected' }]));
+    it('FAKE-DOWN: failed', async () => expect(await status('FAKE-DOWN')).toEqual([{ name: 'reports', status: 'failed' }, { name: 's2', status: 'failed' }]));
+    it('FAKE-PENDING: pending', async () => expect(await status('FAKE-PENDING')).toEqual([{ name: 'reports', status: 'pending' }, { name: 's2', status: 'pending' }]));
+    it('FAKE-DOWN and FAKE-PENDING stream text only', async () => {
+      for (const m of ['FAKE-DOWN', 'FAKE-PENDING']) expect(await types(m)).toEqual([...BLOCK3, 'finish']);
+    });
   });
 });

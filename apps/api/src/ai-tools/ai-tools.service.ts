@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { parseCommand, type AddServer, type McpFeature, type McpServerView, type McpTest, type PatchServer, type ProbeBody, type ReportsFolder } from '@jh/shared';
+import { parseCommand, type AddServer, type ChatSource, type McpFeature, type McpServerView, type McpTest, type PatchServer, type ProbeBody, type ReportsFolder } from '@jh/shared';
 import { and, eq } from 'drizzle-orm';
 import { accessSync, constants, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -30,20 +30,36 @@ function rootAllowed(cfg: Pick<Config, 'allowCustomMcp'>, home: string, root: st
   if (cfg.allowCustomMcp) return true;
   try { return realpathSync(root) === realpathSync(join(home, 'reports')); } catch { return false; }
 }
+const toolsOf = (test: McpTest | null) => (test?.tools ?? []).flatMap((t) => safeToolName(t) ?? []);
 const isDir = (p: string) => { try { return statSync(p).isDirectory(); } catch { return false; } };
+
+/** Every row that ticks a feature, in id order, with its key and why it is not in use (none: in use). The one place the use rule lives. */
+function tickedRows(handle: DbHandle, cfg: Pick<Config, 'allowCustomMcp'>, feature: McpFeature, home: string) {
+  return handle.db.select().from(mcpServers).orderBy(mcpServers.id).all().flatMap((r) => {
+    if (!(JSON.parse(r.featuresJson) as string[]).includes(feature)) return [];
+    const test = JSON.parse(r.testJson ?? 'null') as McpTest | null;
+    const c = JSON.parse(r.configJson) as ReportsCfg;
+    const why: ChatSource['why'] = !r.enabled ? 'off' : r.kind === 'custom' && !cfg.allowCustomMcp ? 'custom-off' : test?.ok === false || (r.kind !== 'custom' && !rootAllowed(cfg, home, c.root)) ? 'test-failed' : undefined;
+    return [{ r, test, c, why, key: r.kind === 'reports' ? 'reports' : `s${r.id}` }];
+  });
+}
 
 /** The servers a feature may use, read from the table on every call. Custom rows only while the flag is on. */
 export function enabledFor(handle: DbHandle, cfg: Pick<Config, 'allowCustomMcp'>, feature: McpFeature, home = homedir()) {
-  return handle.db.select().from(mcpServers).all().flatMap((r) => {
-    const test = JSON.parse(r.testJson ?? 'null') as McpTest | null;
-    const c = JSON.parse(r.configJson) as ReportsCfg & { argv: string[] };
-    if (!r.enabled || test?.ok === false || !(JSON.parse(r.featuresJson) as string[]).includes(feature) || !(r.kind === 'custom' ? cfg.allowCustomMcp : rootAllowed(cfg, home, c.root))) return [];
-    return [{
-      key: r.kind === 'reports' ? 'reports' : `s${r.id}`,
-      ...launchOf(r),
-      tools: (test?.tools ?? []).flatMap((t) => safeToolName(t) ?? []),
-    }];
-  });
+  return tickedRows(handle, cfg, feature, home).flatMap(({ r, test, c, why, key }) => (why ? [] : [{
+    key, name: r.name, include: r.kind === 'reports' ? c.include : [],
+    ...launchOf(r),
+    tools: toolsOf(test),
+  }]));
+}
+
+/** Every server a feature ticks, in id order, with why a ticked one is not in use. */
+export function tickedFor(handle: DbHandle, cfg: Pick<Config, 'allowCustomMcp'>, feature: McpFeature, home = homedir()): ChatSource[] {
+  return tickedRows(handle, cfg, feature, home).map(({ r, test, c, why, key }) => ({
+    key, name: r.name,
+    scope: r.kind === 'reports' ? c.include : toolsOf(test),
+    ...(why && { why }),
+  }));
 }
 
 @Injectable()

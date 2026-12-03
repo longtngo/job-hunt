@@ -52,3 +52,15 @@ export const jobInSentence = (j: Pick<JobSummary, 'company' | 'companySource' | 
 
 /** A job and its title inside a sentence ("Archived …", "Follow-up for …"): two jobs at one company read apart. */
 export const jobAndTitle = (j: Pick<JobSummary, 'company' | 'companySource' | 'via' | 'url' | 'title'>) => `${jobInSentence(j)}${j.title ? ` · ${j.title}` : ''}`;
+
+/** When a chat message was sent: the time today, `yesterday at 4:12 PM`, else a short date and time (`11/30 4:12 PM`, with the year when it is not this one). */
+export function formatMessageTime(iso: string, now = Date.now()): string {
+  const d = new Date(iso);
+  const today = new Date(now);
+  const time = d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+  const days = Math.round((new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime() - new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()) / 86_400_000);
+  if (days === 0) return time;
+  if (days === 1) return `yesterday at ${time}`;
+  const date = d.toLocaleDateString('en-US', d.getFullYear() === today.getFullYear() ? { month: 'numeric', day: 'numeric' } : { month: 'numeric', day: 'numeric', year: 'numeric' });
+  return `${date} ${time}`;
+}

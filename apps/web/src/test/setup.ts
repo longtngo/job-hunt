@@ -5,7 +5,7 @@ export const server = setupServer();
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
 afterEach(() => server.resetHandlers());
 // A theme a test picked (next-themes stores it and sets the class and colour-scheme) never leaks into the next test.
-afterEach(() => { localStorage.removeItem('theme'); document.documentElement.classList.remove('dark'); document.documentElement.removeAttribute('style'); });
+afterEach(() => { sessionStorage.removeItem('chat-contexts-open'); localStorage.removeItem('theme'); document.documentElement.classList.remove('dark'); document.documentElement.removeAttribute('style'); });
 afterAll(() => server.close());
 
 // jsdom has no matchMedia (sonner reads it; next-themes 0.4.6 also calls the legacy addListener/removeListener).

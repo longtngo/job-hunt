@@ -284,7 +284,7 @@ export const useAiProbe = (root: string | null, enabled = true) =>
   useQuery({ queryKey: ['ai-probe', root], enabled: enabled && !!root, staleTime: 60_000, queryFn: () => api<AiProbe>('POST', 'ai-tools/probe', { kind: 'reports', root }) });
 function useAiMutation<V, R = unknown>(fn: (v: V) => Promise<R>, meta?: { silent: true }) {
   const qc = useQueryClient();
-  return useMutation({ mutationFn: fn, meta, onSuccess: () => qc.invalidateQueries({ queryKey: ['ai-tools'] }) });
+  return useMutation({ mutationFn: fn, meta, onSuccess: () => Promise.all([qc.invalidateQueries({ queryKey: ['ai-tools'] }), qc.invalidateQueries({ queryKey: ['chat'] })]) });
 }
 export const useAddMcpServer = () => useAiMutation((b: AddServer) => api<McpServerView>('POST', 'ai-tools/servers', b), { silent: true });
 export const usePatchMcpServer = () => useAiMutation(({ id, ...b }: { id: number } & PatchServer) => api<McpServerView>('PATCH', `ai-tools/servers/${id}`, b));

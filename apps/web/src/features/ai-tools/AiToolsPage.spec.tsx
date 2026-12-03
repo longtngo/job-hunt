@@ -1,8 +1,9 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import type { McpServerView } from '@jh/shared';
 import { server } from '../../test/setup';
-import { renderWithClient } from '../../test/fixtures';
+import { renderWithClient, testQueryClient } from '../../test/fixtures';
 import { AiToolsPage } from './AiToolsPage';
 import { defaultTicked, folderLabel } from './FolderPicker';
 
@@ -327,15 +328,15 @@ describe('AiToolsPage', () => {
     expect(await screen.findByRole('checkbox', { name: /atlas/ })).toBeTruthy();
   });
 
-  it('grid: Essay drafts ticked for Reports, Side chat disabled with its note; ticking sends features', async () => {
+  it('grid: Essay drafts ticked for Reports, Side chat enabled, no unshipped note; ticking sends features', async () => {
     serve([reports({ features: [] })]);
     let body: unknown;
     server.use(http.patch('*/api/ai-tools/servers/1', async ({ request }) => { body = await request.json(); return HttpResponse.json(reports()); }));
     renderWithClient(<AiToolsPage />);
     expect(await screen.findByText('Which features may use which server')).toBeTruthy();
     expect(screen.getByText('A feature only sees the servers ticked here.')).toBeTruthy();
-    expect(screen.getByText('· Not yet used by the side chat')).toBeTruthy();
-    expect((screen.getByRole('checkbox', { name: 'Side chat may use Reports' }) as HTMLInputElement).disabled).toBe(true);
+    expect(screen.queryByText('· Not yet used by the side chat')).toBeNull();
+    expect((screen.getByRole('checkbox', { name: 'Side chat may use Reports' }) as HTMLInputElement).disabled).toBe(false);
     fireEvent.click(screen.getByRole('checkbox', { name: 'Essay drafts may use Reports' }));
     await waitFor(() => expect(body).toEqual({ features: ['essay'] }));
   });
@@ -352,5 +353,58 @@ describe('AiToolsPage', () => {
     await waitFor(() => expect(body).toEqual({ enabled: false }));
     fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
     await waitFor(() => expect(removed).toBe(true));
+  });
+
+  it('the Side chat box is enabled and sends features', async () => {
+    serve([reports()]);
+    let body: unknown;
+    server.use(http.patch('*/api/ai-tools/servers/1', async ({ request }) => { body = await request.json(); return HttpResponse.json(reports({ features: ['essay', 'chat'] })); }));
+    renderWithClient(<AiToolsPage />);
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Side chat may use Reports' }));
+    await waitFor(() => expect(body).toEqual({ features: ['essay', 'chat'] }));
+    expect(await screen.findByText('Saved')).toBeTruthy();
+  });
+
+  it('a tick refetches the chat', async () => {
+    serve([reports()]);
+    server.use(http.patch('*/api/ai-tools/servers/1', () => HttpResponse.json(reports({ features: ['essay', 'chat'] }))));
+    const qc = testQueryClient();
+    render(<QueryClientProvider client={qc}><AiToolsPage /></QueryClientProvider>);
+    qc.setQueryData(['chat', 1], { sources: [] });
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Side chat may use Reports' }));
+    await waitFor(() => expect(qc.getQueryState(['chat', 1])?.isInvalidated).toBe(true));
+  });
+
+  it('an added server shows the hint until ticked', async () => {
+    const added = custom({ id: 5, name: 'GitHub', features: [] });
+    let servers = [reports()];
+    server.use(
+      http.get('*/api/ai-tools', () => list(servers)),
+      http.post('*/api/ai-tools/servers', () => { servers = [...servers, added]; return HttpResponse.json(added, { status: 201 }); }),
+      http.patch('*/api/ai-tools/servers/5', () => { added.features = ['chat']; return HttpResponse.json(added); }),
+    );
+    renderWithClient(<AiToolsPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Add server' }));
+    fireEvent.click(screen.getByRole('radio', { name: /Custom/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'GitHub' } });
+    fireEvent.change(screen.getByLabelText('Command to start it'), { target: { value: 'npx -y gh-mcp' } });
+    fireEvent.click(screen.getByRole('button', { name: /Test and add/ }));
+    expect(await screen.findByText('GitHub was added. Tick Side chat to let the side chat use it.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Side chat may use GitHub' }));
+    await waitFor(() => expect(screen.queryByText('GitHub was added. Tick Side chat to let the side chat use it.')).toBeNull());
+  });
+
+  it('a server that is off disables its boxes and says so', async () => {
+    serve([reports({ enabled: false })]);
+    renderWithClient(<AiToolsPage />);
+    expect(await screen.findByText('Reports is off, so its ticks are kept but not used.')).toBeTruthy();
+    expect((screen.getByRole('checkbox', { name: 'Side chat may use Reports' }) as HTMLInputElement).disabled).toBe(true);
+  });
+
+  it('with no servers the grid says to add one', async () => {
+    serve([]);
+    renderWithClient(<AiToolsPage />);
+    expect(await screen.findByText('Add a server above to tick it here.')).toBeTruthy();
   });
 });

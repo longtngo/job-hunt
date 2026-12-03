@@ -2,7 +2,7 @@ import { generateText, Output } from 'ai';
 import { LEARN_TIMEOUT_MS, type ScoreOutput } from '@jh/shared';
 import type { z } from 'zod';
 import { mcpAttached, type Models, type Task } from './models';
-import { toolCallsOf } from './tool-calls';
+import { toolCallsOf, type ToolCall } from './tool-calls';
 
 /** Per-task bound: tool-using runs (web research, interview rounds) get 10 minutes. */
 export const TIMEOUT_MS: Record<Task, number> = { parse: 300_000, screen: 300_000, client: 300_000, research: 600_000, score: 300_000, round: 600_000, learn: LEARN_TIMEOUT_MS, search: 600_000, applyMap: 120_000, applyEssay: 240_000, chat: 180_000 };
@@ -23,7 +23,7 @@ export async function runTask<S extends z.ZodType>(
   schema: S,
   signal: AbortSignal,
   timeoutMs = TIMEOUT_MS[task],
-): Promise<{ output: z.infer<S>; model: string; costUsd: number | null; toolCalls: { name: string; path?: string }[]; mcpAttached: boolean }> {
+): Promise<{ output: z.infer<S>; model: string; costUsd: number | null; toolCalls: ToolCall[]; mcpAttached: boolean }> {
   const model = models[task]();
   const timeout = AbortSignal.timeout(timeoutMs);
   let result;

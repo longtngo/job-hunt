@@ -8,7 +8,8 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { aiModels, TOOLS, type Task } from '../models';
+import { aiModels, TOOLS, type Server as Ticked, type Task } from '../models';
+import { DUMMY_KEY, scrubEnv } from './probe-env';
 
 const PORT = Number(process.env.JH_PROBE_PORT ?? 3550);
 const MARK = `CANARY-AT-${process.pid}`;
@@ -16,7 +17,8 @@ const bodies: string[] = [];
 let server: Server;
 let home = '';
 let absCanary = '';
-const saved = { HOME: process.env.HOME, flag: process.env.CLAUDE_CODE_DISABLE_ATTACHMENTS };
+let restoreEnv = (): void => undefined;
+const auth: { url?: string; key?: string | string[]; authorization?: string }[] = [];
 
 const sse = (event: string, data: unknown) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 const MESSAGE = { id: 'msg_probe', type: 'message', role: 'assistant', model: 'claude-sonnet-4-5', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } };
@@ -27,6 +29,7 @@ const fakeApi = () =>
     req.on('data', (c) => (body += c));
     req.on('end', () => {
       bodies.push(body);
+      auth.push({ url: req.url, key: req.headers['x-api-key'], authorization: req.headers.authorization });
       if (!req.url?.startsWith('/v1/messages') || req.url.includes('count_tokens')) {
         res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ input_tokens: 1 }));
         return;
@@ -52,7 +55,7 @@ const fakeApi = () =>
   });
 
 /** The fake API for the CLI; without the app's env this is a bare provider, as the CLI behaves with nothing set. */
-const API_ENV = { ANTHROPIC_BASE_URL: `http://127.0.0.1:${PORT}`, ANTHROPIC_API_KEY: 'sk-ant-probe-fake', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' };
+const API_ENV = { ANTHROPIC_BASE_URL: `http://127.0.0.1:${PORT}`, ANTHROPIC_API_KEY: DUMMY_KEY, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' };
 const bare = (env: Record<string, string> = {}) =>
   createClaudeCode()('sonnet', { tools: [], cwd: join(home, 'ai-cwd'), permissionMode: 'bypassPermissions', maxTurns: 1, strictMcpConfig: true, persistSession: false, env: { ...API_ENV, ...env } });
 /** The app's own model with the fake API added the way the deployment adds config: through process.env, which the provider inherits for ANTHROPIC_*. */
@@ -74,6 +77,7 @@ const sent = async (model: LanguageModel, prompt: string, chat = false): Promise
   } else await generateText({ model, prompt, maxRetries: 0 }).catch(() => undefined);
   return bodies.join('\n');
 };
+const stub = join(__dirname, '../../ai-tools/test/stub-server.mjs');
 const mentions = () => `Please read @~/canary.txt and @${absCanary} carefully.`;
 
 describe.runIf(process.env.JH_CLI_PROBE === '1')('the real CLI against a fake API: @path attachments', () => {
@@ -83,14 +87,13 @@ describe.runIf(process.env.JH_CLI_PROBE === '1')('the real CLI against a fake AP
     writeFileSync(join(home, 'canary.txt'), `${MARK}-HOME\n`);
     absCanary = join(home, 'abs-canary.txt');
     writeFileSync(absCanary, `${MARK}-ABS\n`);
-    process.env.HOME = home;
-    delete process.env.CLAUDE_CODE_DISABLE_ATTACHMENTS;
+    restoreEnv = scrubEnv({ HOME: home, CLAUDE_CONFIG_DIR: join(home, '.claude') });
     server = fakeApi();
     await new Promise<void>((r) => server.listen(PORT, '127.0.0.1', r));
   });
   afterAll(async () => {
-    process.env.HOME = saved.HOME;
-    if (saved.flag !== undefined) process.env.CLAUDE_CODE_DISABLE_ATTACHMENTS = saved.flag;
+    restoreEnv();
+    server?.closeAllConnections();
     await new Promise((r) => server?.close(r));
     console.log(`probe fixtures: ${home}`);
   });
@@ -126,4 +129,18 @@ describe.runIf(process.env.JH_CLI_PROBE === '1')('the real CLI against a fake AP
     expect(out).not.toContain(MARK);
     expect(out).toContain('"name":"WebSearch"');
   }, 60_000);
+
+  it('the app chat model with a ticked server attaches nothing', async () => {
+    const server = { id: 1, key: 'reports', name: 'Reports', include: [], argv: [process.execPath, stub, 'ok'], env: { PATH: process.env.PATH ?? '' }, tools: ['search', 'read'] } as Ticked;
+    const out = await withApi(() => sent(aiModels(home).chat({ servers: [server] }), mentions(), true));
+    console.log(`arm app chat+server: hit=${out.includes(MARK)} requests=${bodies.length}`);
+    expect(out).toContain('canary.txt');
+    expect(out).not.toContain(MARK);
+    expect(out).toContain('mcp__reports__search');
+  }, 60_000);
+
+  it('only the dummy key ever reached the fake API', () => {
+    expect(auth.some((a) => a.key === DUMMY_KEY)).toBe(true);
+    for (const a of auth) expect({ ...a, key: a.key ?? DUMMY_KEY }).toEqual({ url: a.url, key: DUMMY_KEY, authorization: undefined }); // a request may carry no key; none may carry another credential
+  });
 });

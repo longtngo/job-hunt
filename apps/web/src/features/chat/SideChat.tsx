@@ -1,7 +1,8 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { useQueryClient } from '@tanstack/react-query';
-import type { ChatInput, ChatMessage } from '@jh/shared';
+import { TriangleAlert } from 'lucide-react';
+import { EMPTY_TRACE, type ChatEvent, type ChatInput, type ChatMessage } from '@jh/shared';
 import { ApiError } from '@/api/client';
 import { sendChat, useChat, useClearChat, useStopChat } from '@/api/chat';
 import { useApplyRun, useJob, useProfile } from '@/api/hooks';
@@ -9,47 +10,70 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
-import { plural } from '@/lib/format';
+import { cn } from '@/lib/utils';
 import { Callout } from '../applying/ApplyPanel';
-import { Badge } from '../shared/MetaLine';
+import { ContextsLine } from './ContextsLine';
+import { MessageMeta } from './MessageMeta';
+import { WorkLog, Working } from './WorkLog';
+import { applyEvent, noteOf, type LiveTrace } from './workLog';
 
 const suggestions = (company: string) => [`Why do you want to work at ${company}?`, 'What should I know before the interview?', 'Is the pay worth it for this role?', 'Summarise the research in 5 bullets'];
 const rowKey = (m?: ChatMessage) => (m ? `${m.id}:${m.at}` : '');
 /** A reply that is streaming now: `from` is the newest row's key when it was sent, `q` the question not yet saved (null on a retry). */
-type Live = { from: string; q: string | null; text: string };
+type Live = LiveTrace & { from: string; q: string | null; startedAt: number };
 
 const Paragraphs = ({ text }: { text: string }) => text.split(/\n\s*\n/).map((p, i) => <p key={i} className="mb-1.5 whitespace-pre-wrap last:mb-0">{p}</p>);
+/** An event from the wire: an object with a known type and the fields applyEvent reads. Anything else is skipped. */
+const known = (e: unknown): e is ChatEvent => {
+  const { type, text, call, down } = (e ?? {}) as Record<string, unknown>;
+  const obj = (v: unknown) => typeof v === 'object' && v !== null;
+  return type === 'text' ? typeof text === 'string' : type === 'call' ? obj(call) && typeof (call as { id?: unknown }).id === 'string' : type === 'down' && obj(down);
+};
 const Cursor = () => <span aria-hidden className="inline-block h-3.5 w-[7px] animate-pulse bg-foreground align-[-2px]" />;
-const Mine = ({ text }: { text: string }) => <div className="max-w-[90%] justify-self-end rounded-[10px] bg-primary px-[11px] py-2 text-primary-foreground [overflow-wrap:anywhere]"><Paragraphs text={text} /></div>;
-const Theirs = ({ children }: { children: React.ReactNode }) => <div className="max-w-[90%] justify-self-start rounded-[10px] bg-muted px-[11px] py-2 [overflow-wrap:anywhere]">{children}</div>;
+export const Bubble = ({ text, className }: { text: string; className?: string }) => (
+  <div className={cn('max-w-[80%] rounded-2xl bg-muted px-3 py-2 [overflow-wrap:anywhere]', className)}><Paragraphs text={text} /></div>
+);
+const Mine = ({ m }: { m: ChatMessage }) => (
+  <div className="group/msg grid justify-items-end gap-1">
+    <Bubble text={m.text} />
+    <MessageMeta at={m.at} text={m.text} side="user" />
+  </div>
+);
+/** An answer has no bubble; a failure note, when there is one, opens it. */
+const Answer = ({ note, children }: { note: string | null; children: React.ReactNode }) => (
+  <div data-answer className="[overflow-wrap:anywhere]">
+    {note && <p className="mb-1.5 flex items-start gap-1.5 text-xs text-mid"><TriangleAlert className="mt-0.5 size-3.5 shrink-0" /><span>{note}</span></p>}
+    {children}
+  </div>
+);
 
 /** A question with no answer: the reason as given (a raw provider message may lack a full stop), then what is kept, on its own line. */
 const Failed = ({ title, reason, retry }: { title: string; reason?: string | null; retry: (() => void) | null }) => (
   <Callout tone="lo">
-    <b>{title}</b> {reason}
+    <div className="[overflow-wrap:anywhere]"><b>{title}</b> {reason}</div>
     <div className="mt-1 flex items-center gap-2">Your question is kept.{retry && <Button size="sm" variant="outline" onClick={retry}>Try again</Button>}</div>
   </Callout>
 );
 
 function Reply({ m, retry }: { m: ChatMessage; retry: (() => void) | null }) {
-  const [copied, setCopied] = useState(false);
-  if (m.outcome === 'error') return <Failed title="Couldn't get an answer." reason={m.error} retry={retry} />;
-  const copy = async () => { try { await navigator.clipboard.writeText(m.text); setCopied(true); setTimeout(() => setCopied(false), 1500); } catch { /* clipboard refused: stays "Copy" */ } };
+  const trace = m.trace ?? EMPTY_TRACE; // an older API sends rows with no trace
+  if (m.outcome === 'error') return <div className="grid grid-cols-[minmax(0,1fr)] gap-1.5"><WorkLog calls={trace.calls} /><Failed title="Couldn't get an answer." reason={m.error} retry={retry} /></div>;
   return (
-    <Theirs>
-      <Paragraphs text={m.text} />
+    <div className="group/msg grid grid-cols-[minmax(0,1fr)] gap-1.5">
+      <WorkLog calls={trace.calls} />
+      <Answer note={noteOf(trace)}><Paragraphs text={m.text} /></Answer>
       {m.outcome === 'stopped' && <div className="text-xs text-muted-foreground">Stopped.</div>}
-      {m.text.trim() && <Button size="xs" variant="outline" className="mt-1.5" onClick={copy}>{copied ? 'Copied' : 'Copy'}</Button>}
-    </Theirs>
+      {m.text.trim() && <MessageMeta at={m.at} text={m.text} side="assistant" />}
+    </div>
   );
 }
 
 /** The saved rows. Memoised: a streamed chunk re-renders SideChat, not this. */
 const History = memo(function History({ messages, retry }: { messages: ChatMessage[]; retry: (() => void) | null }) {
-  return messages.map((m, i) => (m.role === 'user' ? <Mine key={m.id} text={m.text} /> : <Reply key={m.id} m={m} retry={i === messages.length - 1 ? retry : null} />));
+  return messages.map((m, i) => (m.role === 'user' ? <Mine key={m.id} m={m} /> : <Reply key={m.id} m={m} retry={i === messages.length - 1 ? retry : null} />));
 });
 
-export function SideChat({ jobId, hidden }: { jobId: number; hidden: boolean }) {
+export function SideChat({ jobId, hidden, onAddSource, onManageSources }: { jobId: number; hidden: boolean; onAddSource: () => void; onManageSources: () => void }) {
   const qc = useQueryClient();
   const [streaming, setStreaming] = useState(false);
   const [live, setLive] = useState<Live | null>(null);
@@ -61,7 +85,7 @@ export function SideChat({ jobId, hidden }: { jobId: number; hidden: boolean }) 
   // A hidden tab reads neither the job nor its apply run (both poll); they load from the cache when it is shown.
   const jobQ = useJob(hidden ? null : jobId);
   const job = jobQ.data;
-  const hasResume = useProfile().data?.resumeFile != null;
+  const resumeFile = useProfile().data?.resumeFile ?? null;
   // Questions live on a run with a page open: a queued run has none yet and a confirm run none left (its 1 s poll would buy nothing).
   const asking = job?.applying && job.applying.state !== 'queued' && job.applying.state !== 'confirm' ? job.applying.runId : null;
   const essays = useApplyRun(hidden ? null : asking).data?.questions.filter((q) => q.kind === 'essay') ?? [];
@@ -77,6 +101,7 @@ export function SideChat({ jobId, hidden }: { jobId: number; hidden: boolean }) 
   const messages = chat.data?.messages;
   const busy = chat.data?.busy ?? false;
   const last = messages?.at(-1);
+  const reportsOn = chat.data?.sources?.some((s) => s.key === 'reports' && !s.why) ?? false;
 
   // I15: the live reply is derived, never cleared by an effect. It shows while a reply is coming and its saved row has not arrived: the saved
   // reply is the newest row, it is the assistant's, and it is not the row that was newest at send. (The refetch lands a commit before `streaming` ends.)
@@ -96,11 +121,11 @@ export function SideChat({ jobId, hidden }: { jobId: number; hidden: boolean }) 
 
   const send = useCallback(async (body: ChatInput) => {
     const q = 'text' in body ? body.text : null;
-    setLive({ from: rowKey(qc.getQueryData<{ messages: ChatMessage[] }>(['chat', jobId])?.messages.at(-1)), q, text: '' });
+    setLive({ from: rowKey(qc.getQueryData<{ messages: ChatMessage[] }>(['chat', jobId])?.messages.at(-1)), q, text: '', calls: [], down: [], startedAt: Date.now() });
     setStreaming(true);
     stick.current = true;
     try {
-      await sendChat(qc, jobId, body, (chunk) => setLive((l) => l && { ...l, text: l.text + chunk }));
+      await sendChat(qc, jobId, body, (e) => known(e) && setLive((l) => l && applyEvent(l, e)));
     } catch (e) {
       // A refusal (400/404/409) saved nothing: drop the live bubble even when another window's reply keeps the chat busy.
       // A 5xx (a proxy timing out before the first token) may come while the server still answers: the busy rule decides.
@@ -128,7 +153,6 @@ export function SideChat({ jobId, hidden }: { jobId: number; hidden: boolean }) 
   const gone = (e: unknown) => e instanceof ApiError && e.status === 404;
   if (gone(error) || gone(jobQ.error)) return <div className="p-4 text-sm text-muted-foreground">This job is gone.</div>;
 
-  const facts = job?.companyResearch?.research?.facts.length;
   // progress.phase is set on a research run only.
   const researching = job?.progress?.phase === 'researching' || job?.progress?.phase === 'finding';
 
@@ -139,15 +163,9 @@ export function SideChat({ jobId, hidden }: { jobId: number; hidden: boolean }) 
         <Button size="icon-sm" variant="ghost" className="ml-auto" aria-label="Clear this chat" title="Clear this chat" onClick={() => setClearing(true)}>🗑</Button>
       </div>
       {job && <div className="truncate px-4 pt-3 pb-1 text-center text-xs text-muted-foreground">💬 Context from · {job.company} · {job.title}</div>}
-      <div className="flex flex-wrap justify-center gap-1 px-3 pb-1.5">
-        <Badge>Job post</Badge>
-        {job && (facts != null ? <Badge>Research: {plural(facts, 'fact')}</Badge> : <Badge className="bg-mid-soft text-mid">Research not done yet</Badge>)}
-        {job?.score != null && <Badge>Score {job.score}/10</Badge>}
-        {hasResume && <Badge>Your resume</Badge>}
-        {job?.notes.trim() && <Badge>Your notes</Badge>}
-      </div>
+      <ContextsLine job={job} resumeFile={resumeFile} sources={chat.data?.sources ?? []} onAdd={onAddSource} onManage={onManageSources} />
       {researching && <div className="mx-3.5 mt-1"><Callout tone="mid">Company research is still running. Answers use the post, the score and your resume until it finishes.</Callout></div>}
-      <div ref={msgs} onScroll={onScroll} className="grid min-h-0 flex-1 content-start gap-3 overflow-auto px-3.5 pt-2 pb-3.5">
+      <div ref={msgs} onScroll={onScroll} className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] content-start gap-3 overflow-auto px-3.5 pt-2 pb-3.5">
         {error ? (
           <Callout tone="lo">{error.message} <Button size="sm" variant="outline" onClick={() => void chat.refetch()}>Retry</Button></Callout>
         ) : !messages ? (
@@ -155,7 +173,7 @@ export function SideChat({ jobId, hidden }: { jobId: number; hidden: boolean }) 
         ) : !messages.length && !showLive ? (
           <div className="m-auto grid max-w-[360px] justify-items-center gap-2.5 p-5 text-center">
             <b>Ask anything about this job</b>
-            <div className="text-xs text-muted-foreground">The AI reads the post, the company research, the score and your resume. Paste a question from the application to get a draft.</div>
+            <div className="text-xs text-muted-foreground">{reportsOn ? 'The AI reads the post, the company research, the score, your resume and your reports, and can search the web. Paste a question from the application to get a draft.' : 'The AI reads the post, the company research, the score and your resume, and can search the web. Paste a question from the application to get a draft.'}</div>
             <div className="flex flex-wrap justify-center gap-1.5">
               {job && suggestions(job.company ?? 'this company').map((s) => <Button key={s} size="sm" variant="outline" disabled={!canSend} onClick={() => submit(s)}>{s}</Button>)}
             </div>
@@ -164,8 +182,14 @@ export function SideChat({ jobId, hidden }: { jobId: number; hidden: boolean }) 
           <>
             <History messages={shown!} retry={canSend ? retry : null} />
             {unanswered && <Failed title="No answer came back." retry={retry} />}
-            {pendingQ && <Mine text={live.q!} />}
-            {showLive && <Theirs><Paragraphs text={live.text} />{streaming && <Cursor />}</Theirs>}
+            {pendingQ && <Bubble text={live.q!} className="justify-self-end" />}
+            {showLive && (
+              <div className="grid grid-cols-[minmax(0,1fr)] gap-1.5">
+                <WorkLog calls={live.calls} live={!live.text || live.calls.some((c) => c.status === 'running')} />
+                {live.text && <Answer note={noteOf(live)}><Paragraphs text={live.text} />{streaming && <Cursor />}</Answer>}
+                <Working startedAt={live.startedAt} />
+              </div>
+            )}
           </>
         )}
       </div>

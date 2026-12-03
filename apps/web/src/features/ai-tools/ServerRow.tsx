@@ -33,7 +33,7 @@ function Folders({ s }: { s: McpServerView }) {
 
 const quote = (a: string) => (a.includes(' ') ? `'${a}'` : a); // the parser's own way to keep a space inside one token
 
-export function ServerRow({ s, customAllowed }: { s: McpServerView; customAllowed: boolean }) {
+export function ServerRow({ s, customAllowed, highlight }: { s: McpServerView; customAllowed: boolean; highlight?: boolean }) {
   const patch = usePatchMcpServer();
   const test = useTestMcpServer();
   const remove = useRemoveMcpServer();
@@ -48,7 +48,7 @@ export function ServerRow({ s, customAllowed }: { s: McpServerView; customAllowe
   const reports = s.kind === 'reports';
   const shownCommand = s.argv?.join(' ');
   return (
-    <div className="flex gap-3 border-t py-3">
+    <div className={`flex gap-3 border-t py-3 ${highlight ? 'bg-mid-soft' : ''}`}>
       <button type="button" role="switch" aria-checked={s.enabled} aria-label={s.name} aria-disabled={patch.isPending || locked || undefined} onClick={() => { if (!patch.isPending && !locked) patch.mutate({ id: s.id, enabled: !s.enabled }); }}
         className="relative mt-0.5 h-[22px] w-10 flex-none rounded-full bg-input transition-colors after:absolute after:left-[3px] after:top-[3px] after:size-4 after:rounded-full after:bg-white after:transition-[left] aria-checked:bg-primary aria-checked:after:left-[21px] aria-disabled:opacity-50" />
       <div className="min-w-0 grow">

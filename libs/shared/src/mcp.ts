@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 export const MCP_FEATURES = [
   { id: 'essay', label: 'Essay drafts', description: 'Apply for me drafts paragraph answers from your resume and the servers ticked here. You see every draft before it is typed.' },
-  { id: 'chat', label: 'Side chat', description: 'Answers about a job can draw on the servers ticked here.', shipped: false },
+  { id: 'chat', label: 'Side chat', description: 'Answers about a job can draw on the servers ticked here, and on a web search when the post and research do not answer. Each answer lists the calls it made.' },
 ] as const;
 export type McpFeature = (typeof MCP_FEATURES)[number]['id'];
 const FEATURE_IDS = MCP_FEATURES.map((f) => f.id) as [McpFeature, ...McpFeature[]];
