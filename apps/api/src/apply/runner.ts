@@ -34,7 +34,7 @@ import { untilAborted } from '../reader/linkedin-browser';
 import { within } from '../reader/linkedin-lane';
 import { dispatchInput } from '../reader/live-view';
 import { clearUnsent } from './cleanup';
-import { control, field, type Field, isSecret, type PageRead, pairPressed, readPage } from './extract';
+import { control, field, type Field, isSecret, type PageRead, pairPressed, readPage, rsShows } from './extract';
 import type { Gate } from './gate';
 import { awaitOutcome, confirmationOf, decideHandBack, sendsOf, sentRecord } from './outcome';
 import { applyAi, ask, type FillPlan, mapPromptInput, matchOption, resolveRules, resumeSlot, type ResolveCtx, unmarked } from './resolve';
@@ -126,6 +126,8 @@ export function needsReview(p: { stop: ApplyStop; reviewAt: ApplyReviewAt; forwa
     if (p.stop !== 'unsure' && p.stop !== 'never') return 'always';
     if (p.skipped) return 'skipped';
     if (p.firstForEmployer) return 'first';
+    // A value picked by overlap (a typed react-select lookup) is the agent's guess at your answer: stopped for under any policy.
+    if (p.sources.includes('loose')) return 'answered';
     return p.stop === 'unsure' && p.sources.some((s) => MARKED[s] !== null) ? 'answered' : null;
   })();
   if (p.reviewAt !== 'end') return { review: own, carried: null };
@@ -155,11 +157,45 @@ const keyOf = (f: Field, fields: Field[]): string =>
   f.kind === 'buttons' && f.name && fields.filter((x) => x.kind === 'buttons' && x.name === f.name).length === 1 ? `name:${f.name}` : f.id;
 /** What a record or review shows for a secret field's value. */
 const HIDDEN = '(hidden)';
+/** A held question's context: the page's value follows. */
+const HELD_TEXT = 'The page shows: ';
 /** Close reasons that end a run unsent (design "Run ends without a send"). */
 const UNSENT = new Set<ApplyReason>(['closed-by-you', 'timed-out', 'job-moved', 'removed', 'not-sent']);
 
 /** Why a pick did not set the box: no list, no matching option, a list that never settled, or a click the page did not take. */
 export type PickMiss = 'no-list' | 'no-match' | 'unsettled' | 'not-taken';
+
+const clean = (s: string) => s.trim().replace(/\s+/g, ' ');
+type Opts = { timeout: number; signal: AbortSignal };
+
+/**
+ * The box's option list once it settled: aria-controls names a listbox (portalled anywhere on the page). The first list
+ * gets its own timeout; it then counts as shown once its visible texts are the same on `reads` reads in a row, `gap` ms
+ * apart (by default 3 and 200: a typed lookup's list may be replaced), within a second timeout. `settled` false: no
+ * list, or one that kept changing.
+ */
+async function listOf(input: Locator, o: Opts, { reads, gap } = { reads: 3, gap: 200 }): Promise<{ list: Locator | null; seen: string[]; settled: boolean }> {
+  let list: Locator | null = null;
+  let seen: string[] = [];
+  let same = 0;
+  let prev = '';
+  let until = Date.now() + o.timeout;
+  let appeared = false;
+  while (same < reads - 1 && Date.now() < until) {
+    const id = await input.getAttribute('aria-controls', o);
+    list = id ? input.page().locator(`[id=${JSON.stringify(id)}]`) : null;
+    seen = list ? (await list.locator('[role=option]').filter({ visible: true }).allInnerTexts()).map(clean) : [];
+    if (seen.length && !appeared) {
+      appeared = true;
+      until = Date.now() + o.timeout;
+    }
+    const key = JSON.stringify(seen);
+    same = seen.length && key === prev ? same + 1 : 0;
+    prev = key;
+    if (same < reads - 1) await sleep(appeared ? gap : 50, undefined, { signal: o.signal });
+  }
+  return { list, seen, settled: same >= reads - 1 };
+}
 
 /**
  * Sets an Ashby typeahead only by clicking one of its listed options, and counts it set only when the box reads that
@@ -168,37 +204,19 @@ export type PickMiss = 'no-list' | 'no-match' | 'unsettled' | 'not-taken';
  * returns `got: null`; `seen` is the options it listed. An abort clears the box, then rejects.
  * Bounded at up to about 3.5 x timeout (measured 2.7-3.3 x when the list arrives late and the click is ignored); about 1 x on a page that answers at once. Each wait (typing, the list, the settle, the click, the read-back, the clearing) has its own budget.
  */
-export async function pick(input: Locator, value: string, o: { timeout: number; signal: AbortSignal }): Promise<{ got: string | null; seen: string[]; why: PickMiss | null }> {
-  const clean = (s: string) => s.trim().replace(/\s+/g, ' ');
+export async function pick(input: Locator, value: string, o: Opts): Promise<{ got: string | null; seen: string[]; why: PickMiss | null }> {
   let seen: string[] = [];
   let got: string | null = null;
   let why: PickMiss | null = 'no-list';
   try {
     await input.fill('', o);
     await input.pressSequentially(value, o);
-    // aria-controls appears only once typing expands the box, and names a listbox portalled elsewhere on the page.
-    // The first list gets its own timeout from the end of typing; it then counts as shown once its visible texts are
-    // the same on 3 reads in a row, 200 ms apart, within a second timeout (a stale list is replaced).
-    let list: Locator | null = null;
-    let same = 0;
-    let prev = '';
-    let until = Date.now() + o.timeout;
-    let appeared = false;
-    while (same < 2 && Date.now() < until) {
-      const id = await input.getAttribute('aria-controls', o);
-      list = id ? input.page().locator(`[id=${JSON.stringify(id)}]`) : null;
-      seen = list ? (await list.locator('[role=option]').filter({ visible: true }).allInnerTexts()).map(clean) : [];
-      if (seen.length && !appeared) {
-        appeared = true;
-        until = Date.now() + o.timeout;
-      }
-      const key = JSON.stringify(seen);
-      same = seen.length && key === prev ? same + 1 : 0;
-      prev = key;
-      if (same < 2) await sleep(appeared ? 200 : 50, undefined, { signal: o.signal });
-    }
-    const m = same >= 2 && list && matchOption(seen, value);
-    why = !seen.length ? 'no-list' : same < 2 ? 'unsettled' : m ? 'not-taken' : 'no-match';
+    // aria-controls appears only once typing expands the box; the first list's timeout runs from the end of typing.
+    const l = await listOf(input, o);
+    seen = l.seen;
+    const { list } = l;
+    const m = l.settled && list && matchOption(seen, value);
+    why = !seen.length ? 'no-list' : !l.settled ? 'unsettled' : m ? 'not-taken' : 'no-match';
     if (list && m) {
       await list.getByRole('option', { name: m.option, exact: true }).first().click(o);
       // The page may act a moment after the click: wait out the same timeout for the box to read the option and the
@@ -226,6 +244,131 @@ export async function pick(input: Locator, value: string, o: { timeout: number; 
       o.signal.throwIfAborted();
     });
   }
+  return { got, seen, why };
+}
+
+/**
+ * Leaves a react-select box as the agent found it, but for a pick: typed text cleared (only when there is some: on an
+ * empty input a clear is a Backspace that removes a multi's last value), then an open menu closed (Escape only then: a
+ * closed clearable box may clear on Escape). An abort clears without the signal, briefly, then rejects.
+ */
+async function clearTyped(input: Locator, o: Opts, cleanup = true): Promise<boolean> {
+  const once = async (x: Partial<Opts>) => {
+    const typed = !!(await input.inputValue(x));
+    if (typed) await input.fill('', x);
+    if ((await input.getAttribute('aria-expanded', x)) === 'true') await input.press('Escape', x);
+    return typed;
+  };
+  return once(o).catch(async () => {
+    // The agent's own typing is cleared on abort; `cleanup` false (untype: the text is the user's, who may be typing now) leaves it.
+    if (o.signal.aborted && cleanup) await once({ timeout: 500 }).catch(() => undefined);
+    o.signal.throwIfAborted();
+    return false;
+  });
+}
+
+/** Opens the react-select box (ArrowDown, nothing typed) and reads its settled list; `rsList` closes it again. */
+const opened = async (input: Locator, o: Opts, settle?: { reads: number; gap: number }) => {
+  await input.press('ArrowDown', o);
+  return listOf(input, o, settle);
+};
+
+/** react-select's own "No options" notice (its classNamePrefix's, else its emotion label): the menu is open and lists nothing. */
+const NO_OPTIONS = '[class*="menu-notice--no-options"], [class*="NoOptionsMessage"]';
+
+/**
+ * A react-select box's options, read by opening it with nothing typed: it picks, types and clears nothing. An async box
+ * lists [] (react-select shows its "No options" notice until text is typed). Null when the list was not read to its end
+ * (it kept changing, or it is still loading): never kept. An error (the box went) closes the box, then rejects, as an abort does.
+ */
+export async function rsList(input: Locator, o: Opts): Promise<string[] | null> {
+  let out: string[] | null = null;
+  let err: unknown = null;
+  try {
+    // ponytail: the list is taken once it reads the same 3 times 100 ms apart (a 200 ms window), not pick's 3 at 200 ms:
+    // the menu renders its options on open. A menu that adds options in steps more than 200 ms apart is read part-way: it
+    // is then asked from those options only, and a missing one is never offered (an answer is still one of the box's own).
+    // Upgrade path: pick's 400 ms window, or wait for react-select's loading notice to go.
+    const l = await opened(input, o, { reads: 3, gap: 100 });
+    // Positively: an empty menu is an async box only when react-select says "No options"; any other empty read (still
+    // loading, slower than actionMs) is not kept, so the box is listed again next round and never typed into by overlap.
+    out = l.settled ? l.seen : !l.seen.length && l.list && (await l.list.locator(NO_OPTIONS).count()) > 0 ? [] : null;
+  } catch (e) {
+    err = e;
+  }
+  await clearTyped(input, o);
+  if (err) throw err;
+  return out;
+}
+
+/**
+ * Sets a react-select box (stamped `id`) to one option by clicking it in its open menu, and counts it set only when the box
+ * shows it (the reader's own rule, rsShows): a single box showing exactly one value it did not show before (its text may
+ * differ from the option's: "+1" for "Canada +1"), a multi showing the option among its values. A box whose list is
+ * empty (an async one) has the value typed and is listed again. `exact` (the box's options were listed, so the value is
+ * one of them): only an option equal to it; else the best overlap. A value the box already shows is not clicked (a click
+ * on a multi's value removes it); what someone else set stays. `got` is what the box shows, as the next read reads it.
+ * Every exit clears what was typed and closes the menu (clearTyped); an abort then rejects.
+ */
+export async function rsPick(input: Locator, id: string, value: string, o: Opts, exact: boolean, rec: { mine?: string; wrote?: (shown: string) => void } = {}): Promise<{ got: string | null; seen: string[]; why: PickMiss | null }> {
+  const shows = () => rsShows(input.page(), id);
+  const fits = (opts: string[]) => {
+    const m = matchOption(opts, value);
+    return m && (!exact || !m.loose) ? m.option : null;
+  };
+  let seen: string[] = [];
+  let got: string | null = null;
+  let why: PickMiss | null = 'no-list';
+  try {
+    const before = await shows();
+    if (fits(before) !== null) {
+      got = before.join(', ');
+      why = null;
+    } else {
+      let l = await opened(input, o);
+      // A list read only after typing holds just the options matching the text: an option the page swaps in is missing from
+      // it, so the shown-text exception below never applies then.
+      const typed = !l.seen.length;
+      if (typed) {
+        await input.pressSequentially(value, o);
+        l = await listOf(input, o);
+      }
+      seen = l.seen;
+      const opt = l.settled ? fits(seen) : null;
+      why = !seen.length ? 'no-list' : !l.settled ? 'unsettled' : opt !== null ? 'not-taken' : 'no-match';
+      const multi = l.list !== null && (await l.list.getAttribute('aria-multiselectable', o)) === 'true';
+      // A multi whose values are no longer what the agent wrote was moved by the page: picking into it would fold the page's
+      // value into the answer. Not clicked: not ready, and the box is asked about as it shows (held).
+      const moved = multi && rec.mine !== undefined && before.join(', ') !== rec.mine;
+      if (l.list && opt !== null && !moved) {
+        // Recorded before the click: an abort landing on it leaves a value the agent set, never one read as yours.
+        rec.wrote?.(opt);
+        await l.list.getByRole('option', { name: opt, exact: true }).first().click(o);
+        const until = Date.now() + o.timeout;
+        let now = before;
+        for (;;) {
+          now = await shows();
+          // Set only when the box shows the chosen option: a single box shows it, or one value that is no listed option and
+          // was not there before (its shown text: "+1" for "Canada +1"); a multi shows exactly its previous values plus it.
+          const ok = multi
+            ? now.length === before.length + 1 && now.includes(opt) && before.every((b) => now.includes(b))
+            : now.length === 1 && (now[0] === opt || (!typed && !seen.includes(now[0]) && now[0] !== before[0]));
+          if (ok) {
+            got = now.join(', ');
+            why = null;
+            break;
+          }
+          if (Date.now() >= until) break;
+          await sleep(50, undefined, { signal: o.signal });
+        }
+        // Not set: what the box shows now is recorded, so a value the click left (another option) is the agent's, asked about.
+        if (got === null) rec.wrote?.(now.join(', '));
+      }
+    }
+  } catch {
+    // below: cleared, and an abort rejects
+  }
+  await clearTyped(input, o);
   return { got, seen, why };
 }
 
@@ -257,6 +400,12 @@ export class ApplyRunner {
   private written: Record<string, string> = {};
   /** The plan value that produced each typeahead pick (by key): a changed one is picked again. */
   private pickedFor: Record<string, string> = {};
+  /** A react-select box's options by stamp, once listed to the end (listOptions): every read carries them, so it is answered from them. */
+  private listed: Record<string, string[]> = {};
+  /** The page value each held option field was last asked about ("The page shows: ..."), by stamp: a skip of that question keeps it. */
+  private heldShown: Record<string, string> = {};
+  /** The source of each value the agent wrote (by the key of `written`): a held value kept is reviewed as what it was. */
+  private wroteWith: Record<string, FieldSource> = {};
   /** Once a release reached a page, every page is the application form when it has a field (design §4.2). */
   private reachedByRelease = false;
   /** The document (per-document token) this run identified the application form on: a re-read of it is still the form. */
@@ -659,6 +808,9 @@ export class ApplyRunner {
           const seed = this.ticked[f.id];
           return seed !== undefined && !!f.chosen?.some((c) => !seed.includes(c));
         }
+        // A react-select box (the reader gives a combobox `chosen` only then) the agent picked: what it shows is what the pick read back, else the page moved it.
+        // A kept one (a held value you left) too: a page that moved it while it was asked goes round again, asked as it shows now.
+        if (f.kind === 'combobox' && (p?.action === 'fill' || p?.action === 'keep')) return f.value !== p.value;
         if ((p?.action !== 'select' && p?.action !== 'check') || p.value === undefined) return false;
         // A group with a box ticked that neither it nor the agent had at the fill is the page's doing: fewer boxes (an exclusive "None") is not drift.
         const had = p.action === 'check' ? this.ticked[f.id] : undefined;
@@ -699,7 +851,9 @@ export class ApplyRunner {
     };
     for (;;) {
       this.ac.signal.throwIfAborted();
-      const r = await this.read();
+      let r = await this.read();
+      // Text left typed in a react-select box (under Take control) hides a single box's value and is never sent: cleared, then read again.
+      if (await this.untype(r.fields)) r = await this.read();
       const page = this.page as Page;
       this.formHost = new URL(r.url).host;
       this.stepOf = r.stepOf;
@@ -737,6 +891,7 @@ export class ApplyRunner {
         host.step({ kind: 'bad', text: `This form asks for a file the agent can't attach: ${unmarked(file.label)}. ${applyCopy.notSent(gate.firstFill)} Open the post in your browser to finish.` });
         return this.set('stopped', { reason: 'needs-file' });
       }
+      await this.listOptions(r.fields);
       const plans = await this.resolve(r.fields, prof, job);
       if (!plans) return; // aborted while asking
       // I14: the AI call and a question wait take time; what the user typed meanwhile is theirs, kept and never filled.
@@ -878,7 +1033,8 @@ export class ApplyRunner {
     // A page that relabels a node stamps it anew (`was`: the id it had): what the agent wrote there is still the agent's, never the user's.
     for (const f of r.fields)
       if (f.was)
-        for (const rec of [this.written, this.ticked] as Record<string, unknown>[]) if (rec[f.id] === undefined && rec[f.was] !== undefined) rec[f.id] = rec[f.was];
+        for (const rec of [this.written, this.wroteWith, this.ticked, this.listed] as Record<string, unknown>[]) if (rec[f.id] === undefined && rec[f.was] !== undefined) rec[f.id] = rec[f.was];
+    for (const f of r.fields) if (this.listed[f.id] !== undefined) f.options = this.listed[f.id];
     // A Yes/No pair's writer is read by its key, not its stamp: a re-rendered pair the agent pressed is still the agent's.
     for (const f of r.fields) {
       if (f.kind !== 'buttons') continue;
@@ -968,11 +1124,56 @@ export class ApplyRunner {
     }
   }
 
+  /**
+   * Opens each empty react-select box not yet listed (its options render only while open) to read its options, once per
+   * stamp, and puts them on its field: it is then asked as a choice and answered with one of them. A list not read to its
+   * end is not kept (read again next round); an abort ends the step.
+   */
+  private async listOptions(fields: Field[]): Promise<void> {
+    const page = this.page as Page;
+    for (const f of fields) {
+      if (f.kind !== 'combobox' || f.chosen === undefined || f.value !== '' || this.listed[f.id] !== undefined) continue;
+      const opts = await rsList(page.locator(field(f.id)).first(), { timeout: this.t.actionMs, signal: this.ac.signal }).catch((e: unknown) => {
+        this.ac.signal.throwIfAborted();
+        this.o.host.step({ kind: 'bad', text: `${unmarked(f.label)}: its options could not be read`, sub: e instanceof Error ? e.message.split('\n')[0] : undefined });
+        return null;
+      });
+      if (opts) f.options = this.listed[f.id] = opts;
+    }
+  }
+
+  /** Clears the text typed in each react-select box (clearTyped); whether there was any. */
+  private async untype(fields: Field[]): Promise<boolean> {
+    let any = false;
+    for (const f of fields)
+      if (f.kind === 'combobox' && f.chosen !== undefined) any = (await clearTyped((this.page as Page).locator(field(f.id)).first(), { timeout: this.t.actionMs, signal: this.ac.signal }, false)) || any;
+    return any;
+  }
+
   /** Rules, then the AI for what is left; every question asked and answered. Null when aborted. */
   private async resolve(fields: Field[], prof: ReturnType<RunHost['profile']>, job: RunJob): Promise<FillPlan[] | null> {
     const { host } = this.o;
     const ctx = (): ResolveCtx => ({ details: prof.details, resumePath: prof.resumePath, saved: host.saved(), answers: this.answers });
-    const { plans, leftover } = resolveRules(fields, ctx());
+    // An option field that holds what the agent wrote (carried over a relabel, or written before the page moved it) is never
+    // skipped, by the AI or by you: the page would send that value unreviewed. The page's value is asked about until answered.
+    const heldAsk = (f: Field | undefined, p: FillPlan): FillPlan => {
+      // What the page holds is read raw (`chosen`): `value` reads a default option as empty. A select's placeholder is no answer.
+      const held = (f?.chosen ?? []).filter((c) => c !== '' && c !== f?.placeholder);
+      if (!f || !held.length || this.written[f.id] === undefined) return p;
+      const shows = held.join(', ');
+      // Any question about it (the AI's, or one asked again after an answer that is no option) says what the page shows.
+      if (p.action === 'ask' && p.ask && p.ask.context === null && p.ask.kind !== 'essay') return { ...p, ask: { ...p.ask, context: `${HELD_TEXT}${shows}` } };
+      if (p.action !== 'skip') return p;
+      // Skipped while asked with this very value ("leave it blank"): the page's value is kept, reviewed with the source the
+      // agent wrote it with. `heldShown` is set only from the questions shown, at the wait (an aborted wait clears it), so a
+      // skip given to any other question never keeps it.
+      const a = this.answers[f.id];
+      if (a && 'skip' in a && this.heldShown[f.id] === shows) return { fieldId: f.id, action: 'keep', value: shows, source: this.wroteWith[f.id] ?? 'guess' };
+      return ask(f, 'required', `${HELD_TEXT}${shows}`);
+    };
+    const ruled = resolveRules(fields, ctx());
+    const { leftover } = ruled;
+    const plans = ruled.plans.map((p) => heldAsk(fields.find((f) => f.id === p.fieldId), p));
     // The boxes a group has ticked when the run first sees it, before any fill: the page's own, never the agent's to absorb later.
     for (const f of fields) if (f.kind === 'checkbox' && f.chosen && this.ticked[f.id] === undefined) this.ticked[f.id] = f.chosen;
     // aiOpts is set exactly when aiPlans is: an entry made for other options (or none) is made again.
@@ -981,17 +1182,14 @@ export class ApplyRunner {
       for (const p of applyAi(unmapped, await this.map(unmapped, ctx(), prof.resumeText, job))) this.aiPlans[p.fieldId] = p;
       for (const f of unmapped) this.aiOpts[f.id] = optsOf(f);
     }
-    // An option field that holds what the agent wrote (carried over a relabel, or written before the page moved it) and the AI did not answer: never skipped, the page's value is asked about.
-    plans.push(...leftover.map((f) => {
-      const p = this.aiPlans[f.id];
-      // What the page holds is read raw (`chosen`): `value` reads a default option as empty. A select's placeholder is no answer.
-      const held = (f.chosen ?? []).filter((c) => c !== '' && c !== f.placeholder);
-      return p.action === 'skip' && held.length > 0 && this.written[f.id] !== undefined ? ask(f, 'required', `The page shows: ${held.join(', ')}`) : p;
-    }));
+    plans.push(...leftover.map((f) => heldAsk(f, this.aiPlans[f.id])));
     const byId = new Map(fields.map((f, i) => [f.id, i]));
     plans.sort((a, b) => (byId.get(a.fieldId) ?? 0) - (byId.get(b.fieldId) ?? 0));
     const reresolve = () => {
-      for (const [i, p] of plans.entries()) if (p.action === 'ask') plans[i] = resolveRules([fields[byId.get(p.fieldId) ?? 0]], ctx()).plans[0] ?? p;
+      for (const [i, p] of plans.entries()) {
+        const f = fields[byId.get(p.fieldId) ?? 0];
+        if (p.action === 'ask') plans[i] = heldAsk(f, resolveRules([f], ctx()).plans[0] ?? p);
+      }
     };
     // Essays are answered inline: each draft (one AI call of several seconds, run together under one step) made with no
     // MCP server attached that fits is written into the form as `drafted`, reviewed as a check. A draft made with any
@@ -1026,8 +1224,17 @@ export class ApplyRunner {
       const asks = plans.filter((p) => p.action === 'ask').map((p) => p.ask as Question);
       if (!asks.length) return plans;
       this.questions = asks;
+      // What each held question shows, as shown now (never at plan time: an essay's re-resolve runs before the wait).
+      for (const q of asks) {
+        if (q.context?.startsWith(HELD_TEXT)) this.heldShown[q.fieldId] = q.context.slice(HELD_TEXT.length);
+        else delete this.heldShown[q.fieldId];
+      }
       host.step({ kind: 'ask', text: `Asked ${asks.length === 1 ? '1 question' : `${asks.length} questions`}`, sub: asks.map((q) => q.label).join(', ') });
-      await this.until('waiting', { turn: 'question' });
+      // A wait ended by Take control, Stop or close drops the held questions unanswered: a later skip is of another question, never of them.
+      await this.until('waiting', { turn: 'question' }).catch((e: unknown) => {
+        this.heldShown = {};
+        throw e;
+      });
       this.set('running');
       // Each answered field is resolved again; an answer that is no option of it is asked again.
       reresolve();
@@ -1086,9 +1293,13 @@ export class ApplyRunner {
       // (A box someone else changed reads as the user's and is planned as keep before this; an emptied box is picked
       // again; a changed answer is picked again.)
       const asked = p.value;
-      if (picks && f.value !== '' && asked === this.pickedFor[k]) {
+      // A react-select box reads as the agent's whatever it shows: it is set only while it shows what the pick read back.
+      // A react-select box picked without its listed options (async: an overlap of the typed text) that does not read back
+      // exactly as planned is a guess: reviewed under every policy (needsReview), on this round and every later one.
+      const loose = (got: string) => f.chosen !== undefined && this.listed[f.id]?.length === 0 && matchOption([got], asked)?.loose !== false;
+      if (picks && f.value !== '' && asked === this.pickedFor[k] && (f.chosen === undefined || f.value === this.written[k])) {
         gate.addFilled(f.value);
-        plans[i] = { ...p, value: f.value };
+        plans[i] = { ...p, value: f.value, ...(loose(f.value) && { source: 'loose' as const }) };
         continue;
       }
       // A select that already reads what the agent wrote for this plan is not selected again (its change event would run the page's handlers again: a dependent list swapped, an autosave).
@@ -1097,10 +1308,11 @@ export class ApplyRunner {
       if (got !== null) {
         if (picks) {
           gate.addFilled(got);
-          plans[i] = { ...p, value: got }; // replaced, never mutated: the plan object is cached in aiPlans
+          plans[i] = { ...p, value: got, ...(loose(got) && { source: 'loose' as const }) }; // replaced, never mutated: the plan object is cached in aiPlans
           this.pickedFor[k] = asked;
         }
         this.written[k] = p.action === 'upload' ? basename(got) : got;
+        if (p.source) this.wroteWith[k] = p.source;
         if (p.action === 'check' && f.kind === 'checkbox') this.ticked[f.id] = [...new Set([...(this.ticked[f.id] ?? f.chosen ?? []), p.value])];
         n++;
         continue;
@@ -1130,7 +1342,12 @@ export class ApplyRunner {
       // The run's signal cancels the in-flight action (I2): Take control or Stop never lets it land later.
       const o = { timeout: this.t.actionMs, signal: this.ac.signal };
       if (f.kind === 'combobox' && p.action === 'fill') {
-        const { got, seen, why } = await pick(loc, value, o);
+        // A react-select box (the reader gives a combobox `chosen` only then): exact when its options were listed.
+        const rs = f.chosen !== undefined;
+        // Exact unless the box is known async (listed []): an unlisted box (still loading) takes only an exact option too.
+        // The source is recorded with the read-back (fill): a pick cut short keeps the fallback, `guess`.
+        const wrote = (x: string) => (this.written[key] = x);
+        const { got, seen, why } = rs ? await rsPick(loc, f.id, value, o, this.listed[f.id]?.length !== 0, { mine: this.written[key], wrote }) : await pick(loc, value, o);
         if (got === null) {
           const label = unmarked(f.label);
           const text =
@@ -1143,7 +1360,7 @@ export class ApplyRunner {
           return null;
         }
         // The box's own value, not the option's cleaned text: the next read compares it with what the agent wrote.
-        return await loc.inputValue(o);
+        return rs ? got : await loc.inputValue(o);
       }
       if (p.action === 'fill') await loc.fill(value, o);
       else if (p.action === 'select') await loc.selectOption({ label: value }, o);

@@ -30,7 +30,7 @@ export type Field = {
   optionValues?: string[];
   optionTicked?: boolean[];
   value: string;
-  /** The option texts a select (not a multiple one), radio group or checkbox group has selected or ticked as read, defaults included (`value` reads a default as empty). Absent for any other kind. */
+  /** The option texts a select (not a multiple one), radio group or checkbox group has selected or ticked as read, defaults included (`value` reads a default as empty), and the values a react-select box shows. Absent for any other kind. */
   chosen?: string[];
   /** The id this question had before the page relabelled its node (only on the read that restamps it). */
   was?: string;
@@ -108,8 +108,8 @@ export async function readPage(
   return { url: page.url(), ...r };
 }
 
-/** Which pair to probe: the one under its input's name, else the one stamped with its id. */
-type Probe = { name: string | null; id: string };
+/** Which pair to probe: the one under its input's name, else the one stamped with its id. `rs`: the react-select box stamped `id` instead. */
+type Probe = { name: string | null; id: string; rs?: true };
 
 /**
  * Whether each button of a pair is pressed, in order: [] when the pair is not shown. The pair is found by the page read's
@@ -118,6 +118,12 @@ type Probe = { name: string | null; id: string };
 export async function pairPressed(page: Page, probe: Probe): Promise<boolean[]> {
   const r = await page.evaluate(scan, pageArgs({ formKnown: false, written: {}, nextId: 0 }, probe));
   return (r as unknown as { pressed: boolean[] }).pressed;
+}
+
+/** What the react-select box stamped `id` shows, by the page read's own rule (so a pick's read-back is what the next read returns); [] when it is none. */
+export async function rsShows(page: Page, id: string): Promise<string[]> {
+  const r = await page.evaluate(scan, pageArgs({ formKnown: false, written: {}, nextId: 0 }, { name: null, id, rs: true }));
+  return (r as unknown as { shows: string[] }).shows;
 }
 
 /** Runs in the page: self-contained, no closures over module scope. */
@@ -212,6 +218,23 @@ function scan(
     checkbox: 'checkbox',
     file: 'file',
   };
+  /** A react-select box (keyed on react-select's own live region, a child of its container): that container, within 6 ancestors. */
+  // ponytail: keyed on react-select v5's live-region id (v3/v4 have none and read as before). Upgrade path: another key per
+  // version or library once a live page needs it.
+  const rsBox = (el: Element) => {
+    let p = el.parentElement;
+    for (let i = 0; p && i < 6; i++, p = p.parentElement)
+      if ([...p.children].some((c) => c.id.startsWith('react-select-') && c.id.endsWith('-live-region'))) return p;
+    return null;
+  };
+  /** What a react-select box shows (its input is left ''): the text of each child of its value container, its placeholder
+   *  (react-select's own id) and empty ones skipped. A child of another shape counts as a value, so a box is never read empty
+   *  while it shows something. */
+  const rsValues = (el: Element, box: Element) => {
+    const live = [...box.children].find((c) => c.id.startsWith('react-select-') && c.id.endsWith('-live-region'));
+    const ph = live ? live.id.replace(/-live-region$/, '-placeholder') : null;
+    return [...(el.parentElement?.parentElement?.children ?? [])].filter((c) => c.id !== ph).map(joined).filter(Boolean);
+  };
   // ponytail: time, month, week, datetime-local, range and color inputs are not read (an unread required one stops the
   // form moving on, a waiting turn). Upgrade path: a kind per type once the fill step can set them.
   const kindOf = (el: Input): FieldKind | null =>
@@ -219,7 +242,7 @@ function scan(
       ? 'textarea'
       : el instanceof HTMLSelectElement
         ? 'select'
-        : (el.type === 'text' || el.type === 'search') && el.matches('[data-field-path] [role=combobox][aria-autocomplete=list]')
+        : (el.type === 'text' || el.type === 'search') && el.matches('[role=combobox][aria-autocomplete=list]') && (el.matches('[data-field-path] *') || rsBox(el) !== null)
           ? 'combobox'
           : (KIND[el.type] ?? null);
 
@@ -246,10 +269,22 @@ function scan(
   // under the visible link of its own) is shown when that link is.
   const LEVER_Q = 'form#application-form .application-question';
   const isFile = (el: Element): el is HTMLInputElement => el instanceof HTMLInputElement && el.type === 'file';
+  /** Greenhouse's upload: a file input (labelled only "Attach", visually hidden) in a labelled group holding no other file input. */
+  const fileGroup = (el: Element) => {
+    const g = isFile(el) ? el.closest('[role=group][aria-labelledby]') : null;
+    return g && g.querySelectorAll('input[type=file]').length === 1 ? g : null;
+  };
+  // A react-select's input is a few px wide when empty: shown when CSS shows it and its box is visible.
+  const rsShown = (el: Input) => {
+    const box = kindOf(el) === 'combobox' ? rsBox(el) : null;
+    return box !== null && cssShown(el) && visible(box);
+  };
   const shownField = (el: Input) =>
     visible(el) ||
     ((checkable(el) || isFile(el)) && [...(el.labels ?? [])].some(visible)) ||
-    (isFile(el) && el.closest(LEVER_Q) !== null && el.parentElement !== null && visible(el.parentElement));
+    (isFile(el) && el.closest(LEVER_Q) !== null && el.parentElement !== null && visible(el.parentElement)) ||
+    rsShown(el) ||
+    (fileGroup(el) !== null && visible(fileGroup(el) as Element));
   const optionOf = (el: HTMLInputElement) => {
     const next = el.nextSibling;
     return (
@@ -329,6 +364,11 @@ function scan(
   };
   const pairIn = (el: Element) =>
     el instanceof HTMLInputElement && !shownField(el) && enabled(el) ? pairOf(el) : null;
+  if (a.probe?.rs) {
+    const el = [...document.querySelectorAll('[data-jh-f]')].find((e) => e.getAttribute('data-jh-f') === a.probe?.id);
+    const box = el ? rsBox(el) : null;
+    return { shows: el && box ? rsValues(el, box) : [] } as never;
+  }
   if (a.probe) {
     const { name, id } = a.probe;
     let bs: Element[] = [];
@@ -426,7 +466,8 @@ function scan(
     if (!(u.kind === 'radio' || u.kind === 'checkbox' || u.kind === 'buttons')) {
       // An option's label is no question's: only a text field's own label marks it.
       u.marked = inAshby(u) && [...(first.labels ?? [])].some(cssMarked);
-      u.label = named(first);
+      const fg = fileGroup(first);
+      u.label = (fg && labelledBy(fg)) || named(first);
       continue;
     }
     // The question: the fieldset's legend when the fieldset holds only this group, else the group's labelling text.
@@ -718,7 +759,9 @@ function scan(
       return [...((el as HTMLInputElement).files ?? [])]
         .map((f) => f.name)
         .join(', ');
-    return el.value;
+    const box = u.kind === 'combobox' ? rsBox(el) : null;
+    // A react-select box's value is what it shows; text typed into it is never sent (blur drops it).
+    return box ? rsValues(el, box).join(', ') : el.value;
   };
 
   /** The fieldset legend, else the nearest heading before `el` inside its form (a page heading is the job's, not a section). */
@@ -743,12 +786,15 @@ function scan(
       // The same question with a required mark added or dropped is the same node's field.
       const { id, stamped, was } = stamp(u.els, 'jhF', label.replace(MARK, ''));
       const value = strip(valueOf(u));
+      const box = u.kind === 'combobox' ? rsBox(el) : null;
       const chosen =
         el instanceof HTMLSelectElement && !el.multiple
           ? [...el.selectedOptions].map((o) => norm(o.text))
           : (u.kind === 'radio' || u.kind === 'checkbox') && checkable(el as Input)
             ? (u.els as HTMLInputElement[]).filter((e) => e.checked).map(optionOf)
-            : undefined;
+            : box
+              ? rsValues(el, box)
+              : undefined;
       return {
         id,
         kind: u.kind,
@@ -756,7 +802,7 @@ function scan(
         // A fieldset group's inputs are named by their options (a first option "Passport" is no secret question): the group is its container's path.
         name: u.byFieldset ? (el.closest('[data-field-path]')?.getAttribute('data-field-path') ?? null) : (u.input ?? el).getAttribute('name'),
         required:
-          [...u.els, ...(u.input ? [u.input] : [])].some((e) => ('required' in e && e.required) || e.getAttribute('aria-required') === 'true') ||
+          [...u.els, ...(u.input ? [u.input] : []), ...[fileGroup(el)].filter((g) => g !== null)].some((e) => ('required' in e && e.required) || e.getAttribute('aria-required') === 'true') ||
           MARK.test(u.label) ||
           !!u.marked,
         options:
@@ -792,7 +838,9 @@ function scan(
               ? ((u.els as HTMLInputElement[]).find((e) => e.checked)?.value ?? '')
               : u.kind === 'file'
                 ? ''
-                : (el as HTMLInputElement).value,
+                : box
+                  ? value
+                  : (el as HTMLInputElement).value,
         // Nearby text only when the field has no label of its own: it is the neighbour's otherwise. Main's attrs, then past
         // their 300-character cut the field's own text when Ashby's title replaced it, so neither a long id nor a long
         // question can push the other's words (secret, voluntary) out.

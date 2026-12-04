@@ -16,6 +16,8 @@ export type ResolveCtx = {
 };
 
 const OPTION_KINDS = new Set<Field['kind']>(['select', 'radio', 'checkbox', 'buttons']);
+/** A field answered with one of its options: an option kind, or a combobox whose options the runner listed (a react-select box). */
+const listed = (f: Field): boolean => OPTION_KINDS.has(f.kind) || (f.kind === 'combobox' && f.options.length > 0);
 const name = (d: ApplyDetails) => (d.fullName ?? '').split(/\s+/);
 // Profile rules match the whole label (lowercase, no punctuation; only the "(required)", "(optional)" and "(e.g. ...)"
 // parentheticals dropped, since any other one may name someone else): a rule's value is sent unreviewed, so "Referrer
@@ -52,8 +54,8 @@ const CANDIDATE = ['fullName', 'email', 'phone', 'city', 'linkedin', 'website', 
 export const isVoluntary = (label: string): boolean => VOLUNTARY.some(([re]) => re.test(label));
 /** Every text the page gave the field (label, id, placeholder, aria-label, title, nearby text), for the voluntary words. */
 const ownTexts = (f: Field): string => `${f.label} ${f.attrs}`;
-/** The same, plus the option texts of an option field: a question whose options name a voluntary topic is voluntary whatever it is titled (defensive: only option kinds carry options). */
-const texts = (f: Field): string => (OPTION_KINDS.has(f.kind) ? `${ownTexts(f)}\n${f.options.join('\n')}` : ownTexts(f));
+/** The same, plus the option texts of a field answered from its options (`listed`): a question whose options name a voluntary topic is voluntary whatever it is titled. */
+const texts = (f: Field): string => (listed(f) ? `${ownTexts(f)}\n${f.options.join('\n')}` : ownTexts(f));
 const RESUME = /resume|\bcv\b|curriculum/i;
 /** Another document, whatever the section says. */
 const OTHER_DOC = /cover|portfolio|transcript|sample|certificate|reference|photo|\bid\b/i;
@@ -99,7 +101,7 @@ const actionOf = (f: Field): FillPlan['action'] => (f.kind === 'select' ? 'selec
 /** A plan setting `want`; on an option field only an option of it, matched exactly: an overlap is left to the AI (I10). Null when there is nothing to set. */
 function put(f: Field, want: string | undefined, source: FieldSource): FillPlan | null {
   if (!want?.trim()) return null;
-  if (!OPTION_KINDS.has(f.kind)) return { fieldId: f.id, action: 'fill', value: want, source };
+  if (!listed(f)) return { fieldId: f.id, action: 'fill', value: want, source };
   const m = matchOption(f.options, want);
   return m && !m.loose ? { fieldId: f.id, action: actionOf(f), value: m.option, source } : null;
 }
@@ -110,7 +112,7 @@ export const ask = (f: Field, reason: Question['reason'], context: string | null
   ask: {
     fieldId: f.id,
     label: f.label,
-    kind: reason === 'essay' ? 'essay' : OPTION_KINDS.has(f.kind) ? 'choice' : 'text',
+    kind: reason === 'essay' ? 'essay' : listed(f) ? 'choice' : 'text',
     // The select's own placeholder is shown as its empty choice, never offered as an answer.
     options: f.options.filter((_, i) => f.placeholder === null || i !== f.options.indexOf(f.placeholder)),
     required: f.required,

@@ -567,3 +567,28 @@ describe('a typeahead', () => {
     expect(one(q, c).plan).toMatchObject({ action: 'fill', value: 'United States of America', source: 'asked' });
   });
 });
+
+describe('a combobox the runner listed options for (a react-select box)', () => {
+  const box = (label: string, options: string[], o: Partial<Field> = {}) => f(label, { kind: 'combobox', required: true, options, chosen: [], ...o });
+  it('is asked as a choice of its options; one with no options stays a text question', () => {
+    const c = ctx();
+    expect(applyAi([box('Country', ['Canada', 'Mexico'])], null)[0].ask).toMatchObject({ kind: 'choice', options: ['Canada', 'Mexico'] });
+    expect(applyAi([box('Location (City)', [])], null)[0].ask).toMatchObject({ kind: 'text', options: [] });
+    // Its options count as its texts: options naming a voluntary topic make it voluntary, whatever its title.
+    expect(one(box('Which applies to you?', ['Hispanic or Latino', 'Not Hispanic or Latino']), c).plan.ask).toMatchObject({ kind: 'choice', reason: 'voluntary' });
+  });
+  it('lands on an exact option only: the profile "Yes" is "Yes"; an overlap goes to the AI, with the options', () => {
+    const q = 'Are you legally authorized to work in the United States?';
+    expect(one(box(q, ['Yes', 'No'])).plan).toMatchObject({ action: 'fill', value: 'Yes', source: 'profile' });
+    const worded = box(q, ['Yes, I am', 'No']);
+    expect(one(worded).leftover).toEqual([worded]);
+    expect(mapPromptInput([worded], details, []).fields[0]).toMatchObject({ options: ['Yes, I am', 'No'] });
+    expect(applyAi([worded], { fields: [{ id: worded.id, value: 'Yes', basis: 'guess', essay: false }] })[0]).toMatchObject({ action: 'ask' });
+    expect(applyAi([worded], { fields: [{ id: worded.id, value: 'Yes, I am', basis: 'guess', essay: false }] })[0]).toMatchObject({ action: 'fill', value: 'Yes, I am', source: 'guess' });
+    // An answer that is no option is asked again; an unlisted box takes the text as typed.
+    const asked = box('Country', ['Canada', 'Mexico']);
+    expect(one(asked, ctx({ answers: { [asked.id]: { value: 'Canadia', source: 'asked' } } })).plan).toMatchObject({ action: 'ask' });
+    const free = box('Location (City)', []);
+    expect(one(free, ctx({ answers: { [free.id]: { value: 'Austin', source: 'asked' } } })).plan).toMatchObject({ action: 'fill', value: 'Austin' });
+  });
+});
