@@ -32,6 +32,26 @@ describe('matchOption', () => {
     expect(matchOption(['Visa holder', 'US citizen'], 'I am a US citizen')).toEqual({ option: 'US citizen', loose: true });
   });
 
+  it('options that differ only by symbols: the option whose text is the answer wins; an ambiguous answer is no match; a symbol-only text matches by its text', () => {
+    expect(matchOption(['< 1 year', '> 1 year'], '> 1 year')).toEqual({ option: '> 1 year', loose: false });
+    expect(matchOption(['< 1 year', '> 1 year'], ' > 1 YEAR ')).toEqual({ option: '> 1 year', loose: false });
+    expect(matchOption(['$100k+', '$100k'], '$100k')).toEqual({ option: '$100k', loose: false });
+    expect(matchOption(['< 1 year', '> 1 year'], '1 year')).toBeNull();
+    expect(matchOption(['Yes!', 'Yes?'], 'yes')).toBeNull();
+    expect(matchOption(['—', 'Yes'], '—')).toEqual({ option: '—', loose: false });
+    expect(matchOption(['—', '-', 'Yes'], '-')).toEqual({ option: '-', loose: false });
+    expect(matchOption(['—', 'Yes'], '?')).toBeNull();
+    expect(matchOption(['yes.', 'No'], 'Yes')).toEqual({ option: 'yes.', loose: false });
+    const lvl = f('Experience', { kind: 'select', required: true, options: ['< 1 year', '> 1 year'] });
+    expect(applyAi([lvl], { fields: [{ id: lvl.id, value: '> 1 year', basis: 'guess', essay: false }] })[0]).toMatchObject({ action: 'select', value: '> 1 year', source: 'guess' });
+  });
+
+  it('a symbol-only answer compares by its trimmed text (padding aside)', () => {
+    expect(matchOption(['N/A', 'Yes'], ' n/a ')).toEqual({ option: 'N/A', loose: false });
+    expect(matchOption(['—', 'Yes'], '  —  ')).toEqual({ option: '—', loose: false });
+    expect(matchOption(['—', '–', 'Yes'], ' – ')).toEqual({ option: '–', loose: false });
+  });
+
   it('loose needs every word of the shorter text in the option; a tie is no match (A8)', () => {
     expect(matchOption(['United Kingdom', 'United States'], 'United States of America')).toEqual({ option: 'United States', loose: true });
     expect(matchOption(['Not sure', 'Maybe'], 'Not applicable')).toBeNull();
@@ -49,8 +69,38 @@ describe('matchOption', () => {
     expect(p.ask).toMatchObject({ reason: 'required', kind: 'choice', options: ['Canada', 'United States'] });
   });
 
-  it('a profile value on an option field is the option, loose marked', () => {
-    expect(one(f('Are you authorized to work in the US?', { kind: 'radio', options: ['Yes, I am', 'No'] })).plan).toMatchObject({ action: 'check', value: 'Yes, I am', source: 'loose' });
+  it('a profile value that is no exact option sets nothing: the field is left for the AI', () => {
+    const r = one(f('Are you authorized to work in the United States?', { kind: 'radio', options: ['Yes, I am authorized', 'No'] }));
+    expect(r.plan).toBeUndefined();
+    expect(r.leftover).toHaveLength(1);
+  });
+
+  it('an overlap is no match on employment, saved answers, salary and voluntary fields', () => {
+    const emp: ApplyDetails = { ...details, employment: 'Employed, open to offers' };
+    expect(one(f('Employment status', { kind: 'select', options: ['Employed', 'Unemployed', 'Open to offers'] }), ctx({ details: emp }))).toMatchObject({ plan: undefined, leftover: [{ label: 'Employment status' }] });
+    const hybrid = f('Are you open to working in a hybrid setting?', { kind: 'radio', options: ['Yes', 'No', 'Remote only'] });
+    expect(one(hybrid, ctx({ saved: [saved(hybrid.label, 'No, I only work remotely', savedKey(hybrid.label))] }))).toMatchObject({ plan: undefined, leftover: [{ id: hybrid.id }] });
+    const sal = f('Desired salary', { kind: 'select', options: ['$100k-$130k', '$130k+'] });
+    expect(one(sal, ctx({ saved: [saved(sal.label, '120000', savedKey(sal.label))] })).plan?.ask).toMatchObject({ reason: 'salary' });
+    const vol = f('Employment status', { kind: 'radio', options: ['Employed', 'Unemployed', 'Protected veteran'] });
+    const c = ctx({ details: emp });
+    expect(one(vol, c).plan?.ask).toMatchObject({ reason: 'voluntary' });
+    expect(mapPromptInput([vol], emp, []).fields).toEqual([]);
+    // a saved voluntary detail that overlaps exactly one option is still asked
+    expect(one(f('Veteran status', { kind: 'radio', options: ['Protected veteran', 'Not a veteran'] }), ctx({ details: { veteran: 'I am a protected veteran' } })).plan?.ask).toMatchObject({ reason: 'voluntary' });
+  });
+
+  it('a saved salary that is no exact option is asked with the saved answer shown', () => {
+    const sal = f('Desired salary', { kind: 'select', options: ['$100k-$130k', '$130k+'] });
+    expect(one(sal, ctx({ saved: [saved(sal.label, '120000', savedKey(sal.label))] })).plan?.ask).toMatchObject({ reason: 'salary', context: 'Your saved answer: 120000' });
+    expect(one(f('Desired salary', { kind: 'select', options: ['$100k-$130k', '$130k+'] })).plan?.ask).toMatchObject({ reason: 'salary', context: null });
+  });
+
+  it('an exact option is set across case and punctuation', () => {
+    expect(one(f('Will you now or in the future require sponsorship?', { kind: 'select', options: ['yes.', 'No'] }), ctx({ details: { ...details, sponsorship: 'Yes' } })).plan).toMatchObject({ action: 'select', value: 'yes.', source: 'profile' });
+  });
+
+  it('a profile value on an option field is the option', () => {
     expect(one(f('Are you authorized to work in the US?', { kind: 'select', options: ['Yes', 'No'] })).plan).toMatchObject({ action: 'select', value: 'Yes', source: 'profile' });
     // no option matches: not filled by the rule
     const r = one(f('Are you authorized to work in the US?', { kind: 'select', options: ['Citizen', 'Visa holder'] }));
@@ -239,13 +289,17 @@ describe('applyAi', () => {
     ]);
   });
 
-  it('no AI answer: required asks, optional skips; loose option marked', () => {
+  it('no AI answer: required asks, optional skips; a non-exact option value is no answer', () => {
     const req = f('Clearance', { required: true });
     const opt = f('Nickname');
     expect(applyAi([req, opt], null).map((p) => p.action)).toEqual(['ask', 'skip']);
     expect(applyAi([req, opt], { fields: [{ id: req.id, value: '  ', basis: 'guess', essay: false }] }).map((p) => p.action)).toEqual(['ask', 'skip']);
-    const s = f('Level', { kind: 'radio', options: ['Senior engineer', 'Junior'] });
-    expect(applyAi([s], { fields: [{ id: s.id, value: 'Senior', basis: 'guess', essay: false }] })[0]).toMatchObject({ action: 'check', value: 'Senior engineer', source: 'loose' });
+    const lvl = (required: boolean) => f('Level', { kind: 'radio', required, options: ['Senior engineer', 'Staff engineer'] });
+    const [r, o] = [lvl(true), lvl(false)];
+    const ai = (x: Field, value: string) => applyAi([x], { fields: [{ id: x.id, value, basis: 'guess', essay: false }] })[0];
+    expect(ai(r, 'Senior')).toMatchObject({ action: 'ask', ask: { reason: 'required' } });
+    expect(ai(o, 'Senior').action).toBe('skip');
+    expect(ai(r, 'senior engineer')).toMatchObject({ action: 'check', value: 'Senior engineer', source: 'guess' });
   });
 });
 

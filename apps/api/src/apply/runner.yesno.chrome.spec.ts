@@ -2052,4 +2052,68 @@ document.addEventListener('click', (e) => {
     ),
     T,
   );
+
+  it(
+    'a pair the page flips from Yes to No between the last check and the click goes round again: what is sent is recorded as the page showed it',
+    async () => {
+      let r: ApplyRunner | undefined;
+      let flips = 0;
+      const beforeRelease = async () => {
+        if (flips++ === 0)
+          await r?.page?.evaluate(() => {
+            document.querySelector('[data-option=yes]')?.setAttribute('aria-pressed', 'false');
+            document.querySelector('[data-option=no]')?.setAttribute('aria-pressed', 'true');
+          });
+      };
+      await withRunner(
+        { '/p': page(toggles(0)), '/done': { html: OK_PAGE } },
+        { stop: 'never', beforeRelease },
+        async ({ f, h, runner }) => {
+          r = runner;
+          const done = runner.run(f.url('/p'));
+          for (const t = Date.now(); !h.calls.includes('submitted') && Date.now() - t < 40_000; ) {
+            await new Promise((res) => setTimeout(res, 100));
+          }
+          await done;
+          // Yes was flipped to No once, before the first click would have gone: the run went round again, so the hook ran twice.
+          expect(flips).toBeGreaterThanOrEqual(2);
+          // What was sent is what the page showed: the record says No (the page's own, marked typed), never the stale Yes.
+          expect(h.records.at(-1)?.fields?.find((x) => x.label === TITLE)).toMatchObject({ value: 'No', source: 'typed' });
+          expect(h.calls.at(-1)).toBe('submitted');
+        },
+      )();
+    },
+    T,
+  );
+
+  it(
+    'a pair the page re-renders under a new stamp between the last check and the click is the same question: one round, one POST',
+    async () => {
+      let r: ApplyRunner | undefined;
+      let flips = 0;
+      const beforeRelease = async () => {
+        if (flips++ === 0)
+          await r?.page?.evaluate(() => {
+            document.querySelectorAll('[aria-pressed]').forEach((b) => {
+              const n = b.cloneNode(true) as HTMLElement;
+              n.removeAttribute('data-jh-f');
+              b.replaceWith(n);
+            });
+          });
+      };
+      await withRunner(
+        { '/p': page(toggles(0)), '/done': { html: OK_PAGE } },
+        { stop: 'never', beforeRelease },
+        async ({ f, h, runner }) => {
+          r = runner;
+          await runner.run(f.url('/p'));
+          expect(h.calls.at(-1)).toBe('submitted');
+          expect(flips).toBe(1);
+          expect(h.calls.filter((c) => c === 'commitSubmitting')).toHaveLength(1);
+          expect(posts(f)).toEqual(['POST /done']);
+        },
+      )();
+    },
+    T,
+  );
 });

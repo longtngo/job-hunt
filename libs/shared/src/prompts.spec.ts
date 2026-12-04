@@ -195,6 +195,13 @@ describe('prompts', () => {
     expect(prompts.applyMap({ fields, job: { company: 'Acme', title: 'Eng' }, candidate: { gender: 'Male' }, resume: null, saved: [] })).toContain('gender');
   });
 
+  it('applyMap tells the AI to judge an option answer given in other words', () => {
+    const p = prompts.applyMap({ fields: [], job: { company: 'Acme', title: 'Eng' }, candidate: {}, resume: null, saved: [] });
+    expect(p).toContain('(for a field with options (select, radio, checkbox or buttons), exactly one of its options;');
+    expect(p).toContain('A saved answer to the same question takes precedence over a differently worded profile detail.');
+    expect(p).toContain('answers a field with options (select, radio, checkbox or buttons) in other words, return the option that means the same, or null when none clearly does');
+  });
+
   it('applyMap and applyEssay fence the resume', () => {
     const job = { company: 'Acme', title: 'Eng', description: 'D' };
     expect(prompts.applyMap({ fields: [], job, candidate: {}, resume: 'R-TEXT', saved: [] })).toContain('<resume>\nR-TEXT\n</resume>');

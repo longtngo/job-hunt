@@ -30,6 +30,10 @@ export type Field = {
   optionValues?: string[];
   optionTicked?: boolean[];
   value: string;
+  /** The option texts a select (not a multiple one), radio group or checkbox group has selected or ticked as read, defaults included (`value` reads a default as empty). Absent for any other kind. */
+  chosen?: string[];
+  /** The id this question had before the page relabelled its node (only on the read that restamps it). */
+  was?: string;
   stamped: boolean /* had data-jh-f before this read */;
   userValue: boolean /* non-empty and not what the agent wrote */;
   formValue: string /* what the form sends for it as read: the control's value, a group's checked one, '' for none */;
@@ -739,6 +743,12 @@ function scan(
       // The same question with a required mark added or dropped is the same node's field.
       const { id, stamped, was } = stamp(u.els, 'jhF', label.replace(MARK, ''));
       const value = strip(valueOf(u));
+      const chosen =
+        el instanceof HTMLSelectElement && !el.multiple
+          ? [...el.selectedOptions].map((o) => norm(o.text))
+          : (u.kind === 'radio' || u.kind === 'checkbox') && checkable(el as Input)
+            ? (u.els as HTMLInputElement[]).filter((e) => e.checked).map(optionOf)
+            : undefined;
       return {
         id,
         kind: u.kind,
@@ -766,8 +776,15 @@ function scan(
           : {}),
         value,
         stamped,
+        ...(chosen ? { chosen } : {}),
+        ...(was ? { was } : {}),
         // What the agent wrote for the question this node had before its relabel is nobody's value.
-        userValue: value !== '' && value !== strip(a.written[id] ?? '') && value !== strip(a.written[was ?? ''] ?? ''),
+        // An option field the agent wrote to stays the agent's whatever the page does to it afterwards (a handler that resets a list is not the user): it is the user's only after the user changes it under Take control (hand-back forgets what the agent wrote).
+        userValue:
+          value !== '' &&
+          (chosen !== undefined
+            ? a.written[id] === undefined && a.written[was ?? ''] === undefined
+            : value !== strip(a.written[id] ?? '') && value !== strip(a.written[was ?? ''] ?? '')),
         formValue:
           u.kind === 'buttons'
             ? value

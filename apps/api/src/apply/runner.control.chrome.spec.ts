@@ -6,6 +6,8 @@ import { HttpException } from '@nestjs/common';
 import type { CDPSession } from 'playwright';
 import { describe, expect, it, vi } from 'vitest';
 import type { ApplyRunner } from './runner';
+import type { LanguageModel } from 'ai';
+import { fakeModels, type Models } from '../ai/models';
 import { ind, NE, OK_PAGE, wait } from './test/forms';
 import { answering, type FakeHost, posts, withRunner } from './test/host';
 
@@ -215,6 +217,76 @@ describe('hand back', () => {
     expect(review?.answered).toBe(1);
     expect(posts(f)).toEqual([]);
   }), T);
+
+  it('a select the user changes under control is theirs: kept and posted as chosen, marked typed', withAlways({
+    '/sel': { html: form('/done', NE + '<label for=b>Region<select id=b name=b required><option></option><option>Other</option><option>Ontario</option><option>Quebec</option></select></label>') },
+    '/done': { html: OK_PAGE },
+  }, { models: (() => { const base = fakeModels(); const model = base.applyMap() as Exclude<LanguageModel, string>; type Call = { prompt: { content: unknown }[] }; const gen = model.doGenerate as unknown as (o: Call) => Promise<object>; return { ...base, applyMap: () => ({ ...model, doGenerate: async (o: Call) => { const id = /\\"id\\":\\"([^\\"]+)\\",\\"label\\":\\"Region\\"/.exec(JSON.stringify(o.prompt))?.[1]; return { ...(await gen(o)), content: [{ type: 'text', text: JSON.stringify({ fields: id ? [{ id, value: 'Ontario', basis: 'guess', essay: false }] : [] }) }] }; } }) } as unknown as Models; })() }, async ({ f, h, runner }) => {
+    void runner.run(f.url('/sel'));
+    await h.until('review');
+    runner.takeControl();
+    await runner.page?.selectOption('#b', 'Quebec');
+    const back = next(h);
+    void runner.handBack();
+    await back('review');
+    expect(runner.snapshot().review?.fields).toContainEqual({ page: 1, label: 'Region', value: 'Quebec', source: 'typed' });
+    runner.approve();
+    for (const t = Date.now(); !h.calls.includes('submitted') && Date.now() - t < 20_000; ) await wait(50);
+    expect(f.log.find((l) => l.method === 'POST')?.body ?? '').toContain('b=Quebec');
+  }), T);
+
+  it('a box the user ticks under control is theirs: kept and posted with the agent\'s, marked typed', withAlways({
+    '/sel': { html: form('/done', NE + '<fieldset><legend>Region</legend>' + ['Other', 'Ontario', 'Quebec'].map((o) => `<label><input type=checkbox name=b value=${o}>${o}</label>`).join('') + '</fieldset>') },
+    '/done': { html: OK_PAGE },
+  }, { models: (() => { const base = fakeModels(); const model = base.applyMap() as Exclude<LanguageModel, string>; type Call = { prompt: { content: unknown }[] }; const gen = model.doGenerate as unknown as (o: Call) => Promise<object>; return { ...base, applyMap: () => ({ ...model, doGenerate: async (o: Call) => { const id = /\\"id\\":\\"([^\\"]+)\\",\\"label\\":\\"Region\\"/.exec(JSON.stringify(o.prompt))?.[1]; return { ...(await gen(o)), content: [{ type: 'text', text: JSON.stringify({ fields: id ? [{ id, value: 'Ontario', basis: 'guess', essay: false }] : [] }) }] }; } }) } as unknown as Models; })() }, async ({ f, h, runner }) => {
+    void runner.run(f.url('/sel'));
+    await h.until('review');
+    runner.takeControl();
+    await runner.page?.check('[name=b][value=Quebec]');
+    const back = next(h);
+    void runner.handBack();
+    await back('review');
+    expect(runner.snapshot().review?.fields).toContainEqual({ page: 1, label: 'Region', value: 'Ontario, Quebec', source: 'typed' });
+    runner.approve();
+    for (const t = Date.now(); !h.calls.includes('submitted') && Date.now() - t < 20_000; ) await wait(50);
+    expect(f.log.find((l) => l.method === 'POST')?.body ?? '').toContain('b=Quebec');
+  }), T);
+
+  it('a select the user leaves alone under control stays the agent\'s: still marked guess after the hand-back', withAlways({
+    '/sel': { html: form('/done', NE + '<label for=b>Region<select id=b name=b required><option></option><option>Other</option><option>Ontario</option><option>Quebec</option></select></label>') },
+    '/done': { html: OK_PAGE },
+  }, { models: (() => { const base = fakeModels(); const model = base.applyMap() as Exclude<LanguageModel, string>; type Call = { prompt: { content: unknown }[] }; const gen = model.doGenerate as unknown as (o: Call) => Promise<object>; return { ...base, applyMap: () => ({ ...model, doGenerate: async (o: Call) => { const id = /\\"id\\":\\"([^\\"]+)\\",\\"label\\":\\"Region\\"/.exec(JSON.stringify(o.prompt))?.[1]; return { ...(await gen(o)), content: [{ type: 'text', text: JSON.stringify({ fields: id ? [{ id, value: 'Ontario', basis: 'guess', essay: false }] : [] }) }] }; } }) } as unknown as Models; })() }, async ({ f, h, runner }) => {
+    void runner.run(f.url('/sel'));
+    await h.until('review');
+    runner.takeControl();
+    const back = next(h);
+    void runner.handBack();
+    await back('review');
+    expect(runner.snapshot().review?.fields).toContainEqual({ page: 1, label: 'Region', value: 'Ontario', source: 'guess' });
+    runner.approve();
+    for (const t = Date.now(); !h.calls.includes('submitted') && Date.now() - t < 20_000; ) await wait(50);
+    expect(f.log.find((l) => l.method === 'POST')?.body ?? '').toContain('b=Ontario');
+  }), T);
+
+  it('a drafted essay holding a bidi mark is still the agent\'s after a hand-back in which nothing changed', async () => {
+    const base = fakeModels();
+    const model = base.applyEssay() as Exclude<LanguageModel, string>;
+    type Call = { prompt: { content: unknown }[] };
+    const gen = model.doGenerate as unknown as (o: Call) => Promise<object>;
+    const models = { ...base, applyEssay: () => ({ ...model, doGenerate: async (o: Call) => ({ ...(await gen(o)), content: [{ type: 'text', text: JSON.stringify({ text: 'Hello‮ world' }) }] }) }) } as unknown as Models;
+    await withRunner({
+      '/es': { html: form('/done', NE + '<label for=c>Cover letter</label><textarea id=c name=c></textarea>') },
+      '/done': { html: OK_PAGE },
+    }, { stop: 'always', models }, async ({ f, h, runner }) => {
+      void runner.run(f.url('/es'));
+      await h.until('review');
+      runner.takeControl();
+      const back = next(h);
+      void runner.handBack();
+      await back('review');
+      expect(runner.snapshot().review?.fields).toContainEqual({ page: 1, label: 'Cover letter', value: expect.any(String), source: 'drafted' });
+    })();
+  }, T);
 
   it('typing: the user retypes fn, the page posts it in the control window; submitted at hand-back', withAlways({
     '/typing': { html: form('/record-typed') + "<script>let t; fn.addEventListener('input', () => { clearTimeout(t); t = setTimeout(() => f.submit(), 400) })</script>" },
@@ -956,4 +1028,34 @@ describe('a secret field the user changed under control (review round 2)', () =>
     expect(h.records.at(-1)?.fields?.find((x) => x.label === 'Social Security Number')?.value).toBe('(hidden)');
     expect(JSON.stringify(h.records)).not.toMatch(/078-05-1120|111-22-3333/);
   }), T);
+
+  it('take control while the AI maps a field: nothing is cached from the aborted call, the hand-back asks the AI again and fills its answer', async () => {
+    let calls = 0;
+    let release = () => undefined as void;
+    const gate = new Promise<void>((r) => (release = r));
+    const base = fakeModels();
+    const model = base.applyMap() as Exclude<LanguageModel, string>;
+    type Call = { prompt: { content: unknown }[] };
+    const gen = model.doGenerate as unknown as (o: Call) => Promise<object>;
+    const models = { ...base, applyMap: () => ({ ...model, doGenerate: async (o: Call) => {
+      calls++;
+      if (calls === 1) await gate;
+      const id = /\\"id\\":\\"([^\\"]+)\\",\\"label\\":\\"Pick one\\"/.exec(JSON.stringify(o.prompt))?.[1];
+      return { ...(await gen(o)), content: [{ type: 'text', text: JSON.stringify({ fields: id ? [{ id, value: 'B', basis: 'guess', essay: false }] : [] }) }] };
+    } }) } as unknown as Models;
+    await withRunner({
+      '/ai': { html: form('/done', NE + '<label for=d>Pick one <select id=d name=d required><option></option><option>A</option><option>B</option></select></label>') },
+      '/done': { html: OK_PAGE },
+    }, { stop: 'never', models }, async ({ f, h, runner }) => {
+      void runner.run(f.url('/ai'));
+      for (const t = Date.now(); calls < 1 && Date.now() - t < 20_000; ) await wait(25);
+      runner.takeControl();
+      release();
+      await wait(300);
+      await runner.handBack();
+      expect(h.calls.at(-1)).toBe('submitted');
+      expect(calls).toBe(2);
+      expect(f.log.find((l) => l.method === 'POST')?.body).toContain('d=B');
+    })();
+  }, T);
 });

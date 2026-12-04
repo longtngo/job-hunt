@@ -37,7 +37,7 @@ import { clearUnsent } from './cleanup';
 import { control, field, type Field, isSecret, type PageRead, pairPressed, readPage } from './extract';
 import type { Gate } from './gate';
 import { awaitOutcome, confirmationOf, decideHandBack, sendsOf, sentRecord } from './outcome';
-import { applyAi, type FillPlan, mapPromptInput, matchOption, resolveRules, resumeSlot, type ResolveCtx, unmarked } from './resolve';
+import { applyAi, ask, type FillPlan, mapPromptInput, matchOption, resolveRules, resumeSlot, type ResolveCtx, unmarked } from './resolve';
 
 export interface RunHost {
   job(): { company: string; title: string; url: string; description: string; ingested: boolean }; // re-read from the DB on every call (I18)
@@ -79,6 +79,8 @@ const GOTO_MS = 30_000;
 const APPLY_CAP = 3;
 /** Rounds on one page before it releases: a fill revealing fields, the page changing while asked, or after an OK. */
 const ROUND_CAP = 5;
+/** A field's options as the AI cache compares them. */
+const optsOf = (f: Field) => JSON.stringify(f.options);
 /** After an Apply click: how long a new document, URL, popup or form has to appear. */
 const APPLY_WAIT_MS = 5000;
 /** A page close that has not settled by now is stuck (final review R4). */
@@ -279,6 +281,10 @@ export class ApplyRunner {
   private pageFields: { sent: SentField; name: string | null; opts?: Choice[] }[] = [];
   /** The AI's plan per field id: a step tried again does not ask the AI again (ids are this run's stamps). */
   private aiPlans: Record<string, FillPlan> = {};
+  /** The options each `aiPlans` entry was made for (JSON): an entry read against other options is dropped, the AI asked again (a dependent list). */
+  private aiOpts: Record<string, string> = {};
+  /** The boxes of a checkbox group the agent ticked or found ticked at its fill (a field id's set): a later read with another box ticked is the page's doing, never approved. */
+  private ticked: Record<string, string[]> = {};
   /** A Yes/No pair by its key (its input name), where the read last saw it: its stamp, document and question. A rebuilt pair's answer and AI plan follow it, but never to another question. */
   private pairs: Record<string, { id: string; doc: string; label: string }> = {};
   /** The key and question of each Yes/No pair stamp the read has seen, so a plan made for an earlier stamp of a pair still matches it. */
@@ -495,6 +501,9 @@ export class ApplyRunner {
             delete this.written[k];
             delete this.notReady[k]; // its re-press gets its own two tries
           }
+        this.ticked = {}; // what you left ticked is the starting point again
+        // An option field you changed under control is yours from now on; one still holding what the agent wrote stays the agent's.
+        for (const f of read.fields) if (f.chosen !== undefined && this.written[f.id] !== undefined && f.value !== this.written[f.id]) delete this.written[f.id];
         this.releases = {};
         this.set('running');
         done();
@@ -637,6 +646,33 @@ export class ApplyRunner {
     };
     const unplanned = (read: PageRead, plans: FillPlan[]) => read.fields.some((f) => !planOf(read, plans, f));
     /**
+     * An option field (a select, a radio group, a checkbox group or box) whose page state does not hold the option planned
+     * for it (a handler reset it): what the page would send is not what was planned or approved, so it goes round again.
+     * Not text fills (a page reformats a phone number) or typeaheads (they read back what they picked); a Yes/No pair is
+     * checked by `unshown`.
+     */
+    const offPlan = (read: PageRead, plans: FillPlan[]) =>
+      read.fields.some((f) => {
+        const p = f.chosen === undefined ? undefined : planOf(read, plans, f);
+        // A checkbox group with a box ticked outside the set the run first saw, and no tick of the agent's to account for it, is the page's doing (a handler, a late load): a value on the page is never left out of review, so the round goes back to the read and, past the cap, stops. (You change the page only under Take control, which starts the sets again.)
+        if (f.kind === 'checkbox' && p && p.action !== 'check') {
+          const seed = this.ticked[f.id];
+          return seed !== undefined && !!f.chosen?.some((c) => !seed.includes(c));
+        }
+        if ((p?.action !== 'select' && p?.action !== 'check') || p.value === undefined) return false;
+        // A group with a box ticked that neither it nor the agent had at the fill is the page's doing: fewer boxes (an exclusive "None") is not drift.
+        const had = p.action === 'check' ? this.ticked[f.id] : undefined;
+        return !f.chosen?.includes(p.value) || (had !== undefined && !!f.chosen?.some((x) => !had.includes(x)));
+      });
+    /**
+     * What a read shows of every field, by question: its options, what is chosen or ticked (the raw read, defaults
+     * included) and a Yes/No pair's pressed option. The page the user approved (or the agent filled) is this snapshot; any
+     * difference in one taken later, a field gone or new included, means what is sent is not what was approved.
+     */
+    const snap = (read: PageRead) => JSON.stringify(read.fields.map((f) => [keyOf(f, read.fields), f.options, f.chosen ?? null, f.kind === 'buttons' ? f.value : null]));
+    /** A field planned from an AI answer whose options are no longer the ones that answer was made for (a parent select swapped the list): answered again, never sent. */
+    const staleAi = (read: PageRead, plans: FillPlan[]) => read.fields.some((f) => plans.some((p) => p === this.aiPlans[f.id]) && this.aiOpts[f.id] !== optsOf(f));
+    /**
      * What review shows for a Yes/No pair is what the page shows: a pair whose pressed option is not its planned value is
      * not answered but not ready (tried again; twice is the user's turn), never shown or released as filled.
      */
@@ -723,9 +759,11 @@ export class ApplyRunner {
         await sleep(this.t.actionMs, undefined, { signal: this.ac.signal });
         continue;
       }
+      // A list the fill makes the page swap may land a moment later: wait it out before the read that checks the AI's answers against it.
+      if (plans.some((p) => p === this.aiPlans[p.fieldId] && (p.action === 'select' || p.action === 'check'))) await this.settle();
       let after = await this.read();
-      if (unplanned(after, plans)) {
-        if (again()) continue; // a fill revealed fields (a conditional question): resolve or ask them before any release
+      if (unplanned(after, plans) || staleAi(after, plans) || offPlan(after, plans)) {
+        if (again()) continue; // a fill revealed fields (a conditional question) or swapped a list: resolve or ask them before any release
         return stuck();
       }
       const before = await unshown(after, plans);
@@ -785,7 +823,7 @@ export class ApplyRunner {
         }
         // What was OK'd is this page as it was: a forward control or fields that changed meanwhile go back to the read.
         const now = await this.read();
-        if (!now.forward || now.forward.id !== after.forward.id || unplanned(now, plans)) {
+        if (!now.forward || now.forward.id !== after.forward.id || snap(now) !== snap(after)) {
           host.step({ kind: 'now', text: 'The page changed while it waited for your OK' });
           if (again()) continue;
           return stuck();
@@ -798,8 +836,14 @@ export class ApplyRunner {
         }
         after = now;
       }
-      this.carried = carried; // only once this page releases: a review that went back to the read keeps the carried reason
-      const out = await this.release(after, fields);
+      const approved = snap(after);
+      const out = await this.release(after, fields, async () => snap(await this.read()) !== approved);
+      if (out === 'again') {
+        host.step({ kind: 'now', text: 'The page changed just before the send' });
+        if (again()) continue;
+        return stuck();
+      }
+      this.carried = carried; // only once this page releases: a review or a pass that went back to the read keeps the carried reason
       if (out !== 'go on') return;
       rounds = 0;
     }
@@ -831,6 +875,10 @@ export class ApplyRunner {
       this.nextId = r.nextId;
     }
     if (r.formSeen) this.formDoc = r.doc;
+    // A page that relabels a node stamps it anew (`was`: the id it had): what the agent wrote there is still the agent's, never the user's.
+    for (const f of r.fields)
+      if (f.was)
+        for (const rec of [this.written, this.ticked] as Record<string, unknown>[]) if (rec[f.id] === undefined && rec[f.was] !== undefined) rec[f.id] = rec[f.was];
     // A Yes/No pair's writer is read by its key, not its stamp: a re-rendered pair the agent pressed is still the agent's.
     for (const f of r.fields) {
       if (f.kind !== 'buttons') continue;
@@ -852,6 +900,7 @@ export class ApplyRunner {
         const a = this.answers[was.id];
         if (a) this.answers[f.id] = a;
         const ai = this.aiPlans[was.id];
+        if (ai) this.aiOpts[f.id] = this.aiOpts[was.id];
         if (ai) this.aiPlans[f.id] = { ...ai, fieldId: f.id, ...(ai.ask && { ask: { ...ai.ask, fieldId: f.id } }) };
       }
       this.pairs[k] = { id: f.id, doc: r.doc, label: f.label };
@@ -924,9 +973,21 @@ export class ApplyRunner {
     const { host } = this.o;
     const ctx = (): ResolveCtx => ({ details: prof.details, resumePath: prof.resumePath, saved: host.saved(), answers: this.answers });
     const { plans, leftover } = resolveRules(fields, ctx());
-    const unmapped = leftover.filter((f) => !this.aiPlans[f.id]);
-    if (unmapped.length) for (const p of applyAi(unmapped, await this.map(unmapped, ctx(), prof.resumeText, job))) this.aiPlans[p.fieldId] = p;
-    plans.push(...leftover.map((f) => this.aiPlans[f.id]));
+    // The boxes a group has ticked when the run first sees it, before any fill: the page's own, never the agent's to absorb later.
+    for (const f of fields) if (f.kind === 'checkbox' && f.chosen && this.ticked[f.id] === undefined) this.ticked[f.id] = f.chosen;
+    // aiOpts is set exactly when aiPlans is: an entry made for other options (or none) is made again.
+    const unmapped = leftover.filter((f) => this.aiOpts[f.id] !== optsOf(f));
+    if (unmapped.length) {
+      for (const p of applyAi(unmapped, await this.map(unmapped, ctx(), prof.resumeText, job))) this.aiPlans[p.fieldId] = p;
+      for (const f of unmapped) this.aiOpts[f.id] = optsOf(f);
+    }
+    // An option field that holds what the agent wrote (carried over a relabel, or written before the page moved it) and the AI did not answer: never skipped, the page's value is asked about.
+    plans.push(...leftover.map((f) => {
+      const p = this.aiPlans[f.id];
+      // What the page holds is read raw (`chosen`): `value` reads a default option as empty. A select's placeholder is no answer.
+      const held = (f.chosen ?? []).filter((c) => c !== '' && c !== f.placeholder);
+      return p.action === 'skip' && held.length > 0 && this.written[f.id] !== undefined ? ask(f, 'required', `The page shows: ${held.join(', ')}`) : p;
+    }));
     const byId = new Map(fields.map((f, i) => [f.id, i]));
     plans.sort((a, b) => (byId.get(a.fieldId) ?? 0) - (byId.get(b.fieldId) ?? 0));
     const reresolve = () => {
@@ -1030,6 +1091,8 @@ export class ApplyRunner {
         plans[i] = { ...p, value: f.value };
         continue;
       }
+      // A select that already reads what the agent wrote for this plan is not selected again (its change event would run the page's handlers again: a dependent list swapped, an autosave).
+      if (p.action === 'select' && f.chosen?.length === 1 && f.chosen[0] === p.value && this.written[k] === p.value) continue;
       const got = await this.act(page, f, p, k);
       if (got !== null) {
         if (picks) {
@@ -1038,6 +1101,7 @@ export class ApplyRunner {
           this.pickedFor[k] = asked;
         }
         this.written[k] = p.action === 'upload' ? basename(got) : got;
+        if (p.action === 'check' && f.kind === 'checkbox') this.ticked[f.id] = [...new Set([...(this.ticked[f.id] ?? f.chosen ?? []), p.value])];
         n++;
         continue;
       }
@@ -1220,7 +1284,7 @@ export class ApplyRunner {
   }
 
   /** The release (design §4.6-4.7): I18 re-check, release cap, I16 commit, the forward click in a release window, then the outcome. */
-  private async release(before: PageRead, fields: SentField[]): Promise<'go on' | 'end'> {
+  private async release(before: PageRead, fields: SentField[], drifted: () => Promise<boolean>): Promise<'go on' | 'end' | 'again'> {
     const { host } = this.o;
     await this.abortable(this.o.gate.waitDrafts(5000)); // a pending autosave or upload lands before the click is committed: Stop meanwhile is a plain stop
     if (!host.job().ingested) {
@@ -1237,16 +1301,23 @@ export class ApplyRunner {
     this.releasing = true;
     try {
       host.commitSubmitting();
-      return await this.released(before, fields);
+      const out = await this.released(before, fields, drifted);
+      if (out === 'again') this.releases[key]--; // no click was made: the pass does not count against the cap
+      return out;
     } finally {
       this.releasing = false;
     }
   }
 
-  private async released(before: PageRead, fields: SentField[]): Promise<'go on' | 'end'> {
+  private async released(before: PageRead, fields: SentField[], drifted: () => Promise<boolean>): Promise<'go on' | 'end' | 'again'> {
     const { gate, host } = this.o;
     await this.o.beforeRelease?.();
     this.ac.signal.throwIfAborted(); // Stop meanwhile is already `confirm`: no click after it
+    // The last look before the click: the drafts wait, the write and the hook took time. A page that no longer holds what was approved is not clicked.
+    if (await drifted()) {
+      this.set('running');
+      return 'again';
+    }
     const page = this.page as Page;
     const forward = before.forward as NonNullable<PageRead['forward']>;
     const at = this.now();

@@ -72,11 +72,18 @@ export const isEssay = (f: Field): boolean =>
 
 const words = (s: string) => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 
-/** Exact: equal on words (case, hyphens, punctuation and spacing aside). Loose: every word of the shorter text is in the other; the best overlap wins, a tie is no match. */
+/** A text compared as its words; one with no letter or digit ("—", "<") as its trimmed text. */
+const key = (s: string) => words(s).join(' ') || s.trim();
+
+/** Exact: equal on words (case, hyphens, punctuation and spacing aside); among several, the option whose trimmed text is the answer, else none. Loose: every word of the shorter text is in the other; the best overlap wins, a tie is no match. */
 export function matchOption(options: string[], want: string): { option: string; loose: boolean } | null {
   const ww = words(want);
-  const exact = ww.length ? options.find((o) => words(o).join(' ') === ww.join(' ')) : undefined;
-  if (exact !== undefined) return { option: exact, loose: false };
+  const k = key(want);
+  const same = k ? options.filter((o) => key(o) === k) : [];
+  if (same.length) {
+    const own = same.find((o) => o.trim().toLowerCase() === want.trim().toLowerCase());
+    return same.length === 1 || own !== undefined ? { option: own ?? same[0], loose: false } : null;
+  }
   const scored = options.flatMap((o) => {
     const ow = words(o);
     const [short, long] = ow.length <= ww.length ? [ow, ww] : [ww, ow];
@@ -89,15 +96,15 @@ export function matchOption(options: string[], want: string): { option: string; 
 
 const actionOf = (f: Field): FillPlan['action'] => (f.kind === 'select' ? 'select' : OPTION_KINDS.has(f.kind) ? 'check' : 'fill');
 
-/** A plan setting `want`; on an option field only an option of it (I10). Null when there is nothing to set. */
+/** A plan setting `want`; on an option field only an option of it, matched exactly: an overlap is left to the AI (I10). Null when there is nothing to set. */
 function put(f: Field, want: string | undefined, source: FieldSource): FillPlan | null {
   if (!want?.trim()) return null;
   if (!OPTION_KINDS.has(f.kind)) return { fieldId: f.id, action: 'fill', value: want, source };
   const m = matchOption(f.options, want);
-  return m && { fieldId: f.id, action: actionOf(f), value: m.option, source: m.loose ? 'loose' : source };
+  return m && !m.loose ? { fieldId: f.id, action: actionOf(f), value: m.option, source } : null;
 }
 
-const ask = (f: Field, reason: Question['reason'], context: string | null = null): FillPlan => ({
+export const ask = (f: Field, reason: Question['reason'], context: string | null = null): FillPlan => ({
   fieldId: f.id,
   action: 'ask',
   ask: {
@@ -147,7 +154,7 @@ function rule(f: Field, c: ResolveCtx, resumeId?: string): FillPlan | null {
   // A saved salary is the user's earlier answer to a question always asked: reviewed like one (`asked`).
   const bySaved = s && put(f, s.answer, isSalary(f.label) ? 'asked' : 'saved');
   if (bySaved) return bySaved;
-  if (isSalary(f.label)) return ask(f, 'salary');
+  if (isSalary(f.label)) return ask(f, 'salary', s ? `Your saved answer: ${s.answer}` : null); // a saved answer that is no option is shown, not lost
   if (isEssay(f)) return ask(f, 'essay');
   if (isSecret(f)) return f.required ? ask(f, 'required') : skip(f); // never to the AI map, never guessed
   return null;

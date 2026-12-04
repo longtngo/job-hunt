@@ -38,7 +38,7 @@ export const ApplyDetails = z
   .partial();
 export type ApplyDetails = z.infer<typeof ApplyDetails>;
 
-/** `drafted`: an essay the agent wrote into the form itself, unseen by you (reviewed as a check). */
+/** `drafted`: an essay the agent wrote into the form itself, unseen by you (reviewed as a check). `loose` is kept only for older run records: nothing produces it now. */
 export type FieldSource = 'profile' | 'resume-file' | 'saved' | 'asked' | 'essay' | 'essay-edited' | 'drafted' | 'guess' | 'loose' | 'typed';
 export const MARKED: Record<FieldSource, 'you answered' | 'check' | null> = {
   profile: null, 'resume-file': null, saved: null,
