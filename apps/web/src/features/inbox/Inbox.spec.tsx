@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { copy, localDay, type JobSummary, type RejectedEntry } from '@jh/shared';
 import { server } from '../../test/setup';
@@ -1093,6 +1093,235 @@ describe('Apply for me and Select', () => {
       await waitFor(() => expect(screen.queryByRole('checkbox')).toBeNull());
       expect(screen.queryByText('Before the agent starts')).toBeNull();
       expect(onOpenRun).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('focus after a row action removes its row', () => {
+  // A small live server: the list is `store`; I applied and Apply for me change it, so rows leave the way they do in the app.
+  let store: JobSummary[];
+  let hold: Promise<void> | null;
+  let skip: number[];
+  let keep: boolean;
+  const posts: number[][] = [];
+  beforeEach(() => {
+    hold = null; skip = []; keep = false; posts.length = 0;
+    server.use(
+      http.get('*/api/jobs', () => HttpResponse.json({ jobs: store, noProfile: false, rejected: [], line: 5 })),
+      http.patch('*/api/jobs/:id/status', async ({ request, params }) => {
+        const { status } = (await request.json()) as { status: JobSummary['status'] };
+        await hold;
+        store = store.map((j) => (j.id === Number(params.id) ? { ...j, status } : j));
+        return new HttpResponse(null, { status: 200 });
+      }),
+      http.post('*/api/apply', async ({ request }) => {
+        const { ids } = (await request.json()) as { ids: number[] };
+        posts.push(ids);
+        await hold;
+        const queued = ids.filter((id) => !skip.includes(id));
+        if (!keep) store = store.map((j) => (queued.includes(j.id) ? { ...j, applying: { runId: 100 + j.id, state: 'queued' } } : j));
+        return HttpResponse.json({ queued: queued.map((jobId) => ({ jobId, runId: 100 + jobId })), skipped: ids.filter((id) => skip.includes(id)).map((id) => ({ id, why: 'open' })) });
+      }),
+      http.get('*/api/apply/basics', () => HttpResponse.json({ fullName: 'Alex Rivera', email: 'alex@example.com', phone: null, city: null })),
+      http.get('*/api/profile', () => HttpResponse.json({ apply: {} })),
+      http.put('*/api/profile', () => new HttpResponse(null, { status: 204 })),
+    );
+  });
+  afterEach(() => { act(() => { toast.dismiss(); }); }); // a toast left up would answer the next test's query
+  const rows = (...ids: number[]) => ids.map((id) => job(id, { score: 10 - id }));
+  const Live = ({ only, filter }: { only?: number[]; filter?: string }) => {
+    const q = useJobs();
+    return q.data ? <Inbox jobs={q.data.jobs.filter((j) => !only || only.includes(j.id))} rejected={[]} line={5} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} filter={filter} /> : null;
+  };
+  const mount = async (jobs: JobSummary[], o: { only?: number[]; filter?: string; around?: React.ReactNode; confirmed?: boolean } = {}) => {
+    store = jobs;
+    const qc = testQueryClient();
+    if (o.confirmed !== false) qc.setQueryData(['profile'], { apply: { basicsConfirmed: true } });
+    render(<QueryClientProvider client={qc}>{o.around}<div role="tabpanel" data-state="active"><Live only={o.only} filter={o.filter} /></div><Toaster /></QueryClientProvider>);
+    await waitFor(() => expect(document.querySelector('h2[data-focus-home]')).toBeTruthy());
+  };
+  const art = (id: number) => document.querySelector<HTMLElement>(`article[data-job-id="${id}"]`)!;
+  const btn = (id: number, name: string) => within(art(id)).getByRole('button', { name });
+  const press = (id: number, name: string) => { const b = btn(id, name); b.focus(); fireEvent.click(b); return b; };
+  const focused = (el: () => Element | null) => waitFor(() => expect(document.activeElement).toBe(el()));
+  // Long enough for the hand-on's frame loop to run and act (it acts within a few frames of the row going); a "stays put" check waits this out.
+  const settle = () => act(() => new Promise<void>((r) => setTimeout(r, 200)));
+  const heading = (name: string) => screen.getByRole('heading', { name });
+  const gate = () => { let release!: () => void; hold = new Promise<void>((r) => { release = r; }); return release; };
+
+  it('I applied hands focus to the next row, else the previous, else the To decide or Inbox clear heading', async () => {
+    await mount(rows(1, 2, 3));
+    press(2, 'I applied');
+    await focused(() => art(3));
+    press(3, 'I applied');
+    await focused(() => art(1));
+    press(1, 'I applied');
+    await focused(() => heading('Inbox clear'));
+  });
+
+  it('I applied leaves focus alone when the user moved it before the row went', async () => {
+    await mount(rows(1, 2));
+    const b = press(1, 'I applied');
+    b.blur(); // the user clicked off to blank page, before the list showed the row gone
+    await waitFor(() => expect(art(1)).toBeNull());
+    await settle();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('I applied hands focus on without checkVisibility (Safari before 17.4)', async () => {
+    const saved = Element.prototype.checkVisibility;
+    delete (Element.prototype as { checkVisibility?: unknown }).checkVisibility;
+    try {
+      await mount(rows(1, 2, 3));
+      press(2, 'I applied');
+      await focused(() => art(3));
+    } finally { Element.prototype.checkVisibility = saved; }
+  });
+
+  it('a refused Undo on the I applied toast hands focus on again, not <body>', async () => {
+    await mount(rows(1, 2, 3));
+    press(2, 'I applied');
+    await focused(() => art(3));
+    const undo = await screen.findByRole('button', { name: 'Undo' });
+    server.use(http.patch('*/api/jobs/:id/status', () => HttpResponse.json({ message: 'no' }, { status: 400 })));
+    act(() => undo.focus()); // as a click or a Tab leaves it: the button keeps focus through the toast's exit, then goes, and focus with it
+    fireEvent.click(undo);
+    await focused(() => art(3));
+  });
+
+  it('Undo on the I applied toast focuses the restored row', async () => {
+    await mount(rows(1, 2, 3));
+    press(2, 'I applied');
+    await focused(() => art(3));
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(art(2)).toBeTruthy());
+    await focused(() => art(2));
+  });
+
+  describe('Apply for me', () => {
+    it('on one row hands focus to the next row once it is queued', async () => {
+      const release = gate();
+      await mount(rows(1, 2, 3));
+      press(1, 'Apply for me');
+      await waitFor(() => expect(posts).toEqual([[1]]));
+      expect(document.activeElement).toBe(btn(1, 'Apply for me')); // nothing moves while the POST is out
+      release();
+      await focused(() => art(2));
+    });
+
+    it('a skipped row keeps focus on its button', async () => {
+      skip = [1];
+      await mount(rows(1, 2));
+      const b = press(1, 'Apply for me');
+      await waitFor(() => expect(screen.getByText(/Couldn't start Co1/)).toBeTruthy());
+      await settle();
+      expect(document.activeElement).toBe(b);
+    });
+
+    it('with none queued nothing moves, even when focus was already on the page', async () => {
+      skip = [1];
+      await mount(rows(1, 2));
+      fireEvent.click(btn(1, 'Apply for me')); // no focus on the button: <body>, which a hand-on would take
+      await waitFor(() => expect(screen.getByText(/Couldn't start Co1/)).toBeTruthy());
+      await settle();
+      expect(document.activeElement).toBe(document.body);
+    });
+
+    it('a row still listed after the refetch is not gone: nothing moves', async () => {
+      keep = true;
+      await mount(rows(1, 2));
+      fireEvent.click(btn(1, 'Apply for me'));
+      await waitFor(() => expect(posts).toEqual([[1]]));
+      await settle();
+      expect(document.activeElement).toBe(document.body);
+      // The hand-on keeps looking for the row for 60 frames; unmounting ends it (the row is "gone") before it can act in the next test.
+      cleanup(); await settle();
+    });
+
+    it('a user who moved focus while the POST was out keeps it where they put it', async () => {
+      const release = gate();
+      await mount(rows(1, 2));
+      const b = press(1, 'Apply for me');
+      await waitFor(() => expect(posts).toEqual([[1]]));
+      b.blur();
+      release();
+      await waitFor(() => expect(art(1)).toBeNull());
+      await settle();
+      expect(document.activeElement).toBe(document.body);
+    });
+
+    describe('on selected rows', () => {
+      const select = (...ids: number[]) => {
+        fireEvent.click(screen.getByRole('button', { name: 'Select' }));
+        for (const id of ids) fireEvent.click(within(art(id)).getByRole('checkbox', { name: 'Select' }));
+      };
+      const bar = (n: number) => screen.getByRole('button', { name: `Apply for me (${n})` });
+
+      it('hands focus to the row after the last queued one; a row between selected ones is not the heir', async () => {
+        await mount(rows(1, 2, 3, 4));
+        select(1, 3);
+        bar(2).focus(); fireEvent.click(bar(2));
+        await focused(() => art(4));
+      });
+
+      it('a skipped row is a valid heir, and only queued rows count as gone', async () => {
+        skip = [2];
+        await mount(rows(1, 2, 3));
+        select(1, 2);
+        bar(2).focus(); fireEvent.click(bar(2)); // the Select bar goes with the run: its button had the focus
+        await focused(() => art(2));
+        expect(art(1)).toBeNull();
+      });
+
+      it('the last row queued goes to the heading', async () => {
+        await mount(rows(1, 2));
+        select(1, 2);
+        bar(2).focus(); fireEvent.click(bar(2));
+        await focused(() => heading('Inbox clear'));
+      });
+    });
+
+    describe('from the basics card', () => {
+      const start = async () => { const save = await screen.findByRole('button', { name: 'Save and start' }); save.focus(); fireEvent.click(save); };
+
+      it('queued: focus goes to the heir row though the user was in the card', async () => {
+        await mount(rows(1, 2, 3), { confirmed: false });
+        fireEvent.click(btn(1, 'Apply for me'));
+        await start();
+        await focused(() => art(2));
+      });
+
+      it('none queued: the card stays and nothing moves', async () => {
+        skip = [1];
+        await mount(rows(1, 2), { confirmed: false });
+        fireEvent.click(btn(1, 'Apply for me'));
+        await start();
+        await waitFor(() => expect(screen.getByText(/Couldn't start/)).toBeTruthy());
+        await settle();
+        expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Save and start' }));
+      });
+    });
+  });
+
+  describe('under a filter, the last matching row leaving', () => {
+    const filterInput = <input aria-label="Filter" />;
+    it('goes to Up next', async () => {
+      await mount([...rows(1), job(4, { status: 'applied', followUpOn: localDay() })], { filter: 'f', around: filterInput });
+      press(1, 'I applied');
+      await focused(() => screen.getByRole('heading', { name: /^Up next/ }));
+    });
+
+    it('else the Filter input', async () => {
+      await mount(rows(1), { filter: 'f', around: filterInput });
+      press(1, 'I applied');
+      await focused(() => screen.getByLabelText('Filter'));
+    });
+
+    it('else the side panel\'s selected tab (never a main-page tab)', async () => {
+      const around = <><div role="tablist"><button role="tab" aria-selected="true">Inbox</button></div><aside><div role="tablist"><button role="tab" aria-selected="false">Run</button><button role="tab" aria-selected="true">Chat</button></div></aside></>;
+      await mount(rows(1), { filter: 'f', around });
+      press(1, 'I applied');
+      await focused(() => screen.getByRole('tab', { name: 'Chat' }));
     });
   });
 });

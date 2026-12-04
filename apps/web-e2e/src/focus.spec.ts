@@ -9,6 +9,15 @@ async function serve(page: Page, jobs: ReturnType<typeof job>[], rejectAfterMs =
     const req = route.request();
     const path = new URL(req.url()).pathname;
     if (path === '/api/searches') return route.fulfill({ json: { searches: [] } }); // the shell polls it
+    if (path === '/api/profile') return route.fulfill({ json: { apply: { basicsConfirmed: true } } });
+    // Apply for me queues the jobs: they leave the Inbox list.
+    if (path === '/api/apply' && req.method() === 'POST') {
+      const ids = (req.postDataJSON() as { ids: number[] }).ids;
+      for (const id of ids) jobs[jobs.findIndex((j) => j.id === id)] = { ...jobs.find((j) => j.id === id)!, applying: { state: 'queued', runId: 100 + id } } as never;
+      return route.fulfill({ json: { queued: ids.map((id) => ({ jobId: id, runId: 100 + id })), skipped: [] } });
+    }
+    // A run with no detail: the run panel shows nothing (answering {} crashes it).
+    if (path.startsWith('/api/apply/runs/')) return route.fulfill({ status: 404, json: { message: 'Not found' } });
     // The Applying tab's summary: nothing applying (the top bar reads its queue).
     if (path === '/api/apply') return route.fulfill({ json: { now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
     const id = Number(path.split('/')[3]);
@@ -385,5 +394,81 @@ test.describe('focus returns', () => {
     await page.waitForTimeout(3500); // both refused, one after the other; the refresh has come back
     expect(await colSeq(page)).toBe('applied>screening>interviewing>applied');
     await expect(cardIn(page, 'applied', 1)).toBeFocused();
+  });
+
+  // Inbox: the row a button sat on goes away; focus goes to the next row, else the previous, else the section heading, else (phone width) the side tab.
+  const row = (page: Page, company: string) => page.getByRole('article').filter({ hasText: company });
+  const applied = async (page: Page, company: string) => {
+    await row(page, company).getByRole('button', { name: 'I applied' }).focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByText(/Moved .* to Applied/)).toBeVisible();
+  };
+  const applyForMe = async (page: Page, company: string) => {
+    await row(page, company).getByRole('button', { name: 'Apply for me' }).focus();
+    await page.keyboard.press('Enter');
+    await expect(row(page, company)).toHaveCount(0);
+  };
+
+  test('I applied on the first of two rows focuses the next row', async ({ page }) => {
+    await serve(page, [job(1, 'Acme'), job(2, 'Beta')]);
+    await page.goto('/');
+    await applied(page, 'Acme');
+    await expectFocus(page, row(page, 'Beta'));
+  });
+
+  test('I applied on the only row focuses the section heading', async ({ page }) => {
+    await serve(page, [job(1, 'Acme')]);
+    await page.goto('/');
+    await applied(page, 'Acme');
+    await expectFocus(page, page.getByRole('heading', { name: 'Inbox clear' }));
+  });
+
+  test("the I applied toast's Undo focuses the restored row", async ({ page }) => {
+    await serve(page, [job(1, 'Acme'), job(2, 'Beta')]);
+    await page.goto('/');
+    await applied(page, 'Acme');
+    await undo(page, 'Moved', 'mouse');
+    await expect(row(page, 'Acme')).toBeVisible();
+    await afterToasts(page);
+    await expectFocus(page, row(page, 'Acme'));
+  });
+
+  test('Apply for me on one row focuses the next row', async ({ page }) => {
+    await serve(page, [job(1, 'Acme'), job(2, 'Beta')]);
+    await page.goto('/');
+    await applyForMe(page, 'Acme');
+    await expectFocus(page, row(page, 'Beta'));
+  });
+
+  test('Apply for me on selected rows focuses the first row left', async ({ page }) => {
+    await serve(page, [job(1, 'Acme'), job(2, 'Beta'), job(3, 'Gamma')]);
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Select' }).click();
+    for (const n of ['Acme', 'Beta']) await row(page, n).getByRole('checkbox', { name: 'Select' }).check();
+    await page.getByRole('button', { name: /^Apply for me \(2\)/ }).focus();
+    await page.keyboard.press('Enter');
+    await expect(row(page, 'Acme')).toHaveCount(0);
+    await expectFocus(page, row(page, 'Gamma'));
+  });
+
+  test('Apply for me at phone width, with the run panel open, focuses the side tab that is selected', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 800 });
+    await serve(page, [job(1, 'Acme'), job(2, 'Beta')]);
+    await page.goto('/');
+    await applyForMe(page, 'Acme');
+    // Below 900 px the run panel covers the rows: the next row is not visible, so focus goes to the panel's selected tab.
+    const tab = page.locator('aside [role="tab"][aria-selected="true"]');
+    await expectFocus(page, tab);
+    expect(await tab.evaluate((e) => e.checkVisibility())).toBe(true);
+  });
+
+  test('Apply for me at phone width without checkVisibility (Safari before 17.4) still reaches the side tab', async ({ page }) => {
+    await page.addInitScript(() => { delete (Element.prototype as { checkVisibility?: unknown }).checkVisibility; });
+    await page.setViewportSize({ width: 390, height: 800 });
+    await serve(page, [job(1, 'Acme'), job(2, 'Beta')]);
+    await page.goto('/');
+    await applyForMe(page, 'Acme');
+    // The hidden next row cannot take focus, so the hand-on goes on down its list to the panel's selected tab.
+    await expectFocus(page, page.locator('aside [role="tab"][aria-selected="true"]'));
   });
 });

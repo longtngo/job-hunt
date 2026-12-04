@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { toast } from 'sonner';
 import { useQueryClient } from '@tanstack/react-query';
 import { awayApplying, copy, localDay, type JobSummary, type Outcome, type ProfileData, type RejectedEntry } from '@jh/shared';
@@ -7,7 +8,7 @@ import { type Enqueued, useEnqueue, useMarkViewed, useOnce, useSetStatus } from 
 import { MissingBasics, SKIP } from '@/features/applying/PanelCards';
 import { companyLabel, jobInSentence } from '@/lib/format';
 import { cn } from '@/lib/utils';
-import { focusFallback } from '@/lib/return-focus';
+import { afterGone, focusAfterUndo, focusFallback, watchMoved } from '@/lib/return-focus';
 import { MetaLine, NewChip } from '@/features/shared/MetaLine';
 import { HandLine, handLineShown } from '@/features/shared/HandLine';
 import { OutcomeDialog } from '@/features/shared/OutcomeDialog';
@@ -36,6 +37,19 @@ export interface InboxProps {
   /** The active filter (trimmed): `jobs` and `rejected` already follow it. */
   filter?: string; onClearFilter?: () => void;
 }
+
+// Where focus rests when no row is left to take it: the To decide / Inbox clear heading, Up next, the filter input.
+const HOMES = ['#inbox-todecide', '#inbox-upnext', 'input[aria-label="Filter"]'];
+/** Focuses the first selector that matches an element on screen and takes focus (a hidden one is skipped; without checkVisibility, Safari
+ * before 17.4, a hidden one is tried and refuses focus, so the next is tried). */
+const focusFirst = (sels: string[]) => {
+  for (const s of sels) {
+    const el = document.querySelector<HTMLElement>(s);
+    if (!el || !(el.checkVisibility?.() ?? true)) continue;
+    el.focus();
+    if (document.activeElement === el) return;
+  }
+};
 
 export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onOpenRun = () => undefined, onChat = () => undefined, rejected, line, filter = '', onClearFilter = () => undefined }: InboxProps) {
   const setStatus = useSetStatus();
@@ -71,13 +85,40 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
     markFocus.current = document.activeElement === btn ? btn : null;
     mark.mutateAsync({ ids: shownNew.map((j) => j.id) }).catch(() => { markFocus.current = null; }).finally(() => { marking.current = false; });
   };
+  // Hand-on order for the rows `ids`: the rows after the last of them first, then those before it, nearest first. A row of `ids` among
+  // them is harmless: handOn acts only once every one of `ids` is gone, and a selector for a gone row matches nothing.
+  const heirs = (ids: number[]) => {
+    const all = ready.map((j) => j.id);
+    const last = Math.max(...ids.map((id) => all.indexOf(id)));
+    return [...all.slice(last + 1), ...all.slice(0, last).reverse()];
+  };
+  // Call when the rows `ids` may go (`moved`, from watchMoved, taken at the press). Once they are gone, focus that was lost (and not
+  // moved by the user) goes to the first heir still shown, else a heading or the filter, else the side panel's tab (it covers the app on phones).
+  const handOn = (ids: number[], moved: () => boolean = watchMoved()) => {
+    const order = heirs(ids);
+    afterGone(
+      // Gone, and focus out of the toasts: an Undo button keeps focus through the toast's exit animation, then goes, and focus with it.
+      () => !ids.some((id) => document.querySelector(`article[data-job-id="${id}"]`)) && !document.activeElement?.closest('[data-sonner-toaster]'),
+      () => focusFirst([...order.map((id) => `article[data-job-id="${id}"]`), ...HOMES, 'aside [role="tab"][aria-selected="true"]']),
+      moved,
+    );
+  };
   // No confirmation: a misclick is undone from the toast (the server accepts only this one move back to the Inbox).
   // mutateAsync, not mutate's callbacks: a second click before the first settles would drop the first toast. Errors toast from the MutationCache.
-  const applied = (j: JobSummary) =>
-    setStatus.mutateAsync({ id: j.id, status: 'applied' }).then(
-      () => toast(`Moved ${jobInSentence(j)} to Applied.`, { duration: 6000, action: { label: 'Undo', onClick: () => setStatus.mutate({ id: j.id, status: 'ingested' }) } }),
+  // A refused Undo leaves the row gone and focus on <body> (the Undo button went, sonner hands back only when its last toast closes): hand on again.
+  const undo = (j: JobSummary) => {
+    const back = setStatus.mutateAsync({ id: j.id, status: 'ingested' });
+    focusAfterUndo(`article[data-job-id="${j.id}"]`, back);
+    back.catch(() => handOn([j.id], () => false));
+  };
+  const applied = (j: JobSummary) => {
+    // The row leaves in this render (useJobs shows the move at once), so the hand-on runs at the press.
+    handOn([j.id]);
+    return setStatus.mutateAsync({ id: j.id, status: 'applied' }).then(
+      () => toast(`Moved ${jobInSentence(j)} to Applied.`, { duration: 6000, action: { label: 'Undo', onClick: () => undo(j) } }),
       () => undefined,
     );
+  };
 
   // Apply for me: a To decide row (ingested; the other groups are initialized) with a link to open (a by-hand job may have none) and no
   // open run (a stopped one has Open run; the server refuses a second run).
@@ -101,11 +142,15 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
     if (text) toast(`${text[0].toUpperCase()}${text.slice(1)}.`);
   };
   const queue = async (ids: number[], bulk: boolean) => {
+    const moved = watchMoved(); // at the press: `once` runs this at once
     const res = await enqueue.mutateAsync(ids);
-    report(res, bulk);
     const q = res.queued.find((x) => x.jobId === ids[0]);
-    if (!bulk && q) onOpenRun(q.runId, q.jobId);
-    if (bulk && res.queued.length) endSelect();
+    // The screen settles first, in this task: the Select bar (its button holds focus) goes, or the run panel opens (below 900 px it covers
+    // the rows), so the hand-on, which looks once on the next frame, sees what the user will see.
+    flushSync(() => { if (bulk && res.queued.length) endSelect(); if (!bulk && q) onOpenRun(q.runId, q.jobId); });
+    // Only queued rows go (a skipped one stays and is a valid heir); the list has refetched by now, so they are gone.
+    if (res.queued.length) handOn(res.queued.map((q) => q.jobId), moved);
+    report(res, bulk);
   };
   // ponytail: reads the profile the App keeps cached, no fetch of its own; with none cached yet the basics card shows (it loads the profile).
   // upgrade path: useProfile() here once every spec that renders the Inbox serves GET /profile.
@@ -130,10 +175,11 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
         jobIds={b.ids}
         onCancel={() => setBasics(null)}
         onStarted={(res) => {
-          setBasics(null);
+          // The screen settles first, as in queue: the card (its button holds focus) and a bulk run's Select bar go, or the run panel opens.
+          flushSync(() => { setBasics(null); if (b.bulk) endSelect(); else onOpenRun(res.queued[0].runId, res.queued[0].jobId); });
+          // The user tabbed into the card, which unmounts: no press-time watcher would read anything but moved.
+          handOn(res.queued.map((q) => q.jobId), () => false);
           report(res, b.bulk);
-          if (b.bulk) endSelect();
-          else onOpenRun(res.queued[0].runId, res.queued[0].jobId);
         }}
       />
     </div>
@@ -209,8 +255,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
     const hid = rejectedWasShown.current && !showRejected;
     rejectedWasShown.current = showRejected;
     if (!hid || document.activeElement !== document.body) return;
-    const to = ['#inbox-todecide', '#inbox-upnext', 'input[aria-label="Filter"]'].map((s) => document.querySelector<HTMLElement>(s)).find(Boolean);
-    to?.focus();
+    focusFirst(HOMES);
   });
   // The Rejected section's Undo status lines: here, so one said after a filter hid that section is still heard. First in both trees, so
   // React keeps this one element (a live region is announced only once mounted).

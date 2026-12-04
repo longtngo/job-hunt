@@ -562,6 +562,16 @@ describe('under a filter, the last matching rejected job leaving hides the secti
     await waitFor(() => expect(document.activeElement).toBe(document.getElementById('inbox-todecide')));
   });
 
+  it('without checkVisibility (Safari before 17.4) it still renders and focuses To decide\'s heading', async () => {
+    const saved = Element.prototype.checkVisibility;
+    delete (Element.prototype as { checkVisibility?: unknown }).checkVisibility;
+    try {
+      await filtered([done(1), job(10), job(2)]);
+      await leave(copy.rejected.ok);
+      await waitFor(() => expect(document.activeElement).toBe(document.getElementById('inbox-todecide')));
+    } finally { Element.prototype.checkVisibility = saved; }
+  });
+
   it('else Up next\'s heading', async () => {
     await filtered([done(1), job(11, { status: 'applied', followUpOn: '2026-01-01' })]);
     await leave(copy.rejected.ok);

@@ -20,3 +20,6 @@ Element.prototype.scrollIntoView ??= noop;
 
 // jsdom has no ResizeObserver (the Company section's clamp re-measures on resize); a test that needs one firing stubs its own.
 globalThis.ResizeObserver ??= class { observe = noop; unobserve = noop; disconnect = noop; };
+
+// jsdom has no checkVisibility (the Inbox's focus hand-on reads it); every element counts as shown here, so visibility is guarded by the real-Chrome e2e.
+Element.prototype.checkVisibility ??= () => true;
