@@ -4,6 +4,7 @@ import { DndContext, DragOverlay, KeyboardSensor, PointerSensor, useSensor, useS
 import { isSystemStatus, Outcome, STATUSES, Status, type JobSummary } from '@jh/shared';
 import { useSetStatus } from '@/api/hooks';
 import { plural } from '@/lib/format';
+import { afterGone, focusLost, watchMoved } from '@/lib/return-focus';
 import { cn } from '@/lib/utils';
 import { statusLabel } from '@/features/shared/MetaLine';
 import { OutcomeDialog } from '@/features/shared/OutcomeDialog';
@@ -13,12 +14,25 @@ import { inboxGroups } from '@/features/inbox/groups';
 import { doneHideDays, isOld, visibleDone } from './doneFilter';
 import { collision, phoneColumn, savePhoneColumn, usePhone } from './layout';
 
+// A press since now: the user acting. A window switch blurs with no press; opening and refolding a column (one button) is a press.
+const pressedSince = () => {
+  let pressed = false;
+  const mark = (e: Event) => {
+    // Not a press: a held key's repeat, or a bare modifier (Alt or Ctrl of an Alt+Tab or Ctrl+Tab window switch).
+    if (e instanceof KeyboardEvent && (e.repeat || ['Alt', 'Control', 'Meta', 'Shift'].includes(e.key))) return;
+    pressed = true;
+    for (const t of ['pointerdown', 'keydown']) document.removeEventListener(t, mark, true);
+  };
+  for (const t of ['pointerdown', 'keydown']) document.addEventListener(t, mark, true);
+  return () => pressed;
+};
+
 export function Board({ jobs, onOpen, onChat, noProfile }: { jobs: JobSummary[]; onOpen: (id: number) => void; onChat: (id: number) => void; noProfile?: boolean }) {
   const setStatus = useSetStatus();
   const [showOld, setShowOld] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [held, setHeld] = useState<JobSummary | null>(null);
-  const [pending, setPending] = useState<JobSummary | null>(null);
+  const [pending, setPending] = useState<{ job: JobSummary; keyboard: boolean } | null>(null);
   const phone = usePhone();
   const [picked, setPicked] = useState(phoneColumn);
   const pick = (s: Status) => { setPicked(s); savePhoneColumn(s); };
@@ -30,7 +44,6 @@ export function Board({ jobs, onOpen, onChat, noProfile }: { jobs: JobSummary[];
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
     useSensor(KeyboardSensor, { keyboardCodes: { start: ['Space'], cancel: ['Escape'], end: ['Space'] } }),
   );
-  const move = setStatus.mutate;
   const board = useRef<HTMLDivElement>(null);
   const onDragStart = ({ active }: DragStartEvent) => {
     setHeld(jobs.find((x) => x.id === active.id) ?? null);
@@ -38,14 +51,19 @@ export function Board({ jobs, onOpen, onChat, noProfile }: { jobs: JobSummary[];
   };
 
   // A keyboard drop keeps focus on the card, re-rendered in its new column once the move shows (or on the strip of a folded one).
-  const dropped = useRef<{ id: number; to: Status } | null>(null);
+  const dropped = useRef<{ id: number; to: Status; nth: number } | null>(null);
+  // The strip the latest folded-column drop focused, and whether the user has pressed anything since.
+  const stripped = useRef<{ nth: number; moved: () => boolean } | null>(null);
+  const keyDrops = useRef(0);
+  // Keyboard moves still waiting on the server, by drop number: focus on nothing belongs to the latest of them.
+  const inFlight = useRef(new Set<number>());
   useEffect(() => {
     const d = dropped.current;
     // Decide only once the move shows: an empty column folds by rule and opens when the card lands.
     if (!d || jobs.find((j) => j.id === d.id)?.status !== d.to) return;
     const column = board.current?.querySelector<HTMLElement>(`[data-status="${d.to}"]`);
     // A folded column renders no cards: focus its strip instead of waiting for a card that will not come.
-    if (column?.hasAttribute('data-collapsed')) { dropped.current = null; column.querySelector<HTMLElement>('button')?.focus(); return; }
+    if (column?.hasAttribute('data-collapsed')) { dropped.current = null; column.querySelector<HTMLElement>('button')?.focus(); stripped.current = { nth: d.nth, moved: pressedSince() }; return; }
     const card = column?.querySelector<HTMLElement>(`article[data-job-id="${d.id}"]`);
     if (card) { dropped.current = null; card.focus(); }
   });
@@ -57,16 +75,35 @@ export function Board({ jobs, onOpen, onChat, noProfile }: { jobs: JobSummary[];
     const j = jobs.find((x) => x.id === active.id);
     // Only a known, user-reachable column, a real move, and a draggable card go through.
     if (!to.success || !j || isSystemStatus(to.data) || to.data === j.status || !canDrag(j)) return;
-    if (to.data === 'done') setPending(j);
-    else {
-      const mine = activatorEvent instanceof KeyboardEvent ? { id: j.id, to: to.data } : null;
-      if (mine) dropped.current = mine;
-      // A rejected move rolls back: drop its focus claim so a later move of the card there does not steal focus. Per-call mutate
-      // callbacks run only for the latest call, so a superseded move would keep the claim; each promise settles on its own.
-      // Errors still toast from the MutationCache; the catch only handles the claim.
-      if (mine) setStatus.mutateAsync({ id: j.id, status: to.data }).catch(() => { if (dropped.current === mine) dropped.current = null; });
-      else move({ id: j.id, status: to.data });
-    }
+    const keyboard = activatorEvent instanceof KeyboardEvent;
+    if (to.data === 'done') setPending({ job: j, keyboard });
+    else send(j, to.data, {}, keyboard);
+  };
+  const send = (j: JobSummary, to: Status, extra: { outcome?: Outcome; note?: string }, keyboard: boolean) => {
+    if (!keyboard) return void setStatus.mutate({ id: j.id, status: to, ...extra });
+    const nth = ++keyDrops.current;
+    const mine = { id: j.id, to, nth };
+    dropped.current = mine;
+    inFlight.current.add(nth);
+    // A rejected move rolls back: drop its focus claim so a later move of the card there does not steal focus. Per-call mutate
+    // callbacks run only for the latest call, so a superseded move would keep the claim; each promise settles on its own.
+    // Errors still toast from the MutationCache. Each move leaves `inFlight` in its own handler: a rejection still sees a later one.
+    setStatus.mutateAsync({ id: j.id, status: to, ...extra }).then(() => void inFlight.current.delete(nth), () => {
+      inFlight.current.delete(nth);
+      if (dropped.current === mine) dropped.current = null;
+      const moved = watchMoved();
+      const card = () => board.current?.querySelector<HTMLElement>(`article[data-job-id="${j.id}"]`);
+      // Rescue only the card that has focus at its rejection, or focus on nothing when no later keyboard move is still in flight.
+      const own = (focusLost(null) && ![...inFlight.current].some((n) => n > nth)) || document.activeElement === card();
+      // Rescue focus only once the card is back outside `to`: until then it is the shown move's card, and its focus is not lost.
+      afterGone(
+        () => { const c = card(); return !!c && c.closest('[data-status]')?.getAttribute('data-status') !== to; },
+        () => card()?.focus(),
+        moved,
+        // Lost: on nothing when this card owns it, or on the folded target's strip this drop focused, with no press by the user since.
+        () => (own && focusLost(null)) || (stripped.current?.nth === nth && !stripped.current.moved() && document.activeElement === board.current?.querySelector(`[data-status="${to}"][data-collapsed] button`)),
+      );
+    });
   };
 
   // As on the Inbox page: a failed job is not being read, so it waits at the top of the Inbox column.
@@ -132,10 +169,10 @@ export function Board({ jobs, onOpen, onChat, noProfile }: { jobs: JobSummary[];
       </DndContext>
       {pending && (
         <OutcomeDialog
-          job={pending}
+          job={pending.job}
           preset="Rejected"
           onCancel={() => setPending(null)}
-          onConfirm={(outcome: Outcome, note) => { move({ id: pending.id, status: 'done', outcome, ...(note && { note }) }); setPending(null); }}
+          onConfirm={(outcome: Outcome, note) => { send(pending.job, 'done', { outcome, ...(note && { note }) }, pending.keyboard); setPending(null); }}
         />
       )}
     </>

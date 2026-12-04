@@ -3,7 +3,7 @@ import { detail, job } from './support';
 
 // Where focus lands after a panel, dialog or row control goes away: only a real browser shows it (keypress clicks, removal, Radix).
 // The API is answered here, not by the shared e2e server: the other specs count the jobs on screen.
-async function serve(page: Page, jobs: ReturnType<typeof job>[]) {
+async function serve(page: Page, jobs: ReturnType<typeof job>[], rejectAfterMs = 0) {
   // A predicate, not '**/api/**': the dev server serves the app's own src/api/*.ts modules under that glob.
   await page.route((u) => u.pathname.startsWith('/api/'), async (route) => {
     const req = route.request();
@@ -17,6 +17,11 @@ async function serve(page: Page, jobs: ReturnType<typeof job>[]) {
     // Add jobs: every link is a duplicate of the second job.
     if (path === '/api/jobs') return route.fulfill({ json: { created: [], new: [], duplicates: [{ url: jobs[1].url, id: jobs[1].id, status: 'ingested' }], archived: [], invalid: [], repeatedInBatch: [] } });
     if (/^\/api\/jobs\/\d+\/runs$/.test(path)) return route.fulfill({ json: [] });
+    // rejectAfterMs > 0: the server refuses every status change after that delay, leaving `jobs` as it was.
+    if (rejectAfterMs && /^\/api\/jobs\/\d+\/status$/.test(path) && req.method() === 'PATCH') {
+      await new Promise((r) => setTimeout(r, rejectAfterMs));
+      return route.fulfill({ status: 400, json: { message: 'Cannot move there' } });
+    }
     if (/^\/api\/jobs\/\d+(\/status)?$/.test(path) && req.method() === 'PATCH') {
       const i = jobs.findIndex((j) => j.id === id);
       jobs[i] = { ...jobs[i], ...body };
@@ -111,16 +116,62 @@ test.describe('focus returns', () => {
     await serve(page, jobs);
     await page.goto('/');
     await page.getByRole('tab', { name: 'Board' }).click();
-    await page.getByRole('region', { name: 'Applied' }).getByRole('article').focus();
-    await page.keyboard.press('Space');
+    await liftTo(page, 'Screening');
     await expect(page.locator('[aria-hidden="true"] article')).toHaveCount(1); // lifted: the drag overlay shows a copy of the card
-    // The keyboard sensor moves 25 px a press, so at least one press lands on Screening, an empty 40 px strip that stays a strip.
-    const screening = page.getByRole('region', { name: 'Screening' });
-    for (let i = 0; i < 20 && !/outline-dashed/.test((await screening.getAttribute('class')) ?? ''); i++) await page.keyboard.press('ArrowRight');
-    await expect(screening).toHaveClass(/outline-dashed/);
     await page.keyboard.press('Space');
     await expect.poll(() => jobs[0].status).toBe('screening');
     await expectFocus(page, page.getByRole('region', { name: 'Screening' }).getByRole('article'));
+  });
+
+  /** Lift the card in Applied and ArrowRight until `column` is the drop target; the caller presses Space to drop. */
+  async function liftTo(page: Page, column: string) {
+    await page.getByRole('region', { name: 'Applied' }).getByRole('article').focus();
+    await page.keyboard.press('Space');
+    // dnd-kit adds its keydown listener in a setTimeout(0) after the drag starts; wait one zero-delay timer.
+    await page.evaluate(() => new Promise((r) => setTimeout(r, 0)));
+    const target = page.getByRole('region', { name: column });
+    for (let i = 0; i < 30 && !/outline-dashed/.test((await target.getAttribute('class')) ?? ''); i++) await page.keyboard.press('ArrowRight');
+    await expect(target).toHaveClass(/outline-dashed/);
+  }
+  const inApplied = (page: Page) => page.getByRole('region', { name: 'Applied' }).getByRole('article');
+
+  // The card leaves Applied, then the rejection puts it back; asked sooner, it still holds the focus it had before the drop.
+  async function expectRolledBack(page: Page) {
+    await expect(inApplied(page)).toHaveCount(0);
+    await expect(inApplied(page)).toHaveCount(1);
+    await expectFocus(page, inApplied(page));
+  }
+
+  test('a keyboard drop the server rejects after 80 ms puts focus back on the card in Applied', async ({ page }) => {
+    await serve(page, [job(1, 'Acme', { status: 'applied' })], 80);
+    await page.goto('/');
+    await page.getByRole('tab', { name: 'Board' }).click();
+    await liftTo(page, 'Screening');
+    await page.keyboard.press('Space');
+    await expectRolledBack(page);
+  });
+
+  test('a keyboard drop the server rejects into a column the user folded: focus goes from its strip to the card in Applied', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('jh.boardFolded', '{"screening":true}'));
+    await serve(page, [job(1, 'Acme', { status: 'applied' })], 80);
+    await page.goto('/');
+    await page.getByRole('tab', { name: 'Board' }).click();
+    await liftTo(page, 'Screening');
+    await page.keyboard.press('Space');
+    await expectRolledBack(page);
+  });
+
+  test('a keyboard drop to Done keeps focus on the card in Done', async ({ page }) => {
+    // Done hides cards that have sat there for a while; a fresh statusChangedAt keeps the dropped card on screen.
+    const jobs = [job(1, 'Acme', { status: 'applied', statusChangedAt: new Date().toISOString() })];
+    await serve(page, jobs);
+    await page.goto('/');
+    await page.getByRole('tab', { name: 'Board' }).click();
+    await liftTo(page, 'Done');
+    await page.keyboard.press('Space');
+    await page.getByRole('button', { name: 'Move to Done' }).click();
+    await expect.poll(() => jobs[0].status).toBe('done');
+    await expectFocus(page, page.getByRole('region', { name: 'Done' }).getByRole('article'));
   });
 
   test('at 1280, 22 ArrowRight presses from Applied move the drop target only rightwards, ending on Done', async ({ page }) => {

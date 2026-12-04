@@ -56,13 +56,13 @@ export function watchMoved() {
   return () => moved;
 }
 
-/** After a press whose control goes away: once `gone()` (frame by frame, 60 frames), run `act` if focus is lost and `moved()` (from
- * `watchMoved`, taken at the press) is false. Never gone within the cap: nothing moves. */
-export function afterGone(gone: () => boolean, act: () => void, moved: () => boolean) {
+/** After a control goes away: once `gone()` (frame by frame, 60 frames), run `act` if focus is lost (`lost`, by default on nothing)
+ * and `moved()` (from `watchMoved`, taken when the removal is decided) is false. Never gone within the cap: nothing moves. */
+export function afterGone(gone: () => boolean, act: () => void, moved: () => boolean, lost: () => boolean = () => focusLost(null)) {
   let left = 60;
   const look = () => {
     if (!gone()) return void (--left > 0 && requestAnimationFrame(look));
-    if (!moved() && focusLost(null)) act();
+    if (!moved() && lost()) act();
   };
   requestAnimationFrame(look);
 }
