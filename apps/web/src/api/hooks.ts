@@ -1,5 +1,5 @@
-import { useRef, useState } from 'react';
-import { useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback, useRef, useState } from 'react';
+import { type QueryClient, useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
 import { APPLY_OPEN_STATES, localDay, type AnswerInput, type ApplyData, type ApplyDetails, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobsData, type LearningData, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchInput, type SearchRunView, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder } from '@jh/shared';
 import { toast } from 'sonner';
 import { useMounted } from '@/lib/use-mounted';
@@ -7,8 +7,13 @@ import { api } from './client';
 
 export const hasPending = (d?: JobsData) => !!d && (!!d.aiPaused || d.jobs.some((j) => j.progress));
 
-export const useJobs = () =>
-  useQuery({ queryKey: ['jobs'], queryFn: () => api<JobsData>('GET', 'jobs'), refetchInterval: (q) => (hasPending(q.state.data) ? 2000 : 30_000), refetchOnWindowFocus: true }); // idle: catches jobs added from another tab or the API
+// The list as the server last sent it, with every move still out shown over it in the order made, so a refetch cannot send a pending
+// card back and a refused move simply stops showing.
+export function useJobs() {
+  const moves = useMutationState({ filters: { mutationKey: ['setStatus'], status: 'pending' }, select: (m) => ({ ...(m.state.variables as SetStatus), at: m.state.submittedAt }) });
+  const select = useCallback((d: JobsData) => moves.reduce<JobsData>((acc, v) => setStatusIn(acc, v, v.at), d), [moves]);
+  return useQuery({ queryKey: ['jobs'], queryFn: () => api<JobsData>('GET', 'jobs'), select, refetchInterval: (q) => (hasPending(q.state.data) ? 2000 : 30_000), refetchOnWindowFocus: true }); // idle: catches jobs added from another tab or the API
+}
 
 export const useActivity = () =>
   useQuery({ queryKey: ['activity'], queryFn: () => api<ActivityData>('GET', 'activity'), refetchInterval: 30_000, refetchOnWindowFocus: true });
@@ -62,30 +67,33 @@ export function useApi<V, R = unknown>(fn: (v: V) => Promise<R>, extra: string[]
 }
 
 type SetStatus = { id: number; status: Status; outcome?: Outcome; note?: string };
-const setStatusIn = (d: JobsData | undefined, { id, status, outcome }: SetStatus) =>
-  d && { ...d, jobs: d.jobs.map((j) => (j.id === id ? { ...j, status, outcome: outcome ?? null, statusChangedAt: new Date().toISOString() } : j)) };
+function setStatusIn(d: JobsData, { id, status, outcome }: SetStatus, at: number): JobsData {
+  return { ...d, jobs: d.jobs.map((j) => (j.id === id ? { ...j, status, outcome: outcome ?? null, statusChangedAt: new Date(at).toISOString() } : j)) };
+}
 
-// Optimistic: the card moves at once; on error only THIS job's previous row is restored, so a concurrent successful move is not undone.
+// Per client, so one client's held PATCH never blocks another's.
+const chains = new WeakMap<QueryClient, Map<number, Promise<unknown>>>();
+
+// Shown by useJobs while out; one job's moves run in the order made; a refused move stops showing, with nothing to roll back. The success
+// write keeps the move if the refresh fails, and the refresh is not awaited so a slow list or detail cannot hold the move open.
 export function useSetStatus(meta?: { silent: true }) {
   const qc = useQueryClient();
   const refresh = () => Promise.all(REFRESHED.map((k) => qc.invalidateQueries({ queryKey: [k] })));
   return useMutation({
-    meta, // silent: the caller shows the error inline
+    mutationKey: ['setStatus'],
+    meta, // silent: the caller shows the error inline; otherwise the toast comes from the app's MutationCache
     // A move to Applied sets a follow-up a week from the user's own calendar day, so it carries the browser's today.
-    mutationFn: ({ id, ...b }: SetStatus) => api('PATCH', `jobs/${id}/status`, b.status === 'applied' ? { ...b, today: localDay() } : b),
-    onMutate: async (v) => {
-      await qc.cancelQueries({ queryKey: ['jobs'] });
-      const prev = qc.getQueryData<JobsData>(['jobs'])?.jobs.find((j) => j.id === v.id);
-      qc.setQueryData<JobsData>(['jobs'], (d) => setStatusIn(d, v));
-      return { prev };
+    mutationFn: ({ id, ...b }: SetStatus) => {
+      const moving = chains.get(qc) ?? chains.set(qc, new Map()).get(qc)!;
+      const send = () => api('PATCH', `jobs/${id}/status`, b.status === 'applied' ? { ...b, today: localDay() } : b);
+      const run = (moving.get(id) ?? Promise.resolve()).then(send, send);
+      moving.set(id, run);
+      const done = () => { if (moving.get(id) === run) moving.delete(id); };
+      run.then(done, done);
+      return run;
     },
-    // The toast comes from the app's MutationCache. Restore the captured row only if the cache still shows THIS mutation's optimistic
-    // status; a later move of the same job has superseded it, so the refetch below settles the truth instead.
-    onError: (_e, v, ctx) => {
-      if (ctx?.prev) qc.setQueryData<JobsData>(['jobs'], (d) => d && { ...d, jobs: d.jobs.map((j) => (j.id === v.id && j.status === v.status ? ctx.prev! : j)) });
-      void refresh();
-    },
-    onSuccess: refresh,
+    onError: () => void refresh(),
+    onSuccess: (_r, v) => { qc.setQueryData<JobsData>(['jobs'], (d) => d && setStatusIn(d, v, Date.now())); void refresh(); },
   });
 }
 export const useCreateJobs = () => useApi((b: { urls: string[]; dryRun?: boolean }) => api<CreateJobsResult>('POST', 'jobs', b));

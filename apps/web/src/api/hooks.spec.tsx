@@ -473,3 +473,194 @@ describe('apply hooks', () => {
     }
   });
 });
+
+describe('useSetStatus with useJobs', () => {
+  type Held = { status: string; settle: (ok: boolean) => void };
+  const body = (rows: unknown[]) => ({ jobs: rows, noProfile: false, rejected: [], line: 5 });
+  // One test's server: `store` is what the list serves; each PATCH is held until the test settles it, and arrivals are recorded in order.
+  const setup = (rows = [{ id: 1, status: 'applied' }, { id: 2, status: 'applied' }]) => {
+    const store = rows.map((r) => ({ ...r }));
+    const held: Held[] = []; const arrivals: string[] = []; const lists = { n: 0, hold: null as Promise<void> | null, fail: false };
+    server.use(
+      http.get('*/api/jobs', async () => {
+        lists.n++;
+        if (lists.hold) await lists.hold;
+        if (lists.fail) return HttpResponse.json({ message: 'down' }, { status: 500 });
+        return HttpResponse.json(body(store));
+      }),
+      http.patch('*/api/jobs/:id/status', async ({ request, params }) => {
+        const b = (await request.json()) as { status: string; outcome?: string };
+        arrivals.push(`${params.id}:${b.status}`);
+        const ok = await new Promise<boolean>((res) => held.push({ status: `${params.id}:${b.status}`, settle: res }));
+        if (!ok) return HttpResponse.json({ message: 'no' }, { status: 400 });
+        const row = store.find((x) => x.id === Number(params.id))!; row.status = b.status;
+        return HttpResponse.json({});
+      }),
+    );
+    const qc = testQueryClient();
+    const seen: unknown[] = [];
+    const hook = renderHook(() => { const jobs = useJobs(); const set = useSetStatus(); seen.push(jobs.data?.jobs.find((x) => x.id === 1)?.status); return { jobs, set }; }, { wrapper: wrap(qc) });
+    const row = (id: number) => hook.result.current.jobs.data?.jobs.find((x) => x.id === id);
+    const shown = (id: number) => row(id)?.status;
+    const move = (id: number, status: string, outcome?: string) => act(() => { void hook.result.current.set.mutateAsync({ id, status, outcome } as never).catch(() => undefined); });
+    const arrived = (n: number) => waitFor(() => expect(arrivals.length).toBe(n));
+    const settle = async (status: string, ok: boolean) => { await waitFor(() => expect(held.find((h) => h.status === status)).toBeTruthy()); await act(async () => { held.find((h) => h.status === status)!.settle(ok); await new Promise((r) => setTimeout(r, 30)); }); };
+    // A refetch that has also reached the component: refetchQueries resolves before TanStack notifies observers, so wait for the new dataUpdatedAt and a render tick.
+    const refetched = async () => {
+      const at = qc.getQueryState(['jobs'])?.dataUpdatedAt;
+      await act(async () => { await qc.refetchQueries({ queryKey: ['jobs'] }); });
+      await waitFor(() => expect(qc.getQueryState(['jobs'])?.dataUpdatedAt).not.toBe(at));
+      await act(() => new Promise((r) => setTimeout(r, 30)));
+    };
+    return { qc, refetched, store, arrivals, lists, seen, row, shown, move, arrived, settle, ready: () => waitFor(() => expect(shown(1)).toBe('applied')) };
+  };
+
+  it('a refetch while a move is out keeps the moved status (I1)', async () => {
+    const t = setup(); await t.ready();
+    t.move(1, 'screening'); await t.arrived(1);
+    await t.refetched();
+    expect(t.store[0].status).toBe('applied');
+    expect(t.shown(1)).toBe('screening');
+    await t.settle('1:screening', true);
+    expect(t.shown(1)).toBe('screening');
+  });
+
+  it('a move of one job leaves another job and its own outcome as made', async () => {
+    const t = setup([{ id: 1, status: 'applied', outcome: 'x' } as never, { id: 2, status: 'applied' }]); await t.ready();
+    t.move(1, 'screening'); await t.arrived(1);
+    expect(t.shown(2)).toBe('applied');
+    expect((t.row(1) as { outcome: unknown }).outcome).toBeNull(); // a move without an outcome clears it
+    await t.settle('1:screening', false);
+    t.move(1, 'done', 'hired'); await t.arrived(2);
+    expect((t.row(1) as { outcome: unknown }).outcome).toBe('hired');
+    await t.settle('1:done', false);
+  });
+
+  it('a shown move keeps one statusChangedAt, the time it was made', async () => {
+    const t = setup(); await t.ready();
+    t.move(1, 'screening'); await t.arrived(1);
+    const at = t.qc.getMutationCache().getAll()[0].state.submittedAt;
+    expect(t.row(1)?.statusChangedAt).toBe(new Date(at).toISOString());
+    await act(() => new Promise((r) => setTimeout(r, 20)));
+    await t.refetched();
+    expect(t.row(1)?.statusChangedAt).toBe(new Date(at).toISOString());
+    await t.settle('1:screening', false);
+  });
+
+  it('a refused move shows the server status at once, never an earlier refused move (I2)', async () => {
+    const t = setup(); await t.ready();
+    t.move(1, 'screening'); t.move(1, 'interviewing');
+    await waitFor(() => expect(t.shown(1)).toBe('interviewing'));
+    let release!: () => void; t.lists.hold = new Promise<void>((r) => { release = r; }); // from now the list is slow
+    t.seen.length = 0;
+    await t.settle('1:screening', false); // m1 refused; m2's PATCH goes out
+    expect(t.shown(1)).toBe('interviewing');
+    await t.settle('1:interviewing', false);
+    expect(t.shown(1)).toBe('applied');
+    expect(t.seen).not.toContain('screening');
+    release();
+  });
+
+  it('a refused move refreshes the list', async () => {
+    const t = setup(); await t.ready();
+    t.move(1, 'screening'); await t.arrived(1);
+    const n = t.lists.n;
+    await t.settle('1:screening', false);
+    await waitFor(() => expect(t.lists.n).toBeGreaterThan(n));
+  });
+
+  it('a success keeps its status when the refresh fails (I3)', async () => {
+    const t = setup(); await t.ready();
+    t.move(1, 'screening'); await t.arrived(1);
+    t.lists.fail = true;
+    await t.settle('1:screening', true);
+    await waitFor(() => expect(t.qc.getQueryState(['jobs'])?.fetchStatus).toBe('idle'));
+    expect(t.shown(1)).toBe('screening');
+  });
+
+  it('the overlay ends when the PATCH settles, not when the refresh does (I7)', async () => {
+    const t = setup(); await t.ready();
+    t.move(1, 'screening'); await t.arrived(1);
+    let release!: () => void; t.lists.hold = new Promise<void>((r) => { release = r; });
+    await t.settle('1:screening', true);
+    expect(t.qc.isMutating({ mutationKey: ['setStatus'] })).toBe(0);
+    expect(t.shown(1)).toBe('screening');
+    release();
+  });
+
+  it.each([
+    [true, true, 'interviewing'], [true, false, 'screening'], [false, true, 'interviewing'], [false, false, 'applied'],
+  ])('two moves of one job go to the server one at a time, in the order made (I4) ok=%s,%s', async (ok1, ok2, final) => {
+    const t = setup(); await t.ready();
+    t.move(1, 'screening'); t.move(1, 'interviewing');
+    await t.arrived(1);
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    expect(t.arrivals).toEqual(['1:screening']); // the second waits for the first
+    expect(t.shown(1)).toBe('interviewing');
+    await t.settle('1:screening', ok1);
+    await t.arrived(2);
+    expect(t.shown(1)).toBe('interviewing');
+    await t.settle('1:interviewing', ok2);
+    expect(t.arrivals).toEqual(['1:screening', '1:interviewing']);
+    await waitFor(() => expect(t.shown(1)).toBe(final));
+    expect(t.store[0].status).toBe(final);
+  });
+
+  it('a move made after the first of two settles still waits for the second', async () => {
+    const t = setup(); await t.ready();
+    t.move(1, 'screening'); t.move(1, 'interviewing');
+    await t.arrived(1);
+    await t.settle('1:screening', true);
+    await t.arrived(2);
+    t.move(1, 'offer');
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    expect(t.arrivals).toEqual(['1:screening', '1:interviewing']); // offer is behind the held second
+    await t.settle('1:interviewing', true); await t.arrived(3);
+    await t.settle('1:offer', true);
+  });
+
+  it('a success refreshes the list', async () => {
+    const t = setup(); await t.ready();
+    t.move(1, 'screening'); await t.arrived(1);
+    const n = t.lists.n;
+    await t.settle('1:screening', true);
+    await waitFor(() => expect(t.lists.n).toBeGreaterThan(n));
+  });
+
+  it('another mutation still out does not show over the list', async () => {
+    const t = setup(); await t.ready();
+    server.use(http.patch('*/api/jobs/1', () => new Promise(() => undefined)));
+    const other = renderHook(() => usePatchJob(), { wrapper: wrap(t.qc) });
+    act(() => { void other.result.current.mutateAsync({ id: 1, notes: 'n' }); });
+    await waitFor(() => expect(t.qc.isMutating()).toBe(1));
+    expect(t.shown(1)).toBe('applied');
+  });
+
+  it.each([true, false])('a settled chain leaves no entry for the job (ok=%s)', async (ok) => {
+    const t = setup(); await t.ready();
+    const del = vi.spyOn(Map.prototype, 'delete');
+    try {
+      t.move(1, 'screening'); await t.arrived(1);
+      expect(del).not.toHaveBeenCalledWith(1);
+      await t.settle('1:screening', ok);
+      await waitFor(() => expect(del).toHaveBeenCalledWith(1));
+    } finally { del.mockRestore(); }
+  });
+
+  it('a held move in one client does not hold a move of the same job in another (V1)', async () => {
+    const a = setup(); await a.ready();
+    a.move(1, 'screening'); await a.arrived(1);
+    const qcB = testQueryClient();
+    const b = renderHook(() => useSetStatus(), { wrapper: wrap(qcB) });
+    act(() => { void b.result.current.mutateAsync({ id: 1, status: 'interviewing' }).catch(() => undefined); });
+    await waitFor(() => expect(a.arrivals).toEqual(['1:screening', '1:interviewing']));
+    await a.settle('1:screening', false); await a.settle('1:interviewing', false);
+  });
+
+  it('moves of different jobs are not queued behind each other', async () => {
+    const t = setup(); await t.ready();
+    t.move(1, 'screening'); t.move(2, 'screening');
+    await waitFor(() => expect(t.arrivals).toEqual(['1:screening', '2:screening']));
+    await t.settle('1:screening', false); await t.settle('2:screening', false);
+  });
+});

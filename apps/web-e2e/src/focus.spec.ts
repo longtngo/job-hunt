@@ -1,5 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
-import { detail, job } from './support';
+import { expect, test, type Locator, type Page } from '@playwright/test';
+import { detail, frames, job } from './support';
 
 // Where focus lands after a panel, dialog or row control goes away: only a real browser shows it (keypress clicks, removal, Radix).
 // The API is answered here, not by the shared e2e server: the other specs count the jobs on screen.
@@ -123,9 +123,9 @@ test.describe('focus returns', () => {
     await expectFocus(page, page.getByRole('region', { name: 'Screening' }).getByRole('article'));
   });
 
-  /** Lift the card in Applied and ArrowRight until `column` is the drop target; the caller presses Space to drop. */
-  async function liftTo(page: Page, column: string) {
-    await page.getByRole('region', { name: 'Applied' }).getByRole('article').focus();
+  /** Lift `card` (by default the one in Applied) and ArrowRight until `column` is the drop target; the caller presses Space to drop. */
+  async function liftTo(page: Page, column: string, card: Locator = page.getByRole('region', { name: 'Applied' }).getByRole('article')) {
+    await card.focus();
     await page.keyboard.press('Space');
     // dnd-kit adds its keydown listener in a setTimeout(0) after the drag starts; wait one zero-delay timer.
     await page.evaluate(() => new Promise((r) => setTimeout(r, 0)));
@@ -277,4 +277,113 @@ test.describe('focus returns', () => {
       await expectFocus(page, region.getByRole('listitem').filter({ hasText: 'Beta' }));
     });
   }
+
+  // Keyboard moves still out on the Board. The server here answers each PATCH through `patch` (its status code) and each list GET after `getDelay` ms.
+  type Board = { jobs: ReturnType<typeof job>[]; getDelay: number; patch: (id: number, status: string) => Promise<number> };
+  // Returns what has completed: `refreshed[id]` = list GETs sent after job `id`'s PATCH was answered, and fully served.
+  async function serveBoard(page: Page, s: Board) {
+    const refreshed: Record<number, number> = {};
+    const answered = new Set<number>();
+    await page.route((u) => u.pathname.startsWith('/api/'), async (route) => {
+      const req = route.request();
+      const path = new URL(req.url()).pathname;
+      if (path === '/api/searches') return route.fulfill({ json: { searches: [] } });
+      if (path === '/api/apply') return route.fulfill({ json: { now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
+      if (path === '/api/jobs' && req.method() === 'GET') {
+        const snap = JSON.parse(JSON.stringify(s.jobs)); // the server's state when the request arrived
+        const after = [...answered];
+        await new Promise((r) => setTimeout(r, s.getDelay));
+        await route.fulfill({ json: { jobs: snap, noProfile: false, rejected: [], line: 5 } }).catch(() => undefined);
+        for (const id of after) refreshed[id] = (refreshed[id] ?? 0) + 1;
+        return;
+      }
+      const m = /^\/api\/jobs\/(\d+)\/status$/.exec(path);
+      if (m && req.method() === 'PATCH') {
+        const id = Number(m[1]);
+        const { status } = req.postDataJSON() as { status: string };
+        const code = await s.patch(id, status);
+        if (code === 200) s.jobs = s.jobs.map((j) => (j.id === id ? { ...j, status } : j));
+        await route.fulfill(code === 200 ? { json: {} } : { status: 400, json: { message: 'Cannot move there' } });
+        answered.add(id);
+        return;
+      }
+      return route.fulfill({ json: {} });
+    });
+    return refreshed;
+  }
+  /** Job `id`'s PATCH has been answered and a list read that began after it has been served, then two frames for the page to paint it. */
+  async function settled(page: Page, refreshed: Record<number, number>, id: number) {
+    await expect.poll(() => refreshed[id] ?? 0).toBeGreaterThan(0);
+    await frames(page);
+  }
+  // The columns a job's card shows in, frame by frame, as "applied>screening".
+  const watchCols = (page: Page, id: number) => page.evaluate((id) => {
+    const w = window as unknown as { cols: string[] };
+    w.cols = [];
+    const look = () => {
+      const c = document.querySelector(`[data-status] article[data-job-id="${id}"]`)?.closest('[data-status]')?.getAttribute('data-status') ?? 'none';
+      if (w.cols[w.cols.length - 1] !== c) w.cols.push(c);
+      requestAnimationFrame(look);
+    };
+    look();
+  }, id);
+  const colSeq = (page: Page) => page.evaluate(() => (window as unknown as { cols: string[] }).cols.join('>'));
+  const cardIn = (page: Page, status: string, id: number) => page.locator(`[data-status="${status}"] article[data-job-id="${id}"]`);
+  /** Drop job `id`'s card from column `from` (a status) on the column labelled `to`, by keyboard. */
+  async function keyMove(page: Page, from: string, id: number, to: string) {
+    await liftTo(page, to, cardIn(page, from, id));
+    await page.keyboard.press('Space');
+  }
+
+  test('a card moved by keyboard keeps its column and focus while another move lands', async ({ page }) => {
+    let second: () => void = () => undefined;
+    const secondIn = new Promise<void>((r) => { second = r; });
+    const refreshed = await serveBoard(page, {
+      jobs: [job(1, 'Acme', { status: 'applied' }), job(2, 'Beta', { status: 'applied' })],
+      getDelay: 0,
+      patch: async (id) => {
+        if (id === 1) { await secondIn; await new Promise((r) => setTimeout(r, 50)); return 200; } // lands once move 2 is sent
+        second();
+        await new Promise((r) => setTimeout(r, 1500));
+        return 200;
+      },
+    });
+    await page.goto('/');
+    await page.getByRole('tab', { name: 'Board' }).click();
+    await keyMove(page, 'applied', 1, 'Screening');
+    await expect(cardIn(page, 'screening', 1)).toBeFocused();
+    await watchCols(page, 2);
+    await keyMove(page, 'applied', 2, 'Screening');
+    await settled(page, refreshed, 1); // move 1 has landed and its refresh has come back; move 2 still out
+    await expect(cardIn(page, 'screening', 2)).toBeFocused();
+    expect(await colSeq(page)).toBe('applied>screening');
+    await settled(page, refreshed, 2); // move 2 lands and its refresh comes back
+    await expect(cardIn(page, 'screening', 2)).toBeFocused();
+    expect(await colSeq(page)).toBe('applied>screening');
+  });
+
+  test('a card moved twice and refused twice goes straight back with focus', async ({ page }) => {
+    let second: () => void = () => undefined;
+    const secondIn = new Promise<void>((r) => { second = r; });
+    const s: Board = {
+      jobs: [job(1, 'Acme', { status: 'applied' })],
+      getDelay: 0,
+      patch: async (_id, status) => {
+        if (status === 'screening') { await Promise.race([secondIn, new Promise((r) => setTimeout(r, 1500))]); return 400; } // moves of one job run one at a time: refused after 1.5 s
+        second();
+        s.getDelay = 600; // refreshes now come back slowly
+        await new Promise((r) => setTimeout(r, 150));
+        return 400;
+      },
+    };
+    await serveBoard(page, s);
+    await page.goto('/');
+    await page.getByRole('tab', { name: 'Board' }).click();
+    await watchCols(page, 1);
+    await keyMove(page, 'applied', 1, 'Screening');
+    await keyMove(page, 'screening', 1, 'Interviewing');
+    await page.waitForTimeout(3500); // both refused, one after the other; the refresh has come back
+    expect(await colSeq(page)).toBe('applied>screening>interviewing>applied');
+    await expect(cardIn(page, 'applied', 1)).toBeFocused();
+  });
 });

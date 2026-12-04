@@ -5,7 +5,7 @@ import type { DragEndEvent } from '@dnd-kit/core';
 import { server } from '../../test/setup';
 import { job, renderWithClient } from '../../test/fixtures';
 import { toast } from 'sonner';
-import { localDay, type JobsData } from '@jh/shared';
+import { localDay } from '@jh/shared';
 import { useJobs } from '../../api/hooks';
 import { Board } from './Board';
 
@@ -227,16 +227,15 @@ describe('Board', () => {
     it('a rejected keyboard drop does not clear another card\'s pending keyboard drop: that card still gets focus', async () => {
       await view([job(1, { status: 'ingested' }), job(2, { status: 'ingested' }), job(3, { status: 'applied' })]);
       let releaseA!: () => void; const gateA = new Promise<void>((r) => { releaseA = r; });
+      let releaseB!: () => void; const gateB = new Promise<void>((r) => { releaseB = r; });
       server.use(http.patch('*/api/jobs/:id/status', async ({ params, request }) => {
         const body = (await request.json()) as Record<string, unknown>;
         if (params.id === '1') { await gateA; return HttpResponse.json({ message: 'Cannot move there' }, { status: 400 }); }
+        if (params.id === '2') await gateB; // card 2's own PATCH is held, so its drop is still out when card 1 is refused
         store = store.map((j) => (String(j.id) === params.id ? { ...j, status: body.status as never } : j));
         return HttpResponse.json({});
       }));
       await keyDrop(1, 'screening');
-      let releaseB!: () => void; const gateB = new Promise<void>((r) => { releaseB = r; });
-      const orig = qcRef.cancelQueries.bind(qcRef); let n = 0;
-      vi.spyOn(qcRef, 'cancelQueries').mockImplementation(async (...a) => { if (n++ === 0) await gateB; return orig(...a); });
       (document.activeElement as HTMLElement | null)?.blur();
       await act(async () => { onDragEnd({ active: { id: 2 }, over: { id: 'screening' }, activatorEvent: new KeyboardEvent('keydown', { code: 'Space' }) } as never); releaseA(); await new Promise((r) => setTimeout(r, 150)); });
       expect(toast.error).toHaveBeenCalled();
@@ -280,12 +279,11 @@ describe('Board', () => {
         return release;
       };
       // Each of jobs 1 and 2 has its own PATCH, answered 400 on release(id) (no id: both); `lands` is a job whose PATCH succeeds on its release instead.
-      // hang() makes the list GET never answer, so no refetch rolls the other card back.
       const rejectEach = (lands = '') => {
-        const open: Record<string, () => void> = {}; const gate: Record<string, Promise<void>> = {}; let hung = false;
+        const open: Record<string, () => void> = {}; const gate: Record<string, Promise<void>> = {};
         for (const id of ['1', '2']) gate[id] = new Promise<void>((r) => { open[id] = r; });
         server.use(
-          http.get('*/api/jobs', async () => { if (hung) await new Promise(() => undefined); return HttpResponse.json({ jobs: store }); }),
+          http.get('*/api/jobs', () => HttpResponse.json({ jobs: store })),
           http.patch('*/api/jobs/:id/status', async ({ params, request }) => {
             const id = String(params.id);
             await gate[id];
@@ -295,7 +293,7 @@ describe('Board', () => {
             return HttpResponse.json({});
           }),
         );
-        return { release: (id?: string) => { for (const i of id ? [id] : ['1', '2']) open[i](); }, hang: () => { hung = true; } };
+        return { release: (id?: string) => { for (const i of id ? [id] : ['1', '2']) open[i](); } };
       };
       const card = (column: string, co: string) => within(col(column)).getByText(co).closest('article');
       const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 100)); });
@@ -413,15 +411,15 @@ describe('Board', () => {
         await rejectedBack();
         expect(document.activeElement).toBe(card('Applied', 'Co2'));
       });
-      // Each job's PATCH is rejected on its own release; after the first rejection the list refetch never answers, so no refetch rolls the other back.
+      // Each job's PATCH is rejected on its own release.
       describe('an earlier keyboard drop rejected after a later one', () => {
         const setup = async () => {
           await view([job(1, { status: 'applied' }), job(2, { status: 'applied' })]);
-          const { release, hang } = rejectEach();
+          const { release } = rejectEach();
           await keyDrop(1, 'screening');
           await keyDrop(2, 'screening');
           await waitFor(() => expect(document.activeElement).toBe(card('Screening', 'Co2')));
-          const rejectSecondFirst = async () => { release('2'); hang(); await waitFor(() => expect(within(col('Applied')).getByText('Co2')).toBeTruthy()); await settle(); };
+          const rejectSecondFirst = async () => { release('2'); await waitFor(() => expect(within(col('Applied')).getByText('Co2')).toBeTruthy()); await settle(); };
           const rejectFirst = async () => { release('1'); await waitFor(() => expect(within(col('Applied')).getByText('Co1')).toBeTruthy()); await settle(); };
           return { rejectSecondFirst, rejectFirst };
         };
@@ -440,7 +438,7 @@ describe('Board', () => {
           expect(document.activeElement).toBe(card('Applied', 'Co1'));
         });
       });
-      it('the earlier drop rejected first, its refetch sending the pending later card back: focus goes to the later card', async () => {
+      it('the earlier drop rejected first: the pending later card stays in its column with focus, then is rescued on its own rejection', async () => {
         await view([job(1, { status: 'applied' }), job(2, { status: 'applied' })]);
         const { release } = rejectEach();
         await keyDrop(1, 'screening');
@@ -448,21 +446,24 @@ describe('Board', () => {
         await waitFor(() => expect(document.activeElement).toBe(card('Screening', 'Co2')));
         release('1');
         await waitFor(() => expect(within(col('Applied')).getByText('Co1')).toBeTruthy());
-        await waitFor(() => expect(within(col('Applied')).getByText('Co2')).toBeTruthy());
         await settle();
+        expect(within(col('Screening')).getByText('Co2')).toBeTruthy();
+        expect(document.activeElement).toBe(card('Screening', 'Co2'));
         release('2');
         await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(2));
         await settle(); await settle();
         expect(document.activeElement).toBe(card('Applied', 'Co2'));
       });
-      it('a list refresh sending both pending cards back before either rejection: focus goes to the later card', async () => {
+      it('a list refresh while both drops are pending leaves both in their column; the later card gets focus back when both are rejected', async () => {
         await view([job(1, { status: 'applied' }), job(2, { status: 'applied' })]);
         const { release } = rejectEach();
         await keyDrop(1, 'screening');
         await keyDrop(2, 'screening');
         await waitFor(() => expect(document.activeElement).toBe(card('Screening', 'Co2')));
         await act(async () => { await qcRef.invalidateQueries({ queryKey: ['jobs'] }); }); // the pending-jobs poll
-        await waitFor(() => expect(within(col('Applied')).getByText('Co2')).toBeTruthy());
+        await settle();
+        expect(within(col('Screening')).getByText('Co2')).toBeTruthy(); expect(within(col('Screening')).getByText('Co1')).toBeTruthy();
+        expect(document.activeElement).toBe(card('Screening', 'Co2'));
         release('1');
         await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
         await settle();
@@ -471,30 +472,32 @@ describe('Board', () => {
         await settle(); await settle();
         expect(document.activeElement).toBe(card('Applied', 'Co2'));
       });
-      it('a later move that already succeeded does not hold back the rescue of an earlier rejected one', async () => {
+      it('a later move that already succeeded leaves the earlier pending card in its column with focus, and does not hold back its rescue', async () => {
         await view([job(1, { status: 'applied' }), job(2, { status: 'applied' })]);
         const { release } = rejectEach('2');
         await keyDrop(1, 'screening');
         await keyDrop(2, 'screening');
         await waitFor(() => expect(document.activeElement).toBe(card('Screening', 'Co2')));
         act(() => (card('Screening', 'Co1') as HTMLElement).focus());
-        release('2'); // Co2's move lands; its refetch sends the still-pending Co1 back, and focus with it to nothing
-        await waitFor(() => expect(within(col('Applied')).getByText('Co1')).toBeTruthy());
+        release('2'); // Co2's move lands; its refetch leaves the still-pending Co1 where it is, with focus
         await settle();
-        expect(document.activeElement).toBe(document.body);
+        expect(within(col('Screening')).getByText('Co1')).toBeTruthy();
+        expect(document.activeElement).toBe(card('Screening', 'Co1'));
         release('1');
         await waitFor(() => expect(toast.error).toHaveBeenCalled());
         await settle();
         expect(document.activeElement).toBe(card('Applied', 'Co1'));
       });
-      it('two pending cards sent back by a refresh, then rejected together: focus goes to the later card', async () => {
+      it('a refresh with two pending cards leaves both in place; rejected together, focus goes to the later card', async () => {
         await view([job(1, { status: 'applied' }), job(2, { status: 'applied' })]);
         const { release } = rejectEach();
         await keyDrop(1, 'screening');
         await keyDrop(2, 'screening');
         await waitFor(() => expect(document.activeElement).toBe(card('Screening', 'Co2')));
         await act(async () => { await qcRef.invalidateQueries({ queryKey: ['jobs'] }); }); // the pending-jobs poll
-        await waitFor(() => expect(within(col('Applied')).getByText('Co2')).toBeTruthy());
+        await settle();
+        expect(within(col('Screening')).getByText('Co2')).toBeTruthy();
+        expect(document.activeElement).toBe(card('Screening', 'Co2'));
         release();
         await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(2));
         await settle(); await settle();
@@ -502,7 +505,7 @@ describe('Board', () => {
       });
       it('an earlier rejected move still gets focus back when a frame runs between its rejection and its rollback render', async () => {
         await view([job(1, { status: 'applied' }), job(2, { status: 'applied' })]);
-        const { release, hang } = rejectEach();
+        const { release } = rejectEach();
         await keyDrop(1, 'screening');
         await keyDrop(2, 'screening');
         await waitFor(() => expect(document.activeElement).toBe(card('Screening', 'Co2')));
@@ -511,7 +514,7 @@ describe('Board', () => {
         const queue: FrameRequestCallback[] = []; let calls = 0;
         raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => { if (++calls === 2) for (const f of queue.splice(0)) f(0); queue.push(cb); return calls; });
         const run = () => { for (const f of queue.splice(0)) f(0); };
-        release('2'); hang();
+        release('2');
         await waitFor(() => expect(within(col('Applied')).getByText('Co2')).toBeTruthy());
         expect(document.activeElement).toBe(card('Screening', 'Co1'));
         release('1');
@@ -520,6 +523,19 @@ describe('Board', () => {
         await settle();
         expect(calls).toBeGreaterThanOrEqual(2);
         expect(document.activeElement).toBe(card('Applied', 'Co1'));
+      });
+      it('focus on nothing belongs to the latest keyboard move still out (V3)', async () => {
+        await view([job(1, { status: 'applied' }), job(2, { status: 'applied' })]);
+        const { release } = rejectEach();
+        await keyDrop(2, 'screening');
+        await keyDrop(1, 'screening');
+        await waitFor(() => expect(document.activeElement).toBe(card('Screening', 'Co1')));
+        act(() => (document.activeElement as HTMLElement).blur());
+        release('2');
+        await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
+        await settle();
+        expect(document.activeElement).not.toBe(card('Applied', 'Co2'));
+        expect(document.activeElement).toBe(document.body);
       });
       it('the user folds the target column while the drop is in flight: rejection leaves focus on the strip they folded', async () => {
         await view([job(1, { status: 'applied' }), job(2, { status: 'screening' })]);
@@ -550,17 +566,17 @@ describe('Board', () => {
         await rejectedBack();
         expect(document.activeElement).toBe(strip);
       });
-      it('a later move rejected first leaves the in-flight set, so the earlier card it sent back is still rescued', async () => {
+      it('a later move rejected first: the earlier pending card stays in its column with focus, and is still rescued on its own rejection', async () => {
         await view([job(1, { status: 'applied' }), job(2, { status: 'applied' })]);
         const { release } = rejectEach();
         await keyDrop(1, 'screening');
         await keyDrop(2, 'screening');
         await waitFor(() => expect(document.activeElement).toBe(card('Screening', 'Co2')));
         act(() => (card('Screening', 'Co1') as HTMLElement).focus());
-        release('2'); // its refetch sends the still-pending Co1 back, and focus with it to nothing
-        await waitFor(() => expect(within(col('Applied')).getByText('Co1')).toBeTruthy());
+        release('2'); // its refetch leaves the still-pending Co1 where it is, with focus
         await settle();
-        expect(document.activeElement).toBe(document.body);
+        expect(within(col('Screening')).getByText('Co1')).toBeTruthy();
+        expect(document.activeElement).toBe(card('Screening', 'Co1'));
         release('1');
         await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(2));
         await settle();
@@ -1013,7 +1029,7 @@ describe('Board', () => {
     expect(toast.error).toHaveBeenCalledTimes(1);
   });
 
-  it('first of two quick moves of one job fails after the second settled: the stale row is not restored', async () => {
+  it('first of two quick moves of one job refused before the second is sent: the card ends where the second answer puts it, with focus', async () => {
     await view([job(1, { status: 'ingested' })]);
     let fail!: () => void;
     const gate = new Promise<void>((r) => { fail = r; });
@@ -1025,17 +1041,16 @@ describe('Board', () => {
       store = store.map((j) => ({ ...j, status: body.status }));
       return HttpResponse.json({});
     }));
-    await drop(1, 'offered');
-    await drop(1, 'applied');
-    await waitFor(() => expect(calls).toBe(2));
-    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
-    // Hold every refetch from here on: the guard alone, not the invalidate, must keep the row out of Ingested.
-    server.use(http.get('*/api/jobs', () => new Promise(() => undefined)));
+    await keyDrop(1, 'offered');
+    await keyDrop(1, 'applied');
+    expect(calls).toBe(1); // one job's PATCHes run one at a time: the second waits for the first
     fail();
+    await waitFor(() => expect(calls).toBe(2));
     await waitFor(() => expect(toast.error).toHaveBeenCalled());
-    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 100)); });
     expect(within(col('Applied')).getByText('Co1')).toBeTruthy();
     expect(within(col('Inbox')).queryByText('Co1')).toBeNull();
+    expect(document.activeElement).toBe(within(col('Applied')).getByText('Co1').closest('article'));
   });
 
   it('after a failed move the list is refetched, so a change made elsewhere meanwhile shows', async () => {
@@ -1099,15 +1114,6 @@ describe('Board', () => {
     await waitFor(() => expect(gets).toBeGreaterThanOrEqual(2));
     await waitFor(() => expect(within(col('Applied')).getByText('Co1')).toBeTruthy());
     expect(within(col('Inbox')).queryByText('Co1')).toBeNull();
-  });
-
-  it('the optimistic move cancels in-flight list fetches first', async () => {
-    await view([job(1, { status: 'ingested' })]);
-    const spy = vi.spyOn(qcRef, 'cancelQueries');
-    await drop(1, 'applied');
-    expect(spy).toHaveBeenCalledWith({ queryKey: ['jobs'] });
-    const d = qcRef.getQueryData<JobsData>(['jobs']);
-    expect(d).toBeTruthy();
   });
 
   describe('inner buttons are drag-safe', () => {
