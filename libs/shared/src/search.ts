@@ -32,6 +32,12 @@ export type SearchReason = 'not_a_post' | 'repeated' | 'in_app' | 'seen' | 'not_
 export const STICKY: SearchReason[] = ['gone', 'pay', 'not_remote'];
 export type Drop = { reason: SearchReason; detail: string | null };
 
+/** The queries a search runs (idea 15): the user's own, trimmed and non-empty, when any survive; else the profile's titles, work mode and locations, trimmed and non-empty. The AI prompt and the board adapters both normalize through here, so the two never drift. */
+export function effectiveQueries(queries: string[], titles: string, workMode: string | undefined, locations: string[]): string[] {
+  const own = queries.map((q) => q.trim()).filter(Boolean);
+  return own.length ? own : [titles, workMode, ...locations].map((s) => s?.trim() ?? '').filter(Boolean);
+}
+
 /** `hostname` as `new URL()` gives it: a name that cannot be a public site: localhost, a bare name (a bracketed IPv6 literal has no dot, so it is one), a dotted IPv4. */
 export function unsafeHost(hostname: string): boolean {
   const h = hostname.toLowerCase().replace(/\.$/, '');
@@ -94,7 +100,12 @@ export function pass2(hits: SearchHit[], counts: boolean[], candidates: boolean[
   });
 }
 
-export interface SearchView { id: number; name: string; queries: string; sites: string; everyHours: number | null; cap: number; nextRunAt: string | null; running: boolean; last: { at: string; state: 'running' | 'done' | 'failed'; added: number } | null }
+export interface SearchView { id: number; name: string; queries: string; sites: string; everyHours: number | null; cap: number; nextRunAt: string | null; running: boolean; last: { at: string; state: 'running' | 'done' | 'failed'; added: number } | null; /** The search's adapter state rows for the row chip: `warning` = 3+ consecutive failures (that board falls back to AI search). Ordered by ADAPTER_ORDER. */ adapters: { domain: string; warning: boolean }[] }
 export interface SearchHitView { id: number; url: string; title: string; company: string | null; verdict: 'added' | 'dropped' | 'over_cap'; reason: SearchReason | null; text: string; jobId: number | null; canAdd: boolean }
-export interface SearchRunView { id: number; trigger: 'schedule' | 'catch_up' | 'manual'; state: 'running' | 'done' | 'failed'; phase: 'searching' | 'filtering' | 'adding' | null; error: string | null; note: string | null; costUsd: number | null; found: number; added: number; startedAt: string; finishedAt: string | null; hits: SearchHitView[] }
+/** The time-windowed board search (idea 15): one entry per adapter a run attempted, persisted on the run as `AdapterResults` JSON. */
+export const ADAPTER_OUTCOMES = ['ok','error','stale','window-overflow','lane-busy','no-session','budget-exhausted'] as const;
+export type AdapterOutcome = (typeof ADAPTER_OUTCOMES)[number];
+export interface AdapterEntry { domain: string; outcome: AdapterOutcome; observed: number; raw: number; found: number; durationMs: number; error: string | null }
+export interface AdapterResults { windowStart: string; entries: AdapterEntry[] }
+export interface SearchRunView { id: number; trigger: 'schedule' | 'catch_up' | 'manual'; state: 'running' | 'done' | 'failed'; phase: 'searching' | 'filtering' | 'adding' | null; error: string | null; note: string | null; costUsd: number | null; found: number; added: number; startedAt: string; finishedAt: string | null; hits: SearchHitView[]; /** The run's stored adapter entries; null = the run predates board adapters (no column), [] = this run recorded none. */ adapters: AdapterEntry[] | null; /** The run-time AI-skip rule (aiSitesAndSkip) re-derived at view time from the search's current sites + the run's stored entries: true only when every selected site had an ok adapter entry. False for legacy runs. */ aiSkipped: boolean }
 export interface SearchesData { searches: SearchView[]; aiPaused?: { kind: ErrorKind; message: string } }

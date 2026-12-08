@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import {
-  copy, errorMessage, localDay, minSalaryOf, pass1, pass2, prompts, SearchCall, STICKY, urlKey,
-  type Drop, type Preferences, type SearchesData, type SearchHitView, type SearchInput, type SearchReason, type SearchRunView, type SearchView,
+  copy, effectiveQueries, errorMessage, localDay, minSalaryOf, pass1, pass2, prompts, SearchCall, STICKY, urlKey,
+  type AdapterEntry, type AdapterResults, type Drop, type Preferences, type SearchesData, type SearchHit, type SearchHitView, type SearchInput, type SearchReason, type SearchRunView, type SearchView,
 } from '@jh/shared';
 import { and, asc, desc, eq, inArray, isNull, lte } from 'drizzle-orm';
 import { AI_PAUSE, classify } from '../ai/classify';
@@ -13,10 +13,20 @@ import { DB } from '../db/tokens';
 import { CLOCK, JobsService } from '../jobs/jobs.service';
 import { AI_MODELS } from '../pipeline/pipeline.module';
 import { PipelineService } from '../pipeline/pipeline.service';
+import { SqliteAdapterStateStore } from './adapters/adapter-state';
+import { ADAPTER_ORDER, aiSitesAndSkip, normalizeSite } from './adapters/registry';
+import { ADAPTER_BUDGET_MS, runAdapterPhase } from './adapters/runner';
+import type { AdapterStateStore, LaneReader, SearchAdapter } from './adapters/types';
 import { checkGone, privateUrls, type Fetcher } from './liveness';
+import { computeWindow } from './window';
 
 /** The liveness GET; null (JOB_HUNT_READER=fake) skips liveness: every survivor passes. */
 export const SEARCH_FETCH = Symbol('SEARCH_FETCH');
+/** The board adapters for this process; search.module registers the five live ones, specs inject fakes via the constructor. */
+export const ADAPTERS = Symbol('ADAPTERS');
+/** What the adapters are built with: one fetcher, one lane browser (both null under fakeReader offline mode - search.module gates them together: feed adapters then record an offline error and never reach the network, lane adapters record error "no lane" and never drive a real browser), one clock. */
+export const ADAPTER_DEPS = Symbol('ADAPTER_DEPS');
+export interface AdapterDeps { fetch: typeof fetch | null; lane: LaneReader | null; now: () => number }
 const HOUR = 3_600_000;
 const TICK_MS = 60_000;
 /** Dropped reasons Add anyway takes (classified positively: a reason not listed is never addable). */
@@ -24,10 +34,12 @@ const ADDABLE: SearchReason[] = ['seen', 'not_remote', 'pay', 'gone', 'same_role
 type Trigger = SearchRunView['trigger'];
 type SearchRow = typeof searches.$inferSelect;
 type HitRow = typeof searchHits.$inferSelect;
-/** What a run's fail needs to put a schedule back (I8). */
-type Started = { runId: number; searchId: number; trigger: Trigger; prevNext: Date | null; setNext: Date | null };
+/** What a run's fail needs to put a schedule back (I8), plus the run's window start (idea 15), computed once at start. */
+type Started = { runId: number; searchId: number; trigger: Trigger; prevNext: Date | null; setNext: Date | null; windowStart: Date };
 
 const lines = (s: string) => s.split('\n').map((l) => l.trim()).filter(Boolean);
+/** The view's adapter-row order: ADAPTER_ORDER first; a domain the order does not name sorts last, store order among themselves (it still shows - the safe side). */
+const orderOf = (domain: string) => { const i = ADAPTER_ORDER.indexOf(domain); return i === -1 ? ADAPTER_ORDER.length : i; };
 const canAdd = (h: HitRow) => h.addedAnywayJobId === null && (h.verdict === 'over_cap' || (h.verdict === 'dropped' && ADDABLE.includes(h.reason as SearchReason)));
 
 @Injectable()
@@ -40,6 +52,8 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
   private readonly ac = new AbortController();
   private bootAt = 0;
   private timer: NodeJS.Timeout | undefined;
+  /** Adapter health per (search, domain): built here so the fixture clock drives its timestamps like every other write. */
+  private readonly adapterState: AdapterStateStore;
 
   constructor(
     @Inject(DB) private readonly handle: DbHandle,
@@ -48,7 +62,11 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
     @Inject(CLOCK) private readonly now: () => number,
     private readonly jobs: JobsService,
     @Inject(SEARCH_FETCH) private readonly fetch: Fetcher | null,
-  ) {}
+    @Inject(ADAPTERS) private readonly adapters: SearchAdapter[],
+    @Inject(ADAPTER_DEPS) private readonly adapterDeps: AdapterDeps,
+  ) {
+    this.adapterState = new SqliteAdapterStateStore(this.handle.db, () => new Date(this.now()));
+  }
 
   private get db() {
     return this.handle.db;
@@ -125,12 +143,20 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
   }
 
   runs(id: number): SearchRunView[] {
-    this.search(id);
-    return this.db.select().from(searchRuns).where(eq(searchRuns.searchId, id)).orderBy(desc(searchRuns.id)).all().map((r) => ({
-      id: r.id, trigger: r.trigger, state: r.state, phase: r.phase as SearchRunView['phase'], error: r.error, note: r.note, costUsd: r.costUsd,
-      found: r.found, added: r.added, startedAt: r.startedAt.toISOString(), finishedAt: r.finishedAt?.toISOString() ?? null,
-      hits: this.db.select().from(searchHits).where(eq(searchHits.runId, r.id)).orderBy(asc(searchHits.id)).all().map(hitView),
-    }));
+    const s = this.search(id);
+    // The view re-derives each run's skip decision from what the run stored: the same aiSitesAndSkip rule, the same normalized site list.
+    const sites = this.siteList(s);
+    const domains = this.adapters.map((ad) => ad.domain);
+    return this.db.select().from(searchRuns).where(eq(searchRuns.searchId, id)).orderBy(desc(searchRuns.id)).all().map((r) => {
+      // null: a run from before the feature (no column); []: this run recorded no adapter entries.
+      const adapters = r.adapterResults === null ? null : (JSON.parse(r.adapterResults) as AdapterResults).entries ?? null;
+      return {
+        id: r.id, trigger: r.trigger, state: r.state, phase: r.phase as SearchRunView['phase'], error: r.error, note: r.note, costUsd: r.costUsd,
+        found: r.found, added: r.added, startedAt: r.startedAt.toISOString(), finishedAt: r.finishedAt?.toISOString() ?? null,
+        adapters, aiSkipped: adapters !== null && aiSitesAndSkip(sites, adapters, domains).skipAi,
+        hits: this.db.select().from(searchHits).where(eq(searchHits.runId, r.id)).orderBy(asc(searchHits.id)).all().map(hitView),
+      };
+    });
   }
 
   /** The checks, the running row and the advanced schedule commit together (I1, I8); the AI call runs after this returns. */
@@ -141,12 +167,17 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
       const paused = this.pipeline.state().aiPaused;
       if (paused) throw new ConflictException(errorMessage(paused.kind, { message: paused.message }));
       const at = this.now();
-      const { id: runId } = this.db.insert(searchRuns).values({ searchId: id, trigger, state: 'running', phase: 'searching', startedAt: new Date(at) }).returning({ id: searchRuns.id }).get();
+      // Idea 15: the window anchors on the last DONE run of this search, read before the new row exists (a failed run is never an anchor).
+      const lastDone = this.db.select({ startedAt: searchRuns.startedAt }).from(searchRuns)
+        .where(and(eq(searchRuns.searchId, id), eq(searchRuns.state, 'done'))).orderBy(desc(searchRuns.id)).get();
+      const { windowStart } = computeWindow({ lastDoneStartedAt: lastDone?.startedAt ?? null, everyHours: s.everyHours, now: new Date(at) });
+      // The run records its window from birth ({windowStart, entries: []}): a zero-adapter or empty-sites run is still diagnosable.
+      const { id: runId } = this.db.insert(searchRuns).values({ searchId: id, trigger, state: 'running', phase: 'searching', startedAt: new Date(at), adapterResults: JSON.stringify({ windowStart: windowStart.toISOString(), entries: [] }) }).returning({ id: searchRuns.id }).get();
       const setNext = this.after(at, s.everyHours);
       this.db.update(searches).set({ nextRunAt: setNext }).where(eq(searches.id, id)).run();
-      return { runId, searchId: id, trigger, prevNext: s.nextRunAt, setNext };
+      return { runId, searchId: id, trigger, prevNext: s.nextRunAt, setNext, windowStart };
     });
-    this.log.log({ event: 'search-start', runId: started.runId, searchId: id, trigger });
+    this.log.log({ event: 'search-start', runId: started.runId, searchId: id, trigger, windowStart: started.windowStart.toISOString() });
     void this.execute(started);
     return { runId: started.runId };
   }
@@ -158,21 +189,50 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
       // Nothing to build a query from: the prompt would be the work mode alone, and the web search would be paid for it.
       const queries = lines(s.queries);
       if (!queries.length && !prefs.titles?.trim() && !(prefs.locations ?? []).some((l) => l.trim())) throw new Error(copy.search.noQuery);
+      // Idea 15: the board adapters run first, inside the try (their internal error capture keeps the run alive).
+      const sites = this.siteList(s);
+      let adapterHits: SearchHit[] = [];
+      let aiSites = sites;
+      let skipAi = false;
+      if (sites.length) {
+        const persisted: AdapterEntry[] = [];
+        const { entries, hits } = await runAdapterPhase({
+          searchId: st.searchId, windowStart: st.windowStart, sites,
+          // m9: the adapters run against the SAME effective queries the prompt falls back to; no second fallback here.
+          ctx: { queries: effectiveQueries(queries, prefs.titles ?? '', prefs.workMode, prefs.locations ?? []), titles: prefs.titles ?? '', locations: prefs.locations ?? [], workMode: prefs.workMode, windowStart: st.windowStart, now: new Date(this.now()) },
+          adapters: this.adapters, state: this.adapterState,
+          deps: { ...this.adapterDeps, deadlineAt: this.adapterDeps.now() + ADAPTER_BUDGET_MS },
+          onEntry: (e) => {
+            persisted.push(e);
+            this.db.update(searchRuns).set({ adapterResults: JSON.stringify({ windowStart: st.windowStart.toISOString(), entries: persisted }) }).where(eq(searchRuns.id, st.runId)).run();
+          },
+        });
+        adapterHits = hits; // AdapterHit IS SearchHit's shape (same 8 fields): direct mapping, postedAt null passes through unfiltered.
+        const sel = aiSitesAndSkip(sites, entries, this.adapters.map((ad) => ad.domain));
+        aiSites = sel.sites;
+        skipAi = sel.skipAi;
+      }
       const prompt = prompts.search({
-        queries, sites: lines(s.sites), titles: prefs.titles ?? '', locations: prefs.locations ?? [], workMode: prefs.workMode,
-        today: localDay(new Date(this.now())),
+        queries, sites: aiSites, titles: prefs.titles ?? '', locations: prefs.locations ?? [], workMode: prefs.workMode,
+        today: localDay(new Date(this.now())), windowStart: localDay(st.windowStart),
       });
       // runTask aborts at the bound, but a model that ignores the abort would hold the run open: the race fails it anyway, and
       // also on shutdown, so the timer never outlives the app.
-      let reject!: (e: unknown) => void;
-      const bound = new Promise<never>((_, r) => (reject = r));
-      const stop = () => reject(this.ac.signal.reason);
-      const timer = setTimeout(() => reject(new AiTimeout(this.timeoutMs)), this.timeoutMs);
-      if (this.ac.signal.aborted) stop();
-      else this.ac.signal.addEventListener('abort', stop, { once: true });
-      const { output, costUsd } = await Promise.race([runTask(this.models, 'search', prompt, SearchCall, this.ac.signal, this.timeoutMs), bound])
-        .finally(() => (clearTimeout(timer), this.ac.signal.removeEventListener('abort', stop)));
-      const hits = output.hits;
+      let aiHits: SearchHit[] = [];
+      let costUsd: number | null = null;
+      if (!skipAi) {
+        let reject!: (e: unknown) => void;
+        const bound = new Promise<never>((_, r) => (reject = r));
+        const stop = () => reject(this.ac.signal.reason);
+        const timer = setTimeout(() => reject(new AiTimeout(this.timeoutMs)), this.timeoutMs);
+        if (this.ac.signal.aborted) stop();
+        else this.ac.signal.addEventListener('abort', stop, { once: true });
+        const r = await Promise.race([runTask(this.models, 'search', prompt, SearchCall, this.ac.signal, this.timeoutMs), bound])
+          .finally(() => (clearTimeout(timer), this.ac.signal.removeEventListener('abort', stop)));
+        aiHits = r.output.hits;
+        costUsd = r.costUsd;
+      }
+      const hits = [...adapterHits, ...aiHits];
 
       // The call was paid: its cost and count are written now, so a failure after this keeps them.
       this.phase(st.runId, 'filtering', { costUsd, found: hits.length });
@@ -228,7 +288,9 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
           if (raced.has(key)) return { ...base, verdict: 'dropped' as const, reason: 'in_app', detail: this.jobs.jobLabel(raced.get(key)!) };
           return { ...base, verdict: 'over_cap' as const };
         });
-        if (rows.length) this.db.insert(searchHits).values(rows).run();
+        // Chunked at 500 rows per statement (500 x 12 keys = 6000 params): the fan-out makes `rows` unbounded,
+        // and one statement past SQLite's 32766-parameter cap fails the run on every retry. The transaction wraps every batch.
+        for (let i = 0; i < rows.length; i += 500) this.db.insert(searchHits).values(rows.slice(i, i + 500)).run();
         const n = res.created.length;
         this.db.update(searchRuns).set({ state: 'done', phase: null, found: hits.length, added: n, costUsd, note, finishedAt: new Date(this.now()) })
           .where(and(eq(searchRuns.id, st.runId), eq(searchRuns.state, 'running'))).run();
@@ -317,12 +379,19 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
     return s;
   }
 
+  /** The search's site list, normalized once: the run derives its prompt sites and skip decision from this, and `runs()` re-derives the view's aiSkipped from the same list - one derivation, no drift. */
+  private siteList(s: SearchRow): string[] {
+    return lines(s.sites).map(normalizeSite).filter(Boolean);
+  }
+
   private view(s: SearchRow): SearchView {
     const last = this.db.select().from(searchRuns).where(eq(searchRuns.searchId, s.id)).orderBy(desc(searchRuns.id)).get();
     return {
       id: s.id, name: s.name, queries: s.queries, sites: s.sites, everyHours: s.everyHours, cap: s.cap, nextRunAt: s.nextRunAt?.toISOString() ?? null,
       running: last?.state === 'running',
       last: last ? { at: last.startedAt.toISOString(), state: last.state, added: last.added } : null,
+      // I13's soft delete needs no join here: view() only ever sees live searches (list() and search() both filter deletedAt).
+      adapters: this.adapterState.warnings(s.id).sort((a, b) => orderOf(a.domain) - orderOf(b.domain)),
     };
   }
 }

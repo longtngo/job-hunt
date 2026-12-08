@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { copy, type SearchesData, type SearchView } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { useRunSearch, useSearchRuns, useSearches } from '@/api/hooks';
+import { Badge } from '@/features/shared/MetaLine';
 import { dateTime, plural } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { RunCard } from './RunCard';
@@ -14,6 +15,11 @@ const setupSummary = (s: SearchView) =>
   [s.queries.trim() ? `${lines(s.queries)} ${lines(s.queries) === 1 ? 'search' : 'searches'}` : 'Built from your profile', s.sites.trim() ? plural(lines(s.sites), 'site') : 'whole web', everyLabel(s.everyHours), `up to ${s.cap} per run`].join(' · ');
 // ponytail: times read as "Nov 28, 7:00 AM", not the prototype's "Today 7:00 AM"; upgrade path: a relative-day formatter in lib/format.
 const lastLine = (s: SearchView) => (!s.last ? 'Never run' : s.last.state === 'running' ? 'Running' : s.last.state === 'failed' ? 'Search failed' : `${dateTime(s.last.at)}: ${s.last.added} added`);
+
+/** The chip's short board name: one domain reads too long with its first label, the rest take it. */
+const SHORT: Record<string, string> = { 'weworkremotely.com': 'wwr' };
+const shortDomain = (d: string) => SHORT[d] ?? d.split('.')[0];
+const WARN_TITLE = 'Adapter has failed 3 runs in a row; that board falls back to AI search';
 
 /** A next time already passed: the search is due and starts on the next tick (or once a run or a pause ends). */
 const due = (at: string) => Date.parse(at) <= Date.now();
@@ -69,7 +75,9 @@ export function SearchesPage({ onOpen }: { onOpen: (id: number) => void }) {
                 className={cn('grid w-full min-w-0 gap-0.5 rounded-lg border bg-card px-3 py-2 text-left', !creating && s === sel && 'border-primary ring-1 ring-primary')}>
                 <span className="font-semibold [overflow-wrap:anywhere]">{s.name}</span>
                 <span className="text-xs text-muted-foreground">{s.everyHours == null ? 'Off' : `${everyLabel(s.everyHours)} · ${!s.nextRunAt ? 'next soon' : due(s.nextRunAt) ? 'due now' : `next ${dateTime(s.nextRunAt)}`}`}</span>
-                <span className="text-xs text-muted-foreground">{lastLine(s)}</span>
+                <span className="text-xs text-muted-foreground">{lastLine(s)}{s.adapters.filter((a) => a.warning).map((a) => (
+                  <span key={a.domain}>{' · '}<Badge className="bg-mid-soft text-mid" title={WARN_TITLE}>{shortDomain(a.domain)} failing</Badge></span>
+                ))}</span>
               </button>
             </li>
           ))}
@@ -94,6 +102,8 @@ function Selected({ search: s, reason, onOpen, onDeleted }: { search: SearchView
   const runs = useSearchRuns(s.id, s.running);
   // The open cards: only the newest when it first shows, so a new run closes every older one, even one the user opened.
   const newest = Array.isArray(runs.data) ? runs.data[0]?.id : undefined;
+  // The newest run from before board adapters (runs come newest first): only that one gets the legacy note.
+  const legacyId = Array.isArray(runs.data) ? runs.data.find((r) => r.adapters === null)?.id : undefined;
   const [open, setOpen] = useState<{ newest?: number; ids: number[] }>({ ids: [] });
   if (open.newest !== newest) setOpen({ newest, ids: newest === undefined ? [] : [newest] });
   const run = useRunSearch();
@@ -127,7 +137,7 @@ function Selected({ search: s, reason, onOpen, onDeleted }: { search: SearchView
       {!Array.isArray(runs.data) ? (runs.data !== undefined || runs.isError) && <LoadError what="the runs" onRetry={() => void runs.refetch()} />
         : runs.data.length === 0 && <p className="text-sm text-muted-foreground">No runs yet. Run now, or wait for the schedule.</p>}
       {Array.isArray(runs.data) && runs.data.map((r) => <RunCard key={r.id} run={r} open={open.ids.includes(r.id)}
-        onOpenChange={(o) => setOpen((p) => ({ ...p, ids: o ? [...p.ids, r.id] : p.ids.filter((x) => x !== r.id) }))} canRun={!reason} pending={run.isPending} onRun={() => start(r.id)} runError={from === r.id ? run.error?.message : undefined} onOpen={onOpen} />)}
+        onOpenChange={(o) => setOpen((p) => ({ ...p, ids: o ? [...p.ids, r.id] : p.ids.filter((x) => x !== r.id) }))} canRun={!reason} pending={run.isPending} onRun={() => start(r.id)} runError={from === r.id ? run.error?.message : undefined} legacy={legacyId === r.id} onOpen={onOpen} />)}
     </section>
   );
 }

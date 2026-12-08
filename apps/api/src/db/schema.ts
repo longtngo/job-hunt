@@ -230,6 +230,8 @@ export const searchRuns = sqliteTable(
     found: integer('found').notNull().default(0),
     added: integer('added').notNull().default(0),
     note: text('note'),
+    /** JSON of AdapterResults ({windowStart, entries}): {windowStart, entries: []} from the run's insert, entries filled when the run's adapters finish; null only on runs started before idea 15. */
+    adapterResults: text('adapter_results'),
     startedAt: ts('started_at').notNull(),
     finishedAt: ts('finished_at'),
   },
@@ -257,6 +259,25 @@ export const searchHits = sqliteTable(
     addedAnywayJobId: integer('added_anyway_job_id').references(() => jobs.id),
   },
   (t) => [index('search_hits_url_key').on(t.urlKey)],
+);
+
+/** Adapter health for one (search, domain): `consecutiveFailures` (incremented on error/stale, reset on ok) drives the warning chip;
+ * `probeOk`/`probedAt` cache the last liveness-probe verdict so a re-probe is skipped while it is fresh. */
+export const searchAdapterState = sqliteTable(
+  'search_adapter_state',
+  {
+    searchId: integer('search_id')
+      .notNull()
+      .references(() => searches.id),
+    domain: text('domain').notNull(),
+    consecutiveFailures: integer('consecutive_failures').notNull().default(0),
+    lastError: text('last_error'),
+    /** The cached probe verdict: 1 lane session confirmed, 0 negative, null never probed; with `probedAt` it feeds the weekly re-probe gate. */
+    probeOk: integer('probe_ok'),
+    probedAt: ts('probed_at'),
+    updatedAt: ts('updated_at').notNull(),
+  },
+  (t) => [uniqueIndex('search_adapter_state_unique').on(t.searchId, t.domain)],
 );
 /** What an apply run recorded in `fields_json`. */
 /** `maybeSent`: a carrying non-GET passed while the user had control after the form was seen (restart asks, I8).

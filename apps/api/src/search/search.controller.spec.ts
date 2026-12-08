@@ -13,7 +13,7 @@ let app: NestExpressApplication;
 let base: string;
 beforeEach(async () => {
   f = await makeFixture();
-  const svc = new SearchService(f.handle, { state: () => ({ inFlightAi: 0 }), pauseAi: () => undefined } as unknown as PipelineService, fakeModels(), () => f.clock.t, f.svc, null);
+  const svc = new SearchService(f.handle, { state: () => ({ inFlightAi: 0 }), pauseAi: () => undefined } as unknown as PipelineService, fakeModels(), () => f.clock.t, f.svc, null, [], { fetch: globalThis.fetch, lane: null, now: () => f.clock.t });
   svc.onModuleInit();
   const mod = await Test.createTestingModule({ controllers: [SearchController], providers: [{ provide: SearchService, useValue: svc }] }).compile();
   app = mod.createNestApplication<NestExpressApplication>();

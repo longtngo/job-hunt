@@ -5,7 +5,7 @@ import { hostname } from 'node:os';
 import { join, resolve } from 'node:path';
 import { chromium, type BrowserContext, type Page } from 'playwright';
 import { sleep, within, type LinkedinLane } from './linkedin-lane';
-import { errName, extract, lazy, navFailure, PlainReadError, ReaderError } from './page-reader';
+import { collectLinks, errName, extract, lazy, navFailure, PlainReadError, ReaderError } from './page-reader';
 
 export type PersistentLauncher = (dir: string, opts: Parameters<typeof chromium.launchPersistentContext>[1]) => Promise<BrowserContext>;
 export type CheckResult = { kind: 'ok' | 'wall' } | { kind: 'error'; reason: 'chrome_locked' | 'chrome_start' | 'network' | 'unknown' };
@@ -43,7 +43,7 @@ const COOKIE_BOUND_MS = 5_000; // a session read: a local cookie-store read, nor
 const READ_BOUND_MS = 120_000; // launch + navigation + settle, not the pacing wait
 // The whole read's deadline: past READ_BOUND_MS (where goto and the settle cap end) room for every bounded step after
 // the settle (the session read, 5 s; the page close in finally, 10 s) plus 5 s for the unbounded in-page queries (the
-// wall check and the text: milliseconds), so a slow page still ends by the settle rule.
+// wall check, the text and, when asked, the anchor-link query: milliseconds), so a slow page still ends by the settle rule.
 const READ_DEADLINE_MS = READ_BOUND_MS + COOKIE_BOUND_MS + CLOSE_BOUND_MS + 5_000;
 // Past the launch (bounded on its own): a page, the /feed load and the 5 s login window. Measured: about 6 s in all.
 const CHECK_BOUND_MS = 30_000;
@@ -422,8 +422,10 @@ export class LinkedinBrowser {
    * read past the pacing wait has one 140 s deadline (a plain read failure); an abort rejects at once with its reason.
    * The body's first step (page()) runs on a live signal; every later Chrome use (hasSession) takes the signal, so an
    * abandoned body never starts Chrome again.
+   * `opts.withLinks` (task 9 r1, additive): also collect the page's anchor links (one more in-page query, inside the
+   * same deadline). Off, the read is byte-identical to the no-links contract: `{ text }` and no query.
    */
-  read(url: string, signal: AbortSignal): Promise<{ text: string }> {
+  read(url: string, signal: AbortSignal, opts?: { withLinks?: boolean }): Promise<{ text: string; links?: { href: string; text: string }[] }> {
     const lane = this.opts.lane;
     if (!lane) return Promise.reject(new Error('no lane'));
     // bounded: the deadline or an abort rejects at once even while a frozen Chrome never answers (the body ends when it does).
@@ -453,8 +455,10 @@ export class LinkedinBrowser {
           throw e;
         }
         if (thin) throw thin;
+        // Opt-in only (task 9 r1): the flag-off path returns `out` untouched, with no query and no extra object.
+        const links = opts?.withLinks === true ? await collectLinks(page) : undefined;
         this.onReadOutcome?.({ kind: 'ok', session: await this.hasSession(s) });
-        return out;
+        return links === undefined ? out : { ...out, links };
       } catch (e) {
         if (s.aborted) throw s.reason;
         throw storable(e);

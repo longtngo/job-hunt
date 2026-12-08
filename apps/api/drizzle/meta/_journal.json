@@ -169,6 +169,13 @@
       "when": 1796246397440,
       "tag": "0023_chat_trace",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "6",
+      "when": 1796624176192,
+      "tag": "0024_search_adapters",
+      "breakpoints": true
     }
   ]
 }

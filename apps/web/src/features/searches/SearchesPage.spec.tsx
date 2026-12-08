@@ -1,6 +1,6 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import type { SearchesData, SearchHitView, SearchRunView, SearchView } from '@jh/shared';
+import type { AdapterEntry, SearchesData, SearchHitView, SearchRunView, SearchView } from '@jh/shared';
 import { server } from '../../test/setup';
 import { renderWithClient } from '../../test/fixtures';
 import { Tabs } from '@/components/ui/tabs';
@@ -9,14 +9,14 @@ import { SearchesPage } from './SearchesPage';
 
 const search = (id: number, o: Partial<SearchView> = {}): SearchView => ({
   id, name: `Search ${id}`, queries: 'a\nb\nc', sites: 'x.io', everyHours: 24, cap: 15, nextRunAt: '2099-11-29T07:00:00.000Z', running: false,
-  last: { at: '2026-11-28T07:02:41.000Z', state: 'done', added: 1 }, ...o,
+  last: { at: '2026-11-28T07:02:41.000Z', state: 'done', added: 1 }, adapters: [], ...o,
 });
 const hit = (id: number, o: Partial<SearchHitView> = {}): SearchHitView => ({
   id, url: `https://boards.greenhouse.io/co${id}/jobs/${id}?x=1`, title: `Title ${id}`, company: `Co${id}`, verdict: 'added', reason: null, text: 'Added', jobId: 100 + id, canAdd: false, ...o,
 });
 const run = (id: number, o: Partial<SearchRunView> = {}): SearchRunView => ({
   id, trigger: 'schedule', state: 'done', phase: null, error: null, note: null, costUsd: 0.94, found: 0, added: 0,
-  startedAt: '2026-11-28T07:00:00.000Z', finishedAt: '2026-11-28T07:02:41.000Z', hits: [], ...o,
+  startedAt: '2026-11-28T07:00:00.000Z', finishedAt: '2026-11-28T07:02:41.000Z', hits: [], adapters: [], aiSkipped: false, ...o,
 });
 const MIXED = [
   hit(1),
@@ -793,5 +793,126 @@ describe('TopBar Searches tab', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Save' }));
       await waitFor(() => expect(calls[0]).toMatchObject({ method: 'PUT', path: '/api/searches/1', body: { sites: 'x.io\njobs.lever.co' } }));
     });
+  });
+});
+
+describe('SearchesPage boards block, warning chip, legacy note (task 10)', () => {
+  const aentry = (domain: string, o: Partial<AdapterEntry> = {}): AdapterEntry => ({ domain, outcome: 'ok', observed: 0, raw: 0, found: 0, durationMs: 0, error: null, ...o });
+  const boards = () => screen.getByRole('list', { name: 'Boards' });
+  /** The li of a board line: the one whose domain column is exactly `dom`. */
+  const lineOf = (dom: string) => within(boards()).getAllByRole('listitem').find((l) => within(l).queryByText(dom))!;
+
+  it('the row chip: one per failing domain, short name, with the fallback title; a below-threshold domain shows none', async () => {
+    data = { searches: [
+      search(1, { adapters: [{ domain: 'dice.com', warning: true }, { domain: 'greenhouse.io', warning: false }] }),
+      search(2, { adapters: [{ domain: 'linkedin.com', warning: true }, { domain: 'remoteok.com', warning: true }, { domain: 'weworkremotely.com', warning: true }, { domain: 'builtin.com', warning: true }] }),
+    ] };
+    show();
+    const items = within(await screen.findByRole('list', { name: 'Saved searches' })).getAllByRole('listitem');
+    const chip = within(items[0]).getByText('dice failing');
+    expect(chip.classList.contains('bg-mid-soft')).toBe(true);
+    expect(chip.classList.contains('text-mid')).toBe(true);
+    expect(chip.getAttribute('title')).toBe('Adapter has failed 3 runs in a row; that board falls back to AI search');
+    expect(within(items[0]).queryByText('greenhouse failing')).toBeNull(); // warning false: no chip
+    ['linkedin failing', 'remoteok failing', 'wwr failing', 'builtin failing'].forEach((n) => expect(within(items[1]).getByText(n)).toBeTruthy());
+    expect(screen.getAllByText(/failing$/)).toHaveLength(5); // nowhere else on the page
+  });
+
+  it('the Boards block: one line per entry, every outcome verbatim; the AI line carries the remainder', async () => {
+    data = { searches: [search(1)] };
+    runs = { 1: [run(1, { found: 9, added: 1, hits: [hit(1)], adapters: [
+      aentry('linkedin.com', { found: 6 }),
+      aentry('remoteok.com'), // ok, found 0
+      aentry('dice.com', { outcome: 'error', error: 'HTTP 500' }),
+      aentry('weworkremotely.com', { outcome: 'stale', error: 'stale feed: newest 2026-11-01T00:00:00.000Z, window 2026-11-26T00:00:00.000Z' }),
+      aentry('builtin.com', { outcome: 'lane-busy', error: 'lane busy' }),
+      aentry('boards.greenhouse.io', { outcome: 'window-overflow', error: 'window past board filter max' }),
+      aentry('simplify.jobs', { outcome: 'no-session' }),
+      aentry('lever.co', { outcome: 'budget-exhausted', error: 'adapter budget exhausted' }),
+    ] })] };
+    show();
+    await screen.findByRole('list', { name: 'Boards' });
+    expect(screen.getByRole('heading', { name: 'Boards' })).toBeTruthy();
+    // ok and a genuine zero
+    expect(within(lineOf('linkedin.com')).getByText('found 6')).toBeTruthy();
+    expect(within(lineOf('remoteok.com')).getByText('found 0').classList.contains('text-muted-foreground')).toBe(true);
+    // error and stale: failed: <the stored error>, then the fallback note
+    const staleError = 'stale feed: newest 2026-11-01T00:00:00.000Z, window 2026-11-26T00:00:00.000Z';
+    for (const [dom, err] of [['dice.com', 'HTTP 500'], ['weworkremotely.com', staleError]] as const) {
+      const line = lineOf(dom);
+      expect(within(line).getByText(`failed: ${err}`).classList.contains('text-lo')).toBe(true);
+      expect(within(line).getByText('searched by AI instead this run').classList.contains('text-muted-foreground')).toBe(true);
+    }
+    // lane-busy: the token, not the stored message
+    const busy = lineOf('builtin.com');
+    expect(within(busy).getByText('failed: lane-busy')).toBeTruthy();
+    expect(within(busy).queryByText('failed: lane busy')).toBeNull();
+    expect(within(busy).getByText('searched by AI instead this run')).toBeTruthy();
+    // window-overflow: muted, and the note
+    const overflow = lineOf('boards.greenhouse.io');
+    expect(within(overflow).getByText('not searched: window past boards.greenhouse.io filter max').classList.contains('text-muted-foreground')).toBe(true);
+    expect(within(overflow).getByText('searched by AI instead this run')).toBeTruthy();
+    // no-session and budget-exhausted: one muted line each, the fallback baked in
+    expect(within(lineOf('simplify.jobs')).getByText('not searched: no session (searched by AI instead)').classList.contains('text-muted-foreground')).toBe(true);
+    expect(within(lineOf('lever.co')).getByText('not searched: adapter budget exhausted (searched by AI instead)').classList.contains('text-muted-foreground')).toBe(true);
+    // the AI line: 9 found - 6 by adapters = 3, whole line muted, after every board line
+    const ai = screen.getByText('AI search').closest('li')!;
+    expect(within(ai).getByText('found 3 (sites without an adapter)')).toBeTruthy();
+    expect(ai.classList.contains('text-muted-foreground')).toBe(true);
+    expect(within(boards()).getAllByRole('listitem')).toHaveLength(9); // 8 entries + the AI line
+    // Boards sits before the hits; the run header carries no per-board badge
+    expect(screen.getByRole('heading', { name: 'Boards' }).compareDocumentPosition(screen.getByText('Co1 - Title 1')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(screen.getByRole('button', { name: /links found/ })).queryByText(/failing/)).toBeNull();
+  });
+
+  it('aiSkipped: the AI line reads not run, with the reason', async () => {
+    data = { searches: [search(1)] };
+    runs = { 1: [run(1, { found: 6, added: 1, hits: [hit(1)], aiSkipped: true, adapters: [aentry('linkedin.com', { found: 6 })] })] };
+    show();
+    await screen.findByRole('list', { name: 'Boards' });
+    expect(screen.getByText('not run (every selected site has an adapter)')).toBeTruthy();
+    expect(screen.queryByText(/sites without an adapter/)).toBeNull();
+  });
+
+  it('the AI found count clamps at 0 when the entries over-count the run total', async () => {
+    data = { searches: [search(1)] };
+    runs = { 1: [run(1, { found: 2, added: 0, hits: [hit(1)], adapters: [aentry('linkedin.com', { found: 5 })] })] };
+    show();
+    await screen.findByRole('list', { name: 'Boards' });
+    expect(screen.getByText('found 0 (sites without an adapter)')).toBeTruthy();
+  });
+
+  it('the legacy strip: only the newest pre-adapter run gets one, under its hits; older null runs show nothing', async () => {
+    data = { searches: [search(1)] };
+    runs = { 1: [
+      run(3, { found: 1, added: 1, startedAt: '2026-11-29T07:00:00.000Z', finishedAt: '2026-11-29T07:02:00.000Z', hits: [hit(3)] }), // modern, newest
+      run(2, { found: 1, added: 1, startedAt: '2026-11-28T07:00:00.000Z', finishedAt: '2026-11-28T07:02:00.000Z', hits: [hit(2)], adapters: null }), // newest null
+      run(1, { found: 1, added: 1, startedAt: '2026-11-26T07:00:00.000Z', finishedAt: '2026-11-26T07:02:00.000Z', hits: [hit(1)], adapters: null }), // older null
+    ] };
+    show();
+    // Trigger names pin the date only (house style: the container's timezone shifts the hour); the section scopes out the list rows.
+    const runsSection = (await screen.findByRole('heading', { name: 'Runs' })).parentElement!;
+    // the newest card is the modern run: Boards, no strip anywhere yet
+    expect(await screen.findByRole('list', { name: 'Boards' })).toBeTruthy();
+    expect(screen.queryByText(/before board adapters/)).toBeNull();
+    // open the newest pre-adapter run: one muted strip after its hits, and no Boards for it
+    fireEvent.click(within(runsSection).getByRole('button', { name: /Nov 28,/ }));
+    const strip = await screen.findByText(/^Run from Nov 28, [0-9:]+ [AP]M, before board adapters\.$/);
+    expect(strip.classList.contains('text-muted-foreground')).toBe(true);
+    expect(screen.getByText('Co2 - Title 2').compareDocumentPosition(strip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getAllByRole('list', { name: 'Boards' })).toHaveLength(1); // only the modern card's
+    // open the older null run: still exactly one strip on the page
+    fireEvent.click(within(runsSection).getByRole('button', { name: /Nov 26,/ }));
+    await screen.findByText('Co1 - Title 1');
+    expect(screen.getAllByText(/before board adapters/)).toHaveLength(1);
+  });
+
+  it('running runs keep the Steps checklist: no Boards block, no legacy strip', async () => {
+    data = { searches: [search(1, { running: true })] };
+    runs = { 1: [run(1, { state: 'running', phase: 'searching', finishedAt: null, costUsd: null, adapters: [] })] };
+    show();
+    await screen.findByText('Searching the web');
+    expect(screen.queryByRole('list', { name: 'Boards' })).toBeNull();
+    expect(screen.queryByText(/before board adapters/)).toBeNull();
   });
 });

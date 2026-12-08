@@ -8,7 +8,7 @@ import { Logger } from '@nestjs/common';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { chromePidOf, isLoggedInPage, LinkedinBrowser, settle, type PersistentLauncher, type ReadOutcome } from './linkedin-browser';
 import { LinkedinLane } from './linkedin-lane';
-import { PlainReadError, ReaderError } from './page-reader';
+import { anchorLinks, PlainReadError, ReaderError } from './page-reader';
 
 const live = () => new AbortController().signal;
 const fails = async (p: Promise<unknown>) => {
@@ -64,9 +64,15 @@ type FakePage = {
   gotoMs?: number;
   /** evaluate's answer as a function of the (fake) time since goto (default: the body's length). */
   measureAt?: (ms: number) => { length: number; descChars: number };
+  /** What the anchorLinks query answers (withLinks arms); default []. */
+  links?: { href: string; text: string }[];
+  /** The anchorLinks query never answers (a hung renderer, mid-read). */
+  linksHang?: boolean;
+  /** The anchorLinks query throws this message. */
+  linksThrow?: string;
 };
 function fakeChrome(page: FakePage = {}, cookies: string[] = []) {
-  const s = { launches: [] as { dir: string; o: Record<string, unknown> }[], closeHandlers: [] as (() => void)[], closed: 0, pagesClosed: 0, gotos: 0 };
+  const s = { launches: [] as { dir: string; o: Record<string, unknown> }[], closeHandlers: [] as (() => void)[], closed: 0, pagesClosed: 0, gotos: 0, linkQueries: 0 };
   const hang = () => new Promise<never>(() => undefined);
   const newPage = () => {
     let current = 'about:blank';
@@ -85,12 +91,21 @@ function fakeChrome(page: FakePage = {}, cookies: string[] = []) {
         return { status: () => page.status ?? 200 };
       },
       url: () => redirected ?? page.urlAt?.(Date.now() - at) ?? current,
-      evaluate: async () =>
-        page.evaluateHangsUntilClose
+      // The anchor-link query is identified by function identity: settle passes its own `measure`, so only
+      // collectLinks' anchorLinks lands here (the existing arms never see it).
+      evaluate: async (fn?: unknown) => {
+        if (fn === anchorLinks) {
+          s.linkQueries++;
+          if (page.evaluateHangsUntilClose) return new Promise<never>((_, reject) => (onClose = () => reject(new Error('Target page, context or browser has been closed'))));
+          if (page.linksThrow !== undefined) throw new Error(page.linksThrow);
+          return page.linksHang === true || page.queriesHang ? hang() : (page.links ?? []);
+        }
+        return page.evaluateHangsUntilClose
           ? new Promise((_, reject) => (onClose = () => reject(new Error('Target page, context or browser has been closed'))))
           : page.measureAt
             ? page.measureAt(Date.now() - at)
-            : (page.queriesHang ? hang() : { length: (page.body ?? LONG).length, descChars: page.desc ?? (page.body ?? LONG).length }),
+            : (page.queriesHang ? hang() : { length: (page.body ?? LONG).length, descChars: page.desc ?? (page.body ?? LONG).length });
+      },
       innerText: async () => (page.innerTextMs && (await new Promise((r) => setTimeout(r, page.innerTextMs))), page.body ?? LONG),
       $: async (sel: string) => {
         if (page.queriesHang) return hang();
@@ -630,6 +645,62 @@ describe('LinkedinBrowser.read outcome callback (fake clock)', () => {
     const t = Date.now();
     expect(await fails(drive(mk(c).read(JOB, live())))).toMatchObject({ kind: 'removed' });
     expect(Date.now() - t).toBeLessThan(1000);
+  });
+});
+
+// ---- reads: opt-in anchor links (task 9 r1, additive) ----------------------------------------------------------
+describe('LinkedinBrowser.read withLinks', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+  const SEARCH = 'https://www.linkedin.com/jobs/search/?keywords=engineer&f_TPR=r86400';
+  const LINKS = [
+    { href: 'https://www.linkedin.com/jobs/view/4012345678/', text: 'Staff Engineer' },
+    { href: 'https://www.linkedin.com/company/acme/', text: 'Acme' },
+  ];
+
+  it('flag off: no anchor query runs and the result is exactly the text (the old contract, byte-identical)', async () => {
+    const c = fakeChrome({ links: LINKS });
+    const r = await drive(mk(c).read(SEARCH, live()));
+    expect(r).toEqual({ text: LONG });
+    expect(c.linkQueries).toBe(0);
+  });
+
+  it('flag on: links come back beside the text, in the page order, and exactly one query ran', async () => {
+    const c = fakeChrome({ links: LINKS });
+    const r = await drive(mk(c).read(SEARCH, live(), { withLinks: true }));
+    expect(r).toEqual({ text: LONG, links: LINKS });
+    expect(c.linkQueries).toBe(1);
+  });
+
+  it('flag on, a wall: the wall wins before the link query (no links, kind linkedin_login)', async () => {
+    const c = fakeChrome({ url: 'https://www.linkedin.com/authwall?trk=x', body: 'sign in', links: LINKS }, ['li_at']);
+    expect(await fails(drive(mk(c).read(SEARCH, live(), { withLinks: true })))).toMatchObject({ kind: 'linkedin_login' });
+    expect(c.linkQueries).toBe(0);
+  });
+
+  it('flag on, a thin page (settle failure): the settle error wins, links never collected', async () => {
+    const c = fakeChrome({ desc: 0, links: LINKS });
+    expect(await fails(drive(mk(c).read('https://www.linkedin.com/jobs/view/1/', live(), { withLinks: true })))).toMatchObject({ kind: 'too_little_text' });
+    expect(c.linkQueries).toBe(0);
+  });
+
+  it('flag on, the link query throws: the read fails storably (the message never echoes the error text) and the page closes', async () => {
+    const c = fakeChrome({ linksThrow: 'Execution context was destroyed at https://www.linkedin.com/x?token=SECRET-QUERY' });
+    const e = await fails(drive(mk(c).read(SEARCH, live(), { withLinks: true })));
+    expect((e as Error).message).toBe('LinkedIn page could not be read (Error).');
+    expect((e as Error).message).not.toContain('SECRET-QUERY');
+    expect(c.pagesClosed).toBe(1);
+  });
+
+  it('flag on, the link query hangs: the one 140 s deadline ends the read (no new hang class), the page closes, nothing is reported', async () => {
+    const c = fakeChrome({ linksHang: true });
+    const { b, got } = (() => { const br = mk(c); const g: ReadOutcome[] = []; br.onReadOutcome = (o) => void g.push(o); return { b: br, got: g }; })();
+    const t = Date.now();
+    const e = await fails(drive(b.read(SEARCH, live(), { withLinks: true })));
+    expect((e as Error).message).toBe('LinkedIn did not answer within 140 s');
+    expect(Date.now() - t).toBeGreaterThanOrEqual(140_000);
+    expect(c.pagesClosed).toBe(1);
+    expect(got).toEqual([]); // the ok report comes after the links: a read that never answers reports nothing
   });
 });
 

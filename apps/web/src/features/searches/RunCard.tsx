@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { copy, type SearchHitView, type SearchRunView } from '@jh/shared';
+import { copy, type AdapterEntry, type SearchHitView, type SearchRunView } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { useAddHit } from '@/api/hooks';
@@ -15,6 +15,7 @@ const STEPS = [['searching', 'Searching the web'], ['filtering', 'Filtering link
 const FILTERS = [['all', 'All'], ['added', 'Added'], ['dropped', 'Dropped'], ['over_cap', 'Over the cap']] as const;
 type Filter = (typeof FILTERS)[number][0];
 
+const AI_NOTE = 'searched by AI instead this run';
 const took = (r: SearchRunView) => {
   const s = Math.max(0, Math.round((Date.parse(r.finishedAt ?? r.startedAt) - Date.parse(r.startedAt)) / 1000));
   return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
@@ -34,8 +35,9 @@ function reasonCounts(hits: SearchHitView[]) {
 }
 
 /** One run, newest first in the page; `open` is held by the page (a new run closes the others); `canRun` false disables Try again for the
- * same reason Run now is; `runError`: Try again's refusal. */
-export function RunCard({ run, open, onOpenChange, canRun, pending, onRun, runError, onOpen }: { run: SearchRunView; open: boolean; onOpenChange: (open: boolean) => void; canRun: boolean; pending: boolean; onRun: () => void; runError?: string; onOpen: (id: number) => void }) {
+ * same reason Run now is; `runError`: Try again's refusal; `legacy`: this run predates board adapters (`adapters === null`) and is the
+ * newest such run, so it gets the one legacy note under its hits. */
+export function RunCard({ run, open, onOpenChange, canRun, pending, onRun, runError, legacy, onOpen }: { run: SearchRunView; open: boolean; onOpenChange: (open: boolean) => void; canRun: boolean; pending: boolean; onRun: () => void; runError?: string; legacy?: boolean; onOpen: (id: number) => void }) {
   return (
     <Collapsible open={open} onOpenChange={onOpenChange} className="rounded-xl border bg-card">
       <CollapsibleTrigger className="flex w-full items-start gap-2 px-3.5 py-2.5 text-left">
@@ -58,7 +60,13 @@ export function RunCard({ run, open, onOpenChange, canRun, pending, onRun, runEr
               <Button size="sm" disabled={pending || !canRun} onClick={onRun}>Try again</Button>
               {runError && <p role="alert" className="basis-full text-destructive">{runError}</p>}
             </div>
-          ) : <Hits run={run} onOpen={onOpen} />}
+          ) : (
+            <>
+              {run.adapters !== null && <Boards run={run} />}
+              <Hits run={run} onOpen={onOpen} />
+              {legacy && <p className="rounded-lg bg-muted px-3 py-2 text-xs text-muted-foreground">Run from {dateTime(run.startedAt)}, before board adapters.</p>}
+            </>
+          )}
       </CollapsibleContent>
     </Collapsible>
   );
@@ -78,6 +86,42 @@ function Steps({ phase }: { phase: SearchRunView['phase'] }) {
       {phase === 'filtering' && <p className="text-xs text-muted-foreground">Filtering is cheap: no reading or scoring yet.</p>}
     </>
   );
+}
+
+/** What each board adapter did this run, and what the AI search covered. Only done runs with stored entries get here (null = pre-adapter run). */
+function Boards({ run }: { run: SearchRunView }) {
+  const entries = run.adapters ?? [];
+  // The AI's own share: what the run found minus what the adapters found, clamped at 0 (an adapter can report more than the run kept).
+  const aiFound = Math.max(0, run.found - entries.reduce((n, e) => n + e.found, 0));
+  return (
+    <section>
+      <h4 className="pb-1 text-xs font-semibold text-muted-foreground">Boards</h4>
+      <ul aria-label="Boards">
+        {entries.map((e) => (
+          <li key={e.domain} className="flex flex-wrap items-baseline gap-x-2 py-1 text-xs">
+            <span className="min-w-[130px] font-semibold">{e.domain}</span>
+            <Outcome e={e} />
+          </li>
+        ))}
+        <li className="flex flex-wrap items-baseline gap-x-2 py-1 text-xs text-muted-foreground">
+          <span className="min-w-[130px] font-semibold">AI search</span>
+          <span>{run.aiSkipped ? 'not run (every selected site has an adapter)' : `found ${aiFound} (sites without an adapter)`}</span>
+        </li>
+      </ul>
+    </section>
+  );
+}
+
+/** One board's outcome. An unrecognised outcome falls to the failure line: every non-ok outcome fell back to the AI search this run. */
+function Outcome({ e }: { e: AdapterEntry }) {
+  switch (e.outcome) {
+    case 'ok': return <span className={e.found === 0 ? 'text-muted-foreground' : undefined}>found {e.found}</span>;
+    case 'lane-busy': return <><span className="text-lo">failed: lane-busy</span> <span className="text-muted-foreground">{AI_NOTE}</span></>;
+    case 'window-overflow': return <><span className="text-muted-foreground">not searched: window past {e.domain} filter max</span> <span className="text-muted-foreground">{AI_NOTE}</span></>;
+    case 'no-session': return <span className="text-muted-foreground">not searched: no session (searched by AI instead)</span>;
+    case 'budget-exhausted': return <span className="text-muted-foreground">not searched: adapter budget exhausted (searched by AI instead)</span>;
+    default: return <><span className="text-lo">failed: {e.error ?? e.outcome}</span> <span className="text-muted-foreground">{AI_NOTE}</span></>;
+  }
 }
 
 function Hits({ run, onOpen }: { run: SearchRunView; onOpen: (id: number) => void }) {

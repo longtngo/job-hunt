@@ -336,3 +336,25 @@ describe('prompts.chat', () => {
     expect(prompts.chat(cj, { ...profile, resumeText: null })).toContain('<resume>\n(none)\n</resume>');
   });
 });
+
+describe('prompts.search window clause', () => {
+  const base = { queries: ['a b'], sites: [], titles: '', locations: [], today: '2026-12-06', windowStart: '2026-12-04' };
+  it('dates the window start and drops the hardcoded 14 days, keeping the skip-older rule', () => {
+    const p = prompts.search(base);
+    expect(p).toContain('Only posts that are open now: only posts dated 2026-12-04 or later, and skip any result whose date or snippet shows it is older or closed.');
+    expect(p).not.toContain('last 14 days');
+  });
+});
+
+describe('prompts.search query segment', () => {
+  const base = { sites: [], titles: ' Backend ', locations: [], workMode: ' ', today: '2026-12-06', windowStart: '2026-12-04' };
+  it('with empty queries, renders the trimmed effective queries; the old fallback rendered " Backend   "', () => {
+    const p = prompts.search({ ...base, queries: [] });
+    expect(p).toContain('Query: Backend\nToday is');
+    expect(p).not.toContain('Query:  Backend');
+  });
+  it('with queries, keeps them verbatim, joined with "; ", ahead of the profile parts', () => {
+    const p = prompts.search({ ...base, queries: ['a b', 'c'] });
+    expect(p).toContain('Query: a b; c\nToday is');
+  });
+});

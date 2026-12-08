@@ -1,0 +1,97 @@
+// Shared feed plumbing for the feed-style board adapters (idea 15 task 7): capped fetch, snippet cleaning,
+// client-side windowing. One copy of each rule so RemoteOK and WWR cannot drift apart (Tasks 8-9 reuse these).
+import { HTTP_CAP_MS } from './runner';
+import type { AdapterHit } from './types';
+
+// RemoteOK measured ~837-870 KB on the live API (probe 2026-12-07); the task-7 brief caps the response read at 2 MB.
+const MAX_BODY_BYTES = 2_000_000;
+
+/** GET one feed. The runner exports HTTP_CAP_MS but never enforces it: feed adapters apply the per-request cap
+ * themselves via an abort timer, and the body read is capped in BYTES (stream chunks, not string length).
+ * Every throw names the status only - never a response body. */
+export async function fetchFeedText(url: string, deps: { fetch: typeof fetch | null }): Promise<string> {
+  // Offline mode (fakeReader) nulls the fetch at the module gate: classify it here, positively, so the adapter
+  // records a stable offline error and the network is never touched. `== null` also covers an undefined fetch
+  // from a wiring bug - unrecognised shapes fall to the same safe side, never to a caught TypeError.
+  if (deps.fetch == null) throw new Error('offline mode: fetch unavailable');
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), HTTP_CAP_MS);
+  try {
+    const res = await deps.fetch(url, { signal: ac.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await readCapped(res, MAX_BODY_BYTES);
+  } catch (e) {
+    // Positive classification: only an abort-shaped rejection becomes 'request timeout'; every other error (HTTP
+    // status, body cap, network) passes through with its own text.
+    if (e instanceof Error && e.name === 'AbortError') throw new Error('request timeout');
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function readCapped(res: Response, maxBytes: number): Promise<string> {
+  if (res.body == null) return '';
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      void reader.cancel();
+      throw new Error('response body exceeds cap');
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) {
+    bytes.set(c, off);
+    off += c.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+const ENTITIES: Record<string, string> = { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" };
+
+/** Decode XML/HTML entities in one pass, so '&amp;lt;' yields the literal text '&lt;' and never '<' (the
+ * double-decode bug). ponytail: named entities only - the live feeds emit just &amp;/&lt;/&gt; (probed
+ * 2026-12-07); numeric references pass through untouched. upgrade path: add numeric refs (or a real parser)
+ * if a feed ever starts emitting them. m19: the map lookup is own-property-only - feed text is untrusted, and
+ * a bare `ENTITIES[k]` would resolve prototype keys (&constructor;) to Object.prototype members, which are
+ * never nullish, injecting native-code text instead of leaving the entity literal. */
+export function decodeEntities(s: string): string {
+  return s.replace(/&([a-z]+);/gi, (m, name: string) => {
+    const k = name.toLowerCase();
+    return Object.prototype.hasOwnProperty.call(ENTITIES, k) ? ENTITIES[k] : m;
+  });
+}
+
+/** Entity-decode, then strip HTML tags, then collapse whitespace: the snippet pipeline for feed descriptions.
+ * The tag regex requires a letter after '<' or '</', so decoded comparison text ('C < 6') survives while real
+ * tags - including the ones entity decoding just revealed - go. Same size as the naive /<[^>]*>/ strip and
+ * correct on both live data and the hostile arm. */
+export function htmlToText(html: string): string {
+  return decodeEntities(html)
+    .replace(/<\/?[a-zA-Z][^>]*>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** Client-side windowing (task 7 brief): keep hits with postedAt >= windowStart; postedAt null passes through,
+ * never dropped - an undated item may well be inside the window and dropping it would be data loss. */
+export function windowByPostedAt(hits: AdapterHit[], windowStart: Date): AdapterHit[] {
+  return hits.filter((h) => h.postedAt === null || Date.parse(h.postedAt) >= windowStart.getTime());
+}
+
+/** A computed epoch-ms -> ISO, or null when the value is not a real date. Board date tokens are untrusted and
+ * an unbounded `\\d+` overflows past the Date range (Infinity, or |ms| > 8.64e15), and `.toISOString()` on an
+ * Invalid Date throws RangeError - which would fail the WHOLE board. Positive classification: an unusable date
+ * yields null, which passes windowing - never a guessed date, never a throw. One copy of the guard:
+ * remoteok's epochToIso and wwr's isoFromPubDate route through it too. */
+export function msToIsoOrInvalid(ms: number): string | null {
+  const d = new Date(ms);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}

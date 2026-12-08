@@ -192,7 +192,7 @@ describe('hooks', () => {
 });
 
 describe('useSearches', () => {
-  const s = (id: number, running: boolean) => ({ id, name: `S${id}`, queries: '', sites: '', everyHours: null, cap: 10, nextRunAt: null, running, last: null });
+  const s = (id: number, running: boolean) => ({ id, name: `S${id}`, queries: '', sites: '', everyHours: null, cap: 10, nextRunAt: null, running, last: null, adapters: [] });
   let list: object;
   let jobsN: number;
   const mount = async (first: object) => {

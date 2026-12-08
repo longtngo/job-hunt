@@ -109,6 +109,22 @@ export async function extract(page: ReadablePage, status: number | undefined, ho
   return { text };
 }
 
+/**
+ * One anchor's absolute href and its collapsed visible text. Runs INSIDE the page (serialized by evaluate): no
+ * Node imports, `document` only. The lane adapters pair job URLs with card text (task 9 r1).
+ */
+export function anchorLinks(): { href: string; text: string }[] {
+  return Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href]'), (a) => ({ href: a.href, text: (a.textContent ?? '').replace(/\s+/g, ' ').trim() }));
+}
+
+/** The page's anchor links in DOM order: one in-page query, governed by the caller's deadline and abort.
+ * ponytail: ceiling - a navigation that destroys the execution context fails the read instead of retrying the
+ * query (settle already re-reads the text past that point). Upgrade path: retry once on NAVIGATED if live reads
+ * ever show the race on a settled page. */
+export function collectLinks(page: Pick<Page, 'evaluate'>): Promise<{ href: string; text: string }[]> {
+  return page.evaluate(anchorLinks);
+}
+
 /** Lazily launched, reset when it dies so the next call relaunches. */
 export function lazy<T>(launch: () => Promise<T>, onDeath: (t: T, reset: () => void) => void) {
   let p: Promise<T> | undefined;

@@ -243,9 +243,9 @@ for (const tab of ['Inbox', 'Board']) test(`on the ${tab} tab, the AI paused ban
 
 // The Searches page on answered data: one search and one finished run of 35 s with two links dropped for pay.
 const NOW = Date.now();
-const SEARCH = { id: 1, name: 'Walk search', queries: 'frontend engineer', sites: '', everyHours: 24, cap: 5, nextRunAt: new Date(NOW + 864e5).toISOString(), running: false, last: { at: new Date(NOW).toISOString(), state: 'done', added: 1 } };
+const SEARCH = { id: 1, name: 'Walk search', queries: 'frontend engineer', sites: '', everyHours: 24, cap: 5, nextRunAt: new Date(NOW + 864e5).toISOString(), running: false, last: { at: new Date(NOW).toISOString(), state: 'done', added: 1 }, adapters: [] };
 const hit = (id: number, verdict: string, reason: string | null) => ({ id, url: `https://example.com/walk2/hit/${id}`, title: `Role ${id}`, company: 'Acme', verdict, reason, text: reason ? 'Pay below your minimum ($90k)' : 'Added', jobId: reason ? null : 1, canAdd: false });
-const RUN = { id: 1, trigger: 'manual', state: 'done', phase: null, error: null, note: null, costUsd: 0.7, found: 3, added: 1, startedAt: new Date(NOW - 35_000).toISOString(), finishedAt: new Date(NOW).toISOString(), hits: [hit(1, 'added', null), hit(2, 'dropped', 'pay'), hit(3, 'dropped', 'pay')] };
+const RUN = { id: 1, trigger: 'manual', state: 'done', phase: null, error: null, note: null, costUsd: 0.7, found: 3, added: 1, startedAt: new Date(NOW - 35_000).toISOString(), finishedAt: new Date(NOW).toISOString(), hits: [hit(1, 'added', null), hit(2, 'dropped', 'pay'), hit(3, 'dropped', 'pay')], adapters: [], aiSkipped: false };
 
 async function searches(page: Page, profile?: object) {
   await page.route((u) => u.pathname === '/api/searches', (r) => (r.request().method() === 'GET' ? r.fulfill({ json: { searches: [SEARCH] } }) : r.fallback()));

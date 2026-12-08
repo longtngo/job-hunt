@@ -1,6 +1,6 @@
 import { copy } from './copy';
 import { prompts } from './prompts';
-import { hitRoleKey, minSalaryOf, pass1, pass2, SearchCall, SearchInput, STICKY, unsafeHost, type SearchHit } from './search';
+import { effectiveQueries, hitRoleKey, minSalaryOf, pass1, pass2, SearchCall, SearchInput, STICKY, unsafeHost, type SearchHit } from './search';
 import { REAL_HITS } from './search.fixture';
 import { urlKey } from './url-key';
 
@@ -136,8 +136,27 @@ describe('schemas and copy', () => {
   ] as const)('copy.search.reason %s', (r, d, text) => expect(copy.search.reason(r, d)).toBe(text));
 });
 
+describe('effectiveQueries', () => {
+  it('uses the user queries, trimmed, when any survive', () => {
+    expect(effectiveQueries([' design NYC '], 'x', undefined, ['NYC'])).toEqual(['design NYC']);
+    expect(effectiveQueries([' design NYC ', '  ', ''], 'x', 'remote-only', ['NYC'])).toEqual(['design NYC']);
+  });
+  it('falls back to titles, work mode and locations, trimmed and with empties dropped', () => {
+    expect(effectiveQueries(['  ', ''], 'Backend Engineer', 'remote-only', [' NYC ', ''])).toEqual(['Backend Engineer', 'remote-only', 'NYC']);
+    expect(effectiveQueries([], 'Backend Engineer', undefined, [' NYC '])).toEqual(['Backend Engineer', 'NYC']);
+  });
+  it('is empty when every part is empty or whitespace', () => {
+    expect(effectiveQueries(['', '  '], '', undefined, ['  '])).toEqual([]);
+    expect(effectiveQueries([], '', '', [])).toEqual([]);
+  });
+  it('trims without mangling the parts it keeps', () => {
+    expect(effectiveQueries([' $foo | [bar]* -baz\t'], 'x', undefined, [])).toEqual(['$foo | [bar]* -baz']);
+    expect(effectiveQueries([], ' $[foo]*\n', ' -bar ', [' NYC | baz '])).toEqual(['$[foo]*', '-bar', 'NYC | baz']);
+  });
+});
+
 describe('prompts.search', () => {
-  const base = { queries: [], sites: [], titles: 'Senior engineer', locations: ['US'], workMode: 'remote-only', today: '2026-11-28' };
+  const base = { queries: [], sites: [], titles: 'Senior engineer', locations: ['US'], workMode: 'remote-only', today: '2026-11-28', windowStart: '2026-11-26' };
   it('says today, the cap, the fields, and not to open pages', () => {
     const p = prompts.search({ ...base, queries: ['a b', 'c'], sites: ['lever.co'] });
     for (const s of ['Today is 2026-11-28.', 'up to 25', 'individual post', 'null when not shown', 'Do not open the pages', 'Do not judge fit', 'a b', 'c', 'Prefer posts on: lever.co']) expect(p).toContain(s);

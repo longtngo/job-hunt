@@ -25,7 +25,7 @@ const tables = (s: Database.Database) =>
 describe('openDb', () => {
   it('fresh home: creates dirs, tables, profile row, pragmas; no backup', async () => {
     const h = await openDb(home);
-    expect(tables(h.sqlite)).toEqual(['apply_runs', 'chat_messages', 'jobs', 'learn_runs', 'learned_prefs', 'mcp_servers', 'profile', 'rating_events', 'rounds', 'runs', 'saved_answers', 'search_hits', 'search_runs', 'searches', 'status_events']);
+    expect(tables(h.sqlite)).toEqual(['apply_runs', 'chat_messages', 'jobs', 'learn_runs', 'learned_prefs', 'mcp_servers', 'profile', 'rating_events', 'rounds', 'runs', 'saved_answers', 'search_adapter_state', 'search_hits', 'search_runs', 'searches', 'status_events']);
     expect(existsSync(join(home, 'ai-cwd'))).toBe(true);
     expect(backups()).toEqual([]);
     expect(h.sqlite.prepare('select id, version, prefs_json p from profile').all()).toEqual([
@@ -271,7 +271,7 @@ describe('openDb', () => {
     cpSync(resolve(__dirname, '../../drizzle'), old, { recursive: true });
     const jp = join(old, 'meta/_journal.json');
     const j = JSON.parse(readFileSync(jp, 'utf8'));
-    expect(j.entries.map((e: { tag: string }) => e.tag).slice(-3, -1)).toEqual(['0021_chat', '0022_mcp_servers']);
+    expect(j.entries.map((e: { tag: string }) => e.tag).slice(-4, -2)).toEqual(['0021_chat', '0022_mcp_servers']);
     j.entries = j.entries.filter((e: { tag: string }) => e.tag < '0022'); // up to 0021: before mcp_servers
     writeFileSync(jp, JSON.stringify(j));
     const before = new Database(join(home, 'jobs.sqlite'));
@@ -292,7 +292,7 @@ describe('openDb', () => {
     cpSync(resolve(__dirname, '../../drizzle'), old, { recursive: true });
     const jp = join(old, 'meta/_journal.json');
     const j = JSON.parse(readFileSync(jp, 'utf8'));
-    expect(j.entries.at(-1).tag).toBe('0023_chat_trace');
+    expect(j.entries.map((e: { tag: string }) => e.tag)).toContain('0023_chat_trace');
     j.entries = j.entries.filter((e: { tag: string }) => e.tag < '0023');
     writeFileSync(jp, JSON.stringify(j));
     const before = new Database(join(home, 'jobs.sqlite'));

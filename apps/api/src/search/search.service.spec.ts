@@ -1,13 +1,13 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { BadRequestException, ConflictException, Logger, NotFoundException } from '@nestjs/common';
-import { copy, errorMessage, type SearchHit, type SearchInput } from '@jh/shared';
+import { copy, errorMessage, localDay, type AdapterEntry, type SearchHit, type SearchInput } from '@jh/shared';
 import { LoadAPIKeyError } from 'ai';
 import { MockLanguageModelV4 } from 'ai/test';
 import { asc, eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeModels, type Models } from '../ai/models';
-import { jobs, profile, runs, searches, searchHits, searchRuns } from '../db/schema';
+import { jobs, profile, runs, searches, searchAdapterState, searchHits, searchRuns } from '../db/schema';
 import { makeFixture, seedRun, type Fixture } from '../jobs/test-helpers';
 import { chromium } from 'playwright';
 import { handlers } from '../pipeline/handlers';
@@ -15,8 +15,9 @@ import type { PipelineService } from '../pipeline/pipeline.service';
 import type { LinkedinBrowser } from '../reader/linkedin-browser';
 import { PlaywrightReader } from '../reader/page-reader';
 import { startFixtureServer, type Route } from '../test/fixture-server';
+import type { AdapterCtx, AdapterHit, AdapterResult, SearchAdapter } from './adapters/types';
 import type { Fetcher } from './liveness';
-import { SearchService } from './search.service';
+import { SearchService, type AdapterDeps } from './search.service';
 
 /** A search model: each call takes the next queued reply (hits, an Error to throw, or 'hold' to wait for `release`). */
 function searchAi() {
@@ -71,8 +72,8 @@ const fetcher: Fetcher = async (url) => {
   return typeof s === 'string' ? { status: 302, headers: { get: (n) => (n === 'location' ? s : null) } } : { status: s, headers: { get: () => null } };
 };
 let svc: SearchService;
-const make = (fetch: Fetcher | null = fetcher) => {
-  const s = new SearchService(f.handle, pipe as unknown as PipelineService, ai.models, () => f.clock.t, f.svc, fetch);
+const make = (fetch: Fetcher | null = fetcher, adapters: SearchAdapter[] = [], adapterDeps: AdapterDeps = { fetch: globalThis.fetch, lane: null, now: () => f.clock.t }) => {
+  const s = new SearchService(f.handle, pipe as unknown as PipelineService, ai.models, () => f.clock.t, f.svc, fetch, adapters, adapterDeps);
   s.lookup = async () => [{ address: '93.184.216.34' }];
   return s;
 };
@@ -101,6 +102,12 @@ const allRuns = () => db().select().from(searchRuns).orderBy(asc(searchRuns.id))
 const searchRow = (id: number) => db().select().from(searches).where(eq(searches.id, id)).get()!;
 const jobCount = () => db().select().from(jobs).all().length;
 const setPrefs = (p: object) => db().update(profile).set({ prefsJson: JSON.stringify(p) }).where(eq(profile.id, 1)).run();
+/** The run's persisted adapter results; fails the test loudly when the column is null. */
+const windowOf = (runId: number) => {
+  const raw = runRow(runId).adapterResults;
+  expect(raw).not.toBeNull();
+  return JSON.parse(raw!) as { windowStart: string; entries: AdapterEntry[] };
+};
 /** Runs a manual search to the end with these hits; returns the run id. */
 async function run(hits: SearchHit[], o: Partial<SearchInput> = {}) {
   const s = svc.create(input(o));
@@ -835,9 +842,9 @@ describe('list', () => {
   it('shows each search with its last run', async () => {
     const runId = await run([hit(1)]);
     expect(svc.list()).toEqual({
-      searches: [{ id: 1, name: 'S', queries: 'q', sites: '', everyHours: 24, cap: 10, nextRunAt: new Date(f.clock.t + 24 * H).toISOString(), running: false, last: { at: runRow(runId).startedAt.toISOString(), state: 'done', added: 1 } }],
+      searches: [{ id: 1, name: 'S', queries: 'q', sites: '', everyHours: 24, cap: 10, nextRunAt: new Date(f.clock.t + 24 * H).toISOString(), running: false, last: { at: runRow(runId).startedAt.toISOString(), state: 'done', added: 1 }, adapters: [] }],
     });
-    expect(svc.runs(1)).toMatchObject([{ id: runId, trigger: 'manual', state: 'done', found: 1, added: 1, costUsd: 0.5, hits: [{ verdict: 'added', canAdd: false }] }]);
+    expect(svc.runs(1)).toMatchObject([{ id: runId, trigger: 'manual', state: 'done', found: 1, added: 1, costUsd: 0.5, adapters: [], aiSkipped: false, hits: [{ verdict: 'added', canAdd: false }] }]);
   });
 
   it("a run's time is its start, not its finish (the run card shows the start)", async () => {
@@ -853,5 +860,331 @@ describe('list', () => {
     expect(ai.prompts[0]).toContain('Query: a; b\nPrefer posts on: lever.co.');
     await run([], { queries: '\n' });
     expect(ai.prompts[1]).toContain('Query: Staff remote-only NYC\n');
+  });
+});
+
+describe('idea 15: window wiring', () => {
+  it('a first run windows 48h back: the prompt carries that date and the run records the window', async () => {
+    const s = svc.create(input());
+    ai.replies.push([]);
+    const { runId } = svc.start(s.id, 'manual');
+    await settled(runId);
+    expect(ai.prompts[0]).toContain(`only posts dated ${localDay(new Date(f.clock.t - 48 * H))} or later`);
+    expect(ai.prompts[0]).not.toContain('last 14 days');
+    expect(windowOf(runId)).toEqual({ windowStart: new Date(f.clock.t - 48 * H).toISOString(), entries: [] });
+  });
+
+  it('a scheduled run anchors on the last done run: done 30h ago on a 24h schedule windows 54h back', async () => {
+    const s = svc.create(input());
+    ai.replies.push([]);
+    const { runId } = svc.start(s.id, 'manual');
+    await settled(runId);
+    f.clock.t += 30 * H;
+    ai.replies.push([]);
+    const { runId: second } = svc.start(s.id, 'manual');
+    await settled(second);
+    expect(ai.prompts[1]).toContain(`only posts dated ${localDay(new Date(f.clock.t - 54 * H))} or later`);
+    expect(windowOf(second).windowStart).toBe(new Date(f.clock.t - 54 * H).toISOString());
+  });
+
+  it('a failed run is not an anchor: the window comes from the last DONE run', async () => {
+    const s = svc.create(input());
+    ai.replies.push([]);
+    const { runId } = svc.start(s.id, 'manual');
+    await settled(runId); // done at t0
+    db().insert(searchRuns).values({ searchId: s.id, trigger: 'manual', state: 'failed', error: 'x', startedAt: new Date(f.clock.t + 5 * H), finishedAt: new Date(f.clock.t + 6 * H) }).run();
+    f.clock.t += 30 * H;
+    ai.replies.push([]);
+    const { runId: second } = svc.start(s.id, 'manual');
+    await settled(second);
+    // The failed run started at t0+5h; anchoring on it would window at t0+5h-24h = now-49h, not now-54h.
+    expect(windowOf(second).windowStart).toBe(new Date(f.clock.t - 54 * H).toISOString());
+  });
+
+  it('adapterResults is set by start() itself: non-null for an empty-sites search even when the AI call fails', async () => {
+    const s = svc.create(input({ sites: '' }));
+    ai.replies.push(new Error('boom'));
+    const { runId } = svc.start(s.id, 'manual');
+    expect(runRow(runId).adapterResults).not.toBeNull(); // the insert set it; the call has not even run
+    await settled(runId);
+    expect(runRow(runId).state).toBe('failed');
+    expect(windowOf(runId).entries).toEqual([]); // the failure kept the diagnostics
+  });
+
+  it('the search-start log carries windowStart', async () => {
+    const logs = vi.spyOn(Logger.prototype, 'log');
+    const s = svc.create(input());
+    ai.replies.push([]);
+    const { runId } = svc.start(s.id, 'manual');
+    await settled(runId);
+    expect(logs).toHaveBeenCalledWith(expect.objectContaining({ event: 'search-start', runId, searchId: s.id, trigger: 'manual', windowStart: new Date(f.clock.t - 48 * H).toISOString() }));
+  });
+});
+
+describe('idea 15: adapter phase wiring', () => {
+  const ares = (hits: AdapterHit[], o: Partial<AdapterResult> = {}): AdapterResult => ({ hits, observed: hits.length, raw: hits.length, validated: false, staleNewest: null, error: null, ...o });
+  const ah = (i: number, o: Partial<AdapterHit> = {}): AdapterHit => ({ url: `https://remoteok.com/j/${i}`, title: `Role ${i}`, company: `Co ${i}`, location: null, workMode: null, salary: null, snippet: 's', postedAt: null, ...o });
+  /** Rebuilds the service with these adapters injected (the constructor takes them; there is no setter). */
+  const useAdapters = (adapters: SearchAdapter[], deps: Partial<AdapterDeps> = {}) => {
+    svc.onModuleDestroy();
+    svc = make(fetcher, adapters, { fetch: globalThis.fetch, lane: null, now: () => f.clock.t, ...deps });
+    svc.onModuleInit();
+  };
+
+  it('adapter hits enter the pipeline at the same point AI hits do: one added, one dropped-seen, found = 2 adapter + 1 AI', async () => {
+    const urlA = 'https://remoteok.com/j/1';
+    statuses.set(urlA, 404); // run 1: the AI hit at this url is liveness-gone; run 2 sees it as a repeated link
+    ai.replies.push([{ ...hit(1), url: urlA }]);
+    // lever.co has no adapter: it keeps the AI in the loop for both runs (an all-covered site list would skip it).
+    const s = svc.create(input({ sites: 'remoteok.com\nlever.co' }));
+    const { runId: first } = svc.start(s.id, 'manual');
+    await settled(first);
+    expect(hitRows(first)[0]).toMatchObject({ verdict: 'dropped', reason: 'gone' });
+    statuses.clear();
+    useAdapters([{ domain: 'remoteok.com', run: async () => ares([ah(1), ah(2)]) }]);
+    ai.replies.push([hit(9, { url: 'https://boards.greenhouse.io/ai/j/9' })]);
+    const { runId } = svc.start(s.id, 'manual');
+    await settled(runId);
+    expect(runRow(runId)).toMatchObject({ state: 'done', found: 3, added: 2 });
+    expect(hitRows(runId).map((r) => [r.url, r.verdict, r.reason])).toEqual([
+      [urlA, 'dropped', 'seen'],
+      ['https://remoteok.com/j/2', 'added', null],
+      ['https://boards.greenhouse.io/ai/j/9', 'added', null],
+    ]);
+    expect(jobCount()).toBe(2);
+  });
+
+  // The fan-out makes the hit count unbounded (I3: one row per hit). 3100 rows over 100 links - the repeats
+  // are the query-page shape (the same card returned on several query pages) - emit a 12/11/10-key mix
+  // totalling 37,010 parameters, past SQLite's 32766-per-statement cap: ONE insert fails the run on every
+  // retry. Chunked 500-row batches inside the transaction: same rows, same order, same atomicity.
+  it('3100 adapter hits past the variable cap: the run completes, every row lands in search order, the cap hand-off is unchanged', async () => {
+    const hits = Array.from({ length: 3100 }, (_, i) => ah(i % 100));
+    useAdapters([{ domain: 'remoteok.com', run: async () => ares(hits) }]);
+    const create = vi.spyOn(f.svc, 'create');
+    const s = svc.create(input({ sites: 'remoteok.com' }));
+    const { runId } = svc.start(s.id, 'manual');
+    await settled(runId);
+    expect(runRow(runId)).toMatchObject({ state: 'done', error: null, found: 3100, added: 10, costUsd: null });
+    const rows = hitRows(runId);
+    expect(rows).toHaveLength(3100);
+    expect(rows.map((r) => r.url)).toEqual(hits.map((h) => h.url)); // search order preserved across the 500-row batch boundaries
+    expect(rows.map((r) => r.verdict)).toEqual([...Array(10).fill('added'), ...Array(90).fill('over_cap'), ...Array(3000).fill('dropped')]);
+    const real = create.mock.calls.filter(([, dry]) => !dry);
+    expect(real).toHaveLength(1);
+    expect(real[0][0]).toEqual(hits.slice(0, 10).map((h) => h.url)); // the cap hand-off, unchanged by the chunking
+    expect(jobCount()).toBe(10);
+  });
+
+  // The exact-multiple shape the 3100 arm cannot pin: 3000 % 500 == 0, so the batch boundary lands exactly
+  // on the last row. A mutant that fires one extra empty batch here (<=, +1) throws "values() must be called
+  // with at least one value" and fails the run - invisible at 3100 rows. Also past-cap on its own: 35,810 params.
+  it('an exact multiple of the chunk size (3000 hits = 6 batches): the run completes and every row lands in order', async () => {
+    const hits = Array.from({ length: 3000 }, (_, i) => ah(i % 100));
+    useAdapters([{ domain: 'remoteok.com', run: async () => ares(hits) }]);
+    const create = vi.spyOn(f.svc, 'create');
+    const s = svc.create(input({ sites: 'remoteok.com' }));
+    const { runId } = svc.start(s.id, 'manual');
+    await settled(runId);
+    expect(runRow(runId)).toMatchObject({ state: 'done', error: null, found: 3000, added: 10, costUsd: null });
+    const rows = hitRows(runId);
+    expect(rows).toHaveLength(3000);
+    expect(rows.map((r) => r.url)).toEqual(hits.map((h) => h.url)); // no empty trailing slice, order preserved across all 6 batch boundaries
+    expect(rows.map((r) => r.verdict)).toEqual([...Array(10).fill('added'), ...Array(90).fill('over_cap'), ...Array(2900).fill('dropped')]);
+    const real = create.mock.calls.filter(([, dry]) => !dry);
+    expect(real).toHaveLength(1);
+    expect(real[0][0]).toEqual(hits.slice(0, 10).map((h) => h.url)); // the cap hand-off, unchanged by the chunking
+    expect(jobCount()).toBe(10);
+  });
+
+  // The multi-batch arm of the same property: a failure INSIDE the third 500-row batch (a trigger on
+  // search_hits aborts at row 1201). Batches that escaped the transaction would leave their 1000
+  // committed rows - and the cap hand-off's 10 jobs - behind a failed run.
+  it('a failure inside the third 500-row batch rolls back every earlier batch and the jobs: one transaction across all batches', async () => {
+    f.handle.sqlite.exec(`CREATE TRIGGER abort_third_batch BEFORE INSERT ON search_hits FOR EACH ROW WHEN (SELECT COUNT(*) FROM search_hits) >= 1200 BEGIN SELECT RAISE(ABORT, 'mid-batch failure'); END;`);
+    const hits = Array.from({ length: 3100 }, (_, i) => ah(i % 100));
+    useAdapters([{ domain: 'remoteok.com', run: async () => ares(hits) }]);
+    const s = svc.create(input({ sites: 'remoteok.com' }));
+    const { runId } = svc.start(s.id, 'manual');
+    await settled(runId);
+    expect(runRow(runId)).toMatchObject({ state: 'failed', error: 'mid-batch failure' });
+    expect(hitRows(runId)).toHaveLength(0); // batches 1-2 would leave 1000 rows if any batch ran outside the transaction
+    expect(jobCount()).toBe(0); // the 10 jobs the hand-off created roll back with them
+  });
+
+  it('a throwing adapter fails only itself: the run completes, the domain is back in the AI prompt, consecutive_failures incremented', async () => {
+    useAdapters([{ domain: 'remoteok.com', run: async () => { throw new Error('HTTP 500'); } }]);
+    ai.replies.push([hit(1)]);
+    const s = svc.create(input({ sites: 'remoteok.com' }));
+    const { runId } = svc.start(s.id, 'manual');
+    await settled(runId);
+    expect(runRow(runId)).toMatchObject({ state: 'done', found: 1, added: 1, costUsd: 0.5 });
+    expect(ai.prompts[0]).toContain('Prefer posts on: remoteok.com.');
+    expect(db().select().from(searchAdapterState).where(eq(searchAdapterState.searchId, s.id)).get()).toMatchObject({ domain: 'remoteok.com', consecutiveFailures: 1, lastError: 'HTTP 500' });
+    expect(windowOf(runId).entries).toEqual([expect.objectContaining({ domain: 'remoteok.com', outcome: 'error', error: 'HTTP 500' })]);
+  });
+
+  // Design D100's ordering clause (mutation walk U2): entries are written as each adapter completes, BEFORE the
+  // AI call, so a compound failure (adapter error, then the AI fails or pauses) keeps the adapter diagnostics on
+  // the run row. The arms above and below all end in AI success, so they cannot see the ORDERING: a mutant that
+  // moved the onEntry persistence after the AI call would leave entries [] here while every other arm stayed green.
+  it('compound failure: adapter error then the AI call fails - the run fails, the adapter entry survives on the run row', async () => {
+    useAdapters([{ domain: 'remoteok.com', run: async () => { throw new Error('HTTP 500'); } }]);
+    ai.replies.push(new Error('boom'));
+    const s = svc.create(input({ sites: 'remoteok.com' }));
+    const { runId } = svc.start(s.id, 'manual');
+    await settled(runId);
+    expect(runRow(runId)).toMatchObject({ state: 'failed' });
+    expect(windowOf(runId).entries).toEqual([expect.objectContaining({ domain: 'remoteok.com', outcome: 'error', error: 'HTTP 500' })]);
+  });
+
+  it('compound failure: adapter error then the AI call pauses - the pipeline pauses, the adapter entry survives on the run row', async () => {
+    useAdapters([{ domain: 'remoteok.com', run: async () => { throw new Error('HTTP 500'); } }]);
+    ai.replies.push(new LoadAPIKeyError({ message: 'logged out' }));
+    const s = svc.create(input({ sites: 'remoteok.com' }));
+    const { runId } = svc.start(s.id, 'manual');
+    await settled(runId);
+    expect(runRow(runId)).toMatchObject({ state: 'failed' });
+    expect(pipe.pauseAi).toHaveBeenCalledWith('ai_auth', 'logged out');
+    expect(windowOf(runId).entries).toEqual([expect.objectContaining({ domain: 'remoteok.com', outcome: 'error', error: 'HTTP 500' })]);
+  });
+
+  it('empty sites: the adapter phase never runs and the AI always does', async () => {
+    let ran = false;
+    useAdapters([{ domain: 'remoteok.com', run: async () => { ran = true; return ares([ah(1)]); } }]);
+    const runId = await run([hit(1)], { sites: '' });
+    expect(ran).toBe(false);
+    expect(ai.prompts[0]).not.toContain('Prefer posts on');
+    expect(windowOf(runId)).toEqual({ windowStart: new Date(f.clock.t - 48 * H).toISOString(), entries: [] });
+  });
+
+  it('every site matched by an ok adapter (normalized): the AI is not called, costUsd stays null, found is the adapter hits only', async () => {
+    useAdapters([
+      { domain: 'remoteok.com', run: async () => ares([ah(1)]) },
+      { domain: 'dice.com', run: async () => ares([ah(2)]) },
+    ]);
+    // 'RemoteOK.com' and the dice URL normalize to adapter domains; 'https://www.' normalizes to empty and is dropped (never reaches the prompt).
+    const s = svc.create(input({ sites: 'RemoteOK.com\nhttps://www.dice.com/jobs\nhttps://www.' }));
+    const { runId } = svc.start(s.id, 'manual');
+    await settled(runId);
+    expect(ai.calls()).toBe(0);
+    expect(runRow(runId)).toMatchObject({ state: 'done', found: 2, added: 2, costUsd: null });
+    expect(windowOf(runId).entries.map((e) => [e.domain, e.outcome])).toEqual([['remoteok.com', 'ok'], ['dice.com', 'ok']]);
+    // Sorted: row order in the state table is not a specified property, only the counts per domain are.
+    expect(db().select().from(searchAdapterState).where(eq(searchAdapterState.searchId, s.id)).all().map((r) => [r.domain, r.consecutiveFailures]).sort()).toEqual([['dice.com', 0], ['remoteok.com', 0]]);
+  });
+
+  it('a window past the board filter max: the adapter is not invoked, the site is back in the AI prompt, the outcome is recorded', async () => {
+    let ran = false;
+    useAdapters([{ domain: 'dice.com', filterOptions: [24 * H], run: async () => { ran = true; return ares([ah(1)]); } }]);
+    const s = svc.create(input({ sites: 'dice.com', everyHours: null }));
+    // A done run 168h ago with no schedule: the window anchors exactly on it (zero overlap) -> a 168h window vs a 24h filter max.
+    db().insert(searchRuns).values({ searchId: s.id, trigger: 'manual', state: 'done', startedAt: new Date(f.clock.t - 168 * H), finishedAt: new Date(f.clock.t - 168 * H) }).run();
+    ai.replies.push([hit(1)]);
+    const { runId } = svc.start(s.id, 'manual');
+    await settled(runId);
+    expect(ran).toBe(false);
+    expect(ai.prompts[0]).toContain('Prefer posts on: dice.com.');
+    expect(windowOf(runId).entries).toEqual([expect.objectContaining({ domain: 'dice.com', outcome: 'window-overflow', error: 'window past board filter max' })]);
+    // window-overflow is neutral: the failure count and lastError are untouched.
+    expect(db().select().from(searchAdapterState).where(eq(searchAdapterState.searchId, s.id)).get()).toMatchObject({ domain: 'dice.com', consecutiveFailures: 0, lastError: null });
+  });
+
+  it('an adapter hit with postedAt null survives the pipeline: nothing downstream drops it for age', async () => {
+    useAdapters([{ domain: 'remoteok.com', run: async () => ares([ah(1), ah(2, { postedAt: '2020-01-01T00:00:00.000Z' })]) }]);
+    const s = svc.create(input({ sites: 'remoteok.com' }));
+    const { runId } = svc.start(s.id, 'manual');
+    await settled(runId);
+    // The ok adapter covers the only site, so the AI is not called; the null postedAt (and the old one) pass through untouched.
+    expect(ai.calls()).toBe(0);
+    expect(hitRows(runId).map((r) => [r.url, r.verdict])).toEqual([['https://remoteok.com/j/1', 'added'], ['https://remoteok.com/j/2', 'added']]);
+    expect(runRow(runId)).toMatchObject({ state: 'done', found: 2, added: 2 });
+  });
+
+  it('adapters run against the same effective queries the prompt falls back to (one normalizer, no second fallback)', async () => {
+    setPrefs({ titles: 'Staff', workMode: 'remote-only', locations: ['NYC'] });
+    let captured: AdapterCtx | undefined;
+    useAdapters([{ domain: 'remoteok.com', run: async (c) => { captured = c; return ares([ah(1)]); } }]);
+    ai.replies.push([hit(9)]);
+    const s = svc.create(input({ queries: '\n', sites: 'remoteok.com\nlever.co' }));
+    const { runId } = svc.start(s.id, 'manual');
+    await settled(runId);
+    expect(captured).toMatchObject({ queries: ['Staff', 'remote-only', 'NYC'], titles: 'Staff', locations: ['NYC'], workMode: 'remote-only', windowStart: new Date(f.clock.t - 48 * H) });
+    expect(captured!.now).toEqual(new Date(f.clock.t));
+    // lever.co has no adapter: it stays in the prompt, and the prompt's own query fallback renders the same list.
+    expect(ai.prompts[0]).toContain('Query: Staff remote-only NYC');
+    expect(ai.prompts[0]).toContain('Prefer posts on: lever.co.');
+    expect(runRow(runId)).toMatchObject({ state: 'done', found: 2, added: 2 });
+  });
+});
+
+describe('idea 15: views (task 10)', () => {
+  const stateRow = (searchId: number, domain: string, failures: number) => db().insert(searchAdapterState).values({ searchId, domain, consecutiveFailures: failures, updatedAt: new Date(f.clock.t) }).run();
+  const entry = (domain: string, o: Partial<AdapterEntry> = {}): AdapterEntry => ({ domain, outcome: 'ok', observed: 1, raw: 1, found: 1, durationMs: 5, error: null, ...o });
+  /** Rebuilds the service with these adapters registered: the view's aiSkipped needs the domains; the adapters never run here. */
+  const useAdapters = (adapters: SearchAdapter[]) => {
+    svc.onModuleDestroy();
+    svc = make(fetcher, adapters);
+    svc.onModuleInit();
+  };
+  /** A done run row with these stored entries - or null: a pre-feature run whose adapterResults column is null. */
+  const doneRun = (searchId: number, entries: AdapterEntry[] | null, found = 3) => db().insert(searchRuns).values({
+    searchId, trigger: 'manual', state: 'done', startedAt: new Date(f.clock.t), finishedAt: new Date(f.clock.t), found, added: 1,
+    adapterResults: entries === null ? null : JSON.stringify({ windowStart: new Date(f.clock.t - 48 * H).toISOString(), entries }),
+  }).returning().get();
+
+  it('the view\'s adapters: the search\'s own state rows, warning at 3+ consecutive failures, ADAPTER_ORDER first, unknown domains last', () => {
+    const s = svc.create(input());
+    stateRow(s.id, 'dice.com', 5); // above threshold
+    stateRow(s.id, 'linkedin.com', 3); // exactly at threshold
+    stateRow(s.id, 'remoteok.com', 2); // below
+    stateRow(s.id, 'simplify.jobs', 9); // not in ADAPTER_ORDER: last, warning and all
+    const other = svc.create(input());
+    stateRow(other.id, 'dice.com', 4); // another search's rows never leak into this view
+    const adaptersOf = (id: number) => svc.list().searches.find((x) => x.id === id)!.adapters;
+    expect(adaptersOf(s.id)).toEqual([
+      { domain: 'linkedin.com', warning: true },
+      { domain: 'remoteok.com', warning: false },
+      { domain: 'dice.com', warning: true },
+      { domain: 'simplify.jobs', warning: true },
+    ]);
+    expect(adaptersOf(other.id)).toEqual([{ domain: 'dice.com', warning: true }]);
+    expect(svc.create(input()).adapters).toEqual([]); // no state rows: an empty array, not null
+  });
+
+  const cases: [string, string, AdapterEntry[] | null, boolean][] = [
+    ['every site covered by an ok entry', 'remoteok.com', [entry('remoteok.com')], true],
+    ['a mixed site list', 'remoteok.com\nlever.co', [entry('remoteok.com')], false],
+    ['a matched site whose entry failed', 'remoteok.com', [entry('remoteok.com', { outcome: 'error', error: 'HTTP 500' })], false],
+    ['a matched site the adapter never ran', 'remoteok.com', [], false],
+    ['empty sites', '', [], false],
+  ];
+  it.each(cases)('aiSkipped: %s', (_label, sites, entries, skipped) => {
+    useAdapters([{ domain: 'remoteok.com', run: async () => { throw new Error('the view never runs an adapter'); } }]);
+    const s = svc.create(input({ sites }));
+    const { id } = doneRun(s.id, entries);
+    expect(svc.runs(s.id)[0]).toMatchObject({ id, adapters: entries, aiSkipped: skipped });
+  });
+
+  it('a legacy run (adapterResults null) reads adapters: null and aiSkipped: false, distinct from an empty-sites run\'s []', () => {
+    const s = svc.create(input({ sites: 'remoteok.com' }));
+    const legacy = doneRun(s.id, null); // inserted first, so the "older" of the two (runs order by id desc)
+    const modern = doneRun(s.id, []);
+    const views = svc.runs(s.id);
+    expect(views[0]).toMatchObject({ id: modern.id, adapters: [], aiSkipped: false });
+    expect(views[1]).toMatchObject({ id: legacy.id, adapters: null, aiSkipped: false });
+    expect(views[1].adapters).toBeNull();
+  });
+
+  it('a deleted search\'s state rows and runs never surface in any view; a live search still does', () => {
+    const gone = svc.create(input());
+    stateRow(gone.id, 'dice.com', 4);
+    doneRun(gone.id, [entry('dice.com', { outcome: 'error', error: 'HTTP 500' })]);
+    const live = svc.create(input());
+    stateRow(live.id, 'remoteok.com', 3);
+    svc.remove(gone.id);
+    expect(db().select().from(searchAdapterState).all()).toHaveLength(2); // the rows stay stored, hidden
+    expect(svc.list().searches.map((s) => [s.id, s.adapters])).toEqual([[live.id, [{ domain: 'remoteok.com', warning: true }]]]);
+    expect(() => svc.runs(gone.id)).toThrow(new NotFoundException(copy.search.notFound('Search', gone.id)));
   });
 });

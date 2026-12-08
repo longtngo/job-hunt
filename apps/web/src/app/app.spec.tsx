@@ -77,7 +77,7 @@ describe('App shell', () => {
   });
   it('the Searches tab opens the Searches page and shows its dot while a run is going, even with no jobs', async () => {
     serve({ jobs: [] });
-    server.use(http.get('*/api/searches', () => HttpResponse.json({ searches: [{ id: 1, name: 'S', queries: '', sites: '', everyHours: null, cap: 10, nextRunAt: null, running: true, last: null }] })), http.get('*/api/searches/1/runs', () => HttpResponse.json([])));
+    server.use(http.get('*/api/searches', () => HttpResponse.json({ searches: [{ id: 1, name: 'S', queries: '', sites: '', everyHours: null, cap: 10, nextRunAt: null, running: true, last: null, adapters: [] }] })), http.get('*/api/searches/1/runs', () => HttpResponse.json([])));
     renderApp();
     const tab = await screen.findByRole('tab', { name: /^Searches/ });
     await waitFor(() => expect(within(tab).getByRole('img', { name: '(a search is running)' })).toBeTruthy());

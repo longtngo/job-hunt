@@ -1,0 +1,242 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:media="http://search.yahoo.com/mrss">
+  <channel>
+    <title>We Work Remotely: Remote jobs in design, programming, marketing and more</title>
+    <link>https://weworkremotely.com/categories/remote-programming-jobs.rss</link>
+    <description>We Work Remotely: Remote jobs in design, programming, marketing and more</description>
+    <language>en-US</language>
+    <ttl>60</ttl>
+    <item>
+      <media:content url="https://wwr-pro.s3.amazonaws.com/logos/0171/6817/logo.gif" type="image/png"/>
+      <title>Elvoro: AI Creative Engineer (Social Media)</title>
+      <region>Anywhere in the World</region>
+      <category>Back-End Programming</category>
+      <description>&lt;img src="https://we-work-remotely.imgix.net/logos/0171/6817/logo.gif?ixlib=rails-4.0.0&amp;w=50&amp;h=50&amp;dpr=2&amp;fit=fill&amp;auto=compress" /&gt;
+
+&lt;p&gt;
+  &lt;strong&gt;Headquarters:&lt;/strong&gt; Elvoro
+    &lt;br /&gt;&lt;strong&gt;URL:&lt;/strong&gt; &lt;a href="https://elvoro.com/"&gt;https://elvoro.com/&lt;/a&gt;
+&lt;/p&gt;
+
+&lt;h2&gt;Python AI Creative Engineer (Social Media) – Elvoro Ltd&lt;/h2&gt;
+&lt;p&gt;&amp;nbsp;&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;Engagement:&lt;/strong&gt; Project-based contract with planned expansion to Full-time&lt;br&gt;&lt;strong&gt;Location:&lt;/strong&gt; Remote, Worldwide&lt;br&gt;&lt;strong&gt;Compensation:&lt;/strong&gt; To be agreed&lt;/p&gt;
+&lt;p&gt;&amp;nbsp;&lt;/p&gt;
+&lt;h3&gt;&lt;strong&gt;About &amp;amp; Mission&lt;/strong&gt;&lt;/h3&gt;
+&lt;p&gt;Elvoro is a founder-led AI social media marketing and advertising company. We are on an important mission to deliver the world’s best AI-native marketing solutions to our clients for remarkable business growth (without AI slop). The AI revolution has changed what’s possible and our proprietary system, built around 100+ API’s, makes it work. We are now looking for an &lt;strong&gt;expert engineer with exceptional creative taste&lt;/strong&gt; to lead this system.&lt;/p&gt;
+&lt;p&gt;&amp;nbsp;&lt;/p&gt;
+&lt;h3&gt;&lt;strong&gt;Responsibilities&lt;/strong&gt;&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;
+&lt;p&gt;Lead the codebase and creative output of Elvoro’s proprietary social media engine&lt;/p&gt;
+&lt;/li&gt;
+&lt;li&gt;
+&lt;p&gt;Turn client briefs into large-scale short-form videos, carousels, static posts and ads&lt;/p&gt;
+&lt;/li&gt;
+&lt;li&gt;
+&lt;p&gt;Use your exceptional creative taste, knowledge on what type of content goes viral and converts well on social media, and large amounts of performance data to continuously, independently refine and improve the codebase to produce better content output.&lt;/p&gt;
+&lt;/li&gt;
+&lt;li&gt;
+&lt;p&gt;Schedule-post our high-quality content across numerous accounts using social media APIs&lt;/p&gt;
+&lt;/li&gt;
+&lt;li&gt;
+&lt;p&gt;Capture performance data via official APIs and use your creative taste and content conversion knowledge to refine content quality and test new creatives&lt;/p&gt;
+&lt;/li&gt;
+&lt;li&gt;
+&lt;p&gt;Maintain and extend the production codebase. Integrate numerous media and publishing APIs, test changes and monitor failures and cost per approved post&lt;/p&gt;
+&lt;/li&gt;
+&lt;li&gt;
+&lt;p&gt;Fix weak creative hooks, ai slop and pacing and product inaccuracies. Turn successful results into reusable yet unique systems&lt;/p&gt;
+&lt;/li&gt;
+&lt;li&gt;
+&lt;p&gt;Refine, manage and improve our code pipelines that produce thousands of different social media posts using unique processes&lt;/p&gt;
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;&amp;nbsp;&lt;/p&gt;
+&lt;h3&gt;&lt;strong&gt;Tech Stack Qualifications&lt;/strong&gt;&lt;/h3&gt;
+&lt;p&gt;Professional software engineering experience building and maintaining large production codebases.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;
+&lt;p&gt;Advanced &lt;strong&gt;Python&lt;/strong&gt;&lt;/p&gt;
+&lt;/li&gt;
+&lt;li&gt;
+&lt;p&gt;REST API integrations OAuth 2.0 (eg: Anthropic, Runway, SpaceXSI, Instagram, ...)&lt;/p&gt;
+&lt;/li&gt;
+&lt;li&gt;
+&lt;p&gt;Video, audio and image processing (FFmpeg, MoviePy, Pillow, ...)&lt;/p&gt;
+&lt;/li&gt;
+&lt;li&gt;
+&lt;p&gt;Google Cloud Storage (GCS)&lt;/p&gt;
+&lt;/li&gt;
+&lt;li&gt;
+&lt;p&gt;Git, GitHub, GitHub Actions&lt;/p&gt;
+&lt;/li&gt;
+&lt;li&gt;
+&lt;p&gt;Preferred: SQL, HTML/CSS, JavaScript (React)&lt;/p&gt;
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;&amp;nbsp;&lt;/p&gt;
+&lt;h3&gt;&lt;strong&gt;AI-Native Workflow Qualifications&lt;/strong&gt;&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;
+&lt;p&gt;Strong prompt engineering skills. Proactively using AI for efficiency, speed, and quality. Agents such as: Claude Code, Cursor/xAI, Codex, etc.&lt;/p&gt;
+&lt;/li&gt;
+&lt;li&gt;
+&lt;p&gt;Judgment to manually review AI output and full accountability for all AI-generated code.&lt;/p&gt;
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;&amp;nbsp;&lt;/p&gt;
+&lt;h3&gt;&lt;strong&gt;Benefits&lt;/strong&gt;&lt;/h3&gt;
+&lt;p&gt;You get to lead Elvoro’s proprietary AI marketing engine and shape its technical and creative direction alongside the founder. An engineer previously working with Elvoro's founder has now gained a high-level job at Meta. Build a track record leading both engineering and creative production. You’ll lead campaigns for many established consumer brands and learn firsthand which creative decisions build brand awareness with hundreds of millions of views across social media and what turns attention into conversions such as sales and signups. The advantages of an ambitious, early stage startup: Work remotely from anywhere, at any time, on your own terms. Join a straightforward, no-nonsense environment focused on efficiency and results. Impact the world of marketing, get things done with the founder as your only approval point and see your ideas positively impact client campaigns. The codebase you are leading in this job has been built by engineers from TikTok and Stanford.&lt;/p&gt;
+
+&lt;p&gt;&lt;strong&gt;To apply:&lt;/strong&gt; &lt;a href="https://weworkremotely.com/remote-jobs/elvoro-ai-creative-engineer-social-media?utm_source=rss&amp;amp;utm_medium=feed&amp;amp;utm_campaign=remote-back-end-programming-jobs"&gt;https://weworkremotely.com/remote-jobs/elvoro-ai-creative-engineer-social-media?utm_source=rss&amp;amp;utm_medium=feed&amp;amp;utm_campaign=remote-back-end-programming-jobs&lt;/a&gt;&lt;/p&gt;
+</description>
+      <pubDate>Wed, 18 Nov 2026 00:12:31 +0000</pubDate>
+      <guid>https://weworkremotely.com/remote-jobs/elvoro-ai-creative-engineer-social-media</guid>
+      <link>https://weworkremotely.com/remote-jobs/elvoro-ai-creative-engineer-social-media?utm_source=rss&amp;utm_medium=feed&amp;utm_campaign=remote-back-end-programming-jobs</link>
+    </item>
+    <item>
+      <title>Careerflow.ai: Code Reviewer - C++/C# (LATAM)</title>
+      <region>Latin America Only</region>
+      <category>Full-Stack Programming</category>
+      <description>
+
+&lt;p&gt;
+  &lt;strong&gt;Headquarters:&lt;/strong&gt; United States
+    &lt;br /&gt;&lt;strong&gt;URL:&lt;/strong&gt; &lt;a href="https://www.careerflow.ai"&gt;https://www.careerflow.ai&lt;/a&gt;
+&lt;/p&gt;
+
+&lt;p&gt;&lt;strong&gt;About the Role:&lt;/strong&gt; &lt;br&gt;We are looking for experienced software engineers (tech lead level) who are familiar with high-quality public GitHub repositories and can contribute to this project. This role involves hands-on software engineering work, including development environment automation, issue triaging, and evaluating test coverage and quality&lt;/p&gt;&lt;p&gt;&lt;/p&gt;&lt;p&gt;&lt;strong&gt;What does day-to-day look like:&lt;/strong&gt;&lt;/p&gt;&lt;ul&gt;&lt;li&gt;&lt;p&gt;Analyze and triage GitHub issues across trending open-source libraries.&lt;/p&gt;&lt;/li&gt;&lt;li&gt;&lt;p&gt;Set up and configure code repositories, including Dockerization and environment setup.&lt;/p&gt;&lt;/li&gt;&lt;li&gt;&lt;p&gt;Evaluating unit test coverage and quality.&lt;/p&gt;&lt;/li&gt;&lt;li&gt;&lt;p&gt;Modify and run codebases locally to assess LLM performance in bug-fixing scenarios.&lt;/p&gt;&lt;/li&gt;&lt;li&gt;&lt;p&gt;Collaborate with researchers to design and identify repositories and issues that are challenging for LLMs.&lt;/p&gt;&lt;/li&gt;&lt;/ul&gt;&lt;p&gt;&lt;strong&gt;Required Skills:&lt;/strong&gt;&lt;/p&gt;&lt;ul&gt;&lt;li&gt;&lt;p&gt;Minimum 3+ years of overall experience&lt;/p&gt;&lt;/li&gt;&lt;li&gt;&lt;p&gt;Strong experience with at least one of the following languages: C++ / C#&lt;/p&gt;&lt;/li&gt;&lt;li&gt;&lt;p&gt;Proficiency with Git, Docker, and basic software pipeline setup.&lt;/p&gt;&lt;/li&gt;&lt;li&gt;&lt;p&gt;Ability to understand and navigate complex codebases.&lt;/p&gt;&lt;/li&gt;&lt;li&gt;&lt;p&gt;Comfortable running, modifying, and testing real-world projects locally.&lt;/p&gt;&lt;/li&gt;&lt;li&gt;&lt;p&gt;Experience contributing to or evaluating open-source projects is a plus.&lt;/p&gt;&lt;/li&gt;&lt;/ul&gt;&lt;p&gt;&lt;strong&gt;Nice to Have:&lt;/strong&gt;&lt;/p&gt;&lt;ul&gt;&lt;li&gt;&lt;p&gt;Previous participation in LLM research or evaluation projects.&lt;/p&gt;&lt;/li&gt;&lt;li&gt;&lt;p&gt;Experience building or testing developer tools or automation agents.&lt;/p&gt;&lt;/li&gt;&lt;/ul&gt;&lt;p&gt;&lt;strong&gt;Perks of Freelancing With Us:&lt;/strong&gt;&lt;/p&gt;&lt;ul&gt;&lt;li&gt;&lt;p&gt;Work in a fully remote environment.&lt;/p&gt;&lt;/li&gt;&lt;li&gt;&lt;p&gt;Opportunity to work on cutting-edge AI projects with leading LLM companies.&lt;/p&gt;&lt;/li&gt;&lt;/ul&gt;&lt;p&gt;&lt;strong&gt;Offer Details:&lt;/strong&gt;&lt;/p&gt;&lt;ul&gt;&lt;li&gt;&lt;p&gt;Commitments Required: Minimum 40 hours per week with overlap of 4 hours with PST.&lt;/p&gt;&lt;/li&gt;&lt;li&gt;&lt;p&gt;Employment type : Contractor assignment (no medical/paid leave)&lt;/p&gt;&lt;/li&gt;&lt;li&gt;&lt;p&gt;Duration of contract : 2-3 weeks; [expected start date is next week]&lt;/p&gt;&lt;/li&gt;&lt;li&gt;&lt;p&gt;Payment: $25 per approved task&lt;/p&gt;&lt;/li&gt;&lt;li&gt;&lt;p&gt;Location : LATAM&lt;/p&gt;&lt;/li&gt;&lt;/ul&gt;&lt;p&gt;&lt;strong&gt;Evaluation Process (approximately 75 mins) :&lt;/strong&gt;&lt;/p&gt;&lt;ul&gt;&lt;li&gt;&lt;p&gt;Assessment based review&lt;/p&gt;&lt;/li&gt;&lt;/ul&gt;&lt;p&gt;&lt;br&gt;&lt;/p&gt;
+
+&lt;p&gt;&lt;strong&gt;To apply:&lt;/strong&gt; &lt;a href="https://weworkremotely.com/remote-jobs/careerflow-ai-code-reviewer-c-c-latam?utm_source=rss&amp;amp;utm_medium=feed&amp;amp;utm_campaign=remote-full-stack-programming-jobs"&gt;https://weworkremotely.com/remote-jobs/careerflow-ai-code-reviewer-c-c-latam?utm_source=rss&amp;amp;utm_medium=feed&amp;amp;utm_campaign=remote-full-stack-programming-jobs&lt;/a&gt;&lt;/p&gt;
+</description>
+      <pubDate>Tue, 17 Nov 2026 18:01:44 +0000</pubDate>
+      <guid>https://weworkremotely.com/remote-jobs/careerflow-ai-code-reviewer-c-c-latam</guid>
+      <link>https://weworkremotely.com/remote-jobs/careerflow-ai-code-reviewer-c-c-latam?utm_source=rss&amp;utm_medium=feed&amp;utm_campaign=remote-full-stack-programming-jobs</link>
+    </item>
+    <item>
+      <title>Movement Labs: Senior Data Engineers</title>
+      <region>USA Only</region>
+      <category>Full-Stack Programming</category>
+      <description>
+
+&lt;p&gt;
+  &lt;strong&gt;Headquarters:&lt;/strong&gt; United States
+    &lt;br /&gt;&lt;strong&gt;URL:&lt;/strong&gt; &lt;a href="https://jobs.workable.com/company/sx6tzFKwyUTPcquYzQkRFu/jobs-at-movement-labs"&gt;https://jobs.workable.com/company/sx6tzFKwyUTPcquYzQkRFu/jobs-at-movement-labs&lt;/a&gt;
+&lt;/p&gt;
+
+&lt;p&gt;Movement Labs is an incubator and consulting firm that uses technology, data, and experimentation to stop fascism and build progressive power. We help progressives win and defeat MAGA extremists through year-round work grounded in research and real-world testing. Our team partners with leading advocacy groups, grassroots organizers, and electoral campaigns to develop innovative tactics, win elections, and shift power for the long term.&lt;/p&gt;&lt;p&gt;As the R&amp;amp;D powerhouse for the progressive movement, we’ve run over 100 randomized control trials (RCTs) on voter behavior and helped hundreds of organizations increase their impact. We work hard, and the environment evolves rapidly. We are adaptable, nimble, and shift quickly as needed to meet the moment. We are looking for candidates that thrive in this type of environment.&lt;/p&gt;&lt;p&gt;&lt;/p&gt;&lt;p&gt;We are looking for 2 roles, Senior and Mid-level Data Engineers to join the Tech department. You will be a part of an 8-person data engineering team, and will have a lot of ownership and ability to make an impact. You’ll work cross-functionally in a collaborative, startup-like environment.&amp;nbsp;&lt;/p&gt;&lt;p&gt;&lt;/p&gt;&lt;p&gt;What the work looks like for our data team:&amp;nbsp;&lt;/p&gt;&lt;ul&gt;&lt;li&gt;Design and implement scalable data architecture for targeting and engagement&lt;/li&gt;&lt;li&gt;Serve as technical partner to program teams&lt;/li&gt;&lt;li&gt;Extend our foundational datasets to facilitate new outreach strategies&lt;/li&gt;&lt;li&gt;Load-test our systems to prepare for elections&amp;nbsp;&lt;/li&gt;&lt;li&gt;Maintain key datasets for polling images and precinct cross-matching&lt;/li&gt;&lt;li&gt;Develop standardized experimental frameworks for testing campaign effectiveness&lt;/li&gt;&lt;li&gt;Build AI tooling that makes our own team faster — QC agents for data deliveries, the evals to trust them, and context systems that keep our repos self-documenting&lt;/li&gt;&lt;/ul&gt;&lt;p&gt;Our data team’s work mixes greenfield builds, pragmatic plumbing, incident response, and operational work. The relative mix shifts with the political calendar.&lt;/p&gt;&lt;p&gt;This role is fully remote. This position has an initial term of six (6) months beginning on the employee's start date.&lt;/p&gt;&lt;p&gt; &lt;/p&gt;Responsibilities&lt;ul&gt;&lt;li&gt;Shape the pipelines and integrations feeding our RCT platform and our foundational voter datasets: the APIs, replication, federation layers, experiment randomization, and the failure modes that come with running data systems for hundreds of partner organizations on a non-negotiable political calendar&lt;/li&gt;&lt;li&gt;Extend our data platform and orchestration layer, and optimize it for cost, runtime, and reliability so it holds up during the elections, with millions of outreach attempts&lt;/li&gt;&lt;li&gt;Lead projects that span multiple systems and teams — scoping, designing, and driving them to real milestones&lt;/li&gt;&lt;li&gt;Hold the bar on quality — test and validate your own work, review teammates' code, and mentor through that review&lt;/li&gt;&lt;li&gt;Document and communicate — make your systems understandable to teammates, stakeholders, and non-engineers&lt;/li&gt;&lt;li&gt;Rotate through on-call and rapid response, including evenings and weekends during high-stakes moments like election cycles&lt;/li&gt;&lt;/ul&gt;
+&lt;ul&gt;&lt;li&gt;Passionate about progressive politics and leveraging data, technology, organizing and research to build political power&lt;/li&gt;&lt;li&gt;3-6+ years of experience (Senior or Mid-level) in designing, building, and operating production data pipelines and integrations&lt;/li&gt;&lt;li&gt;Strong proficiency in SQL and Python&lt;/li&gt;&lt;li&gt;Experience building production software across a modern data stack — cloud data warehouses (BigQuery or similar), a transformation framework like dbt, and an orchestrator like Dagster or Airflow&lt;/li&gt;&lt;li&gt;A track record of leading technical work across multiple systems or teams, and scoping ambiguous problems end-to-end&lt;/li&gt;&lt;li&gt;Sound judgment about when to refactor, when to ship pragmatically, and how to leave systems better than you found them&lt;/li&gt;&lt;li&gt;Strong written communication — you document what you build and can explain complex systems to non-engineers&lt;/li&gt;&lt;li&gt;Genuine commitment to the mission of stopping fascism and building progressive power, and comfort operating on a political calendar&lt;/li&gt;&lt;/ul&gt;&lt;p&gt;&lt;/p&gt;&lt;p&gt;Nice to Have:&lt;/p&gt;&lt;ul&gt;&lt;li&gt;Experience in the progressive, political, advocacy, or nonprofit sector — including awareness of c3/c4/PAC boundaries and the sensitivities of political and voter data&lt;/li&gt;&lt;li&gt;Familiarity with election results, voter file data, and the tools campaigns use to organize, text, and contact voters&lt;/li&gt;&lt;li&gt;Experience on Google Cloud Platform &lt;/li&gt;&lt;li&gt;Experience in on-call rotations and mentoring less-experienced engineers&lt;/li&gt;&lt;/ul&gt;&lt;p&gt;We’re looking for candidates with a wide range of skills and experience. If you’re excited about the job, even if you don’t match all the characteristics, we encourage you to apply. &lt;/p&gt;
+&lt;ul&gt;&lt;ul&gt;&lt;li&gt;Base salary of $90,000-$150,000&lt;/li&gt;&lt;li&gt;Excellent health, dental, and vision benefits, 401(k) matching, and unlimited Paid Time Off &lt;/li&gt;&lt;li&gt;Remote first culture with teammates all around the country.&lt;/li&gt;&lt;li&gt;This position has an initial term of six (6) months beginning on the employee's start date. We love to keep top performers if possible.&lt;/li&gt;&lt;/ul&gt;&lt;/ul&gt;&lt;p&gt;&lt;/p&gt;&lt;p&gt;Applications may be reviewed earlier on a rolling basis so it benefits candidates to apply as soon as possible. The application process includes a phone screen, an exercise, and a full interview with the hiring manager. Due to the nature of our work, the process is moving quickly, and we hope candidates will start as soon as possible. Applicants must be legally eligible to work in the United States. We are not able to provide sponsorship at this time.&lt;/p&gt;&lt;p&gt;Movement Labs is an equal opportunity employer with a commitment to economic and social justice. Women, people of color, LGBTQ people, people with disabilities, and members of other historically disenfranchised populations are strongly encouraged to apply. If you require accommodations as part of the hiring process, please contact careers@movementlabs.com.&lt;/p&gt;&lt;p&gt;Applications are reviewed by our hiring team—not automated systems. Our hiring process may include AI-assisted analysis of candidate materials, however, hiring decisions are made by human reviewers.&lt;/p&gt;
+
+&lt;p&gt;&lt;strong&gt;To apply:&lt;/strong&gt; &lt;a href="https://weworkremotely.com/remote-jobs/movement-labs-senior-data-engineers?utm_source=rss&amp;amp;utm_medium=feed&amp;amp;utm_campaign=remote-full-stack-programming-jobs"&gt;https://weworkremotely.com/remote-jobs/movement-labs-senior-data-engineers?utm_source=rss&amp;amp;utm_medium=feed&amp;amp;utm_campaign=remote-full-stack-programming-jobs&lt;/a&gt;&lt;/p&gt;
+</description>
+      <pubDate>Sun, 15 Nov 2026 17:00:43 +0000</pubDate>
+      <guid>https://weworkremotely.com/remote-jobs/movement-labs-senior-data-engineers</guid>
+      <link>https://weworkremotely.com/remote-jobs/movement-labs-senior-data-engineers?utm_source=rss&amp;utm_medium=feed&amp;utm_campaign=remote-full-stack-programming-jobs</link>
+    </item>
+    <item>
+      <title>Life360: Senior Software Engineer, Verticals (AI Native)</title>
+      <region>North America Only</region>
+      <category>Full-Stack Programming</category>
+      <description>
+
+&lt;p&gt;
+  &lt;strong&gt;Headquarters:&lt;/strong&gt; Canada
+    &lt;br /&gt;&lt;strong&gt;URL:&lt;/strong&gt; &lt;a href="http://www.life360.com"&gt;http://www.life360.com&lt;/a&gt;
+&lt;/p&gt;
+
+&lt;h3&gt;About Life360&lt;/h3&gt;
+&lt;p&gt;Life360’s mission is to keep people close to the ones they love. Our category-leading mobile app, Tile tracking devices, and Pet GPS tracker empower members to protect the people, pets, and things they care about most with a range of services, including location sharing, safe driver reports, and crash detection with emergency dispatch. Life360 serves approximately 107.7 million monthly active users (MAU), as of September 30, 2026, across more than 180 countries.&amp;nbsp;&amp;nbsp;&lt;/p&gt;
+&lt;p&gt;Life360 delivers peace of mind and enhances everyday family life with seamless coordination for all the moments that matter, big and small. By continuing to innovate and deliver for our customers, we have become a household name and the must-have mobile-based membership for families (and those friends who are basically family).&lt;/p&gt;
+&lt;p&gt;Life360 has more than 500 (and growing!) remote-first employees. For more information, please visit &lt;a href="http://life360.com/"&gt;life360.com&lt;/a&gt;.&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;&lt;em&gt;Life360 is a Remote First company, which means a remote work environment will be the primary experience for all employees. All positions, unless otherwise specified, can be performed remotely (within the US and Canada) regardless of any specified location above.&amp;nbsp;&lt;/em&gt;&lt;/strong&gt;&lt;/p&gt;
+&lt;h4&gt;We are AI Native&lt;/h4&gt;
+&lt;p&gt;We are building an AI native company where AI is an integral part of how we build and operate. AI tool usage during interviews varies by role. You may be asked to demonstrate proficiency with AI tools, discuss how you leverage AI, or complete interview exercises without AI assistance. Your Recruiter will provide clear guidance as you move through the interview process.&lt;/p&gt;
+&lt;p&gt;Undisclosed use of AI not previously discussed with or approved by your Recruiter may impact your candidacy.&lt;/p&gt;
+&lt;h3&gt;About The Team&lt;/h3&gt;
+&lt;p&gt;This role sits on the Verticals team within Life360 — the group building the next frontier of meaningful connection beyond the core family circle. This role's initial focus is Aging in Place: helping aging parents stay safely independent while giving the families around them real peace of mind. Over time, this role may flex to support other emerging verticals — Things (Tile, connected trackers) or Pets — as priorities shift, so we're looking for someone who wants to help define the pattern for new member segments, not just ship one feature set.&lt;/p&gt;
+&lt;p&gt;We are a product-minded, AI-Native engineering team. That means AI isn't just a tool we use — it's how we work. We've redesigned our team workflows around AI, treating it as a first-class collaborator at every stage: ideation, coding, testing, review, and iteration. We ship faster and go deeper because of it, and we're looking for someone who wants to help define what that looks like at scale.&lt;/p&gt;
+&lt;h3&gt;About the Job&lt;/h3&gt;
+&lt;p&gt;Life360 is hiring an AI Native Senior Software Engineer — a senior engineer who doesn't just use AI tools, but thinks natively in them. You'll be central to how the Verticals team builds products.&lt;/p&gt;
+&lt;p&gt;You'll design and build features that serve one of our most important and fastest-growing member segments: aging parents who want to stay safely connected with, and independent from, the families who care about them. As priorities change, you may also apply these same patterns to Things (connected trackers) or Pets.&lt;/p&gt;
+&lt;p&gt;You will take full ownership of what you build from the first line of code through production, on-call, and the member impact it has. You obsess over the humans on the other end of the product, not just the ticket.&lt;/p&gt;
+&lt;p&gt;Full-stack experience is required for this role — you should be comfortable moving between backend services and the mobile surfaces that expose them. Our stack spans Spring Boot microservices, Java, Kafka, and Kafka Streams on the backend, a modern cloud-native platform on AWS, and native iOS (Swift) and Android (Kotlin) apps on the client side.&lt;/p&gt;
+&lt;p&gt;In your first year, success looks like having shipped end-to-end features serving the Aging in Place member segment and establishing at least one AI-native workflow the broader team adopts.&lt;/p&gt;
+&lt;p&gt;&lt;em&gt;For candidates based in the US, the salary range for this position is $103,500 to $192,000 USD. For candidates based out of Canada, the salary range for this position is 149,500 to 177,500 CAD. &lt;/em&gt;&lt;strong&gt;&lt;em&gt;Note: Please be aware that the job title for positions in Canada will be "Developer" in lieu of "Engineer." &lt;/em&gt;&lt;/strong&gt;&lt;em&gt;We take into consideration an individual's background, job-related knowledge, skills, and experience in determining final salary. Base pay may also vary based on geographic location, with US work locations falling into one of three geographic tiers.&lt;/em&gt;&lt;/p&gt;
+&lt;p&gt;Total compensation is inclusive of equity compensation in the form of &lt;strong&gt;Restricted Stock Units (RSUs)&lt;/strong&gt;, as well as a comprehensive benefits package, including medical, dental, vision, financial, and other benefits.&amp;nbsp;&lt;/p&gt;
+&lt;h3&gt;What You’ll Do&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;Ship end-to-end across the stack — from backend services and APIs through to the iOS and Android surfaces members use, serving tens of millions of users — moving between layers as the feature demands.&lt;/li&gt;
+&lt;li&gt;Work with AI (Claude Code) as a first-class collaborator — orchestrate agents to create specs, generate code, and perform reviews, moving faster without sacrificing quality.&lt;/li&gt;
+&lt;li&gt;Define and codify AI-Native engineering practices for the Verticals team, establishing playbooks the broader org can adopt.&lt;/li&gt;
+&lt;li&gt;Collaborate closely with product managers and designers to turn complex user problems into scalable engineering solutions.&lt;/li&gt;
+&lt;li&gt;Contribute to architectural decisions, code reviews, and a culture of craft and continuous improvement.&lt;/li&gt;
+&lt;li&gt;Participate in on-call rotation and incident response.&lt;/li&gt;
+&lt;li&gt;Mentor team members and contribute to team processes and technical standards.&lt;/li&gt;
+&lt;li&gt;Support performance, reliability, and accessibility across the features you own.&lt;/li&gt;
+&lt;li&gt;Adapt patterns and services built for Aging in Place to future verticals (Things, Pets) as team scope expands.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3&gt;What We’re Looking For&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;4+ years of experience building and operating high-quality, consumer-scale services.&lt;/li&gt;
+&lt;li&gt;1+ years of hands-on experience prompting, evaluating, and building with LLMs.&lt;/li&gt;
+&lt;li&gt;Full-stack proficiency spanning backend services (Java, Spring Boot, Kafka) and mobile client development (Swift for iOS and/or Kotlin for Android), with the versatility to work across the whole stack as needed.&lt;/li&gt;
+&lt;li&gt;Hands-on experience with agentic workflows, prompt engineering, context window management, and MCP/function calling.&lt;/li&gt;
+&lt;li&gt;A track record of using AI tooling to multiply your own output — not just as autocomplete, but as a development partner.&lt;/li&gt;
+&lt;li&gt;A strong sense of ownership — you don't wait to be told what to fix, and you follow through past "it works on my machine" to "it works for the member, in production, at scale."&lt;/li&gt;
+&lt;li&gt;Strong communication and collaboration skills — you work well with product, design, and platform engineers.&lt;/li&gt;
+&lt;li&gt;Excitement for defining what it means to be AI-Native — you're not waiting for the playbook, you want to write it.&lt;/li&gt;
+&lt;li&gt;Empathy for the humans behind the product — an aging parent trying to stay independent, or a family member trying to help from afar.&lt;/li&gt;
+&lt;li&gt;Bachelor's Degree in a Technical field, or equivalent experience.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;&lt;strong&gt;Nice-to-Have&lt;/strong&gt;&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;Experience with IoT, telematics, or embedded/hardware-adjacent systems.&lt;/li&gt;
+&lt;li&gt;Familiarity with Kafka, Kinesis, or other high-throughput streaming platforms.&lt;/li&gt;
+&lt;li&gt;Background with observability tooling (Prometheus, Grafana, OpenTelemetry, DataDog).&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h4&gt;AI-Native Expectations&lt;/h4&gt;
+&lt;p&gt;We use AI coding tools as a professional standard on this team. Here's what that means in practice:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Daily use:&lt;/strong&gt; You use AI coding assistants (we support Claude Code, Cursor, and GitHub Copilot) for real, substantive tasks: analysis, coding, refactoring, testing, navigating codebases, and documentation. Not just research or autocomplete but as a development partner.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Judgment and ownership:&lt;/strong&gt; AI-generated code gets the same review you'd give any PR. You are accountable for everything you ship.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Velocity:&lt;/strong&gt; We expect senior engineers who use AI well to operate with meaningful leverage — doing more with the same time, taking on problems that would otherwise require a larger team.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Team leadership:&lt;/strong&gt; You share what works. You automate prompting strategies that others can build on and help teammates earlier in their AI workflow adoption get up to speed.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Continuous learning:&lt;/strong&gt; The tooling is changing fast. You stay current and bring recommendations to the team when something would meaningfully improve how we work.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3&gt;Our Benefits&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;Medical, dental, vision, life and disability insurance plans (100% paid for US employees). We offer life and disability as well as supplemental plans for medical and dental for Canadian employees.&lt;/li&gt;
+&lt;li&gt;401(k) plan with company matching program in the US and RRSP with DPSP plan for Canadian employees.&lt;/li&gt;
+&lt;li&gt;Paid parental leave.&lt;/li&gt;
+&lt;li&gt;Mental Wellness Program &amp;amp; Employee Assistance Program (EAP) for mental well-being.&lt;/li&gt;
+&lt;li&gt;Generous time off: flexible PTO, companywide holidays throughout the year plus summer and winter shutdowns.&lt;/li&gt;
+&lt;li&gt;Learning &amp;amp; Development programs.&lt;/li&gt;
+&lt;li&gt;Equipment, tools, and reimbursement support for a productive remote environment.&lt;/li&gt;
+&lt;li&gt;Free Life360 Platinum Membership and Tile trackers.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;&lt;strong&gt;AI Usage: &lt;/strong&gt;We use AI to help make our hiring process efficient. That said, every hiring decision is made by real Life360 hiring teams&lt;/p&gt;
+&lt;h3&gt;Life360 Values&lt;/h3&gt;
+&lt;p&gt;Our company’s mission-driven culture is guided by our shared values to create a trusted work environment where you can bring your authentic self to work and make a positive difference&amp;nbsp;&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;Be a Good Person - We have a team of high integrity people you can trust.&amp;nbsp;&lt;/li&gt;
+&lt;li&gt;Be Direct With Respect - We communicate directly, even when it’s hard.&lt;/li&gt;
+&lt;li&gt;Members Before Metrics - We focus on building an exceptional experience for families.&amp;nbsp;&lt;/li&gt;
+&lt;li&gt;High Intensity, High Impact - We do whatever it takes to get the job done.&amp;nbsp;&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3&gt;Our Commitment to Belonging&lt;/h3&gt;
+&lt;p&gt;Life360 is an equal opportunity employer. We don’t discriminate on the basis of race, religion, color, national origin, gender, sexual orientation, age, marital status, veteran status, disability status, or any other legally protected status. We believe diverse perspectives make us better, and we’re building a workplace that reflects the communities we serve. Don’t meet every qualification? Apply anyway.&lt;/p&gt;
+&lt;p&gt;&amp;nbsp;&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;#LI-Remote&lt;/strong&gt;&lt;/p&gt;
+&lt;p&gt;&lt;em&gt;____________________________________________________________________________&lt;/em&gt;&lt;/p&gt;
+&lt;p&gt;&amp;nbsp;&lt;/p&gt;
+
+&lt;p&gt;&lt;strong&gt;To apply:&lt;/strong&gt; &lt;a href="https://weworkremotely.com/remote-jobs/life360-senior-software-engineer-verticals-ai-native?utm_source=rss&amp;amp;utm_medium=feed&amp;amp;utm_campaign=remote-full-stack-programming-jobs"&gt;https://weworkremotely.com/remote-jobs/life360-senior-software-engineer-verticals-ai-native?utm_source=rss&amp;amp;utm_medium=feed&amp;amp;utm_campaign=remote-full-stack-programming-jobs&lt;/a&gt;&lt;/p&gt;
+</description>
+      <pubDate>Sat, 14 Nov 2026 17:00:42 +0000</pubDate>
+      <guid>https://weworkremotely.com/remote-jobs/life360-senior-software-engineer-verticals-ai-native</guid>
+      <link>https://weworkremotely.com/remote-jobs/life360-senior-software-engineer-verticals-ai-native?utm_source=rss&amp;utm_medium=feed&amp;utm_campaign=remote-full-stack-programming-jobs</link>
+    </item>
+  </channel>
+</rss>

@@ -1,5 +1,6 @@
 import { BECAUSE_MAX, type Bias } from './learning';
 import type { ChatJob } from './chat';
+import { effectiveQueries } from './search';
 import { TOPICS, type BreakdownKey, type Fact, type ParseOutput, type Preferences, type SignalKind } from './schemas';
 import type { ScoreKey, YourScores } from './your-scores';
 
@@ -107,10 +108,10 @@ Candidate's own preferences: ${json(i.own)}
 Current learned preferences: ${pid(i.current)}
 Deleted preferences, with the date deleted: ${json(i.deleted)}${fence('lessons', i.lessons.map(lessonLine).join('\n'))}`,
 
-  /** The scheduled web search (design probe "b"): one call, hits only, nothing judged. */
-  search: (i: { queries: string[]; sites: string[]; titles: string; locations: string[]; workMode?: string; today: string }) =>
-    `Search the web for current job posts. Query: ${i.queries.length ? i.queries.join('; ') : [i.titles, i.workMode, ...i.locations].filter(Boolean).join(' ')}${i.sites.length ? `\nPrefer posts on: ${i.sites.join(', ')}.` : ''}
-Today is ${i.today}. Only posts that are open now: prefer results dated in the last 14 days, and skip any result whose date or snippet shows it is older or closed. Return every distinct job post you find (aim for up to 25), each the URL of the individual post (not a search page), with the title, company, location, work mode, salary and posting date exactly as the search result shows them (null when not shown), and the result's snippet. Do not open the pages; use only what search returns. Do not judge fit.`,
+  /** The scheduled web search (design probe "b"): one call, hits only, nothing judged. `windowStart` is the run's window start as a local day (idea 15). */
+  search: (i: { queries: string[]; sites: string[]; titles: string; locations: string[]; workMode?: string; today: string; windowStart: string }) =>
+    `Search the web for current job posts. Query: ${i.queries.length ? i.queries.join('; ') : effectiveQueries(i.queries, i.titles, i.workMode, i.locations).join(' ')}${i.sites.length ? `\nPrefer posts on: ${i.sites.join(', ')}.` : ''}
+Today is ${i.today}. Only posts that are open now: only posts dated ${i.windowStart} or later, and skip any result whose date or snippet shows it is older or closed. Return every distinct job post you find (aim for up to 25), each the URL of the individual post (not a search page), with the title, company, location, work mode, salary and posting date exactly as the search result shows them (null when not shown), and the result's snippet. Do not open the pages; use only what search returns. Do not judge fit.`,
   /** Maps a form's fields to values. `candidate` holds the non-voluntary details only: a key left out is never offered to the model. */
   applyMap: (i: { fields: { id: string; label: string; type: string; options?: string[]; required: boolean }[]; job: { company: string; title: string }; candidate: Record<string, string>; resume: string | null; saved: { q: string; a: string }[] }) =>
     `Fill this job application form for the candidate. For each field return its id, the value to enter (for a field with options (select, radio, checkbox or buttons), exactly one of its options; null when you do not know), basis: where the value comes from, essay: true for a paragraph question you drafted. Never invent facts the candidate did not give; use "unknown" with null. When a profile detail or saved answer answers a field with options (select, radio, checkbox or buttons) in other words, return the option that means the same, or null when none clearly does. A saved answer to the same question takes precedence over a differently worded profile detail. ${RULES}
