@@ -386,12 +386,14 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
 
   private view(s: SearchRow): SearchView {
     const last = this.db.select().from(searchRuns).where(eq(searchRuns.searchId, s.id)).orderBy(desc(searchRuns.id)).get();
+    const sites = this.siteList(s);
     return {
       id: s.id, name: s.name, queries: s.queries, sites: s.sites, everyHours: s.everyHours, cap: s.cap, nextRunAt: s.nextRunAt?.toISOString() ?? null,
       running: last?.state === 'running',
       last: last ? { at: last.startedAt.toISOString(), state: last.state, added: last.added } : null,
       // I13's soft delete needs no join here: view() only ever sees live searches (list() and search() both filter deletedAt).
-      adapters: this.adapterState.warnings(s.id).sort((a, b) => orderOf(a.domain) - orderOf(b.domain)),
+      // Filtered to the current sites: the chip's tooltip claims an AI fallback, and a board no longer searched is never fallen back to.
+      adapters: this.adapterState.warnings(s.id).filter((a) => sites.includes(a.domain)).sort((a, b) => orderOf(a.domain) - orderOf(b.domain)),
     };
   }
 }

@@ -1137,12 +1137,12 @@ describe('idea 15: views (task 10)', () => {
   }).returning().get();
 
   it('the view\'s adapters: the search\'s own state rows, warning at 3+ consecutive failures, ADAPTER_ORDER first, unknown domains last', () => {
-    const s = svc.create(input());
+    const s = svc.create(input({ sites: 'dice.com\nlinkedin.com\nremoteok.com\nsimplify.jobs' })); // every seeded row is in sites: the view filters to the current sites
     stateRow(s.id, 'dice.com', 5); // above threshold
     stateRow(s.id, 'linkedin.com', 3); // exactly at threshold
     stateRow(s.id, 'remoteok.com', 2); // below
     stateRow(s.id, 'simplify.jobs', 9); // not in ADAPTER_ORDER: last, warning and all
-    const other = svc.create(input());
+    const other = svc.create(input({ sites: 'dice.com' }));
     stateRow(other.id, 'dice.com', 4); // another search's rows never leak into this view
     const adaptersOf = (id: number) => svc.list().searches.find((x) => x.id === id)!.adapters;
     expect(adaptersOf(s.id)).toEqual([
@@ -1153,6 +1153,16 @@ describe('idea 15: views (task 10)', () => {
     ]);
     expect(adaptersOf(other.id)).toEqual([{ domain: 'dice.com', warning: true }]);
     expect(svc.create(input()).adapters).toEqual([]); // no state rows: an empty array, not null
+  });
+
+  it('a board removed from the search\'s sites drops out of the view\'s adapters; its state row stays stored, hidden', () => {
+    const s = svc.create(input({ sites: 'Dice.com\nremoteok.com' })); // variant form: the view's siteList normalizes it to dice.com; a raw-lines filter would miss the row
+    stateRow(s.id, 'dice.com', 5);
+    stateRow(s.id, 'remoteok.com', 2); // deliberately BELOW the threshold: a filter that keeps !warning rows would leave the removed board visible here
+    svc.update(s.id, input({ sites: 'Dice.com' })); // variant form again: the surviving dice.com row must match the NORMALIZED site
+    expect(svc.list().searches.find((x) => x.id === s.id)!.adapters).toEqual([{ domain: 'dice.com', warning: true }]);
+    // Hidden, not deleted: the removed board's row survives the sites edit (the deleted-search arm's philosophy).
+    expect(db().select().from(searchAdapterState).where(eq(searchAdapterState.searchId, s.id)).all().map((r) => [r.domain, r.consecutiveFailures]).sort()).toEqual([['dice.com', 5], ['remoteok.com', 2]]);
   });
 
   const cases: [string, string, AdapterEntry[] | null, boolean][] = [
@@ -1180,10 +1190,10 @@ describe('idea 15: views (task 10)', () => {
   });
 
   it('a deleted search\'s state rows and runs never surface in any view; a live search still does', () => {
-    const gone = svc.create(input());
+    const gone = svc.create(input({ sites: 'dice.com' })); // the row is in sites: the arm stays blind-spot-free (a leak would surface it)
     stateRow(gone.id, 'dice.com', 4);
     doneRun(gone.id, [entry('dice.com', { outcome: 'error', error: 'HTTP 500' })]);
-    const live = svc.create(input());
+    const live = svc.create(input({ sites: 'remoteok.com' }));
     stateRow(live.id, 'remoteok.com', 3);
     svc.remove(gone.id);
     expect(db().select().from(searchAdapterState).all()).toHaveLength(2); // the rows stay stored, hidden

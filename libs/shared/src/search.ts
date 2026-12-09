@@ -100,7 +100,7 @@ export function pass2(hits: SearchHit[], counts: boolean[], candidates: boolean[
   });
 }
 
-export interface SearchView { id: number; name: string; queries: string; sites: string; everyHours: number | null; cap: number; nextRunAt: string | null; running: boolean; last: { at: string; state: 'running' | 'done' | 'failed'; added: number } | null; /** The search's adapter state rows for the row chip: `warning` = 3+ consecutive failures (that board falls back to AI search). Ordered by ADAPTER_ORDER. */ adapters: { domain: string; warning: boolean }[] }
+export interface SearchView { id: number; name: string; queries: string; sites: string; everyHours: number | null; cap: number; nextRunAt: string | null; running: boolean; last: { at: string; state: 'running' | 'done' | 'failed'; added: number } | null; /** The search's adapter state rows for the row chip: `warning` = 3+ consecutive failures (that board falls back to AI search). Only rows for sites the search currently lists: a removed board never shows a stale chip. Ordered by ADAPTER_ORDER. */ adapters: { domain: string; warning: boolean }[] }
 export interface SearchHitView { id: number; url: string; title: string; company: string | null; verdict: 'added' | 'dropped' | 'over_cap'; reason: SearchReason | null; text: string; jobId: number | null; canAdd: boolean }
 /** The time-windowed board search (idea 15): one entry per adapter a run attempted, persisted on the run as `AdapterResults` JSON. */
 export const ADAPTER_OUTCOMES = ['ok','error','stale','window-overflow','lane-busy','no-session','budget-exhausted'] as const;
