@@ -175,7 +175,11 @@ async function runOne(a: PhaseArgs, domain: string, adapter: SearchAdapter): Pro
     if (adapter.feed && r.staleNewest !== null && r.staleNewest.getTime() < a.windowStart.getTime()) {
       return entry('stale', `stale feed: newest ${r.staleNewest.toISOString()}, window ${a.windowStart.toISOString()}`);
     }
-    if (r.hits.length > 0) return entry('ok', null, r); // Matrix row 6.
+    // Matrix row 6. The error rides on the entry when the adapter carries one (a query-page fan-out cut with
+    // in-window hits keeps ok but reports `adapter budget exhausted`): the outcome is forced here, so the
+    // truncation would otherwise be invisible - ok entries are not logged, and skipAi/the increment rule key
+    // on outcome, not error. Diagnostic honesty on the persisted entry, no behavior change.
+    if (r.hits.length > 0) return entry('ok', r.error ?? null, r);
     if (r.validated && (r.observed > 0 || r.zeroCard === true)) return entry('ok', null, r); // Matrix row 7: a genuine zero needs positive evidence.
     return entry('error', r.error ?? 'zero results without validation evidence', r); // Matrix row 8.
   } catch (e) {

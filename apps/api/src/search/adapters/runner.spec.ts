@@ -213,6 +213,19 @@ describe('adapter phase runner', () => {
       expect(st.calls[0]).toMatchObject({ outcome: 'ok', error: null });
     });
 
+    it('row 6 carries the cut error: a fan-out cut with in-window hits stays ok, but the entry keeps the adapter error (diagnostic honesty)', async () => {
+      // The query-page cut-with-in-window-hits shape: kept hits plus error 'adapter budget exhausted'. The
+      // outcome is forced to ok by the matrix (hits > 0), so the error must ride on the entry or the
+      // truncation is invisible (row 6 ok is not logged; skipAi and the increment rule key on outcome).
+      const st = fakeState();
+      const entries = await phase({
+        adapters: [{ domain: 'dice.com', run: async () => result({ hits: [hit(), hit('https://boards.example.com/j/2')], observed: 3, raw: 3, validated: true, error: 'adapter budget exhausted' }) }],
+        state: st,
+      });
+      expect(entries[0]).toMatchObject({ domain: 'dice.com', outcome: 'ok', observed: 3, raw: 3, found: 2, error: 'adapter budget exhausted' });
+      expect(st.calls[0]).toMatchObject({ outcome: 'ok' }); // the record still sees ok: the counter-reset path is unchanged
+    });
+
     it('row 7: a validated zero with observed > 0 is a genuine empty -> ok', async () => {
       const entries = await phase({
         adapters: [{ domain: 'remoteok.com', run: async () => result({ observed: 10, raw: 10, validated: true }) }],
