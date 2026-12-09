@@ -954,12 +954,15 @@ describe('idea 15: adapter phase wiring', () => {
     expect(jobCount()).toBe(2);
   });
 
-  // The fan-out makes the hit count unbounded (I3: one row per hit). 3100 rows over 100 links - the repeats
+  // The fan-out makes the hit count unbounded (I3: one row per hit). 3100 rows over 97 links - the repeats
   // are the query-page shape (the same card returned on several query pages) - emit a 12/11/10-key mix
-  // totalling 37,010 parameters, past SQLite's 32766-per-statement cap: ONE insert fails the run on every
+  // totalling 37,016 parameters, past SQLite's 32766-per-statement cap: ONE insert fails the run on every
   // retry. Chunked 500-row batches inside the transaction: same rows, same order, same atomicity.
+  // The modulus is 97, not 100: 500 % 97 != 0, so every batch carries a different URL slice and a mutant
+  // that reorders whole batches moves the URL vector. With period 100 (500 % 100 == 0) every batch repeats
+  // the same 100-URL pattern and batch swaps past the first were invisible to both order assertions.
   it('3100 adapter hits past the variable cap: the run completes, every row lands in search order, the cap hand-off is unchanged', async () => {
-    const hits = Array.from({ length: 3100 }, (_, i) => ah(i % 100));
+    const hits = Array.from({ length: 3100 }, (_, i) => ah(i % 97));
     useAdapters([{ domain: 'remoteok.com', run: async () => ares(hits) }]);
     const create = vi.spyOn(f.svc, 'create');
     const s = svc.create(input({ sites: 'remoteok.com' }));
@@ -969,7 +972,7 @@ describe('idea 15: adapter phase wiring', () => {
     const rows = hitRows(runId);
     expect(rows).toHaveLength(3100);
     expect(rows.map((r) => r.url)).toEqual(hits.map((h) => h.url)); // search order preserved across the 500-row batch boundaries
-    expect(rows.map((r) => r.verdict)).toEqual([...Array(10).fill('added'), ...Array(90).fill('over_cap'), ...Array(3000).fill('dropped')]);
+    expect(rows.map((r) => r.verdict)).toEqual([...Array(10).fill('added'), ...Array(87).fill('over_cap'), ...Array(3003).fill('dropped')]);
     const real = create.mock.calls.filter(([, dry]) => !dry);
     expect(real).toHaveLength(1);
     expect(real[0][0]).toEqual(hits.slice(0, 10).map((h) => h.url)); // the cap hand-off, unchanged by the chunking
@@ -978,9 +981,9 @@ describe('idea 15: adapter phase wiring', () => {
 
   // The exact-multiple shape the 3100 arm cannot pin: 3000 % 500 == 0, so the batch boundary lands exactly
   // on the last row. A mutant that fires one extra empty batch here (<=, +1) throws "values() must be called
-  // with at least one value" and fails the run - invisible at 3100 rows. Also past-cap on its own: 35,810 params.
+  // with at least one value" and fails the run - invisible at 3100 rows. Also past-cap on its own: 35,816 params.
   it('an exact multiple of the chunk size (3000 hits = 6 batches): the run completes and every row lands in order', async () => {
-    const hits = Array.from({ length: 3000 }, (_, i) => ah(i % 100));
+    const hits = Array.from({ length: 3000 }, (_, i) => ah(i % 97)); // 97 links: coprime with the 500-row chunk (see the arm above)
     useAdapters([{ domain: 'remoteok.com', run: async () => ares(hits) }]);
     const create = vi.spyOn(f.svc, 'create');
     const s = svc.create(input({ sites: 'remoteok.com' }));
@@ -990,7 +993,7 @@ describe('idea 15: adapter phase wiring', () => {
     const rows = hitRows(runId);
     expect(rows).toHaveLength(3000);
     expect(rows.map((r) => r.url)).toEqual(hits.map((h) => h.url)); // no empty trailing slice, order preserved across all 6 batch boundaries
-    expect(rows.map((r) => r.verdict)).toEqual([...Array(10).fill('added'), ...Array(90).fill('over_cap'), ...Array(2900).fill('dropped')]);
+    expect(rows.map((r) => r.verdict)).toEqual([...Array(10).fill('added'), ...Array(87).fill('over_cap'), ...Array(2903).fill('dropped')]);
     const real = create.mock.calls.filter(([, dry]) => !dry);
     expect(real).toHaveLength(1);
     expect(real[0][0]).toEqual(hits.slice(0, 10).map((h) => h.url)); // the cap hand-off, unchanged by the chunking
