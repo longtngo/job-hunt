@@ -46,7 +46,9 @@ function phase(args: {
     ctx: args.ctx ?? ctx({ windowStart }),
     adapters: args.adapters,
     state: args.state ?? fakeState(),
-    deps: { fetch: args.fetch ?? globalThis.fetch, lane: null, now: () => T0, deadlineAt: T0 + ADAPTER_BUDGET_MS },
+    // m23: only an ABSENT fetch key falls back to the real global fetch - an explicit `fetch: null` (offline)
+    // must stay null, or the arm below would silently hit the network instead of the offline path.
+    deps: { fetch: 'fetch' in args ? (args.fetch ?? null) : globalThis.fetch, lane: null, now: () => T0, deadlineAt: T0 + ADAPTER_BUDGET_MS },
     onEntry: () => undefined,
   });
 }
@@ -186,6 +188,18 @@ describe('wwr adapter', () => {
     const err = await createWwrAdapter({ fetch: fetchReturning(over) }).run(ctx()).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(Error);
     expect((err as Error).message).toBe('response body exceeds cap');
+  });
+
+  // m22: the under-cap side of the same cap - it rejects > cap, not >= cap, so exactly 2 MB still parses.
+  // The padding is trailing whitespace, outside every <item> block: the same three windowed items as the
+  // unpadded fixture arm (RemoteOK's cap arm pins this boundary for the JSON side).
+  it('body cap boundary: exactly 2 MB still parses into the same hits', async () => {
+    const base = fixture('wwr.rss');
+    const atCap = base + ' '.repeat(2_000_000 - Buffer.byteLength(base));
+    const r = await runFeed(createWwrAdapter({ fetch: fetchReturning(atCap) }));
+    expect(r.validated).toBe(true);
+    expect(r.hits).toHaveLength(3);
+    expect(r.hits.map((h) => h.postedAt)).toEqual(['2026-11-18T00:12:31.000Z', '2026-11-17T18:01:44.000Z', '2026-11-15T17:00:43.000Z']);
   });
 
   it('multi-unit failure isolation: one adapter failing on HTTP 500 never loses the other adapter entry or hits', async () => {

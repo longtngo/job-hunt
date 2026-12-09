@@ -100,7 +100,9 @@ type PhaseArgs = Parameters<typeof runAdapterPhase>[0];
 /** A hook throw (state store or caller callback) is logged and swallowed: the phase is total-throw, so one bad hook can never abort the
  * other adapters' runs or lose their entries. Decision (ledger m12): guards live HERE, not in the caller - a caller-side wrap around the
  * whole phase would lose every entry when one hook threw, and re-deciding outcomes in the service would duplicate this matrix. */
-const hookError = (e: unknown) => (e instanceof Error ? e.message : 'non-Error throw');
+// The stack rides along (m17): its first line IS the message, so the log keeps the message and gains the frames.
+// These strings go to log.warn only - never to a client or a persisted entry.
+const hookError = (e: unknown) => (e instanceof Error ? (e.stack ?? e.message) : 'non-Error throw');
 
 /**
  * Run every selected board adapter, sequentially, in ADAPTER_ORDER. THE single place outcomes are decided
@@ -124,7 +126,7 @@ export async function runAdapterPhase(a: {
   // simplify.jobs runs only while its cached probe verdict is positive (design: probe verdict cache); the probes themselves live inside adapters.
   let probeOk: boolean | null | undefined;
   try { probeOk = a.state.get(a.searchId, SIMPLIFY)?.probeOk; } catch (e) { log.warn({ event: 'search-adapter-state-failed', stage: 'get', error: hookError(e) }); }
-  const order = probeOk === true ? [...ADAPTER_ORDER, SIMPLIFY] : ADAPTER_ORDER;
+  const order = probeOk === true ? [...ADAPTER_ORDER, SIMPLIFY] : [...ADAPTER_ORDER]; // a copy: ADAPTER_ORDER is readonly (m13)
   for (const domain of order) {
     const adapter = byDomain.get(domain);
     if (!adapter || !sites.has(domain)) continue; // the user did not select this site: no entry at all

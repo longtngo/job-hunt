@@ -10,7 +10,7 @@ const wrap = (qc: QueryClient) => ({ children }: { children: ReactNode }) => <Qu
 const enc = new TextEncoder();
 const stream = (chunks: string[], fail = false) =>
   new ReadableStream({
-    start(c) { chunks.forEach((x) => c.enqueue(enc.encode(x))); fail ? c.error(new Error('cut')) : c.close(); },
+    start(c) { chunks.forEach((x) => c.enqueue(enc.encode(x))); if (fail) { c.error(new Error('cut')); } else { c.close(); } },
   });
 const input = { text: 'hi' } as never;
 // SideChat has useChat mounted, so the refetch has a query and a queryFn to run; a bare client has neither.

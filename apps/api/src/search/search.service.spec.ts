@@ -901,6 +901,33 @@ describe('idea 15: window wiring', () => {
     expect(windowOf(second).windowStart).toBe(new Date(f.clock.t - 54 * H).toISOString());
   });
 
+  // m11: the two remaining computeWindow classes, pinned through the service's pass-through (the pure layer
+  // pins them in window.spec.ts; these prove the service actually feeds the clock and the column in).
+  it('manual-only (everyHours null): zero overlap - the window starts at the last done run exactly, and nextRunAt stays null', async () => {
+    const s = svc.create(input({ everyHours: null }));
+    ai.replies.push([]);
+    const { runId } = svc.start(s.id, 'manual');
+    await settled(runId); // first run at t0: windowStart t0 - 48h
+    f.clock.t += 30 * H;
+    ai.replies.push([]);
+    const { runId: second } = svc.start(s.id, 'manual');
+    await settled(second);
+    expect(windowOf(second).windowStart).toBe(new Date(f.clock.t - 30 * H).toISOString()); // == the anchor (t0), zero overlap
+    expect(searchRow(s.id).nextRunAt).toBeNull(); // a manual-only search never becomes due
+  });
+
+  it('clock stepped back 60h after a done run: the future anchor is ignored, the window falls back to first-run now-48h', async () => {
+    const s = svc.create(input());
+    ai.replies.push([]);
+    const { runId } = svc.start(s.id, 'manual');
+    await settled(runId); // done at t0
+    f.clock.t -= 60 * H; // the clock jumps back: the t0 anchor is now 60h in the future
+    ai.replies.push([]);
+    const { runId: second } = svc.start(s.id, 'manual');
+    await settled(second);
+    expect(windowOf(second).windowStart).toBe(new Date(f.clock.t - 48 * H).toISOString());
+  });
+
   it('adapterResults is set by start() itself: non-null for an empty-sites search even when the AI call fails', async () => {
     const s = svc.create(input({ sites: '' }));
     ai.replies.push(new Error('boom'));

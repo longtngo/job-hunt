@@ -32,7 +32,7 @@ export type SearchReason = 'not_a_post' | 'repeated' | 'in_app' | 'seen' | 'not_
 export const STICKY: SearchReason[] = ['gone', 'pay', 'not_remote'];
 export type Drop = { reason: SearchReason; detail: string | null };
 
-/** The queries a search runs (idea 15): the user's own, trimmed and non-empty, when any survive; else the profile's titles, work mode and locations, trimmed and non-empty. The AI prompt and the board adapters both normalize through here, so the two never drift. */
+/** The queries a search runs (idea 15): the user's own, trimmed and non-empty, when any survive; else the profile's titles, work mode and locations, trimmed and non-empty. The board adapters always run against this output; the AI prompt goes through it only in its profile-fallback branch - with the user's own queries, prompts.search renders the caller's lines()-trimmed list directly (same per-line trim convention, so the two agree there too). */
 export function effectiveQueries(queries: string[], titles: string, workMode: string | undefined, locations: string[]): string[] {
   const own = queries.map((q) => q.trim()).filter(Boolean);
   return own.length ? own : [titles, workMode, ...locations].map((s) => s?.trim() ?? '').filter(Boolean);

@@ -907,6 +907,45 @@ describe('SearchesPage boards block, warning chip, legacy note (task 10)', () =>
     expect(screen.getAllByText(/before board adapters/)).toHaveLength(1);
   });
 
+  // m38: legacyId names the newest null-adapters run WHATEVER its state, but the strip lives only in the done
+  // branch - a failed newest pre-adapter run shows the failure, never the strip, and opening the older done
+  // run (which is not the legacy one) adds none either.
+  it('a failed newest pre-adapter run shows no strip', async () => {
+    data = { searches: [search(1)] };
+    runs = { 1: [
+      run(2, { state: 'failed', error: 'AI search failed', startedAt: '2026-11-29T07:00:00.000Z', finishedAt: '2026-11-29T07:02:00.000Z', hits: [], adapters: null }), // newest: failed, null
+      run(1, { found: 1, added: 1, startedAt: '2026-11-28T07:00:00.000Z', finishedAt: '2026-11-28T07:02:00.000Z', hits: [hit(1)], adapters: [aentry('dice.com')] }), // older: done, modern
+    ] };
+    show();
+    const runsSection = (await screen.findByRole('heading', { name: 'Runs' })).parentElement as HTMLElement;
+    // the newest card is open by default: the failure, and no strip for a run legacyId already names
+    expect(await screen.findByText('Search failed: AI search failed')).toBeTruthy();
+    expect(screen.queryByText(/before board adapters/)).toBeNull();
+    // open the older done run: its own Boards, still no strip anywhere
+    fireEvent.click(within(runsSection).getByRole('button', { name: /Nov 28,/ }));
+    await screen.findByText('Co1 - Title 1');
+    expect(screen.queryByText(/before board adapters/)).toBeNull();
+  });
+
+  // m38 distinguishing arm: the older run is ALSO null-adapters, so a `state === 'done'` filter on the
+  // legacyId find would re-point legacyId at THIS run and render the strip when it opens - the arm goes red.
+  it('a failed newest null run leaves an older done null run strip-free', async () => {
+    data = { searches: [search(1)] };
+    runs = { 1: [
+      run(2, { state: 'failed', error: 'AI search failed', startedAt: '2026-11-29T07:00:00.000Z', finishedAt: '2026-11-29T07:02:00.000Z', hits: [], adapters: null }), // newest: failed, null
+      run(1, { found: 1, added: 1, startedAt: '2026-11-28T07:00:00.000Z', finishedAt: '2026-11-28T07:02:00.000Z', hits: [hit(1)], adapters: null }), // older: done, null
+    ] };
+    show();
+    const runsSection = (await screen.findByRole('heading', { name: 'Runs' })).parentElement as HTMLElement;
+    // the newest card is open by default: the failure, and no strip (the strip lives only in the done branch)
+    expect(await screen.findByText('Search failed: AI search failed')).toBeTruthy();
+    expect(screen.queryByText(/before board adapters/)).toBeNull();
+    // open the older done null run: its hit renders, still no strip anywhere - legacyId names the failed run
+    fireEvent.click(within(runsSection).getByRole('button', { name: /Nov 28,/ }));
+    await screen.findByText('Co1 - Title 1');
+    expect(screen.queryByText(/before board adapters/)).toBeNull();
+  });
+
   it('running runs keep the Steps checklist: no Boards block, no legacy strip', async () => {
     data = { searches: [search(1, { running: true })] };
     runs = { 1: [run(1, { state: 'running', phase: 'searching', finishedAt: null, costUsd: null, adapters: [] })] };

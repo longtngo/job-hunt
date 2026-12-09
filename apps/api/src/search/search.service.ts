@@ -201,6 +201,11 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
           // m9: the adapters run against the SAME effective queries the prompt falls back to; no second fallback here.
           ctx: { queries: effectiveQueries(queries, prefs.titles ?? '', prefs.workMode, prefs.locations ?? []), titles: prefs.titles ?? '', locations: prefs.locations ?? [], workMode: prefs.workMode, windowStart: st.windowStart, now: new Date(this.now()) },
           adapters: this.adapters, state: this.adapterState,
+          // m18: two clocks enter here - the ctx `now` above (this.now(), the CLOCK token, wired to Date.now in
+          // pipeline.module.ts) and adapterDeps.now() (Date.now, wired in search.module.ts). The specs inject the
+          // same fake clock into both, so there is no divergence path today; if that ever changes, the ctx clock is
+          // the window's anchor and the deps clock only bounds the adapter budget - a skew would shift entry
+          // timestamps, not the window itself.
           deps: { ...this.adapterDeps, deadlineAt: this.adapterDeps.now() + ADAPTER_BUDGET_MS },
           onEntry: (e) => {
             persisted.push(e);

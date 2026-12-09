@@ -46,6 +46,12 @@ describe('aiSitesAndSkip', () => {
     expect(aiSitesAndSkip(sites, entries, adapters)).toEqual({ sites: [], skipAi: true });
   });
 
+  // m14: entry.domain gets the same normalization as every other side (sites, adapterDomains), so a stored
+  // entry whose domain arrived in variant form still matches the site it stands for.
+  it('entry domains normalize before matching: a variant-form entry domain still matches', () => {
+    expect(aiSitesAndSkip(['dice.com'], [entry('https://www.Dice.com/jobs', 'ok')], adapters)).toEqual({ sites: [], skipAi: true });
+  });
+
   it('one non-ok entry -> skipAi false and that site goes back to the prompt', () => {
     const entries = [entry('dice.com', 'error'), entry('remoteok.com', 'ok')];
     expect(aiSitesAndSkip(['dice.com', 'remoteok.com'], entries, adapters)).toEqual({ sites: ['dice.com'], skipAi: false });

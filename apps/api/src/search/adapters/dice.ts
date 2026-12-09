@@ -109,7 +109,9 @@ const BOARD: QueryPageBoard = {
 export function createDiceAdapter(deps: { fetch: typeof fetch | null }): SearchAdapter {
   return {
     domain: BOARD.domain,
-    filterOptions: SPANS, // the runner skips the adapter (window-overflow) past 7 days
+    // m28: read from BOARD - the runner skips the adapter (window-overflow) past the board's max filter, and
+    // the advertised options must be the SAME array the query-page runner checks against, not a second copy.
+    filterOptions: BOARD.filterOptions,
     // No `feed` flag and no `lane`: a query page is never stale (runner matrix row 5 is feed-only).
     run: (ctx) => runQueryPage(BOARD, ctx, deps),
   };

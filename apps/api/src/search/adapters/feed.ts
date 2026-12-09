@@ -54,12 +54,14 @@ async function readCapped(res: Response, maxBytes: number): Promise<string> {
   return new TextDecoder().decode(bytes);
 }
 
-const ENTITIES: Record<string, string> = { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" };
+const ENTITIES: Record<string, string> = { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'", nbsp: '\u00a0' }; // m20: the live WWR feed double-escapes NBSPs (&amp;nbsp; x19 across 16 fixture lines, no raw &nbsp;) - single-pass decode leaves literal &nbsp; text, so the entity completes decoding for feeds that emit it raw
 
 /** Decode XML/HTML entities in one pass, so '&amp;lt;' yields the literal text '&lt;' and never '<' (the
- * double-decode bug). ponytail: named entities only - the live feeds emit just &amp;/&lt;/&gt; (probed
- * 2026-12-07); numeric references pass through untouched. upgrade path: add numeric refs (or a real parser)
- * if a feed ever starts emitting them. m19: the map lookup is own-property-only - feed text is untrusted, and
+ * double-decode bug). ponytail: named entities only - the live feeds emit just &amp;/&lt;/&gt; (WWR double-escapes
+ * NBSPs as &amp;nbsp; - 0 raw &nbsp; across the 9 probe-2026-12-07 fixtures; the nbsp entry covers feeds that
+ * emit it raw, see the ENTITIES note); numeric references pass through untouched. upgrade path: add numeric refs
+ * (or a real parser) if a feed ever starts emitting them.
+ * m19: the map lookup is own-property-only - feed text is untrusted, and
  * a bare `ENTITIES[k]` would resolve prototype keys (&constructor;) to Object.prototype members, which are
  * never nullish, injecting native-code text instead of leaving the entity literal. */
 export function decodeEntities(s: string): string {

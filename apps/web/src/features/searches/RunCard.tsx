@@ -62,7 +62,7 @@ export function RunCard({ run, open, onOpenChange, canRun, pending, onRun, runEr
             </div>
           ) : (
             <>
-              {run.adapters !== null && <Boards run={run} />}
+              {run.adapters !== null && <Boards run={run} entries={run.adapters} />}
               <Hits run={run} onOpen={onOpen} />
               {legacy && <p className="rounded-lg bg-muted px-3 py-2 text-xs text-muted-foreground">Run from {dateTime(run.startedAt)}, before board adapters.</p>}
             </>
@@ -88,9 +88,10 @@ function Steps({ phase }: { phase: SearchRunView['phase'] }) {
   );
 }
 
-/** What each board adapter did this run, and what the AI search covered. Only done runs with stored entries get here (null = pre-adapter run). */
-function Boards({ run }: { run: SearchRunView }) {
-  const entries = run.adapters ?? [];
+/** What each board adapter did this run, and what the AI search covered. Only done runs with stored entries get
+ * here: the caller passes the array the `!== null` guard already narrowed (m36), so no fallback can mask a
+ * missing prop - a legacy run never renders this component at all. */
+function Boards({ run, entries }: { run: SearchRunView; entries: AdapterEntry[] }) {
   // The AI's own share: what the run found minus what the adapters found, clamped at 0 (an adapter can report more than the run kept).
   const aiFound = Math.max(0, run.found - entries.reduce((n, e) => n + e.found, 0));
   return (

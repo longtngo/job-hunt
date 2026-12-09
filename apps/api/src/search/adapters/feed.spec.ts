@@ -12,4 +12,11 @@ describe('decodeEntities', () => {
     expect(out).not.toContain('function');
     expect(out).not.toContain('[native code]');
   });
+
+  // m20: raw `&nbsp;` decodes to U+00A0 like any named entity (JS \s matches it, so htmlToText's collapse
+  // folds it to a plain space). WWR itself double-escapes (&amp;nbsp;), so single-pass decode leaves the
+  // literal text `&nbsp;` in its snippets - see the measurement note at feed.ts ENTITIES.
+  it('decodes &nbsp; to U+00A0', () => {
+    expect(decodeEntities('Acme&nbsp;Corp')).toBe('Acme\u00a0Corp');
+  });
 });

@@ -292,7 +292,13 @@ describe('openDb', () => {
     cpSync(resolve(__dirname, '../../drizzle'), old, { recursive: true });
     const jp = join(old, 'meta/_journal.json');
     const j = JSON.parse(readFileSync(jp, 'utf8'));
-    expect(j.entries.map((e: { tag: string }) => e.tag)).toContain('0023_chat_trace');
+    // m1: dynamic pin - the journal's last entry must be the last .sql FILE in the drizzle dir (the 4-digit
+    // padded names sort lexicographically = chronologically). A stray .sql with no journal entry is exactly
+    // what drizzle ignores, and this survives the next migration without editing this test.
+    const sqls = readdirSync(old).filter((f: string) => f.endsWith('.sql')).sort();
+    const lastSql = sqls.at(-1);
+    expect(lastSql).toBeDefined();
+    expect((j.entries.at(-1) as { tag: string }).tag).toBe(lastSql?.replace(/\.sql$/, ''));
     j.entries = j.entries.filter((e: { tag: string }) => e.tag < '0023');
     writeFileSync(jp, JSON.stringify(j));
     const before = new Database(join(home, 'jobs.sqlite'));

@@ -230,7 +230,7 @@ export const searchRuns = sqliteTable(
     found: integer('found').notNull().default(0),
     added: integer('added').notNull().default(0),
     note: text('note'),
-    /** JSON of AdapterResults ({windowStart, entries}): {windowStart, entries: []} from the run's insert, entries filled when the run's adapters finish; null only on runs started before idea 15. */
+    /** JSON of AdapterResults ({windowStart, entries}): {windowStart, entries: []} from the run's insert, entries filled when the run's adapters finish; null only on runs started before the time-windowed search change. */
     adapterResults: text('adapter_results'),
     startedAt: ts('started_at').notNull(),
     finishedAt: ts('finished_at'),
@@ -279,6 +279,7 @@ export const searchAdapterState = sqliteTable(
   },
   (t) => [uniqueIndex('search_adapter_state_unique').on(t.searchId, t.domain)],
 );
+
 /** What an apply run recorded in `fields_json`. */
 /** `maybeSent`: a carrying non-GET passed while the user had control after the form was seen (restart asks, I8).
  * `cleanup`: the origins the run loaded, whose site storage is cleared once it ends unsent (boot clears what a restart left). */

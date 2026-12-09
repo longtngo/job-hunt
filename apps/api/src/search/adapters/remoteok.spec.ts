@@ -45,7 +45,9 @@ function phase(args: {
     ctx: args.ctx ?? ctx({ windowStart }),
     adapters: args.adapters,
     state: args.state ?? fakeState(),
-    deps: { fetch: args.fetch ?? globalThis.fetch, lane: null, now: () => T0, deadlineAt: T0 + ADAPTER_BUDGET_MS },
+    // m23: only an ABSENT fetch key falls back to the real global fetch - an explicit `fetch: null` (offline)
+    // must stay null, or an arm would silently hit the network instead of the offline path.
+    deps: { fetch: 'fetch' in args ? (args.fetch ?? null) : globalThis.fetch, lane: null, now: () => T0, deadlineAt: T0 + ADAPTER_BUDGET_MS },
     onEntry: () => undefined,
   });
 }

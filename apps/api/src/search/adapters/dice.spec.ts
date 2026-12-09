@@ -316,14 +316,15 @@ describe('dice adapter', () => {
   });
 
   it('multi-unit failure: one genuine-zero page + one broken page -> validated false (a zero needs EVERY page accounted)', async () => {
-    const a = createDiceAdapter({
-      fetch: recordingFetch((url) => (url.includes('q=zero') ? new Response(fixture('dice-zero.html')) : new Response('<html><body><div>layout changed</div></body></html>'))),
-    });
+    // m27: ONE router shared by the direct run and the phase call - the two arms answer the same pages, so a
+    // routing change cannot make them disagree silently (the sibling arm below already pins this shape).
+    const router = (url: string) => (url.includes('q=zero') ? new Response(fixture('dice-zero.html')) : new Response('<html><body><div>layout changed</div></body></html>'));
+    const a = createDiceAdapter({ fetch: recordingFetch(router) });
     const r = await runDice(a, ctx({ queries: ['zero', 'broken'] }));
     expect(r.validated).toBe(false);
     expect(r.error).toBe('unexpected page shape');
     expect(r.zeroCard).toBeFalsy(); // not every page carried the marker
-    const res = await phase({ adapters: [a], fetch: recordingFetch((url) => (url.includes('q=zero') ? new Response(fixture('dice-zero.html')) : new Response('<html><body>layout</body></html>'))), ctx: ctx({ queries: ['zero', 'broken'] }) });
+    const res = await phase({ adapters: [a], fetch: recordingFetch(router), ctx: ctx({ queries: ['zero', 'broken'] }) });
     expect(res.entries[0]).toMatchObject({ outcome: 'error' });
   });
 

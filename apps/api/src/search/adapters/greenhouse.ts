@@ -23,14 +23,14 @@ const WALL_MARKERS = ['Send security code', 'MyGreenhouse User Agreement'];
 
 const isWall = (text: string) => WALL_MARKERS.some((marker) => text.includes(marker));
 
-/** Probe classifier: a pinned sign-in wall is a negative; everything else falls to the safe side (negative)
- * because the positive results shape cannot be pinned without a Greenhouse session on the lane.
- * ponytail: ceiling - no positive marker exists yet, so the verdict is negative-by-default. Upgrade path:
- * Stage 9 pins the results marker from a live session capture and extends this classifier (the spec's
- * tripwire arm goes red by design at that moment). */
-export function classifyProbe(text: string): boolean {
-  if (isWall(text)) return false; // pinned sign-in wall
-  return false; // unrecognised -> safe side
+/** Probe classifier: negative for every page shape today - no positive marker can be pinned without a
+ * Greenhouse session on the lane, so no discrimination exists yet (a wall check here would also return false).
+ * ponytail: ceiling - the verdict is negative-by-default. Upgrade path: Stage 9 pins the results marker from a
+ * live session capture and extends this classifier - wall, unrecognised and empty stay false, a pinned results
+ * shape returns true (the spec's tripwire arm goes red by design at that moment). */
+// eslint-disable-next-line @typescript-eslint/no-unused-vars -- the text param stays for Stage 9's classifier (docstring above); nothing to pin yet
+export function classifyProbe(_text: string): boolean {
+  return false; // the safe side for every shape: the board stays on the AI prompt
 }
 
 // Probe and run URL are the same string today.
@@ -68,7 +68,10 @@ async function run(deps: { lane: LaneReader | null }, ctx: AdapterRunCtx): Promi
     return { outcome: 'no-session' }; // cached negative within the week: the adapter body never runs
   }
 
-  // Run path (cached positive): re-read the board and classify the live text.
+  // Run path (cached positive): re-read the board and classify the live text. The probe read above hit the SAME
+  // URL, so a positive verdict means two lane reads in one call - unreachable today, because classifyProbe never
+  // returns true and no positive is ever cached (a cached negative returned above). When Stage 9 pins the marker
+  // this becomes one extra navigation per search, inside the shared budget: accepted, flow unchanged (m31).
   const { text } = await laneRead(deps.lane, url);
   if (isWall(text)) return { outcome: 'no-session' }; // expired session: no mid-week re-probe, the weekly gate re-verifies
   // ponytail: ceiling - the results shape has no pinned parse (no live session capture exists), so the

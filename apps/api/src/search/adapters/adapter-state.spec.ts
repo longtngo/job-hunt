@@ -43,7 +43,8 @@ describe('adapter state storage', () => {
     db.insert(searchAdapterState).values({ searchId, domain: 'jobs.lever.co', updatedAt: NOW }).run();
     const row = db.select().from(searchAdapterState).where(eq(searchAdapterState.domain, 'jobs.lever.co')).get()!;
     expect(row).toMatchObject({ consecutiveFailures: 0, lastError: null, probeOk: null, probedAt: null });
-    expect(() => db.insert(searchAdapterState).values({ searchId, domain: 'jobs.lever.co', updatedAt: NOW }).run()).toThrow();
+    // m4: name the error - a bare toThrow() also passes on any other failure of this insert
+    expect(() => db.insert(searchAdapterState).values({ searchId, domain: 'jobs.lever.co', updatedAt: NOW }).run()).toThrow(/UNIQUE constraint failed/);
   });
 
   it('adapterResults starts null on a fresh run and survives a JSON round-trip', () => {

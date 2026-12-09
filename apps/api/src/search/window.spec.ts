@@ -41,6 +41,18 @@ describe('computeWindow', () => {
     expect(r.windowStart.getTime()).toBe(NOW.getTime() - FIRST_RUN_WINDOW_MS);
   });
 
+  // m5: a non-finite everyHours (NaN) slips past the clock-back guard - every NaN comparison is false - so
+  // windowStart comes back Invalid Date. Unreachable from the DB-typed column (12|24|72|168 or null); this arm
+  // pins the CURRENT behaviour: the Invalid Date fails loudly at the first toISOString() (the run-row insert
+  // inside start()'s transaction - the RangeError rolls it back, no run row) instead of reaching the prompt as
+  // a plausible-looking window. The sweep below would reject NaN
+  // (its <= assertion is false for NaN too), so the guard shape stays as-is on purpose.
+  it('(d3) NaN everyHours: guard comparison false -> Invalid Date windowStart (pinned, unreachable from the DB column)', () => {
+    const anchor = new Date(NOW.getTime() - 30 * H);
+    const r = computeWindow({ lastDoneStartedAt: anchor, everyHours: Number.NaN, now: NOW });
+    expect(Number.isNaN(r.windowStart.getTime())).toBe(true);
+  });
+
   it('never returns a windowStart after now, across all input classes', () => {
     const cases = [
       { lastDoneStartedAt: null, everyHours: 24, now: NOW },
