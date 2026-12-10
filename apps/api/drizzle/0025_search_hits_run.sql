@@ -1,0 +1,1 @@
+CREATE INDEX `search_hits_run_id` ON `search_hits` (`run_id`);

@@ -205,12 +205,15 @@ describe('hand off (I2, I3, I9)', () => {
     expect(rows.map((r) => [r.verdict, r.reason])).toEqual([
       ['added', null], ['dropped', 'repeated'], ['dropped', 'not_a_post'], ['dropped', 'not_a_post'], ['dropped', 'in_app'], ['over_cap', null], ['over_cap', null],
     ]);
+    // The runs view's grouped count query agrees with the rows: every verdict bucket, not just one.
+    expect(svc.runs(1)[0].counts).toEqual({ added: 1, dropped: 4, overCap: 2 });
   });
 
   it('a search with no hits finishes with no rows', async () => {
     const runId = await run([]);
     expect(runRow(runId)).toMatchObject({ state: 'done', found: 0, added: 0 });
     expect(hitRows(runId)).toHaveLength(0);
+    expect(svc.runs(1)[0].counts).toEqual({ added: 0, dropped: 0, overCap: 0 }); // the grouped query returns nothing: every count stays at its seeded zero
   });
 
   it('create throwing in the hand-off fails the run: no hit rows, no jobs (one txn), and the next run works', async () => {
@@ -243,7 +246,7 @@ describe('hand off (I2, I3, I9)', () => {
     const hits = names.map((n, i) => hit(i, { title: `${n} ${i}`, company: n }));
     const runId = await run(hits);
     expect(hitRows(runId).map((r) => [r.title, r.company, r.verdict])).toEqual(names.map((n, i) => [`${n} ${i}`, n, 'added']));
-    expect(svc.runs(searchRow(1).id)[0].hits.map((h) => h.company)).toEqual(names);
+    expect(svc.runHits(searchRow(1).id, runId).map((h) => h.company)).toEqual(names);
   });
 });
 
@@ -351,7 +354,7 @@ describe('filter', () => {
     setPrefs({ minSalary: '$100,000' });
     const again = await run([low]);
     expect(hitRows(again).map((r) => [r.reason, r.detail])).toEqual([['seen', 'Pay below your minimum (Top $143,706, you want $170,000)']]);
-    expect(svc.runs(runRow(again).searchId)[0].hits[0].text).toBe('Dropped by an earlier search: Pay below your minimum (Top $143,706, you want $170,000)');
+    expect(svc.runHits(runRow(again).searchId, again)[0].text).toBe('Dropped by an earlier search: Pay below your minimum (Top $143,706, you want $170,000)');
     setPrefs({ minSalary: '£90k' });
     const r2 = await run([hit(3, { salary: '$1' })]);
     expect(runRow(r2).note).toBe(copy.search.payOff);
@@ -454,7 +457,7 @@ describe('host safety step', () => {
     vi.useRealTimers();
     expect(hitRows(runId).map((r) => [r.verdict, r.reason, r.detail])).toEqual([['dropped', 'not_a_post', copy.search.redirectUnchecked], ['added', null, null]]);
     expect(db().select().from(jobs).all().map((j) => j.url)).toEqual([at(2).url]);
-    const view = svc.runs(s.id)[0].hits[0];
+    const view = svc.runHits(s.id, runId)[0];
     expect(view).toMatchObject({ text: 'Could not be checked in time', canAdd: false });
     await expect(svc.addAnyway(view.id)).rejects.toThrow(copy.search.cantAdd);
   });
@@ -734,7 +737,7 @@ describe('remove (I13)', () => {
     const hits = hitRows(runId);
     svc.remove(s.id);
     expect(svc.list().searches.map((x) => x.id)).toEqual([other.id, other.id + 1]);
-    for (const call of [() => svc.runs(s.id), () => svc.update(s.id, input()), () => svc.start(s.id, 'manual'), () => svc.remove(s.id)]) {
+    for (const call of [() => svc.runs(s.id), () => svc.runHits(s.id, runId), () => svc.update(s.id, input()), () => svc.start(s.id, 'manual'), () => svc.remove(s.id)]) {
       expect(call).toThrow(new NotFoundException(copy.search.notFound('Search', s.id)));
     }
     await expect(svc.addAnyway(hits[0].id)).rejects.toThrow(new NotFoundException(copy.search.notFound('Link', hits[0].id)));
@@ -782,13 +785,13 @@ describe('add anyway', () => {
     statuses.set(hit(1).url, 410);
     const runId = await run([hit(1), { ...hit(2), url: 'https://jobs.lever.co/x/in-app' }, { ...hit(3), url: 'http://10.0.0.1/' }, hit(4), hit(4), hit(5)], { cap: 1 });
     const [gone, inApp, unsafe, added, repeated, over] = hitRows(runId);
-    const view = svc.runs(searchRow(1).id)[0].hits;
+    const view = svc.runHits(searchRow(1).id, runId);
     expect(view.map((h) => h.canAdd)).toEqual([true, false, false, false, false, true]);
     expect(view.map((h) => h.text)).toEqual([copy.search.reason('gone', 'HTTP 410'), inApp.detail && copy.search.reason('in_app', inApp.detail), copy.search.reason('not_a_post', null), copy.search.added, copy.search.reason('repeated', null), copy.search.overCap]);
     const { jobId } = await svc.addAnyway(gone.id);
     expect(db().select().from(jobs).where(eq(jobs.id, jobId)).get()!.url).toBe(hit(1).url);
     expect(hitRows(runId)[0].addedAnywayJobId).toBe(jobId);
-    expect(svc.runs(searchRow(1).id)[0].hits[0]).toMatchObject({ canAdd: false, jobId });
+    expect(svc.runHits(searchRow(1).id, runId)[0]).toMatchObject({ canAdd: false, jobId });
     await expect(svc.addAnyway(gone.id)).rejects.toThrow(BadRequestException);
     for (const h of [inApp, unsafe, added, repeated]) await expect(svc.addAnyway(h.id)).rejects.toThrow(BadRequestException);
     expect((await svc.addAnyway(over.id)).jobId).toBeGreaterThan(jobId);
@@ -834,7 +837,7 @@ describe('add anyway', () => {
     const id = job(hit(2).url);
     expect(await svc.addAnyway(over.id)).toEqual({ jobId: id });
     expect(hitRows(runId)[1].addedAnywayJobId).toBe(id);
-    expect(svc.runs(searchRow(1).id)[0].hits[1]).toMatchObject({ canAdd: false, jobId: id });
+    expect(svc.runHits(searchRow(1).id, runId)[1]).toMatchObject({ canAdd: false, jobId: id });
   });
 });
 
@@ -844,7 +847,8 @@ describe('list', () => {
     expect(svc.list()).toEqual({
       searches: [{ id: 1, name: 'S', queries: 'q', sites: '', everyHours: 24, cap: 10, nextRunAt: new Date(f.clock.t + 24 * H).toISOString(), running: false, last: { at: runRow(runId).startedAt.toISOString(), state: 'done', added: 1 }, adapters: [] }],
     });
-    expect(svc.runs(1)).toMatchObject([{ id: runId, trigger: 'manual', state: 'done', found: 1, added: 1, costUsd: 0.5, adapters: [], aiSkipped: false, hits: [{ verdict: 'added', canAdd: false }] }]);
+    expect(svc.runs(1)).toMatchObject([{ id: runId, trigger: 'manual', state: 'done', found: 1, added: 1, costUsd: 0.5, adapters: [], aiSkipped: false, counts: { added: 1, dropped: 0, overCap: 0 } }]);
+    expect(svc.runHits(1, runId)).toMatchObject([{ verdict: 'added', canAdd: false }]);
   });
 
   it("a run's time is its start, not its finish (the run card shows the start)", async () => {
@@ -860,6 +864,23 @@ describe('list', () => {
     expect(ai.prompts[0]).toContain('Query: a; b\nPrefer posts on: lever.co.');
     await run([], { queries: '\n' });
     expect(ai.prompts[1]).toContain('Query: Staff remote-only NYC\n');
+  });
+});
+
+describe('runHits', () => {
+  it('one run\'s rows in search order; another search\'s run, an unknown run and a gone search are all 404', async () => {
+    const runId = await run([hit(1), hit(2)], { cap: 1 });
+    const s = searchRow(1);
+    expect(svc.runHits(s.id, runId).map((h) => h.id)).toEqual(hitRows(runId).map((r) => r.id));
+    expect(svc.runHits(s.id, runId).map((h) => h.verdict)).toEqual(['added', 'over_cap']);
+    const other = svc.create(input());
+    const otherRun = await run([hit(3)]);
+    // A run id from another search is not this search's run: the id alone must never leak its rows.
+    expect(() => svc.runHits(s.id, otherRun)).toThrow(new NotFoundException(copy.search.notFound('Run', otherRun)));
+    expect(() => svc.runHits(s.id, 999)).toThrow(new NotFoundException(copy.search.notFound('Run', 999)));
+    expect(() => svc.runHits(999, runId)).toThrow(new NotFoundException(copy.search.notFound('Search', 999)));
+    svc.remove(other.id);
+    expect(() => svc.runHits(other.id, otherRun)).toThrow(new NotFoundException(copy.search.notFound('Search', other.id)));
   });
 });
 
@@ -1214,6 +1235,66 @@ describe('idea 15: views (task 10)', () => {
     expect(views[0]).toMatchObject({ id: modern.id, adapters: [], aiSkipped: false });
     expect(views[1]).toMatchObject({ id: legacy.id, adapters: null, aiSkipped: false });
     expect(views[1].adapters).toBeNull();
+  });
+
+  it('two runs of one search each carry their own counts, not the newest run\'s; the truth is tallied independently from the raw rows', () => {
+    const s = svc.create(input());
+    const older = doneRun(s.id, []).id;
+    const newer = doneRun(s.id, []).id;
+    // Distinct verdict mixes per run: a mis-attribution cannot hide behind equal buckets.
+    const seed = (runId: number, verdicts: ('added' | 'dropped' | 'over_cap')[]) => verdicts.forEach((v, i) =>
+      db().insert(searchHits).values({ runId, url: `https://x.test/${runId}/${i}`, urlKey: `${runId}-${i}`, title: `T${runId}-${i}`, company: 'C', snippet: 's', verdict: v, reason: v === 'dropped' ? 'pay' : null }).run());
+    seed(older, ['added', 'dropped', 'dropped', 'over_cap']);
+    seed(newer, ['added', 'added', 'over_cap']);
+    // The truth: raw rows counted in JS, a different code path from the service's grouped query.
+    const tally = (runId: number) => {
+      const rows = hitRows(runId);
+      return { added: rows.filter((r) => r.verdict === 'added').length, dropped: rows.filter((r) => r.verdict === 'dropped').length, overCap: rows.filter((r) => r.verdict === 'over_cap').length };
+    };
+    const views = svc.runs(s.id); // runs order by id desc: the newer run first
+    expect(views.map((v) => v.id)).toEqual([newer, older]);
+    expect(views[0].counts).toEqual(tally(newer));
+    expect(views[1].counts).toEqual(tally(older));
+  });
+
+  it('three identical hits count as three ROWS in their bucket, not one distinct url', () => {
+    const s = svc.create(input());
+    const runId = doneRun(s.id, []).id;
+    // The pipeline's own duplicate shape (search.ts:66 `seen.has(k.key)` -> reason 'repeated'): the AI returns the same link three times.
+    const verdicts: ('added' | 'dropped' | 'over_cap')[] = ['added', 'dropped', 'dropped'];
+    for (const verdict of verdicts)
+      db().insert(searchHits).values({ runId, url: 'https://x.test/same', urlKey: 'same-key', title: 'T', company: 'C', snippet: 's', verdict, reason: verdict === 'dropped' ? 'repeated' : null }).run();
+    const rows = hitRows(runId);
+    expect(rows).toHaveLength(3); // three rows stored
+    expect(new Set(rows.map((r) => r.urlKey)).size).toBe(1); // all on one url key, so a DISTINCT count would read 1 where the bucket must read 3
+    const views = svc.runs(s.id);
+    expect(views).toHaveLength(1);
+    expect(views[0].counts).toEqual({ added: 1, dropped: 2, overCap: 0 });
+  });
+
+  it('one search_hits read per runs() call, whatever the run count', () => {
+    const s = svc.create(input());
+    const runIds = [1, 2, 3, 4, 5].map(() => doneRun(s.id, []).id);
+    for (const runId of runIds) db().insert(searchHits).values({ runId, url: `https://x.test/${runId}`, urlKey: `k-${runId}`, title: 'T', company: 'C', snippet: 's', verdict: 'added' }).run();
+    // The driver's prepare hook is where a per-run loop shows up: drizzle prepares every statement through it, so N reads are N prepares.
+    const prep = f.handle.sqlite.prepare.bind(f.handle.sqlite);
+    const sqls: string[] = [];
+    const spy = vi.spyOn(f.handle.sqlite, 'prepare').mockImplementation((q: string) => { sqls.push(q); return prep(q); });
+    const views = svc.runs(s.id);
+    spy.mockRestore();
+    expect(views).toHaveLength(5); // fixture guard: five runs really exist, so the count below cannot pass vacuously
+    const hitReads = sqls.filter((q) => /from "search_hits"/.test(q));
+    expect(hitReads, 'one search_hits read per runs() call').toHaveLength(1);
+    // One bind per run: a read that names only the first run still has an `in (` clause, so the shape alone would pass it.
+    expect(hitReads[0].match(/\?/g), 'the IN clause names every run, not just the first').toHaveLength(runIds.length);
+  });
+
+  it('a search that has never run answers an empty list, and another search\'s run never leaks in', () => {
+    const runless = svc.create(input());
+    const sibling = svc.create(input());
+    doneRun(sibling.id, []); // the fixture check: the sibling really has a run, so the empty answer below is scoping, not an empty table
+    expect(svc.runs(sibling.id)).toHaveLength(1);
+    expect(svc.runs(runless.id)).toEqual([]);
   });
 
   it('a deleted search\'s state rows and runs never surface in any view; a live search still does', () => {

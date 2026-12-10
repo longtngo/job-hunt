@@ -136,7 +136,7 @@ function Selected({ search: s, reason, onOpen, onDeleted }: { search: SearchView
       <h3 className="text-sm font-semibold">Runs</h3>
       {!Array.isArray(runs.data) ? (runs.data !== undefined || runs.isError) && <LoadError what="the runs" onRetry={() => void runs.refetch()} />
         : runs.data.length === 0 && <p className="text-sm text-muted-foreground">No runs yet. Run now, or wait for the schedule.</p>}
-      {Array.isArray(runs.data) && runs.data.map((r) => <RunCard key={r.id} run={r} open={open.ids.includes(r.id)}
+      {Array.isArray(runs.data) && runs.data.map((r) => <RunCard key={r.id} run={r} searchId={s.id} open={open.ids.includes(r.id)}
         onOpenChange={(o) => setOpen((p) => ({ ...p, ids: o ? [...p.ids, r.id] : p.ids.filter((x) => x !== r.id) }))} canRun={!reason} pending={run.isPending} onRun={() => start(r.id)} runError={from === r.id ? run.error?.message : undefined} legacy={legacyId === r.id} onOpen={onOpen} />)}
     </section>
   );

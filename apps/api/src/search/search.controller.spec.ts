@@ -53,14 +53,20 @@ describe('searches API', () => {
     expect((await json('GET', '/searches/x/runs')).status).toBe(400);
   });
 
-  it('run is 202, then the runs list shows it; hits/:id/add reaches addAnyway (404 for an unknown hit)', async () => {
+  it('run is 202, then the runs list shows it; the run\'s hits load from their own route (404 for a run or search that is not there, 400 for a non-numeric id or run id); hits/:id/add reaches addAnyway (404 for an unknown hit)', async () => {
     const { body } = await json('POST', '/searches', input);
-    expect(await json('POST', `/searches/${body.id}/run`)).toMatchObject({ status: 202, body: { runId: expect.any(Number) } });
+    const started = await json('POST', `/searches/${body.id}/run`);
+    expect(started).toMatchObject({ status: 202, body: { runId: expect.any(Number) } });
     const runs = (await json('GET', `/searches/${body.id}/runs`)).body;
     expect(runs).toHaveLength(1);
     expect(runs[0]).toMatchObject({ trigger: 'manual' });
     expect(await json('POST', '/searches/hits/999/add')).toMatchObject({ status: 404 });
     await vi.waitFor(async () => expect((await json('GET', `/searches/${body.id}/runs`)).body[0].state).not.toBe('running'));
+    expect(await json('GET', `/searches/${body.id}/runs/${started.body.runId}/hits`)).toMatchObject({ status: 200, body: expect.any(Array) });
+    expect((await json('GET', `/searches/${body.id}/runs/999/hits`)).status).toBe(404); // the run is not this search's
+    expect((await json('GET', `/searches/999/runs/1/hits`)).status).toBe(404);
+    expect((await json('GET', `/searches/x/runs/1/hits`)).status).toBe(400);
+    expect((await json('GET', `/searches/${body.id}/runs/x/hits`)).status).toBe(400); // the run id is its own input surface: not a 404 for "that run is not here"
   });
 
   it('a write without the x-job-hunt header is refused; a read is not', async () => {

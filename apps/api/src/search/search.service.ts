@@ -3,7 +3,7 @@ import {
   copy, effectiveQueries, errorMessage, localDay, minSalaryOf, pass1, pass2, prompts, SearchCall, STICKY, urlKey,
   type AdapterEntry, type AdapterResults, type Drop, type Preferences, type SearchesData, type SearchHit, type SearchHitView, type SearchInput, type SearchReason, type SearchRunView, type SearchView,
 } from '@jh/shared';
-import { and, asc, desc, eq, inArray, isNull, lte } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, lte, sql } from 'drizzle-orm';
 import { AI_PAUSE, classify } from '../ai/classify';
 import type { Models } from '../ai/models';
 import { AiTimeout, runTask, TIMEOUT_MS } from '../ai/tasks';
@@ -147,16 +147,38 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
     // The view re-derives each run's skip decision from what the run stored: the same aiSitesAndSkip rule, the same normalized site list.
     const sites = this.siteList(s);
     const domains = this.adapters.map((ad) => ad.domain);
-    return this.db.select().from(searchRuns).where(eq(searchRuns.searchId, id)).orderBy(desc(searchRuns.id)).all().map((r) => {
+    const rows = this.db.select().from(searchRuns).where(eq(searchRuns.searchId, id)).orderBy(desc(searchRuns.id)).all();
+    // One grouped query feeds every card's counts; the rows themselves come from runHits(), one open card at a time. The planner does reach for search_hits_run_id here, but the win is the grouping, not the index.
+    const counts = new Map(rows.map((r) => [r.id, { added: 0, dropped: 0, overCap: 0 }]));
+    // No guard for the empty case: a search with no runs issues the same query with an empty list, and drizzle emits `where false` for it - nothing comes back, the view stays [].
+    for (const c of this.db.select({ runId: searchHits.runId, verdict: searchHits.verdict, n: sql<number>`count(*)` })
+      .from(searchHits).where(inArray(searchHits.runId, rows.map((r) => r.id)))
+      .groupBy(searchHits.runId, searchHits.verdict).all()) {
+      const into = counts.get(c.runId); // the inArray names exactly these runs: a miss is impossible
+      if (!into) continue;
+      // Classified positively: a verdict the column's type does not name counts nowhere (the safe side).
+      if (c.verdict === 'added') into.added += c.n;
+      else if (c.verdict === 'dropped') into.dropped += c.n;
+      else if (c.verdict === 'over_cap') into.overCap += c.n;
+    }
+    return rows.map((r) => {
       // null: a run from before the feature (no column); []: this run recorded no adapter entries.
       const adapters = r.adapterResults === null ? null : (JSON.parse(r.adapterResults) as AdapterResults).entries ?? null;
       return {
         id: r.id, trigger: r.trigger, state: r.state, phase: r.phase as SearchRunView['phase'], error: r.error, note: r.note, costUsd: r.costUsd,
         found: r.found, added: r.added, startedAt: r.startedAt.toISOString(), finishedAt: r.finishedAt?.toISOString() ?? null,
+        counts: counts.get(r.id)!,
         adapters, aiSkipped: adapters !== null && aiSitesAndSkip(sites, adapters, domains).skipAi,
-        hits: this.db.select().from(searchHits).where(eq(searchHits.runId, r.id)).orderBy(asc(searchHits.id)).all().map(hitView),
       };
     });
+  }
+
+  /** One run's hit rows, in search order, for the hits endpoint: the search must be live (runs()' 404 path) and the run must belong to it. */
+  runHits(id: number, runId: number): SearchHitView[] {
+    this.search(id);
+    const run = this.db.select({ id: searchRuns.id }).from(searchRuns).where(and(eq(searchRuns.id, runId), eq(searchRuns.searchId, id))).get();
+    if (!run) throw new NotFoundException(copy.search.notFound('Run', runId));
+    return this.db.select().from(searchHits).where(eq(searchHits.runId, runId)).orderBy(asc(searchHits.id)).all().map(hitView);
   }
 
   /** The checks, the running row and the advanced schedule commit together (I1, I8); the AI call runs after this returns. */

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { copy, type AdapterEntry, type SearchHitView, type SearchRunView } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
-import { useAddHit } from '@/api/hooks';
+import { useAddHit, useRunHits } from '@/api/hooks';
 import { Badge } from '@/features/shared/MetaLine';
 import { dateTime, linkLabel, plural } from '@/lib/format';
 import { cn } from '@/lib/utils';
@@ -14,6 +14,10 @@ const ESTIMATE = 'Research and scoring: about $0.80 per added job.';
 const STEPS = [['searching', 'Searching the web'], ['filtering', 'Filtering links'], ['adding', 'Adding new jobs']] as const;
 const FILTERS = [['all', 'All'], ['added', 'Added'], ['dropped', 'Dropped'], ['over_cap', 'Over the cap']] as const;
 type Filter = (typeof FILTERS)[number][0];
+/** A filter chip's count key in the run's counts object; exhaustive on the union, so no chip can read a missing count. */
+const COUNT_KEY: Record<Exclude<Filter, 'all'>, 'added' | 'dropped' | 'overCap'> = { added: 'added', dropped: 'dropped', over_cap: 'overCap' };
+/** Stable empty rows while the hits load: the focus effect keys on the rows, and a fresh `[]` per render would re-run it every render. */
+const NO_HITS: SearchHitView[] = [];
 
 const AI_NOTE = 'searched by AI instead this run';
 const took = (r: SearchRunView) => {
@@ -21,7 +25,7 @@ const took = (r: SearchRunView) => {
   return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
 };
 const summary = (r: SearchRunView) =>
-  `${plural(r.found, 'link')} found, ${r.added} added, ${r.hits.filter((h) => h.verdict === 'dropped').length} dropped. ${took(r)}${r.costUsd == null ? '' : `, $${r.costUsd.toFixed(2)} to search`}. ${ESTIMATE}`;
+  `${plural(r.found, 'link')} found, ${r.added} added, ${r.counts.dropped} dropped. ${took(r)}${r.costUsd == null ? '' : `, $${r.costUsd.toFixed(2)} to search`}. ${ESTIMATE}`;
 
 /** Dropped links per reason, in first-seen order; the chip names the reason without its detail, except a host check's own words. */
 function reasonCounts(hits: SearchHitView[]) {
@@ -37,7 +41,7 @@ function reasonCounts(hits: SearchHitView[]) {
 /** One run, newest first in the page; `open` is held by the page (a new run closes the others); `canRun` false disables Try again for the
  * same reason Run now is; `runError`: Try again's refusal; `legacy`: this run predates board adapters (`adapters === null`) and is the
  * newest such run, so it gets the one legacy note under its hits. */
-export function RunCard({ run, open, onOpenChange, canRun, pending, onRun, runError, legacy, onOpen }: { run: SearchRunView; open: boolean; onOpenChange: (open: boolean) => void; canRun: boolean; pending: boolean; onRun: () => void; runError?: string; legacy?: boolean; onOpen: (id: number) => void }) {
+export function RunCard({ run, searchId, open, onOpenChange, canRun, pending, onRun, runError, legacy, onOpen }: { run: SearchRunView; searchId: number; open: boolean; onOpenChange: (open: boolean) => void; canRun: boolean; pending: boolean; onRun: () => void; runError?: string; legacy?: boolean; onOpen: (id: number) => void }) {
   return (
     <Collapsible open={open} onOpenChange={onOpenChange} className="rounded-xl border bg-card">
       <CollapsibleTrigger className="flex w-full items-start gap-2 px-3.5 py-2.5 text-left">
@@ -63,7 +67,7 @@ export function RunCard({ run, open, onOpenChange, canRun, pending, onRun, runEr
           ) : (
             <>
               {run.adapters !== null && <Boards run={run} entries={run.adapters} />}
-              <Hits run={run} onOpen={onOpen} />
+              <Hits run={run} searchId={searchId} open={open} onOpen={onOpen} />
               {legacy && <p className="rounded-lg bg-muted px-3 py-2 text-xs text-muted-foreground">Run from {dateTime(run.startedAt)}, before board adapters.</p>}
             </>
           )}
@@ -125,10 +129,13 @@ function Outcome({ e }: { e: AdapterEntry }) {
   }
 }
 
-function Hits({ run, onOpen }: { run: SearchRunView; onOpen: (id: number) => void }) {
+function Hits({ run, searchId, open, onOpen }: { run: SearchRunView; searchId: number; open: boolean; onOpen: (id: number) => void }) {
   const [filter, setFilter] = useState<Filter>('all');
   const [more, setMore] = useState(false);
   const add = useAddHit();
+  // The rows load only while this card is open: the runs list carries the counts, not the rows (the list used to carry every hit row of every run, one unindexed scan per run: ~5 s per poll at 100k rows over 500 runs, ~30 ms for the counts).
+  const { data, isError, refetch } = useRunHits(searchId, run.id, open);
+  const hits = data ?? NO_HITS;
   // Focus follows what a button turned into: the first row Show more reveals, the Open that replaces Add anyway.
   const grew = useRef(false);
   const firstNew = useRef<HTMLLIElement>(null);
@@ -138,17 +145,17 @@ function Hits({ run, onOpen }: { run: SearchRunView; onOpen: (id: number) => voi
     if (more && grew.current) firstNew.current?.focus();
     grew.current = false;
   }, [more]);
-  // The Open shows once the refetched run renders, which can be after the mutation settles.
+  // The Open shows once the refetched rows render, which can be after the mutation settles.
   useEffect(() => {
     const el = added === null ? undefined : opens.current.get(added);
     if (!el) return;
     el.focus();
     setAdded(null);
-  }, [added, run.hits]);
-  const count = (f: Filter) => (f === 'all' ? run.hits.length : run.hits.filter((h) => h.verdict === f).length);
-  const shown = run.hits.filter((h) => filter === 'all' || h.verdict === filter);
+  }, [added, hits]);
+  const count = (f: Filter) => (f === 'all' ? run.counts.added + run.counts.dropped + run.counts.overCap : run.counts[COUNT_KEY[f]]);
+  const shown = hits.filter((h) => filter === 'all' || h.verdict === filter);
   const rest = more ? 0 : shown.length - PAGE;
-  const reasons = reasonCounts(run.hits);
+  const reasons = reasonCounts(hits);
   return (
     <>
       {run.note && <p className="text-xs text-muted-foreground">{run.note}</p>}
@@ -163,21 +170,31 @@ function Hits({ run, onOpen }: { run: SearchRunView; onOpen: (id: number) => voi
           <Button key={f} size="sm" variant={filter === f ? 'default' : 'outline'} className="rounded-full" aria-pressed={filter === f} onClick={() => { setFilter(f); setMore(false); }}>{label} {count(f)}</Button>
         ))}
       </div>
-      <ul className="divide-y">
-        {shown.slice(0, more ? undefined : PAGE).map((h, i) => (
-          <li key={h.id} ref={i === PAGE ? firstNew : undefined} tabIndex={i === PAGE ? -1 : undefined} className="flex flex-wrap items-start gap-x-3 gap-y-1.5 py-2 outline-none">
-            <div className="min-w-0 flex-1 basis-56">
-              <div className="text-sm break-words">{h.company ? `${h.company} - ${h.title}` : h.title}</div>
-              <div className="truncate text-xs text-muted-foreground" title={h.url}>{linkLabel(h.url)}</div>
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Badge className={cn('max-w-full break-words whitespace-normal', h.verdict === 'added' ? 'bg-hi-soft text-hi' : h.verdict === 'over_cap' && 'bg-mid-soft text-mid')}>{h.text}</Badge>
-              {h.jobId != null && <Button ref={(el) => { if (el) opens.current.set(h.id, el); else opens.current.delete(h.id); }} size="sm" variant="outline" onClick={() => h.jobId != null && onOpen(h.jobId)}>Open</Button>}
-              {h.canAdd && <Button size="sm" variant="outline" disabled={add.isPending && add.variables === h.id} onClick={() => add.mutate(h.id, { onSuccess: () => setAdded(h.id) })}>Add anyway</Button>}
-            </div>
-          </li>
-        ))}
-      </ul>
+      {/* The rows' own request failed and there are no rows to show: say so where the rows would be, the same way the page says so
+          for the searches and the runs. A later failed poll keeps the rows already shown (the page's rule for the runs list), and
+          the chips stay either way - they read the run's counts, which the runs list answered.
+          ponytail: the alert + Retry line is inlined, the fourth copy of that shape (SearchesPage's LoadError, ActivityPage, CardScores);
+          LoadError itself cannot be imported here - SearchesPage renders RunCard, so importing it back would be a cycle.
+          Upgrade path: one exported LoadError in a module neither imports. */}
+      {isError && data === undefined ? (
+        <p role="alert" className="text-sm text-destructive">Could not load the links. <Button size="sm" variant="outline" className="ml-1 h-7" onClick={() => void refetch()}>Retry</Button></p>
+      ) : (
+        <ul className="divide-y">
+          {shown.slice(0, more ? undefined : PAGE).map((h, i) => (
+            <li key={h.id} ref={i === PAGE ? firstNew : undefined} tabIndex={i === PAGE ? -1 : undefined} className="flex flex-wrap items-start gap-x-3 gap-y-1.5 py-2 outline-none">
+              <div className="min-w-0 flex-1 basis-56">
+                <div className="text-sm break-words">{h.company ? `${h.company} - ${h.title}` : h.title}</div>
+                <div className="truncate text-xs text-muted-foreground" title={h.url}>{linkLabel(h.url)}</div>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Badge className={cn('max-w-full break-words whitespace-normal', h.verdict === 'added' ? 'bg-hi-soft text-hi' : h.verdict === 'over_cap' && 'bg-mid-soft text-mid')}>{h.text}</Badge>
+                {h.jobId != null && <Button ref={(el) => { if (el) opens.current.set(h.id, el); else opens.current.delete(h.id); }} size="sm" variant="outline" onClick={() => h.jobId != null && onOpen(h.jobId)}>Open</Button>}
+                {h.canAdd && <Button size="sm" variant="outline" disabled={add.isPending && add.variables === h.id} onClick={() => add.mutate(h.id, { onSuccess: () => setAdded(h.id) })}>Add anyway</Button>}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
       {rest > 0 && <div><Button size="sm" variant="outline" onClick={() => { grew.current = true; setMore(true); }}>Show {rest} more</Button></div>}
     </>
   );

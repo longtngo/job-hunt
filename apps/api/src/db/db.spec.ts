@@ -69,6 +69,7 @@ describe('openDb', () => {
     h.sqlite.prepare("insert into jobs(url,url_key,status,status_changed_at,created_at) values ('u','k','initialized',0,0)").run();
     expect(anyway(1).changes).toBe(1);
     expect(h.sqlite.prepare("select name from sqlite_master where type='index' and name='search_hits_url_key'").all()).toHaveLength(1);
+    expect(h.sqlite.prepare("select name from sqlite_master where type='index' and name='search_hits_run_id'").all()).toHaveLength(1); // 0025: the per-run reads (the runs view's counts, the hits endpoint) use it
     h.close();
   });
 
@@ -271,7 +272,9 @@ describe('openDb', () => {
     cpSync(resolve(__dirname, '../../drizzle'), old, { recursive: true });
     const jp = join(old, 'meta/_journal.json');
     const j = JSON.parse(readFileSync(jp, 'utf8'));
-    expect(j.entries.map((e: { tag: string }) => e.tag).slice(-4, -2)).toEqual(['0021_chat', '0022_mcp_servers']);
+    // The pair this upgrade walks must be adjacent and in journal order; an end-relative slice would break on every new migration.
+    const tags = j.entries.map((e: { tag: string }) => e.tag);
+    expect(tags.slice(tags.indexOf('0021_chat'), tags.indexOf('0021_chat') + 2)).toEqual(['0021_chat', '0022_mcp_servers']);
     j.entries = j.entries.filter((e: { tag: string }) => e.tag < '0022'); // up to 0021: before mcp_servers
     writeFileSync(jp, JSON.stringify(j));
     const before = new Database(join(home, 'jobs.sqlite'));

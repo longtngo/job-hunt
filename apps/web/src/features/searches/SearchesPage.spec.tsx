@@ -14,10 +14,20 @@ const search = (id: number, o: Partial<SearchView> = {}): SearchView => ({
 const hit = (id: number, o: Partial<SearchHitView> = {}): SearchHitView => ({
   id, url: `https://boards.greenhouse.io/co${id}/jobs/${id}?x=1`, title: `Title ${id}`, company: `Co${id}`, verdict: 'added', reason: null, text: 'Added', jobId: 100 + id, canAdd: false, ...o,
 });
-const run = (id: number, o: Partial<SearchRunView> = {}): SearchRunView => ({
-  id, trigger: 'schedule', state: 'done', phase: null, error: null, note: null, costUsd: 0.94, found: 0, added: 0,
-  startedAt: '2026-11-28T07:00:00.000Z', finishedAt: '2026-11-28T07:02:41.000Z', hits: [], adapters: [], aiSkipped: false, ...o,
-});
+/** The rows the hits endpoint answers per run id. `run()` fills it from its `hits` argument and derives the run's counts from the same rows, so a chip count and the rows it counts can never disagree. */
+let hitRows: Record<number, SearchHitView[]>;
+// `counts` is omitted, not merely overridden: a caller that passes it gets a compile error instead of a value silently dropped.
+const run = (id: number, o: Omit<Partial<SearchRunView>, 'counts'> & { hits?: SearchHitView[] } = {}): SearchRunView => {
+  const { hits, ...rest } = o;
+  if (hits !== undefined) hitRows[id] = hits;
+  const n = (v: SearchHitView['verdict']) => hits?.filter((h) => h.verdict === v).length ?? 0;
+  return {
+    id, trigger: 'schedule', state: 'done', phase: null, error: null, note: null, costUsd: 0.94, found: 0, added: 0,
+    startedAt: '2026-11-28T07:00:00.000Z', finishedAt: '2026-11-28T07:02:41.000Z',
+    adapters: [], aiSkipped: false, ...rest,
+    counts: { added: n('added'), dropped: n('dropped'), overCap: n('over_cap') }, // spread LAST: derived from `hits`, so no caller can override it and break the invariant above
+  };
+};
 const MIXED = [
   hit(1),
   hit(2, { verdict: 'dropped', reason: 'gone', text: 'Post is gone (HTTP 404)', jobId: null, canAdd: true }),
@@ -39,9 +49,11 @@ beforeEach(() => {
   runStatus = 202;
   data = { searches: [] };
   runs = {};
+  hitRows = {};
   server.use(
     http.get('*/api/searches', () => HttpResponse.json(data)),
     http.get('*/api/searches/:id/runs', ({ params }) => HttpResponse.json(runs[Number(params.id)] ?? [])),
+    http.get('*/api/searches/:id/runs/:runId/hits', ({ params }) => HttpResponse.json(hitRows[Number(params.runId)] ?? [])),
     http.post('*/api/searches', async ({ request }) => {
       await record(request);
       const b = calls.at(-1)!.body as SearchView;
@@ -186,6 +198,7 @@ describe('SearchesPage', () => {
     data = { searches: [search(1)] };
     runs = { 1: [run(1, { found: 5, added: 1, hits: MIXED })] };
     const onOpen = show();
+    await screen.findByText('Co1 - Title 1'); // the rows load under the summary; the chips and row assertions below read them
     expect(await screen.findByText('5 links found, 1 added, 3 dropped. 2 min 41 s, $0.94 to search. Research and scoring: about $0.80 per added job.')).toBeTruthy();
     const chips = screen.getByRole('list', { name: 'Reasons' });
     expect(within(chips).getAllByRole('listitem').map((c) => c.textContent)).toEqual(['Post is gone · 2', 'Already in the app · 1']);
@@ -263,6 +276,40 @@ describe('SearchesPage', () => {
     expect((await screen.findByRole('alert')).textContent).toBe('Could not load the runs. Retry');
   });
 
+  it('a run whose links fail to load says so and offers Retry; the chips keep the counts the run list carries', async () => {
+    data = { searches: [search(1)] };
+    runs = { 1: [run(1, { found: 5, added: 1, hits: MIXED })] };
+    server.use(http.get('*/api/searches/:id/runs/:runId/hits', () => HttpResponse.json({ message: 'boom' }, { status: 500 }), { once: true }));
+    show();
+    expect((await screen.findByRole('alert')).textContent).toBe('Could not load the links. Retry');
+    // The chips read the run's own counts, which the runs list answered; only the rows failed, so the counts stay and the reason chips (built from the rows) go.
+    const filters = screen.getByRole('group', { name: 'Show' });
+    expect(within(filters).getAllByRole('button').map((b) => b.textContent)).toEqual(['All 5', 'Added 1', 'Dropped 3', 'Over the cap 1']);
+    expect(screen.queryByRole('list', { name: 'Reasons' })).toBeNull();
+    expect(screen.queryByText('Co1 - Title 1')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('Co1 - Title 1')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(within(filters).getAllByRole('button').map((b) => b.textContent)).toEqual(['All 5', 'Added 1', 'Dropped 3', 'Over the cap 1']);
+  });
+
+  it('a hits poll that fails once the rows are shown keeps them: the error is for a list with nothing in it', async () => {
+    data = { searches: [search(1)] };
+    runs = { 1: [run(1, { found: 5, added: 1, hits: MIXED })] };
+    let failures = 0;
+    server.use(
+      http.get('*/api/searches/:id/runs/:runId/hits', () => HttpResponse.json(MIXED), { once: true }),
+      http.get('*/api/searches/:id/runs/:runId/hits', () => { failures++; return HttpResponse.json({ message: 'boom' }, { status: 500 }); }),
+    );
+    show();
+    await screen.findByText('Co1 - Title 1'); // the rows load first
+    // Add anyway invalidates the searches prefix, so the rows refetch - and that refetch is the one that fails
+    fireEvent.click(screen.getAllByRole('button', { name: 'Add anyway' })[0]);
+    await waitFor(() => expect(failures).toBeGreaterThan(0)); // gate on the failed poll itself, not a sleep
+    expect(screen.getByText('Co1 - Title 1')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('pluralises links found: 1 link, 2 links', async () => {
     data = { searches: [search(1)] };
     runs = { 1: [run(2, { found: 2, added: 2, hits: [hit(1), hit(2)] }), run(1, { found: 1, added: 1, hits: [hit(3)] })] };
@@ -277,6 +324,7 @@ describe('SearchesPage', () => {
     show();
     const filters = await screen.findByRole('group', { name: 'Show' });
     expect(within(filters).getAllByRole('button').map((b) => b.textContent)).toEqual(['All 5', 'Added 1', 'Dropped 3', 'Over the cap 1']);
+    await screen.findByText('Co1 - Title 1'); // the rows load under the chips; the clicks below filter them
     fireEvent.click(within(filters).getByRole('button', { name: 'Dropped 3' }));
     expect(within(filters).getByRole('button', { name: 'Dropped 3' }).getAttribute('aria-pressed')).toBe('true');
     expect(screen.queryByText('Co1 - Title 1')).toBeNull();
@@ -861,7 +909,8 @@ describe('SearchesPage boards block, warning chip, legacy note (task 10)', () =>
     expect(ai.classList.contains('text-muted-foreground')).toBe(true);
     expect(within(boards()).getAllByRole('listitem')).toHaveLength(9); // 8 entries + the AI line
     // Boards sits before the hits; the run header carries no per-board badge
-    expect(screen.getByRole('heading', { name: 'Boards' }).compareDocumentPosition(screen.getByText('Co1 - Title 1')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const row1 = await screen.findByText('Co1 - Title 1'); // the hit rows load under the Boards block
+    expect(screen.getByRole('heading', { name: 'Boards' }).compareDocumentPosition(row1) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(within(screen.getByRole('button', { name: /links found/ })).queryByText(/failing/)).toBeNull();
   });
 
@@ -899,7 +948,8 @@ describe('SearchesPage boards block, warning chip, legacy note (task 10)', () =>
     fireEvent.click(within(runsSection).getByRole('button', { name: /Nov 28,/ }));
     const strip = await screen.findByText(/^Run from Nov 28, [0-9:]+ [AP]M, before board adapters\.$/);
     expect(strip.classList.contains('text-muted-foreground')).toBe(true);
-    expect(screen.getByText('Co2 - Title 2').compareDocumentPosition(strip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const row2 = await screen.findByText('Co2 - Title 2'); // its hit rows load under the strip
+    expect(row2.compareDocumentPosition(strip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getAllByRole('list', { name: 'Boards' })).toHaveLength(1); // only the modern card's
     // open the older null run: still exactly one strip on the page
     fireEvent.click(within(runsSection).getByRole('button', { name: /Nov 26,/ }));

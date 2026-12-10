@@ -245,11 +245,13 @@ for (const tab of ['Inbox', 'Board']) test(`on the ${tab} tab, the AI paused ban
 const NOW = Date.now();
 const SEARCH = { id: 1, name: 'Walk search', queries: 'frontend engineer', sites: '', everyHours: 24, cap: 5, nextRunAt: new Date(NOW + 864e5).toISOString(), running: false, last: { at: new Date(NOW).toISOString(), state: 'done', added: 1 }, adapters: [] };
 const hit = (id: number, verdict: string, reason: string | null) => ({ id, url: `https://example.com/walk2/hit/${id}`, title: `Role ${id}`, company: 'Acme', verdict, reason, text: reason ? 'Pay below your minimum ($90k)' : 'Added', jobId: reason ? null : 1, canAdd: false });
-const RUN = { id: 1, trigger: 'manual', state: 'done', phase: null, error: null, note: null, costUsd: 0.7, found: 3, added: 1, startedAt: new Date(NOW - 35_000).toISOString(), finishedAt: new Date(NOW).toISOString(), hits: [hit(1, 'added', null), hit(2, 'dropped', 'pay'), hit(3, 'dropped', 'pay')], adapters: [], aiSkipped: false };
+const RUN_HITS = [hit(1, 'added', null), hit(2, 'dropped', 'pay'), hit(3, 'dropped', 'pay')]; // served by the run's own hits route; the run itself carries only the counts derived from them
+const RUN = { id: 1, trigger: 'manual', state: 'done', phase: null, error: null, note: null, costUsd: 0.7, found: 3, added: 1, startedAt: new Date(NOW - 35_000).toISOString(), finishedAt: new Date(NOW).toISOString(), counts: { added: 1, dropped: 2, overCap: 0 }, adapters: [], aiSkipped: false };
 
 async function searches(page: Page, profile?: object) {
   await page.route((u) => u.pathname === '/api/searches', (r) => (r.request().method() === 'GET' ? r.fulfill({ json: { searches: [SEARCH] } }) : r.fallback()));
   await page.route((u) => u.pathname === '/api/searches/1/runs', (r) => r.fulfill({ json: [RUN] }));
+  await page.route((u) => u.pathname === '/api/searches/1/runs/1/hits', (r) => r.fulfill({ json: RUN_HITS }));
   if (profile) await page.route((u) => u.pathname === '/api/profile', (r) => (r.request().method() === 'GET' ? r.fulfill({ json: profile }) : r.fallback()));
   await page.goto('/');
   await page.getByRole('tab', { name: /^Searches/ }).click();

@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState } from 'react';
 import { type QueryClient, useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
-import { APPLY_OPEN_STATES, localDay, type AnswerInput, type ApplyData, type ApplyDetails, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobsData, type LearningData, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchInput, type SearchRunView, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder } from '@jh/shared';
+import { APPLY_OPEN_STATES, localDay, type AnswerInput, type ApplyData, type ApplyDetails, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobsData, type LearningData, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunView, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder } from '@jh/shared';
 import { toast } from 'sonner';
 import { useMounted } from '@/lib/use-mounted';
 import { api } from './client';
@@ -212,6 +212,9 @@ export function useSearches() {
 /** `live`: the search list says this search runs, so a run started by the schedule shows without waiting for its own poll. */
 export const useSearchRuns = (id: number, live: boolean) =>
   useQuery({ queryKey: ['searches', 'runs', id], queryFn: () => api<SearchRunView[]>('GET', `searches/${id}/runs`), refetchInterval: (q) => (live || q.state.data?.[0]?.state === 'running' ? 2000 : false) });
+/** One run's hit rows, fetched only while its card is open: the runs list carries counts, not rows. The key sits under ['searches'], so every search mutation refetches the open rows with the list; a finished run's own rows fetch when its card shows them, not from a refresh. `enabled` guards a future `forceMount` - today the card's unmounting already enforces the laziness. */
+export const useRunHits = (searchId: number, runId: number, enabled: boolean) =>
+  useQuery({ queryKey: ['searches', 'runs', searchId, 'hits', runId], queryFn: () => api<SearchHitView[]>('GET', `searches/${searchId}/runs/${runId}/hits`), enabled });
 export const useSaveSearch = () => useApi(({ id, input }: { id: number | null; input: SearchInput }) => api<SearchView>(id == null ? 'POST' : 'PUT', id == null ? 'searches' : `searches/${id}`, input), ['searches'], { silent: true });
 /** The deleted search's runs leave the cache before the list refreshes, so they are never refetched (the API answers 404 for them). */
 export function useDeleteSearch() {

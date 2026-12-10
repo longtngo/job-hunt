@@ -34,4 +34,8 @@ export class SearchController {
   @Get(':id/runs') runs(@Param('id', ParseIntPipe) id: number) {
     return this.searches.runs(id);
   }
+
+  @Get(':id/runs/:runId/hits') runHits(@Param('id', ParseIntPipe) id: number, @Param('runId', ParseIntPipe) runId: number) {
+    return this.searches.runHits(id, runId);
+  }
 }

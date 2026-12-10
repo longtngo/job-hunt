@@ -238,7 +238,7 @@ export const searchRuns = sqliteTable(
   (t) => [uniqueIndex('search_runs_one_running').on(t.state).where(sql`${t.state} = 'running'`)],
 );
 
-/** Every link a run returned, with what became of it. */
+/** Every link a run returned, with what became of it. `search_hits_run_id` pays on the hits endpoint's per-run read: it turns that read into a seek, and without it every read is a full scan of the hits table. The runs view's grouped count reaches for it too, but the win there is the grouping, not the index. */
 export const searchHits = sqliteTable(
   'search_hits',
   {
@@ -258,7 +258,7 @@ export const searchHits = sqliteTable(
     jobId: integer('job_id').references(() => jobs.id),
     addedAnywayJobId: integer('added_anyway_job_id').references(() => jobs.id),
   },
-  (t) => [index('search_hits_url_key').on(t.urlKey)],
+  (t) => [index('search_hits_url_key').on(t.urlKey), index('search_hits_run_id').on(t.runId)],
 );
 
 /** Adapter health for one (search, domain): `consecutiveFailures` (incremented on error/stale, reset on ok) drives the warning chip;

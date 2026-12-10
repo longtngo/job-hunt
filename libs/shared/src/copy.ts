@@ -277,7 +277,7 @@ export const copy = {
     privateLink: 'This link leads to a private address.',
     cantAdd: 'This link cannot be added.',
     cantAddPrivate: 'This link points to a private address, so it cannot be added.',
-    notFound: (what: 'Search' | 'Link', id: number) => `${what} ${id} not found`,
+    notFound: (what: 'Search' | 'Link' | 'Run', id: number) => `${what} ${id} not found`,
     added: 'Added',
     overCap: 'Over the cap',
     archived: 'Archived',
