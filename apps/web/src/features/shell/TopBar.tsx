@@ -15,7 +15,10 @@ const count = (n: number, extra: number, label: string, hot: string) => (
 
 export const TopBar = ({ inboxCount, inboxNew, applying, needsYou, filter, onFilter, onProfile, onIntegrations, name, profileOpen = false, onAdd, searching = false, filterShown = true }: TopBarProps) => (
   <header className="flex flex-wrap items-center gap-3 border-b bg-card px-4 py-2.5">
-    <h1 className="text-base font-bold">Job hunt</h1>
+    <div className="flex items-center gap-2">
+      <img src="/icon.svg" alt="" width={26} height={26} />
+      <h1 className="text-base font-bold">Job hunt</h1>
+    </div>
     {/* As v3 at phone width: 13px labels, 4px tab padding and 6px badges, so Inbox, Applying and Board fit in 360px with both badges;
         counts too long for that wrap Board to a second row rather than scroll the page. */}
     <TabsList className="max-w-full max-sm:h-auto! max-sm:flex-wrap max-sm:[&>button]:h-7 max-sm:[&>button]:gap-1 max-sm:[&>button]:px-1 max-sm:[&>button]:text-[13px]">

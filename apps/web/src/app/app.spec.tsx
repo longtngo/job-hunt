@@ -105,6 +105,21 @@ describe('App shell', () => {
     expect(screen.getByRole('heading', { name: 'Job hunt' })).toBeTruthy();
   });
 
+  it('top bar shows the app icon beside the title', async () => {
+    serve({ jobs: [job(1)] });
+    renderApp();
+    await screen.findByRole('tab', { name: 'Inbox 1' });
+    const banner = screen.getByRole('banner');
+    const icon = banner.querySelector('img');
+    expect(icon, 'top bar renders an <img> icon').not.toBeNull();
+    if (!icon) return;
+    expect(icon.getAttribute('src')).toBe('/icon.svg');
+    expect(icon.getAttribute('alt')).toBe('');
+    expect(icon.getAttribute('width')).toBe('26');
+    expect(icon.getAttribute('height')).toBe('26');
+    expect(icon.nextElementSibling).toBe(within(banner).getByRole('heading', { name: 'Job hunt' }));
+  });
+
   it('a job with an open apply run leaves the Inbox count; Applying counts the run and the queue, with what needs you', async () => {
     const r = (id: number, state: string) => ({ id, jobId: id, company: `Co${id}`, title: 'Engineer', score: 7, state, reason: null, turn: null, pos: null, filled: false, line: '', startedAt: null, endedAt: null, jobBack: false });
     serve({ jobs: [job(1, { applying: { runId: 1, state: 'waiting' } }), job(2, { applying: { runId: 2, state: 'queued' } }), job(3, { applying: { runId: 3, state: 'confirm' }, isNew: true }), job(4), job(5, { isNew: true }), job(6, { applying: { runId: 6, state: 'stopped' }, isNew: true })] });
