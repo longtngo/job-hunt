@@ -42,22 +42,24 @@ export const WebLink = ({ u }: { u: string }) => {
 };
 
 
+/** A fact's "as of" and source links; nothing when it has no value. */
+export const FactMeta = ({ f }: { f: Fact | null }) => f?.value != null ? <>{f.asOf && <span>as of {f.asOf}</span>}{f.sources.map((u) => <WebLink key={u} u={u} />)}</> : null;
+/** The match or conflict badge of a fact; only the job's own research gets one. */
+export const FactBadge = ({ f, own }: { f: Fact | null; own: boolean }) => {
+  const badge = f && own && BADGE[f.vsPost];
+  return badge ? <span className={cn('rounded-full px-[7px] py-px text-[11.5px]', badge[1])}>{badge[0]}</span> : null;
+};
+
 /** One topic: label, value, badge and sources. `empty` is what a null value reads (default "Nothing found"). */
 function FactRow({ f, own, empty = 'Nothing found' }: { f: Fact; own: boolean; empty?: string }) {
-  const badge = own && BADGE[f.vsPost];
   return (
     <div className="my-1.5 rounded-md border px-2.5 py-2">
       <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
         <span className="min-w-28 text-[12.5px] text-muted-foreground">{FACT_LABEL[f.key]}</span>
         {f.value == null ? <span className="flex-1 basis-64 text-muted-foreground italic">{empty}</span> : <span className="flex-1 basis-64 wrap-anywhere">{f.value}</span>}
-        {badge && <span className={cn('rounded-full px-[7px] py-px text-[11.5px]', badge[1])}>{badge[0]}</span>}
+        <FactBadge f={f} own={own} />
       </div>
-      {f.value != null && (f.asOf || f.sources.length > 0) && (
-        <div className="mt-1 flex flex-wrap gap-x-2.5 text-xs text-muted-foreground">
-          {f.asOf && <span>as of {f.asOf}</span>}
-          {f.sources.map((u) => <WebLink key={u} u={u} />)}
-        </div>
-      )}
+      {f.value != null && (f.asOf || f.sources.length > 0) && <div className="mt-1 flex flex-wrap gap-x-2.5 text-xs text-muted-foreground"><FactMeta f={f} /></div>}
     </div>
   );
 }
@@ -143,7 +145,7 @@ export function Insights({ d, r, onRerun }: { d: JobDetail; r: NonNullable<Compa
               <span className={cn('wrap-anywhere', open.has(i.key) ? 'block' : 'line-clamp-2')}>{summary(i.key, i.topics)}</span>
             </span>
           </button>
-          {open.has(i.key) && <div className="pb-2 pl-5">{i.key === 'pay' ? <PayDetail d={d} facts={{ equity: row('equity'), bonus: row('bonus'), benefits: row('benefits') }} onRerun={onRerun} /> : rows(i.topics)}</div>}
+          {open.has(i.key) && <div className="pb-2 pl-5">{i.key === 'pay' ? <PayDetail d={d} facts={{ equity: found('equity') ?? null, bonus: found('bonus') ?? null, benefits: row('benefits') }} pre={!s} own={r.own} onRerun={onRerun} /> : rows(i.topics)}</div>}
         </div>
       ))}
     </>

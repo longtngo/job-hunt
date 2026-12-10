@@ -181,12 +181,87 @@ describe('Benefits & compensation row', () => {
     expect(s.getByText('$266,200-$425,900 a year')).toBeTruthy();
   });
 
+  const rowsOf = (s: ReturnType<typeof within>, label: string) =>
+    Array.from((s.getByText('Pay sources').parentElement as HTMLElement).querySelectorAll('.min-w-28')).filter((e) => e.textContent === label).map((e) => e.closest('.rounded-md') as HTMLElement);
+  const withFacts = (facts: NonNullable<CompanyView['research']>['facts'], summaries?: null) => {
+    const c = company({ pay: pay() });
+    return company({ pay: pay(), research: { ...c.research!, facts: [...c.research!.facts, ...facts], ...(summaries === null && { summaries: null }) } });
+  };
+
+  it('(a) the This post row says when the post was saved', async () => {
+    const s = await open({});
+    expect(within(s.getByText('This post', { selector: '.min-w-28' }).closest('.rounded-md') as HTMLElement).getByText('saved with the post · Nov 19')).toBeTruthy();
+  });
+  it('(a) a post with no salary says nothing about when it was saved', async () => {
+    const s = await open({ salary: null, postRange: null });
+    expect(s.queryByText(/saved with the post/)).toBeNull();
+  });
+
+  it('a post read to have no pay arrives as "Not listed": no "saved with the post" meta', async () => {
+    const s = await open({ salary: 'Not listed', postRange: null });
+    expect(s.queryByText(/saved with the post/)).toBeNull();
+  });
+  it('the saved date is the first timeline event, not the last', async () => {
+    const at = (iso: string) => ({ fromStatus: null, toStatus: 'initialized' as const, outcome: null, note: null, at: iso });
+    const s = await open({ timeline: [at('2026-11-19T10:00:00.000Z'), at('2026-12-02T10:00:00.000Z')] });
+    expect(s.getByText('saved with the post · Nov 19')).toBeTruthy();
+  });
+
+  it('the research line of Equity and Bonus carries the badge for its own research, none for another job\'s', async () => {
+    const eq = (own: boolean) => {
+      const c = withFacts([{ key: 'equity', value: 'stock $118K/yr', sources: [], vsPost: 'conflicting' }, { key: 'bonus', value: 'bonus $26K', sources: [], vsPost: 'confirmed' }]);
+      return { ...c, research: { ...c.research!, own } };
+    };
+    const s = await open({ companyResearch: eq(true) });
+    expect(within(rowsOf(s, 'Equity')[0]).getByText('conflicts with post')).toBeTruthy();
+    expect(within(rowsOf(s, 'Bonus')[0]).getByText('matches post')).toBeTruthy();
+  });
+  it('another job\'s research shows no badge on Equity or Bonus', async () => {
+    const c = withFacts([{ key: 'equity', value: 'stock $118K/yr', sources: [], vsPost: 'conflicting' }]);
+    const s = await open({ companyResearch: { ...c, research: { ...c.research!, own: false } } });
+    expect(within(rowsOf(s, 'Equity')[0]).queryByText('conflicts with post')).toBeNull();
+  });
+
+  it('(b) pre-insights research: one Equity row with the post wording and "Outside figure: Not researched yet"', async () => {
+    const s = await open({ parse: { ...parse, benefits: ['Equity'] }, companyResearch: withFacts([], null) });
+    const rows = rowsOf(s, 'Equity');
+    expect(rows).toHaveLength(1);
+    expect(within(rows[0]).getByText('from the post')).toBeTruthy();
+    expect(rows[0].textContent).toContain('Outside figure: Not researched yet');
+  });
+
+  it('(c) new research with an equity fact: one Equity row with the post wording, the outside figure and its source link', async () => {
+    const s = await open({ parse: { ...parse, benefits: ['Equity plan / RSUs'] }, companyResearch: withFacts([{ key: 'equity', value: 'stock $118K/yr', sources: ['https://levels.fyi/x'], vsPost: 'not_in_post', asOf: '2026-11' }]) });
+    const rows = rowsOf(s, 'Equity');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent).toContain('Equity plan / RSUs');
+    expect(rows[0].textContent).toContain('Outside figure: stock $118K/yr');
+    expect(rows[0].textContent).toContain('as of 2026-11');
+    expect(within(rows[0]).getByRole('link').getAttribute('href')).toContain('levels.fyi');
+  });
+
+  it('(d) no post perk, a bonus fact: one Bonus row with only the outside line', async () => {
+    const s = await open({ companyResearch: withFacts([{ key: 'bonus', value: 'bonus $26K', sources: [], vsPost: 'not_in_post' }]) });
+    const rows = rowsOf(s, 'Bonus');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent).toContain('Outside figure: bonus $26K');
+    expect(within(rows[0]).queryByText('from the post')).toBeNull();
+  });
+
+  it('(e) new research, no post perk, bonus value null: one Bonus row "Outside figure: Nothing found"', async () => {
+    const s = await open({ companyResearch: withFacts([{ key: 'bonus', value: null, sources: [], vsPost: 'not_in_post' }]) });
+    const rows = rowsOf(s, 'Bonus');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent).toContain('Outside figure: Nothing found');
+  });
+
   it('post perks land under Equity, Bonus or on their own, each tagged "from the post"; a perk naming both counts once, as equity', async () => {
     const perks = ['Equity plan / restricted stock units (RSUs) for eligible roles', 'Annual bonus for eligible roles', 'Stock bonus', 'Remote flexibility'];
     const s = await open({ parse: { ...parse, benefits: perks } });
     const rowOf = (t: string) => s.getByText(t).closest('.rounded-md') as HTMLElement;
     expect(within(rowOf(perks[0])).getByText('Equity')).toBeTruthy();
-    expect(within(rowOf(perks[0])).getByText('from the post')).toBeTruthy();
+    expect(within(rowOf(perks[0])).getAllByText('from the post')).toHaveLength(2); // both equity perks share the one Equity row
+    expect(rowOf(perks[2])).toBe(rowOf(perks[0]));
     expect(within(rowOf(perks[1])).getByText('Bonus')).toBeTruthy();
     expect(within(rowOf(perks[2])).getByText('Equity')).toBeTruthy();
     expect(within(rowOf(perks[3])).getByText('from the post')).toBeTruthy();

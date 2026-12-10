@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
-import { copy, ErrorKind, PAY_TIMEOUT_MS, errorMessage, type JobDetail, type PayFigure } from '@jh/shared';
+import { copy, ErrorKind, PAY_TIMEOUT_MS, errorMessage, type Fact, type JobDetail, type PayFigure } from '@jh/shared';
 import { Button } from '@/components/ui/button';
-import { Italic, WebLink } from './Insights';
+import { FactBadge, FactMeta, Italic, WebLink } from './Insights';
 
 const STEP = 50_000;
 const money = (n: number) => `$${n.toLocaleString('en-US')}`;
@@ -67,14 +67,15 @@ export function PayDiagram({ post, figures, listed = false, checked }: { post: {
 }
 
 /** A labelled box like a fact row; `tag` marks where it came from. */
-const Row = ({ label, tag, children, meta }: { label: string; tag?: boolean; children: ReactNode; meta?: ReactNode }) => (
+const Row = ({ label, tag, badge, children, meta }: { label: string; tag?: boolean; badge?: ReactNode; children: ReactNode; meta?: ReactNode }) => (
   <div className="my-1.5 rounded-md border px-2.5 py-2">
     <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
       <span className="min-w-28 text-[12.5px] text-muted-foreground wrap-anywhere">{label}</span>
       <span className="flex-1 basis-64 wrap-anywhere">{children}</span>
       {tag && FROM_POST}
+      {badge}
     </div>
-    {meta && <div className="mt-1 flex flex-wrap gap-x-2.5 text-xs text-muted-foreground">{meta}</div>}
+    {meta && <div className="mt-1 flex flex-wrap gap-x-2.5 text-xs text-muted-foreground empty:hidden">{meta}</div>}
   </div>
 );
 
@@ -84,9 +85,21 @@ const BONUS = /\bbonus(es)?\b/i;
 /** "Dec 2026" of an ISO instant. */
 const monthYear = (iso: string) => new Date(iso).toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
 
+/** "Dec 3" of an ISO instant. */
+const monthDay = (iso: string) => new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+
+/** One Equity or Bonus row: the post's matching perks, then the research's figure (`fact` null: the topic was never researched). `pre`: the
+ * research is from before Company insights, so a missing value was never asked for. */
+const KindRow = ({ label, perks, fact, pre, own }: { label: string; perks: string[]; fact: Fact | null; pre: boolean; own: boolean }) => (
+  <Row label={label} badge={<FactBadge f={fact} own={own} />} meta={<FactMeta f={fact} />}>
+    {perks.map((p) => <div key={p}>{p} {FROM_POST}</div>)}
+    <div>Outside figure: {fact?.value ?? <Italic>{pre ? 'Not researched yet' : 'Nothing found'}</Italic>}</div>
+  </Row>
+);
+
 /** The pay row's detail: the diagram, the pay sources, then equity, bonus, benefits and the post's other perks. `facts` are the research's
- * Equity, Bonus and Benefits rows as the section built them. */
-export function PayDetail({ d, facts, onRerun }: { d: JobDetail; facts: { equity: ReactNode; bonus: ReactNode; benefits: ReactNode }; onRerun: () => void }) {
+ * Equity and Bonus facts (null: none) and its Benefits row as the section built it; `pre`: research from before Company insights. */
+export function PayDetail({ d, facts, pre, own, onRerun }: { d: JobDetail; facts: { equity: Fact | null; bonus: Fact | null; benefits: ReactNode }; pre: boolean; own: boolean; onRerun: () => void }) {
   const pay = d.companyResearch?.pay ?? null;
   const perks = d.parse?.benefits ?? [];
   // A perk is equity, else bonus, else other: the first match decides.
@@ -103,7 +116,7 @@ export function PayDetail({ d, facts, onRerun }: { d: JobDetail; facts: { equity
       )}
       <PayDiagram post={d.postRange} figures={pay?.figures ?? []} listed={d.salary != null && d.salary !== copy.notListed} checked={pay ? monthYear(pay.checkedAt) : undefined} />
       <h5 className="mt-2 text-xs font-semibold text-muted-foreground">Pay sources</h5>
-      <Row label="This post" tag>{d.salary ?? <Italic>{copy.notListed}</Italic>}</Row>
+      <Row label="This post" tag meta={d.salary != null && d.salary !== copy.notListed && d.timeline[0] ? `saved with the post · ${monthDay(d.timeline[0].at)}` : undefined}>{d.salary ?? <Italic>{copy.notListed}</Italic>}</Row>
       {pay === null && <Row label="Outside pay"><Italic>Not researched yet</Italic></Row>}
       {pay?.error != null && (
         <div className="my-1.5 flex flex-wrap items-center gap-2 rounded-md bg-lo-soft px-2.5 py-2 text-[13px] text-lo">
@@ -120,10 +133,8 @@ export function PayDetail({ d, facts, onRerun }: { d: JobDetail; facts: { equity
           {f.figure}
         </Row>
       ))}
-      {equity.map((p) => <Row key={p} label="Equity" tag>{p}</Row>)}
-      {facts.equity}
-      {bonus.map((p) => <Row key={p} label="Bonus" tag>{p}</Row>)}
-      {facts.bonus}
+      <KindRow label="Equity" perks={equity} fact={facts.equity} pre={pre} own={own} />
+      <KindRow label="Bonus" perks={bonus} fact={facts.bonus} pre={pre} own={own} />
       {facts.benefits}
       {other.map((p) => <Row key={p} label="Perk" tag>{p}</Row>)}
     </>
