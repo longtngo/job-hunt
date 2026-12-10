@@ -143,7 +143,7 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
         <ApplicationSent d={d} onOpenRun={onOpenRun} />
         <Section title="Interview rounds" summary={rounds ? plural(rounds, 'round') : 'none yet'} {...sec('rounds')}><Rounds d={d} /></Section>
         <Section title="Job description" {...sec('jd')}><Description d={d} /></Section>
-        <Section title="Company" summary={companySummary(d)} {...sec('company')}><Company d={d} /></Section>
+        <Section title="Company insights" summary={companySummary(d)} {...sec('company')}><Company d={d} /></Section>
         <Section title="Timeline" {...sec('timeline')}><Timeline d={d} /></Section>
         <Section title="Notes" {...sec('notes')}><Notes id={d.id} initial={d.notes} /></Section>
       </div>

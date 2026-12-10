@@ -1,6 +1,6 @@
 import {
-  bareName, ClientCall, companyKey, isLinkedinUrl, ParseCall, ParseOutput, Preferences, prompts, rejectName, ResearchCall, ResearchOutput,
-  capLearned, listedHomeCity, normalizeAdjustments, payNote, researchExpiresAt, RoundOutput, RoundPerson, ScoreCall, ScoreLearnedCall, ScreenOutput, type Client, type Fact, type RunKind,
+  bareName, ClientCall, companyKey, isLinkedinUrl, ParseCall, ParseOutput, PayCall, Preferences, prompts, rejectName, ResearchCall, ResearchOutput,
+  capLearned, listedHomeCity, normalizeAdjustments, payNote, researchExpiresAt, RoundOutput, RoundPerson, ScoreCall, Summaries, ScoreLearnedCall, ScreenOutput, type Client, type Fact, type RunKind,
 } from '@jh/shared';
 import { Logger } from '@nestjs/common';
 import { asc, eq } from 'drizzle-orm';
@@ -51,6 +51,8 @@ const researchOf = (r?: RunRow): ResearchOutput | null => {
   return o.success ? o.data : null;
 };
 
+/** Every key null: the research ran and found nothing to say (null itself marks research from before insights). */
+const NO_SUMMARIES = Summaries.parse({});
 export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'read'>; models: Models; now: () => number }): Record<RunKind, Handler> {
   const { handle, reader, models, now } = deps;
   const log = new Logger('pipeline');
@@ -126,7 +128,9 @@ export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'rea
     },
 
     // Design §4: settle on the employer (pickClient, else a web search), check the name, then reuse its company record for 30 days unless
-    // this is a refresh of that same company. A run with no AI call returns no model, so it never ends probe mode (I4).
+    // this is a refresh of that same company. A run with no AI call returns no model, so it never ends probe mode (I4); a run that reaches
+    // a client always makes the pay call after the company step, so the model-less returns are the no-client and placeholder ones and a reused
+    // company record whose pay call failed with a non-pause error and which made no client search.
     research: async (run, { signal }) => {
       const post = newestDone(run.jobId, 'read', ParseOutput);
       const prev = researchOf(sinceRead(jobRuns(run.jobId), 'research'));
@@ -164,11 +168,32 @@ export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'rea
       const shown = prev ?? researchOf(newestDoneRun(jobRuns(run.jobId), 'research'));
       const forced = run.intent === 'refresh'
         && ((!!shown?.client && [shown.client.name, bareName(shown.client.name)].some((n) => companyKey(n) === k)) || (!prev && shown?.companyKey === k));
-      if (!forced && rec?.finishedAt && now() < researchExpiresAt(rec.finishedAt.getTime())) {
-        return { output: { client, companyKey: k }, model: s?.model };
+      // The company step: a fresh record is reused, else one research call. A failure here fails the run and no pay call starts (I12).
+      const reuse = !forced && !!rec?.finishedAt && now() < researchExpiresAt(rec.finishedAt.getTime());
+      const f = reuse ? undefined : await runTask(models, 'research', prompts.research(client.name, post), ResearchCall, signal);
+      // This job's outside pay for its title, after the company step (one model call at a time per run). Any failure but an abort or a
+      // Claude pause leaves the run done with the reason in `payError`.
+      let payRes: { output: PayCall; model: string } | undefined;
+      const today = new Date(now()).toISOString().slice(0, 10);
+      let payError: string | undefined;
+      try {
+        payRes = await runTask(models, 'pay', prompts.pay(client.name, post.positionTitle, today), PayCall, signal);
+      } catch (e) {
+        if (signal.aborted || AI_PAUSE.includes(classify(e))) throw e;
+        log.warn(`pay lookup for job ${run.jobId} run ${run.id} (${run.kind}) failed, the run keeps its company facts: ${e instanceof Error ? e.message : String(e)}`);
+        payError = classify(e);
       }
-      const f = await runTask(models, 'research', prompts.research(client.name, post), ResearchCall, signal);
-      return { output: { client, companyKey: k, facts: f.output.facts }, model: f.model };
+      // I9: a figure's date is when its page says it was last updated, never the run's own day; the model stamps "today" anyway. A date on or
+      // after the day before the run (a year or month that holds that day too) cannot be told from such a stamp, so it is dropped.
+      const lastDated = new Date(Date.parse(today) - 86_400_000).toISOString().slice(0, 10);
+      const output = {
+        client, companyKey: k,
+        // a call whose summaries came back null stores all-null ones: `summaries === null` stays the pre-insights marker only.
+        ...(f && { facts: f.output.facts, summaries: f.output.summaries ?? NO_SUMMARIES }),
+        pay: payRes?.output.pay.map((p) => ({ ...p, asOf: p.asOf !== null && p.asOf >= lastDated.slice(0, p.asOf.length) ? null : p.asOf })) ?? null, paySummary: payRes?.output.summary ?? null, payTitle: post.positionTitle,
+        ...(payError && { payError }),
+      };
+      return { output, model: f?.model ?? payRes?.model ?? s?.model };
     },
 
     score: async (run, { signal, profile }) => {

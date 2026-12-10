@@ -1,5 +1,6 @@
 import { Logger } from '@nestjs/common';
-import { BREAKDOWN_KEYS, LEARN_MIN, LearnedOutput, lessonStats, nets, pairs, ParseOutput, round1, scoreBefore, ScoreOutput as ScoreSchema, ScreenOutput as ScreenSchema, type Bias, type RatingRow, type ResearchOutput, type ScoreOutput, type ScreenOutput } from '@jh/shared';
+import { BREAKDOWN_KEYS, LEARN_MIN, LearnedOutput, lessonStats, nets, pairs, ParseOutput, round1, scoreBefore, ScoreOutput as ScoreSchema, ScreenOutput as ScreenSchema, StoredInsights, type Bias, type RatingRow, type ResearchOutput, type ScoreOutput, type ScreenOutput } from '@jh/shared';
+import type { z } from 'zod';
 import { asc, desc, eq, inArray } from 'drizzle-orm';
 import type { DbHandle } from '../db/db';
 import { jobs, learnedPrefs, learnRuns, profile, ratingEvents, runs } from '../db/schema';
@@ -63,7 +64,7 @@ export const readOutput = (r?: Pick<typeof runs.$inferSelect, 'outputJson'> | nu
 
 /** A research run's stored output: `out`, each field of the wrong type neutralised. A client that is not a named employer reads as no client
  * (null: not enough info); facts that are not facts are dropped. */
-export const researchOutput = (r?: Pick<typeof runs.$inferSelect, 'outputJson'> | null): ResearchOutput | null => {
+export const researchOutput = (r?: Pick<typeof runs.$inferSelect, 'outputJson'> | null): (ResearchOutput & Partial<z.output<typeof StoredInsights>>) | null => {
   const o = out<Record<string, unknown>>(r);
   if (!o) return null;
   const value = { ...o };
@@ -84,7 +85,8 @@ export const researchOutput = (r?: Pick<typeof runs.$inferSelect, 'outputJson'> 
       fixed.push(k);
     }
   if (fixed.length) warnOnce(r?.outputJson ?? '', `research output fields ${fixed.join(', ')}`);
-  return value as ResearchOutput;
+  // The insight fields read leniently on their own: junk in one is null, never a throw, and never touches the strict read.
+  return { ...(value as ResearchOutput), ...StoredInsights.parse(o) };
 };
 
 /** A screen run's stored output: `out`, or null unless it has a boolean verdict. */

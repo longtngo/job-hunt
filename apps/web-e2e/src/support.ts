@@ -57,7 +57,7 @@ export const job = (id: number, company: string, o: object = {}) => ({
 });
 /** The same job as GET /api/jobs/:id returns it. */
 export const detail = (j: ReturnType<typeof job>) => ({
-  ...j, notes: '', timeline: [], noProfile: false, rounds: [], profileVersion: null, scoredAt: null, pasted: false, parse: null, companyResearch: null,
+  ...j, notes: '', timeline: [], noProfile: false, rounds: [], profileVersion: null, scoredAt: null, pasted: false, parse: null, postRange: null, companyResearch: null,
   scoreDetail: { score: j.score, rationale: 'Fits.', strengths: [], gaps: [], dealbreakersHit: [] }, yourScores: {},
 });
 

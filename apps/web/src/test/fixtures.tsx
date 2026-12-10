@@ -1,7 +1,7 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createQueryClient } from '../api/query-client';
 import { fireEvent, render, screen } from '@testing-library/react';
-import { DAY, type CompanyView, type JobDetail, type JobSummary, type LearningData } from '@jh/shared';
+import { DAY, type CompanyView, type JobDetail, type JobSummary, type LearningData, type Summaries } from '@jh/shared';
 
 export const job = (id: number, o: Partial<JobSummary> = {}): JobSummary => ({
   id, url: `https://x.test/${id}`, status: 'ingested', outcome: null, company: `Co${id}`, companySource: 'post', via: [], title: 'Engineer',
@@ -24,15 +24,21 @@ export const posterStates: [string, Partial<JobSummary>][] = [
   ['after the quick check skipped research', { ...posterJob, researchSkipped: { reason: 'Sales role.' } }],
 ];
 
+/** One line per subsection, as new research stores them. */
+export const SUMMARIES: Summaries = {
+  overview: 'Well liked, with slower promotions.', about: 'Makes a CRM.', culture: 'Pragmatic.', career: 'Slow promotions.', worklife: 'Rated well.',
+  leadership: 'Founder CEO.', outlook: 'Profitable.', other: 'Interviews take a month.',
+};
+
 /** A direct post's company section: research done for this job two days ago (fresh, so opening it asks for no stale refresh). */
 export const company = (o: Partial<CompanyView> = {}): CompanyView => ({
   client: { name: 'Co1', how: 'post' }, sinceRead: true, refreshing: false,
-  research: { name: 'Co1', researchedAt: new Date(Date.now() - 2 * DAY).toISOString(), keptUntil: new Date(Date.now() + 28 * DAY).toISOString(), stale: false, forJob: null, own: true, old: false, facts: [
+  research: { name: 'Co1', researchedAt: new Date(Date.now() - 2 * DAY).toISOString(), keptUntil: new Date(Date.now() + 28 * DAY).toISOString(), stale: false, forJob: null, own: true, old: false, summaries: SUMMARIES, facts: [
     { key: 'size', value: '~1,000 employees', sources: ['https://linkedin.com/company/acme'], vsPost: 'confirmed' },
     { key: 'employee_sentiment', value: 'Mostly positive', sources: [], vsPost: 'not_in_post' },
     { key: 'benefits', value: 'Soft PTO cap', sources: ['https://reddit.com/r/x'], vsPost: 'conflicting' },
   ] },
-  ...o,
+  pay: null, ...o,
 });
 
 /** The default detail's parse: a direct post (no posters). */
@@ -41,7 +47,7 @@ export const parse: NonNullable<JobDetail['parse']> = { companyName: 'Acme', pos
 export const detail = (id: number, o: Partial<JobDetail> = {}): JobDetail => ({
   ...job(id), notes: '', timeline: [{ fromStatus: null, toStatus: 'initialized', outcome: null, note: null, at: '2026-11-19T10:00:00.000Z' }],
   noProfile: false, rounds: [], profileVersion: null, scoredAt: null, pasted: false, learning: null,
-  parse,
+  parse, postRange: null,
   companyResearch: company(),
   scoreDetail: { score: 7, rationale: 'Strong match.', strengths: ['TS'], gaps: ['Go'], dealbreakersHit: [] }, yourScores: {},
   ...o,

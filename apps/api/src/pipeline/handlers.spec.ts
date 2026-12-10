@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { Logger } from '@nestjs/common';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { classify } from '../ai/classify';
+import { AiTimeout } from '../ai/tasks';
 import { fakeModels, type Models, type Task } from '../ai/models';
 import { openDb, type DbHandle } from '../db/db';
 import { and, eq } from 'drizzle-orm';
@@ -43,7 +44,7 @@ const PARSE: ParseOutput = {
 
 /** Models whose task outputs are scripted (an Error throws); every prompt is recorded per task. */
 function scripted(outputs: Partial<Record<Task, unknown>> = {}) {
-const prompts: Record<Task, string[]> = { parse: [], screen: [], client: [], research: [], score: [], round: [], learn: [], search: [], applyMap: [], applyEssay: [], chat: [] };
+const prompts: Record<Task, string[]> = { parse: [], screen: [], client: [], research: [], pay: [], score: [], round: [], learn: [], search: [], applyMap: [], applyEssay: [], chat: [] };
   const base = fakeModels();
   const models = { ...base } as Models;
   for (const task of Object.keys(outputs) as Task[]) {
@@ -198,7 +199,7 @@ describe('research and score', () => {
     const res = await handlers({ handle, now: Date.now, reader: new FakeReader(), models }).research(addRun(j.id, 'research'), { signal: live() });
     expect(prompts.research[0]).toContain('Initech');
     expect(prompts.research[0]).not.toContain('Old Co');
-    expect((res.output as { facts: unknown[] }).facts).toHaveLength(12);
+    expect((res.output as { facts: unknown[] }).facts).toHaveLength(20);
   });
 
   it('research without a done read throws (never prompts on nothing)', async () => {
@@ -871,6 +872,7 @@ describe('company research (client, record, refresh)', () => {
       const { out, res } = await research(models, jobWith(LADDERS).id);
       expect(prompts.client).toHaveLength(1);
       expect(prompts.research).toEqual([]);
+      expect(prompts.pay).toEqual([]);
       expect(out).toEqual({ client: null, why: 'searched the web' });
       expect(res.model).toBe('scripted'); // the search reached the AI
     });
@@ -926,6 +928,7 @@ describe('company research (client, record, refresh)', () => {
       const { models, prompts } = scripted();
       const { out } = await research(models, jobWith({ ...PARSE, postedBy: [], companyName: 'Confidential (Fintech)' }).id);
       expect(prompts.research).toEqual([]);
+      expect(prompts.pay).toEqual([]);
       expect(out.client).toBeNull();
     });
 
@@ -933,6 +936,7 @@ describe('company research (client, record, refresh)', () => {
       const { models, prompts } = scripted();
       const { out } = await research(models, jobWith({ ...PARSE, companyName: 'Confidential' }).id);
       expect(prompts.research).toEqual([]);
+      expect(prompts.pay).toEqual([]);
       expect(out.client).toBeNull();
     });
   });
@@ -1081,7 +1085,8 @@ describe('company research (client, record, refresh)', () => {
       const two = scripted({ client: search({ client: 'Trase Systems' }) });
       const b = await research(two.models, jobWith(LADDERS).id);
       expect(two.prompts.research).toEqual([]);
-      expect(b.out).toEqual({ client: expect.objectContaining({ name: 'Trase Systems' }), companyKey: 'trase systems' });
+      expect(b.out).toMatchObject({ client: expect.objectContaining({ name: 'Trase Systems' }), companyKey: 'trase systems' });
+      expect(b.out).not.toHaveProperty('facts');
     });
 
     it('a refresh of a kept long client researches again even when another job holds a fresh record of its bare name', async () => {
@@ -1114,8 +1119,9 @@ describe('company research (client, record, refresh)', () => {
       const { out, res } = await research(models, jobWith(STRIPE).id);
       expect(prompts.research).toEqual([]);
       expect(prompts.client).toEqual([]);
-      expect(out).toEqual({ client: { name: 'Stripe', how: 'post' }, companyKey: 'stripe' });
-      expect(res.model).toBeUndefined();
+      expect(out).toMatchObject({ client: { name: 'Stripe', how: 'post' }, companyKey: 'stripe' });
+      expect(out).not.toHaveProperty('facts');
+      expect(res.model).toBe('fake'); // the pay call still ran, so the run has a model
     });
 
     it('at exactly 30 d (the instant the stale guard refreshes) it researches again', async () => {
@@ -1130,7 +1136,7 @@ describe('company research (client, record, refresh)', () => {
       const { models, prompts } = scripted();
       const { out } = await research(models, jobWith(STRIPE).id);
       expect(prompts.research).toHaveLength(1);
-      expect(out.facts).toHaveLength(12);
+      expect(out.facts).toHaveLength(20);
     });
 
     it('"Stripe, Inc." on another job shares the record ("Stripe")', async () => {
@@ -1149,7 +1155,7 @@ describe('company research (client, record, refresh)', () => {
       const { models, prompts } = scripted();
       const { out } = await research(models, j.id, { intent: 'refresh' });
       expect(prompts.research).toHaveLength(1);
-      expect(out.facts).toHaveLength(12);
+      expect(out.facts).toHaveLength(20);
     });
 
     // The client is kept as named, so its key may carry a tail the bare name drops: the refresh still forces it.
@@ -1190,7 +1196,7 @@ describe('company research (client, record, refresh)', () => {
       expect(prompts.research).toEqual([]);
       expect(out).toMatchObject({ client: { name: 'Stripe', how: 'search' }, companyKey: 'stripe' });
       expect(out).not.toHaveProperty('facts');
-      expect(res.model).toBe('scripted'); // I4: the search reached the AI
+      expect(res.model).toBe('fake'); // I4: a pay call ran (the search's model is only the fallback)
     });
 
     it('a malformed, null, factless or failed run is never the record', async () => {
@@ -1226,7 +1232,7 @@ describe('company research (client, record, refresh)', () => {
       const { out } = await research(models, j.id, { intent: 'refresh' });
       expect(prompts.research).toHaveLength(1);
       expect(out).toMatchObject({ client: { name: 'Stripe' }, companyKey: 'stripe' });
-      expect(out.facts).toHaveLength(12);
+      expect(out.facts).toHaveLength(20);
     });
 
     it('control: a Refresh whose post now names another company with a fresh record reuses that record', async () => {
@@ -1235,7 +1241,8 @@ describe('company research (client, record, refresh)', () => {
       const { models, prompts } = scripted();
       const { out } = await research(models, j.id, { intent: 'refresh' });
       expect(prompts.research).toEqual([]);
-      expect(out).toEqual({ client: { name: 'Acme', how: 'post' }, companyKey: 'acme' });
+      expect(out).toMatchObject({ client: { name: 'Acme', how: 'post' }, companyKey: 'acme' });
+      expect(out).not.toHaveProperty('facts');
     });
 
     it('the shown research keyed by a long name from before the cut: a Refresh whose search lands on its bare name researches again', async () => {
@@ -1253,6 +1260,91 @@ describe('company research (client, record, refresh)', () => {
       expect(prompts.client).toHaveLength(1);
       expect(prompts.research).toHaveLength(1);
       expect(out).toMatchObject({ client: { name: 'Trase Systems' }, companyKey: 'trase systems', facts: expect.any(Array) });
+    });
+  });
+
+  describe('company insights: the pay call and the stored insight fields', () => {
+    const post = { ...PARSE, companyName: 'Stripe', positionTitle: 'Engineer' };
+    const payMock = (doGenerate: () => Promise<never>) => () => new MockLanguageModelV4({ modelId: 'pay-model', doGenerate });
+
+    it('I7 fresh: facts, summaries and this job\'s pay are stored with its title', async () => {
+      const { models, prompts } = scripted();
+      const { out } = await research(models, jobWith(post).id);
+      expect(out).toMatchObject({ facts: expect.any(Array), summaries: expect.any(Object), pay: expect.any(Array), paySummary: expect.any(String), payTitle: 'Engineer' });
+      expect(out.facts).toHaveLength(20);
+      expect((out as unknown as { pay: unknown[] }).pay).toHaveLength(2);
+      expect(prompts.pay).toHaveLength(1);
+      expect(prompts.pay[0]).toContain('Engineer');
+    });
+
+    it('I7 reuse: a fresh company record skips research but still asks for pay; the model is the pay model', async () => {
+      doneResearch(jobWith(post).id, { client: { name: 'Stripe', how: 'post' }, companyKey: 'stripe', facts: facts('F') }, NOW - DAY);
+      const { models, prompts } = scripted();
+      const { out, res } = await research(models, jobWith(post).id);
+      expect(prompts.research).toEqual([]);
+      expect(prompts.pay).toHaveLength(1);
+      expect(out).toMatchObject({ pay: expect.any(Array), payTitle: 'Engineer' });
+      expect(out).not.toHaveProperty('facts');
+      expect(res.model).toBe('fake');
+    });
+
+    it('a research call whose summaries came back null stores all-null summaries, not null (null marks pre-insights research)', async () => {
+      const { models } = scripted({ research: { facts: [], summaries: null } });
+      const { out } = await research(models, jobWith(post).id);
+      expect(out).toHaveProperty('summaries', { overview: null, about: null, culture: null, career: null, worklife: null, leadership: null, outlook: null, other: null });
+    });
+
+    it('I9: a pay figure dated on or after the day before the run is not kept as asOf; older dates are', async () => {
+      const f = (asOf: string) => ({ source: 'S', title: 'Engineer', figure: '$150K', shape: 'point', low: 150_000, high: 150_000, basis: 'base', asOf, url: 'https://s.test' });
+      const dates = ['2026-12-10', '2026-12-09', '2026-12', '2026', '2026-12-08', '2026-11', '2025-12-31'];
+      const { models } = scripted({ pay: { pay: dates.map(f), summary: null } });
+      const { out } = await research(models, jobWith(post).id, { now: Date.UTC(2026, 11, 10, 12) });
+      expect((out as unknown as { pay: { asOf: string | null }[] }).pay.map((p) => p.asOf)).toEqual([null, null, null, null, '2026-12-08', '2026-11', '2025-12-31']);
+    });
+
+    it('I10a: a pay timeout leaves the run done with the company facts, the research model and payError', async () => {
+      const { models } = scripted({ research: { facts: [], summaries: null }, pay: new AiTimeout(1) });
+      const { out, res } = await research(models, jobWith(post).id);
+      expect(out).toMatchObject({ facts: [], pay: null, paySummary: null, payTitle: 'Engineer', payError: 'ai_timeout' });
+      expect(res.model).toBe('scripted');
+    });
+
+    it('a non-pause pay failure is logged with the job, run, kind and message before payError is stored', async () => {
+      const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const { models } = scripted({ research: { facts: [], summaries: null }, pay: new Error('pay page unreadable') });
+      try {
+        const { run } = await research(models, jobWith(post).id);
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(warn.mock.calls[0][0]).toMatch(new RegExp(`job ${run.jobId}.*run ${run.id}.*research.*pay page unreadable`));
+      } finally { warn.mockRestore(); }
+    });
+
+    it('I10b: a Claude-pause error from the pay call rejects the run', async () => {
+      const { models } = scripted({ pay: new LoadAPIKeyError({ message: 'logged out' }) });
+      await expect(research(models, jobWith(post).id)).rejects.toThrow('logged out');
+    });
+
+    it('I10c: a run aborted during the pay call rejects, whatever the error says', async () => {
+      const { models } = scripted();
+      const ctl = new AbortController();
+      models.pay = payMock(async () => { ctl.abort(); throw new Error('boom'); });
+      const run = addRun(jobWith(post).id, 'research', { startedAt: new Date(NOW) });
+      await expect(handlers({ handle, reader: new FakeReader(), models, now: () => NOW }).research(run, { signal: ctl.signal })).rejects.toThrow();
+    });
+
+    it('I12: a failed company call starts no pay call', async () => {
+      const { models, prompts } = scripted({ research: new Error('company down') });
+      await expect(research(models, jobWith(post).id)).rejects.toThrow('company down');
+      expect(prompts.pay).toEqual([]);
+    });
+
+    it('I11: a stored own research record with junk insight fields still scores', async () => {
+      const { models, prompts } = scripted();
+      const j = addJob();
+      addRun(j.id, 'read', { state: 'done', outputJson: JSON.stringify(PARSE) });
+      doneResearch(j.id, { client: { name: 'A', how: 'post' }, companyKey: 'a', facts: [], summaries: 7, pay: 'x' }, NOW - DAY);
+      await handlers({ handle, now: Date.now, reader: new FakeReader(), models }).score(addRun(j.id, 'score'), { signal: live(), profile: PROFILE({ dealbreakers: ['Onsite 5 days'] }) });
+      expect(prompts.score).toHaveLength(1);
     });
   });
 
@@ -1300,6 +1392,7 @@ describe('company research (client, record, refresh)', () => {
       const { models, prompts } = scripted();
       const { out } = await research(models, jobWith(LADDERS, { clientOverride: typed }).id);
       expect(prompts.research).toEqual([]);
+      expect(prompts.pay).toEqual([]);
       expect(out.client).toBeNull();
     });
     it('a typed "Acme (Europe)" is researched with its tail as typed', async () => {

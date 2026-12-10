@@ -30,4 +30,6 @@ export type ChatJob = {
   facts: { key: string; value: string | null; asOf: string | null; sources: string[] }[];
   score: { score: number; rationale: string; strengths: string[]; gaps: string[] } | null;
   notes: string; status: string;
+  /** Salary figures from outside sites for this title; never in the score prompt. */
+  outsidePay: { title: string | null; source: string | null; figure: string; asOf: string | null }[] | null;
 };

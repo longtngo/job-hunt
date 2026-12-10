@@ -1,4 +1,6 @@
-import { bandMoved, HOME_CITY_NAMES, payNote, postedTops, shortSalary } from './salary';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { bandMoved, HOME_CITY_NAMES, payNote, postedBand, postedTops, shortSalary } from './salary';
 
 const GEO = '$180K-$220K (NYC/SF); $160K-$200K (other US)';
 describe('shortSalary', () => {
@@ -140,4 +142,60 @@ describe('"Up to" salaries', () => {
     ['Up to $85/hr', 'Up to $85/hr'],
     ['Up to $85 an hour', 'Up to $85/hr'],
   ])('%s -> %s', (posted, short) => expect(shortSalary(posted, null)).toBe(short));
+});
+
+describe('postedBand', () => {
+  const NY = 'New York, NY';
+  it.each([
+    ['$266,200—$425,900 USD (annual cash compensation range)', null, null],
+    ['$185K – $260K', null, { low: 185000, high: 260000 }],
+    ['$100,000 - $120,000 CAD', null, null],
+    ['$90,000 - $110,000 AUD', null, null],
+    ['$120,000 - $150,000 (Canada)', null, null],
+    ['$100,000 - $130,000 (Toronto)', null, null],
+    ['Up to $300K', null, null],
+    ['$50/hr - $70/hr', null, null],
+    ['$150K - $190K', null, { low: 150000, high: 190000 }],
+    ['$150K', null, { low: 150000, high: 150000 }],
+    ['$128.2K - $257.3K', null, { low: 128200, high: 257300 }],
+    ['$100K - $129.8K', null, { low: 100000, high: 129800 }],
+    ['$130.7K/yr', null, { low: 130700, high: 130700 }],
+    ['£120K - £150K', null, null],
+    ['Seattle: $150K - $180K; New York: $190K - $230K', NY, { low: 190000, high: 230000 }],
+    ['Seattle: $150K - $180K; New York: $190K - $230K', null, null],
+    ['$187,500–$364,000 USD (Level 4); $232,500–$442,000 USD (Level 5)', null, { low: 187500, high: 364000 }],
+    [null, NY, null],
+  ])('%s / %s', (posted, city, want) => expect(postedBand(posted, city)).toEqual(want));
+
+  // the corpus yields no place-labelled card band for these cities, so these strings do
+  const placeLabelled = [
+    '$180K-$220K (NYC/SF); $160K-$200K (other US)',
+    'Seattle: $150K - $180K; New York: $190K - $230K',
+    'San Francisco: $200K - $240K; Austin: $150K - $180K',
+    '$190K - $230K (San Francisco); $150K - $180K (other US)',
+  ];
+  const corpus: string[] = [...JSON.parse(readFileSync(join(__dirname, 'salary.posted.fixture.json'), 'utf8')), ...placeLabelled];
+  const kk = (v: number) => `$${Math.round(v / 1000)}K`;
+  it('agrees with shortSalary on every corpus string and home city', () => {
+    let hits = 0;
+    for (const posted of corpus)
+      for (const city of [null, NY, 'San Francisco, CA', 'Seattle, WA', 'Austin, TX']) {
+        const b = postedBand(posted, city);
+        if (!b) {
+          // no false nulls: a null band means the card shows no annual `$` band. A labelled band counts only when the card shortened the
+          // text (some corpus strings pass through raw and merely start like a band).
+          const card = shortSalary(posted, city) ?? '';
+          const band = String.raw`^\$\d+K(\/yr)?( - \$\d+K(\/yr)?)?( \+ more)?`;
+          expect(card).not.toMatch(new RegExp(`${band}$`));
+          if (card !== posted) expect(card).not.toMatch(new RegExp(`${band}( \\(.+\\))?$`));
+          continue;
+        }
+        hits++;
+        const s = shortSalary(posted, city);
+        // not `toBe(posted)`: a few corpus strings are already in the card's own short form
+        const nums = s?.match(/\$\d+K/g);
+        expect(nums).toEqual(b.low === b.high ? [kk(b.low)] : [kk(b.low), kk(b.high)]);
+      }
+    expect(hits).toBeGreaterThan(100); // the check is not vacuous
+  });
 });

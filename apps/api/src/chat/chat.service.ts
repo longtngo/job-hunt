@@ -56,6 +56,8 @@ export function chatJobOf(d: JobDetail): ChatJob {
     facts: (d.companyResearch?.research?.facts ?? []).map((f) => ({ key: f.key, value: f.value, asOf: f.asOf ?? null, sources: f.sources })),
     score: s && { score: s.score, rationale: s.rationale, strengths: s.strengths, gaps: s.gaps },
     notes: d.notes, status: d.status,
+    // Pay was looked up for the title at research time; after a re-read with no research since, it may be for another post.
+    outsidePay: d.companyResearch?.sinceRead ? (d.companyResearch.pay?.figures.map(({ title, source, figure, asOf }) => ({ title, source, figure, asOf })) ?? null) : null,
   };
 }
 

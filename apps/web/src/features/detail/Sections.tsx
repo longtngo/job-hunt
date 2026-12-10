@@ -4,7 +4,7 @@ import { ChevronRight, RotateCcw, X } from 'lucide-react';
 import { columnLabel, statusLabel } from '@/features/shared/MetaLine';
 import { YoursBadge } from '@/features/shared/RatedBadge';
 import { tier } from '@/features/shared/ScoreTile';
-import { BREAKDOWN_KEYS, copy, effectiveScore, hasRatings, leadingUrl, nets, RESEARCH_TTL_DAYS, SCORE_LABEL, scoreCaption, TOPIC_GROUPS, type Client, type CompanyView, type Fact, type JobDetail, type JobRef, type ScoreKey, type YourScores } from '@jh/shared';
+import { BREAKDOWN_KEYS, copy, effectiveScore, hasRatings, nets, RESEARCH_TTL_DAYS, SCORE_LABEL, scoreCaption, type Client, type JobDetail, type JobRef, type ScoreKey, type YourScores } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Input } from '@/components/ui/input';
@@ -14,6 +14,7 @@ import { useBackToAi, useLostSave, usePatchJob, usePendingScores, useRun, useSet
 import { jobInSentence, shortDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { focusLost } from '@/lib/return-focus';
+import { Insights, InsightsSkeleton, WebLink } from './Insights';
 import { LearnedLine } from './LearnedLine';
 
 export const SECTIONS = ['why', 'rounds', 'jd', 'company', 'timeline', 'notes'] as const;
@@ -320,16 +321,6 @@ export function Why({ d, onLearned }: { d: JobDetail; onLearned: () => void }) {
 
 // Source links open only for http(s); anything else is shown as plain text.
 const isWeb = (u: string) => /^https?:\/\//i.test(u);
-const FACT_LABEL: Record<Fact['key'], string> = {
-  size: 'Size', stage: 'Stage', employee_sentiment: 'Employee sentiment', customer_sentiment: 'Customer sentiment',
-  interview_process: 'Interview process', benefits: 'Benefits', news: 'News', financial_health: 'Financial health', funding: 'Funding',
-  layoffs: 'Layoffs', culture: 'Culture', turnover: 'Turnover',
-};
-// Only a match or a conflict with the post gets a badge; a fact the post does not mention gets none.
-const BADGE: Partial<Record<Fact['vsPost'], readonly [string, string]>> = {
-  confirmed: ['matches post', 'bg-hi-soft text-hi'],
-  conflicting: ['conflicts with post', 'bg-mid-soft text-mid'],
-};
 const SURE: Record<NonNullable<Client['sure']>, string> = { high: 'Very likely', medium: 'Likely', low: 'Unsure' };
 const sureOf = (c: Client) => (c.how === 'post' ? 'Named in the post' : c.how === 'user' ? 'You set it' : c.sure && SURE[c.sure]);
 const KIND: Partial<Record<NonNullable<NonNullable<JobDetail['parse']>['postedBy']>[number]['kind'], string>> = { aggregator: 'aggregator', agency: 'agency', recruiter: 'recruiter' };
@@ -344,27 +335,6 @@ export function siteName(url: string): string {
   const known = Object.keys(SITES).find((k) => host === k || host.endsWith(`.${k}`));
   return known ? SITES[known] : host;
 }
-/** A source or evidence link reads as its host without `www.` and opens the URL that leads the entry; any description after it (research
- * stored before the server kept bare URLs) follows as text. An entry not led by an http(s) URL stays plain text. A host may break
- * anywhere; text breaks a word only when it cannot fit a line. So nothing runs past a 360 px panel. */
-const WebLink = ({ u }: { u: string }) => {
-  const url = leadingUrl(u);
-  let host: string | undefined;
-  try { host = url && new URL(url).hostname.replace(/^www\./, ''); } catch { /* not a URL: plain text */ }
-  if (!url || !host) return <span className="wrap-anywhere">{u}</span>;
-  // The text after the URL, less the ">" or ")" that closes a "<" or "(" before it.
-  const t = u.trimStart();
-  const after = t.slice(t.indexOf(url) + url.length);
-  const close = ({ '<': '>', '(': ')' } as Record<string, string | undefined>)[t[0]];
-  const rest = close && after.startsWith(close) ? after.slice(1) : after;
-  return (
-    <span className="min-w-0">
-      <a href={url} target="_blank" rel="noopener noreferrer" className="break-all text-primary underline">{host}</a>
-      {rest.trim() && <span className="wrap-anywhere">{rest.trimEnd()}</span>}
-    </span>
-  );
-};
-
 /** Text cut to 3 lines, with More / Less only when it runs longer (measured). Research stored before the server cut why ran to 1,869
  * characters. */
 function Clamp({ text }: { text: string }) {
@@ -387,41 +357,6 @@ function Clamp({ text }: { text: string }) {
       {over && <Button type="button" size="sm" variant="link" aria-expanded={open} className="h-auto p-0 text-xs" onClick={() => setOpen(!open)}>{open ? 'Less' : 'More'}</Button>}
     </>
   );
-}
-
-function FactRow({ f, own }: { f: Fact; own: boolean }) {
-  const badge = own && BADGE[f.vsPost];
-  return (
-    <div className="my-1.5 rounded-md border px-2.5 py-2">
-      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-        <span className="min-w-28 text-[12.5px] text-muted-foreground">{FACT_LABEL[f.key]}</span>
-        {f.value == null ? <span className="flex-1 basis-64 text-muted-foreground italic">Nothing found</span> : <span className="flex-1 basis-64">{f.value}</span>}
-        {badge && <span className={cn('rounded-full px-[7px] py-px text-[11.5px]', badge[1])}>{badge[0]}</span>}
-      </div>
-      {f.value != null && (f.asOf || f.sources.length > 0) && (
-        <div className="mt-1 flex flex-wrap gap-x-2.5 text-xs text-muted-foreground">
-          {f.asOf && <span>as of {f.asOf}</span>}
-          {f.sources.map((u) => <WebLink key={u} u={u} />)}
-        </div>
-      )}
-    </div>
-  );
-}
-
-// Grouped by topic. New research lists every topic ("Nothing found" when empty); old research only the topics it has.
-function Facts({ r }: { r: NonNullable<CompanyView['research']> }) {
-  return TOPIC_GROUPS.map((g) => {
-    const rows = g.topics.flatMap((key): Fact[] => {
-      const f = r.facts.find((x) => x.key === key);
-      return f ? [f] : r.old ? [] : [{ key, value: null, sources: [], vsPost: 'not_in_post' }];
-    });
-    return rows.length > 0 && (
-      <div key={g.name}>
-        <div data-testid="group" className="mt-3 mb-1 text-xs tracking-wide text-muted-foreground uppercase">{g.name}</div>
-        {rows.map((f) => <FactRow key={f.key} f={f} own={r.own} />)}
-      </div>
-    );
-  });
 }
 
 /** The section's summary: the company's name when known, then when it was researched. */
@@ -465,13 +400,13 @@ export function KnowClient({ id, label, link = false }: { id: number; label: str
   );
 }
 
-// The research step's own running text (ui-spec States) over skeleton lines: "Researching Turing… this takes about a minute." or "Looking
+// The research step's own running text (ui-spec States) over skeleton lines: "Researching Turing… this takes a few minutes." or "Looking
 // for the client Ladders is hiring for…". The Progress block shows the step too (accepted duplication). A waiting run is not on its
 // step: it shows its wait instead.
 export function Loading({ progress: { label, waiting, phase } }: { progress: NonNullable<JobDetail['progress']> }) {
   return (
     <>
-      <p className="break-words text-muted-foreground">{waiting ?? (phase === 'researching' ? `${label}… this takes about a minute.` : `${label}…`)}</p>
+      <p className="break-words text-muted-foreground">{waiting ?? (phase === 'researching' ? `${label}… this takes a few minutes.` : `${label}…`)}</p>
       {[70, 90, 55].map((w) => <Skeleton key={w} data-testid="skeleton" className="my-2 h-3" style={{ width: `${w}%` }} />)}
     </>
   );
@@ -521,7 +456,7 @@ export function Company({ d }: { d: JobDetail }) {
   const run = useRun();
   const r = c?.research;
   // A research run with nothing to show yet: its running text. Over shown research, the research stays (the run shows above the sections).
-  if (d.progress?.step === 3 && !r) return <Loading progress={d.progress} />;
+  if (d.progress?.step === 3 && !r) return <><Loading progress={d.progress} /><InsightsSkeleton /></>;
   if (!c) return <p>No research yet.</p>;
   const research = (intent?: 'refresh') => run.mutate({ id: d.id, kind: 'research', ...(intent && { intent }) });
   const searched = c.searchedAt;
@@ -570,7 +505,7 @@ export function Company({ d }: { d: JobDetail }) {
       {/* A searched client shows how it was found even on an old parse with no posters; the arrows need the posters. */}
       {c.client && c.sinceRead && (!!d.parse?.postedBy?.length || c.client.how === 'search') && <Chain d={d} client={c.client} />}
       {name && <KnowClient id={d.id} label="Not the client? Set it" link />}
-      {r ? <Facts r={r} /> : <p>No research yet.</p>}
+      {r ? <Insights d={d} r={r} onRerun={() => research('refresh')} /> : <p>No research yet.</p>}
     </>
   );
 }

@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, type OnModuleInit } from '@nestjs/common';
 import {
-  addDays, PIPELINE_STEPS, roleKey, statusLabel, autoDismissAfterRefreshNote, bareName, leadingUrl, autoDismissNote, companyKey, isOldResearch, localDay, rejectName, researchExpiresAt, belowLine, copy, shortSalary, bandMoved, errorMessage, clearsLine, isSystemStatus, urlKey, effectiveScore, hasRatings, foldRatings, agreement, learnedLine, lessonStats,
+  addDays, PIPELINE_STEPS, roleKey, statusLabel, autoDismissAfterRefreshNote, bareName, leadingUrl, autoDismissNote, companyKey, isOldResearch, localDay, rejectName, researchExpiresAt, belowLine, copy, shortSalary, postedBand, bandMoved, errorMessage, clearsLine, isSystemStatus, urlKey, effectiveScore, hasRatings, foldRatings, agreement, learnedLine, lessonStats,
   type Client, type CompanyView, type RejectedEntry, type SignalKind, type CreateJobsResult, type CreateManualResult, type ManualJobInput, type ErrorKind, type JobDetail, type JobRef, type LearnedLine, type JobSummary, type JobsData, type Outcome, type ParseOutput,
   type PipelineKind, type ResearchOutput, type RunKind, type RunRow as RunDto, type ScoreOutput, type ScreenOutput, type Status, type ScoreKey, type RatingRow, type YourScores, type YourScoresPatch,
   APPLY_OPEN_STATES, protectedApplying, type ApplyRecord, type ApplyState,
@@ -953,6 +953,7 @@ export class JobsService implements OnModuleInit {
       ...(sent?.fieldsJson && { applyRecord: { runId: sent.id, at: (sent.endedAt ?? sent.createdAt).toISOString(), record: applyRecordOf(JSON.parse(sent.fieldsJson) as RunJson) } }),
       parse,
       companyResearch: this.companySection(j, pipeline, summary.company),
+      postRange: postedBand(parse?.salary ?? null, p.homeCity),
       scoreDetail: score,
       yourScores: mine,
       rounds: roundRows.map(toRound),
@@ -1030,8 +1031,12 @@ export class JobsService implements OnModuleInit {
         forJob: s.jobId === j.id ? null : this.jobRef(this.job(s.jobId)),
         own: isOwnResearch(s, j.id, pipeline),
         old: isOldResearch(so),
+        summaries: so.summaries ?? null,
         facts: so.facts,
       } : null,
+      pay: o.pay != null || o.payError
+        ? { figures: o.pay ?? [], summary: o.paySummary ?? null, error: o.payError ?? null, title: o.payTitle ?? null, checkedAt: (r.finishedAt ?? r.createdAt).toISOString() }
+        : null,
       refreshing: pipeline.some((x) => x.kind === 'research' && x.intent === 'refresh' && (x.state === 'queued' || x.state === 'running')),
       ...(refreshCovered(pipeline) && {
         refreshError: { message: runMessage(last), at: (last.finishedAt ?? last.createdAt).toISOString() },

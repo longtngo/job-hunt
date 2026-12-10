@@ -2254,7 +2254,7 @@ describe('company research in the queue', () => {
   });
 
   it.each([
-    ['a cache hit (no AI call) leaves the probe waiting', {}, 1],
+    ['a handler that returns no model leaves the probe waiting', {}, 1],
     ['a search followed by a cache hit ends it', { model: 'fake' }, 2],
   ])('I4: %s', async (_l, model, want) => {
     const f = fakes((r) => (r.jobId === 1 ? 'ok' : 'hold'));

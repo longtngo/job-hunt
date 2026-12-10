@@ -4,7 +4,7 @@ import { http, HttpResponse } from 'msw';
 import { toast } from 'sonner';
 import { copy, type CompanyView, type Fact, type JobDetail } from '@jh/shared';
 import { server } from '../../test/setup';
-import { company, detail, parse, renderWithClient, testQueryClient } from '../../test/fixtures';
+import { company, detail, parse, renderWithClient, SUMMARIES, testQueryClient } from '../../test/fixtures';
 import job1Detail from '../../test/gh/job1-detail.json?raw';
 import legacyDetail from '../../test/gh/legacy-detail.json?raw';
 import { DetailSheet } from './DetailSheet';
@@ -17,7 +17,7 @@ const at = (month: number, day: number) => new Date(2026, month - 1, day, 12).to
 const BAD = ['java', 'script:alert(1)'].join(''); // built so lint's script-URL rule does not flag the fixture
 const fact = (key: Fact['key'], value: string | null, o: Partial<Fact> = {}): Fact => ({ key, value, sources: [], vsPost: 'not_in_post', asOf: 'Nov 2026', ...o });
 const research = (o: Partial<NonNullable<CompanyView['research']>> = {}): NonNullable<CompanyView['research']> =>
-  ({ name: 'Datadog', researchedAt: at(11, 19), keptUntil: at(12, 19), stale: false, forJob: null, own: true, old: false, facts: [fact('size', 'About 6,500 employees.')], ...o });
+  ({ name: 'Datadog', researchedAt: at(11, 19), keptUntil: at(12, 19), stale: false, forJob: null, own: true, old: false, summaries: SUMMARIES, facts: [fact('size', 'About 6,500 employees.')], ...o });
 /** A parse whose posters are `postedBy` (the Company section's chain reads them from the parse). */
 const posted = (postedBy: NonNullable<JobDetail['parse']>['postedBy']) => ({ parse: { ...parse, postedBy } });
 /** The captured legacy detail predates your scores; today's API sends the map on every detail. */
@@ -43,7 +43,9 @@ const open = async (d: JobDetail) => {
   return r;
 };
 const settle = (ms = 30) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
-const section = () => screen.getByText('Company', { selector: '[data-testid="section-title"]' }).closest('[data-slot="collapsible"]') as HTMLElement;
+const section = () => screen.getByText('Company insights', { selector: '[data-testid="section-title"]' }).closest('[data-slot="collapsible"]') as HTMLElement;
+/** The rows are closed until opened: Expand all shows every fact. */
+const expandAll = () => fireEvent.click(within(section()).getByRole('button', { name: 'Expand all insights' }));
 const subtitle = () => document.querySelector('[data-slot="sheet-description"]')!;
 
 beforeAll(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date(2026, 10, 25, 12)); });
@@ -63,19 +65,18 @@ beforeEach(() => {
 });
 
 describe('Company section', () => {
-  it('direct: the company is the subtitle; the meta line reads "for this job · kept until"; facts grouped; Refresh posts intent refresh', async () => {
+  it('direct: the company is the subtitle; the meta line reads "for this job · kept until"; facts in rows; Refresh posts intent refresh', async () => {
     await open(detail(10, { company: 'Datadog', companyResearch: company({ client: { name: 'Datadog', how: 'post' }, research: research({ facts: ALL }) }) }));
     expect(subtitle().textContent).toBe('Datadog');
     const s = within(section());
     expect(s.getByText('Datadog · researched Nov 19')).toBeTruthy();
     expect(s.getByText('Researched Nov 19 for this job · kept until Dec 19')).toBeTruthy();
-    expect(s.getAllByTestId('group').map((g) => g.textContent)).toEqual(['Money', 'People', 'Company']);
+    expandAll();
     expect(s.queryByTestId('chain')).toBeNull(); // no poster between site and client
-    expect(s.queryByText('Nothing found')).toBeNull();
     expect(s.getByText('matches post').className).toContain('bg-hi-soft');
-    expect(s.getByText('conflicts with post').className).toContain('bg-mid-soft');
+    expect(s.getAllByText('conflicts with post')).toHaveLength(1); // the Benefits fact, in the pay row
     expect(s.queryByText(/not in post/)).toBeNull();
-    expect(s.getAllByText('as of Nov 2026')).toHaveLength(12);
+    expect(s.getAllByText('as of Nov 2026')).toHaveLength(11); // 12 facts less employee sentiment (behind Details)
     expect(s.getByRole('link', { name: 'sec.gov' }).getAttribute('href')).toBe('https://sec.gov/x');
     expect(s.queryByRole('link', { name: /script:/ })).toBeNull(); // a non-http source stays plain text
     expect(s.getByText(BAD)).toBeTruthy();
@@ -245,18 +246,18 @@ describe('Company section', () => {
     running('Looking for the client Ladders is hiring for…');
   });
 
-  it('researching: the section reads "Researching <company>… this takes about a minute." with skeleton lines and no meta line', async () => {
+  it('researching: the section reads "Researching <company>… this takes a few minutes." with skeleton lines and no meta line', async () => {
     await open(detail(15, { company: 'Datadog', progress: researching('Datadog'), companyResearch: null }));
     const s = within(section());
-    running('Researching Datadog… this takes about a minute.');
+    running('Researching Datadog… this takes a few minutes.');
     expect(s.queryByText(/^Researched/)).toBeNull();
     expect(s.queryByRole('button', { name: 'Refresh' })).toBeNull();
     expect(s.getByText('not researched')).toBeTruthy();
   });
 
-  it('researching with no name known yet: "Researching the company… this takes about a minute."', async () => {
+  it('researching with no name known yet: "Researching the company… this takes a few minutes."', async () => {
     await open(detail(16, { progress: researching(), companyResearch: null }));
-    running('Researching the company… this takes about a minute.');
+    running('Researching the company… this takes a few minutes.');
   });
 
   it('a hostile poster in the running text is shown as text', async () => {
@@ -277,7 +278,7 @@ describe('Company section', () => {
     };
 
     it.each([
-      ['researching', researching('Datadog'), 'Researching Datadog… this takes about a minute.'],
+      ['researching', researching('Datadog'), 'Researching Datadog… this takes a few minutes.'],
       ['finding the client', finding('-Evil $HOME | [x] *\nnext'), 'Looking for the client -Evil $HOME | [x] *\nnext is hiring for…'],
     ])('%s: the running text and skeleton lines show below the Progress block', async (_l, progress, text) => {
       await open(fresh(20, { progress }));
@@ -297,15 +298,15 @@ describe('Company section', () => {
       ['research failed', { progress: researching('Datadog'), error: { run: 'research' as const, kind: 'ai_quota' as const, message: 'x' } }],
     ])('%s: no running text', async (_l, o) => {
       await open(fresh(22, o));
-      expect(screen.queryByText(/takes about a minute/)).toBeNull();
+      expect(screen.queryByText(/takes a few minutes/)).toBeNull();
       expect(screen.queryByTestId('skeleton')).toBeNull();
     });
   });
 
   it('past the Inbox, a running research with nothing shown says Researching once, in the Company section', async () => {
     await open(detail(23, { company: 'Datadog', progress: researching('Datadog'), companyResearch: null }));
-    expect(screen.getAllByText('Researching Datadog… this takes about a minute.')).toHaveLength(1);
-    running('Researching Datadog… this takes about a minute.');
+    expect(screen.getAllByText('Researching Datadog… this takes a few minutes.')).toHaveLength(1);
+    running('Researching Datadog… this takes a few minutes.');
   });
 
   it('past the Inbox, a waiting research with nothing shown: the Company section shows the wait, not Researching', async () => {
@@ -318,6 +319,7 @@ describe('Company section', () => {
     await open(detail(17, { company: 'Datadog', progress: researching('Datadog'), companyResearch: company({ research: research() }) }));
     const s = within(section());
     expect(s.queryByTestId('skeleton')).toBeNull();
+    expandAll();
     expect(s.getByText('About 6,500 employees.')).toBeTruthy();
   });
 
@@ -380,6 +382,7 @@ describe('Company section', () => {
     const s = within(section());
     const note = s.getByText('Refresh failed: research took longer than 10 minutes. Showing the research from Oct 2.');
     expect(note.parentElement!.className).toContain('bg-lo-soft');
+    expandAll();
     expect(s.getByText('About 6,500 employees.')).toBeTruthy();
     expect(screen.queryByText(/Research failed/)).toBeNull();
     await settle(); calls.length = 0; // the stale ask (refused by the server's guard) is not what this test is about
@@ -388,22 +391,181 @@ describe('Company section', () => {
   });
 
   it('sparse: every topic with nothing found reads "Nothing found" in italics', async () => {
-    await open(detail(23, { companyResearch: company({ research: research({ facts: [fact('size', 'About 18.'), fact('funding', 'Seed $4M.'), fact('news', null)] }) }) }));
+    await open(detail(23, { companyResearch: company({ research: research({ facts: [fact('size', 'About 18.'), fact('funding', 'Seed $4M.'), fact('news', null)] }), pay: { figures: [], summary: null, error: null, title: null, checkedAt: at(11, 19) } }) }));
+    expandAll();
     const none = within(section()).getAllByText('Nothing found');
-    expect(none).toHaveLength(10);
+    expect(none).toHaveLength(18); // 19 topics shown in the rows (not the overview's) less 2 with a fact, plus news with a null value
     expect(none[0].className).toContain('italic');
   });
 
-  it('old research shows only its own topics: no "Nothing found" for the missing ones, no "as of"', async () => {
+  it('old research ({facts} shape, old: true) renders without throwing: its own topics only, no "Nothing found", no "as of"', async () => {
     const facts: Fact[] = [{ key: 'size', value: 'Big.', sources: [], vsPost: 'confirmed' }, { key: 'news', value: 'Quiet.', sources: [], vsPost: 'not_in_post' }];
-    await open(detail(24, { companyResearch: company({ client: null, research: research({ old: true, facts }) }) }));
+    // The old stored shape has no summaries key at all.
+    const r = { ...research({ old: true, facts }) } as Partial<NonNullable<CompanyView['research']>>;
+    delete r.summaries;
+    await open(detail(24, { companyResearch: company({ client: null, research: r as NonNullable<CompanyView['research']> }) }));
+    expandAll();
     const s = within(section());
-    expect(s.queryByText('Nothing found')).toBeNull();
-    expect(s.getByText('Big.')).toBeTruthy();
-    expect(s.getByText('Quiet.')).toBeTruthy();
+    expect(s.getAllByText('Big.').length).toBeGreaterThan(0);
+    expect(s.getAllByText('Quiet.').length).toBeGreaterThan(0);
     expect(s.queryByText(/as of/)).toBeNull();
-    expect(s.getAllByTestId('group').map((g) => g.textContent)).toEqual(['Company']); // a group with none of its topics is left out
+    expect(s.getByText('Values')).toBeTruthy(); // a topic it never asked: a row reading "Not researched yet"
+    expect(s.queryByText('Financial health')).toBeNull(); // a topic it did ask but has no fact for: skipped, not claimed
     expect(s.getByText('Not the client? Set it')).toBeTruthy(); // old research names its company too
+  });
+
+  // The shape the server returned before Company insights: the client and the twelve old facts, no summaries.
+  const OLD_TOPICS = ['financial_health', 'funding', 'layoffs', 'culture', 'turnover', 'employee_sentiment', 'interview_process', 'benefits', 'size', 'stage', 'customer_sentiment', 'news'] as const;
+  const preInsights = () => company({ client: { name: 'Datadog', how: 'post' }, research: research({ summaries: null, facts: OLD_TOPICS.map((k) => fact(k, `Old ${k}.`)) }) });
+
+  it('research from before Company insights: one banner, "Not researched yet" for the new parts, the first fact as an old row\'s summary, never "Nothing found"', async () => {
+    await open(detail(70, { companyResearch: preInsights() }));
+    const s = within(section());
+    expect(s.getByText(/^Researched before Company insights: what it's like, company and products, career growth, work-life balance, leadership, values, outside pay, equity and bonus were not researched\.$/)).toBeTruthy();
+    const row = (name: string) => s.getByRole('button', { name: new RegExp(`^${name}`) });
+    expect(row('Career growth & development').textContent).toContain('Not researched yet');
+    expect(row('About the company').textContent).toContain('Not researched yet');
+    expect(row('Culture & values').textContent).toContain('Old culture.'); // the first culture fact, not the values topic
+    expect(s.getByText('Old culture.', { selector: '.line-clamp-2' })).toBeTruthy();
+    expect(s.getByText("What it's like to work there").parentElement!.textContent).toContain('Not researched yet');
+    expect(s.queryByText(/^Based on/)).toBeNull();
+    expandAll();
+    expect(s.getAllByText('Not researched yet').length).toBeGreaterThan(5); // the new topics' fact rows too
+    expect(s.queryByText('Nothing found')).toBeNull();
+    // The banner's button runs the same refresh the Refresh button does.
+    fireEvent.click(s.getByRole('button', { name: 'Re-run research' }));
+    await waitFor(() => expect(posts()).toEqual([{ kind: 'research', intent: 'refresh' }]));
+  });
+
+  it('the banner leaves "outside pay" out when this job\'s own pay exists, and keeps it when not', async () => {
+    const pay = { figures: [], summary: null, error: null, title: null, checkedAt: at(11, 19) };
+    await open(detail(77, { companyResearch: { ...preInsights(), pay } }));
+    expect(within(section()).getByText(/^Researched before Company insights: .*values, equity and bonus were not researched\.$/)).toBeTruthy();
+    expect(within(section()).queryByText(/outside pay/)).toBeNull();
+  });
+
+  it('new research whose model gave no summaries (all-null object) shows no banner and "Nothing found"', async () => {
+    const nulls = Object.fromEntries(Object.keys(SUMMARIES).map((k) => [k, null])) as NonNullable<CompanyView['research']>['summaries'];
+    await open(detail(78, { companyResearch: company({ research: research({ summaries: nulls, facts: ALL }), pay: { figures: [], summary: null, error: null, title: null, checkedAt: at(11, 19) } }) }));
+    expect(within(section()).queryByText(/Researched before Company insights/)).toBeNull();
+    expect(within(section()).queryByText('Not researched yet')).toBeNull();
+    expect(within(section()).getAllByText('Nothing found').length).toBeGreaterThan(0);
+  });
+
+  it('pre-insights: an old topic researched and found null reads "Nothing found" in its detail and its row; a new topic reads "Not researched yet"', async () => {
+    const facts = OLD_TOPICS.map((k) => fact(k, k === 'culture' ? null : `Old ${k}.`));
+    await open(detail(76, { companyResearch: company({ research: research({ summaries: null, facts }) }) }));
+    const s = within(section());
+    expandAll();
+    const cultureRow = s.getByText('Culture').parentElement!; // the Culture fact row; Values (new) is the next one
+    expect(cultureRow.textContent).toContain('Nothing found');
+    expect(cultureRow.textContent).not.toContain('Not researched yet');
+    expect(s.getByText('Values').parentElement!.textContent).toContain('Not researched yet');
+    expect(s.getByRole('button', { name: /^Culture & values/ }).textContent).toContain('Nothing found'); // the row summary agrees
+  });
+
+  it('pre-insights research with a pay error: the pay row shows the old benefits fact, not "Could not be researched"', async () => {
+    const facts = OLD_TOPICS.map((k) => fact(k, k === 'benefits' ? '401(k) match.' : `Old ${k}.`));
+    await open(detail(80, { companyResearch: company({ research: research({ summaries: null, facts }), pay: { figures: [], summary: null, error: 'ai_timeout', title: null, checkedAt: at(11, 19) } }) }));
+    const row = within(section()).getByRole('button', { name: /^Benefits & compensation/ });
+    expect(row.textContent).toContain('401(k) match.');
+    expect(row.textContent).not.toContain('Could not be researched');
+  });
+
+  it('pre-insights research with a pay error and no pay fact: the pay row reads "Could not be researched" in italics, never "Nothing found"', async () => {
+    const facts = OLD_TOPICS.filter((k) => k !== 'benefits').map((k) => fact(k, `Old ${k}.`));
+    await open(detail(81, { companyResearch: company({ research: research({ summaries: null, facts }), pay: { figures: [], summary: null, error: 'ai_timeout', title: null, checkedAt: at(11, 19) } }) }));
+    const row = within(section()).getByRole('button', { name: /^Benefits & compensation/ });
+    expect(row.textContent).not.toContain('Nothing found');
+    expect(within(row).getByText('Could not be researched').className).toContain('italic');
+  });
+
+  it('a failed pay lookup: the collapsed pay row reads "Could not be researched" in italics, never "Nothing found"', async () => {
+    await open(detail(79, { companyResearch: company({ research: research({ facts: ALL }), pay: { figures: [], summary: null, error: 'ai_timeout', title: null, checkedAt: at(11, 19) } }) }));
+    const row = within(section()).getByRole('button', { name: /^Benefits & compensation/ });
+    expect(row.textContent).not.toContain('Nothing found');
+    const msg = within(row).getByText('Could not be researched');
+    expect(msg.className).toContain('italic');
+  });
+
+  it('a long pay summary is clamped to two lines while its row is collapsed and shown in full once open', async () => {
+    const long = 'Typical pay for this role is a base of $150,000 to $190,000 with a bonus and equity. '.repeat(6).trim();
+    await open(detail(82, { companyResearch: company({ research: research({ facts: ALL }), pay: { figures: [], summary: long, error: null, title: null, checkedAt: at(11, 19) } }) }));
+    const row = within(section()).getByRole('button', { name: /^Benefits & compensation/ });
+    const text = () => within(row).getByText(long);
+    expect(text().className).toContain('line-clamp-2');
+    expect(text().className).not.toMatch(/\bblock\b/);
+    fireEvent.click(row);
+    expect(text().className).not.toContain('line-clamp-2');
+    expect(text().className).toMatch(/\bblock\b/);
+  });
+
+  it('new research shows no banner and no "Not researched yet"', async () => {
+    await open(detail(71, { companyResearch: company({ research: research({ facts: ALL }), pay: { figures: [], summary: null, error: null, title: null, checkedAt: at(11, 19) } }) }));
+    expandAll();
+    expect(within(section()).queryByText(/Researched before Company insights/)).toBeNull();
+    expect(within(section()).queryByText('Not researched yet')).toBeNull();
+  });
+
+  it('the overview and the eight rows in order; a row opens to its facts with "as of" and source host; several open at once; Details shows employee sentiment', async () => {
+    const facts = [fact('culture', 'Pragmatic.', { sources: ['https://www.glassdoor.com/x'] }), fact('values', 'Customer first.'), fact('employee_sentiment', '4.1/5.', { asOf: '2026-09' })];
+    await open(detail(72, { companyResearch: company({ research: research({ facts }) }) }));
+    const s = within(section());
+    expect(s.getByText("What it's like to work there")).toBeTruthy();
+    expect(s.getByText(SUMMARIES.overview!)).toBeTruthy();
+    expect(s.getByText(/^Based on: About the company, culture & values/)).toBeTruthy();
+    const rows = s.getAllByRole('button').filter((b) => b.hasAttribute('aria-expanded') && b.querySelector('b'));
+    expect(rows.map((b) => b.querySelector('b')!.textContent)).toEqual(['Benefits & compensation', 'About the company', 'Culture & values', 'Career growth & development', 'Work-life balance', 'Leadership & management', 'Company growth, stability & outlook', 'Other']);
+    expect(rows.map((b) => b.querySelector('b + span')!.textContent)).toContain('Pragmatic.');
+    expect(s.queryByText('Customer first.')).toBeNull();
+    fireEvent.click(rows[2]);
+    expect(rows[2].getAttribute('aria-expanded')).toBe('true');
+    expect(s.getByText('Customer first.')).toBeTruthy();
+    expect(s.getAllByText('as of Nov 2026')).toHaveLength(2); // culture; values has the same date
+    expect(s.getByRole('link', { name: 'glassdoor.com' })).toBeTruthy();
+    fireEvent.click(rows[1]); // a second one opens beside it
+    expect([rows[1], rows[2]].map((b) => b.getAttribute('aria-expanded'))).toEqual(['true', 'true']);
+    fireEvent.click(rows[2]);
+    expect(s.queryByText('Customer first.')).toBeNull();
+    expect(s.queryByText('4.1/5.')).toBeNull();
+    fireEvent.click(s.getByRole('button', { name: 'Details' }));
+    expect(s.getByText('4.1/5.')).toBeTruthy();
+    expect(s.getByText('as of 2026-09')).toBeTruthy();
+    fireEvent.click(s.getByRole('button', { name: 'Hide details' }));
+    expect(s.queryByText('4.1/5.')).toBeNull();
+  });
+
+  it('Expand all opens all eight rows, then reads Collapse all and closes them', async () => {
+    await open(detail(73, { companyResearch: company() }));
+    const s = within(section());
+    const open8 = () => s.getAllByRole('button').filter((b) => b.getAttribute('aria-expanded') === 'true' && b.querySelector('b')).length;
+    expect(open8()).toBe(0);
+    fireEvent.click(s.getByRole('button', { name: 'Expand all insights' }));
+    expect(open8()).toBe(8);
+    fireEvent.click(s.getByRole('button', { name: 'Collapse all insights' }));
+    expect(open8()).toBe(0);
+    fireEvent.click(s.getByRole('button', { name: 'Expand all insights' })); // one row closed by hand turns it back to Expand all
+    fireEvent.click(s.getByRole('button', { name: /^Other/ }));
+    expect(s.getByRole('button', { name: 'Expand all insights' })).toBeTruthy();
+  });
+
+  it('partial: a subsection with no summary and no fact stays in place reading "Nothing found" in italics', async () => {
+    await open(detail(74, { companyResearch: company({ research: research({ summaries: { ...SUMMARIES, leadership: null }, facts: [fact('culture', 'Pragmatic.')] }) }) }));
+    const s = within(section());
+    const lead = s.getByRole('button', { name: /^Leadership & management/ });
+    expect(lead.querySelector('b + span')!.textContent).toBe('Nothing found');
+    expect(lead.querySelector('i')!.className).toContain('italic');
+    fireEvent.click(lead);
+    expect(s.getAllByText('Nothing found').length).toBeGreaterThan(1); // the summary and its Leadership fact row
+  });
+
+  it('loading with nothing to show: the running text and one skeleton line per row', async () => {
+    await open(detail(75, { progress: researching('Datadog'), companyResearch: null }));
+    const s = within(section());
+    expect(s.getByText('Researching Datadog… this takes a few minutes.')).toBeTruthy();
+    expect(s.getAllByTestId('insight-skeleton')).toHaveLength(8);
+    expect(s.getByText("What it's like to work there")).toBeTruthy(); // the overview box too
+    expect(s.queryByRole('button', { name: 'Expand all insights' })).toBeNull();
   });
 
   it('own:false shows no badge; own:true shows them', async () => {
@@ -465,6 +627,7 @@ describe('Company section', () => {
         research: research({ name: 'Turing', facts: [fact('size', 'Big.', { sources: [long, 'not a url'] })] }),
       }),
     }));
+    expandAll();
     const s = within(section());
     const src = s.getByRole('link', { name: 'glassdoor.com' });
     expect(src.getAttribute('href')).toBe(long);
@@ -683,6 +846,7 @@ describe('Company section', () => {
         company: 'Trase Systems', via: ['Ladders'],
         ...posted([{ name: 'Ladders', kind: 'aggregator' }]), companyResearch: company({ client: { name: 'Trase Systems', how: 'search', sure: 'high', evidence: [described, snippet, hostile, 'see https://mid.test/x for details'] }, research: research({ name: 'Trase Systems', facts: [fact('size', 'Big.', { sources: ['https://www.g2.com/acme (G2 reviews page)'] })] }) }),
       }));
+      expandAll();
       const s = within(section());
       const a = s.getByRole('link', { name: 'freehire.me' });
       expect(a.getAttribute('href')).toBe('https://freehire.me/jobs/fde-trase-uqsfuqhz');
@@ -749,7 +913,7 @@ describe('research failure view', () => {
 
   it('a new job (no sections shown) whose earlier search found no client still offers it with the failure', async () => {
     await open(failed({ via: ['Ladders'], ...posted([{ name: 'Ladders', kind: 'aggregator' }]), companyResearch: company({ client: null, searchedAt: at(11, 25), research: null }) }));
-    expect(screen.queryByText('Company', { selector: '[data-testid="section-title"]' })).toBeNull();
+    expect(screen.queryByText('Company insights', { selector: '[data-testid="section-title"]' })).toBeNull();
     expect(screen.getAllByRole('button', { name: 'I know the client' })).toHaveLength(1);
   });
 

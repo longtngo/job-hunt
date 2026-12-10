@@ -1,4 +1,4 @@
-import { ApplyEssayOutput, ApplyMapOutput, ClientCall, Distilled, ParseCall, ParseOutput, prompts, ResearchCall, RoundOutput, TOPICS, ScoreCall, ScoreLearnedCall, ScreenOutput, SearchCall } from '@jh/shared';
+import { ApplyEssayOutput, ApplyMapOutput, ClientCall, Distilled, ParseCall, ParseOutput, PayCall, prompts, ResearchCall, RoundOutput, TOPICS, ScoreCall, ScoreLearnedCall, ScreenOutput, SearchCall } from '@jh/shared';
 import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -6,7 +6,7 @@ import { APICallError } from 'ai';
 import { MockLanguageModelV4 } from 'ai/test';
 import { z } from 'zod';
 import { classify } from './classify';
-import { aiModels, fakeModels, TOOLS, type Task } from './models';
+import { aiModels, FIXED, fakeModels, TOOLS, type Task } from './models';
 import { AiTimeout, runTask, TIMEOUT_MS } from './tasks';
 import { errorMessage } from '@jh/shared';
 
@@ -22,7 +22,7 @@ const reply = (text: string) => ({
   warnings: [],
 });
 const modelsOf = (m: MockLanguageModelV4) =>
-  ({ parse: () => m, screen: () => m, client: () => m, research: () => m, score: () => m, round: () => m, learn: () => m, search: () => m, applyMap: () => m, applyEssay: () => m, chat: () => m });
+  ({ parse: () => m, screen: () => m, client: () => m, research: () => m, pay: () => m, score: () => m, round: () => m, learn: () => m, search: () => m, applyMap: () => m, applyEssay: () => m, chat: () => m });
 
 describe('runTask', () => {
   it('returns the parsed output, the model id, and sends maxRetries 0 plus an abort signal', async () => {
@@ -136,7 +136,7 @@ describe('runTask', () => {
   it('uses the model of the requested task only', async () => {
     const a = new MockLanguageModelV4({ modelId: 'a', doGenerate: reply('{"a":"1"}') });
     const b = new MockLanguageModelV4({ modelId: 'b', doGenerate: reply('{"a":"2"}') });
-    const models = { parse: () => a, screen: () => a, client: () => a, research: () => b, score: () => a, round: () => a, learn: () => a, search: () => a, applyMap: () => a, applyEssay: () => a, chat: () => a };
+    const models = { parse: () => a, screen: () => a, client: () => a, research: () => b, pay: () => a, score: () => a, round: () => a, learn: () => a, search: () => a, applyMap: () => a, applyEssay: () => a, chat: () => a };
     expect((await runTask(models, 'research', 'p', schema, live())).model).toBe('b');
     expect(a.doGenerateCalls).toHaveLength(0);
   });
@@ -149,6 +149,7 @@ describe('models', () => {
       screen: [],
       client: ['WebSearch', 'WebFetch'],
       research: ['WebSearch', 'WebFetch'],
+      pay: ['WebSearch', 'WebFetch'],
       score: [],
       round: ['WebSearch'],
       learn: [],
@@ -171,7 +172,7 @@ describe('models', () => {
           tools: TOOLS[t],
           cwd: join(home, 'ai-cwd'),
           permissionMode: 'bypassPermissions',
-          maxTurns: 12,
+          maxTurns: t === 'research' ? 25 : t === 'pay' ? 29 : 12,
           strictMcpConfig: true,
           persistSession: false,
         });
@@ -184,11 +185,22 @@ describe('models', () => {
 
   it('fakeModels emit output valid for each task schema', async () => {
     const f = fakeModels();
-    const schemas = { parse: ParseCall, screen: ScreenOutput, client: ClientCall, research: ResearchCall, score: ScoreCall, round: RoundOutput, learn: Distilled, search: SearchCall, applyMap: ApplyMapOutput, applyEssay: ApplyEssayOutput };
+    const schemas = { parse: ParseCall, screen: ScreenOutput, client: ClientCall, research: ResearchCall, pay: PayCall, score: ScoreCall, round: RoundOutput, learn: Distilled, search: SearchCall, applyMap: ApplyMapOutput, applyEssay: ApplyEssayOutput };
     for (const t of Object.keys(schemas) as (keyof typeof schemas)[]) {
       const res = await runTask(f, t, 'p', schemas[t], live());
       expect(schemas[t].safeParse(res.output).success).toBe(true);
     }
+  });
+
+  it('FIXED.research carries a fact per topic and every summary; FIXED.pay carries two figures', () => {
+    const r = ResearchCall.parse(FIXED.research);
+    expect(r.facts).toHaveLength(20);
+    expect(Object.values(r.summaries ?? {})).toEqual(Array(8).fill(expect.stringMatching(/^Fake \w+\.$/)));
+    expect(PayCall.parse(FIXED.pay).pay).toHaveLength(2);
+  });
+
+  it('pay is bounded at 360 s and research stays at 600 s', () => {
+    expect([TIMEOUT_MS.pay, TIMEOUT_MS.research]).toEqual([360_000, 600_000]);
   });
 
   it('fake parse takes companyName from a "Company:" line in the post text, else Acme', async () => {

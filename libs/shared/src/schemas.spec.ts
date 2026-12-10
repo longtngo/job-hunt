@@ -1,7 +1,8 @@
 import { asSchema } from 'ai';
+import { toJSONSchema } from 'zod';
 import type { CompanyView, JobDetail } from './schemas';
 import { DAY } from './dates';
-import { isOldResearch, Outcome, RESEARCH_TTL_DAYS, researchExpiresAt, ParseCall, ParseOutput, ResearchCall, ResearchOutput, RoundInput, RoundPatch, TOPICS, TOPIC_GROUPS, RunKind, ScoreCall, ScoreLearnedCall, ScreenOutput, ScoreOutput, SYSTEM_STATUSES, Status, ViewInput } from './schemas';
+import { isOldResearch, Outcome, RESEARCH_TTL_DAYS, researchExpiresAt, ParseCall, ParseOutput, ResearchCall, ResearchOutput, RoundInput, RoundPatch, TOPICS, INSIGHTS, OVERVIEW, PayFigure, PayList, PayCall, StoredInsights, RunKind, ScoreCall, ScoreLearnedCall, ScreenOutput, ScoreOutput, SYSTEM_STATUSES, Status, ViewInput } from './schemas';
 
 const JOB1 = {"companyName":"Ladders (posting for a client company)","positionTitle":"Forward Deployed Engineer","location":"United States","workMode":"Remote","salary":"$180K/yr - $240K/yr","technologies":["AI/ML","LLM-based methods","APIs","Distributed systems","Backend","Frontend","Infrastructure"],"description":"A Forward Deployed Engineer role at the intersection of software engineering, customer delivery, and applied AI, for a client in the Enterprise Technology space. Responsibilities include engaging directly with customers to identify workflows and pain points, developing core platform features and customer-specific integrations, building and deploying AI-enabled applications and workflow automation, translating customer needs into technical requirements, overseeing delivery from prototype to production, integrating with customer systems and data sources, collaborating with cross-functional teams, and debugging deployed environments. Requires 8+ years of software engineering experience, proficiency in applying AI/ML techniques (especially LLM-based methods), scalable system design experience, strong backend/distributed systems/API background, full-stack comfort, ability to navigate ambiguous customer environments, and strong communication and debugging skills.","benefits":["Career advancement opportunities with strong performance","100% employer-paid comprehensive health care for employees and families","14 weeks of paid maternity and paternity leave at normal pay","Unlimited PTO with management approval","Professional development and continued learning opportunities","Optional 401K, FSA, and equity incentives available","Mental health benefits through Tara Mind"],"companyClaims":["Equal opportunity employer","Encourages applicants even if they don't meet every qualification"]};
 
@@ -115,12 +116,69 @@ describe('schemas', () => {
     for (const o of [none, named, full, null, undefined, 'x', { facts: 'no' }, {}]) expect(isOldResearch(o), JSON.stringify(o)).toBe(false);
     expect(ResearchOutput.safeParse({ facts: [{ ...old.facts[0], key: 'salary' }] }).success).toBe(false);
   });
-  it('ResearchCall wants every fact dated; the 12 topics are each in exactly one group', () => {
+  it('ResearchCall wants every fact dated', () => {
     const f = { key: 'news', value: null, sources: [], vsPost: 'not_in_post' };
     expect(ResearchCall.safeParse({ facts: [f] }).success).toBe(false);
     expect(ResearchCall.safeParse({ facts: [{ ...f, asOf: null }] }).success).toBe(true);
-    expect(TOPICS).toHaveLength(12);
-    expect(TOPIC_GROUPS.flatMap((g) => g.topics).sort()).toEqual([...TOPICS].sort());
+  });
+  it('INSIGHTS and OVERVIEW partition TOPICS', () => {
+    expect(TOPICS).toHaveLength(20);
+    expect([...INSIGHTS.flatMap((g) => g.topics), ...OVERVIEW.topics].sort()).toEqual([...TOPICS].sort());
+  });
+  it('PayFigure repairs fields', () => {
+    const p = (o: object) => PayFigure.parse({ figure: '$1', ...o });
+    expect(p({ low: '100000', high: -1 })).toMatchObject({ low: null, high: null });
+    expect(p({ low: 200, high: 100 })).toMatchObject({ low: null, high: null });
+    expect(p({ low: 0, high: 5 })).toMatchObject({ low: null, high: null });
+    expect(p({ low: 100_000, high: 100_000, shape: 'median' })).toMatchObject({ low: 100_000, high: 100_000, shape: null });
+    expect(['2025-13', '2025-02-30', 'Dec 2025', 5, '2025-1', '0000-00', '2025-04-31', '2025-04-00', '0000', '1989-05'].map((asOf) => p({ asOf }).asOf)).toEqual(Array(10).fill(null));
+    expect(['2025', '2025-12', '2026-02-28', '2024-02-29', '1990-01'].map((asOf) => p({ asOf }).asOf)).toEqual(['2025', '2025-12', '2026-02-28', '2024-02-29', '1990-01']);
+    expect(PayFigure.safeParse({ figure: '' }).success).toBe(false);
+  });
+  it('PayFigure plots only a plausible annual USD range; the figure text stays', () => {
+    const p = (low: number, high: number) => PayFigure.parse({ figure: '$1', low, high });
+    for (const [low, high] of [[1e13, 1e13], [1e300, 1e300], [50, 80], [9_999, 20_000], [20_000, 10_000_001]]) expect(p(low, high)).toMatchObject({ figure: '$1', low: null, high: null });
+    expect(p(10_000, 10_000_000)).toMatchObject({ low: 10_000, high: 10_000_000 });
+    expect(p(150_000, 150_000)).toMatchObject({ low: 150_000, high: 150_000 });
+  });
+  it('PayFigure drops an in-range low above high but keeps the figure', () => {
+    expect(PayFigure.parse({ figure: '$1', low: 200_000, high: 100_000 })).toMatchObject({ figure: '$1', low: null, high: null });
+  });
+  it('PayList drops figure-less and junk items', () => {
+    expect(PayList.parse([{ low: 1 }, 'x', null, { figure: '' }, { figure: '$1' }])).toHaveLength(1);
+    expect(PayList.parse('x')).toEqual([]);
+    expect(PayCall.parse({ pay: 'x', summary: 3 })).toEqual({ pay: [], summary: null });
+  });
+  it('ResearchCall tolerates summaries', () => {
+    for (const summaries of [[], undefined]) expect(ResearchCall.parse({ facts: [], summaries }).summaries).toBeNull();
+    const r = ResearchCall.parse({ facts: [], summaries: { overview: 'o', bogus: 1 } });
+    expect(r.summaries).toEqual({ overview: 'o', about: null, culture: null, career: null, worklife: null, leadership: null, outlook: null, other: null });
+  });
+  it('call schemas emit no pattern', () => {
+    for (const s of [ResearchCall, PayCall]) {
+      const j = JSON.stringify(toJSONSchema(s, { target: 'draft-7', io: 'input' }));
+      expect(j).not.toContain('"pattern"');
+      expect(j).not.toContain('"maxLength"');
+    }
+    type Obj = { required: string[]; properties: Record<string, { items?: { anyOf: { properties?: object }[] } }> };
+    const pay = asSchema(PayCall).jsonSchema as Obj;
+    expect(pay.required).toContain('pay');
+    expect(Object.keys(pay.properties['pay'].items!.anyOf[0].properties!)).toEqual(expect.arrayContaining(['shape', 'asOf']));
+    expect((asSchema(ResearchCall).jsonSchema as Obj).required).toContain('summaries');
+  });
+  it('ResearchOutput strips insight keys', () => {
+    const r = ResearchOutput.parse({ facts: [], summaries: 7, pay: 'x' });
+    expect(r).not.toHaveProperty('summaries');
+    expect(r).not.toHaveProperty('pay');
+  });
+  it('StoredInsights reads a non-array stored pay as null (not run); the call schema repairs it to []', () => {
+    expect(StoredInsights.parse({ pay: 'x' }).pay).toBeNull();
+    expect(StoredInsights.parse({ pay: {} }).pay).toBeNull();
+    expect(StoredInsights.parse({ pay: null }).pay).toBeNull();
+    expect(StoredInsights.parse({}).pay ?? null).toBeNull();
+    expect(StoredInsights.parse({ pay: [] }).pay).toEqual([]);
+    expect(StoredInsights.parse({ pay: [{ figure: '$1' }, 'junk'] }).pay).toHaveLength(1);
+    expect(PayCall.parse({ pay: 'x' }).pay).toEqual([]);
   });
   it('JobDetail carries companyResearch (a CompanyView or null)', () => {
     expectTypeOf<JobDetail['companyResearch']>().toEqualTypeOf<CompanyView | null>();

@@ -65,7 +65,7 @@ describe('chatJobOf', () => {
     } as unknown as JobDetail;
     expect(chatJobOf(d)).toEqual({
       company: 'Acme', title: 'Eng', location: 'Berlin', workMode: 'remote', salary: '$1', technologies: ['ts'], description: 'desc',
-      facts: [{ key: 'size', value: '10', asOf: null, sources: ['u'] }], score: { score: 8, rationale: 'r', strengths: ['s'], gaps: ['g'] }, notes: 'n', status: 'applied',
+      facts: [{ key: 'size', value: '10', asOf: null, sources: ['u'] }], score: { score: 8, rationale: 'r', strengths: ['s'], gaps: ['g'] }, notes: 'n', status: 'applied', outsidePay: null,
     });
   });
   it('an unread, unscored, unresearched job still maps', () => {

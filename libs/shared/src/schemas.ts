@@ -21,6 +21,8 @@ type RunState = z.infer<typeof RunState>;
 export type PipelineKind = Exclude<RunKind, 'round'>;
 /** The ingest steps a job's progress counts: read, quick check, research, score. */
 export const PIPELINE_STEPS = 4;
+/** The outside-pay lookup's own time bound; its error copy names the same number of minutes. */
+export const PAY_TIMEOUT_MS = 360_000;
 export const ErrorKind = z.enum([
   'needs_login', 'too_little_text', 'removed', 'linkedin_login', 'chrome_locked', 'site_blocked', 'blocked', 'interrupted', 'ai_timeout',
   'ai_auth', 'ai_quota', 'ai_billing', 'ai_config', 'ai_cli_missing', 'unknown',
@@ -53,13 +55,71 @@ export const RESEARCH_TTL_DAYS = 30;
 export const researchExpiresAt = (t: number): number => t + RESEARCH_TTL_DAYS * DAY;
 export const TOPICS = [
   'financial_health', 'funding', 'layoffs', 'culture', 'turnover', 'employee_sentiment', 'interview_process', 'benefits', 'size', 'stage',
-  'customer_sentiment', 'news',
+  'customer_sentiment', 'news', 'values', 'career_growth', 'work_life_balance', 'leadership', 'products', 'customers', 'equity', 'bonus',
 ] as const;
-export const TOPIC_GROUPS = [
-  { name: 'Money', topics: ['financial_health', 'funding', 'layoffs'] },
-  { name: 'People', topics: ['culture', 'turnover', 'employee_sentiment', 'interview_process', 'benefits'] },
-  { name: 'Company', topics: ['size', 'stage', 'customer_sentiment', 'news'] },
-] as const;
+export type Topic = (typeof TOPICS)[number];
+export type InsightKey = 'pay' | 'about' | 'culture' | 'career' | 'worklife' | 'leadership' | 'outlook' | 'other';
+/** The company-insights subsections in display order; with OVERVIEW they partition TOPICS. */
+export const INSIGHTS: readonly { key: InsightKey; title: string; topics: readonly Topic[] }[] = [
+  { key: 'pay', title: 'Benefits & compensation', topics: ['equity', 'bonus', 'benefits'] },
+  { key: 'about', title: 'About the company', topics: ['products', 'customers'] },
+  { key: 'culture', title: 'Culture & values', topics: ['culture', 'values'] },
+  { key: 'career', title: 'Career growth & development', topics: ['career_growth'] },
+  { key: 'worklife', title: 'Work-life balance', topics: ['work_life_balance'] },
+  { key: 'leadership', title: 'Leadership & management', topics: ['leadership'] },
+  { key: 'outlook', title: 'Company growth, stability & outlook', topics: ['financial_health', 'funding', 'layoffs', 'stage', 'size', 'turnover', 'news'] },
+  { key: 'other', title: 'Other', topics: ['interview_process', 'customer_sentiment'] },
+];
+export const OVERVIEW: { title: string; topics: readonly Topic[] } = { title: "What it's like to work there", topics: ['employee_sentiment'] };
+
+const Summary = z.string().nullable().catch(null);
+/** One short summary per subsection (pay has its own call); anything missing or malformed reads null. */
+export const Summaries = z.object({
+  overview: Summary, about: Summary, culture: Summary, career: Summary, worklife: Summary, leadership: Summary, outlook: Summary, other: Summary,
+});
+export type Summaries = z.infer<typeof Summaries>;
+
+/** `YYYY`, `YYYY-MM` or `YYYY-MM-DD` naming a real date. */
+const isRealDate = (s: string): boolean => {
+  const m = /^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?$/.exec(s);
+  if (!m) return false;
+  if (+m[1] < 1990) return false; // a model's stamp for a pay page is never older than this
+  const [y, mo, d] = [+m[1], m[2] ? +m[2] : 1, m[3] ? +m[3] : 1];
+  const t = new Date(Date.UTC(y, mo - 1, d));
+  t.setUTCFullYear(y); // Date.UTC maps years 0-99 to 19xx
+  return t.getUTCFullYear() === y && t.getUTCMonth() === mo - 1; // an overflowing day (or 00) rolls the month
+};
+const PAY_MIN = 10_000;
+const PAY_MAX = 10_000_000;
+/** A pay figure as the model reports it: every field but `figure` repairs to null rather than failing the item. */
+export const PayFigure = z.object({
+  source: z.string().nullable().catch(null),
+  title: z.string().nullable().catch(null),
+  figure: z.string().min(1),
+  shape: z.enum(['range', 'point']).nullable().catch(null),
+  low: z.number().nullable().catch(null),
+  high: z.number().nullable().catch(null),
+  basis: z.enum(['base', 'total']).nullable().catch(null),
+  asOf: z.string().nullable().catch(null),
+  url: z.string().nullable().catch(null),
+}).transform((p) => {
+  // Plotted only as a plausible annual USD figure: an hourly rate or an absurd number stays listed as text with no range.
+  const okRange = p.low !== null && p.high !== null && p.low >= PAY_MIN && p.low <= p.high && p.high <= PAY_MAX;
+  return { ...p, low: okRange ? p.low : null, high: okRange ? p.high : null, asOf: p.asOf !== null && isRealDate(p.asOf) ? p.asOf : null };
+});
+export type PayFigure = z.output<typeof PayFigure>;
+export const PayList = z.array(PayFigure.nullable().catch(null)).transform((a) => a.filter((p): p is PayFigure => p !== null)).catch([]);
+export const PayCall = z.object({ pay: PayList, summary: z.string().nullable().catch(null) });
+export type PayCall = z.infer<typeof PayCall>;
+/** Stored, lenient read of the insights a research run kept; every key may be absent or junk. */
+export const StoredInsights = z.object({
+  summaries: Summaries.nullable().optional().catch(null),
+  // a non-array stored `pay` is junk: null (not run), never [] (ran, found nothing); PayCall keeps the model-side repair to [].
+  pay: z.unknown().transform((v) => (Array.isArray(v) ? PayList.parse(v) : null)).optional().catch(null),
+  paySummary: z.string().nullable().optional().catch(null),
+  payTitle: z.string().nullable().optional().catch(null),
+  payError: z.string().nullable().optional().catch(null),
+});
 
 const FactFields = {
   key: z.enum(TOPICS),
@@ -72,7 +132,7 @@ const FactFields = {
 export const Fact = z.object({ ...FactFields, asOf: z.string().nullable().optional() });
 export type Fact = z.infer<typeof Fact>;
 /** What the research call asks for: every fact dated. */
-export const ResearchCall = z.object({ facts: z.array(z.object({ ...FactFields, asOf: z.string().nullable() })) });
+export const ResearchCall = z.object({ facts: z.array(z.object({ ...FactFields, asOf: z.string().nullable() })), summaries: Summaries.nullable().catch(null) });
 
 const Confidence = z.enum(['high', 'medium', 'low']);
 /** The employer a research run settled on. */
@@ -285,8 +345,12 @@ export interface CompanyView {
     forJob: JobRef | null;
     own: boolean;
     old: boolean;
+    /** Null: a record from before summaries existed. */
+    summaries: Summaries | null;
     facts: Fact[];
   } | null;
+  /** This job's own outside pay (from its newest done research run, not the shown company record); null when that run checked no pay. */
+  pay: { figures: PayFigure[]; summary: string | null; error: string | null; title: string | null; checkedAt: string } | null;
   /** A research run with intent refresh is live. */
   refreshing: boolean;
   refreshError?: { message: string; at: string };
@@ -296,6 +360,8 @@ export interface JobDetail extends JobSummary {
   parse: ParseOutput | null;
   /** Named companyResearch because JobSummary.company is already the company's name. */
   companyResearch: CompanyView | null;
+  /** The posted salary's band for the Home city, as the card shows it; null when the card shows the text. */
+  postRange: { low: number; high: number } | null;
   scoreDetail: ScoreOutput | null;
   /** Your current ratings; a key you never set or cleared is absent. */
   yourScores: YourScores;

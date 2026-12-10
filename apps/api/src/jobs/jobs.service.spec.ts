@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { autoDismissAfterRefreshNote, autoDismissNote, companyKey, copy, DAY, RESEARCH_TTL_DAYS } from '@jh/shared';
 import { applyRuns, chatMessages, jobs, learnedPrefs, profile, ratingEvents, rounds, runs, statusEvents } from '../db/schema';
 import { cardCompany, dismissedOf } from './jobs.service';
+import { chatJobOf } from '../chat/chat.service';
 import { makeFixture, scoreOut, seedRun, type Fixture } from './test-helpers';
 import { forgetScoreInputs, noteScoreInputs, scorePrefs } from '../learning/state';
 
@@ -1441,10 +1442,11 @@ describe('job view: the resolved company, labels, the company section and refres
     it('two jobs on one company: the second shows the first job\'s record, not own', () => {
       const a = job(ladders, found(), 2 * DAY, 'https://a.com/j/1');
       const b = job({ ...ladders, positionTitle: 'Staff Eng' }, hit(), DAY, 'https://b.com/j/2');
-      expect(section(a)?.research).toEqual({ name: 'Turing', researchedAt: iso(f.clock.t - 2 * DAY), keptUntil: iso(f.clock.t + 28 * DAY), stale: false, forJob: null, own: true, old: false, facts });
+      expect(section(a)?.research).toEqual({ name: 'Turing', researchedAt: iso(f.clock.t - 2 * DAY), keptUntil: iso(f.clock.t + 28 * DAY), stale: false, forJob: null, own: true, old: false, summaries: null, facts });
+      expect(section(a)?.pay).toBeNull();
       expect(section(b)).toMatchObject({
         client: { name: 'Turing', how: 'search' },
-        research: { name: 'Turing', researchedAt: iso(f.clock.t - 2 * DAY), forJob: { id: a, company: 'Turing', companySource: 'client', via: ['Ladders'], url: 'https://a.com/j/1', status: summary(a).status, archived: false, title: 'Eng' }, own: false, facts },
+        research: { name: 'Turing', researchedAt: iso(f.clock.t - 2 * DAY), forJob: { id: a, company: 'Turing', companySource: 'client', via: ['Ladders'], url: 'https://a.com/j/1', status: summary(a).status, archived: false, title: 'Eng' }, own: false, summaries: null, facts },
         refreshing: false,
       });
     });
@@ -1475,7 +1477,8 @@ describe('job view: the resolved company, labels, the company section and refres
       const id = job(legacy, old, 40 * DAY);
       expect(section(id)).toEqual({
         client: null, sinceRead: true, refreshing: false,
-        research: { name: 'Acme Corp', researchedAt: iso(f.clock.t - 40 * DAY), keptUntil: iso(f.clock.t - 10 * DAY), stale: true, forJob: null, own: true, old: true, facts },
+        research: { name: 'Acme Corp', researchedAt: iso(f.clock.t - 40 * DAY), keptUntil: iso(f.clock.t - 10 * DAY), stale: true, forJob: null, own: true, old: true, summaries: null, facts },
+        pay: null,
       });
     });
     it('stale and keptUntil follow the server clock: stale from the instant the research expires, as the stale guard refreshes', () => {
@@ -1492,7 +1495,7 @@ describe('job view: the resolved company, labels, the company section and refres
     it('no client found: searchedAt is that run\'s finishedAt, with its why and no research', () => {
       const id = job(ladders, none, 3 * DAY);
       expect(section(id)).toEqual({
-        client: null, sinceRead: true, why: 'Nobody says.', searchedAt: iso(f.clock.t - 3 * DAY), research: null, refreshing: false,
+        client: null, sinceRead: true, why: 'Nobody says.', searchedAt: iso(f.clock.t - 3 * DAY), research: null, pay: null, refreshing: false,
       });
       expect(section(job(ladders, found(), DAY, 'https://b.com/j/2'))?.searchedAt).toBeUndefined();
     });
@@ -1507,6 +1510,72 @@ describe('job view: the resolved company, labels, the company section and refres
         f.handle.sqlite.prepare("UPDATE runs SET state = 'superseded' WHERE state = ?").run(state);
         expect(section(id)?.refreshing).toBe(false);
       }
+    });
+    describe('company insights: summaries, this job\'s outside pay, the post band', () => {
+      const SUMM = { overview: 'O', about: null, culture: 'C', career: null, worklife: null, leadership: null, outlook: null, other: null };
+      const fig = (figure: string) => ({ source: 'Levels', title: 'Engineer', figure, shape: 'point', low: null, high: null, basis: 'base', asOf: '2026-01', url: null });
+      const withPay = (title: string | null = 'Engineer') => ({ ...found(), summaries: SUMM, pay: [fig('$1'), fig('$2')], paySummary: 'PS', payTitle: title });
+      it('a new run carries summaries, the pay figures, summary and title, dated by the run', () => {
+        const id = job(ladders, withPay(), 2 * DAY);
+        expect(section(id)).toMatchObject({ research: { summaries: SUMM }, pay: { summary: 'PS', error: null, title: 'Engineer', checkedAt: iso(f.clock.t - 2 * DAY) } });
+        expect(section(id)?.pay?.figures).toHaveLength(2);
+      });
+      it('a pre-insights record has no summaries and no pay', () => {
+        const id = job(ladders, found());
+        expect(section(id)).toMatchObject({ research: { summaries: null }, pay: null });
+      });
+      it('a junk summaries value reads null', () => {
+        expect(section(job(ladders, { ...found(), summaries: 7 }))?.research?.summaries).toBeNull();
+      });
+      it('a pay error alone makes the pay block, with no figures', () => {
+        const id = job(ladders, { ...found(), pay: null, payError: 'ai_timeout' });
+        expect(section(id)?.pay).toEqual({ figures: [], summary: null, error: 'ai_timeout', title: null, checkedAt: iso(f.clock.t - DAY) });
+      });
+      it('a stored run with pay null and no payError has no pay block', () => {
+        expect(section(job(ladders, { ...found(), pay: null }))?.pay).toBeNull();
+      });
+      it('an empty pay list is still a pay block (checked, nothing found)', () => {
+        expect(section(job(ladders, { ...found(), pay: [], paySummary: null, payTitle: 'Engineer' }))?.pay).toMatchObject({ figures: [], title: 'Engineer' });
+      });
+      it('reuse job B: research is the company record\'s, pay is B\'s own run', () => {
+        const a = job(ladders, { ...found(), summaries: SUMM, pay: [fig('$A')], payTitle: 'A title' }, 2 * DAY, 'https://a.com/j/1');
+        const b = job({ ...ladders, positionTitle: 'Staff Eng' }, { ...hit(), pay: [fig('$B1'), fig('$B2')], paySummary: 'B', payTitle: 'Staff Eng' }, DAY, 'https://b.com/j/2');
+        const v = section(b)!;
+        expect(v.research).toMatchObject({ own: false, forJob: { id: a }, summaries: SUMM });
+        expect(v.pay).toMatchObject({ title: 'Staff Eng', summary: 'B', checkedAt: iso(f.clock.t - DAY) });
+        expect(v.pay?.figures.map((x) => x.figure)).toEqual(['$B1', '$B2']);
+      });
+      it('reuse job B: a company record with no pay (a pre-insights record from job A) does not hide B\'s own pay', () => {
+        job(ladders, { ...found(), summaries: SUMM }, 2 * DAY, 'https://a.com/j/1');
+        const b = job({ ...ladders, positionTitle: 'Staff Eng' }, { ...hit(), pay: [fig('$B1')], paySummary: 'B', payTitle: 'Staff Eng' }, DAY, 'https://b.com/j/2');
+        const v = section(b)!;
+        expect(v.research).toMatchObject({ own: false });
+        expect(v.pay).toMatchObject({ title: 'Staff Eng', summary: 'B' });
+        expect(v.pay?.figures.map((x) => x.figure)).toEqual(['$B1']);
+      });
+      it('stale title: after a re-read with no research since, pay keeps the old title and chat gets no outside pay', () => {
+        const id = job({ ...ladders, positionTitle: 'Old' }, withPay('Old'), 2 * DAY);
+        expect(chatJobOf(f.svc.detail(id)).outsidePay).toHaveLength(2);
+        seedRun(f, { jobId: id, kind: 'read', state: 'done', output: { ...ladders, positionTitle: 'New' } });
+        const d = f.svc.detail(id);
+        expect(d.companyResearch).toMatchObject({ sinceRead: false, pay: { title: 'Old' } });
+        expect(chatJobOf(d).outsidePay).toBeNull();
+      });
+      it('outsidePay maps title, source, figure and asOf only; no pay block is null', () => {
+        expect(chatJobOf(f.svc.detail(job(ladders, withPay()))).outsidePay).toEqual([{ title: 'Engineer', source: 'Levels', figure: '$1', asOf: '2026-01' }, { title: 'Engineer', source: 'Levels', figure: '$2', asOf: '2026-01' }]);
+        expect(chatJobOf(f.svc.detail(job(ladders, found(), DAY, 'https://b.com/j/2'))).outsidePay).toBeNull();
+      });
+      it('postRange is the card band as numbers; null when the card shows the text', () => {
+        const rng = (salary: string | null) => f.svc.detail(job({ ...ladders, salary }, undefined, DAY, `https://c.com/${Math.random()}`)).postRange;
+        expect(rng('$185K - $260K')).toEqual({ low: 185000, high: 260000 });
+        expect(rng('Competitive + equity')).toBeNull();
+        expect(rng(null)).toBeNull();
+      });
+      it('postRange reads the Home city band', () => {
+        f.handle.db.update(profile).set({ homeCity: 'Austin, TX' }).where(eq(profile.id, 1)).run();
+        const id = job({ ...ladders, salary: '$180K-$220K (NYC/SF); $160K-$200K (other US)' });
+        expect(f.svc.detail(id).postRange).toEqual({ low: 160000, high: 200000 });
+      });
     });
     describe('I12 refreshError', () => {
       const fail = (id: number) =>

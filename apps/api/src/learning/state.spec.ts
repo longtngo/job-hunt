@@ -5,7 +5,7 @@ import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { openDb, type DbHandle } from '../db/db';
 import { jobs, learnedPrefs, learnRuns, profile, ratingEvents } from '../db/schema';
-import { newestDoneRun, newestRun, ratingRows, scorePrefs, useLearned } from './state';
+import { newestDoneRun, newestRun, ratingRows, researchOutput, scorePrefs, useLearned } from './state';
 
 let home: string;
 let handle: DbHandle;
@@ -114,5 +114,27 @@ describe('reads', () => {
     const failed = addLearnRun('failed');
     expect(newestRun(handle)?.id).toBe(failed.id);
     expect(newestDoneRun(handle)?.id).toBe(done.id);
+  });
+});
+
+describe('researchOutput insight fields (lenient read, I8)', () => {
+  const read = (o: unknown) => researchOutput({ outputJson: JSON.stringify(o) });
+  it('junk in each insight field reads as null or is cut, and never throws', () => {
+    const r = read({ client: { name: 'A', how: 'post' }, facts: [], summaries: [], pay: [{ figure: '$1', low: '9' }, { low: 1 }], payTitle: 7 });
+    expect(r).toMatchObject({ summaries: null, payTitle: null });
+    expect(r?.pay).toHaveLength(1);
+    expect(r?.pay?.[0]).toMatchObject({ figure: '$1', low: null });
+    const t = read({ client: { name: 'A', how: 'post' }, facts: [], paySummary: 5, payError: 5 });
+    expect(t?.paySummary).toBeNull();
+    expect(t?.payError).toBeNull();
+  });
+  it('a stored non-array pay reads null (not run), an empty array stays []', () => {
+    const base = { client: { name: 'A', how: 'post' }, facts: [] };
+    for (const pay of ['x', {}, 7]) expect(read({ ...base, pay })?.pay).toBeNull();
+    expect(read({ ...base, pay: [] })?.pay).toEqual([]);
+  });
+  it('a pre-insights record has none of the keys', () => {
+    const r = read({ client: { name: 'A', how: 'post' }, facts: [] });
+    expect(r).toEqual({ client: { name: 'A', how: 'post' }, facts: [] });
   });
 });

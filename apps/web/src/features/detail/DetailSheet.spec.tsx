@@ -109,9 +109,9 @@ describe('DetailSheet', () => {
     expect(actions.className).toMatch(/\bml-auto\b/);
   });
 
-  it('sections appear in order Why, Interview rounds, Job description, Company, Timeline, Notes', async () => {
+  it('sections appear in order Why, Interview rounds, Job description, Company insights, Timeline, Notes', async () => {
     await open(detail(1));
-    expect(screen.getAllByTestId('section-title').map((e) => e.textContent)).toEqual(['Why 7.0', 'Interview rounds', 'Job description', 'Company', 'Timeline', 'Notes']);
+    expect(screen.getAllByTestId('section-title').map((e) => e.textContent)).toEqual(['Why 7.0', 'Interview rounds', 'Job description', 'Company insights', 'Timeline', 'Notes']);
   });
 
   it('Collapse all hides every section body and the toggle flips; Expand all restores', async () => {
@@ -449,7 +449,11 @@ describe('DetailSheet', () => {
   });
 
   it('fact badges (match and conflict only), labels, links and the summary', async () => {
-    await open(detail(1));
+    const facts = [...company().research!.facts.filter((f) => f.key !== 'benefits'), { key: 'news' as const, value: 'Quiet.', sources: [], vsPost: 'conflicting' as const }];
+    await open(detail(1, { companyResearch: company({ research: { ...company().research!, facts } }) }));
+    const ins = within(screen.getByText('Company insights', { selector: '[data-testid="section-title"]' }).closest('[data-slot="collapsible"]') as HTMLElement);
+    fireEvent.click(ins.getByRole('button', { name: 'Expand all insights' }));
+    fireEvent.click(ins.getByRole('button', { name: 'Details' }));
     expect(screen.getByText(/^Co1 · researched /)).toBeTruthy();
     expect(screen.getByText('matches post').className).toContain('bg-hi-soft');
     expect(screen.getByText('conflicts with post').className).toContain('bg-mid-soft');
@@ -462,6 +466,7 @@ describe('DetailSheet', () => {
 
   it('a non-http source is not rendered as a link', async () => {
     await open(detail(1, { companyResearch: company({ research: { ...company().research!, facts: [{ key: 'news', value: 'v', sources: [BAD], vsPost: 'not_in_post' }] } }) }));
+    fireEvent.click(within(screen.getByText('Company insights', { selector: '[data-testid="section-title"]' }).closest('[data-slot="collapsible"]') as HTMLElement).getByRole('button', { name: 'Expand all insights' }));
     expect(screen.queryByRole('link', { name: /script:/ })).toBeNull();
     expect(screen.getByText(BAD)).toBeTruthy();
   });

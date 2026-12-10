@@ -1,13 +1,13 @@
 import { createClaudeCode, type ClaudeCodeSettings } from 'ai-sdk-provider-claude-code';
 import type { LanguageModel } from 'ai';
-import { TOPICS, type McpFeature, type SearchCall } from '@jh/shared';
+import { Summaries, TOPICS, type McpFeature, type SearchCall } from '@jh/shared';
 import type { z } from 'zod';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { enabledFor } from '../ai-tools/ai-tools.service';
 import { breaker } from './breaker';
 
-export type Task = 'parse' | 'screen' | 'client' | 'research' | 'score' | 'round' | 'learn' | 'search' | 'applyMap' | 'applyEssay' | 'chat';
+export type Task = 'parse' | 'screen' | 'client' | 'research' | 'pay' | 'score' | 'round' | 'learn' | 'search' | 'applyMap' | 'applyEssay' | 'chat';
 export type Server = ReturnType<typeof enabledFor>[number];
 /** The side chat's per-answer inputs: its ticked servers, and a callback for the CLI's MCP connection status. */
 type ChatModelOpts = { servers: Server[]; onMcpStatus?: (servers: { name: string; status: string }[]) => void };
@@ -18,6 +18,7 @@ export const TOOLS: Record<Task, string[]> = {
   screen: [],
   client: ['WebSearch', 'WebFetch'],
   research: ['WebSearch', 'WebFetch'],
+  pay: ['WebSearch', 'WebFetch'],
   score: [],
   round: ['WebSearch'],
   learn: [],
@@ -31,9 +32,12 @@ export const TOOLS: Record<Task, string[]> = {
 /** The MCP feature whose ticked servers a task may use. The chat path takes its servers from `ChatModelOpts`, never from `mcpFor`. */
 const FEATURE_OF: Partial<Record<Task, McpFeature>> = { applyEssay: 'essay' };
 
+/** Base turn budget for the tool-heavy tasks (measured: research needs 25, pay 29); every other task gets 12. */
+const BASE_TURNS: Partial<Record<Task, number>> = { research: 25, pay: 29 };
+
 /** The CLI settings for one task (every call the app makes goes through here). Ticked servers add their stdio config, `dontAsk` (only the allowed tools run) and an allow-list of their tool names. */
 export function settingsFor(task: Task, servers: Server[], cwd: string): ClaudeCodeSettings {
-  const base = { tools: TOOLS[task], cwd, permissionMode: 'bypassPermissions' as const, maxTurns: 12,
+  const base = { tools: TOOLS[task], cwd, permissionMode: 'bypassPermissions' as const, maxTurns: BASE_TURNS[task] ?? 12,
     // Only the app's own tools: no user/project MCP servers, and no prompts (resume, LinkedIn text) kept in ~/.claude/projects.
     strictMcpConfig: true, persistSession: false,
     // Prompts carry employer text (job posts, form questions, pages) as written. The CLI attaches any file a prompt names as `@<path>`
@@ -62,20 +66,30 @@ export function aiModels(home: string, mcpFor: (f: McpFeature) => Server[] = () 
     return provider(task === 'search' ? 'haiku' : 'sonnet', settingsFor(task, feature ? mcpFor(feature) : [], cwd));
   };
   const chat = (o?: ChatModelOpts) => provider('sonnet', { ...settingsFor('chat', o?.servers ?? [], cwd), onMcpStatusChange: (e) => o?.onMcpStatus?.(e.servers) });
-  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), applyMap: make('applyMap'), applyEssay: make('applyEssay'), chat };
+  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), pay: make('pay'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), applyMap: make('applyMap'), applyEssay: make('applyEssay'), chat };
 }
 
 /** Whether MCP servers are attached to this model (its settings carry `mcpServers`): their instructions and tool descriptions reach the model with no tool call at all. */
 export const mcpAttached = (m: unknown): boolean => Object.keys((m as { settings?: { mcpServers?: object } } | null)?.settings?.mcpServers ?? {}).length > 0;
 
-const FIXED: Record<Task, unknown> = {
+export const FIXED: Record<Task, unknown> = {
   parse: {
     companyName: 'Acme', positionTitle: 'Engineer', location: 'Remote', workMode: 'Remote', salary: null,
     technologies: ['TypeScript'], description: 'Build things.', benefits: [], companyClaims: [], postedBy: [], employer: null, isJobPosting: true,
   },
   screen: { obviousMisfit: false, reason: '' },
   client: { client: null, poster: null, direct: false, confidence: 'low', how: 'fake: no client line', evidence: [] },
-  research: { facts: TOPICS.map((key) => ({ key, value: `Fake ${key}.`, sources: [], asOf: '2026-01', vsPost: 'not_in_post' })) },
+  research: {
+    facts: TOPICS.map((key) => ({ key, value: `Fake ${key}.`, sources: [], asOf: '2026-01', vsPost: 'not_in_post' })),
+    summaries: Object.fromEntries(Object.keys(Summaries.shape).map((k) => [k, `Fake ${k}.`])),
+  },
+  pay: {
+    pay: [
+      { source: 'Levels.fyi', title: 'Engineer', figure: '$150K - $200K', shape: 'range', low: 150000, high: 200000, basis: 'base', asOf: '2026-01', url: 'https://www.levels.fyi/' },
+      { source: 'Glassdoor', title: 'Engineer', figure: '$180K median', shape: 'point', low: 180000, high: 180000, basis: 'total', asOf: null, url: 'https://www.glassdoor.com/' },
+    ],
+    summary: 'Fake pay summary.',
+  },
   score: {
     score: 7, rationale: 'Fake rationale.', strengths: ['Fit'], gaps: [], dealbreakersHit: [],
     breakdown: { skills: 8, level: 7, location: 9, pay: 5, culture: 6 },
@@ -259,5 +273,5 @@ export function fakeModels(): Models {
       warnings: [],
     }),
   });
-  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), applyMap: make('applyMap'), applyEssay: make('applyEssay'), chat: make('chat') };
+  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), pay: make('pay'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), applyMap: make('applyMap'), applyEssay: make('applyEssay'), chat: make('chat') };
 }

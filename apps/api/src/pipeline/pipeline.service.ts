@@ -316,7 +316,7 @@ export class PipelineService implements Enqueuer {
   }
 
   /** True when the row was still current and is now done after a real AI call: a handler that made none (an output-less score, a
-   * research cache hit) returns no model. */
+   * research with no client) returns no model; a reused research run still makes the pay call, so it has one. */
   private complete(run: RunRow, res: { output: unknown; model?: string }): boolean {
     return this.db.transaction((tx) => {
       const { changes } = tx.update(runs)

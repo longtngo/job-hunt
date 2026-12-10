@@ -119,13 +119,17 @@ const names = (label: string, city: HomeCity) =>
   label.toLowerCase().split(JOIN_RE).some((part) => city.words.includes(part))
   || city.words.some((w) => w.includes(',') && label.toLowerCase().includes(w));
 
-function band(rs: Seg[], homeCity: string | null): string {
+/** What the card shows: `seg` is the segment shown (null for "Varies by location"), `text` the line. */
+type Shown = { seg: Seg | null; text: string };
+
+function band(rs: Seg[], homeCity: string | null): Shown {
   const city = HOME_CITIES.find((c) => c.name === homeCity);
-  if (!city) return copy.variesByLocation;
+  const varies: Shown = { seg: null, text: copy.variesByLocation };
+  if (!city) return varies;
   const named = rs.filter((r) => r.kind === 'place' && names(r.label ?? '', city)); // a 'place' always has its label
   const wide = city.country === 'US' ? rs.filter((r) => r.kind === 'otherUs' || r.kind === 'us' || r.kind === 'none') : [];
   const b = named.length === 1 ? named[0] : named.length === 0 && wide.length === 1 ? wide[0] : null;
-  return b ? `${fmt(b, false)}${b.label ? ` (${b.label})` : ''}` : copy.variesByLocation;
+  return b ? { seg: b, text: `${fmt(b, false)}${b.label ? ` (${b.label})` : ''}` } : varies;
 }
 
 const MAX_POSTED = 500;
@@ -145,20 +149,32 @@ export function postedTops(posted: string): { tops: number[]; cur: string; hourl
   return { tops: read.map((r) => r.hi ?? r.lo), cur: read[0].cur, hourly: read.some((r) => r.hourly) };
 }
 
-export function shortSalary(posted: string | null, homeCity: string | null): string | null {
-  if (!posted) return posted;
+/** The one picker behind `shortSalary` and `postedBand`; null when the card shows the posted text as it is. */
+function show(posted: string, homeCity: string | null): Shown | null {
   const read = readAll(posted);
-  if (!read) return posted;
+  if (!read) return null;
   if (read.length === 1) {
     const [r] = read;
-    if (r.kind === 'none' || r.kind === 'level') return fmt(r, true);
-    if (r.kind === 'us') return `${fmt(r, true)} (US)`;
+    if (r.kind === 'none' || r.kind === 'level') return { seg: r, text: fmt(r, true) };
+    if (r.kind === 'us') return { seg: r, text: `${fmt(r, true)} (US)` };
     return band(read, homeCity);
   }
-  if (read.every((r) => r.kind === 'level')) return `${fmt(read[0], false)} + more`;
+  if (read.every((r) => r.kind === 'level')) return { seg: read[0], text: `${fmt(read[0], false)} + more` };
   // One unlabeled range beside labeled ones is the general band; two of them say nothing about which applies.
   if (read.filter((r) => r.kind === 'none').length <= 1 && read.every((r) => r.kind === 'place' || r.kind === 'us' || r.kind === 'otherUs' || r.kind === 'none')) return band(read, homeCity);
-  return posted;
+  return null;
+}
+
+export function shortSalary(posted: string | null, homeCity: string | null): string | null {
+  if (!posted) return posted;
+  return show(posted, homeCity)?.text ?? posted;
+}
+
+/** The segment `shortSalary` displays, as annual USD numbers; null when the card shows the raw text or "Varies by location", or the
+ * segment is hourly, not in `$`, or "up to". */
+export function postedBand(posted: string | null, homeCity: string | null): { low: number; high: number } | null {
+  const r = posted ? show(posted, homeCity)?.seg : null;
+  return r && r.cur === '$' && !r.hourly && !r.upTo ? { low: Math.round(r.lo), high: Math.round(r.hi ?? r.lo) } : null;
 }
 
 /** The line a score prompt gets about pay for the candidate's Home city: the band the card shows, so the score and the card never read
