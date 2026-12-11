@@ -19,6 +19,8 @@ test('a run with a cap of 1 adds one job, and Add anyway adds the one over the c
   await expect(page.getByRole('list', { name: 'Saved searches' }).getByText('Remote roles')).toBeVisible();
 
   await page.getByRole('button', { name: 'Run now' }).click();
+  // The rows below rely on the newest run opening by itself (nothing here clicks its card).
+  await expect(page.getByRole('button', { name: /2 links found/ })).toHaveAttribute('aria-expanded', 'true', { timeout: 60_000 });
   const row = (company: string) => page.getByRole('listitem').filter({ hasText: `${company} - ` });
   await expect(row('Acme')).toContainText('Senior Engineer', { timeout: 60_000 });
   await expect(page.getByText('2 links found, 1 added, 0 dropped.', { exact: false })).toBeVisible();
