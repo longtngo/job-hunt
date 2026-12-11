@@ -67,6 +67,12 @@ const btn = (name: string | RegExp) => screen.getByRole('button', { name });
 const wait = (ms = 80) => new Promise((r) => setTimeout(r, ms));
 
 describe('PanelCards: questions', () => {
+  it('a question note keeps its line break: the held value and the section read on two lines', () => {
+    mount(<PanelCards run={run({ questions: [q({ context: 'The page shows: Yes\nEmergency contact' })] })} {...cbs()} />);
+    const note = screen.getByText((_, el) => el?.textContent === 'The page shows: Yes\nEmergency contact' && el.children.length === 0);
+    expect(note.className).toContain('whitespace-pre-line');
+  });
+
   it('the first question reads page n of m, the next "Also on this page"; Use this answer sends the answer with Remember ticked', async () => {
     const hits = serve();
     mount(<PanelCards run={run({ questions: [q(), q({ fieldId: 'f3', label: 'Pronouns', required: false, reason: 'voluntary', context: null })] })} {...cbs()} />);

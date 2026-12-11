@@ -47,7 +47,7 @@ export const MARKED: Record<FieldSource, 'you answered' | 'check' | null> = {
 };
 export type SentField = { page: number; label: string; value: string; source: FieldSource };
 export type RunStep = { at: string; kind: 'ok' | 'now' | 'you' | 'youstep' | 'bad' | 'ask' | 'sent'; text: string; sub?: string };
-/** `rememberable`: false for a secret or voluntary question, whose answer is never remembered; `placeholder`: a select's own empty choice ("Select..."), not among `options`. */
+/** `rememberable`: false for a secret or voluntary question, or one in another person's section, whose answer is never remembered; `placeholder`: a select's own empty choice ("Select..."), not among `options`. */
 export type Question = { fieldId: string; label: string; kind: 'text' | 'essay' | 'choice'; options: string[]; required: boolean; reason: 'salary' | 'required' | 'essay' | 'voluntary'; context: string | null; draft: string | null; rememberable: boolean; placeholder: string | null; /** MCP report lookups the draft used (0 when none or not drafted). */ lookups: number; /** Report folders the draft read, in the Reports row's include list. */ folders: string[] };
 export type ReviewInfo = { page: number; final: boolean; reason: 'always' | 'answered' | 'first' | 'skipped' | 'unread'; /** Required controls the agent could not read, by label. */ unread: string[]; answered: number; guessed: number; fields: SentField[]; /** `end`: the earlier pages' sent fields ("Already sent"); `page`: none. */ sentBefore: SentField[] };
 export type ApplyRecord = { host: string; pages: number; fields: SentField[]; answered: number; tookControl: number; confirmation: string | null; sent: { method: string; path: string; status: number | null; /** An Ashby autosave or upload: listed, never a send. */ draft?: true }[] };
@@ -81,7 +81,7 @@ export type AnswerInput = z.infer<typeof AnswerInput>;
 export type SavedAnswerInput = z.infer<typeof SavedAnswerInput>;
 /** `lastUsedOn`: the company of the last use. `secret`: the question looks secret (the API's isSecret), so it fills only a question worded the same and never goes to the AI. */
 export type SavedAnswer = { id: number; key: string; question: string; answer: string; uses: number; lastUsedOn: string | null; secret: boolean };
-export const ApplyMapOutput = z.object({ fields: z.array(z.object({ id: z.string(), value: z.string().nullable(), basis: z.enum(['profile', 'resume', 'saved', 'guess', 'unknown']), essay: z.boolean() })) });
+export const ApplyMapOutput = z.object({ fields: z.array(z.object({ id: z.string(), value: z.string().nullable(), basis: z.enum(['profile', 'resume', 'saved', 'guess', 'unknown']), essay: z.boolean(), saved: z.number().nullable().optional() })) });
 export const ApplyEssayOutput = z.object({ text: z.string() });
 
 /** The run's reason says the post has no usable Apply (no-apply, unreachable, needs-file): stopped for it, the run waits on you; closed with it, it stays "Couldn't apply". */

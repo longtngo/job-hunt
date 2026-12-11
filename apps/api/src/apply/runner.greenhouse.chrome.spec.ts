@@ -771,6 +771,54 @@ describe('the runner on Greenhouse react-select boxes', () => {
   );
 
   it(
+    'a required box that moves into another person\'s section and still shows the agent\'s pick is asked with the section and what the page shows; skipping that keeps the value',
+    withRunner(
+      ROUTES(GH_FIRST_NAME + '<fieldset><legend>Travel</legend>' + rsBox({ ...TRAVEL, resection: 'Emergency contact' }) + '</fieldset>' + RESUME),
+      { stop: 'always', models: mapModels(travels(1)) },
+      async ({ f, h, runner }) => {
+        void runner.run(f.url('/p'));
+        const asked: (string | null)[] = [];
+        await drive(
+          h,
+          runner,
+          (q) => {
+            asked.push(q.context);
+            skip(runner)(q);
+          },
+          inReview(h),
+        );
+        expect(asked).toEqual(['The page shows: Yes\nEmergency contact']);
+        expect(runner.snapshot().review?.fields.find((x) => x.label === TRAVEL_W)).toMatchObject({ value: 'Yes' });
+      },
+    ),
+    T,
+  );
+
+  it(
+    'a box in a section that names no other person, held value ending in the section name (the page reads values whitespace-normalized): asked with the whole value; skipping that keeps it',
+    withRunner(
+      ROUTES(GH_FIRST_NAME + '<fieldset><legend>Travel</legend>' + rsBox({ ...TRAVEL, options: ['Yes Contact', 'No'], resection: 'Contact' }) + '</fieldset>' + RESUME),
+      { stop: 'always', models: mapModels((label, opts, n) => (label.startsWith('Are you willing to travel') && n <= 1 ? opts[0] : null)) },
+      async ({ f, h, runner }) => {
+        void runner.run(f.url('/p'));
+        const asked: (string | null)[] = [];
+        await drive(
+          h,
+          runner,
+          (q) => {
+            asked.push(q.context);
+            skip(runner)(q);
+          },
+          inReview(h),
+        );
+        expect(asked).toEqual(['The page shows: Yes Contact']);
+        expect(runner.snapshot().review?.fields.find((x) => x.label === TRAVEL_W)).toMatchObject({ value: 'Yes Contact' });
+      },
+    ),
+    T,
+  );
+
+  it(
     'an optional box relabelled to someone else\'s question (never filled by rules) that still shows the agent\'s pick is asked with that value, not skipped',
     withRunner(ROUTES(GH_FIRST_NAME + rsBox({ ...TRAVEL, required: false, relabel: 'Is your reference willing to travel?' }) + RESUME), { stop: 'always', models: mapModels(travels(1)) }, async ({ f, h, runner }) => {
       void runner.run(f.url('/p'));

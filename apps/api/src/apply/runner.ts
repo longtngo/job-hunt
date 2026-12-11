@@ -6,7 +6,6 @@ import { BadRequestException, ConflictException, Logger } from '@nestjs/common';
 import {
   type AnswerInput,
   ApplyEssayOutput,
-  ApplyMapOutput,
   applyCopy,
   type ApplyDetails,
   type ApplyReason,
@@ -39,7 +38,8 @@ import { control, field, GREENHOUSE_HOSTS, type Field, isSecret, type PageRead, 
 import type { Gate } from './gate';
 import { awaitOutcome, confirmationOf, decideHandBack, sendsOf, sentRecord } from './outcome';
 import { UPLOAD_MS, UploadTracker, type UploadMs } from './uploads';
-import { applyAi, ask, type FillPlan, mapPromptInput, matchOption, resolveRules, resumeSlot, type ResolveCtx, unmarked } from './resolve';
+import { mapLeftover } from './ai-map';
+import { ask, type FillPlan, matchOption, resolveRules, resumeSlot, type ResolveCtx, unmarked } from './resolve';
 
 export interface RunHost {
   job(): { company: string; title: string; url: string; description: string; ingested: boolean }; // re-read from the DB on every call (I18)
@@ -1439,6 +1439,8 @@ export class ApplyRunner {
   private async resolve(fields: Field[], prof: ReturnType<RunHost['profile']>, job: RunJob): Promise<FillPlan[] | null> {
     const { host } = this.o;
     const ctx = (): ResolveCtx => ({ details: prof.details, resumePath: prof.resumePath, saved: host.saved(), answers: this.answers });
+    // What each field's note says the page shows, recorded where the note is made (the context string is never parsed back).
+    const noted: Record<string, string> = {};
     // An option field that holds what the agent wrote (carried over a relabel, or written before the page moved it) is never
     // skipped, by the AI or by you: the page would send that value unreviewed. The page's value is asked about until answered.
     const heldAsk = (f: Field | undefined, p: FillPlan): FillPlan => {
@@ -1447,24 +1449,28 @@ export class ApplyRunner {
       if (!f || !held.length || this.written[f.id] === undefined) return p;
       const shows = held.join(', ');
       // Any question about it (the AI's, or one asked again after an answer that is no option) says what the page shows.
-      if (p.action === 'ask' && p.ask && p.ask.context === null && p.ask.kind !== 'essay') return { ...p, ask: { ...p.ask, context: `${HELD_TEXT}${shows}` } };
+      // An ask already showing another person's section (its context is the section) keeps it under the note.
+      const note = (q: FillPlan): FillPlan => (q.ask ? (noted[f.id] = shows, { ...q, ask: { ...q.ask, context: `${HELD_TEXT}${shows}${q.ask.context ? `\n${q.ask.context}` : ''}` } }) : q);
+      if (p.action === 'ask' && p.ask && (p.ask.context === null || (f.section && p.ask.context === f.section)) && p.ask.kind !== 'essay') return note(p);
       if (p.action !== 'skip') return p;
       // Skipped while asked with this very value ("leave it blank"): the page's value is kept, reviewed with the source the
       // agent wrote it with. `heldShown` is set only from the questions shown, at the wait (an aborted wait clears it), so a
       // skip given to any other question never keeps it.
       const a = this.answers[f.id];
       if (a && 'skip' in a && this.heldShown[f.id] === shows) return { fieldId: f.id, action: 'keep', value: shows, source: this.wroteWith[f.id] ?? 'guess' };
-      return ask(f, 'required', `${HELD_TEXT}${shows}`);
+      return note(ask(f, 'required'));
     };
     const ruled = resolveRules(fields, ctx());
     const { leftover } = ruled;
     const plans = ruled.plans.map((p) => heldAsk(fields.find((f) => f.id === p.fieldId), p));
     // The boxes a group has ticked when the run first sees it, before any fill: the page's own, never the agent's to absorb later.
     for (const f of fields) if (f.kind === 'checkbox' && f.chosen && this.ticked[f.id] === undefined) this.ticked[f.id] = f.chosen;
+    // An error or timeout in an AI call leaves that call's fields asked.
     // aiOpts is set exactly when aiPlans is: an entry made for other options (or none) is made again.
     const unmapped = leftover.filter((f) => this.aiOpts[f.id] !== optsOf(f));
     if (unmapped.length) {
-      for (const p of applyAi(unmapped, await this.map(unmapped, ctx(), prof.resumeText, job))) this.aiPlans[p.fieldId] = p;
+      const mapped = await mapLeftover(unmapped, ctx(), { models: this.o.models, job: jobRef(job), resume: prof.resumeText, signal: this.ac.signal, log: (event) => this.log.log(event) });
+      for (const p of mapped) this.aiPlans[p.fieldId] = p;
       for (const f of unmapped) this.aiOpts[f.id] = optsOf(f);
     }
     plans.push(...leftover.map((f) => heldAsk(f, this.aiPlans[f.id])));
@@ -1511,7 +1517,7 @@ export class ApplyRunner {
       this.questions = asks;
       // What each held question shows, as shown now (never at plan time: an essay's re-resolve runs before the wait).
       for (const q of asks) {
-        if (q.context?.startsWith(HELD_TEXT)) this.heldShown[q.fieldId] = q.context.slice(HELD_TEXT.length);
+        if (q.context?.startsWith(HELD_TEXT) && noted[q.fieldId] !== undefined) this.heldShown[q.fieldId] = noted[q.fieldId];
         else delete this.heldShown[q.fieldId];
       }
       host.step({ kind: 'ask', text: `Asked ${asks.length === 1 ? '1 question' : `${asks.length} questions`}`, sub: asks.map((q) => q.label).join(', ') });
@@ -1524,14 +1530,6 @@ export class ApplyRunner {
       // Each answered field is resolved again; an answer that is no option of it is asked again.
       reresolve();
     }
-  }
-
-  /** applyMap over the leftover fields (120 s, aborted by the run); an error or timeout is null: every field unknown. */
-  private async map(leftover: Field[], ctx: ResolveCtx, resume: string | null, job: RunJob) {
-    const prompt = prompts.applyMap({ ...mapPromptInput(leftover, ctx.details, ctx.saved), job: jobRef(job), resume });
-    const out = await runTask(this.o.models, 'applyMap', prompt, ApplyMapOutput, this.ac.signal).catch(() => null);
-    this.ac.signal.throwIfAborted();
-    return out?.output ?? null;
   }
 
   /** One essay draft (`mine`: your edit, rewritten; `max`: the field's maxlength, told to the model): the text (null on an error or timeout), the report lookups it made, the folders it read, and whether any MCP server was attached to the call (the ask-or-fill gate: a server's instructions reach the model with no tool call). Logs counts only. */

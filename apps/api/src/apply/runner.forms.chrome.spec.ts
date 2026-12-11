@@ -1,8 +1,12 @@
 // The runner on real headless Chrome behind the gate, over ATS-shaped pages: the Apply control, radios, files (the resume
 // goes to one slot; a file it cannot attach stops the run), labels in review, a form with no email or file input, a footer
 // newsletter, a character counter, voluntary answers never remembered. The pages are the reviewers' shapes.
+import type { SavedAnswer } from '@jh/shared';
+import type { LanguageModel } from 'ai';
 import { describe, expect, it } from 'vitest';
+import { fakeModels, type Models } from '../ai/models';
 import type { ApplyRunner } from './runner';
+import { savedKey } from './saved-answers';
 import { NE, OK_PAGE } from './test/forms';
 import { answering, posts, withRunner } from './test/host';
 
@@ -227,4 +231,40 @@ describe('a live character counter in the label', () => {
     await answering(h, runner, 'review', 'a long answer here', 25_000);
     expect(runner.snapshot().review?.fields).toContainEqual(expect.objectContaining({ label: 'Why us?', value: 'a long answer here', source: 'essay-edited' }));
   }), 60_000);
+});
+
+describe('saved answers by meaning (backlog 28)', () => {
+  const PAY = 'What base salary do you expect (USD)?';
+  const SPOUSE = "Spouse's employer";
+  const sv = (question: string, answer: string): SavedAnswer => ({ id: 1, key: savedKey(question), question, answer, uses: 0, lastUsedOn: null, secret: false });
+  /** applyMap names saved answer 0 for the pay field, and answers nothing else. */
+  const byIndex = (): Models => {
+    const base = fakeModels();
+    const model = base.applyMap() as Exclude<LanguageModel, string>;
+    type Call = { prompt: { content: unknown }[] };
+    const gen = model.doGenerate as unknown as (o: Call) => Promise<object>;
+    return { ...base, applyMap: () => ({ ...model, doGenerate: async (o: Call) => {
+      const id = /\\"id\\":\\"([^\\"]+)\\",\\"label\\":\\"What base salary/.exec(JSON.stringify(o.prompt))?.[1];
+      return { ...(await gen(o)), content: [{ type: 'text', text: JSON.stringify({ fields: id ? [{ id, value: 'ignored', basis: 'saved', essay: false, saved: 0 }] : [] }) }] };
+    } }) } as unknown as Models;
+  };
+  it('a reworded pay question is filled from the saved answer the AI names, reviewed as a guess', withRunner({
+    '/p': page(NE + `<label for=pay>${PAY}</label><input id=pay name=pay>`),
+    '/done': { html: OK_PAGE },
+  }, { stop: 'always', saved: [sv('Expected base salary (USD)', '150000')], models: byIndex() }, async ({ f, h, runner }) => {
+    void runner.run(f.url('/p'));
+    await h.until('review');
+    expect(runner.snapshot().review?.fields.find((x) => x.label === PAY)).toMatchObject({ value: '150000', source: 'guess' });
+  }), T);
+  it('I10: an asked pay or other-person question takes your answer after the re-resolve', withRunner({
+    '/p': page(NE + `<label for=pay>${PAY}</label><input id=pay name=pay required><label for=sp>${SPOUSE}</label><input id=sp name=sp required>`),
+    '/done': { html: OK_PAGE },
+  }, { stop: 'always' }, async ({ f, h, runner }) => {
+    void runner.run(f.url('/p'));
+    await h.until('waiting');
+    expect(runner.snapshot().questions.map((q) => [q.label, q.reason])).toEqual([[PAY, 'salary'], [SPOUSE, 'required']]);
+    await answering(h, runner, 'review', '130000');
+    const got = runner.snapshot().review?.fields.filter((x) => x.label === PAY || x.label === SPOUSE).map((x) => [x.label, x.value, x.source]);
+    expect(got).toEqual([[PAY, '130000', 'asked'], [SPOUSE, '130000', 'asked']]);
+  }), T);
 });

@@ -1,4 +1,4 @@
-import { APPLY_STATES, ApplyDetails, MARKED, applyCopy, awayApplying, needsYouOf, noUsableApply, protectedApplying, possessive, type ApplyState, type ApplyReason } from './apply';
+import { APPLY_STATES, ApplyDetails, ApplyMapOutput, MARKED, applyCopy, awayApplying, needsYouOf, noUsableApply, protectedApplying, possessive, type ApplyState, type ApplyReason } from './apply';
 
 describe('apply', () => {
   it.each<[ApplyState, ApplyReason | null, boolean]>([
@@ -93,4 +93,13 @@ describe('apply', () => {
     expect(f('stopped', 'needs-file', false, true)).toBe("Couldn't apply · needs a file · back in the Inbox");
     expect(f('closed', 'job-moved')).toBe('Removed: the job moved');
   });
+});
+
+it('ApplyMapOutput takes an optional saved index: a number, null or absent; never a string', () => {
+  const row = { id: 'f1', value: null, basis: 'saved', essay: false };
+  expect(ApplyMapOutput.parse({ fields: [{ ...row, saved: 2 }] }).fields[0].saved).toBe(2);
+  expect(ApplyMapOutput.parse({ fields: [{ ...row, saved: null }] }).fields[0].saved).toBeNull();
+  expect(ApplyMapOutput.parse({ fields: [row] }).fields[0].saved).toBeUndefined();
+  expect(ApplyMapOutput.safeParse({ fields: [{ ...row, saved: '1' }] }).success).toBe(false);
+  expect(ApplyMapOutput.parse({ fields: [{ ...row, saved: 1.5 }] }).fields[0].saved).toBe(1.5); // a float reaches applyAi and is refused there
 });

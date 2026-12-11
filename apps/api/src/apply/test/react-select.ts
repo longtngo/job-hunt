@@ -33,6 +33,8 @@ export type RsBox = {
   churn?: boolean;
   /** After the box's first pick, the page renames its question to this (the reader stamps it anew). */
   relabel?: string;
+  /** With `relabel`: the legend of the box's fieldset is renamed to this too (the question moves into another person's section). */
+  resection?: string;
   /** Once the menu first closes, the page replaces the box's options with these. */
   swap?: string[];
   /** The menu's options arrive in steps: on the first open, each of these is appended `step` ms after the one before. */
@@ -100,7 +102,7 @@ window.RS = (o) => {
     const set = () => { st.value = !o.multi ? [v] : st.value.includes(v) ? st.value.filter((x) => x !== v) : [...st.value, v, ...(o.alsoAdds ? [o.alsoAdds] : [])]; };
     if (o.lateShow) setTimeout(() => { set(); paint(); }, o.lateShow); else set();
     st.open = false; st.typed = ''; paint();
-    if (o.relabel && !st.relabelled) { st.relabelled = true; document.getElementById(o.id + '-label').firstChild.textContent = o.relabel; }
+    if (o.relabel && !st.relabelled) { st.relabelled = true; document.getElementById(o.id + '-label').firstChild.textContent = o.relabel; if (o.resection) document.getElementById(o.id).closest('fieldset').querySelector('legend').textContent = o.resection; }
     if (o.drift && !st.drifted) {
       st.drifted = true;
       document.addEventListener('focusin', function f(e) {

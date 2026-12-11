@@ -52,7 +52,7 @@ function QuestionCard({ r, q, first }: { r: ApplyRunDetail; q: Question; first: 
   const [remember, setRemember] = useState(true);
   const busy = answer.isPending || ctl.isPending || again.isPending;
   const essay = q.kind === 'essay';
-  // Essays, secret fields and voluntary questions (rememberable false) are never remembered: no box, and the answer carries no remember.
+  // Essays, secret fields, voluntary questions and another person's section (rememberable false) are never remembered: no box, and the answer carries no remember.
   const keep = !essay && q.rememberable;
   const blank = !v.trim();
   // Your edit in the box (not the agent's draft, not empty) is what Draft again rewrites.

@@ -2,7 +2,7 @@ import { prompts, type ApplyDetails, type SavedAnswer } from '@jh/shared';
 import { describe, expect, it } from 'vitest';
 import { type Field, isSecret } from './extract';
 import { savedKey } from './saved-answers';
-import { applyAi, isEssay, isSalary, isVoluntary, mapPromptInput, matchOption, resolveRules, type ResolveCtx, unmarked } from './resolve';
+import { applyAi, classOf, isEssay, isSalary, isVoluntary, mapInputs, matchOption, resolveRules, type ResolveCtx, topicOf, unmarked } from './resolve';
 
 let n = 0;
 const f = (label: string, o: Partial<Field> = {}): Field => ({
@@ -85,15 +85,15 @@ describe('matchOption', () => {
     const vol = f('Employment status', { kind: 'radio', options: ['Employed', 'Unemployed', 'Protected veteran'] });
     const c = ctx({ details: emp });
     expect(one(vol, c).plan?.ask).toMatchObject({ reason: 'voluntary' });
-    expect(mapPromptInput([vol], emp, []).fields).toEqual([]);
-    // a saved voluntary detail that overlaps exactly one option is still asked
-    expect(one(f('Veteran status', { kind: 'radio', options: ['Protected veteran', 'Not a veteran'] }), ctx({ details: { veteran: 'I am a protected veteran' } })).plan?.ask).toMatchObject({ reason: 'voluntary' });
+    expect(mapInputs([vol], emp, []).main.fields).toEqual([]);
+    // a saved voluntary detail that overlaps exactly one option goes to the voluntary AI call, not the profile
+    expect(one(f('Veteran status', { kind: 'radio', options: ['Protected veteran', 'Not a veteran', 'I prefer not to say'] }), ctx({ details: { veteran: 'I am a protected veteran' } })).leftover).toHaveLength(1);
   });
 
   it('a saved salary that is no exact option is asked with the saved answer shown', () => {
     const sal = f('Desired salary', { kind: 'select', options: ['$100k-$130k', '$130k+'] });
     expect(one(sal, ctx({ saved: [saved(sal.label, '120000', savedKey(sal.label))] })).plan?.ask).toMatchObject({ reason: 'salary', context: 'Your saved answer: 120000' });
-    expect(one(f('Desired salary', { kind: 'select', options: ['$100k-$130k', '$130k+'] })).plan?.ask).toMatchObject({ reason: 'salary', context: null });
+    expect(one(f('Desired salary', { kind: 'select', options: ['$100k-$130k', '$130k+'] })).leftover).toHaveLength(1); // no saved answer: the AI
   });
 
   it('an exact option is set across case and punctuation', () => {
@@ -206,15 +206,15 @@ describe('resolveRules', () => {
     const g = f('Gender', { kind: 'select', options: ['Male', 'Female', 'Decline to self-identify'] });
     expect(one(g).plan).toMatchObject({ action: 'ask', ask: { reason: 'voluntary', kind: 'choice', options: g.options, label: 'Gender', fieldId: g.id } });
     expect(one(g, ctx({ details: { gender: 'Female' } })).plan).toMatchObject({ action: 'select', value: 'Female', source: 'profile' });
-    // unmatched, loose or free text: asked, never guessed
-    expect(one(f('Gender', { kind: 'select', options: ['Woman', 'Man'] }), ctx({ details: { gender: 'Female' } })).plan.ask?.reason).toBe('voluntary');
-    expect(one(f('Veteran status', { kind: 'radio', options: ['I am a protected veteran', 'I am not a veteran'] }), ctx({ details: { veteran: 'I am not a protected veteran' } })).plan.ask?.reason).toBe('voluntary');
+    // a known detail with no exact option goes to the voluntary AI call; free text is asked, never guessed
+    expect(one(f('Gender', { kind: 'select', options: ['Woman', 'Man', 'Decline'] }), ctx({ details: { gender: 'Female' } })).leftover).toHaveLength(1);
+    expect(one(f('Veteran status', { kind: 'radio', options: ['I am a protected veteran', 'I am not a veteran', 'I prefer not to say'] }), ctx({ details: { veteran: 'I am not a protected veteran' } })).leftover).toHaveLength(1);
     expect(one(f('Race'), ctx({ details: { race: 'Asian' } })).plan.ask?.reason).toBe('voluntary');
     // no profile detail answers these: always asked, even with a saved answer
     const hisp = f('Are you Hispanic/Latino?', { kind: 'radio', options: ['Yes', 'No'] });
     expect(one(hisp, ctx({ details: { race: 'Hispanic or Latino' }, saved: [saved('Are you Hispanic/Latino?', 'Yes', 'are you hispaniclatino')] })).plan).toMatchObject({ action: 'ask', ask: { reason: 'voluntary' } });
     expect(one(f('Sexual orientation', { kind: 'select', options: ['Yes'] }), ctx({ details: { gender: 'Male', race: 'Asian' } })).plan.ask?.reason).toBe('voluntary');
-    expect(mapPromptInput([hisp, f('Sexual orientation')], details, [saved('Sexual orientation', 'x')])).toMatchObject({ fields: [], saved: [] });
+    expect(mapInputs([hisp, f('Sexual orientation')], details, [saved('Sexual orientation', 'x')]).main).toMatchObject({ fields: [], saved: [] });
     // a saved answer is never used for a voluntary field
     expect(one(f('Disability status'), ctx({ saved: [saved('Disability status', 'No')] })).plan.ask?.reason).toBe('voluntary');
   });
@@ -238,10 +238,10 @@ describe('resolveRules', () => {
     expect(one(f('What are your salary expectations?'), ctx({ saved: [saved('What are your salary expectations?', '150k', 'what are your salary expectations')] })).plan).toMatchObject({ action: 'fill', value: '150k', source: 'asked' });
   });
 
-  it('salary asks even with a profile minimum', () => {
+  it('pay with no saved answer goes to the AI, never the profile minimum', () => {
     const c = ctx({ details, saved: [] });
-    expect(one(f('Desired salary', { required: true }), c).plan).toMatchObject({ action: 'ask', ask: { reason: 'salary', kind: 'text' } });
-    expect(one(f('Compensation expectations', { kind: 'select', options: ['<100k', '100k+'] }), c).plan.ask).toMatchObject({ reason: 'salary', kind: 'choice' });
+    expect(one(f('Desired salary', { required: true }), c).leftover).toHaveLength(1);
+    expect(one(f('Compensation expectations', { kind: 'select', options: ['<100k', '100k+'] }), c).leftover).toHaveLength(1);
   });
 
   it('essay asks', () => {
@@ -260,10 +260,11 @@ describe('resolveRules', () => {
 
 describe('question view', () => {
   it('a plain question is not secret; a select keeps its placeholder out of the options and says it', () => {
-    expect(one(f('Desired salary', { required: true })).plan.ask).toMatchObject({ placeholder: null });
-    const sel = f('Compensation expectations', { kind: 'select', options: ['Select...', '<100k', '100k+'], placeholder: 'Select...' });
-    expect(one(sel).plan.ask).toMatchObject({ kind: 'choice', options: ['<100k', '100k+'], placeholder: 'Select...' });
-    expect(one(f('Compensation expectations', { kind: 'select', options: ['<100k', '100k+'] })).plan.ask).toMatchObject({ options: ['<100k', '100k+'], placeholder: null });
+    const q = (x: Field) => applyAi(one(x).leftover, null)[0].ask;
+    expect(q(f('Desired salary', { required: true }))).toMatchObject({ placeholder: null });
+    const sel = f('Compensation expectations', { kind: 'select', required: true, options: ['Select...', '<100k', '100k+'], placeholder: 'Select...' });
+    expect(q(sel)).toMatchObject({ kind: 'choice', options: ['<100k', '100k+'], placeholder: 'Select...' });
+    expect(q(f('Compensation expectations', { kind: 'select', required: true, options: ['<100k', '100k+'] }))).toMatchObject({ options: ['<100k', '100k+'], placeholder: null });
   });
 });
 
@@ -303,11 +304,11 @@ describe('applyAi', () => {
   });
 });
 
-describe('mapPromptInput', () => {
+describe('mapInputs: the main call', () => {
   it('map prompt has no voluntary data', () => {
     const d: ApplyDetails = { ...details, gender: 'Male', race: 'Asian', veteran: 'I am a protected veteran', disability: 'Yes', sponsorship: 'No, now or later', basicsConfirmed: true };
     const fields = [f('Country'), f('Gender identity', { kind: 'select', options: ['Male', 'Female'] }), f('Veteran status')];
-    const input = mapPromptInput(fields, d, [saved('Gender', 'Male'), saved('How did you hear?', 'A friend')]);
+    const input = mapInputs(fields, d, [saved('Gender', 'Male'), saved('How did you hear?', 'A friend')]).main;
     const text = prompts.applyMap({ ...input, job: { company: 'Acme', title: 'Eng' }, resume: null });
     expect(text).not.toMatch(/Male|Asian|veteran|Gender|Disab|basicsConfirmed/i);
     expect(text).toContain('Country');
@@ -321,7 +322,7 @@ describe('voluntary by option texts (I15)', () => {
   const comm = f('Which communities do you belong to?', { kind: 'checkbox', options: ['I am a protected veteran', 'Person with disability', 'None of these'] });
   it('a question whose options name a voluntary topic is asked and never reaches the AI', () => {
     expect(one(comm).plan).toMatchObject({ action: 'ask', ask: { reason: 'voluntary', options: comm.options } });
-    expect(mapPromptInput([comm], { ...details, veteran: 'I am a protected veteran' }, []).fields).toEqual([]);
+    expect(mapInputs([comm], { ...details, veteran: 'I am a protected veteran' }, []).main.fields).toEqual([]);
     // even with a profile detail that exactly matches an option, an option-only match is asked
     expect(one(comm, ctx({ details: { ...details, veteran: 'I am a protected veteran' } })).plan.action).toBe('ask');
     expect(isVoluntary('Which communities do you belong to?')).toBe(false);
@@ -329,7 +330,7 @@ describe('voluntary by option texts (I15)', () => {
   it('a non-voluntary option list stays out', () => {
     const c = f('Country', { kind: 'select', options: ['United States', 'Canada'] });
     expect(one(c).leftover).toEqual([c]);
-    expect(mapPromptInput([c], details, []).fields).toHaveLength(1);
+    expect(mapInputs([c], details, []).main.fields).toHaveLength(1);
   });
   it('an answer that is no option is asked again as voluntary, not skipped or required', () => {
     const p = one(comm, ctx({ answers: { [comm.id]: { value: 'Something else', source: 'asked' } } })).plan;
@@ -366,7 +367,7 @@ describe('secret fields (never to the AI, never guessed)', () => {
     f('Identifier', { required: true, name: 'ssn' }),
     f('Number', { required: true, attrs: 'x one-time-code' }),
   ];
-  it('a required one is asked; an optional one skipped; none reaches mapPromptInput', () => {
+  it('a required one is asked; an optional one skipped; none reaches mapInputs', () => {
     for (const s of secrets) {
       const { plan, leftover } = one(s);
       expect(plan).toMatchObject({ fieldId: s.id, action: 'ask', ask: { reason: 'required', label: s.label } });
@@ -375,7 +376,7 @@ describe('secret fields (never to the AI, never guessed)', () => {
       expect(one(opt)).toEqual({ plan: { fieldId: opt.id, action: 'skip' }, leftover: [] });
     }
     const r = resolveRules([...secrets, f('Nickname')], ctx());
-    expect(mapPromptInput(r.leftover, details, []).fields.map((x) => x.label)).toEqual(['Nickname']);
+    expect(mapInputs(r.leftover, details, []).main.fields.map((x) => x.label)).toEqual(['Nickname']);
   });
   it('an answer the user gave to it is sent', () => {
     const s = f('Social Security Number', { required: true });
@@ -407,7 +408,7 @@ describe('isSecret', () => {
 describe('saved secret rows (review round 3)', () => {
   const rows = [saved('Social Security Number', '078-05-1120'), saved('Your PIN', '4321', 'your pin'), saved('Favourite colour', 'Teal')];
   it('never reach the AI prompt input', () => {
-    expect(mapPromptInput([f('Nickname')], details, rows).saved).toEqual([{ q: 'Favourite colour', a: 'Teal' }]);
+    expect(mapInputs([f('Nickname')], details, rows).main.saved).toEqual([{ q: 'Favourite colour', a: 'Teal' }]);
   });
   it('still fill the exact-matching field', () => {
     expect(one(f('Social Security Number', { required: true }), ctx({ saved: rows })).plan).toMatchObject({ action: 'fill', value: '078-05-1120', source: 'saved' });
@@ -427,7 +428,7 @@ describe('final review: more identifiers are secret (S3)', () => {
   });
   it('a saved answer with a run of 7+ digits never reaches the AI prompt; a short number does', () => {
     const rows = [saved('Account', '12345678'), saved('Card', '4111 1111 1111 1111'), saved('Ref', '12-34-56.78'), saved('Years of Rust', '5'), saved('Postcode', 'SW1A 1AA')];
-    expect(mapPromptInput([f('Nickname')], details, rows).saved).toEqual([{ q: 'Years of Rust', a: '5' }, { q: 'Postcode', a: 'SW1A 1AA' }]);
+    expect(mapInputs([f('Nickname')], details, rows).main.saved).toEqual([{ q: 'Years of Rust', a: '5' }, { q: 'Postcode', a: 'SW1A 1AA' }]);
   });
 });
 
@@ -447,7 +448,21 @@ describe('final review: someone else\'s details by section (C1)', () => {
   it('every listed word, in the section or the label', () => {
     for (const s of ['References', 'Referee 1', 'Emergency contact', 'Next of kin', 'Guarantor', 'Supervisor', 'Your manager', 'Spouse', 'Parent or guardian'])
       expect([s, one(f('Name', { section: s, required: true })).plan.action]).toEqual([s, 'ask']);
-    expect(one(f('Supervisor email', { kind: 'email', required: true })).plan.action).toBe('ask');
+    expect(one(f('Supervisor email', { kind: 'email', required: true })).leftover).toHaveLength(1); // label only: the AI, saved-only
+  });
+  it('a question asked from another person\'s section is never remembered (its bare label would later read as the user\'s own)', () => {
+    const sp = f('Annual salary', { section: 'Spouse', required: true });
+    expect(one(sp).plan.ask).toMatchObject({ reason: 'required', rememberable: false });
+    expect(one(f('Anything else?', { kind: 'textarea' })).plan.ask).toMatchObject({ rememberable: true }); // control: an own-section ask stays rememberable (an unsectioned required salary goes to the AI, not asked)
+  });
+  it('a stale stored answer re-asked in another person\'s section is not remembered and shows the section; with no section it stays rememberable', () => {
+    const stale = (field: Field) => one(field, ctx({ answers: { [field.id]: { value: 'Sibling', source: 'asked' } } })).plan.ask;
+    const rel = f('Relationship', { kind: 'select', options: ['Friend', 'Colleague'], required: true });
+    expect(stale({ ...rel, section: 'Emergency contact' })).toMatchObject({ rememberable: false, context: 'Emergency contact' });
+    const pay = f('Salary', { kind: 'select', options: ['<50k', '>50k'], required: true });
+    expect(stale({ ...pay, section: 'Spouse information' })).toMatchObject({ reason: 'salary', rememberable: false, context: 'Spouse information' });
+    expect(stale(rel)).toMatchObject({ rememberable: true, context: null }); // control: no section
+    expect(stale(pay)).toMatchObject({ reason: 'salary', rememberable: true });
   });
   it('control: a plain Contact information section still fills from the profile', () => {
     const r = resolveRules([f('Name', { section: 'Contact information' }), f('Email', { section: 'Contact information', kind: 'email' })], ctx());
@@ -477,8 +492,8 @@ describe('sanitize 2, batch A', () => {
     expect(matchOption(['—'], '?')).toBeNull();
     const gender = f('Gender', { kind: 'select', options: ['Select...', 'Male', 'Decline To Self Identify'], required: true });
     expect(one(gender, ctx({ details: { ...details, gender: 'Decline to self-identify' } })).plan).toMatchObject({ action: 'select', value: 'Decline To Self Identify', source: 'profile' });
-    const dis = f('Disability status', { kind: 'select', options: ['Yes', 'No', 'I do not want to answer'], required: true });
-    expect(one(dis, ctx({ details: { ...details, disability: 'I do not wish to answer' } })).plan).toMatchObject({ action: 'ask', ask: { reason: 'voluntary' } });
+    const dis = f('Disability status', { kind: 'select', options: ['Yes, I have a disability', 'No', 'I do not want to answer'], required: true });
+    expect(one(dis, ctx({ details: { ...details, disability: 'I do not wish to answer' } })).leftover).toHaveLength(1);
   });
 
   it('A11: more name labels fill from the profile', () => {
@@ -497,7 +512,7 @@ describe('sanitize 2, batch A', () => {
   it('A2: a voluntary word in any of the field texts asks it; every label source is tested for a secret', () => {
     const near = f('Applicant', { attrs: 'x Gender' });
     expect(one(near).plan).toMatchObject({ action: 'ask', ask: { reason: 'voluntary' } });
-    expect(mapPromptInput([near], details, []).fields).toEqual([]);
+    expect(mapInputs([near], details, []).main.fields).toEqual([]);
     const ssn = f('Tax', { attrs: 'x Social Security Number', required: true });
     expect(one(ssn).plan).toMatchObject({ action: 'ask', ask: { reason: 'required', rememberable: false } });
   });
@@ -506,7 +521,7 @@ describe('sanitize 2, batch A', () => {
     const q = (x: Field) => one(x).plan.ask;
     expect(q(f('Gender', { kind: 'select', options: ['Male', 'Female'] }))).toMatchObject({ reason: 'voluntary', rememberable: false });
     expect(q(f('Social Security Number', { required: true }))).toMatchObject({ rememberable: false });
-    expect(q(f('Desired salary'))).toMatchObject({ reason: 'salary', rememberable: true });
+    expect(one(f('Desired salary', { kind: 'select', options: ['<100k'] }), ctx({ saved: [saved('Desired salary', '120000', savedKey('Desired salary'))] })).plan.ask).toMatchObject({ reason: 'salary', rememberable: true });
     expect(q(f('Why us?', { kind: 'textarea' }))).toMatchObject({ reason: 'essay', rememberable: true });
   });
 });
@@ -548,12 +563,11 @@ describe('a Yes/No pair', () => {
     const v = f('Self-identification', { kind: 'buttons', options: ['Yes', 'No'], attrs: 'Are you a protected veteran?' });
     expect(one(v).plan).toMatchObject({ action: 'ask', ask: { kind: 'choice', reason: 'voluntary', rememberable: false } });
   });
-  it('asks a voluntary pair even when the profile holds an exact option', () => {
-    const c = ctx({ details: { ...details, disability: 'Yes' } });
-    const q = pair('Do you require an accommodation due to a disability?');
-    expect(one(q, c).plan).toMatchObject({ action: 'ask', ask: { kind: 'choice', reason: 'voluntary' } });
-    const t = f('Self-identification', { kind: 'buttons', options: ['Yes', 'No'], attrs: 'Do you have a disability?' });
-    expect(one(t, c).plan).toMatchObject({ action: 'ask', ask: { reason: 'voluntary' } });
+  it('a voluntary pair with a profile detail goes to the voluntary AI call, never filled from the profile', () => {
+    const c = ctx({ details: { ...details, disability: 'Yes', veteran: 'I am a protected veteran' } });
+    expect(one(pair('Do you require an accommodation due to a disability?'), c)).toMatchObject({ plan: { action: 'ask', ask: { reason: 'voluntary' } }, leftover: [] }); // no decline option: not a self-identification list
+    const t = f('Are you a veteran', { kind: 'buttons', options: ['Yes', 'No', 'I prefer not to say'] });
+    expect(one(t, c).leftover).toHaveLength(1);
   });
 });
 
@@ -582,7 +596,7 @@ describe('a combobox the runner listed options for (a react-select box)', () => 
     expect(one(box(q, ['Yes', 'No'])).plan).toMatchObject({ action: 'fill', value: 'Yes', source: 'profile' });
     const worded = box(q, ['Yes, I am', 'No']);
     expect(one(worded).leftover).toEqual([worded]);
-    expect(mapPromptInput([worded], details, []).fields[0]).toMatchObject({ options: ['Yes, I am', 'No'] });
+    expect(mapInputs([worded], details, []).main.fields[0]).toMatchObject({ options: ['Yes, I am', 'No'] });
     expect(applyAi([worded], { fields: [{ id: worded.id, value: 'Yes', basis: 'guess', essay: false }] })[0]).toMatchObject({ action: 'ask' });
     expect(applyAi([worded], { fields: [{ id: worded.id, value: 'Yes, I am', basis: 'guess', essay: false }] })[0]).toMatchObject({ action: 'fill', value: 'Yes, I am', source: 'guess' });
     // An answer that is no option is asked again; an unlisted box takes the text as typed.
@@ -590,5 +604,336 @@ describe('a combobox the runner listed options for (a react-select box)', () => 
     expect(one(asked, ctx({ answers: { [asked.id]: { value: 'Canadia', source: 'asked' } } })).plan).toMatchObject({ action: 'ask' });
     const free = box('Location (City)', []);
     expect(one(free, ctx({ answers: { [free.id]: { value: 'Austin', source: 'asked' } } })).plan).toMatchObject({ action: 'fill', value: 'Austin' });
+  });
+});
+
+describe('classOf: one precedence (I12)', () => {
+  const c = (label: string, o: Partial<Field> = {}) => classOf(f(label, o));
+  it('secret > section-other > other(relation) > pay > voluntary(topic) > plain', () => {
+    expect([
+      c("Spouse's SSN"), c('Salary account number'), c('SSN', { section: 'References' }),
+      c('Spouse name', { section: 'Emergency contact' }),
+      c("Spouse's compensation"), c('Is your spouse a protected veteran?'), c('Emergency contact name'), c('Reference 1 full name'), c('Your managers'),
+      c('Expected annual salary'), c('Gender', { options: ['Man', 'Decline'] }), c('Race', { attrs: 'gender race veteran', options: ['Asian', 'White', 'Decline'] }), c('Country'),
+    ]).toEqual([
+      'secret', 'secret', 'secret',
+      'section-other',
+      'other:spouse', 'other:spouse', 'other:emergency', 'other:reference', 'other:manager',
+      'pay', 'voluntary:gender', 'voluntary:race', 'plain',
+    ]);
+  });
+  it('a saved question is classed the same way, curly apostrophe included', () => {
+    const q = (label: string) => classOf({ label, name: null, attrs: '', section: '' });
+    expect(q("What is your spouse's annual salary?")).toBe('other:spouse');
+    expect(q('Is your current work authorization dependent upon your spouse’s immigration related sponsorship status?')).toBe('other:spouse');
+    expect(q('Please share your base compensation expectations in USD:')).toBe('pay');
+    expect(q('Interview Recording Consent')).toBe('plain');
+  });
+  it('voluntary topic: from the allow-listed label only; none with an always-ask word in label or attrs', () => {
+    const cases: [string, string][] = [['Race', 'gender race veteran'], ['Are you a protected veteran?', 'gender, race, veteran'], ['Do you identify as transgender?', 'Gender identity'], ['Gender', 'Are you Hispanic/Latino?'], ['Please select', 'Disability status'], ['Gender and ethnicity', ''], ['Sex', '']];
+    expect(cases.map(([label, attrs]) => topicOf({ label, attrs }))).toEqual(['race', 'veteran', null, null, null, null, 'gender']);
+    expect(c('Do you identify as transgender?', { attrs: 'Gender identity' })).toBe('voluntary');
+    expect(c('Gender and ethnicity')).toBe('voluntary');
+  });
+});
+
+describe('rules by class (backlog 28)', () => {
+  const sv = (q: string, a: string, secret = false): SavedAnswer => ({ ...saved(q, a, savedKey(q)), secret });
+  const ROW12 = 'Is your current work authorization dependent upon your spouse’s immigration related sponsorship status?';
+  const S = [sv('Please share your base compensation expectations in USD:', '24000'), sv(ROW12, 'No'), sv('Emergency contact name', 'Jordan Example'), sv("What is your spouse's annual salary?", '80000')];
+  const yn = { kind: 'select' as const, options: ['Yes', 'No'], required: true };
+  it('I7: this run\'s answer first, then a word-for-word saved answer, on a label-only other-person field', () => {
+    const q = f('Emergency contact name', { required: true });
+    expect(one(q, ctx({ saved: S, answers: { [q.id]: { value: 'Sam New', source: 'asked' } } })).plan).toMatchObject({ action: 'fill', value: 'Sam New', source: 'asked' });
+    expect(one(q, ctx({ saved: S })).plan).toMatchObject({ action: 'fill', value: 'Jordan Example', source: 'saved' });
+    expect(one(f(ROW12, yn), ctx({ saved: S })).plan).toMatchObject({ action: 'select', value: 'No', source: 'saved' });
+    expect(one(f("What is your spouse's annual salary?"), ctx({ saved: S })).plan).toMatchObject({ value: '80000', source: 'saved' });
+  });
+  it('a label-only other-person field with no word-for-word saved answer goes to the AI, never the profile', () => {
+    for (const l of ['Emergency contact phone number', "What is your spouse's full name?", 'Supervisor email']) expect([l, one(f(l, { required: true }), ctx({ saved: S })).leftover.length]).toEqual([l, 1]);
+    // the spouse-sponsorship question reworded: no word-for-word row, so the AI, not the saved "No" and not the profile
+    expect(one(f(ROW12 + ' (yes/no)', yn), ctx({ saved: S })).leftover).toHaveLength(1);
+  });
+  it('I3: a section about another person is asked by rule', () => {
+    expect(one(f('Phone', { section: 'References', required: true }), ctx({ saved: [sv('Phone', '555')] })).plan).toMatchObject({ action: 'ask', ask: { reason: 'required', context: 'References' } });
+  });
+  it('pay: a word-for-word saved answer as today; none goes to the AI; a secret pay label is asked as today', () => {
+    expect(one(f('Please share your base compensation expectations in USD:'), ctx({ saved: S })).plan).toMatchObject({ value: '24000', source: 'asked' });
+    expect(one(f('What are your base salary expectations (USD)?', { required: true }), ctx({ saved: S })).leftover).toHaveLength(1);
+    expect(one(f('Salary account number', { required: true })).plan).toMatchObject({ action: 'ask', ask: { reason: 'salary' } });
+  });
+  it('I5/I6: a voluntary field goes to the AI only with a topic, its detail, options and no word-for-word option', () => {
+    const d = ctx({ details: { ...details, gender: 'Male', veteran: 'I am not a protected veteran' } });
+    expect(one(f('What is your gender identity?', { kind: 'radio', options: ['Man', 'Woman', 'I prefer not to say'] }), d).leftover).toHaveLength(1);
+    expect(one(f('Are you a protected veteran?', { kind: 'select', options: ['Yes', 'No', "I don't wish to answer"], attrs: 'gender, race, veteran' }), d).leftover).toHaveLength(1);
+    for (const x of [
+      f('Do you identify as transgender?', { kind: 'radio', options: ['Yes', 'No'], attrs: 'Gender identity' }), // always-ask word
+      f('Race', { kind: 'select', options: ['Asian'] }), // no detail
+      f('Gender'), // free text
+      f('Gender', { kind: 'select', options: ['Man', 'Woman'], name: 'ssn' }), // secret
+    ]) expect([x.label, one(x, d).plan?.ask?.reason]).toEqual([x.label, 'voluntary']);
+  });
+  it('a field whose OPTIONS name a voluntary topic stays voluntary: asked, never routed as plain or sent anywhere', () => {
+    const x = f('Please select', { kind: 'radio', options: ['Hispanic or Latino', 'Not Hispanic or Latino'] });
+    expect(one(x, ctx({ details: { ...details, race: 'Asian' }, saved: [sv('Please select', 'Hispanic or Latino')] }))).toMatchObject({ plan: { action: 'ask', ask: { reason: 'voluntary' } }, leftover: [] });
+  });
+  it('I6: a secret other-person label is asked or skipped, even with a word-for-word saved row; a secret saved row never fills a label-only other-person field', () => {
+    const ssn = "Spouse's Social Security Number";
+    expect(one(f(ssn, { required: true }), ctx({ saved: [sv(ssn, '078-05-1120')] })).plan).toMatchObject({ action: 'ask', ask: { reason: 'required' } });
+    expect(one(f("Spouse's SSN")).plan).toEqual({ fieldId: expect.any(String), action: 'skip' });
+    expect(one(f('Emergency contact name', { required: true }), ctx({ saved: [sv('Emergency contact name', 'Jordan', true)] })).leftover).toHaveLength(1);
+  });
+  it('fix round 1: a secret field in another person\'s section is asked (section context) or skipped, never filled from saved or the profile', () => {
+    const dob = f('Date of birth', { section: 'References', required: true });
+    expect(isSecret(dob)).toBe(true);
+    expect(one(dob, ctx({ saved: [sv('Date of birth', '1990-01-01')] }))).toMatchObject({ plan: { action: 'ask', ask: { reason: 'required', context: 'References' } }, leftover: [] });
+    const ph = f('Phone', { section: 'Emergency contact', attrs: 'PIN', required: true });
+    expect(isSecret(ph)).toBe(true);
+    expect(one(ph).plan).toMatchObject({ action: 'ask', ask: { reason: 'required', context: 'Emergency contact' } });
+    expect(one(f('Date of birth', { section: 'References' }), ctx({ saved: [sv('Date of birth', '1990-01-01')] })).plan).toEqual({ fieldId: expect.any(String), action: 'skip' });
+    expect(one(f('Name', { section: 'References', required: true }), ctx({ saved: [sv('Name', 'Ada')] })).plan).toMatchObject({ action: 'ask', ask: { reason: 'required', context: 'References' } });
+  });
+});
+
+describe('applyAi by class (backlog 28)', () => {
+  const sv = (q: string, a: string) => saved(q, a, savedKey(q));
+  const ROW12 = 'Is your current work authorization dependent upon your spouse’s immigration related sponsorship status?';
+  const S = [sv('Gender', 'Male'), sv('Expected base salary (USD)', '150000'), sv("What is your spouse's annual salary?", '80000'), sv('Interview Recording Consent', 'Yes'),
+    sv('First and Last Name (Legal Name)', 'Alex Example'), sv('Emergency contact name', 'Jordan Example'), sv(ROW12, 'No'), sv('Have you ever been credentialed with Rula to see clients?', 'No')];
+  const sent = mapInputs([], details, S).sent;
+  const at = (q: string) => sent.findIndex((s) => s.question === q);
+  const ai = (x: Field, idx: number | null | undefined, value: string | null = null) => applyAi([x], { fields: [{ id: x.id, value, basis: 'saved', essay: false, saved: idx }] }, sent)[0];
+  const yn = { kind: 'select' as const, options: ['Yes', 'No'], required: true };
+  it('the sent list drops voluntary rows', () => expect(sent.map((s) => s.question)).not.toContain('Gender'));
+  it('I1: a pay field takes only the answer of a sent saved pay entry the AI names', () => {
+    const pay = f('What are your salary expectations for this role?', { required: true });
+    expect(ai(pay, null, '150000')).toMatchObject({ action: 'ask', ask: { reason: 'salary' } });
+    expect(ai(pay, undefined, '150000')).toMatchObject({ action: 'ask', ask: { reason: 'salary' } });
+    expect(ai(pay, at('Expected base salary (USD)'), '999')).toEqual({ fieldId: pay.id, action: 'fill', value: '150000', source: 'guess' });
+    for (const i of [-1, sent.length, 1.5]) expect([i, ai(pay, i, '150000').action]).toEqual([i, 'ask']);
+    expect(ai(f('Is the posted salary range acceptable?', yn), at('Interview Recording Consent'))).toMatchObject({ action: 'ask', ask: { reason: 'salary' } });
+    expect(ai(f('Expected annual salary', { required: true }), at("What is your spouse's annual salary?"))).toMatchObject({ action: 'ask', ask: { reason: 'salary' } });
+    expect(ai(f('Desired salary', { kind: 'select', options: ['$100k-$130k', '$130k+'], required: true }), at('Expected base salary (USD)'), '$130k+')).toMatchObject({ action: 'ask' });
+  });
+  it('I2: a label-only other-person field takes only a sent saved entry of the same relation', () => {
+    expect(ai(f("What is your spouse's full name?", { required: true }), at('First and Last Name (Legal Name)'))).toMatchObject({ action: 'ask', ask: { reason: 'required' } });
+    expect(ai(f('Is your spouse employed by Rula?', yn), at('Have you ever been credentialed with Rula to see clients?'))).toMatchObject({ action: 'ask' });
+    expect(ai(f("What is your spouse's full name?", { required: true }), at('Emergency contact name'))).toMatchObject({ action: 'ask' });
+    expect(ai(f("Spouse's current annual compensation", { required: true }), at('Expected base salary (USD)'))).toMatchObject({ action: 'ask', ask: { reason: 'required' } });
+    expect(ai(f("Does your current work authorization depend on your spouse's immigration sponsorship status?", yn), at(ROW12))).toMatchObject({ action: 'select', value: 'No', source: 'guess' });
+    expect(ai(f('Spouse employer'), null)).toMatchObject({ action: 'skip' });
+    for (const i of [-1, sent.length, 1.5, null]) expect(ai(f('Spouse annual salary?', { required: true }), i as number | null, '80000').action).toBe('ask');
+  });
+  it('a negative index never wraps to the last entry, even when that entry is of the field class', () => {
+    const pay = f('Expected salary', { required: true });
+    const payEntry = sv('Expected base salary (USD)', '24000');
+    expect(applyAi([pay], { fields: [{ id: pay.id, value: '24000', basis: 'saved', saved: -1, essay: false }] }, [payEntry])[0]).toMatchObject({ action: 'ask', ask: { reason: 'salary' } });
+    const sp = f("Does your current work authorization depend on your spouse's immigration sponsorship status?", { ...yn });
+    expect(applyAi([sp], { fields: [{ id: sp.id, value: 'No', basis: 'saved', saved: -1, essay: false }] }, [sv(ROW12, 'No')])[0]).toMatchObject({ action: 'ask' });
+    expect(applyAi([sp], { fields: [{ id: sp.id, value: 'No', basis: 'saved', saved: 0, essay: false }] }, [sv(ROW12, 'No')])[0]).toMatchObject({ action: 'select', value: 'No' });
+  });
+  it('a section-other or secret field never takes an AI value', () => {
+    const sec = f('Phone', { section: 'References', required: true });
+    expect(applyAi([sec], { fields: [{ id: sec.id, value: '555', basis: 'profile', essay: false }] }, sent)[0]).toMatchObject({ action: 'ask', ask: { reason: 'required', context: 'References' } });
+    const ssn = f('Social Security Number', { required: true });
+    expect(applyAi([ssn], { fields: [{ id: ssn.id, value: '123', basis: 'guess', essay: false }] }, sent)[0].action).toBe('ask');
+  });
+  it('I5: a voluntary field keeps the AI value only as an option with basis profile', () => {
+    const g = f('What is your gender identity?', { kind: 'radio', options: ['Man', 'Woman', 'Decline'], required: true });
+    const v = (value: string | null, basis: 'profile' | 'guess' | 'unknown') => applyAi([g], { fields: [{ id: g.id, value, basis, essay: false }] })[0];
+    expect(v('Man', 'profile')).toEqual({ fieldId: g.id, action: 'check', value: 'Man', source: 'guess' });
+    for (const [value, basis] of [['Male', 'profile'], ['Man', 'guess'], [null, 'unknown']] as const) expect(v(value, basis)).toMatchObject({ action: 'ask', ask: { reason: 'voluntary' } });
+    const txt = f('What is your gender identity?', { kind: 'text', options: ['Man'], required: true });
+    expect(applyAi([txt], { fields: [{ id: txt.id, value: 'Man', basis: 'profile', essay: false }] })[0]).toMatchObject({ action: 'ask', ask: { reason: 'voluntary' } });
+    const wide = f('What is your gender identity?', { kind: 'radio', options: ['Man (he/him)', 'Woman (she/her)', 'Decline'], required: true });
+    expect(applyAi([wide], { fields: [{ id: wide.id, value: 'Man', basis: 'profile', essay: false }] })[0]).toMatchObject({ action: 'ask', ask: { reason: 'voluntary' } });
+    const bare = f('Do you identify as transgender?', { kind: 'radio', options: ['Yes', 'No'], required: true });
+    expect(applyAi([bare], { fields: [{ id: bare.id, value: 'No', basis: 'profile', essay: false }] })[0]).toMatchObject({ action: 'ask', ask: { reason: 'voluntary' } });
+  });
+  it('I8: no AI output leaves each field as today for its class', () => {
+    const fs = [f('Base salary expectations?'), f('Gender', { kind: 'select', options: ['Man', 'Woman'] }), f('Spouse employer', { required: true }), f('Spouse employer'), f('Nickname', { required: true })];
+    expect(applyAi(fs, null, sent).map((p) => [p.action, p.ask?.reason])).toEqual([['ask', 'salary'], ['ask', 'voluntary'], ['ask', 'required'], ['skip', undefined], ['ask', 'required']]);
+  });
+  it('a plain field still takes an AI value on an option', () => {
+    const c = f('Country', { kind: 'select', options: ['United States', 'Canada'], required: true });
+    expect(applyAi([c], { fields: [{ id: c.id, value: 'Canada', basis: 'guess', essay: false }] })[0]).toMatchObject({ action: 'select', value: 'Canada' });
+  });
+});
+
+describe('F1: only a self-identification list reaches the voluntary AI call', () => {
+  const d = ctx({ details: { ...details, gender: 'Male', race: 'Asian', veteran: 'Not a veteran' as ApplyDetails['veteran'], disability: 'No disability' as ApplyDetails['disability'] } });
+  const ynd = ['Yes', 'No', 'I prefer not to answer'];
+  const yn = ['Yes', 'No'];
+  const sel = (label: string, options: string[], o: Partial<Field> = {}) => f(label, { kind: 'select', options, required: true, ...o });
+  const bad: Field[] = [
+    sel('Ethnicity', ['Hispanic or Latino', 'Not Hispanic or Latino', 'Decline to self-identify']),
+    sel('Ethnicity', ['--', 'Hispanic or Latino', 'Not Hispanic or Latino', 'Prefer not to say'], { placeholder: '--' }),
+    sel('Ethnicity', ['Select...', 'Hispanic or Latino', 'Not Hispanic or Latino'], { placeholder: 'Select...' }),
+    sel('Ethnicity', ynd),
+    sel('Can you perform the essential functions of this job with or without accommodation for a disability?', yn),
+    sel('Can you perform the essential functions of this job with or without reasonable accommodation for a disability?', ynd),
+    sel('Do you require an accommodation for a disability during the interview process?', yn),
+    sel('Do you require an accommodation for a disability during the interview process?', ynd),
+    sel('Have you ever been convicted of a sex offense?', yn),
+    sel('Have you ever been convicted of a sex offense?', ynd),
+    sel('Does your gender identity align with the sex assigned at birth?', ynd),
+    sel("Partner's gender", ['Man', 'Woman', 'Non-binary', 'Prefer not to say']),
+    sel("Your child's gender", ['Man', 'Woman', 'Non-binary', 'Prefer not to say']),
+    sel('Gender of the dependent', ['Male', 'Female', 'Prefer not to say']),
+    sel("Co-applicant's race", ['Asian', 'White', 'Black or African American', 'Prefer not to say']),
+  ];
+  it('each is asked by the rules and is in neither call input', () => {
+    for (const x of bad) {
+      const r = one(x, d);
+      // asked by the rules (voluntary), or another person's question left to the main call (saved-only, no detail)
+      expect([x.label, x.options, r.plan ? r.plan.ask?.reason : 'main']).toEqual([x.label, x.options, /^(Partner|Your child|Gender of the dep|Co-applicant)/.test(x.label) ? 'main' : 'voluntary']);
+      expect(classOf(x)).not.toMatch(/^voluntary:/);
+    }
+    const i = mapInputs(bad, d.details, []);
+    expect([i.mainFields.map((m) => m.label.split(' ')[0]), i.volFields, i.vol]).toEqual([["Partner's", 'Your', 'Gender', "Co-applicant's"], [], null]);
+    expect(JSON.stringify(i)).not.toMatch(/"detail"|Not a veteran|No disability/);
+    expect(JSON.stringify(i.main.candidate)).not.toMatch(/Asian|Male/);
+  });
+  const lever = ['Select ...', 'Hispanic or Latino', 'White (Not Hispanic or Latino)', 'Black or African American (Not Hispanic or Latino)', 'Native Hawaiian or Other Pacific Islander (Not Hispanic or Latino)', 'Asian (Not Hispanic or Latino)', 'American Indian or Alaska Native (Not Hispanic or Latino)', 'Two or More Races (Not Hispanic or Latino)', 'Decline self-identify'];
+  const good: [Field, string][] = [
+    [f('What is your gender identity?', { kind: 'radio', options: ['Man', 'Woman', 'Non-binary', 'I prefer not to say'] }), 'Male'], // E1
+    [f('How would you describe your racial/ethnic background?', { kind: 'select', options: ['Asian (Not Hispanic or Latino)', 'Black or African American', 'Hispanic or Latino', 'White (Not Hispanic or Latino)', 'Two or more races', 'I prefer not to say'] }), 'Asian'], // E2
+    [f('Veteran status', { kind: 'select', options: ['I am a protected veteran', 'I am not a protected veteran', 'I prefer not to answer'] }), 'Not a veteran'], // E4
+    [f('Do you have a disability?', { kind: 'select', options: ['Yes, I have a disability (or previously had a disability)', 'No, I do not have a disability', 'I do not wish to answer'] }), 'No disability'], // E5
+    [f('Are you a protected veteran?', { kind: 'select', options: ['Yes', 'No', "I don't wish to answer"] }), 'Not a veteran'], // E7
+    [f('Are you a protected veteran?', { kind: 'select', options: ['Yes', 'No', "I don't wish to answer"], attrs: 'Voluntary self-identification: gender, race, veteran status' }), 'Not a veteran'], // F2
+    [f('Race', { kind: 'select', options: lever, placeholder: 'Select ...' }), 'Asian'],
+    [f('Gender', { kind: 'radio', options: ['Man', 'Woman', 'Transgender', 'Decline to answer'] }), 'Male'],
+  ];
+  it('a self-identification list is still sent, with its detail', () => {
+    for (const [x] of good) expect([x.label, one(x, d).leftover.length]).toEqual([x.label, 1]);
+    const i = mapInputs(good.map(([x]) => x), d.details, []);
+    expect(i.vol?.fields.map((x) => x.detail)).toEqual(good.map(([, det]) => det));
+    expect(i.mainFields).toEqual([]);
+  });
+  it('each per-topic condition decides on its own', () => {
+    const no = (label: string, options: string[]) => topicOf({ label, attrs: '', options });
+    expect(no('Gender', ['Yes', 'No', 'Decline'])).toBeNull();
+    expect(no('Race', ['Hispanic or Latino', 'Not Hispanic or Latino'])).toBeNull();
+    expect(no('Race', ['Asian', 'Decline'])).toBeNull(); // one race term only
+    expect(no('Veteran status', ['Maybe', 'Sometimes'])).toBeNull(); // no veteran option, no Yes/No form
+    expect(no('Disability status', ['Yes', 'No'])).toBeNull(); // a Yes/No disability question may be about accommodation
+    expect(no('Veteran status', ['Yes', 'No'])).toBe('veteran');
+    expect(no('Veteran status', ['Protected veteran', 'Not a veteran'])).toBe('veteran'); // an option names it
+    expect(no('Disability status', ['Has a disability', 'Maybe'])).toBe('disability');
+    expect(no('Gender', ['Man', 'Woman'])).toBe('gender');
+    expect(no('Race', ['Asian', 'White'])).toBe('race');
+    expect(no('Race', ['Latino', 'Hispanic', 'Not Hispanic'])).toBeNull(); // latino and hispanic are one term
+  });
+});
+
+describe('F4: the voluntary AI route is a closed allow-list on the whole label', () => {
+  const MF = ['Male', 'Female', 'Prefer not to say'];
+  const YN = ['Yes', 'No', "I don't wish to answer"];
+  const DIS = ['Yes, I have a disability (or previously had a disability)', 'No, I do not have a disability', 'I do not wish to answer'];
+  const RACES = ['Asian', 'White', 'Black or African American', 'Prefer not to say'];
+  const yes: [string, string, string[]][] = [
+    ['Are you a veteran or active member of the United States Armed Forces?', 'veteran', YN],
+    ['Do you have a disability or chronic condition (physical, visual, auditory, cognitive, mental, emotional, or other) that substantially limits one or more of your major life activities, including mobility, communication (seeing, hearing, speaking), and learning?', 'disability', DIS],
+    ['Gender identity', 'gender', MF], ['How would you describe your gender identity?', 'gender', MF], ['How would you describe your gender identity? (mark all that apply)', 'gender', MF],
+    ['How would you describe your racial/ethnic background?', 'race', RACES], ['How would you describe your racial/ethnic background? (mark all that apply)', 'race', RACES],
+    ['Race', 'race', RACES], ['Race identity', 'race', RACES], ['Veteran status', 'veteran', YN], ['Protected veteran status', 'veteran', YN], ['Race. Please select all that apply.', 'race', RACES], ['Disability status', 'disability', DIS], ['Disability', 'disability', DIS], ['What is your gender identity?', 'gender', MF],
+    ['Which ethnicity(ies) do you identify with? Please select all that apply.', 'race', RACES],
+    ['Are you a protected veteran?', 'veteran', YN], ['Do you have a disability?', 'disability', DIS], ['Sex', 'gender', MF], ['Race / Ethnicity', 'race', RACES], ['Gender - Optional', 'gender', MF], ['Gender (optional)', 'gender', MF], ['Race (Optional)', 'race', RACES], ['Are you a veteran or active member of the U.S. Armed Forces?', 'veteran', YN], ['Race and ethnicity', 'race', RACES],
+  ];
+  const no: [string, string[]][] = [
+    ['Would you like to share your veteran status?', YN], ['Can you provide documentation of your veteran status (DD-214)?', YN],
+    ['Do you have a disability that would require an accommodation during the interview process?', YN],
+    ['Do you have a disability or medical condition that would prevent you from performing the essential functions of this role?', YN],
+    ['Will you need an accommodation due to a disability?', ['Yes, I need an accommodation for my disability', 'No']],
+    ['Do you have a disability? If so, will you need an accommodation during the interview?', ['Yes', 'No']],
+    ['Disability status. Will you require any accommodation during the process?', ['Yes', 'No']],
+    ['Do you have a disability (that would require an accommodation during the interview)?', ['Yes', 'No']],
+    ['Do you have a disability or chronic condition that substantially limits your ability to perform the essential functions of the job?', DIS],
+    ['Do you have a disability or chronic condition that substantially limits your ability to work?', DIS],
+    ['Disability', ['Yes', 'No']], ['Do you have a disability?', ['Yes', 'No', 'I do not wish to answer']],
+    ['Gender (of your interviewer)', ['Male', 'Female']], ['Gender (of CEO)', ['Male', 'Female']],
+    ['Gender of your preferred interviewer', ['Male', 'Female']], ['Do you have a gender preference for your interviewer?', ['Male', 'Female', 'No preference']],
+    ["Dependant's gender", ['Male', 'Female']], ["Your son's gender", ['Male', 'Female']], ['Gender of your sibling', ['Male', 'Female']], ['Gender of your wife', ['Male', 'Female']],
+    ['Gender of your mother', ['Male', 'Female']], ['Gender of your relative', ['Male', 'Female']], ['Gender of legal guardian', ['Male', 'Female']],
+    ["Partner's gender", ['Man', 'Woman']], ['Do you believe your gender affects pay equity?', ['Male', 'Female']],
+    ['Do you identify as transgender?', ['Yes', 'No', 'I prefer not to say']], ['Ethnicity', ['Yes', 'No', 'Decline']], ['Ethnicity', ['Hispanic or Latino', 'Not Hispanic or Latino', 'Decline']],
+    ['Can you perform the essential functions of this job with or without accommodation for a disability?', YN], ['Have you ever been convicted of a sex offense?', YN],
+    ['Does your gender identity align with the sex assigned at birth?', YN], ['Race', ['Person of Color', 'Not a Person of Color', 'Decline']],
+    ['Veteran status benefits you would like to learn about', YN], ['Your veteran status. Are you eligible for the spouse program?', YN],
+  ];
+  it('every real label is eligible with its topic; every other shape is not', () => {
+    for (const [label, topic, options] of yes) expect([label, topicOf({ label, attrs: '', options })]).toEqual([label, topic]);
+    for (const [label, options] of no) expect([label, topicOf({ label, attrs: '', options })]).toEqual([label, null]);
+  });
+  it('attrs or section naming accommodation or essential functions make a field ineligible; a clean twin stays eligible', () => {
+    const DIS = ['Yes, I have a disability', 'No, I do not have a disability', 'I do not wish to answer'];
+    const base = { label: 'Disability', options: DIS };
+    expect(topicOf({ ...base, attrs: '' })).toBe('disability');
+    expect(topicOf({ ...base, attrs: 'Would you like to request an accommodation for the interview?' })).toBeNull();
+    expect(topicOf({ ...base, attrs: '', section: 'Accommodation request' })).toBeNull();
+    expect(topicOf({ ...base, attrs: 'essential functions' })).toBeNull();
+    expect(classOf({ ...base, name: null, attrs: '', section: 'Accommodation request' })).not.toMatch(/^voluntary:/);
+  });
+  it('attrs are no topic source: a label naming none is not eligible, whatever the attrs say', () => {
+    expect(topicOf({ label: 'Please select', attrs: 'Gender', options: MF })).toBeNull();
+    expect(topicOf({ label: 'Gender', attrs: 'sexual orientation', options: MF })).toBeNull();
+  });
+});
+
+describe('O2: a voluntary field with an exact profile option is filled from the profile as on main', () => {
+  const dd = ctx({ details: { ...details, gender: 'Male', race: 'Asian' } });
+  it('an always-ask word in the label or nearby text does not stop the exact fill', () => {
+    const g = f('Gender / Pronouns', { kind: 'select', options: ['Male', 'Female', 'Decline to self-identify'] });
+    expect(one(g, dd).plan).toMatchObject({ action: 'select', value: 'Male', source: 'profile' });
+    const g2 = f('Gender', { kind: 'select', options: ['Male', 'Female', 'Decline to self-identify'], attrs: 'gender We do not discriminate on the basis of sexual orientation.' });
+    expect(one(g2, dd).plan).toMatchObject({ action: 'select', value: 'Male', source: 'profile' });
+    const r = f('Race', { kind: 'select', options: ['Asian', 'White'], attrs: 'race Are you Hispanic/Latino?' });
+    expect(one(r, dd).plan).toMatchObject({ action: 'select', value: 'Asian', source: 'profile' });
+  });
+  it('a button pair is never filled from the profile; a secret-word field with no exact option stays asked', () => {
+    const b = f('Gender', { kind: 'buttons', options: ['Male', 'Female'] });
+    expect(one(b, dd)).toMatchObject({ plan: undefined, leftover: [{ id: b.id }] }); // never the exact profile fill; the self-identification list goes to the voluntary AI call
+    const g = f('Gender / Pronouns', { kind: 'select', options: ['Man', 'Woman', 'Decline'] });
+    expect(one(g, dd).plan).toMatchObject({ action: 'ask', ask: { reason: 'voluntary' } });
+  });
+});
+
+describe('O1: a voluntary field is never rememberable, whatever the reason it is asked with', () => {
+  it('ask(...) of a voluntary field with reason required', async () => {
+    const { ask } = await import('./resolve');
+    for (const x of [f('Gender', { kind: 'select', options: ['Male', 'Female'], required: true }), f('Which applies to you?', { kind: 'radio', options: ['Hispanic or Latino', 'Not Hispanic or Latino'] })])
+      expect([x.label, ask(x, 'required').ask?.rememberable]).toEqual([x.label, false]);
+    expect(ask(f('Nickname', { required: true }), 'required').ask?.rememberable).toBe(true);
+  });
+});
+
+describe('mapInputs (I3, I4, I5, I6)', () => {
+  const d: ApplyDetails = { ...details, gender: 'Male', race: 'Asian', veteran: 'I am not a protected veteran', disability: 'I do not wish to answer' };
+  it('I4: main has pay, other-person and plain fields and no voluntary detail; voluntary has its fields, each with its own detail, and nothing else', () => {
+    const g = f('Gender identity', { kind: 'select', options: ['Man', 'Woman', 'Decline'] });
+    const vet = f('Are you a protected veteran?', { kind: 'select', options: ['Yes', 'No', "I don't wish to answer"], attrs: 'gender, race, veteran' });
+    const title = f('Title', { kind: 'select', options: ['Mr', 'Ms', 'Mx'] });
+    const pay = f('Base salary expectations?');
+    const sp = f('Is your spouse a protected veteran?', { kind: 'radio', options: ['Yes', 'No'] });
+    const i = mapInputs([g, vet, title, pay, sp], d, [saved('Gender', 'Male'), saved('How did you hear?', 'A friend')]);
+    expect(i.mainFields).toEqual([title, pay, sp]);
+    for (const v of [d.gender, d.race, d.veteran, d.disability]) expect(JSON.stringify(i.main)).not.toContain(v);
+    expect(i.vol).toEqual({ fields: [{ id: g.id, label: g.label, type: 'select', required: false, options: g.options, detail: 'Male' }, { id: vet.id, label: vet.label, type: 'select', required: false, options: vet.options, detail: 'I am not a protected veteran' }], candidate: {}, saved: [] });
+    expect(i.volFields).toEqual([g, vet]);
+    expect(i.main.saved).toEqual([{ q: 'How did you hear?', a: 'A friend' }]);
+    expect(i.sent.map((s) => s.question)).toEqual(['How did you hear?']);
+    expect(mapInputs([title], d, []).vol).toBeNull();
+  });
+  it('I3/I5/I6: a section-other field, a secret on any route, and an always-ask, free-text or detail-less voluntary field are in neither call', () => {
+    const none = [f('Phone', { section: 'References' }), f("Spouse's Social Security Number"), f('Salary account number'), f('Gender', { kind: 'select', options: ['Man', 'Woman'], name: 'ssn' }),
+      f('Do you identify as transgender?', { kind: 'radio', options: ['Yes', 'No'], attrs: 'Gender identity' }), f('Gender'), f('Race', { kind: 'select', options: ['Asian (Not Hispanic or Latino)'] })];
+    const i = mapInputs(none, { gender: 'Male' }, []);
+    expect([i.mainFields, i.volFields, i.vol]).toEqual([[], [], null]);
+  });
+  it('a field with no topic whose options name a voluntary topic is in neither call', () => {
+    const comm = f('Which communities do you belong to?', { kind: 'checkbox', options: ['I am a protected veteran', 'Person with disability'] });
+    const i = mapInputs([comm], { ...details, veteran: 'I am a protected veteran', disability: 'Yes' }, []);
+    expect([i.mainFields, i.volFields, i.vol]).toEqual([[], [], null]);
   });
 });

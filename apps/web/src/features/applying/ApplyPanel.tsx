@@ -32,7 +32,7 @@ export const Callout = ({ tone, children }: { tone: 'muted' | 'mid' | 'lo' | 'hi
   <div className={cn('rounded-[7px] px-3 py-2 text-[13px]', { muted: 'bg-muted text-muted-foreground', mid: 'bg-mid-soft text-mid', lo: 'bg-lo-soft text-lo', hi: 'bg-hi-soft text-hi' }[tone])}>{children}</div>
 );
 export const Row = ({ children }: { children: React.ReactNode }) => <div className="flex flex-wrap items-center gap-1.5">{children}</div>;
-export const Note = ({ children }: { children: React.ReactNode }) => <div className="text-xs text-muted-foreground">{children}</div>;
+export const Note = ({ children }: { children: React.ReactNode }) => <div className="whitespace-pre-line text-xs text-muted-foreground">{children}</div>;
 
 
 /** Take control and Stop while the agent can be taken over; Hand back and Stop while you have control; nothing otherwise (as v3). */
