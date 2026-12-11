@@ -90,19 +90,19 @@ export function fakeHost(o: { stop?: ApplyStop; reviewAt?: ApplyReviewAt; firstF
 }
 export type FakeHost = ReturnType<typeof fakeHost>;
 
-/** The catalogs' 4 s poll standing in for the design's 15 s. */
-export const TIMING = { pollMs: 4000 };
+/** The catalogs' 4 s poll standing in for the design's 15 s; the upload bounds keep the design's 60 s, with the 10 s window cut to 2.5 s and the 3 s quiet time to 1 s (a spec whose page uploads later sets its own). */
+export const TIMING = { pollMs: 4000, upload: { window: 2500, quiet: 1000, pending: 60_000 } };
 
 /** Serves `routes`, starts a gated Chrome and a runner over a fake host, runs `body`, and always closes all three. */
 export function withRunner(
   routes: Record<string, FormRoute>,
-  o: Parameters<typeof fakeHost>[0] & { b2?: boolean } & Partial<Pick<RunnerOpts, 'beforeRelease' | 'models'>>,
+  o: Parameters<typeof fakeHost>[0] & { b2?: boolean } & Partial<Pick<RunnerOpts, 'beforeRelease' | 'models' | 'timing' | 'selfUrl' | 'chipHosts'>>,
   body: (t: { f: Forms; g: Gated; h: FakeHost; runner: ApplyRunner }) => Promise<void>,
 ): () => Promise<void> {
   return () =>
     withGated(routes, { b2: o.b2 }, async (f, g) => {
       const h = fakeHost(o);
-      const runner = new ApplyRunner({ context: async () => g.ctx, gate: g.gate, models: o.models ?? essaysAsked(), host: h.host, beforeRelease: o.beforeRelease, timing: TIMING });
+      const runner = new ApplyRunner({ context: async () => g.ctx, gate: g.gate, models: o.models ?? essaysAsked(), host: h.host, beforeRelease: o.beforeRelease, timing: { ...TIMING, ...o.timing }, selfUrl: o.selfUrl, chipHosts: o.chipHosts });
       try {
         await body({ f, g, h, runner });
       } finally {

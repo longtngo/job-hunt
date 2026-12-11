@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState } from 'react';
 import { type QueryClient, useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
-import { APPLY_OPEN_STATES, localDay, type AnswerInput, type ApplyData, type ApplyDetails, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobsData, type LearningData, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunView, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder } from '@jh/shared';
+import { APPLY_OPEN_STATES, localDay, type AnswerInput, type ApplyData, type ApplyDetails, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobsData, type LearningData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunView, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder } from '@jh/shared';
 import { toast } from 'sonner';
 import { useMounted } from '@/lib/use-mounted';
 import { api } from './client';
@@ -28,7 +28,7 @@ export const useRuns = (id: number, kind: RunKind) =>
   });
 
 export const useIntegrations = () =>
-  useQuery({ queryKey: ['integrations'], queryFn: () => api<{ linkedin: LinkedinIntegration }>('GET', 'integrations'), refetchInterval: (q) => (q.state.data?.linkedin.task?.running ? 2000 : false) });
+  useQuery({ queryKey: ['integrations'], queryFn: () => api<{ linkedin: LinkedinIntegration; greenhouse?: GreenhouseIntegration }>('GET', 'integrations'), refetchInterval: (q) => (q.state.data?.linkedin.task?.running || q.state.data?.greenhouse?.task?.running ? 2000 : false) }); // an older API has no greenhouse
 
 export const useProfile = () => useQuery({ queryKey: ['profile'], queryFn: () => api<ProfileData>('GET', 'profile') });
 
@@ -181,6 +181,11 @@ export const useAutoDismissNow = () => useApi((below: number) => api<{ moved: nu
 export const useAddLinkedin = () => useApi(() => api('POST', 'integrations/linkedin'), ['integrations'], { silent: true });
 export const useRemoveLinkedin = () => useApi(() => api('DELETE', 'integrations/linkedin'), ['integrations', 'profile'], { silent: true });
 export const useLinkedinTask = (kind: 'check' | 'profile') => useApi(() => api('POST', kind === 'check' ? 'integrations/linkedin/check' : 'integrations/linkedin/profile/read'), ['integrations'], { silent: true });
+// The Greenhouse row shows these errors inline.
+export const useAddGreenhouse = () => useApi(() => api('POST', 'integrations/greenhouse'), ['integrations'], { silent: true });
+export const useRemoveGreenhouse = () => useApi(() => api('DELETE', 'integrations/greenhouse'), ['integrations'], { silent: true });
+export const useGreenhouseCheck = () => useApi(() => api('POST', 'integrations/greenhouse/check'), ['integrations'], { silent: true });
+export const useGreenhouseLogout = () => useApi(() => api('POST', 'integrations/greenhouse/logout'), ['integrations'], { silent: true });
 export const useLinkedinLogout = () => useApi(() => api('POST', 'integrations/linkedin/logout'), ['integrations', 'profile'], { silent: true });
 
 /** One answer from the live LinkedIn view; undefined when nothing changed within 15 s (204). */
@@ -280,6 +285,19 @@ export const useDraftAgain = (runId: number) => useApi((b: { fieldId: string; mi
 export const useControl = (runId: number) => useApi((take: boolean) => api('POST', `apply/runs/${runId}/control`, { take }), ['apply']);
 export const useApprove = (runId: number) => useApi(() => api('POST', `apply/runs/${runId}/submit`), ['apply']);
 export const useConfirmSent = (runId: number) => useApi((sent: boolean) => api('POST', `apply/runs/${runId}/confirm`, { sent }), ['apply']);
+export type AttachResult = { result: 'taken' } | { result: 'refused'; reason: string };
+const attachScope = (runId: number) => `attach-${runId}`;
+/** Attach a file you chose, or your saved resume (`'saved'`), to the open form. Errors show in the card, not as a toast. */
+export const useAttachFile = (runId: number) =>
+  useApi((file: File | 'saved') => {
+    if (file === 'saved') return api<AttachResult>('POST', `apply/runs/${runId}/file`, { saved: true });
+    const body = new FormData();
+    body.append('file', file);
+    return api<AttachResult>('POST', `apply/runs/${runId}/file`, body);
+  }, ['apply'], { silent: true }, { id: attachScope(runId) });
+/** True while an attach is in flight: Take control, Hand back and Try again answer 409 meanwhile. */
+export const useAttaching = (runId: number) =>
+  useMutationState({ filters: { status: 'pending', predicate: (m) => m.options.scope?.id === attachScope(runId) } }).length > 0;
 export const useKeepOpen = (runId: number) => useApi(() => api('POST', `apply/runs/${runId}/keep-open`), ['apply']);
 // The Saved answers form shows the error inline.
 export const useAddAnswer = () => useApi((b: SavedAnswerInput) => api<SavedAnswer>('POST', 'apply/answers', b), ['apply'], { silent: true });

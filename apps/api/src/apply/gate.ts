@@ -83,11 +83,16 @@ function standardKeys(body: string): boolean {
 }
 
 const ASHBY_ORIGIN = 'https://jobs.ashbyhq.com';
-const ASHBY_BUCKET = 'ashbyhq-infra-prd-main-app-uploaded-files-us-east-1.s3.us-east-1.amazonaws.com';
+
+/** The resume-upload buckets that pass as a draft: each is paired with the one page origin that posts to it. */
+const UPLOAD_BUCKETS: readonly { origin: string; host: string }[] = [
+  { origin: ASHBY_ORIGIN, host: 'ashbyhq-infra-prd-main-app-uploaded-files-us-east-1.s3.us-east-1.amazonaws.com' },
+  { origin: 'https://job-boards.greenhouse.io', host: 'grnhse-prod-jben-us-east-1.s3.amazonaws.com' },
+];
 
 /**
- * Whether a request is one of Ashby's draft requests (design §4): an autosave, upload handle or file link GraphQL
- * mutation, or the location lookup query, whose query is exactly the pinned text, or the resume's multipart POST to Ashby's one bucket, from an Ashby page.
+ * Whether a request is a draft (never a send): one of Ashby's (design §4: an autosave, upload handle or file link GraphQL
+ * mutation, or the location lookup query, whose query is exactly the pinned text), or a resume's multipart POST to an upload bucket (UPLOAD_BUCKETS: Ashby's or Greenhouse's), from that bucket's page.
  * Positive match only; anything else is not a draft.
  */
 export function draftOf(r: { url: string; method: string; resourceType: string; headers: Record<string, string>; postData?: string }): boolean {
@@ -99,10 +104,10 @@ export function draftOf(r: { url: string; method: string; resourceType: string; 
     return false;
   }
   if (u.protocol !== 'https:' || u.port !== '') return false;
-  if (header(r.headers, 'origin') !== ASHBY_ORIGIN) return false;
+  const origin = header(r.headers, 'origin');
   const contentType = header(r.headers, 'content-type') ?? '';
-  if (u.hostname === ASHBY_BUCKET) return u.pathname === '/' && u.search === '' && /^multipart\/form-data\s*(;|$)/i.test(contentType);
-  if (u.hostname !== 'jobs.ashbyhq.com' || u.pathname !== '/api/non-user-graphql' || !/^application\/json\s*(;|$)/i.test(contentType)) return false;
+  if (UPLOAD_BUCKETS.some((b) => b.origin === origin && b.host === u.hostname)) return u.pathname === '/' && u.search === '' && /^multipart\/form-data\s*(;|$)/i.test(contentType);
+  if (origin !== ASHBY_ORIGIN || u.hostname !== 'jobs.ashbyhq.com' || u.pathname !== '/api/non-user-graphql' || !/^application\/json\s*(;|$)/i.test(contentType)) return false;
   const body = r.postData ?? '';
   // Keys spelled with an escape are not standard as written. Values are not searched: an answer may hold any text.
   const parsed = jsonObject(body);
@@ -113,6 +118,29 @@ export function draftOf(r: { url: string; method: string; resourceType: string; 
   if (u.search !== '' && u.search !== `?op=${encodeURIComponent(op)}`) return false;
   return parsed['query'] === ASHBY_DRAFT_OPS[op];
 }
+
+/**
+ * Whether a request is a CORS preflight for a resume upload (never a send: an OPTIONS has no body and carries no form data): an
+ * OPTIONS with no body that asks for POST (`Access-Control-Request-Method`), to a bucket's root from the page origin paired
+ * with it (UPLOAD_BUCKETS), the same match draftOf makes on the POST that follows. The content type is not in a preflight
+ * (only in the POST), so this cannot tell a resume from other form data; the POST is judged by draftOf on its own.
+ * A preflight from the page whose attach is allowed passes in the handler instead.
+ */
+export function preflightOf(r: { url: string; method: string; resourceType: string; headers: Record<string, string>; postData?: string }): boolean {
+  if (!isPreflight(r)) return false;
+  let u: URL;
+  try {
+    u = new URL(r.url);
+  } catch {
+    return false;
+  }
+  const origin = header(r.headers, 'origin');
+  return u.protocol === 'https:' && u.port === '' && u.pathname === '/' && u.search === '' && UPLOAD_BUCKETS.some((b) => b.origin === origin && b.host === u.hostname);
+}
+
+/** A CORS preflight asking for POST: an OPTIONS from a script (XHR or Fetch) with no body. */
+const isPreflight = (r: { method: string; resourceType: string; headers: Record<string, string>; postData?: string }) =>
+  r.method === 'OPTIONS' && ['XHR', 'Fetch'].includes(r.resourceType) && !r.postData && header(r.headers, 'access-control-request-method') === 'POST';
 
 /** Ashby's own mutations that are neither a draft save nor the final submit: a cookie-consent record and file edits. */
 const ASHBY_NON_SEND_OPS: ReadonlySet<string> = new Set([
@@ -257,6 +285,8 @@ export class Gate {
   private passById = new Map<string, Pass>();
   private originList: string[] = [];
   private armed = false;
+  /** The one page whose multipart uploads pass as drafts while the user attaches a file; a token so a replaced clear() is inert. */
+  private attach?: { id: string };
   /** Bumped on every window change, so a stale close() leaves a later window alone. */
   private gen = 0;
   /** The open release window: its carrying non-GET passes, and what to run when one of them responds or it ends. */
@@ -371,7 +401,13 @@ export class Gate {
         const url = new URL(request.url);
         const contentType = header(request.headers, 'content-type');
         // A draft is never a send: it skips sendIds, rel and onUserSend, and keeps no body.
-        if (draftOf({ ...request, resourceType: e.resourceType })) {
+        const attach = this.attach !== undefined && this.attach.id === e.frameId && request.method !== 'GET' && (e.resourceType === 'XHR' || e.resourceType === 'Fetch') && /^multipart\/form-data\s*(;|$)/i.test(contentType ?? '');
+        // A preflight is continued and not recorded: no body, so nothing carried and nothing for a record or a wait.
+        if ((this.attach !== undefined && this.attach.id === e.frameId && isPreflight({ ...request, resourceType: e.resourceType })) || preflightOf({ ...request, resourceType: e.resourceType })) {
+          this.onEvent?.({ verdict: 'pass', method: request.method, host: url.host, path: url.pathname, resourceType: e.resourceType, window: this.win, at: this.now() });
+          return bc.send('Fetch.continueRequest', { requestId });
+        }
+        if (attach || draftOf({ ...request, resourceType: e.resourceType })) {
           const at = this.now();
           this.onEvent?.({ verdict: 'pass', method: request.method, host: url.host, path: url.pathname, resourceType: e.resourceType, window: this.win, at });
           const draft: Pass = {
@@ -449,6 +485,7 @@ export class Gate {
   reset(): void {
     this.open('none');
     this.armed = false;
+    this.attach = undefined;
     this.ff = false;
     this.sent = false;
     this.values = [];
@@ -488,6 +525,7 @@ export class Gate {
 
   /** The run ended: no kept body and no filled value stays in memory. */
   forget(): void {
+    this.attach = undefined;
     this.dropBodies();
     this.values = [];
   }
@@ -531,6 +569,19 @@ export class Gate {
     return { close: end, closed };
   }
 
+  /**
+   * While the user attaches a file: that page's multipart XHR/Fetch non-GET passes as a draft, from its main frame and from
+   * its dedicated worker (Chrome reports both with the main frame's id); a subframe or another page gets none. Returns the
+   * clear function; a second call replaces the first.
+   */
+  allowAttach(pageTargetId: string): () => void {
+    const mine = { id: pageTargetId };
+    this.attach = mine;
+    return () => {
+      if (this.attach === mine) this.attach = undefined;
+    };
+  }
+
   /** After Take control: armed, and no window until the user's first click or key. */
   armUser(): void {
     this.open('none');
@@ -539,6 +590,7 @@ export class Gate {
 
   /** A forwarded user action: once armed, a click, key or text opens window 'user'; wheel, back and reload never do. */
   noteUserAction(kind: 'click' | 'key' | 'text' | 'wheel' | 'back' | 'reload'): void {
+    if (kind === 'click' || kind === 'key' || kind === 'text') this.attach = undefined;
     if (this.armed && this.win !== 'user' && (kind === 'click' || kind === 'key' || kind === 'text')) this.open('user');
   }
 

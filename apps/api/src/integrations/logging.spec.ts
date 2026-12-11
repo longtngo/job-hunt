@@ -145,7 +145,7 @@ it('a state write that fails logs no state change', () => {
 it('a Check now that finds the login logs cause check with liAt true (service level)', async () => {
   const profile = new ProfileService(handle, {} as PipelineService, home);
   profile.addLinkedin();
-  const svc = new IntegrationsService(profile, new LinkedinLane(), { check: async () => ({ kind: 'ok' }) } as unknown as LinkedinBrowser, { read: async () => ({ text: '' }) }, noView);
+  const svc = new IntegrationsService(profile, new LinkedinLane(), { check: async () => ({ kind: 'ok' }) } as unknown as LinkedinBrowser, { read: async () => ({ text: '' }) }, noView, {} as never, { state: 'none' } as never);
   svc.startTask('check');
   for (let i = 0; i < 30; i++) await new Promise((r) => setImmediate(r));
   svc.onModuleDestroy();
@@ -162,7 +162,7 @@ it('task: one line per finished task with its outcome, nothing from the page tex
       if (fail) throw new Error('SECRET-PAGE');
       return { text: 'SECRET-PAGE' };
     },
-  }, noView);
+  }, noView, {} as never, { state: 'none' } as never);
   svc.startTask('check');
   for (let i = 0; i < 30; i++) await new Promise((r) => setImmediate(r));
   svc.startTask('profile');
@@ -184,7 +184,7 @@ it('task: one stopped by shutdown while it waits for the lane logs stopped', asy
   profile.addLinkedin();
   const lane = new LinkedinLane();
   lane.hold('run');
-  const svc = new IntegrationsService(profile, lane, {} as LinkedinBrowser, { read: async () => ({ text: '' }) }, noView);
+  const svc = new IntegrationsService(profile, lane, {} as LinkedinBrowser, { read: async () => ({ text: '' }) }, noView, {} as never, { state: 'none' } as never);
   svc.startTask('check');
   svc.onModuleDestroy();
   for (let i = 0; i < 30; i++) await new Promise((r) => setImmediate(r));

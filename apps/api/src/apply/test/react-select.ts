@@ -227,6 +227,14 @@ export const ghUpload = (id: string, label: string, required: boolean, o: { file
   return `<div class="field-wrapper"><div role="group" aria-labelledby="upload-label-${id}" aria-required="${required}" class="file-upload" data-allow-s3="false"><div id="upload-label-${id}" class="label upload-label">${html(label)}${required ? '<span class="required">*</span>' : ''}</div><div class="file-upload__wrapper"><div class="button-container">${inputs}<div class="secondary-button"><button type="button" class="btn btn--pill" data-testid="${id}-dropbox">Dropbox</button></div><div class="secondary-button"><button type="button" class="btn btn--pill">Google Drive</button></div><div class="secondary-button"><div><button type="button" class="btn btn--pill" data-testid="${id}-text">Enter manually</button><label class="visually-hidden" for="${id}_text">Enter manually</label></div></div><p id="accepted-filetypes" class="file-upload__filetypes">Accepted file types: pdf, doc, docx, txt, rtf</p></div></div></div></div>`;
 };
 
+/** The chip Greenhouse shows for a file it already holds (bundle: `div.file-upload__filename`: icon, name, "Remove file"). */
+export const ghChip = (name: string): string =>
+  `<div class="file-upload__filename"><svg width="16" height="16" aria-hidden="true"><path d="M2 2h12v12H2z"/></svg><span>${html(name)}</span><button type="button" class="btn btn--icon btn--sm" aria-label="Remove file">Remove file</button></div>`;
+
+/** What Greenhouse's resume group becomes once its upload finished (probed live 2026-12-10, signed out): the input is gone, a chip (icon, p.body name, "Remove file") takes the wrapper, and the group keeps aria-required. */
+export const ghUploaded = (id: string, label: string, name: string): string =>
+  `<div class="field-wrapper"><div role="group" aria-labelledby="upload-label-${id}" aria-required="true" class="file-upload" data-allow-s3="false"><div id="upload-label-${id}" class="label upload-label">${html(label)}<span class="required">*</span></div><div class="file-upload__wrapper"><div class="file-upload__filename"><svg class="svg-icon" aria-hidden="true" height="24" width="24"><path d="M1 1h19v17H1z"/></svg><p class="body body__secondary">${html(name)}</p><button type="button" class="icon-button icon-button--sm" aria-label="Remove file"><svg class="svg-icon" height="20" width="20"><path d="M6 6l12 12"/></svg></button></div></div></div></div>`;
+
 /** The page CSS and the mimic, then `inner` in Greenhouse's GET application form (submitted by its script). */
 export const ghPage = (inner: string, o: { form?: (inner: string) => string } = {}): string =>
   `${CSS}${RUNTIME}${(o.form ?? ((i: string) => `<form method="get" action="/apply" id="application-form" class="application--form"><div class="application--questions">${i}</div><button type="submit" class="btn btn--pill">Submit application</button></form>`))(inner)}`;

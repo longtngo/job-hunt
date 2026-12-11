@@ -9,7 +9,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { startFixtureServer, type Route } from '../test/fixture-server';
 import { LinkedinBrowser, type PersistentLauncher } from './linkedin-browser';
 import { LinkedinLane } from './linkedin-lane';
-import { anchorLinks, collectLinks, FakeReader, navFailure, PlainReadError, PlaywrightReader, ReaderError } from './page-reader';
+import { anchorLinks, collectLinks, errCode, FakeReader, navFailure, PlainReadError, PlaywrightReader, ReaderError } from './page-reader';
 
 const live = () => new AbortController().signal;
 const DESC = 'We build tools for people who build things. '.repeat(46).slice(0, 2000);
@@ -633,5 +633,24 @@ describe('FakeReader', () => {
     const reason = new Error('x');
     ctl.abort(reason);
     expect(await fails(r.read('https://b.com/y', ctl.signal))).toBe(reason);
+  });
+});
+
+describe('errCode: a coarse, loggable cause (never the message)', () => {
+  const named = (name: string, message: string) => Object.assign(new Error(message), { name });
+  it.each([
+    [named('Error', 'page.goto: net::ERR_NAME_NOT_RESOLVED at https://x/?q=SECRET'), 'dns'],
+    [new Error('apiRequestContext.get: getaddrinfo ENOTFOUND my.greenhouse.io'), 'dns'],
+    [named('TimeoutError', 'page.goto: Timeout 30000ms exceeded.'), 'timeout'],
+    [new Error('page.goto: net::ERR_TIMED_OUT at https://x/'), 'timeout'],
+    [new Error('page.goto: net::ERR_CONNECTION_REFUSED at https://x/'), 'network'],
+    [new Error('apiRequestContext.get: connect ECONNREFUSED 127.0.0.1:1'), 'network'],
+    [new Error('page.evaluate: Target page, context or browser has been closed'), 'closed'],
+    [new Error('Protocol error (Input.insertText): Target closed'), 'closed'],
+    [new TypeError('SECRET-TYPED went wrong'), 'TypeError'],
+    [named('bad name!', 'x'), 'Error'],
+    ['a string', 'error'],
+  ])('%#: maps to its code', (e, code) => {
+    expect(errCode(e)).toBe(code);
   });
 });

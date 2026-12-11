@@ -42,6 +42,7 @@ const fakeService = () => {
     confirm: throws(() => undefined),
     keepOpen: throws(() => undefined),
     startOver: throws(() => 42),
+    attach: vi.fn(async (id: number, _f: unknown, _s: AbortSignal): Promise<'taken' | { refused: string }> => { if (id === STALE) throw refusal(); return 'taken'; }),
     screenshot: throws(() => Buffer.from([0xff, 0xd8, 0xff, 0xd9])),
   };
 };
@@ -203,5 +204,71 @@ describe('/apply/answers', () => {
     expect((await json('DELETE', '/apply/answers/999')).status).toBe(404);
     expect((await json('DELETE', `/apply/answers/${a.id}`)).status).toBe(204);
     expect((await json('GET', '/apply/answers')).body.map((r: { key: string }) => r.key)).toEqual(['hobby']);
+  });
+});
+
+describe('POST /apply/runs/:id/file', () => {
+  const MAX = 10 * 1024 * 1024;
+  const upload = async (name: string, bytes: Buffer, id = 1, header = true, field = 'file') => {
+    const form = new FormData();
+    form.append(field, new Blob([new Uint8Array(bytes)], { type: 'application/pdf' }), name);
+    const r = await fetch(`${base}/apply/runs/${id}/file`, { method: 'POST', headers: header ? { 'x-job-hunt': '1' } : {}, body: form });
+    const t = await r.text();
+    return { status: r.status, body: t ? JSON.parse(t) : undefined };
+  };
+  const got = () => svc.attach.mock.calls.at(-1) as unknown as [number, { originalname: string; mimetype: string; buffer: Buffer } | { saved: true }, AbortSignal];
+
+  it('403 without x-job-hunt, and the service is never reached', async () => {
+    expect((await upload('a.pdf', Buffer.from('x'), 1, false)).status).toBe(403);
+    expect((await send('POST', '/apply/runs/1/file', { saved: true }, false)).status).toBe(403);
+    expect(svc.attach).not.toHaveBeenCalled();
+  });
+
+  it('exactly 10 MiB is accepted; one byte more is 413 with the card\'s words and never reaches the service', async () => {
+    expect(await upload('a.pdf', Buffer.alloc(MAX))).toEqual({ status: 200, body: { result: 'taken' } });
+    expect((got()[1] as { buffer: Buffer }).buffer.length).toBe(MAX);
+    svc.attach.mockClear();
+    const big = await upload('big.pdf', Buffer.alloc(MAX + 1));
+    expect(big.status).toBe(413);
+    expect(big.body.message).toBe('File is over 10 MB.');
+    expect(svc.attach).not.toHaveBeenCalled();
+  });
+
+  it('a non-ASCII name arrives intact, and a path in the name reaches the service as sent (the service takes the base name)', async () => {
+    await upload('Résumé Nguyễn.pdf', Buffer.from('x'));
+    expect(got()[1]).toMatchObject({ originalname: 'Résumé Nguyễn.pdf', mimetype: 'application/pdf' });
+  });
+
+  it('{ saved: true } as JSON; refused answers 200 with the reason; a stale run is 409', async () => {
+    expect((await send('POST', '/apply/runs/1/file', { saved: true })).body).toEqual({ result: 'taken' });
+    expect(got()[1]).toEqual({ saved: true });
+    svc.attach.mockResolvedValueOnce({ refused: 'The page said no' });
+    expect((await send('POST', '/apply/runs/1/file', { saved: true })).body).toEqual({ result: 'refused', reason: 'The page said no' });
+    expect((await upload('a.pdf', Buffer.from('x'), STALE)).status).toBe(409);
+  });
+
+  it('neither a file nor { saved: true } -> 400 and the service is never reached', async () => {
+    svc.attach.mockClear();
+    for (const body of [{}, { saved: false }, { saved: true, extra: 1 }, { saved: 'true' }]) expect((await send('POST', '/apply/runs/1/file', body)).status).toBe(400);
+    expect((await upload('a.pdf', Buffer.from('x'), 1, true, 'other')).status).toBe(400); // the wrong field name is no file
+    expect(svc.attach).not.toHaveBeenCalled();
+  });
+
+  it('the caller going away aborts the signal the service waits on', async () => {
+    let seen!: AbortSignal;
+    let release!: () => void;
+    svc.attach.mockImplementationOnce(async (_i, _f, s) => {
+      seen = s;
+      await new Promise<void>((r) => (release = r));
+      return 'taken';
+    });
+    const ac = new AbortController();
+    const p = fetch(`${base}/apply/runs/1/file`, { method: 'POST', headers: { 'x-job-hunt': '1', 'content-type': 'application/json' }, body: '{"saved":true}', signal: ac.signal }).catch(() => undefined);
+    await vi.waitFor(() => expect(seen).toBeDefined());
+    expect(seen.aborted).toBe(false);
+    ac.abort();
+    await vi.waitFor(() => expect(seen.aborted).toBe(true));
+    release();
+    await p;
   });
 });

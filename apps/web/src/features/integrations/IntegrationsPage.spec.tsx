@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
-import type { LinkedinIntegration } from '@jh/shared';
+import type { GreenhouseIntegration, LinkedinIntegration } from '@jh/shared';
 import { server } from '../../test/setup';
 import { renderWithClient, testQueryClient } from '../../test/fixtures';
 import { IntegrationsPage } from './IntegrationsPage';
@@ -34,7 +34,7 @@ describe('IntegrationsPage', () => {
     serve({ added: false });
     renderWithClient(<IntegrationsPage />);
     expect(await screen.findByText('No integrations yet')).toBeTruthy();
-    expect(screen.getByText('Connect a service so the app can read it as you. LinkedIn is the first one.')).toBeTruthy();
+    expect(screen.getByText('Connect a service so the app can read it as you. LinkedIn and Greenhouse come first.')).toBeTruthy();
     expect(btn('Add integration').className).toMatch(/bg-primary/);
     expect(screen.queryByText('LinkedIn')).toBeNull();
     fireEvent.click(btn('Add integration'));
@@ -384,5 +384,50 @@ describe('a LinkedIn write that fails after leaving the page', () => {
     h.release();
     expect((await screen.findByRole('alert')).textContent).toBe('Internal server error');
     expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  describe('Greenhouse', () => {
+    const gh = (o: Partial<GreenhouseIntegration> = {}): GreenhouseIntegration => ({ added: true, login: { state: 'ok', at: NOW }, task: null, view: 'none', ...o });
+    const serveBoth = (g?: GreenhouseIntegration, l: Partial<LinkedinIntegration> = {}) => server.use(http.get('*/api/integrations', () => HttpResponse.json(g ? { linkedin: li(l), greenhouse: g } : { linkedin: li(l) })));
+
+    it('an older API without greenhouse, or one not added, shows no Greenhouse row', async () => {
+      serveBoth();
+      const { unmount } = renderWithClient(<IntegrationsPage />);
+      await screen.findByText('LinkedIn');
+      expect(screen.queryByText('Greenhouse')).toBeNull();
+      unmount();
+      serveBoth(gh({ added: false, login: { state: 'none', at: null } }));
+      renderWithClient(<IntegrationsPage />);
+      await screen.findByText('LinkedIn');
+      expect(screen.queryByText('Greenhouse')).toBeNull();
+    });
+
+    it('Greenhouse alone: its row shows, the empty state does not, Add integration is an outline button', async () => {
+      serveBoth(gh(), { added: false });
+      renderWithClient(<IntegrationsPage />);
+      expect(await screen.findByText('Greenhouse')).toBeTruthy();
+      expect(screen.queryByText('No integrations yet')).toBeNull();
+      expect(screen.queryByText('LinkedIn')).toBeNull();
+      expect(btn('Add integration').className).not.toMatch(/bg-primary/);
+    });
+
+    it('Log in opens step 2 for Greenhouse and starts its view, not LinkedIn\'s', async () => {
+      serveBoth(gh({ login: { state: 'none', at: null } }));
+      const started = spy('post', '*/api/integrations/greenhouse/view', 409, { message: 'Add Greenhouse first.' });
+      const linkedin = view409();
+      renderWithClient(<IntegrationsPage />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Log in' }));
+      expect(within(screen.getByRole('dialog')).getByText('Log in to Greenhouse')).toBeTruthy();
+      await waitFor(() => expect(started).toHaveLength(1));
+      expect(linkedin).toHaveLength(0);
+    });
+
+    it('a running Greenhouse check is polled every 2 s', async () => {
+      let n = 0;
+      server.use(http.get('*/api/integrations', () => { n++; return HttpResponse.json({ linkedin: li(), greenhouse: gh({ task: { running: true } }) }); }));
+      renderWithClient(<IntegrationsPage />);
+      await screen.findByText('Greenhouse');
+      await waitFor(() => expect(n).toBeGreaterThanOrEqual(2), { timeout: 4000 });
+    });
   });
 });

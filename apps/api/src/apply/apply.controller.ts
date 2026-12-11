@@ -1,8 +1,10 @@
-import { Body, Controller, Delete, Get, Header, HttpCode, NotFoundException, Param, ParseIntPipe, Patch, Post, Query, Res, StreamableFile } from '@nestjs/common';
+import { Body, Catch, Controller, Delete, Get, Header, HttpCode, NotFoundException, Param, ParseIntPipe, Patch, PayloadTooLargeException, Post, Query, Res, StreamableFile, UploadedFile, UseFilters, UseInterceptors, type ArgumentsHost, type ExceptionFilter } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { AnswerInput, SavedAnswerInput, ViewInput } from '@jh/shared';
 import type { ServerResponse } from 'node:http';
 import { z } from 'zod';
 import { parse } from '../parse';
+import { MAX_UPLOAD } from '../profile/profile.controller';
 import { ApplyService } from './apply.service';
 import { SavedAnswers } from './saved-answers';
 
@@ -13,6 +15,15 @@ const Action = z.enum(['remove', 'stop', 'close']);
 const Draft = z.strictObject({ fieldId: AnswerInput.shape.fieldId, mine: AnswerInput.shape.value });
 const Take = z.strictObject({ take: z.boolean() });
 const Sent = z.strictObject({ sent: z.boolean() });
+const Saved = z.strictObject({ saved: z.literal(true) });
+
+/** Multer's size refusal, worded for the panel's card. */
+@Catch(PayloadTooLargeException)
+class TooBig implements ExceptionFilter {
+  catch(_e: PayloadTooLargeException, host: ArgumentsHost) {
+    host.switchToHttp().getResponse<ServerResponse & { status(n: number): { json(b: unknown): void } }>().status(413).json({ statusCode: 413, message: 'File is over 10 MB.', error: 'Payload Too Large' });
+  }
+}
 
 /** Every write is behind requestGuard (x-job-hunt); every run action re-checks the run's state in the service (409 when stale). */
 @Controller('apply')
@@ -71,6 +82,15 @@ export class ApplyController {
 
   @Post('runs/:id/control') @HttpCode(204) async control(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
     await this.svc.control(id, parse(Take, body).take);
+  }
+
+  /** A file for the field the run is asking about: multipart `file`, or JSON `{ saved: true }` for the saved resume. Holds until the page answers. */
+  @Post('runs/:id/file') @HttpCode(200) @UseFilters(TooBig) @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_UPLOAD }, defParamCharset: 'utf8' }))
+  async attach(@Param('id', ParseIntPipe) id: number, @Res({ passthrough: true }) res: ServerResponse, @Body() body: unknown, @UploadedFile() file?: { originalname: string; mimetype: string; buffer: Buffer }) {
+    const gone = new AbortController();
+    res.on('close', () => gone.abort()); // the panel went away (or the answer was sent: nothing is waiting then)
+    const r = await this.svc.attach(id, file ?? (parse(Saved, body), { saved: true as const }), gone.signal);
+    return r === 'taken' ? { result: 'taken' as const } : { result: 'refused' as const, reason: r.refused };
   }
 
   @Post('runs/:id/input') @HttpCode(204) async input(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {

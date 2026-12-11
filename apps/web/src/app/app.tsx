@@ -110,7 +110,7 @@ export function App() {
     dispatch({ type: 'hide' });
   };
   const openAiTools = () => { setTab('profile'); setSettingsTab('ai-tools'); floatBelow900(); };
-  const applyProps = { onOpenJob: setSelectedId, onSettings: () => { setTab('profile'); setSettingsTab('apply'); floatBelow900(); }, onApplying: () => { setTab('applying'); floatBelow900(); } };
+  const applyProps = { onOpenJob: setSelectedId, onSettings: () => { setTab('profile'); setSettingsTab('apply'); floatBelow900(); }, onProfile: () => { setTab('profile'); setSettingsTab('profile'); floatBelow900(); }, onApplying: () => { setTab('applying'); floatBelow900(); } };
 
   let body: React.ReactNode;
   if (isError && !data) body = <ErrorScreen onRetry={() => refetch()} />;

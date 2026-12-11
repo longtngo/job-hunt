@@ -12,7 +12,7 @@ const open = (seq: number, o: Partial<ViewFrame> = {}): ViewFrame => ({ seq, vie
 type Answer = ViewFrame | 204 | 404 | 'error';
 
 /** Serves the frame GETs from `answers` in order (the last repeats) and records each `after` and every POST/DELETE. */
-function serve(answers: Answer[], start: { status?: number; message?: string } = {}) {
+function serve(answers: Answer[], start: { status?: number; message?: string } = {}, V = 'integrations/linkedin/view') {
   const log = { after: [] as string[], starts: 0, deletes: 0, inputs: [] as unknown[] };
   let i = 0;
   server.use(
@@ -36,7 +36,7 @@ function serve(answers: Answer[], start: { status?: number; message?: string } =
 const surface = () => screen.getByLabelText('LinkedIn page: click and type here') as HTMLTextAreaElement;
 /** Waits on real I/O turns (setImmediate is not faked), so fake timers never advance while waiting. */
 const until = async (ok: () => boolean) => { for (let i = 0; i < 500 && !ok(); i++) await new Promise((r) => setImmediate(r)); expect(ok()).toBe(true); };
-const render = (onLoggedIn = vi.fn()) => ({ onLoggedIn, ...renderWithClient(<LiveLogin onLoggedIn={onLoggedIn} />) });
+const render = (onLoggedIn = vi.fn(), site?: 'greenhouse') => ({ onLoggedIn, ...renderWithClient(<LiveLogin onLoggedIn={onLoggedIn} site={site} />) });
 
 // Unmount while this test's handlers still answer: the deferred DELETE must not land in the next test.
 afterEach(async () => { vi.useRealTimers(); cleanup(); await new Promise((r) => setTimeout(r, 10)); });
@@ -479,5 +479,63 @@ describe('LiveLogin', () => {
     second.unmount();
     await new Promise((r) => setTimeout(r, 50));
     expect(b.deletes).toBe(0);
+  });
+
+  describe('site="greenhouse"', () => {
+    const G = 'integrations/greenhouse/view';
+    const gh = (answers: Answer[], start = {}) => serve(answers, start, G);
+    // A linkedin view that records any request: the greenhouse login must never touch it.
+    const linkedinHits = () => { const hits: string[] = []; server.use(http.all('*/api/integrations/linkedin/*', ({ request }) => { hits.push(request.url); return HttpResponse.json({}); })); return hits; };
+
+    it('starts, polls, shows and drives the greenhouse view, never the linkedin one', async () => {
+      const li = linkedinHits();
+      const log = gh([open(1, { path: '/a b/$x|[y]*/-z' }), 204]);
+      render(vi.fn(), 'greenhouse');
+      expect(await screen.findByRole('img', { name: "Greenhouse page in the app's browser" })).toBeTruthy();
+      expect(screen.getByText('my.greenhouse.io/a b/$x|[y]*/-z')).toBeTruthy();
+      expect(log.starts).toBe(1);
+      fireEvent.click(screen.getByRole('button', { name: 'Reload Greenhouse page' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Previous Greenhouse page' }));
+      fireEvent.keyDown(screen.getByLabelText('Greenhouse page: click and type here'), { key: 'Enter' });
+      await waitFor(() => expect(log.inputs).toEqual([{ type: 'reload' }, { type: 'back' }, { type: 'key', key: 'Enter' }]));
+      expect(li).toEqual([]);
+    });
+
+    it('waiting on the lane shows "Waiting for Apply for me to finish…", then starting', async () => {
+      gh([open(1, { state: 'starting', jpeg: undefined, waiting: true }), open(2, { state: 'starting', jpeg: undefined }), open(3)]);
+      render(vi.fn(), 'greenhouse');
+      expect(await screen.findByText('Waiting for Apply for me to finish…')).toBeTruthy();
+      expect(await screen.findByText("Starting the app's Greenhouse browser…")).toBeTruthy();
+      expect(screen.queryByText(/LinkedIn/)).toBeNull();
+    });
+
+    it('closed, error and Reconnect name Greenhouse; the Reconnect probe polls the greenhouse frame, not a second start', async () => {
+      const li = linkedinHits();
+      const log = gh([open(1), 'error', open(3), { seq: 4, viewId: 'v1', state: 'closed', reason: 'idle' }]);
+      render(vi.fn(), 'greenhouse');
+      fireEvent.click(await screen.findByRole('button', { name: 'Reconnect' }));
+      expect(await screen.findByText('The Greenhouse browser closed.')).toBeTruthy();
+      expect(log.starts).toBe(1);
+      cleanup();
+      gh([204], { status: 409, message: 'Add Greenhouse first.' });
+      render(vi.fn(), 'greenhouse');
+      expect(await screen.findByText("Couldn't start the Greenhouse browser on the server.")).toBeTruthy();
+      expect(screen.getByText('Add Greenhouse first.')).toBeTruthy();
+      expect(li).toEqual([]);
+    });
+
+    it('logged-in calls onLoggedIn; unmount closes the greenhouse view only', async () => {
+      const li = linkedinHits();
+      const log = gh([open(1), 204]);
+      const { unmount } = render(vi.fn(), 'greenhouse');
+      await screen.findByRole('img');
+      unmount();
+      await waitFor(() => expect(log.deletes).toBe(1));
+      expect(li).toEqual([]);
+      const done = gh([{ seq: 1, viewId: 'v1', state: 'logged-in' } as ViewFrame]);
+      const { onLoggedIn } = render(vi.fn(), 'greenhouse');
+      await waitFor(() => expect(onLoggedIn).toHaveBeenCalledOnce());
+      expect(done.deletes).toBe(0);
+    });
   });
 });

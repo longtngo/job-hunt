@@ -5,7 +5,7 @@ import type { Page } from 'playwright';
 import { describe, expect, it } from 'vitest';
 import { type Field, readPage } from './extract';
 import { cold, form, on } from './test/forms';
-import { GH_FIRST_NAME, ghPage, ghPhone, ghUpload, rsBox, type RsBox } from './test/react-select';
+import { GH_FIRST_NAME, ghPage, ghPhone, ghChip, ghUploaded, ghUpload, rsBox, type RsBox } from './test/react-select';
 
 const T = 60_000;
 const COUNTRY: RsBox = { id: 'country', label: 'Country', required: true, options: ['United States', 'Canada', 'Canada +1', 'Mexico'] };
@@ -150,5 +150,54 @@ describe('readPage: what is not a react-select box or an upload group', () => {
     const unnamed = ghUpload('resume', 'Resume/CV', false).replace(/ aria-labelledby="[^"]*"/, '');
     expect(unnamed).not.toBe(ghUpload('resume', 'Resume/CV', false));
     expect(await kinds(ghPage(unnamed + GH_FIRST_NAME, { form }))).toEqual([['text', 'First Name *']]);
+  }, T);
+
+  // E: Greenhouse holds an account resume as a chip and leaves the input empty (the fixture's host is local: chipHosts names it).
+  const HOSTILE = '-my $HOME |résumé [1] *.pdf';
+  const withChip = (id: string, name: string) => ghUpload(id, id === 'resume' ? 'Resume/CV' : 'Cover Letter', false).replace('<div class="file-upload__wrapper">', `<div class="file-upload__wrapper">${ghChip(name)}`);
+  const chipRows = async (known: Parameters<typeof readPage>[1], inner: string) => {
+    let rows: unknown[] = [];
+    await on(ghPage(inner, { form }), async (p) => void (rows = (await readPage(p, known)).fields.map((f) => [f.label, f.value, f.userValue])));
+    return rows;
+  };
+  const HERE = { ...cold, chipHosts: ['127.0.0.1'] };
+  it('H1: on a Greenhouse host a chip is the upload\'s value (the name, never the Remove file button), and it is the user\'s', async () => {
+    expect(await chipRows(HERE, withChip('resume', HOSTILE))).toEqual([['Resume/CV', HOSTILE, true]]);
+  }, T);
+  it('H2: on any other host the same chip is no value (default hosts are Greenhouse\'s two)', async () => {
+    expect(await chipRows(cold, withChip('resume', HOSTILE))).toEqual([['Resume/CV', '', false]]);
+    expect(await chipRows({ ...cold, chipHosts: ['job-boards.greenhouse.io.evil.test'] }, withChip('resume', HOSTILE))).toEqual([['Resume/CV', '', false]]);
+  }, T);
+  it('H3: a chip is the value of its own group only, and a file the input holds wins over it', async () => {
+    expect(await chipRows(HERE, ghUpload('resume', 'Resume/CV', false) + withChip('cover', 'cover.pdf'))).toEqual([['Resume/CV', '', false], ['Cover Letter', 'cover.pdf', true]]);
+    await on(ghPage(withChip('resume', 'site.pdf'), { form }), async (p) => {
+      await p.locator('#resume').setInputFiles({ name: 'mine.pdf', mimeType: 'application/pdf', buffer: Buffer.from('x') });
+      expect((await readPage(p, HERE)).fields.map((f) => f.value)).toEqual(['mine.pdf']);
+    });
+  }, T);
+
+  // F: the live post-upload widget has NO input at all: the chip alone shows the file, and the group stays aria-required.
+  const readOf = async (known: Parameters<typeof readPage>[1], inner: string) => {
+    let r: Awaited<ReturnType<typeof readPage>> | undefined;
+    await on(ghPage(inner, { form }), async (p) => void (r = await readPage(p, known)));
+    return r as Awaited<ReturnType<typeof readPage>>;
+  };
+  it('H4: a chip with no input on a Greenhouse host is read as a chip (label, name), and is not unread', async () => {
+    const r = await readOf(HERE, GH_FIRST_NAME + ghUploaded('resume', 'Resume/CV', HOSTILE));
+    expect(r.chips).toEqual([{ label: 'Resume/CV *', name: HOSTILE }]);
+    expect(r.unread).toEqual([]);
+    expect(r.fields.map((f) => f.kind)).toEqual(['text']);
+  }, T);
+  it('H5: on any other host the same group is no chip and stays unread', async () => {
+    const r = await readOf(cold, GH_FIRST_NAME + ghUploaded('resume', 'Resume/CV', 'a.pdf'));
+    expect(r.chips).toEqual([]);
+    expect(r.unread).toEqual(['Resume/CV *']);
+  }, T);
+  it('H6: a group with an input is never a chip (H1 shape), and a chip-less group with no input stays unread', async () => {
+    expect((await readOf(HERE, withChip('resume', 'site.pdf'))).chips).toEqual([]);
+    const bar = ghUploaded('resume', 'Resume/CV', 'a.pdf').replace(/<div class="file-upload__filename">.*<\/button><\/div>/, '<div role="progressbar"></div>');
+    expect(bar).not.toBe(ghUploaded('resume', 'Resume/CV', 'a.pdf'));
+    const r = await readOf(HERE, GH_FIRST_NAME + bar);
+    expect([r.chips, r.unread]).toEqual([[], ['Resume/CV *']]);
   }, T);
 });

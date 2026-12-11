@@ -7,20 +7,26 @@ import { pollFrames } from '@/api/hooks';
 import { LiveFrame } from '@/features/live/LiveFrame';
 
 const LAUNCH = 'Chrome is not installed there, or the profile is in use by another window.';
-const V = 'integrations/linkedin/view';
+/** Per site: the view's path, the address bar's host and the copy that names it. */
+const SITES = {
+  linkedin: { name: 'LinkedIn', host: 'linkedin.com', waiting: 'Waiting for a LinkedIn read to finish…' },
+  greenhouse: { name: 'Greenhouse', host: 'my.greenhouse.io', waiting: 'Waiting for Apply for me to finish…' },
+} as const;
 
 type Ui = { s: 'starting'; waiting?: boolean } | { s: 'open'; jpeg: string; path: string } | { s: 'lost' } | { s: 'closed' } | { s: 'error'; message: string };
 type Attempt = { n: number; mode: 'start' | 'reconnect' };
 
 /** POSTs the start; resolves to the error message when the server refused or failed. */
-const startView = () => api('POST', V).then(() => undefined, (e: Error) => e.message);
+const startView = (V: string) => api('POST', V).then(() => undefined, (e: Error) => e.message);
 
 /**
- * The server's LinkedIn browser as pulled JPEG frames; clicks, wheel, keys, text and paste go back as ViewInput, one
+ * The server's browser (the site's login view) as pulled JPEG frames; clicks, wheel, keys, text and paste go back as ViewInput, one
  * request at a time so typed text keeps its order. A transparent textarea over the frame takes the input, so on a phone
  * a tap opens the keyboard.
  */
-export function LiveLogin({ onLoggedIn }: { onLoggedIn: (name?: string) => void }) {
+export function LiveLogin({ onLoggedIn, site = 'linkedin' }: { onLoggedIn: (name?: string) => void; site?: keyof typeof SITES }) {
+  const { name: SITE, host, waiting } = SITES[site];
+  const V = `integrations/${site}/view`;
   const qc = useQueryClient();
   const [ui, setUi] = useState<Ui>({ s: 'starting' });
   const [attempt, setAttempt] = useState<Attempt>({ n: 0, mode: 'start' });
@@ -44,7 +50,7 @@ export function LiveLogin({ onLoggedIn }: { onLoggedIn: (name?: string) => void 
     // close another window's view.
     const start = () => {
       viewId.current = undefined;
-      const q = startView();
+      const q = startView(V);
       void q.then((err) => {
         if (err !== undefined) return;
         mine.current = true;
@@ -55,7 +61,7 @@ export function LiveLogin({ onLoggedIn }: { onLoggedIn: (name?: string) => void 
     // Reconnect resumes only this window's view while it has not closed (lost before its first frame, the id is
     // unknown: the live view is then taken as ours, which it was a moment ago); anything else (none, closed, another
     // window's view) goes to a start, which the API refuses with 409 while another view is live.
-    const probe = () => pollFrames(0).then(
+    const probe = () => pollFrames(0, undefined, `${V}/frame`).then(
       (f) => (f && f.viewId === (viewId.current ?? f.viewId) && f.state !== 'closed' ? undefined : start()),
       (e) => { if (e instanceof ApiError && e.status === 404) return start(); throw e; },
     );
@@ -70,7 +76,7 @@ export function LiveLogin({ onLoggedIn }: { onLoggedIn: (name?: string) => void 
       let after = 0; // answered at once: every view has seq >= 1
       while (!ac.signal.aborted) {
         let f;
-        try { f = await pollFrames(after, ac.signal); } catch { if (!ac.signal.aborted) setUi({ s: 'lost' }); return; }
+        try { f = await pollFrames(after, ac.signal, `${V}/frame`); } catch { if (!ac.signal.aborted) setUi({ s: 'lost' }); return; }
         if (ac.signal.aborted) return;
         if (f) {
           after = f.seq;
@@ -92,7 +98,7 @@ export function LiveLogin({ onLoggedIn }: { onLoggedIn: (name?: string) => void 
       }
     })();
     return () => ac.abort();
-  }, [attempt, qc]);
+  }, [attempt, qc, V]);
 
   // Close the view on unmount (Cancel, Back, Skip). Deferred a tick so StrictMode's dev remount cancels it.
   useEffect(() => {
@@ -100,7 +106,7 @@ export function LiveLogin({ onLoggedIn }: { onLoggedIn: (name?: string) => void 
     return () => { closing.current = setTimeout(() => { gone.current = true; if (mine.current) void api('DELETE', V).catch(() => undefined); }); };
   }, []);
 
-  // A reload or closed tab never unmounts: close the view as the page goes away, or it holds LinkedIn until the
+  // A reload or closed tab never unmounts: close the view as the page goes away, or it holds the site's browser until the
   // server's no-poll limit. keepalive lets the request outlive the page.
   useEffect(() => {
     const bye = () => { if (mine.current) void fetch(new URL(`/api/${V}`, window.location.origin), { method: 'DELETE', keepalive: true, headers: { 'x-job-hunt': '1' } }).catch(() => undefined); };
@@ -113,11 +119,11 @@ export function LiveLogin({ onLoggedIn }: { onLoggedIn: (name?: string) => void 
   return (
     <LiveFrame
       jpeg={ui.s === 'open' ? ui.jpeg : null} path={ui.s === 'open' ? ui.path : ''} enabled={ui.s === 'open'}
-      host="linkedin.com" imgAlt="LinkedIn page in the app's browser" inputLabel="LinkedIn page: click and type here"
-      inputPath={`${V}/input`} toolbar={{ backLabel: 'Previous LinkedIn page', reloadLabel: 'Reload LinkedIn page' }}
+      host={host} imgAlt={`${SITE} page in the app's browser`} inputLabel={`${SITE} page: click and type here`}
+      inputPath={`${V}/input`} toolbar={{ backLabel: `Previous ${SITE} page`, reloadLabel: `Reload ${SITE} page` }}
       placeholder={
       <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 p-4 text-center text-sm text-muted-foreground">
-        {ui.s === 'starting' && <><Skeleton className="h-3 w-3/5" />{ui.waiting ? 'Waiting for a LinkedIn read to finish…' : "Starting the app's LinkedIn browser…"}</>}
+        {ui.s === 'starting' && <><Skeleton className="h-3 w-3/5" />{ui.waiting ? waiting : `Starting the app's ${SITE} browser…`}</>}
         {ui.s === 'lost' && (
           <>
             <b className="text-foreground">Connection to the browser was lost.</b>
@@ -127,13 +133,13 @@ export function LiveLogin({ onLoggedIn }: { onLoggedIn: (name?: string) => void 
         )}
         {ui.s === 'closed' && (
           <>
-            <b className="text-foreground">The LinkedIn browser closed.</b>
+            <b className="text-foreground">The {SITE} browser closed.</b>
             <Button variant="outline" onClick={() => again('start')}>Start again</Button>
           </>
         )}
         {ui.s === 'error' && (
           <>
-            <b className="text-lo">Couldn't start the LinkedIn browser on the server.</b>
+            <b className="text-lo">Couldn't start the {SITE} browser on the server.</b>
             <span>{ui.message}</span>
             <Button variant="outline" onClick={() => again('start')}>Try again</Button>
           </>

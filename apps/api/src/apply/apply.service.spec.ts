@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { and, eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AnswerInput, ApplyReason, ApplyTurn, Question } from '@jh/shared';
@@ -10,8 +10,11 @@ import { applyRuns, jobs, profile, ratingEvents, savedAnswers } from '../db/sche
 import { makeFixture, seedRun, type Fixture } from '../jobs/test-helpers';
 import { ProfileService } from '../profile/profile.service';
 import { ApplyService, basicsOf, urlRefused, type ApplyOpts, type Runner } from './apply.service';
+import { GreenhouseViewer } from '../integrations/greenhouse-viewer';
+import { GREENHOUSE_COPY, IntegrationsService } from '../integrations/integrations.service';
+import { LinkedinLane } from '../reader/linkedin-lane';
 import type { Gate } from './gate';
-import type { RunnerOpts } from './runner';
+import { AttachError, type RunnerOpts } from './runner';
 import { SavedAnswers } from './saved-answers';
 
 /** A runner that only talks to its host: each test drives the states through `o.host`. */
@@ -81,8 +84,23 @@ class FakeRunner {
   approve(): void {
     this.note('approve');
   }
+  /** An attach holds `attaching` until `done` (`finishAttach`) or fails with `attachFails`; `got` is what it was given. */
+  attaching = false;
+  attachFails: 'no-ask' | 'busy' | 'page-changed' | null = null;
+  attachResult: 'taken' | { refused: string } = 'taken';
+  got: { name: string; mimeType: string; buffer: Buffer; saved: boolean; signal: AbortSignal } | null = null;
+  finishAttach: () => void = () => undefined;
+  ask: unknown = null;
+  async attach(file: { name: string; mimeType: string; buffer: Buffer; saved: boolean }, signal: AbortSignal): Promise<'taken' | { refused: string }> {
+    if (this.attachFails) throw new AttachError(this.attachFails);
+    this.got = { ...file, signal };
+    this.attaching = true;
+    await new Promise<void>((r) => (this.finishAttach = r));
+    this.attaching = false;
+    return this.attachResult;
+  }
   snapshot() {
-    return { questions: this.questions, review: null, stepOf: null, page: 1, host: null, filled: false };
+    return { questions: this.questions, review: null, stepOf: null, page: 1, host: null, filled: false, ask: this.ask };
   }
 }
 
@@ -91,6 +109,8 @@ let svc: ApplyService;
 let runners: FakeRunner[];
 let log: string[];
 let ctxFails: boolean;
+/** The fake Chrome's context never answers (a frozen Chrome). */
+let ctxHangs: boolean;
 /** What the gate reports as loaded, and what the fake Chrome was told to clear (S5). */
 let origins: string[];
 let cleared: string[];
@@ -120,7 +140,7 @@ const fakeCtx = () => ({
 const build = (o: Partial<ApplyOpts> = {}) => {
   const s = new ApplyService(
     f.handle, f.svc, new ProfileService(f.handle, {} as never, f.home), new SavedAnswers(f.handle),
-    { context: async () => (ctxFails ? Promise.reject(new Error('no chrome')) : fakeCtx()), close: () => (closeHook ? closeHook() : slowly()) }, { origins: () => origins } as unknown as Gate, {} as Models, () => Date.now(),
+    { context: async () => (ctxHangs ? new Promise<never>(() => undefined) : ctxFails ? Promise.reject(new Error('no chrome')) : fakeCtx()), close: () => (closeHook ? closeHook() : slowly()) }, { origins: () => origins } as unknown as Gate, {} as Models, () => Date.now(),
     { ...opts, cfg: { ...opts.cfg, home: f.home }, runner: (ro) => {
       const r = new FakeRunner(ro, log, runners.length + 1);
       runners.push(r);
@@ -138,6 +158,7 @@ beforeEach(async () => {
   runners = [];
   log = [];
   ctxFails = false;
+  ctxHangs = false;
   origins = [];
   cleared = [];
   slow = false;
@@ -1278,5 +1299,437 @@ describe('sanitize round 1, batch B', () => {
     const detail = vi.spyOn((svc as unknown as { jobs: { detail: () => unknown } }).jobs, 'detail');
     expect([host(2).firstForEmployer('boards.example'), host(2).firstForEmployer('other.example')]).toEqual([false, true]);
     expect(detail).not.toHaveBeenCalled();
+  });
+});
+
+describe('attach a file', () => {
+  const CV = Buffer.from('%PDF-cv');
+  const started = async () => {
+    const { runId } = svc.enqueue([job()]).queued[0];
+    await flush();
+    runners[0].control = 'user'; // a file is asked of the user who drives
+    return runId;
+  };
+  const hostile = 'Résumé -Nguyễn $x|[a]*\n.pdf';
+
+  it('hands the runner the file under its base name, and the answer back', async () => {
+    const runId = await started();
+    const p = svc.attach(runId, { originalname: `../../${hostile}`, mimetype: 'application/pdf', buffer: CV }, new AbortController().signal);
+    await flush();
+    expect(runners[0].got).toMatchObject({ name: hostile, mimeType: 'application/pdf', buffer: CV, saved: false }); // the user chose it
+    runners[0].attachResult = { refused: 'bad' };
+    runners[0].finishAttach();
+    expect(await p).toEqual({ refused: 'bad' });
+  });
+
+  it('the saved resume is read from the profile and typed by its extension; a gone file is 409', async () => {
+    const runId = await started();
+    f.handle.db.update(profile).set({ resumeFile: 'Ada_CV.pdf' }).where(eq(profile.id, 1)).run();
+    mkdirSync(join(f.home, 'resume'), { recursive: true });
+    writeFileSync(join(f.home, 'resume', 'Ada_CV.pdf'), CV);
+    const p = svc.attach(runId, { saved: true }, new AbortController().signal);
+    await flush();
+    expect(runners[0].got).toMatchObject({ name: 'Ada_CV.pdf', mimeType: 'application/pdf', buffer: CV, saved: true }); // the app chose it
+    runners[0].finishAttach();
+    await p;
+    rmSync(join(f.home, 'resume', 'Ada_CV.pdf'));
+    await expect(svc.attach(runId, { saved: true }, new AbortController().signal)).rejects.toThrow('Your saved resume is missing.');
+    f.handle.db.update(profile).set({ resumeFile: null }).where(eq(profile.id, 1)).run();
+    await expect(svc.attach(runId, { saved: true }, new AbortController().signal)).rejects.toThrow('Your saved resume is missing.');
+  });
+
+  it('refuses with the runner reason as a 409: nothing asked (the agent has control), busy, the page moved', async () => {
+    const runId = await started();
+    const go = () => svc.attach(runId, { originalname: 'a.pdf', mimetype: 'application/pdf', buffer: CV }, new AbortController().signal);
+    for (const [code, text] of [['no-ask', 'There is no file to attach right now.'], ['busy', 'Attaching your file…'], ['page-changed', 'The page changed; take control and attach it there.']] as const) {
+      runners[0].attachFails = code;
+      const e = await go().catch((x: unknown) => x);
+      expect(e).toBeInstanceOf(ConflictException);
+      expect((e as ConflictException).message).toBe(text);
+    }
+    await expect(svc.attach(runId + 1000, { saved: true }, new AbortController().signal)).rejects.toBeInstanceOf(NotFoundException); // no such run: 404 like every run route
+  });
+
+  it('only a run the user drives, or one stopped on needs-file, is asked for a file: every other state is 409 before the runner is reached', async () => {
+    const runId = await started();
+    const go = () => svc.attach(runId, { originalname: 'a.pdf', mimetype: 'x', buffer: CV }, new AbortController().signal);
+    runners[0].control = 'agent';
+    const no = async (what: string) => {
+      const e = await go().catch((x: unknown) => x);
+      expect([what, (e as Error).message, runners[0].got]).toEqual([what, 'There is no file to attach right now.', null]);
+    };
+    await no('running, agent in control');
+    host(1).setState('waiting', { turn: 'question' });
+    await no('waiting');
+    host(1).setState('review');
+    await no('review');
+    host(1).setState('stopped', { reason: 'by-you' });
+    await no('stopped by you');
+    host(1).setState('stopped', { reason: 'unreachable' });
+    await no('stopped unreachable');
+    host(1).setState('stopped', { reason: 'needs-file' });
+    const p = go(); // the one stopped state that asks
+    await flush();
+    expect(runners[0].got).not.toBeNull();
+    runners[0].finishAttach();
+    await p;
+  });
+
+  it('a file sent to a known run that is not the live one is 409 while another run is live, and the live runner is not reached', async () => {
+    const [live, queued] = svc.enqueue([job(), job()]).queued.map((q) => q.runId);
+    await flush();
+    runners[0].control = 'user';
+    const e = await svc.attach(queued, { originalname: 'a.pdf', mimetype: 'x', buffer: CV }, new AbortController().signal).catch((x: unknown) => x);
+    expect([e instanceof ConflictException, (e as Error).message, runners[0].got]).toEqual([true, 'There is no file to attach right now.', null]);
+    expect(live).not.toBe(queued);
+  });
+
+  it('a hand-back deciding is not asking: 409 "no file", not "Attaching your file"', async () => {
+    const runId = await started();
+    host(1).setState('stopped', { reason: 'needs-file' });
+    (runners[0] as unknown as { page: unknown }).page = {};
+    await svc.control(runId, false); // Try again: the hand-back is deciding
+    await expect(svc.attach(runId, { saved: true }, new AbortController().signal)).rejects.toThrow('There is no file to attach right now.');
+    expect(runners[0].got).toBeNull();
+  });
+
+  it('a name with no base name is 400 and the runner is not reached', async () => {
+    const runId = await started();
+    for (const originalname of ['', '/']) {
+      const e = await svc.attach(runId, { originalname, mimetype: 'x', buffer: CV }, new AbortController().signal).catch((x: unknown) => x);
+      expect([originalname, e instanceof BadRequestException, (e as Error).message]).toEqual([originalname, true, 'Choose a file to attach.']);
+    }
+    expect(runners[0].got).toBeNull();
+  });
+
+  it('the saved resume\'s stored name is cut to its base name before it is joined (a name that points out of the folder reads nothing)', async () => {
+    const runId = await started();
+    writeFileSync(join(f.home, 'secret.pdf'), CV);
+    mkdirSync(join(f.home, 'resume'), { recursive: true });
+    f.handle.db.update(profile).set({ resumeFile: '../secret.pdf' }).where(eq(profile.id, 1)).run();
+    await expect(svc.attach(runId, { saved: true }, new AbortController().signal)).rejects.toThrow('Your saved resume is missing.');
+    expect(runners[0].got).toBeNull();
+  });
+
+  const abortable = (r: FakeRunner) => (r.attach = (_file, signal) => new Promise((_, no) => signal.addEventListener('abort', () => no(signal.reason))));
+
+  it('the run ending while the page is awaited is a 409 in the run\'s words, not a 500', async () => {
+    const runId = await started();
+    abortable(runners[0]);
+    const caught = svc.attach(runId, { originalname: 'a.pdf', mimetype: 'x', buffer: CV }, new AbortController().signal).catch((e: unknown) => e);
+    await flush();
+    await svc.stop(runId);
+    await svc.stop(runId); // closes the run, which leaves the slot and ends the attach
+    const e = await caught;
+    expect(e).toBeInstanceOf(ConflictException);
+    expect((e as Error).message).toBe('The run ended before the file was attached.');
+  });
+
+  it('the caller leaving while the page is awaited is the same 409, never the bare AbortError', async () => {
+    const runId = await started();
+    abortable(runners[0]);
+    const ac = new AbortController();
+    const gone = svc.attach(runId, { originalname: 'a.pdf', mimetype: 'x', buffer: CV }, ac.signal).catch((e: unknown) => e);
+    await flush();
+    ac.abort();
+    const e = await gone;
+    expect(e).toBeInstanceOf(ConflictException);
+    expect((e as Error).message).toBe('The run ended before the file was attached.');
+  });
+
+  it('an error that is not the runner\'s refusal passes through unchanged', async () => {
+    const runId = await started();
+    runners[0].attach = () => Promise.reject(new Error('boom'));
+    await expect(svc.attach(runId, { originalname: 'a.pdf', mimetype: 'x', buffer: CV }, new AbortController().signal)).rejects.toThrow('boom');
+  });
+
+  it('Take control and Hand back are 409 while it attaches, and work again after', async () => {
+    const runId = await started();
+    const p = svc.attach(runId, { originalname: 'a.pdf', mimetype: 'application/pdf', buffer: CV }, new AbortController().signal);
+    await flush();
+    await expect(svc.control(runId, true)).rejects.toThrow('Attaching your file…');
+    await expect(svc.control(runId, false)).rejects.toThrow('Attaching your file…');
+    expect(runners[0].calls).not.toContain('take');
+    expect(runners[0].calls).not.toContain('handBack');
+    runners[0].finishAttach();
+    await p;
+    await svc.control(runId, true);
+    expect(runners[0].calls).toContain('take');
+  });
+
+  it('the run ending aborts the attach waiting on the page; the caller\'s signal reaches it too', async () => {
+    const runId = await started();
+    const ac = new AbortController();
+    const p = svc.attach(runId, { originalname: 'a.pdf', mimetype: 'x', buffer: CV }, ac.signal);
+    await flush();
+    const sig = runners[0].got!.signal;
+    expect(sig.aborted).toBe(false);
+    ac.abort();
+    expect(sig.aborted).toBe(true);
+    runners[0].finishAttach();
+    await p;
+    const q = svc.attach(runId, { originalname: 'a.pdf', mimetype: 'x', buffer: CV }, new AbortController().signal);
+    await flush();
+    const sig2 = runners[0].got!.signal;
+    await svc.stop(runId);
+    await svc.stop(runId); // closes the run, which leaves the slot
+    expect(sig2.aborted).toBe(true);
+    runners[0].finishAttach();
+    await q;
+  });
+
+  it('counts as the user\'s last action: closeAt moves out at its start and again at its end', async () => {
+    svc.onModuleDestroy();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    f.handle.db.update(profile).set({ applyKeepOpenMin: 1 }).where(eq(profile.id, 1)).run();
+    svc = build({ minuteMs: 300 });
+    const { runId } = svc.enqueue([job()]).queued[0];
+    await flush();
+    const t0 = Date.now();
+    await svc.stop(runId);
+    runners[0].control = 'user';
+    expect(svc.detail(runId).closeAt).toBe(new Date(t0 + 300).toISOString());
+    await vi.advanceTimersByTimeAsync(200);
+    const p = svc.attach(runId, { originalname: 'a.pdf', mimetype: 'x', buffer: CV }, new AbortController().signal);
+    await flush();
+    expect(svc.detail(runId).closeAt).toBe(new Date(t0 + 200 + 300).toISOString()); // start
+    await vi.advanceTimersByTimeAsync(250);
+    runners[0].finishAttach();
+    await p;
+    expect(svc.detail(runId).closeAt).toBe(new Date(t0 + 450 + 300).toISOString()); // end
+    await svc.stop(runId); // leave a clean slot for afterEach
+  });
+
+  it('an attach that ends after the run left the slot arms no timer on the dead run', async () => {
+    svc.onModuleDestroy();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    f.handle.db.update(profile).set({ applyKeepOpenMin: 1 }).where(eq(profile.id, 1)).run();
+    svc = build({ minuteMs: 300 });
+    const { runId } = svc.enqueue([job()]).queued[0];
+    await flush();
+    await svc.stop(runId);
+    runners[0].control = 'user';
+    const p = svc.attach(runId, { originalname: 'a.pdf', mimetype: 'x', buffer: CV }, new AbortController().signal);
+    await flush();
+    await svc.stop(runId); // closes the run
+    runners[0].finishAttach();
+    await p;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(runners[0].calls.filter((c) => c.startsWith('close'))).toEqual(['close closed-by-you']);
+  });
+
+  it('detail carries the ask and the saved resume name (null when none), the run view when no runner has one', async () => {
+    const runId = await started();
+    expect(svc.detail(runId)).toMatchObject({ ask: null, savedResume: null });
+    runners[0].ask = { key: 'k', label: 'Resume', resume: true, from: 'page', seq: 1 };
+    f.handle.db.update(profile).set({ resumeFile: 'Ada_CV.pdf' }).where(eq(profile.id, 1)).run();
+    expect(svc.detail(runId)).toMatchObject({ ask: { key: 'k', label: 'Resume', resume: true, from: 'page', seq: 1 }, savedResume: 'Ada_CV.pdf' });
+  });
+});
+
+describe('the Greenhouse login guard (I14)', () => {
+  const guard = () => svc.loginGuard();
+  const settled = async (p: Promise<unknown>) => {
+    let state = 'pending';
+    p.then(() => (state = 'granted'), () => (state = 'rejected'));
+    await flush();
+    return state;
+  };
+  const ac = () => new AbortController();
+
+  it('a run queued while the login is held does not start; it starts at the release', async () => {
+    const release = await guard().acquire('view', ac().signal);
+    const { queued } = svc.enqueue([job()]);
+    await flush();
+    expect(run(queued[0].runId).state).toBe('queued');
+    expect(runners).toHaveLength(0);
+    release();
+    await flush();
+    expect(run(queued[0].runId).state).toBe('running');
+  });
+
+  it('the view waits while a run is live (busy), is granted when the run is gone, and the run behind it then waits', async () => {
+    const { queued } = svc.enqueue([job()]);
+    await flush();
+    expect(guard().busy).toBe(true);
+    const p = guard().acquire('view', ac().signal);
+    expect(await settled(p)).toBe('pending');
+    await svc.stop(queued[0].runId);
+    await svc.close(queued[0].runId);
+    expect(await settled(p)).toBe('granted');
+    const next = svc.enqueue([job()]).queued[0].runId;
+    await flush();
+    expect(run(next).state).toBe('queued'); // the login holds the browser
+    (await p)();
+    await flush();
+    expect(run(next).state).toBe('running');
+  });
+
+  it('the view waits while a chore runs, and is granted when it ends', async () => {
+    let finish: () => void = () => undefined;
+    closeHook = () => new Promise<void>((r) => (finish = r)); // the reset after a run: slow
+    const { queued } = svc.enqueue([job()]);
+    await flush();
+    host(1).setState('confirm');
+    await flush();
+    expect(run(queued[0].runId).state).toBe('confirm'); // no run live, the reset chore runs
+    expect(guard().busy).toBe(true);
+    const p = guard().acquire('view', ac().signal);
+    expect(await settled(p)).toBe('pending');
+    finish();
+    expect(await settled(p)).toBe('granted');
+  });
+
+  it('a No at confirm while the login is held runs no cleanup until it is released (design review r2)', async () => {
+    const { queued } = svc.enqueue([job()]);
+    await flush();
+    host(1).setState('confirm');
+    await flush();
+    const release = await guard().acquire('view', ac().signal);
+    svc.confirm(queued[0].runId, false);
+    expect(guard().holderLabels()).toEqual(['view']); // no cleanup chore holds the browser beside the login (read before it could finish)
+    await flush();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(runners[0].calls).not.toContain('close not-sent');
+    release();
+    await flush();
+    expect(runners[0].calls).toContain('close not-sent');
+  });
+
+  it('holds are exclusive and ordered: a second acquire waits for the first release; an aborted wait leaves the line without blocking the third', async () => {
+    const first = await guard().acquire('a', ac().signal);
+    const second = ac();
+    const secondP = guard().acquire('b', second.signal);
+    const thirdP = guard().acquire('c', ac().signal);
+    expect(await settled(secondP)).toBe('pending');
+    second.abort(new Error('gone'));
+    expect(await settled(secondP)).toBe('rejected');
+    expect(await settled(thirdP)).toBe('pending'); // still behind the first
+    first();
+    expect(await settled(thirdP)).toBe('granted');
+    first(); // a second release of the same hold changes nothing: the third still holds
+    const { queued } = svc.enqueue([job()]);
+    await flush();
+    expect(run(queued[0].runId).state).toBe('queued');
+  });
+
+  it('an already-aborted signal is refused at once and holds nothing', async () => {
+    const a = ac();
+    a.abort(new Error('gone'));
+    expect(await settled(guard().acquire('x', a.signal))).toBe('rejected');
+    const { queued } = svc.enqueue([job()]);
+    await flush();
+    expect(run(queued[0].runId).state).toBe('running');
+  });
+
+  describe('the Greenhouse view on this guard', () => {
+    const viewerOf = () => new GreenhouseViewer(svc, { reset: vi.fn(), armUser: vi.fn(), noteUserAction: vi.fn(), closeUser: vi.fn() } as unknown as Gate, {} as ProfileService);
+    afterEach(() => vi.useRealTimers());
+
+    it('waits behind a live run (state waiting); closed while waiting it leaves the line and holds nothing', async () => {
+      const { queued } = svc.enqueue([job()]);
+      await flush();
+      const viewer = viewerOf();
+      viewer.start();
+      await flush();
+      expect(await viewer.frame(0)).toMatchObject({ state: 'starting', waiting: true });
+      await viewer.close('delete');
+      expect(await viewer.frame(0)).toMatchObject({ state: 'closed', reason: 'delete' });
+      const next = svc.enqueue([job()]).queued[0].runId;
+      await svc.stop(queued[0].runId);
+      await svc.close(queued[0].runId);
+      await flush();
+      expect(run(next).state).toBe('running'); // no hold was left behind
+    });
+
+    it('waits while a chore runs, then proceeds to open', async () => {
+      let finish: () => void = () => undefined;
+      closeHook = () => new Promise<void>((r) => (finish = r));
+      svc.enqueue([job()]);
+      await flush();
+      host(1).setState('confirm');
+      await flush();
+      const viewer = viewerOf();
+      viewer.start();
+      await flush();
+      expect(await viewer.frame(0)).toMatchObject({ state: 'starting', waiting: true });
+      finish();
+      await flush();
+      expect(await viewer.frame(0)).not.toHaveProperty('waiting'); // granted: it went on to open the page
+      await viewer.close('delete');
+    });
+  });
+
+  it('busy covers another login hold, and holderLabels names every holder', async () => {
+    expect(guard().holderLabels()).toEqual([]);
+    const first = await guard().acquire('check', ac().signal);
+    expect([guard().busy, guard().holderLabels()]).toEqual([true, ['check']]);
+    first();
+    expect([guard().busy, guard().holderLabels()]).toEqual([false, []]);
+    svc.enqueue([job()]);
+    await flush();
+    expect(guard().holderLabels()).toEqual(['run']);
+  });
+
+  it('the release queues the reset before it ticks: a run waiting behind the hold starts only after the browser closed', async () => {
+    let finishClose: () => void = () => undefined;
+    await svc.context();
+    const release = await guard().acquire('logout', ac().signal);
+    const { queued } = svc.enqueue([job()]);
+    closeHook = () => (closes++, new Promise<void>((r) => (finishClose = r)));
+    release();
+    await flush();
+    expect(closes).toBe(1);
+    expect(run(queued[0].runId).state).toBe('queued'); // the close is still running: nothing started on the browser
+    finishClose();
+    await flush();
+    expect(run(queued[0].runId).state).toBe('running');
+    expect(closes).toBe(1);
+  });
+
+  it('a force-closed browser is not reset again at the release (its context is gone)', async () => {
+    closeHook = () => (closes++, Promise.resolve());
+    await svc.context();
+    const release = await guard().acquire('check', ac().signal);
+    await svc.closeBrowser();
+    release();
+    await flush();
+    expect(closes).toBe(1);
+  });
+
+  describe('a frozen Chrome under the Greenhouse logout (real service, real hold)', () => {
+    const FAKE = { toFake: ['setTimeout', 'clearTimeout'] as ('setTimeout' | 'clearTimeout')[] };
+    it('is bounded at 60 s, the browser is closed, and the run queued behind the hold then starts', async () => {
+      vi.useFakeTimers(FAKE);
+      const profile = new ProfileService(f.handle, {} as never, f.home);
+      profile.addGreenhouse();
+      profile.setGreenhouse('ok');
+      const ints = new IntegrationsService(profile, new LinkedinLane(), {} as never, { read: async () => ({ text: '' }) }, { state: 'none' } as never, svc, { state: 'none', selfUrl: 'x' } as never);
+      closeHook = () => (closes++, Promise.resolve());
+      ctxHangs = true;
+      const out = ints.greenhouseLogout().then(() => 'done', (e: Error) => e.message);
+      const { queued } = svc.enqueue([job()]);
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect(run(queued[0].runId).state).toBe('queued');
+      ctxHangs = false; // the new Chrome after the kill starts fine
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await out).toBe(GREENHOUSE_COPY.logout);
+      await vi.advanceTimersByTimeAsync(100);
+      await flush();
+      expect(closes).toBe(1);
+      expect(run(queued[0].runId).state).toBe('running');
+      expect(profile.greenhouse().login.state).toBe('ok');
+    });
+  });
+
+  it('the release closes the browser the sign-in used (session files go), and a release with no browser used closes nothing', async () => {
+    closeHook = () => (closes++, Promise.resolve());
+    (await guard().acquire('idle', ac().signal))();
+    await flush();
+    expect(closes).toBe(0);
+    await svc.context();
+    (await guard().acquire('view', ac().signal))();
+    await flush();
+    expect(closes).toBe(1);
   });
 });

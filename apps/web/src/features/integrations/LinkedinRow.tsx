@@ -10,13 +10,13 @@ import { RemoveDialog } from './RemoveDialog';
 const date = (ms: number) => new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 const dateTime = (ms: number) => new Date(ms).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 const SOURCE = { linkedin: 'Read from LinkedIn', pdf: 'Added from a PDF', paste: 'Pasted' } as const;
-const CHIP = { ok: ['Logged in', 'bg-hi-soft text-hi'], expired: ['Login expired', 'bg-lo-soft text-lo'], none: ['No login', 'bg-muted text-muted-foreground'] } as const;
-const note = 'text-sm text-muted-foreground';
+export const CHIP = { ok: ['Logged in', 'bg-hi-soft text-hi'], expired: ['Login expired', 'bg-lo-soft text-lo'], none: ['No login', 'bg-muted text-muted-foreground'] } as const;
+export const note = 'text-sm text-muted-foreground';
 
-const Part = ({ title, children }: { title: string; children: React.ReactNode }) => (
+export const Part = ({ title, children }: { title: string; children: React.ReactNode }) => (
   <div className="mt-4 border-t pt-3"><h3 className="mb-1 text-sm font-semibold">{title}</h3>{children}</div>
 );
-const Err = ({ e }: { e: unknown }) => (e ? <p role="alert" className="mt-2 text-sm text-destructive">{e instanceof Error ? e.message : String(e)}</p> : null);
+export const Err = ({ e }: { e: unknown }) => (e ? <p role="alert" className="mt-2 text-sm text-destructive">{e instanceof Error ? e.message : String(e)}</p> : null);
 
 function Login({ li, onLogin }: { li: LinkedinIntegration; onLogin: () => void }) {
   const check = useLinkedinTask('check');

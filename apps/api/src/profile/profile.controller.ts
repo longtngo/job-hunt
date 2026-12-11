@@ -9,7 +9,7 @@ import { ProfileService } from './profile.service';
 // Settings shows it under the minutes field.
 const MINUTES = 'Enter a whole number of minutes from 1 to 120.';
 const PutBody = z.strictObject({ preferences: Preferences.optional(), resumeText: z.string().optional(), linkedinText: z.string().max(LINKEDIN_MAX, 'LinkedIn text can be at most 50,000 characters.').nullable().optional(), autoDismiss: AutoDismiss.optional(), homeCity: z.enum(HOME_CITY_NAMES as [string, ...string[]]).nullable().optional(), useLearned: z.boolean().optional(), apply: ApplyDetails.optional(), applyStop: ApplyStop.optional(), applyReviewAt: ApplyReviewAt.optional(), applyKeepOpenMin: z.number(MINUTES).int(MINUTES).min(1, MINUTES).max(120, MINUTES).optional() });
-const MAX_UPLOAD = 10 * 1024 * 1024;
+export const MAX_UPLOAD = 10 * 1024 * 1024;
 
 @Controller()
 export class ProfileController {

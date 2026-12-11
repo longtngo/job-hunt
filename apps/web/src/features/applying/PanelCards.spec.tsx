@@ -14,7 +14,7 @@ const CO = '-Acme $|[*] Co';
 const run = (o: Partial<ApplyRunDetail> = {}): ApplyRunDetail => ({
   id: 1, jobId: 101, company: CO, title: 'Senior Backend Engineer', score: 8.4, state: 'waiting', reason: null, turn: 'question', pos: null,
   filled: true, line: '', startedAt: AT, endedAt: null, jobBack: false, control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null,
-  keepOpenMin: 10, record: null, host: 'job-boards.greenhouse.io', stepOf: { n: 2, m: 3 }, page: 2, ...o,
+  keepOpenMin: 10, record: null, host: 'job-boards.greenhouse.io', stepOf: { n: 2, m: 3 }, page: 2, savedResume: null, ...o,
 });
 const q = (o: Partial<Question> = {}): Question => ({ fieldId: 'f1', label: 'What are your salary expectations for this role?', kind: 'text', options: [], required: true, reason: 'salary', context: 'The post lists $170K - $230K.', draft: null, rememberable: true, placeholder: null, lookups: 0, folders: [], ...o });
 const essay = q({ fieldId: 'f2', label: 'Why do you want to work here?', kind: 'essay', reason: 'essay', context: null, draft: 'I have spent four years…' });
@@ -752,5 +752,207 @@ describe('one write per click', () => {
     expect(hits.filter((h) => h.method === first[0])).toHaveLength(1);
     expect(onStarted).toHaveBeenCalledOnce();
     expect(screen.queryByText('Refused-409')).toBeNull();
+  });
+});
+
+describe('PanelCards: file ask', () => {
+  afterEach(() => vi.restoreAllMocks());
+  const ask = (o: Partial<NonNullable<ApplyRunDetail['ask']>> = {}) => ({ key: 'resume', label: 'Resume/CV', resume: true, from: 'page' as const, seq: 1, ...o });
+  const asked = (o: Partial<ApplyRunDetail> = {}) => run({ state: 'running', turn: null, control: 'user', ask: ask(), savedResume: 'Alex Rivera Resume.pdf', ...o });
+  /** The file route answers with `answer`; fetch is wrapped to record what it is given (jsdom's FormData is not Node's, so msw cannot parse a multipart body). */
+  const file = (answer: () => Response | Promise<Response>) => {
+    const seen: { type: string | null; body: unknown }[] = [];
+    const real = globalThis.fetch;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (u, init) => {
+      if (!String(u).endsWith('/api/apply/runs/1/file')) return real(u, init);
+      const h = new Headers(init?.headers);
+      seen.push({ type: h.get('content-type'), body: init?.body });
+      return answer();
+    });
+    return seen;
+  };
+  const taken = () => HttpResponse.json({ result: 'taken' });
+  const input = () => screen.getByLabelText('File for Resume/CV') as HTMLInputElement;
+  const NAME = '-a b$|[*]\nresume.pdf';
+
+  it('page asked: the heading, saved resume (with its name), Choose a file…, Cancel', () => {
+    serve();
+    mount(<PanelCards run={asked()} {...cbs()} />);
+    expect(screen.getByText('The page asked for a file for Resume/CV.')).toBeTruthy();
+    expect(btn('Use my saved resume (Alex Rivera Resume.pdf)')).toBeTruthy();
+    expect(btn('Choose a file…')).toBeTruthy();
+    expect(btn('Cancel')).toBeTruthy();
+    expect(input().type).toBe('file');
+  });
+
+  it('Choose a file… opens the picker; the file posts as multipart field "file", under its hostile name', async () => {
+    serve();
+    const seen = file(taken);
+    mount(<PanelCards run={asked()} {...cbs()} />);
+    const click = vi.spyOn(input(), 'click');
+    fireEvent.click(btn('Choose a file…'));
+    expect(click).toHaveBeenCalledOnce();
+    fireEvent.change(input(), { target: { files: [new File(['%PDF'], NAME, { type: 'application/pdf' })] } });
+    await waitFor(() => expect(seen).toHaveLength(1));
+    const f = (seen[0].body as FormData).get('file') as File;
+    expect(seen[0].body).toBeInstanceOf(FormData); // fetch sets the multipart boundary itself: no content-type from us
+    expect(seen[0].type).toBeNull();
+    expect(f.name).toBe(NAME);
+    expect(f.size).toBe(4);
+  });
+
+  it('closing the picker with no file posts nothing', async () => {
+    serve();
+    const seen = file(taken);
+    mount(<PanelCards run={asked()} {...cbs()} />);
+    fireEvent.change(input(), { target: { files: [] } });
+    await wait();
+    expect(seen).toEqual([]);
+  });
+
+  it('Use my saved resume posts {saved:true} as JSON', async () => {
+    serve();
+    const seen = file(taken);
+    mount(<PanelCards run={asked()} {...cbs()} />);
+    fireEvent.click(btn('Use my saved resume (Alex Rivera Resume.pdf)'));
+    await waitFor(() => expect(seen).toEqual([{ type: 'application/json', body: '{"saved":true}' }]));
+  });
+
+  it('a field that is not the resume offers no saved resume and no Profile note', () => {
+    serve();
+    mount(<PanelCards run={asked({ savedResume: null, ask: ask({ resume: false, label: 'Cover Letter' }) })} {...cbs()} />);
+    expect(screen.getByText('The page asked for a file for Cover Letter.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /saved resume/ })).toBeNull();
+    expect(screen.queryByText(/no saved resume/)).toBeNull();
+  });
+
+  it('no saved resume: only Choose a file…, with the Profile link', () => {
+    serve();
+    const onProfile = vi.fn();
+    mount(<PanelCards run={asked({ savedResume: null })} {...cbs()} onProfile={onProfile} />);
+    expect(screen.queryByRole('button', { name: /Use my saved resume/ })).toBeNull();
+    expect(btn('Choose a file…')).toBeTruthy();
+    expect(screen.getByText(/You have no saved resume/)).toBeTruthy();
+    fireEvent.click(btn('Profile'));
+    expect(onProfile).toHaveBeenCalledOnce();
+  });
+
+  it('Cancel hides the card without calling the server', async () => {
+    const hits = serve();
+    mount(<PanelCards run={asked()} {...cbs()} />);
+    fireEvent.click(btn('Cancel'));
+    expect(screen.queryByText('The page asked for a file for Resume/CV.')).toBeNull();
+    await wait();
+    expect(hits).toEqual([]);
+  });
+
+  it('uploading: Uploading… and every button off until the answer', async () => {
+    serve();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    file(async () => { await gate; return taken(); });
+    mount(<PanelCards run={asked()} {...cbs()} />);
+    fireEvent.click(btn('Use my saved resume (Alex Rivera Resume.pdf)'));
+    expect(await screen.findByText(/Uploading…/)).toBeTruthy();
+    for (const n of ['Use my saved resume (Alex Rivera Resume.pdf)', 'Choose a file…', 'Cancel']) expect(btn(n).getAttribute('aria-disabled')).toBe('true');
+    release();
+    await waitFor(() => expect(screen.queryByText(/Uploading…/)).toBeNull());
+  });
+
+  it('a remount mid-upload keeps Uploading… and the buttons off', async () => {
+    serve();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    file(async () => { await gate; return taken(); });
+    const { rerender } = mount(<PanelCards run={asked()} {...cbs()} />);
+    fireEvent.click(btn('Use my saved resume (Alex Rivera Resume.pdf)'));
+    await screen.findByText(/Uploading…/);
+    rerender(<div><PanelCards run={asked()} {...cbs()} /></div>); // a different parent: the card mounts anew
+    expect(screen.getByText(/Uploading…/)).toBeTruthy();
+    expect(btn('Choose a file…').getAttribute('aria-disabled')).toBe('true');
+    release();
+    await waitFor(() => expect(screen.queryByText(/Uploading…/)).toBeNull());
+  });
+
+  it('Cancel, then a new chooser (higher seq) shows the card again, with the old refusal gone; the same seq stays hidden', async () => {
+    serve();
+    file(() => HttpResponse.json({ result: 'refused', reason: 'That file is over 100 MB.' }));
+    const { rerender } = mount(<PanelCards run={asked()} {...cbs()} />);
+    fireEvent.change(input(), { target: { files: [new File(['x'], 'a.pdf')] } });
+    await screen.findByText('That file is over 100 MB.');
+    fireEvent.click(btn('Cancel'));
+    expect(screen.queryByText('The page asked for a file for Resume/CV.')).toBeNull();
+    rerender(<PanelCards run={asked({ ask: ask({ seq: 1 }) })} {...cbs()} />); // a poll: the same ask
+    expect(screen.queryByText('The page asked for a file for Resume/CV.')).toBeNull();
+    rerender(<PanelCards run={asked({ ask: ask({ seq: 2 }) })} {...cbs()} />);
+    expect(screen.getByText('The page asked for a file for Resume/CV.')).toBeTruthy();
+    expect(screen.queryByText('That file is over 100 MB.')).toBeNull();
+    expect(btn('Choose a file…')).toBeTruthy();
+  });
+
+  it('a long saved file name stays inside the button and can shrink (phone width)', () => {
+    serve();
+    const long = `${'a'.repeat(58)}.pdf`;
+    mount(<PanelCards run={asked({ savedResume: long })} {...cbs()} />);
+    const b = btn(`Use my saved resume (${long})`);
+    expect(b.className).toMatch(/\bmax-w-full\b/);
+    expect(b.className).toMatch(/\bshrink\b/);
+    expect(b.className).toMatch(/\bmin-w-0\b/);
+    expect(b.querySelector('span')!.className).toMatch(/\btruncate\b/);
+    expect(b.title).toBe(long);
+    // The card is a grid whose one column may shrink below the button's text: a plain `grid` grows to it and overflows (measured in Chromium at 360 px).
+    expect(b.closest('div.grid')!.className).toContain('grid-cols-[minmax(0,1fr)]');
+  });
+
+  it('refused: the reason and Choose another file…; the next pick posts again', async () => {
+    serve();
+    let n = 0;
+    const seen = file(() => HttpResponse.json(n++ ? { result: 'taken' } : { result: 'refused', reason: 'That file is over 100 MB.' }));
+    mount(<PanelCards run={asked()} {...cbs()} />);
+    fireEvent.change(input(), { target: { files: [new File(['x'], 'a.pdf')] } });
+    expect((await screen.findByRole('alert')).textContent).toBe('That file is over 100 MB.');
+    expect(screen.queryByRole('button', { name: 'Choose a file…' })).toBeNull();
+    expect(btn('Choose another file…')).toBeTruthy();
+    fireEvent.change(input(), { target: { files: [new File(['y'], 'b.pdf')] } });
+    await waitFor(() => expect(seen).toHaveLength(2));
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  });
+
+  it('a request error shows its text and keeps the buttons', async () => {
+    serve();
+    file(() => HttpResponse.json({ message: 'File is over 10 MB.' }, { status: 413 }));
+    mount(<PanelCards run={asked()} {...cbs()} />);
+    fireEvent.change(input(), { target: { files: [new File(['x'], 'a.pdf')] } });
+    expect((await screen.findByRole('alert')).textContent).toBe('File is over 10 MB.');
+    expect(btn('Choose a file…').getAttribute('aria-disabled')).not.toBe('true');
+    expect(btn('Use my saved resume (Alex Rivera Resume.pdf)')).toBeTruthy();
+    expect(screen.queryByText('Choose another file…')).toBeNull();
+  });
+
+  it('a stop-ask, no ask (after the attach) and an older API with no ask field show no page card', () => {
+    serve();
+    const { rerender } = mount(<PanelCards run={asked({ ask: ask({ from: 'stop' }) })} {...cbs()} />);
+    expect(screen.queryByText(/needs a file/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Choose a file…' })).toBeNull();
+    rerender(<PanelCards run={asked({ ask: null })} {...cbs()} />);
+    expect(screen.queryByRole('button', { name: 'Choose a file…' })).toBeNull();
+    const old: Partial<ApplyRunDetail> = asked();
+    delete old.ask;
+    rerender(<PanelCards run={old as ApplyRunDetail} {...cbs()} />);
+    expect(screen.queryByRole('button', { name: 'Choose a file…' })).toBeNull();
+  });
+
+  it('a stopped run you control shows the page\'s file request, with Cancel', async () => {
+    serve();
+    mount(<PanelCards run={asked({ state: 'stopped', reason: 'needs-file' })} {...cbs()} />);
+    expect(await screen.findByText('The page asked for a file for Resume/CV.')).toBeTruthy();
+    expect(btn('Choose a file…')).toBeTruthy();
+    expect(btn('Cancel')).toBeTruthy();
+  });
+
+  it('a stopped run you do not control gets no page card from PanelCards', () => {
+    serve();
+    mount(<PanelCards run={asked({ state: 'stopped', reason: 'needs-file', control: 'agent' })} {...cbs()} />);
+    expect(screen.queryByRole('button', { name: 'Choose a file…' })).toBeNull();
   });
 });

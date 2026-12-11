@@ -285,6 +285,14 @@ describe('clearUnsent', () => {
     expect(g.ctx.pages()).toHaveLength(pages); // its own page is closed
     expect((await g.ctx.cookies()).map((x) => x.name).sort()).toEqual(['login', 'relogin', 'same']);
   }), T);
+  it('keeps changed cookies on the MyGreenhouse and LinkedIn login domains; deletes the lookalikes', withRunner({}, {}, async ({ g }) => {
+    const keep = ['my.greenhouse.io', '.linkedin.com', 'www.linkedin.com', '.www.linkedin.com'];
+    const drop = ['.greenhouse.io', 'job-boards.greenhouse.io', 'notlinkedin.com', '.notlinkedin.com'];
+    const c = (domain: string) => ({ name: 'sid', value: 'S2', domain, path: '/' });
+    await g.ctx.addCookies([...keep, ...drop].map(c));
+    await clearUnsent(g.ctx, { origins: [], atFirstFill: [], walls: [] });
+    expect((await g.ctx.cookies()).map((x) => x.domain).sort()).toEqual([...keep].sort());
+  }), T);
   it('atFirstFill null (no fill): no cookie is deleted', withRunner({}, {}, async ({ g }) => {
     await g.ctx.addCookies([{ name: 'k', value: '1', domain: '127.0.0.1', path: '/' }]);
     await clearUnsent(g.ctx, { origins: [], atFirstFill: null, walls: [] });

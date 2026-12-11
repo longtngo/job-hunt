@@ -63,6 +63,8 @@ export type PageRead = {
   embedded: boolean;
   /** Labels of required custom controls (a radiogroup, a Yes/No button pair) the agent cannot read: reviewed whatever the policy. */
   unread: string[];
+  /** Greenhouse's upload groups that hold a chip and no input (the file went up: the input is gone): their label and the file's name. Never unread. */
+  chips: { label: string; name: string }[];
 };
 
 export const field = (id: string) => `[data-jh-f="${id}"]`;
@@ -83,6 +85,8 @@ const STEP_OF = /\b(?:step|page)\s+(\d+)\s+of\s+(\d+)\b/i;
 export const REQUIRED_MARK = /(?:\s*(?:[*✱]|\(required\)))+\s*$/i;
 
 type Known = {
+  /** Hosts whose upload chip is a file's value (default: Greenhouse's two; a spec points it at its fixture). */
+  chipHosts?: string[];
   formKnown: boolean;
   written: Record<string, string>;
   nextId: number;
@@ -93,8 +97,10 @@ const re = (r: RegExp): Re => ({ s: r.source, f: r.flags });
 /** What "shown" means for an element: the one rule the page read and the review watch both use. */
 export const SHOWN = { checkVisibilityCSS: true, visibilityProperty: true };
 
+export const GREENHOUSE_HOSTS = ['job-boards.greenhouse.io', 'boards.greenhouse.io'];
 const pageArgs = (known: Known, probe?: Probe) => ({
   ...known,
+  chipHosts: known.chipHosts ?? GREENHOUSE_HOSTS,
   shown: SHOWN,
   res: [re(APPLY_TEXT), re(FORWARD_TEXT), re(CONFIRMATION), re(STEP_OF), re(APPLY_NOT), re(APPLY_EXACT), re(REQUIRED_MARK)],
   probe,
@@ -128,7 +134,7 @@ export async function rsShows(page: Page, id: string): Promise<string[]> {
 
 /** Runs in the page: self-contained, no closures over module scope. */
 function scan(
-  a: Known & { res: Re[]; shown: typeof SHOWN; probe?: Probe },
+  a: Known & { chipHosts: string[]; res: Re[]; shown: typeof SHOWN; probe?: Probe },
 ): Omit<PageRead, 'url'> & { nextId: number } {
   const [APPLY, FORWARD, CONFIRM, STEP, NOT_APPLY, EXACT_APPLY, MARK] = a.res.map(
     (r) => new RegExp(r.s, r.f),
@@ -755,10 +761,15 @@ function scan(
         .map(optionOf)
         .join(', ');
     }
-    if (u.kind === 'file')
-      return [...((el as HTMLInputElement).files ?? [])]
-        .map((f) => f.name)
-        .join(', ');
+    if (u.kind === 'file') {
+      const names = [...((el as HTMLInputElement).files ?? [])].map((f) => f.name).join(', ');
+      // A resume Greenhouse attached from the signed-in account shows as a chip (name + "Remove file") and leaves the input empty: the chip is the value (I10).
+      const chip = names === '' && a.chipHosts.includes(location.hostname) ? fileGroup(el)?.querySelector('.file-upload__filename') : null;
+      if (!chip) return names;
+      const c = chip.cloneNode(true) as Element;
+      c.querySelectorAll('button, svg').forEach((e) => e.remove());
+      return norm(c.textContent);
+    }
     const box = u.kind === 'combobox' ? rsBox(el) : null;
     // A react-select box's value is what it shows; text typed into it is never sent (blur drops it).
     return box ? rsValues(el, box).join(', ') : el.value;
@@ -884,6 +895,16 @@ function scan(
   // Required custom controls with no readable input: any aria-required element this read did not list (a radiogroup, a
   // react-select's 2 px input), a button pair with its own label beside a hidden input (Ashby; a pager has none).
   const unread: string[] = [];
+  // Greenhouse (signed out) replaces an uploaded resume's group with a chip and no input: the chip is the field, so the group is no unread control.
+  const chipGroups = new Map<Element, string>();
+  if (a.chipHosts.includes(location.hostname))
+    for (const g of document.querySelectorAll('[role=group][aria-labelledby]')) {
+      const chip = g.querySelector('.file-upload__filename');
+      if (!chip || g.querySelector('input[type=file]') || !visible(g)) continue;
+      const c = chip.cloneNode(true) as Element;
+      c.querySelectorAll('button, svg').forEach((e) => e.remove());
+      if (norm(c.textContent)) chipGroups.set(g, norm(c.textContent));
+    }
   if (formSeen) {
     const nameOf = (g: Element) => {
       const forLabel = g.id ? document.querySelector(`label[for="${CSS.escape(g.id)}"]`) : null;
@@ -911,7 +932,7 @@ function scan(
     for (const g of groups) {
       const own = g.matches('input, textarea, select');
       // An input is judged by CSS alone (a react-select's is 2 px wide); a honeypot or disabled one is not asked.
-      if (!inScope(g) || all.some((e) => g.contains(e)) || (own ? !cssShown(g) || !enabled(g) || honeypot(g as Input) : !visible(g))) continue;
+      if (!inScope(g) || chipGroups.has(g) || all.some((e) => g.contains(e)) || (own ? !cssShown(g) || !enabled(g) || honeypot(g as Input) : !visible(g))) continue;
       const label = (nameOf(g) || titled.get(g) || before(g.parentElement, g) || 'a required control').slice(0, 300);
       if (!unread.includes(label)) unread.push(label);
     }
@@ -987,6 +1008,7 @@ function scan(
     text: body.slice(0, 4000),
     embedded,
     unread,
+    chips: [...chipGroups].map(([g, name]) => ({ label: labelledBy(g), name })),
     nextId,
   };
 }

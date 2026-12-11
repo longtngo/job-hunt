@@ -1,17 +1,30 @@
-import { ConflictException, Inject, Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
-import { LINKEDIN_MAX, type LinkedinIntegration } from '@jh/shared';
+import { ConflictException, Inject, Injectable, InternalServerErrorException, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
+import { LINKEDIN_MAX, type GreenhouseIntegration, type LinkedinIntegration } from '@jh/shared';
+import { ApplyService } from '../apply/apply.service';
 import { PAGE_READER } from '../pipeline/pipeline.module';
 import { ProfileService } from '../profile/profile.service';
 import { errName, LinkedinBrowser } from '../reader/linkedin-browser';
 import { LinkedinLane, within } from '../reader/linkedin-lane';
 import { ReaderError, type PageReader } from '../reader/page-reader';
+import { GreenhouseViewer, selfCheck, type SelfResult } from './greenhouse-viewer';
 import { LinkedinViewer } from './linkedin-viewer';
 
 type Task = NonNullable<LinkedinIntegration['task']>;
+type GreenhouseTask = NonNullable<GreenhouseIntegration['task']>;
 
 const LOGOUT = 'https://www.linkedin.com/m/logout';
+const GREENHOUSE_HOLD_MS = 60_000; // a Chrome launch and one request or cookie call under a login hold; the apply service's own chore bound (above its 37 s worst measured)
 const SIGN_OUT_BOUND_MS = 15_000; // a page and one LinkedIn load: a few seconds on a healthy Chrome
 const PROFILE_PAGES = ['https://www.linkedin.com/in/me/', 'https://www.linkedin.com/in/me/details/experience/'];
+export const GREENHOUSE_COPY = {
+  viewOpen: 'Close the Greenhouse login first.',
+  busy: 'Greenhouse is busy; try again when the current check finishes.',
+  notAdded: 'Add Greenhouse first.',
+  runHolds: 'An apply run is using the browser. Try again when it ends.',
+  check: "Couldn't check the Greenhouse login.",
+  logout: "Couldn't log out of Greenhouse. Try again.",
+  remove: "Couldn't remove Greenhouse. Try again.",
+};
 export const COPY = {
   viewOpen: 'Close the LinkedIn login first.',
   busy: 'LinkedIn is busy; try again when the current check finishes.',
@@ -33,6 +46,7 @@ export const COPY = {
 @Injectable()
 export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
   private task: Task | null = null;
+  private ghTask: GreenhouseTask | null = null;
   private readonly stop = new AbortController();
   private readonly log = new Logger('integrations');
 
@@ -42,20 +56,26 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
     private readonly browser: LinkedinBrowser,
     @Inject(PAGE_READER) private readonly reader: PageReader,
     private readonly viewer: LinkedinViewer,
+    private readonly apply: ApplyService,
+    private readonly gh: GreenhouseViewer,
   ) {}
 
   // Tasks, Log out and Remove refuse while a view is starting or open; a view login drops a finished task's error.
   onModuleInit(): void {
     this.browser.onReadOutcome = (o) => this.profile.linkedinReadOutcome(o);
     this.viewer.onLogin = () => this.loginChanged();
+    this.gh.onLogin = () => this.greenhouseChanged();
   }
 
   onModuleDestroy(): void {
     this.stop.abort(new Error('shutting down'));
   }
 
-  get(): { linkedin: LinkedinIntegration } {
-    return { linkedin: { ...this.profile.linkedin(), task: this.task && { ...this.task }, view: this.viewer.state } };
+  get(): { linkedin: LinkedinIntegration; greenhouse: GreenhouseIntegration } {
+    return {
+      linkedin: { ...this.profile.linkedin(), task: this.task && { ...this.task }, view: this.viewer.state },
+      greenhouse: { ...this.profile.greenhouse(), task: this.ghTask && { ...this.ghTask }, view: this.gh.state },
+    };
   }
 
   /** The login changed (view login, Log out): a finished task's error no longer applies. A running task stays. */
@@ -186,6 +206,116 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
       this.profile.removeLinkedin();
       // A finished task's error belongs to the removed integration (a task queued behind Remove wakes at release and drops itself).
       this.task = null;
+    });
+  }
+
+  // --- Greenhouse (design §4 D): the apply browser, behind the apply service's guard (it waits for a run or chore) ---
+
+  /** A view login or Log out: a finished check's error no longer applies. A running check stays. */
+  private greenhouseChanged(): void {
+    if (!this.ghTask?.running) this.ghTask = null;
+  }
+
+  private refuseWhileGreenhouseView(): void {
+    if (this.gh.state !== 'none') throw new ConflictException(GREENHOUSE_COPY.viewOpen);
+  }
+
+  /** A run holds the browser until it ends, which may be hours (it waits on the user): refuse now, never queue behind it. */
+  private refuseWhileRun(): void {
+    if (this.apply.loginGuard().holderLabels().includes('run')) throw new ConflictException(GREENHOUSE_COPY.runHolds);
+  }
+
+  greenhouseAdd(): void {
+    this.profile.addGreenhouse();
+  }
+
+  greenhouseView(): void {
+    if (!this.profile.greenhouse().added) throw new ConflictException(GREENHOUSE_COPY.notAdded);
+    this.gh.start();
+  }
+
+  greenhouseCheck(): void {
+    this.refuseWhileGreenhouseView();
+    this.refuseWhileRun();
+    if (this.ghTask?.running) throw new ConflictException(GREENHOUSE_COPY.busy);
+    if (!this.profile.greenhouse().added) throw new ConflictException(GREENHOUSE_COPY.notAdded);
+    const task: GreenhouseTask = { running: true };
+    this.ghTask = task;
+    void this.runGreenhouseCheck(task);
+  }
+
+  /**
+   * Runs `work` under the apply browser's guard, bounded: past GREENHOUSE_HOLD_MS (a frozen Chrome never answers) the apply
+   * browser is closed (killed), the hold released, and this rejects. `work` holds no side effect that matters late: the
+   * caller writes state only after this returns.
+   */
+  private async inHold(label: string, work: () => Promise<void>): Promise<void> {
+    const release = await this.apply.loginGuard().acquire(label, this.stop.signal);
+    try {
+      const run = work().then(() => undefined, (e: unknown) => ({ e }));
+      if (!(await within(run, GREENHOUSE_HOLD_MS))) {
+        this.log.warn({ event: 'greenhouse-hold-timeout', label, boundMs: GREENHOUSE_HOLD_MS });
+        await this.apply.closeBrowser().catch((e: unknown) => this.log.warn(`closing the apply browser failed (${errName(e)})`));
+        throw new Error(`Greenhouse ${label} did not finish in ${GREENHOUSE_HOLD_MS / 1000} s`);
+      }
+      const failed = await run;
+      if (failed) throw failed.e;
+    } finally {
+      release();
+    }
+  }
+
+  private async runGreenhouseCheck(task: GreenhouseTask): Promise<void> {
+    try {
+      let result: SelfResult | undefined;
+      await this.inHold('check', async () => {
+        // Removed while this check waited for the browser: no request.
+        if (this.profile.greenhouse().added) result = await selfCheck(await this.apply.context(), this.gh.selfUrl, (why) => this.log.warn({ event: 'greenhouse-self', ...why }));
+      });
+      if (result === undefined) {
+        this.ghTask = null;
+        return;
+      }
+      const before = this.profile.greenhouse().login.state;
+      if (result === 'ok') this.profile.setGreenhouse('ok', 'check');
+      else if (result === 'none') this.profile.setGreenhouse(before === 'ok' || before === 'expired' ? 'expired' : 'none', 'check');
+      else task.error = GREENHOUSE_COPY.check;
+      this.log.log({ event: 'greenhouse-task', outcome: result });
+    } catch {
+      // A shutdown abort stops quietly; anything else (Chrome would not start, a frozen one) shows as a failed check.
+      if (!this.stop.signal.aborted) task.error = GREENHOUSE_COPY.check;
+    } finally {
+      task.running = false;
+    }
+  }
+
+  /**
+   * Under the guard, deletes the cookies of exactly `my.greenhouse.io` (never the profile: `apply-profile` holds other
+   * logins, LinkedIn's among them), then runs `after`. A failed or timed-out delete rejects with `failure` and changes nothing.
+   */
+  private async clearGreenhouseInHold(label: string, failure: string, after: () => void): Promise<void> {
+    this.refuseWhileGreenhouseView();
+    this.refuseWhileRun();
+    try {
+      await this.inHold(label, async () => void (await (await this.apply.context()).clearCookies({ domain: 'my.greenhouse.io' })));
+    } catch (e) {
+      if (this.stop.signal.aborted) throw e;
+      throw new InternalServerErrorException(failure);
+    }
+    after();
+  }
+
+  greenhouseLogout(): Promise<void> {
+    return this.clearGreenhouseInHold('logout', GREENHOUSE_COPY.logout, () => {
+      this.profile.setGreenhouse('none', 'logout'); // a removed integration stays removed
+      this.greenhouseChanged();
+    });
+  }
+
+  greenhouseRemove(): Promise<void> {
+    return this.clearGreenhouseInHold('remove', GREENHOUSE_COPY.remove, () => {
+      this.profile.removeGreenhouse();
+      this.ghTask = null;
     });
   }
 }

@@ -3,15 +3,15 @@
 // what the box shows afterwards (never typed text), and what is posted is what was approved.
 import type { LanguageModel } from 'ai';
 import type { Page } from 'playwright';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { fakeModels, type Models } from '../ai/models';
 import { readPage } from './extract';
 import { type ApplyRunner, rsList, rsPick } from './runner';
-import { cold, form, NE, on, OK_PAGE, until } from './test/forms';
+import { cold, form, type Forms, type Gated, NE, on, OK_PAGE, until } from './test/forms';
 import { typeahead } from './test/typeahead';
 import { savedKey } from './saved-answers';
 import { essaysAsked, type FakeHost, posts, withRunner } from './test/host';
-import { GH_FIRST_NAME, ghPage, ghPhone, ghUpload, rsBox, type RsBox } from './test/react-select';
+import { GH_FIRST_NAME, ghChip, ghPage, ghPhone, ghUpload, rsBox, type RsBox } from './test/react-select';
 
 const T = 60_000;
 const COUNTRY: RsBox = { id: 'country', label: 'Country', required: true, options: ['United States', 'Canada', 'Canada +1', 'Mexico'] };
@@ -984,4 +984,250 @@ describe('rsList()', () => {
     const churn = await listOn({ ...AUTH, churn: true });
     expect([churn.opts, churn.expanded]).toEqual([null, 'false']);
   }, T);
+});
+
+describe('E0/E: signed in to MyGreenhouse, the resume the site attached is kept', () => {
+  const CHIP_NAME = '-my $HOME |resume [1] *.pdf';
+  const SELF = /\/self(\?|$)/;
+  const chipJs = JSON.stringify(ghChip(CHIP_NAME));
+  /** Greenhouse's shape: /self is asked only on the first focus of First Name; on a 200 the form fills the name and swaps the Attach buttons and input for the chip (the input is unmounted). */
+  const onFocus = (after = `document.querySelector('#first_name').value = 'Site Ada'; document.querySelector('.button-container').replaceWith(...new DOMParser().parseFromString(${chipJs}, 'text/html').body.children);`) =>
+    `<script>let asked = false; document.querySelector('#first_name').addEventListener('focus', () => { if (asked) return; asked = true; fetch('/self').then((r) => { if (r.ok) { ${after} } }); });</script>`;
+  const FILL = `document.querySelector('#first_name').value = 'Site Ada'; document.querySelector('.button-container').replaceWith(...new DOMParser().parseFromString(${chipJs}, 'text/html').body.children);`;
+  /** A profile cached at load: the page asks /self when it loads, and on the first focus of First Name fills from the cache `delay` ms later with no new request (`delay` null: never). */
+  const primed = (delay: number | null) =>
+    `<script>fetch('/self'); let did = false; document.querySelector('#first_name').addEventListener('focus', () => { fetch('/focused'); if (did || ${delay} === null) return; did = true; setTimeout(() => { ${FILL} }, ${delay}); });</script>`;
+  /** Whether the first fill had begun when each /self request arrived (false: asked before the agent's first plan, by the focus the runner made). */
+  let live: Gated | undefined;
+  let asked: boolean[] = [];
+  const self = (r: { status: number; delayMs?: number; hang?: boolean }, seen: number[] = []) => () => {
+    seen.push(Date.now());
+    asked.push(live?.gate.firstFill ?? false);
+    return { ...r, html: '{}', contentType: 'application/json' };
+  };
+  const routes = (inner: string, route: ReturnType<typeof self>, base = GH_FIRST_NAME + RESUME) => ({ ...ROUTES(base + inner), '/self': route });
+  const o = { stop: 'always' as const, selfUrl: SELF, chipHosts: ['127.0.0.1'] };
+  /** Ms from `t` until the agent's first fill began (its plan was made). */
+  const planAfter = async (g: Gated, t: number) => {
+    while (!g.gate.firstFill) await new Promise((r) => setTimeout(r, 20));
+    return Date.now() - t;
+  };
+  const autofilled = (runner: ApplyRunner) => (runner as unknown as { autofilled: boolean }).autofilled;
+  const asks = (f: { log: { method: string; url: string }[] }) => f.log.filter((l) => l.url === '/self').length;
+  const resume = (h: FakeHost, runner: ApplyRunner) => runner.snapshot().review?.fields.find((x) => /resume/i.test(x.label));
+  const uploaded = (p: Page | undefined) => p?.locator('input[type=file]').evaluateAll((es) => es.filter((e) => (e as HTMLInputElement).files?.length).length);
+
+  it(
+    'signed in: focusing First Name makes the site fill itself, its resume chip replaces the input, and the agent uploads nothing and reaches review',
+    withRunner(routes(onFocus(), self({ status: 200 })), o, async ({ f, g, h, runner }) => {
+      [live, asked] = [g, []];
+      void runner.run(f.url('/p'));
+      await answer(h, runner, {}, inReview(h));
+      expect(asks(f)).toBe(1);
+      expect(asked).toEqual([false]);
+      expect(autofilled(runner)).toBe(true);
+      expect(runner.snapshot().review?.fields.find((x) => x.label === 'First Name')).toMatchObject({ value: 'Site Ada', source: 'typed' });
+      expect(await runner.page?.locator('#resume').count()).toBe(0);
+      expect(await uploaded(runner.page)).toBe(0);
+      expect(h.state?.reason).toBeUndefined();
+      expect(texts(h).filter((t) => /can't attach|needs a file/.test(t))).toEqual([]);
+    }),
+    T,
+  );
+
+  it(
+    'a /self answered after 1.5 s is waited for: still no upload',
+    withRunner(routes(onFocus(), self({ status: 200, delayMs: 1500 })), o, async ({ f, h, runner }) => {
+      void runner.run(f.url('/p'));
+      await answer(h, runner, {}, inReview(h));
+      expect(await runner.page?.locator('#resume').count()).toBe(0);
+      expect(await uploaded(runner.page)).toBe(0);
+    }),
+    T,
+  );
+
+  it(
+    'each Greenhouse page logs one greenhouse-autofill line: signedIn, changed, waitedMs (a fill, a 200 that never fills, a 401, no answer)',
+    async () => {
+      const { Logger } = await import('@nestjs/common');
+      const out: Record<string, unknown[]> = {};
+      const arms: [string, string, { status: number; hang?: boolean }][] = [
+        ['fills', onFocus(), { status: 200 }],
+        ['200-never-fills', onFocus(''), { status: 200 }],
+        ['401', onFocus(), { status: 401 }],
+        ['no-answer', onFocus(), { status: 200, hang: true }],
+      ];
+      for (const [arm, inner, r] of arms)
+        await withRunner(routes(inner, self(r)), o, async ({ f, h, runner }) => {
+          const lines: unknown[] = [];
+          vi.spyOn(Logger.prototype, 'log').mockImplementation((m: unknown) => void lines.push(m));
+          void runner.run(f.url('/p'));
+          await answer(h, runner, {}, inReview(h));
+          out[arm] = lines.filter((m) => (m as { event?: string })?.event === 'greenhouse-autofill');
+          vi.restoreAllMocks();
+        })();
+      const shape = (k: string) => out[k].map((m) => ({ ...(m as object), waitedMs: typeof (m as { waitedMs: unknown }).waitedMs }));
+      expect(shape('fills')).toEqual([{ event: 'greenhouse-autofill', signedIn: true, changed: true, waitedMs: 'number' }]);
+      expect(shape('200-never-fills')).toEqual([{ event: 'greenhouse-autofill', signedIn: true, changed: false, waitedMs: 'number' }]);
+      expect(shape('401')).toEqual([{ event: 'greenhouse-autofill', signedIn: false, changed: false, waitedMs: 'number' }]);
+      expect(shape('no-answer')).toEqual([{ event: 'greenhouse-autofill', signedIn: 'unknown', changed: false, waitedMs: 'number' }]);
+      expect((out['no-answer'][0] as { waitedMs: number }).waitedMs).toBeGreaterThanOrEqual(5000);
+      expect((out['401'][0] as { waitedMs: number }).waitedMs).toBeLessThan(5000);
+    },
+    120_000,
+  );
+
+  it(
+    'a 401 (signed out): the agent uploads the resume as before',
+    (() => {
+      const seen: number[] = [];
+      return withRunner(routes(onFocus(), self({ status: 401 }, seen)), o, async ({ f, g, h, runner }) => {
+        void runner.run(f.url('/p'));
+        await until(() => seen.length > 0, 'asked', 10_000);
+        expect(await planAfter(g, seen[0])).toBeLessThan(3000); // a 401 waits for nothing (no fill wait)
+        await answer(h, runner, {}, inReview(h));
+        expect(asks(f)).toBe(1);
+        expect(resume(h, runner)).toMatchObject({ value: 'resume.pdf', source: 'resume-file' });
+      expect(await uploaded(runner.page)).toBe(1);
+      });
+    })(),
+    T,
+  );
+
+  it(
+    'a /self that never answers is waited for 5 s from the focus, then the agent plans as today',
+    (() => {
+      const seen: number[] = [];
+      return withRunner(routes(onFocus(), self({ status: 200, hang: true }, seen)), o, async ({ f, g, h, runner }) => {
+      void runner.run(f.url('/p'));
+      await until(() => seen.length > 0, 'asked', 10_000);
+      const took = await planAfter(g, seen[0]);
+      expect(took).toBeGreaterThanOrEqual(5000);
+      expect(took).toBeLessThan(9000);
+      await answer(h, runner, {}, inReview(h));
+      expect(resume(h, runner)).toMatchObject({ value: 'resume.pdf', source: 'resume-file' });
+      });
+    })(),
+    T,
+  );
+
+  const primedRun = (delay: number | null, check: (t: { f: Forms; g: Gated; h: FakeHost; runner: ApplyRunner; focus: number[] }) => Promise<void>) => {
+    const focus: number[] = [];
+    return withRunner({ ...routes(primed(delay), self({ status: 200 })), '/focused': () => (focus.push(Date.now()), { html: 'ok' }) }, o, async (t) => {
+      void t.runner.run(t.f.url('/p'));
+      await until(() => focus.length > 0, 'focused', 20_000);
+      await check({ ...t, focus });
+    });
+  };
+  const siteKept = async ({ h, runner }: { h: FakeHost; runner: ApplyRunner }) => {
+    await answer(h, runner, {}, inReview(h));
+    expect(runner.snapshot().review?.fields.find((x) => x.label === 'First Name')).toMatchObject({ value: 'Site Ada', source: 'typed' });
+    expect(await runner.page?.locator('#resume').count()).toBe(0);
+    expect(await uploaded(runner.page)).toBe(0);
+  };
+  it('a load-time 200, the site filling 600 ms after the focus from its cached profile: its values are kept, nothing uploaded', primedRun(600, siteKept), T);
+  it('a load-time 200, the site filling at once: its values are kept, nothing uploaded', primedRun(0, siteKept), T);
+  it(
+    'a load-time 200 and a site that never fills: the plan is made about 3 s after the focus, and the agent uploads',
+    primedRun(null, async ({ g, h, runner, focus }) => {
+      const took = await planAfter(g, focus[0]);
+      expect(took).toBeGreaterThanOrEqual(3000);
+      expect(took).toBeLessThan(5000);
+      await answer(h, runner, {}, inReview(h));
+      expect(resume(h, runner)).toMatchObject({ value: 'resume.pdf', source: 'resume-file' });
+    }),
+    T,
+  );
+
+  it(
+    'not a Greenhouse host: no focus, no /self, no wait',
+    withRunner(routes(onFocus(), self({ status: 401 })), { ...o, chipHosts: undefined }, async ({ f, g, h, runner }) => {
+      [live, asked] = [g, []];
+      void runner.run(f.url('/p'));
+      await answer(h, runner, {}, inReview(h));
+      // the agent's own fill focuses First Name and the page asks then, after the first fill began; nothing is asked before the plan
+      expect(asked).toEqual([true]);
+    }),
+    T,
+  );
+
+  it(
+    'a Greenhouse page with no First Name field: no focus, no wait, and the page is not marked autofilled (a later form in the tab still is)',
+    withRunner(routes(onFocus(), self({ status: 200 }), RESUME + rsBox(AUTH)), o, async ({ f, h, runner }) => {
+      void runner.run(f.url('/p'));
+      await answer(h, runner, {}, inReview(h));
+      expect(asks(f)).toBe(0);
+      expect(autofilled(runner)).toBe(false);
+    }),
+    T,
+  );
+
+  it(
+    'the autofill step runs once per page: a second round on the page does not run it again',
+    withRunner(
+      // a last-name box appears once the name is filled (a second round)
+      routes(`<script>document.querySelector('#first_name').addEventListener('input', () => { if (!document.querySelector('#last_name')) document.querySelector('.application--questions').insertAdjacentHTML('beforeend', ${JSON.stringify(GH_FIRST_NAME.replace(/first_name/g, 'last_name').replace('First Name', 'Last Name'))}); });</script>`, self({ status: 401 })),
+      o,
+      async ({ f, g, h, runner }) => {
+        [live, asked] = [g, []];
+        const autofill = vi.spyOn(runner as unknown as { autofill: () => unknown }, 'autofill');
+        void runner.run(f.url('/p'));
+        await answer(h, runner, {}, inReview(h));
+        expect(texts(h).filter((t) => t.startsWith('Filled'))).toHaveLength(2); // two rounds on the page
+        expect(autofill).toHaveBeenCalledTimes(1);
+      },
+    ),
+    T,
+  );
+
+  it(
+    "a /self answered to the page the run left is not the run page's: after a popup takes over, the new page still waits its own 5 s",
+    (() => {
+      const seen: number[] = [];
+      // the popup form's own /self hangs; the landing page (the first run page) is answered 200 once the popup is the run page
+      const route = (q: { url: string }) => (q.url.includes('old') ? { status: 200, html: '{}', contentType: 'application/json' } : (seen.push(Date.now()), { status: 200, hang: true, html: '{}', contentType: 'application/json' }));
+      return withRunner({ '/a': { html: '<a href="/p" target="_blank">Apply</a>' }, ...ROUTES(GH_FIRST_NAME + RESUME + onFocus()), '/self': route }, o, async ({ f, g, h, runner }) => {
+        void runner.run(f.url('/a'));
+        await until(() => g.ctx.pages().some((p) => p.url().endsWith('/a')), 'the landing page', 20_000);
+        const first = g.ctx.pages().find((p) => p.url().endsWith('/a')) as Page;
+        await until(() => seen.length === 1, 'the popup form asked', 30_000);
+        expect(runner.page).not.toBe(first);
+        await first.evaluate(() => fetch('/self?old')); // 200, to the page the run left
+        expect(await planAfter(g, seen[0])).toBeGreaterThanOrEqual(5000);
+        await answer(h, runner, {}, inReview(h));
+      });
+    })(),
+    T,
+  );
+
+  it(
+    'a page that never stops changing is planned on 5 s after the answer, not waited on',
+    (() => {
+      const seen: number[] = [];
+      return withRunner(
+        routes(onFocus(`setInterval(() => { document.querySelector('#first_name').value = 'Ada' + Math.random(); }, 100);`), self({ status: 200 }, seen)),
+        o,
+        async ({ f, g, h, runner }) => {
+          void runner.run(f.url('/p'));
+          await until(() => seen.length > 0, 'asked', 10_000);
+          const took = await planAfter(g, seen[0]);
+          expect(took).toBeGreaterThanOrEqual(5000);
+          expect(took).toBeLessThan(25_000);
+          await answer(h, runner, {}, inReview(h));
+        },
+      );
+    })(),
+    T,
+  );
+
+  it(
+    'E: a chip beside an empty input (the design shape) on a Greenhouse host is kept, not uploaded over',
+    withRunner(ROUTES(GH_FIRST_NAME + RESUME.replace('<div class="file-upload__wrapper">', `<div class="file-upload__wrapper">${ghChip(CHIP_NAME)}`)), o, async ({ f, h, runner }) => {
+      void runner.run(f.url('/p'));
+      await answer(h, runner, {}, inReview(h));
+      expect(resume(h, runner)).toMatchObject({ label: 'Resume/CV', value: CHIP_NAME, source: 'typed' });
+      expect(await uploaded(runner.page)).toBe(0);
+    }),
+    T,
+  );
 });

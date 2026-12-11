@@ -1,5 +1,5 @@
 import { BadRequestException, Inject, Injectable, Logger } from '@nestjs/common';
-import { ApplyDetails, ApplyReviewAt, bandMoved, LINKEDIN_MAX, listedHomeCity, Preferences, type ApplyStop, type AutoDismiss, type LinkedinIntegration, type LinkedinLoginState, type LinkedinSource, type ProfileData } from '@jh/shared';
+import { ApplyDetails, ApplyReviewAt, bandMoved, LINKEDIN_MAX, listedHomeCity, Preferences, type ApplyStop, type AutoDismiss, type GreenhouseIntegration, type LinkedinIntegration, type LinkedinLoginState, type LinkedinSource, type ProfileData } from '@jh/shared';
 import { eq, sql } from 'drizzle-orm';
 import { mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -125,6 +125,28 @@ export class ProfileService {
 
   removeLinkedin(): void {
     this.store({ linkedinLogin: null, linkedinLoginAt: null, linkedinReadOkAt: null, linkedinSource: null, linkedinText: null, linkedinImportedAt: null, linkedinName: null });
+  }
+
+  /** The Greenhouse sign-in columns (NULL = not added, login none). They never bump the version. */
+  greenhouse(): Omit<GreenhouseIntegration, 'task' | 'view'> {
+    const p = this.row();
+    return { added: p.greenhouseAdded === true, login: { state: (p.greenhouseLogin as GreenhouseIntegration['login']['state'] | null) ?? 'none', at: p.greenhouseLoginAt?.getTime() ?? null } };
+  }
+
+  addGreenhouse(): void {
+    this.store({ greenhouseAdded: true, greenhouseLogin: this.row().greenhouseLogin ?? 'none' });
+  }
+
+  /** A state write on a Greenhouse that was never added (or was removed meanwhile) changes nothing. */
+  setGreenhouse(state: GreenhouseIntegration['login']['state'], cause = 'other'): void {
+    const from = this.greenhouse();
+    if (!from.added) return;
+    this.store({ greenhouseLogin: state, greenhouseLoginAt: new Date() });
+    if (from.login.state !== state) this.log.log({ event: 'greenhouse-state', from: from.login.state, to: state, cause });
+  }
+
+  removeGreenhouse(): void {
+    this.store({ greenhouseAdded: null, greenhouseLogin: null, greenhouseLoginAt: null });
   }
 
   /** Bumps the profile version once, and only if `set` changes stored content (I11). */

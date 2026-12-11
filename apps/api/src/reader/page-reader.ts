@@ -46,6 +46,20 @@ export function navFailure(e: unknown): PlainReadError | null {
 /** A failure's class name, the only part of it that is safe to log (its message can hold the link). */
 export const errName = (e: unknown) => (e instanceof Error ? (/^[A-Za-z]{1,40}$/.test(e.name) ? e.name : 'Error') : 'error');
 
+/**
+ * A failure's coarse cause, for a log line: `dns`, `timeout`, `network`, `closed`, else its class name. It reads the
+ * message to classify and returns only the fixed word, so nothing from the message (a URL, a typed text) is logged.
+ */
+export const errCode = (e: unknown): string => {
+  const m = e instanceof Error ? e.message : '';
+  if (/net::ERR_NAME_NOT_RESOLVED|ENOTFOUND|EAI_AGAIN/.test(m)) return 'dns';
+  if (e instanceof Error && e.name === 'TimeoutError') return 'timeout';
+  if (/net::ERR_TIMED_OUT|ETIMEDOUT/.test(m)) return 'timeout';
+  if (/has been closed|Target closed/.test(m)) return 'closed';
+  if (/net::ERR_|ECONN|ENETUNREACH|EHOSTUNREACH|socket hang up/.test(m)) return 'network';
+  return errName(e);
+};
+
 const hostOf = (url: string) => {
   try {
     return new URL(url).hostname;

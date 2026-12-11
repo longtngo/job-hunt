@@ -196,7 +196,7 @@ describe('a frozen Chrome', { timeout: 60_000 }, () => {
       profile.addLinkedin();
       profile.setLinkedinLogin('ok', 'check');
       const lane = new LinkedinLane();
-      const svc = new IntegrationsService(profile, lane, b, { read: async () => ({ text: '' }) }, { state: 'none' } as unknown as LinkedinViewer);
+      const svc = new IntegrationsService(profile, lane, b, { read: async () => ({ text: '' }) }, { state: 'none' } as unknown as LinkedinViewer, {} as never, { state: 'none' } as never);
       const pid = freeze();
       const t0 = Date.now();
       await svc.logout();
@@ -236,7 +236,7 @@ describe('a frozen Chrome', { timeout: 60_000 }, () => {
       profile.addLinkedin();
       profile.setLinkedinLogin('ok', 'check');
       const lane = new LinkedinLane();
-      const svc = new IntegrationsService(profile, lane, slow, { read: async () => ({ text: '' }) }, { state: 'none' } as unknown as LinkedinViewer);
+      const svc = new IntegrationsService(profile, lane, slow, { read: async () => ({ text: '' }) }, { state: 'none' } as unknown as LinkedinViewer, {} as never, { state: 'none' } as never);
       await svc.remove();
       expect([profile.linkedin().added, lane.busy]).toEqual([false, false]);
       await wait(20_000); // past the late launch and any sign-out it would have resumed
@@ -298,7 +298,7 @@ describe('a frozen Chrome', { timeout: 60_000 }, () => {
       profile.addLinkedin();
       profile.setLinkedinLogin('ok', 'check');
       const lane = new LinkedinLane();
-      const svc = new IntegrationsService(profile, lane, late, { read: async () => ({ text: '' }) }, { state: 'none' } as unknown as LinkedinViewer);
+      const svc = new IntegrationsService(profile, lane, late, { read: async () => ({ text: '' }) }, { state: 'none' } as unknown as LinkedinViewer, {} as never, { state: 'none' } as never);
       const done = op === 'Remove' ? svc.remove() : svc.logout();
       if (op.includes('shutdown')) {
         await wait(1_000);

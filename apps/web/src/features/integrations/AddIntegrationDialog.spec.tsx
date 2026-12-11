@@ -37,9 +37,9 @@ function serve(frame: object = { seq: 1, viewId: 'v1', state: 'open', jpeg: 'AAA
   );
   return log;
 }
-const render = (start: 1 | 2, linkedinAdded = false) => {
+const render = (start: 1 | 2, linkedinAdded = false, more: { site?: 'linkedin' | 'greenhouse'; greenhouseAdded?: boolean } = {}) => {
   const onClose = vi.fn();
-  return { onClose, ...renderWithClient(<AddIntegrationDialog start={start} linkedinAdded={linkedinAdded} onClose={onClose} />) };
+  return { onClose, ...renderWithClient(<AddIntegrationDialog start={start} linkedinAdded={linkedinAdded} onClose={onClose} {...more} />) };
 };
 
 describe('AddIntegrationDialog', () => {
@@ -57,12 +57,20 @@ describe('AddIntegrationDialog', () => {
     await waitFor(() => expect(log.starts).toBe(1));
   });
 
-  it('step 1 with LinkedIn added: not selectable, "Already added.", Next disabled', () => {
+  it('step 1 with both added: neither selectable, Next disabled', () => {
+    render(1, true, { greenhouseAdded: true });
+    expect(screen.getAllByText('Already added.')).toHaveLength(2);
+    expect(screen.getAllByRole('radio').every((x) => (x as HTMLInputElement).disabled)).toBe(true);
+    expect(btn('Next').getAttribute('aria-disabled')).toBe('true');
+  });
+
+  it('step 1 with LinkedIn added: not selectable, "Already added.", Greenhouse chosen and open', () => {
     render(1, true);
     const radio = screen.getByRole('radio', { name: /LinkedIn/ }) as HTMLInputElement;
     expect([radio.disabled, radio.checked]).toEqual([true, false]);
     expect(screen.getByText('Already added.')).toBeTruthy();
-    expect(btn('Next').getAttribute('aria-disabled')).toBe('true');
+    expect((screen.getByRole('radio', { name: /Greenhouse/ }) as HTMLInputElement).checked).toBe(true);
+    expect(btn('Next').getAttribute('aria-disabled')).not.toBe('true');
   });
 
   it('step 1 Cancel closes without starting anything', async () => {
@@ -218,5 +226,64 @@ describe('a wizard write that succeeds after the dialog is gone', () => {
     release();
     await new Promise((r) => setTimeout(r, 100));
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  describe('Greenhouse', () => {
+    const G = '*/api/integrations/greenhouse';
+    /** Greenhouse's view that opens and waits; records the add, starts and deletes. */
+    const serveG = (add: { status: number; message?: string } = { status: 200 }) => {
+      const log = { adds: 0, starts: 0, deletes: 0, order: [] as string[] };
+      let first = true;
+      server.use(
+        http.post(G, () => { log.adds++; log.order.push('add'); return add.status === 200 ? HttpResponse.json({}) : HttpResponse.json({ message: add.message }, { status: add.status }); }),
+        http.post(`${G}/view`, () => { log.starts++; log.order.push('start'); return HttpResponse.json({}); }),
+        http.delete(`${G}/view`, () => { log.deletes++; return HttpResponse.json({}); }),
+        http.get(`${G}/view/frame`, () => { if (!first) return new HttpResponse(null, { status: 204 }); first = false; return HttpResponse.json({ seq: 1, viewId: 'g1', state: 'open', jpeg: 'AAAA', path: '/users/sign_in' }); }),
+      );
+      return log;
+    };
+
+    it('step 1 offers Greenhouse; choosing it and Next adds it, then logs in through its own view', async () => {
+      const log = serveG();
+      render(1);
+      expect(screen.getByText('Log in to Greenhouse so it fills in your details and resume on its forms.')).toBeTruthy();
+      fireEvent.click(screen.getByRole('radio', { name: /Greenhouse/ }));
+      expect([(screen.getByRole('radio', { name: /Greenhouse/ }) as HTMLInputElement).checked, (screen.getByRole('radio', { name: /LinkedIn/ }) as HTMLInputElement).checked]).toEqual([true, false]);
+      fireEvent.click(btn('Next'));
+      expect(await screen.findByText('Log in to Greenhouse', { selector: '[data-slot="dialog-title"]' })).toBeTruthy();
+      expect(screen.getByText('When you are logged in to Greenhouse, this closes by itself.')).toBeTruthy();
+      expect(await screen.findByRole('img', { name: "Greenhouse page in the app's browser" })).toBeTruthy();
+      expect(log.order).toEqual(['add', 'start']); // the API refuses a view before the add
+      expect(has('Skip: add my profile as PDF or text')).toBe(false);
+    });
+
+    it('a refused add stays on step 1 with the message and no view', async () => {
+      const log = serveG({ status: 500, message: "Couldn't add Greenhouse." });
+      render(1);
+      fireEvent.click(screen.getByRole('radio', { name: /Greenhouse/ }));
+      fireEvent.click(btn('Next'));
+      expect((await screen.findByRole('alert')).textContent).toBe("Couldn't add Greenhouse.");
+      expect(screen.getByText('Step 1 of 2: choose a service')).toBeTruthy();
+      expect(log.starts).toBe(0);
+    });
+
+    it('opened from an added Greenhouse (Log in): step 2 at once, no Back, no Skip', async () => {
+      const log = serveG();
+      render(2, false, { site: 'greenhouse', greenhouseAdded: true });
+      await screen.findByRole('img');
+      expect(log.adds).toBe(0);
+      expect(has('Back') || has('Skip: add my profile as PDF or text')).toBe(false);
+      expect(has('Cancel')).toBe(true);
+    });
+
+    it('logged in closes the dialog: no LinkedIn profile step', async () => {
+      server.use(
+        http.post(`${G}/view`, () => HttpResponse.json({})),
+        http.get(`${G}/view/frame`, () => HttpResponse.json({ seq: 1, viewId: 'g1', state: 'logged-in' })),
+      );
+      const { onClose } = render(2, false, { site: 'greenhouse', greenhouseAdded: true });
+      await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+      expect(screen.queryByText('LinkedIn connected')).toBeNull();
+    });
   });
 });

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { ViewCloseReason as CloseReason, ViewFrame, ViewInput } from '@jh/shared';
 import type { BrowserContext, CDPSession, Frame, Page, Route } from 'playwright';
 import { ProfileService } from '../profile/profile.service';
+import { errCode } from '../reader/page-reader';
 import { errName, isFeed, isLoggedInPage, LinkedinBrowser, LOGIN_POLL_MS, PHOTO } from '../reader/linkedin-browser';
 import { LinkedinLane, within } from '../reader/linkedin-lane';
 import { Changes, dispatchInput, startScreencast } from '../reader/live-view';
@@ -14,6 +15,9 @@ type View = {
   /** Set when the view opens: its state is 'open' exactly when this is set. */
   open?: { page: Page; cdp: CDPSession };
   checkWarned?: boolean;
+  /** onOpen ran: onEnd is owed. */
+  opened?: boolean;
+  onEndRan?: boolean;
   /** Queued on the lane behind another holder, until the grant. */
   waiting?: boolean;
   end?: End;
@@ -30,42 +34,67 @@ type View = {
   idle?: ReturnType<typeof setTimeout>;
   noPoll?: ReturnType<typeof setTimeout>;
   login?: ReturnType<typeof setInterval>;
-  feedSince?: number;
   frames: number;
   polls: number;
   lastInputAt?: number;
 };
 
-const START = 'https://www.linkedin.com/login';
 const DISPOSE_BOUND_MS = 5_000; // closing the view page and its guard: well under 1 s on a healthy Chrome
 const IDLE_MS = 10 * 60_000;
 const NO_POLL_MS = 3 * 60_000;
 const POLL_WAIT_MS = 15_000;
-export const VIEW_COPY = {
-  alreadyOpen: 'The LinkedIn browser is already open in another window.',
-  notOpen: 'The LinkedIn browser is not open.',
-  none: 'No LinkedIn browser view.',
-};
+const copyFor = (label: string) => ({
+  alreadyOpen: `The ${label} browser is already open in another window.`,
+  notOpen: `The ${label} browser is not open.`,
+  none: `No ${label} browser view.`,
+});
+export const VIEW_COPY = copyFor('LinkedIn');
+const LABEL = { linkedin: 'LinkedIn', greenhouse: 'Greenhouse' };
+
+type Login = { name?: string; liAt?: boolean };
+
+/** One site's login view: where it starts, which hosts it may visit, who it queues behind, and how a login is recognised. */
+export interface ViewSite {
+  name: 'linkedin' | 'greenhouse';
+  start: string;
+  hosts: string[];
+  /** `acquire` must reject when `signal` aborts (as LinkedinLane does), so a view closed while queued is never granted late. */
+  guard: { busy: boolean; holderLabels?(): string[]; acquire(label: string, signal: AbortSignal): Promise<Release> };
+  /** `close` kills a frozen Chrome past the dispose bound; a site that borrows a browser (the apply browser) gives none, so it is never closed by the view. */
+  browser: { context(): Promise<BrowserContext>; close?(): Promise<void> };
+  /** After the guard grant, before the browser is used. A throw ends the view as an error (and onEnd then runs). */
+  onOpen?(): void;
+  /**
+   * Once per view that ran onOpen, however it ends (login, close, timeout, error); never for a view that ended while
+   * queued or whose grant failed. Runs after the page and guard that existed at the end are freed and BEFORE the guard
+   * grant is released, so nothing can start on the shared browser first; a page that arrives later is freed afterwards. A throw is logged, not raised.
+   */
+  onEnd?(): void;
+  /** One validated input of this type reached the open view. A throw is logged as an input error and the input is dropped. */
+  onInput?(type: ViewInput['type']): void;
+  /** The view just logged in (called once, before it ends). */
+  onLogin?(login: Login): void;
+  checkLogin(page: Page, ctx: BrowserContext): Promise<Login & { ok: boolean }>;
+}
 
 /**
- * The live LinkedIn login view (I3, I5, I6, I12): the server's headless Chrome page streamed as JPEG frames that
- * clients pull, and the client's clicks and keys sent back over CDP. At most one view; it holds the LinkedIn lane from
- * the grant until it ends, and ends exactly once (login, DELETE, idle, no poll, shutdown, launch failure, error).
+ * A live login view (I3, I5, I6, I12): the server's headless Chrome page streamed as JPEG frames that
+ * clients pull, and the client's clicks and keys sent back over CDP. At most one view per site; it holds the site's guard
+ * from the grant until it ends, and ends exactly once (login, DELETE, idle, no poll, shutdown, launch failure, error).
  */
-@Injectable()
-export class LinkedinViewer {
+export class LoginViewer {
   private view?: View;
   /** Bumped on every frame and every state change (see Changes). */
   private readonly changes = new Changes();
-  private readonly log = new Logger('linkedin-view');
+  private readonly log: Logger;
+  private readonly copy: ReturnType<typeof copyFor>;
   /** Runs when the view logs in; IntegrationsService wires it to drop a finished task's error. */
   onLogin: () => void = () => undefined;
 
-  constructor(
-    private readonly lane: LinkedinLane,
-    private readonly browser: LinkedinBrowser,
-    private readonly profile: ProfileService,
-  ) {}
+  constructor(private readonly site: ViewSite) {
+    this.log = new Logger(`${site.name}-view`);
+    this.copy = copyFor(LABEL[site.name]);
+  }
 
   private get seq(): number {
     return this.changes.seq;
@@ -77,7 +106,7 @@ export class LinkedinViewer {
 
   /** Reserves `starting` synchronously (a second start → 409) and opens the view in the background. */
   start(): void {
-    if (this.state !== 'none') throw new ConflictException(VIEW_COPY.alreadyOpen);
+    if (this.state !== 'none') throw new ConflictException(this.copy.alreadyOpen);
     const v: View = { id: randomUUID(), ac: new AbortController(), startedAt: Date.now(), navigated: false, frames: 0, polls: 0 };
     this.view = v;
     this.restartNoPoll(v);
@@ -93,17 +122,19 @@ export class LinkedinViewer {
   private async run(v: View): Promise<void> {
     let reason: CloseReason = 'error';
     try {
-      v.waiting = this.lane.busy;
-      if (v.waiting) this.log.log({ event: 'view-wait', viewId: v.id, holders: this.lane.holderLabels() });
-      v.release = await this.lane.acquire('view', v.ac.signal);
+      v.waiting = this.site.guard.busy;
+      if (v.waiting) this.log.log({ event: 'view-wait', viewId: v.id, holders: this.site.guard.holderLabels?.() });
+      v.release = await this.site.guard.acquire('view', v.ac.signal);
       // The grant is a change pollers see (waiting → starting).
       if (v.waiting) {
         v.waiting = false;
         this.bump();
       }
       if (v.end) return await this.dispose(v);
+      v.opened = true;
+      this.site.onOpen?.();
       reason = 'launch-failed';
-      const ctx = await this.browser.context();
+      const ctx = await this.site.browser.context();
       reason = 'error';
       if (v.end) return await this.dispose(v);
       // Assigned at once so end() closes it.
@@ -113,35 +144,35 @@ export class LinkedinViewer {
       if (v.end) return await this.dispose(v);
       page.on('close', () => void this.end(v, 'error'));
       // Any frame's navigation re-checks; only the main frame's URL counts.
-      page.on('framenavigated', () => void this.checkLogin(v, page));
+      page.on('framenavigated', () => void this.checkLogin(v, page, ctx));
       const cdp = (v.cdp = await ctx.newCDPSession(page));
       if (v.end) return await this.dispose(v);
       const onFrame = (jpeg: string) => {
-        // A main frame off LinkedIn is being closed by the guard: none of its frames is ever served (I9). A page that
+        // A main frame off the site's hosts is being closed by the guard: none of its frames is ever served (I9). A page that
         // reports no URL (crashed) still shows its frame (I12).
         const url = page.url();
-        if (v.end || (url !== '' && !shown(url, LINKEDIN_HOSTS))) return;
+        if (v.end || (url !== '' && !shown(url, this.site.hosts))) return;
         v.frame = { jpeg, path: pathOf(page) };
         v.frames++;
         this.bump();
       };
       // The guard re-checks the view's signal after each of its own awaits, before its route goes on the context.
-      v.unguard = await guardNavigation(page, ctx, LINKEDIN_HOSTS, v.ac.signal);
+      v.unguard = await guardNavigation(page, ctx, this.site.hosts, v.ac.signal);
       await startScreencast(cdp, onFrame);
-      // Last check before LinkedIn is contacted: a page still closing could otherwise start loading.
+      // Last check before the site is contacted: a page still closing could otherwise start loading.
       if (v.end) return await this.dispose(v);
       v.navigated = true;
-      await page.goto(START, { waitUntil: 'domcontentloaded' });
+      await page.goto(this.site.start, { waitUntil: 'domcontentloaded' });
       if (v.end) return await this.dispose(v);
       v.open = { page, cdp };
       this.restartIdle(v);
-      v.login = setInterval(() => void this.checkLogin(v, page), LOGIN_POLL_MS);
+      v.login = setInterval(() => void this.checkLogin(v, page, ctx), LOGIN_POLL_MS);
       this.bump();
     } catch (e) {
       // Ended already (an aborted lane wait, a goto on the page DELETE closed): nothing to report, but what arrived
       // after end() (a guard) is freed.
       if (v.end) return await this.dispose(v);
-      this.log.warn({ event: 'view-error', viewId: v.id, reason, error: errName(e) });
+      this.log.warn({ event: 'view-error', viewId: v.id, reason, error: errName(e), code: errCode(e) });
       await this.end(v, reason);
     }
   }
@@ -171,7 +202,7 @@ export class LinkedinViewer {
    */
   async frame(after: number): Promise<ViewFrame | null> {
     const v = this.view;
-    if (!v) throw new NotFoundException(VIEW_COPY.none);
+    if (!v) throw new NotFoundException(this.copy.none);
     if (v.end) return this.answer(v);
     v.polls++;
     this.restartNoPoll(v);
@@ -182,38 +213,31 @@ export class LinkedinViewer {
   /** One validated input, to the view page only (I5); 409 unless open. A failed send (page closing) is dropped. */
   async input(e: ViewInput): Promise<void> {
     const v = this.view;
-    if (!v || v.end || !v.open) throw new ConflictException(VIEW_COPY.notOpen);
+    if (!v || v.end || !v.open) throw new ConflictException(this.copy.notOpen);
     this.restartIdle(v);
     v.lastInputAt = Date.now();
     const { cdp, page } = v.open;
     try {
+      this.site.onInput?.(e.type);
       await dispatchInput(cdp, page, e, () => true);
     } catch (err) {
-      this.log.warn({ event: 'view-error', viewId: v.id, reason: 'input', error: errName(err) });
+      this.log.warn({ event: 'view-error', viewId: v.id, reason: 'input', error: errName(err), code: errCode(err) });
     }
   }
 
   /** The logged-in predicate (I6) on the view page: every 2 s and on each navigation. Concurrent calls are safe: the
    * first to pass ends the view synchronously, and the rest see `v.end`. */
-  private async checkLogin(v: View, page: Page): Promise<void> {
+  private async checkLogin(v: View, page: Page, ctx: BrowserContext): Promise<void> {
     try {
-      const photo = await page.$(PHOTO);
-      const alt = await photo?.getAttribute('alt');
-      const hasLiAt = await this.browser.hasSession();
-      const u = new URL(page.url());
-      const now = Date.now();
-      // The photo fallback clock runs from arrival on the feed (P15).
-      v.feedSince = isFeed(u.hostname, u.pathname) ? (v.feedSince ?? now) : undefined;
-      const onFeedMs = v.feedSince === undefined ? 0 : now - v.feedSince;
-      if (v.end || !isLoggedInPage({ host: u.hostname, path: u.pathname, hasLiAt, hasPhoto: photo !== null, onFeedMs })) return;
-      // Best effort (nice to have): LinkedIn's own alt text, saved with the login in one UPDATE.
-      const name = cleanName(alt);
-      this.profile.setLinkedinLogin('ok', 'view', { liAt: hasLiAt }, name);
+      const r = await this.site.checkLogin(page, ctx);
+      const { name } = r;
+      if (v.end || !r.ok) return;
+      this.site.onLogin?.(r);
       this.onLogin();
-      await this.end(v, 'login', name ?? undefined);
+      await this.end(v, 'login', name);
     } catch (e) {
       // Mid-navigation or closing: the next tick retries. Logged once per view (it repeats every 2 s while navigating).
-      if (!v.checkWarned) this.log.warn({ event: 'view-error', viewId: v.id, reason: 'login-check', error: errName(e) });
+      if (!v.checkWarned) this.log.warn({ event: 'view-error', viewId: v.id, reason: 'login-check', error: errName(e), code: errCode(e) });
       v.checkWarned = true;
     }
   }
@@ -231,6 +255,17 @@ export class LinkedinViewer {
     const now = Date.now();
     this.log.log({ event: 'view-end', viewId: v.id, reason, durationMs: now - v.startedAt, frames: v.frames, polls: v.polls, sinceInputMs: v.lastInputAt === undefined ? null : now - v.lastInputAt });
     await this.dispose(v);
+  }
+
+  /** Once per opened view, from dispose and before the guard is released: what onEnd undoes is gone before the next holder starts. */
+  private runOnEnd(v: View): void {
+    if (!v.opened || v.onEndRan) return;
+    v.onEndRan = true;
+    try {
+      this.site.onEnd?.();
+    } catch (e) {
+      this.log.warn({ event: 'view-error', viewId: v.id, reason: 'on-end', error: errName(e), code: errCode(e) });
+    }
   }
 
   /**
@@ -257,11 +292,43 @@ export class LinkedinViewer {
     );
     if (!freed) {
       this.log.warn({ event: 'view-error', viewId: v.id, reason: 'dispose-timed-out' });
-      await this.browser.close();
+      await this.site.browser.close?.();
     }
+    this.runOnEnd(v);
     const release = v.release;
     v.release = undefined;
     release?.({ stamp: v.navigated });
+  }
+}
+
+/** The LinkedIn instance: its lane, hosts, start page and signed-in check. */
+@Injectable()
+export class LinkedinViewer extends LoginViewer {
+  constructor(lane: LinkedinLane, browser: LinkedinBrowser, profile: ProfileService) {
+    // When each view page arrived on the feed (the photo fallback clock, P15); a page is one view.
+    const feedSince = new WeakMap<Page, number>();
+    super({
+      name: 'linkedin',
+      start: 'https://www.linkedin.com/login',
+      hosts: LINKEDIN_HOSTS,
+      guard: lane,
+      browser,
+      async checkLogin(page) {
+        const photo = await page.$(PHOTO);
+        const alt = await photo?.getAttribute('alt');
+        const hasLiAt = await browser.hasSession();
+        const u = new URL(page.url());
+        const now = Date.now();
+        const onFeed = isFeed(u.hostname, u.pathname);
+        if (onFeed) feedSince.set(page, feedSince.get(page) ?? now);
+        else feedSince.delete(page);
+        const since = feedSince.get(page);
+        const ok = isLoggedInPage({ host: u.hostname, path: u.pathname, hasLiAt, hasPhoto: photo !== null, onFeedMs: since === undefined ? 0 : now - since });
+        // Best effort (nice to have): LinkedIn's own alt text, saved with the login in one UPDATE.
+        return { ok, name: cleanName(alt) ?? undefined, liAt: hasLiAt };
+      },
+      onLogin: ({ name, liAt }) => profile.setLinkedinLogin('ok', 'view', { liAt }, name ?? null),
+    });
   }
 }
 

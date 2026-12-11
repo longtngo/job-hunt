@@ -1,8 +1,8 @@
 import type { BrowserContext } from 'playwright';
 import { describe, expect, it } from 'vitest';
 import { ASHBY_DRAFT_OPS } from './ashby-ops';
-import { carries, decide, draftOf, Gate, type GateEvent, type GateWindow, isGraphqlQuery } from './gate';
-import { sentRecord } from './outcome';
+import { carries, decide, draftOf, Gate, preflightOf, type GateEvent, type GateWindow, isGraphqlQuery } from './gate';
+import { sendsOf, sentRecord } from './outcome';
 
 describe('decide', () => {
   const row = (method: string, resourceType: string, topLevel: boolean, window: GateWindow, firstFill: boolean) =>
@@ -79,6 +79,32 @@ describe('draftOf', () => {
     ...over,
   });
   const set = ASHBY_DRAFT_OPS['ApiSetFormValue']!;
+  const GH = 'grnhse-prod-jben-us-east-1.s3.amazonaws.com';
+  const gh = (over: Partial<Req> = {}, headers: Record<string, string> = {}): Req => ({
+    url: `https://${GH}/`,
+    method: 'POST',
+    resourceType: 'XHR',
+    headers: { Origin: 'https://job-boards.greenhouse.io', 'content-type': 'multipart/form-data; boundary=x', ...headers },
+    postData: 'ignored',
+    ...over,
+  });
+  it('draftOf: Greenhouse resume upload passes', () => expect(draftOf(gh())).toBe(true));
+  it.each([
+    ['method GET', gh({ method: 'GET' })],
+    ['resourceType Document', gh({ resourceType: 'Document' })],
+    ['host with -evil suffix', gh({ url: 'https://grnhse-prod-jben-us-east-1-evil.s3.amazonaws.com/' })],
+    ['other region host', gh({ url: 'https://grnhse-prod-jben-eu-west-1.s3.amazonaws.com/' })],
+    ['origin boards.greenhouse.io', gh({}, { Origin: 'https://boards.greenhouse.io' })],
+    ['origin with .evil.test suffix', gh({}, { Origin: 'https://job-boards.greenhouse.io.evil.test' })],
+    ['Ashby origin on the Greenhouse bucket', gh({}, { Origin: 'https://jobs.ashbyhq.com' })],
+    ['Greenhouse origin on the Ashby bucket', s3({}, { Origin: 'https://job-boards.greenhouse.io' })],
+    ['path /x', gh({ url: `https://${GH}/x` })],
+    ['query ?a=1', gh({ url: `https://${GH}/?a=1` })],
+    ['port :8443', gh({ url: `https://${GH}:8443/` })],
+    ['http:', gh({ url: `http://${GH}/` })],
+    ['content-type application/json', gh({}, { 'content-type': 'application/json' })],
+    ['content-type not starting with multipart', gh({}, { 'content-type': 'text/x-multipart/form-data' })],
+  ])('Greenhouse rejects: %s', (_n, req) => expect(draftOf(req)).toBe(false));
   it.each([
     ['ApiSetFormValue', ashby('ApiSetFormValue'), true],
     ['ApiCreateFileUploadHandle', ashby('ApiCreateFileUploadHandle'), true],
@@ -964,6 +990,39 @@ describe('Gate: Ashby drafts (fake CDP)', () => {
     expect(g.passes()[0]).toMatchObject({ draft: true, window: 'user' });
   });
 
+  describe('Gate: Greenhouse drafts', () => {
+    it('a Greenhouse resume upload with no window is continued and recorded as a draft, not a send', async () => {
+      const { f, g } = await setup();
+      f.paused('d1', 'P1', 'POST', 'XHR', {
+        url: 'https://grnhse-prod-jben-us-east-1.s3.amazonaws.com/',
+        headers: { Origin: 'https://job-boards.greenhouse.io', 'content-type': 'multipart/form-data; boundary=x' },
+        postData: 'ignored',
+      });
+      expect(await f.answer('d1')).toBe('Fetch.continueRequest');
+      expect(g.passes()).toHaveLength(1);
+      expect(g.passes()[0]).toMatchObject({ draft: true, window: 'none' });
+      expect(sendsOf(g.passes())).toHaveLength(0);
+      expect(sentRecord(g.passes())).toEqual([{ method: 'POST', path: 'grnhse-prod-jben-us-east-1.s3.amazonaws.com/', status: null, draft: true }]);
+    });
+
+    it('in a user window the upload is a draft, not a user send (I2)', async () => {
+      const { f, g } = await setup();
+      let sends = 0;
+      g.onUserSend = () => sends++;
+      g.armUser();
+      g.noteUserAction('click');
+      f.paused('d1', 'P1', 'POST', 'XHR', {
+        url: 'https://grnhse-prod-jben-us-east-1.s3.amazonaws.com/',
+        headers: { Origin: 'https://job-boards.greenhouse.io', 'content-type': 'multipart/form-data; boundary=x' },
+        postData: 'ignored',
+      });
+      expect(await f.answer('d1')).toBe('Fetch.continueRequest');
+      expect(sends).toBe(0);
+      expect(g.passes()[0]).toMatchObject({ draft: true, window: 'user' });
+      expect(sendsOf(g.passes())).toHaveLength(0);
+    });
+  });
+
   describe('a user submit after a carrying draft (S1)', () => {
     // Ashby's own value-less submit: a mutation POST to the draft host.
     const submit = (over: Record<string, unknown> = {}) => ({
@@ -1290,4 +1349,38 @@ describe('Gate: Ashby drafts (fake CDP)', () => {
       expect(Date.now() - t0).toBeLessThan(50);
     });
   });
+});
+
+describe('preflightOf', () => {
+  const GH = 'grnhse-prod-jben-us-east-1.s3.amazonaws.com';
+  const AS = 'ashbyhq-infra-prd-main-app-uploaded-files-us-east-1.s3.us-east-1.amazonaws.com';
+  type Req = Parameters<typeof preflightOf>[0];
+  const pf = (over: Partial<Req> = {}, headers: Record<string, string> = {}): Req => ({
+    url: `https://${GH}/`,
+    method: 'OPTIONS',
+    resourceType: 'XHR',
+    headers: { Origin: 'https://job-boards.greenhouse.io', 'Access-Control-Request-Method': 'POST', ...headers },
+    ...over,
+  });
+  it('the Greenhouse bucket preflight from the Greenhouse page passes; so does Ashby\'s from Ashby', () => {
+    expect(preflightOf(pf())).toBe(true);
+    expect(preflightOf(pf({ url: `https://${AS}/` }, { Origin: 'https://jobs.ashbyhq.com' }))).toBe(true);
+  });
+  it.each([
+    ['method POST', pf({ method: 'POST' })],
+    ['method GET', pf({ method: 'GET' })],
+    ['a body', pf({ postData: 'x=1' })],
+    ['no Access-Control-Request-Method', pf({ headers: { Origin: 'https://job-boards.greenhouse.io' } })],
+    ['asks for PUT', pf({}, { 'Access-Control-Request-Method': 'PUT' })],
+    ['resourceType Document', pf({ resourceType: 'Document' })],
+    ['another origin', pf({}, { Origin: 'https://evil.test' })],
+    ['Ashby origin on the Greenhouse bucket', pf({}, { Origin: 'https://jobs.ashbyhq.com' })],
+    ['another host', pf({ url: 'https://example.test/' })],
+    ['host with -evil suffix', pf({ url: 'https://grnhse-prod-jben-us-east-1-evil.s3.amazonaws.com/' })],
+    ['path /x', pf({ url: `https://${GH}/x` })],
+    ['a query', pf({ url: `https://${GH}/?a=1` })],
+    ['port :8443', pf({ url: `https://${GH}:8443/` })],
+    ['http:', pf({ url: `http://${GH}/` })],
+    ['an unparsable url', pf({ url: 'not a url' })],
+  ])('rejects: %s', (_n, req) => expect(preflightOf(req)).toBe(false));
 });

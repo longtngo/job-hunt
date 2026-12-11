@@ -51,6 +51,8 @@ export type RunStep = { at: string; kind: 'ok' | 'now' | 'you' | 'youstep' | 'ba
 export type Question = { fieldId: string; label: string; kind: 'text' | 'essay' | 'choice'; options: string[]; required: boolean; reason: 'salary' | 'required' | 'essay' | 'voluntary'; context: string | null; draft: string | null; rememberable: boolean; placeholder: string | null; /** MCP report lookups the draft used (0 when none or not drafted). */ lookups: number; /** Report folders the draft read, in the Reports row's include list. */ folders: string[] };
 export type ReviewInfo = { page: number; final: boolean; reason: 'always' | 'answered' | 'first' | 'skipped' | 'unread'; /** Required controls the agent could not read, by label. */ unread: string[]; answered: number; guessed: number; fields: SentField[]; /** `end`: the earlier pages' sent fields ("Already sent"); `page`: none. */ sentBefore: SentField[] };
 export type ApplyRecord = { host: string; pages: number; fields: SentField[]; answered: number; tookControl: number; confirmation: string | null; sent: { method: string; path: string; status: number | null; /** An Ashby autosave or upload: listed, never a send. */ draft?: true }[] };
+/** A file the run is asking for: the page's chooser the user opened (`page`) or the field a needs-file stop names (`stop`); `resume` is the resume slot. */
+export interface FileAsk { key: string; label: string; resume: boolean; from: 'page' | 'stop'; /** Rises each time the run raises an ask (a new chooser click), so a card can tell a new ask from the one it was dismissed on. */ seq: number }
 export interface ApplyRunView {
   id: number; jobId: number; company: string | null; title: string | null; score: number | null;
   state: ApplyState; reason: ApplyReason | null; turn: ApplyTurn | null; pos: number | null; filled: boolean; line: string;
@@ -65,6 +67,10 @@ export interface ApplyRunDetail extends ApplyRunView {
   /** This run's essay drafts by question, kept from each Take control so you can copy them while you type (latest per question). */
   drafts: { label: string; text: string }[];
   record: ApplyRecord | null; host: string | null; stepOf: { n: number; m: number } | null; page: number;
+  /** The file field the run is asking the user to fill (a chooser they opened, or a needs-file stop); live run only. */
+  ask?: FileAsk | null;
+  /** The file name of the profile's saved resume; null when there is none. */
+  savedResume: string | null;
 }
 export interface ApplyData { now: ApplyRunView | null; queue: ApplyRunView[]; finished: ApplyRunView[]; paused: boolean; needsYou: number }
 export type ApplyFrame = { seq: number; runId: number | null; jpeg?: string; path?: string; host?: string };

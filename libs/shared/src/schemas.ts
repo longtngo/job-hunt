@@ -453,6 +453,15 @@ export const LinkedinIntegration = z.object({
 });
 export type LinkedinIntegration = z.infer<typeof LinkedinIntegration>;
 
+/** The Greenhouse sign-in on the apply browser. `task` is Check now: its error is the row's message. */
+export const GreenhouseIntegration = z.object({
+  added: z.boolean(),
+  login: z.object({ state: z.enum(['ok', 'expired', 'none']), at: z.number().nullable() }),
+  task: z.object({ running: z.boolean(), error: z.string().optional() }).nullable(),
+  view: z.enum(['none', 'starting', 'open']),
+});
+export type GreenhouseIntegration = z.infer<typeof GreenhouseIntegration>;
+
 /**
  * One input to the live LinkedIn view (I5). Strict: no button or modifier fields (the server always sends a left button
  * and no modifiers, so a client cannot middle- or ctrl-click a link into a page outside the view). Coordinates are page

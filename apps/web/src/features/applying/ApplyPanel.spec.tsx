@@ -12,7 +12,7 @@ const detail = (o: Partial<ApplyRunDetail> = {}): ApplyRunDetail => ({
   id: 1, jobId: 101, company: 'Northwind Robotics', title: 'Senior Backend Engineer', score: 8.4, state: 'running', reason: null, turn: null, pos: null,
   filled: false, line: 'Typing your phone number', startedAt: AT, endedAt: null, jobBack: true,
   control: 'agent', steps: [{ at: AT, kind: 'ok', text: 'Opened the job post', sub: 'job-boards.greenhouse.io' }, { at: AT, kind: 'now', text: 'Typing your phone number' }],
-  questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: 'job-boards.greenhouse.io', stepOf: null, page: 1, ...o,
+  questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: 'job-boards.greenhouse.io', stepOf: null, page: 1, savedResume: null, ...o,
 });
 const view = (id: number, company: string): ApplyRunView => ({ id, jobId: 100 + id, company, title: 'Engineer', score: 7, state: 'queued', reason: null, turn: null, pos: id, filled: false, line: '', startedAt: null, endedAt: null, jobBack: false });
 
@@ -322,6 +322,100 @@ describe('ApplyPanel', () => {
     expect(screen.getByText('Waiting for you', { selector: '[data-pill]' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: /Take control and click Apply|Try again/ })).toBeNull();
     expect(screen.getAllByRole('button', { name: 'Stop' }).length).toBeGreaterThan(0);
+  });
+
+  describe('file ask', () => {
+    const ask = (o: Partial<NonNullable<ApplyRunDetail['ask']>> = {}) => ({ key: 'resume', label: 'Resume/CV', resume: true, from: 'stop' as const, seq: 1, ...o });
+    const stopped = (o: Partial<ApplyRunDetail> = {}) => detail({ state: 'stopped', reason: 'needs-file', ask: ask(), savedResume: 'Alex.pdf', ...o });
+    const tryAgain = () => btn('Try again');
+    const off = (b: HTMLElement) => b.getAttribute('aria-disabled') === 'true';
+
+    it('needs-file stop: the file card, Try again off until the field is attached, then on and it hands back', async () => {
+      let run = stopped();
+      const hits = serve(() => run);
+      const qc = testQueryClient();
+      render(<QueryClientProvider client={qc}><ApplyPanel {...props()} /></QueryClientProvider>);
+      expect(await screen.findByText('Resume/CV needs a file.')).toBeTruthy();
+      expect(screen.queryByText(/can't attach/)).toBeNull(); // the heading is the field's need alone; the step list says why
+      expect(tryAgain().getAttribute('data-variant')).toBe('outline'); // off until a file is in
+      expect(btn('Use my saved resume (Alex.pdf)')).toBeTruthy();
+      expect(btn('Choose a file…')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Take control and click Apply' })).toBeNull();
+      expect(off(tryAgain())).toBe(true);
+      fireEvent.click(tryAgain());
+      await wait();
+      expect(hits).toEqual([]);
+      // The server took the file and cleared the ask: the next poll carries ask null.
+      run = stopped({ ask: null });
+      await act(async () => { await qc.invalidateQueries({ queryKey: ['apply'] }); });
+      await waitFor(() => expect(off(tryAgain())).toBe(false));
+      expect(screen.queryByRole('button', { name: 'Choose a file…' })).toBeNull();
+      expect(screen.getByText('The file is in. The agent waits until you click Try again.')).toBeTruthy();
+      expect(tryAgain().getAttribute('data-variant')).toBe('default'); // the way forward is the primary button
+      expect(screen.queryByText(/can't attach/)).toBeNull(); // and no banner says the agent cannot
+      fireEvent.click(tryAgain());
+      await waitFor(() => expect(hits.map((h) => `${h.path} ${h.body}`)).toEqual(['/api/apply/runs/1/control {"take":false}']));
+    });
+
+    it('the attach in flight turns off Take control and Hand back', async () => {
+      let release!: () => void;
+      const gate = new Promise<void>((r) => { release = r; });
+      serve(() => detail({ control: 'user', ask: ask({ from: 'page' }), savedResume: 'Alex.pdf' }));
+      server.use(http.post('*/api/apply/runs/:id/file', async () => { await gate; return HttpResponse.json({ result: 'taken' }); }));
+      renderWithClient(<ApplyPanel {...props()} />);
+      expect(await screen.findByText('The page asked for a file for Resume/CV.')).toBeTruthy();
+      expect(screen.getAllByRole('button', { name: /Hand back/ }).every((b) => !off(b))).toBe(true);
+      fireEvent.click(btn('Use my saved resume (Alex.pdf)'));
+      await screen.findByText(/Uploading…/);
+      expect(screen.getAllByRole('button', { name: /Hand back/ }).every(off)).toBe(true);
+      release();
+      await waitFor(() => expect(screen.getAllByRole('button', { name: /Hand back/ }).every((b) => !off(b))).toBe(true));
+    });
+
+    it('expanded: the header\'s Take control (stopped) and Hand back (you have control) are off while the attach is in flight', async () => {
+      let release!: () => void;
+      const gate = new Promise<void>((r) => { release = r; });
+      const run = stopped();
+      serve(() => run);
+      server.use(http.post('*/api/apply/runs/:id/file', async () => { await gate; return HttpResponse.json({ result: 'taken' }); }));
+      renderWithClient(<ApplyPanel {...props('expanded')} />);
+      const take = () => screen.getAllByRole('button', { name: 'Take control' });
+      expect((await screen.findAllByRole('button', { name: 'Take control' })).every((b) => !off(b))).toBe(true);
+      fireEvent.click(btn('Use my saved resume (Alex.pdf)'));
+      await screen.findByText(/Uploading…/);
+      expect(take().every(off)).toBe(true);
+      release();
+      await waitFor(() => expect(take().every((b) => !off(b))).toBe(true));
+    });
+
+    it.each([
+      ['stopped by you, you have control', { state: 'stopped', reason: 'by-you', control: 'user' }],
+      ['needs-file stop, you took control', { state: 'stopped', reason: 'needs-file', control: 'user' }],
+      ['running, you have control', { state: 'running', reason: null, control: 'user' }],
+    ] as const)('%s: the page\'s file request shows its card, with Cancel', async (_n, o) => {
+      serve(() => stopped({ ...o, ask: ask({ from: 'page' }) }));
+      renderWithClient(<ApplyPanel {...props()} />);
+      expect(await screen.findByText('The page asked for a file for Resume/CV.')).toBeTruthy();
+      expect(btn('Choose a file…')).toBeTruthy();
+      expect(btn('Cancel')).toBeTruthy();
+      expect(screen.getAllByText('The page asked for a file for Resume/CV.')).toHaveLength(1);
+    });
+
+    it('older API (no ask field): today\'s needs-file card, no file buttons, no Try again', async () => {
+      serve(() => stopped({ ask: undefined }));
+      renderWithClient(<ApplyPanel {...props()} />);
+      expect(await screen.findByText("This form asks for a file the agent can't attach.")).toBeTruthy();
+      expect(screen.queryByRole('button', { name: /Choose a file…|Try again|saved resume/ })).toBeNull();
+    });
+
+    it('other stops are unchanged: Try again stays on, no file card', async () => {
+      serve(() => detail({ state: 'stopped', reason: 'no-apply', ask: null }));
+      renderWithClient(<ApplyPanel {...props()} />);
+      expect(await screen.findByText("Couldn't find an Apply button on this page.")).toBeTruthy();
+      expect(off(tryAgain())).toBe(false);
+      expect(screen.queryByRole('button', { name: 'Choose a file…' })).toBeNull();
+    });
   });
 
   it("error in its last keep-open minute keeps its own card and note, with the countdown as a line", async () => {

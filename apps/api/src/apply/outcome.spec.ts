@@ -21,6 +21,7 @@ const read = (o: Partial<PageRead> = {}): PageRead => ({
   text: '',
   embedded: false,
   unread: [],
+  chips: [],
   ...o,
 });
 const pass = (o: Partial<Pass> = {}): Pass => ({

@@ -1,8 +1,8 @@
 // The apply queue and its one browser slot (design §4 One browser slot, Queue, Stopped form, restart, I4-I9, I18).
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { isIP } from 'node:net';
-import { join } from 'node:path';
-import { ConflictException, HttpException, Inject, Injectable, Logger, NotFoundException, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
+import { basename, extname, join } from 'node:path';
+import { BadRequestException, ConflictException, HttpException, Inject, Injectable, Logger, NotFoundException, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import {
   APPLY_OPEN_STATES, APPLY_SLOT_STATES, companyKey, needsYouOf, noUsableApply,
   type AnswerInput, type ApplyData, type ApplyDetails, type ApplyFrame, type ApplyReason, type ApplyReviewAt, type ApplyRunDetail, type ApplyRunView, type ApplyState, type ApplyStop, type ApplyTurn, type JobSummary, type RunStep, type ViewInput,
@@ -23,14 +23,14 @@ import type { LinkedinBrowser } from '../reader/linkedin-browser';
 import { APPLY_BROWSER, APPLY_GATE, APPLY_PROFILE, dropSessions } from './apply-browser';
 import { clearUnsent } from './cleanup';
 import type { Gate } from './gate';
-import { ApplyRunner, type RunHost, type RunnerOpts } from './runner';
+import { ApplyRunner, AttachError, type RunHost, type RunnerOpts } from './runner';
 import { SavedAnswers, savedKey } from './saved-answers';
 
 export const APPLY_OPTS = Symbol('APPLY_OPTS');
 /** A browser chore that has not settled in 60 s (above the 37 s worst measured) is abandoned and the browser force-closed. */
 const CHORE_MS = 60_000;
 /** What the service drives; a spec passes a fake through `runner` so no Chrome starts. */
-export type Runner = Pick<ApplyRunner, 'run' | 'stop' | 'close' | 'takeControl' | 'handBack' | 'input' | 'answer' | 'draftAgain' | 'approve' | 'snapshot' | 'page' | 'control'> & { onInput?: () => void };
+export type Runner = Pick<ApplyRunner, 'run' | 'stop' | 'close' | 'takeControl' | 'handBack' | 'input' | 'answer' | 'draftAgain' | 'approve' | 'snapshot' | 'page' | 'control' | 'attach' | 'attaching'> & { onInput?: () => void };
 export type ApplyOpts = {
   cfg: Pick<Config, 'home' | 'port' | 'fakeReader'>;
   runner?: (o: RunnerOpts) => Runner;
@@ -52,6 +52,9 @@ const FRAME_WAIT_MS = 15_000;
 const CAST_GAP_MS = 100;
 const CAST_IDLE_MS = 20_000;
 const EMPTY: RunJson = { host: null, pages: 1, fields: [], answered: 0, tookControl: 0, confirmation: null, sent: [], filled: false, screenshot: null };
+const NO_FILE = 'There is no file to attach right now.';
+const ATTACHING = 'Attaching your file…';
+const MIME: Record<string, string> = { '.pdf': 'application/pdf', '.doc': 'application/msword', '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' };
 const LOOPBACK = /^(localhost|.*\.localhost)$/;
 
 /** The run that holds the browser slot. */
@@ -69,6 +72,8 @@ type Live = {
   stopped: boolean;
   /** The hand-back in flight (a token: Take control ends it). */
   handing: object | null;
+  /** Aborted when the run leaves the slot: an attach waiting on the page stops. */
+  ended: AbortController;
   stoppedAt: number;
   lastInput: number;
   keepMin: number;
@@ -119,6 +124,12 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
   private readonly deferred: ((stale: () => boolean) => Promise<void>)[] = [];
   /** Browser chores (cleanups, resets) queued or running: the next run starts after them. */
   private chores = 0;
+  /** The Greenhouse sign-in (or its check or logout) holds the browser: no run starts and no deferred cleanup runs until it lets go. */
+  private login = false;
+  /** Who holds `login` (for logs and the waiting view's log). */
+  private loginLabel = '';
+  /** Holds waiting for the browser, in order; tick() grants one when no run is live, no chore runs and no hold is open. */
+  private readonly loginWaiters: (() => void)[] = [];
   /** The one serial chain every chore runs on: the browser has one profile, so two chores never overlap. */
   private chain: Promise<void> = Promise.resolve();
   /** Bumped when a chore times out: that chore's late side effects see stale() and stop. */
@@ -317,6 +328,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
 
   async control(runId: number, take: boolean): Promise<void> {
     const l = this.slot(runId);
+    if (l.runner.attaching) throw new ConflictException(ATTACHING); // Take control, Hand back and Try again all end here
     if (take) {
       l.runner.takeControl();
       l.handing = null; // the runner drops a hand-back still deciding
@@ -337,6 +349,49 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
       l.lastInput = this.now();
       this.schedule(l);
     }));
+  }
+
+  /** Puts the user's file (or their saved resume) into the file field the run is asking about; 'taken' or the page's reason for refusing it. */
+  async attach(runId: number, f: { saved: true } | { originalname: string; mimetype: string; buffer: Buffer }, signal: AbortSignal): Promise<'taken' | { refused: string }> {
+    const l = this.live;
+    // Only a run the user drives, or one stopped on a needs-file field, can be asked for a file; a hand-back deciding is not asking.
+    const r = this.row(runId); // an unknown run id is 404, as for every run route
+    if (!l || l.id !== runId || l.handing || !(l.runner.control === 'user' || (r.state === 'stopped' && r.reason === 'needs-file'))) throw new ConflictException(NO_FILE);
+    const file = 'saved' in f ? { ...this.savedResume(), saved: true } : { name: basename(f.originalname), mimeType: f.mimetype, buffer: f.buffer, saved: false };
+    if (!file.name) throw new BadRequestException('Choose a file to attach.');
+    // It counts as the user's last action, so a stopped page's keep-open window starts again from here and from its end.
+    l.lastInput = this.now();
+    this.schedule(l);
+    const ending = AbortSignal.any([signal, l.ended.signal]);
+    try {
+      return await l.runner.attach(file, ending);
+    } catch (e) {
+      if (e instanceof AttachError) throw new ConflictException({ 'no-ask': NO_FILE, busy: ATTACHING, 'page-changed': 'The page changed; take control and attach it there.' }[e.code]);
+      // The run ended (or the caller left) while the page was awaited: a refusal like the others, not a server error.
+      if (ending.aborted) throw new ConflictException('The run ended before the file was attached.');
+      throw e;
+    } finally {
+      if (this.live === l) {
+        l.lastInput = this.now();
+        this.schedule(l);
+      }
+    }
+  }
+
+  /** The saved resume's file in the home folder (the stored name cut to its base name). */
+  private resumePath(file: string | null): string | null {
+    return file ? join(this.opts.cfg.home, 'resume', basename(file)) : null;
+  }
+
+  private savedResume(): { name: string; mimeType: string; buffer: Buffer } {
+    const path = this.resumePath(this.prof().resumeFile);
+    try {
+      if (!path) throw new Error('none');
+      const name = basename(path);
+      return { name, mimeType: MIME[extname(name).toLowerCase()] ?? 'application/octet-stream', buffer: readFileSync(path) };
+    } catch {
+      throw new ConflictException('Your saved resume is missing.');
+    }
   }
 
   async input(runId: number, e: ViewInput): Promise<void> {
@@ -396,6 +451,8 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
       host: snap?.host ?? json?.host ?? null,
       stepOf: snap?.stepOf ?? null,
       page: snap?.page ?? json?.pages ?? 1,
+      ask: snap?.ask ?? null,
+      savedResume: this.prof().resumeFile,
     };
   }
 
@@ -437,9 +494,13 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
    * a queued job that left the Inbox meanwhile closes job-moved. Cleanups waiting for a free slot run first.
    */
   private tick(): void {
-    if (this.down || this.live) return;
+    // `login` first, before the deferred flush: a No at confirm while the sign-in is open must not clear or reset under it.
+    if (this.down || this.live || this.login) return;
     for (const f of this.deferred.splice(0)) this.after('cleanup', f);
-    if (this.chores || this.profiles.applyPaused()) return;
+    if (this.chores) return;
+    const hold = this.loginWaiters.shift();
+    if (hold) return hold();
+    if (this.profiles.applyPaused()) return;
     // Re-checked each pass: start() (or a nested tick) may have filled the slot.
     while (!this.live) {
       const r = this.db.select().from(applyRuns).where(eq(applyRuns.state, 'queued')).orderBy(asc(applyRuns.pos), asc(applyRuns.id)).get();
@@ -454,10 +515,53 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  /**
+   * The Greenhouse sign-in's guard (a LinkedinLane-shaped ViewSite guard): `acquire` waits while a run is live or a chore
+   * runs, then holds the browser (`login`) until the release; the release ticks so a queued run starts. A wait that is
+   * aborted rejects and leaves the line.
+   */
+  loginGuard(): { readonly busy: boolean; holderLabels(): string[]; acquire(label: string, signal: AbortSignal): Promise<() => void> } {
+    // Busy for any holder: a run, a chore or another login hold (a view queued behind a check shows waiting).
+    const busy = () => !!(this.live || this.chores || this.login);
+    return {
+      get busy() {
+        return busy();
+      },
+      holderLabels: () => [...(this.live ? ['run'] : []), ...(this.chores ? ['chore'] : []), ...(this.login ? [this.loginLabel] : [])],
+      acquire: (label, signal) =>
+        new Promise((resolve, reject) => {
+          if (signal.aborted) return reject(signal.reason);
+          const grant = () => {
+            signal.removeEventListener('abort', leave);
+            this.login = true;
+            this.loginLabel = label;
+            let held = true;
+            resolve(() => {
+              if (!held) return;
+              held = false;
+              this.login = false;
+              this.loginLabel = '';
+              // Chrome closes and its session files (typed codes and passwords) go, as after a run; the session cookies carry.
+              // Queued before the tick so no run starts on the browser being closed.
+              if (this.ctx) this.resetBrowser();
+              this.tick();
+            });
+          };
+          const leave = () => {
+            this.loginWaiters.splice(this.loginWaiters.indexOf(grant), 1);
+            reject(signal.reason);
+          };
+          this.loginWaiters.push(grant);
+          signal.addEventListener('abort', leave, { once: true });
+          this.tick();
+        }),
+    };
+  }
+
   private start(r: Row, url: string): void {
     const d = this.jobs.detail(r.jobId);
     this.db.update(applyRuns).set({ state: 'starting', startedAt: new Date(this.now()) }).where(eq(applyRuns.id, r.id)).run();
-    const l = { id: r.id, gen: this.generation, jobId: r.jobId, job: { company: d.company ?? '', title: d.title ?? '', description: d.parse?.description ?? '' }, turn: null, steps: [], json: { ...EMPTY, companyKey: companyKey(d.company ?? '') }, stopped: false, handing: null, polledAt: this.now(), stoppedAt: 0, lastInput: 0, keepMin: 10, closeAt: null, launchFailed: false } as Omit<Live, 'runner'> as Live;
+    const l = { id: r.id, gen: this.generation, jobId: r.jobId, job: { company: d.company ?? '', title: d.title ?? '', description: d.parse?.description ?? '' }, turn: null, steps: [], json: { ...EMPTY, companyKey: companyKey(d.company ?? '') }, stopped: false, handing: null, ended: new AbortController(), polledAt: this.now(), stoppedAt: 0, lastInput: 0, keepMin: 10, closeAt: null, launchFailed: false } as Omit<Live, 'runner'> as Live;
     l.runner = this.newRunner({
       context: () => this.context().catch((e: unknown) => {
         l.launchFailed = true;
@@ -477,8 +581,14 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
     this.drive(l, l.runner.run(url));
   }
 
-  /** The apply browser's context; after a reset, with the session cookies it had. */
-  private async context(): Promise<BrowserContext> {
+  /** Force-closes the apply browser (Chrome killed by its verified PID after the browser's own bound): a login hold that outlived its bound. */
+  closeBrowser(): Promise<void> {
+    this.ctx = undefined;
+    return this.browser.close();
+  }
+
+  /** The apply browser's context; after a reset, with the session cookies it had. Public so the Greenhouse sign-in shares its cookie carry. */
+  async context(): Promise<BrowserContext> {
     const c = await this.browser.context();
     this.ctx = c;
     const carry = this.carry.splice(0);
@@ -534,7 +644,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
       },
       profile: () => {
         const p = this.prof();
-        return { details: JSON.parse(p.applyJson) as ApplyDetails, resumePath: p.resumeFile ? join(this.opts.cfg.home, 'resume', p.resumeFile) : null, resumeText: p.resumeText, stop: p.applyStop as ApplyStop, reviewAt: p.applyReviewAt as ApplyReviewAt }; // needsReview reads anything but 'end' as page
+        return { details: JSON.parse(p.applyJson) as ApplyDetails, resumePath: this.resumePath(p.resumeFile), resumeText: p.resumeText, stop: p.applyStop as ApplyStop, reviewAt: p.applyReviewAt as ApplyReviewAt }; // needsReview reads anything but 'end' as page
       },
       saved: () => this.saved.list(),
       include: () => {
@@ -662,6 +772,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
 
   private endLive(l: Live): void {
     clearTimeout(l.timer);
+    l.ended.abort();
     this.unwatch(l);
     if (this.live === l) this.live = null;
   }

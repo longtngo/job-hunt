@@ -147,6 +147,9 @@ export const profile = sqliteTable('profile', {
   /** Whether the score prompt gets the preferences learned from the user's ratings. */
   useLearned: integer('use_learned', { mode: 'boolean' }).notNull().default(true),
   linkedinName: text('linkedin_name'),
+  greenhouseAdded: integer('greenhouse_added', { mode: 'boolean' }),
+  greenhouseLogin: text('greenhouse_login'),
+  greenhouseLoginAt: ts('greenhouse_login_at'),
   /** Apply-for-me settings: the user's details for forms, as JSON. */
   applyJson: text('apply_json').notNull().default('{}'),
   /** When the agent stops for review before sending: always | unsure | never. */

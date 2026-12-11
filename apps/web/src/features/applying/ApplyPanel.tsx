@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { APPLY_SLOT_STATES, applyCopy, noUsableApply, type ApplyRunDetail } from '@jh/shared';
 import { Button } from '@/components/ui/button';
-import { useApply, useApplyAction, useApplyRun, useControl, useKeepOpen, useOnce, useStartOver } from '@/api/hooks';
+import { useApply, useApplyAction, useAttaching, useApplyRun, useControl, useKeepOpen, useOnce, useStartOver } from '@/api/hooks';
 import { cn } from '@/lib/utils';
 import { mmss, plural } from '@/lib/format';
 import { RunStatePill } from './ApplyingPage';
-import { PanelCards } from './PanelCards';
+import { FileAskCard, PanelCards } from './PanelCards';
 import { RunLive } from './RunLive';
 import { Spin, StepList } from './StepList';
 
@@ -16,6 +16,8 @@ interface ApplyPanelProps {
   onOpenJob: (id: number) => void;
   /** Opens Settings, Apply for me (Change when it stops; the timed-out note). */
   onSettings: () => void;
+  /** Opens Profile (Add a saved resume). */
+  onProfile?: () => void;
   /** The queue line's See the Applying tab. */
   onApplying?: () => void;
 }
@@ -39,25 +41,27 @@ function Controls({ r }: { r: ApplyRunDetail }) {
   const act = useApplyAction();
   const { once, pending } = useOnce();
   const you = youHave(r);
+  const attaching = useAttaching(r.id);
   if (!you && !(['starting', 'running', 'waiting', 'review'].includes(r.state) || couldnt(r))) return null;
   return (
     <>
       {you
-        ? <Button size="sm" disabled={ctl.isPending} onClick={() => once('hand-back', () => ctl.mutateAsync(false))}>Hand back</Button>
-        : <Button size="sm" variant="outline" disabled={ctl.isPending} onClick={() => once('take', () => ctl.mutateAsync(true))}>Take control</Button>}
+        ? <Button size="sm" disabled={ctl.isPending || attaching} onClick={() => once('hand-back', () => ctl.mutateAsync(false))}>Hand back</Button>
+        : <Button size="sm" variant="outline" disabled={ctl.isPending || attaching} onClick={() => once('take', () => ctl.mutateAsync(true))}>Take control</Button>}
       <Button size="sm" variant="ghost" className="text-destructive" disabled={pending('stop')} onClick={() => once('stop', () => act.mutateAsync({ id: r.id, action: 'stop' }))}>Stop</Button>
     </>
   );
 }
 
 /** The cards this panel owns (PanelCards add the rest): closing, control, submitting, stopped, error, timed out, closed. */
-function StateCard({ r, closingIn, onClose, onSettings }: { r: ApplyRunDetail; closingIn: string | null; onClose: () => void; onSettings: () => void }) {
+function StateCard({ r, closingIn, onClose, onSettings, onProfile }: { r: ApplyRunDetail; closingIn: string | null; onClose: () => void; onSettings: () => void; onProfile?: () => void }) {
   const ctl = useControl(r.id);
   const act = useApplyAction();
   const keep = useKeepOpen(r.id);
   const over = useStartOver();
   const { once, pending } = useOnce();
-  const busy = ctl.isPending || act.isPending || keep.isPending || over.isPending;
+  const attaching = useAttaching(r.id);
+  const busy = ctl.isPending || act.isPending || keep.isPending || over.isPending || attaching;
   const take = () => once('take', () => ctl.mutateAsync(true));
   const startOver = r.jobBack && <Button variant="outline" disabled={busy} onClick={() => once('start-over', () => over.mutateAsync(r.id))}>Start over</Button>;
   // A page you stopped gets v3's closing card in its last minute; any other card stays, with the countdown as a line under it.
@@ -84,22 +88,23 @@ function StateCard({ r, closingIn, onClose, onSettings }: { r: ApplyRunDetail; c
     </div>
   );
   if (r.state === 'submitting') return <Callout tone="muted"><Spin /> Pressing Submit and waiting for the confirmation page. Don&apos;t close the app.</Callout>;
-  if (couldnt(r)) return (
+  if (couldnt(r)) {
+    // An API that sends `ask` (null once the file is in) gives needs-file the file card and a Try again, the primary button once the file is in (no banner then: the stop is answered); an older one gets today's card.
+    const file = r.reason === 'needs-file' && r.ask !== undefined;
+    return (
     <>
-      <Callout tone="lo"><b>{applyCopy.couldnt[r.reason as 'no-apply' | 'unreachable' | 'needs-file']}</b></Callout>
+      {r.ask ? <FileAskCard r={r} onProfile={onProfile} /> : file ? null : <Callout tone="lo"><b>{applyCopy.couldnt[r.reason as 'no-apply' | 'unreachable' | 'needs-file']}</b></Callout>}
       <Row>
-        {r.reason !== 'needs-file' && (
-          <>
-            <Button className="bg-blue-600 text-white hover:bg-blue-600/80" disabled={busy} onClick={take}>Take control and click Apply</Button>
-            <Button variant="outline" disabled={busy} onClick={() => once('try-again', () => ctl.mutateAsync(false))}>Try again</Button>
-          </>
-        )}
+        {r.reason !== 'needs-file' && <Button className="bg-blue-600 text-white hover:bg-blue-600/80" disabled={busy} onClick={take}>Take control and click Apply</Button>}
+        {(r.reason !== 'needs-file' || file) && <Button variant={file && r.ask === null ? 'default' : 'outline'} disabled={busy || (file && r.ask !== null)} onClick={() => once('try-again', () => ctl.mutateAsync(false))}>Try again</Button>}
         <Button variant="ghost" disabled={pending('stop')} onClick={() => once('stop', () => act.mutateAsync({ id: r.id, action: 'stop' }))}>Stop</Button>
       </Row>
       <Note>{applyCopy.notSent(r.filled)} If you apply some other way, use I applied on the card.</Note>
+      {file && r.ask === null && <Note>The file is in. The agent waits until you click Try again.</Note>}
       {line}
     </>
-  );
+    );
+  }
   if (r.state === 'stopped') {
     const [bold, rest] = applyCopy.stopped(r.filled, r.keepOpenMin);
     return (
@@ -130,7 +135,7 @@ function StateCard({ r, closingIn, onClose, onSettings }: { r: ApplyRunDetail; c
 }
 
 /** The run's page, its cards and its steps: the side panel's own `aside`, a tab of the side panel (no aside, no Expand, no Close), the expanded run screen, or a floating view. */
-export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings, onApplying }: ApplyPanelProps) {
+export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings, onProfile, onApplying }: ApplyPanelProps) {
   const { data: r, isError } = useApplyRun(runId);
   const queue = (useApply().data?.queue ?? []).filter((q) => q.id !== runId);
   // The stopped page's keep-open countdown: from a minute before closeAt, ticking each second.
@@ -169,7 +174,7 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
   const closingIn = left <= 60_000 ? mmss(left) : null;
   const company = r.company ?? '';
   const live = <RunLive key={r.id} runId={r.id} enabled={youHave(r)} you={youHave(r)} ended={ENDED.includes(r.state)} />;
-  const cards = <><StateCard r={r} closingIn={closingIn} onClose={onClose} onSettings={onSettings} /><PanelCards run={r} onOpenJob={onOpenJob} onClose={onClose} onSettings={onSettings} /></>;
+  const cards = <><StateCard r={r} closingIn={closingIn} onClose={onClose} onSettings={onSettings} onProfile={onProfile} /><PanelCards run={r} onOpenJob={onOpenJob} onClose={onClose} onSettings={onSettings} onProfile={onProfile} /></>;
   const steps = <StepList steps={r.steps} startedAt={r.startedAt} live={!ENDED.includes(r.state) && r.state !== 'stopped'} />;
 
   if (mode === 'floating') {

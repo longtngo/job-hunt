@@ -14,6 +14,7 @@ import {
   type ApplyStop,
   type ApplyTurn,
   type FieldSource,
+  type FileAsk,
   MARKED,
   prompts,
   type Question,
@@ -24,7 +25,7 @@ import {
   type SentField,
   type ViewInput,
 } from '@jh/shared';
-import type { BrowserContext, CDPSession, Cookie, Frame, Locator, Page } from 'playwright';
+import type { BrowserContext, CDPSession, Cookie, FileChooser, Frame, Locator, Page } from 'playwright';
 import type { z } from 'zod';
 import type { Models } from '../ai/models';
 import { runTask } from '../ai/tasks';
@@ -34,9 +35,10 @@ import { untilAborted } from '../reader/linkedin-browser';
 import { within } from '../reader/linkedin-lane';
 import { dispatchInput } from '../reader/live-view';
 import { clearUnsent } from './cleanup';
-import { control, field, type Field, isSecret, type PageRead, pairPressed, readPage, rsShows } from './extract';
+import { control, field, GREENHOUSE_HOSTS, type Field, isSecret, type PageRead, pairPressed, readPage, rsShows } from './extract';
 import type { Gate } from './gate';
 import { awaitOutcome, confirmationOf, decideHandBack, sendsOf, sentRecord } from './outcome';
+import { UPLOAD_MS, UploadTracker, type UploadMs } from './uploads';
 import { applyAi, ask, type FillPlan, mapPromptInput, matchOption, resolveRules, resumeSlot, type ResolveCtx, unmarked } from './resolve';
 
 export interface RunHost {
@@ -53,7 +55,7 @@ export interface RunHost {
   closed(reason: ApplyReason): void;
   changed(): void; // bump for pollers (frames, cards)
 }
-type Timing = { settleMs: number; pollMs: number; actionMs: number; quietSettleMs: number; pendingCapMs: number };
+type Timing = { settleMs: number; pollMs: number; actionMs: number; quietSettleMs: number; pendingCapMs: number; upload: UploadMs };
 export type RunnerOpts = {
   context: () => Promise<BrowserContext>;
   gate: Gate;
@@ -62,11 +64,24 @@ export type RunnerOpts = {
   now?: () => number;
   beforeRelease?: () => void | Promise<void>;
   timing?: Partial<Timing>;
+  /** The signed-in check Greenhouse's form makes on load (default MyGreenhouse's /users/self); a spec points it at its fixture. */
+  selfUrl?: RegExp;
+  /** Hosts whose upload chip is a file's value (default Greenhouse's two); a spec points it at its fixture. */
+  chipHosts?: string[];
 };
 
 /** Design §9 timers: settle 2 s of no main-frame navigation, release poll 15 s, field action 1 s, fieldless settle 5 s. */
-const TIMING: Timing = { settleMs: 2000, pollMs: 15_000, actionMs: 1000, quietSettleMs: 5000, pendingCapMs: 15_000 };
+const TIMING: Timing = { settleMs: 2000, pollMs: 15_000, actionMs: 1000, quietSettleMs: 5000, pendingCapMs: 15_000, upload: UPLOAD_MS };
 const SETTLE_CAP_MS = 15_000;
+/** MyGreenhouse's signed-in check: a 200 means the form fills itself from the account (on the first focus of a profile field). */
+const SELF_URL = /^https:\/\/my\.greenhouse\.io\/users\/self/;
+/** E0: the form is stable once two reads this far apart are equal, within the cap. */
+const SELF_STABLE_MS = 300;
+const SELF_CAP_MS = 5000;
+/** How long the signed-in check may take to answer after the focus that triggers it. */
+const SELF_WAIT_MS = 5000;
+/** How long the form may take to fill itself after a 200 and the focus (the site fills from its cached profile, with no new request). */
+const SELF_FILL_MS = 3000;
 /** A page read that has not answered by now is a failed read (a busy page); Stop ends it sooner. */
 const READ_MS = 10_000;
 /** A screenshot that has not come by now is none (a busy page). */
@@ -155,6 +170,14 @@ type Pair = { f: Field; value: string; key: string };
  */
 const keyOf = (f: Field, fields: Field[]): string =>
   f.kind === 'buttons' && f.name && fields.filter((x) => x.kind === 'buttons' && x.name === f.name).length === 1 ? `name:${f.name}` : f.id;
+/**
+ * A file field's identity across a remount of its input (a page that re-renders it stamps it anew): its name and label, when no
+ * other file field has both. '' when it has none to go by (its stamp is all it has, so a remount of it reads as another field).
+ */
+const fileIdent = (f: Field, fields: Field[]): string => {
+  const ident = (x: Field) => `${x.name ?? ''}|${unmarked(x.label)}`;
+  return f.kind === 'file' && ident(f) !== '|' && fields.filter((x) => x.kind === 'file' && ident(x) === ident(f)).length === 1 ? ident(f) : '';
+};
 /** What a record or review shows for a secret field's value. */
 const HIDDEN = '(hidden)';
 /** A held question's context: the page's value follows. */
@@ -372,6 +395,15 @@ export async function rsPick(input: Locator, id: string, value: string, o: Opts,
   return { got, seen, why };
 }
 
+/** Why an attach was refused: nothing asked for (`no-ask`), another attach or a hand-back going (`busy`), or the page moved since the ask. */
+export class AttachError extends Error {
+  constructor(readonly code: 'no-ask' | 'busy' | 'page-changed') {
+    super(code);
+  }
+}
+/** The file field an ask is about: its key and stamp, the page's origin when it was asked, and its `fileIdent` and document (to find it again after a remount, never in another document). */
+type Asked = FileAsk & { id: string; origin: string; ident: string; doc: string; raw: string };
+
 export class ApplyRunner {
   private readonly t: Timing;
   private readonly now: () => number;
@@ -382,6 +414,31 @@ export class ApplyRunner {
   private url = '';
   private ctx?: BrowserContext;
   private runPage?: Page;
+  /** Whether the run page took the files set into it (one tracker per run page). */
+  private uploads?: UploadTracker;
+  /** The chooser the user opened under control (latest only), and the field a needs-file stop names. */
+  private chosen: Asked | null = null;
+  private stopAsk: Asked | null = null;
+  private askSeq = 0;
+  /** An attach is in flight: the gate allowance and this flag live exactly as long as the call. */
+  private attached = false;
+  /** Ends the attach's gate allowance: Stop, confirm and close call it too (design: cleared on Stop/Close). */
+  private clearAttach?: () => void;
+  /** The file the user attached, by field key: a page that empties its input after its own upload still reads as holding it (I4). Keys are this run's stamps, so a new form never matches; a refusal needs no delete here (`refusedOf` stops the field first, until a taken set). */
+  private mine = new Map<string, string>();
+  /** The `mine` keys the user has forwarded input to since their attach (a wheel scroll is not such input): an empty input then may be their own Remove, so the run stops on it (`fileStop`) until they attach again. */
+  private touched = new Set<string>();
+  /** How many forwarded inputs that can change a field (not a wheel scroll) the run has had: an attach compares it across its upload. */
+  private inputs = 0;
+  /** Each file field's latest stamp and document by `fileIdent`: a remounted input (a new stamp, the same document) takes over the marks of the one it replaced. */
+  private fileAt: Record<string, { id: string; doc: string }> = {};
+  /** Each file field a file was set into (by its own `fileIdent`): its label, document and step. One the page later stops showing (a progress bar with no input) is listed unread. */
+  private setInto: Record<string, { label: string; doc: string; stepOf: PageRead['stepOf']; resume: boolean }> = {};
+  /** Each `mine` stamp's field by name and label alone (unique or not) and document: an input of that field the page shows once its marked input is gone is `touched`. */
+  private mineOf: Record<string, { raw: string; doc: string }> = {};
+  /** The latest status of the signed-in check on the run page (null: none yet), and whether this page's autofill has been given its chance (E0). */
+  private selfStatus: number | null = null;
+  private autofilled = false;
   private readonly pages: Page[] = [];
   private onPage?: (p: Page) => void;
   private state: RunState | 'submitted' = 'running';
@@ -474,9 +531,110 @@ export class ApplyRunner {
     return this.ctl;
   }
 
-  snapshot(): { questions: Question[]; drafts: { label: string; text: string }[]; review: ReviewInfo | null; stepOf: { n: number; m: number } | null; page: number; host: string | null; filled: boolean } {
+  get attaching(): boolean {
+    return this.attached;
+  }
+
+  /** The ask the user can answer now: a chooser they opened (under control), else the field of a needs-file stop. */
+  private get asked(): Asked | null {
+    return this.chosen ?? this.stopAsk;
+  }
+
+  snapshot(): { questions: Question[]; drafts: { label: string; text: string }[]; review: ReviewInfo | null; stepOf: { n: number; m: number } | null; page: number; host: string | null; filled: boolean; ask: FileAsk | null } {
     const drafts = [...this.drafts].map(([label, text]) => ({ label, text }));
-    return { questions: this.questions, drafts, review: this.review, stepOf: this.stepOf, page: this.pageNo, host: this.formHost, filled: this.o.gate.firstFill };
+    return { questions: this.questions, drafts, review: this.review, stepOf: this.stepOf, page: this.pageNo, host: this.formHost, filled: this.o.gate.firstFill, ask: this.ask() };
+  }
+
+  private ask(): FileAsk | null {
+    const a = this.asked;
+    return a && { key: a.key, label: a.label, resume: a.resume, from: a.from, seq: a.seq };
+  }
+
+  /**
+   * Puts the file into the field the ask names (the chooser the user opened, or the stopped field), under a gate allowance
+   * that lives exactly as long as this call, and waits for the page's answer: 'taken', or why it refused. The agent does not act
+   * meanwhile (Take control and hand-back are no-ops). `signal` is the caller's, never `this.ac`, which is aborted under user control.
+   */
+  async attach(file: { name: string; mimeType: string; buffer: Buffer; saved: boolean }, signal: AbortSignal): Promise<'taken' | { refused: string }> {
+    let a = this.asked;
+    const page = this.page;
+    if (this.attached || this.handing) throw new AttachError('busy');
+    if (!a || !page || this.closing) throw new AttachError('no-ask');
+    this.attached = true;
+    try {
+      this.onInput?.();
+      let loc = page.locator(field(a.id));
+      // Before the allowance opens: a page that moved on must not get one for the seconds the set would wait.
+      // How many the page shows; -1 when it does not answer within actionMs (a hung page), and a caller that leaves ends the wait at once.
+      const count = async (l: Locator) => {
+        const n = l.count().catch(() => 0);
+        return (await untilAborted(within(n, this.t.actionMs), signal)) ? await n : -1;
+      };
+      if (new URL(page.url()).origin !== a.origin) throw new AttachError('page-changed');
+      const shown = await count(loc);
+      if (shown < 0) throw new AttachError('page-changed');
+      if (shown === 0) {
+        // The stamp is gone: a page that re-renders the input stamps it anew. A fresh read finds the ask's field again by its identity.
+        const ident = a.ident;
+        const now = ident ? await this.read(true).then(() => this.fileAt[ident], () => undefined) : undefined;
+        if (!now || now.doc !== a.doc) throw new AttachError('page-changed');
+        a = { ...a, id: now.id, key: now.id };
+        loc = page.locator(field(a.id));
+        if ((await count(loc)) <= 0) throw new AttachError('page-changed');
+      }
+      const s = await (this.ctx as BrowserContext).newCDPSession(page);
+      const target = await s.send('Target.getTargetInfo').finally(() => s.detach().catch(() => undefined));
+      this.clearAttach = this.o.gate.allowAttach(target.targetInfo.targetId);
+      const up = this.uploads as UploadTracker;
+      const inputs = this.inputs;
+      up.open(a.key);
+      const { id, raw, label, doc } = a;
+      if (raw) this.setInto[raw] = { label: this.latest?.fields.find((x) => x.id === id)?.label ?? label, doc, stepOf: this.latest?.stepOf ?? null, resume: a.resume };
+      // The field's own input for a page ask too (the chooser the user opened stays pending, harmless in headless Chrome): one path to test.
+      // A stamp the page no longer has fails the set within actionMs.
+      await loc.setInputFiles(file, { timeout: this.t.actionMs }).catch(() => {
+        throw new AttachError('page-changed'); // the field is gone from the page
+      });
+      // A chip host uploads at once: no request within the quiet time means the page did not take the file (a blocked preflight raises none).
+      const taken = await up.settle(a.key, signal, (this.o.chipHosts ?? GREENHOUSE_HOSTS).includes(new URL(page.url()).hostname));
+      if (taken !== 'taken') {
+        this.o.host.step({ kind: 'bad', text: `${a.label}: the page did not take ${file.name} (${taken.refused})` });
+        return taken;
+      }
+      // The field's stamp now: a read during the upload (the user's click on the page's file control) may have re-keyed it after a remount.
+      const k = a.ident && this.fileAt[a.ident]?.doc === a.doc ? this.fileAt[a.ident].id : a.key;
+      // Not in `written`: the file reads as the user's (userValue), so the plan keeps it and the file check passes (I4).
+      delete this.written[k];
+      this.mine.set(k, file.name);
+      this.mineOf[k] = { raw: a.raw, doc: a.doc };
+      // Input the user gave since the set (the page's Remove, say) may have emptied the field again: it stays touched (the safe side).
+      if (this.inputs === inputs) this.touched.delete(k);
+      else this.touched.add(k);
+      this.chosen = this.stopAsk = null;
+      this.o.host.step({ kind: 'ok', text: `Attached ${file.name} · ${file.saved ? 'your saved resume' : 'you chose it'}` });
+      return taken;
+    } finally {
+      this.clearAttach?.();
+      this.clearAttach = undefined;
+      this.attached = false;
+      this.onInput?.();
+      this.o.host.changed();
+    }
+  }
+
+  /** The chooser the page raised under the user's control, when the last read knew its field. */
+  private async onChooser(p: Page, c: FileChooser): Promise<void> {
+    let id = await c.element().getAttribute('data-jh-f');
+    let fields = this.latest?.fields ?? [];
+    // An input the last read did not stamp (the page made it since: a remount, a field revealed under control): one read stamps it.
+    if (!fields.some((x) => x.id === id) && p === this.runPage && this.ctl === 'user') {
+      fields = await this.read(true).then((r) => r.fields, () => fields);
+      id = await c.element().getAttribute('data-jh-f').catch(() => null);
+    }
+    const f = fields.find((x) => x.id === id);
+    if (!f || p !== this.runPage || this.ctl !== 'user') return; // the agent's own clicks raise none that count (I6); checked after the await, when control may have moved
+    this.chosen = { key: keyOf(f, fields), label: unmarked(f.label), resume: f.id === resumeSlot(fields, this.o.host.profile().resumePath), from: 'page', seq: ++this.askSeq, id: f.id, origin: new URL(p.url()).origin, ident: fileIdent(f, fields), doc: this.latest?.doc ?? '', raw: fileIdent(f, [f]) };
+    this.o.host.changed();
   }
 
   /** Resolves when the run reaches submitted, confirm, closed, stopped or a waiting turn the user has to take. */
@@ -563,6 +721,7 @@ export class ApplyRunner {
 
   /** Aborts the agent's step (AI call, waits, the in-flight action); the user drives until handBack(). */
   takeControl(): void {
+    if (this.attached) return void this.log.log({ event: 'take-control refused', why: 'attaching' });
     if (this.closing || this.state === 'confirm' || this.state === 'submitted' || !this.page) throw new ConflictException('The run has no page to control.');
     if (this.releasing) return void this.toConfirm(); // the forward click may have sent: never back to a form
     this.ac.abort(new Error('took control'));
@@ -586,6 +745,10 @@ export class ApplyRunner {
     const page = this.page;
     if (this.closing || this.ctl !== 'user' || !page) throw new ConflictException('Take control first.');
     this.o.gate.noteUserAction(e.type);
+    if (e.type !== 'wheel') {
+      this.inputs++;
+      for (const k of this.mine.keys()) this.touched.add(k); // a scroll changes no field; any other input may have removed the file
+    }
     if (e.type === 'text') this.o.gate.addFilled(e.text);
     this.onInput?.();
     if (this.cdp?.page !== page) {
@@ -600,15 +763,21 @@ export class ApplyRunner {
    * pending sends, then submitted, confirm, or the step loop again (the user's values kept, release counts reset).
    */
   async handBack(): Promise<void> {
+    if (this.attached) return void this.log.log({ event: 'hand-back refused', why: 'attaching' });
     const resumable = this.state === 'stopped' && !!this.page;
     if (this.closing || this.handing || (this.ctl !== 'user' && !resumable)) throw new ConflictException('Nothing to hand back.');
     const { gate, host } = this.o;
     const me = {};
     this.handing = me;
+    const stopAsk = this.stopAsk;
+    this.chosen = this.stopAsk = null; // the stop asks again if it stops again
     this.ctl = 'agent'; // an input still being forwarded drops its remaining CDP sends
     gate.closeUser();
     await this.stepRun; // the step Take control aborted has ended before the agent acts again
-    if (this.handing !== me) return; // taken back (Take control) or closed meanwhile
+    if (this.handing !== me) { // taken back (Take control) or closed meanwhile
+      if (this.state === 'stopped' && (this.ctl as 'agent' | 'user') === 'user') this.stopAsk ??= stopAsk; // still the stopped run's file ask
+      return;
+    }
     this.ac = new AbortController();
     const done = () => this.handing === me && (this.handing = null);
     return this.go(async () => {
@@ -699,7 +868,7 @@ export class ApplyRunner {
     this.closing = true;
     this.handing = null;
     if (this.state !== 'confirm' && this.state !== 'submitted') this.recordDrafts(); // before forget(): a run declined at review still records its drafts
-    this.o.gate.forget();
+    this.o.gate.forget(); // clears an attach allowance too
     this.ac.abort(new Error('closed'));
     const unsent = this.state === 'confirm' ? reason === 'not-sent' : this.state !== 'submitted' && UNSENT.has(reason);
     try {
@@ -775,6 +944,17 @@ export class ApplyRunner {
   }
 
   private adopt(p: Page): void {
+    if (p !== this.runPage) {
+      this.uploads?.dispose();
+      this.uploads = new UploadTracker(p, this.now, this.t.upload);
+      p.on('filechooser', (c) => void this.onChooser(p, c).catch(() => undefined));
+      this.selfStatus = null;
+      this.autofilled = false;
+      const self = this.o.selfUrl ?? SELF_URL;
+      p.on('response', (r) => {
+        if (p === this.runPage && self.test(r.url())) this.selfStatus = r.status();
+      });
+    }
     this.runPage = p;
     if (!this.pages.includes(p)) this.pages.push(p);
     this.o.host.changed();
@@ -883,14 +1063,15 @@ export class ApplyRunner {
         return this.set('stopped', { reason: 'no-apply' });
       }
 
+      // E0: Greenhouse fills the form from the account on the first focus of a profile field: trigger it, and plan once the form is stable.
+      if (!this.autofilled && (this.o.chipHosts ?? GREENHOUSE_HOSTS).includes(new URL(r.url).hostname)) {
+        r = await this.autofill(page, r);
+      }
+
       // A required file the agent cannot attach (not the resume, or no resume on file): the headless page has no file chooser, so the run stops.
       const prof = host.profile(); // one read per page: the file check, the rules, the AI and an essay draft all see it
       const job = host.job();
-      const file = r.fields.find((f) => f.kind === 'file' && f.required && !f.userValue && f.id !== resumeSlot(r.fields, prof.resumePath));
-      if (file) {
-        host.step({ kind: 'bad', text: `This form asks for a file the agent can't attach: ${unmarked(file.label)}. ${applyCopy.notSent(gate.firstFill)} Open the post in your browser to finish.` });
-        return this.set('stopped', { reason: 'needs-file' });
-      }
+      if (await this.fileStopped(r.fields, prof)) return;
       await this.listOptions(r.fields);
       const plans = await this.resolve(r.fields, prof, job);
       if (!plans) return; // aborted while asking
@@ -914,6 +1095,8 @@ export class ApplyRunner {
         await sleep(this.t.actionMs, undefined, { signal: this.ac.signal });
         continue;
       }
+      // An upload still unanswered, or inside its quiet time, is waited for; the window beyond that is waited out only before the send (below).
+      if (await this.fileStopped(fresh.fields, prof)) return;
       // A list the fill makes the page swap may land a moment later: wait it out before the read that checks the AI's answers against it.
       if (plans.some((p) => p === this.aiPlans[p.fieldId] && (p.action === 'select' || p.action === 'check'))) await this.settle();
       let after = await this.read();
@@ -932,7 +1115,8 @@ export class ApplyRunner {
         return this.set('waiting', { turn: 'stuck' });
       }
       this.pageFields = this.sentPairs(fresh.fields, plans);
-      const fields = this.pageFields.map((x) => x.sent);
+      // A resume group the page turned into a chip with no input has no field to read: the chip's file is what it will send (unless the agent's own upload is listed already).
+      const fields = [...this.pageFields.map((x) => x.sent), ...after.chips.filter((c) => !this.pageFields.some((x) => x.sent.source === 'resume-file' && x.sent.value === c.name)).map((c): SentField => ({ page: this.pageNo, label: unmarked(c.label), value: c.name, source: this.chipSource(c.label) }))];
       const { stop, reviewAt } = this.policy;
       const { review: reason, carried } = needsReview({
         stop,
@@ -970,6 +1154,8 @@ export class ApplyRunner {
         await this.until('review');
         this.review = null;
         this.set('running');
+        // A refusal that arrived while review was shown stops the run: the OK was for a file the page took.
+        if (await this.fileStopped(after.fields, prof)) return;
         if (off) {
           host.step({ kind: 'now', text: 'The page changed while it waited for your OK' });
           if ((await notReadyOf(off)) === 'stop') return this.set('waiting', { turn: 'not-ready' });
@@ -991,8 +1177,11 @@ export class ApplyRunner {
         }
         after = now;
       }
+      // An upload is taken only provisionally until its window ends: the page may refuse it late (a failure after the quiet time).
+      // Waited out here, just before the send (a review's OK has usually outlasted it, so it costs nothing then), never before review.
+      if (await this.fileStopped(after.fields, prof, true)) return;
       const approved = snap(after);
-      const out = await this.release(after, fields, async () => snap(await this.read()) !== approved);
+      const out = await this.release(after, fields, async () => snap(await this.read()) !== approved || this.fileStop(after.fields, prof) !== undefined);
       if (out === 'again') {
         host.step({ kind: 'now', text: 'The page changed just before the send' });
         if (again()) continue;
@@ -1015,12 +1204,13 @@ export class ApplyRunner {
   }
 
   /** readPage on the run page; a read that throws mid-navigation is tried again once after a settle. */
-  private async read(): Promise<PageRead> {
+  private async read(live = false): Promise<PageRead> {
     const once = (formKnown = this.reachedByRelease) =>
-      this.bounded(formKnown).catch(async () => {
+      this.bounded(formKnown, live).catch(async (e: unknown) => {
+        if (live) throw e;
         this.ac.signal.throwIfAborted();
         await this.settle();
-        return this.bounded(formKnown);
+        return this.bounded(formKnown, live);
       });
     let r = await once();
     this.nextId = r.nextId;
@@ -1062,15 +1252,94 @@ export class ApplyRunner {
       this.pairs[k] = { id: f.id, doc: r.doc, label: f.label };
       this.pairKey[f.id] = { key: k, label: f.label };
     }
+    // A page that re-renders a file input stamps it anew: what the user attached (and their input since) goes with the field, by its name and label in the same document.
+    for (const f of r.fields) {
+      const ident = fileIdent(f, r.fields);
+      if (!ident) {
+        delete this.fileAt[fileIdent(f, [f])]; // shown twice (or no name and label): the stamp kept for it may be either input's, so none carries over later
+        continue;
+      }
+      const was = this.fileAt[ident];
+      this.fileAt[ident] = { id: f.id, doc: r.doc };
+      // A new input of a field whose input that held the user's file is gone (and was not re-keyed here): never claimed, never the agent's upload; `fileStop` stops on it if empty.
+      const gone = (id: string) => this.mineOf[id]?.raw === ident && this.mineOf[id].doc === r.doc; // not `f` (below), and the identity reads once: the marked input is not here
+      if (!was && !this.mine.has(f.id) && [...this.mine.keys()].some(gone)) this.touched.add(f.id);
+      if (!was || was.id === f.id || was.doc !== r.doc) continue;
+      // The site's answer to the file goes with the mark: a refused file never reads as held. An input with a window of its own keeps its own marks.
+      if (this.uploads?.rekey(was.id, f.id) === false) continue;
+      const name = this.mine.get(was.id);
+      if (name !== undefined) this.mine.set(f.id, name);
+      if (this.mineOf[was.id]) this.mineOf[f.id] = this.mineOf[was.id];
+      delete this.mineOf[was.id];
+      if (this.touched.has(was.id)) this.touched.add(f.id);
+      this.mine.delete(was.id);
+      this.touched.delete(was.id);
+    }
+    // A file the user attached stays theirs when the page emptied its input after its own upload, unless they gave input
+    // since: then the empty input may be their Remove, it stays empty here and `fileStop` stops on it (no upload over it, no claim).
+    // ponytail: any input but a scroll counts, so a click elsewhere also asks again (the safe side); upgrade path: read the page's own file chip.
+    for (const f of r.fields) {
+      if (f.kind !== 'file' || f.value !== '') continue;
+      const k = keyOf(f, r.fields);
+      const name = this.mine.get(k);
+      if (name !== undefined && !this.touched.has(k)) Object.assign(f, { value: name, userValue: true });
+    }
+    // The form moved to another step (none of the earlier step's other fields remain, by name or by label, whoever moved it: the run's click, the user's Next, the page itself): a file set on the step before is not expected here.
+    const others = (x: PageRead | null) => new Set((x?.fields ?? []).filter((f) => f.kind !== 'file').flatMap((f) => [f.name ? `n:${f.name}` : '', unmarked(f.label) ? `l:${unmarked(f.label)}` : ''].filter(Boolean)));
+    const [was, now] = [others(this.latest), others(r)];
+    if (r.formSeen && this.latest?.doc === r.doc && was.size > 0 && now.size > 0 && ![...now].some((k) => was.has(k))) this.setInto = {};
+    // A file field a file was set into, shown in this document and this step before, and not shown now (its input became a progress bar, no chip): never silently absent from the review.
+    const shown = new Set(r.fields.map((f) => fileIdent(f, [f])));
+    const chipped = new Set(r.chips.map((c) => unmarked(c.label)));
+    const lost = Object.entries(this.setInto).filter(([ident, w]) => w.doc === r.doc && r.formSeen && JSON.stringify(w.stepOf) === JSON.stringify(r.stepOf) && !shown.has(ident) && !chipped.has(unmarked(w.label)) && !r.unread.includes(w.label));
+    if (lost.length) r = { ...r, unread: [...r.unread, ...lost.map(([, w]) => w.label)] };
     this.latest = r;
     return r;
   }
 
+  /**
+   * Focuses the first-name field (Greenhouse fills the form on the first focus of a profile field), waits up to 5 s for the signed-in check's answer
+   * (one may already be recorded: the site asks at load too, and then fills with no new request), and after a 200 waits up to 3 s for the form to
+   * change (a fill), then until two reads 300 ms apart match (5 s cap). Returns the last read; 401, or no answer: the read it was given.
+   */
+  private async autofill(page: Page, r: PageRead): Promise<PageRead> {
+    const first = r.fields.find((f) => f.kind === 'text' && /^first name/i.test(f.label));
+    if (!first) return r;
+    this.autofilled = true;
+    const t0 = Date.now();
+    // One line per page, whichever way the wait ends: whether the site said signed in, whether the form changed, how long it waited.
+    const done = (out: PageRead, changed: boolean): PageRead => {
+      const signedIn = this.selfStatus === 200 ? true : this.selfStatus === 401 ? false : 'unknown';
+      this.log.log({ event: 'greenhouse-autofill', signedIn, changed, waitedMs: Date.now() - t0 });
+      return out;
+    };
+    const look = (x: PageRead) => JSON.stringify(x.fields.map((f) => [f.id, f.value]));
+    const was = look(r);
+    await page.locator(`[data-jh-f="${first.id}"]`).focus({ timeout: this.t.actionMs }).catch(() => undefined);
+    for (const end = Date.now() + SELF_WAIT_MS; this.selfStatus === null && Date.now() < end; ) await sleep(100, undefined, { signal: this.ac.signal });
+    if (this.selfStatus !== 200) return done(r, false);
+    let now = was;
+    for (const end = Date.now() + SELF_FILL_MS; now === was && Date.now() < end; ) {
+      await sleep(SELF_STABLE_MS, undefined, { signal: this.ac.signal });
+      r = await this.read();
+      now = look(r);
+    }
+    for (let before = now, end = Date.now() + SELF_CAP_MS; now !== was && Date.now() < end; ) {
+      await sleep(SELF_STABLE_MS, undefined, { signal: this.ac.signal });
+      r = await this.read();
+      now = look(r);
+      if (now === before) break;
+      before = now;
+    }
+    return done(r, now !== was);
+  }
+
   /** One readPage on the run page: a busy page does not answer, so the read fails after READ_MS, and Stop ends the wait at once. */
-  private async bounded(formKnown: boolean): Promise<Awaited<ReturnType<typeof readPage>>> {
-    const p = readPage(this.page as Page, { formKnown, written: this.written, nextId: this.nextId });
+  private async bounded(formKnown: boolean, live = false): Promise<Awaited<ReturnType<typeof readPage>>> {
+    const p = readPage(this.page as Page, { formKnown, written: this.written, nextId: this.nextId, chipHosts: this.o.chipHosts });
     p.catch(() => undefined);
-    if (!(await this.abortable(within(p, READ_MS)))) throw new Error('The page did not answer');
+    // `live`: a read the user's control does not abort (it stamps a field the page made since the agent's last read).
+    if (!(await (live ? within(p, READ_MS) : this.abortable(within(p, READ_MS))))) throw new Error('The page did not answer');
     return p;
   }
 
@@ -1265,6 +1534,39 @@ export class ApplyRunner {
     return { text: out?.output.text ?? null, lookups: mcp.length, folders, serversAttached: out?.mcpAttached ?? false };
   }
 
+  /** A file field the run cannot go past: one whose upload the page refused, one the user attached that reads empty after their input (`touched`), or a required one the agent has no file for. */
+  private fileStop(fields: Field[], prof: ReturnType<RunHost['profile']>): Field | undefined {
+    const slot = resumeSlot(fields, prof.resumePath);
+    return fields.find((f) => f.kind === 'file' && (this.uploads?.refusedOf(keyOf(f, fields)) !== undefined || (f.value === '' && this.touched.has(keyOf(f, fields))) || (f.required && !f.userValue && f.id !== slot)));
+  }
+
+  /** Stops the run on the field `fileStop` names (after any upload still unanswered is); true when it stopped. */
+  private async fileStopped(fields: Field[], prof: ReturnType<RunHost['profile']>, windowEnd = false): Promise<boolean> {
+    const { gate, host } = this.o;
+    if (windowEnd) await this.uploads?.windowEnd(this.ac.signal);
+    for (const f of fields) {
+      const k = keyOf(f, fields);
+      if (f.kind === 'file' && this.uploads?.inFlight(k)) await this.uploads.settle(k, this.ac.signal);
+    }
+    const file = this.fileStop(fields, prof);
+    if (!file) return false;
+    const reason = this.uploads?.refusedOf(keyOf(file, fields));
+    const resume = file.id === resumeSlot(fields, prof.resumePath);
+    host.step({
+      kind: 'bad',
+      text:
+        reason === undefined && file.value === '' && this.touched.has(keyOf(file, fields))
+          ? `${unmarked(file.label)} no longer shows your file. Attach it again${resume ? ', or use your saved resume' : ''}. ${applyCopy.notSent(gate.firstFill)}`
+          : reason === undefined
+          ? `This form asks for a file the agent can't attach: ${unmarked(file.label)}. ${applyCopy.notSent(gate.firstFill)} Open the post in your browser to finish.`
+          : `${unmarked(file.label)} needs a file. The page did not take it (${reason}). ${applyCopy.notSent(gate.firstFill)}`,
+    });
+    this.set('stopped', { reason: 'needs-file' });
+    // A stop on the user's file keeps its mark (`mine`, `touched`): Try again, or Take control and hand back, stops on it again until they attach.
+    this.stopAsk = { key: keyOf(file, fields), label: unmarked(file.label), resume, from: 'stop', seq: ++this.askSeq, id: file.id, origin: new URL((this.page as Page).url()).origin, ident: fileIdent(file, fields), doc: this.latest?.doc ?? '', raw: fileIdent(file, [file]) };
+    return true;
+  }
+
   /**
    * Fills each plan in DOM order: an instant visible/enabled check, then one action bounded by actionMs. A field not
    * ready is tried again next step ('retry'); not ready twice is the user's turn ('stop').
@@ -1289,6 +1591,7 @@ export class ApplyRunner {
       const picks = f.kind === 'combobox' && p.action === 'fill';
       if (p.action !== 'upload' && !picks) gate.addFilled(p.value);
       const k = keyOf(f, fields);
+      if (p.action === 'upload' && this.touched.has(k)) continue; // the user's file the page may no longer show: never the agent's upload over it (`fileStop` stops on it first)
       // A typeahead the agent already picked for this same plan value is set: picking again could miss and wipe it.
       // (A box someone else changed reads as the user's and is planned as keep before this; an emptied box is picked
       // again; a changed answer is picked again.)
@@ -1317,6 +1620,7 @@ export class ApplyRunner {
         n++;
         continue;
       }
+      if (p.action === 'upload' && this.uploads?.refusedOf(k) !== undefined) continue; // the page refused it (act said so): not a field that was not ready
       this.notReady[k] = (this.notReady[k] ?? 0) + 1;
       host.step({ kind: 'bad', text: `${f.label} was not ready` });
       if (this.notReady[k] >= 2) return 'stop';
@@ -1365,7 +1669,17 @@ export class ApplyRunner {
       if (p.action === 'fill') await loc.fill(value, o);
       else if (p.action === 'select') await loc.selectOption({ label: value }, o);
       else if (p.action === 'check') await (f.kind === 'buttons' ? this.press(loc, key, value, o) : loc.check(o));
-      else await loc.setInputFiles(value, o);
+      else {
+        const up = this.uploads as UploadTracker;
+        up.open(key);
+        if (fileIdent(f, [f])) this.setInto[fileIdent(f, [f])] = { label: f.label, doc: this.latest?.doc ?? '', stepOf: this.latest?.stepOf ?? null, resume: true };
+        await loc.setInputFiles(value, o);
+        const taken = await up.settle(key, this.ac.signal);
+        if (taken !== 'taken') {
+          this.o.host.step({ kind: 'bad', text: `${unmarked(f.label)}: the page did not take the file (${taken.refused})` });
+          return null;
+        }
+      }
       return value;
     } catch {
       this.ac.signal.throwIfAborted();
@@ -1424,6 +1738,13 @@ export class ApplyRunner {
     }
     await loc.and(loc.page().locator('[aria-pressed=true]')).waitFor({ state: 'attached', ...o });
     return true;
+  }
+
+  /** The source of an input-less chip: the resume slot's is the resume file, any other file the run set or the user attached is theirs ('asked'). A chip the run set nothing into is the site's own ('profile'), the resume only when its label says so. */
+  private chipSource(label: string): FieldSource {
+    const w = Object.values(this.setInto).find((x) => unmarked(x.label) === unmarked(label));
+    if (w) return w.resume ? 'resume-file' : 'asked';
+    return /resume|\bcv\b/i.test(label) ? 'resume-file' : 'profile'; // a chip the run set nothing into is the site's own
   }
 
   /** What this page sends: every field the agent set or kept, with its source (and its form name). */
@@ -1620,6 +1941,9 @@ export class ApplyRunner {
     if (s === 'confirm') this.o.gate.forget();
     else if (s === 'stopped') this.o.gate.dropBodies();
     this.state = s;
+    this.stopAsk = this.chosen = null;
+    this.clearAttach?.(); // an attach in flight ends with Stop or confirm
+
     this.o.host.setState(s, o);
     this.o.host.changed();
   }

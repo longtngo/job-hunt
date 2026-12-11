@@ -20,6 +20,7 @@ import { SavedAnswers } from './saved-answers';
     { provide: APPLY_GATE, useFactory: () => new Gate({ appPorts: appPortsOf(readConfig()), blockPrivate: !readConfig().fakeReader }) },
     { provide: APPLY_BROWSER, inject: [APPLY_GATE], useFactory: (gate: Gate) => applyBrowserFor(readConfig(), gate) },
   ],
+  exports: [ApplyService, APPLY_GATE],
 })
 export class ApplyModule implements OnModuleDestroy {
   constructor(@Inject(APPLY_BROWSER) private readonly browser: LinkedinBrowser) {}

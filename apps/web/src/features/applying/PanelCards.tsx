@@ -1,14 +1,15 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { MARKED, applyCopy, possessive, type ApplyDetails, type ApplyRunDetail, type FieldSource, type Question, type ReviewInfo, type SentField } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
-import { useAnswer, useApplyAction, useApplyBasics, useApprove, useConfirmSent, useControl, useDraftAgain, useEnqueue, type Enqueued, useJob, useOnce, useProfile, usePutProfile, useSetStatus } from '@/api/hooks';
+import { useAnswer, useApplyAction, useApplyBasics, useApprove, useAttachFile, useAttaching, useConfirmSent, useControl, useDraftAgain, useEnqueue, type Enqueued, useJob, useOnce, useProfile, usePutProfile, useSetStatus } from '@/api/hooks';
 import { clock, plural } from '@/lib/format';
 import { dayLabel } from '@/lib/follow-up';
 import { cn } from '@/lib/utils';
 import { Callout, Note, Row } from './ApplyPanel';
+import { Spin } from './StepList';
 
 interface PanelCardsProps {
   run: ApplyRunDetail;
@@ -17,9 +18,11 @@ interface PanelCardsProps {
   onClose: () => void;
   /** Change when it stops: Settings, Apply for me. */
   onSettings: () => void;
+  /** Add a saved resume: Profile. */
+  onProfile?: () => void;
 }
 
-const ASK = 'grid gap-2 rounded-[9px] border border-mid bg-[color-mix(in_srgb,var(--mid-soft)_60%,var(--card))] p-3 text-sm';
+const ASK = 'grid grid-cols-[minmax(0,1fr)] gap-2 rounded-[9px] border border-mid bg-[color-mix(in_srgb,var(--mid-soft)_60%,var(--card))] p-3 text-sm';
 const LABEL = 'text-[11px] font-bold tracking-[.05em] uppercase';
 const LINK = 'h-auto p-0 text-xs underline';
 const FIELD = 'h-auto max-sm:min-h-10 bg-card px-[9px] py-1.5 text-[13.5px] md:text-[13.5px]';
@@ -249,12 +252,55 @@ function Drafts({ drafts }: { drafts: ApplyRunDetail['drafts'] }) {
   );
 }
 
+/** The file the run asks for (a chooser you opened on the page, or a needs-file stop): your saved resume, a file from your computer, or Cancel for the page's. */
+export function FileAskCard({ r, onProfile }: { r: ApplyRunDetail; onProfile?: () => void }) {
+  // Keyed by the ask's seq: a new chooser click is a new card, so Cancel and a refusal belong to the ask they were made on.
+  return r.ask ? <FileAskBody key={r.ask.seq} r={r} ask={r.ask} onProfile={onProfile} /> : null;
+}
+
+function FileAskBody({ r, ask, onProfile }: { r: ApplyRunDetail; ask: NonNullable<ApplyRunDetail['ask']>; onProfile?: () => void }) {
+  const attach = useAttachFile(r.id);
+  // From the mutation cache, not this card: a remount (a panel mode change) mid-upload keeps the buttons off.
+  const busy = useAttaching(r.id);
+  const pick = useRef<HTMLInputElement>(null);
+  const [dismissed, setDismissed] = useState(false);
+  if (dismissed) return null;
+  // The stop's own ask: no Cancel, so it never loses its heading and Try again. A page's ask is the page's, even on a stopped run you control.
+  const stop = ask.from === 'stop';
+  const refused = attach.data?.result === 'refused' ? attach.data.reason : null;
+  const saved = ask.resume && r.savedResume;
+  return (
+    <div className={ASK}>
+      <div><b>{stop ? `${ask.label} needs a file.` : `The page asked for a file for ${ask.label}.`}</b></div>
+      {busy && <Note><Spin /> Uploading…</Note>}
+      {refused && <p role="alert" className="text-xs text-lo">{refused}</p>}
+      {attach.error && <p role="alert" className="text-xs text-lo">{attach.error.message}</p>}
+      <Row>
+        {saved && (
+          <Button size="sm" title={r.savedResume ?? undefined} className="max-w-full min-w-0 shrink" disabled={busy} onClick={() => attach.mutate('saved')}>
+            <span className="min-w-0 truncate">Use my saved resume ({r.savedResume})</span>
+          </Button>
+        )}
+        <Button size="sm" variant={saved ? 'outline' : 'default'} disabled={busy} onClick={() => pick.current?.click()}>{refused ? 'Choose another file…' : 'Choose a file…'}</Button>
+        {!stop && <Button size="sm" variant="ghost" disabled={busy} onClick={() => setDismissed(true)}>Cancel</Button>}
+        <input ref={pick} type="file" hidden tabIndex={-1} aria-label={`File for ${ask.label}`} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) attach.mutate(f); }} />
+      </Row>
+      {ask.resume && !r.savedResume && <Note>You have no saved resume. Add one in <Button variant="link" className={LINK} onClick={onProfile}>Profile</Button>, or choose a file from your computer.</Note>}
+      {!stop && <Note>The file goes into the page for you. The agent stays paused: click Hand back when you want it to carry on.</Note>}
+    </div>
+  );
+}
+
 /** The run's cards for questions, your turn, review, submitted and confirm (ApplyPanel's StateCard has the rest); only the drafts while you have control. */
 export function PanelCards(p: PanelCardsProps): React.JSX.Element | null {
   const { run: r } = p;
   if (r.state === 'submitted') return <Submitted r={r} onOpenJob={p.onOpenJob} onClose={p.onClose} />;
   if (r.state === 'confirm') return <ConfirmCard r={r} />;
-  if (r.control === 'user') return r.drafts.length ? <Drafts drafts={r.drafts} /> : null;
+  if (r.control === 'user') {
+    // A page's file request shows while you control the run, stopped or not (a stopped run you do not control gets the stop's card).
+    const file = r.ask?.from === 'page' ? <FileAskCard r={r} onProfile={p.onProfile} /> : null;
+    return file || r.drafts.length ? <>{file}{r.drafts.length ? <Drafts drafts={r.drafts} /> : null}</> : null;
+  }
   if (r.state === 'review' && r.review) return <ReviewCard r={r} review={r.review} onSettings={p.onSettings} />;
   if (r.state !== 'waiting') return null;
   if (r.questions.length) return <>{r.questions.map((q, i) => <QuestionCard key={`${q.fieldId}:${q.draft}`} r={r} q={q} first={i === 0} />)}</>;
