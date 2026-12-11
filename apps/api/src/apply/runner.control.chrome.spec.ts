@@ -368,6 +368,29 @@ describe('hand back', () => {
     expect(status(() => runner.takeControl())).toBe(409);
   }), T);
 
+  describe('the saved answer a sent field came from (savedId)', () => {
+    const NOTICE = { html: form('/done', NE + '<label for=nk>Notice period</label><input id=nk name=nk>', 'Submit application') };
+    const saved = [{ id: 5, key: 'notice period', question: 'Notice period', answer: '2 weeks', uses: 0, lastUsedOn: null, secret: false }];
+    for (const edit of [false, true])
+    it(`${edit ? 'a value the user changed under control is typed and no use of the saved answer' : 'an untouched saved fill keeps its saved id in the record'}`, withAlways({ '/p': NOTICE, '/done': { html: OK_PAGE } }, { saved }, async ({ f, h, runner }) => {
+      void runner.run(f.url('/p'));
+      await answering(h, runner, 'review');
+      runner.takeControl();
+      if (edit) {
+        await clear(runner, '#nk');
+        await runner.input({ type: 'text', text: '1 week' });
+      }
+      await click(runner, 'button');
+      await runner.page?.waitForURL(/\/done$/);
+      await runner.handBack();
+      const nk = h.records.at(-1)?.fields?.find((x) => x.label === 'Notice period');
+      if (edit) {
+        expect(nk).toEqual({ page: 1, label: 'Notice period', value: '1 week', source: 'typed' });
+        expect(nk).not.toHaveProperty('savedId');
+      } else expect(nk).toMatchObject({ value: '2 weeks', source: 'saved', savedId: 5 });
+    }), T);
+  });
+
   for (const enc of ['urlencoded', 'multipart'] as const)
   it(`user edits fn under control, then submits (${enc}): the record holds what went`, withAlways({
     '/single': enc === 'urlencoded' ? SINGLE : { html: SINGLE.html.replace('<form id=f method=post', '<form id=f method=post enctype=multipart/form-data') },

@@ -743,13 +743,21 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
       this.warn('applied-move', e);
     }
     // Profile, Saved answers: each saved answer this send carried is used once ("Used N times · last <company>").
-    // ponytail: a saved salary fills as `asked` (reviewed like a fresh answer), so it is not counted. Upgrade path: keep the saved id on the field.
+    // A field carries the id of the saved answer it was filled from (whatever its source); an older record has only source 'saved', found by label.
     try {
       const company = this.jobs.detail(r.jobId).company ?? '';
-      const labels = new Map(json.fields.filter((f) => f.source === 'saved').map((f) => [savedKey(f.label), f.label]));
+      const ids = new Set(json.fields.flatMap((f) => (f.savedId === undefined ? [] : [f.savedId])));
+      const labels = new Map(json.fields.filter((f) => f.source === 'saved' && f.savedId === undefined).map((f) => [savedKey(f.label), f.label]));
       for (const label of labels.values()) {
         const s = this.saved.find(label);
-        if (s) this.saved.used(s.id, company);
+        if (s) ids.add(s.id);
+      }
+      for (const id of ids) {
+        try {
+          this.saved.used(id, company);
+        } catch (e) {
+          this.warn('saved-use', e); // one answer deleted meanwhile does not skip the others
+        }
       }
     } catch (e) {
       this.warn('saved-use', e);

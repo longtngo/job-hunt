@@ -534,6 +534,31 @@ describe('a send (I5)', () => {
     expect(uses()).toEqual({ 'Years of TypeScript?': 2, 'Notice period?': 1, 'Unused?': 0 });
   });
 
+  it('a send counts a saved answer by the id its field carries (AI-named guess, saved pay), once however many fields, and an old record by label; a guess without an id counts nothing', async () => {
+    const saved = new SavedAnswers(f.handle);
+    for (const [q, a] of [['Pay?', '100'], ['Spouse name?', 'Sam'], ['Notice?', '2w'], ['Old?', 'x'], ['Guessed?', 'y'], ['Gone?', 'z']]) saved.remember(q, a, { essay: false });
+    const id = (q: string) => saved.list().find((s) => s.question === q)!.id;
+    const gone = id('Gone?');
+    const uses = () => Object.fromEntries(saved.list().map((s) => [s.question, s.uses]));
+    const fields = [
+      { page: 1, label: 'Gone', value: 'z', source: 'guess' as const, savedId: gone },
+      { page: 1, label: 'Salary expectations', value: '100', source: 'asked' as const, savedId: id('Pay?') },
+      { page: 1, label: 'Spouse full name', value: 'Sam', source: 'guess' as const, savedId: id('Spouse name?') },
+      { page: 2, label: 'Spouse name again', value: 'Sam', source: 'guess' as const, savedId: id('Spouse name?') }, // same answer on two fields: one use
+      { page: 2, label: 'Notice?', value: '2w', source: 'saved' as const, savedId: id('Notice?') },
+      { page: 2, label: 'Notice?', value: '2w', source: 'saved' as const }, // the same answer, an old-style entry: still one use
+      { page: 2, label: 'Old?', value: 'x', source: 'saved' as const }, // an old record: by label
+      { page: 2, label: 'Guessed?', value: 'y', source: 'guess' as const }, // a plain guess: nothing
+    ];
+    saved.remove(gone); // deleted meanwhile: the others still count
+    const { queued } = svc.enqueue([job()]);
+    await flush();
+    host(1).record({ host: 'acme.example', pages: 2, fields });
+    host(1).submitted(Buffer.from('jpeg'), 'Thank you for applying');
+    expect(queued).toHaveLength(1);
+    expect(uses()).toEqual({ 'Pay?': 1, 'Spouse name?': 1, 'Notice?': 1, 'Old?': 1, 'Guessed?': 0 });
+  });
+
   it('No at confirm with the slot free clears at once', async () => {
     const { queued } = svc.enqueue([job()]);
     await flush();

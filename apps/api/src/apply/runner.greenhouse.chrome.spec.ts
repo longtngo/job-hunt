@@ -85,6 +85,7 @@ const pageMoves = async (p: Page, id: string, option: string) => {
   await p.getByRole('option', { name: option, exact: true }).click();
   await p.locator(`[id="${id}"]`).evaluate((e) => (e as HTMLElement).blur());
 };
+const LICENCE_Q = 'Do you hold a driving licence?';
 const TRAVEL_W = 'Are you willing to travel for work?';
 type Asked = { label: string; context: string | null };
 /** Until `done()`, hands each open question to `on` (which answers it, or not); returns every question as asked, in order. */
@@ -750,6 +751,73 @@ describe('the runner on Greenhouse react-select boxes', () => {
   );
 
   it(
+    'a saved answer taken by a loose pick (a different, overlapping option) is a guess and no use of the saved answer',
+    withRunner(
+      ROUTES(GH_FIRST_NAME + rsBox({ id: 'question_7', label: LICENCE_Q, required: true, options: [], incremental: ['Yes, I am', 'No'], step: 1200 }) + RESUME),
+      { stop: 'always', saved: [{ id: 9, key: savedKey(LICENCE_Q), question: LICENCE_Q, answer: 'Yes', uses: 0, lastUsedOn: null, secret: false }] },
+      async ({ f, h, runner }) => {
+        void runner.run(f.url('/p'));
+        await answer(h, runner, {}, () => h.submitted !== null || h.state?.s === 'review' || h.state?.turn === 'not-ready');
+        const r = reviewOf(runner, LICENCE_Q);
+        expect(r).toMatchObject({ value: 'Yes, I am', source: 'loose' });
+        expect(r).not.toHaveProperty('savedId');
+      },
+    ),
+    T,
+  );
+
+  it(
+    'a loose pick of a saved answer stays no use of it on the next round (a field its pick reveals)',
+    withRunner(
+      ROUTES(
+        GH_FIRST_NAME +
+          rsBox({ id: 'question_7', label: LICENCE_Q, required: true, options: [], incremental: ['Yes, I am', 'No'], step: 1200 }) +
+          "<div id=rev hidden><label for=ph>Phone</label><input id=ph name=ph type=tel></div><script>setInterval(() => { if (document.querySelector('.select__single-value')) rev.hidden = false; }, 20)</script>" +
+          RESUME,
+      ),
+      { stop: 'always', saved: [{ id: 9, key: savedKey(LICENCE_Q), question: LICENCE_Q, answer: 'Yes', uses: 0, lastUsedOn: null, secret: false }] },
+      async ({ f, h, runner }) => {
+        void runner.run(f.url('/p'));
+        await answer(h, runner, {}, () => h.submitted !== null || h.state?.s === 'review' || h.state?.turn === 'not-ready');
+        expect(reviewOf(runner, 'Phone')).toMatchObject({ source: 'profile' });
+        const r = reviewOf(runner, LICENCE_Q);
+        expect(r).toMatchObject({ value: 'Yes, I am', source: 'loose' });
+        expect(r).not.toHaveProperty('savedId');
+      },
+    ),
+    T,
+  );
+
+  it(
+    'a saved answer the page moves to another option while its question is open: the skip keeps what the page shows, and that is no use of the saved answer',
+    withRunner(
+      ROUTES(GH_FIRST_NAME + rsBox(TRAVEL) + RESUME),
+      { stop: 'always', saved: [{ id: 1, key: savedKey(TRAVEL.label), question: TRAVEL.label, answer: 'Yes', uses: 1, lastUsedOn: null, secret: false }] },
+      async ({ f, h, runner }) => {
+        void runner.run(f.url('/p'));
+        let moved = false;
+        await drive(
+          h,
+          runner,
+          async (q) => {
+            if (!moved) {
+              moved = true;
+              await pageMoves(runner.page as Page, 'dl', 'No'); // a page handler, while the question is open
+            }
+            skip(runner)(q);
+          },
+          inReview(h),
+        );
+        expect(moved).toBe(true);
+        const r = reviewOf(runner, TRAVEL_W);
+        expect(r).toMatchObject({ value: 'No', source: 'saved' });
+        expect(r).not.toHaveProperty('savedId');
+      },
+    ),
+    T,
+  );
+
+  it(
     'a held value the agent wrote from a saved answer is kept as saved, through the relabel',
     withRunner(
       ROUTES(GH_FIRST_NAME + rsBox(TRAVEL) + RESUME),
@@ -757,7 +825,7 @@ describe('the runner on Greenhouse react-select boxes', () => {
       async ({ f, h, runner }) => {
         void runner.run(f.url('/p'));
         await answer(h, runner, {}, inReview(h));
-        expect(runner.snapshot().review?.fields.find((x) => x.label === 'Are you willing to travel for work?')).toMatchObject({ value: 'Yes', source: 'saved' });
+        expect(runner.snapshot().review?.fields.find((x) => x.label === 'Are you willing to travel for work?')).toMatchObject({ value: 'Yes', source: 'saved', savedId: 1 }); // the kept field still names its saved answer
         expect(bodyOf(f)).toEqual({});
       },
     ),

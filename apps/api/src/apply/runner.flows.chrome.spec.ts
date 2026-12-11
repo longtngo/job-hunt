@@ -1430,7 +1430,7 @@ describe('a saved secret answer (review round 3)', () => {
     expect(seen).toHaveLength(1);
     expect(seen[0]).toContain('Teal');
     expect(seen[0]).not.toMatch(/078-05-1120|Social Security/);
-    expect(h.records.at(-1)?.fields?.find((x) => x.label === 'Social Security Number')).toEqual({ page: 1, label: 'Social Security Number', value: '(hidden)', source: 'saved' });
+    expect(h.records.at(-1)?.fields?.find((x) => x.label === 'Social Security Number')).toEqual({ page: 1, label: 'Social Security Number', value: '(hidden)', source: 'saved', savedId: 1 });
     expect(JSON.stringify(h.records)).not.toContain('078-05-1120');
   }), T);
 });

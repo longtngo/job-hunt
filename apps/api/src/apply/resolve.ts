@@ -9,7 +9,7 @@ import type { z } from 'zod';
 import { type Field, isSecret, REQUIRED_MARK } from './extract';
 import { longNumber, PHONE, savedKey } from './saved-answers';
 
-export type FillPlan = { fieldId: string; action: 'fill' | 'select' | 'check' | 'upload' | 'keep' | 'skip' | 'ask'; value?: string; source?: FieldSource; ask?: Question };
+export type FillPlan = { fieldId: string; action: 'fill' | 'select' | 'check' | 'upload' | 'keep' | 'skip' | 'ask'; value?: string; source?: FieldSource; /** The saved answer the value came from (word for word, or named by the AI), for its use count. */ savedId?: number; ask?: Question };
 export type ResolveCtx = {
   details: ApplyDetails;
   resumePath: string | null;
@@ -147,11 +147,12 @@ export function matchOption(options: string[], want: string): { option: string; 
 const actionOf = (f: Field): FillPlan['action'] => (f.kind === 'select' ? 'select' : OPTION_KINDS.has(f.kind) ? 'check' : 'fill');
 
 /** A plan setting `want`; on an option field only an option of it, matched exactly: an overlap is left to the AI (I10). Null when there is nothing to set. */
-function put(f: Field, want: string | undefined, source: FieldSource): FillPlan | null {
+function put(f: Field, want: string | undefined, source: FieldSource, savedId?: number): FillPlan | null {
   if (!want?.trim()) return null;
-  if (!listed(f)) return { fieldId: f.id, action: 'fill', value: want, source };
+  const id = savedId === undefined ? {} : { savedId };
+  if (!listed(f)) return { fieldId: f.id, action: 'fill', value: want, source, ...id };
   const m = matchOption(f.options, want);
-  return m && !m.loose ? { fieldId: f.id, action: actionOf(f), value: m.option, source } : null;
+  return m && !m.loose ? { fieldId: f.id, action: actionOf(f), value: m.option, source, ...id } : null;
 }
 
 export const ask = (f: Field, reason: Question['reason'], context: string | null = null): FillPlan => ({
@@ -194,7 +195,7 @@ function rule(f: Field, c: ResolveCtx, resumeId?: string): FillPlan | null {
   // Named in the label only: a word-for-word non-secret saved answer, else the main AI call, saved-only (never the profile).
   if (cls.startsWith('other:')) {
     const s0 = key ? c.saved.find((x) => x.key === key && !x.secret) : undefined;
-    return (s0 && put(f, s0.answer, 'saved')) || null;
+    return (s0 && put(f, s0.answer, 'saved', s0.id)) || null;
   }
   const label = savedKey(f.label.replace(/\((optional|e\.?\s?g\b[^)]*)\)/gi, '')).replace(/\./g, ''); // "U.S." is "us" to the profile rules
   const p = NOT_YOURS.test(f.label.replace(/authori[sz]ed to work/gi, '')) ? undefined : PROFILE.find(([re]) => re.test(label));
@@ -212,7 +213,7 @@ function rule(f: Field, c: ResolveCtx, resumeId?: string): FillPlan | null {
   }
   const s = key ? c.saved.find((x) => x.key === key) : undefined;
   // A saved salary is the user's earlier answer to a question always asked: reviewed like one (`asked`).
-  const bySaved = s && put(f, s.answer, isSalary(f.label) ? 'asked' : 'saved');
+  const bySaved = s && put(f, s.answer, isSalary(f.label) ? 'asked' : 'saved', s.id);
   if (bySaved) return bySaved;
   // Pay with no word-for-word saved answer: the main AI call, saved-only.
   if (isSalary(f.label)) return cls === 'pay' && !s ? null : ask(f, 'salary', s ? `Your saved answer: ${s.answer}` : null); // a saved answer that is no option is shown, not lost
@@ -247,7 +248,7 @@ export function applyAi(fields: Field[], ai: MapOut | null, sent: readonly Saved
       // The AI names an entry of the sent list by index; a negative, out-of-range or fractional one indexes nothing (undefined). The entry must be of the field's own class, so no profile value or other person's answer fills it.
       const i = a?.saved;
       const s = typeof i === 'number' ? sent[i] : undefined; // ponytail: array indexing refuses -1, 1.5 and past-the-end itself; no explicit range check. Upgrade: Number.isInteger if sent ever becomes a Map or object.
-      return (s && classOf({ label: s.question, name: null, attrs: '', section: '' }) === cls && put(f, s.answer, 'guess')) || unknown;
+      return (s && classOf({ label: s.question, name: null, attrs: '', section: '' }) === cls && put(f, s.answer, 'guess', s.id)) || unknown;
     }
     if (topicIn(cls)) {
       // A voluntary value is kept only as an exact option the AI took from the profile.

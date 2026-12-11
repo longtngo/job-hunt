@@ -45,7 +45,8 @@ export const MARKED: Record<FieldSource, 'you answered' | 'check' | null> = {
   asked: 'you answered', essay: 'you answered', 'essay-edited': 'you answered', typed: 'you answered',
   drafted: 'check', guess: 'check', loose: 'check',
 };
-export type SentField = { page: number; label: string; value: string; source: FieldSource };
+/** `savedId`: the saved answer the value came from, when known (older records have none). */
+export type SentField = { page: number; label: string; value: string; source: FieldSource; savedId?: number };
 export type RunStep = { at: string; kind: 'ok' | 'now' | 'you' | 'youstep' | 'bad' | 'ask' | 'sent'; text: string; sub?: string };
 /** `rememberable`: false for a secret or voluntary question, or one in another person's section, whose answer is never remembered; `placeholder`: a select's own empty choice ("Select..."), not among `options`. */
 export type Question = { fieldId: string; label: string; kind: 'text' | 'essay' | 'choice'; options: string[]; required: boolean; reason: 'salary' | 'required' | 'essay' | 'voluntary'; context: string | null; draft: string | null; rememberable: boolean; placeholder: string | null; /** MCP report lookups the draft used (0 when none or not drafted). */ lookups: number; /** Report folders the draft read, in the Reports row's include list. */ folders: string[] };

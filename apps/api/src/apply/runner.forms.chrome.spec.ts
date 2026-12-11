@@ -254,7 +254,7 @@ describe('saved answers by meaning (backlog 28)', () => {
   }, { stop: 'always', saved: [sv('Expected base salary (USD)', '150000')], models: byIndex() }, async ({ f, h, runner }) => {
     void runner.run(f.url('/p'));
     await h.until('review');
-    expect(runner.snapshot().review?.fields.find((x) => x.label === PAY)).toMatchObject({ value: '150000', source: 'guess' });
+    expect(runner.snapshot().review?.fields.find((x) => x.label === PAY)).toMatchObject({ value: '150000', source: 'guess', savedId: 1 });
   }), T);
   it('I10: an asked pay or other-person question takes your answer after the re-resolve', withRunner({
     '/p': page(NE + `<label for=pay>${PAY}</label><input id=pay name=pay required><label for=sp>${SPOUSE}</label><input id=sp name=sp required>`),

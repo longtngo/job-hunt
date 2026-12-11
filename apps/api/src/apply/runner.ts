@@ -401,6 +401,17 @@ export async function rsPick(input: Locator, id: string, value: string, o: Opts,
   return { got, seen, why };
 }
 
+/** A plan without the saved answer it came from: its value is no longer that answer's. */
+const withoutSaved = (p: FillPlan): FillPlan => {
+  const { savedId: _, ...rest } = p;
+  return rest;
+};
+/** A sent field whose value the user changed: typed, and no use of the saved answer it was planned from. */
+const typedOf = (sent: SentField, value: string): SentField => {
+  const { savedId: _, ...rest } = sent;
+  return { ...rest, value, source: 'typed' };
+};
+
 /** Why an attach was refused: nothing asked for (`no-ask`), another attach or a hand-back going (`busy`), or the page moved since the ask. */
 export class AttachError extends Error {
   constructor(readonly code: 'no-ask' | 'busy' | 'page-changed') {
@@ -471,6 +482,8 @@ export class ApplyRunner {
   private heldShown: Record<string, string> = {};
   /** The source of each value the agent wrote (by the key of `written`): a held value kept is reviewed as what it was. */
   private wroteWith: Record<string, FieldSource> = {};
+  /** The saved answer each written field came from, beside `wroteWith`. */
+  private wroteSaved: Record<string, number> = {};
   /** Once a release reached a page, every page is the application form when it has a field (design §4.2). */
   private reachedByRelease = false;
   /** The document (per-document token) this run identified the application form on: a re-read of it is still the form. */
@@ -1233,7 +1246,7 @@ export class ApplyRunner {
     // A page that relabels a node stamps it anew (`was`: the id it had): what the agent wrote there is still the agent's, never the user's.
     for (const f of r.fields)
       if (f.was)
-        for (const rec of [this.written, this.wroteWith, this.ticked, this.listed] as Record<string, unknown>[]) if (rec[f.id] === undefined && rec[f.was] !== undefined) rec[f.id] = rec[f.was];
+        for (const rec of [this.written, this.wroteWith, this.wroteSaved, this.ticked, this.listed] as Record<string, unknown>[]) if (rec[f.id] === undefined && rec[f.was] !== undefined) rec[f.id] = rec[f.was];
     for (const f of r.fields) if (this.listed[f.id] !== undefined) f.options = this.listed[f.id];
     // A Yes/No pair's writer is read by its key, not its stamp: a re-rendered pair the agent pressed is still the agent's.
     for (const f of r.fields) {
@@ -1457,7 +1470,7 @@ export class ApplyRunner {
       // agent wrote it with. `heldShown` is set only from the questions shown, at the wait (an aborted wait clears it), so a
       // skip given to any other question never keeps it.
       const a = this.answers[f.id];
-      if (a && 'skip' in a && this.heldShown[f.id] === shows) return { fieldId: f.id, action: 'keep', value: shows, source: this.wroteWith[f.id] ?? 'guess' };
+      if (a && 'skip' in a && this.heldShown[f.id] === shows) return { fieldId: f.id, action: 'keep', value: shows, source: this.wroteWith[f.id] ?? 'guess', ...(this.wroteSaved[f.id] !== undefined && this.written[f.id] === shows && { savedId: this.wroteSaved[f.id] }) };
       return note(ask(f, 'required'));
     };
     const ruled = resolveRules(fields, ctx());
@@ -1617,7 +1630,7 @@ export class ApplyRunner {
       const loose = (got: string) => f.chosen !== undefined && this.listed[f.id]?.length === 0 && matchOption([got], asked)?.loose !== false;
       if (picks && f.value !== '' && asked === this.pickedFor[k] && (f.chosen === undefined || f.value === this.written[k])) {
         gate.addFilled(f.value);
-        plans[i] = { ...p, value: f.value, ...(loose(f.value) && { source: 'loose' as const }) };
+        plans[i] = loose(f.value) ? { ...withoutSaved(p), value: f.value, source: 'loose' } : { ...p, value: f.value }; // a different option than the saved answer's: not a use of it
         continue;
       }
       // A select that already reads what the agent wrote for this plan is not selected again (its change event would run the page's handlers again: a dependent list swapped, an autosave).
@@ -1626,11 +1639,13 @@ export class ApplyRunner {
       if (got !== null) {
         if (picks) {
           gate.addFilled(got);
-          plans[i] = { ...p, value: got, ...(loose(got) && { source: 'loose' as const }) }; // replaced, never mutated: the plan object is cached in aiPlans
+          plans[i] = loose(got) ? { ...withoutSaved(p), value: got, source: 'loose' } : { ...p, value: got }; // replaced, never mutated: the plan object is cached in aiPlans
           this.pickedFor[k] = asked;
         }
         this.written[k] = p.action === 'upload' ? basename(got) : got;
         if (p.source) this.wroteWith[k] = p.source;
+        if (plans[i].savedId !== undefined) this.wroteSaved[k] = plans[i].savedId!;
+        else delete this.wroteSaved[k];
         if (p.action === 'check' && f.kind === 'checkbox') this.ticked[f.id] = [...new Set([...(this.ticked[f.id] ?? f.chosen ?? []), p.value])];
         n++;
         if (picks || p.action === 'select' || p.action === 'check') this.moved = true; // an option was taken: the page may now show more
@@ -1770,7 +1785,7 @@ export class ApplyRunner {
       if (!(ACTS.has(p.action) || p.action === 'keep') || p.value === undefined || !p.source || !f) return [];
       const value = isSecret(f) ? HIDDEN : p.action === 'upload' ? basename(p.value) : p.value; // a secret is filled, never shown or recorded
       const label = unmarked(f.label);
-      return [{ sent: { page: this.pageNo, label: p.action === 'upload' ? 'Resume' : label, value, source: p.source }, name: f.name, ...(f.optionNames ? { opts: choicesOf(f) } : {}) }];
+      return [{ sent: { page: this.pageNo, label: p.action === 'upload' ? 'Resume' : label, value, source: p.source, ...(p.savedId !== undefined && { savedId: p.savedId }) }, name: f.name, ...(f.optionNames ? { opts: choicesOf(f) } : {}) }];
     });
   }
 
@@ -1814,10 +1829,10 @@ export class ApplyRunner {
       if (opts) {
         if (!formBody || sent.value === HIDDEN) return sent;
         const value = ticked(opts, sent.value);
-        return { ...sent, value, source: value === sent.value ? sent.source : ('typed' as const) };
+        return value === sent.value ? sent : typedOf(sent, value);
       }
       const v = name === null ? undefined : went.get(name);
-      return v === undefined || sent.value === HIDDEN ? sent : { ...sent, value: v, source: v === sent.value ? sent.source : ('typed' as const) };
+      return v === undefined || sent.value === HIDDEN || v === sent.value ? sent : typedOf(sent, v);
     });
     const planned = new Set(this.pageFields.flatMap((x) => [x.name, ...(x.opts?.map((c) => c.name) ?? [])]));
     const seen = new Set<string>();

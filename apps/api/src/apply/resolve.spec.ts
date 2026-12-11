@@ -709,7 +709,7 @@ describe('applyAi by class (backlog 28)', () => {
     const pay = f('What are your salary expectations for this role?', { required: true });
     expect(ai(pay, null, '150000')).toMatchObject({ action: 'ask', ask: { reason: 'salary' } });
     expect(ai(pay, undefined, '150000')).toMatchObject({ action: 'ask', ask: { reason: 'salary' } });
-    expect(ai(pay, at('Expected base salary (USD)'), '999')).toEqual({ fieldId: pay.id, action: 'fill', value: '150000', source: 'guess' });
+    expect(ai(pay, at('Expected base salary (USD)'), '999')).toEqual({ fieldId: pay.id, action: 'fill', value: '150000', source: 'guess', savedId: 1 });
     for (const i of [-1, sent.length, 1.5]) expect([i, ai(pay, i, '150000').action]).toEqual([i, 'ask']);
     expect(ai(f('Is the posted salary range acceptable?', yn), at('Interview Recording Consent'))).toMatchObject({ action: 'ask', ask: { reason: 'salary' } });
     expect(ai(f('Expected annual salary', { required: true }), at("What is your spouse's annual salary?"))).toMatchObject({ action: 'ask', ask: { reason: 'salary' } });
@@ -935,5 +935,35 @@ describe('mapInputs (I3, I4, I5, I6)', () => {
     const comm = f('Which communities do you belong to?', { kind: 'checkbox', options: ['I am a protected veteran', 'Person with disability'] });
     const i = mapInputs([comm], { ...details, veteran: 'I am a protected veteran', disability: 'Yes' }, []);
     expect([i.mainFields, i.volFields, i.vol]).toEqual([[], [], null]);
+  });
+});
+
+describe('the saved answer a plan came from (savedId)', () => {
+  const sv = (id: number, q: string, a: string): SavedAnswer => ({ ...saved(q, a, savedKey(q)), id });
+  const PAY = sv(7, 'Please share base compensation expectations in USD:', '24000');
+  const OTHER = sv(8, 'Emergency contact name', 'Jordan Example');
+  const PLAIN = sv(9, 'Notice period', '2 weeks');
+  it('a word-for-word saved fill carries its id (saved, and a pay one reviewed as asked)', () => {
+    expect(one(f('Notice period'), ctx({ saved: [PLAIN] })).plan).toMatchObject({ source: 'saved', savedId: 9 });
+    expect(one(f('Please share base compensation expectations in USD:'), ctx({ saved: [PAY] })).plan).toMatchObject({ source: 'asked', savedId: 7 });
+  });
+  it('a label-only other-person word-for-word fill carries its id', () => {
+    expect(one(f('Emergency contact name', { required: true }), ctx({ saved: [OTHER] })).plan).toMatchObject({ source: 'saved', savedId: 8 });
+  });
+  it('the AI naming a saved pay or other-person entry by index carries its id; a plain AI fill carries none', () => {
+    const sent = mapInputs([], details, [PAY, OTHER]).sent;
+    const pay = f('What are your salary expectations for this role?', { required: true });
+    const oth = f('Emergency contact full name', { required: true });
+    const at = (id: number) => sent.findIndex((s) => s.id === id);
+    const [a, b] = applyAi([pay, oth], { fields: [
+      { id: pay.id, value: null, basis: 'saved', essay: false, saved: at(7) },
+      { id: oth.id, value: null, basis: 'saved', essay: false, saved: at(8) },
+    ] }, sent);
+    expect(a).toMatchObject({ source: 'guess', value: '24000', savedId: 7 });
+    expect(b).toMatchObject({ source: 'guess', value: 'Jordan Example', savedId: 8 });
+    const plain = f('Favourite colour');
+    const [p] = applyAi([plain], { fields: [{ id: plain.id, value: 'Blue', basis: 'guess', essay: false }] }, sent);
+    expect(p).toMatchObject({ source: 'guess', value: 'Blue' });
+    expect(p).not.toHaveProperty('savedId');
   });
 });
