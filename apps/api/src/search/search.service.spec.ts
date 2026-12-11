@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { BadRequestException, ConflictException, Logger, NotFoundException } from '@nestjs/common';
 import { copy, errorMessage, localDay, type AdapterEntry, type SearchHit, type SearchInput } from '@jh/shared';
-import { LoadAPIKeyError } from 'ai';
+import { APICallError, LoadAPIKeyError } from 'ai';
 import { MockLanguageModelV4 } from 'ai/test';
 import { asc, eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1098,6 +1098,31 @@ describe('idea 15: adapter phase wiring', () => {
     expect(runRow(runId)).toMatchObject({ state: 'failed' });
     expect(pipe.pauseAi).toHaveBeenCalledWith('ai_auth', 'logged out');
     expect(windowOf(runId).entries).toEqual([expect.objectContaining({ domain: 'remoteok.com', outcome: 'error', error: 'HTTP 500' })]);
+  });
+
+  // An adapter failure never CAUSES an AI pause: an adapter whose error classifies as an AI_PAUSE kind must still leave
+  // the pipeline running and the ok adapter's hit stored (adapter hits first, then the AI hit). Both producers of a
+  // pause kind are covered: LoadAPIKeyError (ai_auth) and APICallError (rate_limit -> ai_quota). The arms above all
+  // throw a plain Error, which classify() maps to no pause kind, so they cannot see this.
+  it.each([
+    ['LoadAPIKeyError (ai_auth)', 'x', () => new LoadAPIKeyError({ message: 'x' })],
+    ['APICallError rate_limit (ai_quota)', 'limit hit', () =>
+      new APICallError({ message: 'limit hit', url: 'u', requestBodyValues: {}, data: { errorKind: 'rate_limit' } })],
+  ])('an adapter throwing an AI-pause-kind error does not pause the pipeline, %s: the run completes, the other lands',
+  async (_label, msg, mk) => {
+    useAdapters([
+      { domain: 'remoteok.com', run: async () => { throw mk(); } },
+      { domain: 'dice.com', run: async () => ares([ah(2, { url: 'https://www.dice.com/job-detail/2' })]) },
+    ]);
+    ai.replies.push([hit(1)]);
+    const s = svc.create(input({ sites: 'remoteok.com\ndice.com' }));
+    const { runId } = svc.start(s.id, 'manual');
+    await settled(runId);
+    expect(pipe.pauseAi).not.toHaveBeenCalled();
+    expect(runRow(runId)).toMatchObject({ state: 'done', error: null, found: 2, added: 2 });
+    expect(windowOf(runId).entries.map((e) => [e.domain, e.outcome, e.error]))
+      .toEqual([['remoteok.com', 'error', msg], ['dice.com', 'ok', null]]);
+    expect(hitRows(runId).map((r) => r.url)).toEqual(['https://www.dice.com/job-detail/2', 'https://boards.greenhouse.io/co1/jobs/1']);
   });
 
   it('empty sites: the adapter phase never runs and the AI always does', async () => {
