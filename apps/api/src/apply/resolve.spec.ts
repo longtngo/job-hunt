@@ -899,6 +899,49 @@ describe('O2: a voluntary field with an exact profile option is filled from the 
   });
 });
 
+describe('FU2: the exact profile fill answers only the question the profile detail answers', () => {
+  const YN = ['Yes', 'No'];
+  it('an accommodation question with Yes/No options is never a profile fill (select and radio, detail Yes and No)', () => {
+    for (const kind of ['select', 'radio'] as const)
+      for (const disability of ['Yes', 'No'] as const) {
+        const a = f('Do you need an accommodation due to a disability?', { kind, options: YN });
+        const r = one(a, ctx({ details: { ...details, disability } }));
+        expect(r.plan?.source).not.toBe('profile');
+      }
+  });
+  it('an accommodation-worded label whose options name disability and match the detail exactly is still no profile fill (the guard alone refuses it)', () => {
+    const a = f('Do you need an accommodation for your disability?', { kind: 'select', options: ['Yes, I have a disability', 'I do not wish to answer'] });
+    expect(one(a, ctx({ details: { ...details, disability: 'I do not wish to answer' } })).plan?.source).not.toBe('profile');
+  });
+  it('a race list with one known race term still fills exactly from the profile', () => {
+    const d = ctx({ details: { ...details, race: 'Asian' } });
+    for (const [label, options] of [['Race', ['Asian', 'Other', 'Decline to self-identify']], ['Race', ['East Asian', 'South Asian', 'Asian', 'Middle Eastern', 'Decline']], ['Race/Ethnicity', ['Asian', 'Indigenous', 'Arab', 'Prefer not to say']]] as const)
+      expect(one(f(label, { kind: 'select', options: [...options] }), d).plan).toMatchObject({ value: 'Asian', source: 'profile' });
+  });
+  it('an accommodation word in the attrs or section blocks the exact fill; essential function too', () => {
+    const d = ctx({ details: { ...details, disability: 'Yes' } });
+    for (const o of [{ attrs: 'Can you perform the essential functions of the job?' }, { section: 'Accommodation request' }, { attrs: 'accommodation' }]) {
+      const a = f('Disability', { kind: 'select', options: ['Yes, I have a disability', 'Yes', 'No'], ...o });
+      expect(one(a, d).plan?.source).not.toBe('profile');
+    }
+  });
+  it('a bare Yes/No disability select is never a profile fill, whatever the kind', () => {
+    for (const kind of ['select', 'radio', 'buttons'] as const) {
+      const a = f('Do you have a disability?', { kind, options: YN });
+      expect(one(a, ctx({ details: { ...details, disability: 'Yes' } })).plan?.source).not.toBe('profile');
+    }
+  });
+  it('a category-option disability, gender and veteran Yes/No select still fills exactly', () => {
+    const d = ctx({ details: { ...details, disability: 'I do not wish to answer', gender: 'Male', veteran: 'I am not a protected veteran' } });
+    const dis = f('Disability status', { kind: 'select', options: ['Yes, I have a disability', 'No, I do not have a disability', 'I do not wish to answer'] });
+    expect(one(dis, d).plan).toMatchObject({ value: 'I do not wish to answer', source: 'profile' });
+    const g = f('Gender', { kind: 'radio', options: ['Male', 'Female'] });
+    expect(one(g, d).plan).toMatchObject({ value: 'Male', source: 'profile' });
+    const v = f('Are you a protected veteran?', { kind: 'select', options: ['I am a protected veteran', 'I am not a protected veteran'] });
+    expect(one(v, d).plan).toMatchObject({ value: 'I am not a protected veteran', source: 'profile' });
+  });
+});
+
 describe('O1: a voluntary field is never rememberable, whatever the reason it is asked with', () => {
   it('ask(...) of a voluntary field with reason required', async () => {
     const { ask } = await import('./resolve');
