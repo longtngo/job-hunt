@@ -78,6 +78,12 @@ const SELF_URL = /^https:\/\/my\.greenhouse\.io\/users\/self/;
 /** E0: the form is stable once two reads this far apart are equal, within the cap. */
 const SELF_STABLE_MS = 300;
 const SELF_CAP_MS = 5000;
+/** After a fill that picked or selected an option: the page must be unchanged for this many reads (QUIET_READS x SELF_STABLE_MS), within QUIET_CAP_MS, before the read that finds what the fill revealed. */
+const QUIET_READS = 3;
+/** The cap, for a page that never goes quiet (a ticker, a poll): it is read as it stands after this long. A quiet page costs only QUIET_READS x SELF_STABLE_MS (0.9 s), and a reveal later than that is not waited for. */
+const QUIET_CAP_MS = 4000;
+/** The page's fields as the runner reads them, to tell whether two reads match. */
+const look = (x: PageRead) => JSON.stringify(x.fields.map((f) => [f.id, f.value]));
 /** How long the signed-in check may take to answer after the focus that triggers it. */
 const SELF_WAIT_MS = 5000;
 /** How long the form may take to fill itself after a 200 and the focus (the site fills from its cached profile, with no new request). */
@@ -439,6 +445,8 @@ export class ApplyRunner {
   /** The latest status of the signed-in check on the run page (null: none yet), and whether this page's autofill has been given its chance (E0). */
   private selfStatus: number | null = null;
   private autofilled = false;
+  /** Whether the last fill took an option (a pick, a select, a check): the read after it waits for the page to go quiet. */
+  private moved = false;
   private readonly pages: Page[] = [];
   private onPage?: (p: Page) => void;
   private state: RunState | 'submitted' = 'running';
@@ -1099,7 +1107,9 @@ export class ApplyRunner {
       if (await this.fileStopped(fresh.fields, prof)) return;
       // A list the fill makes the page swap may land a moment later: wait it out before the read that checks the AI's answers against it.
       if (plans.some((p) => p === this.aiPlans[p.fieldId] && (p.action === 'select' || p.action === 'check'))) await this.settle();
+      // A pick or a select the fill made can reveal a field (a conditional question) a moment later, whoever planned it: read only once the page is quiet.
       let after = await this.read();
+      if (this.moved) after = await this.stable(after, QUIET_CAP_MS, QUIET_READS);
       if (unplanned(after, plans) || staleAi(after, plans) || offPlan(after, plans)) {
         if (again()) continue; // a fill revealed fields (a conditional question) or swapped a list: resolve or ask them before any release
         return stuck();
@@ -1313,7 +1323,6 @@ export class ApplyRunner {
       this.log.log({ event: 'greenhouse-autofill', signedIn, changed, waitedMs: Date.now() - t0 });
       return out;
     };
-    const look = (x: PageRead) => JSON.stringify(x.fields.map((f) => [f.id, f.value]));
     const was = look(r);
     await page.locator(`[data-jh-f="${first.id}"]`).focus({ timeout: this.t.actionMs }).catch(() => undefined);
     for (const end = Date.now() + SELF_WAIT_MS; this.selfStatus === null && Date.now() < end; ) await sleep(100, undefined, { signal: this.ac.signal });
@@ -1324,14 +1333,21 @@ export class ApplyRunner {
       r = await this.read();
       now = look(r);
     }
-    for (let before = now, end = Date.now() + SELF_CAP_MS; now !== was && Date.now() < end; ) {
+    if (now !== was) r = await this.stable(r, SELF_CAP_MS, 1);
+    return done(r, look(r) !== was);
+  }
+
+  /** `r`, or the first read after it that matches the read before it `same` times in a row (reads SELF_STABLE_MS apart), within `capMs`: the cap's last read is returned either way. */
+  private async stable(r: PageRead, capMs: number, same: number): Promise<PageRead> {
+    let before = look(r);
+    for (let n = 0, end = Date.now() + capMs; n < same && Date.now() < end; ) {
       await sleep(SELF_STABLE_MS, undefined, { signal: this.ac.signal });
       r = await this.read();
-      now = look(r);
-      if (now === before) break;
+      const now = look(r);
+      n = now === before ? n + 1 : 0;
       before = now;
     }
-    return done(r, now !== was);
+    return r;
   }
 
   /** One readPage on the run page: a busy page does not answer, so the read fails after READ_MS, and Stop ends the wait at once. */
@@ -1575,6 +1591,7 @@ export class ApplyRunner {
     const { gate, host } = this.o;
     let missed = false;
     let n = 0;
+    this.moved = false;
     for (const [i, p] of plans.entries()) {
       // A value the user typed is a filled value too: a send carrying it counts for I12.
       if (p.action === 'keep' && p.value) gate.addFilled(p.value);
@@ -1618,6 +1635,7 @@ export class ApplyRunner {
         if (p.source) this.wroteWith[k] = p.source;
         if (p.action === 'check' && f.kind === 'checkbox') this.ticked[f.id] = [...new Set([...(this.ticked[f.id] ?? f.chosen ?? []), p.value])];
         n++;
+        if (picks || p.action === 'select' || p.action === 'check') this.moved = true; // an option was taken: the page may now show more
         continue;
       }
       if (p.action === 'upload' && this.uploads?.refusedOf(k) !== undefined) continue; // the page refused it (act said so): not a field that was not ready

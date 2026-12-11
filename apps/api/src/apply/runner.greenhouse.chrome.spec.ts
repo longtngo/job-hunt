@@ -638,6 +638,83 @@ describe('the runner on Greenhouse react-select boxes', () => {
     T,
   );
 
+  // A react-select pick planned from the profile gets no AI-plan settle: the read after the round's fills must itself wait out a field the pick reveals.
+  const reveals = (ms: number) =>
+    `<div id=rev hidden><label for=ph>Phone</label><input id=ph name=ph type=tel></div><script>let seen = false; setInterval(() => { if (!seen && document.querySelector('.select__single-value')) { seen = true; setTimeout(() => { rev.hidden = false; }, ${ms}); } }, 20)</script>`;
+  /** Runs to review with Resume placed BEFORE the box (no upload quiet time after the pick); returns the wait from the pick to review. */
+  const afterPick = async (h: FakeHost, runner: ApplyRunner, f: Forms) => {
+    let picked = 0;
+    void runner.run(f.url('/p'));
+    while (!runner.page) await new Promise((r) => setTimeout(r, 5));
+    runner.page.on('console', (m) => m.text() === 'rs-pick question_1' && (picked ||= Date.now()));
+    await until(() => h.state?.s === 'review' || (h.state?.s === 'waiting' && h.state.turn === 'question'), 'review or a question', 30_000);
+    return Date.now() - picked;
+  };
+
+  it(
+    'a profile pick that reveals a field 400 ms later: the field is asked in the same round, not missing from review',
+    withRunner(ROUTES(GH_FIRST_NAME + RESUME + rsBox(AUTH) + reveals(400)), { stop: 'always' }, async ({ f, h, runner }) => {
+      const quiet = vi.spyOn(runner as unknown as { stable: () => Promise<unknown> }, 'stable');
+      await afterPick(h, runner, f);
+      expect(quiet).toHaveBeenCalledTimes(1); // the pick's round waits; the round that only types Phone into the revealed field does not
+      expect(reviewOf(runner, 'Phone')).toMatchObject({ value: '5550100', source: 'profile' });
+      expect(reviewOf(runner, AUTH_Q)).toMatchObject({ value: 'Yes', source: 'profile' });
+      expect(texts(h).filter((t) => t.startsWith('Filled'))).toHaveLength(2); // the pick's round, then the field it revealed
+    }),
+    T,
+  );
+
+  it(
+    'a profile pick that reveals nothing: one round, and the wait after the pick stays inside the cap',
+    withRunner(ROUTES(GH_FIRST_NAME + RESUME + rsBox(AUTH)), { stop: 'always' }, async ({ f, h, runner }) => {
+      const waited = await afterPick(h, runner, f);
+      expect(reviewOf(runner, 'Phone')).toBeUndefined();
+      expect(texts(h).filter((t) => t.startsWith('Filled'))).toHaveLength(1);
+      expect(waited).toBeLessThan(2000);
+    }),
+    T,
+  );
+
+  it(
+    'a profile pick that reveals a field 700 ms later (the slowest reveal the quiet time covers): still in the same round',
+    withRunner(ROUTES(GH_FIRST_NAME + RESUME + rsBox(AUTH) + reveals(700)), { stop: 'always' }, async ({ f, h, runner }) => {
+      await afterPick(h, runner, f);
+      expect(reviewOf(runner, 'Phone')).toMatchObject({ source: 'profile' });
+    }),
+    T,
+  );
+
+  // The same wait after the other option fills: a native select and a radio group planned from the profile (no AI plan, so no settle before this fix).
+  const revealsOn = (event: string, ms: number) =>
+    `<div id=rev hidden><label for=ph>Phone</label><input id=ph name=ph type=tel></div><script>document.addEventListener('${event}', () => setTimeout(() => { rev.hidden = false; }, ${ms}))</script>`;
+  const SELECT = `<label for=q>${AUTH_Q}</label><select id=q name=q><option value="">Select</option><option>Yes</option><option>No</option></select>`;
+  const RADIO = `<fieldset><legend>${AUTH_Q}</legend><label><input type=radio name=q value=Yes> Yes</label><label><input type=radio name=q value=No> No</label></fieldset>`;
+  for (const [what, inner, event, ms] of [['a native select', SELECT, 'change', 1500], ['a radio group', RADIO, 'click', 400]] as const)
+    it(
+      `${what} planned from the profile that reveals a field ${ms} ms later: the field is asked in the same round`,
+      withRunner(ROUTES(GH_FIRST_NAME + RESUME + inner + revealsOn(event, ms)), { stop: 'always' }, async ({ f, h, runner }) => {
+        void runner.run(f.url('/p'));
+        await until(() => h.state?.s === 'review' || (h.state?.s === 'waiting' && h.state.turn === 'question'), 'review or a question', 30_000);
+        expect(reviewOf(runner, 'Phone')).toMatchObject({ source: 'profile' });
+        expect(reviewOf(runner, AUTH_Q)).toMatchObject({ value: 'Yes', source: 'profile' });
+      }),
+      T,
+    );
+
+  it(
+    'a page that never goes quiet after a pick is read at the cap, not waited on',
+    withRunner(
+      ROUTES(GH_FIRST_NAME + RESUME + rsBox(AUTH) + "<input id=tick name=tick aria-label=Ticker><script>let seen = false; setInterval(() => { if (document.querySelector('.select__single-value')) tick.value = String(Date.now()); }, 100)</script>"),
+      { stop: 'always' },
+      async ({ f, h, runner }) => {
+        const waited = await afterPick(h, runner, f);
+        expect(waited).toBeGreaterThan(3500); // it did wait (the cap is 4 s) ...
+        expect(waited).toBeLessThan(8000); // ... and stopped waiting
+      },
+    ),
+    T,
+  );
+
   it(
     'two held boxes; the page moves one while its question is open: the skip never keeps the old value, review shows what is posted',
     withRunner(
