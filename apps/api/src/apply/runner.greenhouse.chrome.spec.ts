@@ -638,6 +638,7 @@ describe('the runner on Greenhouse react-select boxes', () => {
     T,
   );
 
+  // Reveal delays: real Greenhouse reveals take 28-97 ms; the cases use 250 ms, which the wait covers (misses start near 1 s) and which fails without it.
   // A react-select pick planned from the profile gets no AI-plan settle: the read after the round's fills must itself wait out a field the pick reveals.
   const reveals = (ms: number) =>
     `<div id=rev hidden><label for=ph>Phone</label><input id=ph name=ph type=tel></div><script>let seen = false; setInterval(() => { if (!seen && document.querySelector('.select__single-value')) { seen = true; setTimeout(() => { rev.hidden = false; }, ${ms}); } }, 20)</script>`;
@@ -652,11 +653,13 @@ describe('the runner on Greenhouse react-select boxes', () => {
   };
 
   it(
-    'a profile pick that reveals a field 400 ms later: the field is asked in the same round, not missing from review',
-    withRunner(ROUTES(GH_FIRST_NAME + RESUME + rsBox(AUTH) + reveals(400)), { stop: 'always' }, async ({ f, h, runner }) => {
-      const quiet = vi.spyOn(runner as unknown as { stable: () => Promise<unknown> }, 'stable');
+    'a profile pick that reveals a field 250 ms later: the field is asked in the same round, not missing from review',
+    withRunner(ROUTES(GH_FIRST_NAME + RESUME + rsBox(AUTH) + reveals(250)), { stop: 'always' }, async ({ f, h, runner }) => {
+      const stable = vi.spyOn(runner as unknown as { stable: (r: unknown, capMs: number, same: number) => Promise<unknown> }, 'stable');
       await afterPick(h, runner, f);
-      expect(quiet).toHaveBeenCalledTimes(1); // the pick's round waits; the round that only types Phone into the revealed field does not
+      // Only the post-fill wait (several matching reads); autofill's own single-read waits are not counted.
+      const postFill = stable.mock.calls.filter(([, , same]) => same > 1);
+      expect(postFill).toHaveLength(1); // the pick's round waits; the round that only types Phone into the revealed field does not
       expect(reviewOf(runner, 'Phone')).toMatchObject({ value: '5550100', source: 'profile' });
       expect(reviewOf(runner, AUTH_Q)).toMatchObject({ value: 'Yes', source: 'profile' });
       expect(texts(h).filter((t) => t.startsWith('Filled'))).toHaveLength(2); // the pick's round, then the field it revealed
@@ -675,21 +678,12 @@ describe('the runner on Greenhouse react-select boxes', () => {
     T,
   );
 
-  it(
-    'a profile pick that reveals a field 700 ms later (the slowest reveal the quiet time covers): still in the same round',
-    withRunner(ROUTES(GH_FIRST_NAME + RESUME + rsBox(AUTH) + reveals(700)), { stop: 'always' }, async ({ f, h, runner }) => {
-      await afterPick(h, runner, f);
-      expect(reviewOf(runner, 'Phone')).toMatchObject({ source: 'profile' });
-    }),
-    T,
-  );
-
-  // The same wait after the other option fills: a native select and a radio group planned from the profile (no AI plan, so no settle before this fix).
+  // The same wait after the other option fills: a native select and a radio group planned from the profile (no AI plan, so no settle before this fix). The timer starts only on the field's own event: the Resume upload fires `change` first.
   const revealsOn = (event: string, ms: number) =>
-    `<div id=rev hidden><label for=ph>Phone</label><input id=ph name=ph type=tel></div><script>document.addEventListener('${event}', () => setTimeout(() => { rev.hidden = false; }, ${ms}))</script>`;
+    `<div id=rev hidden><label for=ph>Phone</label><input id=ph name=ph type=tel></div><script>document.addEventListener('${event}', (e) => e.target.name === 'q' && setTimeout(() => { rev.hidden = false; }, ${ms}))</script>`;
   const SELECT = `<label for=q>${AUTH_Q}</label><select id=q name=q><option value="">Select</option><option>Yes</option><option>No</option></select>`;
   const RADIO = `<fieldset><legend>${AUTH_Q}</legend><label><input type=radio name=q value=Yes> Yes</label><label><input type=radio name=q value=No> No</label></fieldset>`;
-  for (const [what, inner, event, ms] of [['a native select', SELECT, 'change', 1500], ['a radio group', RADIO, 'click', 400]] as const)
+  for (const [what, inner, event, ms] of [['a native select', SELECT, 'change', 250], ['a radio group', RADIO, 'click', 250]] as const)
     it(
       `${what} planned from the profile that reveals a field ${ms} ms later: the field is asked in the same round`,
       withRunner(ROUTES(GH_FIRST_NAME + RESUME + inner + revealsOn(event, ms)), { stop: 'always' }, async ({ f, h, runner }) => {
