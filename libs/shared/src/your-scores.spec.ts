@@ -14,7 +14,7 @@ describe('effectiveScore', () => {
     const r = effectiveScore(AI, { pay: 2, culture: 8 });
     expect(r).toMatchObject({ score: 5.2, yours: false, rated: 2 });
     expect(scoreCaption(r)).toBe(
-      'Recomputed: AI overall 5.0 + your changes (pay −1, culture +2) averaged over 5 criteria = 5.0 + 0.2 = 5.2.',
+      'Recomputed: AI overall 5.0 + your changes (pay −1, culture +2) averaged over 6 criteria = 5.0 + 0.2 = 5.2.',
     );
   });
   it('keeps the AI score when nothing is rated', () => {
@@ -27,6 +27,12 @@ describe('effectiveScore', () => {
     expect(cap(AI, {})).toBe(
       "The AI's overall. Set any criterion and the overall is recomputed.",
     );
+  });
+  it('treats a cleared (null) bonus_equity rating as unrated', () => {
+    const r = effectiveScore(AI, { bonus_equity: null } as unknown as Parameters<typeof effectiveScore>[1]);
+    expect(r.rated).toBe(0);
+    expect(r.yours).toBe(false);
+    expect(r.score).toBe(AI.score);
   });
   it('prints a negative mean with a minus', () => {
     const r = effectiveScore(AI, { pay: 2 });
@@ -42,16 +48,26 @@ describe('effectiveScore', () => {
       'You set the overall yourself; it wins over the criteria.',
     );
   });
-  it('all five rated is yours', () => {
+  it('all six rated is yours', () => {
     expect(
       effectiveScore(AI, {
         skills: 6,
         level: 5,
         location: 10,
         pay: 2,
+        bonus_equity: 5,
         culture: 8,
       }),
-    ).toMatchObject({ score: 4.8, yours: true, rated: 5 });
+    ).toMatchObject({ score: 4.8, yours: true, rated: 6 });
+  });
+  it('rating bonus_equity on a score with no bonus_equity value moves it from the AI overall (I4)', () => {
+    const bd = { skills: 7, level: 6, location: 10, pay: 3, culture: 6 };
+    for (const breakdown of [bd, { ...bd, bonus_equity: null }, undefined]) {
+      const r = effectiveScore({ score: 7.4, breakdown }, { bonus_equity: 6 });
+      expect(r).toMatchObject({ score: 7.2, yours: false, rated: 1 });
+      expect(scoreCaption(r)).toContain('bonus_equity −1.4');
+      expect(scoreCaption(r)).toContain('averaged over 6 criteria');
+    }
   });
   it('with no AI score: the mean, or nothing', () => {
     expect(effectiveScore(null, { skills: 7, level: 6, pay: 5 })).toMatchObject(
@@ -78,32 +94,33 @@ describe('effectiveScore', () => {
         level: 2,
         location: 3,
         pay: 4,
+        bonus_equity: 6,
         culture: 5,
       }),
-    ).toMatchObject({ score: 3, yours: true });
+    ).toMatchObject({ score: 3.5, yours: true });
   });
-  it('four of five rated is not yours', () => {
+  it('five of six rated is not yours', () => {
     expect(
-      effectiveScore(AI, { skills: 6, level: 5, location: 10, pay: 2 }).yours,
+      effectiveScore(AI, { skills: 6, level: 5, location: 10, pay: 2, culture: 8 }).yours,
     ).toBe(false);
     expect(
-      effectiveScore(null, { skills: 6, level: 5, location: 10, pay: 2 }).yours,
+      effectiveScore(null, { skills: 6, level: 5, location: 10, pay: 2, culture: 8 }).yours,
     ).toBe(false);
   });
   it('a score with no breakdown uses the AI overall as every base (R6)', () => {
-    expect(effectiveScore({ score: 6 }, { pay: 4 }).score).toBe(5.6);
+    expect(effectiveScore({ score: 6 }, { pay: 4 }).score).toBe(5.7);
   });
   it('clamps to 0-10 and the caption keeps its arithmetic true', () => {
-    const zero = { skills: 0, level: 0, location: 0, pay: 0, culture: 0 };
+    const zero = { skills: 0, level: 0, location: 0, pay: 0, bonus_equity: 0, culture: 0 };
     const hi = effectiveScore(
       { score: 9, breakdown: zero },
-      { skills: 10, level: 10, location: 10, pay: 10, culture: 10 },
+      { skills: 10, level: 10, location: 10, pay: 10, bonus_equity: 10, culture: 10 },
     );
     expect(hi.score).toBe(10);
     expect(scoreCaption(hi)).toMatch(
       /= 9\.0 \+ 10\.0 = 19\.0, capped at 10\.0\.$/,
     );
-    const ten = { skills: 10, level: 10, location: 10, pay: 10, culture: 10 };
+    const ten = { skills: 10, level: 10, location: 10, pay: 10, bonus_equity: 10, culture: 10 };
     const lo = effectiveScore({ score: 1, breakdown: ten }, zero);
     expect(lo.score).toBe(0);
     expect(scoreCaption(lo)).toMatch(

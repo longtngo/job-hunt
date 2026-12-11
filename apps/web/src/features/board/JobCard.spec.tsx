@@ -11,12 +11,12 @@ const view = (j: ReturnType<typeof job>, onOpen = vi.fn(), draggable = true) => 
 };
 
 describe('JobCard', () => {
-  it('your scores: some criteria rated keeps "fit" with "<n> of 5 rated by you"; a score all yours reads "yours" with no badge; none rated has no badge', () => {
+  it('your scores: some criteria rated keeps "fit" with "<n> of 6 rated by you"; a score all yours reads "yours" with no badge; none rated has no badge', () => {
     view(job(1, { score: 5.2, ratedByYou: 2 }));
     expect(screen.getByTestId('score').textContent).toBe('5.2fit');
-    expect(screen.getByText('2 of 5 rated by you')).toBeTruthy();
+    expect(screen.getByText('2 of 6 rated by you')).toBeTruthy();
     cleanup();
-    view(job(2, { score: 4.8, ratedByYou: 5, scoreYours: true }));
+    view(job(2, { score: 4.8, ratedByYou: 6, scoreYours: true }));
     expect(screen.getByTestId('score').textContent).toBe('4.8yours');
     expect(screen.queryByText(/rated by you/)).toBeNull();
     cleanup();
@@ -31,7 +31,7 @@ describe('JobCard', () => {
     ['re-scoring in the Inbox', { status: 'ingested', progress: { step: 4, label: 'Scoring fit' } }, true],
   ] as const)('a card %s: the rated badge shows as the meta line does', (_n, o, shown) => {
     view(job(1, { score: 5.2, ratedByYou: 2, salaryShort: '$1/yr', ...o } as never));
-    expect([!!screen.queryByText('$1/yr'), !!screen.queryByText('2 of 5 rated by you')]).toEqual([shown, shown]);
+    expect([!!screen.queryByText('$1/yr'), !!screen.queryByText('2 of 6 rated by you')]).toEqual([shown, shown]);
   });
 
   it('a new job carries a New chip beside the company, outside its text; a viewed one has none', () => {

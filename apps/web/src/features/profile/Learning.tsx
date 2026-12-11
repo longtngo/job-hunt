@@ -255,7 +255,7 @@ function Learned({ d }: { d: LearningData }) {
             {[...d.differ].sort((x, y) => Math.abs(y.delta) - Math.abs(x.delta)).map(({ criterion, delta }) => {
               const w = `${Math.min(50, Math.abs(delta) * 16)}%`;
               return (
-                <li key={criterion} className="grid grid-cols-[62px_80px_minmax(0,1fr)] items-center gap-2.5 text-[13px] sm:grid-cols-[70px_120px_minmax(0,1fr)]">
+                <li key={criterion} className="grid grid-cols-[98px_80px_minmax(0,1fr)] items-center gap-2.5 text-[13px] sm:grid-cols-[98px_120px_minmax(0,1fr)]">
                   <span className="text-muted-foreground">{SCORE_LABEL[criterion]}</span>
                   <div aria-hidden="true" className="relative h-2.5 rounded-sm bg-muted after:absolute after:-top-0.5 after:-bottom-0.5 after:left-1/2 after:w-px after:bg-muted-foreground">
                     <i className={`absolute inset-y-0 rounded-sm ${delta < 0 ? 'bg-lo' : 'bg-hi'}`} style={delta < 0 ? { right: '50%', width: w } : { left: '50%', width: w }} />

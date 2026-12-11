@@ -29,7 +29,7 @@ describe('your scores copy, word for word from the agreed UI', () => {
     expect(copy.yours.notSaved).toBe('Not saved');
     expect(copy.yours.retry(8)).toBe('Retry 8');
     expect(copy.yours.badge).toBe('yours');
-    expect(copy.yours.ratedOf5(2)).toBe('2 of 5 rated by you');
+    expect(copy.yours.ratedOf5(2)).toBe('2 of 6 rated by you');
     // From the agreed prototype (v2.html), word for word.
     expect(copy.yours.hint).toBe('Click a score to set your own, a whole number 0-10.');
     expect(copy.yours.changeOverall).toBe('Change your overall');

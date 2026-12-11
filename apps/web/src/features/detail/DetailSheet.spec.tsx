@@ -416,21 +416,21 @@ describe('DetailSheet', () => {
     expect(screen.queryByText(/Dealbreaker hit/)).toBeNull();
   });
 
-  it('Why shows the five sub-scores as labelled bars with the number, banded like the score tile', async () => {
-    const breakdown = { skills: 8.5, level: 6.96, location: 10, pay: 3.9, culture: 4 };
+  it('Why shows the six sub-scores as labelled bars with the number, banded like the score tile', async () => {
+    const breakdown = { skills: 8.5, level: 6.96, location: 10, pay: 3.9, bonus_equity: 8.4, culture: 4 };
     await open(detail(1, { scoreDetail: { score: 7, rationale: 'r', strengths: [], gaps: [], dealbreakersHit: [], breakdown } }));
     const rows = within(screen.getByRole('list', { name: 'Fit breakdown' })).getAllByRole('listitem');
-    expect(rows.map((r) => r.textContent)).toEqual(['Skills8.5', 'Level7.0', 'Location10.0', 'Pay3.9', 'Culture4.0']);
+    expect(rows.map((r) => r.textContent)).toEqual(['Skills8.5', 'Level7.0', 'Location10.0', 'Pay3.9', 'Bonus & equity8.4', 'Culture4.0']);
     const fill = (i: number) => rows[i].querySelector('[data-testid="bar"]') as HTMLElement;
-    expect([0, 1, 2, 3, 4].map((i) => fill(i).style.width)).toEqual(['85%', '70%', '100%', '39%', '40%']);
-    expect([0, 1, 2, 3, 4].map((i) => fill(i).className.match(/bg-(hi|mid|lo)\b/)?.[1])).toEqual(['hi', 'hi', 'hi', 'lo', 'mid']);
+    expect([0, 1, 2, 3, 4, 5].map((i) => fill(i).style.width)).toEqual(['85%', '70%', '100%', '39%', '84%', '40%']);
+    expect([0, 1, 2, 3, 4, 5].map((i) => fill(i).className.match(/bg-(hi|mid|lo)\b/)?.[1])).toEqual(['hi', 'hi', 'hi', 'lo', 'hi', 'mid']);
   });
 
-  it('Why on a run scored before the breakdown existed: five rows to rate', async () => {
+  it('Why on a run scored before the breakdown existed: six rows to rate', async () => {
     await open(detail(1));
     expect(screen.getByText('Strong match.')).toBeTruthy();
     const rows = within(screen.getByRole('list', { name: 'Fit breakdown' })).getAllByRole('listitem');
-    expect(rows.map((r) => r.textContent)).toEqual(['Skillsrate', 'Levelrate', 'Locationrate', 'Payrate', 'Culturerate']);
+    expect(rows.map((r) => r.textContent)).toEqual(['Skillsrate', 'Levelrate', 'Locationrate', 'Payrate', 'Bonus & equityrate', 'Culturerate']);
   });
 
   it('Why says which profile version the score used', async () => {

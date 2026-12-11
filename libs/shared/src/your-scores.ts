@@ -5,14 +5,6 @@ import { BREAKDOWN_KEYS, type ScoreOutput } from './schemas';
 export const SCORE_KEYS = [...BREAKDOWN_KEYS, 'overall'] as const;
 export type ScoreKey = (typeof SCORE_KEYS)[number];
 export type YourScores = Partial<Record<ScoreKey, number>>;
-export const SCORE_LABEL: Record<ScoreKey, string> = {
-  skills: 'Skills',
-  level: 'Level',
-  location: 'Location',
-  pay: 'Pay',
-  culture: 'Culture',
-  overall: 'Overall',
-};
 
 const Rating = z.int().min(0).max(10).nullable().optional();
 export const YourScoresPatch = z
@@ -21,6 +13,7 @@ export const YourScoresPatch = z
     level: Rating,
     location: Rating,
     pay: Rating,
+    bonus_equity: Rating,
     culture: Rating,
     overall: Rating,
   })
@@ -65,7 +58,7 @@ export function effectiveScore(
     const items = set.map((key) => ({ key, value: mine[key] as number }));
     return {
       score: round1(items.reduce((s, i) => s + i.value, 0) / rated),
-      yours: rated === 5,
+      yours: rated === BREAKDOWN_KEYS.length,
       rated,
       working: { kind: 'mean', items },
     };
@@ -75,11 +68,11 @@ export function effectiveScore(
     key,
     delta: (mine[key] as number) - (ai.breakdown?.[key] ?? ai.score),
   }));
-  const mean = changes.reduce((s, c) => s + c.delta, 0) / 5;
+  const mean = changes.reduce((s, c) => s + c.delta, 0) / BREAKDOWN_KEYS.length;
   const raw = round1(ai.score + mean);
   return {
     score: clamp(raw),
-    yours: rated === 5,
+    yours: rated === BREAKDOWN_KEYS.length,
     rated,
     working: { kind: 'recomputed', ai: ai.score, changes, mean, raw },
   };
@@ -108,7 +101,7 @@ export function scoreCaption(r: ReturnType<typeof effectiveScore>): string {
         .join(', ');
       const capped =
         r.score !== w.raw ? `, capped at ${f1(r.score as number)}` : '';
-      return `Recomputed: AI overall ${f1(w.ai)} + your changes (${list}) averaged over 5 criteria = ${f1(w.ai)} ${w.mean < 0 ? '−' : '+'} ${f1(Math.abs(w.mean))} = ${f1(w.raw)}${capped}.`;
+      return `Recomputed: AI overall ${f1(w.ai)} + your changes (${list}) averaged over ${BREAKDOWN_KEYS.length} criteria = ${f1(w.ai)} ${w.mean < 0 ? '−' : '+'} ${f1(Math.abs(w.mean))} = ${f1(w.raw)}${capped}.`;
     }
   }
 }

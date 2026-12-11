@@ -1,11 +1,13 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Logger } from '@nestjs/common';
+import { effectiveScore } from '@jh/shared';
 import { eq } from 'drizzle-orm';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openDb, type DbHandle } from '../db/db';
 import { jobs, learnedPrefs, learnRuns, profile, ratingEvents } from '../db/schema';
-import { newestDoneRun, newestRun, ratingRows, researchOutput, scorePrefs, useLearned } from './state';
+import { newestDoneRun, newestRun, ratingRows, researchOutput, scoreOutput, scorePrefs, useLearned } from './state';
 
 let home: string;
 let handle: DbHandle;
@@ -136,5 +138,46 @@ describe('researchOutput insight fields (lenient read, I8)', () => {
   it('a pre-insights record has none of the keys', () => {
     const r = read({ client: { name: 'A', how: 'post' }, facts: [] });
     expect(r).toEqual({ client: { name: 'A', how: 'post' }, facts: [] });
+  });
+});
+
+describe('scoreOutput breakdown read (I1, I3)', () => {
+  const five = { skills: 5, level: 6, location: 7, pay: 4, culture: 3 };
+  const read = (breakdown: unknown, id = 'a') =>
+    scoreOutput({ outputJson: JSON.stringify({ score: 6, rationale: id, strengths: [], gaps: [], dealbreakersHit: [], breakdown }) });
+  it('a stored 5-key row keeps its five numbers, no bonus_equity key, no warning', () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    try {
+      const b = read(five, 'five')?.breakdown;
+      expect(b).toEqual(five);
+      expect(b).not.toHaveProperty('bonus_equity');
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+  it('bonus_equity null stays null; a number stays', () => {
+    expect(read({ ...five, bonus_equity: null }, 'null')?.breakdown).toEqual({ ...five, bonus_equity: null });
+    expect(read({ ...five, bonus_equity: 6 }, 'six')?.breakdown).toEqual({ ...five, bonus_equity: 6 });
+  });
+  it('a wrong-type bonus_equity reads as absent and the recompute stays finite', () => {
+    const o = read({ ...five, bonus_equity: 'x' }, 'x');
+    expect(o?.breakdown).toEqual(five);
+    expect(o?.breakdown).not.toHaveProperty('bonus_equity');
+    expect(Number.isFinite(effectiveScore(o, { bonus_equity: 9 }).score)).toBe(true);
+  });
+});
+
+describe('scoreOutput bonusEquityFrom read', () => {
+  const read = (extra: Record<string, unknown>) =>
+    scoreOutput({ outputJson: JSON.stringify({ score: 6, rationale: 'r', strengths: [], gaps: [], dealbreakersHit: [], ...extra }) });
+  it('a wrong-type value reads as null', () => {
+    expect(read({ bonusEquityFrom: 42 })?.bonusEquityFrom).toBeNull();
+    expect(read({ bonusEquityFrom: { a: 1 } })?.bonusEquityFrom).toBeNull();
+  });
+  it('a string and an explicit null are kept; absent stays absent', () => {
+    expect(read({ bonusEquityFrom: 'RSUs' })?.bonusEquityFrom).toBe('RSUs');
+    expect(read({ bonusEquityFrom: null })?.bonusEquityFrom).toBeNull();
+    expect(read({})).not.toHaveProperty('bonusEquityFrom');
   });
 });

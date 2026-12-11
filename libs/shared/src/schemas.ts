@@ -172,10 +172,26 @@ export const isOldResearch = (o: unknown): o is { facts: Fact[] } =>
 export const ScreenOutput = z.object({ obviousMisfit: z.boolean(), reason: z.string() });
 export type ScreenOutput = z.infer<typeof ScreenOutput>;
 
-export const BREAKDOWN_KEYS = ['skills', 'level', 'location', 'pay', 'culture'] as const;
-const Breakdown = z.object({ skills: z.number(), level: z.number(), location: z.number(), pay: z.number(), culture: z.number() });
+export const BREAKDOWN_KEYS = ['skills', 'level', 'location', 'pay', 'bonus_equity', 'culture'] as const;
+/** bonus_equity: absent = scored before it existed, null = not stated; a wrong-typed value reads as absent so it never fails a score or a stored read. */
+const Breakdown = z.object({ skills: z.number(), level: z.number(), location: z.number(), pay: z.number(), bonus_equity: z.number().nullable().optional().catch(undefined), culture: z.number() })
+  // The catch leaves a wrong-typed value as an undefined key; drop it so 'bonus_equity' in breakdown means a stored number or null.
+  .transform((b): typeof b => {
+    const { bonus_equity: v, ...rest } = b;
+    return v === undefined ? rest : b;
+  });
 export type Breakdown = z.infer<typeof Breakdown>;
 export type BreakdownKey = (typeof BREAKDOWN_KEYS)[number];
+/** Each score's name for people. Here, not in your-scores.ts, because copy.ts needs it and your-scores.ts imports copy.ts. */
+export const SCORE_LABEL: Record<BreakdownKey | 'overall', string> = {
+  skills: 'Skills',
+  level: 'Level',
+  location: 'Location',
+  pay: 'Pay',
+  bonus_equity: 'Bonus & equity',
+  culture: 'Culture',
+  overall: 'Overall',
+};
 export const Adjustment = z.object({ criterion: z.enum(BREAKDOWN_KEYS), delta: z.number(), preferenceId: z.number(), because: z.string() });
 export type Adjustment = z.infer<typeof Adjustment>;
 /** Stored on a score run: the preference ids sent, the newest done learn run then (null with none), and the normalised adjustments. */
@@ -189,6 +205,8 @@ export const ScoreOutput = z.object({
   dealbreakersHit: z.array(z.string()),
   /** Sub-scores 0-10; runs scored before the breakdown existed have none. */
   breakdown: Breakdown.optional(),
+  /** What bonus_equity was read from (at most 80 characters); null when it is null, absent on older runs. */
+  bonusEquityFrom: z.string().nullable().optional().catch(null),
   /** The learned preferences this run sent and what they moved; runs without any have none. */
   learned: LearnedOutput.optional(),
   /** The Home city the pay band was read for (null: none set); runs scored before it was recorded have none and are never stale for it. */
@@ -286,9 +304,9 @@ export interface JobSummary {
   techs: string[];
   /** The effective score: the AI's, moved by your ratings, or your own overall (effectiveScore). */
   score: number | null;
-  /** How many of the five criteria you rated. */
+  /** How many of the six criteria you rated. */
   ratedByYou: number;
-  /** The score is all yours: your overall, or all five criteria rated. */
+  /** The score is all yours: your overall, or all six criteria rated. */
   scoreYours: boolean;
   /** Scored against an older profile. Never set for a job with no score or while the profile is empty. */
   stale: boolean;

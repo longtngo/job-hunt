@@ -93,7 +93,7 @@ describe('normalizeScore', () => {
   });
   it('clamps and rounds each breakdown sub-score like the score; a run with no breakdown keeps none', () => {
     const breakdown = { skills: 7.26, level: 11, location: -1, pay: Number.NaN, culture: 4 };
-    expect(normalizeScore({ ...base, score: 7, dealbreakersHit: [], breakdown }, []).breakdown).toEqual({ skills: 7.3, level: 10, location: 0, pay: 0, culture: 4 });
+    expect(normalizeScore({ ...base, score: 7, dealbreakersHit: [], breakdown }, []).breakdown).toEqual({ skills: 7.3, level: 10, location: 0, pay: 0, culture: 4, bonus_equity: null });
     expect(normalizeScore({ ...base, score: 7, dealbreakersHit: [] }, [])).not.toHaveProperty('breakdown');
   });
 

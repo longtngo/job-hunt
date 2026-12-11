@@ -92,7 +92,8 @@ export const FIXED: Record<Task, unknown> = {
   },
   score: {
     score: 7, rationale: 'Fake rationale.', strengths: ['Fit'], gaps: [], dealbreakersHit: [],
-    breakdown: { skills: 8, level: 7, location: 9, pay: 5, culture: 6 },
+    breakdown: { skills: 8, level: 7, location: 9, pay: 5, bonus_equity: 7, culture: 6 },
+    bonusEquityFrom: 'post: annual bonus and RSUs',
   },
   round: { people: [], likelyTopics: ['Systems'], tips: ['Be concise'] },
   learn: { preferences: [] },

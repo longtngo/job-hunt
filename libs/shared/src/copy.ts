@@ -1,5 +1,5 @@
 import type { SearchReason } from './search';
-import { LEARN_MIN, MANUAL_MAX, type BreakdownKey, type ErrorKind, type PipelineKind } from './schemas';
+import { LEARN_MIN, MANUAL_MAX, SCORE_LABEL, type BreakdownKey, type ErrorKind, type PipelineKind } from './schemas';
 
 /** `notRun`: the blocking prerequisite never ran (or archive cut it), rather than failed. */
 export interface ErrorCtx { host?: string; chars?: number; status?: number; prerequisite?: string; notRun?: boolean; message?: string; minutes?: number }
@@ -145,7 +145,7 @@ export const copy = {
     retry: (n: number) => `Retry ${n}`,
     invalid: 'Enter a whole number from 0 to 10.',
     badge: 'yours',
-    ratedOf5: (n: number) => `${n} of 5 rated by you`,
+    ratedOf5: (n: number) => `${n} of 6 rated by you`,
     setOverall: 'Set your overall',
     changeOverall: 'Change your overall',
     clearOverall: 'Clear your overall',
@@ -226,7 +226,7 @@ export const copy = {
     },
     differTitle: 'Where you differ from the AI',
     differ: (criterion: BreakdownKey, delta: number) =>
-      Math.abs(delta) < 0.5 ? 'About the same' : `You rate ${criterion} ${Math.abs(delta).toFixed(1)} ${delta < 0 ? 'lower' : 'higher'} than the AI`,
+      Math.abs(delta) < 0.5 ? 'About the same' : `You rate ${SCORE_LABEL[criterion].toLowerCase()} ${Math.abs(delta).toFixed(1)} ${delta < 0 ? 'lower' : 'higher'} than the AI`,
     learnedTitle: 'What it learned',
     use: 'Use these when scoring',
     useOn: 'Fed to the scorer with your preferences. Edit any line in your own words, or add your own. A deleted line may come back if new ratings point that way.',

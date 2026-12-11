@@ -1,4 +1,4 @@
-import { ApplyEssayOutput, ApplyMapOutput, ClientCall, Distilled, ParseCall, ParseOutput, PayCall, prompts, ResearchCall, RoundOutput, TOPICS, ScoreCall, ScoreLearnedCall, ScreenOutput, SearchCall } from '@jh/shared';
+import { type ScoreOutput, ApplyEssayOutput, ApplyMapOutput, ClientCall, Distilled, ParseCall, ParseOutput, PayCall, prompts, ResearchCall, RoundOutput, TOPICS, ScoreCall, ScoreLearnedCall, ScreenOutput, SearchCall } from '@jh/shared';
 import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,7 +7,7 @@ import { MockLanguageModelV4 } from 'ai/test';
 import { z } from 'zod';
 import { classify } from './classify';
 import { aiModels, FIXED, fakeModels, TOOLS, type Task } from './models';
-import { AiTimeout, runTask, TIMEOUT_MS } from './tasks';
+import { AiTimeout, normalizeScore, runTask, TIMEOUT_MS } from './tasks';
 import { errorMessage } from '@jh/shared';
 
 const live = () => new AbortController().signal;
@@ -297,5 +297,33 @@ describe('models', () => {
     expect(r.output.facts.map((x) => x.key)).toEqual([...TOPICS]);
     expect(r.output.facts.every((x) => x.asOf)).toBe(true);
     expect(TIMEOUT_MS.client).toBe(300_000);
+  });
+});
+
+describe('normalizeScore bonus_equity', () => {
+  const base: ScoreOutput = { score: 7, rationale: 'r', strengths: [], gaps: [], dealbreakersHit: [] };
+  const five = { skills: 8, level: 7, location: 9, pay: 5, culture: 6 };
+  const run = (be: unknown, from?: unknown) => normalizeScore({ ...base, breakdown: { ...five, bonus_equity: be } as never, bonusEquityFrom: from as never }, []);
+  it('clamps a number to 0-10; missing, null and non-finite are null', () => {
+    expect(run(12, 'p').breakdown?.bonus_equity).toBe(10);
+    expect(run(-1, 'p').breakdown?.bonus_equity).toBe(0);
+    expect(run(undefined).breakdown?.bonus_equity).toBeNull();
+    expect(run(Number.NaN).breakdown?.bonus_equity).toBeNull();
+    expect(run(null).breakdown?.bonus_equity).toBeNull();
+    expect(normalizeScore({ ...base, breakdown: five }, []).breakdown).toEqual({ ...five, bonus_equity: null });
+    expect(normalizeScore(base, []).breakdown).toBeUndefined();
+  });
+  it('bonusEquityFrom is trimmed, clipped to 80, and null when the score is null or the text empty', () => {
+    expect(run(5, '  post: RSUs  ').bonusEquityFrom).toBe('post: RSUs');
+    expect(run(5, 'x'.repeat(100)).bonusEquityFrom).toHaveLength(80);
+    expect(run(null, 'post: RSUs').bonusEquityFrom).toBeNull();
+    expect(run(5, '').bonusEquityFrom).toBeNull();
+    expect(run(5, '   ').bonusEquityFrom).toBeNull();
+    expect(run(5, undefined).bonusEquityFrom).toBeNull();
+  });
+  it('I8: the fake model score normalizes to a number and a non-empty source', () => {
+    const out = normalizeScore(FIXED.score as ScoreOutput, []);
+    expect(typeof out.breakdown?.bonus_equity).toBe('number');
+    expect(out.bonusEquityFrom).toBeTruthy();
   });
 });

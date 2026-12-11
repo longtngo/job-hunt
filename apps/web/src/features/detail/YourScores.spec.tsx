@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { toast } from 'sonner';
 import { copy, effectiveScore, type JobDetail, type ScoreOutput, type YourScores } from '@jh/shared';
@@ -84,7 +84,7 @@ describe('your scores in the fit breakdown', () => {
 
   it('partly yours: rows, the recomputed caption and the struck AI overall', async () => {
     await open(partly());
-    expect(rows().map((r) => r.textContent)).toEqual(['Skills7.0', 'Level6.0', 'Location10.0', 'PayAI 3.02yours', 'CultureAI 6.08yours']);
+    expect(rows().map((r) => r.textContent)).toEqual(['Skills7.0', 'Level6.0', 'Location10.0', 'PayAI 3.02yours', 'Bonus & equitynot scored yetScored before this row existed. Re-score', 'CultureAI 6.08yours']);
     expect(within(row('Skills')).getByRole('button', { name: 'Skills: AI 7.0. Set your own Skills score' }).title).toBe('Set your own Skills score');
     expect(within(row('Pay')).getByRole('button', { name: 'Reset Pay' })).toBeTruthy();
     // The tick marks the AI's value only on a row whose rating differs from it.
@@ -94,7 +94,7 @@ describe('your scores in the fit breakdown', () => {
     expect((row('Pay').querySelector('[data-testid="bar"]') as HTMLElement).className).toMatch(/\bbg-lo\b/);
     expect(within(overall()).getByText('5.2')).toBeTruthy();
     expect(within(overall()).getByText('AI 5.0').tagName).toBe('S');
-    expect(within(overall()).getByText('Recomputed: AI overall 5.0 + your changes (pay −1, culture +2) averaged over 5 criteria = 5.0 + 0.2 = 5.2.')).toBeTruthy();
+    expect(within(overall()).getByText('Recomputed: AI overall 5.0 + your changes (pay −1, culture +2) averaged over 6 criteria = 5.0 + 0.2 = 5.2.')).toBeTruthy();
     expect(screen.getByText(copy.yours.hint)).toBeTruthy();
   });
 
@@ -130,7 +130,7 @@ describe('your scores in the fit breakdown', () => {
   });
 
   it('no struck AI overall when the shown overall reads the same as the AI one', async () => {
-    // 5.04 + (pay 3 - 3) / 5 rounds to 5.0, which is the AI's 5.04 as shown.
+    // 5.04 + (pay 3 - 3) / 6 rounds to 5.0, which is the AI's 5.04 as shown.
     await open(detail(1, { score: 5, yourScores: { pay: 3 }, scoreDetail: { ...AI, score: 5.04 } }));
     expect(within(overall()).getByText('5.0')).toBeTruthy();
     expect(within(overall()).queryByText(/^AI /)).toBeNull();
@@ -177,11 +177,11 @@ describe('your scores in the fit breakdown', () => {
     await waitFor(() => expect(within(overall()).queryByText(copy.yours.savingBadge)).toBeNull());
   });
 
-  // partly: AI 5.0, pay 2 (AI 3) and culture 8 (AI 6) make 5.2; skills 9 (AI 7) adds +2 / 5.
+  // partly: AI 5.0, pay 2 (AI 3) and culture 8 (AI 6) make 5.2; skills 9 (AI 7) adds +2 / 6.
   it.each([
-    ['one row', [['Skills', '9']], '5.6'],
-    ['two rows, the second queued behind the first', [['Skills', '9'], ['Level', '8']], '6.0'],
-    ['a reset', [['Pay', '↺']], '5.4'],
+    ['one row', [['Skills', '9']], '5.5'],
+    ['two rows, the second queued behind the first', [['Skills', '9'], ['Level', '8']], '5.8'],
+    ['a reset', [['Pay', '↺']], '5.3'],
   ] as const)('while %s saves, the overall shows the score the pending ratings make', async (_n, sets, want) => {
     await open(partly());
     const h = hold();
@@ -217,7 +217,7 @@ describe('your scores in the fit breakdown', () => {
     const h = hold();
     replies = [{ gate: h.gate }];
     enter(edit('Skills', '9'));
-    const now = [row('Skills').textContent, within(overall()).queryByText('5.6') != null];
+    const now = [row('Skills').textContent, within(overall()).queryByText('5.5') != null];
     h.open();
     await settle(30);
     expect(now).toEqual(['SkillsAI 7.09saving…', true]);
@@ -268,7 +268,7 @@ describe('your scores in the fit breakdown', () => {
     h.open();
     await waitFor(() => expect(row('Pay').textContent).toBe('PayAI 3.07yours'));
     expect(saving()).toEqual([]);
-    expect(within(overall()).getByText('6.2')).toBeTruthy(); // 5.0 + (pay +4, culture +2) / 5
+    expect(within(overall()).getByText('6.0')).toBeTruthy(); // 5.0 + (pay +4, culture +2) / 6
     expect(toast.error).not.toHaveBeenCalled();
   });
 
@@ -415,7 +415,7 @@ describe('your scores in the fit breakdown', () => {
   it('no AI score, a hand job: the hand line, Score it with AI, rate rows and the mean caption', async () => {
     await open(detail(1, { scoreDetail: null, byHand: true, score: 6, ratedByYou: 3, yourScores: { skills: 7, level: 6, pay: 5 } }));
     expect(screen.getByText(copy.yours.handNoAi, { exact: false })).toBeTruthy();
-    expect(rows().map((r) => r.textContent)).toEqual(['Skills7yours', 'Level6yours', 'Locationrate', 'Pay5yours', 'Culturerate']);
+    expect(rows().map((r) => r.textContent)).toEqual(['Skills7yours', 'Level6yours', 'Locationrate', 'Pay5yours', 'Bonus & equityrate', 'Culturerate']);
     expect(screen.queryByTestId('aimark')).toBeNull();
     expect(within(overall()).getByText('No AI score: the mean of your 3 criteria (skills 7, level 6, pay 5) = 6.0.')).toBeTruthy();
     expect(within(overall()).queryByText(/^AI /)).toBeNull();
@@ -451,7 +451,7 @@ describe('your scores in the fit breakdown', () => {
 
   it('no breakdown: every row reads rate, and a rating there is set like any other', async () => {
     await open(detail(1, { score: 5, scoreDetail: { ...AI, breakdown: undefined } }));
-    expect(rows().map((r) => r.textContent)).toEqual(['Skillsrate', 'Levelrate', 'Locationrate', 'Payrate', 'Culturerate']);
+    expect(rows().map((r) => r.textContent)).toEqual(['Skillsrate', 'Levelrate', 'Locationrate', 'Payrate', 'Bonus & equityrate', 'Culturerate']);
     enter(edit('Pay', '4'));
     await waitFor(() => expect(row('Pay').textContent).toBe('Pay4yours'));
   });
@@ -651,7 +651,7 @@ describe('your scores in the fit breakdown', () => {
 });
 
 describe("Back to the AI's scores", () => {
-  const ALL_NULL = { skills: null, level: null, location: null, pay: null, culture: null, overall: null, source: 'back' };
+  const ALL_NULL = { skills: null, level: null, location: null, pay: null, bonus_equity: null, culture: null, overall: null, source: 'back' };
   const back = () => fireEvent.click(screen.getByRole('button', { name: copy.yours.back }));
   const undo = () => screen.findByRole('button', { name: copy.yours.undo });
   const confirm = () => screen.queryByText(copy.yours.backToast, { exact: false });
@@ -958,11 +958,12 @@ describe('review round 1', () => {
       'Level: AI 6.0. Set your own Level score',
       'Location: AI 10.0. Set your own Location score',
       'Pay: yours 2, AI 3.0. Change your Pay score',
+      'Bonus & equity: not scored yet. Rate Bonus & equity yourself',
       'Culture: yours 8, AI 6.0. Change your Culture score',
     ]);
     expect(within(row('Pay')).getByRole('button', { name: 'Pay: yours 2, AI 3.0. Change your Pay score' })).toBeTruthy();
     // The tooltip names the same action, so its description never contradicts the name.
-    expect(rows().map((r) => within(r).getAllByRole('button')[0].title)).toEqual(['Set your own Skills score', 'Set your own Level score', 'Set your own Location score', 'Change your Pay score', 'Change your Culture score']);
+    expect(rows().map((r) => within(r).getAllByRole('button')[0].title)).toEqual(['Set your own Skills score', 'Set your own Level score', 'Set your own Location score', 'Change your Pay score', 'Rate Bonus & equity yourself', 'Change your Culture score']);
     expect(row('Pay').querySelector('s')?.textContent).toBe('AI 3.0');
     expect(row('Skills').querySelector('s')).toBeNull();
   });
@@ -971,5 +972,113 @@ describe('review round 1', () => {
     await open(detail(1, { scoreDetail: null, byHand: true, score: 6, ratedByYou: 1, yourScores: { skills: 7 } }));
     expect(within(row('Skills')).getByRole('button', { name: 'Skills: yours 7. Change your Skills score' })).toBeTruthy();
     expect(within(row('Pay')).getByRole('button', { name: 'Pay: no score yet. Rate Pay yourself' })).toBeTruthy();
+  });
+});
+
+// The sixth row (Bonus & equity): what the breakdown holds says which of three states it is in.
+describe('the Bonus & equity row', () => {
+  const be = (bonus: number | null | 'absent', from?: string | null) => {
+    const { culture, ...rest } = AI.breakdown!;
+    const breakdown = bonus === 'absent' ? { ...rest, culture } : { ...rest, bonus_equity: bonus, culture };
+    return detail(1, { score: 5, scoreDetail: { ...AI, breakdown, ...(from !== undefined && { bonusEquityFrom: from }) } });
+  };
+  const bar = () => row('Bonus & equity').querySelector('[data-testid="bar"]');
+  const track = () => row('Bonus & equity').querySelector('.h-1\\.5'); // the grey track every other row draws
+  const HOSTILE = '<script>alert(1)</script> $5 | a\nb';
+
+  it('scored: the AI value with a bar, and what it was read from as plain text', async () => {
+    await open(be(8.4, HOSTILE));
+    const r = row('Bonus & equity');
+    expect(r.textContent).toBe(`Bonus & equity8.4AI read: ${HOSTILE}`);
+    expect(r.querySelector('script')).toBeNull();
+    expect(bar()).not.toBeNull();
+    expect(track()).not.toBeNull();
+    expect(within(r).queryByRole('button', { name: 'Re-score' })).toBeNull();
+  });
+
+  it('scored with no source: the value and no hint', async () => {
+    await open(be(8.4, null));
+    expect(row('Bonus & equity').textContent).toBe('Bonus & equity8.4');
+  });
+
+  it('not stated (null): italic "not stated", no bar, no number, and why', async () => {
+    await open(be(null));
+    const r = row('Bonus & equity');
+    expect(r.textContent).toBe('Bonus & equitynot stated'); // unrated: just the word, no note line
+    expect(r.querySelector('.italic')?.textContent).toBe('not stated');
+    expect(bar()).toBeNull();
+    expect(track()).toBeNull();
+    expect(within(r).queryByRole('button', { name: 'Re-score' })).toBeNull();
+  });
+
+  it('absent (scored before the row existed): "not scored yet", a note, and Re-score runs the single-job score run', async () => {
+    await open(be('absent'));
+    const r = row('Bonus & equity');
+    expect(r.textContent).toBe('Bonus & equitynot scored yetScored before this row existed. Re-score');
+    expect(track()).toBeNull();
+    fireEvent.click(within(r).getByRole('button', { name: 'Re-score' }));
+    await waitFor(() => expect(runs).toEqual([{ kind: 'score' }]));
+  });
+
+  it('Re-score reads "Re-scoring…" and is disabled while the run is out, then "Re-score" again', async () => {
+    await open(be('absent'));
+    const h = hold();
+    server.use(http.post('*/api/jobs/:id/run', async () => { await h.gate; return HttpResponse.json({}); }));
+    fireEvent.click(within(row('Bonus & equity')).getByRole('button', { name: 'Re-score' }));
+    const b = await within(row('Bonus & equity')).findByRole('button', { name: 'Re-scoring…' });
+    expect(b.getAttribute('aria-disabled') ?? String((b as HTMLButtonElement).disabled)).toBe('true');
+    h.open();
+    await within(row('Bonus & equity')).findByRole('button', { name: 'Re-score' });
+  });
+
+  it('not stated: the value button names the visible word, not "no score yet"', async () => {
+    await open(be(null));
+    expect(within(row('Bonus & equity')).getByRole('button', { name: 'Bonus & equity: not stated. Rate Bonus & equity yourself' })).toBeTruthy();
+  });
+
+  it('Re-score is hidden while a score run is in progress, and the rest of the note stays', async () => {
+    const { culture, ...rest } = AI.breakdown!;
+    await open(detail(1, { score: 5, progress: { step: 4, label: 'x' }, scoreDetail: { ...AI, breakdown: { ...rest, culture } } }));
+    expect(within(row('Bonus & equity')).queryByRole('button', { name: /Re-scor/ })).toBeNull();
+    expect(row('Bonus & equity').textContent).toContain('Scored before this row existed.');
+  });
+
+  it('rated with no AI value, the note adds that your rating counts against the AI overall', async () => {
+    await open(be('absent'));
+    enter(edit('Bonus & equity', '6'));
+    await waitFor(() => expect(row('Bonus & equity').textContent).toBe('Bonus & equity6yoursScored before this row existed. Re-score Your rating counts against the AI overall until then.'));
+    cleanup();
+    await open(be(null));
+    enter(edit('Bonus & equity', '6'));
+    await waitFor(() => expect(row('Bonus & equity').textContent).toBe('Bonus & equity6yoursNot stated in the post, so the AI left it out. Your rating counts against the AI overall.'));
+  });
+
+  it('a scored row rated by you gets no counts-against sentence', async () => {
+    await open(be(8.4, 'post: bonus'));
+    enter(edit('Bonus & equity', '6'));
+    await waitFor(() => expect(row('Bonus & equity').textContent).toContain('6yours'));
+    expect(row('Bonus & equity').textContent).not.toContain('counts against');
+  });
+
+  it.each([['scored', 8.4, 'AI 8.4'], ['not stated', null, ''], ['not scored yet', 'absent', '']] as const)('%s: rating it works, the yours pill shows, a bar shows, and only the AI value is struck', async (_n, v, struck) => {
+    await open(be(v, 'post: bonus'));
+    enter(edit('Bonus & equity', '6'));
+    await waitFor(() => expect(row('Bonus & equity').textContent).toContain('6yours'));
+    expect(puts).toEqual([{ bonus_equity: 6 }]);
+    expect(bar()).not.toBeNull();
+    expect(row('Bonus & equity').querySelector('s')?.textContent ?? '').toBe(struck);
+  });
+
+  it('the label is one element with no truncation, in a 98px label column', async () => {
+    await open(be(8.4));
+    const label = row('Bonus & equity').firstElementChild as HTMLElement;
+    expect(label.textContent).toBe('Bonus & equity');
+    expect(label.className).not.toMatch(/truncate|line-clamp|overflow/);
+    expect(screen.getByRole('list', { name: 'Fit breakdown' }).className).toContain('grid-cols-[98px_');
+  });
+
+  it('no breakdown at all: the row reads rate like the others, with no note and no Re-score', async () => {
+    await open(detail(1, { score: 5, scoreDetail: { ...AI, breakdown: undefined } }));
+    expect(row('Bonus & equity').textContent).toBe('Bonus & equityrate');
   });
 });

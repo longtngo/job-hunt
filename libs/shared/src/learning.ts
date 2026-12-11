@@ -199,7 +199,7 @@ export function cutReason(s: string): string {
 export const PREF_ID = /^p([1-9]\d*)$/;
 
 /** The model's adjustments, checked against the preference ids sent (I15): an item needs a `p<id>` that was sent, a criterion, a finite
- * delta and a string reason; the first per (preference, criterion) wins; reasons are cut to BECAUSE_MAX characters; none without a breakdown. */
+ * delta, a string reason and a number in the breakdown for its criterion; the first per (preference, criterion) wins; reasons are cut to BECAUSE_MAX characters; none without a breakdown. */
 export function normalizeAdjustments(raw: unknown[], sent: number[], breakdown: Breakdown | undefined): Adjustment[] {
   if (!breakdown) return [];
   const out: Adjustment[] = [];
@@ -210,6 +210,7 @@ export function normalizeAdjustments(raw: unknown[], sent: number[], breakdown: 
     const id = m ? Number(m[1]) : NaN;
     // Number.isFinite is false for anything but a finite number.
     if (!sent.includes(id) || !isBreakdownKey(criterion) || !Number.isFinite(delta) || typeof because !== 'string') continue;
+    if (typeof breakdown[criterion] !== 'number') continue; // no AI value (null or absent) to adjust: nets and capLearned read it as a number
     if (out.some((o) => o.preferenceId === id && o.criterion === criterion)) continue;
     out.push({ criterion, delta: delta as number, preferenceId: id, because: cutReason(because) });
   }
@@ -254,11 +255,13 @@ export function capLearned(scored: ScoreOutput, adjs: Adjustment[], bias: Bias, 
   let back = 0;
   for (const k of BREAKDOWN_KEYS) {
     if (sumOf(kept, k) === sumOf(adjs, k) && kept.filter((x) => x.criterion === k).length === adjs.filter((x) => x.criterion === k).length) continue; // nothing cut here
-    const before = bd[k] - (was[k] ?? 0);
+    const v = bd[k];
+    if (typeof v !== 'number') continue; // no AI value: nothing to put back
+    const before = v - (was[k] ?? 0);
     const value = clamp(round1(before + sumOf(kept, k)));
-    if (value === bd[k]) continue;
+    if (value === v) continue;
     breakdown[k] = value;
-    back += value - bd[k];
+    back += value - v;
   }
   // A dealbreaker hit holds the score at 2 or less. A score at the cap was clamped from higher, so a cut cannot be read off it: it stays;
   // one under the cap is the score itself and moves with the cut.
@@ -267,6 +270,7 @@ export function capLearned(scored: ScoreOutput, adjs: Adjustment[], bias: Bias, 
   return { scored: { ...scored, breakdown, score }, adjustments: kept };
 }
 
+// /5, not BREAKDOWN_KEYS.length: stored learned lines were read this way; see the bonus_equity design section 12.
 /** The overall before learned adjustments: `score` with a fifth of the nets' sum taken back, kept in 0-10 (not rounded). */
 export const scoreBefore = (score: number, n: Partial<Record<BreakdownKey, number>>) => clamp(score - BREAKDOWN_KEYS.reduce((s, k) => s + (n[k] ?? 0), 0) / 5);
 
@@ -275,7 +279,11 @@ export function nets(adjs: Adjustment[], breakdown: Breakdown): Partial<Record<B
   const out: Partial<Record<BreakdownKey, number>> = {};
   for (const a of adjs) out[a.criterion] = (out[a.criterion] ?? 0) + a.delta;
   // round1 first: +0.1 +0.2 −0.3 sums to 5.55e-17 (2.78e-17 reversed), which must read as 0 in either order.
-  for (const k of Object.keys(out) as BreakdownKey[]) out[k] = clamp(round1(out[k] as number), breakdown[k] - 10, breakdown[k]);
+  for (const k of Object.keys(out) as BreakdownKey[]) {
+    const v = breakdown[k];
+    if (typeof v !== 'number') delete out[k]; // no AI value (null or absent)
+    else out[k] = clamp(round1(out[k] as number), v - 10, v);
+  }
   return out;
 }
 

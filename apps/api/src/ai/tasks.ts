@@ -47,6 +47,8 @@ export function normalizeScore(out: ScoreOutput, dealbreakers: string[]): ScoreO
   const clamp = (n: number) => (Number.isFinite(n) ? Math.round(Math.min(10, Math.max(0, n)) * 10) / 10 : 0);
   const score = clamp(hit.length ? Math.min(out.score, 2) : out.score);
   const b = out.breakdown;
-  const breakdown = b && { skills: clamp(b.skills), level: clamp(b.level), location: clamp(b.location), pay: clamp(b.pay), culture: clamp(b.culture) };
-  return { ...out, strengths: trim(out.strengths), gaps: trim(out.gaps), dealbreakersHit: hit, score, ...(breakdown && { breakdown }) };
+  const breakdown = b && { skills: clamp(b.skills), level: clamp(b.level), location: clamp(b.location), pay: clamp(b.pay), culture: clamp(b.culture), bonus_equity: typeof b.bonus_equity === 'number' && Number.isFinite(b.bonus_equity) ? clamp(b.bonus_equity) : null };
+  // Only a rated bonus_equity has a source; clipped to 80 characters.
+  const bonusEquityFrom = (breakdown?.bonus_equity != null && Array.from(out.bonusEquityFrom?.trim() ?? '').slice(0, 80).join('')) || null;
+  return { ...out, bonusEquityFrom, strengths: trim(out.strengths), gaps: trim(out.gaps), dealbreakersHit: hit, score, ...(breakdown && { breakdown }) };
 }

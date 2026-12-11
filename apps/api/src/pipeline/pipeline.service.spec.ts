@@ -1886,7 +1886,7 @@ describe('a score run completing on a rated job', () => {
     const score = runsOf(A, 'score').at(-1)!;
     expect(score.state).toBe('done');
     expect(db().select().from(ratingEvents).where(eq(ratingEvents.kind, 'rescore')).all())
-      .toEqual([expect.objectContaining({ jobId: A, scoreRunId: score.id, aiScore: 7, score: 6 })]);
+      .toEqual([expect.objectContaining({ jobId: A, scoreRunId: score.id, aiScore: 7, score: 6.2 })]);
   });
 });
 

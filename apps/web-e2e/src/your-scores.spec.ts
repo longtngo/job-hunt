@@ -1,8 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
 
 // Your own scores in a real browser: the card, the detail, Undo by keyboard, focus and the 360 px layout. The API is answered here (as in
-// focus.spec.ts): the fake pipeline cannot make a breakdown to rate.
-const AI = { skills: 7, level: 6, location: 10, pay: 3, culture: 6 } as const;
+// focus.spec.ts) so the breakdown and your ratings are fixed; the real fake-pipeline path to a Bonus & equity row is in tracker.spec.ts.
+const AI = { skills: 7, level: 6, location: 10, pay: 3, bonus_equity: 7, culture: 6 } as const;
 type Key = keyof typeof AI | 'overall';
 const job = (o: object = {}) => ({
   id: 1, url: 'https://example.com/yours/1', status: 'ingested', outcome: null, company: 'Trase', companySource: 'post', via: [], title: 'Engineer',
@@ -15,10 +15,10 @@ const parse = { companyName: 'Trase', positionTitle: 'Engineer', location: 'Berl
 async function serve(page: Page) {
   let mine: Partial<Record<Key, number>> = {};
   const puts: unknown[] = [];
-  // ponytail: the criteria-only rule (AI overall + mean change over 5); the spec never sets an overall. Upgrade: import effectiveScore.
+  // ponytail: the criteria-only rule (AI overall + mean change over 6); the spec never sets an overall. Upgrade: import effectiveScore.
   const summary = () => {
     const keys = Object.keys(AI) as (keyof typeof AI)[];
-    const score = Math.round((5 + keys.reduce((s, k) => s + (mine[k] ?? AI[k]) - AI[k], 0) / 5) * 10) / 10;
+    const score = Math.round((5 + keys.reduce((s, k) => s + (mine[k] ?? AI[k]) - AI[k], 0) / 6) * 10) / 10;
     return job({ score, ratedByYou: Object.keys(mine).length, scoreYours: false });
   };
   await page.route((u) => u.pathname.startsWith('/api/'), async (route) => {
@@ -38,7 +38,7 @@ async function serve(page: Page) {
     if (path === '/api/jobs/1') {
       return route.fulfill({ json: {
         ...summary(), notes: '', timeline: [], noProfile: false, rounds: [], profileVersion: 1, scoredAt: '2026-11-01T10:00:00.000Z', pasted: false, parse, companyResearch: null,
-        scoreDetail: { score: 5, rationale: 'Fits.', strengths: [], gaps: [], dealbreakersHit: [], breakdown: AI }, yourScores: mine,
+        scoreDetail: { score: 5, rationale: 'Fits.', strengths: [], gaps: [], dealbreakersHit: [], breakdown: AI, bonusEquityFrom: 'post: annual bonus and RSUs' }, yourScores: mine,
       } });
     }
     return route.fulfill({ json: [] });
@@ -75,11 +75,11 @@ for (const width of [1280, 360]) {
     }
     const overall = page.getByTestId('overall');
     await expect(overall).toContainText('5.2');
-    await expect(overall).toContainText('Recomputed: AI overall 5.0 + your changes (pay −1, culture +2) averaged over 5 criteria = 5.0 + 0.2 = 5.2.');
+    await expect(overall).toContainText('Recomputed: AI overall 5.0 + your changes (pay −1, culture +2) averaged over 6 criteria = 5.0 + 0.2 = 5.2.');
     expect(await noOverflow(page)).toBe(true);
     await page.keyboard.press('Escape');
     const card = page.getByRole('article').filter({ hasText: 'Trase' });
-    await expect(card).toContainText('2 of 5 rated by you');
+    await expect(card).toContainText('2 of 6 rated by you');
     await expect(card).toContainText('5.2');
 
     // By keyboard: Back, then Undo, which sits in the panel (a modal) where focus and a screen reader can reach it.
@@ -98,9 +98,30 @@ for (const width of [1280, 360]) {
     await expect(row('Pay')).toContainText('yours');
     expect(puts).toEqual([
       { pay: 2 }, { culture: 8 },
-      { skills: null, level: null, location: null, pay: null, culture: null, overall: null, source: 'back' },
+      { skills: null, level: null, location: null, pay: null, bonus_equity: null, culture: null, overall: null, source: 'back' },
       { pay: 2, culture: 8, source: 'undo' },
     ]);
+  });
+}
+
+// The sixth criterion: AI value and what the AI read it from, then your rating moves the overall, the caption and the card's count.
+for (const width of [1280, 360]) {
+  test(`at ${width}px: Bonus & equity shows the AI's value and note, and rating it recomputes over 6`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    const puts = await serve(page);
+    await page.goto('/');
+    await page.getByRole('article').filter({ hasText: 'Trase' }).click();
+    const row = page.getByRole('list', { name: 'Fit breakdown' }).getByRole('listitem').filter({ has: page.getByText('Bonus & equity', { exact: true }) });
+    await expect(row).toContainText('AI read: post: annual bonus and RSUs');
+    expect(await noOverflow(page)).toBe(true);
+    await row.getByRole('button', { name: 'Bonus & equity: AI 7.0. Set your own Bonus & equity score', exact: true }).click();
+    await page.getByRole('textbox', { name: 'Your Bonus & equity score' }).fill('10');
+    await page.keyboard.press('Enter');
+    await expect(row).toContainText('yours');
+    await expect(page.getByTestId('overall')).toContainText('Recomputed: AI overall 5.0 + your changes (bonus_equity +3) averaged over 6 criteria = 5.0 + 0.5 = 5.5.');
+    expect(puts).toEqual([{ bonus_equity: 10 }]);
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('article').filter({ hasText: 'Trase' })).toContainText('1 of 6 rated by you');
   });
 }
 

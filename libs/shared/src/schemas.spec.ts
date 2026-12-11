@@ -2,7 +2,7 @@ import { asSchema } from 'ai';
 import { toJSONSchema } from 'zod';
 import type { CompanyView, JobDetail } from './schemas';
 import { DAY } from './dates';
-import { isOldResearch, Outcome, RESEARCH_TTL_DAYS, researchExpiresAt, ParseCall, ParseOutput, ResearchCall, ResearchOutput, RoundInput, RoundPatch, TOPICS, INSIGHTS, OVERVIEW, PayFigure, PayList, PayCall, StoredInsights, RunKind, ScoreCall, ScoreLearnedCall, ScreenOutput, ScoreOutput, SYSTEM_STATUSES, Status, ViewInput } from './schemas';
+import { BREAKDOWN_KEYS, isOldResearch, Outcome, RESEARCH_TTL_DAYS, researchExpiresAt, ParseCall, ParseOutput, ResearchCall, ResearchOutput, RoundInput, RoundPatch, TOPICS, INSIGHTS, OVERVIEW, PayFigure, PayList, PayCall, StoredInsights, RunKind, ScoreCall, ScoreLearnedCall, ScreenOutput, ScoreOutput, SYSTEM_STATUSES, Status, ViewInput } from './schemas';
 
 const JOB1 = {"companyName":"Ladders (posting for a client company)","positionTitle":"Forward Deployed Engineer","location":"United States","workMode":"Remote","salary":"$180K/yr - $240K/yr","technologies":["AI/ML","LLM-based methods","APIs","Distributed systems","Backend","Frontend","Infrastructure"],"description":"A Forward Deployed Engineer role at the intersection of software engineering, customer delivery, and applied AI, for a client in the Enterprise Technology space. Responsibilities include engaging directly with customers to identify workflows and pain points, developing core platform features and customer-specific integrations, building and deploying AI-enabled applications and workflow automation, translating customer needs into technical requirements, overseeing delivery from prototype to production, integrating with customer systems and data sources, collaborating with cross-functional teams, and debugging deployed environments. Requires 8+ years of software engineering experience, proficiency in applying AI/ML techniques (especially LLM-based methods), scalable system design experience, strong backend/distributed systems/API background, full-stack comfort, ability to navigate ambiguous customer environments, and strong communication and debugging skills.","benefits":["Career advancement opportunities with strong performance","100% employer-paid comprehensive health care for employees and families","14 weeks of paid maternity and paternity leave at normal pay","Unlimited PTO with management approval","Professional development and continued learning opportunities","Optional 401K, FSA, and equity incentives available","Mental health benefits through Tara Mind"],"companyClaims":["Equal opportunity employer","Encourages applicants even if they don't meet every qualification"]};
 
@@ -39,6 +39,33 @@ describe('schemas', () => {
     expect(ScoreCall.safeParse(old).success).toBe(true);
     expect(ScoreCall.safeParse({ ...old, breakdown: { ...breakdown, culture: undefined } }).success).toBe(false);
     expect(ScoreCall.safeParse({ ...old, breakdown }).success).toBe(true);
+  });
+  it('ScoreOutput breakdown: bonus_equity is optional, null stays null, a number stays, a wrong type reads as absent', () => {
+    const old = { score: 7, rationale: 'r', strengths: [], gaps: [], dealbreakersHit: [] };
+    const five = { skills: 8, level: 7, location: 10, pay: 5, culture: 6 };
+    const read = (b: unknown) => ScoreOutput.parse({ ...old, breakdown: b }).breakdown;
+    expect(read(five)).toEqual(five);
+    expect(read(five)).not.toHaveProperty('bonus_equity');
+    expect(read({ ...five, bonus_equity: null })).toEqual({ ...five, bonus_equity: null });
+    expect(read({ ...five, bonus_equity: 4 })).toEqual({ ...five, bonus_equity: 4 });
+    expect(read({ ...five, bonus_equity: 'x' })).toEqual(five);
+    expect(read({ ...five, bonus_equity: 'x' })).not.toHaveProperty('bonus_equity');
+    expect(BREAKDOWN_KEYS).toEqual(['skills', 'level', 'location', 'pay', 'bonus_equity', 'culture']);
+  });
+  it('ScoreCall reads a wrong-typed bonusEquityFrom as null, keeps a string, and still tells the model string|null', () => {
+    const old = { score: 7, rationale: 'r', strengths: [], gaps: [], dealbreakersHit: [] };
+    for (const bad of [5, { a: 1 }, ['x'], true]) {
+      const r = ScoreCall.safeParse({ ...old, bonusEquityFrom: bad });
+      expect(r.success).toBe(true);
+      expect(r.data?.bonusEquityFrom).toBeNull();
+      expect(ScoreLearnedCall.parse({ ...old, bonusEquityFrom: bad }).bonusEquityFrom).toBeNull();
+    }
+    expect(ScoreCall.parse({ ...old, bonusEquityFrom: 'post: RSUs' }).bonusEquityFrom).toBe('post: RSUs');
+    expect(ScoreCall.parse({ ...old, bonusEquityFrom: null }).bonusEquityFrom).toBeNull();
+    const props = (asSchema(ScoreCall).jsonSchema as { properties: Record<string, unknown> }).properties;
+    expect(JSON.stringify(props['bonusEquityFrom'])).toMatch(/"string"/);
+    expect(JSON.stringify(props['bonusEquityFrom'])).toMatch(/"null"/);
+    expect(JSON.stringify(toJSONSchema(ScoreCall, { target: 'draft-7', io: 'input' }).properties?.['bonusEquityFrom'])).toMatch(/"string".*"null"|"null".*"string"/);
   });
   it('ScoreLearnedCall reads a reply without adjustments (or with a non-array) as [], and a bad item as null, never failing the score', async () => {
     const old = { score: 7, rationale: 'r', strengths: [], gaps: [], dealbreakersHit: [] };

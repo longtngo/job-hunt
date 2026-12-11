@@ -130,10 +130,10 @@ const NotSaved = ({ n, retry }: { n: number; retry: () => void }) => (
 
 /** A criterion row's accessible name: the number alone does not say which criterion, whose score or what a click does (`act`).
  * `before`: the AI's own value, when learned preferences moved it to `ai`. */
-export function rowName(label: string, mine: number | null, ai: number | null, before: number | null = null): { act: string; name: string } {
+export function rowName(label: string, mine: number | null, ai: number | null, before: number | null = null, empty = 'no score yet'): { act: string; name: string } {
   const act = mine != null ? `Change your ${label} score` : ai != null ? `Set your own ${label} score` : `Rate ${label} yourself`;
   const aiText = ai != null && `AI ${f1(ai)}${before != null ? `, adjusted from ${f1(before)} by your ratings` : ''}`;
-  return { act, name: `${label}: ${mine != null ? `yours ${mine}${ai != null ? `, AI ${f1(ai)}` : ''}` : aiText || 'no score yet'}. ${act}` };
+  return { act, name: `${label}: ${mine != null ? `yours ${mine}${ai != null ? `, AI ${f1(ai)}` : ''}` : aiText || empty}. ${act}` };
 }
 
 /** A criterion row's bar: the shown score, with a tick at the AI's when yours differs. */
@@ -147,12 +147,13 @@ export const ScoreBar = ({ shown, mine, ai }: { shown: number | null; mine: numb
 
 /** A criterion row as drawn, shared by the detail panel (each Set saves) and the rejected card's editor (each Set writes a draft).
  * `editor` stands in the value cell while its box is open; `reset` offers ↺ (hidden while saving); `notSaved` replaces the cell. */
-export function ScoreRowLook({ label, ai, mine, before = null, onOpen, editor, saving = false, reset, undo, resetTitle = `Back to the AI's ${label}`, notSaved, line, li }: {
+export function ScoreRowLook({ label, ai, mine, before = null, onOpen, editor, saving = false, reset, undo, resetTitle = `Back to the AI's ${label}`, notSaved, line, li, empty, note }: {
   label: string; ai: number | null; mine: number | null; before?: number | null; onOpen: () => void; editor: React.ReactNode; saving?: boolean;
   reset?: (() => void) | null; /** On a row showing the AI's value: puts back what a draft cleared (the card's; the panel saves at once). */ undo?: (() => void) | null; resetTitle?: string; notSaved?: React.ReactNode; line?: React.ReactNode; li?: React.ComponentProps<'li'>;
+  /** What a row with no value reads instead of "rate" (no bar then), and a small line under it: see `rowExtras`. */ empty?: string; note?: React.ReactNode;
 }) {
   const shown = mine ?? ai;
-  const { act, name } = rowName(label, mine, ai, before);
+  const { act, name } = rowName(label, mine, ai, before, empty);
   const valueBtn = (text: React.ReactNode) => <button type="button" data-value aria-label={name} title={act} className="cursor-pointer rounded border border-dashed border-transparent px-1 hover:border-border" onClick={onOpen}>{text}</button>;
   let cell: React.ReactNode;
   if (notSaved) cell = notSaved;
@@ -164,16 +165,36 @@ export function ScoreRowLook({ label, ai, mine, before = null, onOpen, editor, s
       {reset && !saving && <Button size="sm" variant="ghost" className="size-6 p-0 text-muted-foreground" title={resetTitle} aria-label={`Reset ${label}`} onClick={reset}><RotateCcw className="size-3.5" /></Button>}
     </span>
   );
-  else cell = <span className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">{before != null && <s className="text-muted-foreground"><span className="sr-only">Before your ratings </span>{f1(before)}</s>}{valueBtn(ai != null ? f1(ai) : <span className="text-muted-foreground">rate</span>)}{saving && <YoursBadge>{copy.yours.savingBadge}</YoursBadge>}{undo && <Button size="sm" variant="ghost" className="size-6 p-0 text-muted-foreground" title={resetTitle} aria-label={`Reset ${label}`} onClick={undo}><RotateCcw className="size-3.5" /></Button>}</span>;
+  else cell = <span className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">{before != null && <s className="text-muted-foreground"><span className="sr-only">Before your ratings </span>{f1(before)}</s>}{valueBtn(ai != null ? f1(ai) : <span className={cn('text-muted-foreground', empty && 'italic')}>{empty ?? 'rate'}</span>)}{saving && <YoursBadge>{copy.yours.savingBadge}</YoursBadge>}{undo && <Button size="sm" variant="ghost" className="size-6 p-0 text-muted-foreground" title={resetTitle} aria-label={`Reset ${label}`} onClick={undo}><RotateCcw className="size-3.5" /></Button>}</span>;
   return (
     <li {...li} className="col-span-3 grid min-h-[26px] grid-cols-subgrid items-center gap-y-1 text-[12.5px]">
       <span className="text-muted-foreground">{label}</span>
-      <ScoreBar shown={shown} mine={mine} ai={ai} />
+      {empty && shown == null ? <span /> : <ScoreBar shown={shown} mine={mine} ai={ai} />}
       {/* The editor sits straight in the row's grid, so its invalid line takes a row of its own under the bar. */}
       {editor ?? <span className="text-right tabular-nums">{cell}</span>}
+      {note && !editor && <span className="col-[2/-1] -mt-0.5 text-[11.5px] text-muted-foreground [overflow-wrap:anywhere]">{note}</span>}
       {line}
     </li>
   );
+}
+
+/** Hidden while a score run is in progress (as its siblings are): after its own POST returns the run is still going, and a second press would queue another. */
+function Rescore({ id, busy, inert }: { id: number; busy: boolean; inert: boolean }) {
+  const run = useRun();
+  if (busy) return null;
+  return <Button variant="link" size="sm" className="h-auto p-0 text-[11.5px]" disabled={run.isPending || inert} onClick={() => run.mutate({ id, kind: 'score' })}>{run.isPending ? 'Re-scoring…' : 'Re-score'}</Button>;
+}
+
+/** Bonus & equity is the one criterion a score can lack (a job scored before it existed): 'bonus_equity' in the breakdown is a stored number
+ * or null (the post says nothing); absent is "not scored yet", with the single-job score run to fill it. A job with no breakdown at all reads as every row does.
+ * The AI's own words on what it read come from `bonusEquityFrom`, shown as text. */
+export function rowExtras(d: JobDetail, k: ScoreKey, mine: number | null, inert = false): { empty?: string; note?: React.ReactNode } {
+  const b = d.scoreDetail?.breakdown;
+  if (k !== 'bonus_equity' || !b) return {};
+  if (!('bonus_equity' in b)) return { empty: 'not scored yet', note: <>Scored before this row existed. <Rescore id={d.id} busy={!!d.progress} inert={inert} />{mine != null && ' Your rating counts against the AI overall until then.'}</> };
+  if (b.bonus_equity == null) return { empty: 'not stated', note: mine != null ? 'Not stated in the post, so the AI left it out. Your rating counts against the AI overall.' : null }; // unrated: just the italic word, as v2
+  const from = d.scoreDetail?.bonusEquityFrom;
+  return { note: from ? `AI read: ${from}` : null };
 }
 
 function ScoreRow({ d, k, scores, slot, changed, backAt }: { d: JobDetail; k: (typeof BREAKDOWN_KEYS)[number]; scores: YourScores; slot: HTMLElement | null; changed: () => number; backAt: number }) {
@@ -189,7 +210,7 @@ function ScoreRow({ d, k, scores, slot, changed, backAt }: { d: JobDetail; k: (t
   // What the job shows (usePendingScores): the value being sent while saving (a reset shows the AI's), else the saved one.
   const mine = scores[k] ?? null;
   return (
-    <ScoreRowLook label={label} ai={ai} mine={mine} before={before} onOpen={x.open} saving={x.saving} reset={() => x.save(null)} notSaved={x.notSaved} line={x.line}
+    <ScoreRowLook label={label} ai={ai} mine={mine} before={before} onOpen={x.open} saving={x.saving} reset={() => x.save(null)} notSaved={x.notSaved} line={x.line} {...rowExtras(d, k, mine)}
       li={{ ref: x.box, onBlur: x.blur }} editor={x.editing ? <ScoreEditor label={`Your ${label} score`} value={mine ?? ai} onSet={(n) => { if (n !== ai) x.save(n); else if (mine != null) x.save(null); }} onClose={x.close} /> : null} />
   );
 }
@@ -216,7 +237,7 @@ function OverallBox({ d, scores, slot, changed, backAt }: { d: JobDetail; scores
   );
 }
 
-/** The fit breakdown with your own scores set inline (C1): the overall box, the five rows, the hint, and each save's status line. */
+/** The fit breakdown with your own scores set inline (C1): the overall box, the six rows, the hint, and each save's status line. */
 function YourBreakdown({ d, rated }: { d: JobDetail; rated: boolean }) {
   const [slot, setSlot] = useState<HTMLDivElement | null>(null);
   const back = useBackToAi(d.id);
@@ -262,7 +283,7 @@ function YourBreakdown({ d, rated }: { d: JobDetail; rated: boolean }) {
   return (
     <>
       <OverallBox d={d} scores={scores} slot={slot} changed={changed} backAt={backAt} />
-      <ul ref={list} aria-label="Fit breakdown" className="my-2 grid grid-cols-[64px_minmax(0,1fr)_auto] gap-x-2 gap-y-1.5">{BREAKDOWN_KEYS.map((k) => <ScoreRow key={k} d={d} k={k} scores={scores} slot={slot} changed={changed} backAt={backAt} />)}</ul>
+      <ul ref={list} aria-label="Fit breakdown" className="my-2 grid grid-cols-[98px_minmax(0,1fr)_auto] gap-x-2 gap-y-1.5">{BREAKDOWN_KEYS.map((k) => <ScoreRow key={k} d={d} k={k} scores={scores} slot={slot} changed={changed} backAt={backAt} />)}</ul>
       <p className="text-xs text-muted-foreground">
         {copy.yours.hint}{rated && <> <Button ref={backLink} variant="link" size="sm" className="h-auto p-0 text-xs" onClick={goBack}>{copy.yours.back}</Button></>}
       </p>

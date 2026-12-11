@@ -282,6 +282,20 @@ describe('PUT /jobs/:id/scores', () => {
     expect((await call('PUT', '/jobs/999/scores', { pay: 7 })).status).toBe(404);
   });
 
+  it('rates bonus_equity: 0-10 or null is stored under that criterion; out of range or camelCase is 400 and writes nothing (I6)', async () => {
+    const id = (await call('POST', '/jobs', { urls: ['https://a.com/j/1'] })).body.created[0].id;
+    for (const bad of [{ bonus_equity: 11 }, { bonus_equity: -1 }, { bonusEquity: 5 }])
+      expect((await call('PUT', `/jobs/${id}/scores`, bad)).status, JSON.stringify(bad)).toBe(400);
+    expect(f.handle.db.select().from(ratingEvents).all()).toEqual([]);
+    const ok = await call('PUT', `/jobs/${id}/scores`, { bonus_equity: 8 });
+    expect(ok.status).toBe(200);
+    expect(ok.body).toMatchObject({ id, yourScores: { bonus_equity: 8 }, ratedByYou: 1 });
+    expect(f.handle.db.select().from(ratingEvents).all().map((r) => [r.criterion, r.value])).toEqual([['bonus_equity', 8]]);
+    const cleared = await call('PUT', `/jobs/${id}/scores`, { bonus_equity: null, pay: 4 });
+    expect(cleared.status).toBe(200);
+    expect(cleared.body.yourScores).toEqual({ pay: 4 });
+  });
+
   it('takes an optional source (back | undo) that is stored on the rows and is never a criterion', async () => {
     const id = (await call('POST', '/jobs', { urls: ['https://a.com/j/1'] })).body.created[0].id;
     expect(await call('PUT', `/jobs/${id}/scores`, { source: 'back' })).toMatchObject({ status: 400, body: { message: 'Give at least one score' } });
@@ -338,8 +352,8 @@ describe('Rejected automatically: OK, move back and their Undos', () => {
     const { jobId, eventId } = dismissed('https://a.com/j/1');
     expect(await call('POST', `/jobs/${jobId}/move-back`, { eventId, scores: { pay: 10, skills: 5 } }))
       .toMatchObject({ status: 409, body: { message: 'Your scores keep it below your line of 5.' } });
-    expect(await call('POST', `/jobs/${jobId}/move-back`, { eventId, scores: { pay: 10, skills: 7 } }))
-      .toMatchObject({ status: 201, body: { id: jobId, status: 'ingested', movedBack: true, yourScores: { pay: 10, skills: 7 } } });
+    expect(await call('POST', `/jobs/${jobId}/move-back`, { eventId, scores: { pay: 10, skills: 9 } }))
+      .toMatchObject({ status: 201, body: { id: jobId, status: 'ingested', movedBack: true, yourScores: { pay: 10, skills: 9 } } });
     expect(await call('POST', `/jobs/${jobId}/move-back/undo`)).toMatchObject({ status: 201, body: { id: jobId, status: 'done', outcome: 'Abandoned' } });
     expect(await call('POST', `/jobs/${jobId}/move-back/undo`)).toMatchObject({ status: 400, body: { message: 'Nothing to undo.' } });
     expect((await call('POST', '/jobs/999/move-back', { eventId })).status).toBe(404);

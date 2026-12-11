@@ -2156,7 +2156,7 @@ describe('your scores', () => {
   });
 
   const read = { companyName: 'Acme', positionTitle: 'Eng', location: null, workMode: null, salary: null, technologies: [], description: 'd', benefits: [], companyClaims: [] };
-  const all = (n: number) => ({ skills: n, level: n, location: n, pay: n, culture: n });
+  const all = (n: number) => ({ skills: n, level: n, location: n, pay: n, bonus_equity: n, culture: n });
   const lastRunId = () => f.handle.db.select().from(runs).all().at(-1)!.id;
   const rows = (id: number) => f.handle.db.select().from(ratingEvents).where(eq(ratingEvents.jobId, id)).orderBy(ratingEvents.id).all();
   /** A job with a done read and a done score run; returns the ids of all three. */
@@ -2243,10 +2243,10 @@ describe('your scores', () => {
     const b = rated('https://b.com/j/1', scoreOut(6, all(6))).id;
     f.svc.setScores(a, { skills: 10, level: 10 });
     f.svc.setScores(b, { pay: 0, culture: 0 });
-    expect([f.svc.detail(a).score, f.svc.detail(b).score]).toEqual([6.4, 3.6]);
+    expect([f.svc.detail(a).score, f.svc.detail(b).score]).toEqual([6, 4]);
     expect(f.svc.dismissBelowLine(5)).toEqual({ moved: 1 });
     expect([status(a).status, status(b).status]).toEqual(['initialized', 'done']);
-    expect(f.svc.detail(b).timeline.at(-1)?.note).toBe(autoDismissNote(3.6, 5));
+    expect(f.svc.detail(b).timeline.at(-1)?.note).toBe(autoDismissNote(4, 5));
   });
 
   it('a new score run and a re-read keep your ratings; the score follows the new AI (I2)', () => {
@@ -2256,7 +2256,7 @@ describe('your scores', () => {
     seedRun(f, { jobId: id, kind: 'read', state: 'done', output: read });
     const d = f.svc.detail(id);
     expect(d.yourScores).toEqual({ pay: 2, culture: 8 });
-    expect(d.score).toBe(6.2);
+    expect(d.score).toBe(6.3);
   });
 
   // Through the real write paths: the test above seeds the runs, so a re-read that wiped ratings would pass it.
@@ -2356,7 +2356,7 @@ describe('your scores', () => {
       expect(rows(id).filter((r) => r.kind === 'rescore')).toEqual([
         expect.objectContaining({ by: 'system', criterion: null, value: null, aiValue: null, aiScore: 7, score: f.svc.detail(id).score, scoreRunId, readRunId: readId, at: new Date(f.clock.t) }),
       ]);
-      expect(f.svc.detail(id).score).toBe(6); // 7 + (2 - 7) / 5: the new run has no breakdown
+      expect(f.svc.detail(id).score).toBe(6.2); // 7 + (2 - 7) / 6: the new run has no breakdown
     });
 
     it('none on an unrated job, none for an output-less run', () => {
@@ -2384,7 +2384,7 @@ describe('your scores', () => {
     expect(f.svc.detail(id).score).toBe(0.5);
     seedRun(f, { jobId: id, kind: 'score', state: 'done', output: scoreOut(7, all(7)) });
     f.scoreDone(id, 7);
-    expect(f.svc.detail(id).score).toBe(4.4);
+    expect(f.svc.detail(id).score).toBe(4.8);
   });
 });
 
@@ -2665,7 +2665,7 @@ describe('OK, move back and their Undos', () => {
   describe('OK (I3, I5, I8)', () => {
     it('writes one ok row per item on its dismissal event with the scores and runs; both leave the list', () => {
       const [a, b] = [dismissed('https://a.com/j/1'), dismissed('https://b.com/j/1', 2)];
-      f.svc.setScores(a, { pay: 9 });
+      f.svc.setScores(a, { pay: 10 });
       const before = f.svc.detail(a).yourScores;
       f.clock.t += 1000;
       const [ea, eb] = [newest(a).id, newest(b).id];
@@ -2820,15 +2820,15 @@ describe('OK, move back and their Undos', () => {
 
     it('a draft lifting AI 3.0 to 5.2 moves and writes the score rows and a moved_back row with the new score', () => {
       const id = dismissed('https://a.com/j/1');
-      f.svc.moveBack(id, newest(id).id, { pay: 10, skills: 7 });
+      f.svc.moveBack(id, newest(id).id, { pay: 10, skills: 9 });
       expect(status(id).status).toBe('ingested');
-      expect(f.svc.detail(id)).toMatchObject({ yourScores: { pay: 10, skills: 7 }, score: 5.2 });
+      expect(f.svc.detail(id)).toMatchObject({ yourScores: { pay: 10, skills: 9 }, score: 5.2 });
       expect(rows(id).map((r) => [r.kind, r.criterion, r.score, r.statusEventId])).toEqual([
         ['score', 'pay', 5.2, null], ['score', 'skills', 5.2, null], ['moved_back', null, 5.2, newest(id).id],
       ]);
     });
 
-    it('a draft giving 4.8 is 409 naming the line: no rows, still Done and listed', () => {
+    it('a draft giving 4.5 is 409 naming the line: no rows, still Done and listed', () => {
       const id = dismissed('https://a.com/j/1');
       const eventId = newest(id).id;
       conflict(() => f.svc.moveBack(id, eventId, { pay: 10, skills: 5 }), 'Your scores keep it below your line of 5.');
@@ -2839,28 +2839,28 @@ describe('OK, move back and their Undos', () => {
 
     it('a draft giving exactly the line (3.0 to 5.0) clears it', () => {
       const id = dismissed('https://a.com/j/1');
-      f.svc.moveBack(id, newest(id).id, { pay: 10, skills: 6 });
+      f.svc.moveBack(id, newest(id).id, { pay: 10, skills: 8 });
       expect(status(id).status).toBe('ingested');
     });
 
     it('checks against the current line: lowered meanwhile, 4.2 clears 4; raised meanwhile, 5.2 is refused at 6 (2-job fixture)', () => {
       const [a, b] = [dismissed('https://a.com/j/1'), dismissed('https://b.com/j/1')];
       line(true, 4);
-      f.svc.moveBack(a, newest(a).id, { pay: 9 });
+      f.svc.moveBack(a, newest(a).id, { pay: 10 });
       expect(status(a).status).toBe('ingested');
       line(true, 6);
-      conflict(() => f.svc.moveBack(b, newest(b).id, { pay: 10, skills: 7 }), 'Your scores keep it below your line of 6.');
+      conflict(() => f.svc.moveBack(b, newest(b).id, { pay: 10, skills: 9 }), 'Your scores keep it below your line of 6.');
       expect([status(b).status, kinds(b)]).toEqual(['done', []]);
     });
   });
 
   describe('move-back Undo (I6, I13)', () => {
-    /** Dismissed at AI 3 under a line of 4, then saved and moved back with pay 9 (4.2 clears 4). */
+    /** Dismissed at AI 3 under a line of 4, then saved and moved back with pay 10 (4.2 clears 4). */
     const moved = () => {
       const id = dismissed('https://a.com/j/1', 3, 4);
       const dismissal = newest(id);
       f.clock.t += 10_000;
-      f.svc.moveBack(id, dismissal.id, { pay: 9 });
+      f.svc.moveBack(id, dismissal.id, { pay: 10 });
       return { id, dismissal };
     };
 
@@ -2873,7 +2873,7 @@ describe('OK, move back and their Undos', () => {
       expect(newest(id).id).toBe(dismissal.id);
       expect(listed()).toEqual([[id, dismissal.id]]);
       expect(kinds(id)).toEqual(['score']);
-      expect(f.svc.detail(id)).toMatchObject({ yourScores: { pay: 9 }, movedBack: false });
+      expect(f.svc.detail(id)).toMatchObject({ yourScores: { pay: 10 }, movedBack: false });
     });
 
     it('the Undo takes the job out of the Inbox again: onLeftInbox runs after it, not after the move back', async () => {

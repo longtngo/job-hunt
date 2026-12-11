@@ -105,7 +105,13 @@ export const scoreOutput = (r?: Pick<typeof runs.$inferSelect, 'outputJson'> | n
   if (!o) return null;
   const { value, fixed } = repair(ScoreSchema.shape, o, true);
   if (fixed.length) warnOnce(r?.outputJson ?? '', `score output fields ${fixed.join(', ')}`);
-  return typeof value.score === 'number' && Number.isFinite(value.score) ? (value as ScoreOutput) : null;
+  if (typeof value.score !== 'number' || !Number.isFinite(value.score)) return null;
+  // repair only checks that the breakdown parses (a bad one is already gone); its parsed value drops a wrong-type bonus_equity (the schema's catch).
+  const breakdown = ScoreSchema.shape.breakdown.safeParse(value.breakdown).data;
+  const kept = (breakdown ? { ...value, breakdown } : value) as Record<string, unknown>;
+  // Same for bonusEquityFrom: repair keeps a raw 42; the schema's catch reads it as null. Only when stored, so absent stays absent.
+  if ('bonusEquityFrom' in kept) kept.bonusEquityFrom = ScoreSchema.shape.bonusEquityFrom.parse(kept.bonusEquityFrom);
+  return kept as ScoreOutput;
 };
 
 /** Rating events as the learning rules read them, in id order; one job's when `jobId` is given. */

@@ -26,6 +26,36 @@ describe('prompts', () => {
       expect(p).toContain(line);
     }
   });
+  it('score defines bonus_equity (weight, inclusions, exclusions, null) and asks for bonusEquityFrom; learned block skips null criteria; CRITERIA names it', () => {
+    const profile = { resumeText: 'R', linkedinText: null, preferences };
+    const p = prompts.score(profile, parse, { facts: [], ownPost: true });
+    for (const t of ['bonus_equity = bonus, equity and other pay on top of base salary', 'It counts less than base pay', 'and a null bonus_equity does not move the score', 'not retirement match', 'bonusEquityFrom', 'Also give a breakdown, each 0-10 (bonus_equity may be null):', '10 = a large bonus and meaningful equity, 5 = a typical bonus or modest equity, 1-2 = a token amount.']) expect(p).toContain(t);
+    expect(p.indexOf('pay = salary versus the minimum')).toBeLessThan(p.indexOf('bonus_equity = '));
+    expect(p.indexOf('bonus_equity = ')).toBeLessThan(p.indexOf('culture = '));
+    expect(p).not.toMatch(/pay = base/);
+    expect(prompts.learn({ lessons: [], own: [], current: [], deleted: [], preferences })).toContain('pay = salary versus the minimum');
+    expect(prompts.learn({ lessons: [], own: [], current: [], deleted: [], preferences })).not.toMatch(/pay = base/);
+    const withL = prompts.score(profile, parse, { none: 'skipped' }, [{ id: 7, text: 'x' }]);
+    expect(withL).toContain('Give no adjustment for a criterion you left null.');
+    expect(p).not.toContain('Give no adjustment for a criterion you left null.');
+    expect(prompts.learn({ lessons: [], own: [], current: [], deleted: [], preferences })).toContain('bonus_equity = bonus and equity on top of base pay');
+  });
+  it('score keeps pay rated as before: unknown salary is 4-5, bonus_equity does not change pay; both sit after bonusEquityFrom and before the payNote', () => {
+    const profile = { resumeText: 'R', linkedinText: null, preferences };
+    const s1 = 'bonus_equity does not change how you rate pay.';
+    const s2 = 'When neither the post nor the research gives a salary, pay is unknown, not low: rate it 4-5.';
+    const note = 'PAYNOTE-MARKER';
+    const p = prompts.score(profile, parse, { facts: [], ownPost: true }, [], note);
+    expect(p).toContain(`${s1} ${s2}\n${note}`);
+    const from = p.indexOf('bonusEquityFrom = at most 80 characters');
+    expect(from).toBeGreaterThan(-1);
+    expect(p.indexOf(s1)).toBeGreaterThan(from);
+    expect(p.indexOf(s2)).toBeGreaterThan(p.indexOf(s1));
+    expect(p.indexOf(note)).toBeGreaterThan(p.indexOf(s2));
+    const noNote = prompts.score(profile, parse, { facts: [], ownPost: true });
+    expect(noNote).toContain(s1);
+    expect(noNote).toContain(s2);
+  });
   it('score without research says research was skipped and scores from the post and profile', () => {
     const p = prompts.score({ resumeText: 'R', linkedinText: null, preferences }, parse, { none: 'skipped' });
     expect(p).toContain('Research: none (skipped). Research was skipped');

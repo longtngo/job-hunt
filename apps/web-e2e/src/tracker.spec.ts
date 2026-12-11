@@ -64,6 +64,12 @@ test('add links, fix a login-gated one, apply, drag through the board, finish as
   await expect(long.getByTestId('score')).toContainText(/\d\.\d/, WAIT);
   await expect(failed).toHaveCount(0);
   await expect(scored).toHaveCount(3);
+  // The real path, nothing mocked: fake score run -> stored run -> job detail -> the Bonus & equity row (FIXED.score: 7, "post: annual bonus and RSUs").
+  await long.click();
+  const bonus = page.getByRole('list', { name: 'Fit breakdown' }).getByRole('listitem').filter({ has: page.getByText('Bonus & equity', { exact: true }) });
+  await expect(bonus).toContainText('7.0', WAIT);
+  await expect(bonus).toContainText('AI read: post: annual bonus and RSUs');
+  await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
   // Inbox: the panel does not scroll sideways and the long row stays inside it (the document never overflows: panels scroll).
   const panel = page.getByRole('tabpanel');
   expect(await noXScroll(panel)).toBe(true);

@@ -8,7 +8,7 @@ import { ApiError } from '@/api/client';
 import { useJob, useLostSave, useMoveBack, useSetScores } from '@/api/hooks';
 import { companyLabel } from '@/lib/format';
 import { cn } from '@/lib/utils';
-import { parseScore, ScoreEditor, ScoreRowLook } from '@/features/detail/Sections';
+import { parseScore, rowExtras, ScoreEditor, ScoreRowLook } from '@/features/detail/Sections';
 import { YoursBadge } from '@/features/shared/RatedBadge';
 
 type Key = (typeof BREAKDOWN_KEYS)[number];
@@ -116,7 +116,7 @@ export function CardScores({ job: j, entry, line, onClose, send, inert, ed }: Ca
     const drop = () => { setDraft(({ [k]: _, ...m }) => m); refocus.current = valueOf(k); };
     // The detail panel's row on a draft: there each Set saves at once, here it writes the draft, and ↺ drops this card's change.
     return (
-      <ScoreRowLook key={k} label={label} ai={ai} mine={mine} li={{ 'data-k': k } as React.ComponentProps<'li'>}
+      <ScoreRowLook key={k} label={label} ai={ai} mine={mine} {...rowExtras(d, k, mine, inert)} li={{ 'data-k': k } as React.ComponentProps<'li'>}
         onOpen={() => { const t = shown == null ? '' : String(shown); setOpen({ key: k, initial: t, text: t }); }}
         reset={k in draft ? drop : null}
         undo={draft[k] === null ? drop : null}
@@ -154,7 +154,7 @@ export function CardScores({ job: j, entry, line, onClose, send, inert, ed }: Ca
             )}
           </div>
         )}
-        <ul aria-label="Fit breakdown" className="my-2 grid grid-cols-[64px_minmax(0,1fr)_auto] gap-x-2 gap-y-1.5">{BREAKDOWN_KEYS.map(row)}</ul>
+        <ul aria-label="Fit breakdown" className="my-2 grid grid-cols-[98px_minmax(0,1fr)_auto] gap-x-2 gap-y-1.5">{BREAKDOWN_KEYS.map(row)}</ul>
       </div>
       <div data-testid="callout" className={cn('mt-3 rounded-md px-3 py-2 text-[13px]', clears ? 'bg-hi-soft text-hi' : 'bg-muted')}>
         {/* Announced as the draft changes; the caption stays out, so it is not re-read on every keystroke. */}

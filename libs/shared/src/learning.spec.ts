@@ -10,6 +10,7 @@ import {
   nets,
   normalizeAdjustments,
   pairs,
+  scoreBefore,
   type Agreement,
   type Pair,
   type RatingRow,
@@ -208,13 +209,14 @@ describe('agreement', () => {
 });
 
 describe('differ', () => {
-  it('means value − ai per criterion, rounded to 0.1, all five, 0 when none', () => {
+  it('means value − ai per criterion, rounded to 0.1, all six, 0 when none', () => {
     const p = (key: Pair['key'], value: number, ai: number): Pair => ({ jobId: 1, key, value, ai, rowId: 1, scoreRunId: null, at: 0 });
     expect(differ([p('pay', 3, 5), p('pay', 4, 5.2), p('level', 8, 7.2), p('culture', 5, 5.04), p('overall', 0, 10)])).toEqual([
       { criterion: 'skills', delta: 0 },
       { criterion: 'level', delta: 0.8 },
       { criterion: 'location', delta: 0 },
       { criterion: 'pay', delta: -1.6 },
+      { criterion: 'bonus_equity', delta: 0 },
       { criterion: 'culture', delta: 0 },
     ]);
   });
@@ -249,6 +251,13 @@ describe('normalizeAdjustments (I15)', () => {
       { criterion: 'pay', delta: -1, preferenceId: 7, because: 'base over equity' },
       { criterion: 'skills', delta: 2, preferenceId: 9, because: 'base over equity' },
     ]);
+  });
+  it('I2: an adjustment on a criterion with no AI value (null or absent) is dropped, the others kept; a number keeps it', () => {
+    const raw = [adj({}), adj({ criterion: 'bonus_equity', delta: -2 })];
+    const crit = (bd: never) => normalizeAdjustments(raw, [7], bd).map((a) => a.criterion);
+    expect(crit({ ...BD, bonus_equity: null } as never)).toEqual(['pay']);
+    expect(crit(BD as never)).toEqual(['pay']);
+    expect(crit({ ...BD, bonus_equity: 6 } as never)).toEqual(['pay', 'bonus_equity']);
   });
   it('an output with no breakdown keeps none', () => {
     expect(normalizeAdjustments([adj({})], [7], undefined)).toEqual([]);
@@ -323,6 +332,36 @@ describe('capLearned (R2)', () => {
   });
 });
 
+describe('capLearned with no AI bonus_equity (I2)', () => {
+  const bd = { skills: 7, level: 7, location: 7, pay: 4, culture: 7 };
+  const sc = (breakdown: object) => ({ score: 7, rationale: 'r', strengths: [], gaps: [], dealbreakersHit: [], breakdown }) as never;
+  const a = (criterion: string, delta: number, preferenceId = 1) => ({ criterion, delta, preferenceId, because: 'b' }) as never;
+  const bias = { pay: { lower: -2 }, bonus_equity: { lower: -1 } };
+  const adjs = [a('pay', -3), a('bonus_equity', -3, 2)];
+  const withNumber = capLearned(sc({ ...bd, bonus_equity: 6 }), adjs, bias, () => true);
+  it('a number applies both', () => {
+    expect(withNumber.adjustments).toHaveLength(2);
+    expect(withNumber.scored.breakdown?.bonus_equity).toBe(8);
+  });
+  for (const [name, breakdown] of [['null', { ...bd, bonus_equity: null }], ['absent', bd]] as const) {
+    it(`${name}: bonus_equity stays as it was, pay matches the number case, the score is finite`, () => {
+      const r = capLearned(sc(breakdown), adjs, bias, () => true);
+      expect(r.scored.breakdown?.bonus_equity).toBe((breakdown as { bonus_equity?: null }).bonus_equity);
+      expect(r.scored.breakdown).toHaveProperty('pay', withNumber.scored.breakdown?.pay);
+      expect(Number.isFinite(r.scored.score)).toBe(true);
+    });
+  }
+  it('absent stays absent (no key invented)', () => {
+    expect(capLearned(sc(bd), adjs, bias, () => true).scored.breakdown).not.toHaveProperty('bonus_equity');
+  });
+});
+
+describe('scoreBefore (I5)', () => {
+  it('takes a fifth of the nets back, not a sixth', () => {
+    expect(scoreBefore(7, { pay: -1 })).toBe(7.2);
+  });
+});
+
 describe('nets', () => {
   const a = (criterion: 'pay' | 'skills', delta: number, preferenceId = 1) => ({ criterion, delta, preferenceId, because: '' });
   it('is order-free: the net is clamped, not each delta', () => {
@@ -337,6 +376,12 @@ describe('nets', () => {
     const d = [a('pay', 0.1), a('pay', 0.2), a('pay', -0.3)];
     expect(nets(d, BD)).toEqual({ pay: 0 });
     expect(nets([...d].reverse(), BD)).toEqual({ pay: 0 });
+  });
+  it('I2: never lists a criterion whose value is not a number', () => {
+    const b = (v: unknown) => nets([a('pay', -1), { criterion: 'bonus_equity', delta: -2, preferenceId: 1, because: '' }], { ...BD, ...(v === undefined ? {} : { bonus_equity: v }) } as never);
+    expect(b(null)).toEqual({ pay: -1 });
+    expect(b(undefined)).toEqual({ pay: -1 });
+    expect(b(6)).toEqual({ pay: -1, bonus_equity: -2 });
   });
   it('lists only criteria with adjustments', () => {
     expect(nets([a('skills', 1), a('skills', -1)], BD)).toEqual({ skills: 0 });
@@ -479,6 +524,7 @@ describe('copy.learning, word for word from the design and the agreed UI', () =>
     expect(l.differ('pay', -1.5)).toBe('You rate pay 1.5 lower than the AI');
     expect(l.differ('level', 0.5)).toBe('You rate level 0.5 higher than the AI');
     expect(l.differ('skills', -0.4)).toBe('About the same');
+    expect(l.differ('bonus_equity', 1.2)).toBe('You rate bonus & equity 1.2 higher than the AI');
     expect(l.deleted).toBe('Deleted. The scorer stops using it now; it may learn it again if new ratings point that way.');
     expect(l.failed('Claude timed out.')).toBe("Couldn't learn from your ratings: Claude timed out.");
     expect(l.weighted(1.75)).toBe('Weighted, that is 1.75 lessons.');

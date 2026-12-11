@@ -324,6 +324,14 @@ describe('Learning', () => {
     expect(within(list).getAllByRole('listitem').map((li) => li.firstChild?.textContent)).toEqual(['Pay', 'Level', 'Culture', 'Skills']);
   });
 
+  it('where you differ fits "Bonus & equity" on one line: its label column is 98px', async () => {
+    await show(learning({ differ: [{ criterion: 'bonus_equity', delta: 1.2 }] }));
+    const li = within(screen.getByText(L.differTitle).nextElementSibling as HTMLElement).getByRole('listitem');
+    expect(li.firstElementChild?.textContent).toBe('Bonus & equity');
+    expect(li.className).toContain('grid-cols-[98px_80px_');
+    expect(li.className).toContain('sm:grid-cols-[98px_120px_');
+  });
+
   it('the edit and add fields are required and stop at 200 characters', async () => {
     await show(learning());
     fireEvent.click(within(row(PREFS[0].text)).getByRole('button', { name: L.edit }));

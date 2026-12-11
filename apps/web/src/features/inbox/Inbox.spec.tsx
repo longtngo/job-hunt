@@ -207,10 +207,10 @@ describe('Inbox', () => {
     const r = view([job(1, { score: 6, why: null, ratedByYou: 3 })], { noProfile: true });
     const a = screen.getByRole('article');
     expect(within(a).getByText('No score yet: set up your profile.')).toBeTruthy();
-    expect(within(a).getByText('3 of 5 rated by you')).toBeTruthy();
+    expect(within(a).getByText('3 of 6 rated by you')).toBeTruthy();
     expect(within(a).getByTestId('score').textContent).toBe('6.0fit');
     r.unmount();
-    view([job(1, { score: 6, why: null, ratedByYou: 5, scoreYours: true }), job(2, { score: 5, why: 'Close match.' })]);
+    view([job(1, { score: 6, why: null, ratedByYou: 6, scoreYours: true }), job(2, { score: 5, why: 'Close match.' })]);
     const [b, c] = screen.getAllByRole('article');
     expect(within(b).getByTestId('score').textContent).toBe('6.0yours');
     expect(within(b).queryByText(/rated by you|set up your profile|Not scored yet/)).toBeNull();

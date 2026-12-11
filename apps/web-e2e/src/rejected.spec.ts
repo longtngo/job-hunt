@@ -3,7 +3,7 @@ import { contrast, frames, noOverflow } from './support';
 
 // Rejected automatically in a real browser: the rail (column at 1280, chips at 360), its jump-and-focus, focus after OK, and the card editor
 // at 360. The API is answered here (as in your-scores.spec.ts): the fake pipeline cannot make a rejection or a breakdown to rate.
-const AI = { skills: 3, level: 6, location: 1, pay: 4, culture: 7 } as const; // overall 5.0 by the AI, 3.0 as rejected
+const AI = { skills: 3, level: 6, location: 1, pay: 4, bonus_equity: 5, culture: 7 } as const; // overall 5.0 by the AI, 3.0 as rejected
 const job = (id: number, o: object = {}) => ({
   id, url: `https://example.com/rej/${id}`, status: 'ingested', outcome: null, company: `Co${id}`, companySource: 'post', via: [], title: 'Engineer',
   workMode: 'Remote', location: 'Berlin', salary: null, salaryShort: null, techs: ['Go'], score: 8, stale: false, unscored: false, dealbreakerHit: false,
@@ -282,13 +282,14 @@ test('at 360px the banners\' buttons are 40 px touch targets', async ({ page }) 
   for (const name of ['Resume', 'Set up profile', 'Clear filter']) expect((await page.getByRole('button', { name }).boundingBox())!.height, name).toBeGreaterThanOrEqual(40);
 });
 
-test('at 360px the card editor fits, and location 9 with skills 6 offers Save and move to To decide', async ({ page }) => {
+test('at 360px the card editor fits, and location 9 with skills 8 offers Save and move to To decide', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 800 });
   await serve(page);
   await page.goto('/');
   await card(page, 101).getByRole('button', { name: 'Change scores' }).click();
   await expect(page.getByRole('button', { name: 'Save my scores' })).toBeVisible();
-  for (const [label, ai, n] of [['Location', '1.0', '9'], ['Skills', '3.0', '6']]) {
+  await expect(page.getByRole('button', { name: 'Bonus & equity: AI 5.0. Set your own Bonus & equity score', exact: true })).toBeVisible();
+  for (const [label, ai, n] of [['Location', '1.0', '9'], ['Skills', '3.0', '8']]) {
     await page.getByRole('button', { name: `${label}: AI ${ai}. Set your own ${label} score`, exact: true }).click();
     await page.getByRole('textbox', { name: `Your ${label} score` }).fill(n);
     await page.keyboard.press('Enter');
