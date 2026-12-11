@@ -1,14 +1,20 @@
 import { Button } from '@/components/ui/button';
+import { cn } from 'cn';
 import { Skeleton } from '@/components/ui/skeleton';
 
-const Box = ({ title, children }: { title: string; children: React.ReactNode }) => (
-  <div className="flex flex-1 items-center justify-center p-10">
-    <div className="max-w-md rounded-xl border bg-card p-6 text-center shadow-sm">
-      <h2 className="mb-2 text-lg font-semibold">{title}</h2>
-      {children}
+type BoxProps = { title: string; children?: React.ReactNode; alert?: boolean; lead?: React.ReactNode; className?: string };
+// With `alert`, only the heading and lead are announced; children (buttons, details) stay outside the live region.
+export const Box = ({ title, children, alert, lead, className }: BoxProps) => {
+  const head = <><h2 className="mb-2 text-lg font-semibold">{title}</h2>{lead}</>;
+  return (
+    <div className={cn('flex flex-1 items-center justify-center p-10', className)}>
+      <div className={cn('max-w-md rounded-xl border bg-card p-6 text-center shadow-sm', alert && 'w-full')}>
+        {alert ? <div role="alert">{head}</div> : head}
+        {children}
+      </div>
     </div>
-  </div>
-);
+  );
+};
 
 export const LoadingScreen = () => (
   <div className="flex flex-col gap-3 p-4" aria-label="Loading">
