@@ -9,7 +9,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { startFixtureServer, type Route } from '../test/fixture-server';
 import { LinkedinBrowser, type PersistentLauncher } from './linkedin-browser';
 import { LinkedinLane } from './linkedin-lane';
-import { FakeReader, navFailure, PlainReadError, PlaywrightReader, ReaderError } from './page-reader';
+import { anchorLinks, collectLinks, FakeReader, navFailure, PlainReadError, PlaywrightReader, ReaderError } from './page-reader';
 
 const live = () => new AbortController().signal;
 const DESC = 'We build tools for people who build things. '.repeat(46).slice(0, 2000);
@@ -190,6 +190,53 @@ describe('PlaywrightReader headless (real system Chrome, local fixture server)',
     await reader.read(srv.url('/job'), live());
     await closing;
     expect(launches).toBe(3);
+  });
+});
+
+// The fake-lane arms pin the wiring - runner.spec's laneRead arm forwards opts.withLinks, and linkedin-browser.spec's
+// `read withLinks` arms answer the query by function identity (`fn === anchorLinks`) with a canned array - plus the
+// flag-off byte-identical contract, the wall and settle precedence, the secret-leak guard, the 140 s deadline, the two
+// pagesClosed arms closing the page and the deadline arm reporting no outcome. Nothing else runs the in-page function
+// against a real DOM; these arms do, because when the lane adapters land they will be the source of per-card job
+// URLs and every hit's urlKey must derive from the href they return. That pins the derivation, not its validity or
+// distinctness: href="" / "   " resolve to the page URL, "#frag" resolves to the page URL plus a fragment that
+// url-key.ts:39-44 never reads into the key; all three yield one valid urlKey on a non-LinkedIn host; on a
+// LinkedIn host all three are invalid unless the page URL itself carries a job id. Both
+// adapters are still unbuilt (2026-12-10 re-probe), so the mechanism ships dark.
+describe('collectLinks / anchorLinks (real body, real Chrome)', { timeout: 30_000 }, () => {
+  it('relative hrefs come back absolute, href-less anchors are dropped, whitespace runs collapse, padded text trims, nested text concatenates, DOM order holds', async () => {
+    const srv = await startFixtureServer({
+      '/links': {
+        html: page(
+          '<a href="/jobs/view/123">Senior   Engineer</a>' +
+            '<a href="https://other.test/j/456">Junior</a>' +
+            '<a>no href</a>' +
+            '<a href="/j/789"><span>Inner </span><b>text</b></a>' +
+            '<a href="/pad">   padded   </a>' + // the only fixture row that kills a dropped .trim(): the others have no edge whitespace
+            '<a href="/j/0"></a>',
+        ),
+      },
+    });
+    try {
+      const browser = await chromium.launch({ channel: 'chrome', headless: true });
+      try {
+        const p = await browser.newPage();
+        await p.goto(srv.url('/links'));
+        const expected = [
+          { href: srv.url('/jobs/view/123'), text: 'Senior Engineer' }, // a.href resolves the relative href; the inner runs of whitespace collapse to one
+          { href: 'https://other.test/j/456', text: 'Junior' }, // an absolute href survives untouched
+          { href: srv.url('/j/789'), text: 'Inner text' }, // nested elements concatenate into textContent; this row pins the concatenation, NOT the collapse - its text already holds exactly one space, so dropping `.replace(/\s+/g, ' ')` leaves it unchanged
+          { href: srv.url('/pad'), text: 'padded' }, // edge whitespace survives parsing and is trimmed away
+          { href: srv.url('/j/0'), text: '' }, // empty visible text is '', never null or undefined
+        ]; // the href-less anchor is absent: the selector is a[href], and the order above is document order
+        expect(await p.evaluate(anchorLinks)).toEqual(expected); // the in-page function itself
+        expect(await collectLinks(p)).toEqual(expected); // and the production caller evaluates that same function
+      } finally {
+        await browser.close();
+      }
+    } finally {
+      await srv.close(); // nested so a browser.close() failure cannot leak the fixture server's port
+    }
   });
 });
 

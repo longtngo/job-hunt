@@ -74,9 +74,19 @@ async function run(deps: { lane: LaneReader | null }, ctx: AdapterRunCtx): Promi
   // this becomes one extra navigation per search, inside the shared budget: accepted, flow unchanged (m31).
   const { text } = await laneRead(deps.lane, url);
   if (isWall(text)) return { outcome: 'no-session' }; // expired session: no mid-week re-probe, the weekly gate re-verifies
-  // ponytail: ceiling - the results shape has no pinned parse (no live session capture exists), so the
-  // adapter returns a conservative unvalidated result instead of fabricating hits. Upgrade path: Stage 9
-  // pins the card shape from a live capture and returns validated hits; until then this stays an error entry.
+  // ponytail: ceiling - no live capture of the Greenhouse RESULTS shape exists: the only live capture of the probe
+  // URL is the sign-in wall (fixtures/greenhouse-wall.txt), which pins wall markers, not cards. (Six live JOB-page
+  // captures do exist - 2026-12-03 (blocked.log LOAD 200) and 2026-12-09 (gh-probe) - all at
+  // job-boards.greenhouse.io/<company>/jobs/<id>, a different host and URL shape from the
+  // my.greenhouse.io/jobs/search probe above, so none is a results page.) So the adapter
+  // returns a conservative unvalidated result instead of fabricating hits. UNREACHABLE today: a negative probe returns
+  // 'no-session' above, before the run path, and the runner's matrix row 3 treats that as neutral - it leaves
+  // consecutiveFailures alone. Upgrade path: Stage 9 pins the card shape from a live capture, which caches a
+  // positive verdict and makes this line execute; it then becomes an error entry, and matrix row 8 -> record()
+  // increments consecutiveFailures -> at >= 3 a user-visible warning for a board that is merely unparsed, not
+  // broken, with no disable or backoff threshold. m33 stays deferred rather than fixed: settling it needs a
+  // Greenhouse session on the lane, which the wiring does not supply (the ADAPTER_DEPS provider injects
+  // LinkedinBrowser), and promoting this path to 'ok' would weaken the positive-evidence rule row 8 exists to enforce.
   return { hits: [], observed: 0, raw: 0, validated: false, staleNewest: null, error: 'results shape unverified (live capture pending)' };
 }
 
