@@ -285,6 +285,18 @@ describe('filter', () => {
     expect(fetched).toEqual([hit(2).url]);
   });
 
+  it('a LinkedIn link is never fetched by the liveness step and is kept; a neighbour in the batch is still checked', async () => {
+    const li = 'https://www.linkedin.com/jobs/view/123/';
+    const fetched: string[] = [];
+    svc.onModuleDestroy();
+    svc = make(async (url, init) => (fetched.push(url), fetcher(url, init)));
+    svc.onModuleInit();
+    statuses.set(hit(2).url, 404);
+    const runId = await run([hit(1, { url: li }), hit(2)]);
+    expect(hitRows(runId).map((r) => [r.verdict, r.reason])).toEqual([['added', null], ['dropped', 'gone']]);
+    expect(fetched).toEqual([hit(2).url]);
+  });
+
   it('a 404 is gone, an unsafe redirect is not_a_post, a 403 passes; gone is sticky for the next run, same_role is not', async () => {
     const urls = [hit(1).url, hit(2).url, hit(3).url];
     statuses.set(urls[0], 404).set(urls[1], 'http://localhost/x').set(urls[2], 403);
@@ -1000,6 +1012,17 @@ describe('idea 15: adapter phase wiring', () => {
       ['https://boards.greenhouse.io/ai/j/9', 'added', null],
     ]);
     expect(jobCount()).toBe(2);
+  });
+
+  it('ctx.ownQuery is the search\'s own first trimmed query, and absent when it has none (the profile queries are not its own)', async () => {
+    const seen: (string | undefined)[] = [];
+    useAdapters([{ domain: 'remoteok.com', run: async (c) => { seen.push(c.ownQuery); return ares([ah(1)]); } }]);
+    setPrefs({ titles: 'Staff Engineer', workMode: 'remote-only', locations: ['US'] });
+    const a = svc.create(input({ queries: '\n  first one  \nsecond', sites: 'remoteok.com' }));
+    await settled(svc.start(a.id, 'manual').runId);
+    const b = svc.create(input({ queries: '', sites: 'remoteok.com' }));
+    await settled(svc.start(b.id, 'manual').runId);
+    expect(seen).toEqual(['first one', undefined]);
   });
 
   // The fan-out makes the hit count unbounded (I3: one row per hit). 3100 rows over 97 links - the repeats

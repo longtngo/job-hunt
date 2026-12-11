@@ -2,7 +2,7 @@ import { Logger } from '@nestjs/common';
 import type { AdapterEntry, AdapterOutcome } from '@jh/shared';
 import { roundUpFilter } from '../window';
 import { ADAPTER_ORDER, normalizeSite } from './registry';
-import type { AdapterCtx, AdapterHit, AdapterResult, AdapterStateStore, LaneLink, LaneReader, SearchAdapter } from './types';
+import type { AdapterCtx, AdapterHit, AdapterResult, AdapterStateStore, LaneCard, LaneLink, LaneReader, SearchAdapter } from './types';
 
 /** The shared adapter-phase budget and the per-adapter request caps (design: budget for the adapter phase).
  * Queue-wait and probe time count against the shared budget; adapters enforce their own cap internally. */
@@ -11,9 +11,9 @@ export const HTTP_CAP_MS = 30_000;
 export const LANE_CAP_MS = 240_000;
 
 /** One lane read, capped at LANE_CAP_MS. The cap both aborts the signal AND rejects on its own timer, so a
- * lane implementation that ignores the signal cannot hang the adapter phase (race guard). `withLinks` (task 9 r1)
- * passes through to the lane reader's opt-in anchor-link flag; the pacing/deadline logic stays in ONE copy here. */
-export async function laneRead(lane: LaneReader, url: string, opts?: { withLinks?: boolean }): Promise<{ text: string; links?: LaneLink[] }> {
+ * lane implementation that ignores the signal cannot hang the adapter phase (race guard). `withLinks` (task 9 r1) and `withCards`
+ * pass through to the lane reader's opt-in anchor-link and result-card flags; the pacing/deadline logic stays in ONE copy here. */
+export async function laneRead(lane: LaneReader, url: string, opts?: { withLinks?: boolean; withCards?: boolean }): Promise<{ text: string; links?: LaneLink[]; cards?: LaneCard[] }> {
   const ac = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const capped = new Promise<never>((_resolve, reject) => {

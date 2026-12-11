@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { readConfig } from '../config';
-import { adapterDeps } from './search.module';
+import { adapterDeps, SearchModule } from './search.module';
+import type { AdapterRunCtx, LaneReader } from './adapters/types';
+import { ADAPTERS } from './search.service';
 
 // config.ts I17: fakeReader against the default home is refused - pass an explicit home, as config.spec does.
 const OFFLINE = { JOB_HUNT_READER: 'fake', JOB_HUNT_HOME: '/x' };
@@ -35,5 +37,19 @@ describe('ADAPTER_DEPS factory (offline gate)', () => {
     const deps = adapterDeps(OFFLINE, lane);
     expect(deps.fetch).toBeNull();
     expect(deps.lane).toBeNull();
+  });
+});
+
+describe('ADAPTERS registration', () => {
+  it('LinkedIn is registered, first, and receives the lane (a sentinel lane is the one actually read)', async () => {
+    const providers = Reflect.getMetadata('providers', SearchModule) as { provide: unknown; useFactory?: (d: unknown) => { domain: string; run: (c: AdapterRunCtx) => Promise<unknown> }[] }[];
+    const urls: string[] = [];
+    const lane: LaneReader = { read: async (url) => { urls.push(url); return { text: '', cards: [] }; } };
+    const adapters = providers.find((p) => p.provide === ADAPTERS)!.useFactory!({ fetch: null, lane, now: () => 0 });
+    expect(adapters[0].domain).toBe('linkedin.com');
+    const now = new Date();
+    await adapters[0].run({ ownQuery: 'sentinel', titles: '', windowStart: new Date(now.getTime() - 3_600_000), now, nowMs: () => now.getTime() } as AdapterRunCtx);
+    expect(urls).toHaveLength(1);
+    expect(urls[0]).toContain('keywords=sentinel');
   });
 });

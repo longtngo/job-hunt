@@ -13,7 +13,7 @@ The nine sites the live search selects, nothing else:
 
 | Site | Treatment |
 |------|-----------|
-| linkedin.com | adapter, logged-in browser lane - not built: 2026-12-10 re-probe CANNOT DETERMINE (blocked, no logged-in HTML capture), so it stays on the AI prompt |
+| linkedin.com | adapter, logged-in lane (built 2026-12-11): the search's own first query, `f_TPR` only, result cards read through the lane; details in the LinkedIn lane adapter design |
 | greenhouse.io | probe-first: probe the logged-in lane for a Greenhouse session; without one it stays on the AI prompt (anonymous my.greenhouse.io/jobs/search verified 302 to sign-in, 406 on follow, 2026-12-07) |
 | remoteok.com | adapter, official JSON API |
 | dice.com | adapter, public HTML search |
@@ -75,7 +75,7 @@ type AdapterHit = { url; title; company; location; workMode; salary; snippet; po
 ```
 
 - Adapter hits are mapped into the existing `SearchCall` hit shape and enter the pipeline at the same point AI hits do: dry-run dedup, sticky map, pass1, liveness, pass2, cap, `jobs.create`, searchHits rows. No pipeline changes. (`SearchHit` already carries `postedAt`, so mapping is direct.)
-- `postedAt: string | null` policy (decided): hits with null `postedAt` pass through unfiltered - dropping them would be silent loss, an anti-goal - and dedup plus liveness mitigate old-post flooding. Each adapter records `raw` (pre-window) and `found` (post-window) counts so pass-through volume is diagnosable. LinkedIn lane timestamps are relative ("2 hours ago"): parse with a fixed table (minutes/hours/days/weeks); unparseable means null.
+- `postedAt: string | null` policy (decided): hits with null `postedAt` pass through unfiltered - dropping them would be silent loss, an anti-goal - and dedup plus liveness mitigate old-post flooding (LinkedIn links are never liveness-fetched: an anonymous request only ever drew 429/999 and risks the logged-in account, so for LinkedIn only dedup and the search's time filter apply). Each adapter records `raw` (pre-window) and `found` (post-window) counts so pass-through volume is diagnosable. LinkedIn lane timestamps are relative ("2 hours ago"): parse with a fixed table (minutes/hours/days/weeks); unparseable means null.
 - Adapters take injected fetch, lane and clock (the repo's SEARCH_FETCH / CLOCK injection pattern) so vitest specs run offline.
 - Query fan-out (builder call, 2026-12-06; post-build fix-wave amendment, 2026-12-07): HTTP adapters run every query, first results page only - unless the shared adapter-phase deadline cuts the fan-out: it is checked BEFORE each query, so queries after the budget is gone never run. Browser-lane adapters (LinkedIn, Greenhouse) run only the first query, one page: the lane paces 30-90 s per navigation and FIFO-queues behind pipeline work, so N queries would mean tens of minutes of lane occupancy per run and N-fold restriction exposure. Fan-out is capped by the search's `cap` anyway.
 - Effective queries (decided, 6b r1; trim fixed 6b r2): adapters run against the same effective queries the AI prompt uses. When `queries` is empty the service normalizes once from titles + workMode + locations - trimming each part and dropping empties before joining (prompts.ts's own fallback joins untrimmed and keeps whitespace-only strings, so the normalization is shared code feeding BOTH paths, not a copy of the template) - before adapters and the AI call. A titles-only search with sites selected is legal (SearchForm hint; the noQuery guard fails the run only when all three are empty, after trim). One normalization point, no second fallback to drift.
@@ -139,7 +139,7 @@ All writers of `searches`, `searchRuns`, `searchHits` are in `apps/api/src/searc
 ## Left to the builder
 
 - Per-board selectors and filter parameters (verify against the live sites at build; research notes are in section 15 of the brainstorm notes).
-- simplify.jobs verdict and Greenhouse lane verdict (probe first, before building anything else). Recorded: simplify DO NOT BUILD (stays on the AI prompt), LinkedIn lane adapter CANNOT DETERMINE (deferred); Greenhouse probe negative (sign-in wall, no lane credential), so it stays on the AI prompt.
+- simplify.jobs verdict and Greenhouse lane verdict (probe first, before building anything else). Recorded: simplify DO NOT BUILD (stays on the AI prompt), LinkedIn lane adapter CANNOT DETERMINE at the time, since built (2026-12-11); Greenhouse probe negative (sign-in wall, no lane credential), so it stays on the AI prompt.
 - Exact filter-rounding table per board.
 - Per-adapter timeout floors inside the decided 10-minute shared adapter-phase budget (queue-wait and probe time count against it; in-flight overshoot is capped per adapter).
 - WWR live category feed (stale-feed blocker).

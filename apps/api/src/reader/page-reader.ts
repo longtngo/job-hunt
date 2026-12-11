@@ -1,6 +1,7 @@
 import { copy, errorMessage, isLinkedinUrl, type ErrorCtx } from '@jh/shared';
 import { Logger } from '@nestjs/common';
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
+import type { LaneCard } from '../search/adapters/types';
 import { privateHost, within, type Lookup } from '../search/liveness';
 import type { LinkedinBrowser } from './linkedin-browser';
 
@@ -137,6 +138,53 @@ export function anchorLinks(): { href: string; text: string }[] {
  * ever show the race on a settled page. */
 export function collectLinks(page: Pick<Page, 'evaluate'>): Promise<{ href: string; text: string }[]> {
   return page.evaluate(anchorLinks);
+}
+
+/**
+ * The LinkedIn search result cards, in DOM order. Runs INSIDE the page (serialized by evaluate): no closures, `document`
+ * only. The selector keeps only the outer role=button node (an inner div repeats each componentkey); the id is the
+ * digits after the key prefix; the title is the clean aria-hidden span (the visible-to-screen-reader span is "Selected,
+ * ... (Verified job)"); no generated class name is read. Raw text: the location keeps its "(Remote)" style suffix.
+ */
+export function linkedinJobCards(): LaneCard[] {
+  const PREFIX = 'job-card-component-ref-';
+  const norm = (t: string | null | undefined) => (t ?? '').replace(/\s+/g, ' ').trim();
+  const out: LaneCard[] = [];
+  // The fallback notice: the deepest element that carries the text AND is actually seen (rendered, bigger than a 1px
+  // screen-reader clip); cards after it are marked `similar` (not results). A notice the user cannot see (display:none, hidden,
+  // sr-only, <script>/<style>/<noscript> data, svg <title>) cuts nothing. A <textarea> value is not a notice either.
+  const matches = (e: Element) => /trouble finding exact matches/i.test(e.textContent ?? '');
+  const notice = Array.from(document.querySelectorAll('body *:not(textarea)')).find((e) => {
+    if (!matches(e) || Array.from(e.children).some(matches)) return false;
+    const r = e.getBoundingClientRect();
+    return e.checkVisibility({ visibilityProperty: true }) && r.width > 1 && r.height > 1;
+  });
+  const isPosted = (p: Element) => /^(Posted|Reposted)\s/i.test(norm(p.querySelector(':scope > span')?.textContent));
+  for (const el of Array.from(document.querySelectorAll('div[role="button"][componentkey^="job-card-component-ref-"]'))) {
+    const id = (el.getAttribute('componentkey') ?? '').slice(PREFIX.length);
+    if (!/^\d+$/.test(id)) continue;
+    const ps = Array.from(el.querySelectorAll('p'));
+    const titleP = ps.find((p) => !isPosted(p) && p.querySelector(':scope > span[aria-hidden="true"]'));
+    const title = norm(titleP?.querySelector(':scope > span[aria-hidden="true"]')?.textContent);
+    if (!titleP || !title) continue;
+    // Company and location come only from the title's own block: the location is a direct <p> after the title, the company the <div> just before it.
+    const block = titleP.closest('[data-display-contents]');
+    const titleDiv = block && el.contains(block) ? block : null; // a block outside this card is not this card's
+    const rest = titleDiv?.parentElement ? Array.from(titleDiv.parentElement.children).slice(Array.from(titleDiv.parentElement.children).indexOf(titleDiv) + 1) : [];
+    const li = rest.findIndex((k) => k.tagName === 'P');
+    const company = li > 0 ? norm(rest[li - 1].querySelector('p')?.textContent) : '';
+    const location = li >= 0 ? norm(rest[li].textContent) : '';
+    const postedP = ps.find(isPosted);
+    const posted = postedP ? norm(postedP.querySelector(':scope > span[aria-hidden="true"]')?.textContent) || norm(postedP.querySelector(':scope > span')?.textContent) : null;
+    const salary = Array.from(el.querySelectorAll('span')).filter((x) => !titleP.contains(x)).map((x) => norm(x.textContent)).find((t) => t.startsWith('$'));
+    out.push({ id, title, company: company || null, location: location || null, posted, salary: salary ?? null, ...(notice && notice.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING ? { similar: true as const } : {}) });
+  }
+  return out;
+}
+
+/** The search result cards: one in-page query under the caller's deadline and abort (same ceiling as collectLinks). */
+export function collectCards(page: Pick<Page, 'evaluate'>): Promise<LaneCard[]> {
+  return page.evaluate(linkedinJobCards);
 }
 
 /** Lazily launched, reset when it dies so the next call relaunches. */

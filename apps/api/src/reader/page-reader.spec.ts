@@ -1,6 +1,6 @@
 import { Logger } from '@nestjs/common';
 import { chromium } from 'playwright';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -9,7 +9,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { startFixtureServer, type Route } from '../test/fixture-server';
 import { LinkedinBrowser, type PersistentLauncher } from './linkedin-browser';
 import { LinkedinLane } from './linkedin-lane';
-import { anchorLinks, collectLinks, errCode, FakeReader, navFailure, PlainReadError, PlaywrightReader, ReaderError } from './page-reader';
+import { anchorLinks, collectLinks, errCode, linkedinJobCards, FakeReader, navFailure, PlainReadError, PlaywrightReader, ReaderError } from './page-reader';
 
 const live = () => new AbortController().signal;
 const DESC = 'We build tools for people who build things. '.repeat(46).slice(0, 2000);
@@ -201,8 +201,8 @@ describe('PlaywrightReader headless (real system Chrome, local fixture server)',
 // URLs and every hit's urlKey must derive from the href they return. That pins the derivation, not its validity or
 // distinctness: href="" / "   " resolve to the page URL, "#frag" resolves to the page URL plus a fragment that
 // url-key.ts:39-44 never reads into the key; all three yield one valid urlKey on a non-LinkedIn host; on a
-// LinkedIn host all three are invalid unless the page URL itself carries a job id. Both
-// adapters are still unbuilt (2026-12-10 re-probe), so the mechanism ships dark.
+// LinkedIn host all three are invalid unless the page URL itself carries a job id. LinkedIn's
+// adapter is built (it reads cards, withCards); simplify is not, so the anchor mechanism still ships dark.
 describe('collectLinks / anchorLinks (real body, real Chrome)', { timeout: 30_000 }, () => {
   it('relative hrefs come back absolute, href-less anchors are dropped, whitespace runs collapse, padded text trims, nested text concatenates, DOM order holds', async () => {
     const srv = await startFixtureServer({
@@ -236,6 +236,170 @@ describe('collectLinks / anchorLinks (real body, real Chrome)', { timeout: 30_00
       }
     } finally {
       await srv.close(); // nested so a browser.close() failure cannot leak the fixture server's port
+    }
+  });
+});
+
+// linkedinJobCards runs the real in-page function against synthetic card markup (the fixture, never a capture) in real Chrome.
+describe('linkedinJobCards (real body, real Chrome)', { timeout: 30_000 }, () => {
+  const fx = (name: string) => readFileSync(join(__dirname, '../search/adapters/fixtures', name), 'utf8');
+  it('returns exactly the numeric-id outer cards in document order, with clean title, company, raw location, posted and salary', async () => {
+    const srv = await startFixtureServer({ '/cards': { html: fx('linkedin-cards.html') } });
+    try {
+      const browser = await chromium.launch({ channel: 'chrome', headless: true });
+      try {
+        const p = await browser.newPage();
+        await p.goto(srv.url('/cards'));
+        expect(await p.evaluate(linkedinJobCards)).toEqual([
+          { id: '4000000001', title: 'Staff Engineer', company: 'Acme Widgets', location: 'Springfield, ST (Remote)', posted: '23 hours ago', salary: '$220K/yr' },
+          { id: '4000000002', title: 'Platform Engineer', company: 'Globex Corp', location: 'Springfield, ST (On-site)', posted: '6 hours ago', salary: '$140K/yr - $190K/yr' },
+          { id: '4000000003', title: 'Data Engineer', company: 'Initech', location: 'United States (Hybrid)', posted: '2 days ago', salary: null },
+          { id: '4000000004', title: 'Backend Developer', company: 'Umbrella Labs', location: 'Springfield, ST', posted: null, salary: null },
+          { id: '4000000005', title: 'Site Reliability Engineer', company: 'Hooli', location: 'Shelbyville, ST (Remote)', posted: '1 week ago', salary: '$45/hr' },
+        ]);
+      } finally {
+        await browser.close();
+      }
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it('a fallback-notice page first: every card is returned, all marked similar', async () => {
+    const srv = await startFixtureServer({ '/fb': { html: fx('linkedin-cards-fallback.html') } });
+    try {
+      const browser = await chromium.launch({ channel: 'chrome', headless: true });
+      try {
+        const p = await browser.newPage();
+        await p.goto(srv.url('/fb'));
+        const cs = await p.evaluate(linkedinJobCards);
+        expect(cs.map((c) => [c.id, c.similar])).toEqual(['4000000001', '4000000002', '4000000003', '4000000004', '4000000005'].map((id) => [id, true]));
+      } finally {
+        await browser.close();
+      }
+    } finally {
+      await srv.close();
+    }
+  });
+
+  // Inline synthetic markup (no capture content): each arm is one page evaluated in real Chrome.
+  const ck = (id: string, inner: string) => `<div role="button" tabindex="0" componentkey="job-card-component-ref-${id}"><div componentkey="job-card-component-ref-${id}">${inner}</div></div>`;
+  const ttl = (t: string) => `<div data-display-contents="true"><p><span>Selected, ${t} (Verified job)</span><span aria-hidden="true">${t}</span></p></div>`;
+  const posted = (t: string) => `<div><p><span>Posted ${t}</span><span aria-hidden="true">${t}</span></p><p> &middot; </p><p>Easy Apply</p></div>`;
+  const co = (c: string) => `<div><p>${c}</p></div>`;
+  const NOTICE = '<p>We had trouble finding exact matches, but here are results that share similar criteria with your search.</p>';
+  async function cardsOf(html: string) {
+    const browser = await chromium.launch({ channel: 'chrome', headless: true });
+    try {
+      const p = await browser.newPage();
+      await p.setContent(`<!doctype html><html><body><main>${html}</main></body></html>`);
+      return await p.evaluate(linkedinJobCards);
+    } finally {
+      await browser.close();
+    }
+  }
+  const field = (cs: Awaited<ReturnType<typeof cardsOf>>[number] | undefined) => cs && { title: cs.title, company: cs.company, location: cs.location, posted: cs.posted, salary: cs.salary };
+
+  it('a mixed page returns every card, those after the notice marked similar', async () => {
+    const cs = await cardsOf(ck('1', ttl('A') + co('Co') + '<p>X</p>') + ck('2', ttl('B') + co('Co') + '<p>X</p>') + NOTICE + ck('3', ttl('C') + co('Co') + '<p>X</p>'));
+    expect(cs.map((c) => [c.id, c.similar === true])).toEqual([['1', false], ['2', false], ['3', true]]);
+  });
+
+  it('the notice phrase inside a <script>/<code> before the cards is not a notice: every card is kept', async () => {
+    const data = 'We had trouble finding exact matches, but here are results';
+    const cs = await cardsOf(`<script type="application/json">{"t":"${data}"}</script><code style="display:none">${data}</code>` + ck('1', ttl('A') + co('Co') + '<p>X</p>') + ck('2', ttl('B') + co('Co') + '<p>X</p>'));
+    expect(cs.map((c) => [c.id, c.similar === true])).toEqual([['1', false], ['2', false]]);
+  });
+
+  it('a notice the user cannot see never cuts the cards; a visible one after an unseen one does', async () => {
+    const cards = (n: string) => ck(n + '1', ttl('A') + co('Co') + '<p>X</p>') + ck(n + '2', ttl('B') + co('Co') + '<p>X</p>');
+    const T = 'We had trouble finding exact matches, but here are results';
+    const hide = (a: string) => `<p ${a}>${T}</p>`;
+    const srOnly = `<p aria-live="polite" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)">${T}</p>`;
+    const strip = (css: string) => `<p style="overflow:hidden;${css}">${T}</p>`;
+    const [none, hidden, srTop, srThenVisible, style, noscript, textarea, svg, invisible, thin, narrow] = await Promise.all([
+      cardsOf(cards('1') + hide('style="display:none"') + cards('2')),
+      cardsOf(hide('hidden') + cards('1')),
+      cardsOf(srOnly + cards('1')),
+      cardsOf(srOnly + cards('1') + NOTICE + cards('2')),
+      cardsOf(`<style>/* ${T} */</style>` + cards('1')),
+      cardsOf(`<noscript>${T}</noscript>` + cards('1')),
+      cardsOf(`<textarea>${T}</textarea>` + cards('1')),
+      cardsOf(`<svg><title>${T}</title></svg>` + cards('1')),
+      cardsOf(strip('visibility:hidden') + cards('1')),
+      cardsOf(strip('width:200px;height:1px') + cards('1')),
+      cardsOf(strip('width:1px;height:20px') + cards('1')),
+    ]);
+    expect(none.map((c) => [c.id, c.similar === true])).toEqual([['11', false], ['12', false], ['21', false], ['22', false]]);
+    for (const r of [hidden, srTop, style, noscript, textarea, svg, invisible, thin, narrow]) expect(r.map((c) => [c.id, c.similar === true])).toEqual([['11', false], ['12', false]]);
+    expect(srThenVisible.map((c) => [c.id, c.similar === true])).toEqual([['11', false], ['12', false], ['21', true], ['22', true]]);
+  });
+
+  it('company and location come only from a block inside the card, and only via the title\'s marked block', async () => {
+    const [unmarked, nonPSibling, outside] = await Promise.all([
+      cardsOf(ck('1', '<div><p><span>Selected, Eng</span><span aria-hidden="true">Eng</span></p></div><div><p>Acme</p></div><p>X</p>')),
+      cardsOf(ck('2', ttl('Eng') + co('Acme') + '<span>junk</span><p>X</p>') + ck('3', ttl('Eng') + co('Acme') + '<ul><li>junk</li></ul><p>X</p>')),
+      cardsOf(`<section><div data-display-contents="true">${ck('4', '<p><span>Selected, Eng</span><span aria-hidden="true">Eng</span></p>')}</div><div><p>OUTSIDE-A</p></div><p>OUTSIDE-B</p></section>`),
+    ]);
+    expect(field(unmarked[0])).toMatchObject({ title: 'Eng', company: null, location: null });
+    expect(field(nonPSibling[0])).toMatchObject({ company: null, location: 'X' });
+    expect(field(nonPSibling[1])).toMatchObject({ company: null, location: 'X' });
+    expect(field(outside[0])).toMatchObject({ company: null, location: null });
+  });
+
+  it('no notice keeps every card (the notice text is only what is looked for)', async () => {
+    const cs = await cardsOf(ck('1', ttl('A') + co('Co') + '<p>X</p>') + ck('2', ttl('B') + co('Co') + '<p>X</p>'));
+    expect(cs.map((c) => c.id)).toEqual(['1', '2']);
+  });
+
+  it('fields come from the title\'s own block, not from position among all <p>', async () => {
+    const [noCompany, alumni, postedFirst, noLocation, unknownShape] = await Promise.all([
+      cardsOf(ck('1', ttl('Eng') + '<p>Springfield, ST (Remote)</p>' + '<div><p><span>$200K/yr</span></p></div>' + posted('2 hours ago'))),
+      cardsOf(ck('2', ttl('Eng') + co('3 school alumni work here') + co('Acme') + '<p>X (Remote)</p>' + posted('1 hour ago'))),
+      cardsOf(ck('3', posted('5 hours ago') + ttl('Eng') + co('Acme') + '<p>X (Remote)</p>')),
+      cardsOf(ck('4', ttl('Eng') + co('Acme') + posted('3 hours ago'))),
+      cardsOf(ck('5', '<p><span>Selected, Eng</span><span aria-hidden="true">Eng</span></p><p>Acme</p><p>X</p>')),
+    ]);
+    expect(field(noCompany[0])).toEqual({ title: 'Eng', company: null, location: 'Springfield, ST (Remote)', posted: '2 hours ago', salary: '$200K/yr' });
+    expect(field(alumni[0])).toMatchObject({ company: 'Acme', location: 'X (Remote)' });
+    expect(field(postedFirst[0])).toEqual({ title: 'Eng', company: 'Acme', location: 'X (Remote)', posted: '5 hours ago', salary: null });
+    expect(field(noLocation[0])).toMatchObject({ company: null, location: null, posted: '3 hours ago' });
+    expect(field(unknownShape[0])).toMatchObject({ title: 'Eng', company: null, location: null }); // block not recognised: null, not a guess
+  });
+
+  it('a Posted/Reposted line without an aria-hidden span falls back to its plain span; Reposted counts as a label', async () => {
+    const [plain, repost] = await Promise.all([
+      cardsOf(ck('1', ttl('Eng') + co('Acme') + '<p>X</p><div><p><span>Posted 3 hours ago</span></p></div>')),
+      cardsOf(ck('2', ttl('Eng') + co('Acme') + '<p>X</p><div><p><span>Reposted 4 hours ago</span><span aria-hidden="true">4 hours ago</span></p></div>')),
+    ]);
+    expect(plain[0].posted).toBe('Posted 3 hours ago');
+    expect(repost[0].posted).toBe('4 hours ago');
+  });
+
+  it('a card whose only aria-hidden span is empty is dropped, and a non-$-leading amount is not a salary', async () => {
+    const cs = await cardsOf(ck('1', '<p><span aria-hidden="true">   </span></p><p>Acme</p>') + ck('2', ttl('Eng') + co('Acme') + '<p>X</p><div><p><span>Up to 5$ bonus</span></p></div>'));
+    expect(cs.map((c) => c.id)).toEqual(['2']);
+    expect(cs[0].salary).toBeNull();
+  });
+
+  it('a title that starts with $ is not the salary; a real $ span in the card still is', async () => {
+    const [t] = await Promise.all([cardsOf(ck('1', ttl('$95K Remote Staff Engineer') + co('Acme') + '<p>X</p>' + '<div><p><span>$250K/yr - $300K/yr</span></p></div>') + ck('2', ttl('$95K Remote Staff Engineer') + co('Acme') + '<p>X</p>'))]);
+    expect(t.map((c) => [c.title, c.salary])).toEqual([['$95K Remote Staff Engineer', '$250K/yr - $300K/yr'], ['$95K Remote Staff Engineer', null]]);
+  });
+
+  it('a page with no cards yields []', async () => {
+    const srv = await startFixtureServer({ '/none': { html: page('<p>nothing</p>') } });
+    try {
+      const browser = await chromium.launch({ channel: 'chrome', headless: true });
+      try {
+        const p = await browser.newPage();
+        await p.goto(srv.url('/none'));
+        expect(await p.evaluate(linkedinJobCards)).toEqual([]);
+      } finally {
+        await browser.close();
+      }
+    } finally {
+      await srv.close();
     }
   });
 });

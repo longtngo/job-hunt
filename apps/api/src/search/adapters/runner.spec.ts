@@ -79,6 +79,14 @@ describe('adapter phase runner', () => {
       expect(seen).toEqual([{ url: 'https://x/search', opts: { withLinks: true } }]);
     });
 
+    it('forwards withCards and returns the cards untouched', async () => {
+      const seen: unknown[] = [];
+      const cards = [{ id: '1', title: 'T', company: null, location: null, posted: null, salary: null }];
+      const lane: LaneReader = { read: async (_url, _signal, opts) => { seen.push(opts); return { text: 't', cards }; } };
+      expect(await laneRead(lane, 'https://x/search', { withCards: true })).toEqual({ text: 't', cards });
+      expect(seen).toEqual([{ withCards: true }]);
+    });
+
     it('flag-off keeps the call shape identical: the lane receives no options object', async () => {
       const seen: unknown[] = [];
       const lane: LaneReader = { read: async (_url, _signal, opts) => { seen.push(opts); return { text: 't' }; } };

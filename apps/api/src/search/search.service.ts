@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import {
-  copy, effectiveQueries, errorMessage, localDay, minSalaryOf, pass1, pass2, prompts, SearchCall, STICKY, urlKey,
+  copy, effectiveQueries, errorMessage, isLinkedinUrl, localDay, minSalaryOf, pass1, pass2, prompts, SearchCall, STICKY, urlKey,
   type AdapterEntry, type AdapterResults, type Drop, type Preferences, type SearchesData, type SearchHit, type SearchHitView, type SearchInput, type SearchReason, type SearchRunView, type SearchView,
 } from '@jh/shared';
 import { and, asc, desc, eq, inArray, isNull, lte, sql } from 'drizzle-orm';
@@ -221,7 +221,7 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
         const { entries, hits } = await runAdapterPhase({
           searchId: st.searchId, windowStart: st.windowStart, sites,
           // m9: the adapters run against the SAME effective queries the prompt falls back to; no second fallback here.
-          ctx: { queries: effectiveQueries(queries, prefs.titles ?? '', prefs.workMode, prefs.locations ?? []), titles: prefs.titles ?? '', locations: prefs.locations ?? [], workMode: prefs.workMode, windowStart: st.windowStart, now: new Date(this.now()) },
+          ctx: { queries: effectiveQueries(queries, prefs.titles ?? '', prefs.workMode, prefs.locations ?? []), ownQuery: queries[0], titles: prefs.titles ?? '', locations: prefs.locations ?? [], workMode: prefs.workMode, windowStart: st.windowStart, now: new Date(this.now()) },
           adapters: this.adapters, state: this.adapterState,
           // m18: two clocks enter here - the ctx `now` above (this.now(), the CLOCK token, wired to Date.now in
           // pipeline.module.ts) and adapterDeps.now() (Date.now, wired in search.module.ts). The specs inject the
@@ -279,7 +279,8 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
         const live = drops.flatMap((d, i) => (d ? [] : [hits[i].url]));
         // Host safety first, on its own bounds, so the HTTP budget running out never lets a private host through.
         const { priv, unchecked } = await privateUrls(live, { lookup: this.lookup, signal: this.ac.signal });
-        const gone = await checkGone(live.filter((u) => !priv.has(u) && !unchecked.has(u)), { fetch: this.fetch, lookup: this.lookup, signal: this.ac.signal });
+        // LinkedIn is never fetched anonymously: a 429/999 reads as alive, and it risks the logged-in account.
+        const gone = await checkGone(live.filter((u) => !priv.has(u) && !unchecked.has(u) && !isLinkedinUrl(u)), { fetch: this.fetch, lookup: this.lookup, signal: this.ac.signal });
         hits.forEach((h, i) => {
           if (drops[i]) return;
           const g = gone.get(h.url);

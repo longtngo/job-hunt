@@ -5,7 +5,8 @@ import { hostname } from 'node:os';
 import { join, resolve } from 'node:path';
 import { chromium, type BrowserContext, type Page } from 'playwright';
 import { sleep, within, type LinkedinLane } from './linkedin-lane';
-import { collectLinks, errName, extract, lazy, navFailure, PlainReadError, ReaderError } from './page-reader';
+import type { LaneCard } from '../search/adapters/types';
+import { collectCards, collectLinks, errName, extract, lazy, navFailure, PlainReadError, ReaderError } from './page-reader';
 
 export type PersistentLauncher = (dir: string, opts: Parameters<typeof chromium.launchPersistentContext>[1]) => Promise<BrowserContext>;
 export type CheckResult = { kind: 'ok' | 'wall' } | { kind: 'error'; reason: 'chrome_locked' | 'chrome_start' | 'network' | 'unknown' };
@@ -423,9 +424,10 @@ export class LinkedinBrowser {
    * The body's first step (page()) runs on a live signal; every later Chrome use (hasSession) takes the signal, so an
    * abandoned body never starts Chrome again.
    * `opts.withLinks` (task 9 r1, additive): also collect the page's anchor links (one more in-page query, inside the
-   * same deadline). Off, the read is byte-identical to the no-links contract: `{ text }` and no query.
+   * same deadline). `opts.withCards` likewise adds the search result cards. Off, the read is byte-identical to the
+   * plain contract: `{ text }` and no query.
    */
-  read(url: string, signal: AbortSignal, opts?: { withLinks?: boolean }): Promise<{ text: string; links?: { href: string; text: string }[] }> {
+  read(url: string, signal: AbortSignal, opts?: { withLinks?: boolean; withCards?: boolean }): Promise<{ text: string; links?: { href: string; text: string }[]; cards?: LaneCard[] }> {
     const lane = this.opts.lane;
     if (!lane) return Promise.reject(new Error('no lane'));
     // bounded: the deadline or an abort rejects at once even while a frozen Chrome never answers (the body ends when it does).
@@ -457,8 +459,9 @@ export class LinkedinBrowser {
         if (thin) throw thin;
         // Opt-in only (task 9 r1): the flag-off path returns `out` untouched, with no query and no extra object.
         const links = opts?.withLinks === true ? await collectLinks(page) : undefined;
+        const cards = opts?.withCards === true ? await collectCards(page) : undefined;
         this.onReadOutcome?.({ kind: 'ok', session: await this.hasSession(s) });
-        return links === undefined ? out : { ...out, links };
+        return { ...out, ...(links === undefined ? {} : { links }), ...(cards === undefined ? {} : { cards }) };
       } catch (e) {
         if (s.aborted) throw s.reason;
         throw storable(e);

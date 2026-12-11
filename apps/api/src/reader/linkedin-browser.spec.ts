@@ -8,7 +8,7 @@ import { Logger } from '@nestjs/common';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { chromePidOf, isLoggedInPage, LinkedinBrowser, settle, type PersistentLauncher, type ReadOutcome } from './linkedin-browser';
 import { LinkedinLane } from './linkedin-lane';
-import { anchorLinks, PlainReadError, ReaderError } from './page-reader';
+import { anchorLinks, linkedinJobCards, PlainReadError, ReaderError } from './page-reader';
 
 const live = () => new AbortController().signal;
 const fails = async (p: Promise<unknown>) => {
@@ -70,9 +70,13 @@ type FakePage = {
   linksHang?: boolean;
   /** The anchorLinks query throws this message. */
   linksThrow?: string;
+  /** What the linkedinJobCards query answers (withCards arms); default []. */
+  cards?: unknown[];
+  /** The linkedinJobCards query throws this message. */
+  cardsThrow?: string;
 };
 function fakeChrome(page: FakePage = {}, cookies: string[] = []) {
-  const s = { launches: [] as { dir: string; o: Record<string, unknown> }[], closeHandlers: [] as (() => void)[], closed: 0, pagesClosed: 0, gotos: 0, linkQueries: 0 };
+  const s = { launches: [] as { dir: string; o: Record<string, unknown> }[], closeHandlers: [] as (() => void)[], closed: 0, pagesClosed: 0, gotos: 0, linkQueries: 0, cardQueries: 0 };
   const hang = () => new Promise<never>(() => undefined);
   const newPage = () => {
     let current = 'about:blank';
@@ -99,6 +103,11 @@ function fakeChrome(page: FakePage = {}, cookies: string[] = []) {
           if (page.evaluateHangsUntilClose) return new Promise<never>((_, reject) => (onClose = () => reject(new Error('Target page, context or browser has been closed'))));
           if (page.linksThrow !== undefined) throw new Error(page.linksThrow);
           return page.linksHang === true || page.queriesHang ? hang() : (page.links ?? []);
+        }
+        if (fn === linkedinJobCards) {
+          s.cardQueries++;
+          if (page.cardsThrow !== undefined) throw new Error(page.cardsThrow);
+          return page.cards ?? [];
         }
         return page.evaluateHangsUntilClose
           ? new Promise((_, reject) => (onClose = () => reject(new Error('Target page, context or browser has been closed'))))
@@ -701,6 +710,47 @@ describe('LinkedinBrowser.read withLinks', () => {
     expect(Date.now() - t).toBeGreaterThanOrEqual(140_000);
     expect(c.pagesClosed).toBe(1);
     expect(got).toEqual([]); // the ok report comes after the links: a read that never answers reports nothing
+  });
+});
+
+// ---- reads: opt-in job cards (withCards, additive) --------------------------------------------------------------
+describe('LinkedinBrowser.read withCards', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+  const SEARCH = 'https://www.linkedin.com/jobs/search/?keywords=engineer&f_TPR=r86400';
+  const CARDS = [{ id: '4000000001', title: 'Staff Engineer', company: 'Acme', location: 'Springfield, ST (Remote)', posted: '2 hours ago', salary: null }];
+
+  it('flag off (and withLinks only): no card query runs and the result is exactly the text', async () => {
+    const c = fakeChrome({ cards: CARDS });
+    expect(await drive(mk(c).read(SEARCH, live()))).toEqual({ text: LONG });
+    expect(await drive(mk(c).read(SEARCH, live(), { withLinks: true }))).toEqual({ text: LONG, links: [] });
+    expect(await drive(mk(c).read(SEARCH, live(), { withCards: false }))).toEqual({ text: LONG });
+    expect(c.cardQueries).toBe(0);
+  });
+
+  it('flag on: cards come back beside the text, one query, no link query', async () => {
+    const c = fakeChrome({ cards: CARDS });
+    expect(await drive(mk(c).read(SEARCH, live(), { withCards: true }))).toEqual({ text: LONG, cards: CARDS });
+    expect(c.cardQueries).toBe(1);
+    expect(c.linkQueries).toBe(0);
+  });
+
+  it('flag on with withLinks: both come back', async () => {
+    const c = fakeChrome({ cards: CARDS });
+    expect(await drive(mk(c).read(SEARCH, live(), { withCards: true, withLinks: true }))).toEqual({ text: LONG, links: [], cards: CARDS });
+  });
+
+  it('flag on, a wall: the wall wins before the card query', async () => {
+    const c = fakeChrome({ url: 'https://www.linkedin.com/authwall?trk=x', body: 'sign in', cards: CARDS }, ['li_at']);
+    expect(await fails(drive(mk(c).read(SEARCH, live(), { withCards: true })))).toMatchObject({ kind: 'linkedin_login' });
+    expect(c.cardQueries).toBe(0);
+  });
+
+  it('flag on, the card query throws: the read fails storably and the page closes', async () => {
+    const c = fakeChrome({ cardsThrow: 'Execution context was destroyed at https://www.linkedin.com/x?token=SECRET-QUERY' });
+    const e = await fails(drive(mk(c).read(SEARCH, live(), { withCards: true })));
+    expect((e as Error).message).toBe('LinkedIn page could not be read (Error).');
+    expect(c.pagesClosed).toBe(1);
   });
 });
 

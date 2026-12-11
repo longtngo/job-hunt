@@ -2,7 +2,7 @@
 import type { AdapterOutcome } from '@jh/shared';
 
 /** What every adapter receives for one run. `windowStart`/`now` are the run's computed window (Task 2). */
-export interface AdapterCtx { queries: string[]; titles: string; locations: string[]; workMode?: string; windowStart: Date; now: Date }
+export interface AdapterCtx { queries: string[]; /** The search's own first query (trimmed), absent when it has none: `queries` falls back to titles/work mode/locations, which a keyword search must not mistake for the user's words. */ ownQuery?: string; titles: string; locations: string[]; workMode?: string; windowStart: Date; now: Date }
 
 /**
  * What `SearchAdapter.run` receives: the run ctx plus the identity handles a probe-gated lane adapter needs
@@ -37,10 +37,13 @@ export interface SearchAdapter { domain: string; lane?: boolean; feed?: boolean;
 /** One anchor link on a lane-read page: absolute href and collapsed visible text, in DOM order (task 9 r1). */
 export interface LaneLink { href: string; text: string }
 
-/** The shared browser lane: one queued read at a time. `withLinks` (task 9 r1): opt in to also receive the page's
- * anchor links; the LinkedIn browser honours the flag, a lane implementation without the capability ignores it
- * (the links field stays absent, and the adapters that need URLs treat that as an unparseable page). */
-export interface LaneReader { read(url: string, signal: AbortSignal, opts?: { withLinks?: boolean }): Promise<{ text: string; links?: LaneLink[] }> }
+/** The shared browser lane: one queued read at a time. `withLinks` (task 9 r1) / `withCards`: opt in to also receive the page's
+ * anchor links / search result cards; the LinkedIn browser honours the flags, a lane implementation without the capability ignores them
+ * (the field stays absent, and the adapters that need URLs treat that as an unparseable page). */
+export interface LaneReader { read(url: string, signal: AbortSignal, opts?: { withLinks?: boolean; withCards?: boolean }): Promise<{ text: string; links?: LaneLink[]; cards?: LaneCard[] }> }
+
+/** One LinkedIn search result card (raw page text: the location keeps its "(Remote)" suffix). `withCards` opts in; a lane without the capability leaves `cards` absent. */
+export interface LaneCard { id: string; title: string; company: string | null; location: string | null; posted: string | null; salary: string | null; /** After the visible fallback notice: a similar job, not a result. */ similar?: true }
 
 /** Adapter health per (search, domain), backed by `search_adapter_state`. */
 export interface AdapterStateStore {
