@@ -12,7 +12,7 @@ import { readFile } from 'node:fs/promises';
 import { extractText } from 'unpdf';
 import type { DbHandle } from '../db/db';
 import { applyRuns, chatMessages, jobs, learnedPrefs, profile, ratingEvents, rounds, runs, statusEvents, type RunJson } from '../db/schema';
-import { activePrefs, learnedOf, out, researchOutput, ratingRows, readOutput, scoreOutput, screenOutput, scoreInputsChanged, storedPairs, useLearned } from '../learning/state';
+import { activePrefs, CHUNK, learnedOf, out, researchOutput, ratingRows, readOutput, scoreOutput, screenOutput, scoreInputsChanged, storedPairs, useLearned } from '../learning/state';
 import { DB } from '../db/tokens';
 import { toRound } from '../rounds/to-round';
 import { profileIsEmpty } from '../profile/empty';
@@ -495,11 +495,16 @@ export class JobsService implements OnModuleInit {
     return new Map(this.db.select().from(statusEvents).orderBy(asc(statusEvents.id)).all().map((e) => [e.jobId, e])); // later rows win
   }
 
-  /** The newest status event of each of `jobIds` (by id), in one statement: an OK of one item reads one job's events, not the board's. */
+  /** The newest status event of each of `jobIds` (by id), one statement per CHUNK ids (SQLite's bound-parameter limit): an OK of one item reads one job's events, not the board's. */
   private newestEventsOf(jobIds: number[]): Map<number, StatusEventRow> {
-    const newest = this.db.select({ id: sql<number>`max(${statusEvents.id})` }).from(statusEvents)
-      .where(inArray(statusEvents.jobId, [...new Set(jobIds)])).groupBy(statusEvents.jobId);
-    return new Map(this.db.select().from(statusEvents).where(inArray(statusEvents.id, newest)).all().map((e) => [e.jobId, e]));
+    const ids = [...new Set(jobIds)];
+    const newestOf = new Map<number, StatusEventRow>();
+    for (let i = 0; i < ids.length; i += CHUNK) {
+      const newest = this.db.select({ id: sql<number>`max(${statusEvents.id})` }).from(statusEvents)
+        .where(inArray(statusEvents.jobId, ids.slice(i, i + CHUNK))).groupBy(statusEvents.jobId);
+      for (const e of this.db.select().from(statusEvents).where(inArray(statusEvents.id, newest)).all()) newestOf.set(e.jobId, e);
+    }
+    return newestOf;
   }
 
   /** A job's newest status event (by id); null with none. */
@@ -925,8 +930,10 @@ export class JobsService implements OnModuleInit {
     const applying = this.openRuns();
     const sent = this.sentJobs();
     const chatted = this.chattedJobs();
-    return this.db.select().from(jobs).where(inArray(jobs.id, ids)).all()
-      .map((j) => this.view(j, p.version, noProfile, p.homeCity, undefined, undefined, applying, sent, chatted).summary);
+    const rows: JobRow[] = [];
+    const unique = [...new Set(ids)]; // an id repeated across chunks must not return its row twice
+    for (let i = 0; i < unique.length; i += CHUNK) rows.push(...this.db.select().from(jobs).where(inArray(jobs.id, unique.slice(i, i + CHUNK))).all());
+    return rows.map((j) => this.view(j, p.version, noProfile, p.homeCity, undefined, undefined, applying, sent, chatted).summary);
   }
 
   /** I1: a job is listed iff it is Done, not archived, its newest status event is a below-the-line dismissal, its outcome is still that

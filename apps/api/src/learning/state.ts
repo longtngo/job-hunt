@@ -7,7 +7,7 @@ import { jobs, learnedPrefs, learnRuns, profile, ratingEvents, runs } from '../d
 
 type LearnedPrefRow = typeof learnedPrefs.$inferSelect;
 export type LearnRunRow = typeof learnRuns.$inferSelect;
-const CHUNK = 5000; // SQLite's bound-parameter limit
+export const CHUNK = 5000; // SQLite's bound-parameter limit (32,766): an id list is read CHUNK at a time
 
 const log = new Logger('stored-output');
 const warned = new Set<string>();

@@ -2697,6 +2697,15 @@ describe('OK, move back and their Undos', () => {
       expect(ids.map(kinds)).toEqual([['ok'], ['ok'], ['ok'], []]);
     });
 
+    it('a batch of 32,767 jobs reads their newest events in chunks, never past SQLite\'s bind limit; a job in the second chunk is found', () => {
+      const [a, b, c, d] = [dismissed('https://a.com/j/1'), dismissed('https://b.com/j/1'), dismissed('https://c.com/j/1'), dismissed('https://d.com/j/1')];
+      const ids = Array.from({ length: 32_767 }, (_, i) => 1_000_000 + i); // nonexistent jobs fill the binds
+      [ids[0], ids[4999], ids[5000], ids[32_766]] = [a, d, b, c]; // first chunk, a chunk's last slot, second chunk, last chunk
+      const got = (f.svc as unknown as { newestEventsOf: (ids: number[]) => Map<number, { id: number }> }).newestEventsOf(ids);
+      expect([...got.keys()].sort((x, y) => x - y)).toEqual([a, b, c, d]);
+      for (const id of [a, b, c, d]) expect(got.get(id)!.id).toBe(newest(id).id);
+    });
+
     it('a stale event id is 409 and writes nothing', () => {
       const a = dismissed('https://a.com/j/1');
       conflict(() => f.svc.okRejected([{ jobId: a, eventId: newest(a).id - 1 }]), GONE);
@@ -3403,6 +3412,15 @@ describe('agentApplied: exactly one applied signal and no pass from the run (fix
     f.svc.agentApplied(b, new Date(f.clock.t));
     f.svc.agentApplied(b, new Date(f.clock.t));
     expect({ st: status(b).status, sig: sig(b) }).toEqual({ st: 'interviewing', sig: ['applied'] });
+  });
+});
+
+describe('summariesOf', () => {
+  it('32,768 ids (32,767 unique after the dedupe) are read in chunks, never past SQLite\'s bind limit; jobs in the second and last chunk are returned', () => {
+    const [a, b, c, d] = [mk('https://a.com/j/1'), mk('https://a.com/j/2'), mk('https://a.com/j/3'), mk('https://a.com/j/4')];
+    const ids = Array.from({ length: 32_768 }, (_, i) => 1_000_000 + i); // nonexistent jobs fill the binds; one repeat of a leaves 32,767 unique
+    [ids[0], ids[4999], ids[5000], ids[32_766], ids[32_767]] = [a, d, b, a, c]; // first chunk, a chunk's last slot, second chunk, a repeat of a in the last chunk, last chunk
+    expect(f.svc.summariesOf(ids).map((j) => j.id).sort((x, y) => x - y)).toEqual([a, b, c, d]); // each once
   });
 });
 

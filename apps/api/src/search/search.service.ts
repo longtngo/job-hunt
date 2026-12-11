@@ -150,11 +150,11 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
     const rows = this.db.select().from(searchRuns).where(eq(searchRuns.searchId, id)).orderBy(desc(searchRuns.id)).all();
     // One grouped query feeds every card's counts; the rows themselves come from runHits(), one open card at a time. The planner does reach for search_hits_run_id here, but the win is the grouping, not the index.
     const counts = new Map(rows.map((r) => [r.id, { added: 0, dropped: 0, overCap: 0 }]));
-    // No guard for the empty case: a search with no runs issues the same query with an empty list, and drizzle emits `where false` for it - nothing comes back, the view stays [].
+    // The runs are named by a scoped subquery, one bind however many runs there are (a per-run IN list throws `too many SQL variables` past 32,766). No guard for the empty case: a search with no runs matches nothing, so no row comes back and the view stays [].
     for (const c of this.db.select({ runId: searchHits.runId, verdict: searchHits.verdict, n: sql<number>`count(*)` })
-      .from(searchHits).where(inArray(searchHits.runId, rows.map((r) => r.id)))
+      .from(searchHits).where(inArray(searchHits.runId, this.db.select({ id: searchRuns.id }).from(searchRuns).where(eq(searchRuns.searchId, id))))
       .groupBy(searchHits.runId, searchHits.verdict).all()) {
-      const into = counts.get(c.runId); // the inArray names exactly these runs: a miss is impossible
+      const into = counts.get(c.runId); // unreachable in-process (both reads are synchronous on the one connection); only another process committing between them could add a run here, and its hits are skipped (the safe side)
       if (!into) continue;
       // Classified positively: a verdict the column's type does not name counts nowhere (the safe side).
       if (c.verdict === 'added') into.added += c.n;

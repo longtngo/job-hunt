@@ -1310,9 +1310,26 @@ describe('idea 15: views (task 10)', () => {
     expect(views).toHaveLength(5); // fixture guard: five runs really exist, so the count below cannot pass vacuously
     const hitReads = sqls.filter((q) => /from "search_hits"/.test(q));
     expect(hitReads, 'one search_hits read per runs() call').toHaveLength(1);
-    // One bind per run: a read that names only the first run still has an `in (` clause, so the shape alone would pass it.
-    expect(hitReads[0].match(/\?/g), 'the IN clause names every run, not just the first').toHaveLength(runIds.length);
+    // One bind in all, and it is the search id: the runs are a scoped subquery, so a dropped `where search_id = ?` leaves no bind (a per-run IN list leaves five).
+    expect(hitReads[0], 'the subquery is scoped to this search').toMatch(/"search_id"\s*=\s*\?/);
+    expect(hitReads[0].match(/\?/g), 'one bind, however many runs').toHaveLength(1);
   });
+
+  it('a search with 32,767 runs still lists them all with their counts (no bind per run)', () => {
+    const s = svc.create(input());
+    const at = new Date(f.clock.t);
+    const ids: number[] = [];
+    for (let i = 0; i < 32_767; i += 500) {
+      const rows = Array.from({ length: Math.min(500, 32_767 - i) }, () => ({ searchId: s.id, trigger: 'manual' as const, state: 'done' as const, startedAt: at }));
+      for (const r of db().insert(searchRuns).values(rows).returning({ id: searchRuns.id }).all()) ids.push(r.id);
+    }
+    const hit = (runId: number, verdict: 'added' | 'over_cap') => ({ runId, url: `https://x.test/${runId}`, urlKey: `k-${runId}`, title: 'T', snippet: 's', verdict });
+    db().insert(searchHits).values([hit(ids[0], 'added'), hit(ids[32_766], 'over_cap')]).run();
+    const views = svc.runs(s.id);
+    expect(views).toHaveLength(32_767);
+    expect(views.find((v) => v.id === ids[0])!.counts).toEqual({ added: 1, dropped: 0, overCap: 0 });
+    expect(views.find((v) => v.id === ids[32_766])!.counts).toEqual({ added: 0, dropped: 0, overCap: 1 });
+  }, 20_000);
 
   it('a search that has never run answers an empty list, and another search\'s run never leaks in', () => {
     const runless = svc.create(input());
