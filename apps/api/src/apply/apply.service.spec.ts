@@ -2094,6 +2094,35 @@ describe('a stored run record rewritten by the service loses nothing it had', ()
     expect(stored).not.toHaveProperty('companyKey');
     expect(stored.futureKey).toBe('kept');
   });
+
+  const restartConfirm = (fields: Record<string, unknown>) => {
+    svc.onModuleDestroy();
+    f.handle.sqlite.exec('DROP INDEX apply_runs_one_slot');
+    const id = rowOf(job(), 'running', JSON.stringify({ maybeSent: true, futureKey: 'kept', ...fields }));
+    svc.boot();
+    svc.confirm(id, true);
+    return JSON.parse(run(id).fieldsJson!);
+  };
+
+  it('a valid appliedBefore, landedUrl and waitOn all survive the rewrite', () => {
+    const other = job();
+    expect(restartConfirm({ appliedBefore: other, landedUrl: 'https://emp.example/x', waitOn: other }))
+      .toMatchObject({ appliedBefore: other, landedUrl: 'https://emp.example/x', waitOn: other, futureKey: 'kept' });
+  });
+
+  it.each([['appliedBefore', '7'], ['appliedBefore', null], ['landedUrl', 5], ['landedUrl', { a: 1 }], ['waitOn', '7'], ['waitOn', [7]]])('%s of the wrong type (%j) is dropped on rewrite while its neighbours stay', (key, bad) => {
+    const stored = restartConfirm({ [key]: bad });
+    expect(stored).not.toHaveProperty(key);
+    expect(stored.futureKey).toBe('kept');
+  });
+
+  it('detail: a valid appliedBefore names the job; a wrong-typed one reads as none', () => {
+    const other = job();
+    seedRun(f, { jobId: other, kind: 'read', state: 'done', output: { companyName: 'Acme', positionTitle: 'Staff Eng', location: null, workMode: null, salary: null, technologies: [], description: 'd', benefits: [], companyClaims: [], postedBy: [], employer: null } });
+    f.svc.setStatus(other, 'applied', 'user');
+    expect(svc.detail(rowOf(job(), 'closed', JSON.stringify({ appliedBefore: other }))).appliedBefore).toMatchObject({ id: other });
+    expect(svc.detail(rowOf(job(), 'closed', JSON.stringify({ appliedBefore: 'x' }))).appliedBefore).toBeNull();
+  });
 });
 
 describe('a step kind that is an Object.prototype name', () => {
