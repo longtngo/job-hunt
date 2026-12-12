@@ -991,6 +991,57 @@ describe('backlog 38: the exact profile fill asks an accommodation option or a t
   });
 });
 
+describe('backlog 42: disabled/handicap are disability words', () => {
+  const YN = ['Yes', 'No'];
+  const VET = ['I am a protected veteran', 'I am not a protected veteran', 'I do not wish to answer'];
+  it('isVoluntary: disabled, handicap, handicaps, handicapped, handicapping', () => {
+    for (const l of ['Are you disabled?', 'Are you handicapped?', 'Do you have a handicap?', 'Do you have any handicaps?', 'Do you have a handicapping condition?']) expect([l, isVoluntary(l)]).toEqual([l, true]);
+  });
+  it('I1: a disabled/handicapped Yes/No never reaches the main AI call', () => {
+    const fs = [f('Are you disabled?', { kind: 'select', options: YN }), f('Are you handicapped?', { kind: 'select', options: YN }), f('Do you have a handicapping condition?', { kind: 'select', options: YN })];
+    expect(mapInputs(fs, { ...details, disability: 'No' }, []).mainFields).toEqual([]);
+  });
+  it('I1/resolve: "Are you disabled?" with a Yes detail is asked, not a profile fill or leftover', () => {
+    const r = one(f('Are you disabled?', { kind: 'select', options: YN }), ctx({ details: { ...details, disability: 'Yes' } }));
+    expect(r.leftover).toEqual([]);
+    expect(r.plan).toMatchObject({ action: 'ask', ask: { reason: 'voluntary' } });
+    expect(r.plan.source).not.toBe('profile');
+  });
+  it('I2: a saved "Are you disabled?" answer is not sent to the AI', () => {
+    expect(mapInputs([], {}, [saved('Are you disabled?', 'No')]).sent).toEqual([]);
+  });
+  it('I3a: a veteran label naming disabled veterans still fills from the veteran detail', () => {
+    const v = 'I am not a protected veteran';
+    for (const l of ['Veteran status (protected veterans include disabled veterans, recently separated veterans)', 'Protected veteran or disabled veteran status', 'Protected disabled-veteran status'])
+      expect(one(f(l, { kind: 'select', options: VET }), ctx({ details: { ...details, veteran: v } })).plan).toMatchObject({ value: v, source: 'profile' });
+  });
+  it('I3b: "disabled" followed later by "veterans" is a disability question, asked', () => {
+    expect(one(f('Are you disabled? (veterans see below)', { kind: 'select', options: VET }), ctx({ details: { ...details, veteran: 'I am not a protected veteran' } })).plan).toMatchObject({ action: 'ask' });
+  });
+  it('I4: options naming disability fill from the profile on an exact option; a Yes/No set is asked', () => {
+    // the third option ("disability status") is what lets the fill through: SELF_ID.disability needs /\bdisabilit/, "Yes, I am disabled" does not match it
+    // matchOption('No') on 'No, I do not have a disability' is loose (so the voluntary AI call maps it); an option that is exactly 'No' is the exact fill
+    const opts = ['Yes, I am disabled', 'No', 'I do not wish to disclose my disability status'];
+    expect(matchOption(opts, 'No')).toEqual({ option: 'No', loose: false });
+    expect(one(f('Are you disabled?', { kind: 'select', options: opts }), ctx({ details: { ...details, disability: 'No' } })).plan).toMatchObject({ source: 'profile', value: 'No' });
+    expect(one(f('Are you disabled?', { kind: 'select', options: YN }), ctx({ details: { ...details, disability: 'Yes' } })).plan).toMatchObject({ action: 'ask' });
+  });
+  it('I4: "disabled" only in the nearby text now fills from the profile on an exact option (moved from ask to a profile fill)', () => {
+    const x = f('Status', { kind: 'select', options: ['Yes', 'No', 'I do not wish to disclose my disability status'], attrs: 'This button is disabled until you agree' });
+    expect(one(x, ctx({ details: { ...details, disability: 'No' } })).plan).toMatchObject({ source: 'profile', value: 'No' });
+  });
+  // regression pin: also passes on the old regex, not a guard
+  it('I4: the realistic option set (loose "No") is never a profile fill nor sent to the main AI call', () => {
+    const x = f('Are you disabled?', { kind: 'select', options: ['Yes, I am disabled', 'No, I do not have a disability', 'I do not wish to disclose my disability status'] });
+    const d = { ...details, disability: 'No' as const };
+    // the code asks it (the loose "No" is no exact option); it is in no AI call's field list
+    expect(one(x, ctx({ details: d })).plan).toMatchObject({ action: 'ask', ask: { reason: 'voluntary' } });
+    const m = mapInputs([x], d, []);
+    expect(m.mainFields).toEqual([]);
+    expect(m.volFields).toEqual([]); // topicIn(classOf(f)) is null (label not on the ASKED allow-list, so a bare 'voluntary' field)
+  });
+});
+
 describe('O1: a voluntary field is never rememberable, whatever the reason it is asked with', () => {
   it('ask(...) of a voluntary field with reason required', async () => {
     const { ask } = await import('./resolve');

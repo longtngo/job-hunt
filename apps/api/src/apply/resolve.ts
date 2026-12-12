@@ -48,7 +48,7 @@ const VOLUNTARY: [RegExp, Topic | null][] = [
   [/\b(?:genders?|sex)\b/i, 'gender'],
   [/\b(?:races?|ethnic(?:ity)?)\b/i, 'race'],
   [/\bveterans?\b/i, 'veteran'],
-  [/\bdisabilit(?:y|ies)\b/i, 'disability'],
+  [/\b(?:disabilit(?:y|ies)|disabled(?![\s-]*veterans?\b)|handicap(?:s|ped|ping)?)\b/i, 'disability'],
   [/\b(?:hispanic|latin[oax]s?|sexual orientation|lgbt|transgender|pronouns?)/i, null],
 ];
 /** Profile details the AI may see: never the voluntary ones (I15). */
