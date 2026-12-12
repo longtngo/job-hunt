@@ -19,6 +19,16 @@ export function isLinkedinUrl(raw: string): boolean {
   }
 }
 
+const trimPath = (p: string) => p.replace(/\/+$/, '').replace(/\/(apply|application)$/, '').replace(/\/+$/, '');
+
+/** The query as the key holds it: tracking parameters dropped, the rest sorted. Empty string when nothing is left. */
+const keyQuery = (params: URLSearchParams) => {
+  const q = new URLSearchParams();
+  for (const [k, v] of params) if (!DROP_PARAM.test(k)) q.append(k, v);
+  q.sort();
+  return q.size ? `?${q}` : '';
+};
+
 export function urlKey(raw: string): { key: string; canonicalUrl: string } | { invalid: true } {
   const orig = raw.trim();
   let u: URL;
@@ -36,11 +46,17 @@ export function urlKey(raw: string): { key: string; canonicalUrl: string } | { i
     return id ? { key: `linkedin:${id}`, canonicalUrl: `https://www.linkedin.com/jobs/view/${id}/` } : { invalid: true };
   }
 
-  const path = u.pathname.replace(/\/+$/, '').replace(/\/(apply|application)$/, '').replace(/\/+$/, '');
-  const q = new URLSearchParams();
-  for (const [k, v] of u.searchParams) if (!DROP_PARAM.test(k)) q.append(k, v);
-  q.sort();
-  const rest = `${host}${path}${q.size ? `?${q}` : ''}`;
+  const path = trimPath(u.pathname);
+  // A fragment that is a client-side route ("#/job/1", "#!/job/1") tells jobs apart on a hash-routed site; "#!/" is the same route as "#/".
+  // Every other fragment ("#apply", "#top", "#:~:text=") is dropped. Case is kept, as in the path.
+  let route = '';
+  if (/^#!?\//.test(u.hash)) {
+    const [rp, ...rq] = u.hash.replace(/^#!?/, '').split('?');
+    const rpath = trimPath(rp);
+    const rquery = keyQuery(new URLSearchParams(rq.join('?')));
+    route = rpath || rquery ? `#${rpath}${rquery}` : '';
+  }
+  const rest = `${host}${path}${keyQuery(u.searchParams)}${route}`;
   return { key: rest, canonicalUrl: orig };
 }
 

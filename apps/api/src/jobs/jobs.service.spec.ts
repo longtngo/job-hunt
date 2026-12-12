@@ -89,6 +89,27 @@ describe('create', () => {
   });
 });
 
+describe('create: hash-routed careers links', () => {
+  it('two jobs on one hash-routed page are two jobs, and each repeat is its own duplicate', () => {
+    const r = f.svc.create(['https://acme.com/careers#/job/123', 'https://acme.com/careers#/job/456'], false);
+    expect(r.created).toHaveLength(2);
+    expect(r.duplicates).toHaveLength(0);
+    expect(r.repeatedInBatch).toHaveLength(0);
+    const again = f.svc.create(['https://acme.com/careers#/job/456/'], false);
+    expect(again.created).toHaveLength(0);
+    expect(again.duplicates.map((d) => d.id)).toEqual([r.created[1].id]);
+  });
+});
+
+describe('create: hash route with a tracking param', () => {
+  it('a hash-routed job re-added with a tracking param inside the route is a duplicate', () => {
+    const a = f.svc.create(['https://acme.com/careers#/job/123'], false);
+    const b = f.svc.create(['https://acme.com/careers#/job/123?utm_source=linkedin'], false);
+    expect(b.created).toHaveLength(0);
+    expect(b.duplicates.map((d) => d.id)).toEqual([a.created[0].id]);
+  });
+});
+
 describe('dismissedOf', () => {
   it('lists every dismissed job, the one stored before the list included; none when neither is set', () => {
     expect(dismissedOf({ notDuplicates: [3, 5], notDuplicateOf: 7 })).toEqual([3, 5, 7]);

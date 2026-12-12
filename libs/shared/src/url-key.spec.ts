@@ -129,3 +129,53 @@ describe('urlKey never collides with a hand key', () => {
     if (!('invalid' in k)) expect(k.key.startsWith('#')).toBe(false);
   });
 });
+
+describe('urlKey: a hash route is part of the key', () => {
+  const key = (u: string) => {
+    const k = urlKey(u);
+    if (!('key' in k)) throw new Error('expected a valid key');
+    return k.key;
+  };
+  const bare = key('https://acme.com/careers');
+
+  it('two hash routes give two keys', () => {
+    expect(key('https://acme.com/careers#/job/123')).not.toBe(key('https://acme.com/careers#/job/456'));
+    expect(key('https://acme.com/careers#/job/123')).not.toBe(bare);
+  });
+  it('#/x and #/x/ give one key', () => expect(key('https://acme.com/c#/x/')).toBe(key('https://acme.com/c#/x')));
+  it('#/x/apply and #/x/application give the #/x key', () => {
+    expect(key('https://acme.com/c#/x/apply')).toBe(key('https://acme.com/c#/x'));
+    expect(key('https://acme.com/c#/x/application/')).toBe(key('https://acme.com/c#/x'));
+  });
+  it('other fragments collapse to no fragment', () => {
+    for (const h of ['#section', '#apply', '#top', '#', '#:~:text=Engineer']) expect(key(`https://acme.com/careers${h}`)).toBe(bare);
+  });
+  it('#!/x and #/x are one key, and a bare "#/" adds nothing', () => {
+    expect(key('https://acme.com/c#!/x')).toBe(key('https://acme.com/c#/x'));
+    expect(key('https://acme.com/c#!/x')).not.toBe(key('https://acme.com/c'));
+    expect(key('https://acme.com/c#/')).toBe(key('https://acme.com/c'));
+  });
+  it('case of the route is kept', () => expect(key('https://acme.com/c#/Job/A')).not.toBe(key('https://acme.com/c#/job/a')));
+  it('query plus route', () => {
+    expect(key('https://acme.com/c?b=2&a=1&utm_source=z#/job/1')).toBe(key('https://acme.com/c?a=1&b=2#/job/1'));
+    expect(key('https://acme.com/c?a=1#/job/1')).not.toBe(key('https://acme.com/c?a=1#/job/2'));
+    expect(key('https://acme.com/c?a=1#/job/1')).not.toBe(key('https://acme.com/c?a=1'));
+  });
+  it('a tracking parameter inside the route is dropped', () =>
+    expect(key('https://acme.com/c#/job/1?utm_source=linkedin')).toBe(key('https://acme.com/c#/job/1')));
+  it('the route query is sorted, and a route path before it is still trimmed', () => {
+    expect(key('https://acme.com/c#/job/1?b=2&a=1')).toBe(key('https://acme.com/c#/job/1?a=1&b=2'));
+    expect(key('https://acme.com/c#/job/1/apply?a=1&utm_x=2')).toBe(key('https://acme.com/c#/job/1?a=1'));
+    expect(key('https://acme.com/c#/job/1?a=1')).not.toBe(key('https://acme.com/c#/job/1?a=2'));
+  });
+  it('a root route that carries only a query keeps the query', () => {
+    expect(key('https://acme.com/careers#/?id=1')).not.toBe(key('https://acme.com/careers#/?id=2'));
+    expect(key('https://acme.com/careers#/?id=1')).not.toBe(bare);
+    expect(key('https://acme.com/careers#/apply?id=3')).not.toBe(key('https://acme.com/careers#/apply?id=4'));
+  });
+  it('a root route whose only param is dropped is the bare page', () => expect(key('https://acme.com/careers#/?utm_source=x')).toBe(bare));
+  it('a LinkedIn URL with a fragment is unchanged', () => {
+    expect(urlKey('https://www.linkedin.com/jobs/view/4087731266/#/x')).toEqual(LI);
+    expect(urlKey('https://www.linkedin.com/jobs/view/4087731266/#!/x')).toEqual(LI);
+  });
+});
