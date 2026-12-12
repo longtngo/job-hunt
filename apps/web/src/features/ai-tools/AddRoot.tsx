@@ -5,7 +5,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { ApiError } from '@/api/client';
 import { rootsPatch, useAiProbe, type usePatchMcpServerInline } from '@/api/hooks';
-import { AddFailed, ProbeProblem } from './AddServer';
+import { AddFailed, ProbeProblem, probeFailed } from './AddServer';
 import { defaultTicked, FolderPicker } from './FolderPicker';
 
 /** "+ Add report folder": a path, Find folders, the picker, Add folder. The patch is its own silent one: Add folder waits for any other edit (`busy`) and the rest wait for it; its failure shows under the form. */
@@ -24,20 +24,19 @@ export function AddRoot({ s, add, busy }: { s: McpServerView; add: ReturnType<ty
   const dup = (s.roots ?? []).some((r) => r.name === name);
   const find = () => { if (!path.trim() || probe.isFetching) return; setPicked(null); if (path.trim() === checked) void probe.refetch(); else setChecked(path.trim()); };
   const refused = probe.error instanceof ApiError && probe.error.status === 400 ? probe.error.message : null; // 400: the server says why this folder is not allowed
-  const note = refused ?? (dup && folders ? 'dup' : null); // the alert that explains the field
-  const invalid = !!note || (!!checked && !folders && !probe.isFetching);
+  const why = !!checked && (!!refused || (folders ? dup : probeFailed(probe))); // the error element below is on screen: the field points at it
   return (
     <div className="mt-3 grid gap-3 rounded-lg border p-3">
       <div className="grid gap-1.5">
         <Label htmlFor={id}>Report folder</Label>
         <div className="flex gap-2">
-          <Input id={id} className="font-mono" value={path} aria-invalid={invalid} aria-describedby={note ? `${id}-why` : undefined} onChange={(e) => setPath(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') find(); }} />
+          <Input id={id} className="font-mono" value={path} aria-invalid={why || undefined} aria-describedby={why ? `${id}-why` : undefined} onChange={(e) => setPath(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') find(); }} />
           <Button variant="outline" disabled={!path.trim() || probe.isFetching} onClick={find}>Find folders</Button>
         </div>
       </div>
       {!checked ? <p className="text-sm text-muted-foreground">Type the folder's full path, then Find folders. Its folders are listed here.</p>
         : refused ? <div id={`${id}-why`} role="alert" className="text-sm text-lo">{refused}</div>
-        : !folders ? <ProbeProblem probe={probe} />
+        : !folders ? <ProbeProblem probe={probe} id={`${id}-why`} />
         : dup ? <div id={`${id}-why`} role="alert" className="text-sm text-lo">Another report folder is already named {name}.</div>
         : (
           <>

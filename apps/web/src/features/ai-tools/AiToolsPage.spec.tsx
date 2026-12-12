@@ -467,6 +467,87 @@ describe('AiToolsPage', () => {
       expect(alert.id).toBeTruthy();
       expect(input.getAttribute('aria-describedby')).toBe(alert.id);
     });
+    describe('F6: the path field names its error text', () => {
+      const field = () => screen.getByLabelText('Report folder');
+      const described = (name: string, description: string | RegExp) => screen.getByRole('textbox', { name, description }); // the library computes the accessible description
+      const find = (path: string) => { fireEvent.change(field(), { target: { value: path } }); fireEvent.click(screen.getByRole('button', { name: 'Find folders' })); };
+      it('a server that did not start: described by the alert, with its tail', async () => {
+        serve([reports()], true, { ok: false, ms: 1, tools: [], tail: 'boom: spawn failed' });
+        renderWithClient(<AiToolsPage />);
+        await open('/home/u/x');
+        const alert = await screen.findByRole('alert');
+        expect(field().getAttribute('aria-invalid')).toBe('true');
+        expect(alert.textContent).toContain('boom: spawn failed');
+        expect(described('Report folder', /boom: spawn failed$/)).toBeTruthy();
+      });
+      it('a probe with neither folders nor tail: described by the plain line', async () => {
+        serve([reports()], true, { ok: true, ms: 1, tools: [], tail: '' });
+        renderWithClient(<AiToolsPage />);
+        await open('/home/u/x');
+        await screen.findByText("Couldn't list the folders.");
+        expect(described('Report folder', "Couldn't list the folders.")).toBeTruthy();
+      });
+      it('a probe call that errors: described by the plain line', async () => {
+        serve([reports()]);
+        server.use(http.post('*/api/ai-tools/probe', () => HttpResponse.json({ message: 'boom' }, { status: 500 })));
+        renderWithClient(<AiToolsPage />);
+        await open('/home/u/x');
+        await screen.findByText("Couldn't list the folders.", undefined, { timeout: 5000 });
+        expect(field().getAttribute('aria-invalid')).toBe('true');
+        expect(described('Report folder', "Couldn't list the folders.")).toBeTruthy();
+      });
+      it('a duplicate folder: described by its alert', async () => {
+        serve([reports()], true, { ok: true, ms: 1, tools: [], name: 'reports', folders: CENTS, tail: '' });
+        renderWithClient(<AiToolsPage />);
+        await open('/home/u/x/reports');
+        await screen.findByText('Another report folder is already named reports.');
+        expect(field().getAttribute('aria-invalid')).toBe('true');
+        expect(described('Report folder', 'Another report folder is already named reports.')).toBeTruthy();
+      });
+      it('a folder list, then Find folders on the same path is refused (400): the cached list stays, the field names the refusal', async () => {
+        serve([reports()], true, { ok: true, ms: 1, tools: [], name: 'cents', folders: CENTS, tail: '' });
+        renderWithClient(<AiToolsPage />);
+        await open('/home/u/cents');
+        await screen.findByText(/It will be listed as/);
+        expect(field().hasAttribute('aria-describedby')).toBe(false);
+        server.use(http.post('*/api/ai-tools/probe', () => HttpResponse.json({ message: 'That folder is gone.' }, { status: 400 })));
+        fireEvent.click(screen.getByRole('button', { name: 'Find folders' }));
+        await screen.findByText('That folder is gone.');
+        expect(field().getAttribute('aria-invalid')).toBe('true');
+        expect(described('Report folder', 'That folder is gone.')).toBeTruthy();
+      });
+      it('Find folders again on a failed path: while it re-checks, the field is invalid exactly while it names the alert still on screen', async () => {
+        serve([reports()], true, { ok: false, ms: 1, tools: [], tail: 'boom' });
+        renderWithClient(<AiToolsPage />);
+        await open('/home/u/x');
+        await screen.findByText('boom');
+        let release!: () => void; const gate = new Promise<void>((r) => { release = r; });
+        server.use(http.post('*/api/ai-tools/probe', async () => { await gate; return HttpResponse.json({ ok: false, ms: 1, tools: [], tail: 'boom' }); }));
+        fireEvent.click(screen.getByRole('button', { name: 'Find folders' }));
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Find folders' }).getAttribute('aria-disabled') === 'true').toBe(true)); // re-checking
+        expect(screen.getByRole('alert').textContent).toContain('boom'); // the alert is still on screen
+        expect(field().getAttribute('aria-invalid')).toBe('true');
+        expect(described('Report folder', /boom$/)).toBeTruthy();
+        release();
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Find folders' }).getAttribute('aria-disabled') === 'true').toBe(false));
+        expect(field().getAttribute('aria-invalid')).toBe('true');
+      });
+      it('no stale link: while loading, and once a good probe replaces the failure, the field describes nothing', async () => {
+        serve([reports()], true, { ok: false, ms: 1, tools: [], tail: 'boom' });
+        renderWithClient(<AiToolsPage />);
+        await open('/home/u/x');
+        await screen.findByText('boom');
+        let release!: () => void; const gate = new Promise<void>((r) => { release = r; });
+        server.use(http.post('*/api/ai-tools/probe', async () => { await gate; return HttpResponse.json({ ok: true, ms: 1, tools: [], name: 'cents', folders: CENTS, tail: '' }); }));
+        find('/home/u/cents');
+        await screen.findByText('Loading folders…');
+        expect(field().hasAttribute('aria-describedby')).toBe(false); // no dangling id while loading
+        expect(field().hasAttribute('aria-invalid')).toBe(false);
+        release();
+        await screen.findByText(/It will be listed as/);
+        expect(field().hasAttribute('aria-describedby')).toBe(false);
+      });
+    });
     it('a probe that started nothing shows the start failure', async () => {
       serve([reports()]);
       server.use(http.post('*/api/ai-tools/probe', () => HttpResponse.json({ ok: false, ms: 1, tools: [], tail: 'boom: spawn failed' })));
@@ -683,6 +764,69 @@ describe('AiToolsPage', () => {
     expect(screen.getByText('Shell syntax is not allowed: ";"')).toBeTruthy();
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Notes' } });
     expect(screen.getByRole('button', { name: 'Test and add' }).getAttribute('aria-disabled')).toBe('true');
+  });
+
+  it('F6: the command field is described by its parse error, and by nothing once it parses', async () => {
+    serve([]);
+    renderWithClient(<AiToolsPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Add server' }));
+    fireEvent.click(screen.getByRole('radio', { name: /Custom MCP server/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    const cmd = screen.getByLabelText('Command to start it');
+    expect(cmd.hasAttribute('aria-describedby')).toBe(false); // empty: nothing to say
+    fireEvent.change(cmd, { target: { value: 'a; b' } });
+    expect(cmd.getAttribute('aria-invalid')).toBe('true');
+    expect(screen.getByRole('textbox', { name: 'Command to start it', description: 'Shell syntax is not allowed: ";"' })).toBe(cmd);
+    fireEvent.change(cmd, { target: { value: 'node x.js' } });
+    expect(cmd.hasAttribute('aria-describedby')).toBe(false);
+  });
+
+  describe('F6: the Reports form root field names its probe failure', () => {
+    const openForm = async () => {
+      fireEvent.click(await screen.findByRole('button', { name: 'Add server' }));
+      fireEvent.click(screen.getByRole('radio', { name: /Reports/ }));
+      fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    };
+    it('a server that did not start: described by the alert, with its tail', async () => {
+      serve([], true, { ok: false, ms: 10, tools: [], tail: 'no such root', argv: [] });
+      renderWithClient(<AiToolsPage />);
+      await openForm();
+      await screen.findByText('no such root');
+      const root = screen.getByLabelText('Reports folder');
+      expect(root.getAttribute('aria-invalid')).toBe('true');
+      expect(screen.getByRole('alert').textContent).toContain('no such root');
+      expect(screen.getByRole('textbox', { name: 'Reports folder', description: /no such root$/ })).toBe(root);
+    });
+    it('a probe with no tail: described by the plain line', async () => {
+      serve([], true, { ok: true, ms: 10, tools: [], tail: '' });
+      renderWithClient(<AiToolsPage />);
+      await openForm();
+      await screen.findByText("Couldn't list the folders.");
+      expect(screen.getByRole('textbox', { name: 'Reports folder', description: "Couldn't list the folders." })).toBeTruthy();
+    });
+    it('a probe call that errors (500): described by the plain line', async () => {
+      serve([]);
+      server.use(http.post('*/api/ai-tools/probe', () => HttpResponse.json({ message: 'boom' }, { status: 500 })));
+      renderWithClient(<AiToolsPage />);
+      await openForm();
+      await screen.findByText("Couldn't list the folders.", undefined, { timeout: 5000 });
+      const root = screen.getByRole('textbox', { name: 'Reports folder', description: "Couldn't list the folders." });
+      expect(root.getAttribute('aria-invalid')).toBe('true');
+    });
+    it('no link while loading or when the folders listed', async () => {
+      let release!: () => void; const gate = new Promise<void>((r) => { release = r; });
+      serve([]);
+      server.use(http.post('*/api/ai-tools/probe', async () => { await gate; return HttpResponse.json({ ok: true, ms: 1, tools: [], name: 'reports', folders: FOLDERS, tail: '' }); }));
+      renderWithClient(<AiToolsPage />);
+      await openForm();
+      await screen.findByText('Loading folders…');
+      const root = screen.getByLabelText('Reports folder');
+      expect(root.hasAttribute('aria-describedby')).toBe(false);
+      expect(root.hasAttribute('aria-invalid')).toBe(false);
+      release();
+      await screen.findByRole('checkbox', { name: /atlas/ });
+      expect(root.hasAttribute('aria-describedby')).toBe(false);
+    });
   });
 
   it('a failed add keeps the form, shows the message and the tail, and offers Test again', async () => {

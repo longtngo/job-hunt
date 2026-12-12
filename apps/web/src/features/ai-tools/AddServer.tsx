@@ -11,9 +11,10 @@ export const FLAG_OFF = 'Turned off on this server. Set JOB_HUNT_ALLOW_CUSTOM_MC
 
 /** The red alert for a server that would not start, with its output. */
 /** `refusedRoots`: how many roots say their own reason in their own box, so the alert counts them and leaves the reasons there. */
-export function StartFailed({ tail, refused, refusedRoots = 0 }: { tail: string; refused?: boolean; refusedRoots?: number }) {
+/** `id`: set when a field's aria-describedby points here. */
+export function StartFailed({ tail, refused, refusedRoots = 0, id }: { tail: string; refused?: boolean; refusedRoots?: number; id?: string }) {
   return (
-    <div role="alert" className="my-2 rounded-lg bg-lo-soft px-3 py-2 text-sm text-lo">
+    <div id={id} role="alert" className="my-2 rounded-lg bg-lo-soft px-3 py-2 text-sm text-lo">
       {refused ? (refusedRoots > 0 ? `${refusedRoots === 1 ? 'A report folder' : `${refusedRoots} report folders`} can't be used.` : "This report folder can't be used.") : 'The server did not start. Check the command, then Test again.'}
       {tail && !(refused && refusedRoots > 0) && <pre className="mt-1 overflow-x-auto text-xs whitespace-pre-wrap">{tail}</pre>}
     </div>
@@ -21,9 +22,12 @@ export function StartFailed({ tail, refused, refusedRoots = 0 }: { tail: string;
 }
 
 /** Why there is no folder list: still loading, the probe call failed, or the server did not start (its tail, or a plain line without one). */
-export function ProbeProblem({ probe }: { probe: { isError: boolean; data?: AiProbe } }) {
-  if (probe.data) return probe.data.tail ? <StartFailed tail={probe.data.tail} /> : <p className="text-sm text-muted-foreground">Couldn't list the folders.</p>;
-  return <p className="text-sm text-muted-foreground">{probe.isError ? "Couldn't list the folders." : 'Loading folders…'}</p>;
+type Probe = { isError: boolean; data?: AiProbe };
+/** True when ProbeProblem says the listing failed (not still loading): the one test for a field to point at it. */
+export const probeFailed = (probe: Probe) => probe.isError || !!probe.data;
+export function ProbeProblem({ probe, id }: { probe: Probe; id?: string }) {
+  if (probe.data) return probe.data.tail ? <StartFailed tail={probe.data.tail} id={id} /> : <p id={id} className="text-sm text-muted-foreground">Couldn't list the folders.</p>;
+  return <p id={probe.isError ? id : undefined} className="text-sm text-muted-foreground">{probe.isError ? "Couldn't list the folders." : 'Loading folders…'}</p>;
 }
 
 /** What a failed add says: the start output when there is one, else the server's own reason. */
@@ -50,10 +54,10 @@ export function CommandField({ value, onChange }: { value: string; onChange: (v:
   return (
     <div className="grid gap-1.5">
       <Label htmlFor={id}>Command to start it</Label>
-      <Input id={id} className="font-mono" value={value} aria-invalid={p?.ok === false} onChange={(e) => onChange(e.target.value)} />
+      <Input id={id} className="font-mono" value={value} aria-invalid={p?.ok === false || undefined} aria-describedby={p?.ok === false ? `${id}-why` : undefined} onChange={(e) => onChange(e.target.value)} />
       <p className="text-sm text-muted-foreground">Runs on the server as you, over stdin/stdout, with no shell.</p>
       {p?.ok && <ul data-testid="parsed" className="flex flex-wrap gap-1">{p.argv.map((a, i) => <li key={i} className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{a}</li>)}</ul>}
-      {p?.ok === false && <p className="text-sm text-lo">{p.reason}</p>}
+      {p?.ok === false && <p id={`${id}-why`} className="text-sm text-lo">{p.reason}</p>}
     </div>
   );
 }
@@ -65,6 +69,7 @@ function ReportsForm({ root: initial, onBack, onClose, onAdded }: { root: string
   const rootId = useId();
   const add = useAddMcpServer();
   const folders = probe.data?.folders;
+  const failed = !folders && probeFailed(probe); // ProbeProblem's error line is on screen
   const [picked, setPicked] = useState<string[] | null>(null);
   const ticked = picked ?? (folders ?? []).filter((f) => defaultTicked(f.name)).map((f) => f.name);
   return (
@@ -72,12 +77,12 @@ function ReportsForm({ root: initial, onBack, onClose, onAdded }: { root: string
       <b>Add Reports</b>
       <div className="grid gap-1.5">
         <Label htmlFor={rootId}>Reports folder</Label>
-        <Input id={rootId} className="font-mono" value={root} onChange={(e) => setRoot(e.target.value)} onBlur={() => { if (root !== checked) { setChecked(root); setPicked(null); } }} />
+        <Input id={rootId} className="font-mono" value={root} aria-invalid={failed || undefined} aria-describedby={failed ? `${rootId}-why` : undefined} onChange={(e) => setRoot(e.target.value)} onBlur={() => { if (root !== checked) { setChecked(root); setPicked(null); } }} />
       </div>
       <div className="grid gap-1.5">
         <span className="text-sm font-medium">Folders it may read</span>
         {folders ? <FolderPicker folders={folders} ticked={ticked} onChange={setPicked} />
-          : <ProbeProblem probe={probe} />}
+          : <ProbeProblem probe={probe} id={`${rootId}-why`} />}
       </div>
       <p className="text-sm text-muted-foreground">{REDACTION}</p>
       <FormFooter error={add.error} disabled={!folders || add.isPending || root !== checked} onAdd={() => add.mutate({ kind: 'reports', name: 'Reports', root: checked, include: ticked }, { onSuccess: onAdded })} onBack={onBack} onClose={onClose} />
