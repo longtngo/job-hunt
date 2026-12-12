@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { BadRequestException, ConflictException, Logger, NotFoundException } from '@nestjs/common';
@@ -400,29 +400,14 @@ describe('Reports row with a foreign root after the flag goes off', () => {
     expect(svc.list().servers[0].test?.tail).toBe(`${join(home, '.hid')}: That folder does not exist.`);
     expect(svc.list().servers[0].roots!.map((r) => r.name)).toEqual(['cents', '.hid', 'other']);
   });
-  it('C2: a root equal to the real ~/reports is allowed with the flag on or off, even behind a dot folder or outside home', async () => {
-    const outside = mkdtempSync(join(tmpdir(), 'jh-outside-'));
+  it('C3: custom servers off, a folder outside home is told to use ~/reports', async () => {
+    const out = mkdtempSync(join(tmpdir(), 'jh-out-'));
     try {
-      for (const target of [join(home, '.store/reports'), join(outside, 'reports')]) {
-        rmSync(join(home, 'reports'), { recursive: true, force: true });
-        mkdirSync(target, { recursive: true });
-        symlinkSync(target, join(home, 'reports'));
-        for (const flag of [false, true]) {
-          opts.cfg.allowCustomMcp = flag;
-          handle.sqlite.prepare('delete from mcp_servers').run();
-          const v = await addReports(join(home, 'reports'), []);
-          expect(v.test?.ok, `${target} flag=${flag}`).toBe(true);
-          expect(enabledFor(handle, opts.cfg, 'essay', home), `${target} flag=${flag}`).toHaveLength(1);
-          expect(svc.list().servers[0].test?.ok).toBe(true);
-          rmSync(join(home, 'reports'));
-          mkdirSync(join(home, 'x'), { recursive: true });
-          symlinkSync(target, join(home, 'reports'));
-        }
-        rmSync(join(home, 'reports'));
-      }
-    } finally { rmSync(outside, { recursive: true, force: true }); }
+      opts.cfg.allowCustomMcp = false;
+      await rejects(addReports(out), BadRequestException, `${realpathSync(out)}: The folder must be ${join(home, 'reports')}.`);
+    } finally { rmSync(out, { recursive: true, force: true }); }
   });
-  it('C2: another dot folder is still refused when it is not ~/reports', async () => {
+  it('C2: a dot folder is refused with custom servers on', async () => {
     opts.cfg.allowCustomMcp = true;
     mkdirSync(join(home, '.store'));
     await rejects(addReports(join(home, '.store')), BadRequestException, /hidden folder/);
@@ -587,7 +572,7 @@ describe('K2: a stored root that fails the add-time rules is not launched', () =
     expect(why()).toEqual([undefined]);
     expect(enabledFor(handle, opts.cfg, 'essay', home)).toHaveLength(1);
   });
-  it('a home that is itself under a dot folder: a root there is refused (any segment of the real path), ~/reports still allowed', () => {
+  it('a home that is itself under a dot folder: every root there, ~/reports included, is refused (any segment of the real path)', () => {
     const base = mkdtempSync(join(tmpdir(), 'jh-dothome-'));
     const h = join(base, '.h', 'home');
     try {
@@ -601,7 +586,7 @@ describe('K2: a stored root that fails the add-time rules is not launched', () =
       for (const flag of [true, false]) {
         opts.cfg.allowCustomMcp = flag;
         insert({ bin: join(bin, 'reports-mcp'), root: join(h, 'reports'), include: ['atlas'], folders: [] });
-        expect(whyAt(), `flag=${flag}`).toEqual([undefined]);
+        expect(whyAt(), `flag=${flag}`).toEqual(['refused']);
         handle.sqlite.prepare('delete from mcp_servers').run();
       }
     } finally { rmSync(base, { recursive: true, force: true }); }
@@ -937,5 +922,78 @@ describe('PATCH roots', () => {
     handle.sqlite.prepare('update mcp_servers set config_json = ?').run(JSON.stringify({ bin: join(bin, 'reports-mcp'), roots: [] }));
     expect(svc.list().servers[0]).toMatchObject({ roots: [] });
     expect((await svc.patch(id, { roots: [R('reports')], base: baseOf() })).roots).toHaveLength(1); // the roots PATCH repairs it
+  });
+});
+
+describe('F3: ~/reports itself must pass the home, hidden and node_modules rules', () => {
+  const R = () => join(home, 'reports');
+  const HOME_MSG = 'The folder must be inside your home folder, not your home folder itself.';
+  const OUT_MSG = 'The folder must be inside your home folder.';
+  const HIDDEN_MSG = 'A hidden folder or node_modules cannot be a report folder.';
+  /** Make `<home>/reports` a symlink to `target` (the plain folder the beforeEach made goes away). */
+  const relink = (target: string) => { rmSync(R(), { recursive: true }); symlinkSync(target, R()); };
+  let outside: string;
+  const bads: [string, () => string, string][] = [
+    ['home itself', () => home, HOME_MSG],
+    ['a folder outside home', () => outside, OUT_MSG],
+    ['a dot folder inside home', () => { mkdirSync(join(home, '.cfg/r'), { recursive: true }); return join(home, '.cfg/r'); }, HIDDEN_MSG],
+    ['a node_modules folder inside home', () => { mkdirSync(join(home, 'node_modules/r'), { recursive: true }); return join(home, 'node_modules/r'); }, HIDDEN_MSG],
+  ];
+  beforeEach(() => { outside = mkdtempSync(join(tmpdir(), 'jh-outside-')); });
+  afterEach(() => { rmSync(outside, { recursive: true, force: true }); });
+
+  for (const allow of [false, true]) {
+    describe(`custom servers ${allow ? 'on' : 'off'}`, () => {
+      for (const [label, target, msg] of bads) {
+        it(`add and dry run refuse a ~/reports that points to ${label}`, async () => {
+          opts.cfg.allowCustomMcp = allow;
+          relink(target());
+          await rejects(addReports(R()), BadRequestException, `${R()}: ${msg}`);
+          await rejects(svc.dryRun({ kind: 'reports', root: R() }), BadRequestException, `${R()}: ${msg}`);
+          expect(rows()).toEqual([]);
+        });
+        it(`a stored row is refused at start when ~/reports now points to ${label}`, async () => {
+          opts.cfg.allowCustomMcp = allow;
+          const { id } = await addReports(R());
+          relink(target());
+          const v = (await svc.test(id)).test;
+          expect(v).toMatchObject({ ok: false, refused: true, tools: [] });
+          expect((v as { tail: string }).tail).toBe(`${R()}: ${msg}`);
+        });
+        it(`patch roots refuses a new ~/reports root that points to ${label}`, async () => {
+          opts.cfg.allowCustomMcp = true;
+          mkdirSync(join(home, 'other'));
+          const { id } = await addReports(join(home, 'other'));
+          opts.cfg.allowCustomMcp = allow;
+          relink(target());
+          await rejects(svc.patch(id, { roots: [{ root: join(home, 'other'), include: [] }, { root: R(), include: [] }], base: baseOf() }), BadRequestException, `${R()}: ${msg}`);
+          expect(reportsConfig(rows()[0].config_json).roots.map((x) => x.root)).toEqual([join(home, 'other')]);
+        });
+      }
+      it('a symlink to a normal folder inside home still passes: add, start, patch', async () => {
+        opts.cfg.allowCustomMcp = allow;
+        mkdirSync(join(home, 'data/atlas'), { recursive: true });
+        relink(join(home, 'data'));
+        const real = join(home, 'data');
+        const v = await addReports(R());
+        expect(v.roots![0].root).toBe(real);
+        expect(svc.list().reportsRoot).toBe(real);
+        expect((await svc.test(v.id)).test).toMatchObject({ ok: true });
+        await svc.patch(v.id, { roots: [{ root: R(), include: ['atlas'] }], base: baseOf() }); // the symlink path is accepted, stored as its real path
+        expect(reportsConfig(rows()[0].config_json).roots[0].root).toBe(real);
+      });
+      it('the production layout (~/reports a plain folder inside home) passes', async () => {
+        opts.cfg.allowCustomMcp = allow;
+        mkdirSync(join(R(), 'atlas'));
+        const v = await addReports(R());
+        expect(v.roots![0].root).toBe(R());
+        expect((await svc.test(v.id)).test).toMatchObject({ ok: true });
+      });
+    });
+  }
+  it('with custom servers off and a bad ~/reports, a normal folder in home is still refused', async () => {
+    mkdirSync(join(home, 'other'));
+    relink(home);
+    await rejects(addReports(join(home, 'other')), BadRequestException, new RegExp(`^${join(home, 'other')}: `));
   });
 });

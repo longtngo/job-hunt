@@ -29,18 +29,17 @@ const reportsRootOf = (home: string): string => {
 };
 const isDir = (p: string) => { try { return statSync(p).isDirectory(); } catch { return false; } };
 
-/** The real path of a directory that may be shared, or a 400 saying why not (the message names the folder). The real ~/reports is always allowed; any other folder must be inside home, with no dot or node_modules segment, and only while custom servers are on. */
+/** The real path of a directory that may be shared, or a 400 saying why not (the message names the folder). Every folder, ~/reports included, must be inside home (not home itself) with no dot or node_modules segment; ~/reports is then always allowed, any other folder only while custom servers are on. */
 function checkRoot(cfg: Pick<Config, 'allowCustomMcp'>, home: string, root: string): string {
   const bad = (m: string) => new BadRequestException(`${root}: ${m}`);
   let real: string;
   try { real = realpathSync(root); } catch { throw bad('That folder does not exist.'); }
   if (!isDir(real)) throw bad('That is not a folder.');
   const reports = reportsRootOf(home);
-  if (real === reports) return real;
   const h = realpathSync(home);
   if (real === h) throw bad('The folder must be inside your home folder, not your home folder itself.');
   if (real.split(sep).some((s) => s.startsWith('.') || s === 'node_modules')) throw bad('A hidden folder or node_modules cannot be a report folder.');
-  if (!cfg.allowCustomMcp) throw bad(`The folder must be ${reports}.`);
+  if (!cfg.allowCustomMcp && real !== reports) throw bad(`The folder must be ${reports}.`);
   if (!real.startsWith(h + sep)) throw bad('The folder must be inside your home folder.');
   return real;
 }
