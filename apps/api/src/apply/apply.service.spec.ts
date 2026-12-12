@@ -1758,3 +1758,177 @@ describe('the Greenhouse login guard (I14)', () => {
     expect(closes).toBe(1);
   });
 });
+
+describe('a malformed stored run record is treated as empty', () => {
+  const BAD = ['{bad json', '[1,', '[1]', '"text"', 'null'];
+  const rowOf = (jobId: number, state: string, fieldsJson: string | null, stepsJson: string | null = null) =>
+    f.handle.db.insert(applyRuns).values({ jobId, state, fieldsJson, stepsJson, endedAt: new Date(), createdAt: new Date() }).returning({ id: applyRuns.id }).get().id;
+
+  it.each(BAD)('summary and detail answer a run whose fields_json is %s', (bad) => {
+    const id = rowOf(job(), 'closed', bad);
+    const view = svc.summary().finished.find((v) => v.id === id);
+    expect(view).toMatchObject({ filled: false, line: '' });
+    expect(svc.detail(id)).toMatchObject({ record: null, steps: [], filled: false, host: null });
+  });
+
+  it.each(BAD)('summary and detail answer a run whose steps_json is %s', (bad) => {
+    const id = rowOf(job(), 'closed', JSON.stringify({ filled: true }), bad);
+    expect(svc.summary().finished.find((v) => v.id === id)).toMatchObject({ filled: true, line: '' });
+    expect(svc.detail(id).steps).toEqual([]);
+  });
+
+  it('a good row beside a bad one is read as before', () => {
+    const bad = rowOf(job(), 'closed', '{bad json');
+    const good = rowOf(job(), 'closed', JSON.stringify({ filled: true, host: 'ok.example' }), JSON.stringify([{ at: '2026-11-28T10:47:00.000Z', kind: 'ok', text: 'Opened' }]));
+    const done = svc.summary().finished;
+    expect(done.find((v) => v.id === bad)?.filled).toBe(false);
+    expect(done.find((v) => v.id === good)).toMatchObject({ filled: true, line: 'Opened' });
+  });
+
+  it('boot: a slot run with malformed fields_json is not maybeSent, so it closes restart; a maybeSent one still asks', () => {
+    svc.onModuleDestroy();
+    f.handle.sqlite.exec('DROP INDEX apply_runs_one_slot');
+    const bad = rowOf(job(), 'running', '{bad json');
+    const sent = rowOf(job(), 'running', JSON.stringify({ maybeSent: true }));
+    svc.boot();
+    expect([run(bad).state, run(bad).reason]).toEqual(['closed', 'restart']);
+    expect([run(sent).state, run(sent).reason]).toEqual(['confirm', null]);
+  });
+
+  it('clearStored: a closed row with malformed fields_json is skipped; the good row beside it is still cleared', async () => {
+    const bad = rowOf(job(), 'closed', '[1,');
+    const good = rowOf(job(), 'closed', JSON.stringify({ filled: true, cleanup: ['https://acme.example'] }));
+    origins = [];
+    await (svc as unknown as { clearStored: () => Promise<void> }).clearStored();
+    expect(cleared).toEqual(['https://acme.example']);
+    expect(run(bad).fieldsJson).toBe('[1,');
+    expect(JSON.parse(run(good).fieldsJson!).cleanup).toEqual([]);
+  });
+
+  it('firstForEmployer: a submitted row with malformed fields_json counts for nothing', async () => {
+    const mine = job();
+    svc.enqueue([mine]);
+    await flush();
+    rowOf(job(), 'submitted', '{bad json');
+    rowOf(mine, 'submitted', '[1,');
+    expect(host(1).firstForEmployer('jobs.acme.example')).toBe(true);
+    rowOf(mine, 'submitted', JSON.stringify({ host: 'jobs.acme.example' }));
+    expect(host(1).firstForEmployer('jobs.acme.example')).toBe(false);
+  });
+});
+
+describe('a wrong-shaped stored run record is normalized', () => {
+  const rowOf = (jobId: number, state: string, fieldsJson: string | null, stepsJson: string | null = null) =>
+    f.handle.db.insert(applyRuns).values({ jobId, state, fieldsJson, stepsJson, endedAt: new Date(), createdAt: new Date() }).returning({ id: applyRuns.id }).get().id;
+  const DEFAULT = { host: '', pages: 1, fields: [], answered: 0, tookControl: 0, confirmation: null, sent: [] };
+
+  it.each([
+    ['{}', DEFAULT],
+    ['{"fields":"x"}', DEFAULT],
+    ['{"confirmation":5}', DEFAULT],
+    ['{"host":3,"pages":"2","answered":null,"sent":{}}', DEFAULT],
+    ['{"fields":[{"label":"a"},[1],{"page":1,"label":"Email","value":"a@b.c","source":"profile"}],"confirmation":"Thanks"}', { ...DEFAULT, confirmation: 'Thanks', fields: [{ page: 1, label: 'Email', value: 'a@b.c', source: 'profile' }] }],
+  ])('detail.record for fields_json %s', (v, record) => {
+    expect(svc.detail(rowOf(job(), 'closed', v)).record).toEqual(record);
+  });
+
+  it.each([['{}'], ['[{}]'], ['[[1]]'], ['[{"kind":"ok","at":"t","text":{"a":1}}]'], ['[{"kind":"zzz","at":"t","text":"t"}]'], ['[{"text":{}}]']])('steps_json %s gives no steps and an empty line', (v) => {
+    const id = rowOf(job(), 'closed', null, v);
+    expect(svc.detail(id).steps).toEqual([]);
+    expect(svc.summary().finished.find((x) => x.id === id)?.line).toBe('');
+  });
+
+  it('keeps a well-formed step beside bad ones', () => {
+    const ok = { at: '2026-11-28T10:47:00.000Z', kind: 'ok', text: 'Opened' };
+    expect(svc.detail(rowOf(job(), 'closed', null, JSON.stringify([{}, ok, [1]]))).steps).toEqual([ok]);
+  });
+
+  it.each([['{"cleanup":"x"}'], ['{"cleanup":"[\\"https://zz.example\\"]"}'], ['{"cleanup":{"a":1}}'], ['{"cleanup":5}']])('clearStored: a row with fields_json %s does not stop the good row beside it being cleared', async (v) => {
+    const bad = rowOf(job(), 'closed', v);
+    const good = rowOf(job(), 'closed', JSON.stringify({ filled: true, cleanup: ['https://acme.example'] }));
+    await (svc as unknown as { clearStored: () => Promise<void> }).clearStored();
+    expect(cleared).toEqual(['https://acme.example']);
+    expect(JSON.parse(run(good).fieldsJson!).cleanup).toEqual([]);
+    expect(run(bad).fieldsJson).toBe(v);
+  });
+
+  it('clearStored: a row with a string and a row with a good array in the other order still clears the good one, and leaves the bad row untouched', async () => {
+    const good = rowOf(job(), 'closed', JSON.stringify({ filled: true, cleanup: ['https://acme.example'] }));
+    const badJson = '{"cleanup":"[\\"https://zz.example\\"]"}';
+    const bad = rowOf(job(), 'closed', badJson);
+    await (svc as unknown as { clearStored: () => Promise<void> }).clearStored();
+    expect(cleared).toEqual(['https://acme.example']);
+    expect(JSON.parse(run(good).fieldsJson!).cleanup).toEqual([]);
+    expect(run(bad).fieldsJson).toBe(badJson);
+  });
+
+  it('clearStored: a non-string origin in cleanup is dropped, never passed to the browser; the good row beside it is still cleared', async () => {
+    const bad = rowOf(job(), 'closed', '{"cleanup":[5]}');
+    const good = rowOf(job(), 'closed', JSON.stringify({ filled: true, cleanup: ['https://acme.example'] }));
+    await (svc as unknown as { clearStored: () => Promise<void> }).clearStored();
+    expect(cleared).toEqual(['https://acme.example']);
+    expect(JSON.parse(run(good).fieldsJson!).cleanup).toEqual([]);
+    expect(JSON.parse(run(bad).fieldsJson!).cleanup).toEqual([]);
+  });
+
+  it.each(['{bad json', '[1,', '[1]', '"text"', 'null'])('a malformed fields_json %s has no record on the run, as on the job page; the download is a 404', (v) => {
+    expect(svc.detail(rowOf(job(), 'closed', v)).record).toBeNull();
+  });
+
+  it('a stored row without fields_json has no record', () => {
+    expect(svc.detail(rowOf(job(), 'closed', null)).record).toBeNull();
+  });
+});
+
+
+describe('a stored run record rewritten by the service loses nothing it had', () => {
+  const rowOf = (jobId: number, state: string, fieldsJson: string) =>
+    f.handle.db.insert(applyRuns).values({ jobId, state, fieldsJson, endedAt: new Date(), createdAt: new Date() }).returning({ id: applyRuns.id }).get().id;
+
+  it('an unknown key survives a restart then a Yes (confirm -> markSubmitted rewrite)', () => {
+    svc.onModuleDestroy();
+    f.handle.sqlite.exec('DROP INDEX apply_runs_one_slot');
+    const id = rowOf(job(), 'running', JSON.stringify({ maybeSent: true, companyKey: 'acme', host: 'jobs.acme.example', futureKey: 'kept' }));
+    svc.boot();
+    expect(run(id).state).toBe('confirm');
+    svc.confirm(id, true);
+    const stored = JSON.parse(run(id).fieldsJson!);
+    expect(stored.companyKey).toBe('acme');
+    expect(stored.futureKey).toBe('kept');
+  });
+
+  it('companyKey survives the same rewrite ', () => {
+    svc.onModuleDestroy();
+    f.handle.sqlite.exec('DROP INDEX apply_runs_one_slot');
+    const id = rowOf(job(), 'running', JSON.stringify({ maybeSent: true, companyKey: 'acme', host: 'jobs.acme.example' }));
+    svc.boot();
+    svc.confirm(id, true);
+    expect(JSON.parse(run(id).fieldsJson!).companyKey).toBe('acme');
+  });
+
+  it('an unknown key survives a cleanup write-back, and a stored step keeps its extra keys', async () => {
+    const id = rowOf(job(), 'closed', JSON.stringify({ filled: true, cleanup: ['https://acme.example'], companyKey: 'acme', futureKey: { a: 1 } }));
+    await (svc as unknown as { clearStored: () => Promise<void> }).clearStored();
+    expect(JSON.parse(run(id).fieldsJson!)).toMatchObject({ cleanup: [], companyKey: 'acme', futureKey: { a: 1 }, filled: true });
+  });
+
+  it('a known key of the wrong type is dropped on rewrite while its neighbours stay', () => {
+    svc.onModuleDestroy();
+    f.handle.sqlite.exec('DROP INDEX apply_runs_one_slot');
+    const id = rowOf(job(), 'running', JSON.stringify({ maybeSent: true, companyKey: 5, futureKey: 'kept' }));
+    svc.boot();
+    svc.confirm(id, true);
+    const stored = JSON.parse(run(id).fieldsJson!);
+    expect(stored).not.toHaveProperty('companyKey');
+    expect(stored.futureKey).toBe('kept');
+  });
+});
+
+describe('a step kind that is an Object.prototype name', () => {
+  const rowOf = (jobId: number, stepsJson: string) =>
+    f.handle.db.insert(applyRuns).values({ jobId, state: 'closed', fieldsJson: null, stepsJson, endedAt: new Date(), createdAt: new Date() }).returning({ id: applyRuns.id }).get().id;
+  it.each(['toString', 'constructor', 'hasOwnProperty', '__proto__'])('kind %s is dropped like any unknown kind', (kind) => {
+    const id = rowOf(job(), JSON.stringify([{ at: '2026-11-28T10:47:00.000Z', kind, text: 'x' }]));
+    expect(svc.detail(id).steps).toEqual([]);
+  });
+});

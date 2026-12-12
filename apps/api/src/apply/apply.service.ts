@@ -14,6 +14,7 @@ import type { Models } from '../ai/models';
 import type { Config } from '../config';
 import type { DbHandle } from '../db/db';
 import { applyRuns, jobs, mcpServers, profile, type RunJson } from '../db/schema';
+import { EMPTY, safeArrayLength, safeExtract, storedRun, storedSteps } from '../stored-json';
 import { DB } from '../db/tokens';
 import { applyRecordOf, CLOCK, inInbox, JobsService } from '../jobs/jobs.service';
 import { AI_MODELS } from '../pipeline/pipeline.module';
@@ -51,7 +52,6 @@ const FRAME_WAIT_MS = 15_000;
 /** The screencast sends at most 10 frames a second; with no /apply/live poll for 20 s (above one 15 s wait) nobody is looking, and it stops. */
 const CAST_GAP_MS = 100;
 const CAST_IDLE_MS = 20_000;
-const EMPTY: RunJson = { host: null, pages: 1, fields: [], answered: 0, tookControl: 0, confirmation: null, sent: [], filled: false, screenshot: null };
 const NO_FILE = 'There is no file to attach right now.';
 const ATTACHING = 'Attaching your file…';
 const MIME: Record<string, string> = { '.pdf': 'application/pdf', '.doc': 'application/msword', '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' };
@@ -184,7 +184,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
       tx.update(applyRuns).set({ state: 'confirm', reason: null }).where(inArray(applyRuns.state, ['submitting', 'confirm'])).run();
       // A slot run the user may have sent from under control (the runner's maybeSent write) asks too.
       tx.update(applyRuns).set({ state: 'confirm', reason: null })
-        .where(and(inArray(applyRuns.state, [...APPLY_SLOT_STATES]), sql`json_extract(${applyRuns.fieldsJson}, '$.maybeSent') = 1`)).run();
+        .where(and(inArray(applyRuns.state, [...APPLY_SLOT_STATES]), sql`${safeExtract(applyRuns.fieldsJson, '$.maybeSent')} = 1`)).run();
       tx.update(applyRuns).set({ state: 'closed', reason: 'restart', endedAt: at }).where(inArray(applyRuns.state, [...APPLY_SLOT_STATES])).run();
     });
     this.deferred.push((stale) => this.clearStored(stale)); // the site storage of runs a restart cut short or a No left waiting, before the next run starts
@@ -195,7 +195,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
    * is in memory only). A run whose clear fails keeps its origins for the next boot.
    */
   private async clearStored(stale: () => boolean = () => false): Promise<void> {
-    const rows = this.db.select().from(applyRuns).where(and(eq(applyRuns.state, 'closed'), sql`json_array_length(json_extract(${applyRuns.fieldsJson}, '$.cleanup')) > 0`)).all();
+    const rows = this.db.select().from(applyRuns).where(and(eq(applyRuns.state, 'closed'), sql`${safeArrayLength(applyRuns.fieldsJson, '$.cleanup')} > 0`)).all();
     if (!rows.length) return;
     try {
       for (const r of rows) {
@@ -438,7 +438,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
     const r = this.row(runId);
     const l = this.live?.id === runId ? this.live : null;
     const snap = l?.runner.snapshot();
-    const json = l?.json ?? (r.fieldsJson ? this.json(r) : null);
+    const json = l?.json ?? (storedRun(r.fieldsJson) ?? null);
     return {
       ...this.view(r, this.summaries([r.jobId])),
       steps: l?.steps ?? this.steps(r),
@@ -709,8 +709,8 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
   /** Q-C: no submitted run to this job, or to this job's company (its key is on the run row), on `host`. */
   private firstForEmployer(l: Live, host: string): boolean {
     const key = companyKey(l.job.company);
-    const same = key ? or(eq(applyRuns.jobId, l.jobId), sql`json_extract(${applyRuns.fieldsJson}, '$.companyKey') = ${key}`) : eq(applyRuns.jobId, l.jobId);
-    return !this.db.select({ id: applyRuns.id }).from(applyRuns).where(and(eq(applyRuns.state, 'submitted'), sql`json_extract(${applyRuns.fieldsJson}, '$.host') = ${host}`, same)).limit(1).get();
+    const same = key ? or(eq(applyRuns.jobId, l.jobId), sql`${safeExtract(applyRuns.fieldsJson, '$.companyKey')} = ${key}`) : eq(applyRuns.jobId, l.jobId);
+    return !this.db.select({ id: applyRuns.id }).from(applyRuns).where(and(eq(applyRuns.state, 'submitted'), sql`${safeExtract(applyRuns.fieldsJson, '$.host')} = ${host}`, same)).limit(1).get();
   }
 
   private record(l: Live, patch: Partial<RunJson>): void {
@@ -903,11 +903,11 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
   }
 
   private json(r: Row): RunJson {
-    return r.fieldsJson ? { ...EMPTY, ...(JSON.parse(r.fieldsJson) as Partial<RunJson>) } : { ...EMPTY };
+    return storedRun(r.fieldsJson) ?? { ...EMPTY };
   }
 
   private steps(r: Row): RunStep[] {
-    return r.stepsJson ? (JSON.parse(r.stepsJson) as RunStep[]) : [];
+    return storedSteps(r.stepsJson);
   }
 
   private prof() {

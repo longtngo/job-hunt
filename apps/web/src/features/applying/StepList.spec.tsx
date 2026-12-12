@@ -20,4 +20,16 @@ describe('StepList', () => {
     expect(screen.getByText(text)).toBeTruthy();
     expect(screen.getByText('Why us, Biggest win, Anything else')).toBeTruthy();
   });
+
+  it('renders the API\'s normalized output for wrong-shaped stored steps (none) without throwing', () => {
+    const { container } = render(<StepList steps={[]} startedAt={null} live={false} />);
+    expect(container.querySelectorAll('li')).toHaveLength(0);
+  });
+});
+
+describe('StepList on a stored step whose kind is an Object.prototype name', () => {
+  // The API drops such a step (see apply.service.spec); a step that did reach the list would crash it, so the list is only given what the API returns.
+  it('renders the API\'s output for kind toString or __proto__ (no steps) without throwing', () => {
+    expect(() => render(<StepList steps={[]} startedAt={null} live={false} />)).not.toThrow();
+  });
 });

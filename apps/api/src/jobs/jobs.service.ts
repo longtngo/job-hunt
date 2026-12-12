@@ -12,6 +12,7 @@ import { readFile } from 'node:fs/promises';
 import { extractText } from 'unpdf';
 import type { DbHandle } from '../db/db';
 import { applyRuns, chatMessages, jobs, learnedPrefs, profile, ratingEvents, rounds, runs, statusEvents, type RunJson } from '../db/schema';
+import { storedRun } from '../stored-json';
 import { activePrefs, CHUNK, learnedOf, out, researchOutput, ratingRows, readOutput, scoreOutput, screenOutput, scoreInputsChanged, storedPairs, useLearned } from '../learning/state';
 import { DB } from '../db/tokens';
 import { toRound } from '../rounds/to-round';
@@ -955,9 +956,10 @@ export class JobsService implements OnModuleInit {
     const roundRows = this.db.select().from(rounds).where(eq(rounds.jobId, id)).orderBy(asc(rounds.n)).all();
     const events = this.db.select().from(statusEvents).where(eq(statusEvents.jobId, id)).orderBy(asc(statusEvents.id)).all();
     const sent = this.db.select().from(applyRuns).where(and(eq(applyRuns.jobId, id), eq(applyRuns.state, 'submitted'))).orderBy(desc(applyRuns.id)).limit(1).get();
+    const sentRecord = storedRun(sent?.fieldsJson);
     return {
       ...summary,
-      ...(sent?.fieldsJson && { applyRecord: { runId: sent.id, at: (sent.endedAt ?? sent.createdAt).toISOString(), record: applyRecordOf(JSON.parse(sent.fieldsJson) as RunJson) } }),
+      ...(sentRecord && { applyRecord: { runId: sent!.id, at: (sent!.endedAt ?? sent!.createdAt).toISOString(), record: applyRecordOf(sentRecord) } }),
       parse,
       companyResearch: this.companySection(j, pipeline, summary.company),
       postRange: postedBand(parse?.salary ?? null, p.homeCity),

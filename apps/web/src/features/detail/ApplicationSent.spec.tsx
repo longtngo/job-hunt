@@ -60,4 +60,9 @@ describe('ApplicationSent', () => {
     expect(screen.queryByRole('img', { name: 'Final page' })).toBeNull();
     expect(screen.queryByText('Final page, 10:47 AM')).toBeNull();
   });
+
+  it('renders the API\'s normalized output for a wrong-shaped stored record without throwing', () => {
+    render(<ApplicationSent d={job({ host: '', pages: 1, fields: [], answered: 0, tookControl: 0, confirmation: null, sent: [] })} onOpenRun={vi.fn()} />);
+    screen.getByRole('region', { name: 'Application sent by the agent' });
+  });
 });
