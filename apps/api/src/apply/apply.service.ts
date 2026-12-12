@@ -17,6 +17,7 @@ import { applyRuns, jobs, mcpServers, profile, type RunJson } from '../db/schema
 import { EMPTY, safeArrayLength, safeExtract, storedRun, storedSteps } from '../stored-json';
 import { DB } from '../db/tokens';
 import { applyRecordOf, CLOCK, inInbox, JobsService } from '../jobs/jobs.service';
+import { appliedOf } from '../jobs/applied';
 import { AI_MODELS } from '../pipeline/pipeline.module';
 import { ProfileService } from '../profile/profile.service';
 import { Changes, startScreencast } from '../reader/live-view';
@@ -43,8 +44,10 @@ export type ApplyOpts = {
 };
 
 type Row = typeof applyRuns.$inferSelect;
+/** The first block with a definite signal, else the first pending one. */
+const definiteFirst = (bs: ({ other: number; pending: boolean } | null)[]) => bs.find((b) => b && !b.pending) ?? bs.find((b) => b) ?? null;
 /** Why a job was not queued. */
-type SkipWhy = 'not-in-inbox' | 'already-submitted' | 'no-url' | 'url-refused' | 'open';
+type SkipWhy = 'copy-applied' | 'not-in-inbox' | 'already-submitted' | 'no-url' | 'url-refused' | 'open';
 const SLOT: readonly string[] = APPLY_SLOT_STATES;
 const OPEN: readonly string[] = APPLY_OPEN_STATES;
 const WEEK = 7 * 24 * 3600_000;
@@ -218,7 +221,8 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
     const take: JobSummary[] = [];
     for (const id of new Set(ids)) {
       const j = byId.get(id);
-      if (!j || !inInbox(j)) skipped.push({ id, why: 'not-in-inbox' });
+      if (j?.copyBlock) skipped.push({ id, why: 'copy-applied' }); // before not-in-inbox, which a stopped copy also is
+      else if (!j || !inInbox(j)) skipped.push({ id, why: 'not-in-inbox' });
       else if (j.agentApplied) skipped.push({ id, why: 'already-submitted' }); // an Undo of the move to Applied brings the job back, not a second application
       else if (!j.url) skipped.push({ id, why: 'no-url' });
       else if (urlRefused(j.url, this.opts.cfg)) skipped.push({ id, why: 'url-refused' });
@@ -420,7 +424,9 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
       .orderBy(asc(applyRuns.pos), asc(applyRuns.id)).all();
     const sums = this.summaries(rows.map((r) => r.jobId));
     const now = rows.find((r) => SLOT.includes(r.state));
-    const finished = rows.filter((r) => r.state === 'confirm' || r.state === 'submitted' || r.state === 'closed')
+    // A copy-pending row says the job waits in the queue: once the run it was put back as has left the queue, that run tells the rest.
+    const settled = (r: Row) => r.reason === 'copy-pending' && rows.some((x) => x.jobId === r.jobId && x.id > r.id && x.state !== 'queued');
+    const finished = rows.filter((r) => (r.state === 'confirm' || r.state === 'submitted' || r.state === 'closed') && !settled(r))
       // Did it go through? first, then newest first.
       .sort((a, b) => Number(b.state === 'confirm') - Number(a.state === 'confirm') || (b.endedAt?.getTime() ?? 0) - (a.endedAt?.getTime() ?? 0) || b.id - a.id)
       .map((r) => this.view(r, sums));
@@ -451,6 +457,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
       host: snap?.host ?? json?.host ?? null,
       stepOf: snap?.stepOf ?? null,
       page: snap?.page ?? json?.pages ?? 1,
+      appliedBefore: json?.appliedBefore ? this.jobs.ref(json.appliedBefore) : null,
       ask: snap?.ask ?? null,
       savedResume: this.prof().resumeFile,
     };
@@ -491,7 +498,8 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * Starts the oldest queued run (pos, id) when no run holds the slot, the queue is not paused and no cleanup is running;
-   * a queued job that left the Inbox meanwhile closes job-moved. Cleanups waiting for a free slot run first.
+   * a queued job that left the Inbox meanwhile closes job-moved; one that became a copy of an applied job closes copy-applied,
+   * or waits while that job's only signal is pending. Cleanups waiting for a free slot run first.
    */
   private tick(): void {
     // `login` first, before the deferred flush: a No at confirm while the sign-in is open must not clear or reset under it.
@@ -501,14 +509,22 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
     const hold = this.loginWaiters.shift();
     if (hold) return hold();
     if (this.profiles.applyPaused()) return;
-    // Re-checked each pass: start() (or a nested tick) may have filled the slot.
-    while (!this.live) {
-      const r = this.db.select().from(applyRuns).where(eq(applyRuns.state, 'queued')).orderBy(asc(applyRuns.pos), asc(applyRuns.id)).get();
-      if (!r) return;
+    // A snapshot, oldest first, never a re-read of the head: a run held by a pending copy (Did it go through? on the other job)
+    // stays queued and the next is tried, where a `while … .get()` would re-read the same held row forever.
+    for (const r of this.db.select().from(applyRuns).where(eq(applyRuns.state, 'queued')).orderBy(asc(applyRuns.pos), asc(applyRuns.id)).all()) {
+      if (this.live) return; // start() filled the slot
       const j = this.db.select().from(jobs).where(eq(jobs.id, r.jobId)).get();
       if (!j || !inInbox(j) || !j.url) {
         this.end(r.id, 'queued', 'job-moved');
         this.changes.bump(); // not changed(): no nested tick
+        continue;
+      }
+      const block = definiteFirst([this.jobs.applyBlock(r.jobId), this.waitBlock(r)]);
+      if (block?.pending) continue;
+      if (block) {
+        this.db.update(applyRuns).set({ fieldsJson: JSON.stringify({ ...this.json(r), appliedBefore: block.other }) }).where(eq(applyRuns.id, r.id)).run();
+        this.end(r.id, 'queued', 'copy-applied');
+        this.changes.bump();
         continue;
       }
       this.start(r, j.url);
@@ -627,7 +643,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
   /** A run whose generation is stale (a chore timed out since it started) never touches the slot or the browser again. Reads are never refused. */
   private hostFor(l: Live): RunHost {
     const raw = this.rawHostFor(l);
-    const reads = new Set<string>(['job', 'profile', 'saved', 'firstForEmployer', 'include']);
+    const reads = new Set<string>(['job', 'profile', 'saved', 'firstForEmployer', 'include', 'blocked']);
     const guard = (name: string, f: (...a: unknown[]) => void) => (...a: unknown[]): void => {
       if (l.gen === this.generation) return f(...a);
       this.log.warn({ event: 'stale-host-call', run: l.id, call: name });
@@ -652,6 +668,11 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
         return r ? (JSON.parse(r.configJson) as { include: string[] }).include : [];
       },
       firstForEmployer: (host) => this.firstForEmployer(l, host),
+      blocked: (url, full = false) => {
+        const j = this.db.select().from(jobs).where(eq(jobs.id, l.jobId)).get();
+        if (!j || j.applyAgainAt !== null) return null;
+        return definiteFirst([this.jobs.appliedPosting(url, l.jobId), full ? this.jobs.applyBlock(l.jobId) : null]);
+      },
       setState: (s, o) => {
         if (!isLive()) return;
         if (s === 'confirm') return this.toConfirm(l);
@@ -694,7 +715,10 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
         const r = this.db.select().from(applyRuns).where(eq(applyRuns.id, l.id)).get();
         // A close while the release may have sent (a crash mid-release) asks the user, never "not submitted".
         if (r?.state === 'submitting') this.db.update(applyRuns).set({ state: 'confirm', reason: null }).where(eq(applyRuns.id, l.id)).run();
-        else if (r && OPEN.includes(r.state)) this.end(l.id, r.state, reason);
+        else if (r && OPEN.includes(r.state)) this.db.transaction(() => {
+          this.end(l.id, r.state, reason);
+          if (reason === 'copy-pending') this.requeueHeld(l.jobId, l.json.appliedBefore);
+        });
         if (isLive()) this.endLive(l);
         this.resetBrowser();
         this.changed();
@@ -704,6 +728,24 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
         this.changed();
       },
     };
+  }
+
+  /** A run closed copy-pending goes back to the head of the queue, held by `waitOn` until that job's "Did it go through?" is answered
+   * (tick). Not for a job that left the Inbox meanwhile. */
+  private requeueHeld(jobId: number, waitOn: number | undefined): void {
+    const j = this.db.select().from(jobs).where(eq(jobs.id, jobId)).get();
+    if (!j || !inInbox(j) || waitOn === undefined) return;
+    this.db.insert(applyRuns).values({ jobId, state: 'queued', pos: this.queuedPos(this.db, 'first'), createdAt: new Date(this.now()), fieldsJson: JSON.stringify({ waitOn }) }).run();
+  }
+
+  /** The job a queued run put back by a copy-pending stop waits on, while this job is not overridden: pending until it is answered,
+   * definite after a Yes, null after a No (that job then has no applied signal). */
+  private waitBlock(r: Row): { other: number; pending: boolean } | null {
+    const w = this.json(r).waitOn;
+    if (typeof w !== 'number') return null;
+    if (this.db.select({ again: jobs.applyAgainAt }).from(jobs).where(eq(jobs.id, r.jobId)).get()?.again) return null;
+    const a = appliedOf(this.db, [w]).get(w);
+    return a ? { other: w, pending: a.pending } : null;
   }
 
   /** Q-C: no submitted run to this job, or to this job's company (its key is on the run row), on `host`. */
@@ -931,7 +973,15 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
       startedAt: r.startedAt?.toISOString() ?? null, endedAt: r.endedAt?.toISOString() ?? null,
       jobBack: !!s && inInbox(s),
       control: l?.runner.control ?? 'agent',
+      ...this.heldBy(r, s),
     };
+  }
+
+  /** A queued run the tick holds: its job's only applied signal is another job's pending "Did it go through?" (the tick's own test). */
+  private heldBy(r: Row, s?: JobSummary): Pick<ApplyRunView, 'heldBy'> {
+    const b = r.state === 'queued' ? definiteFirst([this.jobs.applyBlock(r.jobId), this.waitBlock(r)]) : null;
+    if (!b?.pending) return {};
+    return { heldBy: { company: (b.other === s?.blockedBy?.id ? s.blockedBy.company : this.jobs.ref(b.other)?.company) ?? null } };
   }
 
   private warn(event: string, e: unknown): void {

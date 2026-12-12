@@ -43,6 +43,7 @@ let hold: boolean;
 let realScore: boolean; // score handler returns no output for an empty profile snapshot, like the real one
 const OUT: Record<RunKind, unknown> = {
   read: { companyName: 'Acme', positionTitle: 'Eng', location: null, workMode: null, salary: null, technologies: [], description: 'd', benefits: [], companyClaims: [] },
+  match: { copyOf: null, checked: [], failed: false },
   screen: { obviousMisfit: false, reason: '' },
   research: { facts: [] },
   score: { score: 7, rationale: 'fit', strengths: [], gaps: [], dealbreakersHit: [] },
@@ -66,7 +67,7 @@ beforeEach(async () => {
     });
   let clock = 0;
   lane = new LinkedinLane(() => (clock += 1_000_000)); // every gap has elapsed by the next look
-  pipe = new PipelineService(handle, { read: handler, screen: handler, research: handler, score: handler, round: handler }, defaultClassify, lane);
+  pipe = new PipelineService(handle, { read: handler, match: handler, screen: handler, research: handler, score: handler, round: handler }, defaultClassify, lane);
   jobsSvc = new JobsService(handle, pipe, () => Date.now());
   jobsSvc.onModuleInit();
   svc = new ProfileService(handle, pipe, home);

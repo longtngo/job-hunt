@@ -120,6 +120,66 @@ describe('runner entry (correctness catalog)', () => {
 });
 
 describe('runner policy and release guards', () => {
+  let blockNow = false;
+  it('the employer page after the Apply click is an applied posting: stopped applied-before, nothing filled or sent', withAlways({
+    '/post': { html: '<a href=/form>Apply for this job</a>' },
+    '/form': { html: form('/done') },
+  }, { stop: 'never', blocked: (u) => (u.endsWith('/form') ? 7 : null) }, async ({ f, h, runner }) => {
+    await runner.run(f.url('/post'));
+    expect(h.state).toMatchObject({ s: 'stopped', reason: 'applied-before' });
+    expect(h.records.some((r) => r.appliedBefore === 7)).toBe(true);
+    expect(h.records.some((r) => r.filled)).toBe(false);
+    expect(posts(f)).toEqual([]);
+  }), T);
+
+  it('the employer page is a posting whose only signal is a "Did it go through?": closed copy-pending, nothing filled or sent', withAlways({
+    '/post': { html: '<a href=/form>Apply for this job</a>' },
+    '/form': { html: form('/done') },
+  }, { stop: 'never', blocked: (u) => (u.endsWith('/form') ? { other: 7, pending: true } : null) }, async ({ f, h, runner }) => {
+    await runner.run(f.url('/post'));
+    expect(h.closed).toBe('copy-pending');
+    expect(h.states.some((x) => x.s === 'stopped')).toBe(false);
+    expect(h.records.some((r) => r.appliedBefore === 7)).toBe(true);
+    expect(h.records.some((r) => r.filled)).toBe(false);
+    expect(posts(f)).toEqual([]);
+  }), T);
+
+  it('control: with no hit it fills; landedUrl is the form page, not the start URL', withAlways({
+    '/post': { html: '<a href=/form>Apply for this job</a>' },
+    '/form': { html: form('/done') },
+    '/done': { html: OK_PAGE },
+  }, { stop: 'never' }, async ({ f, h, runner }) => {
+    await runner.run(f.url('/post'));
+    expect(h.records.find((r) => r.landedUrl)?.landedUrl).toBe(f.url('/form'));
+    expect(h.calls.at(-1)).toBe('submitted');
+  }), T);
+
+  it('blocked at release (Undo of Apply anyway mid-run): closed copy-applied, 0 POSTs', withAlways({ '/f': { html: form('/done') } }, { stop: 'always', blocked: (_u, full) => (full && blockNow ? 3 : null) }, async ({ f, h, runner }) => {
+    blockNow = false;
+    void runner.run(f.url('/f'));
+    await answering(h, runner, 'review');
+    blockNow = true; // as an Undo of Apply anyway would, between review and release
+    runner.approve();
+    for (let i = 0; i < 200 && !h.closed; i++) await new Promise((r) => setTimeout(r, 25));
+    expect(h.closed).toBe('copy-applied');
+    expect(h.records.some((r) => r.appliedBefore === 3)).toBe(true);
+    expect(h.calls).not.toContain('commitSubmitting');
+    expect(posts(f)).toEqual([]);
+  }), T);
+
+  let pendingNow = false;
+  it('pending at release (the copy\'s other job waits on "Did it go through?"): closed copy-pending, 0 POSTs', withAlways({ '/f': { html: form('/done') } }, { stop: 'always', blocked: (_u, full) => (full && pendingNow ? { other: 3, pending: true } : null) }, async ({ f, h, runner }) => {
+    pendingNow = false;
+    void runner.run(f.url('/f'));
+    await answering(h, runner, 'review');
+    pendingNow = true;
+    runner.approve();
+    for (let i = 0; i < 200 && !h.closed; i++) await new Promise((r) => setTimeout(r, 25));
+    expect(h.closed).toBe('copy-pending');
+    expect(h.calls).not.toContain('commitSubmitting');
+    expect(posts(f)).toEqual([]);
+  }), T);
+
   it('always never releases without OK: a 3-page form asks three times, nothing sent before each OK', withAlways({
     '/multi/1': { html: form('/multi/2', ind(1, 3) + NE, 'Next') },
     '/multi/2': { html: form('/multi/3', ind(2, 3) + RADIOS + HIDDEN_FN, 'Next') },

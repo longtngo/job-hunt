@@ -93,6 +93,13 @@ describe('apply', () => {
     expect(f('stopped', 'needs-file', false, true)).toBe("Couldn't apply · needs a file · back in the Inbox");
     expect(f('closed', 'job-moved')).toBe('Removed: the job moved');
   });
+  it('copy-pending: queued again, so never "back in the Inbox"', () => {
+    expect(applyCopy.finished({ state: 'closed', reason: 'copy-pending', filled: false, jobBack: true }, '')).toBe('Stopped: you may already have applied to this posting, so it waits in the queue for your answer');
+  });
+  it('names the two copy reasons', () => {
+    expect(applyCopy.finished({ state: 'closed', reason: 'copy-applied', filled: false, jobBack: false }, '')).toBe('Removed: a copy of a job you already applied to');
+    expect(applyCopy.finished({ state: 'closed', reason: 'applied-before', filled: false, jobBack: false }, '')).toBe('Stopped: you already applied to this posting');
+  });
 });
 
 it('ApplyMapOutput takes an optional saved index: a number, null or absent; never a string', () => {

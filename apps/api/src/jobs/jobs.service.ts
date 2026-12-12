@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, type OnModuleInit } from '@nestjs/common';
 import {
-  addDays, PIPELINE_STEPS, roleKey, statusLabel, autoDismissAfterRefreshNote, bareName, leadingUrl, autoDismissNote, companyKey, isOldResearch, localDay, rejectName, researchExpiresAt, belowLine, copy, shortSalary, postedBand, bandMoved, errorMessage, clearsLine, isSystemStatus, urlKey, effectiveScore, hasRatings, foldRatings, agreement, learnedLine, lessonStats,
-  type Client, type CompanyView, type RejectedEntry, type SignalKind, type CreateJobsResult, type CreateManualResult, type ManualJobInput, type ErrorKind, type JobDetail, type JobRef, type LearnedLine, type JobSummary, type JobsData, type Outcome, type ParseOutput,
+  addDays, MatchOutput, PIPELINE_STEPS, roleKey, statusLabel, autoDismissAfterRefreshNote, bareName, leadingUrl, autoDismissNote, companyKey, isOldResearch, localDay, rejectName, researchExpiresAt, belowLine, copy, shortSalary, postedBand, bandMoved, errorMessage, clearsLine, isSystemStatus, urlKey, effectiveScore, hasRatings, foldRatings, agreement, learnedLine, lessonStats,
+  type Client, type CompanyView, type HistoryItem, type RejectedEntry, type SignalKind, type CreateJobsResult, type CreateManualResult, type ManualJobInput, type ErrorKind, type JobDetail, type JobRef, type LearnedLine, type JobSummary, type JobsData, type Outcome, type ParseOutput,
   type PipelineKind, type ResearchOutput, type RunKind, type RunRow as RunDto, type ScoreOutput, type ScreenOutput, type Status, type ScoreKey, type RatingRow, type YourScores, type YourScoresPatch,
   APPLY_OPEN_STATES, protectedApplying, type ApplyRecord, type ApplyState,
 } from '@jh/shared';
@@ -19,6 +19,7 @@ import { toRound } from '../rounds/to-round';
 import { profileIsEmpty } from '../profile/empty';
 import { PREREQ } from '../pipeline/prereq';
 import { ENQUEUER, type Enqueuer } from './enqueuer';
+import { APPLIED_RUN_STATES, appliedAt, appliedOf, type Applied, type ApplySignal } from './applied';
 
 export const CLOCK = Symbol('CLOCK');
 export type RunRow = typeof runs.$inferSelect;
@@ -29,7 +30,7 @@ type StatusEventRow = typeof statusEvents.$inferSelect;
 const UNDO_WINDOW = 60_000;
 /** Round outcomes that close a round; a null or Pending round is still upcoming. */
 const SETTLED = ['Passed', 'Failed'];
-const STEP = { read: [1, 'Reading the post'], screen: [2, 'Quick check'], research: [3, copy.researching.company], score: [4, 'Scoring fit'] } as const;
+const STEP = { read: [1, 'Reading the post'], match: [1, 'Reading the post'], screen: [2, 'Quick check'], research: [3, copy.researching.company], score: [4, 'Scoring fit'] } as const;
 const isPipelineKind = (k: string): k is PipelineKind => Object.keys(STEP).includes(k);
 /** `f`'s value, computed on the first call only. */
 const once = <T>(f: () => T): (() => T) => {
@@ -169,13 +170,21 @@ export const researchSkip = (rs: RunRow[]): { reason: string } | null => {
   if (!read || !screen || screen.id < read.id || verdict?.obviousMisfit !== true || researchSinceRead(rs)) return null;
   return { reason: verdict.reason };
 };
+/** Each job's newest done read, in the order of its first done read: the one reads query the exact check and the copy judge share. */
+const newestReads = (db: DbHandle['db']): { out: string | null; job: JobRow }[] => {
+  const reads = db.select({ out: runs.outputJson, job: jobs }).from(runs).innerJoin(jobs, eq(jobs.id, runs.jobId))
+    .where(and(eq(runs.kind, 'read'), eq(runs.state, 'done'))).orderBy(asc(runs.id)).all();
+  return [...new Map(reads.map((r) => [r.job.id, r])).values()]; // later rows overwrite: each job's newest done read
+};
+/** The jobs the exact check and the copy judge never offer for `me`: itself, a job flagged a copy of it, and a pair dismissed either way round. */
+export const copySkip = (me: JobRow) => {
+  const mine = dismissedOf(me);
+  return (o: JobRow): boolean => o.id === me.id || o.duplicateOf === me.id || dismissedOf(o).includes(me.id) || mine.includes(o.id);
+};
 /** The jobs whose newest done read names the role `key` (roleKey) for `title`, in the order of each job's first done read. `skip` drops a
  * job before its runs load. A row that breaks the schema is no match and the scan goes on (a `duplicate-scan` warning). */
 export function sameRoleJobs(db: DbHandle['db'], title: string, key: string, runsOf: (jobId: number) => RunRow[], log: Logger, skip: (j: JobRow) => boolean = () => false): JobRow[] {
-  const reads = db.select({ out: runs.outputJson, job: jobs }).from(runs).innerJoin(jobs, eq(jobs.id, runs.jobId))
-    .where(and(eq(runs.kind, 'read'), eq(runs.state, 'done'))).orderBy(asc(runs.id)).all();
-  const newest = new Map(reads.map((r) => [r.job.id, r])); // later rows overwrite: each job's newest done read
-  return [...newest.values()].filter(({ out: o, job }) => {
+  return newestReads(db).filter(({ out: o, job }) => {
     if (skip(job)) return false;
     try {
       const p = out<ParseOutput>({ outputJson: o }); // malformed: no key, no match (a field of the wrong type throws below: logged, no match)
@@ -187,22 +196,147 @@ export function sameRoleJobs(db: DbHandle['db'], title: string, key: string, run
     }
   }).map((r) => r.job);
 }
-/** A job a copy can be flagged against: open on the board, so not archived and not Done. */
+/** The copy judge's candidates: other jobs whose newest done read keys the same company (roleCompanyKey) under another
+ * title, in the order of each job's first done read. A row that breaks the schema is no candidate (a `duplicate-scan` warning).
+ * ponytail: loads each read job's runs to key its company; one user's tracker. Upgrade path: a stored company key column. */
+export function sameCompanyJobs(db: DbHandle['db'], ck: string, title: string, runsOf: (jobId: number) => RunRow[], log: Logger, skip: (j: JobRow) => boolean): { job: JobRow; post: ParseOutput }[] {
+  return newestReads(db).flatMap(({ out: o, job }) => {
+    if (skip(job)) return [];
+    try {
+      const p = out<ParseOutput>({ outputJson: o });
+      if (!p || roleKey('x', p.positionTitle) === roleKey('x', title)) return [];
+      return roleCompanyKey(p, runsOf(job.id), job.clientOverride) === ck ? [{ job, post: p }] : [];
+    } catch (e) {
+      log.warn({ event: 'duplicate-scan', jobId: job.id, error: String(e) });
+      return [];
+    }
+  });
+}
+/** At most this many candidates are judged. */
+const MATCH_CAP = 6;
+
+/** The ATS board and posting id of a job URL: Ashby /<board>/<id>, Greenhouse /<board>/jobs/<id> (either host), Lever /<board>/<id>; null for any other URL.
+ * ponytail: three ATSs only, by pathname shape. Upgrade path: add a row for another ATS whose board id sits in the path. */
+const ATS = [
+  { host: /^jobs\.ashbyhq\.com$/, path: /^\/([^/]+)\/([^/]+)\/?$/, ats: 'ashby' },
+  { host: /^(job-)?boards\.greenhouse\.io$/, path: /^\/([^/]+)\/jobs\/([^/]+)\/?$/, ats: 'greenhouse' },
+  { host: /^jobs\.lever\.co$/, path: /^\/([^/]+)\/([^/]+)\/?$/, ats: 'lever' },
+];
+const atsPosting = (url: string) => {
+  try {
+    const u = new URL(url);
+    for (const a of ATS) {
+      const m = a.host.test(u.hostname) && a.path.exec(u.pathname);
+      if (m) return { board: `${a.ats}/${m[1].toLowerCase()}`, id: m[2].toLowerCase() };
+    }
+  } catch { /* not a URL: no board */ }
+  return null;
+};
+/** Two postings on one ATS board under different ids are two jobs: a company never posts one job twice on its own board. */
+const sameBoardOtherPosting = (a: string, b: string) => {
+  const [x, y] = [atsPosting(a), atsPosting(b)];
+  return !!x && !!y && x.board === y.board && x.id !== y.id;
+};
+
+/** The judge's candidates for `me`, in the order it asks them: sameCompanyJobs less copySkip and other postings on me's own ATS board,
+ * applied first then newest, at most MATCH_CAP. `rs`: me's runs (its research may name the client). */
+export function matchCandidates(db: DbHandle['db'], me: JobRow, post: ParseOutput, rs: RunRow[], runsOf: (jobId: number) => RunRow[], log: Logger): { job: JobRow; post: ParseOutput }[] {
+  const ck = roleCompanyKey(post, rs, me.clientOverride);
+  if (!ck) return [];
+  const skip = copySkip(me);
+  const cands = sameCompanyJobs(db, ck, post.positionTitle, runsOf, log, (o) => skip(o) || sameBoardOtherPosting(me.url, o.url));
+  const applied = appliedOf(db, cands.map((c) => c.job.id));
+  cands.sort((a, b) => Number(applied.has(b.job.id)) - Number(applied.has(a.job.id)) || b.job.id - a.job.id);
+  return cands.slice(0, MATCH_CAP);
+}
+/** The exact copy check: another job, Done and archived included, whose newest read names the same role; one with applied
+ * history first, else the oldest. A pair the user dismissed (either way round) and a job flagged as a copy of this one never match. */
+export function exactCopyOf(db: DbHandle['db'], me: JobRow, post: ParseOutput, rs: RunRow[], runsOf: (id: number) => RunRow[], log: Logger): number | undefined {
+  const key = roleKey(roleCompanyKey(post, rs, me.clientOverride), post.positionTitle);
+  if (!key) return undefined;
+  const matches = sameRoleJobs(db, post.positionTitle, key, runsOf, log, copySkip(me));
+  const applied = appliedOf(db, matches.map((m) => m.id));
+  return (matches.find((m) => applied.has(m.id)) ?? matches[0])?.id;
+}
+/** Everything the copy checks read, from one read of each table: built when the rows changed, else reused (copyIndex); a single-job path reads
+ * one too (a full scan, as there is no role-key column). */
+export interface CopyIndex {
+  jobs: Map<number, JobRow>;
+  runs: Map<number, RunRow[]>;
+  events: Map<number, StatusEventRow[]>;
+  applied: Map<number, Applied>;
+  role: Map<number, string>;
+  byRole: Map<string, number[]>;
+  company: Map<number, string>;
+  byCompany: Map<string, number[]>;
+  copiesOf: Map<number, number[]>;
+  notSame: Map<number, Set<number>>;
+}
+export const push = <K, V>(m: Map<K, V[]>, k: K, v: V) => { const a = m.get(k); if (a) a.push(v); else m.set(k, [v]); };
+export const matchOutput = (r?: RunRow): MatchOutput | null => { const o = MatchOutput.safeParse(out(r)); return o.success ? o.data : null; };
+/** JobRef.history, oldest first: appliedAt, each move to Done (the newest with the job's current outcome: an outcome edit writes no
+ * event), the archive, and "in your Inbox". */
+export function historyOf(o: JobRow, events: StatusEventRow[], applied: Applied | null): HistoryItem[] {
+  const done = events.filter((e) => e.toStatus === 'done');
+  const items: HistoryItem[] = [
+    ...(applied ? [{ kind: 'applied' as const, at: applied.at.toISOString() }] : []),
+    ...done.map((e) => ({ kind: 'done' as const, outcome: ((e === done.at(-1) && o.status === 'done' ? o.outcome : e.outcome) ?? undefined) as Outcome | undefined, at: e.at.toISOString() })),
+    ...(o.archivedAt ? [{ kind: 'archived' as const, at: o.archivedAt.toISOString() }] : []),
+    ...(o.status === 'ingested' && !o.archivedAt ? [{ kind: 'inbox' as const, at: o.statusChangedAt.toISOString() }] : []),
+  ];
+  return items.sort((a, b) => a.at.localeCompare(b.at));
+}
 /** In the Inbox: ingested and not archived (a row has `archivedAt`, a summary `archived`). */
 export const inInbox = (j: { status: string; archivedAt?: Date | null; archived?: boolean }): boolean => j.status === 'ingested' && !j.archivedAt && !j.archived;
 export const onBoard = (j: Pick<JobRow, 'archivedAt' | 'status'>): boolean => j.archivedAt === null && j.status !== 'done';
-/** Where a job flagged as the same role as another stops: nothing ran after its newest pipeline run, a finished read or (a client found
- * by search) a finished research. A failed refresh the research still covers (I12) is passed over. The step that carries it on; null
- * when it did not stop there. */
-const stoppedAt = (pipeline: RunRow[]): 'screen' | 'score' | null => {
-  const covered = refreshCovered(pipeline);
-  const last = pipeline.filter((r) => !(covered && r.kind === 'research' && r.state === 'failed' && r.intent === 'refresh')).at(-1);
-  if (last?.state !== 'done') return null;
-  return last.kind === 'read' ? 'screen' : last.kind === 'research' ? 'score' : null;
+/** The carry-on step for Not the same job and Apply anyway: the first of match (only `withMatch`), screen, research,
+ * score with no done run since the newest done read; a quick check's obvious misfit skips research. Null when every step is done. */
+export const resumeStep = (pipeline: RunRow[], withMatch: boolean): PipelineKind | null => {
+  const read = newestDone(pipeline, 'read');
+  if (!read) return null;
+  const done = (k: RunKind) => pipeline.some((r) => r.kind === k && r.state === 'done' && r.id > read.id);
+  if (withMatch && !done('match')) return 'match';
+  if (!done('screen')) return 'screen';
+  if (!done('research') && !researchSkip(pipeline)) return 'research';
+  return done('score') ? null : 'score';
 };
+/** What carries a stopped chain on (Not the same job, Apply anyway, and the match they queue): the steps to queue, empty when the step is a
+ * research or score already queued or running (its completion carries the chain on; a re-queue would supersede it); null when every step
+ * is done (the Inbox). A live match or screen is no such run: a match with a screen since the read queues nothing, so the step is queued (a
+ * live screen of the step is superseded and run again). A screen queues nothing after a research since the read, so when the step is the
+ * screen and a research since the read failed or finished with no score run since, that research or the score is queued with it: only
+ * here is a failed research run again, never by an ordinary job's quick check. */
+export const carrySteps = (pipeline: RunRow[], withMatch: boolean): PipelineKind[] | null => {
+  const step = resumeStep(pipeline, withMatch);
+  if (step === null) return null;
+  const live = (k: RunKind) => pipeline.some((r) => r.kind === k && (r.state === 'queued' || r.state === 'running'));
+  if ((step === 'research' || step === 'score') && live(step)) return [];
+  if (step !== 'screen') return [step];
+  // A run cut by Undo or archive (superseded) never hides the one before it: judge by the newest uncut run since the read.
+  const uncut = pipeline.filter((r) => r.state !== 'superseded');
+  const research = sinceRead(uncut, 'research', true);
+  if (research?.state === 'failed') return ['screen', 'research'];
+  if (research?.state === 'done' && !sinceRead(uncut, 'score', true)) return ['screen', 'score'];
+  return ['screen'];
+};
+/** The intent a carry-on step is queued with: a match carries the chain on (resume); a research runs as the refresh that a cut (Undo,
+ * archive) newest research since the read was (I8). */
+export const carryIntent = (pipeline: RunRow[], k: PipelineKind): 'resume' | 'refresh' | undefined => {
+  if (k === 'match') return 'resume';
+  const research = sinceRead(pipeline, 'research', true);
+  return k === 'research' && research?.state === 'superseded' && research.intent === 'refresh' ? 'refresh' : undefined;
+};
+/** A copy a note button carried on and not in the Inbox yet: Apply anyway on a flagged job, or Not the same job dismissed one. Its chain
+ * goes on by carrySteps, which restore (resumeJob) adds when the cut step it re-queues would not carry the chain on itself. */
+export const carriedCopy = (j: Pick<JobRow, 'duplicateOf' | 'applyAgainAt' | 'status' | 'notDuplicates' | 'notDuplicateOf'>): boolean =>
+  j.status === 'initialized' && ((j.duplicateOf !== null && j.applyAgainAt !== null) || (j.duplicateOf === null && dismissedOf(j).length > 0));
 /** The jobs the user said this one is not a duplicate of, the one from before the list included. */
 export const dismissedOf = (j: Pick<JobRow, 'notDuplicates' | 'notDuplicateOf'>): number[] =>
   [...(j.notDuplicates ?? []), ...(j.notDuplicateOf === null ? [] : [j.notDuplicateOf])];
+/** A copy stopped by its flag: flagged, not overridden by Apply anyway, and not in the Inbox yet. Independent of
+ * which step ran last, so it holds however the chain interleaved with the flag. */
+export const stoppedByFlag = (j: Pick<JobRow, 'duplicateOf' | 'applyAgainAt' | 'status'>): boolean =>
+  j.duplicateOf !== null && j.applyAgainAt === null && j.status === 'initialized';
 /** The score a job shows: its newest done score run with real output; an output-less (empty-profile) run never hides it. */
 const newestRealScore = (rs: RunRow[]): RunRow | undefined => rs.filter((r) => r.kind === 'score' && r.state === 'done' && scoreOutput(r) !== null).at(-1);
 /** JobSummary.movedBack (R9): an Inbox job whose newest status event is a move back out of Done. Only a move back writes done -> ingested
@@ -339,8 +473,9 @@ export class JobsService implements OnModuleInit {
       const applying = this.openRuns();
       const sent = this.sentJobs();
       const chatted = this.chattedJobs();
-      const hits = this.db.select().from(jobs).orderBy(asc(jobs.id)).all()
-        .map((j) => this.view(j, p.version, noProfile, p.homeCity, newest.get(j.id) ?? null, mineOf(j.id), applying, sent, chatted).summary)
+      const idx = this.copyIndex();
+      const hits = [...idx.jobs.values()]
+        .map((j) => this.view(j, p.version, noProfile, p.homeCity, newest.get(j.id) ?? null, mineOf(j.id), applying, sent, chatted, idx).summary)
         .filter((j) => !protectedApplying(j) && belowLine(j, { enabled: p.autoDismissOn, below }));
       for (const j of hits) this.dismiss(j.id, j.score!, below); // belowLine passed only scored jobs
       return { moved: hits.length };
@@ -712,7 +847,6 @@ export class JobsService implements OnModuleInit {
       if (by === 'user' && to === 'applied' && (opts.agentSignal ?? (j.status === 'ingested' && !hasAgent()))) kind = 'applied';
       if (by === 'user' && j.status === 'ingested' && to === 'done' && opts.outcome === 'Abandoned') kind = 'pass';
       if (kind) this.signal(jobId, kind, ev.id, opts.agentSignal ? 'agent' : 'user');
-      if (to === 'done') this.carryOnCopies(jobId);
       return kind !== null;
     });
     if (signalled) this.lessonsChanged();
@@ -737,7 +871,8 @@ export class JobsService implements OnModuleInit {
 
   /** The only path to `ingested`. Synchronous, so the check and the move cannot interleave with a user move. */
   markIngested(jobId: number): void {
-    if (this.job(jobId).status === 'initialized') this.setStatus(jobId, 'ingested', 'system');
+    const j = this.job(jobId);
+    if (j.status === 'initialized' && !stoppedByFlag(j)) this.setStatus(jobId, 'ingested', 'system');
   }
 
   patch(jobId: number, p: { notes?: string; archived?: boolean; followUpOn?: string | null; followUpReason?: string }): void {
@@ -764,57 +899,217 @@ export class JobsService implements OnModuleInit {
       // An archived job must never hold an AI slot; restoring resumes what archive cut.
       if (p.archived) {
         this.enqueuer.cancelJob(jobId);
-        this.carryOnCopies(jobId);
       } else if (p.archived === false && j.archivedAt) {
         this.enqueuer.resumeJob(jobId);
-        this.carryOn(jobId);
       }
     });
     if (p.archived && !j.archivedAt) this.leftInbox(jobId);
   }
 
-  /** "Not a duplicate": clears the flag, remembers the pair so a re-read does not flag it again, and carries on from where the flag stopped it. */
+  /** "Not the same job": clears the flag (or dismisses the blocking job), remembers the pair, and on a stopped copy re-runs the
+   * exact check without it; another match flags that one, else it carries on (resumeStep; a hand-added job skips the judge). A flagged
+   * job that was not stopped (an Inbox job whose re-read the judge flagged) carries on from the screen: whatever step is missing since the read. */
   notDuplicate(jobId: number): void {
     const j = this.job(jobId);
     if (j.archivedAt) throw new BadRequestException('Restore the job first');
-    const pipeline = this.pipelineRuns(jobId);
-    const other = this.duplicateOf(j, pipeline);
-    const step = stoppedAt(pipeline);
-    if (!other || !step) throw new BadRequestException('This job is not marked as a possible duplicate');
+    const other = j.duplicateOf ?? this.appliedCopy(j, this.copyIndex())?.id ?? null;
+    if (other === null) throw new BadRequestException('This job is not marked as a possible duplicate');
+    const stopped = stoppedByFlag(j);
     this.db.transaction(() => {
-      this.db.update(jobs).set({ duplicateOf: null, notDuplicates: [...dismissedOf(j), other.id], notDuplicateOf: null }).where(eq(jobs.id, jobId)).run();
-      this.enqueuer.enqueue(jobId, step);
+      const cleared = { duplicateOf: null, notDuplicates: [...dismissedOf(j), other], notDuplicateOf: null };
+      this.db.update(jobs).set(cleared).where(eq(jobs.id, jobId)).run();
+      // A flag on an Inbox job ended its re-read's chain at the match; a job blocked only through blockedBy lost no step.
+      if (!stopped && j.duplicateOf === null) return;
+      const pipeline = this.pipelineRuns(jobId);
+      const post = readOutput(newestDone(pipeline, 'read'));
+      const me = { ...j, ...cleared };
+      const next = stopped && post ? exactCopyOf(this.db, me, post, pipeline, (id) => this.pipelineRuns(id), this.log) : undefined;
+      if (next !== undefined) this.db.update(jobs).set({ duplicateOf: next }).where(eq(jobs.id, jobId)).run();
+      else if (post && (pipeline.some((r) => r.kind === 'match' && (r.state === 'queued' || r.state === 'running')) || this.unjudged(me, other, post, pipeline))) {
+        // A live match took its candidates before the dismissal, or the judge stopped at the dismissed job: one fresh match asks the rest
+        // (the enqueue supersedes a live one, whose late verdict is then discarded, so a job never has two). It carries the chain on
+        // (complete()); with every step already done (a score that finished under the side-path guard) there is nothing for it to carry
+        // on to, so the job goes to the Inbox now.
+        if (!resumeStep(pipeline, false)) this.markIngested(jobId);
+        this.enqueuer.enqueue(jobId, 'match', undefined, 'resume');
+      } else this.carryOn(jobId, pipeline, stopped && !j.byHand);
     });
   }
 
-  private carryOnCopies(jobId: number): void {
-    for (const c of this.db.select({ id: jobs.id }).from(jobs).where(eq(jobs.duplicateOf, jobId)).all()) this.carryOn(c.id);
+  /** The judge flagged `me` as a copy of `other` (the newest match since the read) and stopped there: a candidate it never checked is left
+   * (the cap and the dismissed pair taken into account). Never for a hand-added job, which is never judged. */
+  private unjudged(me: JobRow, other: number, post: ParseOutput, pipeline: RunRow[]): boolean {
+    const judged = matchOutput(sinceRead(pipeline, 'match'));
+    if (me.byHand || judged?.copyOf !== other) return false;
+    const byJob = new Map<number, RunRow[]>(); // one read of every run, as the judge does
+    for (const r of this.db.select().from(runs).orderBy(asc(runs.id)).all()) push(byJob, r.jobId, r);
+    return matchCandidates(this.db, me, post, pipeline, (id) => byJob.get(id) ?? [], this.log).some((c) => !judged.checked.includes(c.job.id));
   }
 
-  /** A flagged job whose other job has left the board (archived or Done) carries on from where it stopped, as after "Not a duplicate". An
-   * archived job waits for its restore. */
-  private carryOn(jobId: number): void {
+  /** Apply anyway (on) and its Undo (off): on carries a stopped copy on once, never through the judge; off
+   * blocks again and cancels the carry-on step while it is queued (the queued pipeline runs of a job the flag stops, which is a flagged
+   * job not yet in the Inbox; any other job keeps its queue). On needs something to override: a flag, an applied copy or a recorded applied-before stop. */
+  applyAgain(jobId: number, on: boolean): void {
     const j = this.job(jobId);
-    const pipeline = this.pipelineRuns(jobId);
-    const step = stoppedAt(pipeline);
-    if (j.duplicateOf !== null && !j.archivedAt && step && !this.duplicateOf(j, pipeline)) this.enqueuer.enqueue(jobId, step);
+    if (j.archivedAt) throw new BadRequestException('Restore the job first');
+    if (on === (j.applyAgainAt !== null)) return;
+    if (on && j.duplicateOf === null && !this.appliedCopy(j, this.copyIndex()) && !this.stoppedAppliedBefore(jobId)) throw new BadRequestException('Nothing to apply anyway: this job has no possible duplicate');
+    this.db.transaction(() => {
+      this.db.update(jobs).set({ applyAgainAt: on ? new Date(this.now()) : null }).where(eq(jobs.id, jobId)).run();
+      if (on && j.duplicateOf !== null) this.carryOn(jobId, this.pipelineRuns(jobId), false); // a stopped copy, or an Inbox job whose re-read the judge flagged
+      if (!on && stoppedByFlag({ ...j, applyAgainAt: null })) { // only a job the flag stops again: a normal chain blocked via blockedBy keeps its queue
+        this.db.update(runs).set({ state: 'superseded', finishedAt: new Date(this.now()) })
+          .where(and(eq(runs.jobId, jobId), eq(runs.state, 'queued'), inArray(runs.kind, ['match', 'screen', 'research', 'score']))).run();
+      }
+    });
   }
 
-  /** What a flagged job shows: the other job, while it is open on the board (onBoard) and nothing ran after the flagging step. */
-  private duplicateOf(j: JobRow, pipeline: RunRow[]): JobSummary['duplicateOf'] {
-    if (j.duplicateOf === null || !stoppedAt(pipeline)) return null;
-    const o = this.db.select().from(jobs).where(eq(jobs.id, j.duplicateOf)).get();
-    return o && onBoard(o) ? this.jobRef(o) : null;
+  /** The job's newest apply run recorded `appliedBefore`: the runner's stop (a landed page another applied job already used) names a
+   * job the flag and the key never did, so Apply anyway has something to override. An unreadable record counts as none. */
+  private stoppedAppliedBefore(jobId: number): boolean {
+    const r = this.db.select({ json: applyRuns.fieldsJson }).from(applyRuns).where(eq(applyRuns.jobId, jobId)).orderBy(desc(applyRuns.id)).limit(1).get();
+    try {
+      return typeof (JSON.parse(r?.json ?? 'null') as RunJson | null)?.appliedBefore === 'number';
+    } catch {
+      return false;
+    }
+  }
+
+  /** The resume step, or the Inbox when every step already ran (a score that finished under the side-path guard). Nothing while a
+   * step of the chain is queued or running: that step carries the chain on, and queueing its kind again would supersede it. */
+  private carryOn(jobId: number, pipeline: RunRow[], withMatch: boolean): void {
+    const steps = carrySteps(pipeline, withMatch);
+    if (steps === null) this.markIngested(jobId);
+    else for (const k of steps) this.enqueuer.enqueue(jobId, k, undefined, carryIntent(pipeline, k));
+  }
+
+  /** The job a flagged copy names, whatever its status (copies are never released); null while it has no readable read. */
+  private duplicateOf(j: JobRow, idx?: CopyIndex): JobSummary['duplicateOf'] {
+    if (j.duplicateOf === null) return null;
+    const o = idx ? idx.jobs.get(j.duplicateOf) : this.db.select().from(jobs).where(eq(jobs.id, j.duplicateOf)).get();
+    return o ? this.jobRef(o, idx) : null;
   }
 
   /** Another job as the user knows it: its resolved company, that company's source and the posters, as the job's own summary has them (the
-   * web names it in a sentence from these), and its title; null while it has no readable read. */
-  private jobRef(o: JobRow): JobRef | null {
-    const rs = this.pipelineRuns(o.id);
+   * web names it in a sentence from these), and its title; null while it has no readable read. `idx`: take its runs, events and applied
+   * date from the index (the copy index) instead of reading them. */
+  private jobRef(o: JobRow, idx?: CopyIndex): JobRef | null {
+    const rs = idx ? (idx.runs.get(o.id) ?? []) : this.pipelineRuns(o.id);
     const post = barePosters(readOutput(newestDone(rs, 'read')));
     if (!post) return null;
     const c = companyOf(post, rs, typedRead(o.byHand, rs));
-    return { id: o.id, company: c.name, companySource: c.source, via: viaOf(post, rs), url: o.url, status: o.status as Status, archived: o.archivedAt !== null, title: post.positionTitle };
+    const events = idx ? (idx.events.get(o.id) ?? []) : this.db.select().from(statusEvents).where(eq(statusEvents.jobId, o.id)).orderBy(asc(statusEvents.id)).all();
+    const applied = idx ? (idx.applied.get(o.id) ?? null) : (appliedOf(this.db, [o.id]).get(o.id) ?? null);
+    return { id: o.id, company: c.name, companySource: c.source, via: viaOf(post, rs), url: o.url, status: o.status as Status, archived: o.archivedAt !== null, title: post.positionTitle,
+      history: historyOf(o, events, applied) };
+  }
+
+  /** The index is a pure function of the rows, so it is kept while they are unchanged: `data_version` moves on a commit by another
+   * connection, `total_changes()` on every row this one wrote (a rolled-back write moves it too: only more rebuilds). One built inside an
+   * open transaction is never kept, since a rollback would leave rows the key cannot see. */
+  private copyCache?: { key: string; idx: CopyIndex };
+  private copyIndex(): CopyIndex {
+    const { sqlite } = this.handle;
+    const key = `${sqlite.pragma('data_version', { simple: true }) as number}:${(sqlite.prepare('select total_changes() as n').get() as { n: number }).n}`;
+    if (this.copyCache?.key === key) return this.copyCache.idx;
+    const idx = this.buildCopyIndex();
+    this.copyCache = sqlite.inTransaction ? undefined : { key, idx };
+    return idx;
+  }
+
+  private buildCopyIndex(): CopyIndex {
+    const idx: CopyIndex = { jobs: new Map(), runs: new Map(), events: new Map(), applied: new Map(), role: new Map(), byRole: new Map(), company: new Map(), byCompany: new Map(), copiesOf: new Map(), notSame: new Map() };
+    for (const j of this.db.select().from(jobs).orderBy(asc(jobs.id)).all()) idx.jobs.set(j.id, j);
+    for (const r of this.db.select().from(runs).orderBy(asc(runs.id)).all()) if (isPipelineKind(r.kind)) push(idx.runs, r.jobId, r);
+    for (const e of this.db.select().from(statusEvents).orderBy(asc(statusEvents.id)).all()) push(idx.events, e.jobId, e);
+    const signals = new Map<number, ApplySignal[]>();
+    for (const a of this.db.select({ jobId: applyRuns.jobId, state: applyRuns.state, startedAt: applyRuns.startedAt, endedAt: applyRuns.endedAt, createdAt: applyRuns.createdAt })
+      .from(applyRuns).where(inArray(applyRuns.state, [...APPLIED_RUN_STATES])).all()) push(signals, a.jobId, a);
+    const pair = (a: number, b: number) => {
+      for (const [x, y] of [[a, b], [b, a]]) idx.notSame.set(x, (idx.notSame.get(x) ?? new Set<number>()).add(y));
+    };
+    for (const j of idx.jobs.values()) {
+      const a = appliedAt(j, idx.events.get(j.id) ?? [], signals.get(j.id) ?? []);
+      if (a) idx.applied.set(j.id, a);
+      if (j.duplicateOf !== null) push(idx.copiesOf, j.duplicateOf, j.id);
+      for (const o of dismissedOf(j)) pair(j.id, o);
+      const rs = idx.runs.get(j.id) ?? [];
+      try {
+        const p = out<ParseOutput>(newestDone(rs, 'read'));
+        const ck = p && roleCompanyKey(p, rs, j.clientOverride);
+        if (!p || !ck) continue;
+        idx.company.set(j.id, ck);
+        push(idx.byCompany, ck, j.id);
+        const k = roleKey(ck, p.positionTitle);
+        if (k) { idx.role.set(j.id, k); push(idx.byRole, k, j.id); }
+      } catch (e) {
+        this.log.warn({ event: 'duplicate-scan', jobId: j.id, error: String(e) }); // a row that breaks the schema keys nothing
+      }
+    }
+    return idx;
+  }
+
+  /** appliedCopy, computed live: the first job with appliedAt among the flag, the reverse flags and the same exact role (a
+   * definite signal before a pending one); dismissed pairs (either way) and the job itself never count. */
+  private appliedCopy(j: JobRow, idx: CopyIndex): { id: number; pending: boolean } | null {
+    const role = idx.role.get(j.id);
+    const ids = [...(j.duplicateOf === null ? [] : [j.duplicateOf]), ...(idx.copiesOf.get(j.id) ?? []), ...((role && idx.byRole.get(role)) || [])]
+      .filter((o) => o !== j.id && !idx.notSame.get(j.id)?.has(o) && idx.applied.has(o));
+    const id = ids.find((o) => !idx.applied.get(o)!.pending) ?? ids[0];
+    return id === undefined ? null : { id, pending: idx.applied.get(id)!.pending };
+  }
+
+  private similarApplied(j: JobRow, idx: CopyIndex, blocking: number | undefined): JobRef | null {
+    const ck = idx.company.get(j.id);
+    const role = idx.role.get(j.id);
+    const best = ((ck && idx.byCompany.get(ck)) || [])
+      .filter((o) => o !== j.duplicateOf && !idx.copiesOf.get(j.id)?.includes(o) && o !== blocking && idx.role.get(o) !== role && idx.applied.has(o)) // never itself: its role is `role`
+      .sort((a, b) => idx.applied.get(b)!.at.getTime() - idx.applied.get(a)!.at.getTime())[0];
+    return best === undefined ? null : this.jobRef(idx.jobs.get(best)!, idx);
+  }
+
+  private companyJobs(j: JobRow, idx: CopyIndex): JobDetail['companyJobs'] {
+    const ck = idx.company.get(j.id);
+    if (!ck) return null; // no company key (not named, poster only, placeholder): there is no company to list jobs of
+    const role = idx.role.get(j.id);
+    const blocking = this.appliedCopy(j, idx)?.id;
+    return (idx.byCompany.get(ck) ?? []).filter((o) => o !== j.id).sort((a, b) => b - a).flatMap((o) => {
+      const ref = this.jobRef(idx.jobs.get(o)!, idx);
+      return ref ? [{ ...ref, same: !idx.notSame.get(j.id)?.has(o) && (o === j.duplicateOf || !!idx.copiesOf.get(j.id)?.includes(o) || o === blocking || (!!role && idx.role.get(o) === role)) }] : [];
+    });
+  }
+
+  /** The applied job that blocks Apply for me on `jobId` unless Apply anyway; `pending` while its only signal is a confirm run. */
+  applyBlock(jobId: number): { other: number; pending: boolean } | null {
+    const idx = this.copyIndex();
+    const j = idx.jobs.get(jobId);
+    const c = j && j.applyAgainAt === null ? this.appliedCopy(j, idx) : null;
+    return c ? { other: c.id, pending: c.pending } : null;
+  }
+
+  /** Another job whose link, or whose run (sent, sending or at "Did it go through?") landed on the employer page, has `url`'s key and that was
+   * applied to, one with a definite signal first; `pending` when its only signal is a "Did it go through?". Null for none. */
+  appliedPosting(url: string, self: number): { other: number; pending: boolean } | null {
+    const k = urlKey(url);
+    if ('invalid' in k) return null;
+    const ids = new Set(this.db.select({ id: jobs.id }).from(jobs).where(eq(jobs.urlKey, k.key)).all().map((r) => r.id));
+    const landed = this.db.select({ jobId: applyRuns.jobId, json: applyRuns.fieldsJson }).from(applyRuns)
+      .where(and(inArray(applyRuns.state, [...APPLIED_RUN_STATES]), sql`case when json_valid(${applyRuns.fieldsJson}) then json_extract(${applyRuns.fieldsJson}, '$.landedUrl') end is not null`)).all();
+    for (const r of landed) {
+      const landed = (JSON.parse(r.json!) as RunJson).landedUrl;
+      if (typeof landed !== 'string') continue; // a stored value is data: only a string is a URL
+      const l = urlKey(landed);
+      if (!('invalid' in l) && l.key === k.key) ids.add(r.jobId);
+    }
+    ids.delete(self);
+    const applied = appliedOf(this.db, [...ids]);
+    const hits = [...ids].flatMap((id) => { const a = applied.get(id); return a ? [{ other: id, pending: a.pending }] : []; });
+    return hits.find((h) => !h.pending) ?? hits[0] ?? null;
+  }
+
+  /** Another job as a sentence names it (the run panel's applied-before line). */
+  ref(id: number): JobRef | null {
+    return this.jobRef(this.job(id));
   }
 
   private pipelineRuns(jobId: number): RunRow[] {
@@ -864,13 +1159,13 @@ export class JobsService implements OnModuleInit {
     }
     // A hand job's score with no research since the read and nothing already deciding the chain asks for the chain, from its screen
     // (I14). A linked job's score stays blocked there: its chain ran after its read, and a re-score must not search the web.
-    if (kind === 'score' && j.byHand && newestDone(rs, 'read') && !sinceRead(rs, 'research', true) && !researchSkip(rs) && !this.duplicateOf(j, rs)
+    if (kind === 'score' && j.byHand && newestDone(rs, 'read') && !sinceRead(rs, 'research', true) && !researchSkip(rs) && !stoppedByFlag(j)
       && (!live.length || staleScreen)) kind = 'screen';
     const research = kind === 'research'; // an intent and a typed client belong to a research run only
     const client = research ? opts.client : undefined;
     if (research && opts.intent === 'stale' && !this.staleGuard(j, rs)) return;
-    // A quick check on a flagged copy would hide its note and stop short of the score.
-    if (kind === 'screen' && this.duplicateOf(j, rs)) throw new BadRequestException('Choose Not a duplicate first.');
+    // A quick check on a stopped copy would carry it on with the note left in place.
+    if (kind === 'screen' && stoppedByFlag(j)) throw new BadRequestException('Choose Not the same job or Apply anyway first.');
     // Only one intent is ever stored: a stale request that passed the guard is a refresh like any other (I13).
     let intent = research && opts.intent ? ('refresh' as const) : undefined;
     const last = sinceRead(rs, 'research', true);
@@ -892,9 +1187,9 @@ export class JobsService implements OnModuleInit {
 
   /** I13: an automatic refresh runs only on an open job with nothing but a score or round live, whose newest research run is done since
    * the newest read, and whose shown research has expired by the server clock (researchExpiresAt; the view's `stale` is the same test).
-   * Never on a job showing its duplicate note: the refresh would carry it on to the score with the note gone. */
+   * Never on a stopped copy (stoppedByFlag): the refresh would carry it on to the score with the note gone. */
   private staleGuard(j: JobRow, rs: RunRow[]): boolean {
-    if (!onBoard(j) || this.duplicateOf(j, rs)) return false;
+    if (!onBoard(j) || stoppedByFlag(j)) return false;
     // A live research is the newest research run, so the second check refuses it.
     if (rs.some((r) => (r.kind === 'read' || r.kind === 'screen') && (r.state === 'queued' || r.state === 'running'))) return false;
     if (sinceRead(rs, 'research', true)?.state !== 'done') return false;
@@ -909,17 +1204,18 @@ export class JobsService implements OnModuleInit {
   }
 
   list(): JobsData {
-    // ponytail: a few queries per job; fine for a single user's tracker. Upgrade path: one query per table grouped in memory.
+    // ponytail: a rebuilt copyIndex (cached while data_version and total_changes are unchanged) reads every job, run, status event and apply signal (and keys every read's company) in memory; fine for a single user's tracker. Upgrade path: stored role and company key columns.
     const p = this.profileRow();
     const noProfile = profileIsEmpty(p);
-    const all = this.db.select().from(jobs).orderBy(desc(jobs.id)).all();
+    const idx = this.copyIndex();
+    const all = [...idx.jobs.values()].reverse();
     const { aiPaused } = this.enqueuer.state();
     const newest = this.newestEvents();
       const mineOf = this.allRatings();
       const applying = this.openRuns();
       const sent = this.sentJobs();
       const chatted = this.chattedJobs();
-      const summaries = all.map((j) => this.view(j, p.version, noProfile, p.homeCity, newest.get(j.id) ?? null, mineOf(j.id), applying, sent, chatted).summary);
+      const summaries = all.map((j) => this.view(j, p.version, noProfile, p.homeCity, newest.get(j.id) ?? null, mineOf(j.id), applying, sent, chatted, idx).summary);
     return { jobs: summaries, ...(aiPaused && { aiPaused }), noProfile, rejected: this.rejectedEntries(all, newest), line: p.autoDismissBelow };
   }
 
@@ -931,10 +1227,11 @@ export class JobsService implements OnModuleInit {
     const applying = this.openRuns();
     const sent = this.sentJobs();
     const chatted = this.chattedJobs();
+    const idx = this.copyIndex();
     const rows: JobRow[] = [];
     const unique = [...new Set(ids)]; // an id repeated across chunks must not return its row twice
     for (let i = 0; i < unique.length; i += CHUNK) rows.push(...this.db.select().from(jobs).where(inArray(jobs.id, unique.slice(i, i + CHUNK))).all());
-    return rows.map((j) => this.view(j, p.version, noProfile, p.homeCity, undefined, undefined, applying, sent, chatted).summary);
+    return rows.map((j) => this.view(j, p.version, noProfile, p.homeCity, undefined, undefined, applying, sent, chatted, idx).summary);
   }
 
   /** I1: a job is listed iff it is Done, not archived, its newest status event is a below-the-line dismissal, its outcome is still that
@@ -952,7 +1249,8 @@ export class JobsService implements OnModuleInit {
     const j = this.job(id);
     const p = this.profileRow();
     const noProfile = profileIsEmpty(p);
-    const { summary, pipeline, parse, score, scoreRun, mine } = this.view(j, p.version, noProfile, p.homeCity);
+    const idx = this.copyIndex();
+    const { summary, pipeline, parse, score, scoreRun, mine } = this.view(j, p.version, noProfile, p.homeCity, undefined, undefined, undefined, undefined, undefined, idx);
     const roundRows = this.db.select().from(rounds).where(eq(rounds.jobId, id)).orderBy(asc(rounds.n)).all();
     const events = this.db.select().from(statusEvents).where(eq(statusEvents.jobId, id)).orderBy(asc(statusEvents.id)).all();
     const sent = this.db.select().from(applyRuns).where(and(eq(applyRuns.jobId, id), eq(applyRuns.state, 'submitted'))).orderBy(desc(applyRuns.id)).limit(1).get();
@@ -962,6 +1260,7 @@ export class JobsService implements OnModuleInit {
       ...(sentRecord && { applyRecord: { runId: sent!.id, at: (sent!.endedAt ?? sent!.createdAt).toISOString(), record: applyRecordOf(sentRecord) } }),
       parse,
       companyResearch: this.companySection(j, pipeline, summary.company),
+      companyJobs: this.companyJobs(j, idx),
       postRange: postedBand(parse?.salary ?? null, p.homeCity),
       scoreDetail: score,
       yourScores: mine,
@@ -1059,10 +1358,9 @@ export class JobsService implements OnModuleInit {
     return { keptUntil: new Date(t).toISOString(), stale: this.now() >= t };
   }
 
-  /** `newest`: the job's newest status event, `mine`: the user's ratings, `applying`/`sent`/`chatted`: open apply runs, submitted jobs and jobs with a chat (list() passes each from one read). */
-  private view(j: JobRow, profileVersion: number, noProfile: boolean, homeCity: string | null, newest = this.newestEvent(j.id), mine?: YourScores, applying = this.openRuns(j.id), sent = this.sentJobs(j.id), chatted = this.chattedJobs(j.id)) {
-    const runList = this.db.select().from(runs).where(eq(runs.jobId, j.id)).orderBy(asc(runs.id)).all();
-    const pipeline = runList.filter((r) => isPipelineKind(r.kind));
+  /** `idx`: the copy index (the copy index, cached while the database is unchanged: keyed on data_version and total_changes). `newest`: the job's newest status event, `mine`: the user's ratings, `applying`/`sent`/`chatted`: open apply runs, submitted jobs and jobs with a chat (list() passes each from one read). */
+  private view(j: JobRow, profileVersion: number, noProfile: boolean, homeCity: string | null, newest = this.newestEvent(j.id), mine?: YourScores, applying = this.openRuns(j.id), sent = this.sentJobs(j.id), chatted = this.chattedJobs(j.id), idx: CopyIndex = this.copyIndex()) {
+    const pipeline = idx.runs.get(j.id) ?? [];
     const parse = barePosters(readOutput(newestDone(pipeline, 'read')));
     const { scoreRun, ai: score, mine: ratings, eff } = this.scoreState(j.id, pipeline, mine);
     const active = pipeline.filter((r) => r.state === 'queued' || r.state === 'running').at(-1);
@@ -1080,6 +1378,8 @@ export class JobsService implements OnModuleInit {
       .sort((a, b) => a.scheduledAt!.getTime() - b.scheduledAt!.getTime())[0];
     const company = parse && companyOf(parse, pipeline, typedRead(j.byHand, pipeline));
     const salary = parse ? (parse.salary ?? copy.notListed) : null;
+    const copyOf = this.appliedCopy(j, idx);
+    const judged = matchOutput(sinceRead(pipeline, 'match'));
     const summary: JobSummary = {
       id: j.id, url: j.url, status: j.status as Status, outcome: j.outcome as Outcome | null,
       company: company?.name ?? null, companySource: company?.source ?? null, via: parse ? viaOf(parse, pipeline) : [], title: parse?.positionTitle ?? null, workMode: parse?.workMode ?? null,
@@ -1094,7 +1394,14 @@ export class JobsService implements OnModuleInit {
       byHand: j.byHand,
       statusChangedAt: j.statusChangedAt.toISOString(),
       roundCount: roundRows.length, why: score?.rationale ?? null, archived: j.archivedAt !== null, researchSkipped: skip,
-      duplicateOf: this.duplicateOf(j, pipeline),
+      duplicateOf: this.duplicateOf(j, idx),
+      blockedBy: copyOf ? this.jobRef(idx.jobs.get(copyOf.id)!, idx) : null,
+      copyBlock: !!copyOf && j.applyAgainAt === null,
+      applyAgain: j.applyAgainAt !== null,
+      stopped: stoppedByFlag(j),
+      similarApplied: this.similarApplied(j, idx, copyOf?.id),
+      matchFailed: judged?.failed === true,
+      matchedBy: j.duplicateOf === null ? null : judged?.copyOf === j.duplicateOf ? 'ai' : 'title',
       followUpOn: j.followUpOn, followUpReason: j.followUpReason, hasChat: chatted.has(j.id),
     };
     if (next) summary.nextRound = { n: next.n, kind: next.kind, scheduledAt: next.scheduledAt?.toISOString() ?? null };
@@ -1104,15 +1411,18 @@ export class JobsService implements OnModuleInit {
     if (active) {
       const kind = active.kind as PipelineKind;
       const [step, plain] = STEP[kind];
-      const shown = kind === 'research' ? researchLabel(j, parse, pipeline) : { label: plain };
+      const shown = kind === 'research' ? researchLabel(j, parse, pipeline)
+        : kind === 'match' && sinceRead(pipeline, 'screen', true) ? { label: copy.copies.checking } : { label: plain };
       // Only a running run is on its step; a queued one says what holds it (a pause) or that it waits its turn.
       const waiting = this.enqueuer.waiting(active) ?? (active.state === 'queued' ? copy.waiting.queued[kind] : undefined);
       // A hand job's read happened when it was typed in, so its chain runs one step fewer: numbered from the first step that runs.
       const skipsRead = kind !== 'read' && typedRead(j.byHand, pipeline);
       summary.progress = { step, ...shown, ...(waiting && { waiting }), ...(skipsRead && { at: step - 1, of: PIPELINE_STEPS - 1 }) };
     }
-    // A flagged copy stopped at a finished step, so any failure predates it; its Retry would be refused while the note shows.
-    if (failed && !summary.duplicateOf && (!active || active.id < failed.id)) {
+    // A stopped copy hides failures older than its newest done read, match or research (the runs that can set the flag: a failure before it is
+    // moot and its Retry would be refused); a failed run created after those (one the user started beside the flag) shows.
+    const flagRunId = Math.max(0, ...pipeline.filter((r) => r.state === 'done' && (r.kind === 'read' || r.kind === 'match' || r.kind === 'research')).map((r) => r.id));
+    if (failed && (!stoppedByFlag(j) || failed.id > flagRunId) && (!active || active.id < failed.id)) {
       const kind = failed.errorKind as ErrorKind;
       // Blocked on a step that never ran (no root failure above): Retry runs that step, since re-queuing this one would block again.
       const missing = kind === 'blocked' ? PREREQ[failed.kind as RunKind].find((k) => !newestDone(pipeline, k)) : undefined;

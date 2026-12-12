@@ -33,6 +33,8 @@ export const jobs = sqliteTable('jobs', {
   followUpReason: text('follow_up_reason'),
   /** The employer the user typed ("I know the client"); it wins over the post and the search. Null for none. */
   clientOverride: text('client_override'),
+  /** "Apply anyway": the user chose to apply to this copy of an applied job; null blocks Apply for me. Undo clears it. */
+  applyAgainAt: ts('apply_again_at'),
 });
 
 export const statusEvents = sqliteTable('status_events', {
@@ -121,7 +123,7 @@ export const runs = sqliteTable(
     profileVersion: integer('profile_version'),
     model: text('model'),
     /** 'refresh' (research only): re-research the job's company even when its record is fresh. Null for a plain run. */
-    intent: text('intent').$type<'refresh'>(),
+    intent: text('intent').$type<'refresh' | 'resume'>(), // resume: a match queued by Not the same job, which carries the chain on
     createdAt: ts('created_at').notNull(),
     startedAt: ts('started_at'),
     finishedAt: ts('finished_at'),
@@ -286,7 +288,7 @@ export const searchAdapterState = sqliteTable(
 /** What an apply run recorded in `fields_json`. */
 /** `maybeSent`: a carrying non-GET passed while the user had control after the form was seen (restart asks, I8).
  * `cleanup`: the origins the run loaded, whose site storage is cleared once it ends unsent (boot clears what a restart left). */
-export type RunJson = Omit<ApplyRecord, 'host'> & { filled: boolean; host: string | null; screenshot: string | null; maybeSent?: boolean; cleanup?: string[]; /** companyKey of the job's company, for Q-C. */ companyKey?: string };
+export type RunJson = Omit<ApplyRecord, 'host'> & { filled: boolean; host: string | null; screenshot: string | null; maybeSent?: boolean; cleanup?: string[]; /** companyKey of the job's company, for Q-C. */ companyKey?: string; /** The job already applied to that stopped this run (applied-before, copy-applied). */ appliedBefore?: number; /** The URL of the first read where the form was seen. */ landedUrl?: string; /** A queued run put back by a copy-pending stop: the job whose "Did it go through?" it waits on. */ waitOn?: number };
 
 const inList = (xs: readonly string[]) => sql.raw(`(${xs.map((x) => `'${x}'`).join(',')})`);
 

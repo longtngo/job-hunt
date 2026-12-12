@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import type { enabledFor } from '../ai-tools/ai-tools.service';
 import { breaker } from './breaker';
 
-export type Task = 'parse' | 'screen' | 'client' | 'research' | 'pay' | 'score' | 'round' | 'learn' | 'search' | 'applyMap' | 'applyEssay' | 'chat';
+export type Task = 'parse' | 'screen' | 'client' | 'research' | 'pay' | 'score' | 'round' | 'learn' | 'search' | 'applyMap' | 'applyEssay' | 'chat' | 'match';
 export type Server = ReturnType<typeof enabledFor>[number];
 /** The side chat's per-answer inputs: its ticked servers, and a callback for the CLI's MCP connection status. */
 type ChatModelOpts = { servers: Server[]; onMcpStatus?: (servers: { name: string; status: string }[]) => void };
@@ -23,6 +23,7 @@ export const TOOLS: Record<Task, string[]> = {
   round: ['WebSearch'],
   learn: [],
   search: ['WebSearch'],
+  match: [],
   applyMap: [],
   applyEssay: [],
   // No WebFetch (I11): a fetched page is attacker-controlled text the side chat would read next to the resume.
@@ -56,17 +57,17 @@ export function settingsFor(task: Task, servers: Server[], cwd: string): ClaudeC
   };
 }
 
-/** One model per task (haiku for search, which only lists what web search returns; sonnet for the rest), run in `<home>/ai-cwd` so the CLI never sees a project. `mcpFor` is asked on every model built, so a changed table applies to the next call. */
+/** One model per task (haiku for search, which only lists what web search returns, and for the copy judge; sonnet for the rest), run in `<home>/ai-cwd` so the CLI never sees a project. `mcpFor` is asked on every model built, so a changed table applies to the next call. */
 export function aiModels(home: string, mcpFor: (f: McpFeature) => Server[] = () => []): Models {
   const cwd = join(home, 'ai-cwd');
   mkdirSync(cwd, { recursive: true });
   const provider = createClaudeCode();
   const make = (task: Exclude<Task, 'chat'>) => () => {
     const feature = FEATURE_OF[task];
-    return provider(task === 'search' ? 'haiku' : 'sonnet', settingsFor(task, feature ? mcpFor(feature) : [], cwd));
+    return provider(task === 'search' || task === 'match' ? 'haiku' : 'sonnet', settingsFor(task, feature ? mcpFor(feature) : [], cwd));
   };
   const chat = (o?: ChatModelOpts) => provider('sonnet', { ...settingsFor('chat', o?.servers ?? [], cwd), onMcpStatusChange: (e) => o?.onMcpStatus?.(e.servers) });
-  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), pay: make('pay'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), applyMap: make('applyMap'), applyEssay: make('applyEssay'), chat };
+  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), pay: make('pay'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), match: make('match'), applyMap: make('applyMap'), applyEssay: make('applyEssay'), chat };
 }
 
 /** Whether MCP servers are attached to this model (its settings carry `mcpServers`): their instructions and tool descriptions reach the model with no tool call at all. */
@@ -103,6 +104,7 @@ export const FIXED: Record<Task, unknown> = {
       { url: 'https://jobs.lever.co/beta/2', title: 'Staff Engineer', company: 'Beta', location: 'Remote', workMode: 'Remote', salary: null, snippet: 'Fake hit.', postedAt: null },
     ],
   } satisfies z.infer<typeof SearchCall>,
+  match: { verdict: 'different', reason: 'fake' },
   applyMap: { fields: [] },
   applyEssay: { text: 'Fake essay draft.' },
   chat: { text: 'Fake reply.' },
@@ -274,5 +276,5 @@ export function fakeModels(): Models {
       warnings: [],
     }),
   });
-  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), pay: make('pay'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), applyMap: make('applyMap'), applyEssay: make('applyEssay'), chat: make('chat') };
+  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), pay: make('pay'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), match: make('match'), applyMap: make('applyMap'), applyEssay: make('applyEssay'), chat: make('chat') };
 }

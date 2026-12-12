@@ -13,7 +13,7 @@ export const isSystemStatus = (s: string): boolean => (SYSTEM_STATUSES as readon
 
 export const Outcome = z.enum(['Accepted', 'Rejected', 'Abandoned']);
 export type Outcome = z.infer<typeof Outcome>;
-export const RunKind = z.enum(['read', 'screen', 'research', 'score', 'round']);
+export const RunKind = z.enum(['read', 'match', 'screen', 'research', 'score', 'round']);
 export type RunKind = z.infer<typeof RunKind>;
 const RunState = z.enum(['queued', 'running', 'done', 'failed', 'superseded']);
 type RunState = z.infer<typeof RunState>;
@@ -172,6 +172,14 @@ export const isOldResearch = (o: unknown): o is { facts: Fact[] } =>
 export const ScreenOutput = z.object({ obviousMisfit: z.boolean(), reason: z.string() });
 export type ScreenOutput = z.infer<typeof ScreenOutput>;
 
+/** The copy judge's answer for one pair. */
+export const MatchVerdict = z.object({ verdict: z.enum(['same', 'different', 'unsure']), reason: z.string() });
+export type MatchVerdict = z.infer<typeof MatchVerdict>;
+
+/** The `match` step's stored output: the job judged the same (null for none), the candidates asked, and whether the judge failed. */
+export const MatchOutput = z.object({ copyOf: z.number().nullable(), checked: z.array(z.number()), failed: z.boolean(), reason: z.string().optional() });
+export type MatchOutput = z.infer<typeof MatchOutput>;
+
 export const BREAKDOWN_KEYS = ['skills', 'level', 'location', 'pay', 'bonus_equity', 'culture'] as const;
 /** bonus_equity: absent = scored before it existed, null = not stated; a wrong-typed value reads as absent so it never fails a score or a stored read. */
 const Breakdown = z.object({ skills: z.number(), level: z.number(), location: z.number(), pay: z.number(), bonus_equity: z.number().nullable().optional().catch(undefined), culture: z.number() })
@@ -327,9 +335,23 @@ export interface JobSummary {
   progress?: { step: 1 | 2 | 3 | 4; label: string; waiting?: string; phase?: 'finding' | 'researching'; /** The step's place and the count of steps that actually run, when a step is skipped (a hand job has no read). */ at?: number; of?: number };
   /** The quick check found an obvious misfit, so research was skipped; null once research is asked for, or when it was not skipped. */
   researchSkipped: { reason: string } | null;
-  /** Another job on the board whose post is the same role (company and title): this one stopped after its read. Null once "Not a duplicate",
-   * once anything ran after that read, or while the other job is archived. */
+  /** Another job, on the board or not, whose post is the same role; set by the read's exact check or the `match` step. Null once Not the same job. */
   duplicateOf: JobRef | null;
+  /** The job this one is a copy of that you applied to (or were rejected from), by flag, by the reverse flag, or by the same exact role,
+   * whatever Apply anyway says (appliedCopy); null for none or while it has no readable read. */
+  blockedBy: JobRef | null;
+  /** Apply for me refuses this job: it has an applied copy and the user did not choose Apply anyway. */
+  copyBlock: boolean;
+  /** The user chose Apply anyway (jobs.apply_again_at). */
+  applyAgain: boolean;
+  /** A copy stopped by its flag (the API's stoppedByFlag): flagged, not overridden, not in the Inbox yet; true even while `duplicateOf` is null (the other job has no readable read). */
+  stopped: boolean;
+  /** The newest job at the same company, another role, that you applied to; never the blocking or a same-role job. */
+  similarApplied: JobRef | null;
+  /** The newest done copy check since the read failed (the AI check did not run). */
+  matchFailed: boolean;
+  /** How `duplicateOf` was set: the read's exact title check or the AI judge. */
+  matchedBy: 'title' | 'ai' | null;
   /** The calendar day (YYYY-MM-DD, the user's local day) to follow up on, and why; null for none. */
   followUpOn: string | null;
   followUpReason: string | null;
@@ -340,9 +362,11 @@ export interface JobSummary {
   hasChat: boolean;
 }
 
+/** One dated entry of another job's history: it was applied to (appliedAt), moved to Done, archived, or is in the Inbox. */
+export type HistoryItem = { kind: 'applied' | 'done' | 'archived' | 'inbox'; outcome?: Outcome; at: string };
 /** Another job as a sentence names it: its company with the source and posters the web needs to name a job with no client found by its
  * post ("the Ladders → Dice post"), and its title. */
-export type JobRef = Pick<JobSummary, 'id' | 'company' | 'companySource' | 'via' | 'url' | 'status' | 'archived'> & { title: string };
+export type JobRef = Pick<JobSummary, 'id' | 'company' | 'companySource' | 'via' | 'url' | 'status' | 'archived'> & { title: string; history: HistoryItem[] };
 
 /** The job's company section (design section 4, View and DTO); the `JobDetail.companyResearch` field. Null means no research yet. */
 export interface CompanyView {
@@ -378,6 +402,9 @@ export interface JobDetail extends JobSummary {
   parse: ParseOutput | null;
   /** Named companyResearch because JobSummary.company is already the company's name. */
   companyResearch: CompanyView | null;
+  /** Every other job at the same company (roleCompanyKey), newest first; `same` marks the flagged, blocking or same-role one.
+   * `[]`: a known company with no other jobs; null: no company key (not named, poster only, placeholder), so there is nothing to list. */
+  companyJobs: (JobRef & { same: boolean })[] | null;
   /** The posted salary's band for the Home city, as the card shows it; null when the card shows the text. */
   postRange: { low: number; high: number } | null;
   scoreDetail: ScoreOutput | null;

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { plural } from './copy';
+import type { JobRef } from './schemas';
 
 export const APPLY_SLOT_STATES = ['starting', 'running', 'waiting', 'review', 'submitting', 'stopped'] as const;
 export const APPLY_OPEN_STATES = [...APPLY_SLOT_STATES, 'queued', 'confirm'] as const;
@@ -13,8 +14,8 @@ const APPLY_AWAY_STATES: readonly ApplyState[] = ['starting', 'running', 'waitin
 export const awayApplying = (j: { applying?: { state: ApplyState } }): boolean => !!j.applying && APPLY_AWAY_STATES.includes(j.applying.state);
 /** A job with any open run (the away states and `stopped`) is never auto-dismissed: the user may be finishing a stopped run's form by hand. */
 export const protectedApplying = (j: { applying?: { state: ApplyState } }): boolean => !!j.applying && (APPLY_OPEN_STATES as readonly ApplyState[]).includes(j.applying.state);
-/** closed: timed-out | closed-by-you | crash | restart | browser | not-sent | removed | job-moved; stopped: by-you | no-apply | unreachable | needs-file */
-export type ApplyReason = 'timed-out' | 'closed-by-you' | 'crash' | 'restart' | 'browser' | 'not-sent' | 'removed' | 'job-moved' | 'by-you' | 'no-apply' | 'unreachable' | 'needs-file';
+/** closed: timed-out | closed-by-you | crash | restart | browser | not-sent | removed | job-moved | copy-applied; stopped: by-you | no-apply | unreachable | needs-file | applied-before */
+export type ApplyReason = 'timed-out' | 'closed-by-you' | 'crash' | 'restart' | 'browser' | 'not-sent' | 'removed' | 'job-moved' | 'by-you' | 'no-apply' | 'unreachable' | 'needs-file' | 'applied-before' | 'copy-applied' | 'copy-pending';
 export type ApplyTurn = 'sign-in' | 'captcha' | 'code' | 'question' | 'not-ready' | 'no-move' | 'stuck';
 export const ApplyStop = z.enum(['always', 'unsure', 'never']);
 export type ApplyStop = z.infer<typeof ApplyStop>;
@@ -62,12 +63,16 @@ export interface ApplyRunView {
   jobBack: boolean;
   /** Who drives the page (the live run only; absent or 'agent' otherwise). */
   control?: 'agent' | 'user';
+  /** A queued run held because a copy of its job awaits "Did it go through?": that job (its company, null while unreadable). Absent otherwise. */
+  heldBy?: { company: string | null };
 }
 export interface ApplyRunDetail extends ApplyRunView {
   control: 'agent' | 'user'; steps: RunStep[]; questions: Question[]; review: ReviewInfo | null; closeAt: string | null; keepOpenMin: number;
   /** This run's essay drafts by question, kept from each Take control so you can copy them while you type (latest per question). */
   drafts: { label: string; text: string }[];
   record: ApplyRecord | null; host: string | null; stepOf: { n: number; m: number } | null; page: number;
+  /** The job already applied to that stopped this run (applied-before, copy-applied); null otherwise. */
+  appliedBefore: JobRef | null;
   /** The file field the run is asking the user to fill (a chooser they opened, or a needs-file stop); live run only. */
   ask?: FileAsk | null;
   /** The file name of the profile's saved resume; null when there is none. */
@@ -133,6 +138,8 @@ export const applyCopy = {
   },
   /** The error card's line for a stopped run that cannot go on (noUsableApply). */
   couldnt: { 'no-apply': "Couldn't find an Apply button on this page.", unreachable: "Couldn't open the job post.", 'needs-file': "This form asks for a file the agent can't attach." },
+  /** The Applying page's line on a queued run held by a copy's pending answer. */
+  heldBy: (company: string | null) => `Waiting: did your ${company ?? 'other'} application go through? Answer that first.`,
   confirm: { title: 'Did it go through?', note: 'The agent pressed a button that may have sent your application, but it saw no confirmation page.', yes: 'Yes, it was sent', no: 'No' },
   /** `date` is shown for a submitted run only; the row adds its own date after the others. */
   finished: (r: Pick<ApplyRunView, 'state' | 'reason' | 'filled' | 'jobBack'>, date: string): string => {
@@ -150,6 +157,9 @@ export const applyCopy = {
       case 'restart': return `Stopped: the app restarted, ${notSentShort(r.filled)}${back}`;
       case 'removed': return `Removed from the queue${back}`;
       case 'job-moved': return `Removed: the job moved${back}`;
+      case 'applied-before': return `Stopped: you already applied to this posting${back}`;
+      case 'copy-applied': return `Removed: a copy of a job you already applied to${back}`;
+      case 'copy-pending': return 'Stopped: you may already have applied to this posting, so it waits in the queue for your answer'; // queued again: never back in the Inbox
       default: return `Stopped${back}`;
     }
   },

@@ -111,7 +111,7 @@ describe('every CLI call has file attachments off', () => {
 
   it('covers every task, chat included', () => {
     expect(TASKS).toEqual(expect.arrayContaining(['chat', 'applyEssay', 'applyMap', 'parse']));
-    expect(TASKS).toHaveLength(12);
+    expect(TASKS).toHaveLength(13);
   });
   it.each(TASKS)('%s: the settings set CLAUDE_CODE_DISABLE_ATTACHMENTS=1', (task) => {
     expect(settingsFor(task, [], join(home, 'ai-cwd')).env).toMatchObject({ CLAUDE_CODE_DISABLE_ATTACHMENTS: '1' });
@@ -119,6 +119,10 @@ describe('every CLI call has file attachments off', () => {
   it.each(TASKS)('%s: the model the app builds carries it', (task) => {
     const model = aiModels(home)[task]() as unknown as { settings: { env?: Record<string, string> } };
     expect(model.settings.env).toMatchObject({ CLAUDE_CODE_DISABLE_ATTACHMENTS: '1' });
+  });
+  it('the copy judge runs on Haiku, with no tools', () => {
+    expect((aiModels(home).match() as unknown as { modelId: string }).modelId).toBe('haiku');
+    expect(TOOLS.match).toEqual([]);
   });
   it('the MCP arm keeps it: an essay model with a server attached', () => {
     expect(settingsFor('applyEssay', [server], '/c').env).toMatchObject({ CLAUDE_CODE_DISABLE_ATTACHMENTS: '1' });

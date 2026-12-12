@@ -7,8 +7,11 @@ import { job, POSTED_BY, testQueryClient, posterStates, renderWithClient } from 
 import { toast } from 'sonner';
 import { Toaster } from '@/components/ui/sonner';
 import { useJobs } from '@/api/hooks';
+import { shortDate } from '@/lib/format';
 import { Inbox } from './Inbox';
 import { Rail } from './Rail';
+import { inboxGroups } from './groups';
+import { eventDot } from '@/features/shared/DuplicateNote';
 
 const noop = () => undefined;
 const view = (jobs: ReturnType<typeof job>[], p: Partial<React.ComponentProps<typeof Inbox>> = {}) =>
@@ -21,7 +24,7 @@ const record = (method: string) => async ({ request }: { request: Request }) => 
 beforeEach(() => {
   calls.length = 0;
   server.use(
-    http.patch('*/api/jobs/:id/status', record('PATCH')), http.post('*/api/jobs/:id/run', record('POST')),
+    http.patch('*/api/jobs/:id/status', record('PATCH')), http.post('*/api/jobs/:id/run', record('POST')), http.post('*/api/jobs/:id/apply-again', record('POST')),
     http.post('*/api/jobs/:id/not-duplicate', ({ request }) => {
       calls.push({ method: 'POST', url: new URL(request.url).pathname, body: null });
       return new HttpResponse(null, { status: 202 });
@@ -384,23 +387,32 @@ describe('Inbox', () => {
     expect(within(removed).getByRole('button', { name: 'Retry' })).toBeTruthy();
   });
 
-  it('a possible duplicate waits under "Needs your attention", says which job it looks like, and offers Open the other and Not a duplicate', async () => {
+  const ref = (o: object = {}) => ({ id: 1, company: 'CircleCI', companySource: 'post' as const, via: [], url: 'https://x.com/1', status: 'done' as const, archived: false, title: 'Staff Engineer', history: [{ kind: 'applied' as const, at: '2026-12-04T12:00:00Z' }, { kind: 'done' as const, outcome: 'Rejected' as const, at: '2026-12-06T12:00:00Z' }], ...o });
+  const card = (id: number) => {
+    const c = document.querySelector(`article[data-job-id="${id}"]`);
+    if (!c) throw new Error(`no card ${id}`);
+    return within(c as HTMLElement);
+  };
+
+  it('a possible duplicate waits under "Needs your attention", says which job it looks like, and offers Not the same job', async () => {
     const onOpen = vi.fn();
     view([
       job(1, { status: 'ingested', company: 'Acme, Inc.', title: 'Senior Engineer' }),
-      job(2, { status: 'initialized', score: null, company: 'ACME inc', duplicateOf: { id: 1, company: 'Acme, Inc.', companySource: 'post', via: [], url: 'https://x.com/1', status: 'ingested', archived: false, title: 'Senior Engineer' } }),
+      job(2, { status: 'initialized', score: null, company: 'ACME inc', duplicateOf: ref({ company: 'Acme, Inc.', title: 'Senior Engineer', status: 'ingested', history: [] }) }),
       job(3, { status: 'initialized', score: null }),
     ], { onOpen });
     const headings = screen.getAllByText(/^(To decide|Needs your attention \(\d\)|Being read and researched \(\d\))$/).filter((h) => !h.closest('nav')).map((h) => h.textContent);
     expect(headings).toEqual(['Needs your attention (1)', 'To decide', 'Being read and researched (1)']);
-    const [dup, original] = screen.getAllByRole('article');
-    expect(within(dup).getByText('Looks like the same role as Acme, Inc. - Senior Engineer (already on your board).')).toBeTruthy();
-    expect(within(original).queryByText(/Looks like the same role/)).toBeNull();
-    fireEvent.click(within(dup).getByRole('button', { name: 'Open the other' }));
+    const dup = card(2);
+    expect(dup.getByText(/^Looks like the same role as/)).toBeTruthy();
+    expect(dup.queryByText(/already on your board/)).toBeNull();
+    expect(card(1).queryByText(/Looks like the same role/)).toBeNull();
+    expect(dup.queryByRole('button', { name: 'Open the other' })).toBeNull();
+    fireEvent.click(dup.getByRole('button', { name: 'Acme, Inc. - Senior Engineer' }));
     expect(onOpen.mock.calls).toEqual([[1]]);
-    fireEvent.click(within(dup).getByRole('button', { name: 'Not a duplicate' }));
+    fireEvent.click(dup.getByRole('button', { name: 'Not the same job' }));
     await waitFor(() => expect(calls).toEqual([{ method: 'POST', url: '/api/jobs/2/not-duplicate', body: null }]));
-    expect(onOpen.mock.calls).toEqual([[1]]); // neither button opens the row itself
+    expect(onOpen.mock.calls).toEqual([[1]]); // neither the link nor the button opens the row itself
   });
 
   // The note is a sentence: a job with no client found is named by its post, never by a label ("posted by …", "Client not named").
@@ -408,9 +420,186 @@ describe('Inbox', () => {
     ['a poster', { company: 'Ladders', companySource: 'poster', via: ['Ladders', 'Dice'] }, 'the Ladders → Dice post'],
     ['a client not named', { company: 'Client not named', companySource: 'notNamed', via: ['Ladders'] }, 'the Ladders post'],
     ['a found client', { company: 'Turing', companySource: 'client', via: ['Ladders'] }, 'Turing'],
-  ] as const)('the duplicate note names another job whose company is %s by its post, or a found client by its name', (_l, other, name) => {
-    view([job(2, { status: 'initialized', score: null, duplicateOf: { id: 1, url: 'https://x.com/1', status: 'ingested', archived: false, title: 'Eng', ...other, via: [...other.via] } })]);
-    expect(screen.getByText(`Looks like the same role as ${name} - Eng (already on your board).`)).toBeTruthy();
+  ] as const)('the copy note names another job whose company is %s by its post, or a found client by its name', (_l, other, name) => {
+    view([job(2, { status: 'initialized', score: null, duplicateOf: ref({ title: 'Eng', history: [], ...other, via: [...other.via] }) })]);
+    expect(screen.getByRole('button', { name: `${name} - Eng` })).toBeTruthy();
+  });
+
+  it('a copy of a rejected job: grey note, name link, history, Apply for me off, Not the same job and Apply anyway?', async () => {
+    const onOpen = vi.fn();
+    view([job(2, { status: 'initialized', score: null, duplicateOf: ref(), blockedBy: ref(), copyBlock: true, matchedBy: 'title' })], { onOpen });
+    const c = card(2);
+    expect(c.getByText(/^Looks like the same role as/)).toBeTruthy();
+    fireEvent.click(c.getByRole('button', { name: 'CircleCI - Staff Engineer' }));
+    expect(onOpen.mock.calls).toEqual([[1]]);
+    expect(c.getByText(`You applied on ${shortDate('2026-12-04T12:00:00Z')} · Rejected on ${shortDate('2026-12-06T12:00:00Z')}`)).toBeTruthy();
+    expect(c.getByText('Apply for me is off for this job.')).toBeTruthy();
+    expect(c.queryByRole('button', { name: 'Apply for me' })).toBeNull();
+    expect(c.queryByText(/already on your board/)).toBeNull();
+    fireEvent.click(c.getByRole('button', { name: 'Apply anyway?' }));
+    expect(calls).toEqual([]); // the first press only arms
+    fireEvent.click(c.getByRole('button', { name: 'Confirm?' }));
+    await waitFor(() => expect(calls).toContainEqual({ method: 'POST', url: '/api/jobs/2/apply-again', body: { on: true } }));
+    expect(onOpen.mock.calls).toEqual([[1]]); // the presses did not open the row
+  });
+
+  it('a stopped copy offers I applied and Pass, and I applied moves it to Applied', async () => {
+    view([job(2, { status: 'initialized', score: null, duplicateOf: ref(), blockedBy: ref(), copyBlock: true })]);
+    const c = card(2);
+    expect(c.getByRole('button', { name: 'Pass' })).toBeTruthy();
+    fireEvent.click(c.getByRole('button', { name: 'I applied' }));
+    await waitFor(() => expect(calls).toContainEqual({ method: 'PATCH', url: '/api/jobs/2/status', body: expect.objectContaining({ status: 'applied' }) }));
+  });
+
+  it('I applied on a stopped copy toasts with no Undo (the server only undoes a move out of the Inbox); on an Inbox job it does', async () => {
+    toast.dismiss();
+    renderWithClient(<><Inbox jobs={[job(2, { status: 'initialized', score: null, duplicateOf: ref(), copyBlock: true }), job(3, { status: 'ingested' })]} rejected={[]} line={5} selectedId={null} onOpen={vi.fn()} onAdd={vi.fn()} onBoard={vi.fn()} /><Toaster /></>);
+    fireEvent.click(card(2).getByRole('button', { name: 'I applied' }));
+    expect(await screen.findByText(/^Moved .* to Applied\./)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+    fireEvent.click(card(3).getByRole('button', { name: 'I applied' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy());
+  });
+
+  it('the note\'s buttons and lines carry the colours: dark buttons, red off line, green override line, foreground history; Apply anyway? disables while in flight', async () => {
+    const onOpenKey = vi.fn();
+    view([job(2, { status: 'initialized', score: null, duplicateOf: ref(), copyBlock: true }), job(6, { status: 'ingested', matchFailed: true }), job(7, { status: 'ingested', copyBlock: true }), job(5, { status: 'ingested', duplicateOf: ref(), applyAgain: true })], { onOpen: onOpenKey });
+    const c = card(2);
+    expect(c.getByText('Apply for me is off for this job.').className).toContain('text-lo');
+    expect(c.getByText(/^You applied on/).parentElement?.className).toContain('text-foreground');
+    expect(c.getByRole('button', { name: 'Not the same job' }).parentElement?.className).toContain('text-foreground');
+    expect(card(7).getByText('Apply for me is off for this job.').className).toContain('text-lo');
+    expect(card(6).getByRole('button', { name: 'Check again' }).parentElement?.className).toContain('text-foreground');
+    expect(card(5).getByText(/You chose to apply again\./).className).toContain('text-hi');
+    expect(card(5).getByRole('button', { name: 'Undo' }).className).toContain('max-sm:min-h-0!');
+    expect(c.getByRole('button', { name: 'CircleCI - Staff Engineer' }).tagName).toBe('SPAN'); // inline, so it wraps inside the sentence
+    fireEvent.keyDown(c.getByRole('button', { name: 'CircleCI - Staff Engineer' }), { key: 'Enter' });
+    expect(onOpenKey.mock.calls).toEqual([[1]]); // keyboard opens it too, and not the row
+    server.use(http.post('*/api/jobs/:id/apply-again', async () => { await new Promise((r) => setTimeout(r, 300)); return new HttpResponse(null, { status: 200 }); }));
+    fireEvent.click(c.getByRole('button', { name: 'Apply anyway?' }));
+    fireEvent.click(c.getByRole('button', { name: 'Confirm?' }));
+    await waitFor(() => expect((c.getAllByRole('button').find((b) => /Apply anyway|Confirm/.test(b.textContent ?? '')) as HTMLButtonElement).getAttribute('aria-disabled')).toBe('true'));
+  });
+
+  it('an Inbox job blocked through blockedBy (no flag) hides Apply for me; copyBlock with no blockedBy still hides it', () => {
+    view([job(3, { status: 'ingested', blockedBy: ref(), copyBlock: true }), job(4, { status: 'ingested', copyBlock: true }), job(5, { status: 'ingested', blockedBy: ref() })]);
+    for (const id of [3, 4]) expect(card(id).queryByRole('button', { name: 'Apply for me' })).toBeNull();
+    expect(card(3).getByText('Apply for me is off for this job.')).toBeTruthy();
+    expect(card(4).getByText('Apply for me is off for this job.')).toBeTruthy();
+    expect(card(5).getByRole('button', { name: 'Apply for me' })).toBeTruthy(); // a blockedBy alone is only a note
+  });
+
+  it('copyBlock with no blocking job named still offers Apply anyway? (no Not the same job)', async () => {
+    view([job(4, { status: 'ingested', copyBlock: true }), job(5, { status: 'ingested', copyBlock: true }), job(6, { status: 'ingested', blockedBy: ref(), copyBlock: true })]);
+    const c = card(4);
+    expect(c.queryByRole('button', { name: 'Not the same job' })).toBeNull();
+    fireEvent.click(c.getByRole('button', { name: 'Apply anyway?' }));
+    fireEvent.click(c.getByRole('button', { name: 'Confirm?' }));
+    await waitFor(() => expect(calls).toContainEqual({ method: 'POST', url: '/api/jobs/4/apply-again', body: { on: true } }));
+    expect(calls.filter((x) => x.url.includes('/jobs/5/') || x.url.includes('/jobs/6/'))).toEqual([]); // only the pressed card acts
+  });
+
+  it('Apply anyway with no blocking job named: the overridden line and Undo show, and Undo asks to block again; a job never overridden shows neither', async () => {
+    // The server's summary after the press: applyAgain on, copyBlock off, still no job named (jobs.service summary).
+    let store = [job(4, { status: 'ingested', copyBlock: true }), job(5, { status: 'ingested' })];
+    server.use(
+      http.get('*/api/jobs', () => HttpResponse.json({ jobs: store, noProfile: false, rejected: [], line: 5 })),
+      http.post('*/api/jobs/:id/apply-again', async ({ request, params }) => {
+        const { on } = (await request.json()) as { on: boolean };
+        calls.push({ method: 'POST', url: new URL(request.url).pathname, body: { on } });
+        store = store.map((j) => (j.id === Number(params.id) ? { ...j, applyAgain: on, copyBlock: !on } : j));
+        return new HttpResponse(null, { status: 200 });
+      }),
+    );
+    const Live = () => { const q = useJobs(); return q.data ? <Inbox jobs={q.data.jobs} rejected={[]} line={5} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} /> : null; };
+    renderWithClient(<Live />);
+    const c = await waitFor(() => card(4));
+    fireEvent.click(c.getByRole('button', { name: 'Apply anyway?' }));
+    fireEvent.click(c.getByRole('button', { name: 'Confirm?' }));
+    await waitFor(() => expect(card(4).getByText(/You chose to apply again\./).className).toContain('text-hi'));
+    expect(card(4).queryByText('Apply for me is off for this job.')).toBeNull();
+    expect(card(4).getByRole('button', { name: 'Apply for me' })).toBeTruthy();
+    fireEvent.click(card(4).getByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(calls).toContainEqual({ method: 'POST', url: '/api/jobs/4/apply-again', body: { on: false } }));
+    await waitFor(() => expect(card(4).getByText('Apply for me is off for this job.')).toBeTruthy());
+    expect(card(5).queryByText(/You chose to apply again\./)).toBeNull(); // nothing overridden, nothing blocked: no note
+  });
+
+  it('overridden: "You chose to apply again." with Undo; a copy of a set-aside job offers Not the same job only', async () => {
+    view([
+      job(5, { status: 'ingested', duplicateOf: ref(), blockedBy: ref(), applyAgain: true }),
+      job(6, { status: 'initialized', score: null, duplicateOf: ref({ history: [{ kind: 'done', outcome: 'Abandoned', at: '2026-12-05T12:00:00Z' }] }) }),
+    ]);
+    expect(card(5).getByText(/You chose to apply again\./)).toBeTruthy();
+    expect(card(5).queryByRole('button', { name: 'Not the same job' })).toBeNull();
+    expect(card(5).getByRole('button', { name: 'Apply for me' })).toBeTruthy();
+    fireEvent.click(card(5).getByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(calls).toContainEqual({ method: 'POST', url: '/api/jobs/5/apply-again', body: { on: false } }));
+    expect(card(6).getByText('Not the same job scores it and lets you apply.')).toBeTruthy();
+    expect(card(6).queryByRole('button', { name: 'Apply anyway?' })).toBeNull();
+    expect(card(6).getByText(/You set it aside on/)).toBeTruthy();
+  });
+
+  it('an AI-judged copy says so; a failed check offers Check again; a similar role shows its sentence and keeps Apply for me', async () => {
+    view([
+      job(7, { status: 'initialized', score: null, duplicateOf: ref({ title: 'Staff SWE, Delivery' }), matchedBy: 'ai' }),
+      job(8, { status: 'ingested', matchFailed: true }),
+      job(9, { status: 'ingested', similarApplied: ref({ company: 'Rula', title: 'Senior Engineer, Billing' }) }),
+      job(10, { status: 'ingested', similarApplied: ref({ company: 'Rula', title: 'Senior Engineer, Billing', history: [{ kind: 'applied', at: '2026-12-02T12:00:00Z' }] }) }),
+    ]);
+    expect(card(7).getByText(/^Looks like the same opening as/)).toBeTruthy();
+    expect(card(7).getByText(/The title is different; the AI check matched the rest\./)).toBeTruthy();
+    expect(card(8).getByText(/Couldn't check for reworded copies\./)).toBeTruthy();
+    fireEvent.click(card(8).getByRole('button', { name: 'Check again' }));
+    await waitFor(() => expect(calls).toContainEqual({ method: 'POST', url: '/api/jobs/8/run', body: { kind: 'match' } }));
+    expect(card(9).getByText(/^You were rejected for another Rula role:/)).toBeTruthy();
+    expect(card(9).getByText(`- applied ${shortDate('2026-12-04T12:00:00Z')}, rejected ${shortDate('2026-12-06T12:00:00Z')}.`, { exact: false })).toBeTruthy();
+    expect(card(9).getByRole('button', { name: 'Apply for me' })).toBeTruthy();
+    expect(card(10).getByText(/^You applied for another Rula role:/)).toBeTruthy();
+  });
+
+  it('a job ref the server sent without history still renders its notes', () => {
+    const { history: _h, ...bare } = ref();
+    view([job(2, { status: 'initialized', score: null, duplicateOf: bare as never }), job(3, { status: 'ingested', similarApplied: bare as never })]);
+    expect(card(2).getByText(/^Looks like the same role as/)).toBeTruthy();
+    expect(card(3).getByText(/^You applied for another CircleCI role:/)).toBeTruthy();
+  });
+
+  it('only a flagged, not overridden, Initialized copy is "stopped": an overridden Initialized one is being worked on; a blocked-only note ignores the AI wording', () => {
+    view([
+      job(2, { status: 'initialized', score: null, duplicateOf: ref(), applyAgain: true }),
+      job(3, { status: 'initialized', score: null, duplicateOf: ref() }),
+      job(4, { status: 'ingested', blockedBy: ref(), matchedBy: 'ai' }),
+    ]);
+    expect(screen.getByText('Needs your attention (1)')).toBeTruthy();
+    expect(card(3).getByText('Not the same job scores it and lets you apply.')).toBeTruthy();
+    expect(card(2).queryByText('Not the same job scores it and lets you apply.')).toBeNull();
+    expect(card(2).queryByRole('button', { name: 'I applied' })).toBeNull();
+    expect(card(4).getByText(/^Looks like the same role as/)).toBeTruthy();
+  });
+
+  it('overridden with no job named still shows a failed check and Check again; Undo is underlined', () => {
+    view([job(4, { status: 'ingested', applyAgain: true, matchFailed: true }), job(5, { status: 'ingested', applyAgain: true })]);
+    expect(card(4).getByText(/You chose to apply again\./)).toBeTruthy();
+    expect(card(4).getByRole('button', { name: 'Check again' })).toBeTruthy();
+    expect(card(4).getByRole('button', { name: 'Undo' }).className).toMatch(/(^| )underline( |$)/); // not just hover:underline
+    expect(card(5).queryByRole('button', { name: 'Check again' })).toBeNull(); // the check did not fail
+  });
+
+  it('a stopped copy is the server\'s `stopped`, also while the other job is unreadable (duplicateOf null): it waits for you, it is not "working"', () => {
+    view([job(2, { status: 'initialized', score: null, duplicateOf: null, stopped: true }), job(3, { status: 'initialized', score: null, duplicateOf: null, stopped: false })]);
+    expect(screen.getByText('Needs your attention (1)')).toBeTruthy();
+    expect(inboxGroups([job(2, { status: 'initialized', stopped: true }), job(3, { status: 'initialized' })]).failed.map((j) => j.id)).toEqual([2]);
+  });
+
+  it('eventDot: rejected red, applied green, in the Inbox amber, anything else muted', () => {
+    expect(['done', 'applied', 'inbox', 'archived'].map((kind) => eventDot({ kind: kind as 'done', outcome: kind === 'done' ? 'Rejected' : undefined }))).toEqual(['bg-lo', 'bg-hi', 'bg-mid', 'bg-muted-foreground']);
+    expect(eventDot({ kind: 'done', outcome: 'Abandoned' })).toBe('bg-muted-foreground');
+  });
+
+  it('a normal job shows none of the copy notes', () => {
+    view([job(1, { status: 'ingested' })]);
+    expect(card(1).queryByText(/Apply for me is off|same role|another .* role|Check again/)).toBeNull();
   });
 
   it('the quick check is step 2 of 4, with its bar at that step', () => {

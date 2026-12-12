@@ -414,10 +414,10 @@ describe('enqueue and remove (I9)', () => {
   });
 
   it('first application to an employer: by the company and the host of a submitted run (Q-C)', async () => {
-    const parse = (companyName: string) => ({ companyName, positionTitle: 'Engineer', location: null, workMode: null, salary: null, technologies: [], description: 'd', benefits: [], companyClaims: [] });
+    const parse = (companyName: string, positionTitle = 'Engineer') => ({ companyName, positionTitle, location: null, workMode: null, salary: null, technologies: [], description: 'd', benefits: [], companyClaims: [] });
     const [a, b, c] = [job(), job(), job()];
     seedRun(f, { jobId: a, kind: 'read', state: 'done', output: parse('Acme Corp') });
-    seedRun(f, { jobId: b, kind: 'read', state: 'done', output: parse('Acme Corp') });
+    seedRun(f, { jobId: b, kind: 'read', state: 'done', output: parse('Acme Corp', 'Designer') }); // another role: the same role would be a copy of the applied job
     seedRun(f, { jobId: c, kind: 'read', state: 'done', output: parse('Other Inc') });
     const [ra] = svc.enqueue([a]).queued.map((q) => q.runId);
     await flush();
@@ -1308,10 +1308,10 @@ describe('sanitize round 1, batch B', () => {
   });
 
   it('A6: the run row keeps its company key from the start; another job of that company on that host is not a first', async () => {
-    const parse = (companyName: string) => ({ companyName, positionTitle: 'Engineer', location: null, workMode: null, salary: null, technologies: [], description: 'd', benefits: [], companyClaims: [] });
+    const parse = (companyName: string, positionTitle = 'Engineer') => ({ companyName, positionTitle, location: null, workMode: null, salary: null, technologies: [], description: 'd', benefits: [], companyClaims: [] });
     const [a, b, c] = [job(), job(), job()];
     seedRun(f, { jobId: a, kind: 'read', state: 'done', output: parse('Acme Corp') });
-    seedRun(f, { jobId: b, kind: 'read', state: 'done', output: parse('ACME, Inc.') });
+    seedRun(f, { jobId: b, kind: 'read', state: 'done', output: parse('ACME, Inc.', 'Designer') });
     seedRun(f, { jobId: c, kind: 'read', state: 'done', output: parse('Other Inc') });
     const [ra] = svc.enqueue([a]).queued.map((q) => q.runId);
     await flush();
@@ -1324,6 +1324,178 @@ describe('sanitize round 1, batch B', () => {
     const detail = vi.spyOn((svc as unknown as { jobs: { detail: () => unknown } }).jobs, 'detail');
     expect([host(2).firstForEmployer('boards.example'), host(2).firstForEmployer('other.example')]).toEqual([false, true]);
     expect(detail).not.toHaveBeenCalled();
+  });
+});
+
+describe('copies of applied jobs', () => {
+  const role = (id: number, title = 'Staff Eng') => seedRun(f, { jobId: id, kind: 'read', state: 'done', output: { companyName: 'Acme', positionTitle: title, location: null, workMode: null, salary: null, technologies: [], description: 'd', benefits: [], companyClaims: [], postedBy: [], employer: null } });
+  const pair = () => { const [a, b] = [job(), job()]; role(a); role(b); return [a, b]; };
+
+  it('enqueue skips a copy of an applied job with copy-applied, before not-in-inbox, and writes no run; the rest queue', () => {
+    const [a, b] = pair();
+    const c = job();
+    role(c, 'Other');
+    f.svc.setStatus(a, 'applied', 'user');
+    f.handle.db.update(jobs).set({ status: 'initialized', duplicateOf: a }).where(eq(jobs.id, b)).run(); // a stopped copy: not in the Inbox either
+    const r = svc.enqueue([b, c]);
+    expect(r.skipped).toEqual([{ id: b, why: 'copy-applied' }]);
+    expect(r.queued.map((q) => q.jobId)).toEqual([c]);
+    expect(runsOf(b)).toEqual([]);
+  });
+
+  it('a queued run whose job became a copy of an applied job is closed copy-applied and never started', async () => {
+    svc.setPaused(true);
+    const [a, b] = pair();
+    const id = svc.enqueue([b]).queued[0].runId;
+    f.svc.setStatus(a, 'applied', 'user');
+    svc.setPaused(false);
+    await flush();
+    expect(run(id)).toMatchObject({ state: 'closed', reason: 'copy-applied' });
+    expect(JSON.parse(run(id).fieldsJson!).appliedBefore).toBe(a);
+    expect(svc.detail(id).appliedBefore).toMatchObject({ id: a });
+    expect(runners).toHaveLength(0);
+  });
+
+  it('host.blocked: an applied posting by link blocks; Apply anyway clears it; full adds copyBlock', async () => {
+    const a = job('https://acme.example/jobs/9');
+    const b = job();
+    role(a);
+    role(b); // same role: b is a copy of a
+    svc.enqueue([b]);
+    await flush();
+    f.svc.setStatus(a, 'applied', 'user'); // applied after the run started
+    (svc as unknown as { generation: number }).generation++; // a stale run: a read is still answered (a guarded call would give undefined)
+    expect(host(1).blocked('https://www.acme.example/jobs/9/apply?utm_source=x')?.other ?? null).toBe(a);
+    expect(host(1).blocked('https://acme.example/jobs/10')?.other ?? null).toBeNull();
+    expect(host(1).blocked('https://acme.example/jobs/10', true)?.other ?? null).toBe(a); // full: the copy block
+    f.svc.applyAgain(b, true);
+    expect(host(1).blocked('https://acme.example/jobs/9')?.other ?? null).toBeNull();
+    expect(host(1).blocked('https://acme.example/jobs/10', true)?.other ?? null).toBeNull();
+  });
+
+  it('the snapshot pass starts one run: two startable queued runs leave the second queued', async () => {
+    svc.setPaused(true);
+    const [b, c] = [job(), job()];
+    const [qb, qc] = svc.enqueue([b, c]).queued.map((q) => q.runId);
+    svc.setPaused(false);
+    await flush();
+    expect([run(qb).state, run(qc).state]).toEqual(['running', 'queued']);
+    expect(runners).toHaveLength(1);
+  });
+
+  it('a pass over several runs held by one pending copy builds the copy index once, not once per row', async () => {
+    svc.setPaused(true);
+    const a = job();
+    role(a);
+    const bs = [job(), job(), job(), job()];
+    bs.forEach((b) => role(b));
+    svc.enqueue(bs); // queued before a's run reaches confirm
+    f.handle.db.insert(applyRuns).values({ jobId: a, state: 'confirm', createdAt: new Date() }).run();
+    const spy = vi.spyOn(f.handle.sqlite, 'prepare');
+    svc.setPaused(false);
+    await flush();
+    const builds = spy.mock.calls.filter(([q]) => /from "runs"/.test(String(q))).length; // the index reads runs once per build
+    spy.mockRestore();
+    expect(bs.map((b) => svc.summary().queue.find((q) => q.jobId === b)?.state)).toEqual(['queued', 'queued', 'queued', 'queued']);
+    expect(builds).toBeLessThanOrEqual(1);
+  });
+
+  it('a queued run held by another job\'s "Did it go through?" says so (heldBy); the run that is free and a later answer leave none', async () => {
+    svc.setPaused(true);
+    const [a, b] = pair();
+    const c = job();
+    role(c, 'Other');
+    svc.enqueue([b, c]);
+    const ac = f.handle.db.insert(applyRuns).values({ jobId: a, state: 'confirm', createdAt: new Date() }).returning({ id: applyRuns.id }).get().id;
+    svc.setPaused(false);
+    await flush();
+    const held = () => svc.summary().queue.map((q) => [q.jobId, q.heldBy]);
+    expect(held()).toEqual([[b, { company: 'Acme' }]]); // c started: only b is queued, held by a
+    svc.confirm(ac, false);
+    await flush();
+    expect(svc.summary().queue.every((q) => q.heldBy === undefined)).toBe(true);
+  });
+
+  // A live run that lands on a posting whose only applied signal is another job's "Did it go through?" is not stopped as applied
+  // before: it closes copy-pending, nothing filled, and goes back to the queue held until that answer.
+  describe('a landed page whose posting waits on "Did it go through?"', () => {
+    /** X's run sits at confirm, having landed on L; Y (another role, so no copy block) runs and lands on L; C queues behind Y. */
+    const landedOnPending = async () => {
+      svc.setPaused(true);
+      const L = 'https://emp.example/jobs/77';
+      const [x, y, c] = [job(), job(), job()];
+      role(x, 'Platform Eng');
+      role(y, 'Data Eng');
+      role(c, 'Other');
+      const xr = f.handle.db.insert(applyRuns).values({ jobId: x, state: 'confirm', createdAt: new Date(), fieldsJson: JSON.stringify({ landedUrl: L }) }).returning({ id: applyRuns.id }).get().id;
+      const [qy, qc] = svc.enqueue([y, c]).queued.map((q) => q.runId);
+      svc.setPaused(false);
+      await flush();
+      expect([run(qy).state, run(qc).state]).toEqual(['running', 'queued']);
+      return { L, x, y, c, xr, qy, qc };
+    };
+    const open = (jobId: number) => f.handle.db.select().from(applyRuns).where(eq(applyRuns.jobId, jobId)).all().filter((r) => r.state !== 'closed');
+
+    it('host.blocked names the pending job as pending, and a definite job at the same posting first', async () => {
+      const t = await landedOnPending();
+      expect(host(1).blocked(t.L)).toEqual({ other: t.x, pending: true });
+      const z = job();
+      f.handle.db.insert(applyRuns).values({ jobId: z, state: 'submitted', createdAt: new Date(), fieldsJson: JSON.stringify({ landedUrl: t.L }) }).run();
+      expect(host(1).blocked(t.L)).toEqual({ other: z, pending: false });
+    });
+
+    it.each([false, true])('closed copy-pending: held in the queue while X waits (the next run starts), then Yes=%s', async (sent) => {
+      const t = await landedOnPending();
+      host(1).record({ appliedBefore: t.x });
+      await runners[0].close('copy-pending');
+      await flush();
+      expect(run(t.qy)).toMatchObject({ state: 'closed', reason: 'copy-pending' });
+      const [held] = open(t.y);
+      expect(held).toMatchObject({ state: 'queued' });
+      expect(run(t.qc).state).toBe('running'); // C is not held behind it
+      expect(svc.summary().queue.find((q) => q.jobId === t.y)?.heldBy).toEqual({ company: 'Acme' });
+      const pendingRow = () => svc.summary().finished.filter((v) => v.jobId === t.y && v.reason === 'copy-pending');
+      expect(pendingRow()).toHaveLength(1); // while held, the Finished row says why
+      await svc.stop(t.qc);
+      await svc.stop(t.qc);
+      await flush();
+      expect(run(held.id).state).toBe('queued'); // a free slot does not start it while X waits
+      svc.confirm(t.xr, sent);
+      if (sent) await until(() => run(held.id).state === 'closed', 'closed copy-applied');
+      else await until(() => run(held.id).state === 'running', 'y started again');
+      expect(run(held.id)).toMatchObject(sent ? { state: 'closed', reason: 'copy-applied' } : { state: 'running' });
+      expect(pendingRow()).toEqual([]); // the run it was put back as has settled: its own row (or the Now card) tells the rest
+      if (sent) expect(JSON.parse(run(held.id).fieldsJson!).appliedBefore).toBe(t.x);
+    });
+
+    it('a job that left the Inbox meanwhile is not queued again', async () => {
+      const t = await landedOnPending();
+      f.handle.db.update(jobs).set({ archivedAt: new Date() }).where(eq(jobs.id, t.y)).run();
+      await runners[0].close('copy-pending');
+      await flush();
+      expect(open(t.y)).toEqual([]);
+    });
+  });
+
+  it.each([true, false])('pending (Yes=%s): while the other job only waits on "Did it go through?" the run stays queued and the next starts; Yes closes it, No starts it', async (sent) => {
+    svc.setPaused(true);
+    const [a, b] = pair();
+    const c = job();
+    role(c, 'Other');
+    const [qb, qc] = svc.enqueue([b, c]).queued.map((q) => q.runId); // queued before a's run reaches confirm
+    const ac = f.handle.db.insert(applyRuns).values({ jobId: a, state: 'confirm', createdAt: new Date() }).returning({ id: applyRuns.id }).get().id;
+    svc.setPaused(false);
+    await flush();
+    expect(run(qb).state).toBe('queued');
+    expect(run(qc).state).toBe('running'); // no spin on the pending row
+    await svc.stop(qc);
+    await svc.stop(qc); // closed: the slot is free
+    await flush();
+    expect(run(qb).state).toBe('queued');
+    svc.confirm(ac, sent);
+    if (sent) await until(() => run(qb).state === 'closed', 'closed copy-applied');
+    else await until(() => run(qb).state === 'running', 'b started');
+    expect(run(qb)).toMatchObject(sent ? { state: 'closed', reason: 'copy-applied' } : { state: 'running' });
   });
 });
 

@@ -1,12 +1,12 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
-import { copy, ErrorKind, errorMessage, roleKey, type ParseOutput, type ResearchOutput, type RunKind, type ScoreOutput, type ScreenOutput } from '@jh/shared';
+import { copy, ErrorKind, errorMessage, type MatchOutput, type ParseOutput, type ResearchOutput, type RunKind, type ScoreOutput, type ScreenOutput } from '@jh/shared';
 import { and, asc, desc, eq, gte, inArray, isNull, lt, ne } from 'drizzle-orm';
 import type { DbHandle } from '../db/db';
 import { jobs, profile, rounds, runs } from '../db/schema';
 import { DB } from '../db/tokens';
 import type { Enqueuer } from '../jobs/enqueuer';
 import { PREREQ } from './prereq';
-import { dismissedOf, newestDone, onBoard, refreshCovered, roleCompanyKey, researchSinceRead, researchSkip, sameRoleJobs, type RunRow } from '../jobs/jobs.service';
+import { carriedCopy, carryIntent, carrySteps, exactCopyOf, matchOutput, newestDone, refreshCovered, researchSinceRead, researchSkip, sinceRead, stoppedByFlag, type RunRow } from '../jobs/jobs.service';
 import { readOutput } from '../learning/state';
 import type { LinkedinLane } from '../reader/linkedin-lane';
 import { ReaderError } from '../reader/page-reader';
@@ -35,9 +35,9 @@ export class Superseded extends Error {
 
 // Research neither waits for nor is cancelled by the quick check (screen): a re-run research proceeds regardless of it. A research
 // the check skipped counts as done for the score (prereqState).
-const SUPERSEDES: Record<RunKind, RunKind[]> = { read: ['screen', 'research', 'score'], screen: [], research: ['score'], score: [], round: [] };
+const SUPERSEDES: Record<RunKind, RunKind[]> = { read: ['match', 'screen', 'research', 'score'], match: [], screen: [], research: ['score'], score: [], round: [] };
 /** An obvious misfit from the screen goes to score instead (complete). */
-const NEXT: Partial<Record<RunKind, RunKind>> = { read: 'screen', screen: 'research', research: 'score' };
+const NEXT: Partial<Record<RunKind, RunKind>> = { read: 'match', screen: 'research', research: 'score' }; // match is absent: complete() decides its next step (flag or screen)
 // linkedin_login fails just that post and never pauses the rest: the read reports the wall to the LinkedIn integration,
 // whose state then asks the user to log in again in the app's browser (Integrations).
 const HARD_FAIL: ErrorKind[] = ['needs_login', 'linkedin_login', 'removed', 'too_little_text', 'chrome_locked', 'site_blocked'];
@@ -95,7 +95,7 @@ export class PipelineService implements Enqueuer {
   }
 
   /** Synchronous; safe inside an outer transaction (better-sqlite3 nests it as a savepoint). */
-  enqueue(jobId: number, kind: RunKind, roundId?: number, intent?: 'refresh'): number {
+  enqueue(jobId: number, kind: RunKind, roundId?: number, intent?: 'refresh' | 'resume'): number {
     const superseded: number[] = [];
     const id = this.db.transaction(() => {
       const supersede = (k: RunKind, round: number | null) => {
@@ -134,10 +134,20 @@ export class PipelineService implements Enqueuer {
    * that is the cut step; the pipeline chain carries on from the earliest one, and each round whose newest run was cut runs again.
    * The exception is a research the quick check skipped: its newest run was superseded by a re-read, so it is no cut step. */
   resumeJob(jobId: number): void {
-    const skipped = researchSkip(this.jobRuns(jobId));
-    const cut = (['read', 'screen', 'research', 'score'] as const).find((k) => !(k === 'research' && skipped) && this.latest(jobId, k)?.state === 'superseded');
-    // A cut refresh resumes as a refresh (I8).
-    if (cut) this.enqueue(jobId, cut, undefined, this.latest(jobId, cut)?.intent === 'refresh' ? 'refresh' : undefined);
+    const rs = this.jobRuns(jobId);
+    const skipped = researchSkip(rs);
+    const cut = (['read', 'match', 'screen', 'research', 'score'] as const).find((k) => !(k === 'research' && skipped) && this.latest(jobId, k)?.state === 'superseded');
+    const intent = cut ? (this.latest(jobId, cut)?.intent ?? undefined) : undefined;
+    // A cut refresh resumes as a refresh (I8), a cut carry-on match as one.
+    if (cut) this.enqueue(jobId, cut, undefined, intent);
+    // A carried-on copy also gets its missing carry-on (carrySteps) when the re-queued step will not carry the chain on itself: a screen
+    // queues nothing after a research since the read, and a Check again (a plain match) nothing once a screen exists since the read,
+    // else a screen that does the same.
+    const screen = sinceRead(rs, 'screen', true);
+    const plainMatch = cut === 'match' && intent !== 'resume';
+    const stalls = ((cut === 'screen' || plainMatch) && researchSinceRead(rs)) || (plainMatch && !!screen && screen.state !== 'superseded');
+    const job = this.db.select().from(jobs).where(eq(jobs.id, jobId)).get();
+    if (stalls && job && carriedCopy(job)) for (const k of carrySteps(this.jobRuns(jobId), false) ?? []) if (k !== cut) this.enqueue(jobId, k, undefined, carryIntent(rs, k));
     const roundRuns = this.db.select().from(runs).where(and(eq(runs.jobId, jobId), eq(runs.kind, 'round'))).orderBy(desc(runs.id)).all();
     for (const rid of new Set(roundRuns.map((r) => r.roundId))) {
       if (rid !== null && roundRuns.find((r) => r.roundId === rid)?.state === 'superseded') this.enqueue(jobId, 'round', rid);
@@ -325,11 +335,44 @@ export class PipelineService implements Enqueuer {
         .run();
       if (changes === 0) return false; // superseded: discard (I14)
       let next = NEXT[run.kind as RunKind];
+      const me = tx.select().from(jobs).where(eq(jobs.id, run.jobId)).get()!;
       if (run.kind === 'read') {
         // The same role already on the board: stop before any AI is spent on this copy ("Not a duplicate" carries it on).
         const original = this.sameRole(run.jobId, res.output as ParseOutput, []);
-        tx.update(jobs).set({ duplicateOf: original ?? null }).where(eq(jobs.id, run.jobId)).run();
-        if (original !== undefined) next = undefined;
+        // A flag the judge set stays (a re-read must not unblock a copy of an applied job when the judge then fails); the exact check
+        // may name another job, and "Not the same job" still dismisses it. A flag the exact check set is the exact check's to clear.
+        // It clears only when a judge run newer than the one that set it finished without failing, checked that job and did not say same:
+        // a failed or empty re-judge, however many in a row, says nothing about it.
+        const matches = this.jobRuns(run.jobId).filter((r) => r.kind === 'match' && r.state === 'done');
+        const setter = me.duplicateOf === null ? undefined : matches.filter((r) => matchOutput(r)?.copyOf === me.duplicateOf).at(-1);
+        const cleared = !!setter && matches.some((r) => {
+          const o = matchOutput(r);
+          return r.id > setter.id && !!o && !o.failed && o.checked.includes(me.duplicateOf!) && o.copyOf !== me.duplicateOf;
+        });
+        const flag = original ?? (setter && !cleared ? me.duplicateOf : null);
+        tx.update(jobs).set({ duplicateOf: flag }).where(eq(jobs.id, run.jobId)).run();
+        if (stoppedByFlag({ ...me, duplicateOf: flag })) next = undefined; // Apply anyway keeps the flag but never stops
+        else if (me.byHand || me.applyAgainAt !== null) next = 'screen'; // a hand-added job is never judged
+      }
+      if (run.kind === 'match') {
+        // The flag is written only on a job with none, never against a job already flagged as a copy of this one (the
+        // first to finish wins); the job stops only when this transaction wrote it.
+        const o = res.output as MatchOutput;
+        const other = o.copyOf === null ? undefined : tx.select().from(jobs).where(eq(jobs.id, o.copyOf)).get();
+        const wrote = me.applyAgainAt === null && !!other && other.id !== run.jobId && other.duplicateOf !== run.jobId
+          && tx.update(jobs).set({ duplicateOf: other.id }).where(and(eq(jobs.id, run.jobId), isNull(jobs.duplicateOf))).run().changes > 0;
+        // A job already stopped by its flag stays stopped. A match Not the same job queued (intent resume) carries the chain on from its
+        // missing step (carrySteps), whatever ran before it; any other match goes on to the screen unless one exists since the read (a
+        // screen archive cut, superseded, counts as none), so a Check again queues nothing.
+        const rs = this.jobRuns(run.jobId);
+        const screen = sinceRead(rs, 'screen', true);
+        if (wrote || stoppedByFlag(tx.select().from(jobs).where(eq(jobs.id, run.jobId)).get()!)) next = undefined;
+        else if (run.intent === 'resume') {
+          next = undefined;
+          for (const k of carrySteps(rs, false) ?? []) this.enqueue(run.jobId, k, undefined, carryIntent(rs, k));
+        }
+        else if (!screen || screen.state === 'superseded') next = 'screen';
+        else next = undefined;
       }
       if (run.kind === 'research' && (res.output as ResearchOutput | null)?.client) {
         // An aggregator post's client may be known only now: the same check, keyed with this research. A flag already set stays.
@@ -338,7 +381,7 @@ export class PipelineService implements Enqueuer {
         const original = post ? this.sameRole(run.jobId, post, rs) : undefined;
         if (original !== undefined) {
           const { changes } = tx.update(jobs).set({ duplicateOf: original }).where(and(eq(jobs.id, run.jobId), isNull(jobs.duplicateOf))).run();
-          if (changes > 0) next = undefined;
+          if (changes > 0 && me.applyAgainAt === null) next = undefined; // Apply anyway keeps the flag but never stops
         }
       }
       if (run.kind === 'screen') {
@@ -346,6 +389,8 @@ export class PipelineService implements Enqueuer {
         if (researchSinceRead(this.jobRuns(run.jobId))) next = undefined;
         else if ((res.output as ScreenOutput | null)?.obviousMisfit === true) next = 'score';
       }
+      // The side-path guard: a screen, research or score that finishes on a stopped copy queues nothing.
+      if ((run.kind === 'screen' || run.kind === 'research' || run.kind === 'score') && stoppedByFlag(tx.select().from(jobs).where(eq(jobs.id, run.jobId)).get()!)) next = undefined;
       if (next) this.enqueue(run.jobId, next);
       if (run.kind === 'score') {
         const score = (res.output as ScoreOutput | null)?.score ?? null; // this run's own score: null for an output-less run
@@ -355,16 +400,12 @@ export class PipelineService implements Enqueuer {
     });
   }
 
-  /** The first other job read and open on the board (onBoard) whose newest finished read names the same role (roleKey). Only a job not
-   * on the board yet (initialized) is checked; a pair the user said differ (either way round) and a job flagged as a copy of this one
-   * never match. `rs`: this job's runs its key sees (none at the read; at research, the client it found). */
+  /** The read's (and research's) exact check: only a job not in the Inbox yet (initialized) is checked (exactCopyOf). `rs`: this job's
+   * runs its key sees (none at the read; at research, the client it found). */
   private sameRole(jobId: number, post: ParseOutput, rs: RunRow[]): number | undefined {
     const me = this.db.select().from(jobs).where(eq(jobs.id, jobId)).get();
-    const key = roleKey(roleCompanyKey(post, rs, me?.clientOverride ?? null), post.positionTitle);
-    if (!key || me?.status !== 'initialized') return undefined;
-    const mine = dismissedOf(me);
-    const skip = (o: JobRow) => !onBoard(o) || o.id === jobId || o.duplicateOf === jobId || dismissedOf(o).includes(jobId) || mine.includes(o.id);
-    return sameRoleJobs(this.db, post.positionTitle, key, (id) => this.jobRuns(id), this.log, skip).at(0)?.id;
+    if (me?.status !== 'initialized') return undefined;
+    return exactCopyOf(this.db, me, post, rs, (id) => this.jobRuns(id), this.log);
   }
 
   /** The row is still running THIS attempt: not superseded, not re-claimed after a stop/start (I14). */

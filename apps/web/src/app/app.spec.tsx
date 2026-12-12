@@ -9,7 +9,7 @@ import App from './app';
 const job = (id: number, o: Partial<JobSummary> = {}): JobSummary => ({
   id, url: `https://x.test/${id}`, status: 'ingested', outcome: null, company: `Co${id}`, companySource: 'post', via: [], title: 'Engineer',
   workMode: 'Remote', location: null, salary: null, salaryShort: null, techs: ['Go'], score: 7, stale: false, unscored: false, dealbreakerHit: false,
-  statusChangedAt: '2026-11-01', roundCount: 0, why: null, archived: false, isNew: false, movedBack: false, byHand: false, ratedByYou: 0, scoreYours: false, researchSkipped: null, duplicateOf: null, followUpOn: null, followUpReason: null, hasChat: false, ...o,
+  statusChangedAt: '2026-11-01', roundCount: 0, why: null, archived: false, isNew: false, movedBack: false, byHand: false, ratedByYou: 0, scoreYours: false, researchSkipped: null, duplicateOf: null, similarApplied: null, matchFailed: false, matchedBy: null, applyAgain: false, copyBlock: false, blockedBy: null, followUpOn: null, followUpReason: null, hasChat: false, stopped: !!o.duplicateOf && !o.applyAgain && o.status === 'initialized', ...o,
 });
 const serve = (body: object) => server.use(http.get('*/api/jobs', () => HttpResponse.json({ noProfile: false, rejected: [], line: 5, ...body })));
 const entry = (jobId: number, refresh = false) => ({ jobId, eventId: 100 + jobId, score: 3, below: 5, refresh, at: '2026-11-20T10:00:00.000Z' });
@@ -804,8 +804,8 @@ describe('App shell', () => {
     await waitFor(() => expect(screen.getByRole('tab', { name: 'Inbox 2' })).toBeTruthy());
   });
 
-  it('Open the other in the detail panel switches the panel to the other job', async () => {
-    const jobs = [job(1, { company: 'Acme' }), job(2, { status: 'initialized', score: null, company: 'Acme copy', duplicateOf: { id: 1, company: 'Acme', companySource: 'post', via: [], url: 'https://x.com/1', status: 'ingested', archived: false, title: 'Engineer' } })];
+  it('the other job\'s name link in the detail panel switches the panel to the other job', async () => {
+    const jobs = [job(1, { company: 'Acme' }), job(2, { status: 'initialized', score: null, company: 'Acme copy', duplicateOf: { id: 1, company: 'Acme', companySource: 'post', via: [], url: 'https://x.com/1', status: 'ingested', archived: false, title: 'Engineer', history: [] } })];
     serve({ jobs });
     server.use(http.get('*/api/jobs/:id', ({ params }) => {
       const j = jobs.find((x) => x.id === Number(params.id));
@@ -815,7 +815,7 @@ describe('App shell', () => {
     fireEvent.click((await screen.findByText('Acme copy')).closest('article') as HTMLElement);
     const sheet = await screen.findByRole('dialog');
     await within(sheet).findByText('Acme copy');
-    fireEvent.click(within(sheet).getByRole('button', { name: 'Open the other' }));
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Acme - Engineer' }));
     expect(await within(screen.getByRole('dialog')).findByText('Acme')).toBeTruthy();
   });
 

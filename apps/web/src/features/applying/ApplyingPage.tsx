@@ -69,7 +69,7 @@ function Queued({ r, n, onOpenJob }: { r: ApplyRunView; n: number; onOpenJob: (i
   const [started, setStarted] = useState(false);
   const remove = () => once('remove', () => act.mutateAsync({ id: r.id, action: 'remove' }).catch((e: unknown) => { setStarted(e instanceof ApiError && e.status === 409); throw e; }));
   return (
-    <Row r={r} n={n} onOpenJob={onOpenJob}>
+    <Row r={r} n={n} onOpenJob={onOpenJob} line={r.heldBy && <span>{applyCopy.heldBy(r.heldBy.company)}</span>}>
       <Button size="sm" variant="outline" disabled={next.isPending} onClick={() => once('next', () => next.mutateAsync(r.id))}>Run next</Button>
       {started
         ? <Button size="sm" variant="outline" disabled={pending('stop')} onClick={() => once('stop', () => act.mutateAsync({ id: r.id, action: 'stop' }))}>Stop</Button>
@@ -105,7 +105,7 @@ function Finished({ r, onOpenJob, onOpenRun }: { r: ApplyRunView; onOpenJob: (id
   const [head, detail] = couldnt ? [<RunPill state="closed" label={COULDNT} />, reason.slice(`${COULDNT} · `.length)] : [<Badge>{reason}</Badge>, ''];
   return (
     <Row r={r} onOpenJob={onOpenJob} line={<>{head} <span>{[detail, ended && shortDate(ended)].filter(Boolean).join(' · ')}{back}</span></>}>
-      {r.jobBack && <Button size="sm" variant="outline" disabled={over.isPending} onClick={() => once('start-over', () => over.mutateAsync(r.id))}>Start over</Button>}
+      {r.jobBack && r.reason !== 'copy-pending' && <Button size="sm" variant="outline" disabled={over.isPending} onClick={() => once('start-over', () => over.mutateAsync(r.id))}>Start over</Button>}
     </Row>
   );
 }

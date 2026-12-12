@@ -5,6 +5,7 @@ import { http, HttpResponse, delay } from 'msw';
 import type { ApplyData, ApplyFrame, ApplyRunDetail, ApplyRunView } from '@jh/shared';
 import { server } from '../../test/setup';
 import { renderWithClient, testQueryClient } from '../../test/fixtures';
+import { shortDate } from '@/lib/format';
 import { ApplyPanel, type PanelMode } from './ApplyPanel';
 
 const AT = '2026-11-28T10:42:00.000Z';
@@ -12,7 +13,7 @@ const detail = (o: Partial<ApplyRunDetail> = {}): ApplyRunDetail => ({
   id: 1, jobId: 101, company: 'Northwind Robotics', title: 'Senior Backend Engineer', score: 8.4, state: 'running', reason: null, turn: null, pos: null,
   filled: false, line: 'Typing your phone number', startedAt: AT, endedAt: null, jobBack: true,
   control: 'agent', steps: [{ at: AT, kind: 'ok', text: 'Opened the job post', sub: 'job-boards.greenhouse.io' }, { at: AT, kind: 'now', text: 'Typing your phone number' }],
-  questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: 'job-boards.greenhouse.io', stepOf: null, page: 1, savedResume: null, ...o,
+  questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: 'job-boards.greenhouse.io', stepOf: null, page: 1, appliedBefore: null, savedResume: null, ...o,
 });
 const view = (id: number, company: string): ApplyRunView => ({ id, jobId: 100 + id, company, title: 'Engineer', score: 7, state: 'queued', reason: null, turn: null, pos: id, filled: false, line: '', startedAt: null, endedAt: null, jobBack: false });
 
@@ -37,6 +38,8 @@ function serve(get: () => ApplyRunDetail, { frames = [] as ApplyFrame[], queue =
     }),
     http.post('*/api/apply/runs/:id/*', write),
     http.delete('*/api/apply/runs/:id', write),
+    http.post('*/api/jobs/:id/apply-again', write),
+    http.post('*/api/apply', write),
   );
   return hits;
 }
@@ -47,6 +50,128 @@ const btn = (name: string | RegExp) => screen.getByRole('button', { name });
 
 describe('ApplyPanel', () => {
   afterEach(() => vi.useRealTimers());
+
+  describe('a posting already applied to', () => {
+    const other = { id: 36, company: 'Rula', companySource: 'post' as const, via: [], url: 'https://x/36', status: 'done' as const, archived: false, title: 'Staff SWE', history: [{ kind: 'applied' as const, at: '2026-12-02T12:00:00Z' }, { kind: 'done' as const, outcome: 'Rejected' as const, at: '2026-12-07T12:00:00Z' }] };
+    const off = (el: HTMLElement) => el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true';
+    const renderRun = (o: Partial<ApplyRunDetail>, onOpenJob = vi.fn()) => {
+      const hits = serve(() => detail({ jobId: 9, appliedBefore: other, ...o }));
+      renderWithClient(<ApplyPanel {...props()} onOpenJob={onOpenJob} />);
+      return hits;
+    };
+
+    it('applied-before: says where you applied, nothing was sent; Apply anyway? (confirmed) clears the block and starts over; Remove closes', async () => {
+      const hits = renderRun({ state: 'stopped', reason: 'applied-before' });
+      const bold = await screen.findByText('Stopped before filling anything.');
+      expect(bold.tagName).toBe('B');
+      const box = bold.parentElement!;
+      expect(box.textContent).toBe(`Stopped before filling anything. You already applied to this posting on ${shortDate('2026-12-02T12:00:00Z')} (Rula - Staff SWE), and Rula rejected you on ${shortDate('2026-12-07T12:00:00Z')}. Nothing was sent.`);
+      expect(screen.getByText('Nothing was sent.')).toBeTruthy();
+      expect(screen.getByText("The agent checks the employer's own page because boards repost the same job under other titles.")).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Not the same job' })).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Apply anyway?' }));
+      expect(hits).toEqual([]); // the first press only arms
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm?' }));
+      await waitFor(() => expect(hits.map((c) => c.path)).toEqual(['/api/jobs/9/apply-again', '/api/apply/runs/1/start-over']));
+      expect(JSON.parse(hits[0].body)).toEqual({ on: true });
+      fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+      await waitFor(() => expect(hits.at(-1)?.path).toBe('/api/apply/runs/1?action=close'));
+    });
+
+    it('names the applied job as a link that opens it', async () => {
+      const onOpenJob = vi.fn();
+      renderRun({ state: 'stopped', reason: 'applied-before' }, onOpenJob);
+      fireEvent.click(await screen.findByRole('button', { name: 'Rula - Staff SWE' }));
+      expect(onOpenJob).toHaveBeenCalledWith(36);
+    });
+
+    it('copy-pending: says it waits in the queue for your answer; no Start over or Apply anyway', async () => {
+      renderRun({ state: 'closed', reason: 'copy-pending', endedAt: AT });
+      expect(await within(await panel()).findByText('Stopped: you may already have applied to this posting, so it waits in the queue for your answer')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Start over' })).toBeNull();
+      expect(screen.queryByRole('button', { name: /Apply anyway/ })).toBeNull();
+    });
+
+    it('applied-before: no rejection clause when the other job was not rejected', async () => {
+      renderRun({ state: 'stopped', reason: 'applied-before', appliedBefore: { ...other, history: [other.history[0]] } });
+      const bold = await screen.findByText('Stopped before filling anything.');
+      expect(bold.parentElement!.textContent).toBe(`Stopped before filling anything. You already applied to this posting on ${shortDate('2026-12-02T12:00:00Z')} (Rula - Staff SWE). Nothing was sent.`);
+    });
+
+    it('copy-applied after the form was filled: its own lead, never "Stopped before filling anything" or "this posting"; names the copy and its history; Not submitted', async () => {
+      renderRun({ state: 'stopped', reason: 'copy-applied', filled: true });
+      const bold = await screen.findByText('Removed: a copy of a job you already applied to');
+      const box = bold.parentElement!;
+      expect(box.textContent).toContain('Rula - Staff SWE');
+      expect(box.textContent).toContain(`You applied on ${shortDate('2026-12-02T12:00:00Z')}`);
+      expect(screen.getByText('Not submitted.')).toBeTruthy();
+      expect(screen.queryByText(/Stopped before filling anything/)).toBeNull();
+      expect(screen.queryByText(/this posting/)).toBeNull();
+      expect(screen.queryByText(/boards repost/)).toBeNull();
+    });
+
+    it('no Apply anyway? once the job has left the Inbox (jobBack false)', async () => {
+      renderRun({ state: 'stopped', reason: 'applied-before', jobBack: false });
+      await screen.findByRole('button', { name: 'Remove' });
+      expect(screen.queryByRole('button', { name: 'Apply anyway?' })).toBeNull();
+    });
+
+    it('a requeue the server skips shows its reason', async () => {
+      renderRun({ state: 'closed', reason: 'copy-applied' });
+      server.use(http.post('*/api/apply', () => HttpResponse.json({ queued: [], skipped: [{ id: 9, why: 'not-in-inbox' }] })));
+      fireEvent.click(await screen.findByRole('button', { name: 'Apply anyway?' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm?' }));
+      expect((await screen.findByRole('alert')).textContent).toBe("Couldn't start: the job is no longer in the Inbox.");
+    });
+
+    it('a later successful requeue clears the earlier skipped reason', async () => {
+      renderRun({ state: 'closed', reason: 'copy-applied' });
+      server.use(http.post('*/api/apply', () => HttpResponse.json({ queued: [], skipped: [{ id: 9, why: 'not-in-inbox' }] })));
+      fireEvent.click(await screen.findByRole('button', { name: 'Apply anyway?' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm?' }));
+      await screen.findByRole('alert');
+      server.use(http.post('*/api/apply', () => HttpResponse.json({ queued: [{ jobId: 9, runId: 2 }], skipped: [] })));
+      fireEvent.click(screen.getByRole('button', { name: 'Apply anyway?' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm?' }));
+      await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+    });
+
+    it('Remove is disabled while the Apply anyway sequence runs', async () => {
+      const hits = renderRun({ state: 'stopped', reason: 'applied-before' });
+      server.use(http.post('*/api/jobs/:id/apply-again', async () => { await delay(300); return new HttpResponse(null, { status: 204 }); }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Apply anyway?' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm?' }));
+      await waitFor(() => expect(off(screen.getByRole('button', { name: 'Remove' }))).toBe(true));
+      await waitFor(() => expect(hits.map((c) => c.path)).toEqual(['/api/apply/runs/1/start-over']));
+      await waitFor(() => expect(off(screen.getByRole('button', { name: 'Remove' }))).toBe(false));
+    });
+
+    it('copy-applied (a removed run): Apply anyway? clears the block and queues the job again; there is no Remove', async () => {
+      const hits = renderRun({ state: 'closed', reason: 'copy-applied' });
+      await screen.findByRole('button', { name: 'Apply anyway?' });
+      expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Apply anyway?' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm?' }));
+      await waitFor(() => expect(hits.map((c) => c.path)).toEqual(['/api/jobs/9/apply-again', '/api/apply']));
+      expect(JSON.parse(hits[1].body)).toEqual({ ids: [9] });
+    });
+
+    it('a failed apply-again does not start the run over', async () => {
+      const hits = renderRun({ state: 'stopped', reason: 'applied-before' });
+      server.use(http.post('*/api/jobs/:id/apply-again', () => new HttpResponse(null, { status: 500 })));
+      fireEvent.click(await screen.findByRole('button', { name: 'Apply anyway?' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm?' }));
+      await wait(150);
+      expect(hits.map((c) => c.path)).toEqual([]);
+    });
+
+    it('no appliedBefore (the other job is gone): still stopped before filling, with no name and no date', async () => {
+      renderRun({ state: 'stopped', reason: 'applied-before', appliedBefore: null });
+      expect((await screen.findByText('Stopped before filling anything.')).parentElement!.textContent).toBe('Stopped before filling anything. You already applied to this posting. Nothing was sent.');
+      expect(screen.getByText('Nothing was sent.')).toBeTruthy();
+      expect(screen.queryByText(/Invalid Date/)).toBeNull();
+    });
+  });
 
   it('tab: the side body without the aside, Expand and Close; Pop out stays', async () => {
     serve(() => detail());

@@ -6,7 +6,7 @@ import { DAY, type CompanyView, type JobDetail, type JobSummary, type LearningDa
 export const job = (id: number, o: Partial<JobSummary> = {}): JobSummary => ({
   id, url: `https://x.test/${id}`, status: 'ingested', outcome: null, company: `Co${id}`, companySource: 'post', via: [], title: 'Engineer',
   workMode: 'Remote', location: 'Berlin', salary: '$100k', salaryShort: '$100k', techs: ['Go'], score: 7, stale: false, unscored: false, dealbreakerHit: false,
-  statusChangedAt: '2026-11-01', roundCount: 0, why: null, archived: false, isNew: false, movedBack: false, byHand: false, ratedByYou: 0, scoreYours: false, researchSkipped: null, duplicateOf: null, followUpOn: null, followUpReason: null, hasChat: false, ...o,
+  statusChangedAt: '2026-11-01', roundCount: 0, why: null, archived: false, isNew: false, movedBack: false, byHand: false, ratedByYou: 0, scoreYours: false, researchSkipped: null, duplicateOf: null, similarApplied: null, matchFailed: false, matchedBy: null, applyAgain: false, copyBlock: false, blockedBy: null, followUpOn: null, followUpReason: null, hasChat: false, stopped: !!o.duplicateOf && !o.applyAgain && o.status === 'initialized', ...o,
 });
 
 /** The Profile's learning section with nothing rated yet; a page that renders the Profile needs an answer for it. */
@@ -45,10 +45,10 @@ export const company = (o: Partial<CompanyView> = {}): CompanyView => ({
 export const parse: NonNullable<JobDetail['parse']> = { companyName: 'Acme', positionTitle: 'Engineer', location: 'Berlin', workMode: 'Remote', salary: null, technologies: ['Go'], description: 'Build things.', benefits: [], companyClaims: [], postedBy: [] };
 
 export const detail = (id: number, o: Partial<JobDetail> = {}): JobDetail => ({
-  ...job(id), notes: '', timeline: [{ fromStatus: null, toStatus: 'initialized', outcome: null, note: null, at: '2026-11-19T10:00:00.000Z' }],
+  ...job(id, o), notes: '', timeline: [{ fromStatus: null, toStatus: 'initialized', outcome: null, note: null, at: '2026-11-19T10:00:00.000Z' }],
   noProfile: false, rounds: [], profileVersion: null, scoredAt: null, pasted: false, learning: null,
   parse, postRange: null,
-  companyResearch: company(),
+  companyResearch: company(), companyJobs: [],
   scoreDetail: { score: 7, rationale: 'Strong match.', strengths: ['TS'], gaps: ['Go'], dealbreakersHit: [] }, yourScores: {},
   ...o,
 });

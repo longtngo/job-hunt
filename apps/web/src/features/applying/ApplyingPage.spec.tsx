@@ -96,6 +96,14 @@ describe('ApplyingPage', () => {
     await waitFor(() => expect(next).toEqual(['/api/apply/runs/12/next']));
   });
 
+  it('Up next: a run held by a copy\'s "Did it go through?" says why; the free one says nothing', async () => {
+    serve(seeded({ queue: [run(11, { company: 'Lumen Health', heldBy: { company: 'Orbit' } }), run(12, { company: 'Brightline Freight' })] }));
+    renderWithClient(<ApplyingPage {...props()} />);
+    expect(await screen.findByRole('heading', { name: 'Up next' })).toBeTruthy();
+    expect(within(row('Lumen Health')).getByText('Waiting: did your Orbit application go through? Answer that first.')).toBeTruthy();
+    expect(within(row('Brightline Freight')).queryByText(/^Waiting:/)).toBeNull();
+  });
+
   it('Up next numbers from 1 with nothing running', async () => {
     serve(seeded({ now: null }));
     renderWithClient(<ApplyingPage {...props()} />);
@@ -184,6 +192,18 @@ describe('ApplyingPage', () => {
     expect(within(of).getByText(/^no Apply button · Nov 2[67] · back in the Inbox$/)).toBeTruthy();
     expect(within(of).getByRole('button', { name: 'Start over' })).toBeTruthy();
     expect(within(kb).queryByRole('button', { name: 'Start over' })).toBeNull();
+  });
+
+  it('a run stopped copy-pending reads its reason, and its job held in the queue says what it waits on; no Start over', async () => {
+    serve(seeded({
+      queue: [run(21, { jobId: 120, company: 'Rula', heldBy: { company: 'Acme' } })],
+      finished: [run(20, { jobId: 120, company: 'Rula', state: 'closed', reason: 'copy-pending', jobBack: true, pos: null, endedAt: ENDED })],
+    }));
+    renderWithClient(<ApplyingPage {...props()} />);
+    const badge = await screen.findByText('Stopped: you may already have applied to this posting, so it waits in the queue for your answer');
+    const fin = badge.closest('article') as HTMLElement;
+    expect(within(fin).queryByRole('button', { name: 'Start over' })).toBeNull();
+    expect(screen.getByText('Waiting: did your Acme application go through? Answer that first.')).toBeTruthy();
   });
 
   it('empty: Nothing to apply for, Go to Inbox, and no Finished yet', async () => {

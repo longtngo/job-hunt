@@ -877,17 +877,21 @@ describe('Board', () => {
   it('a possible duplicate sits in the Inbox column\'s "Needs your attention" section with its note and both buttons', async () => {
     await view([
       job(1, { status: 'ingested', score: 5 }),
-      job(2, { status: 'initialized', score: null, duplicateOf: { id: 1, company: 'Co1', companySource: 'post', via: [], url: 'https://x.com/1', status: 'ingested', archived: false, title: 'Engineer' } }),
+      job(2, { status: 'initialized', score: null, duplicateOf: { id: 1, company: 'Co1', companySource: 'post', via: [], url: 'https://x.com/1', status: 'ingested', archived: false, title: 'Engineer', history: [] } }),
     ]);
     const names = (c: HTMLElement) => within(c).getAllByRole('article').map((a) => within(a).getByText(/^Co\d$/).textContent);
     expect(names(col('Inbox'))).toEqual(['Co2', 'Co1']);
     expect(within(col('Inbox')).getByText('Needs your attention (1)')).toBeTruthy();
     expect(within(col('Being read')).queryAllByRole('article')).toEqual([]);
-    const card = screen.getAllByRole('article').find((a) => within(a).queryByText('Co2'));
-    if (!card) throw new Error('no Co2 card');
-    expect(within(card).getByText('Looks like the same role as Co1 - Engineer (already on your board).')).toBeTruthy();
-    expect(within(card).getByRole('button', { name: 'Open the other' })).toBeTruthy();
-    expect(within(card).getByRole('button', { name: 'Not a duplicate' })).toBeTruthy();
+    const card = document.querySelector('article[data-job-id="2"]') as HTMLElement;
+    expect(within(card).getByText(/^Looks like the same role as/)).toBeTruthy();
+    expect(within(card).getByRole('button', { name: 'Co1 - Engineer' })).toBeTruthy();
+    expect(within(card).getByRole('button', { name: 'Not the same job' })).toBeTruthy();
+  });
+
+  it('a similar role shows its note on the Board card too', async () => {
+    await view([job(1, { status: 'ingested', score: 5, similarApplied: { id: 9, company: 'Rula', companySource: 'post', via: [], url: 'https://x.com/9', status: 'applied', archived: false, title: 'Senior Engineer', history: [{ kind: 'applied', at: '2026-12-02T12:00:00Z' }] } })]);
+    expect(within(document.querySelector('article[data-job-id="1"]') as HTMLElement).getByText(/^You applied for another Rula role:/)).toBeTruthy();
   });
 
   it('no attention section when nothing failed', async () => {

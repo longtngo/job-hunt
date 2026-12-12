@@ -3,6 +3,7 @@ import { companyLabel } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { MetaLine, NewChip } from '@/features/shared/MetaLine';
 import { DuplicateNote } from '@/features/shared/DuplicateNote';
+import { SimilarNote } from '@/features/shared/SimilarNote';
 import { Progress } from '@/features/shared/Progress';
 import { HandLine, handLineShown } from '@/features/shared/HandLine';
 import { RatedBadge } from '@/features/shared/RatedBadge';
@@ -38,6 +39,7 @@ export function JobCard({ job: j, onOpen, draggable, selected, noProfile, onChat
         <HandLine job={j} noProfile={noProfile} />
         {working && <Progress job={j} onFix={onOpen} />}
         <DuplicateNote job={j} onOpen={onOpen} />
+        <SimilarNote job={j} onOpen={onOpen} />
       </div>
     </article>
   );

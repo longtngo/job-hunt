@@ -14,6 +14,8 @@
   --color-lo: var(--lo);
   --color-hi-soft: var(--hi-soft);
   --color-mid-soft: var(--mid-soft);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
   --color-lo-soft: var(--lo-soft);
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
@@ -55,6 +57,8 @@
   --radius-4xl: calc(var(--radius) * 2.6);
 }
 
+@keyframes confirm-drain { from { width: 100%; } to { width: 0; } }
+
 :root {
   /* Tokens from the agreed prototype (v2.html): pine accent, score bands. */
   --background: #f4f6f5;
@@ -82,6 +86,8 @@
   --lo: #ab4137;
   --hi-soft: #e2f1e7;
   --mid-soft: #f7ebd6;
+  --warning: #f2b84b;
+  --warning-foreground: #3d2a00;
   --lo-soft: #f7e1de;
   color-scheme: light;
 }
@@ -111,6 +117,8 @@
   --lo: #e07c70;
   --hi-soft: #1c3326;
   --mid-soft: #3a2e17;
+  --warning: #d9a03f;
+  --warning-foreground: #1f1500;
   --lo-soft: #3b2220;
   color-scheme: dark;
 }

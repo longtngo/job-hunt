@@ -2,7 +2,7 @@ import { asSchema } from 'ai';
 import { toJSONSchema } from 'zod';
 import type { CompanyView, JobDetail } from './schemas';
 import { DAY } from './dates';
-import { BREAKDOWN_KEYS, isOldResearch, Outcome, RESEARCH_TTL_DAYS, researchExpiresAt, ParseCall, ParseOutput, ResearchCall, ResearchOutput, RoundInput, RoundPatch, TOPICS, INSIGHTS, OVERVIEW, PayFigure, PayList, PayCall, StoredInsights, RunKind, ScoreCall, ScoreLearnedCall, ScreenOutput, ScoreOutput, SYSTEM_STATUSES, Status, ViewInput } from './schemas';
+import { BREAKDOWN_KEYS, isOldResearch, Outcome, RESEARCH_TTL_DAYS, researchExpiresAt, ParseCall, ParseOutput, ResearchCall, ResearchOutput, RoundInput, RoundPatch, TOPICS, INSIGHTS, OVERVIEW, PayFigure, PayList, PayCall, StoredInsights, RunKind, ScoreCall, ScoreLearnedCall, ScreenOutput, MatchOutput, ScoreOutput, SYSTEM_STATUSES, Status, ViewInput } from './schemas';
 
 const JOB1 = {"companyName":"Ladders (posting for a client company)","positionTitle":"Forward Deployed Engineer","location":"United States","workMode":"Remote","salary":"$180K/yr - $240K/yr","technologies":["AI/ML","LLM-based methods","APIs","Distributed systems","Backend","Frontend","Infrastructure"],"description":"A Forward Deployed Engineer role at the intersection of software engineering, customer delivery, and applied AI, for a client in the Enterprise Technology space. Responsibilities include engaging directly with customers to identify workflows and pain points, developing core platform features and customer-specific integrations, building and deploying AI-enabled applications and workflow automation, translating customer needs into technical requirements, overseeing delivery from prototype to production, integrating with customer systems and data sources, collaborating with cross-functional teams, and debugging deployed environments. Requires 8+ years of software engineering experience, proficiency in applying AI/ML techniques (especially LLM-based methods), scalable system design experience, strong backend/distributed systems/API background, full-stack comfort, ability to navigate ambiguous customer environments, and strong communication and debugging skills.","benefits":["Career advancement opportunities with strong performance","100% employer-paid comprehensive health care for employees and families","14 weeks of paid maternity and paternity leave at normal pay","Unlimited PTO with management approval","Professional development and continued learning opportunities","Optional 401K, FSA, and equity incentives available","Mental health benefits through Tara Mind"],"companyClaims":["Equal opportunity employer","Encourages applicants even if they don't meet every qualification"]};
 
@@ -85,8 +85,10 @@ describe('schemas', () => {
     expect(ScoreCall.parse(forged)).not.toHaveProperty('learned');
     expect(ScoreLearnedCall.parse(forged)).not.toHaveProperty('learned');
   });
-  it('screen is a run kind between read and research, with a misfit verdict and a reason', () => {
-    expect(RunKind.options).toEqual(['read', 'screen', 'research', 'score', 'round']);
+  it('match and screen are run kinds between read and research, with a misfit verdict and a reason', () => {
+    expect(RunKind.options).toEqual(['read', 'match', 'screen', 'research', 'score', 'round']);
+    expect(MatchOutput.safeParse({ copyOf: null, checked: [3], failed: false }).success).toBe(true);
+    expect(MatchOutput.safeParse({ copyOf: 'x', checked: [], failed: false }).success).toBe(false);
     expect(ScreenOutput.safeParse({ obviousMisfit: true, reason: 'Sales role.' }).success).toBe(true);
     expect(ScreenOutput.safeParse({ obviousMisfit: 'yes', reason: '' }).success).toBe(false);
   });

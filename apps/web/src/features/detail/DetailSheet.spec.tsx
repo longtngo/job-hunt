@@ -38,6 +38,78 @@ beforeEach(() => {
 });
 
 describe('DetailSheet', () => {
+  describe('Your history at <Company> edges', () => {
+    const o = (id: number, same: boolean, over: object = {}) => ({ id, company: 'Rula', companySource: 'post' as const, via: [], url: 'https://jobs.ashbyhq.com/rula/1', status: 'done' as const, archived: false, title: `T${id}`, history: [], same, ...over });
+    it('no other jobs: says so and lists nothing', async () => {
+      await open(detail(5, { company: 'Rula', companyJobs: [] }));
+      const sec = screen.getByRole('heading', { name: 'Your history at Rula' }).parentElement!;
+      expect(within(sec).getByText('No other Rula jobs on your board.')).toBeTruthy();
+      expect(within(sec).queryByRole('list')).toBeNull();
+    });
+    it('a null or missing companyJobs (the company is unknown): no section', async () => {
+      await open(detail(5, { company: 'Client not named', companyJobs: null as never }));
+      expect(screen.queryByText(/^Your history at/)).toBeNull();
+      cleanup();
+      await open({ ...detail(5, { company: 'Rula' }), companyJobs: undefined } as unknown as JobDetail);
+      expect(screen.queryByText(/^Your history at/)).toBeNull();
+    });
+    it('no company: no section', async () => {
+      await open(detail(5, { company: null, companyJobs: [o(1, false)] }));
+      expect(screen.queryByText(/^Your history at/)).toBeNull();
+    });
+    it('one job, none the same: singular and "None of them is this job."', async () => {
+      await open(detail(5, { company: 'Rula', companyJobs: [o(1, false)] }));
+      expect(screen.getByText('1 other job on your board. None of them is this job.')).toBeTruthy();
+    });
+    it('the AI-matched job reads "Same opening (AI)"; another same job reads "Same role"; a job with no poster is named by its link host', async () => {
+      await open(detail(5, { company: 'Rula', matchedBy: 'ai', duplicateOf: o(1, true) as never, companyJobs: [o(1, true), o(2, true)] }));
+      const items = within(screen.getByRole('heading', { name: 'Your history at Rula' }).parentElement!).getAllByRole('listitem');
+      expect(within(items[0]).getByText(/^Same opening \(AI\) · via jobs\.ashbyhq\.com · job 1$/)).toBeTruthy();
+      expect(within(items[1]).getByText(/^Same role · via jobs\.ashbyhq\.com · job 2$/)).toBeTruthy();
+    });
+    it('one span per event with its own tone: applied green, rejected red, in your Inbox amber, set aside and archived muted', async () => {
+      const hist = [{ kind: 'applied', at: '2026-12-04T12:00:00Z' }, { kind: 'done', outcome: 'Rejected', at: '2026-12-06T12:00:00Z' }, { kind: 'done', outcome: 'Abandoned', at: '2026-12-07T12:00:00Z' }, { kind: 'archived', at: '2026-12-08T12:00:00Z' }, { kind: 'inbox' }];
+      await open(detail(5, { company: 'Rula', companyJobs: [o(1, false, { history: hist })] }));
+      const li = within(screen.getByRole('heading', { name: 'Your history at Rula' }).parentElement!).getByRole('listitem');
+      const spans = ['Applied ', 'Rejected ', 'Set aside ', 'Archived ', 'In your Inbox'].map((t) => within(li).getByText(new RegExp(`^${t}`)));
+      expect(spans.map((e) => e.querySelector('i')!.className.match(/bg-(hi|lo|mid|muted-foreground)/)![0])).toEqual(['bg-hi', 'bg-lo', 'bg-muted-foreground', 'bg-muted-foreground', 'bg-mid']);
+      expect(spans[0].textContent).toBe('Applied Dec 4');
+    });
+    it('a title-matched same job reads "Same role", not the AI wording', async () => {
+      await open(detail(5, { company: 'Rula', matchedBy: 'title', duplicateOf: o(1, true) as never, companyJobs: [o(1, true)] }));
+      expect(screen.getByText(/^Same role · via/)).toBeTruthy();
+    });
+    it('a title click opens that job', async () => {
+      const onOpen = vi.fn();
+      serve(detail(5, { company: 'Rula', companyJobs: [o(7, false)] }));
+      renderWithClient(<DetailSheet id={5} onClose={vi.fn()} onOpen={onOpen} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'T7' }));
+      expect(onOpen).toHaveBeenCalledWith(7);
+    });
+  });
+
+  it('Your history at <Company>: every other job, same or different role, its board and timeline; the matched one highlighted', async () => {
+    const h = [{ kind: 'applied' as const, at: '2026-12-02T12:00:00Z' }];
+    await open(detail(5, { company: 'Rula', companyJobs: [
+      { id: 36, company: 'Rula', companySource: 'post', via: [], url: 'https://jobs.ashbyhq.com/rula/1', status: 'done', archived: false, title: 'Staff SWE', history: h, same: true },
+      { id: 171, company: 'Rula', companySource: 'post', via: ['Built In'], url: 'https://builtin.com/job/171', status: 'ingested', archived: false, title: 'Billing Eng', history: [], same: false },
+    ] }));
+    const sec = screen.getByRole('heading', { name: 'Your history at Rula' }).parentElement!;
+    const items = within(sec).getAllByRole('listitem');
+    expect(items.map((li) => li.getAttribute('data-same'))).toEqual(['true', 'false']);
+    expect(within(items[0]).getByText(/^Same role · via jobs\.ashbyhq\.com/)).toBeTruthy();
+    expect(within(items[1]).getByText(/^Different role · via Built In/)).toBeTruthy();
+    expect(within(sec).getByText('2 other jobs on your board. The highlighted one is the same job as this.')).toBeTruthy();
+    expect(items[0].className).toContain('border-primary');
+    expect(items[1].className).not.toContain('border-primary');
+    expect(items[0].className).toContain('bg-accent');
+    expect(items[1].className).not.toContain('bg-accent');
+    const ev = within(items[0]).getByText(/^Applied /); // one span per event, text-xs muted, its own tone dot
+    expect(ev.className).toContain('text-xs');
+    expect(ev.className).toContain('text-muted-foreground');
+    expect(ev.querySelector('i')!.className).toContain('bg-hi');
+  });
+
   describe('the New mark', () => {
     const viewed: unknown[] = [];
     const record = (status = 201) => server.use(http.post('*/api/jobs/viewed', async ({ request }) => { viewed.push(await request.json()); return HttpResponse.json({ marked: 1 }, { status }); }));
@@ -1166,23 +1238,45 @@ describe('DetailSheet', () => {
     });
   });
 
-  it('a possible duplicate shows the note with Open the other and Not a duplicate', async () => {
+  it('a possible duplicate shows the note with the name link and Not the same job', async () => {
     const onOpen = vi.fn();
     server.use(http.post('*/api/jobs/:id/not-duplicate', rec('POST')));
-    serve(detail(2, { status: 'initialized', duplicateOf: { id: 1, company: 'Acme', companySource: 'post', via: [], url: 'https://x.com/1', status: 'ingested', archived: false, title: 'Engineer' } }));
+    serve(detail(2, { status: 'initialized', duplicateOf: { id: 1, company: 'Acme', companySource: 'post', via: [], url: 'https://x.com/1', status: 'ingested', archived: false, title: 'Engineer', history: [] } }));
     renderWithClient(<DetailSheet id={2} onClose={vi.fn()} onOpen={onOpen} />);
-    expect(await screen.findByText(copy.duplicateOf('Acme', 'Engineer'))).toBeTruthy();
+    expect(await screen.findByText(/^Looks like the same role as/)).toBeTruthy();
     // Re-score, research and re-read would skip the decision (or wait on a research that never ran): only the note's buttons carry it on.
     for (const name of ['Re-score', 'Re-run research', 'Research now', 'Re-read the post']) expect(screen.queryByRole('button', { name })).toBeNull();
     expect(screen.getByRole('button', { name: 'Archive' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Open the other' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Acme - Engineer' }));
     expect(onOpen).toHaveBeenCalledWith(1);
-    fireEvent.click(screen.getByRole('button', { name: 'Not a duplicate' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Not the same job' }));
     await waitFor(() => expect(calls).toEqual([{ method: 'POST', url: '/api/jobs/2/not-duplicate', body: undefined }]));
   });
 
+  it('an overridden copy keeps Re-score and shows the sheet note with Undo; a similar role shows its sentence', async () => {
+    const other = { id: 1, company: 'Acme', companySource: 'post' as const, via: [], url: 'https://x.com/1', status: 'done' as const, archived: false, title: 'Engineer', history: [] };
+    await open(detail(2, { status: 'ingested', duplicateOf: other, applyAgain: true, similarApplied: { ...other, id: 3, title: 'Other role', history: [{ kind: 'applied', at: '2026-12-02T12:00:00Z' }] } }));
+    expect(screen.getByText(/You chose to apply again\./)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Re-score' })).toBeTruthy();
+    expect(screen.getByText(/^You applied for another Acme role:/)).toBeTruthy();
+  });
+
+  it('an overridden Initialized copy and a flagged Ingested job both keep Re-score (neither is a stopped copy)', async () => {
+    const other = { id: 1, company: 'Acme', companySource: 'post' as const, via: [], url: 'https://x.com/1', status: 'done' as const, archived: false, title: 'Engineer', history: [] };
+    await open(detail(2, { status: 'initialized', duplicateOf: other, applyAgain: true }));
+    expect(screen.getByRole('button', { name: 'Re-score' })).toBeTruthy();
+  });
+
+  it('a flagged Ingested job keeps Re-score and its score tile', async () => {
+    const other = { id: 1, company: 'Acme', companySource: 'post' as const, via: [], url: 'https://x.com/1', status: 'done' as const, archived: false, title: 'Engineer', history: [] };
+    await open(detail(3, { status: 'ingested', duplicateOf: other }));
+    expect(screen.getByRole('button', { name: 'Re-score' })).toBeTruthy();
+    expect(screen.getByTestId('score')).toBeTruthy();
+  });
+
   it('a possible duplicate with no score shows no "-" score tile; a pasted post\'s source reads "Pasted text", not its link', async () => {
-    await open(detail(2, { status: 'initialized', score: null, scoreDetail: null, companyResearch: null, pasted: true, url: 'https://www.linkedin.com/login', duplicateOf: { id: 1, company: 'Acme', companySource: 'post', via: [], url: 'https://x.com/1', status: 'ingested', archived: false, title: 'Engineer' } }));
+    await open(detail(2, { status: 'initialized', score: null, scoreDetail: null, companyResearch: null, pasted: true, url: 'https://www.linkedin.com/login', duplicateOf: { id: 1, company: 'Acme', companySource: 'post', via: [], url: 'https://x.com/1', status: 'ingested', archived: false, title: 'Engineer', history: [] } }));
     expect(screen.queryByTestId('score')).toBeNull();
     const jd = within(screen.getByText('Source').closest('dl') as HTMLElement);
     expect(jd.getByText('Pasted text')).toBeTruthy();
@@ -1197,7 +1291,7 @@ describe('DetailSheet', () => {
 
   it('a job not flagged has no duplicate note', async () => {
     await open(detail(1));
-    expect(screen.queryByRole('button', { name: 'Not a duplicate' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Not the same job' })).toBeNull();
     for (const name of ['Re-score', 'Re-run research', 'Re-read the post']) expect(screen.getByRole('button', { name })).toBeTruthy();
   });
 

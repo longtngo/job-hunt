@@ -311,9 +311,11 @@ export function PanelCards(p: PanelCardsProps): React.JSX.Element | null {
 const BASICS = [['fullName', 'Full name'], ['email', 'Email'], ['phone', 'Phone'], ['city', 'City']] as const;
 type Basics = Record<(typeof BASICS)[number][0], string>;
 export const SKIP: Record<string, string> = {
+  'copy-applied': 'a copy of a job you already applied to',
   'not-in-inbox': 'the job is no longer in the Inbox', 'already-submitted': 'you already applied through the agent', 'no-url': 'the job has no link to apply on',
   'url-refused': "the agent doesn't open this job's link", open: 'the agent is already applying for this job',
 };
+export const skippedText = (skipped: { why: string }[]) => [...new Set(skipped.map((s) => SKIP[s.why] ?? 'the queue did not take it'))].join('; ') || 'the queue did not take it';
 
 function BasicsForm({ jobIds, start, onStarted, onCancel, apply }: { start: Basics; apply: ApplyDetails | undefined } & MissingBasicsProps) {
   const [v, setV] = useState(start);
@@ -327,7 +329,7 @@ function BasicsForm({ jobIds, start, onStarted, onCancel, apply }: { start: Basi
     setSkipped(null);
     const res = await enqueue.mutateAsync(jobIds);
     if (res.queued.length) onStarted(res);
-    else setSkipped([...new Set(res.skipped.map((s) => SKIP[s.why] ?? 'the queue did not take it'))].join('; ') || 'the queue did not take it');
+    else setSkipped(skippedText(res.skipped));
   };
   const save = () => {
     // PUT replaces the whole apply object: every detail already kept goes back with the four (a blank one is left unset).

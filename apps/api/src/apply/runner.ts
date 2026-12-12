@@ -51,6 +51,10 @@ export interface RunHost {
   commitSubmitting(): void; // synchronous, committed write of 'submitting' (I16)
   step(s: Omit<RunStep, 'at'>): void;
   record(patch: Partial<RunJson>): void;
+  /** The job already applied to whose posting `url` is (its link, or a submitted run's landed page), unless this job
+   * is overridden; with `full`, also the copy block (release). A definite one first; `pending` when that job's only signal is a
+   * "Did it go through?". Null when nothing blocks. A read: never guarded by generation. */
+  blocked(url: string, full?: boolean): { other: number; pending: boolean } | null;
   submitted(screenshotJpeg: Buffer | null, confirmation: string): void; // null: no screenshot (a page too busy to take one)
   closed(reason: ApplyReason): void;
   changed(): void; // bump for pollers (frames, cards)
@@ -189,7 +193,7 @@ const HIDDEN = '(hidden)';
 /** A held question's context: the page's value follows. */
 const HELD_TEXT = 'The page shows: ';
 /** Close reasons that end a run unsent (design "Run ends without a send"). */
-const UNSENT = new Set<ApplyReason>(['closed-by-you', 'timed-out', 'job-moved', 'removed', 'not-sent']);
+const UNSENT = new Set<ApplyReason>(['closed-by-you', 'timed-out', 'job-moved', 'removed', 'not-sent', 'copy-applied', 'copy-pending']);
 
 /** Why a pick did not set the box: no list, no matching option, a list that never settled, or a click the page did not take. */
 export type PickMiss = 'no-list' | 'no-match' | 'unsettled' | 'not-taken';
@@ -520,6 +524,7 @@ export class ApplyRunner {
   private ctl: 'agent' | 'user' = 'agent';
   /** From host.commitSubmitting() until the release's outcome is handled: Stop or Take control here is `confirm`. */
   private releasing = false;
+  private landed = false;
   /** The hand-back being decided (a token: Take control drops it, so a later hand-back is not refused). */
   private handing: object | null = null;
   /** The confirm write, once begun: a step ending after it waits for it. */
@@ -1057,6 +1062,21 @@ export class ApplyRunner {
       if (await this.untype(r.fields)) r = await this.read();
       const page = this.page as Page;
       this.formHost = new URL(r.url).host;
+      // every page read before the first fill is checked; an aggregator's employer page appears only after the Apply click.
+      if (!gate.firstFill) {
+        const b = host.blocked(r.url);
+        if (b !== null) {
+          host.record({ appliedBefore: b.other });
+          host.step({ kind: 'bad', text: 'Checked it against your applications' });
+          // Only a "Did it go through?" says that job was applied to: the run closes unsent and the host queues it again, held until the answer.
+          if (b.pending) return this.close('copy-pending');
+          return this.set('stopped', { reason: 'applied-before' });
+        }
+      }
+      if (r.formSeen && !this.landed) {
+        this.landed = true;
+        host.record({ landedUrl: r.url }); // the employer page a later run compares (appliedPosting)
+      }
       this.stepOf = r.stepOf;
       if (r.wall) {
         this.wallStart ??= await (this.ctx as BrowserContext).cookies();
@@ -1858,6 +1878,12 @@ export class ApplyRunner {
     await this.abortable(this.o.gate.waitDrafts(5000)); // a pending autosave or upload lands before the click is committed: Stop meanwhile is a plain stop
     if (!host.job().ingested) {
       await this.close('job-moved');
+      return 'end';
+    }
+    const b = host.blocked(before.url, true);
+    if (b !== null) {
+      host.record({ appliedBefore: b.other });
+      await this.close(b.pending ? 'copy-pending' : 'copy-applied'); // Undo of Apply anyway, or a copy flagged mid-run: nothing is sent
       return 'end';
     }
     const key = `${new URL(before.url).pathname}\n${before.fields.map((f) => f.label).sort().join('\n')}`;

@@ -11,6 +11,8 @@ import { Progress } from '@/features/shared/Progress';
 import { ScoreTile } from '@/features/shared/ScoreTile';
 import { linkLabel, plural } from '@/lib/format';
 import { DuplicateNote } from '@/features/shared/DuplicateNote';
+import { SimilarNote } from '@/features/shared/SimilarNote';
+import { CompanyHistory } from './CompanyHistory';
 import { ApplicationSent } from './ApplicationSent';
 import { FailedSource } from './FailedSource';
 import { FollowUp } from './FollowUp';
@@ -70,7 +72,7 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
     // A wrapping row, not a grid: on a narrow screen the status menu and Close drop under the title instead of squeezing it letter by letter.
     <div className="sticky top-0 z-10 flex flex-wrap items-start gap-x-3.5 gap-y-2 border-b bg-popover px-5 pt-4 pb-3">
       {/* A possible duplicate stopped before it was scored (only a job not on the board yet is flagged): a "-" tile says nothing. */}
-      {!d.duplicateOf && <ScoreTile className="size-16 shrink-0 rounded-xl text-[26px]" score={d.score} yours={d.scoreYours} stale={d.stale} noProfile={d.noProfile && d.score == null} error={working && !!d.error} ingest={working && !!d.progress && !d.error} />}
+      {!d.stopped && <ScoreTile className="size-16 shrink-0 rounded-xl text-[26px]" score={d.score} yours={d.scoreYours} stale={d.stale} noProfile={d.noProfile && d.score == null} error={working && !!d.error} ingest={working && !!d.progress && !d.error} />}
       <div className="min-w-0 flex-1 basis-48">
         <SheetTitle className="text-lg leading-tight">{readFailed ? "Couldn't read this job post" : (d.title ?? (d.company ? 'Job' : linkLabel(d.url)))}</SheetTitle>
         <SheetDescription className={readFailed ? 'break-all' : 'break-words'}>{readFailed ? d.url : <Subtitle d={d} />}</SheetDescription>
@@ -102,8 +104,8 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
         {openRun && <Button size="sm" className="max-sm:min-h-10" onClick={() => onOpenRun(openRun.runId, d.id)}>Open run</Button>}
         <Button size="sm" variant="outline" className="max-sm:min-h-10" onClick={() => { onChat(d.id); onClose(); }}>💬 Side chat</Button>
         {d.url !== '' && <Button size="sm" variant="outline" asChild><a href={d.url} target="_blank" rel="noopener noreferrer">Open original post</a></Button>}
-        {/* A possible duplicate is carried on only from its note (Not a duplicate): these would skip that decision. */}
-        {!d.duplicateOf && (
+        {/* A stopped copy is carried on only from its note: these would skip that decision. */}
+        {!d.stopped && (
           <>
             {/* Reads the post again (pasted text if there is any, else the link); research and score follow. Not while a run is queued or running (`progress`). */}
             {/* Hidden for a job with no link: there is nothing to read again. */}
@@ -119,7 +121,9 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
         <Button size="sm" variant="ghost" className="ml-auto" onClick={() => setClosed(closed.size ? new Set() : new Set(SECTIONS))}>{closed.size ? 'Expand all' : 'Collapse all'}</Button>
       </div>
       <div className="px-5 pb-6">
-        {d.duplicateOf && <div className="mt-3"><DuplicateNote job={d} onOpen={onOpen} /></div>}
+        <DuplicateNote job={d} onOpen={onOpen} />
+        <SimilarNote job={d} onOpen={onOpen} />
+        <CompanyHistory d={d} onOpen={onOpen} />
         {d.researchSkipped && <p className="mt-3 rounded-md bg-muted px-3 py-2 text-[13px] text-muted-foreground">{copy.researchSkipped(d.researchSkipped.reason)}</p>}
         {d.error?.run === 'read' ? <FailedSource job={d} onClose={onClose} inline /> : (d.error || d.progress) && <div className="mt-3"><Progress job={d} onFix={() => undefined} />{knowClient(d, true)}{d.error?.kind === 'unknown' && <FailureTail id={d.id} run={d.error.run} />}</div>}
         {d.stale && (

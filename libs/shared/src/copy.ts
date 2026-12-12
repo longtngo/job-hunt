@@ -21,7 +21,7 @@ const waiting = {
   linkedinBusy: 'Waiting for the LinkedIn browser',
   claudePaused: 'Waiting: Claude paused',
   /** A queued run nothing user-visible holds: it waits its turn behind the runs ahead of it. */
-  queued: { read: 'Waiting to read the post', screen: 'Waiting for the quick check', research: 'Waiting to research the company', score: 'Waiting to score the fit' },
+  queued: { read: 'Waiting to read the post', match: 'Waiting to check for copies', screen: 'Waiting for the quick check', research: 'Waiting to research the company', score: 'Waiting to score the fit' },
 };
 
 const SYSTEM_LABEL: Record<string, string> = { initialized: 'Being read', ingested: 'Inbox' };
@@ -45,7 +45,7 @@ export function errorMessage(kind: ErrorKind, ctx: ErrorCtx = {}): string {
   }
 }
 
-const FAILED: Record<Exclude<PipelineKind, 'read'>, string> = { screen: 'Quick check failed', research: 'Research failed', score: 'Scoring failed' };
+const FAILED: Record<Exclude<PipelineKind, 'read'>, string> = { match: 'Copy check failed', screen: 'Quick check failed', research: 'Research failed', score: 'Scoring failed' };
 /** A failed quick check, research or scoring run; a failed read keeps the reader's own message. */
 const runFailed = (run: PipelineKind, message: string): string => (run === 'read' ? message : `${FAILED[run]}: ${message}`);
 /** The note on a job whose quick check skipped research; the reason's own closing full stop is dropped so it reads once. */
@@ -58,12 +58,29 @@ const move = (criterion: BreakdownKey, net: number) => `${criterion} ${signed(ne
 const scoreArrow = (before: number | null, after: number) => (before == null ? '' : ` Score ${before.toFixed(1)} → ${after.toFixed(1)}.`);
 
 export const copy = {
+  copies: {
+    checking: 'Checking for copies',
+    lead: 'Looks like the same role as',
+    aiLead: 'Looks like the same opening as',
+    aiTail: 'The title is different; the AI check matched the rest.',
+    off: 'Apply for me is off for this job.',
+    scoresIt: 'Not the same job scores it and lets you apply.',
+    overridden: 'You chose to apply again.',
+    notSame: 'Not the same job',
+    applyAnyway: 'Apply anyway?',
+    runStopped: 'Stopped before filling anything.',
+    runAppliedOn: (date: string | null) => `You already applied to this posting${date ? ` on ${date}` : ''}`,
+    runFootnote: "The agent checks the employer's own page because boards repost the same job under other titles.",
+    rejectedYouOn: (company: string, date: string) => `${company} rejected you on ${date}`,
+    failedBold: "Couldn't check for reworded copies.",
+    failedRest: "The exact-title check ran and found none, so this job went on to scoring. Look it over before you apply; the agent checks the employer's own page too.",
+    checkAgain: 'Check again',
+  },
   runFailed,
   researchSkipped,
   /** The first Timeline entry of a job: read from a link, or typed by hand. Also the activity log's creation event. */
   linkAdded: 'Link added',
   addedByHand: 'Added by hand',
-  duplicateOf: (company: string, title: string) => `Looks like the same role as ${company} - ${title} (already on your board).`,
   /** The reason on the follow-up a move to Applied sets. */
   followUpDefault: 'No reply yet?',
   /** JobSummary.company when the research done since the read found no client (the card adds "· posted by <posters>"). */

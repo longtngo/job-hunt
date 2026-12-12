@@ -1,0 +1,1 @@
+ALTER TABLE `jobs` ADD `apply_again_at` integer;

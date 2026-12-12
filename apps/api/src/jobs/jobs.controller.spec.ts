@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { copy } from '@jh/shared';
 import { eq } from 'drizzle-orm';
 import { configureApp } from '../app/configure';
-import { jobs, profile, ratingEvents, statusEvents } from '../db/schema';
+import { applyRuns, jobs, profile, ratingEvents, statusEvents } from '../db/schema';
 import { DB } from '../db/tokens';
 import { ENQUEUER } from './enqueuer';
 import { JobsController } from './jobs.controller';
@@ -118,9 +118,10 @@ describe('routes', () => {
     expect(f.calls).toEqual([{ jobId: id, kind: 'score' }]);
     // Retry of a failed quick check (an interrupted one) posts its own kind.
     expect((await call('POST', `/jobs/${id}/run`, { kind: 'screen' })).status).toBe(202);
+    expect((await call('POST', `/jobs/${id}/run`, { kind: 'match' })).status).toBe(202); // Check again
     expect((await call('POST', `/jobs/${id}/run`, { kind: 'round' })).status).toBe(400);
     expect((await call('POST', '/jobs/999/run', { kind: 'read' })).status).toBe(404);
-    expect(f.calls).toHaveLength(2);
+    expect(f.calls).toHaveLength(3);
   });
 
   it('POST run takes fromLink for a read only as a boolean, and clears the pasted text', async () => {
@@ -164,15 +165,15 @@ describe('routes', () => {
     expect(f.calls).toEqual([{ jobId: id, kind: 'research' }, { jobId: id, kind: 'research' }]);
   });
 
-  it('POST not-duplicate: clears the flag and enqueues the quick check; an unflagged or unknown job is refused', async () => {
+  it('POST not-duplicate: clears the flag and enqueues the copy check; an unflagged or unknown job is refused', async () => {
     const [a, b] = (await call('POST', '/jobs', { urls: ['https://a.com/j/1', 'https://b.com/j/2'] })).body.created.map((c: { id: number }) => c.id);
     const post = { companyName: 'Acme', positionTitle: 'Eng', location: null, workMode: null, salary: null, technologies: [], description: 'd', benefits: [], companyClaims: [] };
     for (const jobId of [a, b]) seedRun(f, { jobId, kind: 'read', state: 'done', output: post });
     f.handle.db.update(jobs).set({ duplicateOf: a }).where(eq(jobs.id, b)).run();
-    expect((await call('GET', `/jobs/${b}`)).body.duplicateOf).toEqual({ id: a, company: 'Acme', companySource: 'post', via: [], url: 'https://a.com/j/1', status: 'initialized', archived: false, title: 'Eng' });
+    expect((await call('GET', `/jobs/${b}`)).body.duplicateOf).toEqual({ id: a, company: 'Acme', companySource: 'post', via: [], url: 'https://a.com/j/1', status: 'initialized', archived: false, title: 'Eng', history: expect.any(Array) });
     f.calls.length = 0;
     expect((await call('POST', `/jobs/${b}/not-duplicate`)).status).toBe(202);
-    expect(f.calls).toEqual([{ jobId: b, kind: 'screen' }]);
+    expect(f.calls).toEqual([{ jobId: b, kind: 'match', intent: 'resume' }]);
     expect((await call('GET', `/jobs/${b}`)).body.duplicateOf).toBeNull();
     expect((await call('POST', `/jobs/${b}/not-duplicate`)).status).toBe(400);
     expect((await call('POST', '/jobs/999/not-duplicate')).status).toBe(404);
@@ -443,5 +444,37 @@ describe('Rejected automatically: OK, move back and their Undos', () => {
     await call('POST', `/jobs/${item.jobId}/move-back`, { eventId: item.eventId });
     expect((await call('POST', `/jobs/${item.jobId}/move-back/undo`, undefined, false)).status).toBe(403);
     expect(f.handle.db.select().from(jobs).where(eq(jobs.id, item.jobId)).get()!.status).toBe('ingested');
+  });
+
+  // the run's stop (a landed-URL hit) names a job the flag and key never did, so the job has no copy flag, only the run's appliedBefore.
+  it('POST apply-again {on} after a run stopped applied-before is taken (202); a newer run without it, or an unreadable one, is not', async () => {
+    const id = (await call('POST', '/jobs', { urls: ['https://a.com/j/1'] })).body.created[0].id;
+    const other = (await call('POST', '/jobs', { urls: ['https://b.com/j/2'] })).body.created[0].id;
+    const addRun = (fieldsJson: string) => f.handle.db.insert(applyRuns).values({ jobId: id, state: 'closed', reason: 'applied-before', fieldsJson, createdAt: new Date(f.clock.t) }).run();
+    const at = () => f.handle.db.select().from(jobs).where(eq(jobs.id, id)).get()?.applyAgainAt;
+    addRun(JSON.stringify({ appliedBefore: other }));
+    addRun('{not json'); // the newest run is unreadable: nothing recorded, so nothing to override
+    expect((await call('POST', `/jobs/${id}/apply-again`, { on: true })).status).toBe(400);
+    addRun(JSON.stringify({ landedUrl: 'https://emp.example/x' })); // the newest run was a later try that was not stopped
+    expect((await call('POST', `/jobs/${id}/apply-again`, { on: true })).status).toBe(400);
+    expect(at()).toBeNull();
+    addRun(JSON.stringify({ appliedBefore: other }));
+    expect((await call('POST', `/jobs/${id}/apply-again`, { on: true })).status).toBe(202);
+    expect(at()).not.toBeNull();
+  });
+
+  it('POST apply-again: {on} is taken (202); a bad body is 400; an unknown job 404', async () => {
+    const id = (await call('POST', '/jobs', { urls: ['https://a.com/j/1'] })).body.created[0].id;
+    expect((await call('POST', `/jobs/${id}/apply-again`, { on: true })).status).toBe(400); // nothing to override
+    expect(f.handle.db.select().from(jobs).where(eq(jobs.id, id)).get()?.applyAgainAt).toBeNull();
+    const other = (await call('POST', '/jobs', { urls: ['https://b.com/j/2'] })).body.created[0].id;
+    f.handle.db.update(jobs).set({ duplicateOf: other }).where(eq(jobs.id, id)).run();
+    expect((await call('POST', `/jobs/${id}/apply-again`, { on: true }, false)).status).toBe(403);
+    expect(f.handle.db.select().from(jobs).where(eq(jobs.id, id)).get()?.applyAgainAt).toBeNull();
+    expect((await call('POST', `/jobs/${id}/apply-again`, { on: true })).status).toBe(202);
+    expect(f.handle.db.select().from(jobs).where(eq(jobs.id, id)).get()?.applyAgainAt).not.toBeNull();
+    expect((await call('POST', `/jobs/${id}/apply-again`, { on: 'yes' })).status).toBe(400);
+    expect((await call('POST', `/jobs/${id}/apply-again`, {})).status).toBe(400);
+    expect((await call('POST', '/jobs/999/apply-again', { on: true })).status).toBe(404);
   });
 });

@@ -1,6 +1,6 @@
 import {
   bareName, ClientCall, companyKey, isLinkedinUrl, ParseCall, ParseOutput, PayCall, Preferences, prompts, rejectName, ResearchCall, ResearchOutput,
-  capLearned, listedHomeCity, normalizeAdjustments, payNote, researchExpiresAt, RoundOutput, RoundPerson, ScoreCall, Summaries, ScoreLearnedCall, ScreenOutput, type Client, type Fact, type RunKind,
+  capLearned, listedHomeCity, MatchOutput, MatchVerdict,  normalizeAdjustments, payNote, researchExpiresAt, RoundOutput, RoundPerson, ScoreCall, Summaries, ScoreLearnedCall, ScreenOutput, type Client, type Fact, type RunKind,
 } from '@jh/shared';
 import { Logger } from '@nestjs/common';
 import { asc, eq } from 'drizzle-orm';
@@ -10,7 +10,7 @@ import type { Models } from '../ai/models';
 import { normalizeScore, runTask } from '../ai/tasks';
 import type { DbHandle } from '../db/db';
 import { jobs, profile as profileTable, rounds, runs } from '../db/schema';
-import { bareUrls, clip, companyRecord, isOwnResearch, newestDone as newestDoneRun, pickClient, researchSkip, shownResearch, sinceRead, type RunRow } from '../jobs/jobs.service';
+import { bareUrls, clip, companyRecord, isOwnResearch, matchCandidates, newestDone as newestDoneRun, pickClient, push, researchSkip, shownResearch, sinceRead, type RunRow } from '../jobs/jobs.service';
 import { activePrefs, forgetScoreInputs, learnedBias, noteScoreInputs, out, scorePrefs } from '../learning/state';
 import { profileIsEmpty } from '../profile/empty';
 import { ReaderError, type PageReader, type ReaderKind } from '../reader/page-reader';
@@ -106,6 +106,32 @@ export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'rea
       const { isJobPosting, ...output } = res.output;
       if (!isJobPosting && j.sourceText === null) throw new ReaderError('removed', {}, true);
       return { ...res, output };
+    },
+
+    // The copy judge: same-company jobs under another title, applied first then newest, one call at a time, stopping at the first
+    // `same`. Like the quick check it never blocks the job: a judge failure is `failed` and the chain carries on, but an abort or a Claude
+    // pause is rethrown.
+    match: async (run, { signal }) => {
+      const me = job(run.jobId);
+      const post = newestDone(run.jobId, 'read', ParseOutput);
+      const output: MatchOutput = { copyOf: null, checked: [], failed: false };
+      const byJob = new Map<number, RunRow[]>(); // one read of every run, not one query per same-company job
+      for (const r of db().select().from(runs).orderBy(asc(runs.id)).all()) push(byJob, r.jobId, r);
+      let model: string | undefined;
+      for (const c of matchCandidates(db(), me, post, jobRuns(run.jobId), (id) => byJob.get(id) ?? [], log)) {
+        try {
+          const res = await runTask(models, 'match', prompts.match(post, c.post), MatchVerdict, signal);
+          model = res.model;
+          output.checked.push(c.job.id);
+          log.log({ event: 'match-verdict', jobId: run.jobId, otherId: c.job.id, verdict: res.output.verdict, reason: res.output.reason });
+          if (res.output.verdict === 'same') return { output: { ...output, copyOf: c.job.id, reason: res.output.reason }, model };
+        } catch (e) {
+          if (signal.aborted || AI_PAUSE.includes(classify(e))) throw e;
+          log.warn({ event: 'match-failed', jobId: run.jobId, otherId: c.job.id, error: e instanceof Error ? e.message : String(e) });
+          return { output: { ...output, failed: true }, model };
+        }
+      }
+      return { output, model };
     },
 
     // The quick check never blocks the job: an empty profile, or any failure but an abort or a Claude pause, finishes with no verdict and

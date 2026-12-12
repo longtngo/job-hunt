@@ -13,6 +13,7 @@ import { MetaLine, NewChip } from '@/features/shared/MetaLine';
 import { HandLine, handLineShown } from '@/features/shared/HandLine';
 import { OutcomeDialog } from '@/features/shared/OutcomeDialog';
 import { DuplicateNote } from '@/features/shared/DuplicateNote';
+import { SimilarNote } from '@/features/shared/SimilarNote';
 import { Progress } from '@/features/shared/Progress';
 import { ChatButton } from '@/features/chat/ChatButton';
 import { RatedBadge } from '@/features/shared/RatedBadge';
@@ -115,7 +116,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
     // The row leaves in this render (useJobs shows the move at once), so the hand-on runs at the press.
     handOn([j.id]);
     return setStatus.mutateAsync({ id: j.id, status: 'applied' }).then(
-      () => toast(`Moved ${jobInSentence(j)} to Applied.`, { duration: 6000, action: { label: 'Undo', onClick: () => undo(j) } }),
+      () => toast(`Moved ${jobInSentence(j)} to Applied.`, { duration: 6000, ...(j.status === 'ingested' && { action: { label: 'Undo', onClick: () => undo(j) } }) }),
       () => undefined,
     );
   };
@@ -123,7 +124,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
   // Apply for me: a To decide row (ingested; the other groups are initialized) with a link to open (a by-hand job may have none) and no
   // open run (a stopped one has Open run; the server refuses a second run).
   // A job the agent already sent (back in the Inbox after an Undo) shows View application instead.
-  const canApply = (j: JobSummary) => j.status === 'ingested' && !!j.url && !j.applying && !j.agentApplied;
+  const canApply = (j: JobSummary) => j.status === 'ingested' && !!j.url && !j.applying && !j.agentApplied && !j.copyBlock;
   const qc = useQueryClient();
   const enqueue = useEnqueue();
   const { once, pending } = useOnce();
@@ -185,7 +186,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
     </div>
   );
 
-  // On phones every row action (Apply for me, I applied, Pass, Retry, Give PDF or text, Open the other, Not a duplicate) is a 40 px touch target.
+  // On phones every row action (Apply for me, I applied, Pass, Retry, Give PDF or text, Not the same job, Apply anyway) is a 40 px touch target.
   const row = (j: JobSummary) => {
     const apply = canApply(j);
     const run = j.applying; // only a stopped run is still listed
@@ -226,9 +227,10 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
           </>
         )}
         <DuplicateNote job={j} onOpen={onOpen} />
+        <SimilarNote job={j} onOpen={onOpen} />
         {j.researchSkipped && <div className="mt-1 text-[12.5px] text-muted-foreground">{copy.researchSkipped(j.researchSkipped.reason)}</div>}
       </div>
-      {j.status === 'ingested' && (
+      {(j.status === 'ingested' || j.stopped) && (
         <div className="col-start-2 flex flex-wrap items-center gap-1.5 px-3.5 pb-2.5 max-[700px]:col-span-full max-[700px]:border-t max-[700px]:pt-2.5" onClick={(e) => e.stopPropagation()}>
           {run && <Button size="sm" variant="link" className="px-1" onClick={() => onOpenRun(run.runId, j.id)}>Open run</Button>}
           {j.agentApplied && !run && <Button size="sm" onClick={() => onOpen(j.id)}>View application</Button>}

@@ -5,7 +5,7 @@ import { mcpAttached, type Models, type Task } from './models';
 import { toolCallsOf, type ToolCall } from './tool-calls';
 
 /** Per-task bound: tool-using runs (web research, interview rounds) get 10 minutes (pay, a narrower search, 6). */
-export const TIMEOUT_MS: Record<Task, number> = { parse: 300_000, screen: 300_000, client: 300_000, research: 600_000, pay: PAY_TIMEOUT_MS, score: 300_000, round: 600_000, learn: LEARN_TIMEOUT_MS, search: 600_000, applyMap: 120_000, applyEssay: 240_000, chat: 180_000 };
+export const TIMEOUT_MS: Record<Task, number> = { parse: 300_000, screen: 300_000, client: 300_000, research: 600_000, pay: PAY_TIMEOUT_MS, score: 300_000, round: 600_000, learn: LEARN_TIMEOUT_MS, search: 600_000, match: 120_000, applyMap: 120_000, applyEssay: 240_000, chat: 180_000 };
 
 /** runTask's own per-task bound fired (not the run's signal): classify recognises it by class, never by message or name. */
 export class AiTimeout extends Error {

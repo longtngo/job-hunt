@@ -97,7 +97,7 @@ describe('Company section', () => {
       company: 'Turing', via: ['Ladders', 'Dice'], url: 'https://www.linkedin.com/jobs/view/1',
       ...posted([{ name: 'Ladders', kind: 'aggregator' }, { name: 'Dice', kind: 'other' }]), companyResearch: company({
         client: { name: 'Turing', how: 'search', sure: 'medium', why: 'Found on Ladders’ own listing.', evidence: ['https://theladders.com/job/1', BAD] },
-        research: research({ name: 'Turing', facts: ALL, own: false, forJob: { id: 9, company: 'Turing', companySource: 'client', via: ['Ladders'], url: 'https://a.com/j/9', status: 'ingested', archived: false, title: 'AI Trainer' } }),
+        research: research({ name: 'Turing', facts: ALL, own: false, forJob: { id: 9, company: 'Turing', companySource: 'client', via: ['Ladders'], url: 'https://a.com/j/9', status: 'ingested', archived: false, title: 'AI Trainer', history: [] } }),
       }),
     }));
     expect(subtitle().textContent).toBe('Turing · via Ladders → Dice');
@@ -120,7 +120,7 @@ describe('Company section', () => {
     ['a client not named', { company: 'Client not named', companySource: 'notNamed', via: ['Ladders'] }, 'the Ladders post'],
     ['a found client', { company: 'Turing', companySource: 'client', via: ['Ladders'] }, 'Turing'],
   ] as const)('research from another job whose company is %s names that job by its post, or a found client by its name', async (_l, other, name) => {
-    await open(detail(16, { companyResearch: company({ research: research({ own: false, forJob: { id: 9, url: 'https://a.com/j/9', status: 'ingested', archived: false, title: 'AI Trainer', ...other, via: [...other.via] } }) }) }));
+    await open(detail(16, { companyResearch: company({ research: research({ own: false, forJob: { id: 9, url: 'https://a.com/j/9', status: 'ingested', archived: false, title: 'AI Trainer', history: [], ...other, via: [...other.via] } }) }) }));
     expect(within(section()).getByText(`Researched Nov 19 for another job (${name} · AI Trainer) · kept until Dec 19`)).toBeTruthy();
   });
 
@@ -133,7 +133,7 @@ describe('Company section', () => {
   ] as const)('research from another job: %s', async (_l, title, o, text) => {
     await open(detail(17, {
       company: 'Trase Systems', companySource: 'client', title: 'Forward Deployed Engineer',
-      companyResearch: company({ research: research({ own: false, forJob: { id: 9, company: 'Trase Systems', companySource: 'client', via: ['Ladders'], url: 'https://a.com/j/9', title, archived: false, ...o } }) }),
+      companyResearch: company({ research: research({ own: false, forJob: { id: 9, company: 'Trase Systems', companySource: 'client', via: ['Ladders'], url: 'https://a.com/j/9', title, archived: false, history: [], ...o } }) }),
     }));
     expect(within(section()).getByText(`Researched Nov 19 for another job (${text}) · kept until Dec 19`)).toBeTruthy();
   });

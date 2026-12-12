@@ -11,7 +11,7 @@ import { AiTimeout } from '../ai/tasks';
 import { fakeModels, type Models, type Task } from '../ai/models';
 import { openDb, type DbHandle } from '../db/db';
 import { and, eq } from 'drizzle-orm';
-import { jobs, learnedPrefs, learnRuns, profile, ratingEvents, rounds, runs, searches, searchHits, searchRuns } from '../db/schema';
+import { jobs, learnedPrefs, learnRuns, profile, ratingEvents, rounds, runs, searches, searchHits, searchRuns, statusEvents } from '../db/schema';
 import type { Enqueuer } from '../jobs/enqueuer';
 import type { RunRow } from '../jobs/jobs.service';
 import { LinkedinLane } from '../reader/linkedin-lane';
@@ -44,7 +44,7 @@ const PARSE: ParseOutput = {
 
 /** Models whose task outputs are scripted (an Error throws); every prompt is recorded per task. */
 function scripted(outputs: Partial<Record<Task, unknown>> = {}) {
-const prompts: Record<Task, string[]> = { parse: [], screen: [], client: [], research: [], pay: [], score: [], round: [], learn: [], search: [], applyMap: [], applyEssay: [], chat: [] };
+const prompts: Record<Task, string[]> = { parse: [], screen: [], client: [], research: [], pay: [], score: [], round: [], learn: [], search: [], match: [], applyMap: [], applyEssay: [], chat: [] };
   const base = fakeModels();
   const models = { ...base } as Models;
   for (const task of Object.keys(outputs) as Task[]) {
@@ -516,6 +516,204 @@ describe('score with learned preferences', () => {
     expect(db().select().from(profile).get()?.useLearned).toBe(during);
     if (before) expect(res.output?.learned).toEqual({ sent: s.prefs.map((p) => p.id), runId: s.done.id, adjustments: [{ ...adj(`p${a.id}`), preferenceId: a.id }] });
     else expect(res.output).not.toHaveProperty('learned');
+  });
+});
+
+describe('match', () => {
+  const post = (title: string): ParseOutput => ({ ...PARSE, positionTitle: title });
+  let n = 0;
+  const seed = (title: string, o: Partial<typeof jobs.$inferInsert> = {}, url = `https://x.com/m/${++n}`) => {
+    const j = addJob(url); // url_key is unique: two jobs may share a title
+    if (Object.keys(o).length) db().update(jobs).set(o).where(eq(jobs.id, j.id)).run();
+    addRun(j.id, 'read', { state: 'done', outputJson: JSON.stringify(post(title)) });
+    return j.id;
+  };
+  const go = async (verdicts: Record<string, unknown>) => {
+    const me = seed('Staff Eng Me');
+    const { models, prompts } = scripted({ match: { verdict: 'different', reason: 'r' } });
+    const asked: string[] = [];
+    models.match = () => new MockLanguageModelV4({ modelId: 'haiku', doGenerate: async (o) => {
+      const b = /POST B:\n([\s\S]*)/.exec(JSON.parse(JSON.stringify(o.prompt))[0].content[0].text)![1];
+      const title = JSON.parse(b).title as string;
+      asked.push(title);
+      const v = verdicts[title] ?? { verdict: 'different', reason: 'r' };
+      if (v instanceof Error) throw v;
+      return { content: [{ type: 'text', text: JSON.stringify(v) }], finishReason: { unified: 'stop', raw: 'stop' }, usage: { inputTokens: { total: 0, noCache: 0, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 0, text: 0, reasoning: 0 } }, warnings: [] };
+    } });
+    const h = handlers({ handle, reader: new FakeReader(), models, now: () => Date.now() });
+    const run = addRun(me, 'match');
+    return { me, asked, prompts, res: await h.match(run, { signal: live() }) };
+  };
+
+  it('at most 6 candidates, one at a time, never one with the same title; applied first, then newest', async () => {
+    const ids = Array.from({ length: 8 }, (_, i) => seed(`Role ${i}`));
+    seed('Staff Eng Me'); // same title: the exact check's, never the judge's
+    db().insert(statusEvents).values({ jobId: ids[0], fromStatus: 'ingested', toStatus: 'applied', at: new Date() }).run();
+    const { asked, res } = await go({});
+    expect(asked).toHaveLength(6);
+    expect(asked[0]).toBe('Role 0');
+    expect(asked.slice(1)).toEqual(['Role 7', 'Role 6', 'Role 5', 'Role 4', 'Role 3']);
+    expect(asked).not.toContain('Staff Eng Me');
+    expect(res.output).toMatchObject({ copyOf: null, failed: false });
+  });
+
+  it('stops at the first same; a judge error is failed:true, never a throw', async () => {
+    const [a, b] = [seed('Role A'), seed('Role B')];
+    expect((await go({ 'Role B': { verdict: 'same', reason: 'same req' } })).res.output).toEqual({ copyOf: b, checked: [b], failed: false, reason: 'same req' });
+    expect((await go({ 'Role B': new Error('boom') })).res.output).toMatchObject({ copyOf: null, failed: true });
+    void a;
+  });
+
+  it('unsure counts as no copy: it is checked and the next candidate is asked', async () => {
+    const [a, b] = [seed('Role A'), seed('Role B')];
+    const { res, asked } = await go({ 'Role B': { verdict: 'unsure', reason: 'thin' } });
+    expect(asked).toEqual(['Role B', 'Role A']);
+    expect(res.output).toEqual({ copyOf: null, checked: [b, a], failed: false });
+  });
+
+  it('a judge failure on the first candidate stops the loop: the rest are not asked', async () => {
+    seed('Role A');
+    seed('Role B');
+    const { asked, res } = await go({ 'Role B': new Error('boom') });
+    expect(asked).toEqual(['Role B']);
+    expect(res.output).toMatchObject({ failed: true, checked: [] });
+  });
+
+  it('an abort rethrows its reason (never failed:true)', async () => {
+    const me = seed('Staff Eng Me');
+    seed('Role A');
+    const { models } = scripted();
+    models.match = () => new MockLanguageModelV4({ doGenerate: ({ abortSignal }) => new Promise((_, rej) => abortSignal?.addEventListener('abort', () => rej(abortSignal.reason))) });
+    const ctl = new AbortController();
+    const p = handlers({ handle, reader: new FakeReader(), models, now: () => Date.now() }).match(addRun(me, 'match'), { signal: ctl.signal });
+    const reason = new Error('Superseded');
+    setTimeout(() => ctl.abort(reason), 5);
+    await expect(p).rejects.toBe(reason);
+  });
+
+  it.each([
+    ['ai_auth', new LoadAPIKeyError({ message: 'not logged in' })],
+    ['ai_quota', new APICallError({ message: 'm', url: 'u', requestBodyValues: {}, data: { errorKind: 'rate_limit' } })],
+    ['ai_billing', new APICallError({ message: 'm', url: 'u', requestBodyValues: {}, data: { errorKind: 'billing_error' } })],
+    ['ai_config', new APICallError({ message: 'm', url: 'u', requestBodyValues: {}, data: { errorKind: 'model_not_found' } })],
+    ['ai_cli_missing', new APICallError({ message: 'm', url: 'u', requestBodyValues: {}, data: { code: 'ENOENT' } })],
+  ])('a failure that pauses Claude (%s) is rethrown, never failed:true', async (kind, e) => {
+    expect(classify(e)).toBe(kind);
+    seed('Role A');
+    await expect(go({ 'Role A': e })).rejects.toBe(e);
+  });
+
+  it('no company key (placeholder employer), or a missing key, asks nobody', async () => {
+    const other = addJob('https://x.com/m/nokey-other'); // also keyless: a null key must never match a null key
+    addRun(other.id, 'read', { state: 'done', outputJson: JSON.stringify({ ...PARSE, companyName: 'Confidential', positionTitle: 'Role A' }) });
+    const me = addJob('https://x.com/m/nokey');
+    addRun(me.id, 'read', { state: 'done', outputJson: JSON.stringify({ ...PARSE, companyName: 'Confidential', positionTitle: 'Staff Eng Me' }) });
+    const { models } = scripted();
+    let n = 0;
+    models.match = () => { n++; return fakeModels().match(); };
+    const res = await handlers({ handle, reader: new FakeReader(), models, now: () => Date.now() }).match(addRun(me.id, 'match'), { signal: live() });
+    expect([n, res.output]).toEqual([0, { copyOf: null, checked: [], failed: false }]);
+  });
+
+  it('another company is never a candidate', async () => {
+    seed('Role A', {});
+    const o = addJob('https://x.com/m/other');
+    addRun(o.id, 'read', { state: 'done', outputJson: JSON.stringify({ ...PARSE, companyName: 'Globex', positionTitle: 'Role Z' }) });
+    const { asked } = await go({});
+    expect(asked).toEqual(['Role A']);
+  });
+
+  it('a dismissed pair (either way round) and a job flagged as a copy of this one are never asked', async () => {
+    const me = seed('Staff Eng Me');
+    const [a, b, c] = [seed('Role A'), seed('Role B'), seed('Role C')];
+    db().update(jobs).set({ notDuplicates: [a] }).where(eq(jobs.id, me)).run();
+    db().update(jobs).set({ notDuplicates: [me] }).where(eq(jobs.id, b)).run();
+    db().update(jobs).set({ duplicateOf: me }).where(eq(jobs.id, c)).run();
+    const { models } = scripted();
+    let n = 0;
+    models.match = () => { n++; return fakeModels().match(); };
+    const res = await handlers({ handle, reader: new FakeReader(), models, now: () => Date.now() }).match(addRun(me, 'match'), { signal: live() });
+    expect([n, res.output]).toEqual([0, { copyOf: null, checked: [], failed: false }]);
+  });
+
+  it('the candidates are keyed from one runs read, not one per same-company job', async () => {
+    const reads = async (others: number) => {
+      const me = seed('Staff Eng Me');
+      for (let i = 0; i < others; i++) seed(`Role ${others}-${i}`);
+      const { models } = scripted({ match: { verdict: 'different', reason: 'r' } });
+      const h = handlers({ handle, reader: new FakeReader(), models, now: () => Date.now() });
+      const run = addRun(me, 'match');
+      const spy = vi.spyOn(handle.sqlite, 'prepare');
+      await h.match(run, { signal: live() });
+      const n = spy.mock.calls.filter(([q]) => /from "runs"/.test(String(q))).length;
+      spy.mockRestore();
+      return n;
+    };
+    const few = await reads(2);
+    expect(await reads(8)).toBe(few);
+  });
+
+  describe('two postings on one ATS board are never judged', () => {
+    const applied = (id: number) => db().insert(statusEvents).values({ jobId: id, fromStatus: 'ingested', toStatus: 'applied', at: new Date() }).run();
+    const run = async (meUrl: string, others: [string, string][]) => {
+      const me = seed('Staff Eng Me', {}, meUrl);
+      const ids = others.map(([t, u]) => seed(t, {}, u));
+      ids.forEach(applied);
+      const { models } = scripted({ match: { verdict: 'different', reason: 'r' } });
+      const asked: string[] = [];
+      models.match = () => new MockLanguageModelV4({ modelId: 'haiku', doGenerate: async (o) => {
+        asked.push(JSON.parse(/POST B:\n([\s\S]*)/.exec(JSON.parse(JSON.stringify(o.prompt))[0].content[0].text)![1]).title);
+        const same = asked.at(-1) === 'Role LI';
+        return { content: [{ type: 'text', text: JSON.stringify({ verdict: same ? 'same' : 'different', reason: 'r' }) }], finishReason: { unified: 'stop', raw: 'stop' }, usage: { inputTokens: { total: 0, noCache: 0, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 0, text: 0, reasoning: 0 } }, warnings: [] };
+      } });
+      const res = await handlers({ handle, reader: new FakeReader(), models, now: () => Date.now() }).match(addRun(me, 'match'), { signal: live() });
+      return { asked, res, ids };
+    };
+
+    it('Ashby, same board, different ids: the judge is not called', async () => {
+      const { asked, res } = await run('https://jobs.ashbyhq.com/trm-labs/aaa', [['Role A', 'https://jobs.ashbyhq.com/TRM-Labs/bbb']]);
+      expect([asked, res.output]).toEqual([[], { copyOf: null, checked: [], failed: false }]);
+    });
+
+    it('Greenhouse: boards. and job-boards. are one ATS', async () => {
+      const { asked } = await run('https://boards.greenhouse.io/acme/jobs/1', [['Role A', 'https://job-boards.greenhouse.io/acme/jobs/2']]);
+      expect(asked).toEqual([]);
+    });
+
+    it('Lever, same board, different ids: not judged', async () => {
+      expect((await run('https://jobs.lever.co/acme/1', [['Role A', 'https://jobs.lever.co/acme/2']])).asked).toEqual([]);
+    });
+
+    it('control: another board, or another ATS, is still judged', async () => {
+      expect((await run('https://jobs.ashbyhq.com/a/1', [['Role A', 'https://jobs.ashbyhq.com/b/2']])).asked).toEqual(['Role A']);
+      expect((await run('https://jobs.ashbyhq.com/c/1', [['Role B', 'https://www.linkedin.com/jobs/view/2']])).asked).toEqual(['Role B', 'Role A']);
+    });
+
+    it('ids that differ only in letter case are not two postings: the judge is still called', async () => {
+      expect((await run('https://jobs.ashbyhq.com/trm/AbC', [['Role A', 'https://jobs.ashbyhq.com/trm/abc']])).asked).toEqual(['Role A']);
+    });
+
+    it('same-board candidates are dropped before the cap of 6: 7 newer ones never crowd out the LinkedIn one', async () => {
+      const others: [string, string][] = [['Role LI', 'https://www.linkedin.com/jobs/view/77']];
+      for (let i = 0; i < 7; i++) others.push([`Role S${i}`, `https://jobs.ashbyhq.com/capb/s${i}`]);
+      const { asked, res, ids } = await run('https://jobs.ashbyhq.com/capb/me', others);
+      expect(asked).toEqual(['Role LI']);
+      expect(res.output).toMatchObject({ copyOf: ids[0] });
+    });
+
+    it('multi-candidate: the same-board one is skipped, the LinkedIn one is judged and flags the copy', async () => {
+      const { asked, res, ids } = await run('https://jobs.ashbyhq.com/a/1', [['Role LI', 'https://www.linkedin.com/jobs/view/9'], ['Role A', 'https://jobs.ashbyhq.com/a/2']]);
+      expect(asked).toEqual(['Role LI']);
+      expect(res.output).toMatchObject({ copyOf: ids[0], checked: [ids[0]] });
+    });
+  });
+
+  it('control for the dismissed-pair test: three same-company jobs, none dismissed, are each asked', async () => {
+    const me = seed('Staff Eng Me');
+    for (const t of ['Role A', 'Role B', 'Role C']) seed(t);
+    const { models } = scripted({ match: { verdict: 'different', reason: 'r' } });
+    const res = await handlers({ handle, reader: new FakeReader(), models, now: () => Date.now() }).match(addRun(me, 'match'), { signal: live() });
+    expect((res.output as { checked: number[] }).checked).toHaveLength(3);
   });
 });
 

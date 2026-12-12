@@ -9,8 +9,8 @@ import { jobs, learnRuns, ratingEvents, rounds, runs, searches, searchHits, sear
 import { DB } from '../db/tokens';
 import { CLOCK, runMessage } from '../jobs/jobs.service';
 
-const DONE: Record<RunKind, string> = { read: 'Read the post', screen: 'Quick check', research: 'Researched the company', score: 'Scored', round: 'Prepared for round' };
-const FAILED: Record<RunKind, string> = { read: 'Reading the post failed', screen: 'Quick check failed', research: 'Research failed', score: 'Scoring failed', round: 'Round prep failed' };
+const DONE: Record<RunKind, string> = { read: 'Read the post', match: 'Checked for copies', screen: 'Quick check', research: 'Researched the company', score: 'Scored', round: 'Prepared for round' };
+const FAILED: Record<RunKind, string> = { read: 'Reading the post failed', match: 'Copy check failed', screen: 'Quick check failed', research: 'Research failed', score: 'Scoring failed', round: 'Round prep failed' };
 const firstLine = (s: string | null): string | null => s?.split('\n')[0] || null;
 const label = (c: string | null): string => SCORE_LABEL[c as ScoreKey] ?? c ?? '';
 /** An event before its time is written out: the Date is kept so list() can drop an unreadable one and sort by the number. */

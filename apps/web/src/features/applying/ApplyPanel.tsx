@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { APPLY_SLOT_STATES, applyCopy, noUsableApply, type ApplyRunDetail } from '@jh/shared';
+import { APPLY_SLOT_STATES, applyCopy, copy, noUsableApply, type ApplyRunDetail } from '@jh/shared';
 import { Button } from '@/components/ui/button';
-import { useApply, useApplyAction, useAttaching, useApplyRun, useControl, useKeepOpen, useOnce, useStartOver } from '@/api/hooks';
+import { ConfirmButton } from '@/components/ui/confirm-button';
+import { useApply, useApplyAction, useApplyAgain, useApplyRun, useAttaching, useControl, useEnqueue, useKeepOpen, useOnce, useStartOver } from '@/api/hooks';
 import { cn } from '@/lib/utils';
-import { mmss, plural } from '@/lib/format';
+import { mmss, plural, shortDate } from '@/lib/format';
+import { History, OtherLink } from '@/features/shared/DuplicateNote';
 import { RunStatePill } from './ApplyingPage';
-import { FileAskCard, PanelCards } from './PanelCards';
+import { FileAskCard, PanelCards, skippedText } from './PanelCards';
 import { RunLive } from './RunLive';
 import { Spin, StepList } from './StepList';
 
@@ -54,11 +56,14 @@ function Controls({ r }: { r: ApplyRunDetail }) {
 }
 
 /** The cards this panel owns (PanelCards add the rest): closing, control, submitting, stopped, error, timed out, closed. */
-function StateCard({ r, closingIn, onClose, onSettings, onProfile }: { r: ApplyRunDetail; closingIn: string | null; onClose: () => void; onSettings: () => void; onProfile?: () => void }) {
+function StateCard({ r, closingIn, onClose, onSettings, onOpenJob, onProfile }: { r: ApplyRunDetail; closingIn: string | null; onClose: () => void; onSettings: () => void; onOpenJob: (id: number) => void; onProfile?: () => void }) {
   const ctl = useControl(r.id);
   const act = useApplyAction();
   const keep = useKeepOpen(r.id);
   const over = useStartOver();
+  const again = useApplyAgain();
+  const [skipped, setSkipped] = useState<string | null>(null);
+  const enqueue = useEnqueue();
   const { once, pending } = useOnce();
   const attaching = useAttaching(r.id);
   const busy = ctl.isPending || act.isPending || keep.isPending || over.isPending || attaching;
@@ -105,6 +110,45 @@ function StateCard({ r, closingIn, onClose, onSettings, onProfile }: { r: ApplyR
     </>
     );
   }
+  // applied-before: the posting itself was applied to, stopped before anything was filled.
+  // copy-applied: a copy of an applied job, which can be caught at release after the form was filled.
+  if (r.reason === 'applied-before' || r.reason === 'copy-applied') {
+    const o = r.appliedBefore;
+    const h = o?.history ?? [];
+    const at = h.find((x) => x.kind === 'applied')?.at;
+    const rejected = h.find((x) => x.kind === 'done' && x.outcome === 'Rejected')?.at;
+    const before = r.reason === 'applied-before';
+    // Clear the block first: a failed clear stops here and the run is left as it is; a requeue the server skips says why.
+    const go = async () => {
+      setSkipped(null);
+      await again.mutateAsync({ id: r.jobId, on: true });
+      if (r.state === 'stopped') { await over.mutateAsync(r.id); return; }
+      const res = await enqueue.mutateAsync([r.jobId]);
+      if (!res.queued.length) setSkipped(skippedText(res.skipped));
+    };
+    return (
+      <>
+        <Callout tone="mid">
+          {before ? (
+            <>
+              <b>{copy.copies.runStopped}</b> {copy.copies.runAppliedOn(at ? shortDate(at) : null)}{o && <> (<OtherLink o={o} onOpen={onOpenJob} />){rejected && `, and ${copy.copies.rejectedYouOn(o.company ?? 'they', shortDate(rejected))}`}</>}. <span>{applyCopy.notSent(false)}</span>
+            </>
+          ) : (
+            <>
+              <b>{applyCopy.finished({ ...r, jobBack: false }, '')}</b>{o && <> (<OtherLink o={o} onOpen={onOpenJob} />)</>}. <span>{applyCopy.notSent(r.filled)}</span>
+              {o && <History h={h} />}
+            </>
+          )}
+        </Callout>
+        <Row>
+          {r.jobBack && <ConfirmButton label={copy.copies.applyAnyway} onConfirm={() => once('again', go)} />}
+          {r.state === 'stopped' && <Button variant="ghost" disabled={pending('close') || pending('again')} onClick={() => once('close', () => act.mutateAsync({ id: r.id, action: 'close' }))}>Remove</Button>}
+        </Row>
+        {skipped && <p role="alert" className="text-xs text-lo">Couldn&apos;t start: {skipped}.</p>}
+        {before && <Note>{copy.copies.runFootnote}</Note>}
+      </>
+    );
+  }
   if (r.state === 'stopped') {
     const [bold, rest] = applyCopy.stopped(r.filled, r.keepOpenMin);
     return (
@@ -129,6 +173,8 @@ function StateCard({ r, closingIn, onClose, onSettings, onProfile }: { r: ApplyR
       </>
     );
   }
+  // Queued again, held until the other job's "Did it go through?" is answered: there is nothing to start over.
+  if (r.state === 'closed' && r.reason === 'copy-pending') return <Callout tone="muted">{applyCopy.finished(r, '')}</Callout>;
   // Any other end (closed by you, crash, restart, removed, the job moved, ...) reads as the Finished row does.
   if (r.state === 'closed') return <><Callout tone="muted">{applyCopy.finished(r, '')}</Callout><Row>{startOver}</Row></>;
   return null;
@@ -174,7 +220,7 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
   const closingIn = left <= 60_000 ? mmss(left) : null;
   const company = r.company ?? '';
   const live = <RunLive key={r.id} runId={r.id} enabled={youHave(r)} you={youHave(r)} ended={ENDED.includes(r.state)} />;
-  const cards = <><StateCard r={r} closingIn={closingIn} onClose={onClose} onSettings={onSettings} onProfile={onProfile} /><PanelCards run={r} onOpenJob={onOpenJob} onClose={onClose} onSettings={onSettings} onProfile={onProfile} /></>;
+  const cards = <><StateCard r={r} closingIn={closingIn} onClose={onClose} onSettings={onSettings} onOpenJob={onOpenJob} onProfile={onProfile} /><PanelCards run={r} onOpenJob={onOpenJob} onClose={onClose} onSettings={onSettings} onProfile={onProfile} /></>;
   const steps = <StepList steps={r.steps} startedAt={r.startedAt} live={!ENDED.includes(r.state) && r.state !== 'stopped'} />;
 
   if (mode === 'floating') {

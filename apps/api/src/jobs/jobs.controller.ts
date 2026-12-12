@@ -13,7 +13,7 @@ const StatusBody = z.object({ status: Status, outcome: Outcome.optional(), note:
 // `intent` and `client` (the employer the user typed) are research only, and one at a time. `client` has each run of whitespace
 // collapsed to one space and is trimmed before its length check, so what is stored and researched is one line.
 const RunBody = z.object({
-  kind: z.enum(['read', 'screen', 'research', 'score']), fromLink: z.boolean().optional(),
+  kind: z.enum(['read', 'match', 'screen', 'research', 'score']), fromLink: z.boolean().optional(),
   intent: z.enum(['refresh', 'stale']).optional(), client: z.string().transform((s) => s.replace(/\s+/g, ' ').trim()).pipe(z.string().min(1).max(120)).optional(),
 }).refine((b) => (b.intent === undefined && b.client === undefined) || (b.kind === 'research' && (b.intent === undefined || b.client === undefined)), {
   message: 'intent and client go with a research run, one at a time',
@@ -30,6 +30,7 @@ const NoBody = z.strictObject({});
 /** `source` is the Back / Undo marker, never a score. */
 const ScoresBody = z.intersection(YourScoresPatch, z.strictObject({ source: z.enum(['back', 'undo']).optional() }));
 const MoveBackBody = z.strictObject({ eventId: z.int().positive(), scores: YourScoresPatch.optional() });
+const ApplyAgainBody = z.strictObject({ on: z.boolean() });
 const AdjustBody = z.strictObject({ adjust: z.boolean() });
 const SourceBody = z.union([z.strictObject({ pdfPath: z.string().min(1) }), z.strictObject({ text: z.string().min(1) })]);
 
@@ -122,6 +123,10 @@ export class JobsController {
 
   @Post(':id/not-duplicate') @HttpCode(202) notDuplicate(@Param('id', ParseIntPipe) id: number) {
     this.jobs.notDuplicate(id);
+  }
+
+  @Post(':id/apply-again') @HttpCode(202) applyAgain(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
+    this.jobs.applyAgain(id, parse(ApplyAgainBody, body).on);
   }
 
   @Post(':id/source') async source(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {

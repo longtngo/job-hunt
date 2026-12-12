@@ -13,7 +13,7 @@ import { out } from '../learning/state';
 export interface Fixture {
   home: string;
   handle: DbHandle;
-  calls: { jobId: number; kind: RunKind; roundId?: number; intent?: 'refresh' }[];
+  calls: { jobId: number; kind: RunKind; roundId?: number; intent?: 'refresh' | 'resume' }[];
   /** Job ids the enqueuer was told to cancel (archive). */
   cancelled: number[];
   /** Job ids the enqueuer was told to resume (restore). */

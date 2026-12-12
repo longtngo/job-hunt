@@ -113,6 +113,7 @@ export const useRun = (meta?: { silent: true }) => useApi(({ id, ...b }: RunBody
 // Don't adjust this job (false) and Adjust it again (true); each queues a score run. The detail line shows the error inline.
 export const useSetAdjust = () => useApi(({ id, adjust }: { id: number; adjust: boolean }) => api('PUT', `jobs/${id}/adjust`, { adjust }), ['runs'], { silent: true }, undefined, queuesOnly);
 export const useNotDuplicate = () => useApi((id: number) => api('POST', `jobs/${id}/not-duplicate`), ['runs'], undefined, undefined, queuesOnly);
+export const useApplyAgain = () => useApi(({ id, on }: { id: number; on: boolean }) => api('POST', `jobs/${id}/apply-again`, { on }), ['runs'], undefined, undefined, queuesOnly);
 type JobPatch = { id: number; notes?: string; archived?: boolean; followUpOn?: string | null; followUpReason?: string };
 const QUIET_KEYS = new Set(['id', 'notes', 'followUpOn', 'followUpReason']);
 const writesEvent = (v: JobPatch) => !Object.keys(v).every((k) => QUIET_KEYS.has(k)); // notes and follow-up writes record no event; any other key is taken to write one
@@ -271,7 +272,7 @@ export const useApplyBasics = () =>
   useQuery({ queryKey: ['apply', 'basics'], queryFn: () => api<{ fullName: string | null; email: string | null; phone: string | null; city: string | null }>('GET', 'apply/basics') });
 export const useSavedAnswers = () => useQuery({ queryKey: ['apply', 'answers'], queryFn: () => api<SavedAnswer[]>('GET', 'apply/answers') });
 
-type Skip = 'not-in-inbox' | 'already-submitted' | 'no-url' | 'url-refused' | 'open';
+type Skip = 'copy-applied' | 'not-in-inbox' | 'already-submitted' | 'no-url' | 'url-refused' | 'open';
 /** POST /apply's answer: the jobs it queued, with their runs, and the ones it refused, with why. */
 export type Enqueued = { queued: { jobId: number; runId: number }[]; skipped: { id: number; why: Skip }[] };
 export const useEnqueue = () => useApi((ids: number[]) => api<Enqueued>('POST', 'apply', { ids }), ['apply']);

@@ -1,4 +1,4 @@
-import { type ScoreOutput, ApplyEssayOutput, ApplyMapOutput, ClientCall, Distilled, ParseCall, ParseOutput, PayCall, prompts, ResearchCall, RoundOutput, TOPICS, ScoreCall, ScoreLearnedCall, ScreenOutput, SearchCall } from '@jh/shared';
+import { type ScoreOutput, ApplyEssayOutput, ApplyMapOutput, ClientCall, Distilled, ParseCall, ParseOutput, PayCall, prompts, ResearchCall, RoundOutput, TOPICS, ScoreCall, ScoreLearnedCall, MatchVerdict, ScreenOutput, SearchCall } from '@jh/shared';
 import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,7 +22,7 @@ const reply = (text: string) => ({
   warnings: [],
 });
 const modelsOf = (m: MockLanguageModelV4) =>
-  ({ parse: () => m, screen: () => m, client: () => m, research: () => m, pay: () => m, score: () => m, round: () => m, learn: () => m, search: () => m, applyMap: () => m, applyEssay: () => m, chat: () => m });
+  ({ parse: () => m, screen: () => m, client: () => m, research: () => m, pay: () => m, score: () => m, round: () => m, learn: () => m, search: () => m, match: () => m, applyMap: () => m, applyEssay: () => m, chat: () => m });
 
 describe('runTask', () => {
   it('returns the parsed output, the model id, and sends maxRetries 0 plus an abort signal', async () => {
@@ -83,7 +83,7 @@ describe('runTask', () => {
     expect(classify(err)).toBe('ai_timeout');
   });
 
-  it.each([['parse', 300_000], ['screen', 300_000], ['research', 600_000], ['score', 300_000], ['round', 600_000], ['learn', 600_000], ['search', 600_000], ['applyMap', 120_000], ['applyEssay', 240_000], ['chat', 180_000]] as const)(
+  it.each([['parse', 300_000], ['screen', 300_000], ['research', 600_000], ['score', 300_000], ['round', 600_000], ['learn', 600_000], ['search', 600_000], ['match', 120_000], ['applyMap', 120_000], ['applyEssay', 240_000], ['chat', 180_000]] as const)(
     '%s has a %i ms bound, and its timeout message names that bound',
     (task, ms) => {
       expect(TIMEOUT_MS[task]).toBe(ms);
@@ -136,7 +136,7 @@ describe('runTask', () => {
   it('uses the model of the requested task only', async () => {
     const a = new MockLanguageModelV4({ modelId: 'a', doGenerate: reply('{"a":"1"}') });
     const b = new MockLanguageModelV4({ modelId: 'b', doGenerate: reply('{"a":"2"}') });
-    const models = { parse: () => a, screen: () => a, client: () => a, research: () => b, pay: () => a, score: () => a, round: () => a, learn: () => a, search: () => a, applyMap: () => a, applyEssay: () => a, chat: () => a };
+    const models = { parse: () => a, screen: () => a, client: () => a, research: () => b, pay: () => a, score: () => a, round: () => a, learn: () => a, search: () => a, match: () => a, applyMap: () => a, applyEssay: () => a, chat: () => a };
     expect((await runTask(models, 'research', 'p', schema, live())).model).toBe('b');
     expect(a.doGenerateCalls).toHaveLength(0);
   });
@@ -154,20 +154,21 @@ describe('models', () => {
       round: ['WebSearch'],
       learn: [],
       search: ['WebSearch'],
+      match: [],
       applyMap: [],
       applyEssay: [],
       chat: ['WebSearch'],
     });
   });
 
-  it('aiModels builds a model per task (haiku for search, sonnet for the rest) with the task tools and ai-cwd', () => {
+  it('aiModels builds a model per task (haiku for search and match, sonnet for the rest) with the task tools and ai-cwd', () => {
     const home = mkdtempSync(join(tmpdir(), 'jh-ai-'));
     try {
       const models = aiModels(home);
       for (const t of Object.keys(TOOLS) as Task[]) {
         const m = models[t]() as unknown as { modelId: string; settings: Record<string, unknown> };
         // Search only lists what web search returns: measured 2026-11-28, haiku found as many live posts as sonnet (11 of 27 vs 11-13 of 25) for $0.79 vs $0.89-1.10.
-        expect(m.modelId).toBe(t === 'search' ? 'haiku' : 'sonnet');
+        expect(m.modelId).toBe(t === 'search' || t === 'match' ? 'haiku' : 'sonnet');
         expect(m.settings).toMatchObject({
           tools: TOOLS[t],
           cwd: join(home, 'ai-cwd'),
@@ -185,7 +186,7 @@ describe('models', () => {
 
   it('fakeModels emit output valid for each task schema', async () => {
     const f = fakeModels();
-    const schemas = { parse: ParseCall, screen: ScreenOutput, client: ClientCall, research: ResearchCall, pay: PayCall, score: ScoreCall, round: RoundOutput, learn: Distilled, search: SearchCall, applyMap: ApplyMapOutput, applyEssay: ApplyEssayOutput };
+    const schemas = { parse: ParseCall, screen: ScreenOutput, client: ClientCall, research: ResearchCall, pay: PayCall, score: ScoreCall, round: RoundOutput, learn: Distilled, search: SearchCall, match: MatchVerdict, applyMap: ApplyMapOutput, applyEssay: ApplyEssayOutput };
     for (const t of Object.keys(schemas) as (keyof typeof schemas)[]) {
       const res = await runTask(f, t, 'p', schemas[t], live());
       expect(schemas[t].safeParse(res.output).success).toBe(true);
