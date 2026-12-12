@@ -99,11 +99,13 @@ const SELF_ID: Record<Topic, (o: string[]) => boolean> = {
   veteran: (o) => o.some((x) => /\bveteran/i.test(x)) || YES_NO(o),
   disability: (o) => o.some((x) => /\bdisabilit/i.test(x)),
 };
-/** Never a self-identification question: an accommodation or job-function question, whatever the label, attrs or section. */
+/** An accommodation or job-function question: never self-identification. */
 const ACCOMMODATION = /accommodat|essential function/i;
+/** Accommodation or job-function wording in the label, attrs, section or any option. */
+const accommodation = (f: { label: string; attrs: string; section?: string; options?: string[] }): boolean => ACCOMMODATION.test([f.label, f.attrs, f.section ?? '', ...(f.options ?? [])].join(' '));
 /** The profile detail a voluntary question asks for, or null: the label is on the allow-list, no always-ask word is in the label or attrs, and the options (when given; a saved question has none) are that topic's list. */
 export function topicOf(f: Pick<Field, 'label' | 'attrs'> & { options?: string[]; section?: string }): Topic | null {
-  if (ACCOMMODATION.test(`${f.label} ${f.attrs} ${f.section ?? ''}`)) return null;
+  if (accommodation(f)) return null;
   if (VOLUNTARY.some(([re, tp]) => !tp && re.test(`${f.label} ${f.attrs}`))) return null;
   const t = ASKED.find(([re]) => re.test(normLabel(f.label)))?.[1] ?? null;
   return t && f.options && !SELF_ID[t](f.options) ? null : t;
@@ -205,10 +207,11 @@ function rule(f: Field, c: ResolveCtx, resumeId?: string): FillPlan | null {
   if (byProfile) return byProfile;
   // The class picks the detail (label first); option texts alone only make a field voluntary, so it is always asked.
   if (isVoluntary(texts(f))) {
-    // As on main: the first voluntary word of the field's own texts picks the profile key, set only on an exact option match (a loose pick could state the opposite); a Yes/No button pair never, its options could state the opposite of the question; never an accommodation question, and a disability detail only when an option names disability (a bare Yes/No set may ask about accommodation).
-    const own = VOLUNTARY.find(([re]) => re.test(ownTexts(f)));
+    // The label's topic word picks the profile key (the nearby texts' only when the label names none), set only on an exact option match (a loose pick could state the opposite); a Yes/No button pair never, its options could state the opposite of the question; never an accommodation question (label, attrs, section or an option) or a text naming two topics (the label, or the nearby text when the label names none; one profile detail answers only one of them), and a disability detail only when an option names disability (a bare Yes/No set may ask about accommodation).
+    const named = VOLUNTARY.some(([re]) => re.test(f.label)) ? f.label : ownTexts(f);
+    const own = VOLUNTARY.find(([re]) => re.test(named));
     const exact = own?.[1] && c.details[own[1]] ? matchOption(f.options, c.details[own[1]]!) : null;
-    if (exact && !exact.loose && f.kind !== 'buttons' && !ACCOMMODATION.test(`${f.label} ${f.attrs} ${f.section}`) && (own![1] !== 'disability' || SELF_ID.disability(f.options))) return { fieldId: f.id, action: actionOf(f), value: exact.option, source: 'profile' };
+    if (exact && !exact.loose && f.kind !== 'buttons' && !accommodation(f) && VOLUNTARY.filter(([re, t]) => t && re.test(named)).length < 2 && (own![1] !== 'disability' || SELF_ID.disability(f.options))) return { fieldId: f.id, action: actionOf(f), value: exact.option, source: 'profile' };
     // A self-identification list (see topicOf) with a known detail and no word-for-word option: the voluntary AI call maps it, reviewed as a check.
     const topic = topicIn(cls);
     return topic && c.details[topic] && listed(f) ? null : ask(f, 'voluntary');

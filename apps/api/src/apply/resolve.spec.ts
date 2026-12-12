@@ -866,13 +866,14 @@ describe('F4: the voluntary AI route is a closed allow-list on the whole label',
     for (const [label, topic, options] of yes) expect([label, topicOf({ label, attrs: '', options })]).toEqual([label, topic]);
     for (const [label, options] of no) expect([label, topicOf({ label, attrs: '', options })]).toEqual([label, null]);
   });
-  it('attrs or section naming accommodation or essential functions make a field ineligible; a clean twin stays eligible', () => {
+  it('attrs, section or an option naming accommodation or essential functions make a field ineligible; a clean twin stays eligible', () => {
     const DIS = ['Yes, I have a disability', 'No, I do not have a disability', 'I do not wish to answer'];
     const base = { label: 'Disability', options: DIS };
     expect(topicOf({ ...base, attrs: '' })).toBe('disability');
     expect(topicOf({ ...base, attrs: 'Would you like to request an accommodation for the interview?' })).toBeNull();
     expect(topicOf({ ...base, attrs: '', section: 'Accommodation request' })).toBeNull();
     expect(topicOf({ ...base, attrs: 'essential functions' })).toBeNull();
+    expect(topicOf({ ...base, attrs: '', options: ['Yes, I have a disability and need a reasonable accommodation', 'No, I do not have a disability', 'I do not wish to answer'] })).toBeNull();
     expect(classOf({ ...base, name: null, attrs: '', section: 'Accommodation request' })).not.toMatch(/^voluntary:/);
   });
   it('attrs are no topic source: a label naming none is not eligible, whatever the attrs say', () => {
@@ -939,6 +940,54 @@ describe('FU2: the exact profile fill answers only the question the profile deta
     expect(one(g, d).plan).toMatchObject({ value: 'Male', source: 'profile' });
     const v = f('Are you a protected veteran?', { kind: 'select', options: ['I am a protected veteran', 'I am not a protected veteran'] });
     expect(one(v, d).plan).toMatchObject({ value: 'I am not a protected veteran', source: 'profile' });
+  });
+});
+
+describe('backlog 38: the exact profile fill asks an accommodation option or a two-topic label', () => {
+  const ACC = ['Yes, I have a disability and need a reasonable accommodation', 'No, I do not have a disability', 'I do not wish to answer'];
+  const asked = (x: Field, d: ApplyDetails) => expect(one(x, ctx({ details: d })).plan).toMatchObject({ action: 'ask', ask: { reason: 'voluntary' } });
+  it('G1: an option naming an accommodation is asked, never a profile fill', () => {
+    for (const kind of ['select', 'radio'] as const) {
+      asked(f('Disability Status', { kind, options: ACC }), { ...details, disability: 'I do not wish to answer' });
+    }
+  });
+  for (const kind of ['select', 'radio'] as const) {
+    it(`G1: a ${kind} option naming only essential functions is asked, never a profile fill`, () => {
+      asked(f('Disability Status', { kind, options: ['Yes, I have a disability', 'No disability', 'I can perform the essential functions of the job'] }), { ...details, disability: 'No disability' as ApplyDetails['disability'] });
+    });
+  }
+  it('G2: a label naming two topics is asked', () => {
+    for (const kind of ['select', 'radio'] as const) {
+      asked(f('Disability or veteran status', { kind, options: ['Yes', 'No'] }), { ...details, veteran: 'No' as ApplyDetails['veteran'], disability: 'Yes' });
+      asked(f('Gender and race', { kind, options: ['Male', 'Female', 'Asian', 'White', 'Decline'] }), { ...details, gender: 'Male', race: 'Asian' });
+    }
+  });
+  it('the label picks the topic: a disability question whose nearby text names veterans is asked, never filled from the veteran detail', () => {
+    for (const kind of ['select', 'radio'] as const) {
+      asked(f('Do you have a disability?', { kind, options: ['Yes', 'No'], attrs: 'We welcome individuals with disabilities and protected veterans' }), { ...details, veteran: 'No' as ApplyDetails['veteran'], disability: 'I do not wish to answer' });
+    }
+  });
+  it('a label naming no topic whose nearby text names two topics is asked, never filled from the first listed detail', () => {
+    for (const kind of ['select', 'radio'] as const) {
+      asked(f('Please select one', { kind, options: ['Yes', 'No', 'I do not wish to answer'], attrs: 'Voluntary self-identification: protected veteran and disability status' }), { ...details, veteran: 'No' as ApplyDetails['veteran'], disability: 'Yes' });
+    }
+  });
+  it('control: a label naming no topic whose nearby text names one topic still fills from the profile', () => {
+    for (const kind of ['select', 'radio'] as const) {
+      expect(one(f('Please select one', { kind, options: ['Male', 'Female', 'Decline'], attrs: 'Voluntary self-identification: gender' }), ctx({ details: { ...details, gender: 'Male' } })).plan).toMatchObject({ value: 'Male', source: 'profile' });
+    }
+  });
+  it('the label picks the topic: a race label whose nearby text names gender fills the race detail', () => {
+    for (const kind of ['select', 'radio'] as const) {
+      expect(one(f('Race', { kind, options: ['Asian', 'White', 'Black', 'Decline'], attrs: 'gender and race self-identification' }), ctx({ details: { ...details, gender: 'Male', race: 'Asian' } })).plan).toMatchObject({ value: 'Asian', source: 'profile' });
+    }
+  });
+  it('G2 controls: a one-topic label still fills from the profile', () => {
+    for (const kind of ['select', 'radio'] as const) {
+      expect(one(f('Race/Ethnicity', { kind, options: ['Asian', 'White', 'Black', 'Decline'] }), ctx({ details: { ...details, race: 'Asian' } })).plan).toMatchObject({ value: 'Asian', source: 'profile' });
+      const v = 'I am not a protected veteran';
+      expect(one(f('Protected veteran or disabled veteran status', { kind, options: ['I am a protected veteran', v, 'I do not wish to answer'] }), ctx({ details: { ...details, veteran: v } })).plan).toMatchObject({ value: v, source: 'profile' });
+    }
   });
 });
 
