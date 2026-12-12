@@ -3,7 +3,7 @@ import { EMPTY_TRACE, type ToolCall } from '@jh/shared';
 import { createClaudeCode } from 'ai-sdk-provider-claude-code';
 import { callOf, classify, parseTrace, resultOf } from './chat-trace';
 
-const reports = { id: 1, key: 'reports', name: 'Reports', include: ['atlas'], tools: [] } as never;
+const reports = { id: 1, key: 'reports', name: 'Reports', include: ['reports/atlas'], tools: [] } as never;
 const s7 = { id: 7, key: 's7', name: 'GitHub', include: [], tools: [] } as never;
 const servers = [reports, s7];
 const ctx = { keys: ['reports', 's7'], down: [] as string[], earlier: [] as ToolCall[] };
@@ -12,7 +12,7 @@ describe('callOf', () => {
   it('names the source and the argument', () => {
     expect(callOf('a', 'WebSearch', { query: 'Fennel Labs' }, servers)).toMatchObject({ id: 'a', status: 'running', ms: null, source: 'web', sourceName: 'Web search', tool: 'search', arg: 'Fennel Labs' });
     expect(callOf('a', 'mcp__reports__search', { query: 'event sourcing' }, servers)).toMatchObject({ source: 'reports', sourceName: 'Reports', tool: 'search', arg: '"event sourcing"' });
-    expect(callOf('a', 'mcp__reports__read', { path: 'atlas/x.md' }, servers).arg).toBe('atlas/x.md');
+    expect(callOf('a', 'mcp__reports__read', { path: 'reports/atlas/x.md' }, servers).arg).toBe('reports/atlas/x.md');
     expect(callOf('a', 'mcp__s7__get_issue', { repo: 'a/b', n: 3 }, servers)).toMatchObject({ source: 's7', sourceName: 'GitHub', tool: 'get_issue', arg: 'a/b' });
     expect(callOf('a', 'mcp__ghost__x', {}, servers)).toMatchObject({ source: 'other', sourceName: 'mcp__ghost__x' });
   });
@@ -63,19 +63,19 @@ const provided = (text: string, max?: number): unknown => {
 };
 
 describe('resultOf with the provider\'s own output shapes', () => {
-  const searchText = JSON.stringify({ matches: [{ path: 'atlas/a.md', line: 1, text: 'x' }, { path: 'x/b.md', line: 2, text: 'y' }], next: null, timedOut: false });
+  const searchText = JSON.stringify({ matches: [{ path: 'reports/atlas/a.md', line: 1, text: 'x' }, { path: 'reports/x/b.md', line: 2, text: 'y' }], next: null, timedOut: false });
   it('an MCP JSON text result arrives as an object, and rows show', () => {
     expect(typeof provided(searchText)).toBe('object');
-    expect(resultOf('mcp__reports__search', provided(searchText), servers)).toEqual({ status: 'done', result: { text: '2 matches', folders: ['atlas'] } });
-    expect(resultOf('mcp__reports__read', provided(JSON.stringify({ path: 'atlas/a.md', totalLines: 412, text: 'x' })), servers)).toEqual({ status: 'done', result: { text: '412 lines', folders: ['atlas'] } });
+    expect(resultOf('mcp__reports__search', provided(searchText), servers)).toEqual({ status: 'done', result: { text: '2 matches', folders: ['reports/atlas'] } });
+    expect(resultOf('mcp__reports__read', provided(JSON.stringify({ path: 'reports/atlas/a.md', totalLines: 412, text: 'x' })), servers)).toEqual({ status: 'done', result: { text: '412 lines', folders: ['reports/atlas'] } });
   });
   it('a plain object and a JSON string read alike', () => {
     expect(resultOf('mcp__reports__search', JSON.parse(searchText), servers)).toEqual(resultOf('mcp__reports__search', searchText, servers));
   });
   it('a truncated read stays an object with its count; a truncated non-JSON text is done without a result', () => {
-    const big = provided(JSON.stringify({ path: 'atlas/a.md', totalLines: 900, text: 'x'.repeat(500) }), 100);
+    const big = provided(JSON.stringify({ path: 'reports/atlas/a.md', totalLines: 900, text: 'x'.repeat(500) }), 100);
     expect(JSON.stringify(big)).toContain('truncated');
-    expect(resultOf('mcp__reports__read', big, servers)).toEqual({ status: 'done', result: { text: '900 lines', folders: ['atlas'] } });
+    expect(resultOf('mcp__reports__read', big, servers)).toEqual({ status: 'done', result: { text: '900 lines', folders: ['reports/atlas'] } });
     const cut = provided('{"matches":[' + 'y'.repeat(500), 100);
     expect(typeof cut).toBe('string');
     expect(resultOf('mcp__reports__search', cut, servers)).toEqual({ status: 'done' });
@@ -91,14 +91,14 @@ describe('resultOf with the provider\'s own output shapes', () => {
 });
 
 describe('resultOf', () => {
-  const search = (n: number, next?: string) => JSON.stringify({ matches: [{ path: 'atlas/a.md' }, { path: 'x/b.md' }].slice(0, n), next });
+  const search = (n: number, next?: string) => JSON.stringify({ matches: [{ path: 'reports/atlas/a.md' }, { path: 'reports/x/b.md' }].slice(0, n), next });
   it('reports', () => {
-    expect(resultOf('mcp__reports__search', search(2), servers)).toEqual({ status: 'done', result: { text: '2 matches', folders: ['atlas'] } });
+    expect(resultOf('mcp__reports__search', search(2), servers)).toEqual({ status: 'done', result: { text: '2 matches', folders: ['reports/atlas'] } });
     expect(resultOf('mcp__reports__search', search(2, 'c'), servers).result?.text).toBe('2+ matches');
     expect(resultOf('mcp__reports__search', search(1), servers).result?.text).toBe('1 match');
-    expect(resultOf('mcp__reports__read', JSON.stringify({ totalLines: 1, path: 'atlas/a.md' }), servers).result?.text).toBe('1 line');
+    expect(resultOf('mcp__reports__read', JSON.stringify({ totalLines: 1, path: 'reports/atlas/a.md' }), servers).result?.text).toBe('1 line');
     expect(resultOf('WebSearch', 'Web search results for query: "q"\n\nLinks: [{"title":"A","url":"https://a.example/x"}]\n\nx', servers).result?.text).toBe('1 result');
-    expect(resultOf('mcp__reports__read', JSON.stringify({ totalLines: 412, path: 'atlas/a.md' }), servers)).toEqual({ status: 'done', result: { text: '412 lines', folders: ['atlas'] } });
+    expect(resultOf('mcp__reports__read', JSON.stringify({ totalLines: 412, path: 'reports/atlas/a.md' }), servers)).toEqual({ status: 'done', result: { text: '412 lines', folders: ['reports/atlas'] } });
   });
   it('web', () => {
     const o = 'Web search results for query: "q"\n\nLinks: [{"title":"A","url":"https://fennellabs.example/blog"},{"title":"B","url":"https://www.infoq.example/x"}]\n\nx';

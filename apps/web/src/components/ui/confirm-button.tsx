@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState, type ComponentProps } from 'react';
+import { useCallback, useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { cn } from 'cn';
 import { Button } from './button';
 
-type Props = Omit<ComponentProps<typeof Button>, 'onClick' | 'children'> & { label: string; confirmLabel?: string; onConfirm: () => void; windowMs?: number; tone?: 'warning' };
+type Props = Omit<ComponentProps<typeof Button>, 'onClick' | 'children' | 'aria-label'> &
+  ({ label: string; 'aria-label'?: string } | { label: Exclude<ReactNode, string>; 'aria-label': string }) & { confirmLabel?: string; onConfirm: () => void; windowMs?: number; tone?: 'warning' };
 
 /** A press that asks for a second press within `windowMs`. The clock starts at the first press; the click checks
  * the deadline itself, so a click after it re-arms even when the revert timer has not run yet. */

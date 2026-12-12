@@ -1,14 +1,14 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { BookOpen, Briefcase, Folder, Gauge, Globe, Layers, Plus, StickyNote, User, Wrench, type LucideIcon } from 'lucide-react';
 import type { ChatSource, JobDetail } from '@jh/shared';
 import { plural } from '@/lib/format';
 
-const WHY = { off: 'Off in Settings → AI tools.', 'test-failed': 'Its last test failed. Test it in Settings → AI tools.', 'custom-off': 'Custom servers are turned off on this server.' } as const;
+const WHY = { off: 'Off in Settings → AI tools.', 'test-failed': 'Its last test failed. Test it in Settings → AI tools.', 'custom-off': 'Custom servers are turned off on this server.', refused: "A report folder can't be used. Fix it in Settings → AI tools." } as const;
 const KEY = 'chat-contexts-open';
 const wasOpen = () => { try { return sessionStorage.getItem(KEY) === '1'; } catch { return false; } };
 const remember = (o: boolean) => { try { sessionStorage.setItem(KEY, o ? '1' : '0'); } catch { /* the line then opens collapsed each time */ } };
 
-const Item = ({ Icon, name, note, kind }: { Icon: LucideIcon; name: string; note?: string; kind?: string }) => (
+const Item = ({ Icon, name, note, kind }: { Icon: LucideIcon; name: string; note?: ReactNode; kind?: string }) => (
   <div className="flex items-start gap-1.5 px-0.5 py-[3px] text-[12.5px]">
     <Icon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />
     <span className="min-w-0 flex-1">
@@ -18,6 +18,13 @@ const Item = ({ Icon, name, note, kind }: { Icon: LucideIcon; name: string; note
     </span>
   </div>
 );
+
+/** The reports scope (`name/folder` entries) grouped by report folder: every root first, in stored order, then any other name in first-seen order; a Map, so a root named `__proto__` or `constructor` is just a name. */
+function reportsNote(scope: string[], roots: string[] = []): ReactNode {
+  const groups = new Map<string, string[]>(roots.map((r) => [r, []]));
+  for (const e of scope) { const [name, ...rest] = e.split('/'); groups.set(name, [...(groups.get(name) ?? []), rest.join('/')]); }
+  return <>{`${plural(scope.length, 'folder')} in ${plural(groups.size, 'report folder')}`}{[...groups].map(([name, folders]) => <span key={name} className="block">{`${name} (${folders.length})${folders.length ? `: ${folders.join(', ')}` : ''}`}</span>)}</>;
+}
 
 /** What the chat can read, as one collapsed line; open, one line per source and the two ways into Settings. */
 export function ContextsLine({ job, resumeFile, sources, onAdd, onManage }: { job: JobDetail | undefined; resumeFile: string | null; sources: ChatSource[]; onAdd: () => void; onManage: () => void }) {
@@ -31,7 +38,7 @@ export function ContextsLine({ job, resumeFile, sources, onAdd, onManage }: { jo
     ...(job?.notes.trim() ? [{ Icon: StickyNote, name: 'Your notes' }] : []),
     ...sources.map((s) => ({
       Icon: s.key === 'reports' ? Folder : Wrench, name: s.name, kind: 'MCP server',
-      note: s.why ? WHY[s.why] : s.key === 'reports' ? `${plural(s.scope.length, 'folder')}: ${s.scope.join(', ')}` : s.scope.join(', '),
+      note: s.why ? WHY[s.why] : s.key === 'reports' ? reportsNote(s.scope, s.roots) : s.scope.join(', '),
     })),
     { Icon: Globe, name: 'Web search', note: 'Used when the post and research do not answer' },
   ];

@@ -362,7 +362,7 @@ export const mcpServers = sqliteTable(
     name: text('name').notNull(),
     /** 'reports' | 'custom' */
     kind: text('kind').notNull(),
-    /** JSON: { bin, root, include, folders } for reports, { argv } for custom. */
+    /** JSON: {bin, roots:[{root, include, folders}]} for reports, { argv } for custom. */
     configJson: text('config_json').notNull(),
     enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
     /** JSON array of McpFeature ids. */

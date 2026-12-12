@@ -60,7 +60,7 @@ export function noteOf({ calls, down }: Pick<Trace, 'calls' | 'down'>): string |
   const [c] = bad;
   if (c.source === 'reports' && c.tool === 'read') {
     const why = { timeout: `gave no answer${c.reason!.n == null ? '' : ` in ${c.reason!.n} s`}`, closed: 'stopped' }[c.reason!.code as string] ?? 'returned an error';
-    return `One file in ${c.arg.split('/')[0]} could not be read (the server ${why}), so this answer may miss what it says.`;
+    return `One file in ${c.arg.split('/').slice(0, 2).join('/')} could not be read (the server ${why}), so this answer may miss what it says.`;
   }
   return '1 lookup failed, so this answer may miss what it found.';
 }

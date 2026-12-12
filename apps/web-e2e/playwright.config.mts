@@ -24,13 +24,15 @@ export default defineConfig({
       // and removed when the shell is terminated.
       // HOME is that dir too, holding the two report files the AI tools spec lists; the stub reports-mcp is first on PATH.
       command:
-        `h=$(mktemp -d -t jh-e2e-XXXXXX); trap 'rm -rf "$h"' EXIT TERM INT; mkdir -p "$h/reports/atlas" "$h/reports/job-hunt" "$h/reports/uniuni_api_business_application"; ` +
-        `echo a > "$h/reports/atlas/a.md"; echo b > "$h/reports/job-hunt/b.md"; echo c > "$h/reports/uniuni_api_business_application/c.md"; ` +
+        `h=$(mktemp -d -t jh-e2e-XXXXXX); trap 'rm -rf "$h"' EXIT TERM INT; mkdir -p "$h/reports/atlas" "$h/reports/job-hunt" "$h/reports/uniuni_api_business_application" "$h/cents-reports/essays"; ` +
+        `echo a > "$h/reports/atlas/a.md"; echo b > "$h/reports/job-hunt/b.md"; echo c > "$h/reports/uniuni_api_business_application/c.md"; echo e > "$h/cents-reports/essays/e.md"; ` +
         `HOME="$h" PATH="${workspaceRoot}/apps/web-e2e/fixtures/mcp:$PATH" JOB_HUNT_HOME="$h" pnpm nx serve api`,
       url: `http://127.0.0.1:${API_PORT}/api/health`,
       env: {
         JOB_HUNT_AI: 'fake',
         JOB_HUNT_READER: 'fake',
+        // A second report folder can only be added when custom MCP servers are allowed.
+        JOB_HUNT_ALLOW_CUSTOM_MCP: '1',
         PORT: String(API_PORT),
       },
       reuseExistingServer: false,

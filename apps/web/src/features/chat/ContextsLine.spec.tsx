@@ -12,17 +12,45 @@ const show = (sources: ChatSource[], over: Partial<Parameters<typeof ContextsLin
 
 describe('ContextsLine', () => {
   it('counts contexts, and an unavailable source still counts and shows its sentence', () => {
-    const { head } = show([{ key: 'reports', name: 'Reports', scope: ['atlas', 'notes'] }, { key: 'web', name: 'GitHub', scope: [], why: 'test-failed' }]);
+    const { head } = show([{ key: 'reports', name: 'Reports', scope: ['reports/atlas', 'reports/notes', 'cents/essays'] }, { key: 'web', name: 'GitHub', scope: [], why: 'test-failed' }]);
     expect(head().textContent).toContain('▸');
     expect(head().textContent).toContain('7 contexts available');
     expect(head().getAttribute('aria-expanded')).toBe('false');
     fireEvent.click(head());
     expect(head().textContent).toContain('▾');
-    expect(screen.getByText('2 folders: atlas, notes')).toBeTruthy();
+    for (const t of ['3 folders in 2 report folders', 'reports (2): atlas, notes', 'cents (1): essays']) expect(screen.getByText(t)).toBeTruthy();
     expect(screen.getByText('Its last test failed. Test it in Settings → AI tools.')).toBeTruthy();
     expect(screen.getAllByText('MCP server')).toHaveLength(2);
     expect(screen.getByText('Used when the post and research do not answer')).toBeTruthy();
     expect(screen.queryByText(/Your reports are not used here/)).toBeNull();
+  });
+  it('a refused report folder says so, not that a test failed', () => {
+    const { head } = show([{ key: 'reports', name: 'Reports', scope: ['reports/atlas'], why: 'refused' }]);
+    fireEvent.click(head());
+    expect(screen.getByText("A report folder can't be used. Fix it in Settings → AI tools.")).toBeTruthy();
+    expect(screen.queryByText(/last test failed/)).toBeNull();
+  });
+  it('F5: a root with nothing ticked is listed with (0), and counts in the report folders total', () => {
+    const { head } = show([{ key: 'reports', name: 'Reports', scope: ['reports/atlas'], roots: ['reports', 'cents', 'notes'] }]);
+    fireEvent.click(head());
+    for (const t of ['1 folder in 3 report folders', 'reports (1): atlas', 'cents (0)', 'notes (0)']) expect(screen.getByText(t)).toBeTruthy();
+  });
+  it('F7: report folders are listed in first-seen order, not sorted', () => {
+    const { head } = show([{ key: 'reports', name: 'Reports', scope: ['zeta/a', 'alpha/b', 'zeta/c'] }]);
+    fireEvent.click(head());
+    const lines = [...screen.getByText(/folders in 2 report folders/).querySelectorAll('span')].map((l) => l.textContent);
+    expect(lines).toEqual(['zeta (2): a, c', 'alpha (1): b']);
+  });
+  it('F5+F7: roots with nothing ticked keep their stored place among the others', () => {
+    const { head } = show([{ key: 'reports', name: 'Reports', scope: ['zeta/a'], roots: ['zeta', 'beta', 'alpha'] }]);
+    fireEvent.click(head());
+    expect([...screen.getByText(/in 3 report folders/).querySelectorAll('span')].map((l) => l.textContent)).toEqual(['zeta (1): a', 'beta (0)', 'alpha (0)']);
+  });
+  it('groups roots named like prototype keys', () => {
+    const { head } = show([{ key: 'reports', name: 'Reports', scope: ['constructor/a', '__proto__/b', 'constructor/c'] }]);
+    fireEvent.click(head());
+    expect(screen.getByText('constructor (2): a, c')).toBeTruthy();
+    expect(screen.getByText('__proto__ (1): b')).toBeTruthy();
   });
   it('no reports hint', () => {
     const { head } = show([]);

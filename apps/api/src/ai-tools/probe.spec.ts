@@ -1,12 +1,16 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { probe, reportsEnv, safeToolName } from './probe';
 
 const stub = join(__dirname, 'test/stub-server.mjs');
+const roots = realpathSync(mkdtempSync(join(tmpdir(), 'jh-probe-roots-'))); // the stub, like reports-mcp, refuses a --dir that is not a real folder
+mkdirSync(join(roots, 'reports'));
+mkdirSync(join(roots, 'cents'));
+afterAll(() => rmSync(roots, { recursive: true, force: true }));
 const run = (mode: string, env: Record<string, string> = {}, opts?: Parameters<typeof probe>[2]) =>
-  probe([process.execPath, stub, mode], { ...reportsEnv(), ...env }, opts);
+  probe([process.execPath, stub, mode, `--dir=${join(roots, 'reports')}`], { ...reportsEnv(), ...env }, opts);
 
 let dir: string;
 beforeEach(() => {
@@ -37,14 +41,23 @@ describe('probe', () => {
     expect(r.folders).toBeUndefined();
   });
   it('pages the folder listing and keeps folders only', async () => {
-    expect((await run('ok', {}, { folders: true })).folders).toEqual([
-      { name: 'atlas', files: 5 },
-      { name: 'job-hunt', files: 3 },
-    ]);
-    expect((await run('pages', {}, { folders: true })).folders).toEqual([
-      { name: 'atlas', files: 5 },
-      { name: 'job-hunt', files: 3 },
-    ]);
+    const both = [[{ name: 'atlas', files: 5 }, { name: 'job-hunt', files: 3 }]];
+    expect((await run('ok', {}, { roots: ['reports'] })).folders).toEqual(both);
+    expect((await run('pages', {}, { roots: ['reports'] })).folders).toEqual(both);
+  });
+  it('walks each root by path, resending path on every page; an empty or second root gets its own list', async () => {
+    const two = (mode: string) => probe([process.execPath, stub, mode, `--dir=${join(roots, 'reports')}`, `--dir=${join(roots, 'cents')}`], reportsEnv(), { roots: ['reports', 'cents'] });
+    expect((await two('pages')).folders).toEqual([[{ name: 'atlas', files: 5 }, { name: 'job-hunt', files: 3 }], [{ name: 'atlas', files: 5 }, { name: 'job-hunt', files: 3 }]]);
+    const r = await probe([process.execPath, stub, 'ok', `--dir=${join(roots, 'reports')}`], reportsEnv(), { roots: ['nosuch'] });
+    expect(r).toMatchObject({ ok: false, tail: expect.stringContaining('list nosuch: not found') }); // a root the server does not know is a failed probe, not someone else's folders
+  });
+  it('K-St1: the stub, like reports-mcp, exits 2 on a --dir that is missing or not its own real path', async () => {
+    try { symlinkSync(join(roots, 'cents'), join(roots, 'lnk')); } catch { /* exists */ }
+    for (const d of [join(roots, 'nope'), join(roots, 'lnk')]) {
+      const r = await probe([process.execPath, stub, 'ok', `--dir=${d}`], reportsEnv());
+      expect(r.ok).toBe(false);
+      expect(r.tail).toContain(`--dir ${d} is not an existing real directory`);
+    }
   });
   it('a server that exits reports its stderr, fast', async () => {
     const t = Date.now();

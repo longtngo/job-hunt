@@ -34,7 +34,7 @@ const ask = async (page: Page, text: string) => {
 };
 const SUMMARY = 'Searched your reports once, read 1 file, and searched the web once';
 const DOWN = 'Your reports were not available (the server did not start), so this answer uses the job post, the research and your resume.';
-const FAIL = 'One file in runbooks could not be read (the server gave no answer in 30 s), so this answer may miss what it says.';
+const FAIL = 'One file in reports/runbooks could not be read (the server gave no answer in 30 s), so this answer may miss what it says.';
 
 test('Side chat with a ticked Reports server: work log, notes on failure, contexts, copy setting, rows kept across a reload', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -45,7 +45,7 @@ test('Side chat with a ticked Reports server: work log, notes on failure, contex
   const summary = page.getByRole('button', { name: new RegExp(`^${SUMMARY}`) });
   await expect(summary).toBeVisible(WAIT);
   await expect(summary).toContainText(SUMMARY);
-  await expect(summary).toContainText('atlas, job-hunt');
+  await expect(summary).toContainText('reports/atlas, reports/job-hunt');
   await expect(page.getByRole('region', { name: 'Tool calls' })).toHaveCount(0);
   // Saved, not streaming: the live answer is swapped for the saved row, and a click before that lands on the element that goes away.
   await expect(page.locator('[data-side="assistant"]').getByRole('button', { name: 'Copy message' })).toBeVisible(WAIT);

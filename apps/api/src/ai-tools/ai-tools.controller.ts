@@ -1,5 +1,5 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post } from '@nestjs/common';
-import { AddServer, PatchServer, ProbeBody } from '@jh/shared';
+import { AddServer, DeleteServer, PatchServer, ProbeBody } from '@jh/shared';
 import { z } from 'zod';
 import { parse } from '../parse';
 import { AiToolsService } from './ai-tools.service';
@@ -26,8 +26,8 @@ export class AiToolsController {
     return this.tools.patch(parse(Id, id), parse(PatchServer, body));
   }
 
-  @Delete('servers/:id') @HttpCode(204) remove(@Param('id') id: string) {
-    this.tools.remove(parse(Id, id));
+  @Delete('servers/:id') @HttpCode(204) remove(@Param('id') id: string, @Body() body: unknown) {
+    this.tools.remove(parse(Id, id), parse(DeleteServer, body ?? {}));
   }
 
   @Post('servers/:id/test') @HttpCode(200) test(@Param('id') id: string) {

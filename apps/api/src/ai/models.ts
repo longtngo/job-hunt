@@ -206,13 +206,13 @@ const fakeChatStream = (opts?: ChatModelOpts) => async (options: { prompt: { rol
     return result === undefined ? [call] : [call,
       { type: 'tool-result', toolCallId, toolName, result: result as never, isError: error || undefined, dynamic: true }];
   };
-  const search = () => tool(`mcp__${K}__search`, { query: 'event sourcing' }, { matches: [{ path: 'atlas/2026-10/ingest-lock.md', line: 12, text: 'x' }, { path: 'job-hunt/notes.md', line: 3, text: 'y' }], next: null, timedOut: false });
-  const READ = { path: 'runbooks/long-running-processes.md' };
+  const search = () => tool(`mcp__${K}__search`, { query: 'event sourcing' }, { matches: [{ path: 'reports/atlas/2026-10/ingest-lock.md', line: 12, text: 'x' }, { path: 'reports/job-hunt/notes.md', line: 3, text: 'y' }], next: null, timedOut: false });
+  const READ = { path: 'reports/runbooks/long-running-processes.md' };
   const reply = () => block(a, b, c);
   const finish: StreamPart = { type: 'finish', usage: USAGE, finishReason: { unified: 'stop', raw: 'stop' } };
   const body: StreamPart[] =
     fail ? [{ type: 'text-start', id: 't1' }, { type: 'text-delta', id: 't1', delta: 'Fake ' }, { type: 'error', error: new Error('fake mid failure') }]
-    : has('FAKE-TOOLS') ? [...search(), ...tool(`mcp__${K}__read`, { path: 'atlas/2026-10/ingest-lock.md' }, { path: 'atlas/2026-10/ingest-lock.md', text: 'x', from: 1, to: 1, totalLines: 412, next: null }), ...tool('WebSearch', { query: 'Fennel Labs ledger' }, WEB_LINKS), ...reply(), finish]
+    : has('FAKE-TOOLS') ? [...search(), ...tool(`mcp__${K}__read`, { path: 'reports/atlas/2026-10/ingest-lock.md' }, { path: 'reports/atlas/2026-10/ingest-lock.md', text: 'x', from: 1, to: 1, totalLines: 412, next: null }), ...tool('WebSearch', { query: 'Fennel Labs ledger' }, WEB_LINKS), ...reply(), finish]
     : has('FAKE-LONGARG') ? [...tool('WebSearch', { query: last.replace('FAKE-LONGARG', '').trim() }, WEB_LINKS), ...reply(), finish]
     : has('FAKE-LONGHANG') ? [...tool('WebSearch', { query: last.replace('FAKE-LONGHANG', '').trim() }), ...reply(), finish]
     : has('FAKE-LONGERR') ? [{ type: 'error', error: new Error('E'.repeat(400)) }]
@@ -223,7 +223,7 @@ const fakeChatStream = (opts?: ChatModelOpts) => async (options: { prompt: { rol
     : has('FAKE-EMPTYBLOCK') ? [...block('A'), ...block(' '), ...block('B'), ...block(''), finish]
     : has('FAKE-WSFIRST') ? [...block(' \n'), ...block('Hi'), finish]
     : has('FAKE-WEBERR') ? [...tool('WebSearch', { query: 'Fennel Labs' }, WEB_ERROR), ...reply(), finish]
-    : has('FAKE-STREAMERR') ? [...tool(`mcp__${K}__read`, { path: 'atlas/a.md' }), { type: 'error', error: new Error('fake mid failure') }]
+    : has('FAKE-STREAMERR') ? [...tool(`mcp__${K}__read`, { path: 'reports/atlas/a.md' }), { type: 'error', error: new Error('fake mid failure') }]
     : has('FAKE-NOTEXT') ? [...search(), finish]
     : [...reply(), finish];
   const chunks: StreamPart[] = [{ type: 'stream-start', warnings: [] }, ...body];

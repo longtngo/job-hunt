@@ -21,7 +21,7 @@ beforeEach(async () => {
   home = mkdtempSync(join(tmpdir(), 'jh-aitoolsc-'));
   mkdirSync(join(home, 'reports'));
   mkdirSync(join(home, 'bin'));
-  writeFileSync(join(home, 'bin/reports-mcp'), `#!/bin/sh\nexec "${process.execPath}" "${stub}" ok\n`);
+  writeFileSync(join(home, 'bin/reports-mcp'), `#!/bin/sh\nexec "${process.execPath}" "${stub}" ok "$@"\n`);
   chmodSync(join(home, 'bin/reports-mcp'), 0o755);
   handle = await openDb(home);
   opts = { cfg: { allowCustomMcp: false }, home, path: join(home, 'bin') };
@@ -57,6 +57,36 @@ describe('ai-tools routes', () => {
     expect((await call('DELETE', `/servers/${add.body.id}`)).status).toBe(204);
     expect((await call('DELETE', `/servers/${add.body.id}`)).status).toBe(404);
     expect((await call('GET', '')).body.servers).toEqual([]);
+  });
+  it('DELETE with a base: stale is 409 and the row stays, a bad body is 400, the rendered base deletes', async () => {
+    const add = await call('POST', '/servers', { ...reports, root: join(home, 'reports') });
+    const url = `/servers/${add.body.id}`;
+    const r = { root: join(home, 'reports'), include: ['atlas'] };
+    expect((await call('DELETE', url, { base: [r, { root: join(home, 'x'), include: [] }] })).status).toBe(409);
+    expect((await call('DELETE', url, { base: [{ ...r, name: 'x' }] })).status).toBe(400);
+    expect((await call('DELETE', url, { nope: 1 })).status).toBe(400);
+    expect((await call('GET', '')).body.servers).toHaveLength(1);
+    expect((await call('DELETE', url, { base: [r] })).status).toBe(204);
+    expect((await call('GET', '')).body.servers).toEqual([]);
+  });
+  it('PATCH roots: an empty list and eleven entries are 400', async () => {
+    const add = await call('POST', '/servers', { ...reports, root: join(home, 'reports') });
+    const r = { root: join(home, 'reports'), include: [] };
+    expect((await call('PATCH', `/servers/${add.body.id}`, { roots: [], base: [r] })).status).toBe(400);
+    expect((await call('PATCH', `/servers/${add.body.id}`, { roots: Array(11).fill(r), base: [r] })).status).toBe(400);
+    expect((await call('PATCH', `/servers/${add.body.id}`, { roots: [r], base: [r], include: ['atlas'] })).status).toBe(400); // the legacy include no longer rides along
+  });
+  it('PATCH roots: base is required (400), a stale base is 409 and changes nothing, the rendered one is 200', async () => {
+    const add = await call('POST', '/servers', { ...reports, root: join(home, 'reports') });
+    const root = join(home, 'reports');
+    const rendered = [{ root, include: ['atlas'] }];
+    expect((await call('PATCH', `/servers/${add.body.id}`, { roots: [{ root, include: [] }] })).status).toBe(400);
+    const stale = await call('PATCH', `/servers/${add.body.id}`, { roots: [{ root, include: [] }], base: [{ root, include: ['job-hunt'] }] });
+    expect(stale).toMatchObject({ status: 409, body: { message: 'This server changed elsewhere. Reload and try again.' } });
+    expect((await call('GET', '')).body.servers[0].roots[0].include).toEqual(['atlas']);
+    const ok = await call('PATCH', `/servers/${add.body.id}`, { roots: [{ root, include: [] }], base: rendered });
+    expect(ok.status).toBe(200);
+    expect(ok.body.roots[0].include).toEqual([]);
   });
   it('probe is a 200 dry run that stores nothing', async () => {
     const r = await call('POST', '/probe', { kind: 'reports', root: join(home, 'reports') });

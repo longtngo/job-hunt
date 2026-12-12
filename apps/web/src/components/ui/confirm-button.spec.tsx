@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConfirmButton } from './confirm-button';
 
@@ -126,4 +126,19 @@ describe('ConfirmButton', () => {
     act(() => vi.advanceTimersByTime(60));
     expect(screen.getByText(msg)).toBeTruthy();
   });
+
+  it('an icon label: named by aria-label, arms to Confirm?, confirms on the second press', () => {
+    const onConfirm = vi.fn();
+    render(<ConfirmButton label={<svg data-testid="trash" />} aria-label="Remove root cents" onConfirm={onConfirm} />);
+    const b = screen.getByRole('button', { name: 'Remove root cents' });
+    expect(within(b).getByTestId('trash')).toBeTruthy();
+    fireEvent.click(b);
+    expect(b.textContent).toBe('Confirm?');
+    fireEvent.click(b);
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    expect(within(b).getByTestId('trash')).toBeTruthy();
+  });
 });
+
+// @ts-expect-error an icon label needs an aria-label
+void (<ConfirmButton label={<svg />} onConfirm={vi.fn()} />);

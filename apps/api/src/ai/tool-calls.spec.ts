@@ -42,6 +42,10 @@ describe('toolCallsOf with the provider\'s object output', () => {
 
 describe('foldersOf', () => {
   it('lists first segments once, in first-seen order, only those included', () => {
-    expect(foldersOf(['atlas/a.md', 'x/b.md', 'atlas/c.md', '[hidden]/d.md', 'job-hunt/e.md'], ['atlas', 'job-hunt'])).toEqual(['atlas', 'job-hunt']);
+    expect(foldersOf(['reports/atlas/a.md', 'reports/x/b.md', 'reports/atlas/c.md', 'reports/[hidden]/d.md', 'reports/job-hunt/e.md'], ['reports/atlas', 'reports/job-hunt'])).toEqual(['reports/atlas', 'reports/job-hunt']);
+  });
+  it('I7: the first two segments, same folder name in two roots kept apart, only included pairs', () => {
+    expect(foldersOf(['reports/scrivener/a.md', 'cents/scrivener/b.md', 'reports/scrivener/c.md', 'reports/atlas/d.md', 'reports/x.md', 'scrivener/e.md'], ['reports/scrivener', 'reports/atlas']))
+      .toEqual(['reports/scrivener', 'reports/atlas']);
   });
 });

@@ -576,7 +576,9 @@ describe('host include list', () => {
     const host = runners[0].o.host;
     expect(host.include()).toEqual([]);
     f.handle.sqlite.prepare("insert into mcp_servers (name, kind, config_json, enabled, features_json, created_at) values ('Reports', 'reports', ?, 1, '[\"essay\"]', 1)").run(JSON.stringify({ bin: '/x', root: '/r', include: ['atlas', 'notes'] }));
-    expect(host.include()).toEqual(['atlas', 'notes']);
+    expect(host.include()).toEqual(['r/atlas', 'r/notes']);
+    f.handle.sqlite.prepare('update mcp_servers set config_json = ?').run(JSON.stringify({ bin: '/x', roots: [{ root: '/h/reports', include: ['atlas'] }, { root: '/h/cents', include: ['essays'] }] }));
+    expect(host.include()).toEqual(['reports/atlas', 'cents/essays']);
   });
 });
 

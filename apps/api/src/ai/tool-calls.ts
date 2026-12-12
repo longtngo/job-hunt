@@ -1,9 +1,9 @@
 type Part = { type: string; toolCallId?: string; toolName?: string; input?: unknown; output?: unknown };
 export type ToolCall = { name: string; path?: string; resultPaths?: string[] };
 
-/** The first path segments (folders) of `paths`, de-duplicated in first-seen order, limited to `include`. */
+/** The `name/folder` pairs (first two path segments) of `paths`, de-duplicated in first-seen order, limited to `include`. */
 export function foldersOf(paths: string[], include: readonly string[]): string[] {
-  return [...new Set(paths.map((p) => p.split('/')[0]))].filter((x) => include.includes(x));
+  return [...new Set(paths.map((p) => p.split('/').slice(0, 2).join('/')))].filter((x) => include.includes(x));
 }
 
 /** The string `path` of each search match. */

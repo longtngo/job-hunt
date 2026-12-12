@@ -7,26 +7,28 @@ export const MCP_FEATURES = [
 export type McpFeature = (typeof MCP_FEATURES)[number]['id'];
 const FEATURE_IDS = MCP_FEATURES.map((f) => f.id) as [McpFeature, ...McpFeature[]];
 
-export type McpTest = { at: number; ok: boolean; ms: number; tools: string[]; tail: string };
+/** `refused`: the server was not started because a stored folder fails the folder rules (computed for the view, never stored). */
+export type McpTest = { at: number; ok: boolean; ms: number; tools: string[]; tail: string; refused?: true };
 export type McpServerView = {
   id: number;
   name: string;
   kind: 'reports' | 'custom';
   enabled: boolean;
   features: McpFeature[];
-  root?: string;
-  include?: string[];
-  /** Reports: the folders found when it was added or its folders last changed (name and file count). */
-  folders?: ReportsFolder[];
+  roots?: ReportsRootView[];
   argv?: string[];
   test: McpTest | null;
 };
 export type ReportsFolder = { name: string; files: number };
+/** `refused`: why this stored folder may not start (computed for the view, never stored). */
+export type ReportsRootView = { name: string; root: string; include: string[]; folders?: ReportsFolder[]; refused?: string };
 
 const name = z.string().trim().min(1).max(80);
 const command = z.string().max(2000);
 const root = z.string().min(1).max(1000);
 const include = z.array(z.string().max(500)).max(200);
+
+const reportsRoot = z.strictObject({ root, include });
 
 export const AddServer = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('reports'), name, root, include }),
@@ -34,14 +36,20 @@ export const AddServer = z.discriminatedUnion('kind', [
 ]);
 export type AddServer = z.infer<typeof AddServer>;
 
+/** `base` is the roots list the caller rendered; the server saves `roots` only while the stored list is still that one. It travels with `roots`, never alone. */
 export const PatchServer = z.strictObject({
   name: name.optional(),
   enabled: z.boolean().optional(),
   features: z.array(z.enum(FEATURE_IDS)).optional(),
-  include: include.optional(),
+  roots: z.array(reportsRoot).min(1).max(10).optional(),
+  base: z.array(reportsRoot).max(10).optional(),
   command: command.optional(),
-});
+}).refine((b) => (b.roots === undefined) === (b.base === undefined), { message: 'roots and base are sent together', path: ['base'] });
 export type PatchServer = z.infer<typeof PatchServer>;
+
+/** A remove sent from a screen showing the server's folders carries `base`, the list it rendered; the server is removed only while that is still the stored list. */
+export const DeleteServer = z.strictObject({ base: z.array(reportsRoot).max(10).optional() });
+export type DeleteServer = z.infer<typeof DeleteServer>;
 
 export const ProbeBody = z.strictObject({ kind: z.literal('reports'), root });
 export type ProbeBody = z.infer<typeof ProbeBody>;

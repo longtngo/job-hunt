@@ -1,4 +1,4 @@
-import { AddServer, MCP_FEATURES, PatchServer, ProbeBody, parseCommand } from './mcp';
+import { AddServer, DeleteServer, MCP_FEATURES, PatchServer, ProbeBody, parseCommand } from './mcp';
 
 describe('parseCommand', () => {
   it('splits plain words', () => {
@@ -40,6 +40,32 @@ describe('schemas', () => {
     expect(PatchServer.safeParse({ enabled: true, features: ['essay'] }).success).toBe(true);
     expect(PatchServer.safeParse({ features: ['nope'] }).success).toBe(false);
     expect(PatchServer.safeParse({ id: 3 }).success).toBe(false);
+    expect(PatchServer.safeParse({ include: ['a'] }).success).toBe(false); // roots carry include now
+    expect(PatchServer.safeParse({ roots: [{ root: '/x', include: [] }], include: ['a'] }).success).toBe(false);
+  });
+  it('I8: PatchServer.roots is 1-10 strict { root, include }', () => {
+    const r = { root: '/x', include: ['a'] };
+    const base = [r];
+    expect(PatchServer.safeParse({ roots: [r], base }).success).toBe(true);
+    expect(PatchServer.safeParse({ roots: Array(10).fill(r), base }).success).toBe(true);
+    expect(PatchServer.safeParse({ roots: [], base }).success).toBe(false);
+    expect(PatchServer.safeParse({ roots: Array(11).fill(r), base }).success).toBe(false);
+    expect(PatchServer.safeParse({ roots: [{ ...r, name: 'x' }], base }).success).toBe(false);
+    expect(PatchServer.safeParse({ roots: [{ root: '', include: [] }], base }).success).toBe(false);
+    expect(PatchServer.safeParse({ roots: [r], base: [{ ...r, name: 'x' }] }).success).toBe(false);
+    expect(PatchServer.safeParse({ roots: [r], base: Array(11).fill(r) }).success).toBe(false);
+  });
+  it('DeleteServer.base is at most 10 entries', () => {
+    const r = { root: '/x', include: ['a'] };
+    expect(DeleteServer.safeParse({}).success).toBe(true);
+    expect(DeleteServer.safeParse({ base: Array(10).fill(r) }).success).toBe(true);
+    expect(DeleteServer.safeParse({ base: Array(11).fill(r) }).success).toBe(false);
+  });
+  it('C1b: roots and base travel together; neither alone', () => {
+    const r = { root: '/x', include: ['a'] };
+    expect(PatchServer.safeParse({ roots: [r] }).success).toBe(false);
+    expect(PatchServer.safeParse({ base: [r] }).success).toBe(false);
+    expect(PatchServer.safeParse({ enabled: true }).success).toBe(true);
   });
   it('ProbeBody on Reports takes only a root', () => {
     expect(ProbeBody.safeParse({ kind: 'reports', root: '/x' }).success).toBe(true);

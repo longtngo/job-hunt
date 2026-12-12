@@ -1,9 +1,9 @@
 import { useCallback, useRef, useState } from 'react';
 import { type QueryClient, useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
-import { APPLY_OPEN_STATES, localDay, type AnswerInput, type ApplyData, type ApplyDetails, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobsData, type LearningData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunView, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder } from '@jh/shared';
+import { APPLY_OPEN_STATES, localDay, type AnswerInput, type ApplyData, type ApplyDetails, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobsData, type LearningData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunView, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView } from '@jh/shared';
 import { toast } from 'sonner';
 import { useMounted } from '@/lib/use-mounted';
-import { api } from './client';
+import { api, ApiError } from './client';
 
 export const hasPending = (d?: JobsData) => !!d && (!!d.aiPaused || d.jobs.some((j) => j.progress));
 
@@ -305,18 +305,26 @@ export const useAddAnswer = () => useApi((b: SavedAnswerInput) => api<SavedAnswe
 export const usePatchAnswer = () => useApi(({ id, ...b }: { id: number } & SavedAnswerInput) => api<SavedAnswer>('PATCH', `apply/answers/${id}`, b), ['apply'], { silent: true });
 export const useDeleteAnswer = () => useApi((id: number) => api('DELETE', `apply/answers/${id}`), ['apply']);
 
-// AI tools (MCP servers). Every write refreshes the list. The add form shows its own error (a failed start has output to show); the rest toast.
+// AI tools (MCP servers). Every write refreshes the list, a refused one too (a 409 means the screen was stale). The add form shows its own error (a failed start has output to show); the rest toast.
 export type AiToolsData = { servers: McpServerView[]; customAllowed: boolean; reportsRoot: string };
-export type AiProbe = { folders?: ReportsFolder[]; tail: string };
+export type AiProbe = { name: string; folders?: ReportsFolder[]; tail: string };
 export const useAiTools = () => useQuery({ queryKey: ['ai-tools'], queryFn: () => api<AiToolsData>('GET', 'ai-tools') });
 /** The folders under a Reports root (a probe starts the server, so it is cached under its own key, which a write does not refresh). */
 export const useAiProbe = (root: string | null, enabled = true) =>
-  useQuery({ queryKey: ['ai-probe', root], enabled: enabled && !!root, staleTime: 60_000, queryFn: () => api<AiProbe>('POST', 'ai-tools/probe', { kind: 'reports', root }) });
+  useQuery({ queryKey: ['ai-probe', root], enabled: enabled && !!root, staleTime: 60_000, retry: (n, e) => !(e instanceof ApiError && e.status >= 400 && e.status < 500) && n < 1, queryFn: () => api<AiProbe>('POST', 'ai-tools/probe', { kind: 'reports', root }) });
 function useAiMutation<V, R = unknown>(fn: (v: V) => Promise<R>, meta?: { silent: true }) {
   const qc = useQueryClient();
-  return useMutation({ mutationFn: fn, meta, onSuccess: () => Promise.all([qc.invalidateQueries({ queryKey: ['ai-tools'] }), qc.invalidateQueries({ queryKey: ['chat'] })]) });
+  return useMutation({ mutationFn: fn, meta, onSettled: () => Promise.all([qc.invalidateQueries({ queryKey: ['ai-tools'] }), qc.invalidateQueries({ queryKey: ['chat'] })]) });
 }
 export const useAddMcpServer = () => useAiMutation((b: AddServer) => api<McpServerView>('POST', 'ai-tools/servers', b), { silent: true });
-export const usePatchMcpServer = () => useAiMutation(({ id, ...b }: { id: number } & PatchServer) => api<McpServerView>('PATCH', `ai-tools/servers/${id}`, b));
-export const useRemoveMcpServer = () => useAiMutation((id: number) => api('DELETE', `ai-tools/servers/${id}`));
+const patchServer = ({ id, ...b }: { id: number } & PatchServer) => api<McpServerView>('PATCH', `ai-tools/servers/${id}`, b);
+/** A roots save: the new list, and `base`, the list the screen rendered, so the server refuses it when another write got there first. */
+const plain = (l: { root: string; include: string[] }[]) => l.map(({ root, include }) => ({ root, include })); // the schema is strict: no name or folders
+export const rootsPatch = (id: number, rendered: ReportsRootView[], next: { root: string; include: string[] }[]) => ({ id, roots: plain(next), base: plain(rendered) });
+/** Removing the server from its last folder's trash: `base` is the list rendered, so the server stays when another tab added a folder. The plain Remove sends no base. */
+export const rootsRemove = (id: number, rendered?: ReportsRootView[]) => ({ id, base: rendered && plain(rendered) });
+export const usePatchMcpServer = () => useAiMutation(patchServer);
+/** The "+ Add report folder" form's own patch: its failure shows under the form (a toast cannot carry a start failure's output). */
+export const usePatchMcpServerInline = () => useAiMutation(patchServer, { silent: true });
+export const useRemoveMcpServer = () => useAiMutation(({ id, base }: ReturnType<typeof rootsRemove>) => api('DELETE', `ai-tools/servers/${id}`, base && { base }));
 export const useTestMcpServer = () => useAiMutation((id: number) => api<McpServerView>('POST', `ai-tools/servers/${id}/test`));

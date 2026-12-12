@@ -19,7 +19,7 @@ const R = 'mcp__reports__';
 type Use = { name: string; input: Record<string, unknown> };
 const use = (name: string, input: Record<string, unknown>): Use => ({ name, input });
 const search = use(`${R}search`, { query: 'event sourcing' });
-const read = use(`${R}read`, { path: 'atlas/a.md' });
+const read = use(`${R}read`, { path: 'reports/atlas/a.md' });
 
 /** The ticked server: the stub in `mode`, with the tools the app would allow (never `list`). */
 const reports = (mode: string, include: string[] = []): Server => ({ id: 1, key: 'reports', name: 'Reports', include, argv: [process.execPath, stub, mode], env: { PATH: process.env.PATH ?? '' }, tools: ['search', 'read'] }) as Server;
@@ -122,9 +122,9 @@ describe.runIf(process.env.JH_CLI_PROBE === '1')('the real CLI against a fake AP
   });
 
   it('C8 real arm: an answered search and read carry their result text and folders (the provider hands objects)', async () => {
-    const r = await drive([reports('answers', ['atlas', 'job-hunt'])], [[search], [read]]);
+    const r = await drive([reports('answers', ['reports/atlas', 'reports/job-hunt'])], [[search], [read]]);
     expect(r.list.map((c) => c.call.status)).toEqual(['done', 'done']);
-    expect(r.list.map((c) => c.call.result)).toEqual([{ text: '2 matches', folders: ['atlas', 'job-hunt'] }, { text: '412 lines', folders: ['atlas'] }]);
+    expect(r.list.map((c) => c.call.result)).toEqual([{ text: '2 matches', folders: ['reports/atlas', 'reports/job-hunt'] }, { text: '412 lines', folders: ['reports/atlas'] }]);
   }, 90_000);
 
   it('C2: the request offers WebSearch and the stub tools, never WebFetch', async () => {

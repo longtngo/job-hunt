@@ -64,13 +64,13 @@ describe('reasonOf', () => {
 
 describe('noteOf', () => {
   const none: { key: string; name: string }[] = [];
-  const read = (code: string, n?: number) => call('reports', 'read', 'failed', undefined, { arg: 'runbooks/long-running-processes.md', reason: { code: code as ReasonCode, n } });
+  const read = (code: string, n?: number) => call('reports', 'read', 'failed', undefined, { arg: 'reports/runbooks/long-running-processes.md', reason: { code: code as ReasonCode, n } });
   it('names a server that did not start', () => {
     expect(noteOf({ calls: [], down: [{ key: 'reports', name: 'Reports' }] })).toBe('Your reports were not available (the server did not start), so this answer uses the job post, the research and your resume.');
     expect(noteOf({ calls: [], down: [{ key: 's3', name: 'GitHub' }] })).toBe('GitHub was not available (the server did not start), so this answer uses the rest.');
   });
   it('names one unreadable file, and does not count breaker reads', () => {
-    const one = 'One file in runbooks could not be read (the server gave no answer in 30 s), so this answer may miss what it says.';
+    const one = 'One file in reports/runbooks could not be read (the server gave no answer in 30 s), so this answer may miss what it says.';
     expect(noteOf({ calls: [read('timeout', 30)], down: none })).toBe(one);
     expect(noteOf({ calls: [read('timeout', 30), read('breaker'), read('breaker')], down: none })).toBe(one);
     expect(noteOf({ calls: [read('closed')], down: none })).toContain('(the server stopped)');

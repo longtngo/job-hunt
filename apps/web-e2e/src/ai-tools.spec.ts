@@ -1,6 +1,8 @@
 import { expect, test } from '@playwright/test';
 import { noOverflow, openSettings } from './support';
 
+test.describe.configure({ mode: 'serial' });
+
 test('AI tools: add Reports, tick it for essays, turn it off, remove it', async ({ page }) => {
   await page.goto('/');
   await openSettings(page);
@@ -8,8 +10,7 @@ test('AI tools: add Reports, tick it for essays, turn it off, remove it', async 
   await expect(page.getByText('No MCP servers yet', { exact: true })).toBeVisible();
 
   await page.getByRole('button', { name: 'Add server' }).click();
-  await expect(page.getByLabel(/^Custom MCP server/)).toBeDisabled();
-  await expect(page.getByText('Turned off on this server. Set JOB_HUNT_ALLOW_CUSTOM_MCP=1 in the service to allow it.')).toBeVisible();
+  await expect(page.getByLabel(/^Custom MCP server/)).toBeEnabled();
   await page.getByLabel(/^Reports/).check();
   await page.getByRole('button', { name: 'Next' }).click();
   await expect(page.getByLabel('atlas')).toBeChecked();
@@ -42,6 +43,38 @@ test('AI tools: add Reports, tick it for essays, turn it off, remove it', async 
   await expect(page.getByText('Off: not offered to any feature, nothing is started.')).toBeVisible();
   await expect(essay).toBeDisabled();
 
-  await page.getByRole('button', { name: 'Remove' }).click();
+  await page.getByRole('button', { name: 'Remove', exact: true }).click();
+  await page.getByRole('button', { name: 'Confirm?', exact: true }).click();
+  await expect(page.getByText('No MCP servers yet', { exact: true })).toBeVisible();
+});
+
+test('AI tools: add a second report folder through the UI, tick it, remove it with a confirm', async ({ page, request }) => {
+  const { reportsRoot } = (await (await request.get('/api/ai-tools', { headers: { 'x-job-hunt': '1' } })).json()) as { reportsRoot: string };
+  const cents = reportsRoot.replace(/reports$/, 'cents-reports');
+  await page.goto('/');
+  await openSettings(page);
+  await page.getByRole('tab', { name: 'AI tools' }).click();
+  await page.getByRole('button', { name: 'Add server' }).click();
+  await page.getByLabel(/^Reports/).check();
+  await page.getByRole('button', { name: 'Next' }).click();
+  await page.getByRole('button', { name: 'Test and add' }).click();
+  await page.getByRole('button', { name: '+ Add report folder' }).click();
+  await page.getByLabel('Report folder').fill(cents);
+  await page.getByRole('button', { name: 'Find folders' }).click();
+  await expect(page.getByLabel('essays')).toBeChecked();
+  await page.getByRole('button', { name: 'Add folder' }).click();
+  await expect(page.getByText('Your engineering reports in 2 folders, read-only.')).toBeVisible();
+  await expect(page.getByText(cents, { exact: true })).toBeVisible();
+  await page.getByText('Command').click();
+  await expect(page.getByText(new RegExp(`--dir=${reportsRoot} --dir=${cents} --include=reports/atlas,reports/job-hunt,cents-reports/essays --max-calls=`))).toBeVisible();
+  await expect(page.getByRole('status').filter({ hasText: 'Connected · 3 tools' })).toBeVisible();
+  const trash = page.getByRole('button', { name: 'Remove root cents-reports' });
+  await trash.click();
+  await expect(trash).toHaveText('Confirm?');
+  await trash.click();
+  await expect(page.getByText(cents, { exact: true })).toHaveCount(0);
+  await expect(page.getByText(`Your engineering reports in ${reportsRoot}, read-only.`)).toBeVisible(); // back to the single-root description
+  await page.getByRole('button', { name: 'Remove', exact: true }).click();
+  await page.getByRole('button', { name: 'Confirm?', exact: true }).click();
   await expect(page.getByText('No MCP servers yet', { exact: true })).toBeVisible();
 });

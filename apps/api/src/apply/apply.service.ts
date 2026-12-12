@@ -22,6 +22,7 @@ import { AI_MODELS } from '../pipeline/pipeline.module';
 import { ProfileService } from '../profile/profile.service';
 import { Changes, startScreencast } from '../reader/live-view';
 import type { LinkedinBrowser } from '../reader/linkedin-browser';
+import { prefixedInclude, reportsConfig } from '../ai-tools/reports-config';
 import { APPLY_BROWSER, APPLY_GATE, APPLY_PROFILE, dropSessions } from './apply-browser';
 import { clearUnsent } from './cleanup';
 import type { Gate } from './gate';
@@ -665,7 +666,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
       saved: () => this.saved.list(),
       include: () => {
         const r = this.db.select().from(mcpServers).where(eq(mcpServers.kind, 'reports')).get();
-        return r ? (JSON.parse(r.configJson) as { include: string[] }).include : [];
+        return r ? prefixedInclude(reportsConfig(r.configJson)) : [];
       },
       firstForEmployer: (host) => this.firstForEmployer(l, host),
       blocked: (url, full = false) => {

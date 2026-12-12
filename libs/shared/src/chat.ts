@@ -11,7 +11,8 @@ export type ToolCall = {
 };
 export type Trace = { v: 1; calls: ToolCall[]; down: { key: string; name: string }[] };
 export const EMPTY_TRACE: Trace = { v: 1, calls: [], down: [] };
-export type ChatSource = { key: string; name: string; scope: string[]; why?: 'off' | 'test-failed' | 'custom-off' };
+/** `roots`: the names of every report folder of Reports, ticked or not, in stored order (Reports only). */
+export type ChatSource = { key: string; name: string; scope: string[]; roots?: string[]; why?: 'off' | 'test-failed' | 'custom-off' | 'refused' };
 export type ChatEvent = { type: 'text'; text: string } | { type: 'call'; call: ToolCall } | { type: 'down'; down: { key: string; name: string } };
 export interface ChatMessage { id: number; role: ChatRole; text: string; outcome: ChatOutcome | null; error: string | null; at: string; trace: Trace }
 export interface ChatData { messages: ChatMessage[]; busy: boolean; sources: ChatSource[] }

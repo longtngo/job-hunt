@@ -8,7 +8,7 @@ import { testQueryClient } from '../test/fixtures';
 import {
   hasPending, useActivity, useAddAnswer, useAnswer, useApply, useApplyAction, useApplyRun, useApprove, useConfirmSent, useControl, useCreateManual, useDeleteAnswer, useDeleteRound, useDraftAgain, useEnqueue,
   useJob, useJobs, useKeepOpen, useMarkViewed, useMoveBack, useNotDuplicate, usePatchAnswer, usePatchJob, usePauseQueue, useResearchRound, useRun, useRunNext, useRuns, useSetAdjust, useSetScores, useSetStatus, useStartOver,
-  useLostSave, useSearches, useSearchRuns, useAddHit,
+  useLostSave, useSearches, useSearchRuns, useAddHit, useAiProbe,
 } from './hooks';
 vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
 
@@ -23,6 +23,23 @@ describe('hasPending', () => {
     expect(hasPending({ jobs: [j() as never], noProfile: false, rejected: [], line: 5 })).toBe(false);
     expect(hasPending(undefined)).toBe(false);
   });
+});
+
+describe('useAiProbe retry', () => {
+  // the production client retries a failed query once; retryDelay 0 keeps the retry arm fast
+  const retrying = () => { const qc = testQueryClient(); qc.setDefaultOptions({ queries: { retry: 1, retryDelay: 0 } }); return qc; };
+  const calls = async (status: number) => {
+    let n = 0;
+    server.use(http.post('*/api/ai-tools/probe', () => { n++; return HttpResponse.json({ message: 'nope' }, { status }); }));
+    const { result } = renderHook(() => useAiProbe('/home/u/x'), { wrapper: wrap(retrying()) });
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    return n;
+  };
+  it('does not retry a 4xx: the folder was refused, asking again cannot help', async () => {
+    expect(await calls(400)).toBe(1);
+    expect(await calls(404)).toBe(1);
+  });
+  it('still retries a 5xx once', async () => { expect(await calls(500)).toBe(2); });
 });
 
 describe('hooks', () => {

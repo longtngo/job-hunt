@@ -439,7 +439,7 @@ describe('GET trace and sources', () => {
   const get = async () => (await req('GET', `/jobs/${a}/chat`)).json();
   it('GET returns sources and empty trace old rows', async () => {
     await app.close();
-    const src = [{ key: 'reports', name: 'Reports', scope: ['atlas'] }];
+    const src = [{ key: 'reports', name: 'Reports', scope: ['reports/atlas'] }];
     await boot(60_000, fakeModels(), { enabled: () => [], ticked: () => src });
     add(null);
     const g = await get();
@@ -448,7 +448,7 @@ describe('GET trace and sources', () => {
   });
   it('C1: GET keeps a ticked server that is not in use, with its why', async () => {
     await app.close();
-    const src = [{ key: 'reports', name: 'Reports', scope: ['atlas'], why: 'off' as const }, { key: 's2', name: 'GitHub', scope: [] }];
+    const src = [{ key: 'reports', name: 'Reports', scope: ['reports/atlas'], why: 'off' as const }, { key: 's2', name: 'GitHub', scope: [] }];
     await boot(60_000, fakeModels(), { enabled: () => [], ticked: () => src });
     expect((await get()).sources).toEqual(src);
   });
@@ -486,7 +486,7 @@ describe('GET trace and sources', () => {
 });
 
 describe('tool calls', () => {
-  const reports = { id: 1, key: 'reports', name: 'Reports', include: ['atlas', 'job-hunt'], argv: ['x'], env: {}, tools: ['search', 'read'] };
+  const reports = { id: 1, key: 'reports', name: 'Reports', include: ['reports/atlas', 'reports/job-hunt'], argv: ['x'], env: {}, tools: ['search', 'read'] };
   const rebootWith = async (timeoutMs = 60_000, models = fakeModels()) => {
     await app.close();
     await boot(timeoutMs, models, { enabled: () => [reports], ticked: () => [] });
@@ -508,7 +508,7 @@ describe('tool calls', () => {
     expect(f1[1].call!.ms).toBeGreaterThanOrEqual(0);
     const t = trace();
     expect(t.calls.map((c) => [c.source, c.tool, c.status])).toEqual([['reports', 'search', 'done'], ['reports', 'read', 'done'], ['web', 'search', 'done']]);
-    expect(t.calls[0].result).toEqual({ text: '2 matches', folders: ['atlas', 'job-hunt'] });
+    expect(t.calls[0].result).toEqual({ text: '2 matches', folders: ['reports/atlas', 'reports/job-hunt'] });
   });
 
   it.each(['FAKE-DOWN', 'FAKE-PENDING'])('C5: %s emits down before the first text', async (m) => {

@@ -10,11 +10,12 @@ import { defaultTicked, FolderPicker, REDACTION } from './FolderPicker';
 export const FLAG_OFF = 'Turned off on this server. Set JOB_HUNT_ALLOW_CUSTOM_MCP=1 in the service to allow it.';
 
 /** The red alert for a server that would not start, with its output. */
-export function StartFailed({ tail }: { tail: string }) {
+/** `refusedRoots`: how many roots say their own reason in their own box, so the alert counts them and leaves the reasons there. */
+export function StartFailed({ tail, refused, refusedRoots = 0 }: { tail: string; refused?: boolean; refusedRoots?: number }) {
   return (
     <div role="alert" className="my-2 rounded-lg bg-lo-soft px-3 py-2 text-sm text-lo">
-      The server did not start. Check the command, then Test again.
-      {tail && <pre className="mt-1 overflow-x-auto text-xs whitespace-pre-wrap">{tail}</pre>}
+      {refused ? (refusedRoots > 0 ? `${refusedRoots === 1 ? 'A report folder' : `${refusedRoots} report folders`} can't be used.` : "This report folder can't be used.") : 'The server did not start. Check the command, then Test again.'}
+      {tail && !(refused && refusedRoots > 0) && <pre className="mt-1 overflow-x-auto text-xs whitespace-pre-wrap">{tail}</pre>}
     </div>
   );
 }
@@ -26,7 +27,7 @@ export function ProbeProblem({ probe }: { probe: { isError: boolean; data?: AiPr
 }
 
 /** What a failed add says: the start output when there is one, else the server's own reason. */
-const AddFailed = ({ e }: { e: Error }) => (e instanceof ApiError && e.tail !== undefined ? <StartFailed tail={e.tail} /> : <div role="alert" className="my-2 text-sm text-lo">{e.message}</div>);
+export const AddFailed = ({ e }: { e: Error }) => (e instanceof ApiError && e.tail !== undefined ? <StartFailed tail={e.tail} /> : <div role="alert" className="my-2 text-sm text-lo">{e.message}</div>);
 
 /** The failure (if any) and the buttons both add forms end with. */
 function FormFooter({ error, disabled, onAdd, onBack, onClose }: { error: Error | null; disabled: boolean; onAdd: () => void; onBack: () => void; onClose: () => void }) {
@@ -116,7 +117,7 @@ export function AddServer({ data, onClose, onAdded }: { data: AiToolsData; onClo
   return (
     <div className="grid gap-2 border-t py-3">
       <b>Add server</b>
-      {opt('reports', 'Reports', hasReports ? 'Already added.' : 'Search your own engineering reports, read-only.', hasReports)}
+      {opt('reports', 'Reports', hasReports ? 'Already added. Add more report folders from its entry.' : 'Search your own engineering reports, read-only.', hasReports)}
       {opt('custom', 'Custom MCP server', data.customAllowed ? 'Any MCP server that runs on this machine, by its start command.' : FLAG_OFF, !data.customAllowed)}
       <div className="flex gap-2"><Button disabled={!choice} onClick={() => setStep('form')}>Next</Button><Button variant="ghost" onClick={onClose}>Cancel</Button></div>
     </div>

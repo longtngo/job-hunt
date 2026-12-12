@@ -110,10 +110,10 @@ describe('chat model tool markers', () => {
     expect(res.map((x) => x.toolCallId)).toEqual(['f1', 'f2', 'f3']);
     expect(res.every((x) => x.providerExecuted === true && x.dynamic === true)).toBe(true);
     expect(res.map((x) => typeof x.output)).toEqual(['object', 'object', 'string']); // as the provider delivers them
-    expect(res[0].output).toEqual({ matches: [{ path: 'atlas/2026-10/ingest-lock.md', line: 12, text: 'x' }, { path: 'job-hunt/notes.md', line: 3, text: 'y' }], next: null, timedOut: false });
-    expect(res[1].output).toEqual({ path: 'atlas/2026-10/ingest-lock.md', text: 'x', from: 1, to: 1, totalLines: 412, next: null });
+    expect(res[0].output).toEqual({ matches: [{ path: 'reports/atlas/2026-10/ingest-lock.md', line: 12, text: 'x' }, { path: 'reports/job-hunt/notes.md', line: 3, text: 'y' }], next: null, timedOut: false });
+    expect(res[1].output).toEqual({ path: 'reports/atlas/2026-10/ingest-lock.md', text: 'x', from: 1, to: 1, totalLines: 412, next: null });
     expect(res[2].output).toMatch(/^Web search results for query: "Fennel Labs ledger"\n\nLinks: \[\{"title":"[^"]+","url":"https:[^"]+"\},\{"title":"[^"]+","url":"https:[^"]+"\}\]\n\n/);
-    expect(p.filter((x) => x.type === 'tool-call').map((x) => x.input)).toEqual([{ query: 'event sourcing' }, { path: 'atlas/2026-10/ingest-lock.md' }, { query: 'Fennel Labs ledger' }]);
+    expect(p.filter((x) => x.type === 'tool-call').map((x) => x.input)).toEqual([{ query: 'event sourcing' }, { path: 'reports/atlas/2026-10/ingest-lock.md' }, { query: 'Fennel Labs ledger' }]);
   });
   it('uses the first server key, or reports', async () => {
     expect((await all(call('FAKE-TOOLS', undefined, 's7'))).find((x) => x.type === 'tool-call')?.toolName).toBe('mcp__s7__search');
@@ -146,12 +146,12 @@ describe('chat model tool markers', () => {
     const t = Date.now();
     const p = await all(call('FAKE-HANG', undefined, 'reports', ac.signal));
     expect(Date.now() - t).toBeLessThan(1000);
-    expect(p.find((x) => x.type === 'tool-call')?.input).toEqual({ path: 'runbooks/long-running-processes.md' });
+    expect(p.find((x) => x.type === 'tool-call')?.input).toEqual({ path: 'reports/runbooks/long-running-processes.md' });
     expect(p.some((x) => x.type === 'tool-result' || x.type === 'tool-error' || x.type === 'text-delta')).toBe(false);
   });
 
   describe('parts read back through the trace helpers', () => {
-    const servers = [{ key: 'reports', name: 'Reports', include: ['atlas', 'job-hunt'] } as never];
+    const servers = [{ key: 'reports', name: 'Reports', include: ['reports/atlas', 'reports/job-hunt'] } as never];
     const ctx = { keys: ['reports'], down: [], earlier: [] };
     it('FAKE-TOOL-FAIL is a 30 s timeout', async () => {
       const e = (await all(call('FAKE-TOOL-FAIL'))).find((x) => x.type === 'tool-error')!;
@@ -167,7 +167,7 @@ describe('chat model tool markers', () => {
     });
     it('FAKE-TOOLS summaries', async () => {
       const r = (await all(call('FAKE-TOOLS'))).filter((x) => x.type === 'tool-result').map((x) => resultOf(x.toolName as string, x.output, servers));
-      expect(r[0]).toEqual({ status: 'done', result: { text: '2 matches', folders: ['atlas', 'job-hunt'] } });
+      expect(r[0]).toEqual({ status: 'done', result: { text: '2 matches', folders: ['reports/atlas', 'reports/job-hunt'] } });
       expect(r[1]).toMatchObject({ status: 'done', result: { text: '412 lines' } });
       expect(r[2]).toMatchObject({ status: 'done', result: { text: '2 results' } });
     });
