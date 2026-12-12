@@ -124,7 +124,7 @@ describe('readPage: question shapes', () => {
             .getAttribute('data-jh-f');
           const f = r.fields.find((x) => x.id === id);
           expect
-            .soft([row, f && isVoluntary(`${f.label} ${f.attrs}`)], row)
+            .soft([row, f && isVoluntary(`${f.label}\n${f.attrs}`)], row)
             .toEqual([row, true]);
         }
         // An autocomplete box is a typeahead (no options); a role=combobox input without aria-autocomplete, of another type, or outside Ashby's [data-field-path] question keeps its kind.

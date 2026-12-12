@@ -54,9 +54,28 @@ const VOLUNTARY: [RegExp, Topic | null][] = [
 /** Profile details the AI may see: never the voluntary ones (I15). */
 const CANDIDATE = ['fullName', 'email', 'phone', 'city', 'linkedin', 'website', 'earliestStart', 'authorizedUs', 'sponsorship', 'employment'] as const;
 
-export const isVoluntary = (label: string): boolean => VOLUNTARY.some(([re]) => re.test(label));
+// The end of an asked phrase, so "impairment testing experience" or "member of the reserve study committee" miss.
+const END = String.raw`(?=\s*(?:[?,.;:/*(!]|\s[-–—]\s|or\b|and\b|in\b|that\b|which\b|before\b|including\b|at\b|for\b|during\b|within\b|since\b|as\b|of\b|$))`;
+// The service a self-ID question names; the served and member-of phrases share it.
+const SERVICE = String.raw`(?:armed forces|military|active duty(?: military)?|(?:army |air )?national guard|reserves?|army|navy|air force|marine corps|marines|coast guard|space force)`;
+const phrase = (src: string) => new RegExp(src, 'im');
+/** Self-ID asked by another name or by value: always asked, never a profile key or a counted topic. */
+const ASK_ONLY: RegExp[] = [
+  phrase(String.raw`\b(?:do|did|have) you (?:ever )?(?:have |had )?(?:an? |any )?(?:form of )?(?:disablement|impairments?|(?:chronic|long-term) (?:health |medical )?conditions?|medical conditions?)` + END),
+  phrase(String.raw`\bare you (?:neurodivergent|neurodiverse|differently[- ]abled)\b`),
+  phrase(String.raw`\b(?:are you|identify as) (?:an? )?(?:man|woman|male|female|asian|black|white|caucasian|african[- ]american|native[- ]american|american indian|alaska native|pacific islander|native hawaiian)(?:[ -]american| woman| man| male| female)?` + END),
+  phrase(String.raw`\b(?:have|did|do|are) you (?:ever |currently |previously |formerly )?serv(?:e|ed|ing) (?:in|on|with) (?:the )?(?:u\.? ?s\.? |united states )?${SERVICE}(?: of the united states| reserves?)?` + END),
+  phrase(String.raw`\bare you (?:currently )?(?:an? )?(?:current or former |former |current )?members? of the (?:u\.? ?s\.? |united states )?${SERVICE}(?: of the united states| reserves?)?` + END),
+  phrase(String.raw`\bare you (?:currently )?(?:on|serving on) active duty` + END),
+];
+const MALE = /^(?:(?:cis|trans)(?:gender)?[ -]?)?(?:male|man|men)(?: \([^)\n]*\)| [-–—] [^\n]*)?\.?$/im;
+const FEMALE = /^(?:(?:cis|trans)(?:gender)?[ -]?)?(?:female|woman|women)(?: \([^)\n]*\)| [-–—] [^\n]*)?\.?$/im;
+/** A gender list by value: whole option lines, joined by `texts`. */
+const genderList = (t: string) => MALE.test(t) && FEMALE.test(t);
+
+export const isVoluntary = (label: string): boolean => VOLUNTARY.some(([re]) => re.test(label)) || ASK_ONLY.some((re) => re.test(label)) || genderList(label);
 /** Every text the page gave the field (label, id, placeholder, aria-label, title, nearby text), for the voluntary words. */
-const ownTexts = (f: Field): string => `${f.label} ${f.attrs}`;
+const ownTexts = (f: Pick<Field, 'label' | 'attrs'>): string => `${f.label}\n${f.attrs}`;
 /** The same, plus the option texts of a field answered from its options (`listed`): a question whose options name a voluntary topic is voluntary whatever it is titled. */
 const texts = (f: Field): string => (listed(f) ? `${ownTexts(f)}\n${f.options.join('\n')}` : ownTexts(f));
 const RESUME = /resume|\bcv\b|curriculum/i;
@@ -118,7 +137,7 @@ export function classOf(f: Pick<Field, 'label' | 'name' | 'attrs' | 'section'> &
   if (rel) return `other:${rel}`;
   if (isSalary(f.label)) return 'pay';
   const t = topicOf(f);
-  return t ? `voluntary:${t}` : isVoluntary(`${f.label} ${f.attrs}`) ? 'voluntary' : 'plain';
+  return t ? `voluntary:${t}` : isVoluntary(ownTexts(f)) ? 'voluntary' : 'plain';
 }
 
 /** `voluntary:<t>` -> t, else null. */

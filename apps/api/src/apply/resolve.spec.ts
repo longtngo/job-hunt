@@ -1042,6 +1042,110 @@ describe('backlog 42: disabled/handicap are disability words', () => {
   });
 });
 
+describe('backlog 42 follow-up: self-ID sibling wording', () => {
+  const d: ApplyDetails = { ...details, gender: 'Female', race: 'Asian', veteran: 'I am not a protected veteran', disability: 'No' };
+  const S = [
+    'Do you have any form of disablement?', 'Do you have an impairment?', 'Are you differently abled?', 'Are you neurodiverse?', 'Do you have a chronic condition?',
+    'Do you have a chronic health condition?', 'Do you have a long-term medical condition?', 'Do you have a medical condition that affects your work?', 'Are you neurodivergent?',
+    'Are you male?', 'Are you female *', 'Are you a woman (optional)?', 'Are you a man or a woman?', 'Are you Asian?', 'Are you Black or African American?', 'Are you White?', 'Do you identify as a woman?',
+    'Have you served in the U.S. Armed Forces?', 'Have you ever served on active duty in the U.S. military?', 'Did you serve in the armed forces?', 'Are you a current or former member of the U.S. military?',
+    'Are you currently a member of the National Guard?', 'Are you a member of the National Guard or Reserves?', 'Are you on active duty?',
+    'Have you served in the National Guard?', 'Have you served in the Reserves?', 'Did you serve in the Army National Guard?', 'Have you served in the Air National Guard?',
+    'Have you served in the U.S. Army?', 'Are you a member of the U.S. Navy?', 'Have you ever served in the Air Force, Marine Corps or Coast Guard?', 'Did you ever have a medical condition, illness, or injury?',
+  ];
+  const N = [
+    'Do you have a black belt?', 'Are you a Black Belt in Six Sigma?', 'Are you a woman-owned business?', 'Are you a white hat hacker?', 'Describe impairment testing you performed',
+    'Do you have impairment testing experience?', 'Do you have experience coding medical conditions?', 'Do you have chronic condition management experience?', 'Have you worked with members of the military?',
+    'Have you served in a military sales vertical?', 'Are you a member of the reserve study committee?', 'Do you hold a National Guard security clearance?', 'Military time format OK?', 'Years of experience',
+    'Have you served in the military sales team?', 'Are you on active duty roster planning?',
+    'Have you served in the Army Corps of Engineers procurement office?', 'Did you have experience with Navy contracts?', 'Are you a member of the Navy League sponsorship program?',
+    'Are you a white–label vendor?', 'Are you a woman—owned business?', 'Are you a black–belt?',
+  ];
+  it('S: a self-ID question worded without its topic word is voluntary: never in the main call, its saved answer never sent', () => {
+    for (const l of S) {
+      const x = f(l, { attrs: l === 'Are you female *' ? 'question_123' : '' });
+      const m = mapInputs([x], d, [saved(l, 'x')]);
+      expect([l, isVoluntary(l), m.mainFields.length, m.sent.length]).toEqual([l, true, 0, 0]);
+    }
+  });
+  it('N: look-alike work questions stay in the main call, their saved answer sent', () => {
+    for (const l of N) {
+      const x = f(l);
+      const m = mapInputs([x], d, [saved(l, 'x')]);
+      expect([l, isVoluntary(l), m.mainFields.length, m.sent.length]).toEqual([l, false, 1, 1]);
+    }
+    const t = f('Target demographic', { kind: 'select', options: ['Male shoppers', 'Female shoppers'] });
+    expect(mapInputs([t], d, []).mainFields).toEqual([t]);
+    // one gender word alone is not a gender list
+    for (const options of [['Male', 'Blue'], ['Women', 'Other']]) expect(isVoluntary(options.join('\n'))).toBe(false);
+  });
+  it('S2: a gender list by value alone is asked, not filled from the profile, not in the main call', () => {
+    for (const options of [['Male', 'Female', 'Non-binary', 'Prefer not to say'], ['Male (he/him)', 'Female (she/her)', 'Non-binary (they/them)'], ['Cisgender man', 'Cisgender woman', 'Transgender'], ['Trans man', 'Trans woman', 'Non-binary']]) {
+      const x = f('Which best describes you?', { kind: 'select', options });
+      const r = one(x, ctx({ details: d }));
+      expect([options[0], r.plan.action, r.plan.source === 'profile']).toEqual([options[0], 'ask', false]);
+      expect(mapInputs([x], d, []).mainFields).toEqual([]);
+    }
+  });
+  it('J4: the label picks the detail: a question about the interviewer or "identify as female" is asked, never a profile fill', () => {
+    const a = one(f('Do you identify as female?', { kind: 'select', options: ['Male', 'Female', 'Decline'] }), ctx({ details: d })).plan;
+    expect([a.action, a.source === 'profile']).toEqual(['ask', false]);
+    const b = one(f('Do you prefer a male or female interviewer?', { kind: 'select', options: ['Male', 'Female', 'No preference'] }), ctx({ details: d })).plan;
+    expect([b.action, b.source === 'profile']).toEqual(['ask', false]);
+  });
+  it('S3: a label without closing punctuation followed by its element id is asked, saved not sent (ownTexts newline)', () => {
+    for (const [l, attrs] of [['Are you male', 'question_123'], ['Do you have a chronic condition', 'q_77'], ['Have you served in the U.S. military', 'q1']]) {
+      const x = f(l, { attrs });
+      const m = mapInputs([x], d, [saved(l, 'x')]);
+      expect([l, m.mainFields.length, m.sent.length]).toEqual([l, 0, 0]);
+      const r = one(x, ctx({ details: d }));
+      expect([l, classOf(x), r.plan.action]).toEqual([l, 'voluntary', 'ask']);
+    }
+  });
+  it('S4: veteran wordings by serving, with a country and a branch suffix', () => {
+    for (const l of ['Have you ever served in the Armed Forces of the United States?', 'Are you currently serving in the U.S. Armed Forces?', 'Are you currently serving in the military?',
+      'Are you a member of the Armed Forces Reserve?', 'Have you served in the U. S. military?', 'Are you a member of the U.S. Armed Forces Reserves?']) {
+      const m = mapInputs([f(l)], d, [saved(l, 'x')]);
+      expect([l, isVoluntary(l), m.mainFields.length, m.sent.length]).toEqual([l, true, 0, 0]);
+    }
+  });
+  it('S5: a race or gender with a suffixed value', () => {
+    for (const l of ['Are you Asian American?', 'Are you a Black woman?', 'Are you a white male?']) expect([l, isVoluntary(l)]).toEqual([l, true]);
+  });
+  it('S6: a label ended by a dash or "!"', () => {
+    for (const l of ['Are you male - required', 'Are you female!', 'Are you male – optional']) expect([l, isVoluntary(l)]).toEqual([l, true]);
+    expect(isVoluntary('Are you a woman-owned business?')).toBe(false);
+  });
+  it('S7: option lines with a dash tail or a final dot are a gender list', () => {
+    for (const options of [['Male - he/him', 'Female - she/her'], ['Male.', 'Female.']]) expect([options[0], isVoluntary(options.join('\n'))]).toEqual([options[0], true]);
+    expect(isVoluntary('Male shoppers\nFemale shoppers')).toBe(false);
+  });
+  it('S8: a served-in question with a trailing at/for/during/within/since/as/of tail', () => {
+    for (const l of ['Have you served in the U.S. military at any time?', 'Have you served in the U.S. military for at least 180 days?', 'Have you served in the U.S. military during wartime?',
+      'Have you served in the U.S. military within the last three years?', 'Have you served in the U.S. military since 2001?', 'Have you served in the Army as an officer?', 'Have you served in the National Guard of any state?'])
+      expect([l, isVoluntary(l)]).toEqual([l, true]);
+  });
+  it('S9: the do/previously/formerly served frames', () => {
+    for (const l of ['Do you currently serve in the National Guard?', 'Have you previously served in the U.S. military?', 'Did you formerly serve in the Army?', 'Do you serve in the Reserves?'])
+      expect([l, isVoluntary(l)]).toEqual([l, true]);
+  });
+  it('S10: active duty military', () => {
+    for (const l of ['Have you served in active duty military?', 'Are you a member of the active duty military?']) expect([l, isVoluntary(l)]).toEqual([l, true]);
+  });
+  it('S11: hyphenated race values', () => {
+    for (const l of ['Are you African-American?', 'Are you Asian-American?', 'Are you Native-American?', 'Are you a Black-American?']) expect([l, isVoluntary(l)]).toEqual([l, true]);
+  });
+  it('N2: a military word followed by more words stays plain', () => {
+    for (const l of ['Have you served in the military police unit for our client?', 'Do you serve in the military sales team during peak season?'])
+      expect([l, isVoluntary(l)]).toEqual([l, false]);
+  });
+  it('perf: a huge option list is linear', () => {
+    const t = performance.now();
+    isVoluntary(Array(20000).fill('Male').join('\n'));
+    expect(performance.now() - t).toBeLessThan(50);
+  });
+});
+
 describe('O1: a voluntary field is never rememberable, whatever the reason it is asked with', () => {
   it('ask(...) of a voluntary field with reason required', async () => {
     const { ask } = await import('./resolve');

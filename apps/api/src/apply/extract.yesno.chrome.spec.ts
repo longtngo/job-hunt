@@ -76,7 +76,7 @@ describe('readPage: Ashby Yes/No pairs', () => {
           });
           expect
             .soft(
-              [row, f && isVoluntary(`${f.label} ${f.attrs}`)],
+              [row, f && isVoluntary(`${f.label}\n${f.attrs}`)],
               `${row} voluntary`,
             )
             .toEqual([row, true]);
