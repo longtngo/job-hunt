@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, type OnModuleInit } from '@nestjs/common';
+import { ConflictException, Inject, Injectable, Logger, NotFoundException, type OnModuleInit } from '@nestjs/common';
 import {
   agreement, copy, DELETED_MAX, differ, Distilled, errorMessage, isSignal, LEARN_EVERY, LEARN_MIN, LEARN_TIMEOUT_MS, lessons, lessonStats, newLessons, PREF_ID, PREFS_MAX,
   LESSONS_MAX, PREF_TEXT_MAX, prompts, round1, sameScores, SIGNAL_WEIGHT, BREAKDOWN_KEYS,

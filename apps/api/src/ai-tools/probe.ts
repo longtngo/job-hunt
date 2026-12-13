@@ -34,8 +34,8 @@ export async function probe(argv: string[], env: Record<string, string>, opts: {
     const bad = tools.find((n) => safeToolName(n) === null);
     if (bad !== undefined) throw new Error(`Tool name not allowed: ${bad}`);
     if (!opts.roots) return { tools };
-    const folders: ReportsFolder[][] = [];
-    for (const path of opts.roots) {
+    // All roots at once (index-aligned): the one timeout bounds the whole listing, not each root in turn.
+    const folders = await Promise.all(opts.roots.map(async (path) => {
       const list: ReportsFolder[] = [];
       // ponytail: pages until `next` is null; a server that never ends the cursor is stopped by the timeout, not by a page cap.
       let cursor: string | null = null;
@@ -48,8 +48,8 @@ export async function probe(argv: string[], env: Record<string, string>, opts: {
         for (const e of page.entries) if (e.kind === 'folder' && !e.name.includes('[hidden]')) list.push({ name: e.name, files: e.files ?? 0 });
         cursor = page.next;
       } while (cursor);
-      folders.push(list);
-    }
+      return list;
+    }));
     return { tools, folders };
   })();
   work.catch(() => undefined); // a late failure after the timeout is already reported

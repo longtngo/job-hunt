@@ -1109,6 +1109,27 @@ describe('AiToolsPage', () => {
       expect(cmd().hasAttribute('aria-describedby')).toBe(false);
       expect(cmd().hasAttribute('aria-invalid')).toBe(false);
     });
+    it('a 400 that names the Name marks and describes the Name box, not the command', async () => {
+      const msg = 'name: Too big: expected string to have <=80 characters';
+      await fail({ message: msg });
+      await screen.findByText(msg);
+      const name = screen.getByLabelText('Name');
+      expect(name.getAttribute('aria-invalid')).toBe('true');
+      expect(screen.getByRole('textbox', { name: 'Name', description: msg })).toBe(name);
+      expect(cmd().hasAttribute('aria-invalid')).toBe(false);
+      expect(cmd().hasAttribute('aria-describedby')).toBe(false);
+    });
+    it('a Name 400 stays on the Name box while the command is edited', async () => {
+      const msg = 'name: Too big: expected string to have <=80 characters';
+      await fail({ message: msg });
+      await screen.findByText(msg);
+      fireEvent.change(cmd(), { target: { value: 'node y.js' } });
+      await Promise.resolve();
+      expect(screen.getByText(msg)).toBeTruthy();
+      expect(screen.getByLabelText('Name').getAttribute('aria-invalid')).toBe('true');
+      fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Notes 2' } }); // editing the Name itself clears it
+      await waitFor(() => expect(screen.queryByText(msg)).toBeNull());
+    });
     it('with only a message: described by it; editing the Name leaves it on screen and still linked', async () => {
       await fail({ message: 'This server changed elsewhere. Reload and try again.' }, 409);
       await screen.findByText('This server changed elsewhere. Reload and try again.');

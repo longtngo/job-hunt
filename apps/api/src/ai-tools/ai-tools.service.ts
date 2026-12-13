@@ -39,8 +39,8 @@ function checkRoot(cfg: Pick<Config, 'allowCustomMcp'>, home: string, root: stri
   const h = realpathSync(home);
   if (real === h) throw bad('The folder must be inside your home folder, not your home folder itself.');
   if (real.split(sep).some((s) => s.startsWith('.') || s === 'node_modules')) throw bad('A hidden folder or node_modules cannot be a report folder.');
-  if (!cfg.allowCustomMcp && real !== reports) throw bad(`The folder must be ${reports}.`);
   if (!real.startsWith(h + sep)) throw bad('The folder must be inside your home folder.');
+  if (!cfg.allowCustomMcp && real !== reports) throw bad(`The folder must be ${reports}. Set JOB_HUNT_ALLOW_CUSTOM_MCP=1 in the service to allow other folders.`);
   return real;
 }
 /** Why a stored root may not start, naming it: it fails the rule it was added under (anything unreadable fails), or it is no longer its own real path (reports-mcp refuses a non-real --dir). Undefined when it passes. */
@@ -157,13 +157,13 @@ export class AiToolsService {
       // The list this caller rendered must still be the stored one (roots, includes, order): a tab stale before it sent cannot bring back a removed folder.
       if (staleBase(c, body.base)) throw changed();
       // A stored root that now fails its rule stays exactly as stored (it keeps showing as refused, and launch still refuses it); only the others are checked, probed and ticked.
-      const dead = (x: { root: string }) => c.roots.find((s) => s.root === x.root && rootProblem(this.opts.cfg, this.opts.home, s.root) !== undefined);
-      const reals = body.roots.map((x) => (dead(x) ? x.root : checkRoot(this.opts.cfg, this.opts.home, x.root)));
+      const dead = body.roots.map((x) => c.roots.some((s) => s.root === x.root) && rootProblem(this.opts.cfg, this.opts.home, x.root) !== undefined);
+      const reals = body.roots.map((x, i) => (dead[i] ? x.root : checkRoot(this.opts.cfg, this.opts.home, x.root)));
       const names = reals.map(rootName);
       const dup = names.find((n, i) => names.indexOf(n) !== i);
       if (dup !== undefined) throw bad(`Another report folder is already named ${dup}.`);
       overlap(reals);
-      const live = reals.flatMap((root, i) => (dead(body.roots![i]) ? [] : [i]));
+      const live = reals.flatMap((_, i) => (dead[i] ? [] : [i]));
       const r = live.length ? await this.probeReports(c.bin, live.map((i) => reals[i])) : undefined; // nothing to start when every root is refused
       const roots = body.roots.map((x, i) => {
         const was = c.roots.find((s) => s.root === reals[i]);
@@ -285,6 +285,7 @@ function view(r: Row, { cfg, home }: AiToolsOpts): McpServerView {
   const base = { id: r.id, name: r.name, enabled: r.enabled, features: JSON.parse(r.featuresJson) as McpFeature[], test: stored };
   if (r.kind !== 'reports') return { ...base, kind: 'custom', argv: (JSON.parse(r.configJson) as { argv: string[] }).argv };
   const c = reportsConfig(r.configJson);
-  const refused = refusedRoot(cfg, home, c);
-  return { ...base, test: refused === undefined ? stored : { at: Date.now(), ok: false, ms: 0, tools: [], tail: refused, refused: true }, kind: 'reports', roots: c.roots.map((x) => ({ name: rootName(x.root), ...x, refused: rootProblem(cfg, home, x.root) })), argv: reportsArgv(c, ESSAY_CALLS) };
+  const roots = c.roots.map((x) => ({ name: rootName(x.root), ...x, refused: rootProblem(cfg, home, x.root) }));
+  const refused = roots.find((x) => x.refused !== undefined)?.refused;
+  return { ...base, test: refused === undefined ? stored : { at: Date.now(), ok: false, ms: 0, tools: [], tail: refused, refused: true }, kind: 'reports', roots, argv: reportsArgv(c, ESSAY_CALLS) };
 }

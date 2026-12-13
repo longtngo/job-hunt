@@ -10,22 +10,23 @@ import { ApiError, inputRefused } from '@/api/client';
 const NOTE = 'text-xs text-muted-foreground';
 
 /** Add or edit one answer. `onSave` rejects on a refusal, which stays here inline; the form closes only after a save. */
-function AnswerForm({ start, busy, error, refused, duplicate, onSave, onCancel }: { start: SavedAnswerInput; busy: boolean; error: string | null; refused: boolean; duplicate: boolean; onSave: (v: SavedAnswerInput) => void; onCancel: () => void }) {
+function AnswerForm({ start, busy, error, onSave, onCancel }: { start: SavedAnswerInput; busy: boolean; error: Error | null; onSave: (v: SavedAnswerInput) => void; onCancel: () => void }) {
   const [v, setV] = useState(start);
   const id = useId();
   const errId = `${id}-err`;
   // The API's 400 reads "field: message" and names one field; the duplicate 409 is the question's. Anything else marks neither (the text still describes both).
-  const qBad = !!error && (duplicate || (refused && error.startsWith('question:')));
-  const aBad = !!error && refused && error.startsWith('answer:');
+  const message = error?.message;
+  const qBad = (error instanceof ApiError && error.status === 409) || (inputRefused(error) && error.message.startsWith('question:'));
+  const aBad = inputRefused(error) && error.message.startsWith('answer:');
   const t = { question: v.question.trim(), answer: v.answer.trim() };
   return (
     <div className="grid gap-2 py-2.5">
-      <div className="grid gap-1 text-sm font-medium"><label htmlFor={`${id}-q`}>Question</label><Input id={`${id}-q`} className="font-normal max-sm:h-10" aria-invalid={qBad || undefined} aria-describedby={error ? errId : undefined} value={v.question} onChange={(e) => setV({ ...v, question: e.target.value })} /></div>
-      <div className="grid gap-1 text-sm font-medium"><label htmlFor={`${id}-a`}>Answer</label><Textarea id={`${id}-a`} rows={2} className="font-normal" aria-invalid={aBad || undefined} aria-describedby={error ? errId : undefined} value={v.answer} onChange={(e) => setV({ ...v, answer: e.target.value })} /></div>
+      <div className="grid gap-1 text-sm font-medium"><label htmlFor={`${id}-q`}>Question</label><Input id={`${id}-q`} className="font-normal max-sm:h-10" aria-invalid={qBad || undefined} aria-describedby={message ? errId : undefined} value={v.question} onChange={(e) => setV({ ...v, question: e.target.value })} /></div>
+      <div className="grid gap-1 text-sm font-medium"><label htmlFor={`${id}-a`}>Answer</label><Textarea id={`${id}-a`} rows={2} className="font-normal" aria-invalid={aBad || undefined} aria-describedby={message ? errId : undefined} value={v.answer} onChange={(e) => setV({ ...v, answer: e.target.value })} /></div>
       <div className="flex flex-wrap items-center gap-2">
         <Button size="sm" disabled={busy || !t.question || !t.answer} onClick={() => onSave(t)}>Save answer</Button>
         <Button size="sm" variant="ghost" onClick={onCancel}>Cancel</Button>
-        {error && <span id={errId} role="alert" className="text-sm text-destructive">{error}</span>}
+        {message && <span id={errId} role="alert" className="text-sm text-destructive">{message}</span>}
       </div>
     </div>
   );
@@ -46,7 +47,7 @@ export function SavedAnswers() {
   if (!list.data) return <p className={NOTE}>Loading…</p>;
   const row = (a: SavedAnswer) => editing === a.id ? (
     <li key={a.id}>
-      <AnswerForm start={a} busy={pending(`edit-${a.id}`)} error={patch.error?.message ?? null} refused={inputRefused(patch.error)} duplicate={patch.error instanceof ApiError && patch.error.status === 409} onCancel={() => open(null)}
+      <AnswerForm start={a} busy={pending(`edit-${a.id}`)} error={patch.error} onCancel={() => open(null)}
         onSave={(b) => once(`edit-${a.id}`, async () => { await patch.mutateAsync({ id: a.id, ...b }); setEditing(null); })} />
     </li>
   ) : (
@@ -70,7 +71,7 @@ export function SavedAnswers() {
     <div className="max-sm:[&_button]:min-h-10">
       {list.data.length ? <ul className="divide-y">{list.data.map(row)}</ul> : <p className="text-sm">No saved answers yet. When the agent asks you something on a form, tick Remember for next time.</p>}
       {editing === 'new' ? (
-        <AnswerForm start={{ question: '', answer: '' }} busy={pending('add')} error={add.error?.message ?? null} refused={inputRefused(add.error)} duplicate={add.error instanceof ApiError && add.error.status === 409} onCancel={() => open(null)}
+        <AnswerForm start={{ question: '', answer: '' }} busy={pending('add')} error={add.error} onCancel={() => open(null)}
           onSave={(b) => once('add', async () => { await add.mutateAsync(b); setEditing(null); })} />
       ) : <Button variant="outline" className="mt-3" onClick={() => open('new')}>Add an answer</Button>}
     </div>

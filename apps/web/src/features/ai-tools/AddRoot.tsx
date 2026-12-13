@@ -3,7 +3,7 @@ import type { McpServerView } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { ApiError, inputRefused } from '@/api/client';
+import { inputRefused } from '@/api/client';
 import { rootsPatch, useAiProbe, type usePatchMcpServerInline } from '@/api/hooks';
 import { AddFailed, describedBy, ProbeProblem, probeFailed, probeFolderBad } from './AddServer';
 import { defaultTicked, FolderPicker } from './FolderPicker';

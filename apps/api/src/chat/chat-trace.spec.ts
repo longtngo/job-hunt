@@ -69,6 +69,14 @@ describe('resultOf with the provider\'s own output shapes', () => {
     expect(resultOf('mcp__reports__search', provided(searchText), servers)).toEqual({ status: 'done', result: { text: '2 matches', folders: ['reports/atlas'] } });
     expect(resultOf('mcp__reports__read', provided(JSON.stringify({ path: 'reports/atlas/a.md', totalLines: 412, text: 'x' })), servers)).toEqual({ status: 'done', result: { text: '412 lines', folders: ['reports/atlas'] } });
   });
+  it('a timed-out search says so, with or without matches', () => {
+    const page = (matches: object[], timedOut: boolean) => JSON.stringify({ matches, next: null, timedOut });
+    const m = { path: 'reports/atlas/a.md', line: 1, text: 'x' };
+    expect(resultOf('mcp__reports__search', page([], true), servers)).toEqual({ status: 'done', result: { text: 'timed out', folders: [] } });
+    expect(resultOf('mcp__reports__search', page([m, m], true), servers)).toEqual({ status: 'done', result: { text: '2+ matches, timed out', folders: ['reports/atlas'] } });
+    expect(resultOf('mcp__reports__search', page([], false), servers)).toEqual({ status: 'done', result: { text: '0 matches', folders: [] } });
+    expect(resultOf('mcp__reports__search', page([m], false), servers)).toEqual({ status: 'done', result: { text: '1 match', folders: ['reports/atlas'] } });
+  });
   it('a plain object and a JSON string read alike', () => {
     expect(resultOf('mcp__reports__search', JSON.parse(searchText), servers)).toEqual(resultOf('mcp__reports__search', searchText, servers));
   });

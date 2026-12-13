@@ -178,7 +178,7 @@ describe('Reports', () => {
     handle.sqlite.prepare('update mcp_servers set config_json = ?').run(JSON.stringify({ bin: JSON.parse(rows()[0].config_json).bin, roots: [{ ...stored(), include: ['alpha', 'beta', 'gamma'] }] }));
     expect((await patchRoot(id, ['beta', 'gamma'])).roots![0].include).toEqual(['gamma']);
     expect(stored().include).toEqual(['gamma']);
-    // a name that was never stored and is not listed is still a 400, and the row is untouched
+    // a name that was never stored and is not listed is a 409, and the row is untouched
     const before = rows()[0].config_json;
     await rejects(patchRoot(id, ['gamma', 'never']), ConflictException, /never/);
     expect(rows()[0].config_json).toBe(before);
@@ -373,7 +373,7 @@ describe('Reports row with a foreign root after the flag goes off', () => {
     opts.cfg.allowCustomMcp = false;
     const t = svc.list().servers[0].test!;
     expect(t).toMatchObject({ ok: false, ms: 0, tools: [], refused: true });
-    expect(t.tail).toBe(`${join(home, 'other')}: The folder must be ${join(home, 'reports')}.`);
+    expect(t.tail).toBe(`${join(home, 'other')}: The folder must be ${join(home, 'reports')}. Set JOB_HUNT_ALLOW_CUSTOM_MCP=1 in the service to allow other folders.`);
     expect(JSON.parse(rows()[0].test_json!).ok).toBe(true); // computed, not stored
     expect((await svc.patch(id, { enabled: false })).test).toMatchObject({ ok: false }); // every view says it
     handle.sqlite.prepare('update mcp_servers set config_json = ?').run(setRoot(join(home, 'reports')));
@@ -400,11 +400,22 @@ describe('Reports row with a foreign root after the flag goes off', () => {
     expect(svc.list().servers[0].test?.tail).toBe(`${join(home, '.hid')}: That folder does not exist.`);
     expect(svc.list().servers[0].roots!.map((r) => r.name)).toEqual(['cents', '.hid', 'other']);
   });
-  it('C3: custom servers off, a folder outside home is told to use ~/reports', async () => {
+  it('C3: custom servers off, a folder outside home is told it is outside home, not to turn the flag on', async () => {
     const out = mkdtempSync(join(tmpdir(), 'jh-out-'));
     try {
       opts.cfg.allowCustomMcp = false;
-      await rejects(addReports(out), BadRequestException, `${realpathSync(out)}: The folder must be ${join(home, 'reports')}.`);
+      await rejects(addReports(out), BadRequestException, `${realpathSync(out)}: The folder must be inside your home folder.`);
+    } finally { rmSync(out, { recursive: true, force: true }); }
+  });
+  it('a ~/reports that links outside home is refused, flag off or on', async () => {
+    const out = mkdtempSync(join(tmpdir(), 'jh-out-'));
+    try {
+      rmSync(join(home, 'reports'), { recursive: true });
+      symlinkSync(out, join(home, 'reports'));
+      for (const on of [false, true]) {
+        opts.cfg.allowCustomMcp = on;
+        await rejects(addReports(join(home, 'reports')), BadRequestException, `${join(home, 'reports')}: The folder must be inside your home folder.`);
+      }
     } finally { rmSync(out, { recursive: true, force: true }); }
   });
   it('C2: a dot folder is refused with custom servers on', async () => {
@@ -418,7 +429,7 @@ describe('Reports row with a foreign root after the flag goes off', () => {
     opts.cfg.allowCustomMcp = false;
     const stored = rows()[0].config_json;
     mkdirSync(join(home, 'x'));
-    await rejects(svc.patch(id, { roots: [{ root: join(home, 'other'), include: [] }, { root: join(home, 'x'), include: [] }], base: baseOf() }), BadRequestException, `${join(home, 'x')}: The folder must be ${join(home, 'reports')}.`); // a new foreign root
+    await rejects(svc.patch(id, { roots: [{ root: join(home, 'other'), include: [] }, { root: join(home, 'x'), include: [] }], base: baseOf() }), BadRequestException, `${join(home, 'x')}: The folder must be ${join(home, 'reports')}. Set JOB_HUNT_ALLOW_CUSTOM_MCP=1 in the service to allow other folders.`); // a new foreign root
     expect(rows()[0].config_json).toBe(stored);
     expect((await patchRoot(id, [], 'other')).test).toMatchObject({ refused: true }); // the stored one stays stored, still refused (F2)
     handle.sqlite.prepare('update mcp_servers set config_json = ?').run(setRoot(join(home, 'reports'), stored));
@@ -459,7 +470,7 @@ describe('old-shape rows and several roots', () => {
     mkdirSync(join(home, 'cents'));
     insert({ bin: join(bin, 'reports-mcp'), roots: [{ root: join(home, 'reports'), include: [] }, { root: join(home, 'cents'), include: [] }] });
     const id = (handle.sqlite.prepare('select id from mcp_servers').get() as { id: number }).id;
-    expect((await svc.test(id)).test).toMatchObject({ ok: false, tail: `${join(home, 'cents')}: The folder must be ${join(home, 'reports')}.` });
+    expect((await svc.test(id)).test).toMatchObject({ ok: false, tail: `${join(home, 'cents')}: The folder must be ${join(home, 'reports')}. Set JOB_HUNT_ALLOW_CUSTOM_MCP=1 in the service to allow other folders.` });
     opts.cfg.allowCustomMcp = true;
     expect((await svc.test(id)).test?.ok).toBe(true);
   });
@@ -670,8 +681,8 @@ describe('PATCH roots', () => {
     opts.cfg.allowCustomMcp = false;
     const v = await svc.patch(id, { roots: [R('reports', ['job-hunt']), R('cents', [])], base: baseOf() });
     expect(v.roots![0].include).toEqual(['job-hunt']);
-    expect(v.test).toMatchObject({ refused: true, tail: `${join(home, 'cents')}: The folder must be ${join(home, 'reports')}.` });
-    await rejects(svc.patch(id, { roots: [R('reports'), R('cents', []), R('x/reports')], base: baseOf() }), BadRequestException, `${join(home, 'x/reports')}: The folder must be ${join(home, 'reports')}.`);
+    expect(v.test).toMatchObject({ refused: true, tail: `${join(home, 'cents')}: The folder must be ${join(home, 'reports')}. Set JOB_HUNT_ALLOW_CUSTOM_MCP=1 in the service to allow other folders.` });
+    await rejects(svc.patch(id, { roots: [R('reports'), R('cents', []), R('x/reports')], base: baseOf() }), BadRequestException, `${join(home, 'x/reports')}: The folder must be ${join(home, 'reports')}. Set JOB_HUNT_ALLOW_CUSTOM_MCP=1 in the service to allow other folders.`);
   });
   it('F2: a new bad root is refused with its own named message; the stored dead root is not blamed', async () => {
     const { id } = await addReports();
@@ -818,7 +829,7 @@ describe('PATCH roots', () => {
     });
     it('R2-10: the refusal names the first stored refused root, not the last', async () => {
       await allRefused();
-      expect(svc.list().servers[0].test).toMatchObject({ refused: true, tail: `${join(home, 'cents')}: The folder must be ${join(home, 'reports')}.` });
+      expect(svc.list().servers[0].test).toMatchObject({ refused: true, tail: `${join(home, 'cents')}: The folder must be ${join(home, 'reports')}. Set JOB_HUNT_ALLOW_CUSTOM_MCP=1 in the service to allow other folders.` });
     });
     it('R2-10: nothing is logged as patched when the write lost to another write (409)', async () => {
       const { id } = await addReports();
@@ -915,7 +926,7 @@ describe('PATCH roots', () => {
     const c = await svc.add({ kind: 'custom', name: 'C', command: custom() });
     await rejects(svc.patch(c.id, { roots: [R('reports')], base: baseOf() }), BadRequestException, 'Only Reports has folders.');
     const { id } = await addReports();
-    await rejects(svc.patch(id, { roots: [] }), BadRequestException);
+    await rejects(svc.patch(id, { roots: [], base: [] }), BadRequestException, 'Reports needs at least one folder.');
   });
   it('a stored roots: [] does not throw in list or view', async () => {
     const { id } = await addReports();

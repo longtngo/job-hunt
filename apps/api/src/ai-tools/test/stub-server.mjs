@@ -1,4 +1,4 @@
-// Stub MCP stdio server for the ai-tools specs. Mode by argv[2]: ok | pages | commas | hiddenname | exit1 | silent | badname | env | root (lists the folders under each --dir=, for the e2e; every mode answers `list` per root `path`) | slow <gate> (does not start until the file <gate> exists) | hangread (read never answers; search fails with text that imitates a timeout) | die2 (the second call exits without answering) | budget | refuse (search: `query must be`, read: `not found`), the last four for the chat MCP probe.
+// Stub MCP stdio server for the ai-tools specs. Mode by argv[2]: ok | pages | commas | hiddenname | exit1 | silent | badname | env | inflight (holds each `list` until every root's is in flight; names the max as `inflight-N`) | root (lists the folders under each --dir=, for the e2e; every mode answers `list` per root `path`) | slow <gate> (does not start until the file <gate> exists) | hangread (read never answers; search fails with text that imitates a timeout) | die2 (the second call exits without answering) | budget | refuse (search: `query must be`, read: `not found`), the last four for the chat MCP probe.
 import { existsSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -6,6 +6,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 
 const mode = process.argv[2] ?? 'ok';
+let inflight = 0; let maxInflight = 0; // mode inflight: `list` calls being served now, and the most at once
 if (mode === 'env') process.stderr.write(JSON.stringify(Object.keys(process.env))); // then serves like ok
 const dirArgs = process.argv.filter((a) => a.startsWith('--dir=')).map((a) => a.slice(6));
 // reports-mcp's overlap rule: two dirs where one equals, is inside or contains the other are a usage error (exit 2).
@@ -50,8 +51,14 @@ if (mode === 'silent') {
     s.registerTool('list', { description: 'list', inputSchema: { path: z.string().optional(), cursor: z.string().optional() } }, async ({ path, cursor }) => {
       const f = (name, files) => ({ kind: 'folder', name, files });
       const dirs = new Map(dirArgs.map((d) => [basename(d), d]));
-      if (path === undefined) return text({ entries: [...dirs.keys()].map((n) => f(n, 8)), next: null });
       if (!dirs.has(path)) return bad('not found');
+      if (mode === 'inflight') {
+        // Holds each list until every root's list is in flight (2 s cap so a sequential caller still ends), then names the most that were at once.
+        inflight++; maxInflight = Math.max(maxInflight, inflight);
+        await new Promise((r) => { const t = setTimeout(r, 2000); const w = setInterval(() => { if (maxInflight >= dirs.size) { clearTimeout(t); clearInterval(w); r(); } }, 5); });
+        inflight--;
+        return text({ entries: [f(`inflight-${maxInflight}`, 1)], next: null });
+      }
       if (mode === 'pages')
         return cursor
           ? text({ entries: [f('job-hunt', 3), { kind: 'file', name: 'x.md', size: 1 }], next: null })

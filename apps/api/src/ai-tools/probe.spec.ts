@@ -51,6 +51,12 @@ describe('probe', () => {
     const r = await probe([process.execPath, stub, 'ok', `--dir=${join(roots, 'reports')}`], reportsEnv(), { roots: ['nosuch'] });
     expect(r).toMatchObject({ ok: false, tail: expect.stringContaining('list nosuch: not found') }); // a root the server does not know is a failed probe, not someone else's folders
   });
+  it('lists the roots concurrently, not one after another', async () => {
+    const r = await probe([process.execPath, stub, 'inflight', `--dir=${join(roots, 'reports')}`, `--dir=${join(roots, 'cents')}`], reportsEnv(), { roots: ['reports', 'cents'] });
+    expect(r.ok).toBe(true);
+    const seen = r.folders?.map((l) => l[0].name);
+    expect(seen).toEqual(['inflight-2', 'inflight-2']); // both lists were in flight at once
+  });
   it('K-St1: the stub, like reports-mcp, exits 2 on a --dir that is missing or not its own real path', async () => {
     try { symlinkSync(join(roots, 'cents'), join(roots, 'lnk')); } catch { /* exists */ }
     for (const d of [join(roots, 'nope'), join(roots, 'lnk')]) {

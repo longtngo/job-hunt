@@ -305,7 +305,7 @@ export const useAddAnswer = () => useApi((b: SavedAnswerInput) => api<SavedAnswe
 export const usePatchAnswer = () => useApi(({ id, ...b }: { id: number } & SavedAnswerInput) => api<SavedAnswer>('PATCH', `apply/answers/${id}`, b), ['apply'], { silent: true });
 export const useDeleteAnswer = () => useApi((id: number) => api('DELETE', `apply/answers/${id}`), ['apply']);
 
-// AI tools (MCP servers). Every write refreshes the list, a refused one too (a 409 means the screen was stale). The add form shows its own error (a failed start has output to show); the rest toast.
+// AI tools (MCP servers). Every write refreshes the list, a refused one too (a 409 means the screen was stale). Both add forms (Add server, and Add report folder via usePatchMcpServerInline) show their own error (a failed start has output to show); the rest toast.
 export type AiToolsData = { servers: McpServerView[]; customAllowed: boolean; reportsRoot: string };
 export type AiProbe = { name: string; folders?: ReportsFolder[]; tail: string };
 export const useAiTools = () => useQuery({ queryKey: ['ai-tools'], queryFn: () => api<AiToolsData>('GET', 'ai-tools') });

@@ -9,9 +9,11 @@ import { defaultTicked, FolderPicker, REDACTION } from './FolderPicker';
 
 export const FLAG_OFF = 'Turned off on this server. Set JOB_HUNT_ALLOW_CUSTOM_MCP=1 in the service to allow it.';
 
-/** The red alert for a server that would not start, with its output. */
-/** `refusedRoots`: how many roots say their own reason in their own box, so the alert counts them and leaves the reasons there. */
-/** `id`: set when a field's aria-describedby points here. `hint`: what to do next, true for the form it sits in (the default is for a command). */
+/**
+ * The red alert for a server that would not start, with its output.
+ * `refusedRoots`: how many roots say their own reason in their own box, so the alert counts them and leaves the reasons there.
+ * `id`: set when a field's aria-describedby points here. `hint`: what to do next, true for the form it sits in (the default is for a command).
+ */
 export function StartFailed({ tail, refused, refusedRoots = 0, id, hint = 'Check the command, then Test again.' }: { tail: string; refused?: boolean; refusedRoots?: number; id?: string; hint?: string }) {
   return (
     <div id={id} role="alert" className="my-2 rounded-lg bg-lo-soft px-3 py-2 text-sm text-lo">
@@ -34,8 +36,7 @@ export function ProbeProblem({ probe, id, hint }: { probe: Probe; id?: string; h
   return <p id={probe.isError ? id : undefined} className="text-sm text-muted-foreground">{probe.isError ? why : 'Loading folders…'}</p>;
 }
 
-/** What a failed add says: the start output when there is one, else the server's own reason. */
-/** `id`: the field it is about points here; `hint`: what to do next in this form. */
+/** What a failed add says: the start output when there is one, else the server's own reason. `id`: the field it is about points here; `hint`: what to do next in this form. */
 export const AddFailed = ({ e, id, hint }: { e: Error; id?: string; hint?: string }) => (e instanceof ApiError && e.tail !== undefined ? <StartFailed tail={e.tail} id={id} hint={hint} /> : <div id={id} role="alert" className="my-2 text-sm text-lo">{e.message}</div>);
 
 /** A field's aria-describedby: the ids of the error elements on screen, space-separated; none when none. */
@@ -55,8 +56,7 @@ function FormFooter({ error, errorId, hint, disabled, onAdd, onBack, onClose }: 
   );
 }
 
-/** The command box, with the argv the app will run (or why it will not). The parser is the shared one the API runs. */
-/** `addErrorId`: set while a failed add's error is on screen: the box points at it too. */
+/** The command box, with the argv the app will run (or why it will not). The parser is the shared one the API runs. `addErrorId`: set while a failed add's error is on screen: the box points at it too. */
 export function CommandField({ value, onChange, addErrorId, addRefused }: { value: string; onChange: (v: string) => void; addErrorId?: string; addRefused?: boolean }) {
   const p = value.trim() ? parseCommand(value) : null;
   const id = useId();
@@ -106,11 +106,15 @@ function CustomForm({ onBack, onClose, onAdded }: { onBack: () => void; onClose:
   const add = useAddMcpServer();
   const nameId = useId();
   const addId = add.error ? `${nameId}-add` : undefined; // a failed add's error is on screen
+  // The field a 400 names: `name: ...` is the Name box; the did-not-start response (it has a tail) and `command: ...` are the command box; any other error marks neither.
+  const e = add.error;
+  const nameBad = inputRefused(e) && e.message.startsWith('name: ');
+  const commandBad = inputRefused(e) && (e.tail !== undefined || e.message.startsWith('command: '));
   return (
     <div className="grid gap-3">
       <b>Add custom MCP server</b>
-      <div className="grid gap-1.5"><Label htmlFor={nameId}>Name</Label><Input id={nameId} value={name} onChange={(e) => setName(e.target.value)} /></div>
-      <CommandField value={command} onChange={(v) => { setCommand(v); if (add.isError) add.reset(); }} addErrorId={addId} addRefused={inputRefused(add.error)} />
+      <div className="grid gap-1.5"><Label htmlFor={nameId}>Name</Label><Input id={nameId} value={name} aria-invalid={nameBad || undefined} aria-describedby={nameBad ? addId : undefined} onChange={(ev) => { setName(ev.target.value); if (nameBad) add.reset(); }} /></div>
+      <CommandField value={command} onChange={(v) => { setCommand(v); if (add.isError && !nameBad) add.reset(); }} addErrorId={nameBad ? undefined : addId} addRefused={commandBad} />
       <FormFooter error={add.error} errorId={addId} hint="Check the command, then try again." disabled={!name.trim() || !parseCommand(command).ok || add.isPending} onAdd={() => add.mutate({ kind: 'custom', name, command }, { onSuccess: onAdded })} onBack={onBack} onClose={onClose} />
     </div>
   );

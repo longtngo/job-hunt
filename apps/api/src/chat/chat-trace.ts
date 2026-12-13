@@ -59,9 +59,12 @@ export function resultOf(toolName: string, output: unknown, servers: Server[]): 
     return hosts.length ? done(plural(hosts.length, 'result'), { hosts }) : { status: 'done' };
   }
   const include = servers.find((s) => s.key === 'reports')?.include ?? [];
-  const o = asJson(output) as { matches?: { path?: unknown }[]; next?: unknown; totalLines?: unknown; path?: unknown } | null | undefined;
+  const o = asJson(output) as { matches?: { path?: unknown }[]; next?: unknown; timedOut?: unknown; totalLines?: unknown; path?: unknown } | null | undefined;
   if (toolName === 'mcp__reports__search' && Array.isArray(o?.matches)) {
-    return done(`${o.matches.length}${o.next ? '+' : ''} ${o.matches.length === 1 && !o.next ? 'match' : 'matches'}`, { folders: foldersOf(matchPaths(o.matches), include) });
+    const cut = o.timedOut === true;
+    const n = o.matches.length;
+    const text = cut && !n ? 'timed out' : `${n}${o.next || cut ? '+' : ''} ${n === 1 && !o.next && !cut ? 'match' : 'matches'}${cut ? ', timed out' : ''}`;
+    return done(text, { folders: foldersOf(matchPaths(o.matches), include) });
   }
   if (toolName === 'mcp__reports__read' && typeof o?.totalLines === 'number') {
     return done(plural(o.totalLines, 'line'), { folders: foldersOf(typeof o.path === 'string' ? [o.path] : [], include) });
