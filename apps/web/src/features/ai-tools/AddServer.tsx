@@ -3,7 +3,7 @@ import { parseCommand, type McpServerView } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { ApiError } from '@/api/client';
+import { ApiError, inputRefused } from '@/api/client';
 import { useAddMcpServer, useAiProbe, type AiProbe, type AiToolsData } from '@/api/hooks';
 import { defaultTicked, FolderPicker, REDACTION } from './FolderPicker';
 
@@ -11,33 +11,41 @@ export const FLAG_OFF = 'Turned off on this server. Set JOB_HUNT_ALLOW_CUSTOM_MC
 
 /** The red alert for a server that would not start, with its output. */
 /** `refusedRoots`: how many roots say their own reason in their own box, so the alert counts them and leaves the reasons there. */
-/** `id`: set when a field's aria-describedby points here. */
-export function StartFailed({ tail, refused, refusedRoots = 0, id }: { tail: string; refused?: boolean; refusedRoots?: number; id?: string }) {
+/** `id`: set when a field's aria-describedby points here. `hint`: what to do next, true for the form it sits in (the default is for a command). */
+export function StartFailed({ tail, refused, refusedRoots = 0, id, hint = 'Check the command, then Test again.' }: { tail: string; refused?: boolean; refusedRoots?: number; id?: string; hint?: string }) {
   return (
     <div id={id} role="alert" className="my-2 rounded-lg bg-lo-soft px-3 py-2 text-sm text-lo">
-      {refused ? (refusedRoots > 0 ? `${refusedRoots === 1 ? 'A report folder' : `${refusedRoots} report folders`} can't be used.` : "This report folder can't be used.") : 'The server did not start. Check the command, then Test again.'}
+      {refused ? (refusedRoots > 0 ? `${refusedRoots === 1 ? 'A report folder' : `${refusedRoots} report folders`} can't be used.` : "This report folder can't be used.") : `The server did not start. ${hint}`}
       {tail && !(refused && refusedRoots > 0) && <pre className="mt-1 overflow-x-auto text-xs whitespace-pre-wrap">{tail}</pre>}
     </div>
   );
 }
 
 /** Why there is no folder list: still loading, the probe call failed, or the server did not start (its tail, or a plain line without one). */
-type Probe = { isError: boolean; data?: AiProbe };
+type Probe = { isError: boolean; data?: AiProbe; error?: unknown };
 /** True when ProbeProblem says the listing failed (not still loading): the one test for a field to point at it. */
 export const probeFailed = (probe: Probe) => probe.isError || !!probe.data;
-export function ProbeProblem({ probe, id }: { probe: Probe; id?: string }) {
-  if (probe.data) return probe.data.tail ? <StartFailed tail={probe.data.tail} id={id} /> : <p id={id} className="text-sm text-muted-foreground">Couldn't list the folders.</p>;
-  return <p id={probe.isError ? id : undefined} className="text-sm text-muted-foreground">{probe.isError ? "Couldn't list the folders." : 'Loading folders…'}</p>;
+/** True when the listing failed because of the folder itself: the server refused the path (400) or would not start on it. A machine problem (503, 500) is described but not the field's fault. */
+export const probeFolderBad = (probe: Probe) => inputRefused(probe.error) || !!probe.data?.tail;
+export function ProbeProblem({ probe, id, hint }: { probe: Probe; id?: string; hint: string }) {
+  if (probe.data) return probe.data.tail ? <StartFailed tail={probe.data.tail} id={id} hint={hint} /> : <p id={id} className="text-sm text-muted-foreground">Couldn't list the folders.</p>;
+  // The server's own reason (a 400 about the path, a 503 for reports-mcp missing) when it sent one; a bare 500 keeps the plain line.
+  const why = probe.error instanceof ApiError && probe.error.status !== 500 ? probe.error.message : "Couldn't list the folders.";
+  return <p id={probe.isError ? id : undefined} className="text-sm text-muted-foreground">{probe.isError ? why : 'Loading folders…'}</p>;
 }
 
 /** What a failed add says: the start output when there is one, else the server's own reason. */
-export const AddFailed = ({ e }: { e: Error }) => (e instanceof ApiError && e.tail !== undefined ? <StartFailed tail={e.tail} /> : <div role="alert" className="my-2 text-sm text-lo">{e.message}</div>);
+/** `id`: the field it is about points here; `hint`: what to do next in this form. */
+export const AddFailed = ({ e, id, hint }: { e: Error; id?: string; hint?: string }) => (e instanceof ApiError && e.tail !== undefined ? <StartFailed tail={e.tail} id={id} hint={hint} /> : <div id={id} role="alert" className="my-2 text-sm text-lo">{e.message}</div>);
+
+/** A field's aria-describedby: the ids of the error elements on screen, space-separated; none when none. */
+export const describedBy = (...ids: (string | false | undefined)[]) => ids.filter(Boolean).join(' ') || undefined;
 
 /** The failure (if any) and the buttons both add forms end with. */
-function FormFooter({ error, disabled, onAdd, onBack, onClose }: { error: Error | null; disabled: boolean; onAdd: () => void; onBack: () => void; onClose: () => void }) {
+function FormFooter({ error, errorId, hint, disabled, onAdd, onBack, onClose }: { error: Error | null; errorId?: string; hint?: string; disabled: boolean; onAdd: () => void; onBack: () => void; onClose: () => void }) {
   return (
     <>
-      {error && <AddFailed e={error} />}
+      {error && <AddFailed e={error} id={errorId} hint={hint} />}
       <div className="flex gap-2">
         <Button disabled={disabled} onClick={onAdd}>{error ? 'Test again' : 'Test and add'}</Button>
         <Button variant="ghost" onClick={onBack}>Back</Button>
@@ -48,13 +56,14 @@ function FormFooter({ error, disabled, onAdd, onBack, onClose }: { error: Error 
 }
 
 /** The command box, with the argv the app will run (or why it will not). The parser is the shared one the API runs. */
-export function CommandField({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+/** `addErrorId`: set while a failed add's error is on screen: the box points at it too. */
+export function CommandField({ value, onChange, addErrorId, addRefused }: { value: string; onChange: (v: string) => void; addErrorId?: string; addRefused?: boolean }) {
   const p = value.trim() ? parseCommand(value) : null;
   const id = useId();
   return (
     <div className="grid gap-1.5">
       <Label htmlFor={id}>Command to start it</Label>
-      <Input id={id} className="font-mono" value={value} aria-invalid={p?.ok === false || undefined} aria-describedby={p?.ok === false ? `${id}-why` : undefined} onChange={(e) => onChange(e.target.value)} />
+      <Input id={id} className="font-mono" value={value} aria-invalid={p?.ok === false || addRefused || undefined} aria-describedby={describedBy(p?.ok === false && `${id}-why`, addErrorId)} onChange={(e) => onChange(e.target.value)} />
       <p className="text-sm text-muted-foreground">Runs on the server as you, over stdin/stdout, with no shell.</p>
       {p?.ok && <ul data-testid="parsed" className="flex flex-wrap gap-1">{p.argv.map((a, i) => <li key={i} className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{a}</li>)}</ul>}
       {p?.ok === false && <p id={`${id}-why`} className="text-sm text-lo">{p.reason}</p>}
@@ -68,6 +77,7 @@ function ReportsForm({ root: initial, onBack, onClose, onAdded }: { root: string
   const probe = useAiProbe(checked);
   const rootId = useId();
   const add = useAddMcpServer();
+  const addId = add.error ? `${rootId}-add` : undefined; // a failed add's error is on screen
   const folders = probe.data?.folders;
   const failed = !folders && probeFailed(probe); // ProbeProblem's error line is on screen
   const [picked, setPicked] = useState<string[] | null>(null);
@@ -77,15 +87,15 @@ function ReportsForm({ root: initial, onBack, onClose, onAdded }: { root: string
       <b>Add Reports</b>
       <div className="grid gap-1.5">
         <Label htmlFor={rootId}>Reports folder</Label>
-        <Input id={rootId} className="font-mono" value={root} aria-invalid={failed || undefined} aria-describedby={failed ? `${rootId}-why` : undefined} onChange={(e) => setRoot(e.target.value)} onBlur={() => { if (root !== checked) { setChecked(root); setPicked(null); } }} />
+        <Input id={rootId} className="font-mono" value={root} aria-invalid={(failed && probeFolderBad(probe)) || inputRefused(add.error) || undefined} aria-describedby={describedBy(failed && `${rootId}-why`, addId)} onChange={(e) => { setRoot(e.target.value); if (add.isError) add.reset(); }} onBlur={() => { if (root !== checked) { setChecked(root); setPicked(null); } else if (failed && !probe.isFetching) void probe.refetch(); }} />
       </div>
       <div className="grid gap-1.5">
         <span className="text-sm font-medium">Folders it may read</span>
         {folders ? <FolderPicker folders={folders} ticked={ticked} onChange={setPicked} />
-          : <ProbeProblem probe={probe} id={`${rootId}-why`} />}
+          : <ProbeProblem probe={probe} id={`${rootId}-why`} hint="Check the folder path, then leave the field to look again." />}
       </div>
       <p className="text-sm text-muted-foreground">{REDACTION}</p>
-      <FormFooter error={add.error} disabled={!folders || add.isPending || root !== checked} onAdd={() => add.mutate({ kind: 'reports', name: 'Reports', root: checked, include: ticked }, { onSuccess: onAdded })} onBack={onBack} onClose={onClose} />
+      <FormFooter error={add.error} errorId={addId} hint="Check the folder, then try again." disabled={!folders || add.isPending || root !== checked} onAdd={() => add.mutate({ kind: 'reports', name: 'Reports', root: checked, include: ticked }, { onSuccess: onAdded })} onBack={onBack} onClose={onClose} />
     </div>
   );
 }
@@ -95,12 +105,13 @@ function CustomForm({ onBack, onClose, onAdded }: { onBack: () => void; onClose:
   const [command, setCommand] = useState('');
   const add = useAddMcpServer();
   const nameId = useId();
+  const addId = add.error ? `${nameId}-add` : undefined; // a failed add's error is on screen
   return (
     <div className="grid gap-3">
       <b>Add custom MCP server</b>
       <div className="grid gap-1.5"><Label htmlFor={nameId}>Name</Label><Input id={nameId} value={name} onChange={(e) => setName(e.target.value)} /></div>
-      <CommandField value={command} onChange={setCommand} />
-      <FormFooter error={add.error} disabled={!name.trim() || !parseCommand(command).ok || add.isPending} onAdd={() => add.mutate({ kind: 'custom', name, command }, { onSuccess: onAdded })} onBack={onBack} onClose={onClose} />
+      <CommandField value={command} onChange={(v) => { setCommand(v); if (add.isError) add.reset(); }} addErrorId={addId} addRefused={inputRefused(add.error)} />
+      <FormFooter error={add.error} errorId={addId} hint="Check the command, then try again." disabled={!name.trim() || !parseCommand(command).ok || add.isPending} onAdd={() => add.mutate({ kind: 'custom', name, command }, { onSuccess: onAdded })} onBack={onBack} onClose={onClose} />
     </div>
   );
 }

@@ -276,7 +276,7 @@ export class LearningService implements OnModuleInit {
 
   addPref(text: string): LearningData {
     this.db.transaction(() => {
-      if (activePrefs(this.handle).length >= PREFS_MAX) throw new BadRequestException(copy.learning.full);
+      if (activePrefs(this.handle).length >= PREFS_MAX) throw new ConflictException(copy.learning.full);
       const at = new Date(this.now());
       this.db.insert(learnedPrefs).values({ text, origin: 'user', state: 'active', createdAt: at, updatedAt: at }).run();
     });

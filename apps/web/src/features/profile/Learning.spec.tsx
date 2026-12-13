@@ -600,6 +600,38 @@ describe('Learning', () => {
       expect((await screen.findByRole('alert')).textContent).toBe('Claude is paused: usage limit.');
     });
 
+    it.each([[400, `text: ${L.textLength}`, `${L.saveError} ${L.textLength}`, 'true'], [500, 'boom', L.saveError, null]])('F9: the edit box is described by its save error while it shows; invalid only when the text was refused (%s)', async (status, msg, shown, invalid) => {
+      await show(learning(), { 'PATCH learning/prefs/:id': () => fail(status, msg) });
+      fireEvent.click(within(row(PREFS[0].text)).getByRole('button', { name: L.edit }));
+      const box = screen.getByRole('textbox', { name: L.editLabel });
+      expect(box.hasAttribute('aria-describedby')).toBe(false);
+      fireEvent.change(box, { target: { value: 'Mine now.' } });
+      fireEvent.click(screen.getByRole('button', { name: L.save }));
+      await screen.findByRole('alert');
+      expect(screen.getByRole('textbox', { name: L.editLabel, description: shown })).toBe(box);
+      expect(box.getAttribute('aria-invalid')).toBe(invalid);
+    });
+
+    it.each([[400, `text: ${L.textLength}`, `${L.saveError} ${L.textLength}`, 'true'], [500, 'boom', L.saveError, null]])('F9: the add box is described by its save error while it shows; invalid only when the text was refused (%s)', async (status, msg, shown, invalid) => {
+      await show(learning(), { 'POST learning/prefs': () => fail(status, msg) });
+      fireEvent.click(screen.getByRole('button', { name: L.addPref }));
+      const box = screen.getByRole('textbox', { name: L.addPref });
+      fireEvent.change(box, { target: { value: 'Prefer remote.' } });
+      fireEvent.click(screen.getByRole('button', { name: L.add }));
+      await screen.findByRole('alert');
+      expect(screen.getByRole('textbox', { name: L.addPref, description: shown })).toBe(box);
+      expect(box.getAttribute('aria-invalid')).toBe(invalid);
+    });
+
+    it('F9: the switch is described by its save error while it shows', async () => {
+      await show(learning(), { 'PUT profile': () => fail(500, 'boom') });
+      const sw = screen.getByRole('switch', { name: L.use });
+      expect(sw.hasAttribute('aria-describedby')).toBe(false);
+      fireEvent.click(sw);
+      await screen.findByRole('alert');
+      expect(screen.getByRole('switch', { name: L.use, description: "Couldn't save. Your change was undone." })).toBe(sw);
+    });
+
     it('a failed edit keeps the typed text and says so; the other rows are untouched', async () => {
       await show(learning(), { 'PATCH learning/prefs/:id': () => fail(500, 'boom') });
       fireEvent.click(within(row(PREFS[0].text)).getByRole('button', { name: L.edit }));
@@ -611,7 +643,7 @@ describe('Learning', () => {
     });
 
     it('a refused add keeps the text and gives the reason', async () => {
-      await show(learning(), { 'POST learning/prefs': () => fail(400, L.full) });
+      await show(learning(), { 'POST learning/prefs': () => fail(409, L.full) });
       fireEvent.click(screen.getByRole('button', { name: L.addPref }));
       fireEvent.change(screen.getByPlaceholderText(L.addPlaceholder), { target: { value: 'One more.' } });
       fireEvent.click(screen.getByRole('button', { name: L.add }));

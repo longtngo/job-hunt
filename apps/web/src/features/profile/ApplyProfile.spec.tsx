@@ -72,6 +72,29 @@ describe('ApplySettings', () => {
     expect(radio('Stop only when I answered something or the agent was unsure (default)').checked).toBe(true);
   });
 
+  it('F9: the minutes box is described by the note and by the server refusal while it shows', async () => {
+    const msg = 'applyKeepOpenMin: Enter a whole number of minutes from 1 to 120.';
+    serveProfile({}, (b) => (b.applyKeepOpenMin === 0 ? HttpResponse.json({ message: msg }, { status: 400 }) : undefined));
+    renderWithClient(<ApplySettings />);
+    const input = await screen.findByLabelText('A stopped form stays open for');
+    expect(input.getAttribute('aria-describedby')).toBe('keep-open-note'); // no error yet: the note only
+    fireEvent.change(input, { target: { value: '0' } });
+    fireEvent.blur(input);
+    await screen.findByRole('alert');
+    expect(screen.getByRole('spinbutton', { name: 'A stopped form stays open for', description: /^1 to 120\. .*not submitted\.\s*Enter a whole number of minutes from 1 to 120\.$/ })).toBe(input);
+  });
+
+  it.each([[400, 'true'], [500, null]])('R2: the minutes box is invalid only when the server refused the number (%s)', async (status, invalid) => {
+    serveProfile({}, (b) => (b.applyKeepOpenMin === 0 ? HttpResponse.json({ message: 'applyKeepOpenMin: nope.' }, { status }) : undefined));
+    renderWithClient(<ApplySettings />);
+    const input = await screen.findByLabelText('A stopped form stays open for');
+    fireEvent.change(input, { target: { value: '0' } });
+    fireEvent.blur(input);
+    await screen.findByRole('alert');
+    expect(input.getAttribute('aria-invalid')).toBe(invalid);
+    expect(input.getAttribute('aria-describedby')).toBe('keep-open-note keep-open-err'); // linked either way
+  });
+
   it("minutes 0 shows the server's 400 inline and keeps what you typed; a good value saves on blur and clears it", async () => {
     const msg = 'applyKeepOpenMin: Enter a whole number of minutes from 1 to 120.';
     const puts = serveProfile({}, (b) => (b.applyKeepOpenMin === 0 ? HttpResponse.json({ message: msg }, { status: 400 }) : undefined));
@@ -131,6 +154,28 @@ describe('ApplySettings', () => {
 });
 
 describe('ApplicationDetails', () => {
+  it.each([
+    [400, 'apply.email: Too big: expected string to have <=300 characters', 'Email'],
+    [400, 'apply.gender: Invalid option', 'Gender'],
+    [400, 'apply.nope: not a field here', null],
+    [400, 'Something else', null],
+    [500, 'apply.email: Internal server error', null],
+  ])('PR1: a save refused (%s, %s) names the field after "apply.", and no other', async (status, message, label) => {
+    serveProfile({}, () => HttpResponse.json({ message }, { status }));
+    renderWithClient(<ApplicationDetails p={profile({ apply: { fullName: 'Alex', email: 'a@x.test', basicsConfirmed: true } }) as never} />);
+    fireEvent.change(screen.getByLabelText('City'), { target: { value: 'Oslo' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const alert = await screen.findByRole('alert');
+    const marked = ['Full name', 'Email', 'Phone', 'City', 'Gender'].map((n) => screen.getByLabelText(n)).filter((f) => f.getAttribute('aria-invalid') === 'true');
+    expect(marked).toHaveLength(label ? 1 : 0);
+    if (label) {
+      expect(marked[0]).toBe(screen.getByLabelText(label));
+      expect(marked[0].getAttribute('aria-describedby')).toBe(alert.id);
+      fireEvent.change(marked[0], { target: { value: label === 'Gender' ? 'Male' : 'b@x.test' } }); // the refusal was about the old text
+      expect(marked[0].hasAttribute('aria-invalid')).toBe(false);
+    }
+  });
+
   const p = profile({ apply: { fullName: 'Alex Rivera', email: 'a@x.test', authorizedUs: 'Yes', gender: 'Male', basicsConfirmed: true } }) as never;
 
   it('shows the kept details; a select with no value reads Not set', () => {
@@ -253,6 +298,31 @@ describe('SavedAnswers', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Edit Social Security Number' }));
     expect((screen.getByRole('textbox', { name: 'Answer' }) as HTMLTextAreaElement).value).toBe('078-05-1120');
     expect(screen.getByRole('textbox', { name: 'Question' })).toBeTruthy(); // named by the label alone
+  });
+
+  it.each([
+    [400, 'question: Write a question with some words in it.', 'true', null],
+    [400, 'answer: Too big.', null, 'true'],
+    [400, 'Unexpected thing.', null, null], // a 400 naming neither field marks neither
+    [409, 'You already saved an answer to that question.', 'true', null], // the duplicate is the typed question's fault, not the answer's
+    [500, 'Internal server error', null, null],
+  ])('F9: a failed save (%s, %s) is in the description of both fields; each is invalid only when its own text was refused', async (status, message, qInvalid, aInvalid) => {
+    serveAnswers([]);
+    server.use(http.post('*/api/apply/answers', () => HttpResponse.json({ message }, { status })));
+    renderWithClient(<SavedAnswers />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Add an answer' }));
+    const q = screen.getByRole('textbox', { name: 'Question' });
+    const ans = screen.getByRole('textbox', { name: 'Answer' });
+    expect(q.hasAttribute('aria-describedby')).toBe(false);
+    expect([q.hasAttribute('maxlength'), ans.hasAttribute('maxlength')]).toEqual([false, false]); // the server counts characters, maxlength counts UTF-16 units: it would trim emoji
+    fireEvent.change(q, { target: { value: 'Pronouns?' } });
+    fireEvent.change(ans, { target: { value: 'she/her' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save answer' }));
+    await screen.findByRole('alert');
+    expect(screen.getByRole('textbox', { name: 'Question', description: message })).toBe(q);
+    expect(screen.getByRole('textbox', { name: 'Answer', description: message })).toBe(ans);
+    expect(q.getAttribute('aria-invalid')).toBe(qInvalid);
+    expect(ans.getAttribute('aria-invalid')).toBe(aInvalid);
   });
 
   it('Add an answer POSTs the trimmed question and answer once; Save stays off while either is blank', async () => {

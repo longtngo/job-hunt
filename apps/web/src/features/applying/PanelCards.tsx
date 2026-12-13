@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { MARKED, applyCopy, possessive, type ApplyDetails, type ApplyRunDetail, type FieldSource, type Question, type ReviewInfo, type SentField } from '@jh/shared';
 import { Button } from '@/components/ui/button';
@@ -46,6 +46,7 @@ function QuestionCard({ r, q, first }: { r: ApplyRunDetail; q: Question; first: 
   const answer = useAnswer(r.id);
   const ctl = useControl(r.id);
   const again = useDraftAgain(r.id);
+  const keptId = useId();
   const { once } = useOnce();
   // The parent keys this card by the draft, so a new draft replaces what the box shows.
   const [v, setV] = useState(q.draft ?? '');
@@ -66,11 +67,11 @@ function QuestionCard({ r, q, first }: { r: ApplyRunDetail; q: Question; first: 
       <div className={cn(LABEL, 'text-mid')}>{label}</div>
       <b className="[overflow-wrap:anywhere]">{q.label}</b>
       {q.context && <Note>{q.context}</Note>}
-      <Textarea aria-label="Draft answer" className={cn(FIELD, 'min-h-[70px] resize-y')} value={v} readOnly={again.isPending} onChange={(e) => setV(e.target.value)} />
+      <Textarea aria-label="Draft answer" aria-describedby={again.data?.drafted === false ? keptId : undefined} className={cn(FIELD, 'min-h-[70px] resize-y')} value={v} readOnly={again.isPending} onChange={(e) => setV(e.target.value)} />
       {q.lookups > 0 && <Lookups lookups={q.lookups} folders={q.folders} />}
       <Note>{!q.draft ? 'The agent could not draft this one. Write your answer, or Draft again.' : q.lookups > 0 ? 'Drafted from your resume, the job post and your reports. Edit it or write your own.' : 'Drafted from your resume and the job post. Edit it or write your own; Redraft from my edit polishes what you wrote.'} Essays are not remembered; each job gets its own.</Note>
       <Row>{useBtn}<Button size="sm" variant="outline" disabled={busy} onClick={() => once('again', () => again.mutateAsync(edited ? { fieldId: q.fieldId, mine: v } : { fieldId: q.fieldId }))}>{edited ? 'Redraft from my edit' : 'Draft again'}</Button></Row>
-      {again.data?.drafted === false && <p role="alert" className="text-xs text-lo">Couldn&apos;t draft a new answer; your earlier draft is kept.</p>}
+      {again.data?.drafted === false && <p id={keptId} role="alert" className="text-xs text-lo">Couldn&apos;t draft a new answer; your earlier draft is kept.</p>}
       {!q.required && <Leave busy={busy} onSkip={skip} />}
     </div>
   );

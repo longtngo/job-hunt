@@ -357,6 +357,16 @@ describe('your scores in the fit breakdown', () => {
     expect(within(row('Pay')).getByRole('button', { name: 'Reset Pay' })).toBeTruthy();
   });
 
+  it('F9: the score box is described by the invalid line while it shows, and by nothing once typing takes it away', async () => {
+    await open(partly());
+    const box = edit('Skills', '11');
+    expect(box.hasAttribute('aria-describedby')).toBe(false);
+    enter(box);
+    expect(screen.getByRole('textbox', { name: 'Your Skills score', description: copy.yours.invalid })).toBe(box);
+    fireEvent.change(box, { target: { value: '5' } });
+    expect(box.hasAttribute('aria-describedby')).toBe(false);
+  });
+
   it.each(['11', '-1', 'abc', '10.5', 'Infinity', '0x5', '1e1', '5.', '-0.4'])('%s shows the invalid line and sends nothing', async (v) => {
     await open(partly());
     const box = edit('Skills', v);

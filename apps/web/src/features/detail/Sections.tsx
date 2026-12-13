@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronRight, RotateCcw, X } from 'lucide-react';
 import { columnLabel, statusLabel } from '@/features/shared/MetaLine';
@@ -14,6 +14,7 @@ import { useBackToAi, useLostSave, usePatchJob, usePendingScores, useRun, useSet
 import { jobInSentence, shortDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { focusLost } from '@/lib/return-focus';
+import { inputRefused } from '@/api/client';
 import { Insights, InsightsSkeleton, WebLink } from './Insights';
 import { LearnedLine } from './LearnedLine';
 
@@ -58,6 +59,7 @@ export function parseScore(text: string): number | null | 'bad' {
 export function ScoreEditor({ label, value, onSet, onClose, onText, closeLabel = 'Cancel' }: { label: string; value: number | null; onSet: (n: number) => void; onClose: () => void; onText?: (text: string) => void; closeLabel?: string }) {
   const [text, setText] = useState(value == null ? '' : String(value));
   const [tried, setTried] = useState(false);
+  const errId = useId();
   const bad = onText ? parseScore(text) === 'bad' : tried;
   const submit = () => {
     const n = parseScore(text);
@@ -71,11 +73,11 @@ export function ScoreEditor({ label, value, onSet, onClose, onText, closeLabel =
       {/* data-own-escape: Escape cancels the box only; the panel leaves it alone. */}
       <form data-own-escape className="inline-flex items-center justify-end gap-1" onSubmit={(e) => { e.preventDefault(); submit(); }} onKeyDown={(e) => { if (e.key === 'Escape') onClose(); }}>
         {/* Text, not number: a number box empties "abc" before it can be refused. */}
-        <Input aria-label={label} aria-invalid={bad} inputMode="decimal" autoFocus value={text} onFocus={(e) => e.currentTarget.select()} className="h-7 w-14 px-1.5 text-[13px]" onChange={(e) => { setText(e.target.value); setTried(false); onText?.(e.target.value); }} />
+        <Input aria-label={label} aria-invalid={bad} aria-describedby={bad ? errId : undefined} inputMode="decimal" autoFocus value={text} onFocus={(e) => e.currentTarget.select()} className="h-7 w-14 px-1.5 text-[13px]" onChange={(e) => { setText(e.target.value); setTried(false); onText?.(e.target.value); }} />
         <Button type="submit" size="sm" className="h-7">Set</Button>
         <Button type="button" size="sm" variant="ghost" className="h-7 px-1.5 text-muted-foreground" aria-label={closeLabel} onClick={onClose}><X className="size-3.5" /></Button>
       </form>
-      {bad && <p role="alert" className="col-span-full basis-full text-right text-xs text-lo">{copy.yours.invalid}</p>}
+      {bad && <p id={errId} role="alert" className="col-span-full basis-full text-right text-xs text-lo">{copy.yours.invalid}</p>}
     </>
   );
 }
@@ -392,6 +394,7 @@ export const companySummary = ({ companyResearch: c }: JobDetail) => {
 export function KnowClient({ id, label, link = false }: { id: number; label: string; link?: boolean }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState('');
+  const errId = useId();
   const run = useRun({ silent: true });
   const opener = useRef<HTMLButtonElement>(null);
   const refocus = useRef(false);
@@ -412,11 +415,11 @@ export function KnowClient({ id, label, link = false }: { id: number; label: str
       onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } }}
     >
       <div className="flex flex-wrap gap-1.5">
-        <Input aria-label="Client company name" placeholder="Client company name" maxLength={120} autoFocus value={name} className="w-auto min-w-0 flex-1 basis-48" onChange={(e) => setName(e.target.value)} />
+        <Input aria-label="Client company name" placeholder="Client company name" maxLength={120} autoFocus value={name} aria-invalid={inputRefused(run.error) || undefined} aria-describedby={run.error ? errId : undefined} className="w-auto min-w-0 flex-1 basis-48" onChange={(e) => setName(e.target.value)} />
         <Button type="submit" size="sm" disabled={!ready}>Save</Button>
         <Button type="button" size="sm" variant="ghost" onClick={close}>Cancel</Button>
       </div>
-      {run.error && <p role="alert" className="text-xs text-lo">{run.error.message}</p>}
+      {run.error && <p id={errId} role="alert" className="text-xs text-lo">{run.error.message}</p>}
     </form>
   );
 }

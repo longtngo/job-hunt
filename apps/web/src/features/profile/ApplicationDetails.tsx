@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { ApplyDetails, type ProfileData } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { inputRefused } from '@/api/client';
 import { useOnce, usePutProfile } from '@/api/hooks';
 
 type Text = 'fullName' | 'email' | 'phone' | 'city' | 'linkedin' | 'website' | 'earliestStart';
@@ -29,7 +30,10 @@ export function ApplicationDetails({ p }: { p: ProfileData }) {
   const touched = useRef(new Set<string>());
   useEffect(() => { setV((o) => ({ ...kept(), ...Object.fromEntries([...touched.current].map((k) => [k, o[k]])) })); }, [p.apply]); // eslint-disable-line react-hooks/exhaustive-deps
   const [saved, setSaved] = useState(false);
-  const set = (k: string) => (e: { target: { value: string } }) => { setSaved(false); touched.current.add(k); setV((o) => ({ ...o, [k]: e.target.value })); };
+  const errId = `${id}-err`;
+  const named = inputRefused(put.error) ? put.error.message.match(/^apply\.(\w+): /)?.[1] : undefined; // the field a 400 names; any other error, or a name this form lacks, marks none
+  const flag = (k: string) => (named === k ? { 'aria-invalid': true, 'aria-describedby': errId } : {});
+  const set = (k: string) => (e: { target: { value: string } }) => { if (k === named) put.reset(); setSaved(false); touched.current.add(k); setV((o) => ({ ...o, [k]: e.target.value })); };
   const save = () => {
     // PUT replaces the whole apply object: what this form does not show (basicsConfirmed) goes back as it was.
     const next: Record<string, unknown> = { ...p.apply };
@@ -40,11 +44,11 @@ export function ApplicationDetails({ p }: { p: ProfileData }) {
     once('save', async () => { await put.mutateAsync({ apply: next as ApplyDetails }); for (const k of sent) touched.current.delete(k); setSaved(true); });
   };
   const text = ([k, label, placeholder]: [Text, string, string?]) => (
-    <div key={k} className={FIELD}><label htmlFor={`${id}-${k}`}>{label}</label><Input id={`${id}-${k}`} className="font-normal max-sm:h-10" placeholder={placeholder} value={v[k]} onChange={set(k)} /></div>
+    <div key={k} className={FIELD}><label htmlFor={`${id}-${k}`}>{label}</label><Input id={`${id}-${k}`} {...flag(k)} className="font-normal max-sm:h-10" placeholder={placeholder} value={v[k]} onChange={set(k)} /></div>
   );
   const select = ([k, label]: [Sel, string]) => (
     <div key={k} className={FIELD}><label htmlFor={`${id}-${k}`}>{label}</label>
-      <select id={`${id}-${k}`} className={SELECT} value={v[k]} onChange={set(k)}>
+      <select id={`${id}-${k}`} {...flag(k)} className={SELECT} value={v[k]} onChange={set(k)}>
         {options(k).map((o) => <option key={o} value={o}>{o}</option>)}
         <option value="">Not set</option>
       </select>
@@ -66,7 +70,7 @@ export function ApplicationDetails({ p }: { p: ProfileData }) {
       <div className="mt-4 flex flex-wrap items-center gap-3">
         <Button disabled={pending('save')} onClick={save}>Save</Button>
         {saved && <span role="status" className="text-sm">Saved</span>}
-        {put.isError && <span role="alert" className="text-sm text-destructive">{put.error.message}</span>}
+        {put.isError && <span id={errId} role="alert" className="text-sm text-destructive">{put.error.message}</span>}
         <span className="text-xs text-muted-foreground">Saved answers to other questions: <a href="#saved-answers" className="underline">Saved answers</a></span>
       </div>
     </div>

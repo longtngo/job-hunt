@@ -33,13 +33,13 @@ const json = async (method: string, path: string, body?: unknown) => {
 };
 
 describe('preferences (I8)', () => {
-  it('add at the cap: 400 with the design copy; 200 characters save, 201 or blank are 400', async () => {
+  it('add at the cap: 409 with the design copy; 200 characters save, 201 or blank are 400', async () => {
     expect((await json('POST', '/learning/prefs', { text: '😀'.repeat(200) })).status).toBe(201); // characters, not UTF-16 units
     expect((await json('POST', '/learning/prefs', { text: 'x'.repeat(201) })).status).toBe(400);
     expect((await json('POST', '/learning/prefs', { text: '   ' })).status).toBe(400);
     expect((await json('POST', '/learning/prefs', { text: 'a', extra: 1 })).status).toBe(400);
     for (let i = 1; i < 8; i++) expect((await json('POST', '/learning/prefs', { text: `p${i}` })).status).toBe(201);
-    expect(await json('POST', '/learning/prefs', { text: 'ninth' })).toMatchObject({ status: 400, body: { message: copy.learning.full } });
+    expect(await json('POST', '/learning/prefs', { text: 'ninth' })).toMatchObject({ status: 409, body: { message: copy.learning.full } });
     expect((await json('GET', '/learning')).body.prefs).toHaveLength(8);
   });
 

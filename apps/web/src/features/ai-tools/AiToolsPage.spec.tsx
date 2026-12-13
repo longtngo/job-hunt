@@ -480,6 +480,13 @@ describe('AiToolsPage', () => {
         expect(alert.textContent).toContain('boom: spawn failed');
         expect(described('Report folder', /boom: spawn failed$/)).toBeTruthy();
       });
+      it('F7: a server that did not start: the description tells you to check the path and Find folders again, not the command or Test', async () => {
+        serve([reports()], true, { ok: false, ms: 1, tools: [], tail: 'boom: spawn failed' });
+        renderWithClient(<AiToolsPage />);
+        await open('/home/u/x');
+        await screen.findByText('boom: spawn failed');
+        expect(described('Report folder', /^The server did not start\. Check the folder path, then Find folders again\.\s*boom: spawn failed$/)).toBeTruthy();
+      });
       it('a probe with neither folders nor tail: described by the plain line', async () => {
         serve([reports()], true, { ok: true, ms: 1, tools: [], tail: '' });
         renderWithClient(<AiToolsPage />);
@@ -487,14 +494,31 @@ describe('AiToolsPage', () => {
         await screen.findByText("Couldn't list the folders.");
         expect(described('Report folder', "Couldn't list the folders.")).toBeTruthy();
       });
-      it('a probe call that errors: described by the plain line', async () => {
+      it.each([
+        [500, 'boom', "Couldn't list the folders.", null, 2], // a bare 500: the plain line, a machine problem (retried once)
+        [503, 'reports-mcp is not installed (it was not found on the PATH).', 'reports-mcp is not installed (it was not found on the PATH).', null, 1], // its own reason, not retried
+        [400, '/home/u/x: That folder does not exist.', '/home/u/x: That folder does not exist.', 'true', 1], // the path was refused
+      ])('PR2: a probe call that errors (%s) shows the reason it has, is invalid only when the path was refused, and is retried only when it may differ', async (status, message, shown, invalid, calls) => {
         serve([reports()]);
-        server.use(http.post('*/api/ai-tools/probe', () => HttpResponse.json({ message: 'boom' }, { status: 500 })));
+        let n = 0;
+        server.use(http.post('*/api/ai-tools/probe', () => { n++; return HttpResponse.json({ message }, { status }); }));
         renderWithClient(<AiToolsPage />);
         await open('/home/u/x');
-        await screen.findByText("Couldn't list the folders.", undefined, { timeout: 5000 });
-        expect(field().getAttribute('aria-invalid')).toBe('true');
-        expect(described('Report folder', "Couldn't list the folders.")).toBeTruthy();
+        await screen.findByText(shown, undefined, { timeout: 5000 });
+        expect(field().getAttribute('aria-invalid')).toBe(invalid);
+        expect(described('Report folder', shown)).toBeTruthy();
+        await new Promise((r) => setTimeout(r, 1500)); // a retry, if one is coming, lands within the backoff
+        expect(n).toBe(calls);
+      });
+      it('PR2: a dropped connection (read as 503 "isn\'t answering") is tried once more', async () => {
+        serve([reports()]);
+        let n = 0;
+        server.use(http.post('*/api/ai-tools/probe', () => { n++; return HttpResponse.error(); }));
+        renderWithClient(<AiToolsPage />);
+        await open('/home/u/x');
+        await screen.findByText(/isn't answering/, undefined, { timeout: 5000 });
+        expect(n).toBe(2);
+        expect(field().hasAttribute('aria-invalid')).toBe(false); // the machine, not the path
       });
       it('a duplicate folder: described by its alert', async () => {
         serve([reports()], true, { ok: true, ms: 1, tools: [], name: 'reports', folders: CENTS, tail: '' });
@@ -554,6 +578,78 @@ describe('AiToolsPage', () => {
       renderWithClient(<AiToolsPage />);
       await open('/home/u/x');
       expect((await screen.findByRole('alert')).textContent).toContain('boom: spawn failed');
+    });
+    describe('R1: editing the path while Add folder is in flight', () => {
+      it('the add still settles: the form closes, the busy state holds while it is out', async () => {
+        serve([reports()]);
+        let release!: () => void; const gate = new Promise<void>((r) => { release = r; }); let patches = 0;
+        server.use(http.patch('*/api/ai-tools/servers/1', async () => { patches++; await gate; return HttpResponse.json(reports()); }));
+        renderWithClient(<AiToolsPage />);
+        await open('/home/u/cents');
+        await screen.findByText(/It will be listed as/);
+        fireEvent.click(screen.getByRole('button', { name: 'Add folder' }));
+        await waitFor(() => expect(patches).toBe(1));
+        const trash = () => screen.getByRole('button', { name: /^Remove root / });
+        await waitFor(() => expect(trash().getAttribute('aria-disabled')).toBe('true'));
+        fireEvent.change(screen.getByLabelText('Report folder'), { target: { value: '/home/u/centsX' } });
+        await new Promise((r) => setTimeout(r, 50)); // the reset, if it were sent, lands on the next tick
+        expect(trash().getAttribute('aria-disabled')).toBe('true'); // still busy: the edit did not drop the pending add
+        release();
+        await waitFor(() => expect(screen.queryByLabelText('Report folder')).toBeNull()); // onSuccess ran: the form closed
+      });
+    });
+    describe('F8: a failed Add folder is named by the path field', () => {
+      const field = () => screen.getByLabelText('Report folder');
+      const described = (description: string | RegExp) => screen.getByRole('textbox', { name: 'Report folder', description });
+      const bad = (body: object) => server.use(http.patch('*/api/ai-tools/servers/1', () => HttpResponse.json(body, { status: 400 })));
+      const ready = async () => { renderWithClient(<AiToolsPage />); await open('/home/u/cents'); await screen.findByText(/It will be listed as/); };
+      it('with a start tail: described by the alert, invalid, and clear again once the path is edited', async () => {
+        serve([reports()]); bad({ message: 'The server did not start.', tail: 'spawn ENOENT' });
+        await ready();
+        expect(field().hasAttribute('aria-describedby')).toBe(false); // nothing failed yet
+        fireEvent.click(screen.getByRole('button', { name: 'Add folder' }));
+        await screen.findByText('spawn ENOENT');
+        expect(field().getAttribute('aria-invalid')).toBe('true');
+        expect(described(/^The server did not start\. Check the folder path, then Find folders and Add folder again\.\s*spawn ENOENT$/)).toBeTruthy();
+        fireEvent.change(field(), { target: { value: '/home/u/cents2' } });
+        await waitFor(() => expect(screen.queryByText('spawn ENOENT')).toBeNull()); // the reset reaches the screen on the next tick
+        expect(field().hasAttribute('aria-describedby')).toBe(false);
+        expect(field().hasAttribute('aria-invalid')).toBe(false);
+      });
+      it('a server error, not a refusal of the folder: described, not invalid', async () => {
+        serve([reports()]);
+        server.use(http.patch('*/api/ai-tools/servers/1', () => HttpResponse.json({ message: 'This server changed elsewhere. Reload and try again.' }, { status: 409 })));
+        await ready();
+        fireEvent.click(screen.getByRole('button', { name: 'Add folder' }));
+        await screen.findByText('This server changed elsewhere. Reload and try again.');
+        expect(described('This server changed elsewhere. Reload and try again.').hasAttribute('aria-invalid')).toBe(false);
+      });
+      it('a pick gone stale against the listing (409): described, not invalid', async () => {
+        serve([reports()]);
+        const message = '/home/u/cents: Not a folder in your reports: "gone"';
+        server.use(http.patch('*/api/ai-tools/servers/1', () => HttpResponse.json({ message }, { status: 409 })));
+        await ready();
+        fireEvent.click(screen.getByRole('button', { name: 'Add folder' }));
+        await screen.findByText(message);
+        expect(described(message).hasAttribute('aria-invalid')).toBe(false);
+      });
+      it('with only a message: described by it', async () => {
+        serve([reports()]); bad({ message: 'Another report folder has that name.' });
+        await ready();
+        fireEvent.click(screen.getByRole('button', { name: 'Add folder' }));
+        await screen.findByText('Another report folder has that name.');
+        expect(described('Another report folder has that name.').getAttribute('aria-invalid')).toBe('true');
+      });
+      it('a probe refusal and an add error at once: two ids, both texts, each id on screen', async () => {
+        serve([reports()]); bad({ message: 'Another report folder has that name.' });
+        await ready();
+        fireEvent.click(screen.getByRole('button', { name: 'Add folder' }));
+        await screen.findByText('Another report folder has that name.');
+        server.use(http.post('*/api/ai-tools/probe', () => HttpResponse.json({ message: 'That folder is gone.' }, { status: 400 })));
+        fireEvent.click(screen.getByRole('button', { name: 'Find folders' })); // same path: no edit, so the add error stays
+        await screen.findByText('That folder is gone.');
+        expect(described(/^That folder is gone\. Another report folder has that name\.$/)).toBeTruthy();
+      });
     });
     it('a probe with neither folders nor tail says Couldn\'t list the folders.', async () => {
       serve([reports()], true, { ok: true, ms: 1, tools: [], tail: '' });
@@ -777,6 +873,7 @@ describe('AiToolsPage', () => {
     fireEvent.change(cmd, { target: { value: 'a; b' } });
     expect(cmd.getAttribute('aria-invalid')).toBe('true');
     expect(screen.getByRole('textbox', { name: 'Command to start it', description: 'Shell syntax is not allowed: ";"' })).toBe(cmd);
+    expect(cmd.getAttribute('aria-describedby')!.split(' ')).toHaveLength(1); // no add error: the parse error's id only
     fireEvent.change(cmd, { target: { value: 'node x.js' } });
     expect(cmd.hasAttribute('aria-describedby')).toBe(false);
   });
@@ -797,6 +894,13 @@ describe('AiToolsPage', () => {
       expect(screen.getByRole('alert').textContent).toContain('no such root');
       expect(screen.getByRole('textbox', { name: 'Reports folder', description: /no such root$/ })).toBe(root);
     });
+    it('F7: a server that did not start: the description tells you to check the path, not the command or Test', async () => {
+      serve([], true, { ok: false, ms: 10, tools: [], tail: 'no such root', argv: [] });
+      renderWithClient(<AiToolsPage />);
+      await openForm();
+      await screen.findByText('no such root');
+      expect(screen.getByRole('textbox', { name: 'Reports folder', description: /^The server did not start\. Check the folder path, then leave the field to look again\.\s*no such root$/ })).toBeTruthy();
+    });
     it('a probe with no tail: described by the plain line', async () => {
       serve([], true, { ok: true, ms: 10, tools: [], tail: '' });
       renderWithClient(<AiToolsPage />);
@@ -804,14 +908,121 @@ describe('AiToolsPage', () => {
       await screen.findByText("Couldn't list the folders.");
       expect(screen.getByRole('textbox', { name: 'Reports folder', description: "Couldn't list the folders." })).toBeTruthy();
     });
-    it('a probe call that errors (500): described by the plain line', async () => {
+    it.each([
+      [500, 'boom', "Couldn't list the folders.", null, 2],
+      [503, 'reports-mcp is not installed (it was not found on the PATH).', 'reports-mcp is not installed (it was not found on the PATH).', null, 1],
+      [400, '/home/u/reports: That folder does not exist.', '/home/u/reports: That folder does not exist.', 'true', 1],
+    ])('PR2: a probe call that errors (%s) shows the reason it has, is invalid only when the path was refused, and is retried only when it may differ', async (status, message, shown, invalid, calls) => {
       serve([]);
-      server.use(http.post('*/api/ai-tools/probe', () => HttpResponse.json({ message: 'boom' }, { status: 500 })));
+      let n = 0;
+      server.use(http.post('*/api/ai-tools/probe', () => { n++; return HttpResponse.json({ message }, { status }); }));
       renderWithClient(<AiToolsPage />);
       await openForm();
-      await screen.findByText("Couldn't list the folders.", undefined, { timeout: 5000 });
-      const root = screen.getByRole('textbox', { name: 'Reports folder', description: "Couldn't list the folders." });
-      expect(root.getAttribute('aria-invalid')).toBe('true');
+      await screen.findByText(shown, undefined, { timeout: 5000 });
+      const root = screen.getByRole('textbox', { name: 'Reports folder', description: shown });
+      expect(root.getAttribute('aria-invalid')).toBe(invalid);
+      await new Promise((r) => setTimeout(r, 1500));
+      expect(n).toBe(calls);
+    });
+    it('R1: editing the folder while Test and add is in flight: the add still settles and closes the form', async () => {
+      let release!: () => void; const gate = new Promise<void>((r) => { release = r; }); let posts = 0;
+      serve([]); server.use(http.post('*/api/ai-tools/servers', async () => { posts++; await gate; return HttpResponse.json(reports()); }));
+      renderWithClient(<AiToolsPage />);
+      await openForm();
+      await screen.findByRole('checkbox', { name: /atlas/ });
+      fireEvent.click(screen.getByRole('button', { name: 'Test and add' }));
+      await waitFor(() => expect(posts).toBe(1));
+      fireEvent.change(screen.getByLabelText('Reports folder'), { target: { value: '/home/u/other' } });
+      await new Promise((r) => setTimeout(r, 50));
+      release();
+      await waitFor(() => expect(screen.queryByLabelText('Reports folder')).toBeNull());
+      expect(posts).toBe(1);
+    });
+    describe('R1: the folder hint is true', () => {
+      const flaky = () => { const n = { probes: 0 }; serve([]); server.use(http.post('*/api/ai-tools/probe', () => { n.probes++; return n.probes === 1 ? HttpResponse.json({ ok: false, ms: 1, tools: [], tail: 'transient', name: 'reports' }) : HttpResponse.json({ ok: true, ms: 1, tools: [], tail: '', name: 'reports', folders: FOLDERS }); })); return n; };
+      it('leaving the field with the path unchanged after a failed listing looks again', async () => {
+        const n = flaky();
+        renderWithClient(<AiToolsPage />);
+        await openForm();
+        await screen.findByText('transient');
+        fireEvent.focus(screen.getByLabelText('Reports folder')); fireEvent.blur(screen.getByLabelText('Reports folder'));
+        await screen.findByRole('checkbox', { name: /atlas/ });
+        expect(n.probes).toBe(2);
+      });
+      it('leaving the field with the path unchanged, nothing failed: no extra look', async () => {
+        serve([]); let probes = 0;
+        server.use(http.post('*/api/ai-tools/probe', () => { probes++; return HttpResponse.json({ ok: true, ms: 1, tools: [], tail: '', name: 'reports', folders: FOLDERS }); }));
+        renderWithClient(<AiToolsPage />);
+        await openForm();
+        await screen.findByRole('checkbox', { name: /atlas/ });
+        fireEvent.blur(screen.getByLabelText('Reports folder'));
+        await new Promise((r) => setTimeout(r, 100));
+        expect(probes).toBe(1);
+      });
+      it('leaving the field again while a look is in flight does not start another', async () => {
+        let probes = 0; let release!: () => void; const gate = new Promise<void>((r) => { release = r; });
+        serve([]);
+        server.use(http.post('*/api/ai-tools/probe', async () => { probes++; if (probes === 1) return HttpResponse.json({ ok: false, ms: 1, tools: [], tail: 'transient', name: 'reports' }); await gate; return HttpResponse.json({ ok: true, ms: 1, tools: [], tail: '', name: 'reports', folders: FOLDERS }); }));
+        renderWithClient(<AiToolsPage />);
+        await openForm();
+        await screen.findByText('transient');
+        const f = screen.getByLabelText('Reports folder');
+        fireEvent.blur(f); await waitFor(() => expect(probes).toBe(2));
+        fireEvent.blur(f); fireEvent.blur(f);
+        await new Promise((r) => setTimeout(r, 100));
+        expect(probes).toBe(2);
+        release();
+        await screen.findByRole('checkbox', { name: /atlas/ });
+      });
+      it('leaving the field with a changed path looks at the new one', async () => {
+        const n = flaky();
+        renderWithClient(<AiToolsPage />);
+        await openForm();
+        await screen.findByText('transient');
+        fireEvent.change(screen.getByLabelText('Reports folder'), { target: { value: '/home/u/other' } });
+        fireEvent.blur(screen.getByLabelText('Reports folder'));
+        await screen.findByRole('checkbox', { name: /atlas/ });
+        expect(n.probes).toBe(2);
+      });
+    });
+    describe('F8: a failed Test and add', () => {
+      const root = () => screen.getByLabelText('Reports folder');
+      const fail = async (body: object, status = 400) => {
+        serve([]); server.use(http.post('*/api/ai-tools/servers', () => HttpResponse.json(body, { status })));
+        renderWithClient(<AiToolsPage />);
+        await openForm();
+        await screen.findByRole('checkbox', { name: /atlas/ });
+        expect(root().hasAttribute('aria-describedby')).toBe(false);
+        fireEvent.click(screen.getByRole('button', { name: 'Test and add' }));
+      };
+      it('with a start tail: the folder field is described by the alert, then clear once the folder is edited', async () => {
+        await fail({ message: 'The server did not start.', tail: 'Error: no such file' });
+        await screen.findByText('Error: no such file');
+        expect(root().getAttribute('aria-invalid')).toBe('true');
+        expect(screen.getByRole('textbox', { name: 'Reports folder', description: /^The server did not start\. Check the folder, then try again\.\s*Error: no such file$/ })).toBe(root());
+        fireEvent.change(root(), { target: { value: '/home/u/other' } });
+        await waitFor(() => expect(screen.queryByText('Error: no such file')).toBeNull()); // the reset reaches the screen on the next tick
+        expect(root().hasAttribute('aria-describedby')).toBe(false);
+        expect(root().hasAttribute('aria-invalid')).toBe(false);
+      });
+      it('with only a message: described by it', async () => {
+        await fail({ message: 'The folder must be inside your home folder.' });
+        await screen.findByText('The folder must be inside your home folder.');
+        expect(screen.getByRole('textbox', { name: 'Reports folder', description: 'The folder must be inside your home folder.' })).toBe(root());
+        expect(root().getAttribute('aria-invalid')).toBe('true'); // a 400: the folder was refused
+      });
+      it.each([[403, 'Custom MCP servers are turned off on this server.'], [503, 'reports-mcp is not installed (it was not found on the PATH).'], [409, '/home/u/reports: Not a folder in your reports: "gone"']])('PR1: a %s from the add (this server\'s setup, not the folder) is described, not invalid', async (status, message) => {
+      await fail({ message }, status);
+      await screen.findByText(message);
+      expect(screen.getByRole('textbox', { name: 'Reports folder', description: message })).toBe(root());
+      expect(root().hasAttribute('aria-invalid')).toBe(false);
+    });
+    it('a conflict, not a refusal of the folder: described, not invalid', async () => {
+        await fail({ message: 'Reports is already added.' }, 409);
+        await screen.findByText('Reports is already added.');
+        expect(screen.getByRole('textbox', { name: 'Reports folder', description: 'Reports is already added.' })).toBe(root());
+        expect(root().hasAttribute('aria-invalid')).toBe(false);
+      });
     });
     it('no link while loading or when the folders listed', async () => {
       let release!: () => void; const gate = new Promise<void>((r) => { release = r; });
@@ -839,10 +1050,72 @@ describe('AiToolsPage', () => {
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Notes' } });
     fireEvent.change(screen.getByLabelText('Command to start it'), { target: { value: 'node x.js' } });
     fireEvent.click(screen.getByRole('button', { name: 'Test and add' }));
-    expect(await screen.findByText(/The server did not start\. Check the command, then Test again\./)).toBeTruthy();
+    expect(await screen.findByText(/The server did not start\. Check the command, then try again\./)).toBeTruthy();
     expect(screen.getByText('Error: no such file')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Test again' })).toBeTruthy();
     expect((screen.getByLabelText('Command to start it') as HTMLInputElement).value).toBe('node x.js');
+  });
+
+  it('PR1: the custom Name box has no maxlength: the server counts characters, the browser counts UTF-16 units, so it would trim valid emoji', async () => {
+    serve([]);
+    renderWithClient(<AiToolsPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Add server' }));
+    fireEvent.click(screen.getByRole('radio', { name: /Custom MCP server/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(screen.getByLabelText('Name').hasAttribute('maxlength')).toBe(false);
+  });
+
+  it('R1: editing the command while Test and add is in flight: no second POST, and the add still closes the form', async () => {
+    let release!: () => void; const gate = new Promise<void>((r) => { release = r; }); let posts = 0;
+    serve([]); server.use(http.post('*/api/ai-tools/servers', async () => { posts++; await gate; return HttpResponse.json(custom()); }));
+    renderWithClient(<AiToolsPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Add server' }));
+    fireEvent.click(screen.getByRole('radio', { name: /Custom MCP server/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Notes' } });
+    fireEvent.change(screen.getByLabelText('Command to start it'), { target: { value: 'node x.js' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Test and add' }));
+    await waitFor(() => expect(posts).toBe(1));
+    fireEvent.change(screen.getByLabelText('Command to start it'), { target: { value: 'node x.jsx' } });
+    await new Promise((r) => setTimeout(r, 50));
+    const btn = screen.getByRole('button', { name: 'Test and add' });
+    expect(btn.getAttribute('aria-disabled')).toBe('true'); // still sending: a click here would POST twice
+    fireEvent.click(btn);
+    release();
+    await waitFor(() => expect(screen.queryByLabelText('Command to start it')).toBeNull());
+    expect(posts).toBe(1);
+  });
+
+  describe('F8: a failed custom add is named by the command field', () => {
+    const cmd = () => screen.getByLabelText('Command to start it');
+    const fail = async (body: object, status = 400) => {
+      serve([]); server.use(http.post('*/api/ai-tools/servers', () => HttpResponse.json(body, { status })));
+      renderWithClient(<AiToolsPage />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Add server' }));
+      fireEvent.click(screen.getByRole('radio', { name: /Custom MCP server/ }));
+      fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+      fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Notes' } });
+      fireEvent.change(cmd(), { target: { value: 'node x.js' } });
+      expect(cmd().hasAttribute('aria-describedby')).toBe(false);
+      fireEvent.click(screen.getByRole('button', { name: 'Test and add' }));
+    };
+    it('with a start tail: described by the alert, invalid, clear once the command is edited', async () => {
+      await fail({ message: 'The server did not start.', tail: 'Error: no such file' });
+      await screen.findByText('Error: no such file');
+      expect(cmd().getAttribute('aria-invalid')).toBe('true');
+      expect(screen.getByRole('textbox', { name: 'Command to start it', description: /^The server did not start\. Check the command, then try again\.\s*Error: no such file$/ })).toBe(cmd());
+      fireEvent.change(cmd(), { target: { value: 'node y.js' } });
+      await waitFor(() => expect(screen.queryByText('Error: no such file')).toBeNull()); // the reset reaches the screen on the next tick
+      expect(cmd().hasAttribute('aria-describedby')).toBe(false);
+      expect(cmd().hasAttribute('aria-invalid')).toBe(false);
+    });
+    it('with only a message: described by it; editing the Name leaves it on screen and still linked', async () => {
+      await fail({ message: 'This server changed elsewhere. Reload and try again.' }, 409);
+      await screen.findByText('This server changed elsewhere. Reload and try again.');
+      fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Notes 2' } });
+      expect(screen.getByRole('textbox', { name: 'Command to start it', description: 'This server changed elsewhere. Reload and try again.' })).toBe(cmd());
+      expect(cmd().hasAttribute('aria-invalid')).toBe(false); // a conflict is not the command's fault
+    });
   });
 
   it('Test posts and shows Testing… with Test disabled meanwhile', async () => {
@@ -893,8 +1166,31 @@ describe('AiToolsPage', () => {
     serve([reports({ test: test({ ok: false, tools: [], tail: 'Error: Cannot find module' }) })]);
     renderWithClient(<AiToolsPage />);
     expect(await screen.findByText('Not starting')).toBeTruthy();
-    expect(screen.getByRole('alert').textContent).toContain('The server did not start. Check the command, then Test again.');
+    expect(screen.getByRole('alert').textContent).toContain('The server did not start. Check the report folders, then Test.'); // a Reports server has no command, and Test is on its row
     expect(screen.getByText('Error: Cannot find module')).toBeTruthy();
+  });
+
+  it("F7: a stored root whose folder list will not load says to check the folder, not the command", async () => {
+    serve([reports({}, { include: [], folders: undefined })], true, { ok: false, ms: 1, tools: [], tail: 'gone' });
+    renderWithClient(<AiToolsPage />);
+    await screen.findByText('gone');
+    const t = screen.getAllByRole('alert').map((a) => a.textContent).join('|');
+    expect(t).toContain('Check that the report folder still exists.');
+    expect(t).not.toContain('Check the command');
+  });
+
+  it('PR2: a stored root whose listing is refused by the machine (503) says the server\'s reason in its folder list', async () => {
+    serve([reports({}, { include: [], folders: undefined })]);
+    server.use(http.post('*/api/ai-tools/probe', () => HttpResponse.json({ message: 'reports-mcp is not installed (it was not found on the PATH).' }, { status: 503 })));
+    renderWithClient(<AiToolsPage />);
+    expect(await screen.findByText('reports-mcp is not installed (it was not found on the PATH).', undefined, { timeout: 5000 })).toBeTruthy();
+  });
+
+  it('R1: a custom server whose Test fails keeps the command wording', async () => {
+    serve([custom({ test: test({ ok: false, tools: [], tail: 'Error: Cannot find module' }) })]);
+    renderWithClient(<AiToolsPage />);
+    await screen.findByText('Not starting');
+    expect(screen.getByRole('alert').textContent).toContain('The server did not start. Check the command, then Test again.');
   });
 
   it('a root refused at launch: chip says Not starting with the reason, never Connected', async () => {

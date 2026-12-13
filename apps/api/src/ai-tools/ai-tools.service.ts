@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { parseCommand, type AddServer, type ChatSource, type McpFeature, type McpServerView, type McpTest, type PatchServer, type DeleteServer, type ProbeBody, type ReportsFolder } from '@jh/shared';
 import { and, eq } from 'drizzle-orm';
 import { accessSync, constants, realpathSync, statSync } from 'node:fs';
@@ -97,7 +97,7 @@ export class AiToolsService {
   ) {}
 
   private get customAllowed() { return this.opts.cfg.allowCustomMcp; }
-  private requireCustom() { if (!this.customAllowed) throw bad(OFF); }
+  private requireCustom() { if (!this.customAllowed) throw new ForbiddenException(OFF); } // a server setting, not the request's fault
 
   list() {
     return { servers: this.handle.db.select().from(mcpServers).orderBy(mcpServers.id).all().map((r) => view(r, this.opts)), customAllowed: this.customAllowed, reportsRoot: reportsRootOf(this.opts.home) };
@@ -253,7 +253,7 @@ export class AiToolsService {
         if (statSync(p).isFile()) return p;
       } catch { /* not here */ }
     }
-    throw bad('reports-mcp is not installed (it was not found on the PATH).');
+    throw new ServiceUnavailableException('reports-mcp is not installed (it was not found on the PATH).'); // this machine's setup, not what was typed
   }
 }
 
@@ -274,7 +274,7 @@ function checkInclude(root: string, include: string[], folders: ReportsFolder[],
   const kept: string[] = [];
   for (const i of include) {
     if (names.has(i)) kept.push(i);
-    else if (!stored.includes(i)) throw bad(`${root}: Not a folder in your reports: ${JSON.stringify(i)}`);
+    else if (!stored.includes(i)) throw new ConflictException(`${root}: Not a folder in your reports: ${JSON.stringify(i)}`); // a pick gone stale against the root's listing, not a refusal of the typed path
   }
   return [...new Set(kept)];
 }

@@ -3,7 +3,7 @@ import { type QueryClient, useMutation, useMutationState, useQuery, useQueryClie
 import { APPLY_OPEN_STATES, localDay, type AnswerInput, type ApplyData, type ApplyDetails, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobsData, type LearningData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunView, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView } from '@jh/shared';
 import { toast } from 'sonner';
 import { useMounted } from '@/lib/use-mounted';
-import { api, ApiError } from './client';
+import { api, ApiError, DOWN } from './client';
 
 export const hasPending = (d?: JobsData) => !!d && (!!d.aiPaused || d.jobs.some((j) => j.progress));
 
@@ -310,8 +310,9 @@ export type AiToolsData = { servers: McpServerView[]; customAllowed: boolean; re
 export type AiProbe = { name: string; folders?: ReportsFolder[]; tail: string };
 export const useAiTools = () => useQuery({ queryKey: ['ai-tools'], queryFn: () => api<AiToolsData>('GET', 'ai-tools') });
 /** The folders under a Reports root (a probe starts the server, so it is cached under its own key, which a write does not refresh). */
+// Retry once, unless it would only say the same again: a refusal (4xx) or a 503 with the server's own reason (reports-mcp missing). A dropped connection reads as DOWN and is tried once more.
 export const useAiProbe = (root: string | null, enabled = true) =>
-  useQuery({ queryKey: ['ai-probe', root], enabled: enabled && !!root, staleTime: 60_000, retry: (n, e) => !(e instanceof ApiError && e.status >= 400 && e.status < 500) && n < 1, queryFn: () => api<AiProbe>('POST', 'ai-tools/probe', { kind: 'reports', root }) });
+  useQuery({ queryKey: ['ai-probe', root], enabled: enabled && !!root, staleTime: 60_000, retry: (n, e) => !(e instanceof ApiError && ((e.status >= 400 && e.status < 500) || (e.status === 503 && e.message !== DOWN))) && n < 1, queryFn: () => api<AiProbe>('POST', 'ai-tools/probe', { kind: 'reports', root }) });
 function useAiMutation<V, R = unknown>(fn: (v: V) => Promise<R>, meta?: { silent: true }) {
   const qc = useQueryClient();
   return useMutation({ mutationFn: fn, meta, onSettled: () => Promise.all([qc.invalidateQueries({ queryKey: ['ai-tools'] }), qc.invalidateQueries({ queryKey: ['chat'] })]) });

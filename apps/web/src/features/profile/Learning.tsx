@@ -1,15 +1,15 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { copy, LEARN_MIN, PREF_TEXT_MAX, SCORE_LABEL, SIGNAL_WEIGHT, type LearningData } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
-import { ApiError } from '@/api/client';
+import { ApiError, inputRefused } from '@/api/client';
 import { useAddPref, useLearn, useLearning, useLostSave, usePatchPref, usePutProfile } from '@/api/hooks';
 import { focusLost } from '@/lib/return-focus';
 
 const L = copy.learning;
 type Pref = LearningData['prefs'][number];
-const Alert = ({ children }: { children: React.ReactNode }) => <p role="alert" className="text-sm text-destructive">{children}</p>;
+const Alert = ({ children, id }: { children: React.ReactNode; id?: string }) => <p id={id} role="alert" className="text-sm text-destructive">{children}</p>;
 const H3 = ({ id, children }: { id?: string; children: React.ReactNode }) => <h3 id={id} className="mt-4 mb-1 text-sm font-semibold">{children}</h3>;
 const callout = 'rounded-md px-3 py-2 text-[13px]';
 const muted = `${callout} bg-muted text-muted-foreground`;
@@ -74,6 +74,7 @@ function PrefRow({ p, onGone, restoring }: { p: Pref; onGone: (p: Pref, gone: bo
   const [failed, setFailed] = useState<'save' | 'delete' | null>(null);
   const editBtn = useRef<HTMLButtonElement>(null);
   const delBtn = useRef<HTMLButtonElement>(null);
+  const errId = useId();
   // Closings while a save can be out (Escape, Cancel) are counted: a save settles for the opening it was made from. Closed since, its
   // error has nowhere to show (a toast says it) and its success must not close an editor opened again.
   const opening = useRef(0);
@@ -91,10 +92,10 @@ function PrefRow({ p, onGone, restoring }: { p: Pref; onGone: (p: Pref, gone: bo
     return (
       <li>
         <form className={rowBox} onSubmit={(e) => { e.preventDefault(); save(draft); }} onKeyDown={(e) => { if (e.key === 'Escape') cancel(); }}>
-          <Input {...textProps} autoFocus aria-label={L.editLabel} value={draft} onChange={(e) => setDraft(e.target.value)} />
+          <Input {...textProps} autoFocus aria-label={L.editLabel} aria-invalid={(failed === 'save' && inputRefused(patch.error)) || undefined} aria-describedby={failed === 'save' ? errId : undefined} value={draft} onChange={(e) => setDraft(e.target.value)} />
           <Button type="submit" size="sm" aria-disabled={patch.isPending}>{L.save}</Button>
           <Button type="button" size="sm" variant="outline" onClick={cancel}>{L.cancel}</Button>
-          {failed === 'save' && <div className="basis-full"><Alert>{withReason(L.saveError, patch.error)}</Alert></div>}
+          {failed === 'save' && <div className="basis-full"><Alert id={errId}>{withReason(L.saveError, patch.error)}</Alert></div>}
         </form>
       </li>
     );
@@ -132,6 +133,7 @@ function AddPref() {
   const track = useLostSave();
   const [draft, setDraft] = useState<string | null>(null);
   const btn = useRef<HTMLButtonElement>(null);
+  const errId = useId();
   // Closings are counted, as in PrefRow: an add settles for the opening it was made from.
   const opening = useRef(0);
   useReturnFocus(draft !== null, btn);
@@ -147,9 +149,9 @@ function AddPref() {
   if (draft === null) return <Button ref={btn} size="sm" variant="outline" onClick={() => setDraft('')}>{L.addPref}</Button>;
   return (
     <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); submit(draft); }} onKeyDown={(e) => { if (e.key === 'Escape') close(); }}>
-      <Input {...textProps} autoFocus aria-label={L.addPref} placeholder={L.addPlaceholder} value={draft} onChange={(e) => setDraft(e.target.value)} />
+      <Input {...textProps} autoFocus aria-label={L.addPref} aria-invalid={(add.isError && inputRefused(add.error)) || undefined} aria-describedby={add.isError ? errId : undefined} placeholder={L.addPlaceholder} value={draft} onChange={(e) => setDraft(e.target.value)} />
       <Button type="submit" size="sm" aria-disabled={add.isPending}>{L.add}</Button>
-      {add.isError && <div className="basis-full"><Alert>{withReason(L.saveError, add.error)}</Alert></div>}
+      {add.isError && <div className="basis-full"><Alert id={errId}>{withReason(L.saveError, add.error)}</Alert></div>}
     </form>
   );
 }
@@ -157,6 +159,7 @@ function AddPref() {
 function UseSwitch({ on }: { on: boolean }) {
   const put = usePutProfile();
   const track = useLostSave();
+  const errId = useId();
   const shown = put.isPending && put.variables.useLearned !== undefined ? put.variables.useLearned : on;
   // Ignored while saving, never disabled, so it keeps focus.
   const flip = () => { if (!put.isPending) put.mutateAsync({ useLearned: !shown }).catch(track('use-learned-save', L.switchLost).failed); };
@@ -165,13 +168,13 @@ function UseSwitch({ on }: { on: boolean }) {
       <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
         <h3 id="learned-title" className="text-sm font-semibold">{L.learnedTitle}</h3>
         <label className="flex items-center gap-2 text-sm">
-          <button type="button" role="switch" aria-checked={shown} aria-label={L.use} aria-disabled={put.isPending} onClick={flip}
+          <button type="button" role="switch" aria-checked={shown} aria-label={L.use} aria-disabled={put.isPending} aria-describedby={put.isError ? errId : undefined} onClick={flip}
             className="relative h-[22px] w-10 flex-none rounded-full bg-input transition-colors after:absolute after:left-[3px] after:top-[3px] after:size-4 after:rounded-full after:bg-white after:transition-[left] aria-checked:bg-primary aria-checked:after:left-[21px] aria-disabled:opacity-50" />
           {L.use}
         </label>
       </div>
       <p className="mt-0.5 mb-1.5 text-xs text-muted-foreground">{shown ? L.useOn : L.useOff}</p>
-      {put.isError && <Alert>{L.switchError}</Alert>}
+      {put.isError && <Alert id={errId}>{L.switchError}</Alert>}
     </>
   );
 }

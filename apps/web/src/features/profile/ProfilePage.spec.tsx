@@ -226,6 +226,18 @@ describe('ProfilePage', () => {
     expect(localStorage.getItem('jh.doneHideDays')).toBe('30');
   });
 
+  it('F9: the Done-hide days field is described by its error while invalid, and by nothing once valid', async () => {
+    localStorage.setItem('jh.doneHideDays', '14');
+    serve();
+    renderWithClient(<ProfilePage />);
+    const days = (await screen.findByLabelText(/Hide finished jobs/)) as HTMLInputElement;
+    expect(days.hasAttribute('aria-describedby')).toBe(false);
+    fireEvent.change(days, { target: { value: '0' } });
+    expect(screen.getByRole('spinbutton', { name: /Hide finished jobs/, description: 'Enter a whole number of 1 or more. Still hiding after 14 days.' })).toBe(days);
+    fireEvent.change(days, { target: { value: '3' } });
+    expect(days.hasAttribute('aria-describedby')).toBe(false);
+  });
+
   it('an invalid Done-hide days says so inline and what still applies, never reverting silently; a valid one clears it', async () => {
     localStorage.setItem('jh.doneHideDays', '14');
     serve();
@@ -493,6 +505,38 @@ describe('Auto-dismiss card', () => {
     fireEvent.change(await screen.findByLabelText('Dismiss below'), { target: { value: '7' } });
     expect(await screen.findByText("Couldn't save. Your change was undone.")).toBeTruthy();
     expect(line().value).toBe('5');
+  });
+
+  it('F9: the line field is described by its error text while invalid, and by nothing once valid', async () => {
+    stateful({ enabled: true, below: 5 });
+    renderWithClient(<ProfilePage />);
+    await screen.findByLabelText('Dismiss below');
+    expect(line().hasAttribute('aria-describedby')).toBe(false); // nothing wrong yet
+    fireEvent.change(line(), { target: { value: '0' } });
+    expect(screen.getByRole('spinbutton', { name: 'Dismiss below', description: 'Enter a whole number from 1 to 10.' })).toBe(line());
+    expect(sw().hasAttribute('aria-describedby')).toBe(false); // the number's own text is not the switch's
+    fireEvent.change(line(), { target: { value: '7' } });
+    expect(screen.getByRole('spinbutton', { name: 'Dismiss below', description: '' })).toBe(line()); // valid: no message, no link to Saving…
+  });
+
+  it("F9: a failed save is in the description of the number it undid and of the switch", async () => {
+    stateful({ enabled: true, below: 5 }, () => HttpResponse.json({ message: 'disk full' }, { status: 500 }));
+    renderWithClient(<ProfilePage />);
+    fireEvent.change(await screen.findByLabelText('Dismiss below'), { target: { value: '7' } });
+    await screen.findByText("Couldn't save. Your change was undone.");
+    expect(screen.getByRole('spinbutton', { name: 'Dismiss below', description: "Couldn't save. Your change was undone." })).toBe(line());
+    expect(screen.getByRole('switch', { name: 'Auto-dismiss low scores', description: "Couldn't save. Your change was undone." })).toBe(sw());
+  });
+
+  it('R2: with a failed save showing and the number then invalid, the switch is not described by the number text', async () => {
+    stateful({ enabled: true, below: 5 }, () => HttpResponse.json({ message: 'disk full' }, { status: 500 }));
+    renderWithClient(<ProfilePage />);
+    fireEvent.click(await screen.findByRole('switch', { name: 'Auto-dismiss low scores' }));
+    await screen.findByText("Couldn't save. Your change was undone.");
+    expect(sw().getAttribute('aria-describedby')).toBeTruthy(); // a save error: described
+    fireEvent.change(line(), { target: { value: '0' } });
+    expect(screen.getByText('Enter a whole number from 1 to 10.')).toBeTruthy();
+    expect(sw().hasAttribute('aria-describedby')).toBe(false); // the status line now says the number's text, not the save's
   });
 
   it('count uses the saved line and lists only Inbox jobs below it', async () => {

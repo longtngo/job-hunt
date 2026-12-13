@@ -605,6 +605,21 @@ describe('Company section', () => {
     await waitFor(() => expect(posts()).toEqual([{ kind: 'research', client: name }]));
   });
 
+  it.each([[400, 'true'], [500, null]])('F9: the client name box is described by the server reason while it shows; invalid only when the name was refused (%s)', async (status, invalid) => {
+    runStatus = status;
+    runBody = { statusCode: status, message: "That is a placeholder, not a company name. Type the employer's name." };
+    await open(detail(29, { companyResearch: company() }));
+    const s = within(section());
+    fireEvent.click(s.getByRole('button', { name: 'Not the client? Set it' }));
+    const box = s.getByRole('textbox', { name: 'Client company name' });
+    expect(box.hasAttribute('aria-describedby')).toBe(false);
+    fireEvent.change(box, { target: { value: 'Company' } });
+    fireEvent.click(s.getByRole('button', { name: 'Save' }));
+    await s.findByRole('alert');
+    expect(s.getByRole('textbox', { name: 'Client company name', description: "That is a placeholder, not a company name. Type the employer's name." })).toBe(box);
+    expect(box.getAttribute('aria-invalid')).toBe(invalid);
+  });
+
   it('a 400 shows the server\'s reason inline under the box, keeps it open, and does not toast', async () => {
     runStatus = 400;
     runBody = { statusCode: 400, message: "That is a placeholder, not a company name. Type the employer's name." };

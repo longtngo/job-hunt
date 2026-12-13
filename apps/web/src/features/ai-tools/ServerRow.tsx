@@ -30,7 +30,7 @@ function Folders({ s, r, e }: { s: McpServerView; r: ReportsRootView; e: Edits }
       <CollapsibleContent className="mt-2 grid gap-2">
         {none && <div className="rounded-lg bg-mid-soft px-3 py-2 text-sm text-mid">{several ? `No folder ticked in ${r.name}: features that use Reports will find nothing there.` : 'No folder ticked: features that use Reports will find nothing.'}</div>}
         {folders ? <FolderPicker folders={folders} ticked={r.include} disabled={busy(e)} onChange={(names) => e.patch.mutate(rootsPatch(s.id, e.roots, e.roots.map((x) => ({ root: x.root, include: x === r ? names : x.include }))))} />
-          : <ProbeProblem probe={probe} />}
+          : <ProbeProblem probe={probe} hint="Check that the report folder still exists." />}
       </CollapsibleContent>
     </Collapsible>
   );
@@ -88,7 +88,7 @@ export function ServerRow({ s, customAllowed, highlight }: { s: McpServerView; c
             <p className="text-sm text-muted-foreground">Started and answered in {(t.ms / 1000).toFixed(1)} s. Tested {ago(t.at)}.</p>
           </>
         )}
-        {s.enabled && t && !t.ok && !testing && <StartFailed tail={t.tail} refused={t.refused} refusedRoots={roots.filter((r) => r.refused !== undefined).length} />}
+        {s.enabled && t && !t.ok && !testing && <StartFailed tail={t.tail} refused={t.refused} refusedRoots={roots.filter((r) => r.refused !== undefined).length} hint={reports ? 'Check the report folders, then Test.' : undefined} />}
         {!s.enabled && <p className="text-sm text-muted-foreground">Off: not offered to any feature, nothing is started.</p>}
         {locked && <p className="text-sm text-lo">{FLAG_OFF}</p>}
         {!reports && <p className="text-sm text-muted-foreground">The app does not check what a custom server reads or sends. Tick it below only if you trust it.</p>}

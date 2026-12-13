@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { LINKEDIN_MAX, type LinkedinIntegration } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { useLinkedinLogout, useLinkedinTask, useLinkedinText, useLostSave, usePutProfile, useUploadLinkedin } from '@/api/hooks';
 import { ago } from '@/lib/format';
+import { inputRefused } from '@/api/client';
 import { RemoveDialog } from './RemoveDialog';
 
 const date = (ms: number) => new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
@@ -16,7 +17,7 @@ export const note = 'text-sm text-muted-foreground';
 export const Part = ({ title, children }: { title: string; children: React.ReactNode }) => (
   <div className="mt-4 border-t pt-3"><h3 className="mb-1 text-sm font-semibold">{title}</h3>{children}</div>
 );
-export const Err = ({ e }: { e: unknown }) => (e ? <p role="alert" className="mt-2 text-sm text-destructive">{e instanceof Error ? e.message : String(e)}</p> : null);
+export const Err = ({ e, id }: { e: unknown; id?: string }) => (e ? <p id={id} role="alert" className="mt-2 text-sm text-destructive">{e instanceof Error ? e.message : String(e)}</p> : null);
 
 function Login({ li, onLogin }: { li: LinkedinIntegration; onLogin: () => void }) {
   const check = useLinkedinTask('check');
@@ -70,9 +71,12 @@ function Profile({ li }: { li: LinkedinIntegration }) {
   const failed = li.task?.kind === 'profile' && !li.task.running ? li.task.error : undefined;
   const busy = up.isPending || put.isPending;
   const err = up.error ?? put.error ?? read.error;
+  const saveShown = !!put.error; // clear() resets all three on each action, so a shown put.error is the only one
   // Each action starts clean: an earlier error must not outlive a later success or a Cancel.
   const clear = () => { up.reset(); put.reset(); read.reset(); };
   const tooLong = (draft?.length ?? 0) > LINKEDIN_MAX;
+  const longId = useId();
+  const saveErrId = useId();
   return (
     <Part title="Your profile (optional)">
       <p className={note}>
@@ -89,14 +93,14 @@ function Profile({ li }: { li: LinkedinIntegration }) {
         <Button variant="ghost" disabled={busy} onClick={() => setRemoving(true)}>Remove</Button>
       </div>
       {!loggedIn && !p && <p className={`mt-2 ${note}`}>To get the PDF: on LinkedIn, open your profile, click More, then Save to PDF.</p>}
-      <Err e={err} />
+      <Err e={err} id={saveShown ? saveErrId : undefined} />
       {draft !== null && (
         <div className="mt-3 grid gap-2">
-          <Textarea aria-label="LinkedIn profile text" rows={8} value={draft} placeholder="Paste your LinkedIn profile here: About, Experience, Skills." onChange={(e) => setDraft(e.target.value)} />
+          <Textarea aria-label="LinkedIn profile text" aria-invalid={tooLong || (saveShown && inputRefused(put.error)) || undefined} aria-describedby={tooLong ? longId : saveShown ? saveErrId : undefined} rows={8} value={draft} placeholder="Paste your LinkedIn profile here: About, Experience, Skills." onChange={(e) => setDraft(e.target.value)} />
           <div className="flex gap-2">
             <Button disabled={busy || !draft.trim() || tooLong} onClick={() => { clear(); put.mutateAsync({ linkedinText: draft }).then(() => setDraft(null), track('linkedin-text', "Couldn't save your LinkedIn text. Nothing was changed.").failed); }}>{put.isPending ? 'Saving…' : 'Save text'}</Button>
             <Button variant="ghost" disabled={busy} onClick={() => { clear(); setDraft(null); }}>Cancel</Button>
-            {tooLong && <span className="self-center text-sm text-destructive">Too long: at most 50,000 characters.</span>}
+            {tooLong && <span id={longId} className="self-center text-sm text-destructive">Too long: at most 50,000 characters.</span>}
           </div>
         </div>
       )}

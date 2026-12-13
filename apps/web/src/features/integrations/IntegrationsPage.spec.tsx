@@ -224,6 +224,20 @@ describe('IntegrationsPage', () => {
     expect(screen.getByText('Too long: at most 50,000 characters.')).toBeTruthy();
   });
 
+  it('F9: the paste box is invalid and described by Too long only while it is too long', async () => {
+    serve();
+    renderWithClient(<IntegrationsPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Paste text' }));
+    const box = screen.getByLabelText('LinkedIn profile text');
+    expect(box.hasAttribute('aria-describedby')).toBe(false);
+    fireEvent.change(box, { target: { value: 'a'.repeat(50_001) } });
+    expect(box.getAttribute('aria-invalid')).toBe('true');
+    expect(screen.getByRole('textbox', { name: 'LinkedIn profile text', description: 'Too long: at most 50,000 characters.' })).toBe(box);
+    fireEvent.change(box, { target: { value: 'short' } });
+    expect(box.hasAttribute('aria-describedby')).toBe(false);
+    expect(box.hasAttribute('aria-invalid')).toBe(false);
+  });
+
   it('Upload PDF sends the file to profile/linkedin; an error shows inline', async () => {
     serve();
     renderWithClient(<IntegrationsPage />);
@@ -373,6 +387,29 @@ describe('a LinkedIn write that fails after leaving the page', () => {
     h.release();
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(text, { id }));
     expect(toast.error).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([[400, 'true'], [500, null]])('R1: a failed Save text links the paste box to its error; invalid only when the text was refused (%s)', async (status, invalid) => {
+    serve();
+    server.use(http.put('*/api/profile', () => HttpResponse.json({ message: 'That text is not allowed.' }, { status })));
+    renderWithClient(<IntegrationsPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Paste text' }));
+    const box = screen.getByLabelText('LinkedIn profile text');
+    fireEvent.change(box, { target: { value: 'Staff engineer' } });
+    fireEvent.click(btn('Save text'));
+    await screen.findByRole('alert');
+    expect(screen.getByRole('textbox', { name: 'LinkedIn profile text', description: 'That text is not allowed.' })).toBe(box);
+    expect(box.getAttribute('aria-invalid')).toBe(invalid);
+  });
+
+  it('R1: an upload error is not the paste box\'s: the box stays unlinked', async () => {
+    serve();
+    server.use(http.post('*/api/profile/linkedin', () => HttpResponse.json({ message: 'Not a PDF.' }, { status: 400 })));
+    renderWithClient(<IntegrationsPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Paste text' }));
+    fireEvent.change(await screen.findByLabelText('LinkedIn PDF'), { target: { files: [new File(['x'], 'Profile.pdf')] } });
+    await screen.findByRole('alert');
+    expect(screen.getByLabelText('LinkedIn profile text').hasAttribute('aria-describedby')).toBe(false);
   });
 
   it('Upload PDF failing on the page shows only the inline error', async () => {

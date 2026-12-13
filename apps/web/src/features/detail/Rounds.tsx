@@ -6,6 +6,7 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { useAddRound, useDeleteRound, useLostSave, usePatchRound, useResearchRound, useRuns } from '@/api/hooks';
+import { inputRefused } from '@/api/client';
 import { cn, safeJson } from '@/lib/utils';
 import { dateTime, jobInSentence, shortDate } from '@/lib/format';
 
@@ -34,7 +35,7 @@ function personError({ row, field }: Bad, value: string): string {
   return /^https?:\/\//i.test(value) ? `${who} isn't a valid web address` : `${who} must start with http:// or https://`;
 }
 
-function RoundForm({ initial, pending, error, onSubmit, onCancel, formRef }: { initial?: Round; pending: boolean; error?: string; onSubmit: (b: RoundInput) => void; onCancel: () => void; formRef?: React.Ref<HTMLFormElement> }) {
+function RoundForm({ initial, pending, error, onSubmit, onCancel, formRef }: { initial?: Round; pending: boolean; error?: Error | null; onSubmit: (b: RoundInput) => void; onCancel: () => void; formRef?: React.Ref<HTMLFormElement> }) {
   const [kind, setKind] = useState(initial?.kind ?? '');
   const [when, setWhen] = useState(initial?.scheduledAt ? toLocal(initial.scheduledAt) : '');
   const [rows, setRows] = useState<Row[]>(initial?.people.map((p) => ({ name: p.name, role: p.role ?? '', linkedinUrl: p.linkedinUrl ?? '' })) ?? [blank]);
@@ -47,6 +48,7 @@ function RoundForm({ initial, pending, error, onSubmit, onCancel, formRef }: { i
   const sent = useRef<number[]>([]);
   const addRef = useRef<HTMLButtonElement>(null);
   const errId = useId();
+  const serverId = useId();
   const set = (i: number, k: keyof Row, v: string) => {
     setRows(rows.map((r, j) => (j === i ? { ...r, [k]: v } : r)));
     if (bad?.row === i && bad.field === k) setBad(null);
@@ -74,17 +76,22 @@ function RoundForm({ initial, pending, error, onSubmit, onCancel, formRef }: { i
     sent.current = kept;
     onSubmit({ kind: kind.trim(), scheduledAt: when ? new Date(when).toISOString() : null, people, notes });
   };
-  const serverPath = error?.match(/^people\.(\d+)\.(\w+): /);
+  const message = error?.message;
+  const serverPath = message?.match(/^people\.(\d+)\.(\w+): /);
   const serverRow = serverPath ? sent.current[Number(serverPath[1])] : undefined;
-  const serverText = !error || !showServer ? undefined
+  const serverText = !message || !showServer ? undefined
     : serverPath ? personError({ row: serverRow ?? Number(serverPath[1]), field: serverPath[2] as keyof Row }, (serverRow !== undefined && rows[serverRow]?.[serverPath[2] as keyof Row]?.trim()) || '')
-    : error;
-  const invalid = (i: number, f: keyof Row) => (bad?.row === i && bad.field === f ? { 'aria-invalid': true, 'aria-describedby': errId } : {});
+    : message;
+  // The field a 400 names (a refusal of what was typed; any other error, or a path this form does not have, marks none).
+  const named = serverText !== undefined && inputRefused(error) ? message?.match(/^(kind|scheduledAt|notes): /)?.[1] : undefined;
+  const serverField = serverText !== undefined && inputRefused(error) && serverPath ? { row: serverRow ?? Number(serverPath[1]), field: serverPath[2] as keyof Row } : null;
+  const flag = (on: boolean) => (on ? { 'aria-invalid': true, 'aria-describedby': serverId } : {});
+  const invalid = (i: number, f: keyof Row) => (bad?.row === i && bad.field === f ? { 'aria-invalid': true, 'aria-describedby': errId } : flag(serverField?.row === i && serverField.field === f));
   return (
     <form ref={formRef} onSubmit={submit} className="my-2 grid gap-2 rounded-md border p-3">
       <div className="grid gap-2 sm:grid-cols-2">
-        <div className="grid gap-1"><Label htmlFor="r-kind">Kind</Label><Input id="r-kind" value={kind} placeholder="Technical: live coding" onChange={(e) => setKind(e.target.value)} /></div>
-        <div className="grid gap-1"><Label htmlFor="r-when">Date and time</Label><Input id="r-when" type="datetime-local" min={`${MIN_DAY}T00:00`} max={`${MAX_DAY}T23:59`} value={when} onChange={(e) => setWhen(e.target.value)} /></div>
+        <div className="grid gap-1"><Label htmlFor="r-kind">Kind</Label><Input id="r-kind" {...flag(named === 'kind')} value={kind} placeholder="Technical: live coding" onChange={(e) => setKind(e.target.value)} /></div>
+        <div className="grid gap-1"><Label htmlFor="r-when">Date and time</Label><Input id="r-when" {...flag(named === 'scheduledAt')} type="datetime-local" min={`${MIN_DAY}T00:00`} max={`${MAX_DAY}T23:59`} value={when} onChange={(e) => setWhen(e.target.value)} /></div>
       </div>
       {rows.map((r, i) => (
         <div key={i} role="group" aria-label={`Interviewer ${i + 1}`} className={cn('flex items-start gap-2', i > 0 && 'max-sm:border-t max-sm:pt-2')}>
@@ -98,8 +105,8 @@ function RoundForm({ initial, pending, error, onSubmit, onCancel, formRef }: { i
       ))}
       {bad && <p id={errId} role="alert" className="text-xs text-lo">{personError(bad, rows[bad.row]?.[bad.field].trim() ?? '')}</p>}
       <div><Button ref={addRef} type="button" variant="outline" size="sm" disabled={rows.length >= MAX_PEOPLE} onClick={() => setRows([...rows, blank])}>Add person</Button></div>
-      <div className="grid gap-1"><Label htmlFor="r-notes">Notes for round</Label><Textarea id="r-notes" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} /></div>
-      {serverText && <p role="alert" className="text-xs text-lo">{serverText}</p>}
+      <div className="grid gap-1"><Label htmlFor="r-notes">Notes for round</Label><Textarea id="r-notes" {...flag(named === 'notes')} rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} /></div>
+      {serverText && <p id={serverId} role="alert" className="text-xs text-lo">{serverText}</p>}
       <div className="flex gap-1.5"><Button type="submit" size="sm" disabled={pending || !kind.trim()}>Save round</Button><Button type="button" size="sm" variant="ghost" onClick={onCancel}>Cancel</Button></div>
     </form>
   );
@@ -160,7 +167,7 @@ function RoundCard({ r, d, onDeleted }: { r: Round; d: JobDetail; onDeleted: () 
     const t = track(`round-${r.id}-outcome`, copy.lost.roundSave(r.n, jobInSentence(d)));
     outcome.mutateAsync({ id: r.id, outcome: v as Round['outcome'] & string }).catch(t.failed);
   };
-  if (editing) return <RoundForm initial={r} pending={edit.isPending} error={edit.error?.message} onCancel={closeEdit} onSubmit={saveEdit} />;
+  if (editing) return <RoundForm initial={r} pending={edit.isPending} error={edit.error} onCancel={closeEdit} onSubmit={saveEdit} />;
   return (
     <div className="my-2 rounded-md border px-3 py-2.5">
       <div className="flex flex-wrap items-baseline gap-2">
@@ -212,7 +219,7 @@ export function Rounds({ d }: { d: JobDetail }) {
     <>
       {d.rounds.length ? d.rounds.map((r) => <RoundCard key={r.id} r={r} d={d} onDeleted={afterDelete} />) : <p className="text-xs text-muted-foreground">No rounds yet.</p>}
       {adding
-        ? <RoundForm formRef={formRef} pending={add.isPending} error={add.error?.message} onCancel={closeAdd} onSubmit={(input) => {
+        ? <RoundForm formRef={formRef} pending={add.isPending} error={add.error} onCancel={closeAdd} onSubmit={(input) => {
           const at = opening.current;
           const mine = () => opening.current === at;
           const t = track(`round-add-${d.id}-${at}`, copy.lost.roundAdd(jobInSentence(d)), mine);

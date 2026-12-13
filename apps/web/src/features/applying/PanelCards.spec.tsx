@@ -209,6 +209,21 @@ describe('PanelCards: questions', () => {
     await waitFor(() => expect(box.readOnly).toBe(false));
   });
 
+  it('F9: the draft box is described by the kept-draft line while it shows', async () => {
+    serve();
+    let drafted = false;
+    server.use(http.post('*/api/apply/runs/:id/draft', () => HttpResponse.json({ drafted })));
+    mount(<PanelCards run={run({ questions: [essay] })} {...cbs()} />);
+    const box = screen.getByRole('textbox', { name: 'Draft answer' });
+    expect(box.hasAttribute('aria-describedby')).toBe(false);
+    fireEvent.click(btn('Draft again'));
+    await screen.findByText("Couldn't draft a new answer; your earlier draft is kept.");
+    expect(screen.getByRole('textbox', { name: 'Draft answer', description: "Couldn't draft a new answer; your earlier draft is kept." })).toBe(box);
+    drafted = true;
+    fireEvent.click(btn('Draft again'));
+    await waitFor(() => expect(box.hasAttribute('aria-describedby')).toBe(false));
+  });
+
   it('Draft again answering { drafted: false } says the earlier draft is kept, and the next click clears it', async () => {
     serve();
     let drafted = false;

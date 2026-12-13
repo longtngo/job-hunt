@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
+import { inputRefused } from '@/api/client';
 import { copy, type JobDetail } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -28,21 +29,24 @@ export function FailedSource({ job: j, onClose, inline = false }: { job: JobDeta
     setSource.mutateAsync({ id: j.id, ...(path ? { pdfPath: path } : { text }) }).catch(t.failed);
   };
   const err = j.error;
+  const errId = useId();
+  const pdfRefused = inputRefused(setSource.error) && setSource.error.message.startsWith("Couldn't read a PDF at that path"); // the one 400 that is about the path box
+  const said = setSource.error ? errId : undefined; // the refusal under both boxes: each points at it while it shows
   return (
     <div className={inline ? undefined : 'px-5 pb-6'}>
       <p className="mt-3 text-sm">{err && sentence(err.message)} Give the app the post another way and it will parse, research and score it from that.</p>
       {err?.kind === 'unknown' && <FailureTail id={j.id} run={err.run} />}
       <div className="mt-3 grid gap-1.5">
         <Label htmlFor="pdf-path">PDF file path</Label>
-        <Input id="pdf-path" value={pdf} placeholder="/home/you/Downloads/job-post.pdf" onChange={(e) => setPdf(e.target.value)} />
+        <Input id="pdf-path" aria-invalid={pdfRefused || undefined} aria-describedby={said} value={pdf} placeholder="/home/you/Downloads/job-post.pdf" onChange={(e) => setPdf(e.target.value)} />
         <p className="text-xs text-muted-foreground">Save the posting as PDF from your browser (Print, Save as PDF), then paste its path.</p>
       </div>
       <div className="my-3 text-center text-xs text-muted-foreground">or</div>
       <div className="grid gap-1.5">
         <Label htmlFor="paste-text">Paste the job post text</Label>
-        <Textarea id="paste-text" rows={7} value={text} placeholder="Title, company, location and the full description" onChange={(e) => setText(e.target.value)} />
+        <Textarea id="paste-text" aria-describedby={said} rows={7} value={text} placeholder="Title, company, location and the full description" onChange={(e) => setText(e.target.value)} />
       </div>
-      {setSource.error && <p role="alert" className="mt-2 text-xs text-lo">{setSource.error.message}</p>}
+      {setSource.error && <p id={errId} role="alert" className="mt-2 text-xs text-lo">{setSource.error.message}</p>}
       <div className="mt-3 flex gap-1.5">
         <Button disabled={setSource.isPending || !(path || text.trim())} onClick={read}>Read it</Button>
         {err?.kind !== 'site_blocked' && j.url !== '' && <Button variant="outline" disabled={run.isPending} onClick={() => run.mutate({ id: j.id, kind: 'read', fromLink: true })}>Retry the link</Button>}

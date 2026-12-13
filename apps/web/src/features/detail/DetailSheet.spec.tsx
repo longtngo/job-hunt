@@ -727,6 +727,35 @@ describe('DetailSheet', () => {
       expect((screen.getByLabelText('Kind') as HTMLInputElement).value).toBe('Tech');
     });
 
+    it.each([
+      [400, 'kind: Too small: expected string to have >=1 characters', 'Kind'],
+      [400, 'scheduledAt: must be a date in 2000-2100', 'Date and time'],
+      [400, 'notes: Invalid input', 'Notes for round'],
+      [400, 'people.0.name: Too big: expected string to have <=120 characters', 'Name 1'],
+      [400, 'people.0.linkedinUrl: must be an http(s) URL', 'LinkedIn URL 1'],
+      [400, 'people.0.role: Invalid input', 'Role 1'],
+      [400, 'nope: a path this form does not have', null],
+      [500, 'kind: Internal server error', null],
+      [500, 'people.0.name: Internal server error', null],
+    ])('R-PR1: a round save refused (%s, %s) is named by the field it names, and by no other', async (status, message, label) => {
+      server.use(http.post('*/api/jobs/:id/rounds', () => new HttpResponse(JSON.stringify({ message }), { status })));
+      await open(detail(1));
+      fireEvent.click(screen.getByRole('button', { name: 'Add round' }));
+      fireEvent.change(screen.getByLabelText('Kind'), { target: { value: 'Tech' } });
+      fireEvent.change(screen.getByLabelText('Name 1'), { target: { value: 'Priya' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save round' }));
+      const alert = await screen.findByRole('alert');
+      const fields = ['Kind', 'Date and time', 'Notes for round', 'Name 1', 'Role 1', 'LinkedIn URL 1'].map((n) => screen.getByLabelText(n));
+      const marked = fields.filter((f) => f.getAttribute('aria-invalid') === 'true');
+      expect(marked).toHaveLength(label ? 1 : 0);
+      if (label) {
+        expect(marked[0]).toBe(screen.getByLabelText(label));
+        expect(marked[0].getAttribute('aria-describedby')).toBe(alert.id);
+        expect(alert.id).toBeTruthy();
+      }
+      expect(fields.filter((f) => f.hasAttribute('aria-describedby'))).toHaveLength(label ? 1 : 0); // an unnamed error links nothing
+    });
+
     // m3: two or three side-by-side columns are too narrow on a phone; they stack below sm and sit side by side from sm up.
     it('round form fields stack on narrow screens and share a row from sm up', async () => {
       await open(detail(1));
@@ -890,6 +919,29 @@ describe('DetailSheet', () => {
       expect(screen.getByText(/This posting looks removed \(HTTP 404\)\./)).toBeTruthy();
       expect(screen.getByLabelText('PDF file path')).toBeTruthy();
       expect(screen.queryByTestId('section-title')).toBeNull();
+    });
+
+    it('F9: both source boxes are described by the refusal while it shows', async () => {
+      server.use(http.post('*/api/jobs/:id/source', () => new HttpResponse(JSON.stringify({ message: "Couldn't read a PDF at that path: /tmp/a.pdf" }), { status: 400 })));
+      await open(failed());
+      const pdf = screen.getByLabelText('PDF file path');
+      const paste = screen.getByLabelText('Paste the job post text');
+      expect(pdf.hasAttribute('aria-describedby')).toBe(false);
+      fireEvent.change(pdf, { target: { value: '/tmp/a.pdf' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Read it' }));
+      await screen.findByRole('alert');
+      expect(screen.getByRole('textbox', { name: 'PDF file path', description: /^Couldn't read a PDF at that path/ })).toBe(pdf);
+      expect(screen.getByRole('textbox', { name: 'Paste the job post text', description: /^Couldn't read a PDF at that path/ })).toBe(paste);
+    });
+
+    it.each([[400, "Couldn't read a PDF at that path: /tmp/a.pdf", 'true'], [400, 'text: Too small', null], [500, "Couldn't read a PDF at that path: /tmp/a.pdf", null]])('PR1: the PDF path box is invalid only for the 400 that refuses the path (%s, %s)', async (status, message, invalid) => {
+      server.use(http.post('*/api/jobs/:id/source', () => new HttpResponse(JSON.stringify({ message }), { status })));
+      await open(failed());
+      fireEvent.change(screen.getByLabelText('PDF file path'), { target: { value: '/tmp/a.pdf' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Read it' }));
+      await screen.findByRole('alert');
+      expect(screen.getByLabelText('PDF file path').getAttribute('aria-invalid')).toBe(invalid);
+      expect(screen.getByLabelText('Paste the job post text').hasAttribute('aria-invalid')).toBe(false);
     });
 
     it('PDF 400 shows the server message inline and keeps the typed path; success clears it', async () => {

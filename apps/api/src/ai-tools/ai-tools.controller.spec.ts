@@ -101,9 +101,9 @@ describe('ai-tools routes', () => {
     expect((await call('PATCH', '/servers/1', { argv: ['x'] })).status).toBe(400);
     expect((await call('GET', '')).body.servers).toEqual([]);
   });
-  it('refuses root /tmp and an unknown include entry with 400 while custom is off', async () => {
+  it('refuses root /tmp and an unknown include entry (a 400 and a 409) while custom is off', async () => {
     expect((await call('POST', '/servers', { ...reports, root: '/tmp' })).status).toBe(400);
-    expect((await call('POST', '/servers', { ...reports, root: join(home, 'reports'), include: ['nope'] })).status).toBe(400);
+    expect((await call('POST', '/servers', { ...reports, root: join(home, 'reports'), include: ['nope'] })).status).toBe(409);
   });
   it('refuses a Reports PATCH with a command, and a bad id', async () => {
     const add = await call('POST', '/servers', { ...reports, root: join(home, 'reports') });
@@ -111,15 +111,15 @@ describe('ai-tools routes', () => {
     expect((await call('PATCH', '/servers/abc', {})).status).toBe(400);
     expect((await call('PATCH', '/servers/999', {})).status).toBe(404);
   });
-  it('custom: off is a 400 with the reason on every write route, on is allowed', async () => {
+  it('custom: off is a 403 with the reason on every write route, on is allowed', async () => {
     const c = { kind: 'custom', name: 'C', command: `${process.execPath} ${stub} ok` };
     const off = await call('POST', '/servers', c);
-    expect(off).toMatchObject({ status: 400, body: { message: 'Custom MCP servers are turned off on this server.' } });
+    expect(off).toMatchObject({ status: 403, body: { message: 'Custom MCP servers are turned off on this server.' } });
     opts.cfg.allowCustomMcp = true;
     const on = await call('POST', '/servers', c);
     expect(on.status).toBe(201);
     opts.cfg.allowCustomMcp = false;
-    expect((await call('PATCH', `/servers/${on.body.id}`, { name: 'x' })).status).toBe(400);
-    expect((await call('POST', `/servers/${on.body.id}/test`)).status).toBe(400);
+    expect((await call('PATCH', `/servers/${on.body.id}`, { name: 'x' })).status).toBe(403);
+    expect((await call('POST', `/servers/${on.body.id}/test`)).status).toBe(403);
   });
 });

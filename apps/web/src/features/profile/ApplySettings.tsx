@@ -1,5 +1,6 @@
 import { useId, useState } from 'react';
 import { applyCopy, type ApplyReviewAt, type ApplyStop, type ProfileData } from '@jh/shared';
+import { inputRefused } from '@/api/client';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { usePutProfile, useProfile } from '@/api/hooks';
@@ -54,12 +55,12 @@ function KeepOpen({ saved }: { saved: number }) {
     <div className={CARD}>
       <h3 className="text-base font-semibold"><label htmlFor="keep-open">A stopped form stays open for</label></h3>
       <div className="flex flex-wrap items-center gap-2 text-sm">
-        <Input id="keep-open" type="number" min={1} max={120} className="w-20 max-sm:h-10" aria-invalid={bad} aria-describedby="keep-open-note"
+        <Input id="keep-open" type="number" min={1} max={120} className="w-20 max-sm:h-10" aria-invalid={(bad && inputRefused(put.error)) || undefined} aria-describedby={bad ? 'keep-open-note keep-open-err' : 'keep-open-note'}
           value={draft ?? String(saved)} onChange={(e) => setDraft(e.target.value)} onBlur={commit} onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()} />
         <span>minutes since you last used it</span>
       </div>
       <p id="keep-open-note" className={NOTE}>1 to 120. Each click or key in the form starts it again. When it runs out the tab closes and the application is not submitted.</p>
-      {bad && <p role="alert" className="text-sm text-destructive">{put.error.message.replace(/^applyKeepOpenMin: /, "")}</p>}
+      {bad && <p id="keep-open-err" role="alert" className="text-sm text-destructive">{put.error.message.replace(/^applyKeepOpenMin: /, "")}</p>}
     </div>
   );
 }

@@ -2,10 +2,13 @@ export class ApiError extends Error {
   constructor(public status: number, message: string, public tail?: string) { super(message); } // `tail`: a failed server start's output (the AI tools add route)
 }
 
+/** True when the server answered 400, which for these forms means it refused what was typed. Any other status (a 409 that is not about one field, a 5xx, a dropped connection) is false: classified positively. A caller whose 409 does name one field checks that itself. */
+export const inputRefused = (e: unknown): e is ApiError => e instanceof ApiError && e.status === 400;
+
 // Nest errors are JSON with a message (string, or an array from validation). Anything else (a proxy's empty 502, an HTML error page) says
 // in plain words what happened, never a bare status; every caller and every toast reads through here.
 export const NO_REASON = "The request didn't go through.";
-const DOWN = "The app's server isn't answering. Try again in a moment.";
+export const DOWN = "The app's server isn't answering. Try again in a moment.";
 export function errorText(raw: string, status: number): string {
   try {
     const m: unknown = JSON.parse(raw)?.message;

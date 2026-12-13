@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { AutoDismiss, belowLine, protectedApplying, copy, DEFAULT_WORK_MODE, HOME_CITY_NAMES, type Preferences, type ProfileData } from '@jh/shared';
 import { Button } from '@/components/ui/button';
@@ -191,19 +191,21 @@ function AutoDismissCard({ saved }: { saved: AutoDismiss }) {
     : put.isPending ? <span className="text-muted-foreground">Saving…</span>
     : put.isError ? <span className="text-destructive">Couldn't save. Your change was undone.</span>
     : put.isSuccess ? <span className="text-hi">Saved</span> : null;
+  const statusId = useId();
+  const failing = invalid || put.isError; // the status line holds an error: the switch and the number point at it (Saving… and Saved are not errors)
   const callout = 'mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-lg bg-mid-soft px-3.5 py-2.5 text-sm';
   return (
     <Box title="Auto-dismiss" hint="When a job's fit score lands below your line, it moves to Done as Abandoned, with a note saying why. Only jobs still in your Inbox.">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2.5 text-sm">
-        <button type="button" role="switch" aria-checked={shown.enabled} aria-label="Auto-dismiss low scores" aria-disabled={put.isPending || undefined}
+        <button type="button" role="switch" aria-checked={shown.enabled} aria-label="Auto-dismiss low scores" aria-disabled={put.isPending || undefined} aria-describedby={put.isError && !invalid ? statusId : undefined}
           onClick={() => { if (!put.isPending) save(withDraft({ ...shown, enabled: !shown.enabled })); }}
           className="relative h-[22px] w-10 flex-none rounded-full bg-input transition-colors after:absolute after:left-[3px] after:top-[3px] after:size-4 after:rounded-full after:bg-white after:transition-[left] aria-checked:bg-primary aria-checked:after:left-[21px] aria-disabled:opacity-50" />
         <Label htmlFor="ad-below">Dismiss jobs scoring below</Label>
         <Input id="ad-below" type="number" min={1} max={10} aria-label="Dismiss below" className="w-18" disabled={!shown.enabled}
-          aria-invalid={invalid} value={draft ?? String(shown.below)} onChange={(e) => change(e.target.value)} />
+          aria-invalid={invalid} aria-describedby={failing ? statusId : undefined} value={draft ?? String(shown.below)} onChange={(e) => change(e.target.value)} />
         <span className="text-muted-foreground">out of 10</span>
         {/* Every status region here stays mounted, so a screen reader hears its text arrive; empty, it takes no room in the row. */}
-        <span role="status" className="empty:absolute">{status}</span>
+        <span id={statusId} role="status" className="empty:absolute">{status}</span>
       </div>
       <p className="mt-2.5 text-sm text-muted-foreground">
         {!saved.enabled ? 'Off. Nothing is dismissed.' : n > 0 ? 'Applies to jobs scored from now on, and to re-scores.' : `Applies to jobs scored from now on. No Inbox job scores below ${saved.below} right now.`}
@@ -230,6 +232,7 @@ function Board() {
   // and leaves the stored value alone.
   const whole = (v: string) => (v.trim() !== '' && Number.isSafeInteger(Number(v)) && Number(v) >= 1 ? String(Number(v)) : null);
   const valid = whole(days) !== null;
+  const errId = useId();
   const change = (v: string) => {
     setDays(v);
     const n = whole(v);
@@ -239,8 +242,8 @@ function Board() {
     <Box title="Board">
       <Label htmlFor="days" className="mb-1.5">Hide finished jobs after this many days in Done</Label>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm">
-        <Input id="days" type="number" min={1} className="w-28" aria-invalid={!valid} value={days} onChange={(e) => change(e.target.value)} />
-        <span role="status" className="text-destructive empty:absolute">{!valid && `Enter a whole number of 1 or more. Still hiding after ${plural(doneHideDays(), 'day')}.`}</span>
+        <Input id="days" type="number" min={1} className="w-28" aria-invalid={!valid} aria-describedby={valid ? undefined : errId} value={days} onChange={(e) => change(e.target.value)} />
+        <span id={errId} role="status" className="text-destructive empty:absolute">{!valid && `Enter a whole number of 1 or more. Still hiding after ${plural(doneHideDays(), 'day')}.`}</span>
       </div>
     </Box>
   );
