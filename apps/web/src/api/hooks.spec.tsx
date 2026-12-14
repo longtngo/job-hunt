@@ -7,7 +7,7 @@ import { server } from '../test/setup';
 import { testQueryClient } from '../test/fixtures';
 import {
   hasPending, useActivity, useAddAnswer, useAnswer, useApply, useApplyAction, useApplyRun, useApprove, useConfirmSent, useControl, useCreateManual, useDeleteAnswer, useDeleteRound, useDraftAgain, useEnqueue,
-  useJob, useJobs, useKeepOpen, useMarkViewed, useMoveBack, useNotDuplicate, usePatchAnswer, usePatchJob, usePauseQueue, useResearchRound, useRun, useRunNext, useRuns, useSetAdjust, useSetScores, useSetStatus, useStartOver,
+  useJob, useJobs, useKeepOpen, useMarkViewed, useMoveBack, useNotDuplicate, usePatchAnswer, usePatchJob, usePauseQueue, useResearchRound, useRun, useRunNext, useRuns, useSetAdjust, useSetNote, useSetScores, useSetStatus, useStartOver,
   useLostSave, useSearches, useSearchRuns, useAddHit, useAiProbe,
 } from './hooks';
 vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
@@ -102,6 +102,32 @@ describe('hooks', () => {
     await waitFor(() => expect(list + one).toBe(2));
     await act(() => result.current.m.mutateAsync({ id: 1, status: 'applied' }));
     await waitFor(() => expect(list + one).toBe(4));
+  });
+
+  it('a note-only save refreshes only that job\'s detail: not the list, not Activity, not another open detail', async () => {
+    // The note lives on JobDetail (foldNotes over the 'note' rows), never on the list's JobSummary, so
+    // refetching ['jobs'] for a note pulls a byte-identical payload. The exact ['job', id] key also leaves
+    // another open detail alone, where the ['job'] prefix refetches every open job.
+    let list = 0, one = 0, two = 0, act_ = 0;
+    server.use(
+      http.get('*/api/jobs', () => HttpResponse.json({ jobs: [], noProfile: false, rejected: [], line: 5, n: ++list })),
+      http.get('*/api/jobs/1', () => HttpResponse.json({ ...j(), n: ++one })),
+      http.get('*/api/jobs/2', () => HttpResponse.json({ ...j(), n: ++two })),
+      http.get('*/api/activity', () => HttpResponse.json({ events: [], n: ++act_ })),
+      http.put('*/api/jobs/1/scores', async ({ request }) => HttpResponse.json(await request.json())),
+    );
+    const qc = new QueryClient();
+    const { result } = renderHook(
+      () => ({ a: useJobs(), b: useJob(1), c: useJob(2), act: useActivity(), note: useSetNote(1) }),
+      { wrapper: wrap(qc) },
+    );
+    await waitFor(() => expect(list + one + two + act_).toBe(4));
+    await act(() => result.current.note.mutateAsync({ note: { pay: 'x' } }));
+    await waitFor(() => expect(one).toBe(2)); // the noted job's detail refreshes
+    await new Promise((r) => setTimeout(r, 200));
+    expect(list).toBe(1); // the list carries no note, so it is not refetched
+    expect(two).toBe(1); // another open detail is not refetched: the key is exact, not the ['job'] prefix
+    expect(act_).toBe(1); // a note writes no activity event
   });
 
   it('a move to Applied sends the browser\'s calendar day as today; other moves send none', async () => {

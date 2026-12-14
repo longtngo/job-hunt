@@ -1,8 +1,8 @@
 import { asSchema } from 'ai';
 import { toJSONSchema } from 'zod';
-import type { CompanyView, JobDetail } from './schemas';
+import type { BreakdownKey, CompanyView, JobDetail } from './schemas';
 import { DAY } from './dates';
-import { BREAKDOWN_KEYS, isOldResearch, Outcome, RESEARCH_TTL_DAYS, researchExpiresAt, ParseCall, ParseOutput, ResearchCall, ResearchOutput, RoundInput, RoundPatch, TOPICS, INSIGHTS, OVERVIEW, PayFigure, PayList, PayCall, StoredInsights, RunKind, ScoreCall, ScoreLearnedCall, ScreenOutput, MatchOutput, ScoreOutput, SYSTEM_STATUSES, Status, ViewInput } from './schemas';
+import { BREAKDOWN_KEYS, isOldResearch, Outcome, RESEARCH_TTL_DAYS, researchExpiresAt, ParseCall, ParseOutput, ResearchCall, ResearchOutput, RoundInput, RoundPatch, TOPICS, INSIGHTS, OVERVIEW, PayFigure, PayList, PayCall, StoredInsights, RunKind, ScoreCall, ScoreLearnedCall, ScreenOutput, MatchOutput, ScoreOutput, scoreWeights, SYSTEM_STATUSES, Status, ViewInput } from './schemas';
 
 const JOB1 = {"companyName":"Ladders (posting for a client company)","positionTitle":"Forward Deployed Engineer","location":"United States","workMode":"Remote","salary":"$180K/yr - $240K/yr","technologies":["AI/ML","LLM-based methods","APIs","Distributed systems","Backend","Frontend","Infrastructure"],"description":"A Forward Deployed Engineer role at the intersection of software engineering, customer delivery, and applied AI, for a client in the Enterprise Technology space. Responsibilities include engaging directly with customers to identify workflows and pain points, developing core platform features and customer-specific integrations, building and deploying AI-enabled applications and workflow automation, translating customer needs into technical requirements, overseeing delivery from prototype to production, integrating with customer systems and data sources, collaborating with cross-functional teams, and debugging deployed environments. Requires 8+ years of software engineering experience, proficiency in applying AI/ML techniques (especially LLM-based methods), scalable system design experience, strong backend/distributed systems/API background, full-stack comfort, ability to navigate ambiguous customer environments, and strong communication and debugging skills.","benefits":["Career advancement opportunities with strong performance","100% employer-paid comprehensive health care for employees and families","14 weeks of paid maternity and paternity leave at normal pay","Unlimited PTO with management approval","Professional development and continued learning opportunities","Optional 401K, FSA, and equity incentives available","Mental health benefits through Tara Mind"],"companyClaims":["Equal opportunity employer","Encourages applicants even if they don't meet every qualification"]};
 
@@ -212,5 +212,27 @@ describe('schemas', () => {
   it('JobDetail carries companyResearch (a CompanyView or null)', () => {
     expectTypeOf<JobDetail['companyResearch']>().toEqualTypeOf<CompanyView | null>();
     expectTypeOf<JobDetail['company']>().toEqualTypeOf<string | null>();
+  });
+  // Optional, as scoreWeights is: JobDetail is fetched with no zod parse, so a body that omits the field is `undefined`
+  // at runtime. Making it required fails this assertion and the typed fixture in apps/web/src/test/fixtures.tsx; the
+  // untyped mocks (web-e2e's, Company.spec.tsx's casts) never see it, which is why every read is `d.yourNotes?.[k]`.
+  it('JobDetail.yourNotes is optional, so an absent field reads as none rather than throwing', () => {
+    expectTypeOf<JobDetail['yourNotes']>().toEqualTypeOf<Partial<Record<BreakdownKey, string>> | undefined>();
+  });
+});
+
+describe('scoreWeights', () => {
+  const six = { skills: 1, level: 1, location: 1, pay: 1, bonus_equity: 1, culture: 1 };
+  // The two values no JSON body can carry, and the one JSON.parse turns into Infinity: the schema refuses all three,
+  // which is why Weight carries no .finite(). Pinned here because neither HTTP nor jsdom's number input can send them.
+  it.each([NaN, Infinity, -Infinity])('refuses %s', (v) => expect(scoreWeights.safeParse({ ...six, skills: v }).success).toBe(false));
+  it('accepts the bounds and the half steps, and refuses everything outside them', () => {
+    expect(scoreWeights.safeParse({ ...six, skills: 0, culture: 5 }).success).toBe(true);
+    expect(scoreWeights.safeParse({ ...six, pay: 2.5 }).success).toBe(true);
+    for (const v of [0.3, 5.5, -0.5, '2', null, undefined]) expect(scoreWeights.safeParse({ ...six, skills: v }).success).toBe(false);
+  });
+  it('needs all six keys and refuses a seventh', () => {
+    expect(scoreWeights.safeParse({ ...six, growth: 1 }).success).toBe(false);
+    for (const k of BREAKDOWN_KEYS) expect(scoreWeights.safeParse(Object.fromEntries(Object.entries(six).filter(([x]) => x !== k))).success).toBe(false);
   });
 });

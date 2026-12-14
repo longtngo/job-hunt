@@ -3,7 +3,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { toast } from 'sonner';
-import { copy, ErrorKind, type JobDetail } from '@jh/shared';
+import { copy, DEFAULT_WEIGHTS, effectiveScore, ErrorKind, type JobDetail } from '@jh/shared';
 import { server } from '../../test/setup';
 import { company, detail, parse, renderWithClient, testQueryClient } from '../../test/fixtures';
 import { DetailSheet } from './DetailSheet';
@@ -19,7 +19,10 @@ const rec = (method: string, res: () => Response = () => HttpResponse.json({})) 
   return res();
 };
 const serveRuns = (kind: string, rows: object[]) => server.use(http.get('*/api/jobs/:id/runs', ({ request }) => HttpResponse.json(new URL(request.url).searchParams.get('kind') === kind ? rows : [])));
-const serve = (d: JobDetail) => server.use(http.get('*/api/jobs/:id', () => HttpResponse.json(d)));
+// Every fixture this file puts on screen is collected here: `serve` is the one place a JobDetail is handed to MSW, and `open`,
+// `mount` and `archiveUndo` all go through it, so nothing rendered is uncollected. The arm at the end reads them all.
+const built: JobDetail[] = [];
+const serve = (d: JobDetail) => { built.push(d); server.use(http.get('*/api/jobs/:id', () => HttpResponse.json(d))); };
 const open = async (d: JobDetail, onClose = vi.fn()) => {
   serve(d);
   renderWithClient(<DetailSheet id={d.id} onClose={onClose} />);
@@ -424,13 +427,13 @@ describe('DetailSheet', () => {
     const title = screen.getAllByTestId('section-title')[0];
     expect(title.textContent).toBe('Why 5.2');
     expect(within(title.parentElement as HTMLElement).queryByText('yours')).toBeNull();
-    expect(screen.getAllByTestId('score')[0].textContent).toBe('5.2fit');
+    expect(screen.getAllByTestId('score')[0].textContent).toBe('5.2'); // some rated: the tile carries no word
     cleanup();
     await open(detail(1, { score: 4.8, ratedByYou: 5, scoreYours: true }));
     const yours = screen.getAllByTestId('section-title')[0];
     expect(yours.textContent).toBe('Why 4.8');
     expect(within(yours.parentElement as HTMLElement).getByText('yours')).toBeTruthy();
-    expect(screen.getAllByTestId('score')[0].textContent).toBe('4.8yours');
+    expect(screen.getAllByTestId('score')[0].textContent).toBe('4.8'); // five of six: the tile's word needs all six; the heading badge reads its own rule (the score is all yours)
     expect(screen.getByRole('button', { name: /^Why 4\.8 yours/ })).toBeTruthy();
     expect(screen.getByText('strengths and gaps')).toBeTruthy();
   });
@@ -493,16 +496,23 @@ describe('DetailSheet', () => {
     await open(detail(1, { scoreDetail: { score: 7, rationale: 'r', strengths: [], gaps: [], dealbreakersHit: [], breakdown } }));
     const rows = within(screen.getByRole('list', { name: 'Fit breakdown' })).getAllByRole('listitem');
     expect(rows.map((r) => r.textContent)).toEqual(['Skills8.5', 'Level7.0', 'Location10.0', 'Pay3.9', 'Bonus & equity8.4', 'Culture4.0']);
-    const fill = (i: number) => rows[i].querySelector('[data-testid="bar"]') as HTMLElement;
-    expect([0, 1, 2, 3, 4, 5].map((i) => fill(i).style.width)).toEqual(['85%', '70%', '100%', '39%', '84%', '40%']);
-    expect([0, 1, 2, 3, 4, 5].map((i) => fill(i).className.match(/bg-(hi|mid|lo)\b/)?.[1])).toEqual(['hi', 'hi', 'hi', 'lo', 'hi', 'mid']);
+    // The bar is the control, so its own background is the fill: the band colour up to the value, nothing past it.
+    const bar = (i: number) => rows[i].querySelector('[data-testid="bar"]') as HTMLElement;
+    expect([0, 1, 2, 3, 4, 5].map((i) => bar(i).style.backgroundImage)).toEqual([
+      'linear-gradient(to right, var(--hi) 85%, transparent 85%)',
+      'linear-gradient(to right, var(--hi) 70%, transparent 70%)',
+      'linear-gradient(to right, var(--hi) 100%, transparent 100%)',
+      'linear-gradient(to right, var(--lo) 39%, transparent 39%)',
+      'linear-gradient(to right, var(--hi) 84%, transparent 84%)',
+      'linear-gradient(to right, var(--mid) 40%, transparent 40%)',
+    ]);
   });
 
-  it('Why on a run scored before the breakdown existed: six rows to rate', async () => {
+  it('Why on a run scored before the breakdown existed: six empty bars to rate', async () => {
     await open(detail(1));
     expect(screen.getByText('Strong match.')).toBeTruthy();
     const rows = within(screen.getByRole('list', { name: 'Fit breakdown' })).getAllByRole('listitem');
-    expect(rows.map((r) => r.textContent)).toEqual(['Skillsrate', 'Levelrate', 'Locationrate', 'Payrate', 'Bonus & equityrate', 'Culturerate']);
+    expect(rows.map((r) => r.textContent)).toEqual(['Skills–', 'Level–', 'Location–', 'Pay–', 'Bonus & equity–', 'Culture–']);
   });
 
   it('Why says which profile version the score used', async () => {
@@ -516,8 +526,10 @@ describe('DetailSheet', () => {
   });
 
   it('dealbreaker hit adds the cap line', async () => {
-    await open(detail(1, { scoreDetail: { score: 2, rationale: 'r', strengths: [], gaps: [], dealbreakersHit: ['on-call', 'crypto'] } }));
-    expect(screen.getByText('Dealbreaker hit: on-call, crypto. Score capped at 2.')).toBeTruthy();
+    // The tile carries the capped 2 the API stores for this score output, not the 7 the shared fixture default carries.
+    await open(detail(1, { score: 2, scoreDetail: { score: 2, rationale: 'r', strengths: [], gaps: [], dealbreakersHit: ['on-call', 'crypto'] } }));
+    // The capped number is the score the job shows, not the AI's: the AI's own average is capped too.
+    expect(screen.getByText('Dealbreaker hit: on-call, crypto. The score is capped at 2.')).toBeTruthy();
   });
 
   it('fact badges (match and conflict only), labels, links and the summary', async () => {
@@ -1510,5 +1522,24 @@ describe('DetailSheet', () => {
       fireEvent.click(within(sent).getByRole('button', { name: "Open the run's step log" }));
       expect(onOpenRun).toHaveBeenCalledWith(5, 1);
     });
+  });
+});
+
+// Invariant 10 over every fixture this file puts on screen whose breakdown makes the box average criteria: the tile shows
+// `d.score` to one decimal (ScoreTile.tsx:13,19) and the box shows effectiveScore(scoreDetail, yourScores, scoreWeights ??
+// DEFAULT_WEIGHTS).score to one decimal, so a literal the box would not show is a fixture no arm can
+// read both sides of. Without a breakdown the box reads the AI's own score, which backlog 24 did not move. Last in the file, so
+// `built` is whole. ponytail: compared as shown, the rule the box itself uses to strike the AI's number, so a
+// 5.04 tile beside a breakdown of 5s is not stale. Upgrade path: compare raw scores once no fixture rounds deliberately.
+describe('the tile literal is the number the box computes, in every fixture with a breakdown', () => {
+  const shown = (s: number | null) => (s == null ? null : Number(s.toFixed(1)));
+  it('no fixture carries a tile the box would not show', () => {
+    const stale = built
+      .filter((d) => d.scoreDetail?.breakdown != null)
+      .flatMap((d) => {
+        const box = effectiveScore(d.scoreDetail, d.yourScores, d.scoreWeights ?? DEFAULT_WEIGHTS).score;
+        return shown(d.score) === shown(box) ? [] : [JSON.stringify({ score: d.score, box, yourScores: d.yourScores, weights: d.scoreWeights ?? null, breakdown: d.scoreDetail?.breakdown })];
+      });
+    expect(stale).toEqual([]);
   });
 });

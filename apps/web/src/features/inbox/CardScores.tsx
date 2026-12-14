@@ -1,18 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { RotateCcw } from 'lucide-react';
-import { BREAKDOWN_KEYS, clearsLine, copy, effectiveScore, SCORE_LABEL, scoreCaption, type JobSummary, type RejectedEntry, type YourScores, type YourScoresPatch } from '@jh/shared';
+import { BREAKDOWN_KEYS, clearsLine, copy, DEFAULT_WEIGHTS, effectiveScore, SCORE_LABEL, scoreCaption, type JobSummary, type RejectedEntry, type YourScores, type YourScoresPatch } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { ApiError } from '@/api/client';
 import { useJob, useLostSave, useMoveBack, useSetScores } from '@/api/hooks';
 import { companyLabel } from '@/lib/format';
 import { cn } from '@/lib/utils';
-import { parseScore, rowExtras, ScoreEditor, ScoreRowLook } from '@/features/detail/Sections';
+import { rowExtras, ScoreRowLook } from '@/features/detail/Sections';
 import { YoursBadge } from '@/features/shared/RatedBadge';
 
 type Key = (typeof BREAKDOWN_KEYS)[number];
-type Open = { key: Key; initial: string; text: string };
 const f1 = (n: number) => n.toFixed(1);
 
 export interface CardScoresProps {
@@ -31,39 +30,31 @@ export interface CardScoresProps {
 }
 
 export type CardDraft = ReturnType<typeof useCardDraft>;
-/** The editor's draft and open box, and the live overall they make; `id` null while the editor is shut (nothing loads). */
+/** The card's draft and the live overall it makes; `id` null while the editor is shut (nothing loads). A drag writes the draft at
+ * once, so there is no half-typed value to fold in and nothing to refuse. */
 export function useCardDraft(id: number | null) {
   const q = useJob(id);
   // A criterion is a number; the overall may be null, Clear your overall (as in the detail panel): the card only clears yours, it never sets one.
   const [draft, setDraft] = useState<YourScoresPatch>({});
-  const [open, setOpen] = useState<Open | null>(null);
   const d = q.data;
-  // The open box adds its text only once it is a valid change from what it opened with: an untouched box never makes the AI's value yours.
-  const typed = open && open.text !== open.initial ? parseScore(open.text) : null;
-  // A value equal to the AI's is no rating (as Set does): typed and saved with the box still open, it clears yours, or adds nothing.
-  const aiOf = (k: Key) => { const r = d?.scoreDetail?.breakdown?.[k]; return r == null ? null : Number(r.toFixed(1)); };
-  const withTyped = (k: Key, n: number): YourScoresPatch => {
-    const { [k]: _, ...rest } = draft;
-    return n !== aiOf(k) ? { ...rest, [k]: n } : d?.yourScores[k] == null ? rest : { ...rest, [k]: null };
-  };
-  const pending: YourScoresPatch = open && typeof typed === 'number' ? withTyped(open.key, typed) : draft;
-  const bad = open != null && parseScore(open.text) === 'bad';
-  const overall = d ? effectiveScore(d.scoreDetail, { ...d.yourScores, ...pending } as YourScores) : null; // a null overall is no overall
-  const reset = () => { setDraft({}); setOpen(null); };
-  return { q, draft, setDraft, open, setOpen, pending, bad, overall, reset };
+  // The job's own weights, as the detail panel's box reads them: the card's number is what the line is judged on, so it must be
+  // the number the server scored the job with, not the plain mean.
+  const overall = d ? effectiveScore(d.scoreDetail, { ...d.yourScores, ...draft } as YourScores, d.scoreWeights ?? DEFAULT_WEIGHTS) : null; // a null overall is no overall
+  const reset = () => setDraft({});
+  return { q, draft, setDraft, overall, reset };
 }
 
 /** Change scores in a rejected card: the detail panel's score rows on a draft, the live overall against the line, and one Save that moves the job back
  * when the draft clears the line, else saves the scores and keeps it here. */
 export function CardScores({ job: j, entry, line, onClose, send, inert, ed }: CardScoresProps) {
-  const { q, draft, setDraft, open, setOpen, pending, bad, overall } = ed;
+  const { q, draft, setDraft, overall } = ed;
   const qc = useQueryClient();
   const setScores = useSetScores(j.id, { silent: true });
   const moveBack = useMoveBack(j.id, { silent: true });
   const track = useLostSave();
   const [error, setError] = useState<string | null>(null);
   const rows = useRef<HTMLDivElement>(null);
-  // The button that takes focus once it is drawn: a row's value after its box closes, or the overall's other button after a clear or ↺.
+  // The button that takes focus once it is drawn: a row's bar after its ↺ drops the draft, or the overall's other button after a clear or ↺.
   const refocus = useRef<string | null>(null);
   useEffect(() => {
     if (!refocus.current) return;
@@ -76,10 +67,10 @@ export function CardScores({ job: j, entry, line, onClose, send, inert, ed }: Ca
 
   const d = q.data;
   const clears = !!overall && clearsLine(overall.score, line);
-  const changed = Object.keys(pending).length > 0;
+  const changed = Object.keys(draft).length > 0;
   // With nothing changed, Save still moves a job your saved scores already lift above the line (moved back, then Undo; or rated in the
   // panel while Done); below the line there is nothing to save.
-  const canSave = !bad && (changed || clears);
+  const canSave = changed || clears;
 
   if (q.isError) return (
     <Frame j={j}>
@@ -89,10 +80,9 @@ export function CardScores({ job: j, entry, line, onClose, send, inert, ed }: Ca
   );
   if (!d || !overall) return <Frame j={j}><Skeleton data-testid="scores-loading" className="h-32 w-full" /><Foot onClose={onClose} /></Frame>;
 
-  const valueOf = (k: Key) => `[data-k="${k}"] [data-value]`;
-  const close = (k: Key) => { refocus.current = valueOf(k); setOpen(null); };
+  const valueOf = (k: Key) => `[data-k="${k}"] input`; // the row's bar: the control a ↺ takes focus away from
   const save = () => {
-    const p = clears ? send(() => moveBack.mutateAsync({ eventId: entry.eventId, ...(changed && { scores: pending }) }), true) : send(() => setScores.mutateAsync(pending), false);
+    const p = clears ? send(() => moveBack.mutateAsync({ eventId: entry.eventId, ...(changed && { scores: draft }) }), true) : send(() => setScores.mutateAsync(draft), false);
     if (!p) return;
     setError(null);
     // The error shows in this editor while it is open; Cancel, or the Inbox going, takes it away, and then a toast says so.
@@ -111,18 +101,16 @@ export function CardScores({ job: j, entry, line, onClose, send, inert, ed }: Ca
     const label = SCORE_LABEL[k];
     const raw = d.scoreDetail?.breakdown?.[k];
     const ai = raw == null ? null : Number(raw.toFixed(1));
-    const mine = k in pending ? pending[k] ?? null : d.yourScores[k] ?? null; // a null in the draft clears a saved rating
-    const shown = mine ?? ai;
+    const mine = k in draft ? draft[k] ?? null : d.yourScores[k] ?? null; // a null in the draft clears a saved rating
     const drop = () => { setDraft(({ [k]: _, ...m }) => m); refocus.current = valueOf(k); };
-    // The detail panel's row on a draft: there each Set saves at once, here it writes the draft, and ↺ drops this card's change.
+    // The detail panel's row on a draft: there each drag saves at once, here it writes the draft, and ↺ drops this card's change.
+    // A value equal to the AI's is no rating, as in the panel: it clears yours, or adds nothing when you have none.
     return (
       <ScoreRowLook key={k} label={label} ai={ai} mine={mine} {...rowExtras(d, k, mine, inert)} li={{ 'data-k': k } as React.ComponentProps<'li'>}
-        onOpen={() => { const t = shown == null ? '' : String(shown); setOpen({ key: k, initial: t, text: t }); }}
+        onSet={(n) => setDraft(({ [k]: _, ...m }) => (n !== ai ? { ...m, [k]: n } : d.yourScores[k] == null ? m : { ...m, [k]: null }))}
         reset={k in draft ? drop : null}
         undo={draft[k] === null ? drop : null}
-        resetTitle={d.yourScores[k] != null ? `Back to your saved ${label}` : `Back to the AI's ${label}`}
-        editor={open?.key === k ? <ScoreEditor label={`Your ${label} score`} value={shown} closeLabel="Close box" onText={(text) => setOpen({ ...open, text })}
-          onClose={() => close(k)} onSet={(n) => { setDraft(({ [k]: _, ...m }) => (n !== ai ? { ...m, [k]: n } : d.yourScores[k] == null ? m : { ...m, [k]: null })); close(k); }} /> : null} />
+        resetTitle={d.yourScores[k] != null ? `Back to your saved ${label}` : `Back to the AI's ${label}`} />
     );
   };
 

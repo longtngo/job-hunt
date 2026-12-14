@@ -1,16 +1,16 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronRight, RotateCcw, X } from 'lucide-react';
+import { ChevronRight, MessageSquare, RotateCcw, X } from 'lucide-react';
 import { columnLabel, statusLabel } from '@/features/shared/MetaLine';
 import { YoursBadge } from '@/features/shared/RatedBadge';
 import { tier } from '@/features/shared/ScoreTile';
-import { BREAKDOWN_KEYS, copy, effectiveScore, hasRatings, nets, RESEARCH_TTL_DAYS, SCORE_LABEL, scoreCaption, type Client, type JobDetail, type JobRef, type ScoreKey, type YourScores } from '@jh/shared';
+import { BREAKDOWN_KEYS, copy, DEFAULT_WEIGHTS, effectiveScore, hasRatings, nets, RESEARCH_TTL_DAYS, SCORE_LABEL, scoreCaption, type BreakdownKey, type Client, type JobDetail, type JobRef, type ScoreKey, type YourScores } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
-import { useBackToAi, useLostSave, usePatchJob, usePendingScores, useRun, useSetScores } from '@/api/hooks';
+import { useBackToAi, useLostSave, usePatchJob, usePendingScores, useRun, useSetNote, useSetScores } from '@/api/hooks';
 import { jobInSentence, shortDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { focusLost } from '@/lib/return-focus';
@@ -40,13 +40,32 @@ const List = ({ title, items }: { title: string; items: string[] }) => !!items.l
   <div><b className="text-xs">{title}</b><ul className="my-1 list-disc pl-[18px]">{items.map((x) => <li key={x}>{x}</li>)}</ul></div>
 );
 
-const FILL = { hi: 'bg-hi', mid: 'bg-mid', lo: 'bg-lo' } as const;
+// The bar's fill: the band colour the score tile uses, as CSS variables so the bar paints its own background. Read by ScoreBar's
+// render and by its drag paint, so the edge and the colour can never disagree between the two.
+const FILL = { hi: 'var(--hi)', mid: 'var(--mid)', lo: 'var(--lo)' } as const;
+const barFill = (v: number) => `linear-gradient(to right, ${FILL[tier(v)]} ${Math.round(v * 10)}%, transparent ${Math.round(v * 10)}%)`;
 const f1 = (n: number) => n.toFixed(1);
 const UNDO_MS = 6000; // as long as the house's Undo toasts (useArchive)
 
+/** The AI's overall the box strikes beside yours: its weighted average of its own criteria under the job's weights, with nothing of
+ * yours in it. A job whose run has no breakdown has no criteria to average, so this is the AI's own score; one with no AI score is
+ * null. Read here and by `showsAbove` so the strike and the alert can never name different numbers. */
+const aiAvgOf = (d: JobDetail) => effectiveScore(d.scoreDetail, {}, d.scoreWeights ?? DEFAULT_WEIGHTS).score;
+
+/** Whether the overall box shows a number that is not the AI's, so a failed save names what it shows: "The score above" when the
+ * box's own average is what the user is looking at, the AI's average only when the box shows that. The same comparison the box
+ * strikes on (OverallBox), read with the job's weights. Ceiling: this reads the job's saved `yourScores` while the box reads
+ * `usePendingScores(d)`, so while another save on this job is in flight the alert can name a number the box is not striking. The
+ * shape is pre-existing (the condition it replaced read `d.yourScores` too) and the window is one in-flight save. */
+const showsAbove = (d: JobDetail) => {
+  const shown = effectiveScore(d.scoreDetail, d.yourScores, d.scoreWeights ?? DEFAULT_WEIGHTS).score;
+  const ai = aiAvgOf(d);
+  return ai == null || (shown != null && f1(shown) !== f1(ai));
+};
+
 /** Set's rule for typed text: empty is null (nothing to set); plain decimals round to a whole number, which must be 0-10; anything else is
- * 'bad'. Plain decimals only: Number() would take 0x5, 1e1 and 5. as numbers. */
-export function parseScore(text: string): number | null | 'bad' {
+ * 'bad'. Plain decimals only: Number() would take 0x5, 1e1 and 5. as numbers. The overall box is its only caller now. */
+function parseScore(text: string): number | null | 'bad' {
   const t = text.trim();
   if (!t) return null;
   if (!/^\d+(\.\d+)?$/.test(t)) return 'bad';
@@ -54,13 +73,13 @@ export function parseScore(text: string): number | null | 'bad' {
   return n > 10 ? 'bad' : n;
 }
 
-/** The inline score box: Enter or Set sends the typed value rounded to a whole number, empty closes it, × or Escape cancels. With `onText`
- * the caller sees each keystroke, and the invalid line shows as the user types, not only on Set. */
-export function ScoreEditor({ label, value, onSet, onClose, onText, closeLabel = 'Cancel' }: { label: string; value: number | null; onSet: (n: number) => void; onClose: () => void; onText?: (text: string) => void; closeLabel?: string }) {
+/** The inline score box, the overall box's only: Enter or Set sends the typed value rounded to a whole number, empty closes it,
+ * × or Escape cancels. The invalid line shows once Set is pressed, as it did in the panel before the rows became bars. */
+export function ScoreEditor({ label, value, onSet, onClose }: { label: string; value: number | null; onSet: (n: number) => void; onClose: () => void }) {
   const [text, setText] = useState(value == null ? '' : String(value));
   const [tried, setTried] = useState(false);
   const errId = useId();
-  const bad = onText ? parseScore(text) === 'bad' : tried;
+  const bad = tried;
   const submit = () => {
     const n = parseScore(text);
     if (n === null) return onClose();
@@ -73,9 +92,9 @@ export function ScoreEditor({ label, value, onSet, onClose, onText, closeLabel =
       {/* data-own-escape: Escape cancels the box only; the panel leaves it alone. */}
       <form data-own-escape className="inline-flex items-center justify-end gap-1" onSubmit={(e) => { e.preventDefault(); submit(); }} onKeyDown={(e) => { if (e.key === 'Escape') onClose(); }}>
         {/* Text, not number: a number box empties "abc" before it can be refused. */}
-        <Input aria-label={label} aria-invalid={bad} aria-describedby={bad ? errId : undefined} inputMode="decimal" autoFocus value={text} onFocus={(e) => e.currentTarget.select()} className="h-7 w-14 px-1.5 text-[13px]" onChange={(e) => { setText(e.target.value); setTried(false); onText?.(e.target.value); }} />
+        <Input aria-label={label} aria-invalid={bad} aria-describedby={bad ? errId : undefined} inputMode="decimal" autoFocus value={text} onFocus={(e) => e.currentTarget.select()} className="h-7 w-14 px-1.5 text-[13px]" onChange={(e) => { setText(e.target.value); setTried(false); }} />
         <Button type="submit" size="sm" className="h-7">Set</Button>
-        <Button type="button" size="sm" variant="ghost" className="h-7 px-1.5 text-muted-foreground" aria-label={closeLabel} onClick={onClose}><X className="size-3.5" /></Button>
+        <Button type="button" size="sm" variant="ghost" className="h-7 px-1.5 text-muted-foreground" aria-label="Cancel" onClick={onClose}><X className="size-3.5" /></Button>
       </form>
       {bad && <p id={errId} role="alert" className="col-span-full basis-full text-right text-xs text-lo">{copy.yours.invalid}</p>}
     </>
@@ -89,11 +108,16 @@ function useScoreSave(d: JobDetail, k: ScoreKey, slot: HTMLElement | null, chang
   const track = useLostSave();
   const [editing, setEditing] = useState(false);
   const box = useRef<HTMLDivElement & HTMLLIElement>(null);
-  // Set by a save or the editor closing here. The control under focus (the editor, ↺, Clear, Retry, a redrawn value) can go away in any
-  // later render, as the save starts, settles or refetches; until focus moves out of this box, focus left on nothing goes to its first
-  // button. Moving focus renders nothing, so `blur` (on the box) notices it; a control going away blurs to nothing and keeps it.
+  // Set by a save or the editor closing here. The control under focus (the editor, ↺, Clear, Retry, a redrawn bar) can go away in any
+  // later render, as the save starts, settles or refetches; until focus moves out of this box, focus left on nothing goes to the box's
+  // control: a row's bar, what the user was holding (the note toggle in its fifth column is deliberately not it — a rating save is
+  // not about the note), and where the box has no control of its own, its first button (the overall box's Set or Change).
+  // Moving focus renders nothing, so `blur` (on the box) notices it; a control going away blurs to nothing and keeps it.
   const keep = useRef(false);
-  useEffect(() => { if (keep.current && focusLost(box.current)) box.current?.querySelector('button')?.focus(); });
+  useEffect(() => {
+    if (!keep.current || !focusLost(box.current)) return;
+    (box.current?.querySelector('input') ?? box.current?.querySelector('button'))?.focus();
+  });
   // A Set made before a Back that succeeded: Back cleared it on the server, so its Retry would put back what the user asked to clear. One
   // made after Back keeps its failure (it may fail before this runs).
   const at = useRef(0);
@@ -111,7 +135,7 @@ function useScoreSave(d: JobDetail, k: ScoreKey, slot: HTMLElement | null, chang
   const failed = m.isError && typeof sent === 'number' ? sent : null;
   const line = m.isPending
     ? <p role="status" className="mt-1 text-xs text-muted-foreground">{copy.yours.saving(SCORE_LABEL[k])}</p>
-    : m.isError && <p role="alert" className="mt-2 rounded-md bg-lo-soft px-3 py-2 text-[13px] text-lo">{typeof sent === 'number' ? copy.yours.error(sent, SCORE_LABEL[k], d.yourScores[k], k === 'overall' && effectiveScore(d.scoreDetail, d.yourScores).working.kind !== 'ai') : copy.yours.resetError(SCORE_LABEL[k])}</p>;
+    : m.isError && <p role="alert" className="mt-2 rounded-md bg-lo-soft px-3 py-2 text-[13px] text-lo">{typeof sent === 'number' ? copy.yours.error(sent, SCORE_LABEL[k], d.yourScores[k], k === 'overall' && showsAbove(d)) : copy.yours.resetError(SCORE_LABEL[k])}</p>;
   return {
     saving: m.isPending, sent, editing, box,
     notSaved: failed != null && <NotSaved n={failed} retry={() => save(failed)} />,
@@ -130,51 +154,161 @@ const NotSaved = ({ n, retry }: { n: number; retry: () => void }) => (
   </span>
 );
 
-/** A criterion row's accessible name: the number alone does not say which criterion, whose score or what a click does (`act`).
- * `before`: the AI's own value, when learned preferences moved it to `ai`. */
-export function rowName(label: string, mine: number | null, ai: number | null, before: number | null = null, empty = 'no score yet'): { act: string; name: string } {
-  const act = mine != null ? `Change your ${label} score` : ai != null ? `Set your own ${label} score` : `Rate ${label} yourself`;
-  const aiText = ai != null && `AI ${f1(ai)}${before != null ? `, adjusted from ${f1(before)} by your ratings` : ''}`;
-  return { act, name: `${label}: ${mine != null ? `yours ${mine}${ai != null ? `, AI ${f1(ai)}` : ''}` : aiText || empty}. ${act}` };
+/** One criterion's note — the row's fifth column: its own mutation, its own copy and its own lost sibling. It cannot share
+ * `useScoreSave`, which is bound to one criterion `k`, sends `{ [k]: v }`, and gates its line and its Retry on
+ * `typeof sent === 'number'`; a note body carries no rating key, so that path would render `copy.yours.resetError` ("Couldn't
+ * reset your Pay score…") on a note failure. The lost sibling is wired for the reason that hook names: the row unmounts when the
+ * sheet closes or Why collapses, and then a toast must say the note failed. */
+function useNoteSave(d: JobDetail, k: BreakdownKey) {
+  const m = useSetNote(d.id);
+  const track = useLostSave();
+  const label = SCORE_LABEL[k];
+  // An absent field is none: `JobDetail` is fetched with no zod parse, so a mock or a captured body without it is undefined.
+  const stored = d.yourNotes?.[k] ?? '';
+  const has = stored !== '';
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState('');
+  const toggle = useRef<HTMLButtonElement>(null);
+  const errId = useId();
+  // The text the last send carried, '' until one is made. Escape closes the line but leaves the failure showing, and the editor is
+  // gone by then, so reopening brings back what failed rather than the stored note - ui-spec: the note's text kept. A failed clear
+  // is the same case: it carries `''`, and `m.isError` is what reopens it empty. `m.isError` also keeps a successful whitespace
+  // clear right: a whitespace-only note is stored as NULL, so after it `stored` is "" and the last send was
+  // "   ", and showing `stored` is right there, not the whitespace. Set on every send, unchanged included.
+  const tried = useRef('');
+  // Only a changed text is sent, so opening the line and closing it again writes nothing and cannot clear a stored note. A failure
+  // keeps the line open with its text: "Enter again" retries it, and the error shows under it (design §9).
+  const send = (t: string): Promise<boolean> => {
+    tried.current = t;
+    if (t === stored) return Promise.resolve(true); // nothing changed: nothing to send, and the line may close
+    const lost = track(`note-${d.id}-${k}`, copy.yours.lostNoteError(label, jobInSentence(d)));
+    // mutateAsync: the row can be gone before it settles (panel closed, Why collapsed), and then a toast must say it failed.
+    return m.mutateAsync({ note: { [k]: t } }).then(() => true, () => { lost.failed(); return false; });
+  };
+  // `back`: Enter closes the line under the keyboard, so focus goes to the toggle that opened it (as KnowClient gives it back to its
+  // opener); pressing the toggle leaves focus on it, and a blur left focus wherever the user went.
+  const shut = (t: string, back = false) => { void send(t).then((ok) => { if (!ok) return; setOpen(false); if (back) toggle.current?.focus(); }); };
+  const line = open || m.isPending || m.isError ? (
+    <>
+      {open && (
+        // Enter (without Shift) saves the line; a textarea never submits the form on Enter (the browser inserts a newline), so the
+        // keydown carries it through the same path onSubmit runs, focus back to the toggle. Shift+Enter keeps its newline. Escape
+        // cancels the line only, as the panel's other inline boxes do (data-own-escape).
+        <form data-own-escape onSubmit={(e) => { e.preventDefault(); shut(text, true); }} onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); setOpen(false); toggle.current?.focus(); } else if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); shut(text, true); } }}>
+          <Textarea aria-label={`Note on ${label}`} aria-invalid={inputRefused(m.error) || undefined} aria-describedby={m.isError ? errId : undefined} placeholder="Optional note: why this score" autoFocus rows={1} className="min-h-8 py-1 text-[12.5px]" value={text} onChange={(e) => setText(e.target.value)} />
+        </form>
+      )}
+      {m.isPending && <p role="status" className="text-xs text-muted-foreground">{copy.yours.noteSaving(label)}</p>}
+      {m.isError && <p id={errId} role="alert" className="rounded-md bg-lo-soft px-3 py-2 text-[13px] text-lo">{copy.yours.noteError(label)}</p>}
+    </>
+  ) : null;
+  return {
+    // The icon's fill is the only signal that a note exists; the name says which of the two the row is in.
+    toggle: (
+      <Button ref={toggle} size="sm" variant="ghost" className="size-6 p-0 text-muted-foreground" aria-expanded={open}
+        aria-label={has ? `Edit your note on ${label}` : `Add a note on ${label}`}
+        onClick={() => { if (open) shut(text); else { setText(m.isError ? tried.current : stored); setOpen(true); } }}>
+        <MessageSquare className="size-3.5" fill={has ? 'currentColor' : 'none'} stroke={has ? 'none' : 'currentColor'} />
+      </Button>
+    ),
+    line,
+    // Leaving the row saves the note; focus moving inside it (to the toggle) does not, so pressing the toggle is the one send.
+    blur: (e: React.FocusEvent) => { if (open && !(e.relatedTarget && e.currentTarget.contains(e.relatedTarget))) shut(text); },
+  };
 }
 
-/** A criterion row's bar: the shown score, with a tick at the AI's when yours differs. */
-export const ScoreBar = ({ shown, mine, ai }: { shown: number | null; mine: number | null; ai: number | null }) => (
-  <div className="relative h-1.5 rounded-sm bg-muted" aria-hidden>
-    {shown != null && <div data-testid="bar" className={cn('h-full rounded-sm', FILL[tier(shown)])} style={{ width: `${Math.round(shown * 10)}%` }} />}
-    {/* Laid along the bar less the tick's own width, so a tick at 10 ends at the bar's end, not 2 px past it. */}
-    {mine != null && ai != null && mine !== ai && <span className="absolute inset-y-0 right-0.5 left-0"><span data-testid="aimark" title={`AI's ${f1(ai)}`} className="absolute -top-[3px] h-3 w-0.5 bg-muted-foreground opacity-70" style={{ left: `${ai * 10}%` }} /></span>}
-  </div>
-);
+/** A criterion row's bar's accessible name: the number alone does not say which criterion, whose score or what a drag does.
+ * `before`: the AI's own value, when learned preferences moved it to `ai`. */
+export function rowName(label: string, mine: number | null, ai: number | null, before: number | null = null, empty = 'no score yet'): string {
+  const act = mine != null ? `Change your ${label} score` : ai != null ? `Set your own ${label} score` : `Rate ${label} yourself`;
+  const aiText = ai != null && `AI ${f1(ai)}${before != null ? `, adjusted from ${f1(before)} by your ratings` : ''}`;
+  return `${label}: ${mine != null ? `yours ${mine}${ai != null ? `, AI ${f1(ai)}` : ''}` : aiText || empty}. ${act}`;
+}
 
-/** A criterion row as drawn, shared by the detail panel (each Set saves) and the rejected card's editor (each Set writes a draft).
- * `editor` stands in the value cell while its box is open; `reset` offers ↺ (hidden while saving); `notSaved` replaces the cell. */
-export function ScoreRowLook({ label, ai, mine, before = null, onOpen, editor, saving = false, reset, undo, resetTitle = `Back to the AI's ${label}`, notSaved, line, li, empty, note }: {
-  label: string; ai: number | null; mine: number | null; before?: number | null; onOpen: () => void; editor: React.ReactNode; saving?: boolean;
+/** A criterion row's bar: the control that sets the rating, a whole number 0-10, its fill band-coloured up to the shown value.
+ * The platform's range input is the slider, so dragging it, clicking it and the arrow keys on it all move the value and `role=slider`
+ * is in the accessibility tree without ARIA of our own. A criterion the AI never stated keeps an empty bar at 0, still draggable.
+ * The save listens on the native `change`, not React's `onChange`: React registers onChange for the `input` event, which one drag
+ * fires once per step (measured in chromium: 10 saves for a single press-and-drag), while `change` fires exactly once per gesture
+ * for drag, click and arrow key (measured), so one gesture is one save. React's `onChange` stays for the paint only: the thumb is
+ * zeroed, so the fill is the only position feedback a drag has, and painting it on every `input` event keeps the
+ * bar under the pointer. It sends nothing and re-renders nothing - the gesture is still one save (measured, both consumers).
+ * The input is uncontrolled (`defaultValue`, synced by the effect below): React reverts a `value` prop that has no `onChange`
+ * ("read-only field"), and the revert lands before this listener reads it - measured: controlled, a drag saved 0 times
+ * (chromium fires no `change` when the value snaps back to the gesture's start) and an arrow key's `change` carried the
+ * reverted value. The sync writes `shown` into the node whenever `shown` moves from outside the gesture - undo, clear, a failed
+ * save's rollback, a refetch landing - and that render repaints the fill from `shown` too, so such a change mid-drag snaps the value
+ * and the fill to it together, and the save carries that snapped value: the gesture's own pointer position is no longer what the node holds. */
+export function ScoreBar({ shown, name, onSet }: { shown: number | null; name: string; onSet: (n: number) => void }) {
+  const ref = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const h = () => onSet(Number(el.value));
+    el.addEventListener('change', h);
+    return () => el.removeEventListener('change', h);
+  }, [onSet]);
+  // External updates land on the uncontrolled node: undo and clear move `shown`, and a failed save rolls it back.
+  useEffect(() => {
+    const el = ref.current;
+    if (el && el.value !== String(shown ?? 0)) el.value = String(shown ?? 0);
+  }, [shown]);
+  return (
+    <input ref={ref} type="range" data-testid="bar" min={0} max={10} step={1} defaultValue={shown ?? 0} aria-label={name} className="score-bar"
+      onChange={(e) => { e.currentTarget.style.backgroundImage = barFill(Number(e.currentTarget.value)); }} // the paint of a gesture in progress: no state, no save, so one gesture stays one save
+      style={shown == null ? undefined : { backgroundImage: barFill(shown) }} />
+  );
+}
+
+/** A criterion row as drawn, shared by the detail panel (five columns, each drag saves at once) and the rejected card (three, each
+ * drag writes a draft). `cols` drives both the row's span and which cells it emits: the panel gives every element type a column of
+ * its own, the card keeps today's packed value cell. `reset` offers ↺ (hidden while saving); `notSaved` replaces your rating. */
+export function ScoreRowLook({ label, ai, mine, before = null, cols = 3, onSet, saving = false, reset, undo, resetTitle = `Back to the AI's ${label}`, notSaved, line, li, empty, note, noteToggle, noteLine }: {
+  label: string; ai: number | null; mine: number | null; before?: number | null; /** 3: name, bar, the packed value (the card). 5: name, bar, the AI's rate, your rating, the note toggle (the panel). */ cols?: 3 | 5;
+  onSet: (n: number) => void; saving?: boolean;
   reset?: (() => void) | null; /** On a row showing the AI's value: puts back what a draft cleared (the card's; the panel saves at once). */ undo?: (() => void) | null; resetTitle?: string; notSaved?: React.ReactNode; line?: React.ReactNode; li?: React.ComponentProps<'li'>;
-  /** What a row with no value reads instead of "rate" (no bar then), and a small line under it: see `rowExtras`. */ empty?: string; note?: React.ReactNode;
+  /** What the AI's column reads on a row the AI gave nothing for, and a small line under it: see `rowExtras`. */ empty?: string; note?: React.ReactNode;
+  /** The user's own note (the panel's fifth column only, from `useNoteSave`): the toggle, and the line under the row its editor and
+   * its save's status or alert draw. It is not `note` above, which is `rowExtras`' own supplementary line. */ noteToggle?: React.ReactNode; noteLine?: React.ReactNode;
 }) {
   const shown = mine ?? ai;
-  const { act, name } = rowName(label, mine, ai, before, empty);
-  const valueBtn = (text: React.ReactNode) => <button type="button" data-value aria-label={name} title={act} className="cursor-pointer rounded border border-dashed border-transparent px-1 hover:border-border" onClick={onOpen}>{text}</button>;
-  let cell: React.ReactNode;
-  if (notSaved) cell = notSaved;
-  else if (mine != null) cell = (
-    <span className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">
-      {ai != null && <s title="AI's score" className="text-muted-foreground"><span className="sr-only">AI </span>{f1(ai)}</s>}
-      {valueBtn(<b>{mine}</b>)}
-      <YoursBadge>{saving ? copy.yours.savingBadge : copy.yours.badge}</YoursBadge>
-      {reset && !saving && <Button size="sm" variant="ghost" className="size-6 p-0 text-muted-foreground" title={resetTitle} aria-label={`Reset ${label}`} onClick={reset}><RotateCcw className="size-3.5" /></Button>}
-    </span>
-  );
-  else cell = <span className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">{before != null && <s className="text-muted-foreground"><span className="sr-only">Before your ratings </span>{f1(before)}</s>}{valueBtn(ai != null ? f1(ai) : <span className={cn('text-muted-foreground', empty && 'italic')}>{empty ?? 'rate'}</span>)}{saving && <YoursBadge>{copy.yours.savingBadge}</YoursBadge>}{undo && <Button size="sm" variant="ghost" className="size-6 p-0 text-muted-foreground" title={resetTitle} aria-label={`Reset ${label}`} onClick={undo}><RotateCcw className="size-3.5" /></Button>}</span>;
+  const name = rowName(label, mine, ai, before, empty);
+  const resetBtn = (on: () => void) => <Button size="sm" variant="ghost" className="size-6 p-0 text-muted-foreground" title={resetTitle} aria-label={`Reset ${label}`} onClick={on}><RotateCcw className="size-3.5" /></Button>;
+  // The AI's rate: struck once the criterion is rated, else the value it gave, else what stands in for a number on this row.
+  const aiCol = ai == null
+    ? <span className={cn('text-muted-foreground', empty && 'italic')}>{empty ?? '–'}</span>
+    : mine != null
+      ? <s title="AI's score" className="text-muted-foreground"><span className="sr-only">AI </span>{f1(ai)}</s>
+      : <>{before != null && <s className="text-muted-foreground"><span className="sr-only">Before your ratings </span>{f1(before)}</s>}{f1(ai)}</>;
+  // Your rating: the number, and ↺ while it is yours. The card's cell carries the "yours" pill; the panel's rows carry none.
+  // `notSaved` is `false` when nothing failed, so this is a truthiness check, not `??`.
+  const you = notSaved || (mine != null ? (
+    <>
+      <b>{mine}</b>
+      {saving ? <YoursBadge>{copy.yours.savingBadge}</YoursBadge> : cols === 3 && <YoursBadge>{copy.yours.badge}</YoursBadge>}
+      {reset && !saving && resetBtn(reset)}
+    </>
+  ) : (
+    <>
+      {saving && <YoursBadge>{copy.yours.savingBadge}</YoursBadge>}
+      {undo && resetBtn(undo)}
+    </>
+  ));
   return (
-    <li {...li} className="col-span-3 grid min-h-[26px] grid-cols-subgrid items-center gap-y-1 text-[12.5px]">
+    <li {...li} className={cn('grid min-h-[26px] grid-cols-subgrid items-center gap-y-1 text-[12.5px]', cols === 5 ? 'col-span-5' : 'col-span-3')}>
       <span className="text-muted-foreground">{label}</span>
-      {empty && shown == null ? <span /> : <ScoreBar shown={shown} mine={mine} ai={ai} />}
-      {/* The editor sits straight in the row's grid, so its invalid line takes a row of its own under the bar. */}
-      {editor ?? <span className="text-right tabular-nums">{cell}</span>}
-      {note && !editor && <span className="col-[2/-1] -mt-0.5 text-[11.5px] text-muted-foreground [overflow-wrap:anywhere]">{note}</span>}
+      <ScoreBar shown={shown} name={name} onSet={onSet} />
+      {cols === 5 ? (
+        <>
+          <span className="text-right tabular-nums">{aiCol}</span>
+          <span className="text-right tabular-nums">{you}</span>
+          <span className="text-right">{noteToggle}</span>
+        </>
+      ) : (
+        <span className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">{aiCol}{you}</span>
+      )}
+      {note && <span className="col-[2/-1] -mt-0.5 text-[11.5px] text-muted-foreground [overflow-wrap:anywhere]">{note}</span>}
+      {noteLine && <div className="col-[2/-1] -mt-0.5">{noteLine}</div>}
       {line}
     </li>
   );
@@ -201,9 +335,10 @@ export function rowExtras(d: JobDetail, k: ScoreKey, mine: number | null, inert 
 
 function ScoreRow({ d, k, scores, slot, changed, backAt }: { d: JobDetail; k: (typeof BREAKDOWN_KEYS)[number]; scores: YourScores; slot: HTMLElement | null; changed: () => number; backAt: number }) {
   const x = useScoreSave(d, k, slot, changed, backAt);
+  const n = useNoteSave(d, k);
   const label = SCORE_LABEL[k];
   const raw = d.scoreDetail?.breakdown?.[k];
-  const ai = raw == null ? null : Number(raw.toFixed(1)); // band, width and tick from what is displayed, as on the score tile
+  const ai = raw == null ? null : Number(raw.toFixed(1)); // the AI's score at the precision the row displays (1 decimal)
   // The stored value is the AI's own moved by the learned preferences (nets); 0 when none moved it.
   const s = d.scoreDetail;
   const net = raw != null && s?.learned && s.breakdown ? (nets(s.learned.adjustments, s.breakdown)[k] ?? 0) : 0;
@@ -212,27 +347,39 @@ function ScoreRow({ d, k, scores, slot, changed, backAt }: { d: JobDetail; k: (t
   // What the job shows (usePendingScores): the value being sent while saving (a reset shows the AI's), else the saved one.
   const mine = scores[k] ?? null;
   return (
-    <ScoreRowLook label={label} ai={ai} mine={mine} before={before} onOpen={x.open} saving={x.saving} reset={() => x.save(null)} notSaved={x.notSaved} line={x.line} {...rowExtras(d, k, mine)}
-      li={{ ref: x.box, onBlur: x.blur }} editor={x.editing ? <ScoreEditor label={`Your ${label} score`} value={mine ?? ai} onSet={(n) => { if (n !== ai) x.save(n); else if (mine != null) x.save(null); }} onClose={x.close} /> : null} />
+    <ScoreRowLook label={label} ai={ai} mine={mine} before={before} cols={5} onSet={(n) => { if (n !== ai) x.save(n); else if (mine != null) x.save(null); }}
+      saving={x.saving} reset={() => x.save(null)} notSaved={x.notSaved} line={x.line} {...rowExtras(d, k, mine)} noteToggle={n.toggle} noteLine={n.line}
+      li={{ ref: x.box, onBlur: (e) => { x.blur(e); n.blur(e); } }} />
   );
 }
 
 function OverallBox({ d, scores, slot, changed, backAt }: { d: JobDetail; scores: YourScores; slot: HTMLElement | null; changed: () => number; backAt: number }) {
   const x = useScoreSave(d, 'overall', slot, changed, backAt);
   const mine = scores.overall ?? null;
-  const eff = effectiveScore(d.scoreDetail, scores);
-  const ai = d.scoreDetail?.score;
+  const eff = effectiveScore(d.scoreDetail, scores, d.scoreWeights ?? DEFAULT_WEIGHTS);
+  // The struck number: the AI's weighted average of its own criteria, what the box shows with nothing of yours in it.
+  const ai = aiAvgOf(d);
+  // Set's rule compares against the AI's own score, the number the model gave: unchanged by the average, as the clear rule is.
+  const aiScore = d.scoreDetail?.score;
+  // Struck only once a criterion is rated: with nothing of yours the box shows the AI's own average, and striking it would strike the
+  // number the user is looking at. Your own overall strikes it too, once a criterion below is rated.
+  const rated = BREAKDOWN_KEYS.some((k) => scores[k] != null);
+  // The box's "yours" badge (ui-spec :9): all six criteria rated. The gate is the rated count, not `eff.yours`: the user-set-overall
+  // path returns yours: true with nothing rated (your-scores.ts:100), so an overall-only rating would show the badge. The same count
+  // the all-rated caption reads (scoreCaption, your-scores.ts:153). While a save is out, "saving…" stands in, as a row's does.
+  const allRated = eff.rated === BREAKDOWN_KEYS.length;
   return (
     <div ref={x.box} onBlur={x.blur} data-testid="overall" className="my-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg bg-muted px-2.5 py-2 text-[13px]">
       <span>Overall</span>
       <span className="text-xl font-bold tabular-nums">{eff.score == null ? '-' : f1(eff.score)}</span>
       {/* Compared as shown: the AI's 5.04 and a recomputed 5.0 both read 5.0. */}
-      {ai != null && eff.score != null && f1(eff.score) !== f1(ai) && <s className="text-muted-foreground">{copy.yours.ai(f1(ai))}</s>}
+      {ai != null && eff.score != null && rated && f1(eff.score) !== f1(ai) && <s className="text-muted-foreground">{copy.yours.ai(f1(ai))}</s>}
       {x.saving && <YoursBadge>{copy.yours.savingBadge}</YoursBadge>}
-      {x.editing ? <ScoreEditor label="Your overall" value={mine ?? eff.score} onSet={(n) => { if (ai == null || n !== Number(ai.toFixed(1)) || BREAKDOWN_KEYS.some((k) => scores[k] != null)) x.save(n); else if (mine != null) x.save(null); }} onClose={x.close} /> : x.notSaved || (
+      {x.editing ? <ScoreEditor label="Your overall" value={mine ?? eff.score} onSet={(n) => { if (aiScore == null || n !== Number(aiScore.toFixed(1)) || rated) x.save(n); else if (mine != null) x.save(null); }} onClose={x.close} /> : x.notSaved || (
         <Button size="sm" variant="outline" className="h-7 bg-background" onClick={x.open}>{mine != null ? copy.yours.changeOverall : copy.yours.setOverall}</Button>
       )}
       {mine != null && !x.editing && <Button size="sm" variant="link" className="h-auto p-0 text-[13px]" onClick={() => x.save(null)}>{copy.yours.clearOverall}</Button>}
+      {!x.saving && allRated && <YoursBadge>{copy.yours.badge}</YoursBadge>}
       <span className="basis-full text-xs text-muted-foreground">{scoreCaption(eff)}</span>
       {x.line}
     </div>
@@ -280,12 +427,13 @@ function YourBreakdown({ d, rated }: { d: JobDetail; rated: boolean }) {
   useEffect(() => {
     const lost = focusLost(list.current) || document.activeElement === backLink.current;
     if (cleared) { shown.current = true; if (lost) undoBtn.current?.focus(); }
-    else if (shown.current) { shown.current = false; if (lost) list.current?.querySelector('button')?.focus(); }
+    // The first score's bar: every row has one, and a row's ↺ only exists once it is rated.
+    else if (shown.current) { shown.current = false; if (lost) list.current?.querySelector('input')?.focus(); }
   }, [cleared]);
   return (
     <>
       <OverallBox d={d} scores={scores} slot={slot} changed={changed} backAt={backAt} />
-      <ul ref={list} aria-label="Fit breakdown" className="my-2 grid grid-cols-[98px_minmax(0,1fr)_auto] gap-x-2 gap-y-1.5">{BREAKDOWN_KEYS.map((k) => <ScoreRow key={k} d={d} k={k} scores={scores} slot={slot} changed={changed} backAt={backAt} />)}</ul>
+      <ul ref={list} aria-label="Fit breakdown" className="my-2 grid grid-cols-[98px_minmax(0,1fr)_auto_auto_auto] gap-x-2 gap-y-1.5">{BREAKDOWN_KEYS.map((k) => <ScoreRow key={k} d={d} k={k} scores={scores} slot={slot} changed={changed} backAt={backAt} />)}</ul>
       <p className="text-xs text-muted-foreground">
         {copy.yours.hint}{rated && <> <Button ref={backLink} variant="link" size="sm" className="h-auto p-0 text-xs" onClick={goBack}>{copy.yours.back}</Button></>}
       </p>
@@ -312,6 +460,9 @@ export function Why({ d, onLearned }: { d: JobDetail; onLearned: () => void }) {
   const s = d.scoreDetail;
   const run = useRun();
   const rated = hasRatings(d.yourScores);
+  // The pending scores the box reads, so the cap line below gates on the same source: an overall being set or
+  // cleared shows here from the render the save starts in, before the save lands.
+  const scores = usePendingScores(d);
   // Set by Score it, which goes away once the chain starts: focus left on nothing then goes to the Why, once, and not after the user moved
   // it out or the press failed (the button stays). preventScroll: the user did not ask to go there.
   const box = useRef<HTMLDivElement>(null);
@@ -337,7 +488,8 @@ export function Why({ d, onLearned }: { d: JobDetail; onLearned: () => void }) {
       {d.parse && <YourBreakdown d={d} rated={rated} />}
       {s && <div className="mt-2 grid grid-cols-2 gap-3"><List title="Strengths" items={s.strengths} /><List title="Gaps" items={s.gaps} /></div>}
       {s && d.profileVersion != null && d.scoredAt && <p className="mt-2 text-xs text-muted-foreground">Scored {shortDate(d.scoredAt)} against profile v{d.profileVersion}.</p>}
-      {!!s?.dealbreakersHit.length && <p className="mt-2 text-xs text-lo">{rated ? copy.yours.dealbreakerCapped(s.dealbreakersHit.join(', ')) : `Dealbreaker hit: ${s.dealbreakersHit.join(', ')}. Score capped at 2.`}</p>}
+      {/* The cap applies only when no overall is set — effectiveScore returns the user's overall before it caps — so this reads the same pending scores the box reads and renders only when the cap bites, including while an overall save is in flight. */}
+      {!!s?.dealbreakersHit.length && scores.overall == null && <p className="mt-2 text-xs text-lo">{copy.yours.dealbreakerCapped(s.dealbreakersHit.join(', '))}</p>}
     </div>
   );
 }

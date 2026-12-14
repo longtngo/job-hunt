@@ -119,7 +119,7 @@ export const copy = {
     notRight: 'Not right, move back to To decide',
     change: 'Change scores',
     editTitle: (company: string) => `Your scores for ${company}`,
-    editHint: "Click a score to set your own, a whole number 0-10, as in the job's detail. Your scores teach the scorer.",
+    editHint: "Drag or click a bar to set your own, a whole number 0-10, as in the job's detail. Your scores teach the scorer.",
     clears: (s: string, line: number) => `${s} clears your line of ${line}. Saving moves it back to To decide.`,
     stays: (s: string, line: number) => `${s} is still below your line of ${line}. Saving keeps it here, with your scores.`,
     cancel: 'Cancel',
@@ -141,23 +141,28 @@ export const copy = {
   },
   /** The user's own fit scores; `Label` is a SCORE_LABEL. */
   yours: {
-    captionOverall: 'You set the overall yourself; it wins over the criteria.',
+    captionOverall: 'You set the overall yourself; it wins over the criteria below.',
     captionAi: "The AI's overall. Set any criterion and the overall is recomputed.",
     captionNone: 'No score yet.',
-    hint: 'Click a score to set your own, a whole number 0-10.',
+    hint: 'Drag or click a bar to change your rating, a whole number 0-10.',
     back: "Back to the AI's scores",
     backToast: "Back to the AI's scores.",
     backError: "Couldn't go back to the AI's scores: it did not go through.",
     undo: 'Undo',
     saving: (label: string) => `Saving your ${label} score…`,
+    // The note's own in-flight line: `saving` above says "score", and a note is not one (ui-spec: the state has no note copy).
+    noteSaving: (label: string) => `Saving your note for ${label}…`,
     savingBadge: 'saving…',
-    // `above`: the overall box shows a score that is not the AI's (recomputed, or the mean of yours), so the alert points at it.
+    // `above`: the overall box shows a score that is not the AI's (the average of the criteria, or your own), so the alert points at it.
     error: (n: number, label: string, earlier?: number, above = false) => `Couldn't save your ${n} for ${label}: it did not go through. ${earlier != null ? `Your earlier ${earlier}` : above ? 'The score above' : "The AI's score"} shows until it saves.`,
     resetError: (label: string) => `Couldn't reset your ${label} score: it did not go through.`,
+    // The note's own failure line: a note has no number and no score, so neither `error` nor `resetError` above fits it.
+    noteError: (label: string) => `Couldn't save your note for ${label}: it did not go through.`,
     // Toasts for a save that failed once its panel was gone: nothing will retry it, so they name the job and say nothing changed.
     lostError: (n: number, label: string, job: string) => `Couldn't save your ${n} for ${label} on ${job}: it did not go through. Nothing was changed.`,
     lostResetError: (label: string, job: string) => `Couldn't reset your ${label} score on ${job}: it did not go through. Nothing was changed.`,
     lostBackError: (job: string) => `Couldn't go back to the AI's scores on ${job}: it did not go through. Nothing was changed.`,
+    lostNoteError: (label: string, job: string) => `Couldn't save your note for ${label} on ${job}: it did not go through. Nothing was changed.`,
     notSaved: 'Not saved',
     retry: (n: number) => `Retry ${n}`,
     invalid: 'Enter a whole number from 0 to 10.',
@@ -169,7 +174,8 @@ export const copy = {
     ai: (n: string) => `AI ${n}`,
     handNoAi: 'No AI score yet: this job was added by hand. Your scores below are the only ones.',
     scoreIt: 'Score it with AI',
-    dealbreakerCapped: (list: string) => `Dealbreaker hit: ${list}. The AI's score is capped at 2.`,
+    // The capped number is the score the job shows, rated or not: the AI's own average is capped at 2 too.
+    dealbreakerCapped: (list: string) => `Dealbreaker hit: ${list}. The score is capped at 2.`,
   },
   /** Item 5: the detail line under the score (design section 4), the Profile section (ui-spec section 5) and the run states (design section 11). */
   learning: {

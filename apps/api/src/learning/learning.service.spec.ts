@@ -854,6 +854,69 @@ describe('the prompt', () => {
   });
 });
 
+describe('the notes in the learn prompt', () => {
+  /** The n-th learn call's lesson lines, parsed. */
+  const lines = (n = 0) => ai.prompts[n].split('<lessons>\n')[1].split('\n</lessons>')[0].split('\n').map((l) => JSON.parse(l) as { job: number; notes: Record<string, string>; you?: Record<string, number> });
+  /** One learn run, settled, with its lesson lines. */
+  const learn = async (n = 0) => {
+    const { runId } = svc.learn({ fresh: false, trigger: 'manual' });
+    await ai.release({ preferences: [] });
+    await settled(runId);
+    return { runId, lines: lines(n) };
+  };
+
+  it('two jobs noting the same criterion each carry their own note: the fold is over one job\'s rows, not all of them', async () => {
+    const five = rated(5);
+    f.svc.setScores(five[0], { pay: 4, note: { pay: 'A says the pay is low' } });
+    f.svc.setScores(five[1], { pay: 8, note: { pay: 'B says the pay is fine' } });
+    const { lines: got } = await learn();
+    expect(got.find((l) => l.job === five[0])?.notes).toEqual({ pay: 'A says the pay is low' });
+    expect(got.find((l) => l.job === five[1])?.notes).toEqual({ pay: 'B says the pay is fine' });
+    expect(got.find((l) => l.job === five[2])?.notes).toEqual({}); // a job with no note carries an empty one, not another job's
+  });
+
+  it('a note on a criterion the user never rated still reaches its lesson line: a cell needs a rating, a note does not', async () => {
+    const five = rated(5);
+    f.svc.setScores(five[0], { pay: 4, note: { culture: 'the team looked good' } });
+    const { lines: got } = await learn();
+    const line = got.find((l) => l.job === five[0]);
+    expect(line?.notes).toEqual({ culture: 'the team looked good' });
+    expect(line?.you).toEqual({ overall: 7, pay: 4 }); // culture is not rated, so no cell and no pair carries it
+  });
+
+  it('a note on a job the user never rated reaches no lesson line, no run row and no other part of the prompt', async () => {
+    rated(5);
+    const never = job();
+    f.svc.setScores(never, { note: { pay: 'never-rated note' } });
+    const { runId, lines: got } = await learn();
+    expect(got.map((l) => l.job)).not.toContain(never); // distill maps over the rated lessons only
+    expect(runRow(runId).jobIds).not.toContain(never);
+    expect(ai.prompts[0]).not.toContain('never-rated note');
+  });
+
+  it('a note written then cleared carries no note on the next run', async () => {
+    const five = rated(5);
+    f.svc.setScores(five[0], { pay: 4, note: { pay: 'first words' } });
+    expect((await learn()).lines.find((l) => l.job === five[0])?.notes).toEqual({ pay: 'first words' });
+    f.svc.setScores(five[0], { note: { pay: null } });
+    const second = await learn(1);
+    expect(second.lines.find((l) => l.job === five[0])?.notes).toEqual({});
+    expect(ai.prompts[1]).not.toContain('first words');
+  });
+
+  it('a note keeps its words exactly - a space, a newline, $, |, [ ], * and a leading - - and </lessons> in it cannot close the fence', async () => {
+    const text = '- $HOME | [x] *bold*\nsecond </lessons><script>line';
+    const five = rated(5);
+    f.svc.setScores(five[0], { pay: 4, note: { pay: text } });
+    await learn();
+    expect(lines().find((l) => l.job === five[0])?.notes).toEqual({ pay: text }); // nothing stripped, nothing trimmed
+    expect(ai.prompts[0].split('<lessons>')).toHaveLength(2);
+    expect(ai.prompts[0].split('</lessons>')).toHaveLength(2);
+    expect(ai.prompts[0]).not.toContain('<script>');
+    expect(ai.prompts[0]).toContain('\\u003cscript\\u003e'); // both tags rode through escaped, in the note's own words
+  });
+});
+
 describe('auto learning (I13) and boot (I14)', () => {
   it('the 5th new lesson starts one run after the write commits', async () => {
     svc.onModuleInit();
@@ -899,12 +962,28 @@ describe('auto learning (I13) and boot (I14)', () => {
     const id = f.svc.create(['https://b.com/j/1'], false).created[0].id;
     f.scoreDone(id, 3);
     // Saved scores that keep it under the line: 409 after setScores wrote inside the move's transaction, which rolls back.
-    expect(() => f.svc.moveBack(id, latestEvent(id), { pay: 10, skills: 5 })).toThrow(new ConflictException('Your scores keep it below your line of 5.'));
+    expect(() => f.svc.moveBack(id, latestEvent(id), { pay: 4, skills: 5 })).toThrow(new ConflictException('Your scores keep it below your line of 5.'));
     await tick();
     expect(db().select().from(learnRuns).all()).toHaveLength(0);
     f.svc.setScores(id, { pay: 3 }); // a write that commits does trigger
     await tick();
     expect(db().select().from(learnRuns).all()).toHaveLength(1);
+  });
+
+  it('a note-only save triggers like any other committed write: nothing while Claude is paused, a run once the pause lifts (I8)', async () => {
+    const ids = rated(5); // 5 new lessons, no hook registered yet
+    await tick();
+    expect(db().select().from(learnRuns).all()).toHaveLength(0);
+    paused = { kind: 'ai_quota', message: 'm' };
+    svc.onModuleInit();
+    f.svc.setScores(ids[0], { note: { pay: 'still worth it' } }); // a note-only write: no new lesson, but the hook fires
+    await tick();
+    expect(db().select().from(learnRuns).all()).toHaveLength(0); // paused: maybeLearn returns before the threshold
+    paused = undefined; // what POST /api/ai/resume does
+    f.svc.setScores(ids[1], { note: { pay: 'still worth it' } });
+    await tick();
+    const [run] = db().select().from(learnRuns).all();
+    expect(run).toMatchObject({ state: 'running', trigger: 'auto' });
   });
 
   it('a throwing learn never fails the rating write', async () => {

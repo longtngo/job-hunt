@@ -1,7 +1,7 @@
 import { ConflictException, Inject, Injectable, Logger, NotFoundException, type OnModuleInit } from '@nestjs/common';
 import {
-  agreement, copy, DELETED_MAX, differ, Distilled, errorMessage, isSignal, LEARN_EVERY, LEARN_MIN, LEARN_TIMEOUT_MS, lessons, lessonStats, newLessons, PREF_ID, PREFS_MAX,
-  LESSONS_MAX, PREF_TEXT_MAX, prompts, round1, sameScores, SIGNAL_WEIGHT, BREAKDOWN_KEYS,
+  agreement, byJob, copy, DELETED_MAX, differ, Distilled, errorMessage, isSignal, LEARN_EVERY, LEARN_MIN, LEARN_TIMEOUT_MS, lessons, lessonStats, newLessons, PREF_ID, PREFS_MAX,
+  foldNotes, LESSONS_MAX, PREF_TEXT_MAX, prompts, round1, sameScores, SIGNAL_WEIGHT, BREAKDOWN_KEYS,
   type BreakdownKey, type DistillLesson, type LearningData, type Lesson, type ParseOutput, type Preferences, type RatingRow, type ScoreKey, type ScoreOutput,
 } from '@jh/shared';
 import { and, asc, desc, eq, inArray, lt, sql } from 'drizzle-orm';
@@ -214,10 +214,13 @@ export class LearningService implements OnModuleInit {
     const { cells, scoreOf, netsOf } = gapCells(this.handle, rows);
     const evidence: Evidence = new Map();
     const sentIds = new Set(order.map((l) => l.jobId));
-    const byJob = new Map<number, typeof cells>();
-    for (const c of cells) byJob.set(c.p.jobId, [...(byJob.get(c.p.jobId) ?? []), c]);
+    const cellsByJob = new Map<number, typeof cells>();
+    for (const c of cells) cellsByJob.set(c.p.jobId, [...(cellsByJob.get(c.p.jobId) ?? []), c]);
+    // One fold per job, over that job's own rows: folded over every row at once, two jobs' notes on the same criterion
+    // collapse to the newest one and every lesson line would show the wrong candidate's words.
+    const notesByJob = byJob(rows);
     const gapsOf = (l: Lesson) => {
-      const mine = byJob.get(l.jobId) ?? [];
+      const mine = cellsByJob.get(l.jobId) ?? [];
       const gap: Partial<Record<ScoreKey, number>> = {};
       for (const c of mine) gap[c.p.key] = c.gap;
       // The overall counts only for a job rated on nothing else whose score run moved nothing and hit no dealbreaker: else the
@@ -245,6 +248,7 @@ export class LearningService implements OnModuleInit {
         ai: aiPre,
         adjustments: BREAKDOWN_KEYS.filter((k) => (shown[k] ?? 0) !== 0).map((k) => ({ criterion: k, delta: shown[k]! })),
         you: l.ratings,
+        notes: foldNotes(notesByJob.get(l.jobId) ?? []),
         signals: Object.fromEntries(Object.entries(l.signals).filter(([, c]) => c > 0)),
         weight: l.weight,
       };

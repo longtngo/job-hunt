@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { RunKind } from '@jh/shared';
+import { DEFAULT_WEIGHTS, effectiveScore, type RunKind, type ScoreOutput } from '@jh/shared';
 import { openDb, type DbHandle } from '../db/db';
 import { jobs, profile, runs } from '../db/schema';
 import { JobsService, type RunRow } from '../jobs/jobs.service';
@@ -327,7 +327,9 @@ describe('PUT resumeText vs the uploaded file', () => {
 
 describe('GET', () => {
   it('shape: defaults, then filled', async () => {
-    expect(svc.get()).toEqual({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 5 }, homeCity: null, useLearned: true, name: null, apply: {}, applyStop: 'unsure', applyReviewAt: 'page', applyKeepOpenMin: 10 });
+    // The 15th key: every install reads all 1 until the Score weights card saves. Spelled out, not DEFAULT_WEIGHTS, so a
+    // change to the default breaks this pin instead of passing through it.
+    expect(svc.get()).toEqual({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, scoreWeights: { skills: 1, level: 1, location: 1, pay: 1, bonus_equity: 1, culture: 1 }, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 6 }, homeCity: null, useLearned: true, name: null, apply: {}, applyStop: 'unsure', applyReviewAt: 'page', applyKeepOpenMin: 10 });
     svc.update({ preferences: PREFS });
     await svc.uploadResume('cv.pdf', JOB_PDF);
     svc.update({ linkedinText: 'Ada Lovelace profile text' });
@@ -338,6 +340,50 @@ describe('GET', () => {
     expect(Object.keys(g).filter((k) => k.startsWith('linkedin'))).toEqual([]);
     expect(svc.linkedin().profile).toMatchObject({ chars: 'Ada Lovelace profile text'.length, source: 'paste' });
     expect(typeof svc.linkedin().profile?.addedAt).toBe('number');
+  });
+});
+
+describe('score weights', () => {
+  const heavy = { ...DEFAULT_WEIGHTS, skills: 3 };
+  // A job's own breakdown, no ratings: the values a read-time score is computed from.
+  const ai: Pick<ScoreOutput, 'score' | 'breakdown' | 'dealbreakersHit'> = { score: 5, breakdown: { skills: 10, level: 0, location: 5, pay: 5, bonus_equity: 5, culture: 5 }, dealbreakersHit: [] };
+
+  it('a weights save leaves the profile version alone, and the score read from the stored weights changes with it', async () => {
+    mkJob();
+    await flush();
+    svc.update({ resumeText: 'cv' }); // a non-empty profile at version 2, so the job is stale under it
+    const before = svc.get();
+    const after = svc.update({ scoreWeights: heavy });
+    expect(after.scoreWeights).toEqual(heavy);
+    expect(after.version).toBe(before.version); // invariant 3: a weight is not an AI input, so nothing is marked stale
+    expect(after.staleCount).toBe(before.staleCount);
+    expect(row().scoreWeights).toBe(JSON.stringify(heavy));
+    // The score is computed at read time from the stored weights: this job's breakdown, no ratings, the weights get() returns.
+    // (jobs.service threads them into the displayed score in Task 4; the composition is the arm here.)
+    expect(effectiveScore(ai, {}).score).toBe(5); // all weights 1: the plain mean of the six
+    expect(effectiveScore(ai, {}, after.scoreWeights!).score).toBe(6.3); // skills counted three times: 50/8
+  });
+
+  it('get() returns the stored weights, all 1 when the column is NULL, and a refused stored value falls back per key', () => {
+    expect(row().scoreWeights).toBeNull(); // a fresh install has never saved
+    expect(svc.get().scoreWeights).toEqual(DEFAULT_WEIGHTS);
+    svc.update({ scoreWeights: { ...DEFAULT_WEIGHTS, culture: 2.5, bonus_equity: 0 } });
+    expect(svc.get().scoreWeights).toEqual({ ...DEFAULT_WEIGHTS, culture: 2.5, bonus_equity: 0 });
+    // get() routes through the reader, so a stored value it refuses never breaks the profile: the refused key falls back, the others are kept.
+    handle.sqlite.prepare('UPDATE profile SET score_weights = ? WHERE id = 1').run(JSON.stringify({ ...DEFAULT_WEIGHTS, culture: 2.5, pay: 9 }));
+    expect(svc.get().scoreWeights).toEqual({ ...DEFAULT_WEIGHTS, culture: 2.5 });
+    handle.sqlite.prepare("UPDATE profile SET score_weights = 'not json' WHERE id = 1").run();
+    expect(svc.get().scoreWeights).toEqual(DEFAULT_WEIGHTS);
+  });
+
+  it('a weights save keeps every other stored setting', () => {
+    svc.update({ preferences: PREFS, autoDismiss: { enabled: true, below: 7 }, homeCity: 'Austin, TX' });
+    const before = svc.get();
+    const after = svc.update({ scoreWeights: heavy });
+    expect(after.preferences).toEqual(before.preferences);
+    expect(after.autoDismiss).toEqual({ enabled: true, below: 7 });
+    expect(after.homeCity).toBe('Austin, TX');
+    expect(after.version).toBe(before.version);
   });
 });
 

@@ -211,7 +211,7 @@ describe('Inbox', () => {
     const a = screen.getByRole('article');
     expect(within(a).getByText('No score yet: set up your profile.')).toBeTruthy();
     expect(within(a).getByText('3 of 6 rated by you')).toBeTruthy();
-    expect(within(a).getByTestId('score').textContent).toBe('6.0fit');
+    expect(within(a).getByTestId('score').textContent).toBe('6.0'); // some rated: the tile carries no word
     r.unmount();
     view([job(1, { score: 6, why: null, ratedByYou: 6, scoreYours: true }), job(2, { score: 5, why: 'Close match.' })]);
     const [b, c] = screen.getAllByRole('article');

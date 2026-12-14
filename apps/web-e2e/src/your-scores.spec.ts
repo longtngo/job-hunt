@@ -3,6 +3,9 @@ import { expect, test, type Page } from '@playwright/test';
 // Your own scores in a real browser: the card, the detail, Undo by keyboard, focus and the 360 px layout. The API is answered here (as in
 // focus.spec.ts) so the breakdown and your ratings are fixed; the real fake-pipeline path to a Bonus & equity row is in tracker.spec.ts.
 const AI = { skills: 7, level: 6, location: 10, pay: 3, bonus_equity: 7, culture: 6 } as const;
+// The weights this job's score is computed with: culture counts three times. Non-default on purpose, so no number below is
+// reachable by the plain mean and the browser has to read them off the detail response (invariant 10: tile and box agree).
+const W: Record<keyof typeof AI, number> = { skills: 1, level: 1, location: 1, pay: 1, bonus_equity: 1, culture: 3 };
 type Key = keyof typeof AI | 'overall';
 const job = (o: object = {}) => ({
   id: 1, url: 'https://example.com/yours/1', status: 'ingested', outcome: null, company: 'Trase', companySource: 'post', via: [], title: 'Engineer',
@@ -15,10 +18,12 @@ const parse = { companyName: 'Trase', positionTitle: 'Engineer', location: 'Berl
 async function serve(page: Page) {
   let mine: Partial<Record<Key, number>> = {};
   const puts: unknown[] = [];
-  // ponytail: the criteria-only rule (AI overall + mean change over 6); the spec never sets an overall. Upgrade: import effectiveScore.
+  // The score the API would store: the weighted average of the criteria that have a value (yours, else the AI's). Computed here and
+  // not imported from @jh/shared, so the spec reaches the browser's number by its own route and a weight it drops goes red.
+  // ponytail: it assumes every criterion has an AI value, so the divisor is the weights of all six. Upgrade: filter to the present ones.
   const summary = () => {
-    const keys = Object.keys(AI) as (keyof typeof AI)[];
-    const score = Math.round((5 + keys.reduce((s, k) => s + (mine[k] ?? AI[k]) - AI[k], 0) / 6) * 10) / 10;
+    const items = (Object.keys(AI) as (keyof typeof AI)[]).map((k) => ({ v: mine[k] ?? AI[k], w: W[k] }));
+    const score = Math.round(items.reduce((s, i) => s + i.v * i.w, 0) / items.reduce((s, i) => s + i.w, 0) * 10) / 10;
     return job({ score, ratedByYou: Object.keys(mine).length, scoreYours: false });
   };
   await page.route((u) => u.pathname.startsWith('/api/'), async (route) => {
@@ -38,7 +43,7 @@ async function serve(page: Page) {
     if (path === '/api/jobs/1') {
       return route.fulfill({ json: {
         ...summary(), notes: '', timeline: [], noProfile: false, rounds: [], profileVersion: 1, scoredAt: '2026-11-01T10:00:00.000Z', pasted: false, parse, companyResearch: null,
-        scoreDetail: { score: 5, rationale: 'Fits.', strengths: [], gaps: [], dealbreakersHit: [], breakdown: AI, bonusEquityFrom: 'post: annual bonus and RSUs' }, yourScores: mine,
+        scoreDetail: { score: 5, rationale: 'Fits.', strengths: [], gaps: [], dealbreakersHit: [], breakdown: AI, bonusEquityFrom: 'post: annual bonus and RSUs' }, yourScores: mine, scoreWeights: W,
       } });
     }
     return route.fulfill({ json: [] });
@@ -57,30 +62,35 @@ for (const width of [1280, 360]) {
     const list = page.getByRole('list', { name: 'Fit breakdown' });
     const row = (label: string) => list.getByRole('listitem').filter({ has: page.getByText(label, { exact: true }) });
 
-    // An invalid value: its line takes a row of its own, so the bar keeps its width and nothing runs past the screen.
-    await row('Skills').getByRole('button', { name: 'Skills: AI 7.0. Set your own Skills score', exact: true }).click();
-    await page.getByRole('textbox', { name: 'Your Skills score' }).fill('abc');
+    // The rows are bars now, so the invalid line can only come from the overall box: its line takes a row of its own there, so the
+    // Skills bar keeps its width and nothing runs past the screen.
+    await page.getByRole('button', { name: 'Set your overall' }).click();
+    await page.getByRole('textbox', { name: 'Your overall' }).fill('abc');
     await page.keyboard.press('Enter');
     await expect(page.getByText('Enter a whole number from 0 to 10.')).toBeVisible();
     expect(await noOverflow(page)).toBe(true);
     expect((await row('Skills').getByTestId('bar').boundingBox())?.width ?? 0).toBeGreaterThan(40);
-    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape'); // closes the box; the panel leaves that Escape alone
 
     for (const [label, ai, n] of [['Pay', '3.0', '2'], ['Culture', '6.0', '8']]) {
-      await row(label).getByRole('button', { name: `${label}: AI ${ai}. Set your own ${label} score`, exact: true }).click();
-      await page.getByRole('textbox', { name: `Your ${label} score` }).fill(n);
-      await page.keyboard.press('Enter');
-      await expect(row(label).getByRole('button', { name: `${label}: yours ${n}, AI ${ai}. Change your ${label} score`, exact: true })).toBeFocused(); // focus back on the row's value
-      await expect(row(label)).toContainText('yours');
+      // The bar is the control: no box and no Enter; fill writes the value at once (it dispatches input and change).
+      await row(label).getByRole('slider', { name: `${label}: AI ${ai}. Set your own ${label} score`, exact: true }).fill(n);
+      await expect(row(label).getByRole('slider')).toBeFocused(); // fill leaves focus on the bar, and it survives the save's renders
+      await expect(row(label).locator('b')).toHaveText(n); // your rating, bold; the panel's rows carry no "yours" badge
+      await expect(row(label).locator('s')).toHaveText(`AI ${ai}`); // the AI's value, struck
     }
     const overall = page.getByTestId('overall');
-    await expect(overall).toContainText('5.2');
-    await expect(overall).toContainText('Recomputed: AI overall 5.0 + your changes (pay −1, culture +2) averaged over 6 criteria = 5.0 + 0.2 = 5.2.');
+    // pay 2 and culture 8, culture counted three times: 7 + 6 + 10 + 2 + 7 + 24 over 8 = 7.0.
+    await expect(overall).toContainText('7.0');
+    await expect(overall).toContainText("The weighted average of the scores below. Yours replace the AI's for the ones you rated.");
+    // Invariant 10 in a real browser: the panel's tile is the score the API stored and the box is computed here from the breakdown
+    // and the weights the detail carries. Both read the same number.
+    await expect(page.getByRole('dialog').getByTestId('score')).toContainText('7.0');
     expect(await noOverflow(page)).toBe(true);
     await page.keyboard.press('Escape');
     const card = page.getByRole('article').filter({ hasText: 'Trase' });
     await expect(card).toContainText('2 of 6 rated by you');
-    await expect(card).toContainText('5.2');
+    await expect(card).toContainText('7.0'); // the card's tile: the same weighted score the panel shows
 
     // By keyboard: Back, then Undo, which sits in the panel (a modal) where focus and a screen reader can reach it.
     await card.click();
@@ -89,13 +99,15 @@ for (const width of [1280, 360]) {
     const status = page.getByRole('dialog').getByRole('status').filter({ hasText: "Back to the AI's scores." });
     await expect(status).toBeVisible();
     await expect(status.getByRole('button', { name: 'Undo' })).toBeFocused();
-    await expect(overall).toContainText("The AI's overall. Set any criterion and the overall is recomputed.");
-    await expect(row('Pay')).not.toContainText('yours');
+    await expect(overall).toContainText("The weighted average of the AI's scores below."); // nothing rated: the AI's six, culture counted three times
+    await expect(row('Pay').locator('b')).toHaveCount(0); // Back cleared the row: no rating number
+    await expect(row('Pay').locator('s')).toHaveCount(0); // and the AI's value stands unstruck
     expect(await noOverflow(page)).toBe(true);
     await page.keyboard.press('Enter');
     await expect(status).toHaveCount(0);
-    await expect(overall).toContainText('5.2');
-    await expect(row('Pay')).toContainText('yours');
+    await expect(overall).toContainText('7.0'); // Undo put pay 2 and culture 8 back, so the box reads 7.0 again
+    await expect(row('Pay').locator('b')).toHaveText('2');
+    await expect(row('Pay').locator('s')).toHaveText('AI 3.0');
     expect(puts).toEqual([
       { pay: 2 }, { culture: 8 },
       { skills: null, level: null, location: null, pay: null, bonus_equity: null, culture: null, overall: null, source: 'back' },
@@ -106,7 +118,7 @@ for (const width of [1280, 360]) {
 
 // The sixth criterion: AI value and what the AI read it from, then your rating moves the overall, the caption and the card's count.
 for (const width of [1280, 360]) {
-  test(`at ${width}px: Bonus & equity shows the AI's value and note, and rating it recomputes over 6`, async ({ page }) => {
+  test(`at ${width}px: Bonus & equity shows the AI's value and note, and rating it moves the weighted overall`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });
     const puts = await serve(page);
     await page.goto('/');
@@ -114,36 +126,63 @@ for (const width of [1280, 360]) {
     const row = page.getByRole('list', { name: 'Fit breakdown' }).getByRole('listitem').filter({ has: page.getByText('Bonus & equity', { exact: true }) });
     await expect(row).toContainText('AI read: post: annual bonus and RSUs');
     expect(await noOverflow(page)).toBe(true);
-    await row.getByRole('button', { name: 'Bonus & equity: AI 7.0. Set your own Bonus & equity score', exact: true }).click();
-    await page.getByRole('textbox', { name: 'Your Bonus & equity score' }).fill('10');
-    await page.keyboard.press('Enter');
-    await expect(row).toContainText('yours');
-    await expect(page.getByTestId('overall')).toContainText('Recomputed: AI overall 5.0 + your changes (bonus_equity +3) averaged over 6 criteria = 5.0 + 0.5 = 5.5.');
+    await row.getByRole('slider', { name: 'Bonus & equity: AI 7.0. Set your own Bonus & equity score', exact: true }).fill('10');
+    await expect(row.locator('b')).toHaveText('10'); // your rating, bold; the AI's value struck beside it
+    // bonus_equity 10, culture counted three times: 7 + 6 + 10 + 3 + 10 + 18 over 8 = 6.8.
+    await expect(page.getByTestId('overall')).toContainText('6.8');
+    await expect(page.getByTestId('overall')).toContainText("The weighted average of the scores below. Yours replace the AI's for the ones you rated.");
     expect(puts).toEqual([{ bonus_equity: 10 }]);
     await page.keyboard.press('Escape');
     await expect(page.getByRole('article').filter({ hasText: 'Trase' })).toContainText('1 of 6 rated by you');
   });
 }
 
-// The tick marks the AI's value on the bar: at 10 it must end with the bar, not 2 px past it. Measured in Chromium, both widths.
+// The tick is gone (the AI's value moved into its own column), so its geometry has no markup to pin. The property that replaced it
+// is ui-spec :15's: all six bars are the same length, and the overflow intent survives as noOverflow. Measured in Chromium, both widths.
 for (const width of [1280, 360]) {
-  test(`at ${width}px: the AI tick at 10 sits inside the bar`, async ({ page }) => {
+  test(`at ${width}px: all six bars are the same length, and nothing runs past the screen`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });
     await serve(page);
     await page.goto('/');
     await page.getByRole('article').filter({ hasText: 'Trase' }).click();
-    const row = page.getByRole('list', { name: 'Fit breakdown' }).getByRole('listitem').filter({ has: page.getByText('Location', { exact: true }) });
-    await row.getByRole('button', { name: 'Location: AI 10.0. Set your own Location score', exact: true }).click();
-    await page.getByRole('textbox', { name: 'Your Location score' }).fill('2');
-    await page.keyboard.press('Enter');
-    await expect(row.getByTestId('aimark')).toBeVisible();
-    // Both read in one frame: the sheet slides in, and two separate reads would measure it moving.
-    const past = await row.evaluate((li) => {
-      const tick = li.querySelector('[data-testid="aimark"]')!.getBoundingClientRect();
-      const bar = li.querySelector('[data-testid="bar"]')!.parentElement!.getBoundingClientRect();
-      return tick.right - bar.right;
-    });
-    expect(past).toBeLessThanOrEqual(0.01);
-    expect(past).toBeGreaterThan(-1); // and still at the end, not short of it
+    const widths = await page.getByRole('list', { name: 'Fit breakdown' }).getByRole('slider').evaluateAll((bs) => bs.map((b) => b.getBoundingClientRect().width));
+    expect(widths).toHaveLength(6);
+    expect(widths.every((w) => w === widths[0])).toBe(true);
+    expect(widths[0]).toBeGreaterThan(40);
+    expect(await noOverflow(page)).toBe(true);
   });
 }
+
+// One gesture, one save (fix round, finding 1): React's onChange is the platform's `input` event, which a drag fires once per step
+// (measured in chromium: 10 saves for one press-and-drag), so the save listens on the native `change`, which fires once per gesture,
+// and React's onChange paints the fill only. jsdom fires one event per fireEvent, so only a real pointer here can see either
+// difference; dropping the paint turns the mid-gesture read red, and saving from the paint turns the PUT count red.
+test('a press-and-drag across a bar paints its fill under the pointer, and sends one save carrying the value the drag landed on', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const puts = await serve(page);
+  await page.goto('/');
+  await page.getByRole('article').filter({ hasText: 'Trase' }).click();
+  const bar = page.getByRole('list', { name: 'Fit breakdown' }).getByRole('listitem').filter({ has: page.getByText('Skills', { exact: true }) }).getByRole('slider');
+  const box = (await bar.boundingBox())!;
+  const y = box.y + box.height / 2;
+  const start = await bar.evaluate((el) => Number((el as HTMLInputElement).value)); // where the gesture starts: the AI's value, nothing rated
+  await page.mouse.move(box.x + 1, y);
+  await page.mouse.down();
+  for (let i = 1; i <= 10; i++) {
+    await page.mouse.move(box.x + (box.width * i) / 10, y);
+    if (i === 5) {
+      // Mid-gesture, before the release: the thumb is zeroed, so the fill is the only position feedback a drag
+      // has. Its edge must be where the pointer left it, not where the gesture started - and the pointer must have moved off it,
+      // so the arm cannot pass while the bar is still painting the value it started on.
+      const mid = await bar.evaluate((el) => {
+        const b = el as HTMLInputElement;
+        return { value: Number(b.value), stop: Number(/(\d+(?:\.\d+)?)%/.exec(b.style.backgroundImage)?.[1] ?? -1) };
+      });
+      expect(mid.value).toBeLessThan(start);
+      expect(mid.stop).toBe(mid.value * 10);
+    }
+  }
+  await page.mouse.up();
+  await expect.poll(() => puts.length, { timeout: 5_000 }).toBe(1); // the gesture's saves are serialised in one scope
+  expect(puts).toEqual([{ skills: 10 }]); // one PUT for the gesture, carrying the value it landed on
+});

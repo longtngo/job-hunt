@@ -5,6 +5,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BREAKDOWN_KEYS } from '@jh/shared';
 import { DB } from '../db/tokens';
 import { openDb, type DbHandle } from '../db/db';
 import { PipelineService } from '../pipeline/pipeline.service';
@@ -68,9 +69,49 @@ describe('routes', () => {
 
   it('PUT rejects below 11 with 400; a valid autoDismiss is saved', async () => {
     expect((await json('PUT', '/profile', { autoDismiss: { enabled: true, below: 11 } })).status).toBe(400);
-    expect((await json('GET', '/profile')).body.autoDismiss).toEqual({ enabled: false, below: 5 });
+    expect((await json('GET', '/profile')).body.autoDismiss).toEqual({ enabled: false, below: 6 });
     const ok = await json('PUT', '/profile', { autoDismiss: { enabled: true, below: 7 } });
     expect(ok.body).toMatchObject({ autoDismiss: { enabled: true, below: 7 }, version: 1 });
+  });
+
+  it('PUT /profile scoreWeights: all six save and come back; a partial map or a seventh key is refused', async () => {
+    const six = { skills: 1, level: 1, location: 1, pay: 1, bonus_equity: 1, culture: 1 };
+    expect((await json('GET', '/profile')).body.scoreWeights).toEqual(six); // nothing stored yet reads all 1
+    const saved = { ...six, skills: 3, pay: 0.5, bonus_equity: 5, culture: 2.5 };
+    const ok = await json('PUT', '/profile', { scoreWeights: saved });
+    expect(ok.status).toBe(200);
+    expect(ok.body).toMatchObject({ scoreWeights: saved, version: 1 }); // invariant 3: a weight save does not bump the version
+    expect((await json('GET', '/profile')).body.scoreWeights).toEqual(saved);
+    // All six are required: one key alone is refused, and the stored weights are unchanged.
+    const partial = await json('PUT', '/profile', { scoreWeights: { pay: 2 } });
+    expect(partial.status).toBe(400);
+    expect(partial.body.message).toBe('scoreWeights.skills: Invalid input: expected number, received undefined');
+    // Strict at both levels: a seventh weight key and an unknown body key are refused, never stripped and stored.
+    const extra = await json('PUT', '/profile', { scoreWeights: { ...six, growth: 1 } });
+    expect(extra.status).toBe(400);
+    expect(extra.body.message).toBe('scoreWeights: Unrecognized key: "growth"');
+    expect((await json('PUT', '/profile', { scoreWeights: six, note: 'x' })).body.message).toBe('Unrecognized key: "note"');
+    expect((await json('GET', '/profile')).body.scoreWeights).toEqual(saved);
+  });
+
+  // One arm per key: a body missing exactly one key is refused, so making any single key optional is caught.
+  it.each(BREAKDOWN_KEYS)('PUT /profile scoreWeights: missing only %s is 400 (all six are required)', async (key) => {
+    const six = { skills: 1, level: 1, location: 1, pay: 1, bonus_equity: 1, culture: 1 };
+    const r = await json('PUT', '/profile', { scoreWeights: Object.fromEntries(Object.entries(six).filter(([k]) => k !== key)) });
+    expect(r.status).toBe(400);
+    expect(r.body.message).toBe(`scoreWeights.${key}: Invalid input: expected number, received undefined`);
+    expect((await json('GET', '/profile')).body.scoreWeights).toEqual(six); // nothing stored
+  });
+
+  it('PUT /profile scoreWeights: off the 0.5 step, out of range, or a wrong type is 400 and nothing is stored', async () => {
+    const six = { skills: 1, level: 1, location: 1, pay: 1, bonus_equity: 1, culture: 1 };
+    const offStep = await json('PUT', '/profile', { scoreWeights: { ...six, skills: 0.3 } });
+    expect(offStep.status).toBe(400);
+    expect(offStep.body.message).toBe('scoreWeights.skills: Invalid number: must be a multiple of 0.5');
+    // No Infinity arm: JSON.stringify(Infinity) is null, so it would repeat the null arm over HTTP.
+    for (const bad of [{ ...six, skills: 5.5 }, { ...six, skills: -0.5 }, { ...six, skills: '2' }, { ...six, skills: null }])
+      expect((await json('PUT', '/profile', { scoreWeights: bad })).status).toBe(400);
+    expect((await json('GET', '/profile')).body.scoreWeights).toEqual(six);
   });
 
   it('PUT /profile apply fields: valid saves, applyKeepOpenMin outside 1-120 or a bad enum is 400', async () => {

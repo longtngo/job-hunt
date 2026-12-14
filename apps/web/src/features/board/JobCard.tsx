@@ -1,4 +1,4 @@
-import type { JobSummary } from '@jh/shared';
+import { BREAKDOWN_KEYS, type JobSummary } from '@jh/shared';
 import { companyLabel } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { MetaLine, NewChip } from '@/features/shared/MetaLine';
@@ -27,7 +27,7 @@ export function JobCard({ job: j, onOpen, draggable, selected, noProfile, onChat
       }}
       className={cn('grid grid-cols-[46px_1fr] overflow-hidden rounded-lg border bg-card hover:border-primary/45', draggable ? 'cursor-grab' : 'cursor-pointer', selected && 'border-primary ring-1 ring-primary')}
     >
-      <ScoreTile score={j.score} yours={j.scoreYours} stale={j.stale} noProfile={!!noProfile && j.score == null} ingest={!!j.progress && !j.error && initial} error={!!j.error && initial} label={handLineShown(j) ? 'no score' : undefined} className="text-[19px]" />
+      <ScoreTile score={j.score} yours={j.ratedByYou === BREAKDOWN_KEYS.length} stale={j.stale} noProfile={!!noProfile && j.score == null} ingest={!!j.progress && !j.error && initial} error={!!j.error && initial} label={handLineShown(j) ? 'no score' : undefined} className="text-[19px]" />
       <div className="min-w-0 px-2.5 py-2">
         <div className="flex items-start gap-1.5">
           <div className="line-clamp-2 min-w-0 break-words font-semibold" title={companyLabel(j)}>{companyLabel(j)}</div>

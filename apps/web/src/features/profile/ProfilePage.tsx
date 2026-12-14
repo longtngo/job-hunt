@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { AutoDismiss, belowLine, protectedApplying, copy, DEFAULT_WORK_MODE, HOME_CITY_NAMES, type Preferences, type ProfileData } from '@jh/shared';
+import { AutoDismiss, belowLine, BREAKDOWN_KEYS, protectedApplying, copy, DEFAULT_WEIGHTS, DEFAULT_WORK_MODE, HOME_CITY_NAMES, SCORE_LABEL, scoreWeights, type BreakdownKey, type Preferences, type ProfileData } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -153,6 +153,54 @@ function PrefsForm({ initial, homeCity }: { initial: Partial<Preferences>; homeC
   );
 }
 
+// Its own save, and no stale banner: a weight is not an AI input, so the score is recomputed at read time and nothing
+// is re-scored. The save leaves profile.version alone (invariant 3), so a bump would mark every scored job stale.
+function WeightsCard({ saved }: { saved: ProfileData['scoreWeights'] }) {
+  const put = usePutProfile();
+  const track = useLostSave(); // a save queued before leaving still runs; if it fails then, the inline error is gone, so the toast tells
+  // Nothing stored yet reads all 1: the reader's default (DEFAULT_WEIGHTS), not a second copy of it.
+  const [draft, setDraft] = useState<Record<BreakdownKey, string>>(() => Object.fromEntries(BREAKDOWN_KEYS.map((k) => [k, String((saved ?? DEFAULT_WEIGHTS)[k])])) as Record<BreakdownKey, string>);
+  // The schema is the only holder of the 0.5 step (an input's `step` attribute holds nothing), and it refuses an empty
+  // field as NaN, so a cleared input fails the save with its own error instead of storing 0.
+  const parsed = scoreWeights.safeParse(Object.fromEntries(BREAKDOWN_KEYS.map((k) => [k, draft[k].trim() === '' ? NaN : Number(draft[k])])));
+  // 0 also when all six are 0: no share is claimed then, the same safe side as an invalid draft.
+  // ponytail: the shares are the DRAFT's, and only while all six are valid - one wrong field hides all six rather than
+  // showing a total that cannot be true. Ceiling: no partial readout while typing. Upgrade: divide by each field's own
+  // value when it is finite, if a live per-field share is wanted.
+  const total = parsed.success ? BREAKDOWN_KEYS.reduce((s, k) => s + parsed.data[k], 0) : 0;
+  const errId = useId();
+  // A3: the schema names the field it refused, so only that field is marked invalid and described by the error; a valid weight
+  // beside it is left alone (main's per-field convention, 93c118456). A server refusal is save-level, not one of these fields.
+  const bad = parsed.success ? null : parsed.error;
+  const refused = (k: BreakdownKey) => !!bad?.issues.some((i) => i.path[0] === k);
+  const save = () => {
+    if (!parsed.success) return; // the error line is already showing; nothing is sent, so no partial map is stored
+    put.mutateAsync({ scoreWeights: parsed.data }).catch(track('weights-save', "Couldn't save your score weights. Nothing was changed.").failed);
+  };
+  return (
+    <Box title="Score weights">
+      <div className="grid gap-2 sm:grid-cols-2">
+        {BREAKDOWN_KEYS.map((k) => (
+          <div key={k} className="flex items-center gap-2">
+            <Label htmlFor={`weight-${k}`} className="flex-1">{SCORE_LABEL[k]}</Label>
+            <Input id={`weight-${k}`} type="number" min={0} max={5} step={0.5} className="w-20" aria-invalid={refused(k) || undefined} aria-describedby={refused(k) ? errId : undefined}
+              value={draft[k]} onChange={(e) => setDraft((o) => ({ ...o, [k]: e.target.value }))} />
+            <span className="w-32 text-xs text-muted-foreground">{parsed.success && total > 0 ? `${Math.round((parsed.data[k] / total) * 100)}% of the score` : ''}</span>
+          </div>
+        ))}
+      </div>
+      <div className="mt-3 flex items-center gap-3">
+        <Button onClick={save} disabled={put.isPending}>{put.isPending ? 'Saving…' : 'Save weights'}</Button>
+        {/* Every status region stays mounted, so a screen reader hears its text arrive; empty, it takes no room. */}
+        <span role="status" className="text-sm empty:absolute">{put.isSuccess && 'Saved'}</span>
+        {!parsed.success ? <span id={errId} role="alert" className="text-sm text-destructive">Enter a number from 0 to 5 for each criterion, in steps of 0.5.</span>
+          : put.isError ? <span id={errId} role="alert" className="text-sm text-destructive">{errText(put.error)}</span> : null}
+      </div>
+      <p className="mt-2 text-sm text-muted-foreground">Changes apply to the scores straight away.</p>
+    </Box>
+  );
+}
+
 const LINE_DEBOUNCE_MS = 300;
 const validLine = (v: string) => AutoDismiss.shape.below.safeParse(Number(v)).success; // '' is 0: refused
 
@@ -265,6 +313,7 @@ export function ProfilePage() {
       )}</div>
       <Resume p={p} />
       <PrefsForm initial={p.preferences} homeCity={p.homeCity} />
+      <WeightsCard saved={p.scoreWeights} />
       <AutoDismissCard saved={p.autoDismiss} />
       <Box id="learning" title={copy.learning.title} hint={copy.learning.hint}><Learning /></Box>
       <Box id="application-details" title="Application details" hint="What the agent puts in application forms. Blanks are asked when a form needs them."><ApplicationDetails p={p} /></Box>

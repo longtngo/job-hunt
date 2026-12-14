@@ -25,6 +25,8 @@ export type RatingRow = {
   kind: string;
   criterion: string | null;
   value: number | null;
+  /** The user's note about the criterion, as stored: null for none. Only a 'note' row carries one. */
+  note: string | null;
   aiValue: number | null;
   aiScore: number | null;
   scoreRunId: number | null;
@@ -45,6 +47,18 @@ export function foldRatings(rows: RatingRow[]): YourScores {
   return mine;
 }
 
+/** The user's notes per criterion, the same fold over the 'note' rows: newest per criterion wins, a NULL note clears it.
+ * The caller scopes the rows to one job (or groups them by job first), as with `foldRatings`. */
+export function foldNotes(rows: RatingRow[]): Partial<Record<BreakdownKey, string>> {
+  const notes: Partial<Record<BreakdownKey, string>> = {};
+  for (const r of byId(rows)) {
+    if (r.kind !== 'note' || !isBreakdownKey(r.criterion)) continue;
+    if (r.note === null) delete notes[r.criterion];
+    else notes[r.criterion] = r.note;
+  }
+  return notes;
+}
+
 export interface Lesson {
   jobId: number;
   ratings: YourScores;
@@ -53,7 +67,9 @@ export interface Lesson {
   rated: boolean;
 }
 
-function byJob<T extends { jobId: number }>(xs: T[]): Map<number, T[]> {
+/** Rows grouped by their jobId, each job's rows in the order they came. A caller holding rows for several jobs groups them first:
+ * the folds below read one job's rows at a time. */
+export function byJob<T extends { jobId: number }>(xs: T[]): Map<number, T[]> {
   const m = new Map<number, T[]>();
   for (const x of xs) {
     const own = m.get(x.jobId);

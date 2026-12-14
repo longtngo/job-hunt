@@ -23,18 +23,20 @@ describe('your scores copy, word for word from the agreed UI', () => {
     expect(copy.yours.backToast).toBe("Back to the AI's scores.");
     expect(copy.yours.undo).toBe('Undo');
     expect(copy.yours.setOverall).toBe('Set your overall');
-    expect(copy.yours.captionOverall).toBe('You set the overall yourself; it wins over the criteria.');
+    expect(copy.yours.captionOverall).toBe('You set the overall yourself; it wins over the criteria below.');
     expect(copy.yours.saving('Pay')).toBe('Saving your Pay score…');
     expect(copy.yours.error(8, 'Culture')).toBe("Couldn't save your 8 for Culture: it did not go through. The AI's score shows until it saves.");
     expect(copy.yours.notSaved).toBe('Not saved');
     expect(copy.yours.retry(8)).toBe('Retry 8');
     expect(copy.yours.badge).toBe('yours');
     expect(copy.yours.ratedOf5(2)).toBe('2 of 6 rated by you');
-    // From the agreed prototype (v2.html), word for word.
-    expect(copy.yours.hint).toBe('Click a score to set your own, a whole number 0-10.');
+    // The bar is the control, so the hint names dragging it (ui-spec :19).
+    expect(copy.yours.hint).toBe('Drag or click a bar to change your rating, a whole number 0-10.');
     expect(copy.yours.changeOverall).toBe('Change your overall');
     expect(copy.yours.clearOverall).toBe('Clear your overall');
     expect(copy.yours.scoreIt).toBe('Score it with AI');
+    // The capped number is the score the job shows, rated or not: the AI's own average is capped at 2 too.
+    expect(copy.yours.dealbreakerCapped('on-call, crypto')).toBe('Dealbreaker hit: on-call, crypto. The score is capped at 2.');
   });
 });
 
@@ -113,7 +115,7 @@ describe('rejected copy', () => {
     expect(r.notRight).toBe('Not right, move back to To decide');
     expect(r.change).toBe('Change scores');
     expect(r.editTitle('Acme')).toBe('Your scores for Acme');
-    expect(r.editHint).toBe("Click a score to set your own, a whole number 0-10, as in the job's detail. Your scores teach the scorer.");
+    expect(r.editHint).toBe("Drag or click a bar to set your own, a whole number 0-10, as in the job's detail. Your scores teach the scorer.");
     expect(r.clears('5.2', 5)).toBe('5.2 clears your line of 5. Saving moves it back to To decide.');
     expect(r.stays('4.6', 5)).toBe('4.6 is still below your line of 5. Saving keeps it here, with your scores.');
     expect(r.cancel).toBe('Cancel');

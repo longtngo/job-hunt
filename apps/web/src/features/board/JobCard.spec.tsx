@@ -11,9 +11,11 @@ const view = (j: ReturnType<typeof job>, onOpen = vi.fn(), draggable = true) => 
 };
 
 describe('JobCard', () => {
-  it('your scores: some criteria rated keeps "fit" with "<n> of 6 rated by you"; a score all yours reads "yours" with no badge; none rated has no badge', () => {
+  // The tile's word (ui-spec): "yours" only when all six criteria are rated, nothing otherwise; no "fit" word at all. The last arm
+  // is the control: an overall-only rating makes the score all yours (scoreYours), yet with nothing rated the tile carries no word.
+  it('your scores: some criteria rated carries no word with "<n> of 6 rated by you"; all six rated reads "yours" with no badge; none rated and an overall-only job carry no word', () => {
     view(job(1, { score: 5.2, ratedByYou: 2 }));
-    expect(screen.getByTestId('score').textContent).toBe('5.2fit');
+    expect(screen.getByTestId('score').textContent).toBe('5.2');
     expect(screen.getByText('2 of 6 rated by you')).toBeTruthy();
     cleanup();
     view(job(2, { score: 4.8, ratedByYou: 6, scoreYours: true }));
@@ -21,7 +23,11 @@ describe('JobCard', () => {
     expect(screen.queryByText(/rated by you/)).toBeNull();
     cleanup();
     view(job(3, { score: 6 }));
+    expect(screen.getByTestId('score').textContent).toBe('6.0'); // nothing rated: no word, and specifically not "fit"
     expect(screen.queryByText(/rated by you/)).toBeNull();
+    cleanup();
+    view(job(4, { score: 5.5, ratedByYou: 0, scoreYours: true })); // the score is all yours; nothing is rated
+    expect(screen.getByTestId('score').textContent).toBe('5.5');
   });
 
   // As the meta line: an Initialized card being read or failed shows neither; once on the board, a working card keeps both.

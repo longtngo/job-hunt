@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { copy, type JobSummary, type RejectedEntry } from '@jh/shared';
+import { BREAKDOWN_KEYS, copy, type JobSummary, type RejectedEntry } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { useMoveBack, useOkRejected, useUndoMoveBack, useUndoOk } from '@/api/hooks';
@@ -184,7 +184,9 @@ function RejectedCard({ entry: e, job: j, line, onOpen, onGone, held, begin, end
   const name = jobInSentence(j, true);
   const undoMove = () => undoBack.mutateAsync(j.id);
   const closeEditor = () => { setEditing(false); ed.reset(); change.current?.focus(); };
-  const tile = editing && ed.overall ? ed.overall : { score: j.score, yours: j.scoreYours };
+  // The tile's word (ui-spec): "yours" only when all six criteria are rated. The live overall's own `yours` reads a saved overall as
+  // all yours with nothing rated, so the editing branch gates on its rated count like the rest.
+  const tile = editing && ed.overall ? { ...ed.overall, yours: ed.overall.rated === BREAKDOWN_KEYS.length } : { score: j.score, yours: j.ratedByYou === BREAKDOWN_KEYS.length };
   const live = editing ? ed.overall?.score ?? null : null;
   const following = live != null && live.toFixed(1) !== e.score.toFixed(1);
   // The reason is green once the live score clears the line: a red box saying "now clears" would contradict itself.

@@ -19,11 +19,12 @@ describe('ScoreTile', () => {
     r.rerender(<ScoreTile score={null} label="no score" error />);
     expect(screen.getByTestId('score').textContent).toBe('!');
     r.rerender(<ScoreTile score={7} label="no score" />);
-    expect(screen.getByTestId('score').textContent).toBe('7.0fit');
+    expect(screen.getByTestId('score').textContent).toBe('7.0');
   });
-  it('yours labels the tile "yours" in place of "fit"', () => {
+  it('yours labels the tile "yours"; no word otherwise, never "fit" (ui-spec)', () => {
     const r = render(<ScoreTile score={5.2} />);
-    expect(screen.getByTestId('score').textContent).toBe('5.2fit');
+    expect(screen.getByTestId('score').textContent).toBe('5.2');
+    expect(screen.queryByText('fit')).toBeNull();
     r.rerender(<ScoreTile score={4.8} yours />);
     expect(screen.getByTestId('score').textContent).toBe('4.8yours');
   });

@@ -4,12 +4,13 @@ import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { and, eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { autoDismissAfterRefreshNote, autoDismissNote, companyKey, copy, DAY, RESEARCH_TTL_DAYS } from '@jh/shared';
+import { agreement, autoDismissAfterRefreshNote, autoDismissNote, companyKey, copy, DAY, DEFAULT_WEIGHTS, differ, foldRatings, newLessons, RESEARCH_TTL_DAYS, SCORE_KEYS, YourScoresPatch } from '@jh/shared';
+import { ActivityService } from '../activity/activity.service';
 import { applyRuns, chatMessages, jobs, learnedPrefs, profile, ratingEvents, rounds, runs, statusEvents } from '../db/schema';
 import { cardCompany, dismissedOf, historyOf, resumeStep, type RunRow } from './jobs.service';
 import { chatJobOf } from '../chat/chat.service';
 import { makeFixture, scoreOut, seedRun, type Fixture } from './test-helpers';
-import { forgetScoreInputs, noteScoreInputs, scorePrefs } from '../learning/state';
+import { forgetScoreInputs, noteScoreInputs, ratingRows, scorePrefs, storedPairs } from '../learning/state';
 
 let f: Fixture;
 beforeEach(async () => {
@@ -2204,19 +2205,19 @@ describe('your scores', () => {
 
   it('a criterion change moves the score in list, detail and the return (I1)', () => {
     const { id } = rated();
-    expect(f.svc.setScores(id, { pay: 2, culture: 8 })).toEqual({ score: 5.2 });
-    expect(f.svc.list().jobs[0]).toMatchObject({ score: 5.2, ratedByYou: 2, scoreYours: false });
+    expect(f.svc.setScores(id, { pay: 2, culture: 8 })).toEqual({ score: 6.6 });
+    expect(f.svc.list().jobs[0]).toMatchObject({ score: 6.6, ratedByYou: 2, scoreYours: false });
     const d = f.svc.detail(id);
     expect(d.yourScores).toEqual({ pay: 2, culture: 8 });
-    expect(d.score).toBe(5.2);
+    expect(d.score).toBe(6.6);
   });
 
   it('each change writes one score row with the AI snapshot and the runs in force (I4)', () => {
     const { id, readId, scoreId } = rated();
     f.svc.setScores(id, { pay: 2, culture: 8 });
     expect(rows(id)).toEqual([
-      expect.objectContaining({ kind: 'score', by: 'user', criterion: 'pay', value: 2, aiValue: 3, aiScore: 5, score: 5.2, scoreRunId: scoreId, readRunId: readId, at: new Date(f.clock.t) }),
-      expect.objectContaining({ kind: 'score', by: 'user', criterion: 'culture', value: 8, aiValue: 6, aiScore: 5, score: 5.2, scoreRunId: scoreId, readRunId: readId }),
+      expect.objectContaining({ kind: 'score', by: 'user', criterion: 'pay', value: 2, aiValue: 3, aiScore: 5, score: 6.6, scoreRunId: scoreId, readRunId: readId, at: new Date(f.clock.t) }),
+      expect.objectContaining({ kind: 'score', by: 'user', criterion: 'culture', value: 8, aiValue: 6, aiScore: 5, score: 6.6, scoreRunId: scoreId, readRunId: readId }),
     ]);
   });
 
@@ -2232,9 +2233,9 @@ describe('your scores', () => {
     f.svc.setScores(id, { pay: 2 });
     f.svc.setScores(id, { pay: 2, skills: null });
     expect(rows(id)).toHaveLength(1);
-    expect(f.svc.setScores(id, { pay: null })).toEqual({ score: 5 });
+    expect(f.svc.setScores(id, { pay: null })).toEqual({ score: 6.4 });
     expect(rows(id)).toHaveLength(2);
-    expect(rows(id)[1]).toMatchObject({ criterion: 'pay', value: null, aiValue: 3, score: 5 });
+    expect(rows(id)[1]).toMatchObject({ criterion: 'pay', value: null, aiValue: 3, score: 6.4 });
     expect(f.svc.detail(id).yourScores).toEqual({});
   });
 
@@ -2246,7 +2247,8 @@ describe('your scores', () => {
   });
 
   it('an unrated job keeps its AI score', () => {
-    rated();
+    // No breakdown: an unrated job keeps the AI's own score (the fallback arm).
+    rated('https://a.com/j/1', scoreOut(5));
     expect(f.svc.list().jobs[0]).toMatchObject({ score: 5, ratedByYou: 0, scoreYours: false });
     expect(f.svc.detail(f.svc.list().jobs[0].id).yourScores).toEqual({});
   });
@@ -2390,7 +2392,7 @@ describe('your scores', () => {
       expect(rows(id).filter((r) => r.kind === 'rescore')).toEqual([
         expect.objectContaining({ by: 'system', criterion: null, value: null, aiValue: null, aiScore: 7, score: f.svc.detail(id).score, scoreRunId, readRunId: readId, at: new Date(f.clock.t) }),
       ]);
-      expect(f.svc.detail(id).score).toBe(6.2); // 7 + (2 - 7) / 6: the new run has no breakdown
+      expect(f.svc.detail(id).score).toBe(2); // the new run has no breakdown: only pay 2 has a value
     });
 
     it('none on an unrated job, none for an output-less run', () => {
@@ -2419,6 +2421,280 @@ describe('your scores', () => {
     seedRun(f, { jobId: id, kind: 'score', state: 'done', output: scoreOut(7, all(7)) });
     f.scoreDone(id, 7);
     expect(f.svc.detail(id).score).toBe(4.8);
+  });
+
+  describe('a note rides with a rating', () => {
+    /** What the readers compute over a job's rows: the fold, the pairs the lessons and the agreement read, and the feed's line count. */
+    const reading = (id: number) => ({
+      fold: foldRatings(ratingRows(f.handle, id)),
+      pairs: storedPairs(f.handle, ratingRows(f.handle)),
+      feed: new ActivityService(f.handle, () => f.clock.t).list().events.filter((e) => e.jobId === id).length,
+    });
+
+    it('a note with no value change writes one note row and no score row (I4, I4c)', () => {
+      const { id } = rated();
+      f.svc.setScores(id, { pay: 2 });
+      const before = rows(id).length;
+      expect(f.svc.setScores(id, { note: { pay: 'paid well, but the commute' } })).toEqual({ score: 6.2 });
+      expect(rows(id)).toHaveLength(before + 1); // no other row appeared
+      expect(rows(id).at(-1)).toMatchObject({
+        kind: 'note', by: 'user', criterion: 'pay', value: null, note: 'paid well, but the commute',
+        aiValue: null, aiScore: null, scoreRunId: null, source: null, score: 6.2, at: new Date(f.clock.t),
+      });
+      expect(f.svc.detail(id).yourScores).toEqual({ pay: 2 });
+      expect(f.svc.detail(id).score).toBe(6.2);
+    });
+
+    it('a cleared note stores NULL, and so does an empty or whitespace-only one', () => {
+      const { id } = rated();
+      f.svc.setScores(id, { note: { pay: null } });
+      expect(rows(id).map((r) => [r.kind, r.criterion, r.note, r.value])).toEqual([['note', 'pay', null, null]]);
+      f.svc.setScores(id, { note: { culture: '', skills: '   ' } });
+      expect(rows(id).map((r) => [r.kind, r.criterion, r.note])).toEqual([
+        ['note', 'pay', null], ['note', 'culture', null], ['note', 'skills', null],
+      ]);
+      expect(f.svc.detail(id).yourScores).toEqual({});
+    });
+
+    it('a note on a criterion nobody rated writes its row and leaves the fold and the score alone', () => {
+      const { id } = rated();
+      f.svc.setScores(id, { note: { culture: 'the team looks fine' } });
+      expect(rows(id)).toHaveLength(1);
+      expect(rows(id)[0]).toMatchObject({ kind: 'note', criterion: 'culture', value: null, note: 'the team looks fine' });
+      expect(f.svc.detail(id).yourScores).toEqual({});
+      expect(f.svc.detail(id).score).toBe(6.4); // the AI's own, unchanged
+    });
+
+    it('two criteria noted in one body write two rows, in the order given: the arm a scalar note cannot pass', () => {
+      const { id } = rated();
+      const hostile = 'a $b | c [d] * e -f\nsecond line';
+      f.svc.setScores(id, { note: { pay: hostile, culture: 'fine' } });
+      expect(rows(id).map((r) => [r.kind, r.criterion, r.note])).toEqual([['note', 'pay', hostile], ['note', 'culture', 'fine']]);
+    });
+
+    it('the patch takes a note-only body and refuses one with neither a score key nor a note entry', () => {
+      expect(YourScoresPatch.safeParse({ note: { pay: 'x' } }).success).toBe(true);
+      expect(YourScoresPatch.safeParse({ note: { pay: null } }).success).toBe(true);
+      for (const bad of [{}, { note: {} }, { note: { growth: 'x' } }, { note: 'x' }, { note: { pay: 5 } }, { note: { pay: null }, bogus: 1 }])
+        expect(YourScoresPatch.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    });
+
+    it('a body with no note key writes only score rows: one rating, and Back with all seven nulls', () => {
+      const { id } = rated();
+      expect(YourScoresPatch.safeParse({ pay: 7 }).success).toBe(true); // the note record is optional, so a rating-only body parses
+      f.svc.setScores(id, { pay: 7 });
+      expect(rows(id).map((r) => [r.kind, r.criterion, r.value, r.note])).toEqual([['score', 'pay', 7, null]]);
+      // Back sends all seven keys null (six criteria plus the overall); a key already null changes nothing, so rate all seven first.
+      const back = rated('https://b.com/j/1').id;
+      const cleared: YourScoresPatch = { skills: null, level: null, location: null, pay: null, bonus_equity: null, culture: null, overall: null };
+      expect(SCORE_KEYS).toHaveLength(7);
+      expect(YourScoresPatch.safeParse(cleared).success).toBe(true);
+      f.svc.setScores(back, { skills: 1, level: 2, location: 3, pay: 4, bonus_equity: 5, culture: 6, overall: 7 });
+      expect(rows(back)).toHaveLength(7);
+      f.svc.setScores(back, cleared, 'back');
+      expect(rows(back)).toHaveLength(14);
+      expect(rows(back).every((r) => r.note === null)).toBe(true);
+      expect(rows(back).slice(7).map((r) => `${r.kind}:${r.criterion}:${r.value}:${r.source}`)).toEqual(SCORE_KEYS.map((k) => `score:${k}:null:back`));
+    });
+
+    it('a note beside a value change writes the score rows first and the note rows after', () => {
+      const { id } = rated();
+      expect(f.svc.setScores(id, { pay: 2, culture: 8, note: { pay: 'x', culture: 'y' } })).toEqual({ score: 6.6 });
+      expect(rows(id).map((r) => [r.kind, r.criterion, r.value, r.note])).toEqual([
+        ['score', 'pay', 2, null], ['score', 'culture', 8, null], ['note', 'pay', null, 'x'], ['note', 'culture', null, 'y'],
+      ]);
+    });
+
+    it('a note-only save changes nothing the readers compute: fold, pairs, differ, agreement and the feed (I4b)', () => {
+      const { id } = rated();
+      f.svc.setScores(id, { pay: 2 }); // a rated criterion, against the AI's 3
+      const before = reading(id);
+      expect(before.pairs).toHaveLength(1); // the arm only means something with a pair that could move
+      expect(before.feed).toBeGreaterThan(0);
+      expect(differ(before.pairs)[3]).toEqual({ criterion: 'pay', delta: -1 });
+      f.svc.setScores(id, { note: { pay: 'still good', culture: 'never mind' } }); // a rated and an unrated criterion
+      const after = reading(id);
+      expect(after.fold).toEqual(before.fold);
+      expect(after.pairs).toEqual(before.pairs);
+      expect(differ(after.pairs)).toEqual(differ(before.pairs));
+      expect(agreement(after.pairs, f.clock.t).counted).toBe(agreement(before.pairs, f.clock.t).counted);
+      expect(after.feed).toBe(before.feed);
+    });
+
+    it('the same holds once a rescore has landed: pairs still reads the newest no-source score row (I4b)', () => {
+      const { id } = rated();
+      f.svc.setScores(id, { pay: 2 });
+      f.scoreDone(id, 7); // a rescore row lands under the rating
+      const before = reading(id);
+      expect(before.pairs).toHaveLength(1);
+      expect(before.pairs[0]).toMatchObject({ key: 'pay', value: 2, ai: 3 });
+      f.svc.setScores(id, { note: { pay: 'still good' } });
+      const after = reading(id);
+      expect(after.fold).toEqual(before.fold);
+      expect(after.pairs).toEqual(before.pairs);
+      expect(differ(after.pairs)).toEqual(differ(before.pairs));
+      expect(agreement(after.pairs, f.clock.t).counted).toBe(agreement(before.pairs, f.clock.t).counted);
+      expect(after.feed).toBe(before.feed);
+    });
+
+    it('a note-only save leaves the fold and newLessons alone but still fires the lessons hook (I8)', async () => {
+      const { id } = rated();
+      const cursor = rows(id).at(-1)?.id ?? 0; // no rating row yet
+      f.svc.setScores(id, { pay: 2 });
+      expect(newLessons(ratingRows(f.handle), cursor)).toBe(1); // the rating is one new lesson
+      await new Promise(setImmediate); // the rating's own hook call, before the counting starts
+      let fired = 0;
+      f.svc.onLessons(() => fired++);
+      f.svc.setScores(id, { note: { pay: 'still good' } });
+      expect(fired).toBe(0); // never inside the write
+      await new Promise(setImmediate);
+      expect(fired).toBe(1); // setScores fires the hook on every write, a note-only one included
+      expect(newLessons(ratingRows(f.handle), cursor)).toBe(1); // the note row is not a lesson
+      expect(foldRatings(ratingRows(f.handle, id))).toEqual({ pay: 2 });
+    });
+
+    it('a 501-code-point note whose 500th code unit is a high surrogate is clipped by code point, not code unit (Review Focus 1)', () => {
+      const { id } = rated();
+      const note = 'a'.repeat(499) + '\u{1F600}' + 'a'; // 501 code points, 502 code units: the pair straddles index 499
+      expect(Array.from(note)).toHaveLength(501);
+      expect(YourScoresPatch.safeParse({ note: { pay: note } }).success).toBe(true); // the schema caps nothing
+      f.svc.setScores(id, { note: { pay: note } });
+      const stored = rows(id)[0].note ?? expect.unreachable('no note was stored');
+      expect(stored).toHaveLength(501); // code units kept, so the pair is whole
+      expect(stored.endsWith('\u{1F600}')).toBe(true);
+      expect(stored).not.toContain('\u{FFFD}'); // slice(0, 500) would store one
+    });
+
+    it('a note is stored trimmed, so stray whitespace never reaches the column', () => {
+      const { id } = rated();
+      f.svc.setScores(id, { note: { pay: '  paid well  ' } });
+      const stored = rows(id)[0].note ?? expect.unreachable('no note was stored');
+      expect(stored).toBe('paid well');
+    });
+
+    it('a move back whose scores and note the line refuses stores nothing: one transaction, both discarded (Review Focus 2)', () => {
+      line(true, 5);
+      const id = mk('https://a.com/j/1');
+      f.scoreDone(id, 3);
+      expect(status(id).status).toBe('done');
+      const before = allEvents(id).length;
+      expect(() => f.svc.moveBack(id, allEvents(id).at(-1)!.id, { pay: 1, note: { pay: 'worth it anyway' } }))
+        .toThrow(new ConflictException('Your scores keep it below your line of 5.'));
+      expect(rows(id)).toHaveLength(0); // the score row and the note row both rolled back
+      expect(allEvents(id)).toHaveLength(before); // no done -> ingested event
+      expect(status(id).status).toBe('done');
+    });
+
+    it('a note insert that fails rolls the whole save back: the score rows and the first note row with it (multi-unit fixture, I8)', () => {
+      const { id } = rated();
+      const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      // Three inserts in one transaction: the score rows, then one note row per criterion. The trigger fails the second note.
+      f.handle.sqlite.exec("create trigger note_fail before insert on rating_events when new.kind = 'note' and new.criterion = 'culture' begin select raise(abort, 'note trigger'); end");
+      expect(() => f.svc.setScores(id, { pay: 7, culture: 8, note: { pay: 'x', culture: 'y' } })).toThrow(/note trigger/);
+      expect(rows(id)).toHaveLength(0);
+      expect(warn).toHaveBeenCalledWith(expect.objectContaining({ event: 'note-save', jobId: id, criterion: 'culture', error: expect.stringContaining('note trigger') }));
+      warn.mockRestore();
+    });
+
+    it('atomicity is per setScores call, not per batch: the first job lands, the second rolls back to 0 (I8)', () => {
+      const a = rated('https://a.com/j/1').id;
+      const b = rated('https://b.com/j/1').id;
+      // The trigger fires only on the second job's second note, so job A commits and job B does not.
+      f.handle.sqlite.exec("create trigger note_fail_b before insert on rating_events when new.kind = 'note' and new.note = 'b2' begin select raise(abort, 'note trigger'); end");
+      f.svc.setScores(a, { pay: 7, culture: 8, note: { pay: 'a1', culture: 'a2' } });
+      expect(() => f.svc.setScores(b, { pay: 7, culture: 8, note: { pay: 'b1', culture: 'b2' } })).toThrow(/note trigger/);
+      expect(rows(a)).toHaveLength(4); // two score rows and two note rows, committed
+      expect(rows(b)).toHaveLength(0);
+    });
+  });
+
+  describe('the notes come back on the job detail', () => {
+    /** Hostile note text: a space, a newline, `$`, `|`, `[`, `*` and a leading `-`. */
+    const HOSTILE = 'a $b | c [d] * e -f\nsecond line';
+    /** The read the web must spell: `yourNotes` is optional, so an absent field reads as none rather than throwing. */
+    const notes = (id: number) => f.svc.detail(id).yourNotes ?? {};
+    const rawRow = (id: number, v: { kind: string; criterion?: string | null; value?: number | null; note?: string | null }) =>
+      f.handle.db
+        .insert(ratingEvents)
+        .values({ jobId: id, by: 'user', kind: v.kind, criterion: v.criterion ?? null, value: v.value ?? null, note: v.note ?? null, at: new Date(f.clock.t) })
+        .run();
+
+    it('each criterion carries its newest note', () => {
+      const { id } = rated();
+      f.svc.setScores(id, { note: { pay: 'paid well', culture: 'the team' } });
+      expect(notes(id)).toStrictEqual({ pay: 'paid well', culture: 'the team' });
+      f.svc.setScores(id, { note: { pay: 'paid better' } });
+      expect(notes(id)).toStrictEqual({ pay: 'paid better', culture: 'the team' });
+    });
+
+    it('a cleared note is absent, and so is an empty or whitespace-only one', () => {
+      const { id } = rated();
+      f.svc.setScores(id, { note: { pay: 'paid well', culture: 'the team' } });
+      expect(notes(id)).toStrictEqual({ pay: 'paid well', culture: 'the team' }); // nothing to clear before this line
+      f.svc.setScores(id, { note: { pay: null } }); // an explicit clear stores NULL
+      expect(Object.keys(notes(id))).toStrictEqual(['culture']); // the key is gone, not undefined
+      f.svc.setScores(id, { note: { culture: '' } }); // empty stores NULL too
+      expect(Object.keys(notes(id))).toStrictEqual([]);
+      f.svc.setScores(id, { note: { pay: 'again', culture: '   ' } }); // whitespace stores NULL, a real one beside it does not
+      expect(notes(id)).toStrictEqual({ pay: 'again' });
+    });
+
+    it('a note on a criterion nobody rated is carried, and the fold and the score stay untouched', () => {
+      const { id } = rated();
+      f.svc.setScores(id, { note: { culture: 'the team looks fine' } });
+      expect(notes(id)).toStrictEqual({ culture: 'the team looks fine' });
+      expect(f.svc.detail(id).yourScores).toStrictEqual({});
+      expect(f.svc.detail(id).score).toBe(6.4); // the AI's own, unchanged
+    });
+
+    it('hostile note text comes back as stored', () => {
+      const { id } = rated();
+      f.svc.setScores(id, { note: { pay: HOSTILE } });
+      expect(notes(id)).toStrictEqual({ pay: HOSTILE });
+    });
+
+    it('the read is job-scoped: each job carries only its own notes, and a job with none carries none (multi-unit)', () => {
+      const a = rated('https://a.com/j/1').id;
+      const b = rated('https://b.com/j/1').id;
+      const c = rated('https://c.com/j/1').id;
+      f.svc.setScores(a, { note: { pay: 'a note', culture: 'a culture' } });
+      f.svc.setScores(b, { note: { pay: 'b note' } });
+      expect(notes(a)).toStrictEqual({ pay: 'a note', culture: 'a culture' });
+      expect(notes(b)).toStrictEqual({ pay: 'b note' });
+      expect(notes(c)).toStrictEqual({}); // no rows of its own, and none of the other two's
+    });
+
+    it('the notes read is a job-scoped select, not the all-jobs read', () => {
+      // No runs, so the learned line reads nothing: every rating_events select here must be this job's own.
+      const id = mk('https://a.com/j/1');
+      f.svc.setScores(id, { note: { pay: 'x' } });
+      const sql: string[] = [];
+      const prep = f.handle.sqlite.prepare.bind(f.handle.sqlite);
+      const spy = vi.spyOn(f.handle.sqlite, 'prepare').mockImplementation(((s: string) => {
+        sql.push(s);
+        return prep(s);
+      }) as typeof f.handle.sqlite.prepare);
+      expect(notes(id)).toStrictEqual({ pay: 'x' });
+      spy.mockRestore();
+      const reads = sql.filter((s) => /from "rating_events"/.test(s));
+      expect(reads.length).toBeGreaterThan(0); // the arm means nothing with no read to look at
+      expect(reads.filter((s) => !/"job_id" = \?/.test(s))).toStrictEqual([]); // no unscoped all-jobs read
+    });
+
+    it('only note rows on a criterion are folded: a score row carrying a note, an unknown key, a null key and another kind are skipped', () => {
+      const { id } = rated();
+      f.svc.setScores(id, { pay: 2 });
+      expect(notes(id)).toStrictEqual({}); // the rating writes a score row with no note
+      f.svc.setScores(id, { note: { skills: 'the stack' } });
+      expect(notes(id)).toStrictEqual({ skills: 'the stack' }); // a note the fold does carry, so every skip below is real
+      rawRow(id, { kind: 'score', criterion: 'pay', value: 3, note: 'not a note' });
+      expect(notes(id)).toStrictEqual({ skills: 'the stack' });
+      expect(f.svc.detail(id).yourScores).toStrictEqual({ pay: 3 }); // the same row still folds as a rating
+      rawRow(id, { kind: 'note', criterion: 'vibes', note: 'unknown key' });
+      rawRow(id, { kind: 'note', note: 'no key' });
+      rawRow(id, { kind: 'rescore', criterion: 'pay', note: 'another kind' });
+      expect(notes(id)).toStrictEqual({ skills: 'the stack' }); // none of the three landed
+    });
   });
 });
 
@@ -2706,13 +2982,13 @@ describe('OK, move back and their Undos', () => {
       expect(f.svc.okRejected([{ jobId: a, eventId: ea }, { jobId: b, eventId: eb }])).toEqual({ cleared: 2 });
       const scoreRun = f.handle.db.select().from(runs).where(eq(runs.jobId, a)).all().find((r) => r.kind === 'score')!;
       expect(rows(a).filter((r) => r.kind === 'ok')).toEqual([expect.objectContaining({
-        kind: 'ok', by: 'user', criterion: null, value: null, aiScore: 3, score: 4.2, scoreRunId: scoreRun.id, statusEventId: ea, at: new Date(f.clock.t),
+        kind: 'ok', by: 'user', criterion: null, value: null, aiScore: 3, score: 10, scoreRunId: scoreRun.id, statusEventId: ea, at: new Date(f.clock.t),
       })]);
       expect(rows(b)).toEqual([expect.objectContaining({ kind: 'ok', statusEventId: eb, score: 2, aiScore: 2 })]);
       expect(listed()).toEqual([]);
       expect(status(a)).toMatchObject({ status: 'done', outcome: 'Abandoned' });
       expect(f.svc.detail(a).yourScores).toEqual(before); // I8
-      expect(f.svc.detail(a).score).toBe(4.2);
+      expect(f.svc.detail(a).score).toBe(10);
     });
 
     it('OK of several items reads the status events once for the batch, and only of the items\' jobs (4-job fixture)', () => {
@@ -2861,44 +3137,46 @@ describe('OK, move back and their Undos', () => {
       expect(() => f.svc.moveBack(999, 1)).toThrow(NotFoundException);
     });
 
-    it('a draft lifting AI 3.0 to 5.2 moves and writes the score rows and a moved_back row with the new score', () => {
+    it('a draft lifting AI 3.0 to 9.5 moves and writes the score rows and a moved_back row with the new score', () => {
       const id = dismissed('https://a.com/j/1');
       f.svc.moveBack(id, newest(id).id, { pay: 10, skills: 9 });
       expect(status(id).status).toBe('ingested');
-      expect(f.svc.detail(id)).toMatchObject({ yourScores: { pay: 10, skills: 9 }, score: 5.2 });
+      expect(f.svc.detail(id)).toMatchObject({ yourScores: { pay: 10, skills: 9 }, score: 9.5 });
       expect(rows(id).map((r) => [r.kind, r.criterion, r.score, r.statusEventId])).toEqual([
-        ['score', 'pay', 5.2, null], ['score', 'skills', 5.2, null], ['moved_back', null, 5.2, newest(id).id],
+        ['score', 'pay', 9.5, null], ['score', 'skills', 9.5, null], ['moved_back', null, 9.5, newest(id).id],
       ]);
     });
 
-    it('a draft giving 4.5 is 409 naming the line: no rows, still Done and listed', () => {
+    it('a draft giving 7.5 clears the line: it moves, writes its rows and leaves the list', () => {
       const id = dismissed('https://a.com/j/1');
-      const eventId = newest(id).id;
-      conflict(() => f.svc.moveBack(id, eventId, { pay: 10, skills: 5 }), 'Your scores keep it below your line of 5.');
-      expect(rows(id)).toEqual([]);
-      expect(status(id)).toMatchObject({ status: 'done', outcome: 'Abandoned' });
-      expect(listed()).toEqual([[id, eventId]]);
+      f.svc.moveBack(id, newest(id).id, { pay: 10, skills: 5 });
+      expect(status(id).status).toBe('ingested');
+      expect(rows(id).map((r) => [r.kind, r.criterion, r.score])).toEqual([
+        ['score', 'pay', 7.5], ['score', 'skills', 7.5], ['moved_back', null, 7.5],
+      ]);
+      expect(listed()).toEqual([]);
     });
 
     it('a draft giving exactly the line (3.0 to 5.0) clears it', () => {
       const id = dismissed('https://a.com/j/1');
-      f.svc.moveBack(id, newest(id).id, { pay: 10, skills: 8 });
+      f.svc.moveBack(id, newest(id).id, { pay: 5, skills: 5 });
+      expect(f.svc.detail(id).score).toBe(5);
       expect(status(id).status).toBe('ingested');
     });
 
-    it('checks against the current line: lowered meanwhile, 4.2 clears 4; raised meanwhile, 5.2 is refused at 6 (2-job fixture)', () => {
+    it('checks against the current line: lowered meanwhile, 10 clears 4; raised meanwhile, 9.5 clears 6 (2-job fixture)', () => {
       const [a, b] = [dismissed('https://a.com/j/1'), dismissed('https://b.com/j/1')];
       line(true, 4);
       f.svc.moveBack(a, newest(a).id, { pay: 10 });
       expect(status(a).status).toBe('ingested');
       line(true, 6);
-      conflict(() => f.svc.moveBack(b, newest(b).id, { pay: 10, skills: 9 }), 'Your scores keep it below your line of 6.');
-      expect([status(b).status, kinds(b)]).toEqual(['done', []]);
+      f.svc.moveBack(b, newest(b).id, { pay: 10, skills: 9 });
+      expect([status(b).status, kinds(b)]).toEqual(['ingested', ['score', 'score', 'moved_back']]);
     });
   });
 
   describe('move-back Undo (I6, I13)', () => {
-    /** Dismissed at AI 3 under a line of 4, then saved and moved back with pay 10 (4.2 clears 4). */
+    /** Dismissed at AI 3 under a line of 4, then saved and moved back with pay 10 (10 clears 4). */
     const moved = () => {
       const id = dismissed('https://a.com/j/1', 3, 4);
       const dismissal = newest(id);
@@ -3034,7 +3312,7 @@ describe('OK, move back and their Undos', () => {
 
     it('a move back whose scores keep it under the line (409, rolled back) and a system move fire nothing', async () => {
       const a = dismissed('https://a.com/j/1');
-      expect(await fired(() => f.svc.moveBack(a, newest(a).id, { pay: 10, skills: 5 }))).toBe(0);
+      expect(await fired(() => f.svc.moveBack(a, newest(a).id, { pay: 4, skills: 5 }))).toBe(0);
       expect(await fired(() => f.scoreDone(mk('https://b.com/j/1'), 2))).toBe(0); // its auto-dismissal is a system move
     });
 
@@ -3076,17 +3354,17 @@ describe('learned line and Don\'t adjust (item 5)', () => {
     const id = scored({ sent: [a, b], runId: null, adjustments });
     const all = { kind: 'adjusted', before: 7.3, after: 7, dropped: null };
     expect(line(id)).toEqual({ ...all, deletedShaped: false, items: [{ criterion: 'level', net: -0.5, because: 'too senior' }, { criterion: 'pay', net: -1, because: 'pay is low' }] });
-    expect(listScore(id)).toBe(7);
+    expect(listScore(id)).toBe(6.8); // nothing rated: the mean of the run's breakdown, (7+7+7+6+7)/5
     del(b);
-    expect(listScore(id)).toBe(7);
+    expect(listScore(id)).toBe(6.8);
     // The arrow keeps the deleted one's share (design section 4).
     expect(line(id)).toEqual({ ...all, deletedShaped: true, items: [{ criterion: 'pay', net: -1, because: 'pay is low' }] });
     del(a);
     expect(line(id)).toEqual({ kind: 'deletedOnly' });
-    expect(listScore(id)).toBe(7);
+    expect(listScore(id)).toBe(6.8);
     seedRun(f, { jobId: id, kind: 'score', state: 'done', output: { ...scoreOut(6, BD), learned: { sent: [c], runId: null, adjustments: [] } } });
     expect(line(id)).toEqual({ kind: 'nothing', deletedGone: 'level' });
-    expect(listScore(id)).toBe(6);
+    expect(listScore(id)).toBe(6.8); // the re-seed keeps BD, so the mean is unchanged
   });
 
   it('a preference not deleted in an older adjusted run says nothing about it', () => {
@@ -3484,6 +3762,189 @@ describe('hasChat', () => {
     chat(a);
     chat(a);
     expect(flags()).toEqual([[[a, true], [b, false]], [[a, true], [b, false]], [[a, true], [b, false]]]);
+  });
+});
+
+/** Invariant 9: every score read and write resolves the user's weights once per operation, and a corrupt stored column
+ * gets one `score-weights-fallback` warn from the boundary that resolved — never one per job (list() is 249 jobs in
+ * production, okRejected is bounded only by LISTED_MAX = 10_000). */
+describe('score weights (invariant 9)', () => {
+  const read = { companyName: 'Acme', positionTitle: 'Eng', location: null, workMode: null, salary: null, technologies: [], description: 'd', benefits: [], companyClaims: [] };
+  /** Six criteria with values: the plain mean is 5, and skills counted three times is 6.3 (50/8) — Task 3's composition
+   * fixture, read end to end here. */
+  const six = { skills: 10, level: 0, location: 5, pay: 5, bonus_equity: 5, culture: 5 };
+  /** Five criteria with values (no bonus_equity): the plain mean is 4.2, and pay counted once with nothing else is 1.0. */
+  const five = { skills: 5, level: 5, location: 5, pay: 1, culture: 5 };
+  const HEAVY = { ...DEFAULT_WEIGHTS, skills: 3 };
+  const PAY_ONLY = { ...DEFAULT_WEIGHTS, skills: 0, level: 0, location: 0, bonus_equity: 0, culture: 0 };
+  const stored = (w: string | null) => f.handle.db.update(profile).set({ scoreWeights: w }).run();
+  const rowsOf = (id: number) => f.handle.db.select().from(ratingEvents).where(eq(ratingEvents.jobId, id)).all();
+  const signalOf = (id: number, kind: string) => rowsOf(id).find((r) => r.kind === kind);
+  const eventIdOf = (id: number) => allEvents(id).at(-1)?.id ?? expect.unreachable('the job has no status event');
+  /** A job with a done read and a done score run carrying `bd`; no ratings of its own. */
+  const scored = (bd: Record<string, number> = six, url = 'https://a.com/j/1') => {
+    const id = mk(url);
+    seedRun(f, { jobId: id, kind: 'read', state: 'done', output: read });
+    seedRun(f, { jobId: id, kind: 'score', state: 'done', output: scoreOut(5, bd) });
+    return id;
+  };
+  /** The `score-weights-fallback` warns `fn` emitted, and how many profile rows it read. */
+  const resolving = (fn: () => unknown) => {
+    const warns: Record<string, unknown>[] = [];
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation((m: unknown) => void warns.push(m as Record<string, unknown>));
+    let reads = 0;
+    const prep = f.handle.sqlite.prepare.bind(f.handle.sqlite);
+    const spy = vi.spyOn(f.handle.sqlite, 'prepare').mockImplementation(((sql: string) => {
+      if (/^select .* from "profile"/.test(sql)) reads++;
+      return prep(sql);
+    }) as typeof f.handle.sqlite.prepare);
+    try {
+      fn();
+    } finally {
+      warn.mockRestore();
+      spy.mockRestore();
+    }
+    return { warns: warns.filter((w) => w.event === 'score-weights-fallback'), reads };
+  };
+
+  it('a weights change moves a real job\'s displayed score in list, summariesOf and detail', () => {
+    const id = scored();
+    const shown = () => [f.svc.list().jobs[0].score, f.svc.summariesOf([id])[0].score, f.svc.detail(id).score];
+    expect(shown()).toEqual([5, 5, 5]); // the NULL column: every criterion weighs 1
+    stored(JSON.stringify(HEAVY));
+    expect(shown()).toEqual([6.3, 6.3, 6.3]); // skills counted three times: 50/8
+  });
+
+  // Invariant 10's server half: the detail response carries the weights the browser's overall box must average with, so the
+  // box and the tile cannot drift apart. The corrupt arm is the reader's own rule, read across the HTTP boundary.
+  it('detail sends the weights it scored the job with, and the set a corrupt column fell back to', () => {
+    const id = scored();
+    expect(f.svc.detail(id).scoreWeights).toEqual(DEFAULT_WEIGHTS); // the NULL column: no weights stored, not corruption
+    stored(JSON.stringify(HEAVY));
+    expect(f.svc.detail(id).scoreWeights).toEqual(HEAVY);
+    stored('{"skills": 3, "level": 99}'); // one weight in range, one out of it: the in-range one is kept, the other falls back
+    expect(f.svc.detail(id).scoreWeights).toEqual({ ...DEFAULT_WEIGHTS, skills: 3 });
+  });
+
+  it('the score a rating stores is the weighted one, the number the activity feed reads back', () => {
+    const id = scored();
+    expect(f.svc.setScores(id, { pay: 5 }).score).toBe(5);
+    stored(JSON.stringify(HEAVY));
+    expect(f.svc.setScores(id, { culture: 5 })).toEqual({ score: 6.3 });
+    expect(rowsOf(id).at(-1)).toMatchObject({ criterion: 'culture', score: 6.3 });
+  });
+
+  it('the score-done hook dismisses under the user\'s weights, and the moved_back row carries them with no scores sent', () => {
+    line(true, 2);
+    const id = scored(five);
+    stored(JSON.stringify(PAY_ONLY));
+    f.scoreDone(id, 5); // the run's own score is 5; the hook reads the weighted 1.0
+    expect(status(id).status).toBe('done'); // 1.0 is under the line of 2; the plain 4.2 would not dismiss
+    f.svc.moveBack(id, eventIdOf(id)); // the no-scores path Rejected.tsx takes
+    expect(signalOf(id, 'moved_back')).toMatchObject({ score: 1 });
+  });
+
+  it('a Pass from the Inbox, and the agent\'s applied signal, both store the weighted score', () => {
+    const pass = scored(five, 'https://a.com/p/1');
+    const agent = scored(five, 'https://a.com/a/1');
+    stored(JSON.stringify(PAY_ONLY));
+    f.svc.markIngested(pass);
+    f.svc.setStatus(pass, 'done', 'user', { outcome: 'Abandoned' });
+    f.svc.agentApplied(agent, new Date(0)); // still initialized: the signal branch, not the move
+    expect([signalOf(pass, 'pass'), signalOf(agent, 'applied')].map((r) => r?.score)).toEqual([1, 1]);
+  });
+
+  it('the line sweep dismisses under the user\'s weights, over the whole board', () => {
+    line(true, 3);
+    const ids = [1, 2, 3].map((i) => scored(five, `https://a.com/s/${i}`));
+    expect(f.svc.dismissBelowLine(3)).toEqual({ moved: 0 }); // the plain 4.2 clears the line of 3
+    stored(JSON.stringify(PAY_ONLY));
+    let moved = -1;
+    const { warns } = resolving(() => { moved = f.svc.dismissBelowLine(3).moved; });
+    expect(moved).toBe(3); // the weighted 1.0 is under the line
+    expect(warns).toEqual([]); // a valid column never warns
+    expect(ids.map((id) => status(id).status)).toEqual(['done', 'done', 'done']);
+  });
+
+  it('the sweep over 3 jobs resolves once, and its 3 system dismissals resolve nothing (the second non-list arm)', () => {
+    line(true, 6);
+    const ids = [1, 2, 3].map((i) => scored(five, `https://a.com/w/${i}`));
+    stored('not json{');
+    let moved = -1;
+    const { warns, reads } = resolving(() => { moved = f.svc.dismissBelowLine(6).moved; });
+    expect(moved).toBe(3); // the fallback all-1 mean 4.2 is under the line of 6
+    expect(warns).toEqual([{ event: 'score-weights-fallback', cause: 'unparseable', keys: [] }]);
+    expect(reads).toBe(1); // one profile read for the sweep: `dismiss` goes through setStatus with by 'system', which writes no signal
+    expect(ids.map((id) => status(id).status)).toEqual(['done', 'done', 'done']);
+  });
+
+  it('a hand-typed job that duplicates a stored one shows the weighted score in its duplicate summary', () => {
+    scored(six, 'https://a.com/j/1');
+    stored(JSON.stringify(HEAVY));
+    const r = f.svc.createManual({ company: 'Acme', title: 'Eng', url: 'https://a.com/j/1' });
+    expect(r).toMatchObject({ sameLink: true, duplicate: { score: 6.3 } });
+  });
+
+  it('list() over 4 jobs with a corrupt column warns once, and reads the profile row once', () => {
+    const ids = [1, 2, 3, 4].map((i) => scored(six, `https://a.com/j/${i}`));
+    stored('not json{');
+    const { warns, reads } = resolving(() => f.svc.list());
+    expect(ids).toHaveLength(4);
+    expect(warns).toEqual([{ event: 'score-weights-fallback', cause: 'unparseable', keys: [] }]);
+    expect(reads).toBe(1);
+  });
+
+  it('okRejected over 3 items warns once, not once per item (the non-list arm)', () => {
+    line(true, 6);
+    const ids = [1, 2, 3].map((i) => {
+      const id = scored(five, `https://a.com/r/${i}`);
+      f.scoreDone(id, 5); // the plain 4.2 is under the line of 6: all three are listed
+      return id;
+    });
+    expect(ids.map(status).map((j) => j.status)).toEqual(['done', 'done', 'done']);
+    stored('not json{');
+    const items = ids.map((id) => ({ jobId: id, eventId: eventIdOf(id) }));
+    let cleared = -1;
+    const { warns, reads } = resolving(() => { cleared = f.svc.okRejected(items).cleared; });
+    expect(cleared).toBe(3);
+    expect(warns).toEqual([{ event: 'score-weights-fallback', cause: 'unparseable', keys: [] }]);
+    expect(reads).toBe(1);
+  });
+
+  it('a column that parses but is not a plain object warns cause non-object: an array, a scalar and null', () => {
+    const id = scored();
+    for (const raw of ['[1,2,3]', '3', 'null', 'true', '"pay"']) {
+      stored(raw);
+      expect(resolving(() => f.svc.detail(id)).warns, raw).toEqual([{ event: 'score-weights-fallback', cause: 'non-object', keys: [] }]);
+    }
+  });
+
+  it('a present out-of-range key warns cause key-rejected naming it, and the keys it did not name are kept', () => {
+    const id = scored();
+    stored(JSON.stringify({ skills: 2, pay: 99 })); // pay is out of range; skills: 2 survives the reset
+    expect(resolving(() => f.svc.detail(id)).warns).toEqual([{ event: 'score-weights-fallback', cause: 'key-rejected', keys: ['pay'] }]);
+    expect(f.svc.detail(id).score).toBe(5.7); // skills twice, the rest once: 40/7 — all-1 would read 5
+  });
+
+  it('a present wrong-typed key warns cause key-rejected naming it', () => {
+    const id = scored();
+    stored(JSON.stringify({ skills: 'two', pay: 99 }));
+    // keys follow BREAKDOWN_KEYS order (skills before pay), so the log names both and their order is the schema's.
+    expect(resolving(() => f.svc.detail(id)).warns).toEqual([{ event: 'score-weights-fallback', cause: 'key-rejected', keys: ['skills', 'pay'] }]);
+  });
+
+  it('a key merely missing is growth, not corruption: it never warns', () => {
+    const id = scored();
+    stored(JSON.stringify({ skills: 2 })); // five of the six keys absent, as a seventh criterion would leave them
+    expect(resolving(() => f.svc.detail(id)).warns).toEqual([]);
+    expect(f.svc.detail(id).score).toBe(5.7);
+  });
+
+  it('the NULL column is "no weights", not corruption: it never warns (every install after 0027)', () => {
+    const id = scored();
+    stored(null);
+    expect(resolving(() => f.svc.detail(id)).warns).toEqual([]);
+    expect(f.svc.detail(id).score).toBe(5);
   });
 });
 

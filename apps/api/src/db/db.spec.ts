@@ -184,12 +184,50 @@ describe('openDb', () => {
     expect(backups()).toHaveLength(3);
   });
 
-  it('fresh home: profile has auto-dismiss off at 5', async () => {
+  it('fresh home: profile has auto-dismiss off at 6', async () => {
     const h = await openDb(home);
     expect(h.sqlite.prepare('select auto_dismiss_on, auto_dismiss_below from profile').all()).toEqual([
-      { auto_dismiss_on: 0, auto_dismiss_below: 5 },
+      { auto_dismiss_on: 0, auto_dismiss_below: 6 },
     ]);
     h.close();
+  });
+
+  it('a row holding 5 is moved to 6 and a row holding 7 is left alone', async () => {
+    const old = join(home, 'old-migrations');
+    cpSync(resolve(__dirname, '../../drizzle'), old, { recursive: true });
+    const jp = join(old, 'meta/_journal.json');
+    const j = JSON.parse(readFileSync(jp, 'utf8'));
+    j.entries = j.entries.filter((e: { tag: string }) => e.tag < '0027'); // up to 0026: before the two columns and the raised line
+    writeFileSync(jp, JSON.stringify(j));
+    const before = new Database(join(home, 'jobs.sqlite'));
+    migrate(drizzle(before), { migrationsFolder: old });
+    before.prepare('insert into profile(id, version, auto_dismiss_below) values (1, 7, 5), (2, 3, 7)').run();
+    before.close();
+    const h = await openDb(home);
+    expect(h.sqlite.prepare('select id, version, auto_dismiss_below from profile order by id').all()).toEqual([
+      { id: 1, version: 7, auto_dismiss_below: 6 },
+      { id: 2, version: 3, auto_dismiss_below: 7 },
+    ]);
+    h.close();
+  });
+
+  it('an insert that names no column lands the frozen DDL default, 6', async () => {
+    const h = await openDb(home);
+    h.sqlite.prepare('insert into profile(id, version) values (2, 1)').run();
+    expect(h.sqlite.prepare('select auto_dismiss_below from profile where id = 2').pluck().get()).toBe(6);
+    h.close();
+  });
+
+  it('the journal is self-consistent: every tag has its file, and the timestamps only go forward', () => {
+    const dir = resolve(__dirname, '../../drizzle');
+    const j = JSON.parse(readFileSync(join(dir, 'meta/_journal.json'), 'utf8')) as { entries: { when: number; tag: string }[] };
+    const files = readdirSync(dir).filter((f) => f.endsWith('.sql')).sort();
+    // Both directions: a tag with no file cannot be read, and a file with no tag is silently ignored by the migrator.
+    expect(j.entries.map((e) => e.tag)).toEqual(files.map((f) => f.replace(/\.sql$/, '')));
+    for (const [i, e] of j.entries.entries()) {
+      expect(e.when, `${e.tag} is dated in the future`).toBeLessThanOrEqual(Date.now());
+      if (i > 0) expect(e.when, `${e.tag} does not follow ${j.entries[i - 1].tag}`).toBeGreaterThan(j.entries[i - 1].when);
+    }
   });
 
   it('fresh home: profile has the four LinkedIn state columns, all null', async () => {
@@ -200,7 +238,7 @@ describe('openDb', () => {
     h.close();
   });
 
-  it('an existing database upgrades to off at 5 and keeps its version', async () => {
+  it('an existing database upgrades to off at 6 and keeps its version', async () => {
     const real = resolve(__dirname, '../../drizzle');
     const old = join(home, 'old-migrations');
     cpSync(real, old, { recursive: true });
@@ -216,7 +254,7 @@ describe('openDb', () => {
     before.close();
     const h = await openDb(home);
     expect(h.sqlite.prepare('select version, auto_dismiss_on, auto_dismiss_below from profile').all()).toEqual([
-      { version: 7, auto_dismiss_on: 0, auto_dismiss_below: 5 },
+      { version: 7, auto_dismiss_on: 0, auto_dismiss_below: 6 },
     ]);
     h.close();
   });
@@ -523,7 +561,8 @@ describe('pre-migration backups', () => {
     const dir = join(home, 'migrations');
     mkdirSync(join(dir, 'meta'), { recursive: true });
     const entries = Array.from({ length: n }, (_, i) => ({ idx: i, version: '6', when: 1_700_000_000_000 + i * 1000, tag: `000${i}_m`, breakpoints: true }));
-    entries.forEach((e, i) => writeFileSync(join(dir, `${e.tag}.sql`), `CREATE TABLE t${i} (id integer);${i === 0 ? '\n--> statement-breakpoint\nCREATE TABLE profile (id integer PRIMARY KEY NOT NULL, linkedin_text text, linkedin_imported_at integer, linkedin_login text, linkedin_login_at integer, linkedin_read_ok_at integer, linkedin_source text, resume_file text, resume_text text, prefs_json text DEFAULT \'{}\' NOT NULL, version integer DEFAULT 1 NOT NULL, auto_dismiss_on integer DEFAULT false NOT NULL, auto_dismiss_below integer DEFAULT 5 NOT NULL, home_city text, use_learned integer DEFAULT true NOT NULL, apply_json text DEFAULT \'{}\' NOT NULL, apply_stop text DEFAULT \'unsure\' NOT NULL, apply_review_at text DEFAULT \'page\' NOT NULL, apply_keep_open_min integer DEFAULT 10 NOT NULL, apply_paused integer DEFAULT false NOT NULL, linkedin_name text, greenhouse_added integer, greenhouse_login text, greenhouse_login_at integer);' : ''}`));
+    // profile is spelled out column by column because openDb's insert names every column of the schema (drizzle fills the ones `.values()` omits with null or the schema default), so a column added to schema.ts must be added here too.
+    entries.forEach((e, i) => writeFileSync(join(dir, `${e.tag}.sql`), `CREATE TABLE t${i} (id integer);${i === 0 ? '\n--> statement-breakpoint\nCREATE TABLE profile (id integer PRIMARY KEY NOT NULL, linkedin_text text, linkedin_imported_at integer, linkedin_login text, linkedin_login_at integer, linkedin_read_ok_at integer, linkedin_source text, resume_file text, resume_text text, prefs_json text DEFAULT \'{}\' NOT NULL, version integer DEFAULT 1 NOT NULL, auto_dismiss_on integer DEFAULT false NOT NULL, auto_dismiss_below integer DEFAULT 5 NOT NULL, home_city text, use_learned integer DEFAULT true NOT NULL, apply_json text DEFAULT \'{}\' NOT NULL, apply_stop text DEFAULT \'unsure\' NOT NULL, apply_review_at text DEFAULT \'page\' NOT NULL, apply_keep_open_min integer DEFAULT 10 NOT NULL, apply_paused integer DEFAULT false NOT NULL, linkedin_name text, greenhouse_added integer, greenhouse_login text, greenhouse_login_at integer, score_weights text);' : ''}`));
     writeFileSync(join(dir, 'meta/_journal.json'), JSON.stringify({ version: '7', dialect: 'sqlite', entries }));
     return dir;
   };

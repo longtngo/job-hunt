@@ -73,6 +73,8 @@ export const ratingEvents = sqliteTable(
     criterion: text('criterion'),
     /** 0-10; null = cleared. */
     value: integer('value'),
+    /** The user's note about this criterion, trimmed to 500 characters on write; null for none. */
+    note: text('note'),
     /** The AI's value of this criterion at that moment (its overall for `overall`); null when it has none. */
     aiValue: real('ai_value'),
     aiScore: real('ai_score'),
@@ -144,7 +146,7 @@ export const profile = sqliteTable('profile', {
   prefsJson: text('prefs_json').notNull().default('{}'),
   version: integer('version').notNull().default(1),
   autoDismissOn: integer('auto_dismiss_on', { mode: 'boolean' }).notNull().default(false),
-  autoDismissBelow: integer('auto_dismiss_below').notNull().default(5),
+  autoDismissBelow: integer('auto_dismiss_below').notNull().default(6),
   homeCity: text('home_city'),
   /** Whether the score prompt gets the preferences learned from the user's ratings. */
   useLearned: integer('use_learned', { mode: 'boolean' }).notNull().default(true),
@@ -160,6 +162,8 @@ export const profile = sqliteTable('profile', {
   applyReviewAt: text('apply_review_at').notNull().default('page'),
   applyKeepOpenMin: integer('apply_keep_open_min').notNull().default(10),
   applyPaused: integer('apply_paused', { mode: 'boolean' }).notNull().default(false),
+  /** The user's score weights as JSON; null = none saved, so the score weighs every criterion equally. */
+  scoreWeights: text('score_weights'),
 });
 
 /** One run of the learner; at most one is 'running' (the partial unique index makes the check-and-insert atomic). */

@@ -288,28 +288,28 @@ test('at 360px the card editor fits, and location 9 with skills 8 offers Save an
   await page.goto('/');
   await card(page, 101).getByRole('button', { name: 'Change scores' }).click();
   await expect(page.getByRole('button', { name: 'Save my scores' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Bonus & equity: AI 5.0. Set your own Bonus & equity score', exact: true })).toBeVisible();
+  await expect(page.getByRole('slider', { name: 'Bonus & equity: AI 5.0. Set your own Bonus & equity score', exact: true })).toBeVisible();
   for (const [label, ai, n] of [['Location', '1.0', '9'], ['Skills', '3.0', '8']]) {
-    await page.getByRole('button', { name: `${label}: AI ${ai}. Set your own ${label} score`, exact: true }).click();
-    await page.getByRole('textbox', { name: `Your ${label} score` }).fill(n);
-    await page.keyboard.press('Enter');
+    // There is no box and no Enter: the drag writes the card's draft at once, and fill leaves focus on the row's bar.
+    await card(page, 101).getByRole('slider', { name: `${label}: AI ${ai}. Set your own ${label} score`, exact: true }).fill(n);
     await frames(page);
-    // Enter closes the box and focus returns to that row's value button, not <body>.
-    await expect(card(page, 101).locator('li', { hasText: label }).locator('[data-value]')).toBeFocused();
+    await expect(card(page, 101).locator('li', { hasText: label }).locator('input')).toBeFocused(); // the bar, not <body>
   }
   const save = page.getByRole('button', { name: 'Save and move to To decide' });
   await expect(save).toBeVisible();
   await expect(save).not.toHaveAttribute('aria-disabled', 'true');
-  await expect(card(page, 101).getByTestId('callout')).toContainText('5.2 clears your line of 5');
+  // The overall the editor shows is the plain average of the six criteria that have a value, so location 9 and skills 8 replace the
+  // AI's 1 and 3: (8 + 6 + 9 + 4 + 5 + 7) / 6 = 6.5, above the line of 5, so Save offers to move the job back to To decide.
+  await expect(card(page, 101).getByTestId('callout')).toContainText('6.5 clears your line of 5');
   expect(await noOverflow(page)).toBe(true);
   const box = (await save.boundingBox())!;
   expect(box.x + box.width).toBeLessThanOrEqual(360);
 });
 
 for (const colorScheme of ['light', 'dark'] as const) {
-  test(`${colorScheme}: every score tile's small label reaches 4.5:1 (fit, yours, no score), in each band`, async ({ page }) => {
+  test(`${colorScheme}: every score tile's small label reaches 4.5:1 (yours, no score), in each band`, async ({ page }) => {
     await page.emulateMedia({ colorScheme });
-    const extra = [job(60, { score: 5, scoreYours: true }), job(61, { score: null, byHand: true, why: null })];
+    const extra = [job(60, { score: 5, ratedByYou: 6, scoreYours: true }), job(61, { score: null, byHand: true, why: null })];
     await serve(page, ids, { extra });
     await page.goto('/');
     await expect(card(page, 61)).toContainText('no score');
@@ -325,12 +325,9 @@ for (const colorScheme of ['light', 'dark'] as const) {
     await page.goto('/');
     expect(await contrast(page.locator('article[data-job-id="101"] .text-lo').first())).toBeGreaterThanOrEqual(4.5);
     await card(page, 101).getByRole('button', { name: 'Change scores' }).click();
-    await page.getByRole('button', { name: 'Location: AI 1.0. Set your own Location score', exact: true }).click();
-    await page.getByRole('textbox', { name: 'Your Location score' }).fill('10');
-    await page.keyboard.press('Enter');
-    await page.getByRole('button', { name: 'Skills: AI 3.0. Set your own Skills score', exact: true }).click();
-    await page.getByRole('textbox', { name: 'Your Skills score' }).fill('10');
-    await page.keyboard.press('Enter');
+    // The rows are bars: the drag writes the draft at once, no box and no Enter.
+    await card(page, 101).getByRole('slider', { name: 'Location: AI 1.0. Set your own Location score', exact: true }).fill('10');
+    await card(page, 101).getByRole('slider', { name: 'Skills: AI 3.0. Set your own Skills score', exact: true }).fill('10');
     await expect(card(page, 101).getByTestId('callout')).toContainText('clears your line of 5');
     expect(await contrast(card(page, 101).getByTestId('callout'))).toBeGreaterThanOrEqual(4.5);
   });

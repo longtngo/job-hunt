@@ -2,7 +2,7 @@ import { Fragment, useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { toast } from 'sonner';
 import { useQueryClient } from '@tanstack/react-query';
-import { awayApplying, copy, localDay, type JobSummary, type Outcome, type ProfileData, type RejectedEntry } from '@jh/shared';
+import { awayApplying, BREAKDOWN_KEYS, copy, localDay, type JobSummary, type Outcome, type ProfileData, type RejectedEntry } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { type Enqueued, useEnqueue, useMarkViewed, useOnce, useSetStatus } from '@/api/hooks';
 import { MissingBasics, SKIP } from '@/features/applying/PanelCards';
@@ -209,7 +209,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
             onChange={(e) => { const next = new Set(ticked); if (e.target.checked) next.add(j.id); else next.delete(j.id); setTicked(next); }} />
         </label>
       )}
-      <ScoreTile score={j.score} yours={j.scoreYours} stale={j.stale} noProfile={!!noProfile && j.score == null} ingest={!!j.progress && !j.error && j.status === 'initialized'} error={!!j.error && j.status === 'initialized'} label={handLineShown(j) ? 'no score' : undefined} className="row-span-2 text-[21px] max-[700px]:row-span-1" />
+      <ScoreTile score={j.score} yours={j.ratedByYou === BREAKDOWN_KEYS.length} stale={j.stale} noProfile={!!noProfile && j.score == null} ingest={!!j.progress && !j.error && j.status === 'initialized'} error={!!j.error && j.status === 'initialized'} label={handLineShown(j) ? 'no score' : undefined} className="row-span-2 text-[21px] max-[700px]:row-span-1" />
       <div className="min-w-0 px-3.5 py-2.5">
         <div className="flex items-center gap-1.5">
           <div className="min-w-0 truncate font-semibold">{companyLabel(j)}</div>

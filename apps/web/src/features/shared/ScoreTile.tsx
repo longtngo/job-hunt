@@ -6,7 +6,7 @@ export const tier = (s: number) => (s >= 7 ? 'hi' : s >= 4 ? 'mid' : 'lo');
 const BAND = { hi: 'bg-hi-soft text-hi', mid: 'bg-mid-soft text-mid', lo: 'bg-lo-soft text-lo' } as const;
 const band = (s: number) => BAND[tier(s)];
 
-export interface ScoreTileProps { score: number | null; stale?: boolean; noProfile?: boolean; ingest?: boolean; error?: boolean; /** The score is all yours: labelled "yours", not "fit". */ yours?: boolean; /** Small text under the "-" of an unscored job. */ label?: string; className?: string }
+export interface ScoreTileProps { score: number | null; stale?: boolean; noProfile?: boolean; ingest?: boolean; error?: boolean; /** All six criteria are rated: the tile is labelled "yours". Otherwise it carries no word (ui-spec: no "fit"). */ yours?: boolean; /** Small text under the "-" of an unscored job. */ label?: string; className?: string }
 
 // Precedence: error (an Initialized job's failed ingest), working, then score. No score (no profile yet) is the neutral "-".
 export function ScoreTile({ score, stale, noProfile, ingest, error, yours, label, className }: ScoreTileProps) {
@@ -16,7 +16,7 @@ export function ScoreTile({ score, stale, noProfile, ingest, error, yours, label
   return (
     <div data-testid="score" title={error ? "Couldn't read this post" : ingest ? undefined : noProfile ? 'No profile yet' : shown == null ? 'Not scored yet' : stale ? 'Scored against an older profile' : undefined} className={cn(base, tone, className)}>
       {error ? '!' : ingest ? <div aria-label="Working" className="size-4 animate-spin rounded-full border-2 border-current border-t-transparent" /> : shown == null ? <>-{label && <small className="text-[10px] font-medium">{label}</small>}</> : (
-        <>{shown.toFixed(1)}<small className={cn('text-[10px]', yours ? 'font-bold' : 'font-medium')}>{yours ? copy.yours.badge : 'fit'}</small></>
+        <>{shown.toFixed(1)}{yours && <small className="text-[10px] font-bold">{copy.yours.badge}</small>}</>
       )}
     </div>
   );

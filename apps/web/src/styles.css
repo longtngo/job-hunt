@@ -135,6 +135,15 @@
   }
 }
 
+/* A score bar: the platform's range input, thumb-less, so it reads as the prototype's band bar and stays a slider to the keyboard.
+ * Its fill is the band colour up to the value, set inline by ScoreBar; the track is the muted token. */
+.score-bar {
+  appearance: none; width: 100%; height: 6px; border-radius: 2px; background-color: var(--muted); cursor: pointer; margin: 0;
+}
+.score-bar::-webkit-slider-thumb { appearance: none; width: 0; height: 0; }
+.score-bar::-moz-range-thumb { width: 0; height: 0; border: 0; }
+.score-bar:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+
 /* The running call's line in the side chat: a highlight sweeps across the text. */
 @keyframes live-tool-shine { from { background-position: 100% 0; } to { background-position: 0 0; } }
 .live-tool-shine {

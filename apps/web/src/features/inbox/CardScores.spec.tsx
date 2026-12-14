@@ -3,7 +3,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { toast } from 'sonner';
-import { copy, effectiveScore, type JobDetail, type JobsData, type YourScores } from '@jh/shared';
+import { copy, DEFAULT_WEIGHTS, effectiveScore, type JobDetail, type JobsData, type YourScores } from '@jh/shared';
 import { Toaster } from '@/components/ui/sonner';
 import { useJobs } from '@/api/hooks';
 import { server } from '../../test/setup';
@@ -30,7 +30,8 @@ const record = async (request: Request) => {
 };
 const rescore = (patch: YourScores) => {
   const mine = { ...d.yourScores, ...patch };
-  const e = effectiveScore(d.scoreDetail, mine);
+  // The API recomputes with the job's weights, so the fake stores the number the real one would.
+  const e = effectiveScore(d.scoreDetail, mine, d.scoreWeights ?? DEFAULT_WEIGHTS);
   d = { ...d, yourScores: mine, score: e.score, scoreYours: e.yours };
   data = { ...data, jobs: data.jobs.map((j) => (j.id === 1 ? { ...j, score: e.score, scoreYours: e.yours } : j)) };
 };
@@ -81,14 +82,14 @@ const start = async () => {
   await inCard().findByRole('list', { name: 'Fit breakdown' });
 };
 const row = (label: string) => inCard().getAllByRole('listitem').find((r) => r.firstElementChild?.textContent === label) as HTMLElement;
-const value = (label: string) => within(row(label)).getAllByRole('button')[0];
-const box = (label: string) => inCard().getByRole('textbox', { name: `Your ${label} score` });
-const type = (label: string, text: string) => fireEvent.change(box(label), { target: { value: text } });
-/** Opens the row's box, types, and presses Set. */
-const set = (label: string, text: string) => {
-  fireEvent.click(value(label));
-  type(label, text);
-  fireEvent.submit(box(label).closest('form') as HTMLFormElement);
+/** The row's bar: the control that writes the draft's rating, an accessible slider named for the criterion. */
+const slider = (label: string) => within(row(label)).getByRole('slider') as HTMLInputElement;
+/** Drags the row's bar to `value`, as a pointer does: the browser focuses the control as it is pressed, so the draft's renders keep focus in the row. */
+const drag = (label: string, value: number | string) => {
+  const bar = slider(label);
+  bar.focus();
+  fireEvent.change(bar, { target: { value: String(value) } });
+  return bar;
 };
 const tile = () => inCard().getByTestId('score').textContent;
 const callout = () => inCard().getByTestId('callout').textContent;
@@ -96,17 +97,17 @@ const saveBtn = (name: string) => inCard().getByRole('button', { name });
 const disabled = (b: HTMLElement) => b.getAttribute('aria-disabled') === 'true';
 
 describe('Change scores in a rejected card', () => {
-  it('skills 8 and location 9 give 5.2, which clears the line: Save and move sends both with the event, toasts, and Undo moves it back (I11)', async () => {
+  it('skills 8 and location 9 give 6.8, which clears the line: Save and move sends both with the event, toasts, and Undo moves it back (I11)', async () => {
     await start();
     expect(inCard().getByText(copy.rejected.editTitle('Datadog'))).toBeTruthy();
-    expect(callout()).toContain(copy.rejected.stays('3.0', 5));
-    set('Location', '9');
-    set('Skills', '8');
-    expect(tile()).toBe('5.2fit'); // the tile reads the live overall
-    expect(callout()).toContain(copy.rejected.clears('5.2', 5));
-    expect(callout()).toContain('Recomputed');
+    expect(callout()).toContain(copy.rejected.stays('4.2', 5)); // the AI's own breakdown: 3+6+1+4+7 = 21 / 5
+    drag('Location', '9');
+    drag('Skills', '8');
+    expect(tile()).toBe('6.8'); // the tile reads the live overall: 8+6+9+4+7 = 34 / 5
+    expect(callout()).toContain(copy.rejected.clears('6.8', 5));
+    expect(callout()).toContain('The average of the scores below');
     expect(row('Location').textContent).toBe(`LocationAI 1.09${copy.yours.badge}`);
-    expect((row('Location').querySelector('[data-testid="aimark"]') as HTMLElement).style.left).toBe('10%');
+    expect(row('Location').querySelector('s')?.textContent).toBe('AI 1.0'); // the AI's rate struck in its own place
     expect(inCard().getByTestId('callout').className).toMatch(/bg-hi-soft/);
     saveBtn(copy.rejected.saveMove).focus();
     fireEvent.click(saveBtn(copy.rejected.saveMove));
@@ -123,13 +124,15 @@ describe('Change scores in a rejected card', () => {
   it('the reason line follows the live score while editing, and goes back to why it moved once the editor is shut', async () => {
     await start();
     const reason = () => card().querySelector('div[data-reason]') as HTMLElement;
-    expect(reason().textContent).toBe(copy.rejected.reason(3, 5, false));
-    set('Location', '9');
-    set('Skills', '8');
-    expect(reason().textContent).toBe(copy.rejected.liveReason(5.2, 5));
+    // Opening the editor already follows the live score: the AI's own breakdown averages 4.2, not the entry's 3.0.
+    expect(reason().textContent).toBe(copy.rejected.liveReason(4.2, 5));
+    drag('Location', '9');
+    drag('Skills', '8');
+    expect(reason().textContent).toBe(copy.rejected.liveReason(6.8, 5));
     expect(reason().textContent).not.toMatch(/below/);
     expect(reason().className).toContain('bg-hi-soft'); // clearing the line reads green, not as a failure
-    set('Skills', '4');
+    drag('Skills', '4'); // 4+6+9+4+7 = 30 / 5 = 6.0, still above
+    drag('Location', '0'); // 4+6+0+4+7 = 21 / 5 = 4.2, below
     expect(reason().textContent).toMatch(/^Score \d\.\d is below your line of 5\.$/);
     expect(reason().className).toContain('bg-lo-soft');
     fireEvent.click(changeBtn());
@@ -138,8 +141,7 @@ describe('Change scores in a rejected card', () => {
 
   it('the reason is green at exactly the line (5.0 clears it), not only above it', async () => {
     await start();
-    set('Skills', '10'); // the AI's 3: +7
-    set('Location', '6'); // the AI's 1: +5  -> 3 + 12/6 = 5.0
+    drag('Skills', '7'); // 7+6+1+4+7 = 25 / 5 = 5.0, exactly the line
     const reason = card().querySelector('div[data-reason]') as HTMLElement;
     expect(reason.textContent).toBe(copy.rejected.liveReason(5, 5));
     expect(reason.className).toContain('bg-hi-soft');
@@ -147,124 +149,59 @@ describe('Change scores in a rejected card', () => {
 
   it('a value equal to the AI is no rating: no yours badge, no change, nothing to save', async () => {
     await start();
-    set('Level', '6'); // the AI gave level 6
+    drag('Level', '6'); // the AI gave level 6
     expect(row('Level').textContent).toBe('Level6.0');
-    expect(tile()).toBe('3.0fit');
+    expect(tile()).toBe('4.2'); // the AI's own breakdown: 21 / 5
     expect(saveBtn(copy.rejected.saveStay).getAttribute('aria-disabled')).toBe('true');
-    set('Level', '8');
-    set('Level', '6');
+    drag('Level', '8');
+    drag('Level', '6');
     expect(row('Level').textContent).toBe('Level6.0'); // a rating typed earlier in the draft is dropped
   });
 
-  it('location 9 alone gives 4.3, still below: Save my scores PUTs it, the job stays with its new tile, focus on Change scores', async () => {
+  it('location 4 alone gives 4.8, still below: Save my scores PUTs it, the job stays with its new tile, focus on Change scores', async () => {
     await start();
-    set('Location', '9');
-    expect(tile()).toBe('4.3fit');
-    expect(callout()).toContain(copy.rejected.stays('4.3', 5));
+    drag('Location', '4');
+    expect(tile()).toBe('4.8');
+    expect(callout()).toContain(copy.rejected.stays('4.8', 5));
     expect(inCard().getByTestId('callout').className).not.toMatch(/bg-hi-soft/);
     fireEvent.click(saveBtn(copy.rejected.saveStay));
     await waitFor(() => expect(inCard().queryByRole('list', { name: 'Fit breakdown' })).toBeNull());
-    expect(calls).toEqual([{ method: 'PUT', url: '/api/jobs/1/scores', body: { location: 9 } }]);
+    expect(calls).toEqual([{ method: 'PUT', url: '/api/jobs/1/scores', body: { location: 4 } }]);
     expect(document.activeElement).toBe(changeBtn());
-    expect(tile()).toBe('4.3fit'); // the refetched list
+    expect(tile()).toBe('4.8'); // the refetched list
     expect(screen.queryByText(copy.rejected.saveToast('Datadog'))).toBeNull();
   });
 
-  it('typed but not Set: the label, overall and request include it (I14)', async () => {
+  // The card's rows are bars, so there is no typed text to leave half-set, no invalid line and no box to switch between: a drag writes
+  // the draft at once (the first test), and the bar's ends and step are pinned in the detail panel's suite.
+  it('Cancel closes the editor, the draft goes, and focus is back on Change scores', async () => {
     await start();
-    set('Location', '9');
-    fireEvent.click(value('Skills'));
-    type('Skills', '8');
-    expect(tile()).toBe('5.2fit');
-    expect((row('Skills').querySelector('[data-testid="bar"]') as HTMLElement).style.width).toBe('80%');
-    fireEvent.click(saveBtn(copy.rejected.saveMove));
-    await waitFor(() => expect(calls).toHaveLength(1));
-    expect(calls[0].body).toEqual({ eventId: 10, scores: { location: 9, skills: 8 } });
-  });
-
-  it('a box opened and left adds nothing: Save stays disabled on an empty draft (I14)', async () => {
-    await start();
-    expect(disabled(saveBtn(copy.rejected.saveStay))).toBe(true);
-    fireEvent.click(value('Pay'));
-    expect((box('Pay') as HTMLInputElement).value).toBe('4');
-    expect(disabled(saveBtn(copy.rejected.saveStay))).toBe(true);
-    fireEvent.click(saveBtn(copy.rejected.saveStay)); // a keyboard press reaches onClick: it sends nothing
-    type('Pay', ''); // emptied: still nothing
-    expect(disabled(saveBtn(copy.rejected.saveStay))).toBe(true);
-    await new Promise((r) => setTimeout(r, 50));
-    expect(calls).toEqual([]);
-  });
-
-  it('"x" disables Save and shows the invalid line as you type; fixing it enables Save (I14)', async () => {
-    await start();
-    set('Location', '9');
-    fireEvent.click(value('Skills'));
-    type('Skills', 'x');
-    expect(inCard().getByRole('alert').textContent).toBe(copy.yours.invalid);
-    expect(box('Skills').getAttribute('aria-invalid')).toBe('true');
-    expect(disabled(saveBtn(copy.rejected.saveStay))).toBe(true);
-    expect(tile()).toBe('4.3fit'); // the bad text adds nothing
-    fireEvent.click(saveBtn(copy.rejected.saveStay));
-    type('Skills', '11');
-    expect(disabled(saveBtn(copy.rejected.saveStay))).toBe(true);
-    type('Skills', '8');
-    expect(inCard().queryByRole('alert')).toBeNull();
-    expect(disabled(saveBtn(copy.rejected.saveMove))).toBe(false);
-    await new Promise((r) => setTimeout(r, 50));
-    expect(calls).toEqual([]);
-  });
-
-  it('switching boxes drops the unset text: label, overall and request read pay unchanged (I14)', async () => {
-    await start();
-    set('Location', '9');
-    fireEvent.click(value('Skills'));
-    type('Skills', '8');
-    expect(saveBtn(copy.rejected.saveMove)).toBeTruthy();
-    fireEvent.click(value('Pay'));
-    expect((box('Pay') as HTMLInputElement).value).toBe('4');
-    expect(tile()).toBe('4.3fit');
-    expect(callout()).toContain(copy.rejected.stays('4.3', 5));
-    fireEvent.click(saveBtn(copy.rejected.saveStay));
-    await waitFor(() => expect(calls).toHaveLength(1));
-    expect(calls[0]).toEqual({ method: 'PUT', url: '/api/jobs/1/scores', body: { location: 9 } });
-  });
-
-  it('Escape and the box × close only the box, focus on the row value; the card keeps Cancel, which closes the editor', async () => {
-    await start();
-    set('Location', '9');
-    fireEvent.click(value('Skills'));
-    fireEvent.keyDown(box('Skills'), { key: 'Escape' });
-    expect(inCard().queryByRole('textbox')).toBeNull();
-    expect(document.activeElement).toBe(value('Skills'));
-    expect(row('Location').textContent).toContain('9'); // the draft survives
-    fireEvent.click(value('Skills'));
-    expect(inCard().getAllByRole('button', { name: 'Cancel' })).toHaveLength(1); // the box's × is not a second "Cancel"
-    fireEvent.click(inCard().getByRole('button', { name: 'Close box' }));
-    expect(document.activeElement).toBe(value('Skills'));
-    expect(inCard().getByRole('list', { name: 'Fit breakdown' })).toBeTruthy();
-    fireEvent.click(inCard().getByRole('button', { name: 'Cancel' }));
+    drag('Location', '9');
+    expect(tile()).toBe('5.8'); // the draft: 3+6+9+4+7 = 29 / 5
+    expect(row('Location').textContent).toContain('9');
+    fireEvent.click(inCard().getByRole('button', { name: copy.rejected.cancel }));
     expect(inCard().queryByRole('list', { name: 'Fit breakdown' })).toBeNull();
     expect(document.activeElement).toBe(changeBtn());
-    expect(tile()).toBe('3.0fit'); // back to the job's own score
+    expect(tile()).toBe('3.0'); // back to the job's own score
     expect(calls).toEqual([]);
   });
 
-  it('↺ drops a drafted score and focuses its value', async () => {
+  it('↺ drops a drafted score and focuses the bar it goes away from', async () => {
     await start();
-    set('Location', '9');
+    drag('Location', '9');
     const reset = within(row('Location')).getByRole('button', { name: 'Reset Location' });
     expect(reset.title).toBe("Back to the AI's Location"); // nothing of yours saved: the draft goes back to the AI's
     reset.focus(); // as a click does: the button it removes had focus
     fireEvent.click(reset);
     expect(row('Location').textContent).toBe('Location1.0');
-    expect(document.activeElement).toBe(value('Location'));
+    expect(document.activeElement).toBe(slider('Location'));
     expect(disabled(saveBtn(copy.rejected.saveStay))).toBe(true);
   });
 
   it('↺ on a draft over a score you saved says it goes back to yours, and does', async () => {
     d = { ...d, yourScores: { culture: 8 } };
     await start();
-    set('Culture', '2');
+    drag('Culture', '2');
     const reset = within(row('Culture')).getByRole('button', { name: 'Reset Culture' });
     expect(reset.title).toBe('Back to your saved Culture');
     fireEvent.click(reset);
@@ -274,7 +211,7 @@ describe('Change scores in a rejected card', () => {
   it("setting a saved rating to the AI's value clears it: no yours badge, and Save sends null", async () => {
     d = { ...d, yourScores: { culture: 8 } };
     await start();
-    set('Culture', '7'); // the AI gave culture 7
+    drag('Culture', '7'); // the AI gave culture 7
     expect(row('Culture').textContent).toBe('Culture7.0');
     fireEvent.click(saveBtn(copy.rejected.saveStay));
     await waitFor(() => expect(calls).toEqual([{ method: 'PUT', url: '/api/jobs/1/scores', body: { culture: null } }]));
@@ -283,34 +220,19 @@ describe('Change scores in a rejected card', () => {
   it("a saved rating set to the AI's value shows a ↺ like the panel's: it puts the saved rating back and the draft is empty again", async () => {
     d = { ...d, yourScores: { culture: 8 } };
     await start();
-    set('Culture', '7');
+    drag('Culture', '7');
     const undo = within(row('Culture')).getByRole('button', { name: 'Reset Culture' });
     expect(undo.getAttribute('title')).toBe('Back to your saved Culture');
     fireEvent.click(undo);
     expect(row('Culture').textContent).toBe(`CultureAI 7.08${copy.yours.badge}`);
     expect(within(row('Culture')).queryByRole('button', { name: 'Reset Culture' })).toBeNull();
     expect(saveBtn(copy.rejected.saveStay).getAttribute('aria-disabled')).toBe('true'); // nothing changed
-    expect(document.activeElement).toBe(value('Culture'));
+    expect(document.activeElement).toBe(slider('Culture'));
   });
   it("a criterion you never rated, set to the AI's value, has nothing to undo: no ↺", async () => {
     await start();
-    set('Level', '6');
+    drag('Level', '6');
     expect(within(row('Level')).queryByRole('button', { name: 'Reset Level' })).toBeNull();
-  });
-
-  it("an open box whose text equals the AI's value, saved without Set, is no rating either: it clears a saved one, or sends nothing", async () => {
-    d = { ...d, yourScores: { culture: 8 } };
-    await start();
-    fireEvent.click(value('Culture'));
-    type('Culture', '7'); // the AI gave culture 7; Save pressed with the box still open
-    fireEvent.click(saveBtn(copy.rejected.saveStay));
-    await waitFor(() => expect(calls).toEqual([{ method: 'PUT', url: '/api/jobs/1/scores', body: { culture: null } }]));
-  });
-  it("an open box typed to the AI's value on a criterion you never rated leaves Save inert", async () => {
-    await start();
-    fireEvent.click(value('Level'));
-    type('Level', '6');
-    expect(disabled(saveBtn(copy.rejected.saveStay))).toBe(true);
   });
 
   it('a score you saved earlier reads yours with no ↺ (↺ drops only a draft), and counts in the overall', async () => {
@@ -318,28 +240,24 @@ describe('Change scores in a rejected card', () => {
     await start();
     expect(row('Culture').textContent).toBe(`CultureAI 7.08${copy.yours.badge}`);
     expect(within(row('Culture')).queryByRole('button', { name: 'Reset Culture' })).toBeNull();
-    expect(callout()).toContain(copy.rejected.stays('3.2', 5));
+    expect(callout()).toContain(copy.rejected.stays('4.4', 5)); // culture 8 saved: 3+6+1+4+8 = 22 / 5
   });
 
-  it("a row's name says what a click does, as the panel's: Set your own on the AI's value, Change your on yours (saved or drafted); the AI tick keeps its title", async () => {
+  it("a row's bar says what a drag does, as the panel's: Set your own on the AI's value, Change your on yours (saved or drafted)", async () => {
     d = { ...d, yourScores: { culture: 8 } };
     await start();
-    expect(value('Skills').getAttribute('aria-label')).toBe('Skills: AI 3.0. Set your own Skills score');
-    expect(value('Skills').title).toBe('Set your own Skills score');
-    expect(value('Culture').getAttribute('aria-label')).toBe('Culture: yours 8, AI 7.0. Change your Culture score');
-    expect(value('Culture').title).toBe('Change your Culture score');
-    expect((row('Culture').querySelector('[data-testid="aimark"]') as HTMLElement).title).toBe("AI's 7.0");
-    set('Location', '9');
-    expect(value('Location').getAttribute('aria-label')).toBe('Location: yours 9, AI 1.0. Change your Location score');
-    expect((row('Location').querySelector('[data-testid="aimark"]') as HTMLElement).title).toBe("AI's 1.0");
+    expect(slider('Skills').getAttribute('aria-label')).toBe('Skills: AI 3.0. Set your own Skills score');
+    expect(slider('Culture').getAttribute('aria-label')).toBe('Culture: yours 8, AI 7.0. Change your Culture score');
+    expect(row('Culture').querySelector('s')?.textContent).toBe('AI 7.0'); // the AI's rate struck in its own place
+    drag('Location', '9');
+    expect(slider('Location').getAttribute('aria-label')).toBe('Location: yours 9, AI 1.0. Change your Location score');
+    expect(row('Location').querySelector('s')?.textContent).toBe('AI 1.0');
   });
 
   it('a job your saved scores already lift above the line: Save and move is enabled with no change and sends only the event', async () => {
-    d = { ...d, yourScores: { location: 9, skills: 9 } }; // 3.0 + (8 + 6) / 6 = 5.3, still listed (moved back, then Undo)
+    d = { ...d, yourScores: { location: 9, skills: 9 } }; // 9+6+9+4+7 = 35 / 5 = 7.0, still listed (moved back, then Undo)
     await start();
-    expect(callout()).toContain(copy.rejected.clears('5.3', 5));
-    expect(disabled(saveBtn(copy.rejected.saveMove))).toBe(false);
-    fireEvent.click(value('Pay')); // an untouched box adds nothing and keeps Save on
+    expect(callout()).toContain(copy.rejected.clears('7.0', 5));
     expect(disabled(saveBtn(copy.rejected.saveMove))).toBe(false);
     fireEvent.click(saveBtn(copy.rejected.saveMove));
     await screen.findByText(copy.rejected.saveToast('Datadog'));
@@ -350,16 +268,17 @@ describe('Change scores in a rejected card', () => {
   it('an overall of yours wins over the criteria until Clear your overall: then the criteria clear the line and the move sends overall null', async () => {
     d = { ...d, yourScores: { overall: 3 } };
     await start();
+    expect(tile()).toBe('3.0'); // your overall with nothing rated: the tile carries no word (ui-spec), not "yours"
     const overallRow = () => inCard().getByTestId('card-overall');
     expect(overallRow().textContent).toBe(`Overall3${copy.yours.badge}${copy.yours.clearOverall}`);
-    set('Location', '9');
-    set('Skills', '8');
+    drag('Location', '9');
+    drag('Skills', '8');
     expect(callout()).toContain(copy.rejected.stays('3.0', 5)); // yours wins: still below
     fireEvent.click(within(overallRow()).getByRole('button', { name: copy.yours.clearOverall }));
     expect(within(overallRow()).queryByRole('button', { name: copy.yours.clearOverall })).toBeNull();
     expect(document.activeElement).toBe(within(overallRow()).getByRole('button', { name: 'Reset Overall' }));
-    expect(callout()).toContain(copy.rejected.clears('5.2', 5));
-    expect(tile()).toBe('5.2fit');
+    expect(callout()).toContain(copy.rejected.clears('6.8', 5)); // the clear leaves location 9 and skills 8: 34 / 5
+    expect(tile()).toBe('6.8');
     fireEvent.click(saveBtn(copy.rejected.saveMove));
     await waitFor(() => expect(calls).toHaveLength(1));
     expect(calls[0]).toEqual({ method: 'POST', url: '/api/jobs/1/move-back', body: { eventId: 10, scores: { location: 9, skills: 8, overall: null } } });
@@ -368,8 +287,8 @@ describe('Change scores in a rejected card', () => {
   it('↺ on a cleared overall puts yours back: still below, focus on Clear your overall', async () => {
     d = { ...d, yourScores: { overall: 3 } };
     await start();
-    set('Location', '9');
-    set('Skills', '8');
+    drag('Location', '9');
+    drag('Skills', '8');
     const overallRow = () => inCard().getByTestId('card-overall');
     fireEvent.click(within(overallRow()).getByRole('button', { name: copy.yours.clearOverall }));
     fireEvent.click(within(overallRow()).getByRole('button', { name: 'Reset Overall' }));
@@ -380,10 +299,10 @@ describe('Change scores in a rejected card', () => {
   it("the callout's first sentence is a status, announced as it changes; the caption is not in it", async () => {
     await start();
     const status = inCard().getByRole('status');
-    expect(status.textContent).toBe(copy.rejected.stays('3.0', 5));
-    set('Location', '9');
-    set('Skills', '8');
-    expect(inCard().getByRole('status').textContent).toBe(copy.rejected.clears('5.2', 5));
+    expect(status.textContent).toBe(copy.rejected.stays('4.2', 5));
+    drag('Location', '9');
+    drag('Skills', '8');
+    expect(inCard().getByRole('status').textContent).toBe(copy.rejected.clears('6.8', 5));
     // The same element: a screen reader announces a live region's changes, not a new region put in its place.
     expect(inCard().getByRole('status')).toBe(status);
   });
@@ -400,40 +319,72 @@ describe('Change scores in a rejected card', () => {
     await screen.findByText('Datadog');
     fireEvent.click(changeBtn());
     await inCard().findByRole('list', { name: 'Fit breakdown' });
-    set('Location', '9');
-    set('Skills', '8');
-    expect(seen.at(-1)).toBe('5.2 5.2');
+    drag('Location', '9');
+    drag('Skills', '8');
+    expect(seen.at(-1)).toBe('6.8 6.8');
     expect(seen.filter((x) => x.split(' ')[0] !== x.split(' ')[1])).toEqual([]);
+  });
+
+  // Invariant 10 on the card: the callout judges the line and the tile shows the same number, so both read the job's weights.
+  it('the live overall is computed with the weights the job carries, and the tile shows the same number', async () => {
+    d = { ...d, scoreWeights: { ...DEFAULT_WEIGHTS, pay: 2, culture: 2 } };
+    await start();
+    // AI's 3, 6, 1, 4 and 7 with pay and culture doubled: 32 / 7 = 4.6, where the plain mean is 21 / 5 = 4.2.
+    expect(callout()).toContain(copy.rejected.stays('4.6', 5));
+    expect(tile()).toBe('4.6');
+  });
+
+  // rescore must read the job's weights or the fake stores a number the API would never store: pay 2 with pay and culture doubled
+  // is 28 / 7 = 4.0, where the plain mean is 19 / 5 = 3.8, so the refetched tile tells the two apart.
+  it('a save with weights stores the weighted score, and the refetched tile reads it back', async () => {
+    d = { ...d, scoreWeights: { ...DEFAULT_WEIGHTS, pay: 2, culture: 2 } };
+    await start();
+    drag('Pay', '2');
+    expect(tile()).toBe('4.0');
+    expect(callout()).toContain(copy.rejected.stays('4.0', 5));
+    fireEvent.click(saveBtn(copy.rejected.saveStay));
+    await waitFor(() => expect(inCard().queryByRole('list', { name: 'Fit breakdown' })).toBeNull());
+    expect(calls).toEqual([{ method: 'PUT', url: '/api/jobs/1/scores', body: { pay: 2 } }]);
+    expect(tile()).toBe('4.0'); // the refetched list: the score the fake stored with the weights
   });
 
   it('a draft is dropped when the editor shuts: Cancel, or Change scores again, then reopening starts from the saved scores', async () => {
     await start();
     for (const shut of [() => fireEvent.click(inCard().getByRole('button', { name: copy.rejected.cancel })), () => fireEvent.click(changeBtn())]) {
-      set('Location', '9');
-      expect(tile()).toBe('4.3fit');
+      drag('Location', '9');
+      expect(tile()).toBe('5.8'); // the draft: 3+6+9+4+7 = 29 / 5
       shut();
-      expect(tile()).toBe('3.0fit');
+      expect(tile()).toBe('3.0'); // the editor shut: the tile reads the job's own score
       fireEvent.click(changeBtn());
       await inCard().findByRole('list', { name: 'Fit breakdown' });
-      expect(tile()).toBe('3.0fit');
-      expect(callout()).toContain(copy.rejected.stays('3.0', 5));
+      expect(tile()).toBe('4.2'); // reopened with an empty draft: the AI's own breakdown
+      expect(callout()).toContain(copy.rejected.stays('4.2', 5));
     }
   });
 
-  it("a card row is the detail panel's row: the same markup for the same scores (yours with ↺, the AI's, none)", async () => {
+  // The card's row keeps the three columns it has today (name, bar, the packed value); the panel's row carries one column per
+  // element type, so the two are no longer the same markup. What both share is the name and the bar.
+  it('a card row has three columns and the panel row five, with the same name and bar', async () => {
     d = { ...d, scoreDetail: { ...AI, breakdown: { ...AI.breakdown, culture: null as never } } };
     await start();
-    set('Location', '9');
-    // The panel's Why, for the same job with Location 9 saved (the card's is a draft, so it offers ↺ too).
-    const mark = (li: Element) => {
-      const c = li.cloneNode(true) as Element;
-      for (const e of [c, ...c.querySelectorAll('*')]) e.removeAttribute('data-k');
-      return c.outerHTML;
-    };
-    const card = ['Location', 'Skills', 'Culture'].map((l) => mark(row(l)));
+    drag('Location', '9');
+    const shape = (li: Element) => [li.children.length, li.className.match(/col-span-\d/)?.[0], li.parentElement?.className.match(/grid-cols-\[[^\]]+\]/)?.[0]];
+    expect(['Location', 'Skills', 'Culture'].map((l) => shape(row(l)))).toEqual([
+      [3, 'col-span-3', 'grid-cols-[98px_minmax(0,1fr)_auto]'],
+      [3, 'col-span-3', 'grid-cols-[98px_minmax(0,1fr)_auto]'],
+      [3, 'col-span-3', 'grid-cols-[98px_minmax(0,1fr)_auto]'],
+    ]);
     const panel = render(<QueryClientProvider client={testQueryClient()}><Why d={{ ...d, yourScores: { location: 9 } }} onLearned={() => undefined} /></QueryClientProvider>);
     const inPanel = (label: string) => within(panel.container).getAllByRole('listitem').find((r) => r.firstElementChild?.textContent === label) as HTMLElement;
-    expect(['Location', 'Skills', 'Culture'].map((l) => mark(inPanel(l)))).toEqual(card);
+    const panelBar = (label: string) => within(inPanel(label)).getByRole('slider') as HTMLInputElement;
+    expect(['Location', 'Skills', 'Culture'].map((l) => shape(inPanel(l)))).toEqual([
+      [5, 'col-span-5', 'grid-cols-[98px_minmax(0,1fr)_auto_auto_auto]'],
+      [5, 'col-span-5', 'grid-cols-[98px_minmax(0,1fr)_auto_auto_auto]'],
+      [5, 'col-span-5', 'grid-cols-[98px_minmax(0,1fr)_auto_auto_auto]'],
+    ]);
+    // The name and the bar are the same in both: the same criterion, the same score the control holds.
+    expect(['Location', 'Skills', 'Culture'].map((l) => [row(l).firstElementChild?.textContent, slider(l).value])).toEqual(
+      ['Location', 'Skills', 'Culture'].map((l) => [inPanel(l).firstElementChild?.textContent, panelBar(l).value]));
   });
 
   it('no overall of yours: the card shows no Overall row', async () => {
@@ -442,29 +393,30 @@ describe('Change scores in a rejected card', () => {
   });
 
   it('an empty draft below the line keeps Save disabled even with saved scores', async () => {
-    d = { ...d, yourScores: { location: 9 } }; // 4.3
+    d = { ...d, yourScores: { location: 4 } }; // 4.8
     await start();
     expect(disabled(saveBtn(copy.rejected.saveStay))).toBe(true);
   });
 
-  it('a click inside the editor does not open the job', async () => {
+  it('a click inside the card, on the hint or on a bar, does not open the job', async () => {
     onOpen.mockClear();
     await start();
     fireEvent.click(inCard().getByText(copy.rejected.editHint));
-    set('Location', '9');
+    drag('Location', '9');
+    fireEvent.click(slider('Location'));
     expect(onOpen).not.toHaveBeenCalled();
   });
 
   it('a 409 shows the server reason, keeps the draft, and refetches the list', async () => {
     await start();
-    set('Location', '9');
-    set('Skills', '8');
+    drag('Location', '9');
+    drag('Skills', '8');
     fail = { status: 409, message: 'Your scores keep it below your line of 6.' };
     const before = gets;
     fireEvent.click(saveBtn(copy.rejected.saveMove));
     expect((await inCard().findByRole('alert')).textContent).toBe('Your scores keep it below your line of 6.');
     expect(row('Location').textContent).toContain('9');
-    expect(tile()).toBe('5.2fit');
+    expect(tile()).toBe('6.8');
     await waitFor(() => expect(gets).toBeGreaterThan(before));
     expect(screen.queryByText(copy.rejected.saveToast('Datadog'))).toBeNull();
     expect(screen.getAllByText('Your scores keep it below your line of 6.')).toHaveLength(1); // silent: no error toast
@@ -472,7 +424,7 @@ describe('Change scores in a rejected card', () => {
 
   it.each([500, 400, 0])('any other failure (%s; 0 is no answer) shows the save error and keeps the draft; Save again sends it', async (status) => {
     await start();
-    set('Location', '9');
+    drag('Location', '4');
     fail = { status, message: 'boom' };
     const before = gets;
     fireEvent.click(saveBtn(copy.rejected.saveStay));
@@ -484,14 +436,14 @@ describe('Change scores in a rejected card', () => {
     fail = null;
     fireEvent.click(saveBtn(copy.rejected.saveStay));
     await waitFor(() => expect(inCard().queryByRole('list', { name: 'Fit breakdown' })).toBeNull());
-    expect(calls.map((c) => c.body)).toEqual([{ location: 9 }, { location: 9 }]);
+    expect(calls.map((c) => c.body)).toEqual([{ location: 4 }, { location: 4 }]);
   });
 
   describe('a save that fails once its editor is gone says so by toast', () => {
     const holdSave = () => { let release = () => undefined as void; hold = new Promise((r) => { release = r; }); return release; };
     it('Save my scores, then Cancel before it answers', async () => {
       await start();
-      set('Location', '9');
+      drag('Location', '4');
       fail = { status: 500, message: 'boom' };
       const release = holdSave();
       fireEvent.click(saveBtn(copy.rejected.saveStay));
@@ -504,7 +456,7 @@ describe('Change scores in a rejected card', () => {
 
     it('Save my scores, Cancel, then it succeeds: no toast, and focus is left where the user put it', async () => {
       await start();
-      set('Location', '9');
+      drag('Location', '4');
       const release = holdSave();
       fireEvent.click(saveBtn(copy.rejected.saveStay));
       await waitFor(() => expect(calls).toHaveLength(1));
@@ -512,7 +464,7 @@ describe('Change scores in a rejected card', () => {
       const elsewhere = inCard().getByRole('button', { name: copy.rejected.ok });
       elsewhere.focus();
       release();
-      await waitFor(() => expect(tile()).toBe('4.3fit')); // saved, and the list has the new score
+      await waitFor(() => expect(tile()).toBe('4.8')); // saved, and the list has the new score
       await new Promise((r) => setTimeout(r, 50));
       expect(document.activeElement).toBe(elsewhere);
       expect(screen.queryByText(copy.rejected.saveLost('Datadog'))).toBeNull();
@@ -527,8 +479,8 @@ describe('Change scores in a rejected card', () => {
         await screen.findByText('Datadog');
         fireEvent.click(changeBtn());
         await inCard().findByRole('list', { name: 'Fit breakdown' });
-        set('Location', '9');
-        set('Skills', '8');
+        drag('Location', '9');
+        drag('Skills', '8');
         fail = f;
         const release = holdSave();
         fireEvent.click(saveBtn(copy.rejected.saveMove));
@@ -543,7 +495,7 @@ describe('Change scores in a rejected card', () => {
 
   it('a retried Save hides the previous error while it is out', async () => {
     await start();
-    set('Location', '9');
+    drag('Location', '4');
     fail = { status: 500, message: 'boom' };
     fireEvent.click(saveBtn(copy.rejected.saveStay));
     await inCard().findByRole('alert');
@@ -560,15 +512,14 @@ describe('Change scores in a rejected card', () => {
   it('the callout and Save judge the line now, not the line the job fell below (I11)', async () => {
     data = { ...data, line: 6 }; // dismissed below 5; the line was raised to 6 since
     await start();
-    set('Skills', '8');
-    set('Location', '9'); // 5.2: clears 5, not 6
+    drag('Skills', '8'); // 8+6+1+4+7 = 26 / 5 = 5.2: clears 5, not 6
     expect(callout()).toContain(copy.rejected.stays('5.2', 6));
     expect(saveBtn(copy.rejected.saveStay)).toBeTruthy();
   });
 
   it('a save is one card request: OK, Not right, a second Save and OK all are held while it is out', async () => {
     await start();
-    set('Location', '9');
+    drag('Location', '4');
     let release = () => undefined as void;
     hold = new Promise((r) => { release = r; });
     fireEvent.click(saveBtn(copy.rejected.saveStay));
@@ -588,7 +539,7 @@ describe('Change scores in a rejected card', () => {
 
   it('Save is refused while OK all is out, and the error it showed stays', async () => {
     await start();
-    set('Location', '9');
+    drag('Location', '4');
     fail = { status: 500, message: 'boom' };
     fireEvent.click(saveBtn(copy.rejected.saveStay));
     await inCard().findByRole('alert');
@@ -631,13 +582,13 @@ describe('Change scores: the Bonus & equity row', () => {
     expect(inCard().getByRole('list', { name: 'Fit breakdown' }).className).toContain('grid-cols-[98px_');
   });
 
-  it('not stated: no number, no bar; rating it makes it yours and goes in the draft', async () => {
+  it('not stated: an empty bar, and rating it makes it yours and goes in the draft', async () => {
     withBe(null);
     await start();
     expect(row('Bonus & equity').textContent).toBe('Bonus & equitynot stated');
-    expect(row('Bonus & equity').querySelector('[data-testid="bar"]')).toBeNull();
-    set('Bonus & equity', '7');
-    expect(row('Bonus & equity').textContent).toBe('Bonus & equity7yoursNot stated in the post, so the AI left it out. Your rating counts against the AI overall.');
+    expect(slider('Bonus & equity').value).toBe('0'); // an empty, draggable bar: the post says nothing
+    drag('Bonus & equity', '7');
+    expect(row('Bonus & equity').textContent).toBe(`Bonus & equitynot stated7${copy.yours.badge}Not stated in the post, so the AI left it out. Your rating counts against the AI overall.`);
     fireEvent.click(saveBtn(copy.rejected.saveStay));
     await waitFor(() => expect(calls).toEqual([{ method: 'PUT', url: '/api/jobs/1/scores', body: { bonus_equity: 7 } }]));
   });
@@ -655,7 +606,7 @@ describe('Change scores: the Bonus & equity row', () => {
     withBe('absent');
     await start();
     expect(disabled(within(row('Bonus & equity')).getByRole('button', { name: 'Re-score' }))).toBe(false);
-    set('Location', '9');
+    drag('Location', '4');
     let release = () => undefined as void;
     hold = new Promise((r) => { release = r; });
     fireEvent.click(saveBtn(copy.rejected.saveStay));
@@ -678,7 +629,7 @@ describe('Change scores: the Bonus & equity row', () => {
   it('scored before the row existed and rated in the draft: the note adds that your rating counts against the AI overall', async () => {
     withBe('absent');
     await start();
-    set('Bonus & equity', '7');
-    expect(row('Bonus & equity').textContent).toBe('Bonus & equity7yoursScored before this row existed. Re-score Your rating counts against the AI overall until then.');
+    drag('Bonus & equity', '7');
+    expect(row('Bonus & equity').textContent).toBe(`Bonus & equitynot scored yet7${copy.yours.badge}Scored before this row existed. Re-score Your rating counts against the AI overall until then.`);
   });
 });

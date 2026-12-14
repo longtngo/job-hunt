@@ -309,6 +309,18 @@ describe('PUT /jobs/:id/scores', () => {
     expect(rows.map((r) => [r.criterion, r.value, r.source])).toEqual([['pay', 6, null], ['pay', null, 'back'], ['pay', 4, 'undo']]);
     expect(rows.some((r) => r.criterion === 'source')).toBe(false);
   });
+
+  it('takes a note per criterion beside the scores, and refuses one that is not a criterion or a body with neither', async () => {
+    const id = (await call('POST', '/jobs', { urls: ['https://a.com/j/1'] })).body.created[0].id;
+    const notes = () => f.handle.db.select().from(ratingEvents).all().filter((r) => r.kind === 'note').map((r) => [r.criterion, r.note, r.value]);
+    expect((await call('PUT', `/jobs/${id}/scores`, { pay: 7, note: { pay: 'worth it', culture: null } })).status).toBe(200);
+    const hostile = 'a $b | c [d] * e -f\nsecond line';
+    expect((await call('PUT', `/jobs/${id}/scores`, { note: { skills: hostile }, source: 'undo' })).status).toBe(200);
+    expect(notes()).toEqual([['pay', 'worth it', null], ['culture', null, null], ['skills', hostile, null]]);
+    expect(await call('PUT', `/jobs/${id}/scores`, { note: { growth: 'x' } })).toMatchObject({ status: 400, body: { message: 'note: Unrecognized key: "growth"' } });
+    expect(await call('PUT', `/jobs/${id}/scores`, { note: {} })).toMatchObject({ status: 400, body: { message: 'Give at least one score' } });
+    expect(notes()).toHaveLength(3); // both refusals wrote nothing
+  });
 });
 
 describe('PUT /jobs/:id/adjust', () => {
@@ -351,13 +363,23 @@ describe('Rejected automatically: OK, move back and their Undos', () => {
 
   it('move back with scores returns the detail; the 409 names the line; its Undo returns the Done detail', async () => {
     const { jobId, eventId } = dismissed('https://a.com/j/1');
-    expect(await call('POST', `/jobs/${jobId}/move-back`, { eventId, scores: { pay: 10, skills: 5 } }))
+    expect(await call('POST', `/jobs/${jobId}/move-back`, { eventId, scores: { pay: 4, skills: 5 } }))
       .toMatchObject({ status: 409, body: { message: 'Your scores keep it below your line of 5.' } });
     expect(await call('POST', `/jobs/${jobId}/move-back`, { eventId, scores: { pay: 10, skills: 9 } }))
       .toMatchObject({ status: 201, body: { id: jobId, status: 'ingested', movedBack: true, yourScores: { pay: 10, skills: 9 } } });
     expect(await call('POST', `/jobs/${jobId}/move-back/undo`)).toMatchObject({ status: 201, body: { id: jobId, status: 'done', outcome: 'Abandoned' } });
     expect(await call('POST', `/jobs/${jobId}/move-back/undo`)).toMatchObject({ status: 400, body: { message: 'Nothing to undo.' } });
     expect((await call('POST', '/jobs/999/move-back', { eventId })).status).toBe(404);
+  });
+
+  it('move back carries a note with its scores, and the line refusing them discards both', async () => {
+    const { jobId, eventId } = dismissed('https://a.com/j/1');
+    expect(await call('POST', `/jobs/${jobId}/move-back`, { eventId, scores: { pay: 1, note: { pay: 'worth it anyway' } } }))
+      .toMatchObject({ status: 409, body: { message: 'Your scores keep it below your line of 5.' } });
+    expect(f.handle.db.select().from(ratingEvents).all()).toHaveLength(0); // the score row and the note row both rolled back
+    expect(await call('POST', `/jobs/${jobId}/move-back`, { eventId, scores: { pay: 10, note: { pay: 'worth it' } } }))
+      .toMatchObject({ status: 201, body: { id: jobId, status: 'ingested', yourScores: { pay: 10 } } });
+    expect(f.handle.db.select().from(ratingEvents).all().filter((r) => r.kind === 'note').map((r) => [r.criterion, r.note])).toEqual([['pay', 'worth it']]);
   });
 
   it.each([

@@ -3,6 +3,7 @@ import {
   agreement,
   capLearned,
   differ,
+  foldNotes,
   foldRatings,
   learnedLine,
   lessons,
@@ -22,10 +23,12 @@ let nextId = 1;
 /** One rating_events row; ids rise in call order unless given. */
 const row = (jobId: number, kind: string, o: Partial<RatingRow> = {}): RatingRow => {
   const id = o.id ?? nextId++;
-  return { id, jobId, kind, criterion: null, value: null, aiValue: null, aiScore: null, scoreRunId: null, source: null, at: id * 1000, ...o };
+  return { id, jobId, kind, criterion: null, value: null, note: null, aiValue: null, aiScore: null, scoreRunId: null, source: null, at: id * 1000, ...o };
 };
 const score = (jobId: number, criterion: string, value: number | null, o: Partial<RatingRow> = {}) =>
   row(jobId, 'score', { criterion, value, aiValue: 5, aiScore: 5, ...o });
+const note = (jobId: number, criterion: string, text: string | null, o: Partial<RatingRow> = {}) =>
+  row(jobId, 'note', { criterion, note: text, ...o });
 beforeEach(() => {
   nextId = 1;
 });
@@ -44,6 +47,40 @@ describe('foldRatings', () => {
   });
   it('a score row whose criterion is not a score key (unknown, or null) is skipped, never folded in', () => {
     expect(foldRatings([score(1, 'pay', 6), score(1, 'vibes', 9), score(1, 'toString', 3), row(1, 'score', { value: 4 })])).toEqual({ pay: 6 });
+  });
+});
+
+describe('foldNotes', () => {
+  it('the newest note per criterion wins, whatever order the rows come in', () => {
+    const a = note(1, 'pay', 'first', { id: 1 });
+    const b = note(1, 'pay', 'second', { id: 2 });
+    expect(foldNotes([b, a])).toEqual({ pay: 'second' });
+    expect(foldNotes([a, b])).toEqual({ pay: 'second' }); // both arms: the sort, not the input order, decides
+  });
+  it('a null note clears the criterion, and no rows fold to nothing', () => {
+    expect(foldNotes([note(1, 'pay', 'x'), note(1, 'pay', null)])).toEqual({});
+    expect(foldNotes([note(1, 'pay', 'x'), note(1, 'culture', null)])).toEqual({ pay: 'x' });
+    expect(foldNotes([])).toEqual({});
+  });
+  it('only a note row on a breakdown key is folded: a score row carrying a note, an unknown key, a null key and another kind are skipped', () => {
+    expect(
+      foldNotes([
+        note(1, 'pay', 'x'),
+        row(1, 'score', { criterion: 'pay', value: 3, note: 'not a note' }),
+        row(1, 'rescore', { criterion: 'pay', note: 'another kind' }),
+        note(1, 'vibes', 'unknown key'),
+        note(1, 'overall', 'not a criterion'),
+        row(1, 'note'),
+      ]),
+    ).toEqual({ pay: 'x' });
+  });
+  it('note text comes back as stored, spaces and newlines included', () => {
+    const text = 'a $b | c [d] * e -f\nsecond line';
+    expect(foldNotes([note(1, 'pay', text)])).toEqual({ pay: text });
+  });
+  it('a prototype-shaped criterion is skipped, never folded in (the arm foldRatings has)', () => {
+    // Object.keys, not toEqual: an own key named after an Object.prototype member is what the guard must refuse.
+    expect(Object.keys(foldNotes([note(1, 'pay', 'x'), note(1, 'toString', 'proto'), note(1, 'constructor', 'proto')]))).toEqual(['pay']);
   });
 });
 

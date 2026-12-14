@@ -310,7 +310,7 @@ export interface JobSummary {
   /** The agent already submitted an application for this job (it is back in the Inbox after an Undo). */
   agentApplied?: boolean;
   techs: string[];
-  /** The effective score: the AI's, moved by your ratings, or your own overall (effectiveScore). */
+  /** The effective score: your own overall when you set one, else the weighted average of the criteria that have a value (yours or the AI's breakdown), capped at 2 on a dealbreaker hit (effectiveScore). */
   score: number | null;
   /** How many of the six criteria you rated. */
   ratedByYou: number;
@@ -410,6 +410,14 @@ export interface JobDetail extends JobSummary {
   scoreDetail: ScoreOutput | null;
   /** Your current ratings; a key you never set or cleared is absent. */
   yourScores: YourScores;
+  /** Your note per criterion (foldNotes over the job's 'note' rows); a criterion you cleared has no entry. Optional, and
+   * an absent field is none: `JobDetail` is fetched with no zod parse, so a mock or a captured body that omits it is
+   * `undefined` at runtime. Every read is spelled `d.yourNotes?.[k]`. */
+  yourNotes?: Partial<Record<BreakdownKey, string>>;
+  /** The weights this job's score was computed with (ProfileData.scoreWeights), so the browser's overall box averages with the
+   * same numbers the server used for the tile. Optional, and an absent field is all 1 in the browser: `JobDetail` is fetched
+   * with no zod parse, so nothing there can tell an absent field from a stored one. */
+  scoreWeights?: Record<BreakdownKey, number>;
   rounds: Round[];
   /** What the agent sent when it applied for you; absent when it never submitted. */
   applyRecord?: { runId: number; at: string; record: ApplyRecord };
@@ -522,11 +530,24 @@ export type ViewFrame = {
   viewId: string;
 };
 
+/** One criterion's weight: 0-5 in half steps. */
+// ponytail: no .finite() - zod 4's z.number() already refuses NaN, Infinity and -Infinity (measured 2026-12-12 against
+// the installed 4.6.7, and pinned in schemas.spec.ts, because neither HTTP nor jsdom's number input can send those
+// three). Ceiling: the refusal is zod's, not ours. Upgrade: add .finite() if a zod major stops refusing them.
+const Weight = z.number().min(0).max(5).multipleOf(0.5);
+/** How much each criterion counts in the overall. Strict, and all six required: a lenient z.object STRIPS an unknown
+ * key, so a card sending a seventh would accept the save, show it saved, never write the column, and let the reader
+ * default that weight to 1 - a silent loss on the write side. The six keys stay hand-written (a schema built from
+ * BREAKDOWN_KEYS would grow a seventh when a criterion is added, and reject today's six-key card). */
+export const scoreWeights = z.strictObject({ skills: Weight, level: Weight, location: Weight, pay: Weight, bonus_equity: Weight, culture: Weight });
+
 export interface ProfileData {
   preferences: Partial<Preferences>;
   resumeFile: string | null;
   resumeImportedAt: number | null;
   version: number;
+  /** Each criterion's weight. Every install reads all 1 until the Score weights card saves (scoreWeightsFromProfile). */
+  scoreWeights?: Record<BreakdownKey, number>;
   staleCount: number;
   unscoredCount: number;
   autoDismiss: AutoDismiss;

@@ -1166,3 +1166,165 @@ describe('status lines are mounted before their text arrives (some screen reader
     was(before, /2 jobs/);
   });
 });
+
+describe('Score weights card', () => {
+  // A profile server that keeps what is PUT, so the refetch after a save shows it. below: 6 is the line every new
+  // profile mock reads (the sites still held at 5 are deferred, not swept).
+  const stateful = (scoreWeights?: Record<string, number>, put?: () => Response) => {
+    const st = { scoreWeights, puts: [] as unknown[] };
+    server.use(
+      http.get('*/api/profile', () => HttpResponse.json({ ...base, autoDismiss: { enabled: false, below: 6 }, ...(st.scoreWeights && { scoreWeights: st.scoreWeights }) })),
+      http.put('*/api/profile', async ({ request }) => {
+        const b = (await request.json()) as { scoreWeights: Record<string, number> };
+        st.puts.push(b);
+        const r = put?.();
+        if (r) return r;
+        st.scoreWeights = b.scoreWeights;
+        return HttpResponse.json({ ...base, autoDismiss: { enabled: false, below: 6 }, scoreWeights: st.scoreWeights });
+      }),
+    );
+    return st;
+  };
+  // Scoped to the card, so a label elsewhere on the page cannot answer for one of the six.
+  const card = () => screen.getByRole('heading', { name: 'Score weights' }).closest('section')!;
+  const input = (name: string) => within(card()).getByLabelText(name) as HTMLInputElement;
+  const saves = () => screen.getByRole('button', { name: 'Save weights' });
+  // The page is a skeleton until the profile lands, so every arm waits for the card's own save button first.
+  const open = async () => { renderWithClient(<ProfilePage />); await screen.findByRole('button', { name: 'Save weights' }); };
+
+  it('nothing stored: six inputs at 1, each criterion\'s share, and the straight-away line', async () => {
+    stateful();
+    await open();
+    for (const name of ['Skills', 'Level', 'Location', 'Pay', 'Bonus & equity', 'Culture']) expect(input(name).value).toBe('1');
+    const skills = input('Skills');
+    expect([skills.min, skills.max, skills.step, skills.type]).toEqual(['0', '5', '0.5', 'number']);
+    expect(within(card()).getAllByText('17% of the score')).toHaveLength(6); // 1 of 6 each
+    expect(screen.getByText('Changes apply to the scores straight away.')).toBeTruthy();
+    // No stale banner: a weight is not an AI input, so nothing is marked stale and nothing is re-scored.
+    expect(within(card()).queryByText(/stale/i)).toBeNull();
+    expect(screen.queryByText(/Re-score/)).toBeNull();
+  });
+
+  it('the stored weights are what the inputs show', async () => {
+    stateful({ skills: 2.5, level: 1, location: 1, pay: 0, bonus_equity: 1, culture: 1 });
+    await open();
+    expect(input('Skills').value).toBe('2.5');
+    expect(input('Pay').value).toBe('0');
+    expect(within(card()).getByText('38% of the score')).toBeTruthy(); // 2.5 of 6.5
+    expect(within(card()).getByText('0% of the score')).toBeTruthy();
+  });
+
+  it('changing a weight PUTs all six keys, moves the share, and saves', async () => {
+    const st = stateful();
+    await open();
+    fireEvent.change(input('Skills'), { target: { value: '3' } });
+    expect(within(card()).getByText('38% of the score')).toBeTruthy(); // 3 of 8
+    expect(within(card()).getAllByText('13% of the score')).toHaveLength(5); // 1 of 8 each
+    fireEvent.click(saves());
+    expect(await screen.findByText('Saved')).toBeTruthy();
+    expect(st.puts).toEqual([{ scoreWeights: { skills: 3, level: 1, location: 1, pay: 1, bonus_equity: 1, culture: 1 } }]);
+    expect(input('Skills').value).toBe('3'); // the refetch shows what was stored
+  });
+
+  it('a cleared input fails the save with its own error and sends nothing', async () => {
+    const st = stateful();
+    await open();
+    fireEvent.change(input('Skills'), { target: { value: '' } });
+    expect(screen.getByRole('alert').textContent).toBe('Enter a number from 0 to 5 for each criterion, in steps of 0.5.');
+    expect(input('Skills').getAttribute('aria-invalid')).toBe('true');
+    expect(within(card()).queryByText(/% of the score/)).toBeNull(); // no share is claimed for a draft that will not save
+    fireEvent.click(saves());
+    await new Promise((r) => setTimeout(r, 50)); // a save that was going to be made would have landed by now
+    expect(st.puts).toEqual([]); // an empty field is never stored as 0, and no partial map goes out
+    // The same wait sees the request once one is made, so the empty expectation above is not a wait that cannot fire.
+    fireEvent.change(input('Skills'), { target: { value: '2' } });
+    fireEvent.click(saves());
+    expect(await screen.findByText('Saved')).toBeTruthy();
+    expect(st.puts).toEqual([{ scoreWeights: { skills: 2, level: 1, location: 1, pay: 1, bonus_equity: 1, culture: 1 } }]);
+  });
+
+  // A3: main's per-field convention (93c118456) — only the field the schema refused is marked invalid and described by the
+  // error, and the five valid weights beside it are left alone. The control fixes the field and sees the mark clear, so the
+  // probe reports a miss as well as a hit.
+  it('only the cleared weight is marked invalid and described by the error; the other five are left alone', async () => {
+    stateful();
+    await open();
+    fireEvent.change(input('Skills'), { target: { value: '' } });
+    const alertId = screen.getByRole('alert').id;
+    expect(alertId).toBeTruthy(); // the error is named, so the refused field can point at it
+    expect(input('Skills').getAttribute('aria-invalid')).toBe('true'); // the field the schema refused
+    expect(input('Skills').getAttribute('aria-describedby')).toBe(alertId); // and described by it
+    for (const name of ['Level', 'Location', 'Pay', 'Bonus & equity', 'Culture']) {
+      expect(input(name).hasAttribute('aria-invalid')).toBe(false); // a valid weight is not marked
+      expect(input(name).hasAttribute('aria-describedby')).toBe(false); // and not described
+    }
+    // control: fixing the field clears the mark and the description, so the probe is not stuck reporting a hit
+    fireEvent.change(input('Skills'), { target: { value: '2' } });
+    expect(input('Skills').hasAttribute('aria-invalid')).toBe(false);
+    expect(input('Skills').hasAttribute('aria-describedby')).toBe(false);
+  });
+
+  // A3: main's per-field convention (93c118456), with TWO refused fields at once — every refused field is marked and
+  // described, not only the first. The control fixes one of the two and sees only its mark clear while the other stays,
+  // so the probe reports a miss as well as a hit.
+  it('with two weights cleared, both are marked invalid and described by the error; the other four are left alone', async () => {
+    stateful();
+    await open();
+    fireEvent.change(input('Skills'), { target: { value: '' } });
+    fireEvent.change(input('Pay'), { target: { value: '' } });
+    const alertId = screen.getByRole('alert').id;
+    expect(alertId).toBeTruthy(); // the error is named, so the refused fields can point at it
+    expect(input('Skills').getAttribute('aria-invalid')).toBe('true'); // the first field the schema refused
+    expect(input('Skills').getAttribute('aria-describedby')).toBe(alertId);
+    expect(input('Pay').getAttribute('aria-invalid')).toBe('true'); // the second refused field is marked too, not only the first
+    expect(input('Pay').getAttribute('aria-describedby')).toBe(alertId);
+    for (const name of ['Level', 'Location', 'Bonus & equity', 'Culture']) {
+      expect(input(name).hasAttribute('aria-invalid')).toBe(false); // a valid weight is not marked
+      expect(input(name).hasAttribute('aria-describedby')).toBe(false); // and not described
+    }
+    // control: fixing one refused field clears only its mark; the other stays until it is fixed too
+    fireEvent.change(input('Pay'), { target: { value: '1' } });
+    expect(input('Pay').hasAttribute('aria-invalid')).toBe(false);
+    expect(input('Pay').hasAttribute('aria-describedby')).toBe(false);
+    expect(input('Skills').getAttribute('aria-invalid')).toBe('true');
+    expect(input('Skills').getAttribute('aria-describedby')).toBe(alertId);
+  });
+
+  it('a typed 0.3 is refused by the card and never sent', async () => {
+    const st = stateful();
+    await open();
+    fireEvent.change(input('Pay'), { target: { value: '0.3' } }); // the step attribute holds nothing: the schema is the holder
+    expect(screen.getByRole('alert').textContent).toBe('Enter a number from 0 to 5 for each criterion, in steps of 0.5.');
+    fireEvent.click(saves());
+    await new Promise((r) => setTimeout(r, 50));
+    expect(st.puts).toEqual([]);
+    // The same wait sees the request once one is made, so the empty expectation is not a wait that cannot fire.
+    fireEvent.change(input('Pay'), { target: { value: '1.5' } });
+    fireEvent.click(saves());
+    expect(await screen.findByText('Saved')).toBeTruthy();
+    expect(st.puts).toHaveLength(1);
+  });
+
+  it('all six at 0 is valid and claims no share', async () => {
+    const st = stateful({ skills: 0, level: 0, location: 0, pay: 0, bonus_equity: 0, culture: 0 });
+    await open();
+    expect(input('Skills').value).toBe('0');
+    expect(screen.queryByRole('alert')).toBeNull(); // a valid set: no error line
+    expect(within(card()).queryByText(/% of the score/)).toBeNull(); // nothing to divide by: no share is claimed
+    fireEvent.click(saves());
+    expect(await screen.findByText('Saved')).toBeTruthy();
+    expect(st.puts).toEqual([{ scoreWeights: { skills: 0, level: 0, location: 0, pay: 0, bonus_equity: 0, culture: 0 } }]);
+  });
+
+  it('a refused save shows the server\'s message and keeps the typed weights', async () => {
+    const st = stateful(undefined, () => HttpResponse.json({ message: 'scoreWeights.skills: Invalid number: must be a multiple of 0.5' }, { status: 400 }));
+    await open();
+    fireEvent.change(input('Skills'), { target: { value: '2' } });
+    fireEvent.click(saves());
+    expect(await screen.findByRole('alert', undefined, { timeout: 2000 })).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toBe('scoreWeights.skills: Invalid number: must be a multiple of 0.5');
+    expect(screen.queryByText('Saved')).toBeNull();
+    expect(input('Skills').value).toBe('2'); // the draft is kept, so the user can fix it
+    expect(st.puts).toHaveLength(1);
+  });
+});

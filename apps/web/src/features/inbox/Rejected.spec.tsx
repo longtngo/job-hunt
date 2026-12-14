@@ -71,7 +71,7 @@ const companies = () => screen.queryAllByRole('article').map((a) => within(a).ge
 
 describe('a rejected card', () => {
   it('shows the tile, company, title, "Moved to Done <date>" with no outcome badge, and the reason', () => {
-    renderWithClient(<RejectedSection entries={[entry(1, { score: 2.96 })]} jobs={[done(1, { score: 6.4, scoreYours: true, isNew: true })]} line={5} onOpen={noop} />);
+    renderWithClient(<RejectedSection entries={[entry(1, { score: 2.96 })]} jobs={[done(1, { score: 6.4, ratedByYou: 6, scoreYours: true, isNew: true })]} line={5} onOpen={noop} />);
     const a = card('Co1');
     expect(within(a).getByTestId('score').textContent).toBe(`6.4${copy.yours.badge}`); // the job's current score
     expect(within(a).getByText('New')).toBeTruthy();
@@ -83,6 +83,11 @@ describe('a rejected card', () => {
     expect(why.className).toMatch(/bg-lo-soft/);
     expect(why.className).toMatch(/text-lo/);
     expect(within(a).getByRole('button', { name: copy.rejected.change })).toBeTruthy();
+  });
+
+  it('an overall-only rating: the score is all yours, yet with nothing rated the tile carries no word', () => {
+    renderWithClient(<RejectedSection entries={[entry(1, { score: 2.96 })]} jobs={[done(1, { score: 6.4, ratedByYou: 0, scoreYours: true, isNew: true })]} line={5} onOpen={noop} />);
+    expect(within(card('Co1')).getByTestId('score').textContent).toBe('6.4'); // the control: a gate reverted to scoreYours reads "6.4yours"
   });
 
   describe('after the line moved, the card and the header never name two lines', () => {

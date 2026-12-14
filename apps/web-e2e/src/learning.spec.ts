@@ -24,10 +24,9 @@ test('rate five jobs, see what it learned, edit the preferences, switch it off, 
     await page.goto('/');
     for (const j of jobs) {
       await page.getByRole('article').filter({ hasText: j.title }).click();
-      await page.getByRole('button', { name: 'Skills: AI 8.0. Set your own Skills score', exact: true }).click();
-      await page.getByRole('textbox', { name: 'Your Skills score' }).fill('3');
-      await page.keyboard.press('Enter');
-      await expect(page.getByRole('button', { name: 'Skills: yours 3, AI 8.0. Change your Skills score', exact: true })).toBeVisible();
+      // The row is a bar: the drag writes the rating at once, and the bar's name then says yours.
+      await page.getByRole('slider', { name: 'Skills: AI 8.0. Set your own Skills score', exact: true }).fill('3');
+      await expect(page.getByRole('slider', { name: 'Skills: yours 3, AI 8.0. Change your Skills score', exact: true })).toBeVisible();
       await page.keyboard.press('Escape');
     }
 
