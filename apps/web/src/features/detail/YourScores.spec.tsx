@@ -1272,7 +1272,7 @@ describe('the tile and the box read the same number in every fixture the formula
 });
 
 // ui-spec :9: the box shows the "yours" badge when all six are rated. The gate is the rated count (eff.rated), not eff.yours:
-// the user-set-overall path returns yours: true with nothing rated (your-scores.ts:100), so an overall-only rating would show it.
+// the user-set-overall path returns yours: true with nothing rated (your-scores.ts:103), so an overall-only rating would show it.
 describe('the box\'s "yours" badge', () => {
   // All six rated: yours 6, 5, 6, 7, 4, 6 make 34 / 6 = 5.7, the all-rated caption's count.
   const allSix = () => detail(1, { score: 5.7, ratedByYou: 6, scoreYours: true, yourScores: { skills: 6, level: 5, location: 6, pay: 7, bonus_equity: 4, culture: 6 }, scoreDetail: AI });
@@ -1282,7 +1282,7 @@ describe('the box\'s "yours" badge', () => {
     expect(within(overall()).getByText('The average of your six scores.')).toBeTruthy();
   });
   it('an overall of yours with nothing rated: no badge, though the box shows your number', async () => {
-    // eff.yours is true here (your-scores.ts:100) and the rated count is 0: the badge gate is the count, not eff.yours.
+    // eff.yours is true here (your-scores.ts:103) and the rated count is 0: the badge gate is the count, not eff.yours.
     await open(detail(1, { score: 8, ratedByYou: 1, yourScores: { overall: 8 }, scoreDetail: AI }));
     expect(within(overall()).getByText('8.0')).toBeTruthy();
     expect(within(overall()).queryByText(copy.yours.badge)).toBeNull();
@@ -1453,6 +1453,19 @@ describe('the note toggle', () => {
     await settle(30);
     expect(puts).toEqual([]); // Shift+Enter is the newline, not the save
     expect(screen.getByRole('textbox', { name: 'Note on Pay' })).toBe(box); // the line is still open
+  });
+
+  // The guard the chat input carries (chat/SideChat.tsx): Enter that confirms an IME candidate is not a save, so a Japanese or
+  // Chinese user confirming a candidate does not send the pre-composition text. Escape stays unguarded - it cancels the line.
+  it('Enter that is still composing does not save; the plain Enter after it does', async () => {
+    await open(partly());
+    const box = typeNote('Pay', 'senior scope');
+    fireEvent.keyDown(box, { key: 'Enter', isComposing: true });
+    await settle(30);
+    expect(puts).toEqual([]); // the candidate was confirmed, not the note sent
+    expect(screen.getByRole('textbox', { name: 'Note on Pay' })).toBe(box); // the line is still open
+    fireEvent.keyDown(box, { key: 'Enter' });
+    await waitFor(() => expect(puts).toEqual([{ note: { pay: 'senior scope' } }]));
   });
 
   it('focus moving to the toggle inside the row saves nothing and closes nothing; pressing it does', async () => {

@@ -193,8 +193,9 @@ function useNoteSave(d: JobDetail, k: BreakdownKey) {
       {open && (
         // Enter (without Shift) saves the line; a textarea never submits the form on Enter (the browser inserts a newline), so the
         // keydown carries it through the same path onSubmit runs, focus back to the toggle. Shift+Enter keeps its newline. Escape
-        // cancels the line only, as the panel's other inline boxes do (data-own-escape).
-        <form data-own-escape onSubmit={(e) => { e.preventDefault(); shut(text, true); }} onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); setOpen(false); toggle.current?.focus(); } else if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); shut(text, true); } }}>
+        // cancels the line only, as the panel's other inline boxes do (data-own-escape). A composing Enter is the IME candidate being
+        // confirmed, not a save, so it is guarded exactly as the chat input's is (chat/SideChat.tsx); Escape stays unguarded.
+        <form data-own-escape onSubmit={(e) => { e.preventDefault(); shut(text, true); }} onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); setOpen(false); toggle.current?.focus(); } else if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); shut(text, true); } }}>
           <Textarea aria-label={`Note on ${label}`} aria-invalid={inputRefused(m.error) || undefined} aria-describedby={m.isError ? errId : undefined} placeholder="Optional note: why this score" autoFocus rows={1} className="min-h-8 py-1 text-[12.5px]" value={text} onChange={(e) => setText(e.target.value)} />
         </form>
       )}
@@ -365,8 +366,8 @@ function OverallBox({ d, scores, slot, changed, backAt }: { d: JobDetail; scores
   // number the user is looking at. Your own overall strikes it too, once a criterion below is rated.
   const rated = BREAKDOWN_KEYS.some((k) => scores[k] != null);
   // The box's "yours" badge (ui-spec :9): all six criteria rated. The gate is the rated count, not `eff.yours`: the user-set-overall
-  // path returns yours: true with nothing rated (your-scores.ts:100), so an overall-only rating would show the badge. The same count
-  // the all-rated caption reads (scoreCaption, your-scores.ts:153). While a save is out, "saving…" stands in, as a row's does.
+  // path returns yours: true with nothing rated (your-scores.ts:103), so an overall-only rating would show the badge. The same count
+  // the all-rated caption reads (scoreCaption, your-scores.ts:157). While a save is out, "saving…" stands in, as a row's does.
   const allRated = eff.rated === BREAKDOWN_KEYS.length;
   return (
     <div ref={x.box} onBlur={x.blur} data-testid="overall" className="my-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg bg-muted px-2.5 py-2 text-[13px]">

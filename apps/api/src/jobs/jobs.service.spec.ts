@@ -2593,6 +2593,21 @@ describe('your scores', () => {
       expect(() => f.svc.setScores(id, { pay: 7, culture: 8, note: { pay: 'x', culture: 'y' } })).toThrow(/note trigger/);
       expect(rows(id)).toHaveLength(0);
       expect(warn).toHaveBeenCalledWith(expect.objectContaining({ event: 'note-save', jobId: id, criterion: 'culture', error: expect.stringContaining('note trigger') }));
+      // Exactly one: the fixture writes two notes and only the culture one fails, so a warn moved out of the catch
+      // would fire for the pay note as well and read 2 here.
+      expect(warn).toHaveBeenCalledTimes(1);
+      warn.mockRestore();
+    });
+
+    it('a note save that succeeds logs no note-save warning', () => {
+      const { id } = rated();
+      const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      f.svc.setScores(id, { pay: 7, note: { pay: 'worth it anyway' } });
+      // The save landed - a score row and the note row - so this arm cannot pass by writing nothing.
+      expect(rows(id).map((x) => x.kind)).toEqual(['score', 'note']);
+      expect(rows(id)[1].note).toBe('worth it anyway');
+      expect(warn).not.toHaveBeenCalledWith(expect.objectContaining({ event: 'note-save' }));
+      expect(warn).not.toHaveBeenCalled(); // and nothing else either: a clean save is silent
       warn.mockRestore();
     });
 
@@ -2859,6 +2874,9 @@ describe('rejected automatically', () => {
       const rows = signals(id).filter((s) => s.kind === 'applied');
       expect(rows).toEqual([expect.objectContaining({
         jobId: id, kind: 'applied', by: 'user', criterion: null, value: null, aiScore: 6, score: 8,
+        // signal() (jobs.service.ts:594) writes neither: a signal has no criterion to snapshot an AI value
+        // against, and `source` is the score row's back/undo marker. Both stay null on this path.
+        aiValue: null, source: null,
         scoreRunId: runsOf.find((r) => r.kind === 'score')?.id, readRunId: runsOf.find((r) => r.kind === 'read')?.id,
         statusEventId: newest(id).id, at: new Date(f.clock.t),
       })]);

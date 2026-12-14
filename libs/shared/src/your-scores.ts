@@ -83,6 +83,9 @@ type Working =
       nonDefault: boolean;
       /** Whether the weighted path was taken (the present weights sum above 0). */
       taken: boolean;
+      /** How many of the user's rated criteria actually move the mean: all of them on the plain-mean path
+       * (the present weights sum to 0), else the rated ones whose weight is above 0. */
+      ratedMoved: number;
       /** The uncapped mean, before the dealbreaker cap. */
       raw: number;
     };
@@ -129,6 +132,7 @@ export function effectiveScore(
       // mean, and an absent criterion's weight never reaches it, so neither can make the mean "weighted".
       nonDefault: items.some((i) => i.weight > 0 && i.weight !== DEFAULT_WEIGHTS[i.k]),
       taken: wsum > 0,
+      ratedMoved: wsum > 0 ? BREAKDOWN_KEYS.filter((k) => mine[k] != null && weights[k] > 0).length : rated,
       raw,
     },
   };
@@ -151,7 +155,7 @@ export function scoreCaption(r: ReturnType<typeof effectiveScore>): string {
       // "weighted" only when a non-default weight actually took the weighted path.
       const adj = w.nonDefault && w.taken ? 'weighted ' : '';
       const base =
-        r.rated === 0
+        w.ratedMoved === 0
           ? `The ${adj}average of the AI's scores below`
           : r.rated === BREAKDOWN_KEYS.length
             ? `The ${adj}average of your six scores`

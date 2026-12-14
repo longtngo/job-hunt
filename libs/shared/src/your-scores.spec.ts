@@ -150,6 +150,67 @@ describe('effectiveScore', () => {
     expect(scoreCaption(r)).not.toContain('weighted');
   });
 
+  // The rated bases, which every arm above reaches only at the default weights: a 0 weight beside a rating.
+  // ui-spec: a non-default weight makes the caption read "weighted", and the caption must not claim a weighted
+  // average when the mean is the unweighted one - so the adjective follows the weights that contribute, and the
+  // 0 that drops a criterion out neither earns nor cancels it.
+  it('a 0 weight beside a rated criterion reads "weighted" only when a non-default weight contributes, on both rated captions', () => {
+    const zero = { skills: 0, level: 1, location: 1, pay: 1, bonus_equity: 1, culture: 1 };
+    // Arm 1: skills has a value at weight 0 and drops out; pay is rated 5. The four that contribute are all
+    // default, so the mean is plain - (6 + 10 + 5 + 6) / 4 = 6.75 -> 6.8 - and the caption stays plain.
+    const plain = effectiveScore(AI, { pay: 5 }, zero);
+    expect(plain).toMatchObject({ score: 6.8, rated: 1, working: { taken: true, nonDefault: false } });
+    expect(scoreCaption(plain)).toBe("The average of the scores below. Yours replace the AI's for the ones you rated.");
+    // Arm 2: the same 0 on skills, but level now carries a non-default weight that does contribute, so the mean
+    // is weighted - (12 + 10 + 5 + 6) / 5 = 6.6. The 0 does not cancel the adjective on the "Yours replace" base.
+    const w = { ...zero, level: 2 };
+    const weighted = effectiveScore(AI, { pay: 5 }, w);
+    expect(weighted).toMatchObject({ score: 6.6, rated: 1, working: { taken: true, nonDefault: true } });
+    expect(scoreCaption(weighted)).toBe("The weighted average of the scores below. Yours replace the AI's for the ones you rated.");
+    // Arm 3: all six rated, so the "your six scores" base carries the adjective too -
+    // (0 + 12 + 10 + 5 + 4 + 6) / 6 = 6.166... -> 6.2.
+    const six = effectiveScore(AI, { skills: 7, level: 6, location: 10, pay: 5, bonus_equity: 4, culture: 6 }, w);
+    expect(six).toMatchObject({ score: 6.2, rated: 6, yours: true, working: { taken: true, nonDefault: true } });
+    expect(scoreCaption(six)).toBe('The weighted average of your six scores.');
+  });
+
+  // The state item 2 probed and declined to pin: `rated` counts any criterion the user rated with no weight
+  // check, so a rating whose weight is 0 - which adds value * 0 to the numerator and 0 to the divisor, moving
+  // nothing - still picked the partial base and claimed the rating replaced the AI's.
+  it('a rated criterion whose weight is 0 moves nothing: the caption reads the nothing-rated base', () => {
+    const zero = { skills: 0, level: 1, location: 1, pay: 1, bonus_equity: 1, culture: 1 };
+    // Nothing rated under the same weights: skills is already out at weight 0, so the mean is [6, 10, 3, 6] = 25/4 = 6.25 -> 6.3.
+    const baseline = effectiveScore(AI, {}, zero);
+    expect(baseline.score).toBe(6.3);
+    // skills rated 9 at weight 0: the rating is counted, but the score does not move - 6.3, the same as nothing rated.
+    const frozen = effectiveScore(AI, { skills: 9 }, zero);
+    expect(frozen).toMatchObject({ rated: 1 });
+    expect(frozen.score).toBe(baseline.score);
+    expect(scoreCaption(frozen)).toBe("The average of the AI's scores below.");
+    expect(scoreCaption(frozen)).not.toContain('Yours replace');
+  });
+
+  // Control for the arm above: the same rating on a criterion whose weight is above 0 does move the mean, so
+  // the defect arm cannot pass for the reason "rating a criterion never changes the score".
+  it('control: the same rating on a criterion whose weight is above 0 moves the score and reads the partial caption', () => {
+    // skills rated 9 at its default weight 1: (9 + 6 + 10 + 3 + 6) / 5 = 34/5 = 6.8, against 6.3 on a 0 weight.
+    const moved = effectiveScore(AI, { skills: 9 });
+    expect(moved).toMatchObject({ score: 6.8, rated: 1, working: { kind: 'weighted' } });
+    expect(scoreCaption(moved)).toBe(
+      "The average of the scores below. Yours replace the AI's for the ones you rated.",
+    );
+  });
+
+  // The plain-mean path behind the `wsum > 0` guard: every weight 0 makes wsum 0, so all six rated values count
+  // plainly and ratedMoved is `rated` - the caption must still read "your six scores".
+  it('all six rated with every weight 0: the plain mean of the user\'s six still reads "your six scores"', () => {
+    const zeros = { skills: 0, level: 0, location: 0, pay: 0, bonus_equity: 0, culture: 0 };
+    // The AI's five values plus bonus_equity 6 (the I4 arm's rating): (7 + 6 + 10 + 3 + 6 + 6) / 6 = 38/6 = 6.33... -> 6.3.
+    const six = effectiveScore(AI, { skills: 7, level: 6, location: 10, pay: 3, bonus_equity: 6, culture: 6 }, zeros);
+    expect(six).toMatchObject({ score: 6.3, rated: 6, yours: true, working: { taken: false, raw: 6.3 } });
+    expect(scoreCaption(six)).toBe('The average of your six scores.');
+  });
+
   it('no AI score and nothing rated: null', () => {
     expect(effectiveScore(null, {})).toMatchObject({ score: null, working: { kind: 'none' } });
     expect(cap(null, {})).toBe('No score yet.');
@@ -168,7 +229,7 @@ describe('effectiveScore', () => {
       score: 6.4,
       yours: false,
       rated: 0,
-      working: { kind: 'weighted', hasAi: true, nonDefault: false, taken: true, raw: 6.4 },
+      working: { kind: 'weighted', hasAi: true, nonDefault: false, taken: true, ratedMoved: 0, raw: 6.4 },
     });
     expect(cap(AI, {})).toBe("The average of the AI's scores below.");
   });

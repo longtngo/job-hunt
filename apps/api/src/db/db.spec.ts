@@ -211,7 +211,7 @@ describe('openDb', () => {
     h.close();
   });
 
-  it('an insert that names no column lands the frozen DDL default, 6', async () => {
+  it('an insert that omits auto_dismiss_below lands the frozen DDL default, 6', async () => {
     const h = await openDb(home);
     h.sqlite.prepare('insert into profile(id, version) values (2, 1)').run();
     expect(h.sqlite.prepare('select auto_dismiss_below from profile where id = 2').pluck().get()).toBe(6);
