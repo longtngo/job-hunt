@@ -562,3 +562,88 @@ describe('pre-migration backups', () => {
   });
 });
 
+
+describe('boot rotation only owns the backups it writes', () => {
+  const FOREIGN = [
+    'jobs-pre-4d8e930dc-20261213T120502.sqlite',
+    'jobs-pre-7c5618485-20261212T090013.sqlite',
+    'jobs-pre-c9714400-20261202T210623.sqlite',
+    'jobs-20261211-231307-pre-ea9fdadc1.sqlite',
+    'jobs-20261211-120906-pre-dbe6848b.sqlite',
+    'jobs-pre-0aaaaaaa-20261214T010101.sqlite',
+    'jobs- spaced name.sqlite',
+    'jobs-$HOME-$(x).sqlite',
+    'jobs--rf-leading-dash.sqlite',
+    'jobs-2026-12-11T10-00-00.000Z.sqlite.bak',
+    'jobs-2026-12-11T10-00-00.000Z.sqlite-wal',
+    'jobs-2026-12-11T10-00-00.000Z.sqlite-shm',
+    'jobs-pre-abc.sqlite-wal',
+    'premigrate-pre-abc-20261211T000000.sqlite',
+    'premigrate-hand-made.sqlite',
+  ];
+  const own = (i: number, year = 2001) => `jobs-${year}-01-${String(i + 1).padStart(2, '0')}T00-00-00.000Z.sqlite`;
+  const put = (names: string[]) => names.forEach((f) => writeFileSync(join(home, 'backups', f), ''));
+  const all = () => readdirSync(join(home, 'backups')).sort();
+  const ownNow = () => all().filter((f) => /^jobs-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d\.\d{3}Z\.sqlite$/.test(f));
+
+  it('foreign files survive; the fresh backup exists; own backups are trimmed to 5 by time', async () => {
+    (await openDb(home)).close();
+    const mine = Array.from({ length: 7 }, (_, i) => own(i));
+    put(FOREIGN);
+    put(mine);
+    (await openDb(home)).close();
+    expect(all().filter((f) => FOREIGN.includes(f))).toEqual([...FOREIGN].sort());
+    const o = ownNow();
+    expect(o).toHaveLength(5);
+    expect(o.slice(0, 4)).toEqual(mine.slice(3)); // the 3 oldest own backups went
+    expect(mine).not.toContain(o[4]);
+    expect(statSync(join(home, 'backups', o[4])).size).toBeGreaterThan(0);
+  });
+
+  it('with only foreign backups the boot backup is still kept', async () => {
+    (await openDb(home)).close();
+    put(FOREIGN);
+    (await openDb(home)).close();
+    expect(ownNow()).toHaveLength(1);
+    expect(all().filter((f) => FOREIGN.includes(f))).toHaveLength(FOREIGN.length);
+  });
+
+  it('the last-backup time ignores foreign names: a future own backup still wins over a foreign name sorting after it', async () => {
+    (await openDb(home)).close();
+    put([own(0, 2999), 'jobs-pre-zzzz-20991231T235959.sqlite', 'jobs-zzzz.sqlite']);
+    (await openDb(home)).close();
+    const o = ownNow();
+    expect(o).toHaveLength(2);
+    expect(o[1] > own(0, 2999)).toBe(true); // fresh name is after the newest OWN backup
+  });
+
+  it('premigrate pruning leaves foreign premigrate-* names alone', async () => {
+    (await openDb(home)).close(); // real schema
+    const dir = join(home, 'migrations');
+    mkdirSync(join(dir, 'meta'), { recursive: true });
+    // a journal entry newer than anything applied: every boot sees a pending migration (migrate is stubbed)
+    writeFileSync(join(dir, 'meta/_journal.json'), JSON.stringify({ version: '7', dialect: 'sqlite', entries: [{ idx: 0, version: '6', when: 4_000_000_000_000, tag: '0000_m', breakpoints: true }] }));
+    const foreign = ['premigrate-aaa.sqlite', 'premigrate-hand-made.sqlite', 'premigrate-2001-01-01T00-00-00.000Z.sqlite.keep'];
+    put(foreign);
+    const noop = (() => undefined) as unknown as typeof migrate;
+    for (let i = 0; i < 5; i++) (await openDb(home, { migrationsFolder: dir, migrate: noop })).close();
+    const mine = all().filter((f) => /^premigrate-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d\.\d{3}Z\.sqlite$/.test(f));
+    expect(mine).toHaveLength(3);
+    expect(all()).toEqual(expect.arrayContaining(foreign));
+  });
+
+  it('one undeletable own backup does not stop the others from being pruned', async () => {
+    (await openDb(home)).close();
+    mkdirSync(join(home, 'backups', own(0))); // a directory: unlink fails
+    put([1, 2, 3, 4, 5, 6].map((i) => own(i)));
+    put(FOREIGN);
+    (await openDb(home)).close();
+    const o = ownNow();
+    expect(o).toContain(own(0)); // stuck, logged
+    expect(o).not.toContain(own(1));
+    expect(o).not.toContain(own(2));
+    expect(o).toContain(own(3)); // 3 oldest of 8 are 0 (stuck), 1, 2
+    expect(o).toHaveLength(6);
+    expect(all().filter((f) => FOREIGN.includes(f))).toHaveLength(FOREIGN.length);
+  });
+});

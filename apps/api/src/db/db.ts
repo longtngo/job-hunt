@@ -18,10 +18,11 @@ interface OpenDbOptions {
 }
 
 const KEEP_BACKUPS = 5;
-const BACKUP_RE = /^jobs-.+\.sqlite$/;
+// The rotation owns ONLY the names it writes itself (`jobs-<ISO timestamp, ':' as '-'>.sqlite`). Anything else in backups/ (hand-made deploy backups, sidecars, stray files) is never pruned and never read as the last backup.
+const BACKUP_RE = /^jobs-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d\.\d{3}Z\.sqlite$/;
 // Taken only when a migration is pending, and kept apart from the boot rotation: restarts (every file save under `nx serve`) must never rotate out the rollback point.
 const KEEP_PREMIGRATE = 3;
-const PREMIGRATE_RE = /^premigrate-.+\.sqlite$/;
+const PREMIGRATE_RE = /^premigrate-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d\.\d{3}Z\.sqlite$/;
 
 /** True when the journal holds a migration newer than the last one applied (drizzle's own rule: `created_at` below the journal's `when`). */
 function migrationPending(sqlite: Database.Database, folder: string): boolean {
