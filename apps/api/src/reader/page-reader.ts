@@ -3,6 +3,7 @@ import { Logger } from '@nestjs/common';
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
 import type { LaneCard } from '../search/adapters/types';
 import { privateHost, within, type Lookup } from '../search/liveness';
+import { launchOptions } from './browser-launch';
 import type { LinkedinBrowser } from './linkedin-browser';
 
 export type ReaderKind = 'needs_login' | 'linkedin_login' | 'removed' | 'too_little_text' | 'chrome_locked' | 'site_blocked';
@@ -219,7 +220,7 @@ export class PlaywrightReader implements PageReader {
   constructor(private readonly opts: { linkedin: LinkedinBrowser; idleCapMs?: number; launchHeadless?: HeadlessLauncher; lookup?: Lookup }) {
     const headless = opts.launchHeadless ?? ((o) => chromium.launch(o));
     this.browser = lazy(
-      () => headless({ channel: 'chrome', headless: true }),
+      () => headless({ ...launchOptions(), headless: true }),
       (b, reset) => b.on('disconnected', reset),
     );
   }

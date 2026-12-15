@@ -5,6 +5,13 @@
   "projectType": "application",
   "tags": [],
   "targets": {
+    "build": {
+      "inputs": [
+        "...",
+        { "json": "{workspaceRoot}/package.json", "fields": ["version"] },
+        { "runtime": "git rev-parse --short HEAD" }
+      ]
+    },
     "prune-lockfile": {
       "dependsOn": ["build"],
       "cache": true,

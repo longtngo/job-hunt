@@ -6,6 +6,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { enabledFor } from '../ai-tools/ai-tools.service';
 import { breaker } from './breaker';
+import { SHELL } from '../shell/shell-mode';
 
 export type Task = 'parse' | 'screen' | 'client' | 'research' | 'pay' | 'score' | 'round' | 'learn' | 'search' | 'applyMap' | 'applyEssay' | 'chat' | 'match';
 export type Server = ReturnType<typeof enabledFor>[number];
@@ -41,6 +42,8 @@ export function settingsFor(task: Task, servers: Server[], cwd: string): ClaudeC
   const base = { tools: TOOLS[task], cwd, permissionMode: 'bypassPermissions' as const, maxTurns: BASE_TURNS[task] ?? 12,
     // Only the app's own tools: no user/project MCP servers, and no prompts (resume, LinkedIn text) kept in ~/.claude/projects.
     strictMcpConfig: true, persistSession: false,
+    // Never read the friend's own ~/.claude or a project's settings; the app signs in to its own config folder. The shell's bundled CLI, when set.
+    settingSources: [] as ('user' | 'project' | 'local')[], ...(SHELL?.claudeBin && { pathToClaudeCodeExecutable: SHELL.claudeBin }),
     // Prompts carry employer text (job posts, form questions, pages) as written. The CLI attaches any file a prompt names as `@<path>`
     // after whitespace (`~`, absolute, relative, quoted, `#L1-5`, a directory), with no tool needed and whatever `tools` says: a post saying
     // "@~/.ssh/id_ed25519" would put that key in the model's context, and a draft could send it to the employer. This switch turns off the

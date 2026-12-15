@@ -8,7 +8,7 @@ const server = { id: 1, name: 'Reports', include: [] as string[], key: 'reports'
 
 describe('settingsFor', () => {
   it('with no servers is today\'s object exactly', () => {
-    expect(settingsFor('applyEssay', [], '/c')).toStrictEqual({ tools: TOOLS.applyEssay, cwd: '/c', permissionMode: 'bypassPermissions', maxTurns: 12, strictMcpConfig: true, persistSession: false, env: { CLAUDE_CODE_DISABLE_ATTACHMENTS: '1' } });
+    expect(settingsFor('applyEssay', [], '/c')).toStrictEqual({ tools: TOOLS.applyEssay, cwd: '/c', permissionMode: 'bypassPermissions', maxTurns: 12, strictMcpConfig: true, persistSession: false, settingSources: [], env: { CLAUDE_CODE_DISABLE_ATTACHMENTS: '1' } });
   });
   it('with servers adds the servers, dontAsk, the allowed tools and the turn cap', () => {
     const s = settingsFor('applyEssay', [server], '/c');
@@ -45,9 +45,12 @@ describe('the chat and essay MCP arms', () => {
   const settings = (m: unknown) => (m as { settings: Record<string, any> }).settings;
   it('settingsFor chat with no servers is today\'s object exactly', () => {
     const s = settingsFor('chat', [], '/c');
-    expect(s).toEqual({ tools: ['WebSearch'], cwd: '/c', permissionMode: 'bypassPermissions', maxTurns: 12, strictMcpConfig: true, persistSession: false, env: { CLAUDE_CODE_DISABLE_ATTACHMENTS: '1' } });
+    expect(s).toEqual({ tools: ['WebSearch'], cwd: '/c', permissionMode: 'bypassPermissions', maxTurns: 12, strictMcpConfig: true, persistSession: false, settingSources: [], env: { CLAUDE_CODE_DISABLE_ATTACHMENTS: '1' } });
     expect(s).not.toHaveProperty('hooks');
     expect(s).not.toHaveProperty('mcpServers');
+  });
+  it('settingsFor has no CLI path outside shell mode', () => {
+    expect(settingsFor('chat', [], '/c')).not.toHaveProperty('pathToClaudeCodeExecutable');
   });
   it('settingsFor chat with a server', () => {
     const s = settingsFor('chat', [server], '/c') as Record<string, any>;

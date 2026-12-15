@@ -4,8 +4,9 @@ import { ThemeProvider } from 'next-themes';
 import { Tabs, TabsContent } from '@/components/ui/tabs';
 import { Toaster } from '@/components/ui/sonner';
 import { cn } from '@/lib/utils';
-import { useApply, useJobs, useProfile, useSearches } from '@/api/hooks';
-import { AiPausedBanner, NoMatchBanner, NoProfileBanner } from '@/features/shell/Banners';
+import { useAiAuth, useApply, useBrowser, useFinishSetup, useHealth, useJobs, useProfile, useSearches, useSetup } from '@/api/hooks';
+import { AiPausedBanner, BrowserBanner, NoMatchBanner, NoProfileBanner, SetupDoneBanner, SignedOutBanner } from '@/features/shell/Banners';
+import { FirstRun } from '@/features/firstrun/FirstRun';
 import { EmptyScreen, ErrorScreen, LoadingScreen } from '@/features/shell/StateScreens';
 import { AddJobsDialog } from '@/features/add-jobs/AddJobsDialog';
 import { EMPTY_DRAFT } from '@/features/add-jobs/HandForm';
@@ -26,8 +27,20 @@ import { TopBar } from '@/features/shell/TopBar';
 
 type Tab = 'inbox' | 'applying' | 'board' | 'searches' | 'activity' | 'profile';
 
-
 export function App() {
+  // Desktop app (the health answer has a `shell` key): the setup page, and the sign-in and browser banners. Off it none of this shows.
+  // Until health has answered (or failed, which reads as not the desktop app, as before the shell existed) nothing of the app is drawn.
+  const health = useHealth();
+  const shell = !!health.data?.shell;
+  const signedOut = useAiAuth(shell).data?.loggedIn === false;
+  const browser = useBrowser(shell).data;
+  // Desktop app: set once the setup page's Go to Inbox is pressed. From then on a missing sign-in or browser is a banner, not the setup page.
+  // The API keeps it; until it has answered neither the setup page nor the app is drawn. A failed ask shows the setup page.
+  const setup = useSetup(shell);
+  const finishSetup = useFinishSetup();
+  const [welcome, setWelcome] = useState(false);
+  const firstRun = shell && !setup.isPending && setup.data?.done !== true;
+  const settingUp = health.isPending || (shell && setup.isPending);
   const [tab, setTab] = useState<Tab>('inbox');
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [filter, setFilter] = useState('');
@@ -117,7 +130,10 @@ export function App() {
   else if (!data) body = <LoadingScreen />;
   else body = (
     <>
-      {data.aiPaused && <AiPausedBanner paused={data.aiPaused} />}
+      {shell && welcome && <SetupDoneBanner />}
+      {signedOut && <SignedOutBanner />}
+      {browser && !browser.installed && <BrowserBanner b={browser} />}
+      {data.aiPaused && !(signedOut && data.aiPaused.kind === 'ai_auth') && <AiPausedBanner paused={data.aiPaused} />}
       {data.noProfile && <NoProfileBanner onProfile={toProfile} />}
       {!live.length ? ((tab === 'inbox' || tab === 'board') && <EmptyScreen onAdd={() => setAdding(true)} onProfile={toProfile} />) : (
         <>
@@ -137,6 +153,7 @@ export function App() {
   // scriptProps type=application/json: React 19 warns about a script element it will not run, and next-themes' never runs on the client.
   return (
     <ThemeProvider attribute="class" scriptProps={{ type: 'application/json' }} defaultTheme="system" enableSystem disableTransitionOnChange>
+      {settingUp ? <LoadingScreen /> : firstRun ? <FirstRun onDone={() => { finishSetup(); setWelcome(true); }} /> : (
       <Tabs value={tab} onValueChange={(v) => setTab(v as Tab)} className="h-screen gap-0">
         {/* As v3: the side panel sits beside the app (which it replaces below 900 px, so See the Applying tab floats it there), the
             expanded run screen replaces it. */}
@@ -155,6 +172,7 @@ export function App() {
         <DetailSheet id={selectedId} onClose={() => setSelectedId(null)} onOpen={setSelectedId} onOpenRun={openRun} onChat={openChat} onLearned={() => { setSelectedId(null); setTab('profile'); setSettingsTab('profile'); setToLearning(true); }} />
         <Toaster />
       </Tabs>
+      )}
     </ThemeProvider>
   );
 }

@@ -105,6 +105,12 @@ export class LearningService implements OnModuleInit {
     return { runId: started.runId };
   }
 
+  /** A learning run is in progress (a row left running past the stale bound does not count). */
+  isRunning(): boolean {
+    const r = this.db.select().from(learnRuns).where(eq(learnRuns.state, 'running')).get();
+    return !!r && r.startedAt >= this.staleBefore();
+  }
+
   private staleBefore(): Date {
     return new Date(this.now() - this.timeoutMs - STALE_MARGIN_MS);
   }
@@ -114,6 +120,7 @@ export class LearningService implements OnModuleInit {
   }
 
   private async call(runId: number, prompt: string, evidence: Evidence): Promise<void> {
+    const epoch = this.pipeline.authEpoch;
     try {
       // ponytail: nothing aborts a learn call on shutdown; a process that dies mid-call leaves it to the boot rule (I14).
       // runTask aborts at the bound, but a model that ignores the abort would hold the run open: the race fails it anyway.
@@ -123,11 +130,11 @@ export class LearningService implements OnModuleInit {
         .finally(() => clearTimeout(timer));
       this.finish(runId, output, model, evidence);
     } catch (e) {
-      await this.fail(runId, e);
+      await this.fail(runId, e, epoch);
     }
   }
 
-  private async fail(runId: number, err: unknown): Promise<void> {
+  private async fail(runId: number, err: unknown, epoch: number): Promise<void> {
     try {
       let kind;
       try {
@@ -148,7 +155,7 @@ export class LearningService implements OnModuleInit {
           await new Promise((r) => setTimeout(r, this.failRetryMs));
         }
       }
-      if (AI_PAUSE.includes(kind)) this.pipeline.pauseAi(kind, message);
+      if (AI_PAUSE.includes(kind)) this.pipeline.pauseAi(kind, message, epoch);
       this.log.warn({ event: 'learn-failed', runId, kind, error: err instanceof Error ? (err.stack ?? message) : message });
     } catch (e) {
       this.log.error({ event: 'learn-fail-write', runId, error: e instanceof Error ? e.message : String(e) });

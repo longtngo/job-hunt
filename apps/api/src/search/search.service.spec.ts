@@ -64,7 +64,7 @@ const input = (o: Partial<SearchInput> = {}): SearchInput => ({ name: 'S', queri
 let f: Fixture;
 let ai: ReturnType<typeof searchAi>;
 let paused: { kind: 'ai_auth'; message: string } | undefined;
-const pipe = { state: () => ({ inFlightAi: 0, ...(paused && { aiPaused: paused }) }), pauseAi: vi.fn() };
+const pipe = { authEpoch: 3, state: () => ({ inFlightAi: 0, ...(paused && { aiPaused: paused }) }), pauseAi: vi.fn() };
 /** url -> status; unlisted urls answer 200. */
 let statuses: Map<string, number | string>;
 const fetcher: Fetcher = async (url) => {
@@ -160,6 +160,16 @@ describe('an empty query', () => {
 });
 
 describe('start (I1)', () => {
+  it('isRunning is true exactly while a run is running', async () => {
+    const a = svc.create(input());
+    expect(svc.isRunning()).toBe(false);
+    ai.replies.push('hold');
+    const { runId } = svc.start(a.id, 'manual');
+    expect(svc.isRunning()).toBe(true);
+    await ai.release([hit(1)]);
+    await settled(runId);
+    expect(svc.isRunning()).toBe(false);
+  });
   it('a second start while one runs is refused; the unique index refuses a second running row', async () => {
     const a = svc.create(input());
     const b = svc.create(input());
@@ -648,6 +658,21 @@ describe('schedule (I6, I7, I8, I14)', () => {
     expect(svc.list().aiPaused).toEqual(paused);
   });
 
+  it('a sign-in during the run: the pause carries the epoch the run STARTED with, and the scheduled run still stays due', async () => {
+    const s = svc.create(input());
+    const due = new Date(f.clock.t - H);
+    db().update(searches).set({ nextRunAt: due }).run();
+    ai.replies.push('hold');
+    f.clock.t += 60_000;
+    svc.tick();
+    pipe.authEpoch = 4; // the friend signed in while the call was out
+    await ai.release(new LoadAPIKeyError({ message: 'logged out' }));
+    await settled(allRuns()[0].id);
+    pipe.authEpoch = 3;
+    expect(pipe.pauseAi).toHaveBeenCalledWith('ai_auth', 'logged out', 3);
+    expect(searchRow(s.id).nextRunAt).toEqual(due); // the reschedule restore is unconditional
+  });
+
   it('a scheduled run failing as a pause pauses Claude and stays due; it runs after Resume (I8)', async () => {
     const s = svc.create(input());
     const due = new Date(f.clock.t - H);
@@ -656,7 +681,7 @@ describe('schedule (I6, I7, I8, I14)', () => {
     f.clock.t += 60_000;
     svc.tick();
     await settled(allRuns()[0].id);
-    expect(pipe.pauseAi).toHaveBeenCalledWith('ai_auth', 'logged out');
+    expect(pipe.pauseAi).toHaveBeenCalledWith('ai_auth', 'logged out', 3);
     expect(searchRow(s.id).nextRunAt).toEqual(due);
     paused = { kind: 'ai_auth', message: 'logged out' };
     svc.tick();
@@ -1119,7 +1144,7 @@ describe('idea 15: adapter phase wiring', () => {
     const { runId } = svc.start(s.id, 'manual');
     await settled(runId);
     expect(runRow(runId)).toMatchObject({ state: 'failed' });
-    expect(pipe.pauseAi).toHaveBeenCalledWith('ai_auth', 'logged out');
+    expect(pipe.pauseAi).toHaveBeenCalledWith('ai_auth', 'logged out', 3);
     expect(windowOf(runId).entries).toEqual([expect.objectContaining({ domain: 'remoteok.com', outcome: 'error', error: 'HTTP 500' })]);
   });
 

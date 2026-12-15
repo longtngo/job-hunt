@@ -579,6 +579,81 @@ describe('I16 pauses', () => {
     expect(f.of(B, 'read')).toHaveLength(1);
   });
 
+  describe('stale auth failures (authEpoch)', () => {
+    /** One research held in flight; returns what the test needs to sign in and then fail it. */
+    async function held(kind: ErrorKind) {
+      let A = 0;
+      const f = fakes((r, nth) => (r.jobId === A && r.kind === 'research' && nth === 1 ? 'hold' : 'ok'));
+      const s = system(f);
+      const [a] = mkJobs(s.svc, 1);
+      A = a;
+      s.start();
+      await flush();
+      expect(f.of(A, 'research')).toHaveLength(1);
+      return { s, f, A, fail: async () => { f.of(A, 'research')[0].reject(err(kind, 'old login')); await flush(); } };
+    }
+
+    it('an ai_auth failure of a call started before a sign-in does not pause; the row retries with the new login', async () => {
+      const { s, f, A, fail } = await held('ai_auth');
+      s.pipe.resumeAi({ signedIn: true }); // nothing is paused yet: the epoch still moves
+      await fail();
+      expect(s.pipe.state().aiPaused).toBeUndefined();
+      expect(f.of(A, 'research')).toHaveLength(2);
+      expect(runsOf(A, 'research')).toMatchObject([{ state: 'done' }]);
+    });
+
+    it('a current-epoch ai_auth failure pauses (control)', async () => {
+      const { s, fail } = await held('ai_auth');
+      await fail();
+      expect(s.pipe.state().aiPaused).toMatchObject({ kind: 'ai_auth' });
+    });
+
+    it('a call started AFTER the sign-in that fails ai_auth pauses', async () => {
+      let A = 0;
+      const f = fakes((r) => (r.jobId === A && r.kind === 'research' ? 'hold' : 'ok'));
+      const s = system(f);
+      s.pipe.resumeAi({ signedIn: true });
+      const [a] = mkJobs(s.svc, 1);
+      A = a;
+      s.start();
+      await flush();
+      f.of(A, 'research')[0].reject(err('ai_auth', 'logged out again'));
+      await flush();
+      expect(s.pipe.state().aiPaused).toMatchObject({ kind: 'ai_auth' });
+    });
+
+    it('a plain resumeAi() is not a sign-in: it does not outdate the call', async () => {
+      const { s, fail } = await held('ai_auth');
+      s.pipe.resumeAi();
+      await fail();
+      expect(s.pipe.state().aiPaused).toMatchObject({ kind: 'ai_auth' });
+    });
+
+    it('other pause kinds are never ignored, whatever the epoch', async () => {
+      const { s, fail } = await held('ai_quota');
+      s.pipe.resumeAi({ signedIn: true });
+      await fail();
+      expect(s.pipe.state().aiPaused).toMatchObject({ kind: 'ai_quota' });
+    });
+
+    it('a sign-in while paused clears the pause and bumps the epoch', async () => {
+      const f = fakes();
+      const s = system(f);
+      s.pipe.pauseAi('ai_auth', 'out');
+      expect(s.pipe.state().aiPaused).toBeDefined();
+      s.pipe.resumeAi({ signedIn: true });
+      expect(s.pipe.state().aiPaused).toBeUndefined();
+      expect(s.pipe.authEpoch).toBe(1);
+    });
+
+    it('pauseAi without an epoch (no call to date) always pauses', () => {
+      const s = system(fakes());
+      s.pipe.resumeAi({ signedIn: true });
+      s.pipe.pauseAi('ai_auth', 'x');
+      expect(s.pipe.state().aiPaused).toBeDefined();
+    });
+  });
+
   it('unknown carrying overloaded data -> normal attempt, no pause', async () => {
     let A = 0;
     const f = fakes((r, nth) => (r.jobId === A && r.kind === 'research' && nth === 1 ? err('unknown', 'Overloaded', { data: { type: 'overloaded_error' }, statusCode: 529 }) : 'ok'));
@@ -3772,5 +3847,36 @@ describe('company research: a covered refresh failure (I12, I14) and Restore (I8
     await cut(f);
     expect(runsOf(A, 'research').map((r) => [r.state, r.intent])).toEqual([['done', null], ['superseded', 'refresh'], ['done', 'refresh']]);
     expect(runsOf(B, 'research').map((r) => [r.state, r.intent])).toEqual([['superseded', null], ['done', null]]);
+  });
+});
+
+describe('hasQueued (the shell stays awake while a run waits to be claimed)', () => {
+  it('is true in the LinkedIn pacing gap: the gate refuses canStart, a run is queued, nothing is in flight', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const lane = new LinkedinLane(() => Date.now(), () => 0);
+      const ids: number[] = [];
+      const f = fakes((r) => { if (r.kind === 'read' && ids.includes(r.jobId)) lane.hold('nav')({ stamp: true }); return 'ok'; }); // the real reader stamps at its goto
+      const s = system(f, { gate: lane });
+      mkJobs(s.svc, 1); s.start(); await flush();
+      vi.setSystemTime(Date.now() + 31_000);
+      ids.push(...s.svc.create(Array.from({ length: 3 }, (_, i) => `https://www.linkedin.com/jobs/view/${900 + i}/`), false).created.map((c) => c.id));
+      s.pipe.tick(); await flush();
+      expect(lane.canStart(Date.now())).toBe(false);
+      expect(s.pipe.state().inFlightAi).toBe(0);
+      expect(ids.flatMap((id) => runsOf(id, 'read')).some((r) => r.state === 'queued')).toBe(true);
+      expect(s.pipe.hasQueued()).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('is false when nothing is queued, and false while Claude is paused', async () => {
+    const f = fakes();
+    const s = system(f);
+    s.start(); await flush();
+    expect(s.pipe.hasQueued()).toBe(false);
+    s.pipe.pauseAi('ai_auth', 'x');
+    mkJobs(s.svc, 1); await flush();
+    expect(db().select().from(runs).all().some((r) => r.state === 'queued')).toBe(true);
+    expect(s.pipe.hasQueued()).toBe(false);
   });
 });

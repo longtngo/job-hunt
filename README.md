@@ -2,6 +2,26 @@
 
 A local, single-user tracker for job applications. Paste job links and it reads each post, researches the company, scores the fit against your profile, and keeps the jobs on an Inbox and a Kanban board. Everything stays on your machine.
 
+## Install on a Mac
+
+For a Mac with an Apple Silicon chip (M1 or newer). You need a paid Claude plan (Pro or Max); the app walks you through signing in.
+
+1. Download the newest `job-hunt-<version>-arm64.dmg` from the [releases page](https://github.com/longtngo/job-hunt/releases/latest).
+2. Open the file and drag job-hunt into Applications.
+3. Open job-hunt. The first time, macOS says it cannot check the app for malware and will not open it. That is expected: the app is not signed by Apple. Click Done, open System Settings, go to Privacy & Security, scroll down to the message about job-hunt and click Open Anyway. Confirm with your password. After that it opens like any other app.
+
+Prefer a single step? Paste this into Terminal. It downloads the same file, checks it, replaces any older copy and opens the app, with no warning screen:
+
+```sh
+curl -fsSL --proto '=https' https://github.com/longtngo/job-hunt/releases/latest/download/install.sh | sh
+```
+
+### Removing job-hunt
+
+1. In job-hunt, open the profile menu (top right), choose Profile & settings, then choose Sign out of Claude. This removes the sign-in from your Keychain.
+2. Click the job-hunt icon in the menu bar and turn off Start when I log in. In the same menu, choose Open data folder, then Quit job-hunt.
+3. Move the data folder you just opened to the Trash (your jobs and settings are in it), then drag job-hunt from Applications to the Trash.
+
 ## Prerequisites
 
 Node 26, pnpm 12 (`corepack enable`), the Claude Code CLI (logged in), and Google Chrome.
@@ -51,6 +71,16 @@ Settings, AI tools lets essay drafts and the Side chat draw on your own reports.
 | `JOB_HUNT_READER=fake` | Canned page reader. Needs `JOB_HUNT_HOME`. LinkedIn's browser and the Apply for me browser still start but cannot reach the network (they resolve no host), except that the Apply for me browser still reaches loopback (`127.0.0.1`) for a local test page. Any other value is refused at start. |
 
 Scripts that call the API directly: the Host must be `127.0.0.1:<PORT>` or `localhost:<PORT>`, and every write (POST, PUT, PATCH, DELETE) needs the header `x-job-hunt: 1`, for example `curl -X POST -H 'x-job-hunt: 1' http://127.0.0.1:3333/api/...`.
+
+## Releasing
+
+Versions look like `2026.12.0` (year, month, then a counter that restarts each month).
+
+1. On `main`, run `node scripts/bump-version.mjs`. It updates the root `package.json` and prints the new version.
+2. Commit the change, then tag it: `git tag v<version>` (for example `v2026.12.1`).
+3. Push `main` and the tag: `git push origin main v<version>`.
+
+CI then builds the Mac app from the tag.
 
 ## Tests
 

@@ -7,7 +7,7 @@ import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PipelineService } from '../pipeline/pipeline.service';
 import { ProfileService } from '../profile/profile.service';
-import { openDb } from './db';
+import { DbNewerThanApp, MigrationFailed, openDb } from './db';
 
 let home: string;
 beforeEach(() => {
@@ -599,6 +599,155 @@ describe('pre-migration backups', () => {
     await boot(2);
     expect(premigrate()).toEqual([]);
   });
+
+  const jobsBackups = () => readdirSync(join(home, 'backups')).filter((f) => f.startsWith('jobs-'));
+  /** folder(n) plus a last migration whose SQL fails. */
+  const failingFolder = (n: number) => {
+    const dir = folder(n);
+    const j = JSON.parse(readFileSync(join(dir, 'meta/_journal.json'), 'utf8'));
+    j.entries.push({ idx: n, version: '6', when: 1_700_000_000_000 + n * 1000, tag: `000${n}_bad`, breakpoints: true });
+    writeFileSync(join(dir, `000${n}_bad.sql`), 'ALTER TABLE nope ADD x int;');
+    writeFileSync(join(dir, 'meta/_journal.json'), JSON.stringify(j));
+    return dir;
+  };
+
+  it('refuseNewer: a database ahead of the build is refused before any backup; without it the server still opens it', async () => {
+    await boot(3);
+    const before = backups();
+    const old = folder(2); // journal missing the last entry
+    await expect(openDb(home, { migrationsFolder: old, refuseNewer: true })).rejects.toBeInstanceOf(DbNewerThanApp);
+    expect(backups()).toEqual(before);
+    (await openDb(home, { migrationsFolder: old })).close();
+    expect(backups().length).toBe(before.length + 1);
+  });
+
+  it('refuseNewer: an equal or older database opens', async () => {
+    await boot(2);
+    (await openDb(home, { migrationsFolder: folder(3), refuseNewer: true })).close();
+    (await openDb(home, { migrationsFolder: folder(3), refuseNewer: true })).close();
+  });
+
+  it('skipBootBackup: no jobs-* file on an existing database', async () => {
+    await boot(2);
+    const before = jobsBackups();
+    (await openDb(home, { migrationsFolder: folder(2), skipBootBackup: true })).close();
+    expect(jobsBackups()).toEqual(before);
+  });
+
+  it('a failing migration rejects MigrationFailed (cause kept); unchanged data keeps one premigrate, changed data gets its own; older ones stay', async () => {
+    await boot(1);
+    await boot(2); // premigrate-<m0>
+    const older = premigrate();
+    expect(older).toHaveLength(1);
+    const fail = async () => {
+      const err = await openDb(home, { migrationsFolder: failingFolder(2) }).catch((e) => e);
+      expect(err).toBeInstanceOf(MigrationFailed);
+      expect((err as MigrationFailed).cause).toBeInstanceOf(Error);
+    };
+    const mine = () => premigrate().filter((f) => f.startsWith('premigrate-1700000001000-'));
+    await fail();
+    await fail();
+    expect(mine()).toHaveLength(1); // unchanged data: the retry's copy was byte-identical and dropped
+    // A newer premigrate for another applied state must not be the comparison target.
+    writeFileSync(join(home, 'backups', 'premigrate-1800000000000-2099-01-01T00-00-00.000Z.sqlite'), 'x');
+    await fail();
+    expect(mine()).toHaveLength(1);
+    rmSync(join(home, 'backups', 'premigrate-1800000000000-2099-01-01T00-00-00.000Z.sqlite'));
+    // The friend runs the old build again and changes data, then the update fails again.
+    const s = new Database(join(home, 'jobs.sqlite'));
+    s.prepare('insert into t0 (id) values (42)').run();
+    s.close();
+    await fail();
+    await fail();
+    expect(mine()).toHaveLength(2);
+    expect(premigrate()).toContain(older[0]);
+    expect(premigrate()).toHaveLength(3);
+    const rows = mine().map((f) => {
+      const b = new Database(join(home, 'backups', f), { readonly: true });
+      try {
+        return b.prepare('select count(*) from t0').pluck().get();
+      } finally {
+        b.close();
+      }
+    });
+    expect(rows).toEqual([0, 1]);
+    (await openDb(home, { migrationsFolder: folder(2) })).close();
+  });
+
+  it('prune orders old-style names by their full timestamp across New Year', async () => {
+    await boot(1);
+    const names = ['premigrate-2020-12-30T10-00-00.000Z.sqlite', 'premigrate-2021-01-02T10-00-00.000Z.sqlite', 'premigrate-2021-01-03T10-00-00.000Z.sqlite'];
+    for (const n of names) writeFileSync(join(home, 'backups', n), '');
+    await boot(2); // new premigrate: 4 > keep 3, so exactly the oldest goes
+    expect(premigrate().filter((f) => names.includes(f))).toEqual(names.slice(1));
+    expect(premigrate()).toHaveLength(3);
+  });
+
+  it('skipBootBackup with the full five jobs-* backups already there rotates none out (a restart adds nothing, so removes nothing)', async () => {
+    await boot(2);
+    for (let i = 0; i < 6; i++) await boot(2); // the boot rotation settles at exactly 5
+    const before = jobsBackups();
+    expect(before).toHaveLength(5);
+    (await openDb(home, { migrationsFolder: folder(2), skipBootBackup: true })).close();
+    expect(jobsBackups()).toEqual(before);
+  });
+
+  it('prune orders mixed old-style and new-style premigrate names by their stamp, not by the whole name', async () => {
+    await boot(1);
+    const oldest = 'premigrate-2025-01-01T10-00-00.000Z.sqlite'; // before the applied-state prefix existed
+    const middle = 'premigrate-1600000000000-2025-01-15T10-00-00.000Z.sqlite'; // sorts first by name, second by stamp
+    const newest = 'premigrate-2025-02-01T10-00-00.000Z.sqlite';
+    for (const n of [oldest, middle, newest]) writeFileSync(join(home, 'backups', n), '');
+    await boot(2); // a fourth premigrate: exactly the oldest by stamp goes
+    expect(premigrate().filter((f) => [oldest, middle, newest].includes(f))).toEqual([middle, newest]);
+  });
+
+  it('a refused newer database is closed again: no WAL or shared-memory file is left open behind it', async () => {
+    await boot(3);
+    await expect(openDb(home, { migrationsFolder: folder(2), refuseNewer: true })).rejects.toBeInstanceOf(DbNewerThanApp);
+    expect(existsSync(join(home, 'jobs.sqlite-wal'))).toBe(false);
+    expect(existsSync(join(home, 'jobs.sqlite-shm'))).toBe(false);
+  });
+
+  it('skipBootBackup still takes the premigrate backup', async () => {
+    await boot(1);
+    (await openDb(home, { migrationsFolder: folder(2), skipBootBackup: true })).close();
+    expect(premigrate()).toHaveLength(1);
+  });
+
+  it('a restart whose stamp collides keeps the rollback copy of the data it replaced', async () => {
+    (await openDb(home)).close(); // real schema, so a profile row exists
+    const dir = join(home, 'migrations');
+    mkdirSync(join(dir, 'meta'), { recursive: true });
+    // a journal entry newer than anything applied: every restart sees a pending migration, and migrate is stubbed
+    writeFileSync(join(dir, 'meta/_journal.json'), JSON.stringify({ version: '7', dialect: 'sqlite', entries: [{ idx: 0, version: '6', when: 4_000_000_000_000, tag: '0000_m', breakpoints: true }] }));
+    const noop = (() => undefined) as unknown as typeof migrate;
+    const restart = async () => (await openDb(home, { migrationsFolder: dir, migrate: noop, skipBootBackup: true })).close();
+    const prefsOf = (f: string) => {
+      const b = new Database(join(home, 'backups', f), { readonly: true });
+      try {
+        return b.prepare('select prefs_json from profile where id = 1').pluck().get();
+      } finally {
+        b.close();
+      }
+    };
+    // A clock stuck at one stamp pins `t` on every restart: skipBootBackup writes no jobs-* file, so nothing else
+    // moves the stamp forward and both restarts would compute the same premigrate name.
+    vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
+    let before: unknown;
+    try {
+      await restart(); // boot A: the rollback copy of the data as it stood
+      const d = new Database(join(home, 'jobs.sqlite'));
+      before = d.prepare('select prefs_json from profile where id = 1').pluck().get();
+      d.prepare('update profile set prefs_json = ? where id = 1').run('{"n":1}'); // data changed between restarts
+      d.close();
+      await restart(); // boot B
+    } finally {
+      vi.restoreAllMocks();
+    }
+    const pm = premigrate();
+    expect(pm.map(prefsOf), `premigrate files: ${JSON.stringify(pm)}`).toEqual([before, '{"n":1}']);
+  });
 });
 
 
@@ -665,8 +814,14 @@ describe('boot rotation only owns the backups it writes', () => {
     const foreign = ['premigrate-aaa.sqlite', 'premigrate-hand-made.sqlite', 'premigrate-2001-01-01T00-00-00.000Z.sqlite.keep'];
     put(foreign);
     const noop = (() => undefined) as unknown as typeof migrate;
-    for (let i = 0; i < 5; i++) (await openDb(home, { migrationsFolder: dir, migrate: noop })).close();
-    const mine = all().filter((f) => /^premigrate-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d\.\d{3}Z\.sqlite$/.test(f));
+    for (let i = 0; i < 5; i++) {
+      // changed data each boot: byte-identical retries are deduped, not rotated
+      (await openDb(home, { migrationsFolder: dir, migrate: noop })).close();
+      const d = new Database(join(home, 'jobs.sqlite'));
+      d.prepare('update profile set prefs_json = ? where id = 1').run(JSON.stringify({ n: i }));
+      d.close();
+    }
+    const mine = all().filter((f) => /^premigrate-(\d+-)?\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d\.\d{3}Z\.sqlite$/.test(f));
     expect(mine).toHaveLength(3);
     expect(all()).toEqual(expect.arrayContaining(foreign));
   });

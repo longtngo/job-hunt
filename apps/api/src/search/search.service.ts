@@ -35,7 +35,7 @@ type Trigger = SearchRunView['trigger'];
 type SearchRow = typeof searches.$inferSelect;
 type HitRow = typeof searchHits.$inferSelect;
 /** What a run's fail needs to put a schedule back (I8), plus the run's window start (idea 15), computed once at start. */
-type Started = { runId: number; searchId: number; trigger: Trigger; prevNext: Date | null; setNext: Date | null; windowStart: Date };
+type Started = { runId: number; searchId: number; trigger: Trigger; prevNext: Date | null; setNext: Date | null; windowStart: Date; epoch: number };
 
 const lines = (s: string) => s.split('\n').map((l) => l.trim()).filter(Boolean);
 /** The view's adapter-row order: ADAPTER_ORDER first; a domain the order does not name sorts last, store order among themselves (it still shows - the safe side). */
@@ -197,7 +197,7 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
       const { id: runId } = this.db.insert(searchRuns).values({ searchId: id, trigger, state: 'running', phase: 'searching', startedAt: new Date(at), adapterResults: JSON.stringify({ windowStart: windowStart.toISOString(), entries: [] }) }).returning({ id: searchRuns.id }).get();
       const setNext = this.after(at, s.everyHours);
       this.db.update(searches).set({ nextRunAt: setNext }).where(eq(searches.id, id)).run();
-      return { runId, searchId: id, trigger, prevNext: s.nextRunAt, setNext, windowStart };
+      return { runId, searchId: id, trigger, prevNext: s.nextRunAt, setNext, windowStart, epoch: this.pipeline.authEpoch };
     });
     this.log.log({ event: 'search-start', runId: started.runId, searchId: id, trigger, windowStart: started.windowStart.toISOString() });
     void this.execute(started);
@@ -342,7 +342,7 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
       const error = errorMessage(kind, err instanceof AiTimeout ? { message, minutes: err.ms / 60_000 } : { message });
       this.db.update(searchRuns).set({ state: 'failed', error, phase: null, finishedAt: new Date(this.now()) }).where(and(eq(searchRuns.id, st.runId), eq(searchRuns.state, 'running'))).run();
       if (AI_PAUSE.includes(kind)) {
-        this.pipeline.pauseAi(kind, message);
+        this.pipeline.pauseAi(kind, message, st.epoch);
         // I8: a scheduled run lost to a pause stays due, unless the user changed the schedule since it started (turning it off nulls
         // next_run_at, so the value start set still being there also means it still has a frequency).
         if (st.trigger !== 'manual' && st.setNext) {
@@ -395,6 +395,11 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
   // it once the hand-off awaits anything.
   private phase(runId: number, phase: 'filtering', paid: { costUsd: number | null | undefined; found: number }): void {
     this.db.update(searchRuns).set({ phase, ...paid }).where(and(eq(searchRuns.id, runId), eq(searchRuns.state, 'running'))).run();
+  }
+
+  /** A search run is in progress (the desktop shell keeps the machine awake while one is). */
+  isRunning(): boolean {
+    return this.runningRow() !== undefined;
   }
 
   private runningRow() {

@@ -1,6 +1,6 @@
 {
   "name": "@jh/source",
-  "version": "0.0.0",
+  "version": "2026.12.0",
   "license": "MIT",
   "scripts": {
     "dev": "nx run-many -t serve -p api web"
@@ -67,6 +67,8 @@
     "@vitest/coverage-v8": "~5.0.1",
     "@vitest/ui": "~5.0.1",
     "drizzle-kit": "^0.31.11",
+    "electron": "~45.7.0",
+    "electron-builder": "~26.18.0",
     "eslint": "^9.8.0",
     "eslint-config-prettier": "^10.0.0",
     "eslint-plugin-import": "2.31.0",

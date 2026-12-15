@@ -1,0 +1,73 @@
+# Run through apps/desktop/scripts/package.mjs (it prepares the API's node_modules and sets JH_CLAUDE_DIR and the version).
+appId: dev.jobhunt.desktop
+productName: job-hunt
+electronLanguages: [en] # the app is English only: drops the other locale files
+npmRebuild: false # better-sqlite3 ships Node-API prebuilds; nothing to compile
+asar: true
+directories:
+  output: ../../dist/desktop
+files: # the compiled shell (and its screens and tray icons) at the asar root, next to package.json (main: main.js)
+  - package.json
+  - '!node_modules/**' # the workspace root's dependencies are not the shell's (it needs none)
+  - from: ../../dist/apps/desktop
+    to: .
+    filter: ['**/*', '!**/*.map', '!**/*.spec.*', '!test-dir.*']
+extraResources:
+  # the API and web build stay out of the asar: the API runs as a child process that reads them from disk
+  - from: ../../dist/apps/api
+    to: api
+    filter: ['**/*', '!node_modules/**', '!**/*.map', '!pnpm-*.yaml']
+  - from: ../../dist/apps/web
+    to: web
+  - from: ${env.JH_CLAUDE_DIR}
+    to: claude
+    filter: [claude]
+# node_modules is its own entry: folded into the api entry, it was silently dropped. Each platform keeps only its own
+# better-sqlite3 prebuild and no @anthropic-ai/claude-agent-sdk-* (the Claude binary above is the only one shipped).
+mac:
+  target:
+    - target: dmg
+      arch: arm64
+  identity: '-' # null would skip signing (no ad-hoc fallback), and an arm64 binary with a broken signature does not start
+  hardenedRuntime: false # ad-hoc + hardened runtime rejects Electron's own frameworks (library validation)
+  signIgnore: ['/Resources/claude/claude'] # Anthropic's own signature stays on its binary
+  extraResources:
+    - from: ../../dist/apps/api/node_modules
+      to: api/node_modules
+      # Order matters: a later pattern can bring a file back. Dropped: source maps, type declarations, docs, and what better-sqlite3 only needs to
+      # compile (deps/src; the Node-API prebuild is what loads). License files stay, whatever their extension.
+      filter:
+        [
+          '**/*',
+          '!**/prebuilds/!(darwin-arm64).node',
+          '!@anthropic-ai/claude-agent-sdk-*/**',
+          '!**/*.map',
+          '!**/*.d.{ts,mts,cts}',
+          '!**/*.md',
+          '**/{LICENSE,LICENCE,license,licence}*.md',
+          '!better-sqlite3/{deps,src}/**',
+        ]
+linux: # local check only (--linux dir); never released
+  target: dir
+  executableName: job-hunt
+  extraResources:
+    - from: ../../dist/apps/api/node_modules
+      to: api/node_modules
+      filter:
+        [
+          '**/*',
+          '!**/prebuilds/!(linux-x64).node',
+          '!@anthropic-ai/claude-agent-sdk-*/**',
+          '!**/*.map',
+          '!**/*.d.{ts,mts,cts}',
+          '!**/*.md',
+          '**/{LICENSE,LICENCE,license,licence}*.md',
+          '!better-sqlite3/{deps,src}/**',
+        ]
+dmg:
+  sign: false
+  artifactName: job-hunt-${version}-arm64.${ext} # install.sh is generated for exactly this name
+electronFuses: # RunAsNode stays on: the API's browser-install child runs this binary with ELECTRON_RUN_AS_NODE=1
+  runAsNode: true
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false

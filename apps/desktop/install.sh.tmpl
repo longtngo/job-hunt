@@ -1,0 +1,89 @@
+#!/bin/sh
+# job-hunt @VERSION@ installer for Macs with Apple Silicon.
+# Everything is inside one function that runs on the last line, so a download cut short runs nothing.
+main() {
+  set -eu
+  url='@DMG_URL@'
+  sha256='@SHA256@'
+  apps=/Applications
+
+  if [ "$(uname -s)" != Darwin ] || [ "$(uname -m)" != arm64 ]; then
+    echo "job-hunt needs a Mac with Apple Silicon." >&2
+    return 1
+  fi
+
+  work=$(mktemp -d "${TMPDIR:-/tmp}/job-hunt-install.XXXXXX")
+  mnt="$work/mnt"
+  mounted=0
+  app="$apps/job-hunt.app"
+  stage=0 # 1: copying beside the app, 2: swapping, 3: the new app is in place
+  cleanup() {
+    if [ "$stage" = 1 ]; then
+      rm -rf "$app.new" # a copy that failed halfway
+    elif [ "$stage" = 2 ]; then
+      # A failed swap: put the old app back. Delete the new copy only when an app is in place,
+      # because with no app at all it is the only copy left.
+      if [ ! -e "$app" ] && [ -e "$app.old" ]; then mv "$app.old" "$app" 2>/dev/null || true; fi
+      if [ -e "$app" ]; then rm -rf "$app.new"; fi
+    fi
+    if [ "$mounted" = 1 ] && ! hdiutil detach -quiet "$mnt" >/dev/null 2>&1; then
+      return 0 # still mounted: leave the folder rather than delete into the image
+    fi
+    rm -rf "$work"
+  }
+  trap cleanup EXIT
+  # dash (and other POSIX shells) skip the EXIT trap when a signal kills them: turn each into an exit so cleanup runs.
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+
+  echo "Downloading job-hunt @VERSION@..."
+  curl -fsSL --proto '=https' -o "$work/job-hunt.dmg" "$url"
+  actual=$(shasum -a 256 "$work/job-hunt.dmg" | cut -d ' ' -f 1)
+  if [ "$actual" != "$sha256" ]; then
+    echo "The download does not match its checksum. Nothing was installed." >&2
+    return 1
+  fi
+
+  # Replacing a running copy would leave the old one half alive: ask it to quit and wait for it.
+  # Only when it runs: on a first install the quit command can ask "Where is job-hunt?".
+  if pgrep -x job-hunt >/dev/null 2>&1; then
+    osascript -e 'quit app "job-hunt"' >/dev/null 2>&1 || true
+    n=0
+    while pgrep -x job-hunt >/dev/null 2>&1 && [ "$n" -lt 30 ]; do
+      sleep 1
+      n=$((n + 1))
+    done
+    if pgrep -x job-hunt >/dev/null 2>&1; then
+      echo "job-hunt is still running. Quit it and run this command again." >&2
+      return 1
+    fi
+  fi
+
+  mkdir "$mnt"
+  hdiutil attach -nobrowse -readonly -quiet -mountpoint "$mnt" "$work/job-hunt.dmg"
+  mounted=1
+  # Files left by an interrupted run: a partial .new is junk; a .old with no app beside it is the
+  # only copy of the old app, so put it back before anything else; any other .old is junk.
+  rm -rf "$app.new"
+  if [ ! -e "$app" ] && [ -e "$app.old" ]; then mv "$app.old" "$app"; fi
+  rm -rf "$app.old"
+  # Copy beside the old app, then swap: a failure at any step leaves a working app.
+  stage=1
+  ditto "$mnt/job-hunt.app" "$app.new"
+  stage=2
+  if [ -e "$app" ]; then mv "$app" "$app.old"; fi
+  mv "$app.new" "$app"
+  stage=3
+  rm -rf "$app.old" || echo "Could not remove the old copy $app.old; you can delete it." >&2
+  # The app is installed: an image that will not unmount is a warning, and the exit trap tries again.
+  if hdiutil detach -quiet "$mnt" >/dev/null 2>&1; then
+    mounted=0
+  else
+    echo "Could not unmount the disk image; it will be ejected when you restart." >&2
+  fi
+
+  echo "Installed job-hunt @VERSION@ in $apps."
+  open "$apps/job-hunt.app"
+}
+main "$@"

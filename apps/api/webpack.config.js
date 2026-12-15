@@ -1,5 +1,15 @@
 const { NxAppWebpackPlugin } = require('@nx/webpack/app-plugin');
+const { execSync } = require('child_process');
+const { readFileSync } = require('fs');
+const { DefinePlugin } = require('webpack');
 const { isAbsolute, join, relative } = require('path');
+
+// Baked into the bundle for /api/health. Read once at config load, so `nx serve` watch keeps the HEAD it started on;
+// api:build's inputs (project.json) carry the version and HEAD so Nx never restores a stale bake.
+// An unavailable git leaves the commit at 'dev'.
+const commit = (() => {
+  try { return execSync('git rev-parse --short HEAD', { cwd: __dirname, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return 'dev'; }
+})();
 
 const outputPath = join(__dirname, '../../dist/apps/api');
 
@@ -15,6 +25,10 @@ module.exports = {
     }),
   },
   plugins: [
+    new DefinePlugin({
+      'process.env.JH_VERSION': JSON.stringify(JSON.parse(readFileSync(join(__dirname, '../../package.json'), 'utf8')).version),
+      'process.env.JH_COMMIT': JSON.stringify(commit),
+    }),
     new NxAppWebpackPlugin({
       target: 'node',
       compiler: 'tsc',

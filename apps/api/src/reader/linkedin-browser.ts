@@ -4,6 +4,7 @@ import { rm } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { join, resolve } from 'node:path';
 import { chromium, type BrowserContext, type Page } from 'playwright';
+import { launchOptions } from './browser-launch';
 import { sleep, within, type LinkedinLane } from './linkedin-lane';
 import type { LaneCard } from '../search/adapters/types';
 import { collectCards, collectLinks, errName, extract, lazy, navFailure, PlainReadError, ReaderError } from './page-reader';
@@ -186,7 +187,7 @@ const LOOPBACK_ARG = `${OFFLINE_ARG}, EXCLUDE 127.0.0.1`;
 
 /** The UA of a throwaway headless Chrome. Its browser is closed once the lookup settles or gives up at 10 s. */
 async function chromeUserAgent(args: string[]): Promise<string> {
-  const launching = chromium.launch({ channel: 'chrome', headless: true, args });
+  const launching = chromium.launch({ ...launchOptions(), headless: true, args });
   const read = launching.then(async (b) => (await b.newPage()).evaluate(() => navigator.userAgent));
   await within(read, UA_BOUND_MS);
   void launching.then((b) => b.close()).catch(() => undefined);
@@ -341,7 +342,7 @@ export class LinkedinBrowser {
       if (late) throw new Error('launch abandoned at the bound');
       this.opts.prepare?.(this.dir);
       const ctx = await launcher(this.dir, {
-        channel: 'chrome',
+        ...launchOptions(),
         headless: true,
         viewport: { width: 1366, height: 900 },
         userAgent: ua.replace('HeadlessChrome', 'Chrome'),

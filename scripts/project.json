@@ -1,0 +1,17 @@
+{
+  "name": "scripts",
+  "$schema": "../node_modules/nx/schemas/project-schema.json",
+  "projectType": "application",
+  "tags": [],
+  "targets": {
+    "test": {
+      "cache": true,
+      "inputs": ["default", "{workspaceRoot}/apps/desktop/src/updates.ts", "{workspaceRoot}/apps/desktop/scripts/*", "{workspaceRoot}/apps/desktop/install.sh.tmpl", "{workspaceRoot}/.github/workflows/desktop-release.yml", "{workspaceRoot}/README.md"],
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "node --test scripts/*.spec.mjs apps/desktop/scripts/*.spec.mjs",
+        "cwd": "{workspaceRoot}"
+      }
+    }
+  }
+}

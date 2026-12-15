@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { type QueryClient, useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
 import { APPLY_OPEN_STATES, localDay, type AnswerInput, type ApplyData, type ApplyDetails, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type BreakdownKey, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobsData, type LearningData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunView, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView } from '@jh/shared';
 import { toast } from 'sonner';
@@ -9,10 +9,11 @@ export const hasPending = (d?: JobsData) => !!d && (!!d.aiPaused || d.jobs.some(
 
 // The list as the server last sent it, with every move still out shown over it in the order made, so a refetch cannot send a pending
 // card back and a refused move simply stops showing.
+const fetchJobs = () => api<JobsData>('GET', 'jobs');
 export function useJobs() {
   const moves = useMutationState({ filters: { mutationKey: ['setStatus'], status: 'pending' }, select: (m) => ({ ...(m.state.variables as SetStatus), at: m.state.submittedAt }) });
   const select = useCallback((d: JobsData) => moves.reduce<JobsData>((acc, v) => setStatusIn(acc, v, v.at), d), [moves]);
-  return useQuery({ queryKey: ['jobs'], queryFn: () => api<JobsData>('GET', 'jobs'), select, refetchInterval: (q) => (hasPending(q.state.data) ? 2000 : 30_000), refetchOnWindowFocus: true }); // idle: catches jobs added from another tab or the API
+  return useQuery({ queryKey: ['jobs'], queryFn: fetchJobs, select, refetchInterval: (q) => (hasPending(q.state.data) ? 2000 : 30_000), refetchOnWindowFocus: true }); // idle: catches jobs added from another tab or the API
 }
 
 export const useActivity = () =>
@@ -342,3 +343,40 @@ export const usePatchMcpServer = () => useAiMutation(patchServer);
 export const usePatchMcpServerInline = () => useAiMutation(patchServer, { silent: true });
 export const useRemoveMcpServer = () => useAiMutation(({ id, base }: ReturnType<typeof rootsRemove>) => api('DELETE', `ai-tools/servers/${id}`, base && { base }));
 export const useTestMcpServer = () => useAiMutation((id: number) => api<McpServerView>('POST', `ai-tools/servers/${id}/test`));
+
+// Desktop shell only: the API has a `shell` key on /health, and answers /ai/auth and /browser, only there. Off the shell nothing below runs.
+export interface AiAuth { loggedIn: boolean; method: string | null; /** Error lines the sign-in CLI has printed so far (a counter: two identical lines are two). */ errors?: number; /** False once the API's sign-in CLI has ended (its time cap, a cancel); absent from an older API. */ loginOpen?: boolean; email?: string | null }
+export interface BrowserState { installed: boolean; installing: boolean; percent: number | null; error: 'disk' | 'install' | 'config' | null; /** With error 'disk': free bytes on the short folder (null when unknown). */ freeBytes?: number | null }
+// Re-asked every 5 s until it answers once (the API may still be starting); shell mode never changes in a run.
+export const useHealth = () => useQuery({ queryKey: ['health'], queryFn: () => api<{ shell?: object }>('GET', 'health'), refetchInterval: (q) => (q.state.data ? false : 5000), refetchOnWindowFocus: false });
+/** Whether the setup page was finished, kept by the API in its data folder (browser storage is per origin and the shell's port changes). */
+export const useSetup = (enabled: boolean) => useQuery({ queryKey: ['setup'], enabled, staleTime: Infinity, refetchOnWindowFocus: false, queryFn: () => api<{ done: boolean }>('GET', 'setup') });
+/** Moves on at once; a failed save only means the setup page shows again next time. */
+export function useFinishSetup() {
+  const qc = useQueryClient();
+  return () => { qc.setQueryData(['setup'], { done: true }); api('POST', 'setup/done').catch(() => undefined); };
+}
+/**
+ * `poll`: a sign-in is open, so ask every 2 s. Otherwise ask every 30 s (and on focus) only while it can matter: signed out, or the API
+ * paused the AI for sign-in (so a sign-out done elsewhere shows). A signed-in user with no such pause is not polled. Anything not
+ * recognised as that quiet state keeps asking.
+ */
+export function useAiAuth(enabled: boolean, poll = false) {
+  const qc = useQueryClient();
+  // Reads the jobs list's cache without fetching it (disabled): App's own useJobs keeps it fresh.
+  const authPause = useQuery({ queryKey: ['jobs'], queryFn: fetchJobs, enabled: false, select: (d: JobsData) => d.aiPaused?.kind === 'ai_auth' }).data === true;
+  const watching = (loggedIn: boolean | undefined) => loggedIn !== true || authPause;
+  // A pause for sign-in just appeared: ask now rather than at the next tick.
+  useEffect(() => { if (enabled && authPause) void qc.invalidateQueries({ queryKey: ['ai-auth'] }); }, [enabled, authPause, qc]);
+  return useQuery({
+    queryKey: ['ai-auth'], enabled, queryFn: () => api<AiAuth>('GET', 'ai/auth'),
+    refetchInterval: (q) => (poll ? 2000 : watching(q.state.data?.loggedIn) ? 30_000 : false),
+    refetchOnWindowFocus: (q) => watching(q.state.data?.loggedIn),
+  });
+}
+export const useBrowser = (enabled: boolean) => useQuery({ queryKey: ['browser'], enabled, queryFn: () => api<BrowserState>('GET', 'browser'), refetchInterval: (q) => (q.state.data?.installing ? 1000 : 30_000) });
+/** Starts the download; the status it answers with is shown at once, then polled. */
+export function useInstallBrowser() {
+  const qc = useQueryClient();
+  return () => api<BrowserState>('POST', 'browser/install').then((s) => qc.setQueryData(['browser'], s), () => qc.invalidateQueries({ queryKey: ['browser'] }));
+}

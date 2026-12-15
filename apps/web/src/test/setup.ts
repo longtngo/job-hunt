@@ -1,7 +1,9 @@
 import { afterAll, afterEach, beforeAll } from 'vitest';
+import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
 
-export const server = setupServer();
+// Off the desktop shell by default (no `shell` key); a test of shell mode overrides it. resetHandlers() returns to this.
+export const server = setupServer(http.get('*/api/health', () => HttpResponse.json({ ok: true, version: 'test', commit: 'test' })));
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
 afterEach(() => server.resetHandlers());
 // A theme a test picked (next-themes stores it and sets the class and colour-scheme) never leaks into the next test.

@@ -631,6 +631,156 @@ describe('answers (I6)', () => {
 });
 
 describe('keep-open (I7)', () => {
+  it('the summary says the close timer is pending only while it is armed: set at stop, kept by Keep it open, off while a hand-back decides', async () => {
+    svc.onModuleDestroy();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    f.handle.db.update(profile).set({ applyKeepOpenMin: 1 }).where(eq(profile.id, 1)).run();
+    svc = build({ minuteMs: 300 });
+    const { runId } = svc.enqueue([job()]).queued[0];
+    await flush();
+    expect(svc.summary().closing).toBeUndefined();
+    await svc.stop(runId);
+    expect(svc.summary().closing).toBe(true);
+    await vi.advanceTimersByTimeAsync(200);
+    svc.keepOpen(runId);
+    expect(svc.summary().closing).toBe(true);
+    await svc.control(runId, true);
+    await svc.control(runId, false); // a hand-back deciding: no timer
+    expect(svc.summary().closing).toBeUndefined();
+  });
+
+  it('the pending flag clears when the timed-out close settles, even if it fails and leaves the run in the slot', async () => {
+    svc.onModuleDestroy();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    f.handle.db.update(profile).set({ applyKeepOpenMin: 1 }).where(eq(profile.id, 1)).run();
+    svc = build({ minuteMs: 300 });
+    const { runId } = svc.enqueue([job()]).queued[0];
+    await flush();
+    runners[0].close = async (r) => {
+      runners[0].calls.push(`close ${r}`);
+      throw new Error('no page');
+    };
+    await svc.stop(runId);
+    expect(svc.summary().closing).toBe(true);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(runners[0].calls).toContain('close timed-out');
+    expect(svc.summary().closing).toBeUndefined();
+  });
+
+  it('the pending flag stays while the timed-out close is still in flight, and clears when it settles', async () => {
+    svc.onModuleDestroy();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    f.handle.db.update(profile).set({ applyKeepOpenMin: 1 }).where(eq(profile.id, 1)).run();
+    svc = build({ minuteMs: 300 });
+    const { runId } = svc.enqueue([job()]).queued[0];
+    await flush();
+    let settle!: () => void;
+    runners[0].close = (r) => {
+      runners[0].calls.push(`close ${r}`);
+      return new Promise<void>((resolve) => (settle = resolve));
+    };
+    await svc.stop(runId);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(runners[0].calls).toContain('close timed-out');
+    expect(svc.summary().closing).toBe(true);
+    settle();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(svc.summary().closing).toBeUndefined();
+  });
+
+  it('a late settle of the timed-out close does not clear the flag a Keep it open re-armed', async () => {
+    svc.onModuleDestroy();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    f.handle.db.update(profile).set({ applyKeepOpenMin: 1 }).where(eq(profile.id, 1)).run();
+    svc = build({ minuteMs: 300 });
+    const { runId } = svc.enqueue([job()]).queued[0];
+    await flush();
+    let settle!: () => void;
+    runners[0].close = (r) => {
+      runners[0].calls.push(`close ${r}`);
+      return new Promise<void>((resolve) => (settle = resolve));
+    };
+    await svc.stop(runId);
+    await vi.advanceTimersByTimeAsync(400);
+    svc.keepOpen(runId); // re-arms a new timer while the first close is in flight
+    settle();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(svc.summary().closing).toBe(true);
+  });
+
+  it('a timed-out close that never settles keeps the flag until the cap, then clears it', async () => {
+    svc.onModuleDestroy();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    f.handle.db.update(profile).set({ applyKeepOpenMin: 1 }).where(eq(profile.id, 1)).run();
+    svc = build({ minuteMs: 300 });
+    const { runId } = svc.enqueue([job()]).queued[0];
+    await flush();
+    runners[0].close = (r) => {
+      runners[0].calls.push(`close ${r}`);
+      return new Promise<void>(() => undefined);
+    };
+    await svc.stop(runId);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(runners[0].calls).toContain('close timed-out');
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(svc.summary().closing).toBe(true);
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(svc.summary().closing).toBeUndefined();
+  });
+
+  it('a close that settles in time clears the cap timer: it cannot clear a Keep it open re-arm past the cap', async () => {
+    svc.onModuleDestroy();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    f.handle.db.update(profile).set({ applyKeepOpenMin: 1 }).where(eq(profile.id, 1)).run();
+    svc = build({ minuteMs: 300_000 });
+    const { runId } = svc.enqueue([job()]).queued[0];
+    await flush();
+    let settle!: () => void;
+    runners[0].close = (r) => {
+      runners[0].calls.push(`close ${r}`);
+      return new Promise<void>((resolve) => (settle = resolve));
+    };
+    await svc.stop(runId);
+    await vi.advanceTimersByTimeAsync(300_100);
+    expect(runners[0].calls).toContain('close timed-out');
+    settle();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(svc.summary().closing).toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0); // the cap timer went with the settle
+  });
+
+  it('the cap of a still-hung close does not clear a Keep it open re-arm', async () => {
+    svc.onModuleDestroy();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    f.handle.db.update(profile).set({ applyKeepOpenMin: 1 }).where(eq(profile.id, 1)).run();
+    svc = build({ minuteMs: 300_000 });
+    const { runId } = svc.enqueue([job()]).queued[0];
+    await flush();
+    runners[0].close = (r) => {
+      runners[0].calls.push(`close ${r}`);
+      return new Promise<void>(() => undefined);
+    };
+    await svc.stop(runId);
+    await vi.advanceTimersByTimeAsync(300_100);
+    expect(runners[0].calls).toContain('close timed-out');
+    svc.keepOpen(runId);
+    await vi.advanceTimersByTimeAsync(61_000); // the first close's cap fires; the re-arm has ~240 s left
+    expect(svc.summary().closing).toBe(true);
+  });
+
+  it('a user close clears the pending flag', async () => {
+    svc.onModuleDestroy();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    f.handle.db.update(profile).set({ applyKeepOpenMin: 1 }).where(eq(profile.id, 1)).run();
+    svc = build({ minuteMs: 300 });
+    const { runId } = svc.enqueue([job()]).queued[0];
+    await flush();
+    await svc.stop(runId);
+    expect(svc.summary().closing).toBe(true);
+    await svc.close(runId);
+    expect(svc.summary().closing).toBeUndefined();
+  });
+
   it('a stopped page closes at max(stop, last input) + keep-open; inputs push it out', async () => {
     svc.onModuleDestroy();
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
@@ -1735,6 +1885,14 @@ describe('the Greenhouse login guard (I14)', () => {
     return state;
   };
   const ac = () => new AbortController();
+
+  it('the summary says a sign-in holds the browser only while it does', async () => {
+    expect(svc.summary().signIn).toBeUndefined();
+    const release = await guard().acquire('view', ac().signal);
+    expect(svc.summary().signIn).toBe(true);
+    release();
+    expect(svc.summary().signIn).toBeUndefined();
+  });
 
   it('a run queued while the login is held does not start; it starts at the release', async () => {
     const release = await guard().acquire('view', ac().signal);

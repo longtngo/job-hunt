@@ -1,5 +1,7 @@
 autoInstallPeers: true
 allowBuilds:
+  electron: true
+  electron-winstaller: false
   nx: true
   '@parcel/watcher': false
   unrs-resolver: false

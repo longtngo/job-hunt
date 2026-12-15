@@ -7,13 +7,16 @@ import { DbModule } from '../db/db.module';
 import { IntegrationsModule } from '../integrations/integrations.module';
 import { JobsModule } from '../jobs/jobs.module';
 import { LearningModule } from '../learning/learning.module';
+import { PipelineModule } from '../pipeline/pipeline.module';
 import { ProfileModule } from '../profile/profile.module';
 import { RoundsModule } from '../rounds/rounds.module';
 import { SearchModule } from '../search/search.module';
+import { SHELL } from '../shell/shell-mode';
+import { ShellModule } from '../shell/shell.module';
 import { HealthController } from './health.controller';
 
 @Module({
-  imports: [ActivityModule, AiToolsModule, ApplyModule, ChatModule, DbModule, IntegrationsModule, JobsModule, LearningModule, ProfileModule, RoundsModule, SearchModule],
+  imports: [ActivityModule, AiToolsModule, ApplyModule, ChatModule, DbModule, IntegrationsModule, JobsModule, LearningModule, PipelineModule, ProfileModule, RoundsModule, SearchModule, ...(SHELL ? [ShellModule] : [])],
   controllers: [HealthController],
 })
 export class AppModule {}

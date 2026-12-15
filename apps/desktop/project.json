@@ -1,0 +1,36 @@
+{
+  "name": "desktop",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "sourceRoot": "apps/desktop/src",
+  "projectType": "application",
+  "tags": [],
+  "targets": {
+    "build": {
+      "cache": true,
+      "inputs": ["default", "^production", { "externalDependencies": ["typescript"] }],
+      "outputs": ["{workspaceRoot}/dist/apps/desktop"],
+      "executor": "nx:run-commands",
+      "options": { "command": "tsc -p apps/desktop/tsconfig.app.json && rm -rf dist/apps/desktop/screens && cp -r apps/desktop/src/screens dist/apps/desktop/screens && rm -rf dist/apps/desktop/assets && cp -r apps/desktop/assets dist/apps/desktop/assets" }
+    },
+    "typecheck": {
+      "cache": true,
+      "inputs": ["default", "^production", { "externalDependencies": ["typescript"] }],
+      "executor": "nx:run-commands",
+      "options": {
+        "cwd": "apps/desktop",
+        "command": "tsc -p tsconfig.app.json --noEmit {args}; a=$?; tsc -p tsconfig.spec.json --noEmit {args}; b=$?; exit $((a ? a : b))"
+      }
+    },
+    "package": {
+      "cache": false,
+      "dependsOn": [{ "projects": ["api"], "target": "build", "configuration": "production" }, "web:build", "build"],
+      "executor": "nx:run-commands",
+      "options": { "command": "node apps/desktop/scripts/package.mjs" }
+    },
+    "smoke": {
+      "cache": false,
+      "executor": "nx:run-commands",
+      "options": { "command": "node apps/desktop/tests/smoke.mjs" }
+    }
+  }
+}

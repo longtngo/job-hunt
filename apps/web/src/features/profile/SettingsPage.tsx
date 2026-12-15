@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { AiToolsPage } from '@/features/ai-tools/AiToolsPage';
 import { IntegrationsPage } from '@/features/integrations/IntegrationsPage';
+import { ClaudeAccount } from '@/features/firstrun/FirstRun';
 import { ApplySettings } from './ApplySettings';
 import { ChatSettings } from './ChatSettings';
 import { ProfilePage } from './ProfilePage';
@@ -35,7 +36,7 @@ export function SettingsPage({ tab, onTab, addSource, onAddSourceDone }: { tab?:
         <TabsTrigger value="ai-tools">AI tools</TabsTrigger>
         <TabsTrigger value="chat">Chat</TabsTrigger>
       </TabsList>
-      <TabsContent value="profile" className="min-w-0"><ProfilePage /></TabsContent>
+      <TabsContent value="profile" className="min-w-0"><ClaudeAccount /><ProfilePage /></TabsContent>
       <TabsContent value="apply" className="min-w-0"><ApplySettings /></TabsContent>
       <TabsContent value="integrations" className="min-w-0"><IntegrationsPage /></TabsContent>
       <TabsContent value="ai-tools" className="min-w-0"><AiToolsPage openAdd={addSource} onOpened={onAddSourceDone} /></TabsContent>

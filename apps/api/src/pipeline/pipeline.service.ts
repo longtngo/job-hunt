@@ -197,11 +197,20 @@ export class PipelineService implements Enqueuer {
     for (const c of this.controllers.values()) c.abort(new Error('Pipeline stopped'));
   }
 
-  pauseAi(kind: ErrorKind, message: string): void {
+  /** Counts sign-ins. An AI call that started before a sign-in and fails with ai_auth after it failed with the old login, so it must not pause the app again. */
+  authEpoch = 0;
+
+  /** `startedEpoch` is `authEpoch` when the failing call began; omit it where there is no call to date. */
+  pauseAi(kind: ErrorKind, message: string, startedEpoch?: number): void {
+    if (kind === 'ai_auth' && startedEpoch !== undefined && startedEpoch < this.authEpoch) return;
+    this.log.log(`ai paused: ${kind}`);
     this.aiPaused = { kind, message };
   }
-  resumeAi(): void {
+  resumeAi(opts?: { signedIn?: boolean }): void {
+    // Before the early return: a sign-in while nothing is paused still outdates every call already in flight.
+    if (opts?.signedIn) this.authEpoch++;
     if (!this.aiPaused) return;
+    this.log.log('ai resumed');
     this.aiPaused = undefined;
     this.probe = 'waiting';
     this.tick();
@@ -209,6 +218,11 @@ export class PipelineService implements Enqueuer {
 
   state(): { aiPaused?: { kind: ErrorKind; message: string }; inFlightAi: number } {
     return { ...(this.aiPaused && { aiPaused: this.aiPaused }), inFlightAi: this.inFlightAi };
+  }
+
+  /** A run is queued and Claude is not paused: it is being claimed, or waits out a LinkedIn pacing gap (the shell stays awake for it). */
+  hasQueued(): boolean {
+    return !this.aiPaused && !!this.db.select({ id: runs.id }).from(runs).where(eq(runs.state, 'queued')).get();
   }
 
   /** Why a queued run is not being claimed, in the card's words (Ruling R2); undefined when nothing user-visible blocks it. */
@@ -284,6 +298,7 @@ export class PipelineService implements Enqueuer {
     });
     if (!claimed) return;
     const { run, snap } = claimed;
+    const epoch = this.authEpoch;
     const ctl = new AbortController();
     this.controllers.set(run.id, ctl);
     if (this.probe === 'waiting') this.probe = ctl;
@@ -318,10 +333,10 @@ export class PipelineService implements Enqueuer {
           } catch (e) {
             // The completion txn rolled back (hook or serialisation threw): the row is still running, so fail it normally.
             this.log.error(`run ${run.id} completion failed: ${String(e)}`);
-            return this.fail(run, e);
+            return this.fail(run, e, epoch);
           }
         }),
-        (err) => settle(() => this.fail(run, err)),
+        (err) => settle(() => this.fail(run, err, epoch)),
       );
   }
 
@@ -421,7 +436,7 @@ export class PipelineService implements Enqueuer {
   }
 
   /** True only for a current row that failed with a kind in ENDS_PROBE (Ruling R7), or after a reader error the AI itself raised. */
-  private fail(run: RunRow, err: unknown): boolean {
+  private fail(run: RunRow, err: unknown, epoch: number): boolean {
     // A superseded row is already protected by the guarded writes below (I14).
     let kind: ErrorKind;
     try {
@@ -435,7 +450,7 @@ export class PipelineService implements Enqueuer {
     const error = `${errorMessage(kind, ctx)}\n${err instanceof Error ? (err.stack ?? message) : message}`;
     const write = (set: Partial<RunRow>) => this.db.update(runs).set(set).where(this.current(run)).run().changes > 0;
     if (AI_PAUSE.includes(kind)) {
-      if (write({ state: 'queued', attempts: run.attempts - 1 })) this.pauseAi(kind, message);
+      if (write({ state: 'queued', attempts: run.attempts - 1 })) this.pauseAi(kind, message, epoch);
       return false;
     }
     const written = HARD_FAIL.includes(kind) || run.attempts >= MAX_ATTEMPTS

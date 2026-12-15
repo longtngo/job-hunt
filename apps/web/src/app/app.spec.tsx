@@ -433,10 +433,11 @@ describe('App shell', () => {
   });
 
   it('fetch error shows the server screen; Try again refetches', async () => {
-    let n = 0;
-    server.use(http.get('*/api/jobs', () => (n++ === 0 ? new HttpResponse(null, { status: 500 }) : HttpResponse.json({ jobs: [job(1)], noProfile: false, rejected: [], line: 5 }))));
+    let down = true; // down until Try again: a list asked for by a second mount must not find it back
+    server.use(http.get('*/api/jobs', () => (down ? new HttpResponse(null, { status: 500 }) : HttpResponse.json({ jobs: [job(1)], noProfile: false, rejected: [], line: 5 }))));
     renderApp();
     expect(await screen.findByText("Can't reach the job hunt server")).toBeTruthy();
+    down = false;
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await screen.findByRole('tab', { name: 'Inbox 1' });
     expect(screen.queryByText("Can't reach the job hunt server")).toBeNull();
@@ -615,13 +616,13 @@ describe('App shell', () => {
   });
 
   it('a failed background refetch keeps the jobs on screen', async () => {
-    let n = 0;
-    server.use(http.get('*/api/jobs', () => (n++ === 0 ? HttpResponse.json({ jobs: [job(1)], noProfile: false, rejected: [], line: 5 }) : new HttpResponse(null, { status: 500 }))));
+    let down = false;
+    server.use(http.get('*/api/jobs', () => (down ? new HttpResponse(null, { status: 500 }) : HttpResponse.json({ jobs: [job(1)], noProfile: false, rejected: [], line: 5 }))));
     const qc = testQueryClient();
     render(<QueryClientProvider client={qc}><App /></QueryClientProvider>);
     await screen.findByText('Co1');
+    down = true;
     await qc.refetchQueries({ queryKey: ['jobs'] });
-    await waitFor(() => expect(n).toBe(2));
     expect(qc.getQueryState(['jobs'])?.status).toBe('error');
     expect(screen.queryByText("Can't reach the job hunt server")).toBeNull();
     expect(screen.getByText('Co1')).toBeTruthy();
@@ -923,15 +924,16 @@ describe('App shell', () => {
     const activeRow = (id: number) => document.querySelector(`[role="tabpanel"][data-state="active"] article[data-job-id="${id}"]`);
     let jobs: JobSummary[];
     let viewed: number;
-    let gets: number;
-    // The list after the save holds the new job from the `listsFrom`-th GET on; the first GET is the page load.
+    let saved: boolean, listsSinceSave: number;
+    // Lists asked for after the save: the first `listsFrom - 1` of them lack the new job (as a refetch racing the save would). Lists before the save are not counted: how many the page makes at load is its own business.
     const serveSave = (listsFrom = 2) => {
       jobs = [job(1, { score: 9 })];
       viewed = 0;
-      gets = 0;
+      saved = false;
+      listsSinceSave = 0;
       server.use(
-        http.get('*/api/jobs', () => HttpResponse.json({ jobs: ++gets >= listsFrom ? jobs : jobs.filter((j) => j.id !== 99), noProfile: false, rejected: [], line: 5 })),
-        http.post('*/api/jobs/manual', () => { jobs = [...jobs, job(99, { company: 'Acme', title: 'Hand Engineer', byHand: true, isNew: true, score: null, url: '' })]; return HttpResponse.json({ created: { id: 99 } }, { status: 201 }); }),
+        http.get('*/api/jobs', () => HttpResponse.json({ jobs: saved && ++listsSinceSave >= listsFrom - 1 ? jobs : jobs.filter((j) => j.id !== 99), noProfile: false, rejected: [], line: 5 })),
+        http.post('*/api/jobs/manual', () => { saved = true; jobs = [...jobs, job(99, { company: 'Acme', title: 'Hand Engineer', byHand: true, isNew: true, score: null, url: '' })]; return HttpResponse.json({ created: { id: 99 } }, { status: 201 }); }),
         http.post('*/api/jobs/viewed', () => { viewed++; return HttpResponse.json({}); }),
       );
     };

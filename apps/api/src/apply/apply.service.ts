@@ -32,6 +32,8 @@ import { SavedAnswers, savedKey } from './saved-answers';
 export const APPLY_OPTS = Symbol('APPLY_OPTS');
 /** A browser chore that has not settled in 60 s (above the 37 s worst measured) is abandoned and the browser force-closed. */
 const CHORE_MS = 60_000;
+/** Longest a timed-out close keeps `armed` (health busy): a close measures 19-27 ms, seconds on a slow site. */
+const CLOSE_SETTLE_CAP_MS = 60_000;
 /** What the service drives; a spec passes a fake through `runner` so no Chrome starts. */
 export type Runner = Pick<ApplyRunner, 'run' | 'stop' | 'close' | 'takeControl' | 'handBack' | 'input' | 'answer' | 'draftAgain' | 'approve' | 'snapshot' | 'page' | 'control' | 'attach' | 'attaching'> & { onInput?: () => void };
 export type ApplyOpts = {
@@ -83,6 +85,8 @@ type Live = {
   keepMin: number;
   closeAt: number | null;
   timer?: ReturnType<typeof setTimeout>;
+  /** The close timer is armed, or its timed-out close has not settled (at most CLOSE_SETTLE_CAP_MS). */
+  armed?: boolean;
   launchFailed: boolean;
   cast?: { page: Page; cdp: Promise<CDPSession> };
   /** The last /apply/live poll (or the run's start): the screencast runs only while someone polls. */
@@ -437,6 +441,8 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
       queue: rows.filter((r) => r.state === 'queued').map((r) => this.view(r, sums)),
       finished,
       paused: this.profiles.applyPaused(),
+      ...(this.login && { signIn: true as const }),
+      ...(this.live?.armed && { closing: true as const }),
       needsYou: [nowView, ...finished].filter((v) => v && needsYouOf(v)).length,
     };
   }
@@ -865,13 +871,25 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
   /** I7: while stopped with no hand-back deciding, closes at max(stoppedAt, lastInput) + keepMin; else no timer. */
   private schedule(l: Live): void {
     clearTimeout(l.timer);
+    l.armed = false;
     if (!l.stopped || l.handing) {
       l.closeAt = null;
       return;
     }
     l.closeAt = Math.max(l.stoppedAt, l.lastInput) + l.keepMin * this.minuteMs;
+    l.armed = true;
     // Leaving `stopped` or the slot clears this timer.
-    l.timer = setTimeout(() => void l.runner.close('timed-out').catch((e: unknown) => this.warn('close-error', e)), l.closeAt - this.now());
+    const timer = (l.timer = setTimeout(() => {
+      // Armed until the close settles, or the cap: health reads `closing` while the page is still closing, but a wedged
+      // Chrome must not hold it forever. A Keep it open meanwhile arms a newer timer, whose flag a late settle or the cap must not clear.
+      const release = (): void => {
+        clearTimeout(cap);
+        if (l.timer === timer) l.armed = false;
+      };
+      const cap = setTimeout(release, CLOSE_SETTLE_CAP_MS);
+      cap.unref();
+      void l.runner.close('timed-out').catch((e: unknown) => this.warn('close-error', e)).finally(release);
+    }, l.closeAt - this.now()));
   }
 
   /** Screencasts the run page, following it when it changes (a popup). */

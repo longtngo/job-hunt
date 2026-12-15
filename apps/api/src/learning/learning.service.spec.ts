@@ -48,7 +48,7 @@ function held() {
 let f: Fixture;
 let ai: ReturnType<typeof held>;
 let paused: { kind: 'ai_quota'; message: string } | undefined;
-const pipe = { state: () => ({ inFlightAi: 0, ...(paused && { aiPaused: paused }) }), pauseAi: vi.fn() };
+const pipe = { authEpoch: 3, state: () => ({ inFlightAi: 0, ...(paused && { aiPaused: paused }) }), pauseAi: vi.fn() };
 let svc: LearningService;
 beforeEach(async () => {
   f = await makeFixture();
@@ -101,6 +101,19 @@ const settled = (id: number) => vi.waitFor(() => expect(runRow(id).state).not.to
 const tick = () => new Promise(setImmediate);
 
 describe('learn (I2, I3)', () => {
+  it('isRunning is true while a run runs, false after it settles, false for a row past the stale bound', async () => {
+    rated(5);
+    expect(svc.isRunning()).toBe(false);
+    const { runId } = svc.learn({ fresh: false, trigger: 'manual' });
+    expect(svc.isRunning()).toBe(true);
+    f.clock.t += svc.timeoutMs + STALE_MARGIN_MS + 1;
+    expect(svc.isRunning()).toBe(false); // nothing will finish a row this old
+    f.clock.t -= svc.timeoutMs + STALE_MARGIN_MS + 1;
+    await ai.release({ preferences: [] });
+    await settled(runId);
+    expect(svc.isRunning()).toBe(false);
+  });
+
   it('three calls make one run and one AI call; the unique index refuses a second running row', async () => {
     rated(5);
     const a = svc.learn({ fresh: false, trigger: 'manual' });
@@ -307,7 +320,20 @@ describe('a failed run (I4, I5)', () => {
     await ai.release(new APICallError({ message: 'limit', url: 'u', requestBodyValues: {}, data: { errorKind: 'rate_limit' } }));
     await settled(runId);
     expect(runRow(runId).state).toBe('failed');
-    expect(pipe.pauseAi).toHaveBeenCalledWith('ai_quota', 'limit');
+    expect(pipe.pauseAi).toHaveBeenCalledWith('ai_quota', 'limit', 3);
+  });
+
+  it('a pause carries the epoch the learn call started with, not the one at failure', async () => {
+    rated(5);
+    const { runId } = svc.learn({ fresh: false, trigger: 'manual' });
+    pipe.authEpoch = 4;
+    try {
+      await ai.release(new APICallError({ message: 'limit', url: 'u', requestBodyValues: {}, data: { errorKind: 'rate_limit' } }));
+      await settled(runId);
+    } finally {
+      pipe.authEpoch = 3;
+    }
+    expect(pipe.pauseAi).toHaveBeenCalledWith('ai_quota', 'limit', 3);
   });
 
   it('a run marked failed during the call (a second process booting) swaps nothing when its call returns', async () => {

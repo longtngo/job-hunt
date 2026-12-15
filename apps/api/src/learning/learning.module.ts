@@ -8,5 +8,6 @@ import { LearningService } from './learning.service';
   imports: [PipelineModule, JobsModule],
   controllers: [LearningController],
   providers: [LearningService],
+  exports: [LearningService],
 })
 export class LearningModule {}
