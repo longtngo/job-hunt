@@ -7,6 +7,7 @@ import { ApiProcess, type ApiFatalKind } from './api-process';
 import { pinAppName } from './app-name';
 import { appPaths } from './app-paths';
 import { makeBundleVersionChanged, makeRestart } from './bundle-version';
+import { guardedSet, makeLoginItem } from './autostart';
 import { apiEnv } from './child-env';
 import { buildDiagnostics } from './diagnostics';
 import { RotatingLog } from './logs';
@@ -183,6 +184,13 @@ async function run(): Promise<void> {
   let update: { version: string; url: string } | undefined;
   const notify = makeNotifier();
   let tray: Tray | null = null;
+  const loginItem = makeLoginItem({
+    platform: process.platform,
+    appData: app.getPath('appData'),
+    execPath: process.execPath,
+    electron: { get: () => app.getLoginItemSettings().openAtLogin, set: (on) => app.setLoginItemSettings({ openAtLogin: on }) },
+  });
+  const setLogin = (on: boolean) => guardedSet(loginItem, on, log);
   const begin = latestOnly();
   const logStatus = makeStatusLogger(log);
   const actions: Record<string, () => unknown> = {
@@ -222,7 +230,7 @@ async function run(): Promise<void> {
         ...model.items.map((label): Electron.MenuItemConstructorOptions => {
           if (label === SEP) return { type: 'separator' };
           if (label === ITEM.login) {
-            return { label, type: 'checkbox', checked: app.getLoginItemSettings().openAtLogin, click: (i) => app.setLoginItemSettings({ openAtLogin: i.checked }) };
+            return { label, type: 'checkbox', checked: loginItem.get(), click: (i) => setLogin(i.checked) };
           }
           return { label, click: () => void Promise.resolve(actions[label]?.()).catch((e) => log(`menu "${label}" failed: ${e}`)) };
         }),
@@ -238,9 +246,9 @@ async function run(): Promise<void> {
     log(`tray unavailable: ${e instanceof Error ? e.message : e}`); // some Linux desktops have no tray: closing the window then quits, there is no way back
   }
   // The login item is the app's own choice, made once; a test run must not register itself.
-  if (!SMOKE && claimFirstRun(join(userData, 'login-item-set'))) {
-    app.setLoginItemSettings({ openAtLogin: true });
-    log('login item registered');
+  // Linux autostart is a file, so an unpackaged run (its execPath is Electron's) must not write one; mac keeps registering unpackaged.
+  if (!SMOKE && (process.platform !== 'linux' || app.isPackaged) && claimFirstRun(join(userData, 'login-item-set'))) {
+    if (setLogin(true)) log('login item registered');
   }
   // GitHub is asked without the shell token (it is only for 127.0.0.1); offline and rate limits are logged, never shown. Not in smoke, not unpackaged (the version is Electron's).
   if (!SMOKE && app.isPackaged) {

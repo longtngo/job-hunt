@@ -4,6 +4,11 @@ productName: job-hunt
 electronLanguages: [en] # the app is English only: drops the other locale files
 npmRebuild: false # better-sqlite3 ships Node-API prebuilds; nothing to compile
 asar: true
+extraMetadata: # the .deb control file needs these; electron-builder reads them from the app's package.json
+  description: 'Job hunt tracker: reads job posts, researches companies and tracks applications'
+  homepage: https://github.com/longtngo/job-hunt
+  license: MIT
+  desktopName: job-hunt.desktop
 directories:
   output: ../../dist/desktop
 files: # the compiled shell (and its screens and tray icons) at the asar root, next to package.json (main: main.js)
@@ -47,8 +52,13 @@ mac:
           '**/{LICENSE,LICENCE,license,licence}*.md',
           '!better-sqlite3/{deps,src}/**',
         ]
-linux: # local check only (--linux dir); never released
-  target: dir
+linux: # released as a .deb (package.mjs --linux)
+  target:
+    - target: deb
+      arch: [x64]
+  maintainer: longtngo <longtngo@users.noreply.github.com>
+  category: Office
+  synopsis: Job hunt tracker
   executableName: job-hunt
   extraResources:
     - from: ../../dist/apps/api/node_modules
@@ -64,6 +74,24 @@ linux: # local check only (--linux dir); never released
           '**/{LICENSE,LICENCE,license,licence}*.md',
           '!better-sqlite3/{deps,src}/**',
         ]
+deb:
+  artifactName: job-hunt-amd64.${ext} # the default name carries the @jh/ scope, which is not a valid path
+  appArmorProfile: linux/apparmor-profile # relative to apps/desktop; Ubuntu 24.04 blocks Electron's and Chrome's user namespaces without it
+  # electron-builder 26.18's default list (app-builder-lib/out/targets/FpmTarget.js getDefaultDepends) plus what ldd showed missing
+  depends:
+    [
+      libgtk-3-0,
+      libnotify4,
+      libnss3,
+      libxss1,
+      libxtst6,
+      xdg-utils,
+      libatspi2.0-0,
+      libuuid1,
+      libsecret-1-0,
+      libgbm1,
+      libasound2,
+    ]
 dmg:
   sign: false
   artifactName: job-hunt-${version}-arm64.${ext} # install.sh is generated for exactly this name

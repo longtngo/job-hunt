@@ -1,5 +1,5 @@
 // Packages the desktop app. Needs api, web and desktop built (CI and `nx run desktop:package` do that first).
-//   node apps/desktop/scripts/package.mjs --mac | --linux dir   (extra arguments go to electron-builder)
+//   node apps/desktop/scripts/package.mjs --mac | --linux   (extra arguments go to electron-builder)
 // Prepares dist/apps/api/node_modules (the bundle's externals only, from the root lockfile), points electron-builder at the
 // Claude binary for this machine and gives the app the root package.json version.
 import { execFileSync } from 'node:child_process';

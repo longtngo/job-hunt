@@ -1,0 +1,12 @@
+abi <abi/4.0>,
+include <tunables/global>
+
+profile job-hunt /opt/job-hunt/job-hunt flags=(unconfined) {
+  userns,
+  include if exists <local/job-hunt>
+}
+
+profile job-hunt-chrome /**/job-hunt/browsers/chromium-*/chrome-linux64/chrome flags=(unconfined) {
+  userns,
+  include if exists <local/job-hunt-chrome>
+}

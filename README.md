@@ -22,6 +22,27 @@ curl -fsSL --proto '=https' https://github.com/longtngo/job-hunt/releases/latest
 2. Click the job-hunt icon in the menu bar and turn off Start when I log in. In the same menu, choose Open data folder, then Quit job-hunt.
 3. Move the data folder you just opened to the Trash (your jobs and settings are in it), then drag job-hunt from Applications to the Trash.
 
+## Install on Ubuntu
+
+For Ubuntu 22.04 or newer on a 64-bit Intel or AMD PC. You need a paid Claude plan (Pro or Max); the app walks you through signing in.
+
+Paste this into a terminal. It downloads the package and installs it:
+
+```sh
+d=$(mktemp -d) && wget -qO "$d/job-hunt-amd64.deb" https://github.com/longtngo/job-hunt/releases/latest/download/job-hunt-amd64.deb && sudo apt install "$d/job-hunt-amd64.deb"
+```
+
+Type your password when asked (nothing shows as you type) and press Enter to confirm. Ignore a note about "unsandboxed". Then open job-hunt from your apps (press the Super key and type job-hunt).
+
+To upgrade, quit job-hunt from its icon in the top bar, then run the same command and open job-hunt again.
+
+### Removing job-hunt from Ubuntu
+
+1. In job-hunt, open the profile menu (top right), choose Profile & settings, then choose Sign out of Claude.
+2. Click the job-hunt icon in the top bar and turn off Start when I log in. If the menu does not show it, run `rm -f ~/.config/autostart/job-hunt.desktop`. Then choose Quit job-hunt.
+3. Run `sudo apt remove job-hunt`.
+4. Run `rm -rf ~/.config/job-hunt`. This deletes your jobs and settings.
+
 ## Prerequisites
 
 Node 26, pnpm 12 (`corepack enable`), the Claude Code CLI (logged in), and Google Chrome.

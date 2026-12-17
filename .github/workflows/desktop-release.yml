@@ -10,7 +10,15 @@ permissions:
 jobs:
   # Runs third-party build code: read-only token, not kept in .git/config.
   build:
-    runs-on: macos-latest # Apple Silicon: the app is arm64 only
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: macos-latest # Apple Silicon: the Mac app is arm64 only
+            platform: --mac
+          - os: ubuntu-24.04
+            platform: --linux
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -48,12 +56,13 @@ jobs:
           pnpm nx run web:build
           pnpm nx run desktop:build
 
-      - name: Package the Mac app
+      - name: Package the app
         env:
           NX_DAEMON: 'false'
-        run: pnpm nx run desktop:package -- --mac
+        run: pnpm nx run desktop:package -- ${{ matrix.platform }}
 
       - name: Smoke test the packaged app
+        if: runner.os == 'macOS'
         run: |
           res="dist/desktop/mac-arm64/job-hunt.app/Contents/Resources"
           app="dist/desktop/mac-arm64/job-hunt.app/Contents/MacOS/job-hunt"
@@ -70,7 +79,12 @@ jobs:
           helper="dist/desktop/mac-arm64/job-hunt.app/Contents/Frameworks/job-hunt Helper.app/Contents/MacOS/job-hunt Helper"
           ELECTRON_RUN_AS_NODE=1 "$helper" "$res/api/node_modules/playwright/cli.js" --version
 
+      - name: Check the installed Ubuntu app
+        if: runner.os == 'Linux'
+        run: bash apps/desktop/scripts/linux-sandbox-check.sh dist/desktop/job-hunt-amd64.deb
+
       - name: Write install.sh
+        if: runner.os == 'macOS'
         env:
           TAG: ${{ github.ref_name }}
         run: |
@@ -78,12 +92,21 @@ jobs:
           node apps/desktop/scripts/make-install-sh.mjs "dist/desktop/job-hunt-$version-arm64.dmg" "$version" dist/desktop/install.sh
           sh -n dist/desktop/install.sh
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      # one upload step per OS, so each errors on its own missing files
+      - if: runner.os == 'macOS'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: release-files
+          name: release-files-${{ runner.os }}
           path: |
             dist/desktop/job-hunt-*-arm64.dmg
             dist/desktop/install.sh
+          if-no-files-found: error
+
+      - if: runner.os == 'Linux'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-files-${{ runner.os }}
+          path: dist/desktop/job-hunt-amd64.deb
           if-no-files-found: error
 
   # Only the write token and gh: no checkout, no dependencies. Approval can be required on the release environment.
@@ -97,7 +120,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: release-files
+          pattern: release-files-*
+          merge-multiple: true
           path: files
       - name: Publish the release
         env:
@@ -106,7 +130,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           version="${TAG#v}"
-          files=("files/job-hunt-$version-arm64.dmg" files/install.sh)
+          files=("files/job-hunt-$version-arm64.dmg" files/install.sh files/job-hunt-amd64.deb)
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${files[@]}" --clobber
           else
