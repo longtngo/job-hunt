@@ -1,5 +1,6 @@
-import { focusManager, MutationCache, QueryClient } from '@tanstack/react-query';
+import { focusManager, MutationCache, QueryCache, QueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
+import { notFound } from './client';
 
 // TanStack only listens for visibilitychange, which does not fire when another window (a terminal, another browser window) had focus.
 const onFocus = (handleFocus: () => void) => {
@@ -10,8 +11,18 @@ const onFocus = (handleFocus: () => void) => {
 
 export const createQueryClient = () => {
   focusManager.setEventListener(onFocus);
+  const queryCache = new QueryCache();
+  // A job that answered 404 stops loading (see useJob), so the cached 404 would outlive the job being created: drop it once nothing shows it
+  // (a job still shown, or watched by another hook, has an observer and stays). Two moments: the last observer leaves, or the 404 lands after it left
+  // (a sheet closed while the request was in flight; the fetch is not cancelled). Keyed to 'job' only: other 404s are refetched on mount anyway.
+  // The remove() inside the loop emits 'removed' ahead of the rest of this event's listeners; nothing else in the app listens to this cache.
+  queryCache.subscribe((e) => {
+    if ((e.type === 'observerRemoved' || e.type === 'updated') && e.query.queryKey[0] === 'job' && notFound(e.query.state.error) && e.query.getObserversCount() === 0) queryCache.remove(e.query);
+  });
   return new QueryClient({
-    defaultOptions: { queries: { retry: 1 } },
+    queryCache,
+    // One retry for a blip; none for a 404, which is the answer (a link to a job or run that is gone), so its notice shows at once.
+    defaultOptions: { queries: { retry: (n, e) => !notFound(e) && n < 1 } },
     mutationCache: new MutationCache({ onError: (e, _v, _c, m) => { if (!m.meta?.silent) toast.error(e.message); } }),
   });
 };

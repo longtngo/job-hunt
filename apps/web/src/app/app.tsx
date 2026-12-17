@@ -1,21 +1,24 @@
 import { useEffect, useRef, useState } from 'react';
 import { awayApplying, isSystemStatus, type JobSummary } from '@jh/shared';
 import { ThemeProvider } from 'next-themes';
+import { toast } from 'sonner';
 import { Tabs, TabsContent } from '@/components/ui/tabs';
 import { Toaster } from '@/components/ui/sonner';
 import { cn } from '@/lib/utils';
-import { useAiAuth, useApply, useBrowser, useFinishSetup, useHealth, useJobs, useProfile, useSearches, useSetup } from '@/api/hooks';
+import { notFound } from '@/api/client';
+import { useAiAuth, useApply, useApplyRun, useBrowser, useFinishSetup, useHealth, useJobs, useProfile, useSearches, useSetup } from '@/api/hooks';
 import { AiPausedBanner, BrowserBanner, NoMatchBanner, NoProfileBanner, SetupDoneBanner, SignedOutBanner } from '@/features/shell/Banners';
 import { FirstRun } from '@/features/firstrun/FirstRun';
 import { EmptyScreen, ErrorScreen, LoadingScreen } from '@/features/shell/StateScreens';
 import { AddJobsDialog } from '@/features/add-jobs/AddJobsDialog';
 import { EMPTY_DRAFT } from '@/features/add-jobs/HandForm';
 import { SettingsPage, type SettingsTab } from '@/features/profile/SettingsPage';
+import { formatPlace, parsePlace, replaces, type Place, type Tab } from './place';
 import { ApplyingPage } from '@/features/applying/ApplyingPage';
 import { matches } from '@/lib/match';
 import { ApplyPanel } from '@/features/applying/ApplyPanel';
 import { SidePanel } from '@/features/side-panel/SidePanel';
-import { useSidePanel, visible } from '@/features/side-panel/useSidePanel';
+import { sidePanelReducer, useSidePanel, visible, type PanelAction, type PanelState, type PanelTab } from '@/features/side-panel/useSidePanel';
 import { SideChat } from '@/features/chat/SideChat';
 import { Board } from '@/features/board/Board';
 import { DetailSheet } from '@/features/detail/DetailSheet';
@@ -24,8 +27,6 @@ import { ActivityPage } from '@/features/activity/ActivityPage';
 import { DEFAULT_FILTERS } from '@/features/activity/logic';
 import { SearchesPage } from '@/features/searches/SearchesPage';
 import { TopBar } from '@/features/shell/TopBar';
-
-type Tab = 'inbox' | 'applying' | 'board' | 'searches' | 'activity' | 'profile';
 
 export function App() {
   // Desktop app (the health answer has a `shell` key): the setup page, and the sign-in and browser banners. Off it none of this shows.
@@ -41,8 +42,10 @@ export function App() {
   const [welcome, setWelcome] = useState(false);
   const firstRun = shell && !setup.isPending && setup.data?.done !== true;
   const settingUp = health.isPending || (shell && setup.isPending);
-  const [tab, setTab] = useState<Tab>('inbox');
-  const [selectedId, setSelectedId] = useState<number | null>(null);
+  // The place the page was opened at (the URL's query string), read once: the first render already shows it.
+  const [linked] = useState(() => parsePlace(window.location.search));
+  const [tab, setTab] = useState<Tab>(linked.tab);
+  const [selectedId, setSelectedId] = useState<number | null>(linked.job);
   const [filter, setFilter] = useState('');
   // Held here so the filters survive switching tabs and go on reload.
   const [activity, setActivity] = useState(DEFAULT_FILTERS);
@@ -53,10 +56,15 @@ export function App() {
   const { data, isError, refetch } = useJobs();
   const apply = useApply().data;
   // The side panel's tabs (Apply runs and side chats); an expanded or floating run is a tab that is out of the strip.
-  const panel = useSidePanel();
+  const panel = useSidePanel(linked.chat);
   const { state, dispatch } = panel;
-  const openRun = (runId: number, jobId: number) => dispatch({ type: 'openRun', runId, jobId });
-  const openChat = (jobId: number) => dispatch({ type: 'openChat', jobId });
+  // A run link still loading (from the URL, where a chat link already won over it, or a Back/Forward): the panel is hidden meanwhile and the URL names the run. `wasOpen`: the panel
+  // was open before the link hid it, so a failed link shows it again.
+  const [linkRun, setLinkRun] = useState<{ id: number; wasOpen: boolean } | null>(() => (linked.run === null ? null : { id: linked.run, wasOpen: false }));
+  // Every panel action the user takes cancels a pending run link (last intent wins); only the link loader and its failure use the raw dispatch.
+  const userDispatch = (a: PanelAction) => { setLinkRun(null); dispatch(a); };
+  const openRun = (runId: number, jobId: number) => userDispatch({ type: 'openRun', runId, jobId });
+  const openChat = (jobId: number) => userDispatch({ type: 'openChat', jobId });
   const expanded = state.tabs.some((t) => t.kind === 'apply' && t.mode === 'expanded');
   const shownSide = state.open && visible(state).length > 0;
   const profile = useProfile().data;
@@ -82,9 +90,58 @@ export function App() {
   }, [savedId]);
 
   // Settings opens on Profile each time you come to it, as when it was remounted per visit.
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>('profile');
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>(linked.section ?? 'profile');
   const [addSource, setAddSource] = useState(false);
   useEffect(() => { if (tab !== 'profile') setSettingsTab('profile'); }, [tab]);
+  // Where the user is, as the URL names it. A hidden panel names nothing; an open panel's active tab (the reducer keeps it a visible one) is the chat or run shown.
+  // A pending run link wins (the panel is hidden meanwhile), so the URL and the screen name the same panel item.
+  const placeOf = (s: PanelState, link: { id: number } | null): Place => {
+    const item = s.open && s.active !== null ? s.tabs[s.active] : undefined;
+    return { tab, section: settingsTab, job: selectedId, chat: link ? null : item?.kind === 'chat' ? item.jobId : null, run: link?.id ?? (item?.kind === 'apply' ? item.runId : null) };
+  };
+  const place = placeOf(state, linkRun);
+  const search = formatPlace(place);
+  // State -> URL, the only history writer. Equal to what the address already shows (Back/Forward, a load, a #hash entry): nothing to write.
+  useEffect(() => {
+    // (A lone `?` already reads as '' in window.location.search, so there is nothing to normalise.)
+    if (search === window.location.search) return;
+    // The canonical form of `place` is `search`, so parsing it gives `place` back.
+    const write = replaces(parsePlace(window.location.search), parsePlace(search)) ? 'replaceState' : 'pushState';
+    try { window.history[write](null, '', `${search || window.location.origin + window.location.pathname}${window.location.hash}`); } catch { /* Safari's push limit: the screen is right, the next change retries */ }
+  }, [search]);
+  // URL -> state, for Back/Forward. It sets what the URL names, so the effect above finds nothing to write.
+  // Every panel branch sets linkRun, so a link left over from an earlier place cannot come back.
+  const applyPlace = (p: Place) => {
+    setTab(p.tab); setSettingsTab(p.section ?? 'profile'); setSelectedId(p.job);
+    const inPanel = state.tabs.find((t): t is Extract<PanelTab, { kind: 'apply' }> => t.kind === 'apply' && t.runId === p.run);
+    if (p.chat !== null) { setLinkRun(null); dispatch({ type: 'openChat', jobId: p.chat }); }
+    else if (inPanel) { setLinkRun(null); dispatch({ type: 'openRun', runId: inPanel.runId, jobId: inPanel.jobId }); }
+    else if (p.run !== null) { setLinkRun({ id: p.run, wasOpen: linkRun ? linkRun.wasOpen : state.open }); dispatch({ type: 'hide' }); }
+    else { setLinkRun(null); dispatch({ type: 'hide' }); }
+  };
+  // Re-added every render, so it always calls the latest applyPlace.
+  useEffect(() => {
+    const onPop = () => applyPlace(parsePlace(window.location.search));
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  });
+  // The pending run link: open the run once it loads (unless Back/Forward has moved the URL off it); on any failure drop the link, show the
+  // panel again if it was open, and replace the URL with the place now shown (a push would add an entry for a link that never opened).
+  const linkQ = useApplyRun(linkRun?.id ?? null);
+  useEffect(() => {
+    if (!linkRun) return;
+    if (linkQ.data) {
+      if (parsePlace(window.location.search).run !== linkRun.id) return;
+      dispatch({ type: 'openRun', runId: linkRun.id, jobId: linkQ.data.jobId });
+      setLinkRun(null);
+    } else if (linkQ.isError) {
+      setLinkRun(null);
+      if (linkRun.wasOpen) dispatch({ type: 'show' });
+      const next = linkRun.wasOpen ? sidePanelReducer(state, { type: 'show' }) : state;
+      try { window.history.replaceState(null, '', `${formatPlace(placeOf(next, null)) || window.location.origin + window.location.pathname}${window.location.hash}`); } catch { /* the screen is right, the next change retries */ }
+      toast.error(notFound(linkQ.error) ? "The apply run in this link isn't here any more" : "Couldn't load the apply run");
+    }
+  });
   // A pending "Add a source…" dies with the visit: leaving AI tools (or Settings) before it opened must not reopen the form later.
   useEffect(() => { if (tab !== 'profile' || settingsTab !== 'ai-tools') setAddSource(false); }, [tab, settingsTab]);
   // See what the scorer learned: the Profile's learning section, once the panel has gone (its focus trap would take focus back, and
@@ -118,9 +175,9 @@ export function App() {
     if (!window.matchMedia('(max-width: 900px)').matches) return;
     // The expanded run fills the phone and is no visible tab: it floats first; else the active apply tab; else the panel hides.
     const a = state.tabs.find((t) => t.kind === 'apply' && t.mode === 'expanded') ?? (state.active != null ? state.tabs[state.active] : undefined);
-    if (a?.kind === 'apply') dispatch({ type: 'setMode', runId: a.runId, mode: 'floating' });
+    if (a?.kind === 'apply') userDispatch({ type: 'setMode', runId: a.runId, mode: 'floating' });
     // A chat tab left visible by the float would keep the panel open over the page just chosen: hide it too (the dock reopens it).
-    dispatch({ type: 'hide' });
+    userDispatch({ type: 'hide' });
   };
   const openAiTools = () => { setTab('profile'); setSettingsTab('ai-tools'); floatBelow900(); };
   const applyProps = { onOpenJob: setSelectedId, onSettings: () => { setTab('profile'); setSettingsTab('apply'); floatBelow900(); }, onProfile: () => { setTab('profile'); setSettingsTab('profile'); floatBelow900(); }, onApplying: () => { setTab('applying'); floatBelow900(); } };
@@ -162,14 +219,14 @@ export function App() {
             <TopBar inboxCount={inboxCount} inboxNew={inboxNew} applying={(apply?.now ? 1 : 0) + (apply?.queue.length ?? 0)} needsYou={apply?.needsYou ?? 0} filter={filter} onFilter={setFilter} onProfile={() => { setTab('profile'); setSettingsTab('profile'); }} onIntegrations={() => { setTab('profile'); setSettingsTab('integrations'); }} name={profileName} profileOpen={tab === 'profile'} onAdd={() => setAdding(true)} searching={searching} filterShown={tab !== 'searches' && tab !== 'activity'} />
             {body}
           </div>
-          {state.tabs.map((t, i) => t.kind === 'apply' && t.mode !== 'side' && <ApplyPanel key={t.runId} {...applyProps} runId={t.runId} mode={t.mode} onMode={(m) => m !== 'tab' && dispatch({ type: 'setMode', runId: t.runId, mode: m })} onClose={() => dispatch({ type: 'close', index: i })} />)}
-          <SidePanel panel={panel} expanded={expanded} applyProps={applyProps} renderChat={(jobId, hidden) => <SideChat jobId={jobId} hidden={hidden} onAddSource={() => { openAiTools(); setAddSource(true); }} onManageSources={openAiTools} />} />
+          {state.tabs.map((t, i) => t.kind === 'apply' && t.mode !== 'side' && <ApplyPanel key={t.runId} {...applyProps} runId={t.runId} mode={t.mode} onMode={(m) => m !== 'tab' && userDispatch({ type: 'setMode', runId: t.runId, mode: m })} onClose={() => userDispatch({ type: 'close', index: i })} />)}
+          <SidePanel panel={{ ...panel, dispatch: userDispatch }} expanded={expanded} applyProps={applyProps} renderChat={(jobId, hidden) => <SideChat jobId={jobId} hidden={hidden} onClose={() => userDispatch({ type: 'close', index: state.tabs.findIndex((t) => t.kind === 'chat' && t.jobId === jobId) })} onAddSource={() => { openAiTools(); setAddSource(true); }} onManageSources={openAiTools} />} />
         </div>
         {adding && (
           <AddJobsDialog draft={draft.current} onDraft={(d) => { draft.current = d; }} homeCity={homeCity} onClose={() => setAdding(false)} onOpen={(id) => { setSelectedId(id); setAdding(false); }}
             onAdded={(id) => { setAdding(false); setTab('inbox'); if (id != null) { draft.current = EMPTY_DRAFT; setSavedId(id); } }} />
         )}
-        <DetailSheet id={selectedId} onClose={() => setSelectedId(null)} onOpen={setSelectedId} onOpenRun={openRun} onChat={openChat} onLearned={() => { setSelectedId(null); setTab('profile'); setSettingsTab('profile'); setToLearning(true); }} />
+        <DetailSheet id={selectedId} onClose={() => setSelectedId(null)} onOpen={setSelectedId} onOpenRun={openRun} onChat={openChat} onInbox={() => { setSelectedId(null); setTab('inbox'); }} onLearned={() => { setSelectedId(null); setTab('profile'); setSettingsTab('profile'); setToLearning(true); }} />
         <Toaster />
       </Tabs>
       )}

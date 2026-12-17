@@ -3,7 +3,7 @@ import { type QueryClient, useMutation, useMutationState, useQuery, useQueryClie
 import { APPLY_OPEN_STATES, localDay, type AnswerInput, type ApplyData, type ApplyDetails, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type BreakdownKey, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobsData, type LearningData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunView, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView } from '@jh/shared';
 import { toast } from 'sonner';
 import { useMounted } from '@/lib/use-mounted';
-import { api, ApiError, DOWN } from './client';
+import { api, ApiError, DOWN, notFound } from './client';
 
 export const hasPending = (d?: JobsData) => !!d && (!!d.aiPaused || d.jobs.some((j) => j.progress));
 
@@ -20,7 +20,7 @@ export const useActivity = () =>
   useQuery({ queryKey: ['activity'], queryFn: () => api<ActivityData>('GET', 'activity'), refetchInterval: 30_000, refetchOnWindowFocus: true });
 
 export const useJob = (id: number | null) =>
-  useQuery({ queryKey: ['job', id], enabled: id != null, queryFn: () => api<JobDetail>('GET', `jobs/${id}`), refetchInterval: (q) => (q.state.data?.progress ? 2000 : false), refetchOnWindowFocus: true });
+  useQuery({ queryKey: ['job', id], enabled: (q) => id != null && !notFound(q.state.error), queryFn: () => api<JobDetail>('GET', `jobs/${id}`), refetchInterval: (q) => (q.state.data?.progress ? 2000 : false) }); // a job that is not there stays so: a disabled query is skipped by focus, interval and every invalidation (a refetch would flip its notice back to Loading); refetch() still works
 
 export const useRuns = (id: number, kind: RunKind) =>
   useQuery({

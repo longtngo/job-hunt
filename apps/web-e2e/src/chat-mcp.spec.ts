@@ -78,8 +78,12 @@ test('Side chat with a ticked Reports server: work log, notes on failure, contex
   await expect(meta).toHaveCSS('opacity', '1');
 
   // Reload: the three answers keep their rows (the saved trace).
+  const place = new URL(page.url()).search;
+  expect(place).toMatch(/^\?tab=settings&section=chat&chat=\d+$/);
   await page.reload();
-  await page.getByRole('button', { name: 'Side chat about Fennel Labs', exact: true }).click();
+  // The address names the place: Settings and the open chat come back, with no button to press.
+  await expect(page).toHaveURL((u) => u.search === place);
+  await expect(page.getByRole('tab', { name: 'Chat', exact: true, selected: true })).toBeVisible();
   await expect(page.getByRole('button', { name: new RegExp(`^${SUMMARY}`) })).toBeVisible(WAIT);
   await expect(page.getByText(DOWN, { exact: true })).toBeVisible();
   await expect(page.getByText(FAIL, { exact: true })).toBeVisible();

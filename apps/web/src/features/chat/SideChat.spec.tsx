@@ -66,13 +66,13 @@ function serve(o: { rows?: ChatMessage[]; busy?: boolean; sources?: ChatSource[]
 }
 
 /** Reply copies in the DOM at each commit (a Profiler fires in the commit, after layout, so `act` batching cannot hide one). */
-function mount(jobId = 101) {
+function mount(jobId = 101, onClose: () => void = () => undefined) {
   const counts: Record<string, number[]> = {};
   const probes: string[] = [];
   const onRender = () => { for (const p of probes) (counts[p] ??= []).push(document.body.textContent!.split(p).length - 1); };
   const qc = testQueryClient();
   const view = render(
-    <QueryClientProvider client={qc}><Toaster /><JobsObserver /><Profiler id="p" onRender={onRender}><SideChat jobId={jobId} hidden={false} onAddSource={() => undefined} onManageSources={() => undefined} /></Profiler></QueryClientProvider>,
+    <QueryClientProvider client={qc}><Toaster /><JobsObserver /><Profiler id="p" onRender={onRender}><SideChat jobId={jobId} hidden={false} onAddSource={() => undefined} onManageSources={() => undefined} onClose={onClose} /></Profiler></QueryClientProvider>,
   );
   return { ...view, qc, counts, probe: (p: string) => { probes.push(p); } };
 }
@@ -320,7 +320,7 @@ describe('SideChat', () => {
   it('a tab shown again after its reply landed while hidden scrolls to the newest text', async () => {
     serve({ rows: [msg(1, 'user', 'Old?'), msg(2, 'assistant', 'Old answer')] });
     const qc = testQueryClient();
-    const ui = (hidden: boolean) => <QueryClientProvider client={qc}><SideChat jobId={101} hidden={hidden} onAddSource={() => undefined} onManageSources={() => undefined} /></QueryClientProvider>;
+    const ui = (hidden: boolean) => <QueryClientProvider client={qc}><SideChat jobId={101} hidden={hidden} onAddSource={() => undefined} onManageSources={() => undefined} onClose={() => undefined} /></QueryClientProvider>;
     const view = render(ui(false));
     await screen.findByText('Old answer');
     const el = view.container.querySelector('.overflow-auto') as HTMLDivElement;
@@ -348,7 +348,7 @@ describe('SideChat', () => {
       http.get('*/api/apply/runs/:id', () => { runGets++; return HttpResponse.json({ id: 9, jobId: 101, state: 'waiting', questions: [essay] }); }),
     );
     const qc = testQueryClient();
-    const ui = (hidden: boolean) => <QueryClientProvider client={qc}><SideChat jobId={101} hidden={hidden} onAddSource={() => undefined} onManageSources={() => undefined} /></QueryClientProvider>;
+    const ui = (hidden: boolean) => <QueryClientProvider client={qc}><SideChat jobId={101} hidden={hidden} onAddSource={() => undefined} onManageSources={() => undefined} onClose={() => undefined} /></QueryClientProvider>;
     const view = render(ui(true));
     await waitFor(() => expect(qc.getQueryData(['chat', 101])).toBeTruthy());
     await new Promise((r) => setTimeout(r, 100));
@@ -361,7 +361,7 @@ describe('SideChat', () => {
   it('a tab shown again reads the chat at once: a reply started elsewhere while it was hidden shows Stop', async () => {
     const { st } = serve({ rows: [msg(1, 'user', 'Old?'), msg(2, 'assistant', 'Old answer')] });
     const qc = testQueryClient();
-    const ui = (hidden: boolean) => <QueryClientProvider client={qc}><SideChat jobId={101} hidden={hidden} onAddSource={() => undefined} onManageSources={() => undefined} /></QueryClientProvider>;
+    const ui = (hidden: boolean) => <QueryClientProvider client={qc}><SideChat jobId={101} hidden={hidden} onAddSource={() => undefined} onManageSources={() => undefined} onClose={() => undefined} /></QueryClientProvider>;
     const view = render(ui(false));
     await screen.findByText('Old answer');
     view.rerender(ui(true));
@@ -377,7 +377,7 @@ describe('SideChat', () => {
     const gate = new Promise<void>((r) => { release = r; });
     server.use(http.get('*/api/jobs/:id', async () => { await gate; return HttpResponse.json(detail(101, { company: CO, companyResearch: { research: { facts: [{ key: 'k', value: 'v', asOf: null, sources: [] }] } } } as never)); }));
     const qc = testQueryClient();
-    const ui = (hidden: boolean) => <QueryClientProvider client={qc}><SideChat jobId={101} hidden={hidden} onAddSource={() => undefined} onManageSources={() => undefined} /></QueryClientProvider>;
+    const ui = (hidden: boolean) => <QueryClientProvider client={qc}><SideChat jobId={101} hidden={hidden} onAddSource={() => undefined} onManageSources={() => undefined} onClose={() => undefined} /></QueryClientProvider>;
     const view = render(ui(true));
     await screen.findByText('Ask anything about this job');
     view.rerender(ui(false));
@@ -392,7 +392,7 @@ describe('SideChat', () => {
   it('a reply that ends while its tab is hidden is saved once and shown once, with no Stop, when the tab is shown', async () => {
     serve();
     const qc = testQueryClient();
-    const ui = (hidden: boolean) => <QueryClientProvider client={qc}><SideChat jobId={101} hidden={hidden} onAddSource={() => undefined} onManageSources={() => undefined} /></QueryClientProvider>;
+    const ui = (hidden: boolean) => <QueryClientProvider client={qc}><SideChat jobId={101} hidden={hidden} onAddSource={() => undefined} onManageSources={() => undefined} onClose={() => undefined} /></QueryClientProvider>;
     const view = render(ui(false));
     await screen.findByText('Ask anything about this job');
     typeIn('Why?');
@@ -693,10 +693,54 @@ describe('SideChat', () => {
     expect(hits.filter((h) => h.path === '/api/jobs/101/chat')).toEqual([]); // Enter while a reply is coming sends nothing
   });
 
-  it('a 404 reads "This job is gone."; another error shows a Retry', async () => {
+  describe('a job that is not there (a link to a deleted one)', () => {
+    const notice = async (id: number, onClose = vi.fn()) => {
+      mount(id, onClose);
+      expect(await screen.findByRole('heading', { name: "This job isn't here any more" })).toBeTruthy();
+      expect(screen.getByText(`Job #${id}`)).toBeTruthy();
+      expect(screen.getByRole('status').textContent).toBe('The chat in this link belonged to a job that was deleted.');
+      expect(screen.getAllByRole('button', { name: 'Close' })).toHaveLength(2); // the head's and the notice's, as in the agreed layout
+      expect(screen.queryByRole('button', { name: 'Clear this chat' })).toBeNull();
+      return onClose;
+    };
+    it('the chat answers 404: title, job number, what happened, Close', async () => { serve({ chatStatus: 404 }); await notice(101); });
+    it('the job answers 404: the same notice', async () => {
+      serve();
+      server.use(http.get('*/api/jobs/:id', () => HttpResponse.json({ message: 'gone' }, { status: 404 })));
+      await notice(101);
+    });
+    it('each Close asks the panel to close this chat', async () => {
+      serve({ chatStatus: 404 });
+      const onClose = await notice(101);
+      const [head, body] = screen.getAllByRole('button', { name: 'Close' });
+      fireEvent.click(head);
+      fireEvent.click(body);
+      expect(onClose).toHaveBeenCalledTimes(2);
+    });
+    it.each([500, 503, 403])('a %i from the chat is not this notice: the chat stays, with its error and Retry', async (status) => {
+      serve({ chatStatus: status });
+      mount();
+      expect(await screen.findByRole('button', { name: 'Retry' })).toBeTruthy();
+      expect(screen.queryByRole('heading', { name: "This job isn't here any more" })).toBeNull();
+      expect(screen.queryByText(/belonged to a job that was deleted/)).toBeNull();
+    });
+    it('a 503 from the job is not this notice either', async () => {
+      serve();
+      let asked = 0;
+      server.use(http.get('*/api/jobs/:id', () => { asked += 1; return HttpResponse.json({ message: 'down' }, { status: 503 }); }));
+      mount();
+      await waitFor(() => expect(asked).toBe(1));
+      await act(async () => { await new Promise((r) => setTimeout(r, 100)); }); // the failure has landed (the chat's own answer takes 30 ms)
+      expect(screen.getByRole('button', { name: 'Clear this chat' })).toBeTruthy();
+      expect(screen.queryByRole('heading', { name: "This job isn't here any more" })).toBeNull();
+    });
+  });
+
+  it(`a 404 reads "This job isn't here any more"; another error shows a Retry`, async () => {
     serve({ chatStatus: 404 });
     const a = mount();
-    expect(await screen.findByText('This job is gone.')).toBeTruthy();
+    expect(await screen.findByText("This job isn't here any more")).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
     a.unmount();
     serve({ chatStatus: 500 });
     mount();

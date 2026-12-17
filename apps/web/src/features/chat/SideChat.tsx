@@ -3,7 +3,7 @@ import { toast } from 'sonner';
 import { useQueryClient } from '@tanstack/react-query';
 import { TriangleAlert } from 'lucide-react';
 import { EMPTY_TRACE, type ChatEvent, type ChatInput, type ChatMessage } from '@jh/shared';
-import { ApiError } from '@/api/client';
+import { ApiError, notFound } from '@/api/client';
 import { sendChat, useChat, useClearChat, useStopChat } from '@/api/chat';
 import { useApplyRun, useJob, useProfile } from '@/api/hooks';
 import { Button } from '@/components/ui/button';
@@ -73,7 +73,28 @@ const History = memo(function History({ messages, retry }: { messages: ChatMessa
   return messages.map((m, i) => (m.role === 'user' ? <Mine key={m.id} m={m} /> : <Reply key={m.id} m={m} retry={i === messages.length - 1 ? retry : null} />));
 });
 
-export function SideChat({ jobId, hidden, onAddSource, onManageSources }: { jobId: number; hidden: boolean; onAddSource: () => void; onManageSources: () => void }) {
+/** What the panel shows for a chat whose job is not there (a link to a deleted job): the title, the job's number, what happened, Close. */
+function Gone({ jobId, onClose }: { jobId: number; onClose: () => void }) {
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex items-center gap-1.5 border-b px-3 py-2">
+        <b className="text-sm font-semibold">Side chat</b>
+        <Button size="sm" variant="ghost" className="ml-auto" onClick={onClose}>Close</Button>
+      </div>
+      <div className="grid justify-items-start gap-3 px-5 py-5 text-sm text-muted-foreground">
+        <div>
+          <h2 className="text-lg leading-tight font-semibold text-foreground">This job isn't here any more</h2>
+          <div className="font-mono text-xs">Job #{jobId}</div>
+        </div>
+        <p role="status">The chat in this link belonged to a job that was deleted.</p>
+        <Button onClick={onClose}>Close</Button>
+      </div>
+    </div>
+  );
+}
+
+/** `onClose` closes this chat's tab in the side panel (the notice for a job that is not there has a Close). */
+export function SideChat({ jobId, hidden, onAddSource, onManageSources, onClose }: { jobId: number; hidden: boolean; onAddSource: () => void; onManageSources: () => void; onClose: () => void }) {
   const qc = useQueryClient();
   const [streaming, setStreaming] = useState(false);
   const [live, setLive] = useState<Live | null>(null);
@@ -150,8 +171,7 @@ export function SideChat({ jobId, hidden, onAddSource, onManageSources }: { jobI
   };
 
   const error = chat.error;
-  const gone = (e: unknown) => e instanceof ApiError && e.status === 404;
-  if (gone(error) || gone(jobQ.error)) return <div className="p-4 text-sm text-muted-foreground">This job is gone.</div>;
+  if (notFound(error) || notFound(jobQ.error)) return <Gone jobId={jobId} onClose={onClose} />;
 
   // progress.phase is set on a research run only.
   const researching = job?.progress?.phase === 'researching' || job?.progress?.phase === 'finding';

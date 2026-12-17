@@ -1,9 +1,12 @@
-import { useState } from 'react';
-import { QueryClientProvider } from '@tanstack/react-query';
+import { StrictMode, useState } from 'react';
+import { QueryClientProvider, QueryObserver, useQueryClient } from '@tanstack/react-query';
+import { useApply, useCreateJobs, useCreateManual, useJob, useSetNote, useSetStatus } from '../../api/hooks';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { toast } from 'sonner';
 import { copy, DEFAULT_WEIGHTS, effectiveScore, ErrorKind, type JobDetail } from '@jh/shared';
+import { ApiError } from '../../api/client';
+import { createQueryClient } from '../../api/query-client';
 import { server } from '../../test/setup';
 import { company, detail, parse, renderWithClient, testQueryClient } from '../../test/fixtures';
 import { DetailSheet } from './DetailSheet';
@@ -161,6 +164,138 @@ describe('DetailSheet', () => {
       await waitFor(() => expect(marks().map((m) => m.state.status)).toEqual(['error']));
       expect(viewed).toHaveLength(1);
       expect(toast.error).not.toHaveBeenCalled();
+    });
+  });
+
+  // A page another site sent the browser to (/?job=3) has had no user activation: the two writes the panel makes on its own wait for one.
+  describe('writes on landing wait for the user', () => {
+    let seq = 40; // staleAsked is per page load, so each test uses its own job
+    const writes = { viewed: 0, runs: [] as unknown[] };
+    const setActivation = (v: unknown) => Object.defineProperty(navigator, 'userActivation', { configurable: true, value: v });
+    beforeEach(() => {
+      writes.viewed = 0; writes.runs = [];
+      server.use(
+        http.post('*/api/jobs/viewed', () => { writes.viewed += 1; return HttpResponse.json({ marked: 1 }, { status: 201 }); }),
+        http.post('*/api/jobs/:id/run', async ({ request }) => { writes.runs.push(await request.json()); return HttpResponse.json({ id: 1 }, { status: 201 }); }),
+      );
+    });
+    afterEach(() => { delete (navigator as { userActivation?: unknown }).userActivation; vi.restoreAllMocks(); });
+    const newAndStale = () => detail(++seq, { isNew: true, companyResearch: company({ research: { ...company().research, stale: true } as never }) });
+    // StrictMode runs the mount effects twice (the mark is idempotent on the server), so the arms that count an immediate send turn it off.
+    const land = async (d: JobDetail, strict = true) => {
+      serve(d);
+      const ui = <QueryClientProvider client={testQueryClient()}><DetailSheet id={d.id} onClose={vi.fn()} /></QueryClientProvider>;
+      const view = render(strict ? <StrictMode>{ui}</StrictMode> : ui);
+      await screen.findByRole('button', { name: 'Close' });
+      await settle(80);
+      return view;
+    };
+
+    it('no activation yet: nothing is sent; the first pointerdown sends the mark and the refresh once each', async () => {
+      setActivation({ hasBeenActive: false });
+      await land(newAndStale());
+      expect(writes.viewed).toBe(0);
+      expect(writes.runs).toEqual([]);
+      act(() => { window.dispatchEvent(new Event('pointerdown')); });
+      await waitFor(() => expect(writes.viewed).toBe(1));
+      await waitFor(() => expect(writes.runs).toEqual([{ kind: 'research', intent: 'stale' }]));
+      act(() => { window.dispatchEvent(new Event('pointerdown')); window.dispatchEvent(new Event('keydown')); });
+      await settle(80);
+      expect(writes.viewed).toBe(1);
+      expect(writes.runs).toHaveLength(1);
+    });
+
+    it.each(['keydown', 'touchstart'])('a %s also counts as the first activation', async (type) => {
+      setActivation({ hasBeenActive: false });
+      await land(newAndStale());
+      expect(writes.viewed + writes.runs.length).toBe(0);
+      act(() => { window.dispatchEvent(new Event(type)); });
+      await waitFor(() => expect(writes.viewed).toBe(1));
+      await waitFor(() => expect(writes.runs).toHaveLength(1));
+    });
+
+    it('already active (opened by a click in the app): both are sent at once, as before', async () => {
+      setActivation({ hasBeenActive: true });
+      await land(newAndStale(), false);
+      expect(writes.viewed).toBe(1);
+      expect(writes.runs).toEqual([{ kind: 'research', intent: 'stale' }]);
+    });
+
+    it('a browser without the API counts as active', async () => {
+      expect((navigator as { userActivation?: unknown }).userActivation).toBeUndefined();
+      await land(newAndStale(), false);
+      expect(writes.viewed).toBe(1);
+      expect(writes.runs).toHaveLength(1);
+    });
+
+    it('the listeners are gone after the first activation and after an unmount', async () => {
+      setActivation({ hasBeenActive: false });
+      const live = new Map<string, number>();
+      const bump = (t: string, d: number) => live.set(t, (live.get(t) ?? 0) + d);
+      const add = window.addEventListener.bind(window), rem = window.removeEventListener.bind(window);
+      const watched = ['pointerdown', 'keydown', 'touchstart'];
+      vi.spyOn(window, 'addEventListener').mockImplementation((t: string, f: EventListenerOrEventListenerObject, o?: boolean | AddEventListenerOptions) => { if (watched.includes(t)) bump(t, 1); return add(t, f, o); });
+      vi.spyOn(window, 'removeEventListener').mockImplementation((t: string, f: EventListenerOrEventListenerObject, o?: boolean | EventListenerOptions) => { if (watched.includes(t)) bump(t, -1); return rem(t, f, o); });
+      const net = () => watched.map((t) => live.get(t) ?? 0);
+      const first = await land(newAndStale());
+      expect(Math.min(...net())).toBeGreaterThan(0); // waiting for the user: all three are listened to
+      first.unmount();
+      expect(net()).toEqual([0, 0, 0]); // none left behind by the unmount
+      live.clear();
+      await land(newAndStale());
+      act(() => { window.dispatchEvent(new Event('keydown')); });
+      await waitFor(() => expect(writes.viewed).toBe(1));
+      expect(net().every((n) => n <= 0)).toBe(true); // the first activation removed what it added (React's StrictMode re-run included)
+    });
+
+    it('a gesture on an element whose React handler stops the event still counts (the listeners capture)', async () => {
+      setActivation({ hasBeenActive: false });
+      const d = newAndStale();
+      serve(d);
+      render(<StrictMode><QueryClientProvider client={testQueryClient()}><DetailSheet id={d.id} onClose={vi.fn()} /><div onKeyDown={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}><button>swallows</button></div></QueryClientProvider></StrictMode>);
+      await screen.findByRole('button', { name: 'Close' });
+      await settle(80);
+      expect(writes.viewed + writes.runs.length).toBe(0);
+      fireEvent.keyDown(screen.getByText('swallows'), { key: 'a' });
+      await waitFor(() => expect(writes.viewed).toBe(1));
+      await waitFor(() => expect(writes.runs).toHaveLength(1));
+      fireEvent.pointerDown(screen.getByText('swallows'));
+      await settle(80);
+      expect(writes.viewed).toBe(1);
+      expect(writes.runs).toHaveLength(1);
+    });
+
+    it('the pointerdown that a React handler stops counts too', async () => {
+      setActivation({ hasBeenActive: false });
+      const d = newAndStale();
+      serve(d);
+      render(<StrictMode><QueryClientProvider client={testQueryClient()}><DetailSheet id={d.id} onClose={vi.fn()} /><div onPointerDown={(e) => e.stopPropagation()}><button>swallows</button></div></QueryClientProvider></StrictMode>);
+      await screen.findByRole('button', { name: 'Close' });
+      fireEvent.pointerDown(screen.getByText('swallows'));
+      await waitFor(() => expect(writes.viewed).toBe(1));
+      await waitFor(() => expect(writes.runs).toHaveLength(1));
+    });
+
+    it('each listener is removed with the same capture flag it was added with', async () => {
+      setActivation({ hasBeenActive: false });
+      const added: [string, boolean][] = [], removed: [string, boolean][] = [];
+      const add = window.addEventListener.bind(window), rem = window.removeEventListener.bind(window);
+      const watched = ['pointerdown', 'keydown', 'touchstart'];
+      vi.spyOn(window, 'addEventListener').mockImplementation((t: string, f: EventListenerOrEventListenerObject, o?: boolean | AddEventListenerOptions) => { if (watched.includes(t)) added.push([t, typeof o === 'object' ? !!o.capture : !!o]); return add(t, f, o); });
+      vi.spyOn(window, 'removeEventListener').mockImplementation((t: string, f: EventListenerOrEventListenerObject, o?: boolean | EventListenerOptions) => { if (watched.includes(t)) removed.push([t, typeof o === 'object' ? !!o.capture : !!o]); return rem(t, f, o); });
+      const view = await land(newAndStale(), false);
+      view.unmount();
+      expect(added.length).toBeGreaterThan(0);
+      expect(added.every(([, capture]) => capture === true)).toBe(true);
+      expect(removed.length).toBe(added.length);
+      expect(removed.every(([, capture]) => capture === true)).toBe(true);
+    });
+
+    it('a job that is neither new nor stale sends nothing even when active', async () => {
+      setActivation({ hasBeenActive: true });
+      await land(detail(++seq, { isNew: false }));
+      expect(writes.viewed).toBe(0);
+      expect(writes.runs).toEqual([]);
     });
   });
 
@@ -1522,6 +1657,329 @@ describe('DetailSheet', () => {
       fireEvent.click(within(sent).getByRole('button', { name: "Open the run's step log" }));
       expect(onOpenRun).toHaveBeenCalledWith(5, 1);
     });
+  });
+});
+
+describe('a job that does not load', () => {
+  let hits = 0;
+  const answer = (status: number) => server.use(http.get('*/api/jobs/:id', () => { hits += 1; return HttpResponse.json({ message: 'no' }, { status }); }));
+  beforeEach(() => { hits = 0; });
+
+  it('404: says the job is not here, names it, and offers Close and Back to Inbox', async () => {
+    answer(404);
+    const onClose = vi.fn();
+    const onInbox = vi.fn();
+    renderWithClient(<DetailSheet id={9} onClose={onClose} onInbox={onInbox} />);
+    expect(await screen.findByText("This job isn't here any more")).toBeTruthy();
+    expect(screen.getByRole('status').textContent).toMatch(/^It was deleted/); // announced: the explanation sits in a live region
+    expect(screen.getByText('Job #9')).toBeTruthy();
+    expect(screen.queryByText("Couldn't load this job")).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Back to Inbox' }));
+    expect(onInbox).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onInbox).toHaveBeenCalledTimes(1);
+  });
+
+  it('404: the status region is already in the page while it loads, and the not-here text arrives inside that same region', async () => {
+    let release = () => undefined as void;
+    const gate = new Promise<void>((r) => { release = r; });
+    server.use(http.get('*/api/jobs/:id', async () => { await gate; return HttpResponse.json({ message: 'no' }, { status: 404 }); }));
+    renderWithClient(<DetailSheet id={9} onClose={vi.fn()} />);
+    const region = await screen.findByRole('status');
+    expect(region.textContent).toBe('Loading');
+    expect(screen.getByText('Job detail')).toBeTruthy(); // the dialog is named while it loads
+    release();
+    expect(await screen.findByText("This job isn't here any more")).toBeTruthy(); // and by the visible title once it is gone
+    expect(screen.getByRole('status')).toBe(region); // the same element, not a new one that mounted with its text
+    expect(region.textContent).toMatch(/^It was deleted/);
+    expect(screen.getByRole('dialog', { name: "This job isn't here any more" })).toBeTruthy();
+  });
+
+  it('404 with no onInbox: no Back to Inbox button (it would do nothing)', async () => {
+    answer(404);
+    renderWithClient(<DetailSheet id={9} onClose={vi.fn()} />);
+    await screen.findByText("This job isn't here any more");
+    expect(screen.queryByRole('button', { name: 'Back to Inbox' })).toBeNull();
+  });
+
+  it.each([500, 503, 403])('%i: says it could not load, never that the job is gone, with Retry', async (status) => {
+    answer(status);
+    renderWithClient(<DetailSheet id={9} onClose={vi.fn()} onInbox={vi.fn()} />);
+    expect(await screen.findByText("Couldn't load this job")).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toBe('Something went wrong loading it.'); // true for every failure, not only an unanswered request
+    expect(screen.queryByText(/didn't answer/)).toBeNull();
+    expect(screen.getByText('Job #9')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+    expect(screen.queryByText("This job isn't here any more")).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Back to Inbox' })).toBeNull();
+  });
+
+  it('Retry asks again, and the job shows when the second answer succeeds', async () => {
+    answer(503);
+    renderWithClient(<DetailSheet id={9} onClose={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(hits).toBe(2));
+    expect(await screen.findByText("Couldn't load this job")).toBeTruthy(); // the second answer failed too: still the failure, not a blank
+    serve(detail(9, { title: 'Staff SWE' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('Staff SWE')).toBeTruthy();
+    expect(screen.queryByText("Couldn't load this job")).toBeNull();
+  });
+
+  it('while the second ask is slow, the panel reads Loading (no Retry to click twice), then shows the job', async () => {
+    answer(503);
+    renderWithClient(<DetailSheet id={9} onClose={vi.fn()} />);
+    const retry = await screen.findByRole('button', { name: 'Retry' });
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    server.use(http.get('*/api/jobs/:id', async () => { hits += 1; await gate; return HttpResponse.json(detail(9, { title: 'Staff SWE' })); }));
+    fireEvent.click(retry);
+    expect(await screen.findByText('Loading')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(screen.queryByText("Couldn't load this job")).toBeNull();
+    release();
+    expect(await screen.findByText('Staff SWE')).toBeTruthy();
+    expect(hits).toBe(2);
+  });
+
+  describe('with the production query policy (retry once, one second apart)', () => {
+    const prod = (qc = createQueryClient()) => render(<QueryClientProvider client={qc}><DetailSheet id={9} onClose={vi.fn()} /></QueryClientProvider>);
+
+    it('404: a window focus neither asks again nor flips the notice back to Loading', async () => {
+      answer(404);
+      prod();
+      await screen.findByText("This job isn't here any more", {}, { timeout: 500 });
+      act(() => { window.dispatchEvent(new Event('focus')); });
+      await settle(100);
+      expect(hits).toBe(1);
+      expect(screen.getByText("This job isn't here any more")).toBeTruthy();
+      expect(screen.queryByText('Loading')).toBeNull();
+    });
+
+    it('503: still retried once (two requests) before the failure shows, and a focus still refreshes it', async () => {
+      answer(503);
+      const qc = createQueryClient();
+      qc.setDefaultOptions({ queries: { ...qc.getDefaultOptions().queries, retryDelay: 0 } }); // the production retry count; only the wait is shortened
+      prod(qc);
+      expect(await screen.findByText("Couldn't load this job")).toBeTruthy();
+      expect(hits).toBe(2);
+      act(() => { window.dispatchEvent(new Event('focus')); });
+      await waitFor(() => expect(hits).toBe(4));
+    });
+
+    // Every kind of refresh the app fires (the shared REFRESHED set, the exact ['job', id] key, the Apply poll), each through its real hook.
+    function Fire() {
+      const qc = useQueryClient();
+      const status = useSetStatus({ silent: true }), note = useSetNote(9), create = useCreateJobs(), manual = useCreateManual();
+      useApply();
+      return <>
+        <button onClick={() => status.mutate({ id: 9, status: 'applied' })}>fire status</button>
+        <button onClick={() => note.mutate({ note: { skills: 'x' } })}>fire note</button>
+        <button onClick={() => create.mutate({ urls: [] })}>fire create</button>
+        <button onClick={() => manual.mutate({} as never)}>fire manual</button>
+        <button onClick={() => void qc.invalidateQueries({ queryKey: ['apply'] })}>fire apply</button>
+      </>;
+    }
+    const FIRES = ['fire status', 'fire note', 'fire create', 'fire manual', 'fire apply'];
+    let applyHits = 0;
+    const serveWrites = () => server.use(
+      http.patch('*/api/jobs/:id/status', () => HttpResponse.json({})), http.put('*/api/jobs/:id/scores', () => HttpResponse.json({})),
+      http.post('*/api/jobs', () => HttpResponse.json({})), http.post('*/api/jobs/manual', () => HttpResponse.json({})),
+      http.get('*/api/jobs', () => HttpResponse.json({ jobs: [] })), http.get('*/api/activity', () => HttpResponse.json({})),
+      // the poll sees a different run each time, which is what makes it refresh the jobs and details
+      http.get('*/api/apply', () => { applyHits += 1; return HttpResponse.json({ now: { id: applyHits, state: 'running' }, queue: [], finished: [], paused: false, needsYou: 0 }); }),
+    );
+    const mountJob = async (status = 404) => {
+      applyHits = 0;
+      serveWrites();
+      answer(status);
+      const qc = createQueryClient();
+      qc.setDefaultOptions({ queries: { ...qc.getDefaultOptions().queries, retryDelay: 0 } });
+      render(<QueryClientProvider client={qc}><DetailSheet id={9} onClose={vi.fn()} /><Fire /></QueryClientProvider>);
+      await waitFor(() => expect(applyHits).toBeGreaterThan(0)); // the Apply poll has its first answer
+      return status === 404 ? screen.findByText("This job isn't here any more") : screen.findByText("Couldn't load this job");
+    };
+
+    it.each(FIRES)('404: %s refreshes the job queries but does not ask for the missing job again or flip its notice to Loading', async (fire) => {
+      await mountJob();
+      expect(hits).toBe(1);
+      fireEvent.click(screen.getByText(fire));
+      await waitFor(() => expect(applyHits).toBeGreaterThan(fire === 'fire apply' ? 1 : 0));
+      await settle(100);
+      expect(hits).toBe(1);
+      expect(screen.getByText("This job isn't here any more")).toBeTruthy();
+      expect(screen.queryByText('Loading')).toBeNull();
+    });
+
+    it.each(FIRES.slice(0, 4))('%s: a 503 job still refreshes (only a 404 is left alone; a healthy one is in the one-client test below)', async (fire) => {
+      await mountJob(503);
+      const before = hits;
+      fireEvent.click(screen.getByText(fire));
+      await waitFor(() => expect(hits).toBeGreaterThan(before));
+    });
+
+    // The sheet for job 9 opened and closed by buttons, with the production client; `extra` mounts a second watcher of job 9 beside it.
+    const Host = ({ extra }: { extra?: boolean }) => {
+      const [id, setId] = useState<number | null>(9);
+      const [watching, setWatching] = useState(!!extra);
+      return <><DetailSheet id={id} onClose={() => setId(null)} /><button onClick={() => setId(9)}>reopen</button><button onClick={() => setId(null)}>shut</button><button onClick={() => setWatching(false)}>unwatch</button>{watching && <Watcher />}</>;
+    };
+    const Watcher = () => { useJob(9); return null; };
+    const cached = (qc: ReturnType<typeof createQueryClient>) => qc.getQueryCache().find({ queryKey: ['job', 9] });
+    const mount = (qc: ReturnType<typeof createQueryClient>, extra?: boolean) => render(<QueryClientProvider client={qc}><Host extra={extra} /></QueryClientProvider>);
+
+    it('404, closed, the job now exists, same id reopened: asks again and shows the job', async () => {
+      answer(404);
+      const qc = createQueryClient();
+      mount(qc);
+      await screen.findByText("This job isn't here any more");
+      fireEvent.click(screen.getByText('shut'));
+      await waitFor(() => expect(cached(qc)).toBeUndefined()); // nothing shows it, so the 404 is dropped
+      server.use(http.get('*/api/jobs/:id', () => { hits += 1; return HttpResponse.json(detail(9, { title: 'Staff SWE' })); }));
+      await qc.invalidateQueries({ queryKey: ['job'] });
+      fireEvent.click(screen.getByText('reopen'));
+      expect(await screen.findByText('Staff SWE')).toBeTruthy();
+      expect(hits).toBe(2);
+      expect(screen.queryByText("This job isn't here any more")).toBeNull();
+    });
+
+    it.each([['the sheet itself stays open', false], ['another watcher of the same job stays after the sheet closes', true]])('404 is kept while something still shows it: %s', async (_n, extra) => {
+      answer(404);
+      const qc = createQueryClient();
+      mount(qc, extra);
+      await screen.findByText("This job isn't here any more");
+      if (extra) fireEvent.click(screen.getByText('shut'));
+      await settle(100);
+      expect(cached(qc)?.state.error).toBeTruthy();
+      expect(hits).toBe(1);
+      if (!extra) expect(screen.getByText("This job isn't here any more")).toBeTruthy();
+      else { fireEvent.click(screen.getByText('unwatch')); await waitFor(() => expect(cached(qc)).toBeUndefined()); } // the last watcher goes: now it is dropped
+    });
+
+    // The answer for job 9 is parked until `release()`, so the sheet can close while the request is still out.
+    const held = (status: number) => {
+      let release = () => undefined as void;
+      const gate = new Promise<void>((r) => { release = r; });
+      server.use(http.get('*/api/jobs/:id', async () => { hits += 1; await gate; return HttpResponse.json({ message: 'no' }, { status }); }));
+      return release;
+    };
+    const hasJob = () => server.use(http.get('*/api/jobs/:id', () => { hits += 1; return HttpResponse.json(detail(9, { title: 'Staff SWE' })); }));
+
+    it.each([['plainly', false], ['in StrictMode', true]])('a 404 that lands after the sheet closed is dropped too: the job now exists, same id reopened (%s)', async (_n, strict) => {
+      const release = held(404);
+      const qc = createQueryClient();
+      qc.setDefaultOptions({ queries: { ...qc.getDefaultOptions().queries, retryDelay: 0 } });
+      const host = <QueryClientProvider client={qc}><Host /></QueryClientProvider>;
+      render(strict ? <StrictMode>{host}</StrictMode> : host);
+      await waitFor(() => expect(hits).toBe(1));
+      fireEvent.click(screen.getByText('shut'));
+      await settle(50);
+      release();
+      await waitFor(() => expect(cached(qc)).toBeUndefined()); // the 404 landed on a query nothing watches: dropped
+      hasJob();
+      fireEvent.click(screen.getByText('reopen'));
+      expect(await screen.findByText('Staff SWE')).toBeTruthy();
+      expect(screen.queryByText("This job isn't here any more")).toBeNull();
+      expect(hits).toBe(2);
+    });
+
+    it('a 404 that lands while another watcher still shows the job is kept; it goes when that watcher does', async () => {
+      const release = held(404);
+      const qc = createQueryClient();
+      mount(qc, true);
+      await waitFor(() => expect(hits).toBe(1));
+      fireEvent.click(screen.getByText('shut'));
+      release();
+      await waitFor(() => expect(cached(qc)?.state.error).toBeTruthy());
+      await settle(50);
+      expect(cached(qc)).toBeDefined();
+      expect(hits).toBe(1);
+      fireEvent.click(screen.getByText('unwatch'));
+      await waitFor(() => expect(cached(qc)).toBeUndefined());
+    });
+
+    it('a 503 that lands after the sheet closed is kept', async () => {
+      const release = held(503);
+      const qc = createQueryClient();
+      qc.setDefaultOptions({ queries: { ...qc.getDefaultOptions().queries, retryDelay: 0 } });
+      mount(qc);
+      await waitFor(() => expect(hits).toBe(1));
+      fireEvent.click(screen.getByText('shut'));
+      release();
+      await waitFor(() => expect(cached(qc)?.state.error).toBeTruthy());
+      await settle(50);
+      expect(cached(qc)).toBeDefined();
+    });
+
+    it('a 404 run query that lands after its watcher left is kept too (only a job query is dropped on the 404 landing)', async () => {
+      const qc = createQueryClient();
+      let fail = () => undefined as void;
+      const o = new QueryObserver(qc, { queryKey: ['apply', 'runs', 7], queryFn: () => new Promise((_r, rej) => { fail = () => rej(new ApiError(404, 'no')); }), retry: false });
+      const off = o.subscribe(() => undefined);
+      await waitFor(() => expect(o.getCurrentResult().isFetching).toBe(true));
+      off();
+      fail();
+      await waitFor(() => expect(qc.getQueryCache().find({ queryKey: ['apply', 'runs', 7] })?.state.error).toBeTruthy());
+      await settle(50);
+      expect(qc.getQueryCache().find({ queryKey: ['apply', 'runs', 7] })).toBeDefined();
+    });
+
+    it.each([['a healthy job', false], ['a 503', true]])('%s is kept in the cache when its sheet closes', async (_n, fails) => {
+      if (fails) answer(503); else server.use(http.get('*/api/jobs/:id', () => { hits += 1; return HttpResponse.json(detail(9, { title: 'Staff SWE' })); }));
+      const qc = createQueryClient();
+      qc.setDefaultOptions({ queries: { ...qc.getDefaultOptions().queries, retryDelay: 0 } });
+      mount(qc);
+      await (fails ? screen.findByText("Couldn't load this job") : screen.findByText('Staff SWE'));
+      fireEvent.click(screen.getByText('shut'));
+      await settle(100);
+      expect(cached(qc)).toBeDefined();
+      fireEvent.click(screen.getByText('reopen'));
+      if (!fails) expect(screen.queryByText('Loading')).toBeNull(); // a healthy job's cached data shows at once
+    });
+
+    it('a 404 job and a healthy one in one client: the invalidation refreshes only the healthy one', async () => {
+      const seen: Record<string, number> = {};
+      server.use(http.get('*/api/jobs/:id', ({ params }) => { const id = String(params.id); seen[id] = (seen[id] ?? 0) + 1; return id === '9' ? HttpResponse.json({ message: 'no' }, { status: 404 }) : HttpResponse.json(detail(2, { title: 'Healthy one' })); }));
+      serveWrites();
+      const qc = createQueryClient();
+      function Two() { const a = useJob(9), b = useJob(2); return <p>{a.error ? 'gone' : 'wait'} / {b.data?.title ?? 'wait'}</p>; }
+      render(<QueryClientProvider client={qc}><Two /><Fire /></QueryClientProvider>);
+      await screen.findByText('gone / Healthy one');
+      fireEvent.click(screen.getByText('fire status'));
+      await waitFor(() => expect(seen['2']).toBe(2));
+      await settle(100);
+      expect(seen['9']).toBe(1);
+      expect(screen.getByText('gone / Healthy one')).toBeTruthy();
+    });
+  });
+
+  it('Retry that then meets a 404 turns into the not-here notice', async () => {
+    answer(500);
+    renderWithClient(<DetailSheet id={9} onClose={vi.fn()} onInbox={vi.fn()} />);
+    const retry = await screen.findByRole('button', { name: 'Retry' });
+    answer(404);
+    fireEvent.click(retry);
+    expect(await screen.findByText("This job isn't here any more")).toBeTruthy();
+  });
+});
+
+describe('the Archived badge', () => {
+  it('an archived job shows one Archived badge beside its title', async () => {
+    await open(detail(5, { title: 'Staff SWE', archived: true }));
+    const badge = screen.getByText('Archived');
+    expect(badge.closest('div')).toBe(screen.getByText('Staff SWE').closest('div'));
+    expect(screen.getAllByText('Archived')).toHaveLength(1);
+  });
+  it('a job that is not archived shows none', async () => {
+    await open(detail(5, { title: 'Staff SWE', archived: false }));
+    expect(screen.queryByText('Archived')).toBeNull();
+  });
+  it('an archived job still being read (no sections yet) shows it too', async () => {
+    await open(detail(5, { title: 'Staff SWE', archived: true, status: 'initialized', progress: { step: 1, label: 'Reading' } }));
+    expect(screen.getByText('Archived')).toBeTruthy();
   });
 });
 

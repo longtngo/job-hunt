@@ -5,13 +5,16 @@ import { Box, EmptyScreen, ErrorScreen } from './StateScreens';
 const KEY = 'jh-crash-reloaded';
 const Bomb = ({ what }: { what: unknown }): never => { throw what; };
 const mount = (...thrown: unknown[]) => render(<AppErrorBoundary><Bomb what={thrown.length ? thrown[0] : new TypeError('boom')} /></AppErrorBoundary>); // mount(undefined) throws undefined
+const replace = vi.fn();
 const reload = vi.fn();
+const at = (url: string) => { window.history.replaceState(null, '', url); vi.stubGlobal('location', { ...window.location, reload, replace }); };
 
 beforeEach(() => {
   sessionStorage.clear();
   reload.mockReset();
   vi.spyOn(console, 'error').mockImplementation(() => undefined); // React logs every caught render error
-  vi.stubGlobal('location', { ...window.location, reload });
+  replace.mockReset();
+  at('/');
 });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
@@ -36,16 +39,36 @@ describe('AppErrorBoundary', () => {
     expect(document.querySelector('details')?.textContent).toContain(String(what)); // a real Error, so the details name it
   });
 
-  it('I2: Reload stores the signature, disables itself as "Reloading..." and reloads once', () => {
+  it('I2: Reload stores the signature, disables itself as "Reloading..." and navigates once', () => {
     mount();
     fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
     expect(sessionStorage.getItem(KEY)).toBe('TypeError: boom');
     const b = screen.getByRole('button', { name: 'Reloading...' }) as HTMLButtonElement;
     expect(b.getAttribute('aria-disabled')).toBe('true'); // the house Button marks disabled with aria-disabled and swallows clicks
-    expect(reload).toHaveBeenCalledTimes(1);
+    expect(replace).toHaveBeenCalledTimes(1);
+    expect(reload).not.toHaveBeenCalled();
     // the stored key must not flip this screen to "crash again" before the page unloads
     expect(screen.getByRole('heading', { name: 'Something went wrong' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Copy error' })).toBeNull();
+  });
+
+  it('Reload from a path that starts with // (the app is served at any path) stays on this origin', () => {
+    vi.unstubAllGlobals(); // `at` copies the current location, which beforeEach already replaced
+    at(`${window.location.origin}//evil.test/x?job=1`); // absolute: jsdom refuses to set a cross-origin relative one
+    expect(window.location.pathname).toBe('//evil.test/x');
+    mount();
+    fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
+    expect(replace).toHaveBeenCalledTimes(1);
+    const target = replace.mock.calls[0][0] as string;
+    expect(new URL(target, window.location.href).origin).toBe(window.location.origin);
+  });
+
+  it('Reload drops the place: a crash at /?tab=board&job=1 navigates to the bare path, not back into the job', () => {
+    at('/?tab=board&job=1&run=3#x');
+    mount();
+    fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
+    expect(replace).toHaveBeenCalledExactlyOnceWith(`${window.location.origin}/`);
+    expect(reload).not.toHaveBeenCalled();
   });
 
   it('I3: the same signature as the stored one shows "Still not working", details open, Copy error focused, Reload outline', () => {
@@ -74,13 +97,13 @@ describe('AppErrorBoundary', () => {
     expect(sessionStorage.length).toBe(0);
   });
 
-  it('I5: throwing sessionStorage never breaks the screen, and Reload still reloads', () => {
+  it('I5: throwing sessionStorage never breaks the screen, and Reload still navigates', () => {
     vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('denied'); });
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('denied'); });
     mount();
     expect(screen.getByRole('heading', { name: 'Something went wrong' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
-    expect(reload).toHaveBeenCalledTimes(1);
+    expect(replace).toHaveBeenCalledTimes(1);
   });
 
   it('Copy error writes name, message and stack to the clipboard', () => {

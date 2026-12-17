@@ -5,6 +5,9 @@ export class ApiError extends Error {
 /** True when the server answered 400, which for these forms means it refused what was typed. Any other status (a 409 that is not about one field, a 5xx, a dropped connection) is false: classified positively. A caller whose 409 does name one field checks that itself. */
 export const inputRefused = (e: unknown): e is ApiError => e instanceof ApiError && e.status === 400;
 
+/** True when the server answered 404: the thing asked for by id is not there (a link to a deleted job or run). That is the answer, not an outage. */
+export const notFound = (e: unknown): e is ApiError => e instanceof ApiError && e.status === 404;
+
 // Nest errors are JSON with a message (string, or an array from validation). Anything else (a proxy's empty 502, an HTML error page) says
 // in plain words what happened, never a bare status; every caller and every toast reads through here.
 export const NO_REASON = "The request didn't go through.";

@@ -5,6 +5,7 @@ import { StrictMode, type ReactNode } from 'react';
 import { toast } from 'sonner';
 import { server } from '../test/setup';
 import { testQueryClient } from '../test/fixtures';
+import { createQueryClient } from './query-client';
 import {
   hasPending, useActivity, useAddAnswer, useAnswer, useApply, useApplyAction, useApplyRun, useApprove, useConfirmSent, useControl, useCreateManual, useDeleteAnswer, useDeleteRound, useDraftAgain, useEnqueue,
   useJob, useJobs, useKeepOpen, useMarkViewed, useMoveBack, useNotDuplicate, usePatchAnswer, usePatchJob, usePauseQueue, useResearchRound, useRun, useRunNext, useRuns, useSetAdjust, useSetNote, useSetScores, useSetStatus, useStartOver,
@@ -25,9 +26,12 @@ describe('hasPending', () => {
   });
 });
 
+// The production client with only the wait between tries shortened: the retry count is the real one.
+const productionClient = () => { const qc = createQueryClient(); qc.setDefaultOptions({ queries: { ...qc.getDefaultOptions().queries, retryDelay: 0 } }); return qc; };
+
 describe('useAiProbe retry', () => {
   // the production client retries a failed query once; retryDelay 0 keeps the retry arm fast
-  const retrying = () => { const qc = testQueryClient(); qc.setDefaultOptions({ queries: { retry: 1, retryDelay: 0 } }); return qc; };
+  const retrying = productionClient;
   const calls = async (status: number) => {
     let n = 0;
     server.use(http.post('*/api/ai-tools/probe', () => { n++; return HttpResponse.json({ message: 'nope' }, { status }); }));

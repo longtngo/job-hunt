@@ -195,11 +195,36 @@ describe('sidePanelReducer', () => {
           },
           { type: 'focus', index: pick(5) },
           { type: 'hide' },
+          { type: 'show' },
         ];
         s = r(s, a[pick(a.length)]);
         check(s);
       }
     }
+  });
+});
+
+describe('show', () => {
+  const step = (s: PanelState, type: 'hide' | 'show') => r(s, { type });
+  it('after hide reopens with the same active tab', () => {
+    const s = chat(chat(initialPanel, 1), 2);
+    const shown = step(step(s, 'hide'), 'show');
+    expect(step(s, 'hide').open).toBe(false);
+    expect(shown).toEqual({ ...s, active: 1, open: true });
+  });
+  it('with no tabs stays closed', () => {
+    expect(step(initialPanel, 'show')).toEqual(initialPanel);
+  });
+  it('with only a floating tab stays closed (nothing visible to show)', () => {
+    const s = mode(run(initialPanel, 1, 10), 1, 'floating');
+    expect(step(s, 'show').open).toBe(false);
+    expect(step(s, 'show').active).toBeNull();
+  });
+  it('falls back to the last visible tab when the active one is not visible', () => {
+    const s = mode(chat(run(initialPanel, 1, 10), 5), 1, 'floating');
+    // A defensive guard: no reducer path leaves a hidden panel pointing at a floating tab; this hand-built state checks show() would not trust it.
+    const hidden = { ...step(s, 'hide'), active: 0 };
+    expect(step(hidden, 'show')).toMatchObject({ active: 1, open: true });
   });
 });
 
@@ -212,6 +237,21 @@ describe('clampWidth', () => {
   ])('clampWidth(%i, %i) = %i', (w, v, out) =>
     expect(clampWidth(w, v)).toBe(out),
   );
+});
+
+describe('useSidePanel start', () => {
+  it('starts with one open chat when given a job id', () => {
+    const { result } = renderHook(() => useSidePanel(5));
+    expect(result.current.state).toEqual({
+      tabs: [{ kind: 'chat', jobId: 5 }],
+      active: 0,
+      open: true,
+    });
+  });
+  it.each([[undefined], [null]])('starts as initialPanel given %s', (v) => {
+    const { result } = renderHook(() => useSidePanel(v));
+    expect(result.current.state).toEqual(initialPanel);
+  });
 });
 
 describe('useSidePanel width', () => {

@@ -15,7 +15,8 @@ const write = (v: string) => { try { sessionStorage.setItem(KEY, v); } catch { /
 export function CrashScreen({ error }: { error: Error }) {
   const [reloading, setReloading] = useState(false);
   const [again] = useState(() => read() === signature(error)); // once: reload() writes the key, which must not flip this screen
-  const reload = () => { write(signature(error)); setReloading(true); window.location.reload(); };
+  // Always drops the place (?tab=, ?job=, ?chat=, ?run=): a crash tied to one job, chat or run would reload straight back into it, and the desktop app has no address bar or Back button to escape it.
+  const reload = () => { write(signature(error)); setReloading(true); window.location.replace(window.location.origin + window.location.pathname); };
   const [copied, setCopied] = useState(false);
   const copy = () => { navigator.clipboard?.writeText(report(error)).then(() => setCopied(true), () => undefined); };
   // A mouse click that caused the crash blurs the autoFocus'd button a moment later; take focus back once that has settled.

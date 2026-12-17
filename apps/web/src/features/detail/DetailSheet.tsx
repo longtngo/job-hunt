@@ -4,12 +4,14 @@ import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet';
 import { useJob, useMarkViewed, useRun, useSetStatus } from '@/api/hooks';
-import { MetaLine, statusLabel } from '@/features/shared/MetaLine';
+import { notFound } from '@/api/client';
+import { Badge, MetaLine, statusLabel } from '@/features/shared/MetaLine';
 import { YoursBadge } from '@/features/shared/RatedBadge';
 import { OutcomeDialog } from '@/features/shared/OutcomeDialog';
 import { Progress } from '@/features/shared/Progress';
 import { ScoreTile } from '@/features/shared/ScoreTile';
 import { linkLabel, plural } from '@/lib/format';
+import { useUserActive } from '@/lib/use-user-active';
 import { DuplicateNote } from '@/features/shared/DuplicateNote';
 import { SimilarNote } from '@/features/shared/SimilarNote';
 import { CompanyHistory } from './CompanyHistory';
@@ -48,17 +50,19 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
   // ponytail: silent, the automatic ask is not the user's action; a refused or failed ask shows nothing and is tried again next page load.
   const { mutate: askStale } = useRun({ silent: true });
   const stale = !!d.companyResearch?.research?.stale;
+  // Both automatic writes below wait for the user to act on the page: a link from another site lands here (/?job=3) with nobody there yet.
+  const active = useUserActive();
   useEffect(() => {
-    if (stale && !staleAsked.has(d.id)) {
+    if (active && stale && !staleAsked.has(d.id)) {
       staleAsked.add(d.id);
       askStale({ id: d.id, kind: 'research', intent: 'stale' });
     }
-  }, [stale, d.id, askStale]);
+  }, [active, stale, d.id, askStale]);
   // The panel showing this job's loaded detail is "opened", so the New mark clears. Silent: the user did not ask for it; the server's mark is idempotent.
   const { mutate: markViewed } = useMarkViewed({ silent: true });
   useEffect(() => {
-    if (d.isNew) markViewed({ ids: [d.id] });
-  }, [d.id, d.isNew, markViewed]);
+    if (active && d.isNew) markViewed({ ids: [d.id] });
+  }, [active, d.id, d.isNew, markViewed]);
   const archive = useArchive(d, onClose);
   const setStatus = useSetStatus();
   const toggle = (k: SectionKey) => setClosed((c) => { const x = new Set(c); if (!x.delete(k)) x.add(k); return x; });
@@ -75,6 +79,7 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
       {!d.stopped && <ScoreTile className="size-16 shrink-0 rounded-xl text-[26px]" score={d.score} yours={d.ratedByYou === BREAKDOWN_KEYS.length} stale={d.stale} noProfile={d.noProfile && d.score == null} error={working && !!d.error} ingest={working && !!d.progress && !d.error} />}
       <div className="min-w-0 flex-1 basis-48">
         <SheetTitle className="text-lg leading-tight">{readFailed ? "Couldn't read this job post" : (d.title ?? (d.company ? 'Job' : linkLabel(d.url)))}</SheetTitle>
+        {d.archived && <Badge className="mt-1 bg-mid-soft font-medium text-mid">Archived</Badge>}
         <SheetDescription className={readFailed ? 'break-all' : 'break-words'}>{readFailed ? d.url : <Subtitle d={d} />}</SheetDescription>
         {!working && <MetaLine job={d} followUp={false} />}
       </div>
@@ -164,9 +169,41 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
   );
 }
 
+const NOTICE_BODY = 'grid justify-items-start gap-3 px-5 py-5 text-sm text-muted-foreground';
+// The head of the panel for a job that is not on screen: the title and the job's number.
+function NoticeHead({ id, title, onClose }: { id: number; title: string; onClose: () => void }) {
+  return (
+    <div className="flex items-start gap-3.5 border-b px-5 pt-4 pb-3">
+      <div className="min-w-0 flex-1">
+        <SheetTitle className="text-lg leading-tight">{title}</SheetTitle>
+        <SheetDescription>Job #{id}</SheetDescription>
+      </div>
+      <Button variant="ghost" size="sm" onClick={onClose}>Close</Button>
+    </div>
+  );
+}
+// The panel for a job that is not on screen: a head with the title and the job's number, then what happened and what to do.
+function Notice({ id, title, onClose, children }: { id: number; title: string; onClose: () => void; children: React.ReactNode }) {
+  return <><NoticeHead id={id} title={title} onClose={onClose} /><div className={NOTICE_BODY}>{children}</div></>;
+}
+// Loading and "not here" share this one tree, so the status line stays mounted and its text changes in place: a live region that mounts
+// together with its text is skipped by some screen readers.
+function Missing({ id, gone, onClose, onInbox }: { id: number | null; gone: boolean; onClose: () => void; onInbox?: () => void }) {
+  return (
+    <>
+      {gone && id != null ? <NoticeHead id={id} title="This job isn't here any more" onClose={onClose} /> : <SheetTitle className="sr-only">Job detail</SheetTitle>}
+      <div className={NOTICE_BODY}>
+        <p role="status">{gone ? 'It was deleted, or the link comes from a different copy of the app. Nothing else on this page is affected.' : 'Loading'}</p>
+        {gone && onInbox && <Button onClick={onInbox}>Back to Inbox</Button>}
+      </div>
+    </>
+  );
+}
+
 /** `onOpen` switches the panel to another job (a possible duplicate's other job); `onLearned` takes you to what the scorer learned. */
-export function DetailSheet({ id, onClose, onOpen = () => undefined, onLearned = () => undefined, onOpenRun = () => undefined, onChat = () => undefined }: { id: number | null; onClose: () => void; onOpen?: (id: number) => void; onLearned?: () => void; /** Opens an apply run in the run panel (Open run, the step-log link). */ onOpenRun?: (runId: number, jobId: number) => void; /** Opens the job's side chat (the sheet then closes). */ onChat?: (jobId: number) => void }) {
-  const { data, isError } = useJob(id);
+export function DetailSheet({ id, onClose, onOpen = () => undefined, onLearned = () => undefined, onOpenRun = () => undefined, onChat = () => undefined, onInbox }: { id: number | null; onClose: () => void; onOpen?: (id: number) => void; onLearned?: () => void; /** Opens an apply run in the run panel (Open run, the step-log link). */ onOpenRun?: (runId: number, jobId: number) => void; /** Opens the job's side chat (the sheet then closes). */ onChat?: (jobId: number) => void; /** "Back to Inbox" in the notice for a job that is not there: shows the Inbox and closes the job (one step for the caller). */ onInbox?: () => void }) {
+  const { data, error, refetch } = useJob(id);
+  const gone = id != null && notFound(error);
   return (
     <Sheet open={id != null} onOpenChange={(o) => !o && onClose()}>
       <SheetContent
@@ -174,12 +211,15 @@ export function DetailSheet({ id, onClose, onOpen = () => undefined, onLearned =
         // Radix hears Escape on the document before the focused element does: one inside a box with its own Escape (the client name box) is left to it.
         onEscapeKeyDown={(e) => { if (e.target instanceof Element && e.target.closest('[data-own-escape]')) e.preventDefault(); }}
         className="gap-0 overflow-y-auto overscroll-contain p-0 data-[side=right]:w-full data-[side=right]:max-w-full data-[side=right]:sm:w-[600px] data-[side=right]:sm:max-w-[600px]">
-        {data && data.id === id ? <Body key={data.id} d={data} onClose={onClose} onOpen={onOpen} onLearned={onLearned} onOpenRun={onOpenRun} onChat={onChat} /> : (
-          <>
-            <SheetTitle className="sr-only">Job detail</SheetTitle>
-            <p className="p-5 text-sm text-muted-foreground">{isError ? "Couldn't load this job." : 'Loading'}</p>
-          </>
-        )}
+        {data && data.id === id ? <Body key={data.id} d={data} onClose={onClose} onOpen={onOpen} onLearned={onLearned} onOpenRun={onOpenRun} onChat={onChat} />
+          : gone ? <Missing id={id} gone onClose={onClose} onInbox={onInbox} />
+          : id != null && error ? (
+            <Notice id={id} title="Couldn't load this job" onClose={onClose}>
+              <p role="alert" className="text-lo">Something went wrong loading it.</p>
+              <p>Check the connection (this app runs on your own machine) and try again. The link keeps its address, so reloading also retries.</p>
+              <Button onClick={() => void refetch()}>Retry</Button>
+            </Notice>
+          ) : <Missing id={id} gone={false} onClose={onClose} />}
       </SheetContent>
     </Sheet>
   );

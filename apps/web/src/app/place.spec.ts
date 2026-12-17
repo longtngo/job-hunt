@@ -1,0 +1,69 @@
+import { describe, expect, it } from 'vitest';
+import { formatPlace, parsePlace, replaces, type Place } from './place';
+
+describe('place', () => {
+  it.each(['', '?tab=board', '?tab=settings&section=profile', '?tab=settings&section=ai-tools&job=3', '?job=12', '?tab=applying&run=3', '?tab=board&job=7&chat=7', '?job=999999999999999'])('round-trips %j', (s) => {
+    expect(formatPlace(parsePlace(s))).toBe(s);
+  });
+
+  it.each([
+    ['?job=abc', ''], ['?job=0', ''], ['?job=-1', ''], ['?job=1e3', ''], ['?job=01', ''], ['?job=9999999999999999', ''],
+    ['?tab=xyz', ''], ['?tab=inbox', ''], ['?tab=profile', ''], ['?section=apply', ''],
+    ['?tab=board&section=apply', '?tab=board'],
+    ['?tab=settings', '?tab=settings&section=profile'], ['?tab=settings&section=nope', '?tab=settings&section=profile'],
+    ['?chat=4&run=3', '?chat=4'], ['?run=3&job=2&tab=board', '?tab=board&job=2&run=3'],
+    ['tab=board', '?tab=board'], ['?tab=board&', '?tab=board'],
+    // Names that are Object.prototype keys must not read as tabs.
+    ['?tab=constructor', ''], ['?tab=__proto__', ''], ['?tab=toString', ''],
+    // Hostile values: repeated keys take the first, encoded bytes and separators never become a place.
+    ['?tab=board&tab=settings', '?tab=board'], ['?tab=%62oard', '?tab=board'], ['?job=1%0A', ''], ['?job=1 ', ''], ['?job=$1', ''], ['?job=1|2', ''], ['?job=[1]', ''], ['?job=*', ''], ['?job=-', ''], ['?tab=-board', ''], ['?tab=board%0Ajob=1', ''],
+  ])('cleans %j to %j', (input, out) => {
+    expect(formatPlace(parsePlace(input))).toBe(out);
+  });
+
+  it('keeps a section on the profile tab', () => {
+    expect(parsePlace('?tab=settings&section=apply')).toEqual({ tab: 'profile', section: 'apply', job: null, chat: null, run: null });
+  });
+
+  it('parses to a place that already holds only what it can show', () => {
+    expect(parsePlace('?tab=board&section=apply')).toEqual({ tab: 'board', section: null, job: null, chat: null, run: null });
+    expect(parsePlace('?chat=4&run=3')).toEqual({ tab: 'inbox', section: null, job: null, chat: 4, run: null });
+  });
+
+  it('formats only what a place can show', () => {
+    const base: Place = { tab: 'board', section: 'apply', job: null, chat: 2, run: 3 };
+    expect(formatPlace(base)).toBe('?tab=board&chat=2');
+    expect(formatPlace({ ...base, tab: 'profile', section: null, chat: null })).toBe('?tab=settings&section=profile&run=3');
+    expect(formatPlace({ tab: 'profile', section: null, job: null, chat: null, run: null })).toBe('?tab=settings&section=profile');
+  });
+
+  const P = (o: Partial<Place> = {}): Place => ({ tab: 'inbox', section: null, job: null, chat: null, run: null, ...o });
+  const S = (section: Place['section'], o: Partial<Place> = {}) => P({ tab: 'profile', section, ...o });
+
+  it.each<[string, Place]>([
+    ['inbox', P()], ['board with job', P({ tab: 'board', job: 5 })], ['chat only', P({ chat: 4 })], ['run only', P({ run: 3 })], ['tab, job and chat', P({ tab: 'board', job: 7, chat: 7 })],
+    ...(['profile', 'apply', 'integrations', 'ai-tools', 'chat'] as const).map((x): [string, Place] => [`settings ${x}`, S(x)]),
+    ['settings, section and job', S('ai-tools', { job: 3 })],
+  ])('parse(format(p)) returns p: %s', (_n, p) => {
+    expect(parsePlace(formatPlace(p))).toEqual(p);
+  });
+
+  it('a settings place without a section comes back with the default section', () => {
+    expect(parsePlace(formatPlace(S(null)))).toEqual(S('profile'));
+  });
+
+  it.each([
+    ['section profile to apply', S('profile'), S('apply'), true],
+    ['job 1 to 2', P({ job: 1 }), P({ job: 2 }), true],
+    ['same place', P({ tab: 'board', job: 5 }), P({ tab: 'board', job: 5 }), true],
+    ['job null to 1', P(), P({ job: 1 }), false],
+    ['job 1 to null', P({ job: 1 }), P(), false],
+    ['tab inbox to board', P(), P({ tab: 'board' }), false],
+    ['tab inbox to board with job 1 to 2', P({ job: 1 }), P({ tab: 'board', job: 2 }), false],
+    ['section change with job null to 1', S('profile'), S('apply', { job: 1 }), false],
+    ['chat 1 to run 3', P({ chat: 1 }), P({ run: 3 }), false],
+    ['chat null to 1', P(), P({ chat: 1 }), false],
+  ])('replaces: %s', (_n, a, b, want) => {
+    expect(replaces(a, b)).toBe(want);
+  });
+});

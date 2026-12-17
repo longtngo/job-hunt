@@ -21,7 +21,8 @@ export type PanelAction =
   | { type: 'closeAll' }
   | { type: 'setMode'; runId: number; mode: Exclude<PanelMode, 'tab'> }
   | { type: 'focus'; index: number }
-  | { type: 'hide' };
+  | { type: 'hide' }
+  | { type: 'show' };
 
 const isVisible = (t: PanelTab) => t.kind === 'chat' || t.mode === 'side';
 const visibleOf = (tabs: PanelTab[]) =>
@@ -97,6 +98,11 @@ export function sidePanelReducer(s: PanelState, a: PanelAction): PanelState {
       return visible(s).includes(a.index) ? { ...s, active: a.index } : s;
     case 'hide':
       return { ...s, open: false };
+    case 'show': {
+      // Reopens what hide closed; never opens onto nothing visible (no blank panel).
+      const active = keepActive(s.tabs, s.active);
+      return { ...s, active, open: active !== null };
+    }
   }
 }
 
@@ -114,8 +120,15 @@ function readWidth(): number {
   }
 }
 
-export function useSidePanel() {
-  const [state, dispatch] = useReducer(sidePanelReducer, initialPanel);
+export function useSidePanel(initialChat?: number | null) {
+  const [state, dispatch] = useReducer(
+    sidePanelReducer,
+    initialChat,
+    (jobId): PanelState =>
+      jobId == null
+        ? initialPanel
+        : { tabs: [{ kind: 'chat', jobId }], active: 0, open: true },
+  );
   const [raw, setRaw] = useState(readWidth);
   const [viewport, setViewport] = useState(window.innerWidth);
   useEffect(() => {
