@@ -201,7 +201,7 @@ function RejectedCard({ entry: e, job: j, line, onOpen, onGone, held, begin, end
         // preventDefault: the panel opens and focuses its status menu within this keydown, and the Enter's keypress would click it open.
         if (k.target === k.currentTarget && k.key === 'Enter') { k.preventDefault(); onOpen(j.id); }
       }}
-      className="mb-2 grid cursor-pointer grid-cols-[60px_minmax(0,1fr)_auto] overflow-hidden rounded-lg border bg-card hover:border-primary/45 max-[700px]:grid-cols-[52px_minmax(0,1fr)] max-sm:[&_button]:min-h-10"
+      className="mb-2 grid cursor-pointer grid-cols-[60px_minmax(0,1fr)] overflow-hidden rounded-lg border bg-card hover:border-primary/45 max-[700px]:grid-cols-[52px_minmax(0,1fr)] max-sm:[&_button]:min-h-10"
     >
       <ScoreTile score={tile.score} yours={tile.yours} className="text-[21px]" />
       <div className="min-w-0 px-3.5 py-2.5">
@@ -213,17 +213,15 @@ function RejectedCard({ entry: e, job: j, line, onOpen, onGone, held, begin, end
         <MetaLine job={j} days={copy.rejected.movedOn(shortDate(e.at))} outcome={false} />
         <div data-reason className={cn('mt-1.5 rounded-md px-2 py-1 text-[12.5px]', liveClears ? 'bg-hi-soft text-hi' : 'bg-lo-soft text-lo')}>{following ? copy.rejected.liveReason(live, line) : copy.rejected.reason(e.score, e.below, e.refresh, e.below !== line)}</div>
       </div>
-      <div className="flex flex-col items-end justify-between gap-2 px-3.5 py-2.5 max-[700px]:col-span-full max-[700px]:items-start max-[700px]:border-t" onClick={(c) => c.stopPropagation()}>
-        <div className="flex flex-wrap justify-end gap-1.5">
-          <Button size="sm" data-ok disabled={inert}
-            onClick={() => act(() => ok.mutateAsync({ items }), { text: copy.rejected.okToast(name), undo: () => undoOk.mutateAsync({ items }) })}>
-            {copy.rejected.ok}
-          </Button>
-          <Button size="sm" variant="outline" disabled={inert}
-            onClick={() => act(() => back.mutateAsync({ eventId: e.eventId }), { text: copy.rejected.backToast(name), undo: undoMove })}>
-            {copy.rejected.notRight}
-          </Button>
-        </div>
+      <div className="col-start-2 flex flex-wrap items-center gap-1.5 px-3.5 pb-2.5 max-[700px]:col-span-full max-[700px]:border-t max-[700px]:pt-2.5" onClick={(c) => c.stopPropagation()}>
+        <Button size="sm" data-ok disabled={inert}
+          onClick={() => act(() => ok.mutateAsync({ items }), { text: copy.rejected.okToast(name), undo: () => undoOk.mutateAsync({ items }) })}>
+          {copy.rejected.ok}
+        </Button>
+        <Button size="sm" variant="outline" disabled={inert}
+          onClick={() => act(() => back.mutateAsync({ eventId: e.eventId }), { text: copy.rejected.backToast(name), undo: undoMove })}>
+          {copy.rejected.notRight}
+        </Button>
         <Button variant="link" size="sm" className="h-auto p-0 text-[13px] underline" ref={change} aria-expanded={editing} onClick={() => (editing ? closeEditor() : setEditing(true))}>{copy.rejected.change}</Button>
       </div>
       {editing && (

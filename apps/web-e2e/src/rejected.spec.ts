@@ -78,6 +78,17 @@ for (const width of [1280, 360]) {
   test.describe(`at ${width}px`, () => {
     test.beforeEach(({ page }) => page.setViewportSize({ width, height: 800 }));
 
+    test("each card's OK, Not right and Change sit under the reason, in one row when the card is wide enough", async ({ page }) => {
+      await serve(page);
+      await page.goto('/');
+      const card = page.locator('article[data-job-id="101"]');
+      const reason = (await card.locator('[data-reason]').boundingBox())!;
+      const tops = (await Promise.all((await card.getByRole('button').all()).map((b) => b.boundingBox()))).map((b) => b!.y);
+      expect(tops).toHaveLength(3);
+      expect(Math.min(...tops)).toBeGreaterThanOrEqual(reason.y + reason.height - 0.5); // under the reason, not beside it
+      expect(Math.max(...tops) - Math.min(...tops)).toBeLessThan(width >= 700 ? 12 : 60); // one row; at 360 Change may wrap to a second
+    });
+
     test('the rail is a column or chips, and Rejected automatically jumps to its heading and focuses it', async ({ page }) => {
       await serve(page, Array.from({ length: 12 }, (_, i) => 101 + i)); // ten cards below the heading: enough to scroll it to the top
       await page.goto('/');
