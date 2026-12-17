@@ -205,3 +205,17 @@ test('the check installs the package it was given even when the same or a newer 
 test('the Linux package has a one-line summary', () => {
   assert.match(read('apps/desktop/electron-builder.yml'), /^ {2}synopsis: Job hunt tracker$/m);
 });
+
+test('the Mac and Linux builds each point at an app icon that is a 1024x1024 PNG', () => {
+  const yml = read('apps/desktop/electron-builder.yml');
+  for (const section of ['mac', 'linux']) {
+    const block = yml.match(new RegExp(`^${section}:.*\\n((?: {2}.*\\n|\\s*\\n)+)`, 'm'));
+    assert.ok(block, `${section}: section found`);
+    const icon = block[1].match(/^ {2}icon: (\S+)/m);
+    assert.ok(icon, `${section}.icon is set`);
+    const png = readFileSync(join(root, 'apps/desktop', icon[1]));
+    assert.equal(png.subarray(1, 4).toString(), 'PNG', `${section}.icon is a PNG`);
+    assert.equal(png.readUInt32BE(16), 1024, `${section}.icon width`);
+    assert.equal(png.readUInt32BE(20), 1024, `${section}.icon height`);
+  }
+});

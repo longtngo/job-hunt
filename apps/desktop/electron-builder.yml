@@ -30,6 +30,7 @@ extraResources:
 # node_modules is its own entry: folded into the api entry, it was silently dropped. Each platform keeps only its own
 # better-sqlite3 prebuild and no @anthropic-ai/claude-agent-sdk-* (the Claude binary above is the only one shipped).
 mac:
+  icon: assets/icon.png # 1024 PNG: electron-builder makes the .icns
   target:
     - target: dmg
       arch: arm64
@@ -53,6 +54,7 @@ mac:
           '!better-sqlite3/{deps,src}/**',
         ]
 linux: # released as a .deb (package.mjs --linux)
+  icon: assets/icon.png # 1024 PNG: electron-builder writes the hicolor sizes
   target:
     - target: deb
       arch: [x64]

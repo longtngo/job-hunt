@@ -1,7 +1,7 @@
 // Renders the app-icon rasters in apps/web/public from icon.svg / icon-small.svg with Chromium.
 // Run from the repo root after editing either SVG:  node apps/web/scripts/render-icons.mjs
 import { chromium } from '@playwright/test';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { packIco, stripTileClip } from './icon-lib.mjs';
 
 const pub = new URL('../public/', import.meta.url);
@@ -9,6 +9,12 @@ const read = (name) => readFileSync(new URL(name, pub), 'utf8');
 const full = read('icon.svg');
 const small = read('icon-small.svg');
 const bleed = stripTileClip(full); // opaque full-bleed art for apple-touch / maskable
+
+// The desktop app icon: macOS app icons are the rounded tile at 824/1024 centred on a transparent canvas (Apple's
+// template); icon.svg's tile alone runs to the edges and looks oversized in the Dock. Linux uses the same file.
+const desktopAssets = new URL('../../desktop/assets/', import.meta.url);
+const DESKTOP = 1024;
+const TILE = 824;
 
 const browser = await chromium.launch();
 try {
@@ -20,6 +26,14 @@ try {
     );
     return page.screenshot({ omitBackground: true });
   };
+  const desktopIcon = async () => {
+    await page.setViewportSize({ width: DESKTOP, height: DESKTOP });
+    await page.setContent(
+      `<style>html,body{margin:0;background:transparent}svg{position:absolute;left:${(DESKTOP - TILE) / 2}px;top:${(DESKTOP - TILE) / 2}px;width:${TILE}px;height:${TILE}px}</style>${full}`,
+    );
+    return page.screenshot({ omitBackground: true });
+  };
+  const desktopPng = await desktopIcon();
   // Every render first; files are written only if all succeed.
   const out = {
     'icon-192.png': await render(full, 192),
@@ -33,6 +47,8 @@ try {
     ]),
   };
   for (const [name, buf] of Object.entries(out)) writeFileSync(new URL(name, pub), buf);
+  mkdirSync(desktopAssets, { recursive: true });
+  writeFileSync(new URL('icon.png', desktopAssets), desktopPng);
 } catch (e) {
   console.error(e);
   process.exitCode = 1;

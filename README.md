@@ -32,7 +32,7 @@ Paste this into a terminal. It downloads the package and installs it:
 d=$(mktemp -d) && wget -qO "$d/job-hunt-amd64.deb" https://github.com/longtngo/job-hunt/releases/latest/download/job-hunt-amd64.deb && sudo apt install "$d/job-hunt-amd64.deb"
 ```
 
-Type your password when asked (nothing shows as you type) and press Enter to confirm. Ignore a note about "unsandboxed". Then open job-hunt from your apps (press the Super key and type job-hunt).
+Type your password when asked (nothing shows as you type) and press Enter to confirm. apt may print two messages that are normal: `Note, selecting 'job-hunt' instead of '…/job-hunt-amd64.deb'`, and `Notice: Download is performed unsandboxed as root …` (the file sits in a private temporary folder). Then open job-hunt from your apps (press the Super key and type job-hunt).
 
 To upgrade, quit job-hunt from its icon in the top bar, then run the same command and open job-hunt again.
 
