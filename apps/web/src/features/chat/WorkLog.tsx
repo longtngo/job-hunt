@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Ban, FileText, Folder, Globe, Layers, LoaderCircle, Search, Wrench, X, type LucideIcon } from 'lucide-react';
 import type { ToolCall } from '@jh/shared';
 import { cn } from '@/lib/utils';
-import { detailOf, reasonOf, secs, summaryOf, verbOf } from './workLog';
+import { detailOf, reasonOf, secs, summaryOf, verbOf } from './liveTrace';
 
 const ICONS: Record<string, LucideIcon> = { 'reports.search': Search, 'reports.read': FileText, 'web.search': Globe };
 const iconOf = (c: ToolCall) => (c.status === 'denied' ? Ban : ICONS[`${c.source}.${c.tool}`] ?? Wrench);

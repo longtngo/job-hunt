@@ -1,5 +1,5 @@
 import type { ReasonCode, ToolCall } from '@jh/shared';
-import { applyEvent, detailOf, noteOf, reasonOf, summaryOf, verbOf, type LiveTrace } from './workLog';
+import { applyEvent, detailOf, noteOf, reasonOf, summaryOf, verbOf, type LiveTrace } from './liveTrace';
 
 const NAMES: Record<string, string> = { reports: 'Reports', web: 'Web search', s3: 'GitHub' };
 const call = (source: string, tool: string, status: ToolCall['status'], code?: string, o: Partial<ToolCall> = {}): ToolCall => ({

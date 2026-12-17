@@ -15,7 +15,7 @@ import { Callout } from '../applying/ApplyPanel';
 import { ContextsLine } from './ContextsLine';
 import { MessageMeta } from './MessageMeta';
 import { WorkLog, Working } from './WorkLog';
-import { applyEvent, noteOf, type LiveTrace } from './workLog';
+import { applyEvent, noteOf, type LiveTrace } from './liveTrace';
 
 const suggestions = (company: string) => [`Why do you want to work at ${company}?`, 'What should I know before the interview?', 'Is the pay worth it for this role?', 'Summarise the research in 5 bullets'];
 const rowKey = (m?: ChatMessage) => (m ? `${m.id}:${m.at}` : '');
