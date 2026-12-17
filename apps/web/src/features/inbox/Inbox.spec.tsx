@@ -896,13 +896,13 @@ describe('Up next', () => {
     expect(upNextList().getAllByRole('listitem')).toHaveLength(1);
   });
 
-  it('Open opens the job; Done for now clears the date; +1 week moves it to a week from today', async () => {
+  it('Open opens the job; Dismiss clears the date; +1 week moves it to a week from today', async () => {
     const onOpen = vi.fn();
     vi.setSystemTime(new Date(2026, 11, 28, 12)); // Dec 28: a week on is in the next year
     view([job(7, { status: 'applied', followUpOn: '2026-12-20' })], { onOpen });
     fireEvent.click(upNextList().getByRole('button', { name: 'Open' }));
     expect(onOpen).toHaveBeenCalledWith(7);
-    fireEvent.click(upNextList().getByRole('button', { name: 'Done for now' }));
+    fireEvent.click(upNextList().getByRole('button', { name: 'Dismiss' }));
     fireEvent.click(upNextList().getByRole('button', { name: '+1 week' }));
     await waitFor(() => expect(calls).toEqual([
       { method: 'PATCH', url: '/api/jobs/7', body: { followUpOn: null } },
@@ -910,11 +910,126 @@ describe('Up next', () => {
     ]));
   });
 
+  it('Abandon asks to confirm, then moves the job to Done as Abandoned with the note; Keep sends nothing', async () => {
+    view([job(7, { status: 'applied', followUpOn: '2026-11-20' })]);
+    fireEvent.click(upNextList().getByRole('button', { name: 'Abandon' }));
+    expect(screen.getByRole('heading', { name: /^Abandon .*\?$/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Keep in Applied' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(calls).toEqual([]);
+    fireEvent.click(upNextList().getByRole('button', { name: 'Abandon' }));
+    // Only Abandoned is on offer here: no outcome radios.
+    expect(screen.queryAllByRole('radio')).toEqual([]);
+    fireEvent.change(screen.getByLabelText('Note (optional)'), { target: { value: 'No reply' } });
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Abandon' }));
+    await waitFor(() => expect(calls).toEqual([
+      { method: 'PATCH', url: '/api/jobs/7/status', body: { status: 'done', outcome: 'Abandoned', note: 'No reply' } },
+    ]));
+  });
+
+  it('Abandon with a blank note sends no note field at all', async () => {
+    view([job(7, { status: 'applied', followUpOn: '2026-11-20' })]);
+    fireEvent.click(upNextList().getByRole('button', { name: 'Abandon' }));
+    fireEvent.change(screen.getByLabelText('Note (optional)'), { target: { value: '   ' } });
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Abandon' }));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0].body).toStrictEqual({ status: 'done', outcome: 'Abandoned' });
+  });
+
+  it('Escape on the Abandon dialog closes it and sends nothing', async () => {
+    view([job(7, { status: 'applied', followUpOn: '2026-11-20' })]);
+    fireEvent.click(upNextList().getByRole('button', { name: 'Abandon' }));
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(calls).toEqual([]);
+  });
+
+  it('Keep returns focus to the Abandon that opened the dialog, though its click never focused it (Safari)', async () => {
+    view([job(7, { status: 'applied', followUpOn: '2026-11-20' })]);
+    const abandon = upNextList().getByRole('button', { name: 'Abandon' });
+    fireEvent.click(abandon); // a click, not a focus: Safari does not focus a button it was clicked on
+    expect(document.activeElement).not.toBe(abandon);
+    fireEvent.click(screen.getByRole('button', { name: 'Keep in Applied' }));
+    await waitFor(() => expect(document.activeElement).toBe(abandon));
+  });
+
+  describe('the Abandon dialog follows its job in Up next', () => {
+    const A = (o = {}) => job(7, { status: 'applied', followUpOn: '2026-11-20', company: 'Alpha', ...o });
+    const B = (o = {}) => job(8, { status: 'applied', followUpOn: '2026-11-21', company: 'Beta', ...o });
+    const mount = (jobs: ReturnType<typeof job>[]) => {
+      const qc = testQueryClient();
+      const ui = (js: ReturnType<typeof job>[]) => <QueryClientProvider client={qc}><Inbox jobs={js} rejected={[]} line={5} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} /></QueryClientProvider>;
+      const r = render(ui(jobs));
+      return (js: ReturnType<typeof job>[]) => r.rerender(ui(js));
+    };
+    const openAbandon = (name: string) => fireEvent.click(within(upNextList().getAllByTestId('up-next-name').find((n) => n.textContent?.startsWith(name))?.closest('li') as HTMLElement).getByRole('button', { name: 'Abandon' }));
+
+    it.each([
+      ['the row leaves Up next while others stay', () => [B()]],
+      ['the whole list empties', () => []],
+    ])('%s: the dialog goes, and does not come back when the job is due again', async (_l, rest) => {
+      const show = mount([A(), B()]);
+      openAbandon('Alpha');
+      expect(screen.getByRole('heading', { name: /^Abandon .*\?$/ })).toBeTruthy();
+      show(rest());
+      expect(screen.queryByRole('dialog')).toBeNull();
+      show([A(), B()]);
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(calls).toEqual([]);
+    });
+
+    it('a list that merely reorders keeps the dialog, and confirming sends the job it names', async () => {
+      const show = mount([A(), B()]);
+      openAbandon('Alpha');
+      show([A({ followUpOn: '2026-11-22' }), B()]); // Alpha now sorts after Beta
+      expect(screen.getByRole('heading', { name: /^Abandon .*\?$/ }).textContent).toContain('Alpha');
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Abandon' }));
+      await waitFor(() => expect(calls).toEqual([{ method: 'PATCH', url: '/api/jobs/7/status', body: { status: 'done', outcome: 'Abandoned' } }]));
+    });
+  });
+
+  it('while a Dismiss request is out, the card\'s other actions are disabled; they come back when it settles', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    server.use(http.patch('*/api/jobs/:id', async () => { await gate; return new HttpResponse(null, { status: 200 }); }));
+    view([job(7, { status: 'applied', followUpOn: '2026-11-20' })]);
+    const b = (name: string) => upNextList().getByRole('button', { name });
+    const off = (name: string) => b(name).getAttribute('aria-disabled') === 'true';
+    fireEvent.click(b('Dismiss'));
+    await waitFor(() => expect(off('Abandon')).toBe(true));
+    expect([off('Dismiss'), off('+1 week')]).toEqual([true, true]);
+    expect(off('Open')).toBe(false);
+    release();
+    await waitFor(() => expect(off('Abandon')).toBe(false));
+    expect([off('Dismiss'), off('+1 week')]).toEqual([false, false]);
+  });
+
+  it('while an Abandon request is out, Dismiss, +1 week and Abandon are disabled: a press on them sends nothing; they come back when it settles', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let hits = 0;
+    server.use(http.patch('*/api/jobs/:id/status', async () => { hits++; await gate; return new HttpResponse(null, { status: 200 }); }));
+    view([job(7, { status: 'applied', followUpOn: '2026-11-20' }), job(8, { status: 'applied', followUpOn: '2026-11-21' })]);
+    fireEvent.click(upNextList().getAllByRole('button', { name: 'Abandon' })[0]);
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Abandon' }));
+    await waitFor(() => expect(hits).toBe(1));
+    const all = (name: string) => upNextList().getAllByRole('button', { name });
+    await waitFor(() => expect(['Dismiss', '+1 week', 'Abandon'].every((n) => all(n).every((x) => x.ariaDisabled === 'true'))).toBe(true));
+    fireEvent.click(all('Abandon').at(-1) as HTMLElement);
+    fireEvent.click(all('Dismiss').at(-1) as HTMLElement);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(hits).toBe(1);
+    expect(calls).toEqual([]);
+    release();
+    await waitFor(() => expect(upNextList().getAllByRole('button', { name: 'Abandon' }).map((x) => x.ariaDisabled)).toEqual([null, null]));
+    expect(hits).toBe(1);
+  });
+
   const undoIn = async (text: string) => within((await screen.findByText(text)).closest('li') as HTMLElement).getByRole('button', { name: 'Undo' });
 
-  it('Done for now toasts "Follow-up cleared." and Undo puts back the date and its reason', async () => {
+  it('Dismiss toasts "Follow-up cleared." and Undo puts back the date and its reason', async () => {
     renderWithClient(<><Inbox jobs={[job(7, { status: 'applied', followUpOn: '2026-11-20', followUpReason: 'No reply yet?' })]} rejected={[]} line={5} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} /><Toaster /></>);
-    fireEvent.click(upNextList().getByRole('button', { name: 'Done for now' }));
+    fireEvent.click(upNextList().getByRole('button', { name: 'Dismiss' }));
     fireEvent.click(await undoIn('Follow-up for Co7 · Engineer cleared.'));
     await waitFor(() => expect(calls).toEqual([
       { method: 'PATCH', url: '/api/jobs/7', body: { followUpOn: null } },
@@ -934,7 +1049,7 @@ describe('Up next', () => {
 
   it('a poster job is named by its post in the Up next toast', async () => {
     renderWithClient(<><Inbox jobs={[job(7, { status: 'applied', followUpOn: '2026-11-20', company: 'Ladders', companySource: 'poster', via: ['Ladders'] })]} rejected={[]} line={5} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} /><Toaster /></>);
-    fireEvent.click(upNextList().getByRole('button', { name: 'Done for now' }));
+    fireEvent.click(upNextList().getByRole('button', { name: 'Dismiss' }));
     expect(await screen.findByText('Follow-up for the Ladders post · Engineer cleared.')).toBeTruthy();
   });
 
@@ -945,7 +1060,7 @@ describe('Up next', () => {
     fireEvent.click(await undoIn('Follow-up for Co7 · Engineer moved to Sun, Nov 29.'));
     await waitFor(() => expect(document.activeElement).toBe(row()));
     toast.dismiss();
-    fireEvent.click(upNextList().getByRole('button', { name: 'Done for now' }));
+    fireEvent.click(upNextList().getByRole('button', { name: 'Dismiss' }));
     fireEvent.click(await undoIn('Follow-up for Co7 · Engineer cleared.'));
     const open = upNextList().getByRole('button', { name: 'Open' });
     open.focus();
