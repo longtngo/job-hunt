@@ -170,6 +170,7 @@ test.describe("Up next's row buttons: when focus is not handed on", () => {
     await page.goto('/');
     const region = page.getByRole('region', { name: /Up next/ });
     const beta = region.getByRole('listitem').filter({ hasText: 'Beta' });
+    await expect(beta).toBeVisible(); // the observer must first see the row, or an earlier render trips it before the row is there to go
     await page.evaluate(() => new MutationObserver((_, o) => {
       if (document.querySelector('li[data-job-id="2"]')) return;
       o.disconnect();
