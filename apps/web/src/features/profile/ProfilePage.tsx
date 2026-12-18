@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { AutoDismiss, belowLine, DupAuto, type DupAnswer, BREAKDOWN_KEYS, protectedApplying, copy, DEFAULT_WEIGHTS, DEFAULT_WORK_MODE, HOME_CITY_NAMES, SCORE_LABEL, scoreWeights, type BreakdownKey, type Preferences, type ProfileData } from '@jh/shared';
+import { AutoDismiss, belowLine, DupAuto, DUP_AUTO_DEFAULT, type DupAnswer, BREAKDOWN_KEYS, protectedApplying, copy, DEFAULT_WEIGHTS, DEFAULT_WORK_MODE, HOME_CITY_NAMES, SCORE_LABEL, scoreWeights, type BreakdownKey, type Preferences, type ProfileData } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -205,7 +205,6 @@ function WeightsCard({ saved }: { saved: ProfileData['scoreWeights'] }) {
 const LINE_DEBOUNCE_MS = 300;
 const validLine = (v: string) => AutoDismiss.shape.below.safeParse(Number(v)).success; // '' is 0: refused
 
-const DUP_DEFAULT: DupAuto = { enabled: true, min: 85 }; // an older API sends none: the server's own default
 const ANSWER_PAGE = 10;
 const pill = 'rounded-full px-2 py-px text-xs font-semibold';
 
@@ -395,7 +394,7 @@ export function ProfilePage() {
       <Resume p={p} />
       <PrefsForm initial={p.preferences} homeCity={p.homeCity} />
       <WeightsCard saved={p.scoreWeights} />
-      <AutoDismissCard saved={p.autoDismiss} dup={p.dupAuto ?? DUP_DEFAULT} answers={p.dupAnswers ?? []} />
+      <AutoDismissCard saved={p.autoDismiss} dup={p.dupAuto ?? DUP_AUTO_DEFAULT} answers={p.dupAnswers ?? []} />
       <Box id="learning" title={copy.learning.title} hint={copy.learning.hint}><Learning /></Box>
       <Box id="application-details" title="Application details" hint="What the agent puts in application forms. Blanks are asked when a form needs them."><ApplicationDetails p={p} /></Box>
       <Box id="saved-answers" title="Saved answers" hint="Answers you gave the agent. It uses them on the next application that asks the same thing, and tells you when it does. Essays are never saved."><SavedAnswers /></Box>

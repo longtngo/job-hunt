@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { BREAKDOWN_KEYS, copy, type DuplicateEntry, type DupAuto, type JobSummary, type RejectedEntry } from '@jh/shared';
+import { BREAKDOWN_KEYS, copy, DUP_AUTO_DEFAULT, type DuplicateEntry, type DupAuto, type JobSummary, type RejectedEntry } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { useDupAnswer, useMoveBack, useOkRejected, useUndoDupAnswer, useUndoMoveBack, useUndoOk } from '@/api/hooks';
@@ -40,7 +40,7 @@ type Leaving = { from: Element; to: () => HTMLElement | null };
 type Item = { job: JobSummary; e?: RejectedEntry; d?: DuplicateEntry };
 
 /** The jobs moved to Done for you, last on the Inbox page: the copies the AI moved (Duplicates), then the below-the-line dismissals (Low score). */
-export function RejectedSection({ entries, duplicates = [], dup = { enabled: true, min: 85 }, jobs, line, onOpen, say: sayTo }: RejectedProps) {
+export function RejectedSection({ entries, duplicates = [], dup = DUP_AUTO_DEFAULT, jobs, line, onOpen, say: sayTo }: RejectedProps) {
   const ok = useOkRejected();
   const undoOk = useUndoOk();
   const [shown, setShown] = useState({ dup: PAGE, low: PAGE });

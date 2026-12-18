@@ -5,15 +5,20 @@ import { duplicateAnswers, jobs, runs, statusEvents } from '../db/schema';
 
 const parseJson = (raw: string | null) => { try { return raw ? JSON.parse(raw) : null; } catch { return null; } };
 
+/** The newest answer row per (job, run) from rows given newest first: the one that counts. */
+export function newestAnswers<T extends { jobId: number; runId: number }>(rows: T[]): T[] {
+  const seen = new Set<string>();
+  return rows.filter((a) => { const k = `${a.jobId}:${a.runId}`; return !seen.has(k) && !!seen.add(k); });
+}
+
 /** Past counted answers of the user (the newest row per run; OK-all rows, `same` null, are not counted) as prompt examples for the copy
  * judge: same company first, then newest, at most `limit`, and at least 2 "different" ones whenever any exist (all-"same" examples
  * pushed same-team pairs over the line). */
 export function matchExamples(db: DbHandle['db'], company: string, limit = 6): MatchExample[] {
-  const seen = new Set<number>();
-  const rows = db.select({ runId: duplicateAnswers.runId, jobId: duplicateAnswers.jobId, same: duplicateAnswers.same, output: runs.outputJson })
+  const rows = newestAnswers(db.select({ runId: duplicateAnswers.runId, jobId: duplicateAnswers.jobId, same: duplicateAnswers.same, output: runs.outputJson })
     .from(duplicateAnswers).innerJoin(runs, eq(runs.id, duplicateAnswers.runId))
-    .orderBy(desc(duplicateAnswers.at), desc(duplicateAnswers.id)).all()
-    .filter((r) => !seen.has(r.runId) && !!seen.add(r.runId) && r.same !== null); // the newest row decides; an OK-all newest hides older answers
+    .orderBy(desc(duplicateAnswers.at), desc(duplicateAnswers.id)).all())
+    .filter((r) => r.same !== null); // the newest row decides; an OK-all newest hides older answers
   const pairs = rows.flatMap((r) => {
     const o = MatchOutput.safeParse(parseJson(r.output));
     return o.success && o.data.copyOf !== null ? [{ same: r.same === true, a: r.jobId, b: o.data.copyOf }] : [];

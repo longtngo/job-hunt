@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { APPLY_OPEN_STATES, APPLY_SLOT_STATES, type ApplyRecord } from '@jh/shared';
+import { APPLY_OPEN_STATES, APPLY_SLOT_STATES, DUP_AUTO_DEFAULT, type ApplyRecord } from '@jh/shared';
 import { check, index, integer, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 
 const ts = (name: string) => integer(name, { mode: 'timestamp_ms' });
@@ -171,8 +171,8 @@ export const profile = sqliteTable('profile', {
   /** The user's score weights as JSON; null = none saved, so the score weighs every criterion equally. */
   scoreWeights: text('score_weights'),
   /** Move a copy to Done by itself when the judge is at least `dupAutoMin` percent sure it is the same job. */
-  dupAutoOn: integer('dup_auto_on', { mode: 'boolean' }).notNull().default(true),
-  dupAutoMin: integer('dup_auto_min').notNull().default(85),
+  dupAutoOn: integer('dup_auto_on', { mode: 'boolean' }).notNull().default(DUP_AUTO_DEFAULT.enabled),
+  dupAutoMin: integer('dup_auto_min').notNull().default(DUP_AUTO_DEFAULT.min),
 });
 
 /** Append-only answers to a moved or flagged copy: the newest row per (job, run) is the answer. same: 1 same job, 0 not the same, null = OK all (never counted). */

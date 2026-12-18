@@ -5,6 +5,7 @@ import { mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DbHandle } from '../db/db';
 import { duplicateAnswers, jobs, profile, runs } from '../db/schema';
+import { newestAnswers } from '../jobs/duplicates';
 import { labeller, matchOutput, runsById } from '../jobs/jobs.service';
 import { DB } from '../db/tokens';
 import { PipelineService } from '../pipeline/pipeline.service';
@@ -85,9 +86,7 @@ export class ProfileService {
   /** Every counted answer: the newest row per (job, run) with same not null, newest first. An OK (same null) is never counted, and a row whose
    * run names no original or confidence is left out. */
   private dupAnswers(): DupAnswer[] {
-    const rows = this.db.select().from(duplicateAnswers).orderBy(desc(duplicateAnswers.id)).all();
-    const seen = new Set<string>(); // the newest row per (job, run) is the first one seen
-    const newest = rows.filter((a) => { const k = `${a.jobId}:${a.runId}`; return !seen.has(k) && !!seen.add(k); });
+    const newest = newestAnswers(this.db.select().from(duplicateAnswers).orderBy(desc(duplicateAnswers.id)).all());
     const runOf = runsById(this.db, [...new Set(newest.map((a) => a.runId))]); // once, as the originals are labelled once
     const label = labeller(this.db);
     return newest.flatMap((a) => {

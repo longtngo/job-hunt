@@ -85,8 +85,8 @@ export function Board({ jobs, onOpen, onChat, noProfile }: { jobs: JobSummary[];
     setHeld(null);
     const to = Status.safeParse(over?.id);
     const j = jobs.find((x) => x.id === active.id);
-    // Only a known column, a move the user may make (canMove), and a draggable card go through.
-    if (!to.success || !j || !canMove(j.status, to.data) || !canDrag(j)) return;
+    // Only a known column, a move the user may make (canMove), and a draggable card go through. A copy the AI moved to Done is answered, not moved back (the server refuses it too).
+    if (!to.success || !j || !canMove(j.status, to.data) || !canDrag(j) || (to.data === 'ingested' && j.moved)) return;
     const keyboard = activatorEvent instanceof KeyboardEvent;
     if (to.data === 'done') setPending({ job: j, keyboard });
     else if (to.data === 'snoozed') askSnooze(j, keyboard);

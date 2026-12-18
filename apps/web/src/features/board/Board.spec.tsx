@@ -325,6 +325,14 @@ describe('Board', () => {
       await drop(1, 'initialized');
       expect(patches).toEqual([]);
     });
+    it('a copy the AI moved to Done is not dropped back on To decide: no request, no toast, the card stays', async () => {
+      await view([job(1, { status: 'done', moved: { eventId: 5, confidence: 92 } }), job(2, { status: 'done' })]);
+      await drop(1, 'ingested');
+      expect(patches).toEqual([]);
+      expect(toast.error).not.toHaveBeenCalled();
+      await drop(2, 'ingested');
+      await waitFor(() => expect(patches).toEqual([{ id: '2', body: expect.objectContaining({ status: 'ingested' }) }]));
+    });
     it('Inbox and Being read stay non-drop targets; every other column takes drops', async () => {
       await view([job(1, { status: 'applied' })]);
       expect(Object.fromEntries(droppables)).toEqual({ initialized: true, ingested: true, applied: false, screening: false, interviewing: false, offered: false, negotiation: false, snoozed: false, done: false });

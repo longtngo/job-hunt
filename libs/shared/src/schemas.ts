@@ -482,6 +482,8 @@ export interface RejectedEntry {
 /** The user's switch for moving confident copies to Done, and the least confidence (50-100) that moves one. */
 export const DupAuto = z.strictObject({ enabled: z.boolean(), min: z.int().min(50).max(100) });
 export type DupAuto = z.infer<typeof DupAuto>;
+/** The setting before the user changes it (the API's column defaults match it). */
+export const DUP_AUTO_DEFAULT: DupAuto = { enabled: true, min: 85 };
 
 /** A copy the AI moved to Done: the job, the event that moved it, the job it copies, how sure the AI was (0-100) and when (ISO). */
 export interface DuplicateEntry {
