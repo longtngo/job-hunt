@@ -1913,10 +1913,10 @@ describe('Snoozed section', () => {
     expect(screen.getByRole('button', { name: 'Wake now, back to Applied' })).toBeTruthy();
   });
 
-  it('a woken job shows the Back from snooze badge in its row, and a job that has not woken does not', () => {
+  it('a woken job shows the Woke badge in its row, and a job that has not woken does not', () => {
     view([job(1, { title: 'Woken', wokeAt: '2026-11-22T11:00:00' }), job(2, { title: 'Plain' })]);
-    expect(within(screen.getByText('Woken').closest('article') as HTMLElement).getByText('Back from snooze')).toBeTruthy();
-    expect(within(screen.getByText('Plain').closest('article') as HTMLElement).queryByText(/Back from snooze/)).toBeNull();
+    expect(within(screen.getByText('Woken').closest('article') as HTMLElement).getByText('Woke')).toBeTruthy();
+    expect(within(screen.getByText('Plain').closest('article') as HTMLElement).queryByText(/^Woke/)).toBeNull();
   });
 });
 

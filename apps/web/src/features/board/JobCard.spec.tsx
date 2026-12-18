@@ -49,13 +49,15 @@ describe('JobCard', () => {
     expect(screen.queryByText('New')).toBeNull();
   });
 
-  it('a woken job carries a Back from snooze badge and its meta line says when; a job that has not woken has neither', () => {
+  it('a woken job carries a Woke badge with a clock and its meta line says when it Woke; a job that has not woken has neither', () => {
     view(job(1, { wokeAt: new Date().toISOString() }));
-    expect(screen.getByText('Back from snooze')).toBeTruthy();
-    expect(screen.getByText('Back from snooze today')).toBeTruthy();
+    expect(screen.getByText('Woke')).toBeTruthy();
+    expect(document.querySelector('svg.lucide-clock')).toBeTruthy();
+    expect(screen.getByText('Woke today')).toBeTruthy();
     cleanup();
     view(job(2));
-    expect(screen.queryByText(/Back from snooze/)).toBeNull();
+    expect(screen.queryByText(/Woke/)).toBeNull();
+    expect(document.querySelector('svg.lucide-clock')).toBeNull();
   });
 
   it('a job with no company yet shows its link (host and path) in place of the name', () => {

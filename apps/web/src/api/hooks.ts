@@ -16,6 +16,34 @@ export function useJobs() {
   return useQuery({ queryKey: ['jobs'], queryFn: fetchJobs, select, refetchInterval: (q) => (hasPending(q.state.data) ? 2000 : 30_000), refetchOnWindowFocus: true }); // idle: catches jobs added from another tab or the API
 }
 
+/** The longest a timer can wait (a larger delay fires at once); a wake further out is armed by a later poll, once it is in range. */
+const TIMER_MAX = 2 ** 31 - 1;
+/**
+ * A woken job shows up about a second after its time, not on the next 30 s poll: one timer for the soonest wake time that still has attempts
+ * left refetches the list (the server wakes within a second). Called once, from the App; `updatedAt` (the list's dataUpdatedAt) re-runs it
+ * after every poll. Archived jobs are skipped (the server never wakes them, so their time would stay stuck and block every later one). A
+ * time is tried up to 3 times, at +1 s, +2 s and +4 s after it (a browser clock a little ahead of the server, or a wake a few ms late, misses
+ * the first); one attempt that shows the job woken ends it, since the time leaves the list. After the third it waits for the normal poll, so
+ * a server that is down or slow is not asked in a loop.
+ */
+export function useWakeRefetch(jobs: JobSummary[] | undefined, updatedAt: number) {
+  const qc = useQueryClient();
+  const tries = useRef(new Map<number, number>());
+  const times = [...new Set((jobs ?? []).filter((j) => j.status === 'snoozed' && !j.archived && j.snoozeUntil).map((j) => Date.parse(j.snoozeUntil!)))].filter(Number.isFinite).sort((a, b) => a - b);
+  const key = times.join();
+  useEffect(() => {
+    for (const t of tries.current.keys()) if (!times.includes(t)) tries.current.delete(t); // a time that left the list (woken, moved, changed) starts fresh if it returns
+    const next = times.find((t) => (tries.current.get(t) ?? 0) < 3);
+    if (next === undefined) return;
+    const n = tries.current.get(next) ?? 0;
+    const wait = Math.max(0, next + 1000 * 2 ** n - Date.now());
+    if (wait > TIMER_MAX) return;
+    const t = setTimeout(() => { tries.current.set(next, n + 1); void qc.invalidateQueries({ queryKey: ['jobs'] }); }, wait);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `times` is derived from `key`
+  }, [key, updatedAt, qc]);
+}
+
 /** An open detail follows the list: a job whose status in the list as the server sent it differs from its cached detail (a wake, or any move
  * made elsewhere) has its detail refetched, so the panel does not keep showing the old state. Called once, from the App, with the list; it
  * reads the raw list, not the shown one, so a move still out (already shown over the list) does not refetch the detail mid-flight. */

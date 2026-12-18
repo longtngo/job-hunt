@@ -9,7 +9,7 @@ import { createQueryClient } from './query-client';
 import {
   hasPending, useActivity, useAddAnswer, useAnswer, useApply, useApplyAction, useApplyRun, useApprove, useConfirmSent, useControl, useCreateManual, useDeleteAnswer, useDeleteRound, useDraftAgain, useEnqueue,
   useJob, useJobs, useKeepOpen, useMarkViewed, useMoveBack, useNotDuplicate, usePatchAnswer, usePatchJob, usePauseQueue, useResearchRound, useRun, useRunNext, useRuns, useSetAdjust, useSetNote, useSetScores, useSetStatus, useStartOver, useUndoMove,
-  useLostSave, useSearches, useSearchRuns, useAddHit, useAiProbe,
+  useLostSave, useSearches, useSearchRuns, useAddHit, useAiProbe, useWakeRefetch,
 } from './hooks';
 vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
 
@@ -235,6 +235,103 @@ describe('hooks', () => {
     await waitFor(() => expect(runs).toBe(1));
     await act(() => result.current.m.mutateAsync({ id: 1, kind: 'research' }));
     await waitFor(() => expect(runs).toBe(2));
+  });
+});
+
+describe('useWakeRefetch', () => {
+  const NOW = Date.parse('2026-12-20T10:00:00Z');
+  const snz = (id: number, ms: number | null, status = 'snoozed') => ({ id, status, snoozeUntil: ms === null ? null : new Date(NOW + ms).toISOString() }) as never;
+  let qc: QueryClient;
+  let inv: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(NOW); qc = new QueryClient(); inv = vi.spyOn(qc, 'invalidateQueries'); });
+  afterEach(() => { vi.useRealTimers(); });
+  const mount = (jobs: unknown[], at = 1) => renderHook((p: { jobs: unknown[]; at: number }) => useWakeRefetch(p.jobs as never, p.at), { wrapper: wrap(qc), initialProps: { jobs, at } });
+
+  it('refetches the list about a second after the soonest wake time, once', () => {
+    mount([snz(1, 60_000), snz(2, 5_000), snz(3, 1_000, 'ingested'), snz(4, null)]);
+    vi.advanceTimersByTime(5_900);
+    expect(inv).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(200);
+    expect(inv).toHaveBeenCalledTimes(1);
+    expect(inv).toHaveBeenCalledWith({ queryKey: ['jobs'] });
+  });
+  it('a wake time already past gets an immediate refetch, then at most two more, and no loop when the server still lists it snoozed', () => {
+    const view = mount([snz(1, -30_000)]);
+    vi.advanceTimersByTime(0);
+    expect(inv).toHaveBeenCalledTimes(1);
+    for (let i = 2; i < 8; i++) { view.rerender({ jobs: [snz(1, -30_000)], at: i }); vi.advanceTimersByTime(30_000); }
+    expect(inv).toHaveBeenCalledTimes(3);
+  });
+  it('a failed refetch (the list is not updated) is not retried in a loop', () => {
+    mount([snz(1, 1_000)]);
+    vi.advanceTimersByTime(300_000);
+    expect(inv).toHaveBeenCalledTimes(1);
+  });
+  it('an archived snoozed job is never armed, and does not block a later wake', () => {
+    mount([{ ...(snz(1, 1_000) as object), archived: true }, snz(2, 5_000)]);
+    vi.advanceTimersByTime(2_500);
+    expect(inv).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(3_600);
+    expect(inv).toHaveBeenCalledTimes(1);
+  });
+  it('a time that has used its attempts does not block a later one', () => {
+    const jobs = [snz(1, -30_000), snz(2, 10_000)];
+    const view = mount(jobs);
+    for (let i = 2; i < 6; i++) { vi.advanceTimersByTime(0); view.rerender({ jobs, at: i }); }
+    expect(inv).toHaveBeenCalledTimes(3); // job 1: three attempts
+    vi.advanceTimersByTime(10_900);
+    expect(inv).toHaveBeenCalledTimes(3);
+    vi.advanceTimersByTime(200);
+    expect(inv).toHaveBeenCalledTimes(4); // job 2 at +1 s
+  });
+  it('a wake time is tried at +1 s, +2 s and +4 s, then waits for the poll', () => {
+    const view = mount([snz(1, 5_000)]);
+    const at = (ms: number, n: number, i: number) => { vi.advanceTimersByTime(ms); expect(inv).toHaveBeenCalledTimes(n); view.rerender({ jobs: [snz(1, 5_000)], at: i }); };
+    vi.advanceTimersByTime(5_900);
+    expect(inv).not.toHaveBeenCalled();
+    at(200, 1, 2); // +1.0 s
+    at(800, 1, 3); // +1.9 s: not yet
+    at(200, 2, 4); // +2.1 s
+    at(1_700, 2, 5); // +3.9 s: not yet
+    at(300, 3, 6); // +4.2 s
+    vi.advanceTimersByTime(60_000);
+    expect(inv).toHaveBeenCalledTimes(3);
+  });
+  it('a clock ahead of the server: the first attempt is early and the second catches the wake', () => {
+    const jobs = [snz(1, 5_000)];
+    const view = mount(jobs);
+    vi.advanceTimersByTime(6_100);
+    expect(inv).toHaveBeenCalledTimes(1); // the server (1.5 s behind) has not woken it
+    view.rerender({ jobs, at: 2 });
+    vi.advanceTimersByTime(1_000);
+    expect(inv).toHaveBeenCalledTimes(2);
+    view.rerender({ jobs: [snz(1, 5_000, 'ingested')], at: 3 }); // woken: the time leaves the list
+    vi.advanceTimersByTime(60_000);
+    expect(inv).toHaveBeenCalledTimes(2);
+  });
+  it('a changed wake time re-arms, and the list emptied of snoozed jobs disarms', () => {
+    const view = mount([snz(1, 3_000)]);
+    view.rerender({ jobs: [snz(1, 20_000)], at: 2 });
+    vi.advanceTimersByTime(10_000);
+    expect(inv).not.toHaveBeenCalled();
+    view.rerender({ jobs: [snz(1, 20_000, 'ingested')], at: 3 });
+    vi.advanceTimersByTime(30_000);
+    expect(inv).not.toHaveBeenCalled();
+  });
+  it('a wake further out than a timer can wait is armed once it is in range', () => {
+    const far = 40 * 86_400_000;
+    const view = mount([snz(1, far)]);
+    vi.advanceTimersByTime(30_000);
+    expect(inv).not.toHaveBeenCalled(); // not armed (would fire at once)
+    vi.setSystemTime(NOW + far - 5_000);
+    view.rerender({ jobs: [snz(1, far)], at: 2 });
+    vi.advanceTimersByTime(6_100);
+    expect(inv).toHaveBeenCalledTimes(1);
+  });
+  it('unmounting clears the timer', () => {
+    mount([snz(1, 5_000)]).unmount();
+    vi.advanceTimersByTime(10_000);
+    expect(inv).not.toHaveBeenCalled();
   });
 });
 

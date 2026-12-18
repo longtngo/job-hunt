@@ -629,6 +629,17 @@ describe('App shell', () => {
     expect(screen.getAllByText(/is back in/)).toHaveLength(1);
   });
 
+  it('the App asks again after a wake time, so a job the server wakes a moment late shows without the 30 s poll', async () => {
+    const at = Date.now() + 300;
+    const until = new Date(at).toISOString();
+    server.use(http.get('*/api/jobs', () => { // the server wakes it 1.5 s late: the +1 s ask still sees it snoozed, the +2 s ask sees it woken
+      const j = Date.now() < at + 1500 ? job(1, { company: 'Sleeper', status: 'snoozed', snoozedFrom: 'ingested', snoozeUntil: until }) : job(1, { company: 'Sleeper', wokeAt: until });
+      return HttpResponse.json({ jobs: [j], noProfile: false, rejected: [], line: 5 });
+    }));
+    renderApp();
+    expect(await screen.findByText('Sleeper is back in To decide.', {}, { timeout: 4000 })).toBeTruthy();
+  }, 8000);
+
   it('an open panel on a snoozed job follows the list when the job wakes: the split button comes back, with no refresh', async () => {
     const snoozed = { status: 'snoozed' as const, snoozedFrom: 'applied' as const, snoozeUntil: '2026-12-17T10:30:00.000Z' };
     let now: Partial<JobSummary> = snoozed;

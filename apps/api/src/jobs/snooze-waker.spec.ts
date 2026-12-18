@@ -145,12 +145,69 @@ describe('wake / tick', () => {
       const tick = vi.spyOn(waker, 'tick');
       waker.start();
       expect(tick).toHaveBeenCalledTimes(1);
-      vi.advanceTimersByTime(60_000);
-      expect(tick).toHaveBeenCalledTimes(3);
+      vi.advanceTimersByTime(3_000);
+      expect(tick).toHaveBeenCalledTimes(4);
       waker.stop();
-      vi.advanceTimersByTime(60_000);
-      expect(tick).toHaveBeenCalledTimes(3);
+      vi.advanceTimersByTime(3_000);
+      expect(tick).toHaveBeenCalledTimes(4);
     } finally { vi.useRealTimers(); }
+  });
+});
+
+describe('a wake lands about a second after its time, not on a 30 s tick', () => {
+  /** Runs `fn` with the waker started and fake timers whose passage also moves the fixture clock. */
+  const running = (fn: (advance: (ms: number) => void) => void) => {
+    vi.useFakeTimers();
+    try {
+      waker.start();
+      fn((ms) => { for (let i = 0; i < ms; i += 100) { f.clock.t += 100; vi.advanceTimersByTime(100); } });
+    } finally { waker.stop(); vi.useRealTimers(); }
+  };
+
+  it('a job snoozed until now + 1 s is woken within a second of that time', () => {
+    const id = f.svc.create(['https://w.com/j/fast'], false).created[0].id;
+    f.svc.markIngested(id);
+    f.svc.setStatus(id, 'snoozed', 'user', { snoozeUntil: new Date(f.clock.t + 1_000).toISOString() });
+    running((advance) => {
+      advance(900);
+      expect(row(id).status).toBe('snoozed');
+      advance(1_100);
+      expect(row(id).status).toBe('ingested');
+    });
+  });
+
+  it('Change... to a later time holds it past the old one, then wakes it at the new one', () => {
+    const id = snoozed(1);
+    running((advance) => {
+      f.svc.setStatus(id, 'snoozed', 'user', { snoozeUntil: new Date(f.clock.t + 5_000).toISOString() });
+      advance(2_000);
+      expect(row(id).status).toBe('snoozed');
+      advance(4_000);
+      expect(row(id).status).toBe('ingested');
+    });
+  });
+
+  it('undoing the snooze leaves nothing to wake', () => {
+    const id = inbox();
+    const { eventId } = f.svc.setStatus(id, 'snoozed', 'user', { snoozeUntil: new Date(f.clock.t + 1_000).toISOString() });
+    running((advance) => {
+      f.svc.undoMove(id, eventId!);
+      const wake = vi.spyOn(f.svc, 'wake');
+      advance(3_000);
+      expect(wake).not.toHaveBeenCalled();
+      expect(row(id).status).toBe('ingested');
+    });
+  });
+
+  it('a failed wake does not stop the timer: the next job still wakes', () => {
+    const [a, b] = [snoozed(0.0003), snoozed(0.0006)]; // 1.08 s and 2.16 s out
+    vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    const wake = f.svc.wake.bind(f.svc);
+    vi.spyOn(f.svc, 'wake').mockImplementation((id) => { if (id === a) throw new Error('boom'); return wake(id); });
+    running((advance) => {
+      advance(3_000);
+      expect([row(a).status, row(b).status]).toEqual(['snoozed', 'ingested']);
+    });
   });
 });
 

@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/react';
 import { copy } from '@jh/shared';
 import { job } from '../../test/fixtures';
-import { MetaLine } from './MetaLine';
+import { MetaLine, WokeBadge } from './MetaLine';
 
 describe('MetaLine', () => {
   // The API sends "Not listed" for a read post with no location or salary (jobs.service); an unread job sends null.
@@ -57,8 +57,8 @@ describe('MetaLine', () => {
     expect(screen.queryByText(/in Inbox/)).toBeNull();
   });
   it.each([
-    ['2026-11-26T04:59:00Z', 'Back from snooze today'],
-    ['2026-11-29T20:00:00Z', 'Back from snooze Nov 25'],
+    ['2026-11-26T04:59:00Z', 'Woke today'],
+    ['2026-11-29T20:00:00Z', 'Woke Nov 25'],
   ] as const)('a woken job reads when it came back, not "Moved back by you" nor its days: now %s', (now, text) => {
     process.env['TZ'] = 'America/New_York';
     vi.useFakeTimers({ toFake: ['Date'] });
@@ -68,11 +68,17 @@ describe('MetaLine', () => {
     expect(screen.getByText(text)).toBeTruthy();
     expect(screen.queryByText(/Moved back/)).toBeNull();
     expect(screen.queryByText(/in Inbox/)).toBeNull();
+    expect(screen.queryByText(/Back from snooze/)).toBeNull();
+  });
+  it('the Woke badge is a clock and the word Woke', () => {
+    render(<WokeBadge />);
+    expect(screen.getByText('Woke')).toBeTruthy();
+    expect(document.querySelector('svg.lucide-clock[aria-hidden="true"]')).toBeTruthy();
   });
   it('a line given its own days keeps them over the woken wording', () => {
     render(<MetaLine job={job(1, { wokeAt: moved })} days="Moved to Done Nov 1" />);
     expect(screen.getByText('Moved to Done Nov 1')).toBeTruthy();
-    expect(screen.queryByText(/Back from snooze/)).toBeNull();
+    expect(screen.queryByText(/Woke/)).toBeNull();
   });
   it('a line given its own days (a rejected card) keeps them over the moved-back wording', () => {
     render(<MetaLine job={job(1, { status: 'ingested', movedBack: true })} days="Moved to Done Nov 1" />);
