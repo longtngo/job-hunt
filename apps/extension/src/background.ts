@@ -1,0 +1,254 @@
+// Service worker: the extension's only network caller (design "API"). A content-script fetch preflights and
+// fails, so every request goes through here; content scripts get state by message because storage is
+// trusted-only. It fetches only `<address>/api/jobs` and `<address>/api/job-link-rules`, where `<address>` is
+// the stored origin and never page input.
+import { TEXTS } from './texts';
+import { isHttpUrl, parseMessage, type Msg } from './messages';
+import { acceptRules, storeRulesIfCurrent, type StoredRule } from './rules';
+import { fetchRules, sendLink, type SendResult } from './send';
+import { stripTracking } from '@jh/shared';
+
+/** A `state` request with no cached rules fetches again only after this long (the manifest has no alarms). */
+const RETRY_MS = 5 * 60 * 1000;
+
+/**
+ * TEST-ONLY. When true the listener refuses to answer a `state` request, which is the only way to make a content
+ * script see `chrome.runtime.lastError`: no real worker state produces it (measured - three harness mechanisms were
+ * tried and none does). Production never sets this, so the branch below is dead outside a test.
+ */
+let refuseState = false;
+
+/** TEST-ONLY, exposed on the worker's global by the block at the bottom of this file. See `refuseState`. */
+export function setRefuseState(on: boolean): void {
+  refuseState = on;
+}
+
+/**
+ * TEST-ONLY. When true the listener refuses to answer a `send` request, which is what puts `chrome.runtime.lastError`
+ * on its sender - the same mechanism `refuseState` uses (A-F6), and the only one that works: the brief's
+ * `ServiceWorker.stopWorker` is unreachable from a Playwright test (measured four ways, probe-idle-kill.log).
+ *
+ * What it proves: the content script's `lastError` branch shows TEXTS.unconfirmed and posts nothing. What it does NOT
+ * prove: Chrome's real worker stop - the arm stands in for a worker that dies mid-send by closing the port instead.
+ * Production never sets this, so the branch below is dead outside a test.
+ */
+let refuseSend = false;
+
+/** TEST-ONLY, exposed on the worker's global by the block at the bottom of this file. See `refuseSend`. */
+export function setRefuseSend(on: boolean): void {
+  refuseSend = on;
+}
+
+// Called at top level on every start, so a content script can never read or rewrite the address.
+chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
+
+type Stored = {
+  address?: string;
+  rules?: StoredRule[];
+  rulesAt?: number;
+  rulesTriedAt?: number;
+  hidden?: string[];
+  pos?: { x: number; y: number } | null;
+};
+
+async function stored(keys: (keyof Stored)[]): Promise<Partial<Stored>> {
+  return (await chrome.storage.local.get(keys)) as Partial<Stored>;
+}
+
+async function addressOf(): Promise<string> {
+  const s = await stored(['address']);
+  return typeof s.address === 'string' ? s.address : '';
+}
+
+function hostnameOf(url: string | undefined): string | null {
+  if (typeof url !== 'string') return null;
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The refresh in flight, if any. A worker is single-instance, so concurrent callers (several tabs' `state` requests,
+ * the install-time refresh) share one rules fetch instead of each making its own. Cleared when it settles, so the
+ * next call after that fetches again.
+ */
+let rulesInFlight: Promise<StoredRule[] | null> | null = null;
+
+/** Fetches and stores the rule list, dropping anything the shared safety gate rejects (invariant 5). */
+export function refreshRules(): Promise<StoredRule[] | null> {
+  if (rulesInFlight === null) {
+    rulesInFlight = fetchAndStoreRules().finally(() => {
+      rulesInFlight = null;
+    });
+  }
+  return rulesInFlight;
+}
+
+async function fetchAndStoreRules(): Promise<StoredRule[] | null> {
+  // Recorded before the fetch, so a failure still starts the 5-minute retry clock.
+  await chrome.storage.local.set({ rulesTriedAt: Date.now() });
+  const address = await addressOf();
+  if (address === '') return null;
+  const raw = await fetchRules(address);
+  if (raw === null) return null;
+  const accepted = acceptRules(raw);
+  // The design keeps the cached list when nothing passes: storing an empty list would hide every plus sign.
+  if (accepted.length === 0) return null;
+  // The address can change while the fetch is on the wire (an options save): then these are the old app's rules.
+  if (!(await storeRulesIfCurrent(address, accepted))) return null;
+  return accepted;
+}
+
+// The one path every send takes (the plus, the corner drop and the right-click menu all end here), so the tracking
+// parameters are dropped once, here. The content scripts keep sending the live href unstripped: the plus's
+// sent-state and its href-equality check (invariant 2) compare that href, never this one.
+async function doSend(url: string): Promise<SendResult> {
+  const sent = stripTracking(url);
+  const result = await sendLink(await addressOf(), sent);
+  console.log('[jh] send', sent, result.ok ? 'ok' : result.reason);
+  return result;
+}
+
+async function notify(result: SendResult): Promise<void> {
+  try {
+    await chrome.notifications.create(`jh-${Date.now()}`, {
+      type: 'basic',
+      iconUrl: 'icons/icon-128.png',
+      title: TEXTS.appName,
+      message: result.ok ? TEXTS.sent : result.reason,
+    });
+  } catch (e) {
+    console.log('[jh] notification failed', String(e));
+  }
+}
+
+/** The context-menu click. Exported because a real menu click is browser chrome and a test cannot produce one. */
+export async function menuClick(info: { linkUrl?: string }, tab?: { id?: number }): Promise<void> {
+  const linkUrl = typeof info.linkUrl === 'string' ? info.linkUrl : '';
+  if (linkUrl === '') return;
+  // Invariant 3: only an http(s) URL is sent, the same check the message allowlist applies. A `javascript:`,
+  // `file:` or `mailto:` link ends in the Not a link X instead (invariant 6).
+  const result: SendResult = isHttpUrl(linkUrl) ? await doSend(linkUrl) : { ok: false, reason: TEXTS.notALink };
+  // Feedback goes to the tab's top frame; a notification when nothing can show it (about:blank, or a tab opened
+  // before an install or reload), or when the content script answers that the site is hidden.
+  if (tab?.id !== undefined) {
+    try {
+      const reply = (await chrome.tabs.sendMessage(tab.id, { type: 'feedback', result }, { frameId: 0 })) as
+        | { shown?: boolean }
+        | undefined;
+      if (reply?.shown === true) return;
+    } catch {
+      // No content script in that tab: fall through to the notification.
+    }
+  }
+  await notify(result);
+}
+
+async function stateFor(sender: chrome.runtime.MessageSender): Promise<{
+  configured: boolean;
+  rules: StoredRule[] | null;
+  hidden: boolean;
+  pos: { x: number; y: number } | null;
+}> {
+  const hostname = hostnameOf(sender.tab?.url);
+  // `pos` rides along with the state because the content script cannot read storage itself: `case 'pos'` stores where
+  // the user dragged the button, and this is the only way it gets back to the frame that has to place it.
+  const s = await stored(['address', 'rules', 'rulesTriedAt', 'hidden', 'pos']);
+  let rules = Array.isArray(s.rules) ? s.rules : null;
+  if (rules === null && rulesInFlight !== null) {
+    // A refresh is already on the wire and has stamped `rulesTriedAt`, so waiting for it is the only way this
+    // request sees the rules instead of an empty answer.
+    rules = await rulesInFlight;
+  } else if (rules === null) {
+    const triedAt = typeof s.rulesTriedAt === 'number' ? s.rulesTriedAt : 0;
+    if (Date.now() - triedAt > RETRY_MS) rules = await refreshRules();
+  }
+  return {
+    configured: typeof s.address === 'string' && s.address !== '',
+    rules,
+    hidden: hostname !== null && Array.isArray(s.hidden) && s.hidden.includes(hostname),
+    pos: s.pos ?? null,
+  };
+}
+
+async function hideFor(sender: chrome.runtime.MessageSender): Promise<{ ok: boolean }> {
+  const hostname = hostnameOf(sender.tab?.url);
+  if (hostname === null) return { ok: false };
+  const s = await stored(['hidden']);
+  const hidden = Array.isArray(s.hidden) ? s.hidden.filter((h): h is string => typeof h === 'string') : [];
+  if (!hidden.includes(hostname)) hidden.push(hostname);
+  await chrome.storage.local.set({ hidden });
+  return { ok: true };
+}
+
+async function openFor(page: 'options' | undefined): Promise<{ ok: boolean }> {
+  if (page === 'options') {
+    await chrome.runtime.openOptionsPage();
+    return { ok: true };
+  }
+  const address = await addressOf();
+  if (address === '') return { ok: false }; // only the stored origin, never page input
+  await chrome.tabs.create({ url: address });
+  return { ok: true };
+}
+
+async function handle(msg: Msg, sender: chrome.runtime.MessageSender): Promise<unknown> {
+  switch (msg.type) {
+    case 'state':
+      return stateFor(sender);
+    case 'send':
+      return doSend(msg.url);
+    case 'hide':
+      return hideFor(sender);
+    case 'pos':
+      await chrome.storage.local.set({ pos: { x: msg.x, y: msg.y } });
+      return { ok: true };
+    case 'open':
+      return openFor(msg.page);
+  }
+}
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (sender.id !== chrome.runtime.id) return; // not from this extension; there is no onMessageExternal
+  const msg = parseMessage(message);
+  if (msg === null) return; // unknown type: no request and no reply
+  // TEST-ONLY (A-F6). Returning here - not `true`, and never calling `sendResponse` - closes the port with no reply,
+  // which is what sets `chrome.runtime.lastError` on the sender. That is the only known way to make a content script
+  // take its `lastError` branch, and no production path sets either flag.
+  if (refuseState && msg.type === 'state') return;
+  if (refuseSend && msg.type === 'send') return;
+  void handle(msg, sender).then(sendResponse, (e) => {
+    console.log('[jh] message failed', String(e));
+    sendResponse({ ok: false, reason: TEXTS.unreachable });
+  });
+  return true; // keep the channel open for the async reply
+});
+
+chrome.runtime.onInstalled.addListener(() => {
+  chrome.contextMenus.removeAll(() => {
+    // An update re-fires onInstalled, so a duplicate id is expected; reading lastError suppresses the warning.
+    chrome.contextMenus.create({ id: 'jh-send', title: TEXTS.contextMenu, contexts: ['link'] }, () => {
+      void chrome.runtime.lastError;
+    });
+  });
+  void refreshRules();
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  void refreshRules();
+});
+
+// A module service worker's functions are not on globalThis, so worker.evaluate cannot reach them, and two of
+// its entry points cannot be produced by a real event in a test: a context-menu click is browser chrome, and the
+// install-time rules fetch runs before a test can seed an address. Two more cannot be produced by any worker state at
+// all: a `state` request that gets no answer, and a `send` that gets none - which is what a content script's
+// `lastError` branch needs (A-F6). These four are exposed, and nothing else.
+const g = globalThis as Record<string, unknown>;
+g.jhMenuClick = menuClick;
+g.jhRefreshRules = refreshRules;
+g.jhRefuseState = setRefuseState;
+g.jhRefuseSend = setRefuseSend;
+
+console.log('jh worker up');

@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>invisible-title</title>
+<style>
+body{font:16px/1.5 system-ui;margin:20px}
+ul{padding:0;list-style:none}
+li.card{border:1px solid #ddd;margin:8px 0;padding:8px}
+a.posting{display:block;color:inherit;text-decoration:none}
+.t{display:block;width:200px;height:30px}
+.m{display:block;font-size:14px;color:#666}
+</style>
+</head>
+<body>
+<!-- Three card links, each with a title line and a meta line. Only the third's title line is actually visible, so
+it is the one that takes a plus: `visibility:hidden` and `opacity:0` leave a real box the user cannot see, and the
+rendered-box check used to look at width, height and clip only (finding 8). #c3 is the control - the probe can
+report a plus INSIDE a title line on this very page, so a null is not a dead channel. -->
+<ul id="l">
+  <li class="card"><a id="c1" class="posting" href="https://boards.greenhouse.io/acme/jobs/41"><span class="t" style="visibility:hidden">Title</span><span class="m">Meta</span></a></li>
+  <li class="card"><a id="c2" class="posting" href="https://jobs.lever.co/acme/abc41"><span class="t" style="opacity:0">Title</span><span class="m">Meta</span></a></li>
+  <li class="card"><a id="c3" class="posting" href="https://jobs.ashbyhq.com/acme/def41"><span class="t">Title</span><span class="m">Meta</span></a></li>
+</ul>
+<script>
+// The class of the element each plus host sits inside, or null when the link has no plus.
+window.__shape = () => {
+  const desc = (el) => (!el ? 'null' : el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + (el.className ? '.' + String(el.className).trim().split(/\s+/).join('.') : ''));
+  const at = (id) => {
+    const a = document.getElementById(id);
+    if (!(a instanceof HTMLAnchorElement)) throw new Error('missing #' + id);
+    const hosts = Array.from(a.querySelectorAll('span[data-jh-plus]'));
+    return hosts.length ? desc(hosts[0].parentElement) : null;
+  };
+  return { c1: at('c1'), c2: at('c2'), c3: at('c3'), all: document.querySelectorAll('span[data-jh-plus]').length };
+};
+</script>
+</body>
+</html>

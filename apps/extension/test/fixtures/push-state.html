@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>push-state</title>
+<style>body{font:16px/1.5 system-ui;margin:20px}ul{padding:0;list-style:none}li{margin:8px 0}</style>
+</head>
+<body>
+<!-- A relative job link with no <base>, so it resolves against the document URL. The spec serves this from the
+greenhouse origin via context.route (no real network): at /acme/ the href "jobs/77" resolves to a job, and a
+pushState to another path changes the resolution with no DOM mutation. -->
+<ul id="list"><li><a data-id="p" href="jobs/77">Relative job</a></li></ul>
+<script>
+// Count every event that reaches the page's own window and document listeners, so a click the extension swallowed
+// (target was a plus host) is distinguishable from a click that missed the plus entirely.
+window.__seen = 0;
+for (const t of ['pointerdown','mousedown','mouseup','click','auxclick','keydown','keypress','keyup']) {
+  window.addEventListener(t, () => { window.__seen += 1; });
+  document.addEventListener(t, () => { window.__seen += 1; });
+}
+
+// The same-frame arm, as in base-repoint.html: the click's own pointerover performs the pushState. Empty __race
+// means the spec has not armed the arm yet, so a hover changes nothing.
+// Measured: whether the click's press/release land before the frame the pushState schedules is a race, so the spec
+// retries until it observes the branch.
+window.__race = '';
+document.addEventListener('pointerover', (e) => {
+  const t = e.target;
+  if (!(t instanceof HTMLElement) || !t.hasAttribute('data-jh-plus')) return;
+  if (!window.__race) return;
+  history.pushState({}, '', window.__race);
+}, true);
+</script>
+</body>
+</html>

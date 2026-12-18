@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>churn</title>
+</head>
+<body>
+<!-- N4: `matched` remembers every link that has had a plus, and only a rescan pruned it. Arm A churns 1,000 links,
+breaks every href (so every plus is removed while the links stay connected), then detaches them all - the detached
+anchors have to leave the set. Arm B is the control that makes A mean something: the same detach on links that never
+lost their plus, which `reconcile` prunes by walking `pluses`. Arm C churns twice on connected links. -->
+<ul id="l"></ul>
+<script>
+var kept = [];
+window.__churn = function (n) {
+  var l = document.getElementById('l');
+  if (!(l instanceof HTMLElement)) throw new Error('missing #l');
+  var frag = document.createDocumentFragment();
+  for (var i = 0; i < n; i++) {
+    var li = document.createElement('li');
+    var a = document.createElement('a');
+    a.href = 'https://boards.greenhouse.io/acme/jobs/' + (5000 + kept.length);
+    a.textContent = 'job ' + kept.length;
+    li.appendChild(a);
+    frag.appendChild(li);
+    kept.push(li);
+  }
+  l.appendChild(frag);
+};
+window.__breakAll = function () {
+  for (var i = 0; i < kept.length; i++) {
+    var a = kept[i].querySelector('a');
+    if (a instanceof HTMLAnchorElement) a.href = 'https://example.com/x/' + i;
+  }
+};
+window.__detachAll = function () {
+  for (var i = 0; i < kept.length; i++) kept[i].remove();
+};
+window.__shape = function () {
+  return { hosts: document.querySelectorAll('span[data-jh-plus]').length, links: document.querySelectorAll('a').length };
+};
+</script>
+</body>
+</html>

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>reveal-card</title>
+<style>body{font:16px/1.5 system-ui;margin:20px}ul{padding:0;list-style:none}li{margin:8px 0}
+li.card a.posting{display:block;color:inherit;text-decoration:none}
+li.card a.posting .t{display:block;font-size:20px;font-weight:700}</style>
+</head>
+<body>
+<!-- Three card links. #acc is hidden AT LOAD, which is the accordion / tab-panel / revealed-section shape: its title
+line has no rendered box, so the first scan gives it no plus. Revealing it is a style change on an ANCESTOR, which
+the observer's filter never saw, so nothing re-placed it and it never got one (N3/S6: measured `all: 0` before AND
+after the reveal). #shown and #keep are visible, so the probe reports a plus on a page that did change: S3 hides
+#shown and brings it back, and #keep is the control that proves the page is not simply empty. -->
+<ul id="l">
+  <li id="acc" class="card" style="display:none"><a id="a1" class="posting" href="https://jobs.lever.co/acme/r1">Hidden<span class="t">Title one</span></a></li>
+  <li id="shown" class="card"><a id="a2" class="posting" href="https://jobs.lever.co/acme/r2">Shown<span class="t">Title two</span></a></li>
+  <li id="keep" class="card"><a id="a3" class="posting" href="https://jobs.lever.co/acme/r3">Keep<span class="t">Title three</span></a></li>
+</ul>
+<script>
+var IDS = ['acc', 'shown', 'keep'];
+window.__shape = function () {
+  var hosts = Array.from(document.querySelectorAll('span[data-jh-plus]'));
+  var per = {};
+  for (var i = 0; i < IDS.length; i++) {
+    var li = document.getElementById(IDS[i]);
+    per[IDS[i]] = li ? li.querySelectorAll('span[data-jh-plus]').length : -1;
+  }
+  return { all: hosts.length, per: per,
+    where: hosts.map(function (h) { var li = h.closest('li'); return li ? li.id : '?'; }) };
+};
+window.__display = function (id, value) {
+  var li = document.getElementById(id);
+  if (!(li instanceof HTMLElement)) throw new Error('missing ' + id);
+  li.style.display = value;
+};
+window.__reveal = function () { window.__display('acc', 'block'); };
+window.__hideShown = function () { window.__display('shown', 'none'); };
+window.__showShown = function () { window.__display('shown', 'block'); };
+</script>
+</body>
+</html>

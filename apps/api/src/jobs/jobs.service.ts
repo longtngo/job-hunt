@@ -229,7 +229,7 @@ const ATS = [
   { host: /^(job-)?boards\.greenhouse\.io$/, path: /^\/([^/]+)\/jobs\/([^/]+)\/?$/, ats: 'greenhouse' },
   { host: /^jobs\.lever\.co$/, path: /^\/([^/]+)\/([^/]+)\/?$/, ats: 'lever' },
 ];
-const atsPosting = (url: string) => {
+export const atsPosting = (url: string) => {
   try {
     const u = new URL(url);
     for (const a of ATS) {
@@ -922,6 +922,8 @@ export class JobsService implements OnModuleInit {
         else res.created.push({ url, id: row.id });
       }
     }
+    // Counts only, never a URL: the log says an extension send arrived and what came of it, not what was sent.
+    this.log.log({ event: 'jobs-create', created: res.created.length, duplicates: res.duplicates.length, archived: res.archived.length, invalid: res.invalid.length, repeated: res.repeatedInBatch.length, dryRun });
     return res;
   }
 

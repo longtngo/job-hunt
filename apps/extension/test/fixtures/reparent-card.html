@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>reparent-card</title>
+<!-- A <base> so the rescan arm can repoint the resolution without touching an href attribute. -->
+<base id="b" href="https://boards.greenhouse.io/acme/">
+<style>body{font:16px/1.5 system-ui;margin:20px}ul{padding:0;list-style:none}li{margin:8px 0}
+li.card a.posting{display:block;color:inherit;text-decoration:none}
+li.card a.posting .t{display:block;font-size:20px;font-weight:700}</style>
+</head>
+<body>
+<!-- The CARD shape: a block-level job link whose title line is a block descendant, so the plus goes INSIDE the link.
+This is the live Greenhouse/Lever/Ashby shape and the shape `placement.ts` names. The inline `reparent.html` fixture
+is `after` mode, where the host is orphaned by the move and `checkPosition` fails, so it never reached `moveScope`;
+here the host travels with the anchor, `checkPosition` passes, and the dedup scope was never moved (finding N1).
+Two hrefs, two items each, so a batch can move one link per item (the multi-unit arm) or both into one item. -->
+<ul id="l">
+  <li id="one" class="card"><a id="A" class="posting" href="jobs/h1">A<span class="t">Title A</span></a></li>
+  <li id="two" class="card"><a id="C" class="posting" href="jobs/h1">C<span class="t">Title C</span></a></li>
+  <li id="three" class="card"><a id="B" class="posting" href="jobs/h2">B<span class="t">Title B</span></a></li>
+  <li id="four" class="card"><a id="D" class="posting" href="jobs/h2">D<span class="t">Title D</span></a></li>
+</ul>
+<script>
+var IDS = ['one', 'two', 'three', 'four'];
+window.__shape = function () {
+  var hosts = Array.from(document.querySelectorAll('span[data-jh-plus]'));
+  var perLi = {};
+  for (var i = 0; i < IDS.length; i++) {
+    var li = document.getElementById(IDS[i]);
+    perLi[IDS[i]] = li ? li.querySelectorAll('span[data-jh-plus]').length : -1;
+  }
+  var a = document.getElementById('A');
+  var ah = a ? Array.from(a.querySelectorAll('span[data-jh-plus]')) : [];
+  return {
+    all: hosts.length,
+    perLi: perLi,
+    // true = the host is inside the anchor (the card shape); false = after it (the inline shape); null = no host.
+    aHostInside: ah.length ? a.contains(ah[0]) : null,
+    where: hosts.map(function (h) { var li = h.closest('li'); return li ? li.id : '?'; }),
+    resolved: a ? a.href : null,
+  };
+};
+window.__move = function (src, dst) {
+  var a = document.getElementById(src);
+  var li = document.getElementById(dst);
+  if (!(a instanceof HTMLAnchorElement) || !(li instanceof HTMLElement)) throw new Error('missing ' + src + ' or ' + dst);
+  li.appendChild(a);
+};
+/** Two links moved in ONE batch, each to a DIFFERENT item: a single-unit fixture passes for every version of this bug. */
+window.__movePair = function () { window.__move('A', 'two'); window.__move('B', 'four'); };
+/** Two links moved in ONE batch into the SAME item (#four, which already holds h2). */
+window.__moveSame = function () { window.__move('A', 'four'); window.__move('B', 'four'); };
+/** A fresh link to A's href, added to `id`: the stale-scope arm reads whether it gets a plus. */
+window.__addSame = function (id) {
+  var li = document.getElementById(id);
+  if (!(li instanceof HTMLElement)) throw new Error('missing ' + id);
+  var a = document.createElement('a');
+  a.id = 'added';
+  a.className = 'posting';
+  a.href = 'jobs/h1';
+  a.textContent = 'added';
+  var t = document.createElement('span');
+  t.className = 't';
+  t.textContent = 'Title added';
+  a.appendChild(t);
+  li.appendChild(a);
+};
+window.__repoint = function () {
+  var b = document.getElementById('b');
+  if (!(b instanceof HTMLBaseElement)) throw new Error('missing base');
+  b.setAttribute('href', 'https://jobs.lever.co/');
+};
+</script>
+</body>
+</html>

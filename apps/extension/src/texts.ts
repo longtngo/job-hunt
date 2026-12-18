@@ -1,0 +1,36 @@
+// Every user-facing string in one place, so a wording change touches this file and the specs that quote it.
+// The four marked [new] were built to the defaults the pause record wrote; they await the user's OK.
+export const TEXTS = {
+  // Options page (ui-spec "Options page"). `badAddress` is the one string the ui-spec does not name: a refusal
+  // has to say what was wrong, and this states the rule normalizeOrigin enforces.
+  pageName: 'Options',
+  addressLabel: 'App address',
+  testButton: 'Test',
+  hiddenHeading: 'Hidden sites',
+  showAgain: 'Show again',
+  badAddress: 'Use an https address, or http on localhost.',
+  // The app's name, also the manifest's. Used as the notification title, which Chrome requires.
+  appName: 'Job hunt',
+  contextMenu: 'Send link to Job hunt',
+  plusLabel: 'Send to Job hunt',
+  sent: 'Sent to Job hunt',
+  retry: "Couldn't send - click to try again",
+  unreachable: "Couldn't reach Job hunt - is it running?",
+  refused: (code: number) => `Job hunt refused the link (HTTP ${code})`,
+  rulesUnavailable: "Can't load job-link rules - right-click and drop still work",
+  addressHelp: 'Links are sent to this address. The app does the checks later.',
+  answered: 'Job hunt answered',
+  noHiddenSites: 'No hidden sites',
+  hiddenHint: 'Use Hide on this site in the drop spot menu to add one.',
+  openingTab: 'Opening Job hunt in a new tab',
+  notALink: 'Not a link',
+  updated: 'Job hunt was updated - reload this page',
+  setAddress: 'Set the app address in Options',
+  unconfirmed: "Couldn't confirm - try again",
+  // The corner drop button's menu, and the chevron that opens it. `menuOptions` repeats `pageName` on purpose: the
+  // menu item and the options page's own heading are two surfaces, and rewording one is not a decision about the other.
+  menuOpen: 'Open Job hunt',
+  menuOptions: 'Options',
+  menuHide: 'Hide on this site',
+  menuChevron: 'Drop spot menu',
+} as const;

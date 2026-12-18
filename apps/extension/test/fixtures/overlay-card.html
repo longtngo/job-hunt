@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>overlay-card</title>
+<style>
+body{font:16px/1.5 system-ui;margin:20px}
+.cardbox{position:relative;width:340px;height:120px;border:1px solid #ddd;border-radius:8px;margin-bottom:12px}
+.cardbox a.overlay{position:absolute;inset:0;display:block}
+/* Case 1: LinkedIn-guest-shaped full-card overlay. Its only block descendant is a 1 px clipped sr-only span, so the
+rendered-box SIZE check is what rejects it. */
+.sr-only{display:block;position:absolute;width:1px;height:1px;clip:rect(0,0,0,0);clip-path:inset(50%);overflow:hidden}
+/* Case 2: the same overlay, but the block descendant has a real box and is clipped away by clip-path alone. Only the
+CLIP check can reject this one - measured, the size check passes it. */
+.clipped{display:block;position:absolute;inset:0;height:40px;clip-path:inset(50%);overflow:hidden}
+</style>
+</head>
+<body>
+<!-- Two full-card overlay links, neither of which has a title line with a rendered box: the links match a rule but
+get no plus (accepted limit). -->
+<div class="cardbox">
+  <a class="overlay" href="https://www.linkedin.com/jobs/view/senior-engineer-at-acme-4087731266">
+    <span class="sr-only">Senior Engineer, Acme</span>
+  </a>
+</div>
+<div class="cardbox">
+  <a class="overlay" href="https://www.linkedin.com/jobs/view/staff-engineer-at-acme-4087731267">
+    <span class="clipped">Staff Engineer, Acme</span>
+  </a>
+</div>
+</body>
+</html>

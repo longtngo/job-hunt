@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>reparent</title>
+<style>body{font:16px/1.5 system-ui;margin:20px}ul{padding:0;list-style:none}li{margin:8px 0}</style>
+</head>
+<body>
+<!-- Two list items each holding a link to the SAME posting, so each gets its own plus (dedup is per scope). The spec
+moves #A into #two, which already holds a plus for that href: one host must survive and clicking it must send. A
+re-parented link that keeps its old dedup scope leaves the new item with two pluses for one href (finding 5), and
+then one click marks the href sent so the other can never render its state. -->
+<ul id="l">
+  <li id="one"><a id="A" href="https://jobs.lever.co/acme/abc51">A</a></li>
+  <li id="two"><a id="C" href="https://jobs.lever.co/acme/abc51">C</a></li>
+</ul>
+<script>
+window.__shape = () => {
+  const desc = (el) => (!el ? 'null' : el.tagName.toLowerCase() + (el.id ? '#' + el.id : ''));
+  const hosts = Array.from(document.querySelectorAll('span[data-jh-plus]'));
+  const two = document.getElementById('two');
+  return {
+    all: hosts.length,
+    inTwo: two ? two.querySelectorAll('span[data-jh-plus]').length : -1,
+    inOne: document.getElementById('one') ? document.getElementById('one').querySelectorAll('span[data-jh-plus]').length : -1,
+    prevOf: hosts.map((h) => desc(h.previousElementSibling)),
+    parents: hosts.map((h) => desc(h.parentElement)),
+  };
+};
+</script>
+</body>
+</html>

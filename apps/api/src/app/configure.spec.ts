@@ -1,7 +1,8 @@
-import { Controller, Get, Post } from '@nestjs/common';
+import { Controller, Get, Logger, Post } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { request } from 'node:http';
+import { describe, expect, it, vi } from 'vitest';
 import { configureApp } from './configure';
 
 @Controller('t')
@@ -50,5 +51,33 @@ describe('requestGuard', () => {
     expect(await send('GET', { 'sec-fetch-site': 'same-site' })).toBe(403);
     expect(await send('GET', { 'sec-fetch-site': 'same-origin' })).toBe(200);
     expect(await send('GET', { 'sec-fetch-site': 'none' })).toBe(200);
+  });
+});
+
+describe('requestGuard refusal logging', () => {
+  // The user reads the API log to see an extension send and why one was refused, so each refusal names itself.
+  it('logs one warn per refusal with the reason, method, path and origin; an allowed request logs nothing', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    try {
+      await send('GET', { host: `evil.example:${port}` });
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0][0]).toMatchObject({ event: 'request-refused', reason: 'Foreign host', method: 'GET', path: '/api/t' });
+      warn.mockClear();
+
+      await send('GET', { 'sec-fetch-site': 'cross-site' });
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0][0]).toMatchObject({ event: 'request-refused', reason: 'Cross-site request', method: 'GET' });
+      warn.mockClear();
+
+      await send('POST', { 'content-type': 'text/plain' }, 'hi');
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0][0]).toMatchObject({ event: 'request-refused', reason: 'Missing x-job-hunt header', method: 'POST' });
+      warn.mockClear();
+
+      await send('GET');
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

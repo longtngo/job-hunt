@@ -80,6 +80,22 @@ describe('create', () => {
     expect(r.duplicates).toMatchObject([{ status: 'applied' }]);
     expect(f.calls).toEqual([]);
   });
+
+  it('logs one jobs-create line of counts, with no URL in it', () => {
+    const log = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+    try {
+      const r = f.svc.create(['https://boards.greenhouse.io/a/jobs/1'], false);
+      expect(r.created).toHaveLength(1);
+      const lines = log.mock.calls
+        .map((call) => call[0])
+        .filter((o): o is Record<string, unknown> => typeof o === 'object' && o !== null && (o as { event?: unknown }).event === 'jobs-create');
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toMatchObject({ event: 'jobs-create', created: 1, duplicates: 0, archived: 0, invalid: 0, repeated: 0, dryRun: false });
+      expect(JSON.stringify(lines[0])).not.toContain('greenhouse');
+    } finally {
+      log.mockRestore();
+    }
+  });
 });
 
 describe('create', () => {

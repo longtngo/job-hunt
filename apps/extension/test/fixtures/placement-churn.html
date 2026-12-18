@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>placement-churn</title>
+<style>
+body{font:16px/1.5 system-ui;margin:20px}
+ul{padding:0;list-style:none}
+li{margin:8px 0}
+li.card a.posting{display:block;color:inherit;text-decoration:none}
+li.card a.posting .t,li.card a.posting .t2{display:block;font-size:20px;font-weight:700}
+li.card a.posting .m{display:block;font-size:14px;color:#666}
+</style>
+</head>
+<body>
+<!-- Two shapes the placement rule has to keep up with once a plus already exists (finding 2).
+  - #row starts as an inline link with no block descendants, so its plus goes AFTER it. The spec gives it block
+    children with text, which makes it a card link: the plus belongs inside its title line.
+  - #posting starts as a card link whose title line is .t. The spec inserts an EARLIER block child with text, which
+    is the one placePlus would now choose. -->
+<ul id="l">
+  <li id="row"><a id="inline" href="https://boards.greenhouse.io/acme/jobs/21">Inline job link</a></li>
+  <li class="card"><a id="posting" class="posting" href="https://jobs.lever.co/acme/abc21"><span class="t">Title</span><span class="m">Meta</span></a></li>
+</ul>
+<script>
+// Where each plus host sits. The shadow root is closed, so the host's own parent element is the only channel; in
+// 'after' mode the host is a sibling and not a descendant, so insideAt is null and plusAfter is true.
+window.__shape = () => {
+  const desc = (el) =>
+    !el ? 'null' : el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + (el.className ? '.' + String(el.className).trim().split(/\s+/).join('.') : '');
+  const isPlus = (el) => el instanceof HTMLElement && el.hasAttribute('data-jh-plus');
+  const at = (id) => {
+    const a = document.getElementById(id);
+    if (!(a instanceof HTMLAnchorElement)) throw new Error('missing #' + id);
+    const hosts = Array.from(a.querySelectorAll('span[data-jh-plus]'));
+    return { plusAfter: isPlus(a.nextElementSibling), insideAt: hosts.length ? desc(hosts[0].parentElement) : null, inside: hosts.length };
+  };
+  return { inline: at('inline'), posting: at('posting'), all: document.querySelectorAll('span[data-jh-plus]').length };
+};
+</script>
+</body>
+</html>

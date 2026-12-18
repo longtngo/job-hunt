@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>card-list</title>
+<style>
+body{font:16px/1.5 system-ui;margin:20px}
+ul{padding:0;list-style:none}
+li.card{border:1px solid #ddd;border-radius:8px;margin:12px 0;padding:14px}
+li.card a.posting{display:block;color:inherit;text-decoration:none}
+li.card a.posting .title{display:block;font-size:20px;font-weight:700;line-height:1.5}
+li.card a.posting .meta{display:block;font-size:14px;color:#666;line-height:1.4}
+li.card a.apply{display:inline-block;font-size:14px;margin-top:6px}
+</style>
+</head>
+<body>
+<ul id="cards">
+  <li class="card">
+    <a class="posting" href="https://boards.greenhouse.io/acme/jobs/1111"><span class="title">Software Engineer</span><span class="meta">San Francisco</span></a>
+    <a class="apply" href="https://boards.greenhouse.io/acme/jobs/1111">Apply</a>
+  </li>
+  <li class="card">
+    <a class="posting" href="https://jobs.lever.co/acme/abc2222"><span class="title">Product Manager</span><span class="meta">New York</span></a>
+    <a class="apply" href="https://jobs.lever.co/acme/abc2222">Apply</a>
+  </li>
+  <li class="card">
+    <a class="posting" href="https://jobs.ashbyhq.com/acme/def3333"><span class="title">Design Engineer</span><span class="meta">Remote</span></a>
+    <a class="apply" href="https://jobs.ashbyhq.com/acme/def3333">Apply</a>
+  </li>
+</ul>
+<script>
+// Record the list's height before the extension's first batch inserts pluses (that batch is rAF-scheduled, so it
+// runs after DOMContentLoaded and after this listener). The spec asserts it is unchanged within 2 px.
+//
+// Measured: this is the list's box, not document.documentElement.scrollHeight. The document's scrollHeight is floored
+// at the viewport (720 px in this Chrome), and this page's content is shorter than that, so it reads 720 whether or
+// not the extension added 78 px - measured under a mutant that moves every plus out of the title line, where the
+// document measure stayed at 720 and this one grew.
+document.addEventListener('DOMContentLoaded', () => {
+  const list = document.getElementById('cards');
+  window.__h0 = list ? list.getBoundingClientRect().height : -1;
+});
+// Count the middle-click's `auxclick` if the page hears one. Measured in this Chrome: a middle click fires auxclick
+// and it reaches a document listener, on a link and on a plain span alike, so a 0 here means the extension swallowed
+// it - not that the channel is dead.
+window.__aux = 0;
+document.addEventListener('auxclick', () => { window.__aux += 1; });
+</script>
+</body>
+</html>

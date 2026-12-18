@@ -1,4 +1,4 @@
-import { ForbiddenException } from '@nestjs/common';
+import { ForbiddenException, Logger } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -7,6 +7,13 @@ import { readConfig } from '../config';
 import { SHELL, type ShellMode } from '../shell/shell-mode';
 
 const SAFE_METHODS = ['GET', 'HEAD', 'OPTIONS'];
+const guardLog = new Logger('RequestGuard');
+
+/** Refuses with a logged reason: the user reads the API log to see an extension send and why one was refused. */
+function refuse(req: IncomingMessage, reason: string): never {
+  guardLog.warn({ event: 'request-refused', reason, method: req.method, path: req.url, origin: req.headers.origin });
+  throw new ForbiddenException(reason);
+}
 
 /**
  * Local-only API guard: refuses DNS-rebinding (Host must be the loopback name plus our own port), cross-site browser requests
@@ -16,9 +23,9 @@ const SAFE_METHODS = ['GET', 'HEAD', 'OPTIONS'];
 export function requestGuard(req: IncomingMessage, _res: ServerResponse, next: () => void) {
   const port = req.socket.localPort;
   const site = req.headers['sec-fetch-site'];
-  if (req.headers.host !== `127.0.0.1:${port}` && req.headers.host !== `localhost:${port}`) throw new ForbiddenException('Foreign host');
-  if (site !== undefined && site !== 'same-origin' && site !== 'none') throw new ForbiddenException('Cross-site request');
-  if (!SAFE_METHODS.includes(req.method ?? '') && req.headers['x-job-hunt'] !== '1') throw new ForbiddenException('Missing x-job-hunt header');
+  if (req.headers.host !== `127.0.0.1:${port}` && req.headers.host !== `localhost:${port}`) refuse(req, 'Foreign host');
+  if (site !== undefined && site !== 'same-origin' && site !== 'none') refuse(req, 'Cross-site request');
+  if (!SAFE_METHODS.includes(req.method ?? '') && req.headers['x-job-hunt'] !== '1') refuse(req, 'Missing x-job-hunt header');
   next();
 }
 

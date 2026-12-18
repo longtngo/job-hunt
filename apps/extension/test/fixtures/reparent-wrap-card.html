@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>reparent-wrap-card</title>
+<!-- F7: a re-parented SUBTREE. The card shape (block-level job link, host INSIDE the anchor) with the anchor wrapped
+in a <div>, because that is what a real board's client-side sort or filter moves: it moves the list item's CONTENT,
+not the anchor. `reparent-card.html` moves the anchor itself, which round 2's `node.closest('a')` does name.
+
+Two hrefs, two items each. Moving a wrapper out of an item leaves that item's dedup entry behind, so the item the
+plus left keeps suppressing a fresh link to the same href, and the item it arrived in ends up holding two pluses for
+one href. A <base> is here so a repoint can force a rescan without touching an href attribute. -->
+<base id="b" href="https://boards.greenhouse.io/acme/">
+<style>body{font:16px/1.5 system-ui;margin:20px}ul{padding:0;list-style:none}li{margin:8px 0}
+a.posting{display:block;color:inherit;text-decoration:none}
+a.posting .t{display:block;font-size:20px;font-weight:700}</style>
+</head>
+<body>
+<ul id="l">
+  <li id="one"><div id="wrapA" class="wrap"><a id="A" class="posting" href="jobs/h1">A<span class="t">Title A</span></a></div></li>
+  <li id="two" class="card"><a id="C" class="posting" href="jobs/h1">C<span class="t">Title C</span></a></li>
+  <li id="three"><div id="wrapB" class="wrap"><a id="B" class="posting" href="jobs/h2">B<span class="t">Title B</span></a></div></li>
+  <li id="four" class="card"><a id="D" class="posting" href="jobs/h2">D<span class="t">Title D</span></a></li>
+</ul>
+<script>
+var IDS = ['one', 'two', 'three', 'four'];
+window.__shape = function () {
+  var hosts = Array.from(document.querySelectorAll('span[data-jh-plus]'));
+  var perLi = {}, linksPerLi = {}, perHref = {};
+  for (var i = 0; i < IDS.length; i++) {
+    var li = document.getElementById(IDS[i]);
+    perLi[IDS[i]] = li ? li.querySelectorAll('span[data-jh-plus]').length : -1;
+    linksPerLi[IDS[i]] = li ? li.querySelectorAll('a').length : -1;
+  }
+  for (var j = 0; j < hosts.length; j++) {
+    var a = hosts[j].closest('a');
+    var hk = a ? a.href : '?';
+    perHref[hk] = (perHref[hk] || 0) + 1;
+  }
+  var A = document.getElementById('A');
+  var added = document.getElementById('added');
+  var addedHost = null;
+  if (added) {
+    var h = hosts.filter(function (x) { return added.contains(x); })[0]
+      || (added.nextElementSibling && added.nextElementSibling.hasAttribute('data-jh-plus') ? added.nextElementSibling : null);
+    addedHost = h ? true : false;
+  }
+  return {
+    all: hosts.length,
+    perLi: perLi,
+    linksPerLi: linksPerLi,
+    perHref: perHref,
+    // true = the host is inside the anchor (the card shape), false = after it, null = no host under A.
+    aHostInside: A ? hosts.some(function (x) { return A.contains(x); }) : null,
+    resolvedA: A ? A.href : null,
+    // Whether the link `__addSame` created got a plus. null when it was never created.
+    addedHost: addedHost,
+  };
+};
+
+/** Move a WRAPPER (a div holding the anchor) into another item. This is the shape round 2 missed: the removed node
+ *  is the wrapper, so `node.closest('a')` is null and its anchor never reached `touched`. */
+window.__moveWrap = function (src, dst) {
+  var wrap = document.getElementById(src);
+  var li = document.getElementById(dst);
+  if (!(wrap instanceof HTMLElement) || !(li instanceof HTMLElement)) throw new Error('missing ' + src + ' or ' + dst);
+  li.appendChild(wrap);
+};
+/** MULTI-unit, same item: both wrappers land in #two in one batch, so #two ends up holding four pluses for two hrefs. */
+window.__moveWrapSame = function () { window.__moveWrap('wrapA', 'two'); window.__moveWrap('wrapB', 'two'); };
+/** MULTI-unit, different items: one wrapper per item, one batch. */
+window.__moveWrapPair = function () { window.__moveWrap('wrapA', 'two'); window.__moveWrap('wrapB', 'four'); };
+/** A fresh link to `href` added to `id`. Suppressed iff the dedup scope still holds that href for `id`. */
+window.__addSame = function (id, href) {
+  var li = document.getElementById(id);
+  if (!(li instanceof HTMLElement)) throw new Error('missing ' + id);
+  var a = document.createElement('a');
+  a.id = 'added';
+  a.className = 'posting';
+  a.href = href;
+  a.textContent = 'added';
+  var t = document.createElement('span');
+  t.className = 't';
+  t.textContent = 'Title added';
+  a.appendChild(t);
+  li.appendChild(a);
+};
+window.__repoint = function () {
+  var b = document.getElementById('b');
+  if (!(b instanceof HTMLBaseElement)) throw new Error('missing base');
+  b.setAttribute('href', 'https://jobs.lever.co/');
+};
+/** A mutation that TOUCHES anchor A: a class change is in the observer's filter, so A enters `touched` and
+ *  `rePlace` -> `moveScope` runs. This is why the stale scope looks permanent but is not. */
+window.__touchA = function () {
+  var a = document.getElementById('A');
+  if (!(a instanceof HTMLElement)) throw new Error('missing A');
+  a.className = 'posting touched';
+};
+/** Detach a wrapper outright, so its anchor leaves the document: the prune must still take it. */
+window.__detachWrap = function (src) {
+  var wrap = document.getElementById(src);
+  if (!(wrap instanceof HTMLElement)) throw new Error('missing ' + src);
+  wrap.remove();
+};
+</script>
+</body>
+</html>

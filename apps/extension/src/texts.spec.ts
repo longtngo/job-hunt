@@ -1,0 +1,53 @@
+// Pins every user-facing string. The four marked [new] in the plan await the user's OK; if a wording changes,
+// this file and texts.ts are the only places it changes.
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { TEXTS } from './texts';
+
+describe('TEXTS', () => {
+  it('holds the agreed strings exactly', () => {
+    expect(TEXTS.appName).toBe('Job hunt');
+    expect(TEXTS.contextMenu).toBe('Send link to Job hunt');
+    expect(TEXTS.plusLabel).toBe('Send to Job hunt');
+    expect(TEXTS.sent).toBe('Sent to Job hunt');
+    expect(TEXTS.retry).toBe("Couldn't send - click to try again");
+    expect(TEXTS.unreachable).toBe("Couldn't reach Job hunt - is it running?");
+    expect(TEXTS.rulesUnavailable).toBe("Can't load job-link rules - right-click and drop still work");
+    expect(TEXTS.addressHelp).toBe('Links are sent to this address. The app does the checks later.');
+    expect(TEXTS.answered).toBe('Job hunt answered');
+    expect(TEXTS.noHiddenSites).toBe('No hidden sites');
+    expect(TEXTS.hiddenHint).toBe('Use Hide on this site in the drop spot menu to add one.');
+    expect(TEXTS.openingTab).toBe('Opening Job hunt in a new tab');
+    // The four [new] texts, built to the defaults.
+    expect(TEXTS.notALink).toBe('Not a link');
+    expect(TEXTS.updated).toBe('Job hunt was updated - reload this page');
+    expect(TEXTS.setAddress).toBe('Set the app address in Options');
+    expect(TEXTS.unconfirmed).toBe("Couldn't confirm - try again");
+  });
+
+  it('holds the options page strings exactly', () => {
+    expect(TEXTS.pageName).toBe('Options');
+    expect(TEXTS.addressLabel).toBe('App address');
+    expect(TEXTS.testButton).toBe('Test');
+    expect(TEXTS.hiddenHeading).toBe('Hidden sites');
+    expect(TEXTS.showAgain).toBe('Show again');
+    expect(TEXTS.badAddress).toBe('Use an https address, or http on localhost.');
+  });
+
+  it('holds the corner menu strings exactly', () => {
+    expect(TEXTS.menuOpen).toBe('Open Job hunt');
+    expect(TEXTS.menuOptions).toBe('Options');
+    expect(TEXTS.menuHide).toBe('Hide on this site');
+    expect(TEXTS.menuChevron).toBe('Drop spot menu');
+  });
+
+  it('formats the refusal with the status code', () => {
+    expect(TEXTS.refused(403)).toBe('Job hunt refused the link (HTTP 403)');
+    expect(TEXTS.refused(500)).toBe('Job hunt refused the link (HTTP 500)');
+  });
+
+  it('leaves the options page title empty in the html, so options.ts fills it from TEXTS', () => {
+    const html = readFileSync(new URL('./options.html', import.meta.url), 'utf8');
+    expect(html.match(/<title>([^<]*)<\/title>/)?.[1], 'options.html hardcodes its title').toBe('');
+  });
+});

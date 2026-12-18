@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>href-removed</title>
+<!-- F8 and F9 both turn on ONE thing: the href ATTRIBUTE removed from an anchor that already carries a plus.
+`isJobLink` is `instanceof HTMLAnchorElement && typeof getAttribute('href') === 'string'`, so it is FALSE once the
+attribute is gone - and `link.href` then reads as the empty string, which is what makes `refresh` drop the plus.
+
+Two scales in one file because the mechanism is the same and the two arms must not share a page:
+  - `#small` is the CARD shape (block-level link, block title descendant, so the host goes INSIDE) with three links:
+    two with an href and one WITHOUT, which is the mirror the round-3 brief asks to check.
+  - `#big` is 300 generated card links, one per `<li>` so each is its own dedup scope with a unique href, for the
+    retention arm. It is built synchronously during parsing, so the content script's first scan sees all 300.
+
+A `<base>` is here so a rescan can be forced without touching an href attribute. -->
+<base id="b" href="https://boards.greenhouse.io/acme/">
+<style>body{font:16px/1.5 system-ui;margin:20px}ul{padding:0;list-style:none}li{margin:8px 0}
+a.posting{display:block;color:inherit;text-decoration:none}
+a.posting .t{display:block;font-size:20px;font-weight:700}</style>
+</head>
+<body>
+<ul id="small">
+  <li id="one" class="card"><a id="A" class="posting" href="jobs/h1">A<span class="t">Title A</span></a></li>
+  <li id="two" class="card"><a id="B" class="posting" href="jobs/h2">B<span class="t">Title B</span></a></li>
+  <li id="three" class="card"><a id="C" class="posting">C<span class="t">Title C</span></a></li>
+</ul>
+<ul id="big"></ul>
+<script>
+(function () {
+  var ul = document.getElementById('big');
+  for (var i = 0; i < 300; i++) {
+    var li = document.createElement('li');
+    li.className = 'card';
+    var a = document.createElement('a');
+    a.className = 'posting';
+    a.href = 'jobs/j' + i;
+    a.textContent = 'J' + i;
+    var t = document.createElement('span');
+    t.className = 't';
+    t.textContent = 'Title ' + i;
+    a.appendChild(t);
+    li.appendChild(a);
+    ul.appendChild(li);
+  }
+})();
+
+// `__detachBig` takes `#big` OUT of the document, so `getElementById('big')` is null afterwards and `__shape` would
+// throw on `null.querySelectorAll`. Measured: that exception is what vitest 5.0.5's source-map parser turns into an
+// unhandled EISDIR, which kills the whole run and reports the in-flight arms as pending rather than failed. Hold the
+// element instead of re-looking it up.
+var bigEl = document.getElementById('big');
+
+window.__shape = function () {
+  var ids = ['A', 'B', 'C'];
+  var small = {};
+  for (var i = 0; i < ids.length; i++) {
+    var a = document.getElementById(ids[i]);
+    small[ids[i]] = a
+      ? {
+          hasHref: a.hasAttribute('href'),
+          resolved: a.href,
+          // inside mode puts the host in the anchor; after mode puts it after. Either counts.
+          hosts: a.querySelectorAll('span[data-jh-plus]').length,
+          after: a.nextElementSibling !== null && a.nextElementSibling.hasAttribute('data-jh-plus'),
+        }
+      : null;
+  }
+  var bigLinks = Array.from(bigEl.querySelectorAll('a'));
+  return {
+    small: small,
+    bigHosts: bigEl.querySelectorAll('span[data-jh-plus]').length,
+    bigLinks: bigLinks.length,
+    bigWithHref: bigLinks.filter(function (a) { return a.hasAttribute('href'); }).length,
+    bigConnected: bigLinks.filter(function (a) { return a.isConnected; }).length,
+    total: document.querySelectorAll('span[data-jh-plus]').length,
+  };
+};
+
+window.__removeHref = function (id) {
+  var a = document.getElementById(id);
+  if (!(a instanceof HTMLAnchorElement)) throw new Error('missing ' + id);
+  a.removeAttribute('href');
+};
+window.__addHref = function (id, href) {
+  var a = document.getElementById(id);
+  if (!(a instanceof HTMLAnchorElement)) throw new Error('missing ' + id);
+  a.setAttribute('href', href);
+};
+/** Remove the href attribute from every generated link, in one synchronous loop so it is ONE batch. */
+window.__clearHrefAll = function () {
+  var links = document.getElementById('big').querySelectorAll('a');
+  for (var i = 0; i < links.length; i++) links[i].removeAttribute('href');
+};
+window.__repoint = function () {
+  var b = document.getElementById('b');
+  if (!(b instanceof HTMLBaseElement)) throw new Error('missing base');
+  b.setAttribute('href', 'https://jobs.lever.co/');
+};
+/** Detach the whole generated container: one removedNodes record whose target is the parent. */
+window.__detachBig = function () {
+  var ul = document.getElementById('big');
+  if (!(ul instanceof HTMLElement)) throw new Error('missing #big');
+  ul.remove();
+};
+/** Detach ONE anchor: the same record, but the removed node IS the anchor, so the prune takes its `node` branch. */
+window.__detach = function (id) {
+  var a = document.getElementById(id);
+  if (!(a instanceof HTMLElement)) throw new Error('missing ' + id);
+  a.remove();
+};
+</script>
+</body>
+</html>

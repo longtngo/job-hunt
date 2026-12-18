@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>recycled-rows</title>
+<style>body{font:16px/1.5 system-ui;margin:20px}ul{padding:0;list-style:none}li{margin:8px 0}</style>
+</head>
+<body>
+<!-- Virtualised-list shape: pooled rows whose href is reused for a different posting. The spec changes a row's
+href to another job (same host must stay, recorded href updates) and then to a non-job (plus must be removed). -->
+<ul id="rows">
+  <li><a data-row="0" href="https://boards.greenhouse.io/acme/jobs/3001">Row 0</a></li>
+  <li><a data-row="1" href="https://jobs.lever.co/acme/abc3002">Row 1</a></li>
+</ul>
+</body>
+</html>

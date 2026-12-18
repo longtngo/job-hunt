@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>late-styles</title>
+<style>
+body{font:16px/1.5 system-ui;margin:20px}
+ul{padding:0;list-style:none}
+li.card a.posting{display:block;color:inherit;text-decoration:none}
+li.card a.posting .t{display:block;font-size:20px;font-weight:700}
+li.card a.posting .m{display:block;font-size:14px;color:#666}
+</style>
+</head>
+<body>
+<!-- A title line that stops rendering after the first scan. Hiding it is an inline style set by the spec, so no
+mutation record and no observed attribute fires; the only code that can move the plus is the `load` re-scan
+(finding 2, consequence b).
+
+The arm needs three events in this order: the first scan, the hide, then `load`. A late STYLESHEET cannot deliver
+that order here - measured, with /late.css fulfilled after 1500 ms, the plus appeared at 1518.9 ms and `load` at
+1519.3 ms, i.e. the first scan landed at `load` and the two could not be separated. So `load` is delayed with an
+image instead: it is a subresource `load` waits for and DOMContentLoaded does not. The fixture records DOMContentLoaded,
+the plus and `load`, so an arm whose events come out of order is visible instead of silently vacuous. -->
+<ul id="l"><li class="card"><a id="posting" class="posting" href="https://boards.greenhouse.io/acme/jobs/31"><span class="t">Title</span><span class="m">Meta</span></a></li></ul>
+<script>
+window.__loadFired = false;
+window.__loadAt = -1;
+window.__dclAt = -1;
+window.__hideAt = -1;
+window.__plusAt = -1;
+document.addEventListener('DOMContentLoaded', () => { window.__dclAt = performance.now(); });
+window.addEventListener('load', () => { window.__loadFired = true; window.__loadAt = performance.now(); });
+// When the plus first appeared, recorded by a MutationObserver rather than a timer: a headless page's timers are
+// throttled, so a polling fixture cannot order two events reliably.
+new MutationObserver(() => {
+  if (window.__plusAt === -1 && document.querySelector('#posting span[data-jh-plus]')) window.__plusAt = performance.now();
+}).observe(document, { childList: true, subtree: true });
+
+// The hide itself is driven from the spec, not from a page timer, for the same reason.
+
+// Where the plus host sits, and what the title line's computed display is at that moment.
+window.__shape = () => {
+  const desc = (el) => (!el ? 'null' : el.tagName.toLowerCase() + (el.className ? '.' + String(el.className).trim().split(/\s+/).join('.') : ''));
+  const a = document.getElementById('posting');
+  if (!(a instanceof HTMLAnchorElement)) throw new Error('missing #posting');
+  const hosts = Array.from(a.querySelectorAll('span[data-jh-plus]'));
+  const spot = hosts.length ? hosts[0].parentElement : null;
+  return {
+    all: document.querySelectorAll('span[data-jh-plus]').length,
+    insideAt: desc(spot),
+    spotDisplay: spot ? getComputedStyle(spot).display : null,
+    hostRendered: hosts.length ? hosts[0].getBoundingClientRect().height > 0 : null,
+    loadFired: window.__loadFired,
+    hideAt: window.__hideAt,
+    loadAt: window.__loadAt,
+    dclAt: window.__dclAt,
+    plusAt: window.__plusAt,
+  };
+};
+</script>
+<!-- Requested LAST and fulfilled by the spec after 1500 ms, which is what makes `load` fire late. -->
+<img src="/late.png" alt="" width="1" height="1">
+</body>
+</html>

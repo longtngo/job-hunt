@@ -1,0 +1,74 @@
+// Content script: runs at document_start in every frame (manifest `all_frames`). It owns the plus signs and the
+// corner drop button, and the capture listeners that guard and feed them.
+//
+// The capture listeners go in first, before any state is known: they only ever act on a host that exists, and
+// there are none until the rules arrive. State comes from the worker by message, never from storage, which is
+// TRUSTED_CONTEXTS (the content script cannot read or rewrite it).
+import { compileRules, makeMatcher } from '@jh/shared';
+import { installCapture, installDragCapture } from './content/capture';
+import { applyState, setDraggedHref, startCorner } from './content/corner';
+import { handleFor, matchedCount, startPlus } from './content/plus';
+import { STATE_RETRY_MS, STATE_TRIES } from './content/state';
+
+installCapture(handleFor);
+installDragCapture(setDraggedHref);
+startCorner();
+
+// Test-only, the shape the worker's `jhRefreshRules` export uses (see the comment at the bottom of background.ts):
+// a bundled module's functions are not reachable from a test's evaluate, and a spec about `matched`'s retention has
+// to read its size. No page can see it - the content script runs in its own isolated world - and no production path
+// consumes it.
+const g = globalThis as Record<string, unknown>;
+g.jhMatchedCount = matchedCount;
+
+// A page loaded before the rules exist is the normal first-run shape, and asking once left it with no plus signs
+// until a reload (finding 7). So `state` is asked again until rules is an array, bounded by STATE_TRIES.
+let lastErrorLogged = false;
+
+/**
+ * A spot coordinate the host can be given: finite, not merely a number. NaN and Infinity would render as "NaNpx" and
+ * park the button off-screen. No arm can fail it either way - measured: `chrome.storage.local` drops non-finite keys
+ * rather than storing them - so this is edge-case correctness at the trust boundary, not a covered behaviour.
+ */
+function isFiniteCoord(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function askState(attempt: number): void {
+  // The orphaned tab: `chrome.runtime.id` is gone and `sendMessage` throws SYNCHRONOUSLY, which would escape this
+  // retry as an uncaught error (measured: it reaches the page's pageerror). There is no X to render here - no plus
+  // exists and no reply would answer - so the only thing to do is stop asking.
+  if (!chrome.runtime?.id) return;
+  chrome.runtime.sendMessage({ type: 'state' }, (reply) => {
+    // Read it, and say so once: a worker that does not answer would otherwise be silent (A-Q2). Cost if wrong: one
+    // console line.
+    const error = chrome.runtime.lastError;
+    if (error && !lastErrorLogged) {
+      lastErrorLogged = true;
+      console.warn('[jh] the worker answered no state:', error.message);
+    }
+    const s = reply as { configured?: unknown; rules?: unknown; hidden?: unknown; pos?: unknown } | undefined;
+    // The corner button is built on the first real reply, and every later reply re-sets its two looks. It is built
+    // here rather than at startup so a site the user hid never flashes one, and a worker that answers nothing leaves
+    // no button rather than a dead one.
+    if (s !== undefined) {
+      const p = s.pos as { x?: unknown; y?: unknown } | null | undefined;
+      applyState({
+        configured: s.configured === true,
+        rules: Array.isArray(s.rules) ? s.rules : null,
+        hidden: s.hidden === true,
+        // A malformed spot would put an invalid left/top on the host, so it reads as the default corner instead.
+        pos: p !== null && p !== undefined && isFiniteCoord(p.x) && isFiniteCoord(p.y) ? { x: p.x, y: p.y } : null,
+      });
+    }
+    const rules = s?.rules;
+    // Rules unavailable means no plus signs at all, not plus signs that match nothing (operator-path table).
+    if (!Array.isArray(rules)) {
+      if (attempt + 1 < STATE_TRIES) setTimeout(() => askState(attempt + 1), STATE_RETRY_MS);
+      return;
+    }
+    startPlus(makeMatcher(compileRules(rules)));
+  });
+}
+
+askState(0);

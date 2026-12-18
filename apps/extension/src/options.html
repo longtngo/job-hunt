@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title></title>
+    <style>
+      /* Extension UI follows the OS theme, not the host page (ui-spec "Look"). Job hunt tokens: pine #2f6b5e /
+         dark #5fa693, card #fff / #1a201f, radius 8px. Every visible string, the tab title included, is filled in by options.ts. */
+      :root {
+        color-scheme: light dark;
+        --card: #fff;
+        --ink: #1a201f;
+        --pine: #2f6b5e;
+        --line: #c9d1ce;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --card: #1a201f;
+          --ink: #f2f5f4;
+          --pine: #5fa693;
+          --line: #3a4644;
+        }
+      }
+      body { margin: 0; padding: 24px; background: var(--card); color: var(--ink); font: 14px/1.5 system-ui, sans-serif; }
+      main { max-width: 640px; }
+      header { display: flex; align-items: center; gap: 10px; margin-bottom: 20px; }
+      header h1 { margin: 0; font-size: 18px; }
+      header p { margin: 0; color: var(--pine); }
+      section { margin-bottom: 24px; }
+      h2 { margin: 0 0 8px; font-size: 15px; }
+      label { display: block; margin-bottom: 4px; }
+      input {
+        width: 100%; box-sizing: border-box; padding: 8px; font: inherit;
+        border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--ink);
+      }
+      .help { margin: 6px 0 10px; opacity: 0.75; }
+      button {
+        padding: 6px 12px; font: inherit; cursor: pointer;
+        border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--ink);
+      }
+      button:hover { border-color: var(--pine); }
+      #result { min-height: 1.5em; margin: 10px 0 0; }
+      #result.ok::before { content: '\2713'; margin-right: 6px; color: #2d774b; }
+      #result.err::before { content: '\2717'; margin-right: 6px; color: #ab4137; }
+      ul { margin: 0; padding: 0; list-style: none; }
+      li {
+        display: flex; align-items: center; justify-content: space-between; gap: 12px;
+        padding: 6px 0; border-bottom: 1px solid var(--line);
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <img src="icons/icon-48.png" alt="" width="32" height="32" />
+        <h1 id="app-name"></h1>
+        <p id="page-name"></p>
+      </header>
+      <section>
+        <label for="address" id="address-label"></label>
+        <input id="address" type="text" spellcheck="false" autocomplete="off" />
+        <p class="help" id="address-help"></p>
+        <button id="test" type="button"></button>
+        <p id="result" role="status"></p>
+      </section>
+      <section>
+        <h2 id="hidden-heading"></h2>
+        <ul id="hidden"></ul>
+      </section>
+    </main>
+    <script type="module" src="./options.ts"></script>
+  </body>
+</html>

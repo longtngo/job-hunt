@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "outDir": "../../dist/out-tsc",
+    "noEmit": true
+  },
+  "include": ["src/**/*.ts", "vite.config.mts", "vite.content.config.mts", "vitest.config.mts"],
+  "exclude": ["src/**/*.spec.ts", "test/**/*.ts"]
+}

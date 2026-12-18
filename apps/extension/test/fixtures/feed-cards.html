@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>feed-cards</title>
+<style>
+body{font:16px/1.5 system-ui;margin:20px}
+ul{padding:0;list-style:none}
+li.card{display:block;margin:6px 0}
+a.posting{display:block;color:inherit;text-decoration:none}
+a.posting .t{display:block;font-size:18px;font-weight:700}
+a.posting .m{display:block;font-size:13px;color:#666}
+</style>
+</head>
+<body>
+<!-- The card shape of the feed arm's page: the same 250 links, but every job link is the live Greenhouse/Lever/
+Ashby shape, so `placePlus` answers `inside` and the per-batch re-place walks block descendants. N6: this is the
+shape whose LOAD cost breaches the 250 ms bound (1,250 card links = 1,027/1,032 ms), recorded in the spec's comment;
+the feed's own signals are what this arm asserts. -->
+<ul id="l"></ul>
+<script>
+var HOSTS = [
+  'https://boards.greenhouse.io/acme/jobs/',
+  'https://jobs.lever.co/acme/',
+  'https://jobs.ashbyhq.com/acme/',
+  'https://www.dice.com/job-detail/',
+];
+window.__startFeed = function () {
+  var w = window;
+  w.__frames = [];
+  w.__tasks = [];
+  w.__feedStart = performance.now();
+  var last = performance.now();
+  var loop = function () {
+    var t = performance.now();
+    w.__frames.push(t - last);
+    last = t;
+    requestAnimationFrame(loop);
+  };
+  requestAnimationFrame(loop);
+  new PerformanceObserver(function (list) {
+    for (var e of list.getEntries()) w.__tasks.push({ start: e.startTime, dur: e.duration });
+  }).observe({ type: 'longtask', buffered: true });
+  var list = document.getElementById('l');
+  var n = 0;
+  var id = setInterval(function () {
+    var frag = document.createDocumentFragment();
+    for (var i = 0; i < 50; i++) {
+      var li = document.createElement('li');
+      li.className = 'card';
+      var a = document.createElement('a');
+      a.className = 'posting';
+      // Every href unique, so every link gets its own plus and the count is exactly the number fed.
+      a.href = HOSTS[n % HOSTS.length] + (300000 + n);
+      var t = document.createElement('span');
+      t.className = 't';
+      t.textContent = 'Job ' + n;
+      var m = document.createElement('span');
+      m.className = 'm';
+      m.textContent = 'Meta';
+      a.appendChild(t);
+      a.appendChild(m);
+      li.appendChild(a);
+      frag.appendChild(li);
+      n++;
+    }
+    list.appendChild(frag);
+    if (n >= 250) clearInterval(id);
+  }, 100);
+};
+window.__read = function () {
+  var w = window;
+  return {
+    frames: w.__frames,
+    feedStart: w.__feedStart,
+    post: w.__tasks.filter(function (t) { return t.start >= w.__feedStart; }),
+    pluses: document.querySelectorAll('span[data-jh-plus]').length,
+    // The placement mode, read from the DOM: an `inside` host sits under the link, an `after` host sits beside it.
+    inside: Array.from(document.querySelectorAll('span[data-jh-plus]')).filter(function (h) {
+      return h.closest('a') !== null;
+    }).length,
+  };
+};
+</script>
+</body>
+</html>

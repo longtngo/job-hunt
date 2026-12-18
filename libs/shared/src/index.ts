@@ -1,5 +1,6 @@
 export * from './schemas';
 export * from './url-key';
+export * from './job-link';
 export * from './copy';
 export * from './prompts';
 export * from './profile';

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>inline-list</title>
+<style>
+body{font:16px/1.5 system-ui;margin:20px}
+ul{padding:0;list-style:none}
+li{margin:8px 0}
+nav a,footer a{color:#666;margin-right:12px}
+</style>
+</head>
+<body>
+<nav>
+  <a href="https://example.com/all-jobs">All jobs</a>
+  <a href="https://example.com/sign-in">Sign in</a>
+</nav>
+<ul id="jobs">
+  <li><a href="https://boards.greenhouse.io/acme/jobs/1001">Software Engineer</a></li>
+  <li><a href="https://jobs.lever.co/acme/abc1002">Product Manager</a></li>
+  <li><a href="https://jobs.ashbyhq.com/acme/def1003">Design Engineer</a></li>
+  <li><a href="https://acme.myworkdayjobs.com/en-US/Careers/job/Austin_TX/Eng_JR1004">Data Analyst</a></li>
+  <li><a href="https://www.dice.com/job-detail/1005">QA Engineer</a></li>
+  <li><a href="https://builtin.com/job/engineer/1006">Platform Engineer</a></li>
+  <li><a href="https://jobs.smartrecruiters.com/Acme/743999999999999-senior-engineer">Senior Engineer</a></li>
+  <li><a href="https://job-boards.greenhouse.io/acme/jobs/1008">Support Engineer</a></li>
+</ul>
+<footer><a href="https://example.com/about">About</a></footer>
+<script>
+// Count every event of the eight captured types that reaches the page's own window and document listeners.
+// The extension's window capture listener runs stopImmediatePropagation on a plus host, so a real click on a
+// plus must leave this at 0. The spec resets it right before the click.
+window.__seen = { count: 0 };
+const TYPES = ['pointerdown','mousedown','mouseup','click','auxclick','keydown','keypress','keyup'];
+for (const t of TYPES) {
+  window.addEventListener(t, () => { window.__seen.count += 1; });
+  window.addEventListener(t, () => { window.__seen.count += 1; }, true);
+  document.addEventListener(t, () => { window.__seen.count += 1; });
+  document.addEventListener(t, () => { window.__seen.count += 1; }, true);
+}
+</script>
+</body>
+</html>

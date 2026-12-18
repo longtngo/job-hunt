@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>iframe-host</title>
+</head>
+<body>
+<div id="host-only">
+  <h1>Host</h1>
+  <iframe id="same" src="/inner" width="420" height="90"></iframe>
+</div>
+<div id="inner-only">
+  <a href="https://boards.greenhouse.io/acme/jobs/5001">Inner job</a>
+</div>
+<script>
+// One html serves both roles: the spec serves it on two loopback origins (harness.serveFixture). The top frame
+// keeps the host div and embeds /inner (same origin); a framed copy removes the host div and keeps the job link.
+// The content script runs in all frames (manifest all_frames), so each framed copy's job link gets a plus. The
+// spec injects a second origin's copy for the cross-origin arm.
+if (window.self === window.top) {
+  document.getElementById('inner-only').remove();
+} else {
+  document.getElementById('host-only').remove();
+}
+</script>
+</body>
+</html>

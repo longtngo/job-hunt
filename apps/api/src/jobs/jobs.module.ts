@@ -1,12 +1,13 @@
 import { Module, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import { PipelineModule } from '../pipeline/pipeline.module';
+import { JobLinkRulesController } from './job-link-rules.controller';
 import { JobsController } from './jobs.controller';
 import { JobsService } from './jobs.service';
 import { SnoozeWaker } from './snooze-waker';
 
 @Module({
   imports: [PipelineModule],
-  controllers: [JobsController],
+  controllers: [JobsController, JobLinkRulesController],
   providers: [JobsService, SnoozeWaker], // CLOCK comes from PipelineModule
   exports: [JobsService],
 })

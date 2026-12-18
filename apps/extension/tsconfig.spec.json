@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "outDir": "../../dist/out-tsc",
+    "noEmit": true,
+    "types": ["node", "chrome", "vitest/globals", "vitest/importMeta", "vite/client", "vitest"]
+  },
+  "include": ["src/**/*.spec.ts", "test/**/*.ts", "vite.config.mts", "vite.content.config.mts", "vitest.config.mts"]
+}

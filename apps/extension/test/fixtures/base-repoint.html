@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<base href="https://boards.greenhouse.io/acme/">
+<title>base-repoint</title>
+<style>body{font:16px/1.5 system-ui;margin:20px}ul{padding:0;list-style:none}li{margin:8px 0}</style>
+</head>
+<body>
+<!-- A relative job link whose resolution depends on <base>. The spec repoints the base to another greenhouse board
+(still a job -> plus updated, recorded href changes) and then to example.com (non-job -> plus removed). -->
+<ul id="list"><li><a data-id="r" href="jobs/4242">Relative job</a></li></ul>
+<script>
+// Count every event that reaches the page's own window and document listeners, so a click the extension swallowed
+// (target was a plus host) is distinguishable from a click that missed the plus entirely.
+window.__seen = 0;
+for (const t of ['pointerdown','mousedown','mouseup','click','auxclick','keydown','keypress','keyup']) {
+  window.addEventListener(t, () => { window.__seen += 1; });
+  document.addEventListener(t, () => { window.__seen += 1; });
+}
+
+// The same-frame arm: hovering a plus repoints <base>. It is driven by the click's OWN pointerover - a type the
+// extension does not capture - so the repoint and the click are one input sequence with no await between them.
+// Empty __race means the spec has not armed the arm yet, so a hover changes nothing.
+// Measured: whether the click's press/release land before the frame the repoint schedules is a race, so the spec
+// retries until it observes the branch.
+window.__race = '';
+document.addEventListener('pointerover', (e) => {
+  const t = e.target;
+  if (!(t instanceof HTMLElement) || !t.hasAttribute('data-jh-plus')) return;
+  if (!window.__race) return;
+  const b = document.querySelector('base');
+  if (!b) return;
+  b.setAttribute('href', window.__race);
+}, true);
+</script>
+</body>
+</html>

@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>mode-change</title>
+<style>body{font:16px/1.5 system-ui;margin:20px}ul{padding:0;list-style:none}li{margin:8px 0}
+li.card a.posting{display:block;color:inherit;text-decoration:none}
+li.card a.posting .t{display:block;font-size:20px;font-weight:700}
+li.card a.posting .m{display:block;font-size:14px;color:#666}</style>
+</head>
+<body>
+<!-- A CARD link, so the plus starts INSIDE the title line. `__dropBlocks` removes both block descendants, so
+`placePlus` then says 'after' and `applyPlacement` takes its mode-change branch: drop the plus, rebuild it. That
+branch never re-rendered, so a href that had already been sent came back as a plain badge and its next click was
+dead (N2). There is one link on the page, so `all` is the whole probe: 1 before the mode change and 0 hosts inside
+the anchor after it, which is what `plusAfter` reads. -->
+<ul id="l">
+  <li id="row" class="card"><a id="posting" class="posting" href="https://jobs.lever.co/acme/mc">Posting<span class="t">Title</span><span class="m">Meta</span></a></li>
+</ul>
+<script>
+window.__shape = function () {
+  var a = document.getElementById('posting');
+  if (!(a instanceof HTMLAnchorElement)) throw new Error('missing #posting');
+  var hosts = Array.from(a.querySelectorAll('span[data-jh-plus]'));
+  var desc = function (e) { return !e ? 'null' : e.tagName.toLowerCase() + (e.className ? '.' + String(e.className).trim().split(/\s+/).join('.') : ''); };
+  return {
+    all: document.querySelectorAll('span[data-jh-plus]').length,
+    insideAt: hosts.length ? desc(hosts[0].parentElement) : null,
+    plusAfter: hosts.length === 0 && a.nextElementSibling instanceof HTMLElement && a.nextElementSibling.hasAttribute('data-jh-plus'),
+  };
+};
+// Drop EVERY block descendant, so placePlus has no title line left and the mode changes inside -> after.
+window.__dropBlocks = function () {
+  var t = document.querySelector('#posting .t'); if (t) t.remove();
+  var m = document.querySelector('#posting .m'); if (m) m.remove();
+};
+</script>
+</body>
+</html>

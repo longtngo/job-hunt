@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>many-links</title>
+</head>
+<body>
+<ul id="l"></ul>
+<script>
+// 5,000 links; every 4th is a job-rule URL (1,250 matches). Generated client-side so the committed file stays
+// small. Layout is forced before DOMContentLoaded so the page's own layout task stays pre-DCL and the post-DCL
+// longtask entries belong to the extension's scan, not the page's parsing.
+const HOSTS = [
+  'https://boards.greenhouse.io/acme/jobs/',
+  'https://jobs.lever.co/acme/',
+  'https://jobs.ashbyhq.com/acme/',
+  'https://www.dice.com/job-detail/',
+  'https://builtin.com/job/engineer/',
+  'https://acme.myworkdayjobs.com/en-US/Careers/job/Austin_TX/Eng_JR',
+];
+const frag = document.createDocumentFragment();
+for (let i = 0; i < 5000; i++) {
+  const li = document.createElement('li');
+  const a = document.createElement('a');
+  a.href = i % 4 === 0 ? HOSTS[i % HOSTS.length] + (100000 + i) : 'https://example.com/page/' + i;
+  a.textContent = 'Job ' + i;
+  li.appendChild(a);
+  frag.appendChild(li);
+}
+document.getElementById('l').appendChild(frag);
+document.body.getBoundingClientRect();
+</script>
+</body>
+</html>

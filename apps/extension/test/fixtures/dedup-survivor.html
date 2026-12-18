@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>dedup-survivor</title>
+<style>body{font:16px/1.5 system-ui;margin:20px}ul{padding:0;list-style:none}li{margin:8px 0}</style>
+</head>
+<body>
+<!-- The Lever/Greenhouse title+Apply shape the design names: one list item holds two links to the same posting, so
+the second is deduped and gets no plus. Removing the link that HOLDS the plus releases that href from the scope, and
+the survivor must get the plus back (finding 6) - today it stays plus-less until its own href changes. #solo is the
+control: a link in its own scope always gets a plus, so a null below is not a dead channel. -->
+<ul id="l">
+  <li id="dup"><a id="title" href="https://jobs.lever.co/acme/abc61">Title</a><a id="apply" href="https://jobs.lever.co/acme/abc61">Apply</a></li>
+  <li id="solo"><a id="soloA" href="https://boards.greenhouse.io/acme/jobs/61">Solo</a></li>
+</ul>
+<script>
+window.__shape = () => {
+  const isPlus = (el) => el instanceof HTMLElement && el.hasAttribute('data-jh-plus');
+  const at = (id) => {
+    const a = document.getElementById(id);
+    if (!a) return { present: false, plusAfter: false };
+    if (!(a instanceof HTMLAnchorElement)) throw new Error('missing #' + id);
+    return { present: a.isConnected, plusAfter: isPlus(a.nextElementSibling) };
+  };
+  return { all: document.querySelectorAll('span[data-jh-plus]').length, title: at('title'), apply: at('apply'), solo: at('soloA') };
+};
+</script>
+</body>
+</html>

@@ -1,0 +1,37 @@
+{
+  "name": "extension",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "sourceRoot": "apps/extension/src",
+  "projectType": "application",
+  "tags": [],
+  "// targets": "build runs two Vite configs: ES modules for the worker and the options page, IIFE for the content script (a content script cannot import, so @jh/shared must be bundled, not copied). test depends on build because the real-Chrome specs load dist/apps/extension.",
+  "targets": {
+    "build": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "outputs": ["{workspaceRoot}/dist/apps/extension"],
+      "options": {
+        "cwd": "apps/extension",
+        "command": "vite build -c vite.config.mts && vite build -c vite.content.config.mts"
+      }
+    },
+    "test": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "dependsOn": ["build"],
+      "options": {
+        "cwd": "apps/extension",
+        "command": "vitest run {args}"
+      }
+    },
+    "typecheck": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": ["default", "^production", { "externalDependencies": ["typescript"] }],
+      "options": {
+        "cwd": "apps/extension",
+        "command": "tsc -p tsconfig.app.json --noEmit {args}; a=$?; tsc -p tsconfig.spec.json --noEmit {args}; b=$?; exit $((a ? a : b))"
+      }
+    }
+  }
+}
