@@ -95,13 +95,7 @@ Scripts that call the API directly: the Host must be `127.0.0.1:<PORT>` or `loca
 
 ## Releasing
 
-Versions look like `2026.12.0` (year, month, then a counter that restarts each month).
-
-1. On `main`, run `node scripts/bump-version.mjs`. It updates the root `package.json` and prints the new version.
-2. Commit the change, then tag it: `git tag v<version>` (for example `v2026.12.1`).
-3. Push `main` and the tag: `git push origin main v<version>`.
-
-CI then builds the Mac app from the tag.
+See [docs/RELEASING.md](docs/RELEASING.md): versions, the tag, approving the publish step, and what to do when the Mac runner is unavailable.
 
 ## Tests
 
