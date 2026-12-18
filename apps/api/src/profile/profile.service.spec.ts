@@ -506,6 +506,23 @@ describe('unscored jobs after a profile appears', () => {
   });
 });
 
+describe('snoozed jobs are left out of the re-score sweep', () => {
+  it('rescoreStale queues a stale Applied job but not a stale snoozed one (stale and unscored alike)', async () => {
+    const [applied, snoozed, snoozedUnscored] = [mkJob(), mkJob(), mkJob()];
+    await flush();
+    handle.db.update(runs).set({ outputJson: 'null' }).where(eq(runs.jobId, snoozedUnscored)).run(); // scored, no usable output: "unscored"
+    handle.db.update(jobs).set({ status: 'applied' }).where(eq(jobs.id, applied)).run();
+    handle.db.update(jobs).set({ status: 'snoozed' }).where(eq(jobs.id, snoozed)).run();
+    handle.db.update(jobs).set({ status: 'snoozed' }).where(eq(jobs.id, snoozedUnscored)).run();
+    svc.update({ resumeText: 'cv' });
+    expect(svc.get()).toMatchObject({ staleCount: 1, unscoredCount: 0 });
+    expect(svc.rescoreStale()).toEqual({ queued: 1 });
+    await flush();
+    const scores = (id: number) => handle.db.select().from(runs).where(eq(runs.jobId, id)).all().filter((r) => r.kind === 'score').length;
+    expect([scores(applied), scores(snoozed), scores(snoozedUnscored)]).toEqual([2, 1, 1]);
+  });
+});
+
 describe('an empty profile marks and counts nothing stale', () => {
   it('a real and a no-output score under an older version: counts 0 and rescore queues 0 once the profile is emptied', async () => {
     const [a, b] = [mkJob(), mkJob()];

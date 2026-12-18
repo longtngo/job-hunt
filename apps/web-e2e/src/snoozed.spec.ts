@@ -1,0 +1,169 @@
+import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+
+// Snoozed against the real API (fake AI), one job per test, found by its own company name: the server is shared with other files.
+const H = { 'x-job-hunt': '1' };
+const WAIT = { timeout: 30_000 };
+const made: number[] = [];
+let n = 0;
+
+async function add(request: APIRequestContext, company = `Snooze${Date.now().toString(36)}${n++}`) {
+  const r = await request.post('/api/jobs/manual', { headers: H, data: { company, title: 'Engineer', description: `Company: ${company}\nBuild services.` } });
+  expect(r.ok()).toBe(true);
+  const { id } = ((await r.json()) as { created: { id: number } }).created;
+  made.push(id);
+  return { id, company };
+}
+// Archived jobs leave every list (the tracker counts unscored jobs, and the Done sweep must not see these).
+test.afterEach(async ({ request }) => { for (const id of made.splice(0)) await request.patch(`/api/jobs/${id}`, { headers: H, data: { archived: true } }); });
+
+const row = (page: Page, section: string, company: string) => page.locator(`[aria-labelledby="${section}"] article`).filter({ hasText: company });
+const fold = (page: Page, title: string) => page.getByRole('heading', { name: title, exact: true }).getByRole('button');
+const move = async (page: Page, option: string | RegExp) => {
+  await page.getByRole('combobox', { name: 'Status' }).click();
+  await page.getByRole('option', { name: option }).click();
+};
+const apiJob = async (request: APIRequestContext, id: number) => (await (await request.get(`/api/jobs/${id}`)).json()) as { status: string; outcome: string | null; snoozeUntil: string | null };
+// Snoozes through the API (the status menu no longer offers Snoozed), `hours` from now.
+const snoozeVia = async (request: APIRequestContext, id: number, hours = 5) =>
+  expect((await request.patch(`/api/jobs/${id}/status`, { headers: H, data: { status: 'snoozed', snoozeUntil: new Date(Date.now() + hours * 3_600_000).toISOString() } })).ok()).toBe(true);
+const chooseTime = async (page: Page, item: string) => { await page.getByRole('menuitem', { name: new RegExp(`^${item}`) }).click(); };
+const closeDetail = (page: Page) => page.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
+const WHEN = (time: string) => new RegExp(`Until \\w{3}, \\w{3} \\d+, ${time}`);
+
+
+test('snooze 1 hour from the split button, Specify a date, Change…, Wake now and Undo', async ({ page, request }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const a = await add(request);
+  const b = await add(request);
+  await page.goto('/');
+
+  // 1 hour from the chevron menu: the job leaves To decide; the folded Snoozed section shows it "Until ..." about an hour out.
+  await row(page, 'inbox-todecide', a.company).click({ timeout: 60_000 });
+  await page.getByRole('button', { name: 'Choose snooze time' }).click();
+  await expect(page.getByRole('menu').getByText(`Snooze ${a.company} for`)).toBeVisible();
+  await chooseTime(page, '1 hour');
+  await expect(page.getByText(new RegExp(`^Snoozed ${a.company} until `))).toBeVisible(WAIT);
+  await expect(page.getByRole('button', { name: /^Snooze for / })).toHaveCount(0); // a snoozed job has no split button
+  const first = Date.parse((await apiJob(request, a.id)).snoozeUntil!);
+  expect(Math.abs(first - (Date.now() + 3_600_000))).toBeLessThan(120_000);
+  await closeDetail(page);
+  await expect(row(page, 'inbox-todecide', a.company)).toHaveCount(0);
+  await expect(fold(page, 'Snoozed')).toHaveAttribute('aria-expanded', 'false');
+  await fold(page, 'Snoozed').click();
+  const ra = row(page, 'inbox-snoozed', a.company);
+  await expect(ra).toContainText(WHEN('\\d+:\\d\\d\\s?[AP]M'));
+  await expect(ra).toContainText('· was To decide');
+
+  // Specify a date: three days out at 3:30 PM; the dialog says when it wakes, and the row shows that time.
+  await row(page, 'inbox-todecide', b.company).click();
+  await page.getByRole('button', { name: 'Choose snooze time' }).click();
+  await page.getByRole('menuitem', { name: 'Specify a date…' }).click();
+  const d = new Date(Date.now() + 3 * 86_400_000);
+  const ymd = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  await page.locator('#snooze-date').fill(ymd);
+  await page.locator('#snooze-time').fill('15:30');
+  await expect(page.getByText(/^Wakes .*3:30\s?PM \(in \d+ d\)$/)).toBeVisible();
+  await page.getByRole('button', { name: 'Snooze', exact: true }).click();
+  await expect(page.getByText(/^Snoozed .* until .*3:30\s?PM\.$/)).toBeVisible(WAIT);
+  await closeDetail(page);
+  const rb = row(page, 'inbox-snoozed', b.company);
+  await expect(rb).toContainText(WHEN('3:30\\s?PM'), WAIT);
+
+  // Change… on its strip: 3 hours, a new time on the strip and the server.
+  const before = (await rb.textContent())!.match(/Until [^·]*/)![0].trim();
+  await rb.click();
+  const strip = page.getByText(/^Snoozed until /);
+  await expect(strip).toContainText(before.replace('Until ', ''));
+  await page.getByRole('button', { name: 'Change…' }).click();
+  await chooseTime(page, '3 hours');
+  await expect.poll(async () => Math.abs(Date.parse((await apiJob(request, b.id)).snoozeUntil!) - (Date.now() + 3 * 3_600_000)), WAIT).toBeLessThan(120_000);
+  await expect(strip).not.toContainText(before.replace('Until ', '')); // the full day and time, so a new time that also ends in 3:30 still differs
+  await closeDetail(page);
+  await expect(rb).not.toContainText(before);
+
+  // Wake now on the row: back in To decide with a toast; Undo snoozes it again with a time.
+  await ra.getByRole('button', { name: 'Wake now, back to To decide' }).click();
+  await expect(row(page, 'inbox-todecide', a.company)).toHaveCount(1, WAIT);
+  await expect(ra).toHaveCount(0);
+  const toast = page.locator('[data-sonner-toast]').filter({ hasText: a.company }).filter({ hasText: 'back to To decide' });
+  await toast.getByRole('button', { name: 'Undo' }).click();
+  await expect(ra).toHaveCount(1, WAIT);
+  await expect(ra).toContainText(WHEN('\\d+:\\d\\d\\s?[AP]M'));
+  expect((await apiJob(request, a.id)).status).toBe('snoozed');
+  expect((await apiJob(request, a.id)).snoozeUntil).not.toBeNull();
+});
+
+test('Wake now on the detail strip puts the job back in its state', async ({ page, request }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const { id, company } = await add(request);
+  await snoozeVia(request, id);
+  await page.goto('/');
+  await fold(page, 'Snoozed').click({ timeout: 60_000 });
+  await row(page, 'inbox-snoozed', company).click();
+  await page.getByRole('button', { name: 'Wake now' }).click();
+  await expect.poll(async () => (await apiJob(request, id)), WAIT).toMatchObject({ status: 'ingested', snoozeUntil: null });
+});
+
+test('the detail menu offers the way back first, and moving a Done job to To decide clears the outcome', async ({ page, request }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const { id } = await add(request);
+  expect((await request.patch(`/api/jobs/${id}/status`, { headers: H, data: { status: 'done', outcome: 'Rejected' } })).ok()).toBe(true);
+  await page.goto('/');
+  await page.getByRole('tab', { name: /^Board/ }).click();
+  await page.locator(`article[data-job-id="${id}"]`).click({ timeout: 60_000 });
+  await move(page, /^To decide.*clears the outcome/);
+  await expect(page.getByText(/The outcome \(Rejected\) was cleared\./)).toBeVisible(WAIT);
+  await expect.poll(() => apiJob(request, id), WAIT).toMatchObject({ status: 'ingested', outcome: null });
+
+  // Snoozed from To decide by the split button's main part: the status menu leads with "Back to where it was", and does not offer Snoozed to others.
+  await page.getByRole('button', { name: /^Snooze for / }).click();
+  await expect.poll(async () => (await apiJob(request, id)).status, WAIT).toBe('snoozed');
+  await page.getByRole('combobox', { name: 'Status' }).click();
+  await expect(page.getByRole('group', { name: 'Back to where it was' }).getByRole('option', { name: /^To decide/ })).toBeVisible();
+  await page.keyboard.press('Escape');
+});
+
+test('folds are remembered across a reload: Snoozed opened, To decide folded', async ({ page, request }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const a = await add(request);
+  const b = await add(request);
+  await snoozeVia(request, b.id);
+  await page.goto('/');
+  await expect(row(page, 'inbox-todecide', a.company)).toHaveCount(1, { timeout: 60_000 });
+  await fold(page, 'Snoozed').click();
+  await fold(page, 'To decide').click();
+  await expect(fold(page, 'To decide')).toHaveAttribute('aria-expanded', 'false');
+  await page.reload();
+  await expect(fold(page, 'Snoozed')).toHaveAttribute('aria-expanded', 'true', WAIT);
+  await expect(fold(page, 'To decide')).toHaveAttribute('aria-expanded', 'false');
+  await expect(row(page, 'inbox-snoozed', b.company)).toHaveCount(1);
+  await expect(row(page, 'inbox-todecide', a.company)).toHaveCount(0);
+});
+
+test('at 390px a folded Snoozed header with a 60-character company fits', async ({ page, request }) => {
+  await page.setViewportSize({ width: 390, height: 800 });
+  const { id, company } = await add(request, `Snz${'x'.repeat(57)}`);
+  expect(company).toHaveLength(60);
+  await snoozeVia(request, id);
+  await page.goto('/');
+  const header = fold(page, 'Snoozed').locator('xpath=ancestor::section[1]/div[1]');
+  await expect(header).toContainText('Snz', { timeout: 60_000 });
+  await expect(fold(page, 'Snoozed')).toHaveAttribute('aria-expanded', 'false');
+  const m = await header.evaluate((e) => ({ scroll: e.scrollWidth, client: e.clientWidth, doc: document.documentElement.scrollWidth, inner: window.innerWidth }));
+  expect(m.scroll).toBeLessThanOrEqual(m.client);
+  expect(m.doc).toBeLessThanOrEqual(m.inner);
+});
+
+// The status Select, the split's main part and its chevron are one height (28 px at 1280, 40 px at 390), measured in the panel of an open job.
+for (const [width, h] of [[1280, 28], [390, 40]] as const) {
+  test(`the status menu and the split button are ${h}px tall at ${width}px`, async ({ page, request }) => {
+    await page.setViewportSize({ width, height: 800 });
+    const { company } = await add(request);
+    await page.goto('/');
+    await row(page, 'inbox-todecide', company).click({ timeout: 60_000 });
+    const heights = [page.getByRole('combobox', { name: 'Status' }), page.getByRole('button', { name: /^Snooze for / }), page.getByRole('button', { name: 'Choose snooze time' })];
+    for (const l of heights) await expect(l).toBeVisible(WAIT);
+    const got = await Promise.all(heights.map(async (l) => (await l.boundingBox())!.height));
+    expect(got).toEqual([h, h, h]);
+  });
+}

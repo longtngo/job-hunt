@@ -35,6 +35,8 @@ export const jobs = sqliteTable('jobs', {
   clientOverride: text('client_override'),
   /** "Apply anyway": the user chose to apply to this copy of an applied job; null blocks Apply for me. Undo clears it. */
   applyAgainAt: ts('apply_again_at'),
+  /** When a snoozed job comes back on its own; non-null exactly while its status is snoozed. */
+  snoozeUntil: ts('snooze_until'),
 });
 
 export const statusEvents = sqliteTable('status_events', {
@@ -57,6 +59,8 @@ export const statusEvents = sqliteTable('status_events', {
   dismissScore: real('dismiss_score'),
   /** The line (1-10) that score fell below. */
   dismissBelow: integer('dismiss_below'),
+  /** The job row's outcome, follow-up and statusChangedAt before a user's plain move; null on every other event. */
+  undoJson: text('undo_json'),
 });
 
 /** Append-only log of the user's ratings ('score') and of AI re-scores under them ('rescore'); the current ratings are a fold over 'score' rows. */

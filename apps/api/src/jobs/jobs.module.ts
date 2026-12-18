@@ -1,12 +1,24 @@
-import { Module } from '@nestjs/common';
+import { Module, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import { PipelineModule } from '../pipeline/pipeline.module';
 import { JobsController } from './jobs.controller';
 import { JobsService } from './jobs.service';
+import { SnoozeWaker } from './snooze-waker';
 
 @Module({
   imports: [PipelineModule],
   controllers: [JobsController],
-  providers: [JobsService], // CLOCK comes from PipelineModule
+  providers: [JobsService, SnoozeWaker], // CLOCK comes from PipelineModule
   exports: [JobsService],
 })
-export class JobsModule {}
+export class JobsModule implements OnApplicationBootstrap, OnModuleDestroy {
+  constructor(private readonly waker: SnoozeWaker) {}
+
+  onApplicationBootstrap(): void {
+    this.waker.start();
+  }
+
+  // Stopped before DbModule's destroy hook closes the database (pinned by app.module.spec); tick() also survives a closed one.
+  onModuleDestroy(): void {
+    this.waker.stop();
+  }
+}

@@ -10,6 +10,7 @@ const EMPTY: Partial<Record<Status, string>> = {
   initialized: 'Links you add appear here while they are read and researched.',
   ingested: 'Researched jobs wait in your Inbox.',
   applied: 'Drag a card here after you apply.',
+  snoozed: 'Nothing snoozed.',
 };
 
 // Only Initialized (still being read, or its read failed) is frozen: a re-run in flight must not pin an Applied card.
@@ -62,9 +63,9 @@ export function Column({ status, jobs, system, dragging, onOpen, onChat, footer,
   const count = attention.length + jobs.length;
   const newCount = [...attention, ...jobs].filter((j) => j.isNew).length;
   const empty = phone && status === 'applied' ? 'Jobs you mark as applied appear here.' : (EMPTY[status] ?? 'Nothing here.');
-  // The user's own fold (kept on this device) beats the count; a phone shows one full column and never folds.
+  // The user's own fold (kept on this device) beats the count, and Snoozed starts folded (parked jobs are out of the way); a phone shows one full column and never folds.
   const [mine, setMine] = useState(() => foldedColumn(status));
-  const shut = !phone && (mine ?? collapses({ count, footer: !!footer }));
+  const shut = !phone && (mine ?? (status === 'snoozed' || collapses({ count, footer: !!footer })));
   const toggle = () => { setMine(!shut); saveFolded(status, !shut); };
   const label = `Open ${statusLabel(status)}${newCount ? `, ${newCount} new` : ''}${attention.length ? `, ${attention.length} need attention` : ''}${count === 0 && !footer ? `. ${empty}` : ''}`;
   const head = 'flex items-baseline gap-1.5 px-3 pb-1.5 pt-2.5 font-semibold';

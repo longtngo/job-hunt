@@ -1,12 +1,12 @@
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
-import { and, eq } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AnswerInput, ApplyReason, ApplyTurn, Question } from '@jh/shared';
 import type { z } from 'zod';
 import type { Models } from '../ai/models';
-import { applyRuns, jobs, profile, ratingEvents, savedAnswers } from '../db/schema';
+import { applyRuns, jobs, profile, ratingEvents, savedAnswers, statusEvents } from '../db/schema';
 import { makeFixture, seedRun, type Fixture } from '../jobs/test-helpers';
 import { ProfileService } from '../profile/profile.service';
 import { ApplyService, basicsOf, urlRefused, type ApplyOpts, type Runner } from './apply.service';
@@ -956,6 +956,16 @@ describe('restart (I8, I16)', () => {
 });
 
 describe('the job moves (I18)', () => {
+  it('Snooze during waiting closes job-moved (a snoozed job left the Inbox)', async () => {
+    const a = job();
+    const { runId } = svc.enqueue([a]).queued[0];
+    await flush();
+    host(1).setState('waiting', { turn: 'question' as ApplyTurn });
+    f.svc.setStatus(a, 'snoozed', 'user');
+    await until(() => run(runId).state === 'closed', 'closed');
+    expect(run(runId).reason).toBe('job-moved');
+  });
+
   it('Pass during waiting closes job-moved: the runner closed, nothing more from it', async () => {
     const a = job();
     const { runId } = svc.enqueue([a]).queued[0];
@@ -972,6 +982,21 @@ describe('the job moves (I18)', () => {
     host(1).setState('running');
     host(1).commitSubmitting();
     expect(run(runId).state).toBe('closed');
+  });
+
+  it('Undo of a move into To decide ends the job\'s queued run job-moved (invariant 5)', async () => {
+    const [a, b] = [job(), job()];
+    const { queued } = svc.enqueue([a, b]); // a holds the slot, b waits in the queue
+    await flush();
+    f.svc.setStatus(b, 'snoozed', 'user'); // b leaves To decide: its queued run ends
+    await until(() => run(queued[1].runId).state === 'closed', 'closed');
+    f.svc.setStatus(b, 'ingested', 'user'); // back to To decide ...
+    const { queued: again } = svc.enqueue([b]);
+    expect(run(again[0].runId).state).toBe('queued');
+    f.svc.undoMove(b, f.handle.db.select().from(statusEvents).where(eq(statusEvents.jobId, b)).orderBy(desc(statusEvents.id)).get()!.id); // ... and Undo puts it back to Snoozed
+    await until(() => run(again[0].runId).state === 'closed', 'closed');
+    expect(run(again[0].runId).reason).toBe('job-moved');
+    expect(run(queued[0].runId).state).not.toBe('closed'); // the other job's run is untouched
   });
 
   it('queued job archived meanwhile -> closed job-moved (the hook, and the re-check at start)', async () => {
@@ -1086,6 +1111,62 @@ describe('round B: C2 an Undo does not queue a second application', () => {
     expect(f.svc.list().jobs.find((j) => j.id === a)).toMatchObject({ status: 'ingested', agentApplied: true });
     expect(svc.enqueue([a])).toEqual({ queued: [], skipped: [{ id: a, why: 'already-submitted' }] });
     expect(runsOf(a).map((r) => [r.id, r.state])).toEqual([[runId, 'submitted']]);
+  });
+
+  describe('undoable: the send\'s move is still the job\'s newest, on a job not archived', () => {
+    const sent = async () => {
+      const a = job();
+      const { runId } = svc.enqueue([a]).queued[0];
+      await flush();
+      host(1).record({ host: 'acme.example' });
+      host(1).submitted(Buffer.from('jpeg'), 'Thank you');
+      return { a, runId, undoable: () => svc.detail(runId).undoable };
+    };
+    it('true right after the send; false once the job moved on (Interviewing and back, an archive)', async () => {
+      const { a, undoable } = await sent();
+      expect(undoable()).toBe(true);
+      f.clock.t += 1000; f.svc.setStatus(a, 'interviewing', 'user');
+      expect(undoable()).toBe(false);
+      f.clock.t += 1000; f.svc.setStatus(a, 'applied', 'user');
+      expect([f.svc.list().jobs.find((j) => j.id === a)!.status, undoable()]).toEqual(['applied', false]);
+    });
+    it('false on an archived job', async () => {
+      const { a, undoable } = await sent();
+      f.svc.patch(a, { archived: true });
+      expect(undoable()).toBe(false);
+    });
+    it('false after a snooze from Applied and an automatic wake', async () => {
+      const { a, undoable } = await sent();
+      f.clock.t += 1000; f.svc.setStatus(a, 'snoozed', 'user', { snoozeUntil: new Date(f.clock.t + 3_600_000).toISOString() });
+      f.handle.db.update(jobs).set({ snoozeUntil: new Date(0) }).where(eq(jobs.id, a)).run(); // the wake time has come (the clock here is real)
+      expect(f.svc.wake(a)).toBe(true);
+      expect([f.svc.list().jobs.find((j) => j.id === a)!.status, undoable()]).toEqual(['applied', false]);
+    });
+    it('false after a snooze from Applied and Wake now by hand', async () => {
+      const { a, undoable } = await sent();
+      f.clock.t += 1000; f.svc.setStatus(a, 'snoozed', 'user', { snoozeUntil: new Date(f.clock.t + 3_600_000).toISOString() });
+      f.clock.t += 1000; f.svc.setStatus(a, 'applied', 'user');
+      expect(undoable()).toBe(false);
+    });
+    it('the summary list does not work it out (only the run shown does)', async () => {
+      const { runId } = await sent();
+      const spy = vi.spyOn(f.svc, 'sendUndoable');
+      const row = svc.summary().finished.find((v) => v.id === runId);
+      expect(row).toBeDefined();
+      expect(row).not.toHaveProperty('undoable');
+      expect(spy).not.toHaveBeenCalled();
+      expect(svc.detail(runId).undoable).toBe(true);
+      expect(spy).toHaveBeenCalledTimes(1);
+    });
+    it('true for a send confirmed while snoozed from To decide (the job is in Applied)', async () => {
+      const a = job();
+      const { runId } = svc.enqueue([a]).queued[0];
+      await flush();
+      f.svc.setStatus(a, 'snoozed', 'user', { snoozeUntil: new Date(f.clock.t + 3_600_000).toISOString() });
+      host(1).record({ host: 'acme.example' });
+      host(1).submitted(Buffer.from('jpeg'), 'Thank you');
+      expect(svc.detail(runId).undoable).toBe(true);
+    });
   });
 
   it('a job the agent never sent has no agentApplied', () => {

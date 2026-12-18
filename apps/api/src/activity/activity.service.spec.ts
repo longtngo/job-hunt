@@ -1,6 +1,6 @@
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { copy, errorMessage, statusLabel, type ActivityEvent } from '@jh/shared';
+import { copy, errorMessage, SNOOZE_WAKE_NOTE, statusLabel, type ActivityEvent } from '@jh/shared';
 import { makeFixture, seedRun, type Fixture } from '../jobs/test-helpers';
 import { jobs, learnRuns, profile, ratingEvents, rounds, runs, searches, searchHits, searchRuns, statusEvents } from '../db/schema';
 import { ActivityService } from './activity.service';
@@ -90,6 +90,27 @@ describe('status events', () => {
     expect(all().filter((e) => e.applied).map((e) => e.text)).toEqual(['Moved to Applied', 'Moved to Applied']);
     for (const e of all()) expect(e.at).toBe(new Date(e.at).toISOString());
     expect(all().map((e) => e.at)).toEqual(all().map((e) => e.at).sort().reverse());
+  });
+
+  it('an automatic wake is the app\'s: "Back from snooze", no note line; a snooze and a hand move out of it stay yours', () => {
+    const w = mk(8), h = mk(9);
+    f.svc.setStatus(w, 'snoozed', 'user', { snoozeUntil: iso(f.clock.t + 1000) });
+    tick(2000);
+    expect(f.svc.wake(w)).toBe(true);
+    f.svc.setStatus(h, 'snoozed', 'user'); tick();
+    f.svc.setStatus(h, 'ingested', 'user', { note: 'back by hand' });
+    expect(forJob(w).slice(0, 2).map((e) => [e.kind, e.who, e.text, e.detail])).toEqual([['status', 'app', 'Back from snooze', null], ['status', 'you', 'Moved to Snoozed', null]]);
+    expect(forJob(h).slice(0, 2).map((e) => [e.who, e.text, e.detail])).toEqual([['you', 'Moved to Inbox', 'Note: back by hand'], ['you', 'Moved to Snoozed', null]]);
+  });
+
+  it('a hand move out of snooze carrying the wake sentence as its note is not a wake: it reads as yours', () => {
+    const u = mk(10), d = mk(11);
+    for (const id of [u, d]) f.svc.setStatus(id, 'snoozed', 'user', { snoozeUntil: iso(f.clock.t + 1000) });
+    tick();
+    f.svc.setStatus(u, 'ingested', 'user', { note: SNOOZE_WAKE_NOTE });
+    f.svc.setStatus(d, 'done', 'user', { outcome: 'Rejected', note: SNOOZE_WAKE_NOTE });
+    expect(forJob(u)[0]).toMatchObject({ who: 'you', text: 'Moved to Inbox' });
+    expect(forJob(d)[0]).toMatchObject({ who: 'you', text: 'Done: Rejected' });
   });
 
   it('an auto-dismiss from the sweep shows its sentence once; a note of its own is kept', () => {

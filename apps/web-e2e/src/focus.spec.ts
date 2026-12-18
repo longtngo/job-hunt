@@ -106,7 +106,7 @@ test.describe('focus returns', () => {
         await page.keyboard.press('Enter');
         await expect(page.getByRole('option', { name: 'Applied' })).toBeFocused(); // the list takes keys once its current choice has focus
         await page.keyboard.press('End');
-        await expect(page.getByRole('option', { name: 'Done' })).toBeFocused();
+        await expect(page.getByRole('option', { name: 'Done' })).toBeFocused(); // Done sits last: the menu no longer offers Snoozed
         await page.keyboard.press('Enter');
       }
       await expect(page.getByRole('dialog', { name: /How did/ })).toBeVisible();
@@ -192,7 +192,7 @@ test.describe('focus returns', () => {
     // dnd-kit's keyboard sensor adds its keydown listener in a setTimeout(0) after the drag starts; presses sent before it runs are
     // dropped, so wait for one zero-delay timer, which runs after the sensor's.
     await page.evaluate(() => new Promise((r) => setTimeout(r, 0)));
-    const order = ['Applied', 'Screening', 'Interviewing', 'Offered', 'Negotiation', 'Done'];
+    const order = ['Applied', 'Screening', 'Interviewing', 'Offered', 'Negotiation', 'Snoozed', 'Done'];
     const target = () => page.evaluate(() => document.querySelector('section.outline-dashed')?.getAttribute('aria-label'));
     const seen: string[] = [];
     for (let i = 0; i < 22; i++) { await page.keyboard.press('ArrowRight'); seen.push((await target()) ?? ''); }

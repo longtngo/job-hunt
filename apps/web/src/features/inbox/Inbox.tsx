@@ -2,14 +2,14 @@ import { Fragment, useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { toast } from 'sonner';
 import { useQueryClient } from '@tanstack/react-query';
-import { awayApplying, BREAKDOWN_KEYS, copy, localDay, type JobSummary, type Outcome, type ProfileData, type RejectedEntry } from '@jh/shared';
+import { awayApplying, BREAKDOWN_KEYS, copy, localDay, type JobSummary, type Outcome, type ProfileData, type RejectedEntry, type Status } from '@jh/shared';
 import { Button } from '@/components/ui/button';
-import { type Enqueued, useEnqueue, useMarkViewed, useOnce, useSetStatus } from '@/api/hooks';
+import { type Enqueued, useEnqueue, useMarkViewed, useOnce, useSetStatus, useUndoMove } from '@/api/hooks';
 import { MissingBasics, SKIP } from '@/features/applying/PanelCards';
 import { companyLabel, jobInSentence } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { afterGone, focusAfterUndo, focusFallback, watchMoved } from '@/lib/return-focus';
-import { MetaLine, NewChip } from '@/features/shared/MetaLine';
+import { Badge, MetaLine, NewChip, WokeBadge } from '@/features/shared/MetaLine';
 import { HandLine, handLineShown } from '@/features/shared/HandLine';
 import { OutcomeDialog } from '@/features/shared/OutcomeDialog';
 import { DuplicateNote } from '@/features/shared/DuplicateNote';
@@ -21,7 +21,11 @@ import { ScoreTile } from '@/features/shared/ScoreTile';
 import { inboxGroups } from './groups';
 import { UpNext } from './UpNext';
 import { Rail } from './Rail';
+import { Folds, InboxSection, firstNames } from './InboxSection';
+import { readFold, saveFold } from '@/lib/folds';
 import { RejectedSection } from './Rejected';
+import { moveFailedToast, moveToast, targetLabel } from '@/features/detail/moveToast';
+import { fullWake } from '@/features/detail/snooze';
 import { upNext as upNextDue } from '@/lib/follow-up';
 import { NoMatchBanner } from '@/features/shell/Banners';
 
@@ -39,6 +43,9 @@ export interface InboxProps {
   filter?: string; onClearFilter?: () => void;
 }
 
+const FOLDS = 'jh.inboxFolded';
+// Every section's heading id; Snoozed starts folded, the rest open.
+const SECTIONS = ['inbox-upnext', 'inbox-attention', 'inbox-todecide', 'inbox-reading', 'inbox-snoozed', 'inbox-rejected'];
 // Where focus rests when no row is left to take it: the To decide / Inbox clear heading, Up next, the filter input.
 const HOMES = ['#inbox-todecide', '#inbox-upnext', 'input[aria-label="Filter"]'];
 /** Focuses the first selector that matches an element on screen and takes focus (a hidden one is skipped; without checkVisibility, Safari
@@ -57,13 +64,17 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
   const mark = useMarkViewed();
   const [passing, setPassing] = useState<JobSummary | null>(null);
   const [said, setSaid] = useState('');
+  // Which sections are folded: the user's choice on this browser, else every one open but Snoozed.
+  const [folded, setFolded] = useState(() => Object.fromEntries(SECTIONS.map((k) => [k, readFold(FOLDS, k) ?? k === 'inbox-snoozed'])));
+  // Folding To decide ends Select: its bar, ticks and bulk basics card go with the rows.
+  const setFold = (k: string, f: boolean) => { setFolded((m) => ({ ...m, [k]: f })); saveFold(FOLDS, k, f); if (f && k === 'inbox-todecide') endSelect(); };
   // After a confirmed pass, focus goes to the card taking its place, else the heading; "Inbox clear" takes it when the last one goes.
   const passTo = useRef<HTMLElement | null>(null);
   const clearTakesFocus = useRef(false);
   // A job the agent holds (queued through confirm) is in the Applying tab, out of every section here; Remove, Stop, a timeout or Couldn't
   // apply brings it back (a stopped run's job shows with Open run).
   const listed = jobs.filter((j) => !awayApplying(j));
-  const { ready, initial, failed, working } = inboxGroups(listed);
+  const { ready, initial, failed, working, snoozed } = inboxGroups(listed);
   // Only the jobs on this screen: a new job under a filter, or on the Board, is not marked from here.
   const newReady = ready.filter((j) => j.isNew).length;
   // A link's job is researched on its way in, unless its quick check skipped research. One typed by hand is researched only by Score it,
@@ -115,9 +126,44 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
   const applied = (j: JobSummary) => {
     // The row leaves in this render (useJobs shows the move at once), so the hand-on runs at the press.
     handOn([j.id]);
-    return setStatus.mutateAsync({ id: j.id, status: 'applied' }).then(
+    return setStatus.mutateAsync({ id: j.id, status: 'applied', from: j.status }).then(
       () => toast(`Moved ${jobInSentence(j)} to Applied.`, { duration: 6000, ...(j.status === 'ingested' && { action: { label: 'Undo', onClick: () => undo(j) } }) }),
       () => undefined,
+    );
+  };
+
+  // Wake now: back to where the job was (To decide when it is not known), as the status menu's move: a toast with Undo, or Try again when refused.
+  // Silent: the toast below carries the refusal (the MutationCache would toast it twice).
+  const resumer = useSetStatus({ silent: true });
+  const undoMove = useUndoMove();
+  const resume = (j: JobSummary) => {
+    const to: Status = j.snoozedFrom ?? 'ingested';
+    // The row leaves at once (useJobs shows the move): focus goes to the next snoozed row, the heading, or a home when the section is gone.
+    const moved = watchMoved();
+    const next = snoozed.filter((x) => x.id !== j.id).map((x) => `[aria-labelledby="inbox-snoozed"] article[data-job-id="${x.id}"]`);
+    afterGone(() => !document.querySelector(`[aria-labelledby="inbox-snoozed"] article[data-job-id="${j.id}"]`) && !document.activeElement?.closest('[data-sonner-toaster]'),
+      () => focusFirst([...next, '#inbox-snoozed', ...HOMES]), moved);
+    return resumer.mutateAsync({ id: j.id, status: to, from: j.status }).then(
+      (r) => moveToast(j, to, r.eventId, (eventId) => void undoMove.mutateAsync({ id: j.id, eventId }).catch(() => undefined)),
+      (e: Error) => moveFailedToast(j, e, () => void resume(j)),
+    );
+  };
+  const snoozedRow = (j: JobSummary) => {
+    const from = targetLabel(j.snoozedFrom ?? 'ingested');
+    return (
+      <article key={j.id} data-job-id={j.id} tabIndex={0} onClick={() => onOpen(j.id)}
+        onKeyDown={(e) => { if (e.target === e.currentTarget && e.key === 'Enter') { e.preventDefault(); onOpen(j.id); } }}
+        className={cn('mb-2 grid cursor-pointer grid-cols-[60px_minmax(0,1fr)] overflow-hidden rounded-lg border bg-card hover:border-primary/45 max-[700px]:grid-cols-[52px_minmax(0,1fr)] max-sm:[&_button]:min-h-10', selectedId === j.id && 'border-primary ring-1 ring-primary')}>
+        <ScoreTile score={j.score} yours={j.ratedByYou === BREAKDOWN_KEYS.length} stale={j.stale} noProfile={!!noProfile && j.score == null} className="row-span-2 text-[21px] max-[700px]:row-span-1" />
+        <div className="min-w-0 px-3.5 py-2.5">
+          <div className="flex items-center gap-1.5"><div className="min-w-0 truncate font-semibold">{companyLabel(j)}</div><Badge>Snoozed</Badge></div>
+          <div className="text-[13px]">{j.title}</div>
+          <div className="mt-1 text-[12.5px] text-muted-foreground">{j.snoozeUntil ? `Until ${fullWake(new Date(j.snoozeUntil))}` : 'Waking shortly'} · was {from}</div>
+        </div>
+        <div className="col-start-2 px-3.5 pb-2.5 max-[700px]:col-span-full max-[700px]:border-t max-[700px]:pt-2.5" onClick={(e) => e.stopPropagation()}>
+          <Button size="sm" aria-label={`Wake now, back to ${from}`} onClick={() => void resume(j)}>Wake now</Button>
+        </div>
+      </article>
     );
   };
 
@@ -132,7 +178,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
   const [ticked, setTicked] = useState<ReadonlySet<number>>(new Set());
   // The ticked jobs still in To decide, best fit first: the queue runs them in this order.
   const chosen = ready.filter((j) => ticked.has(j.id) && canApply(j)).map((j) => j.id);
-  const endSelect = () => { setSelecting(false); setTicked(new Set()); };
+  const endSelect = () => { setSelecting(false); setTicked(new Set()); setBasics((x) => (x?.bulk ? null : x)); };
   // Waiting on the basics card: the ids to start, and whether they came from the Select bar.
   const [basics, setBasics] = useState<{ ids: number[]; bulk: boolean } | null>(null);
   // One toast per start: how many were queued (a bulk start) and each job refused, by name and why.
@@ -214,6 +260,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
         <div className="flex items-center gap-1.5">
           <div className="min-w-0 truncate font-semibold">{companyLabel(j)}</div>
           {j.isNew && <NewChip />}
+          {j.wokeAt && <WokeBadge />}
           <ChatButton jobId={j.id} company={companyLabel(j)} hasChat={j.hasChat} onChat={onChat} />
         </div>
         <div className="text-[13px]">{j.title}</div>
@@ -262,46 +309,44 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
   // The Rejected section's Undo status lines: here, so one said after a filter hid that section is still heard. First in both trees, so
   // React keeps this one element (a live region is announced only once mounted).
   const sr = <p role="status" className="sr-only">{said}</p>;
-  if (!due && !showDecide && !showRejected) return <>{sr}<NoMatchBanner filter={filter} onClear={onClearFilter} /></>;
+  if (!due && !showDecide && !showRejected && !snoozed.length) return <>{sr}<NoMatchBanner filter={filter} onClear={onClearFilter} /></>;
   const rail = [
     { id: 'inbox-upnext', label: 'Up next', count: due, disabled: !due },
     { id: 'inbox-todecide', label: 'To decide', count: ready.length, disabled: !showDecide },
+    ...(snoozed.length ? [{ id: 'inbox-snoozed', label: 'Snoozed', count: snoozed.length, disabled: false }] : []),
     { id: 'inbox-rejected', label: copy.rejected.title, count: rejected.length, disabled: !showRejected },
   ];
 
   // On phones every button on the page is a 40 px touch target.
-  return (<>{sr}
+  return (<>{sr}<Folds value={{ folded, setFold }}>
     <div className="mx-auto max-w-4xl p-4 max-sm:[&_button]:min-h-10 lg:grid lg:max-w-[1086px] lg:grid-cols-[210px_minmax(0,820px)] lg:items-start lg:gap-6">
-      <Rail items={rail} />
+      <Rail items={rail} onGo={(id) => { if (folded[id]) flushSync(() => setFold(id, false)); }} />
       <div className="min-w-0">
         <UpNext jobs={listed} onOpen={onOpen} />
         {deciding ? (
           <>
-            {failed.length > 0 && <div className="mb-2 text-sm font-semibold text-muted-foreground">Needs your attention ({failed.length})</div>}
-            {failed.map(row)}
-            <div className={cn('mb-3 flex flex-wrap items-baseline gap-x-3 gap-y-1', failed.length > 0 && 'mt-5')}>
-              <h2 id="inbox-todecide" data-focus-home tabIndex={-1} className="text-lg font-semibold outline-none">To decide</h2>
-              <span className="text-sm text-muted-foreground">{researched} researched, best fit first{newReady > 0 && ` · ${newReady} new`}</span>
-              <div className="ml-auto flex gap-1.5">
+            {failed.length > 0 && <InboxSection id="inbox-attention" title="Needs your attention" count={failed.length} summary={firstNames(failed.map(companyLabel))} small className="mb-5">{failed.map(row)}</InboxSection>}
+            <InboxSection id="inbox-todecide" data-focus-home title="To decide" count={ready.length} summary={firstNames(ready.map(companyLabel))}
+              sub={<span className="text-sm text-muted-foreground">{researched} researched, best fit first{newReady > 0 && ` · ${newReady} new`}</span>}
+              actions={<>
                 {shownNew.length > 1 && <Button size="sm" variant="outline" disabled={mark.isPending} onClick={(e) => markAll(e.currentTarget)}>Mark all viewed</Button>}
                 {!selecting && ready.some(canApply) && <Button size="sm" variant="outline" onClick={() => setSelecting(true)}>Select</Button>}
-              </div>
-            </div>
+              </>}>
             {selecting && (
               <div className="sticky top-0 z-10 mb-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border bg-card px-2.5 py-2 shadow-sm max-sm:[&_button]:min-h-10">
                 <b className="text-sm">{chosen.length} selected</b>
                 <span className="text-sm text-muted-foreground">One at a time, best fit first</span>
                 <div className="ml-auto flex gap-1.5">
                   <Button size="sm" disabled={!chosen.length || pending('bulk')} onClick={() => start(chosen, true)}>Apply for me ({chosen.length})</Button>
-                  <Button size="sm" variant="ghost" onClick={() => { endSelect(); if (basics?.bulk) setBasics(null); }}>Clear</Button>
+                  <Button size="sm" variant="ghost" onClick={endSelect}>Clear</Button>
                 </div>
               </div>
             )}
             {/* Below the bar, not in it: a sticky card taller than a phone's screen would hide its own buttons. */}
             {selecting && basics?.bulk && basicsCard(basics)}
             {ready.length ? ready.map(row) : <p className="text-sm text-muted-foreground">Nothing researched yet.</p>}
-            {working.length > 0 && <div className="mt-5 mb-2 text-sm font-semibold text-muted-foreground">Being read and researched ({working.length})</div>}
-            {working.map(row)}
+            </InboxSection>
+            {working.length > 0 && <InboxSection id="inbox-reading" title="Being read and researched" count={working.length} summary={firstNames(working.map(companyLabel))} small className="mt-5">{working.map(row)}</InboxSection>}
           </>
         ) : showDecide && (
           <div className="flex justify-center p-16">
@@ -311,6 +356,12 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
               <div className="flex justify-center gap-2"><Button onClick={onAdd}>Add jobs</Button><Button variant="outline" onClick={onBoard}>Go to Board</Button></div>
             </div>
           </div>
+        )}
+        {snoozed.length > 0 && (
+          <InboxSection id="inbox-snoozed" title="Snoozed" count={snoozed.length} summary={firstNames(snoozed.map(companyLabel))} small className="mt-5"
+            sub={<span className="text-sm text-muted-foreground">Snoozed jobs come back on their own at the time shown. Until then Apply for me, the re-score sweep and auto-dismiss skip them.</span>}>
+            {snoozed.map(snoozedRow)}
+          </InboxSection>
         )}
         {showRejected && <RejectedSection entries={rejected} jobs={jobs} line={line} onOpen={onOpen} say={setSaid} />}
       </div>
@@ -325,9 +376,9 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
             const to = ready[i + 1] ?? ready[i - 1];
             clearTakesFocus.current = !to && !initial.length;
             passTo.current = (to && document.querySelector<HTMLElement>(`article[data-job-id="${to.id}"]`)) || document.querySelector<HTMLElement>('[role="tabpanel"][data-state="active"] [data-focus-home]');
-            setStatus.mutate({ id: passing.id, status: 'done', outcome, ...(note && { note }) }); setPassing(null); }}
+            setStatus.mutate({ id: passing.id, status: 'done', from: passing.status, outcome, ...(note && { note }) }); setPassing(null); }}
         />
       )}
     </div>
-  </>);
+  </Folds></>);
 }

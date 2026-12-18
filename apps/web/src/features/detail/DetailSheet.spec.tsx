@@ -4,7 +4,7 @@ import { useApply, useCreateJobs, useCreateManual, useJob, useSetNote, useSetSta
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { toast } from 'sonner';
-import { copy, DEFAULT_WEIGHTS, effectiveScore, ErrorKind, type JobDetail } from '@jh/shared';
+import { canMove, copy, DEFAULT_WEIGHTS, effectiveScore, ErrorKind, STATUSES, type JobDetail } from '@jh/shared';
 import { ApiError } from '../../api/client';
 import { createQueryClient } from '../../api/query-client';
 import { server } from '../../test/setup';
@@ -351,14 +351,14 @@ describe('DetailSheet', () => {
   it('status select disables Initialized and Ingested; Done opens the outcome dialog, confirm PATCHes', async () => {
     await open(detail(1, { status: 'applied' }));
     fireEvent.click(screen.getByRole('combobox', { name: 'Status' }));
-    expect(screen.getByRole('option', { name: 'Being read' }).getAttribute('aria-disabled')).toBe('true');
-    expect(screen.getByRole('option', { name: 'Inbox' }).getAttribute('aria-disabled')).toBe('true');
+    expect(screen.queryByRole('option', { name: 'Being read' })).toBeNull();
+    expect(screen.queryByRole('option', { name: /Inbox|To decide/ })).toBeNull(); // canMove: an Applied job is never moved back to the Inbox
     fireEvent.click(screen.getByRole('option', { name: 'Done' }));
     expect(await screen.findByText(/How did Co1 end/)).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Keep in Applied' })).toBeTruthy();
     expect(calls).toEqual([]);
     fireEvent.click(screen.getByRole('button', { name: 'Move to Done' }));
-    await waitFor(() => expect(calls).toEqual([{ method: 'PATCH', url: '/api/jobs/1/status', body: { status: 'done', outcome: 'Rejected' } }]));
+    await waitFor(() => expect(calls).toEqual([{ method: 'PATCH', url: '/api/jobs/1/status', body: { status: 'done', outcome: 'Rejected', from: 'applied' } }]));
   });
 
   it('Done on a job still in the Inbox asks "Pass on" and sends Abandoned, with no outcome choice', async () => {
@@ -369,14 +369,526 @@ describe('DetailSheet', () => {
     expect(within(dlg).queryAllByRole('radio')).toEqual([]);
     expect(within(dlg).getByRole('button', { name: 'Keep in Inbox' })).toBeTruthy();
     fireEvent.click(within(dlg).getByRole('button', { name: 'Pass' }));
-    await waitFor(() => expect(calls).toEqual([{ method: 'PATCH', url: '/api/jobs/1/status', body: { status: 'done', outcome: 'Abandoned' } }]));
+    await waitFor(() => expect(calls).toEqual([{ method: 'PATCH', url: '/api/jobs/1/status', body: { status: 'done', outcome: 'Abandoned', from: 'ingested' } }]));
   });
 
   it('a plain status change PATCHes at once', async () => {
     await open(detail(1, { status: 'applied' }));
     fireEvent.click(screen.getByRole('combobox', { name: 'Status' }));
     fireEvent.click(screen.getByRole('option', { name: 'Screening' }));
-    await waitFor(() => expect(calls).toEqual([{ method: 'PATCH', url: '/api/jobs/1/status', body: { status: 'screening' } }]));
+    await waitFor(() => expect(calls).toEqual([{ method: 'PATCH', url: '/api/jobs/1/status', body: { status: 'screening', from: 'applied' } }]));
+  });
+
+  describe('status menu moves', () => {
+    const opts = () => screen.getAllByRole('option').map((o) => o.textContent);
+    const checked = (name: string) => screen.getByRole('option', { name }).getAttribute('data-state') === 'checked';
+    const menu = async (d: JobDetail) => { await open(d); fireEvent.click(screen.getByRole('combobox', { name: 'Status' })); };
+    const status = (eventId: number | null, fail?: string) => server.use(http.patch('*/api/jobs/:id/status', async ({ request, params }) => {
+      calls.push({ method: 'PATCH', url: `/api/jobs/${params.id}/status`, body: await request.json() });
+      return fail ? HttpResponse.json({ message: fail }, { status: 400 }) : HttpResponse.json({ ...detail(Number(params.id)), eventId });
+    }));
+    const undo = () => server.use(http.post('*/api/jobs/:id/status/undo', async ({ request, params }) => { calls.push({ method: 'POST', url: `/api/jobs/${params.id}/status/undo`, body: await request.json() }); return HttpResponse.json(detail(Number(params.id))); }));
+    const lastToast = () => vi.mocked(toast).mock.calls.at(-1)! as unknown as [string, { duration: number; action?: { label: string; onClick: () => void } }];
+
+    it('offers exactly canMove(d.status, ·) plus the current status', async () => {
+      for (const from of STATUSES.filter((s) => s !== 'initialized')) {
+        cleanup();
+        await menu(detail(1, { status: from, snoozedFrom: from === 'snoozed' ? 'applied' : null }));
+        const want = STATUSES.filter((s) => s === from || (s !== 'snoozed' && canMove(from, s))).map((s) => (s === 'ingested' && from !== 'ingested' ? 'To decide' : s === 'ingested' ? 'Inbox' : s[0].toUpperCase() + s.slice(1)));
+        expect(opts().map((o) => o!.replace(/ (where it was|clears the outcome)$/, '')).sort(), from).toEqual(want.sort());
+      }
+    });
+
+    it('the current status option stays enabled (checked, focusable) for an open job and a snoozed job', async () => {
+      await menu(detail(1, { status: 'applied' }));
+      const cur = screen.getByRole('option', { name: 'Applied' });
+      expect([cur.getAttribute('aria-disabled'), cur.getAttribute('data-state')]).toEqual([null, 'checked']);
+      cleanup();
+      await menu(detail(1, { status: 'snoozed', snoozedFrom: 'applied' }));
+      expect(screen.getByRole('option', { name: 'Snoozed' }).getAttribute('aria-disabled')).toBeNull();
+    });
+
+    it('an open job\'s menu does not offer Snoozed: the split button is the way to snooze', async () => {
+      await menu(detail(1, { status: 'applied' }));
+      expect(opts()).toEqual(['Applied', 'Screening', 'Interviewing', 'Offered', 'Negotiation', 'Done']);
+    });
+
+    it('a snoozed job\'s menu lists "Back to where it was" with its snoozedFrom first, tagged "where it was"; Snoozed is checked', async () => {
+      await menu(detail(1, { status: 'snoozed', snoozedFrom: 'screening' }));
+      expect(screen.getByText('Back to where it was')).toBeTruthy();
+      expect(opts()[0]).toBe('Screening where it was');
+      expect(opts().filter((o) => /Screening/.test(o!))).toHaveLength(1);
+      expect(screen.getByRole('option', { name: 'Snoozed' }).getAttribute('aria-disabled')).toBeNull(); // enabled so the menu can focus it
+      expect(checked('Snoozed')).toBe(true);
+      expect(screen.queryByRole('option', { name: /Being read/ })).toBeNull();
+    });
+
+    it('a snoozed job with no snoozedFrom goes back to To decide', async () => {
+      await menu(detail(1, { status: 'snoozed', snoozedFrom: null }));
+      expect(opts()[0]).toBe('To decide where it was');
+    });
+
+    it('a Done job\'s menu has To decide marked "clears the outcome" and no Snoozed', async () => {
+      await menu(detail(1, { status: 'done', outcome: 'Rejected' }));
+      expect(screen.getByRole('option', { name: /^To decide\s+clears the outcome$/ })).toBeTruthy();
+      expect(screen.queryByRole('option', { name: /Snoozed/ })).toBeNull();
+    });
+
+    it('a move that wrote nothing (eventId null) toasts with no Undo', async () => {
+      status(null);
+      await menu(detail(1, { status: 'screening' }));
+      fireEvent.click(screen.getByRole('option', { name: 'Offered' }));
+      await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalled());
+      expect(lastToast()[1].action).toBeUndefined();
+    });
+
+    it('resuming to where it was toasts "back to <state>"; to another state it does not', async () => {
+      status(5);
+      await menu(detail(1, { status: 'snoozed', snoozedFrom: 'screening' }));
+      fireEvent.click(screen.getByRole('option', { name: /^Screening\s+where it was$/ }));
+      await waitFor(() => expect(lastToast()[0]).toBe('Moved Co1 back to Screening.'));
+      cleanup(); vi.mocked(toast).mockClear();
+      await menu(detail(1, { status: 'snoozed', snoozedFrom: 'screening' }));
+      fireEvent.click(screen.getByRole('option', { name: 'Offered' }));
+      await waitFor(() => expect(lastToast()[0]).toBe('Moved Co1 to Offered.'));
+      cleanup(); vi.mocked(toast).mockClear();
+      await menu(detail(1, { status: 'snoozed', snoozedFrom: null }));
+      fireEvent.click(screen.getByRole('option', { name: /^To decide\s+where it was$/ }));
+      await waitFor(() => expect(lastToast()[0]).toBe('Moved Co1 back to To decide.'));
+    });
+
+    it('To decide on a Done job toasts the outcome-cleared text', async () => {
+      status(6);
+      await menu(detail(1, { status: 'done', outcome: 'Rejected' }));
+      fireEvent.click(screen.getByRole('option', { name: /^To decide\s+clears the outcome$/ }));
+      await waitFor(() => expect(lastToast()[0]).toBe('Moved Co1 to To decide. The outcome (Rejected) was cleared.'));
+    });
+
+    it('Done after the outcome dialog toasts with Undo too', async () => {
+      status(7);
+      await menu(detail(1, { status: 'applied' }));
+      fireEvent.click(screen.getByRole('option', { name: 'Done' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Move to Done' }));
+      await waitFor(() => expect([lastToast()[0], lastToast()[1].action?.label]).toEqual(['Moved Co1 to Done.', 'Undo']));
+    });
+
+    it('the status menu sends the status the user saw; a 409 toasts the reason with no Try again', async () => {
+      server.use(http.patch('*/api/jobs/:id/status', async ({ request, params }) => {
+        calls.push({ method: 'PATCH', url: `/api/jobs/${params.id}/status`, body: await request.json() });
+        return HttpResponse.json({ message: 'This job has moved since you opened it.' }, { status: 409 });
+      }));
+      await menu(detail(1, { status: 'snoozed', snoozedFrom: 'applied' }));
+      fireEvent.click(screen.getByRole('option', { name: /^Applied/ }));
+      await waitFor(() => expect(vi.mocked(toast.error)).toHaveBeenCalledTimes(1));
+      expect(calls.filter((c) => c.method === 'PATCH').map((c) => c.body)).toEqual([{ status: 'applied', from: 'snoozed', today: expect.any(String) }]);
+      const [text, o] = vi.mocked(toast.error).mock.calls[0] as unknown as [string, { duration: number; action?: unknown }];
+      expect([text, o.action]).toEqual(["Couldn't move Co1. This job has moved since you opened it.", undefined]);
+    });
+
+    it('a refused move toasts "Couldn\'t move <company>. <reason>" once, with Try again, which sends the same move again', async () => {
+      status(null, "Can't move a Done job to Offered");
+      await menu(detail(1, { status: 'applied' }));
+      fireEvent.click(screen.getByRole('option', { name: 'Offered' }));
+      await waitFor(() => expect(vi.mocked(toast.error)).toHaveBeenCalledTimes(1));
+      const [text, o] = vi.mocked(toast.error).mock.calls[0] as unknown as [string, { duration: number; action: { label: string; onClick: () => void } }];
+      expect([text, o.action.label, o.duration]).toEqual(["Couldn't move Co1. Can't move a Done job to Offered", 'Try again', 6000]);
+      expect(vi.mocked(toast)).not.toHaveBeenCalled();
+      status(8);
+      act(() => o.action.onClick());
+      await waitFor(() => expect(calls.filter((c) => c.method === 'PATCH')).toHaveLength(2));
+      await waitFor(() => expect(lastToast()[0]).toBe('Moved Co1 to Offered.'));
+      expect(vi.mocked(toast.error)).toHaveBeenCalledTimes(1);
+    });
+
+    it('Try again on a refused Done move sends the outcome and note again', async () => {
+      status(null, 'no');
+      await menu(detail(1, { status: 'applied' }));
+      fireEvent.click(screen.getByRole('option', { name: 'Done' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Move to Done' }));
+      await waitFor(() => expect(vi.mocked(toast.error)).toHaveBeenCalledTimes(1));
+      calls.length = 0; status(3);
+      act(() => (vi.mocked(toast.error).mock.calls[0][1] as unknown as { action: { onClick: () => void } }).action.onClick());
+      await waitFor(() => expect(calls).toEqual([{ method: 'PATCH', url: '/api/jobs/1/status', body: { status: 'done', outcome: 'Rejected', from: 'applied' } }]));
+    });
+
+    it('a company name with $ | [ * or a leading - reads literally in the toast', async () => {
+      status(9);
+      await menu(detail(1, { status: 'applied', company: '-$1 |[a*]\nb' }));
+      fireEvent.click(screen.getByRole('option', { name: 'Offered' }));
+      await waitFor(() => expect(lastToast()[0]).toBe('Moved -$1 |[a*]\nb to Offered.'));
+    });
+
+    it('two jobs moved back to back: each toast\'s Undo undoes only its own move', async () => {
+      server.use(http.patch('*/api/jobs/:id/status', ({ params }) => HttpResponse.json({ ...detail(Number(params.id)), eventId: Number(params.id) * 100 })));
+      undo();
+      await menu(detail(1, { status: 'applied' }));
+      fireEvent.click(screen.getByRole('option', { name: 'Offered' }));
+      await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalledTimes(1));
+      cleanup();
+      await menu(detail(2, { status: 'applied' }));
+      fireEvent.click(screen.getByRole('option', { name: 'Offered' }));
+      await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalledTimes(2));
+      calls.length = 0;
+      act(() => (vi.mocked(toast).mock.calls[0][1] as unknown as { action: { onClick: () => void } }).action.onClick());
+      await waitFor(() => expect(calls).toEqual([{ method: 'POST', url: '/api/jobs/1/status/undo', body: { eventId: 100 } }]));
+    });
+  });
+
+  describe('Snooze split button', () => {
+    // Thu 2026-12-17 10:00 in the machine's own zone (the times shown are local).
+    const NOW = new Date(2026, 11, 17, 10, 0, 0);
+    const at = (ms: number) => new Date(NOW.getTime() + ms).toISOString();
+    const H = 3_600_000;
+    const move = (eventId: number | null, fail?: { status: number; message: string }) => server.use(http.patch('*/api/jobs/:id/status', async ({ request, params }) => {
+      calls.push({ method: 'PATCH', url: `/api/jobs/${params.id}/status`, body: await request.json() });
+      return fail ? HttpResponse.json({ message: fail.message }, { status: fail.status }) : HttpResponse.json({ ...detail(Number(params.id)), eventId });
+    }));
+    const undo = () => server.use(http.post('*/api/jobs/:id/status/undo', async ({ request, params }) => { calls.push({ method: 'POST', url: `/api/jobs/${params.id}/status/undo`, body: await request.json() }); return HttpResponse.json(detail(Number(params.id))); }));
+    const toasts = () => vi.mocked(toast).mock.calls as unknown as [string, { duration: number; action?: { label: string; onClick: () => void } }][];
+    const chevron = () => screen.getByRole('button', { name: 'Choose snooze time' });
+    const openMenu = (el: HTMLElement = chevron()) => fireEvent.pointerDown(el, { button: 0, ctrlKey: false });
+    const patches = () => calls.filter((c) => c.method === 'PATCH').map((c) => c.body);
+    beforeEach(() => { localStorage.clear(); vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(NOW); });
+    afterEach(() => { vi.useRealTimers(); localStorage.clear(); vi.unstubAllGlobals(); });
+
+    it('an open job has the split button; Done and a snoozed job do not', async () => {
+      for (const status of ['ingested', 'applied', 'screening', 'interviewing', 'offered', 'negotiation'] as const) {
+        cleanup(); await open(detail(1, { status }));
+        expect(screen.getByRole('button', { name: 'Snooze for 1 day' }), status).toBeTruthy();
+      }
+      for (const status of ['done', 'snoozed'] as const) {
+        cleanup(); await open(detail(1, { status, snoozedFrom: 'applied' }));
+        expect(screen.queryByRole('button', { name: /^Snooze/ }), status).toBeNull();
+      }
+    });
+
+    it('the menu is captioned and lists the four choices with their times from the clock, then Specify a date', async () => {
+      await open(detail(1, { status: 'applied', company: '-$1 |[a*]\nb' }));
+      openMenu();
+      const menu = await screen.findByRole('menu');
+      expect(within(menu).getAllByRole('menuitem')).toHaveLength(5);
+      expect(menu.textContent!.startsWith('Snooze -$1 |[a*]\nb for1 hour')).toBe(true);
+      expect(within(menu).getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['1 hourThu 11:00 AM', '3 hoursThu 1:00 PM', '1 dayFri 10:00 AM', '3 daysSun 10:00 AM', 'Specify a date…']);
+    });
+
+    it('the times are worked out when the menu opens: a panel left open an hour shows times from the later now', async () => {
+      await open(detail(1, { status: 'applied' }));
+      vi.setSystemTime(new Date(NOW.getTime() + H));
+      openMenu();
+      const menu = await screen.findByRole('menu');
+      expect(within(menu).getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['1 hourThu 12:00 PM', '3 hoursThu 2:00 PM', '1 dayFri 11:00 AM', '3 daysSun 11:00 AM', 'Specify a date…']);
+    });
+
+    it('the split pair is a group named Snooze', async () => {
+      await open(detail(1, { status: 'applied' }));
+      const g = screen.getByRole('group', { name: 'Snooze' });
+      expect(within(g).getAllByRole('button').map((b) => b.getAttribute('aria-label') ?? b.textContent)).toEqual(['Snooze for 1 day', 'Choose snooze time']);
+    });
+
+    it('choosing a time sends {status, snoozeUntil, from}, remembers it for the main part, and toasts with Undo', async () => {
+      move(41); undo();
+      await open(detail(1, { status: 'applied' }));
+      openMenu();
+      fireEvent.click(await screen.findByRole('menuitem', { name: /^3 hours/ }));
+      await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeUntil: at(3 * H), from: 'applied' }]));
+      await waitFor(() => expect(toasts()).toHaveLength(1));
+      expect([toasts()[0][0], toasts()[0][1].action?.label, toasts()[0][1].duration]).toEqual(['Snoozed Co1 until Thu, Dec 17, 1:00 PM.', 'Undo', 6000]);
+      expect(localStorage.getItem('jh.snoozeLast')).toBe('"3h"');
+      expect(screen.getByRole('button', { name: 'Snooze for 3 hours' })).toBeTruthy();
+      act(() => toasts()[0][1].action!.onClick());
+      await waitFor(() => expect(calls.at(-1)).toEqual({ method: 'POST', url: '/api/jobs/1/status/undo', body: { eventId: 41 } }));
+    });
+
+    it('the time is computed when it is chosen, not when the menu opened', async () => {
+      move(1);
+      await open(detail(1, { status: 'applied' }));
+      openMenu();
+      const item = await screen.findByRole('menuitem', { name: /^1 hour/ });
+      vi.setSystemTime(new Date(NOW.getTime() + 5 * 60_000));
+      fireEvent.click(item);
+      await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeUntil: at(5 * 60_000 + H), from: 'applied' }]));
+    });
+
+    it('the main part repeats jh.snoozeLast; no, bad or unknown storage means 1 day', async () => {
+      move(1);
+      for (const [stored, want] of [[null, '1 day'], ['{bad', '1 day'], ['"9d"', '1 day'], ['5', '1 day'], ['"3d"', '3 days']] as const) {
+        cleanup(); localStorage.clear(); if (stored != null) localStorage.setItem('jh.snoozeLast', stored);
+        await open(detail(1, { status: 'applied' }));
+        expect(screen.getByRole('button', { name: `Snooze for ${want}` }), String(stored)).toBeTruthy();
+      }
+      calls.length = 0;
+      fireEvent.click(screen.getByRole('button', { name: 'Snooze for 3 days' }));
+      await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeUntil: at(72 * H), from: 'applied' }]));
+    });
+
+    it('a Snooze the server refuses toasts "Couldn\'t snooze <company>." with Try again, which sends it again with a fresh time', async () => {
+      move(null, { status: 400, message: 'Pick a time after now.' });
+      await open(detail(1, { status: 'applied' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Snooze for 1 day' }));
+      await waitFor(() => expect(vi.mocked(toast.error)).toHaveBeenCalledTimes(1));
+      const [text, o] = vi.mocked(toast.error).mock.calls[0] as unknown as [string, { action: { label: string; onClick: () => void } }];
+      expect([text, o.action.label]).toEqual(["Couldn't snooze Co1. Pick a time after now.", 'Try again']);
+      move(2); vi.setSystemTime(new Date(NOW.getTime() + 60_000)); calls.length = 0;
+      act(() => o.action.onClick());
+      await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeUntil: at(60_000 + 24 * H), from: 'applied' }]));
+    });
+
+    it('a 409 on Snooze offers no Try again', async () => {
+      move(null, { status: 409, message: 'This job has moved since you opened it.' });
+      await open(detail(1, { status: 'applied' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Snooze for 1 day' }));
+      await waitFor(() => expect(vi.mocked(toast.error)).toHaveBeenCalledTimes(1));
+      expect((vi.mocked(toast.error).mock.calls[0][1] as { action?: unknown }).action).toBeUndefined();
+    });
+
+    describe('Specify a date', () => {
+      const specify = async () => { openMenu(); fireEvent.click(await screen.findByRole('menuitem', { name: 'Specify a date…' })); return screen.findByRole('dialog', { name: /^Snooze .* until$/ }); };
+      const set = (dlg: HTMLElement, date: string, time: string) => { fireEvent.change(within(dlg).getByLabelText('Date'), { target: { value: date } }); fireEvent.change(within(dlg).getByLabelText('Time'), { target: { value: time } }); };
+      const snoozeBtn = (dlg: HTMLElement) => within(dlg).getByRole('button', { name: 'Snooze' });
+      const disabled = (b: HTMLElement) => b.getAttribute('aria-disabled') === 'true'; // the shared Button marks disabled with aria-disabled
+
+      it('defaults to tomorrow 9:00 AM with the wake line; Snooze sends that time and does not change the main part', async () => {
+        move(3);
+        await open(detail(1, { status: 'applied' }));
+        const dlg = await specify();
+        expect((within(dlg).getByLabelText('Date') as HTMLInputElement).value).toBe('2026-12-18');
+        expect((within(dlg).getByLabelText('Time') as HTMLInputElement).value).toBe('09:00');
+        expect(within(dlg).getByText('Wakes Fri, Dec 18, 9:00 AM (in 23 h)')).toBeTruthy();
+        fireEvent.click(snoozeBtn(dlg));
+        await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeUntil: new Date(2026, 11, 18, 9, 0).toISOString(), from: 'applied' }]));
+        await waitFor(() => expect(toasts()[0][0]).toBe('Snoozed Co1 until Fri, Dec 18, 9:00 AM.'));
+        expect(screen.queryByRole('dialog', { name: /^Snooze .* until$/ })).toBeNull();
+        expect(localStorage.getItem('jh.snoozeLast')).toBeNull();
+      });
+
+      it('days away read "in n d"', async () => {
+        await open(detail(1, { status: 'applied' }));
+        const dlg = await specify();
+        set(dlg, '2026-12-27', '10:00');
+        expect(within(dlg).getByText('Wakes Sun, Dec 27, 10:00 AM (in 10 d)')).toBeTruthy();
+      });
+
+      it('a time not after now, an empty field and a time over a year out show their error and disable Snooze; the edges enable it', async () => {
+        await open(detail(1, { status: 'applied' }));
+        const dlg = await specify();
+        for (const [date, time, msg] of [['2026-12-17', '10:00', 'Pick a time after now.'], ['2026-12-16', '09:00', 'Pick a time after now.'], ['2027-12-19', '10:01', 'Pick a time within a year.'], ['', '09:00', 'Not a valid time.'], ['2026-12-18', '', 'Not a valid time.']] as const) {
+          set(dlg, date, time);
+          expect(within(dlg).getByRole('alert').textContent, `${date} ${time}`).toBe(msg);
+          expect(disabled(snoozeBtn(dlg)), `${date} ${time}`).toBe(true);
+        }
+        for (const [date, time] of [['2026-12-17', '10:01'], ['2027-12-18', '10:00']] as const) { // one minute from now; exactly 366 days
+          set(dlg, date, time);
+          expect(within(dlg).queryByRole('alert'), `${date} ${time}`).toBeNull();
+          expect(disabled(snoozeBtn(dlg)), `${date} ${time}`).toBe(false);
+        }
+      });
+
+      it('Enter in the date or time field snoozes a valid time and does nothing for a past or too-far one', async () => {
+        move(3);
+        await open(detail(1, { status: 'applied' }));
+        const dlg = await specify();
+        for (const [date, time] of [['2026-12-17', '09:00'], ['2027-12-19', '10:01'], ['', '09:00']] as const) {
+          set(dlg, date, time);
+          fireEvent.submit(within(dlg).getByLabelText('Time').closest('form')!);
+        }
+        await Promise.resolve();
+        expect(patches()).toEqual([]);
+        set(dlg, '2026-12-20', '08:30');
+        fireEvent.submit(within(dlg).getByLabelText('Date').closest('form')!);
+        await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeUntil: new Date(2026, 11, 20, 8, 30).toISOString(), from: 'applied' }]));
+      });
+
+      it('the main part keeps the visible text "Snooze · 1d" while its name says for how long', async () => {
+        await open(detail(1, { status: 'applied' }));
+        expect(screen.getByRole('button', { name: 'Snooze for 1 day' }).textContent).toBe('Snooze · 1d');
+      });
+
+      it('Cancel sends nothing', async () => {
+        await open(detail(1, { status: 'applied' }));
+        const dlg = await specify();
+        fireEvent.click(within(dlg).getByRole('button', { name: 'Cancel' }));
+        await waitFor(() => expect(screen.queryByRole('dialog', { name: /^Snooze .* until$/ })).toBeNull());
+        expect(calls).toEqual([]);
+      });
+
+      it('a refused Specify toasts with Try again, which reopens the dialog and sends nothing', async () => {
+        move(null, { status: 400, message: 'Pick a time after now.' });
+        await open(detail(1, { status: 'applied' }));
+        fireEvent.click(snoozeBtn(await specify()));
+        await waitFor(() => expect(vi.mocked(toast.error)).toHaveBeenCalledTimes(1));
+        expect(screen.queryByRole('dialog', { name: /^Snooze .* until$/ })).toBeNull();
+        calls.length = 0;
+        act(() => (vi.mocked(toast.error).mock.calls[0][1] as unknown as { action: { onClick: () => void } }).action.onClick());
+        expect(await screen.findByRole('dialog', { name: /^Snooze .* until$/ })).toBeTruthy();
+        expect(calls).toEqual([]);
+      });
+
+      it('Try again after a refused Specify reopens it at the date and time that was picked, not tomorrow 9:00', async () => {
+        move(null, { status: 400, message: 'Network down.' });
+        await open(detail(1, { status: 'applied' }));
+        const dlg = await specify();
+        set(dlg, '2026-12-25', '15:30');
+        fireEvent.click(snoozeBtn(dlg));
+        await waitFor(() => expect(vi.mocked(toast.error)).toHaveBeenCalledTimes(1));
+        act(() => (vi.mocked(toast.error).mock.calls[0][1] as unknown as { action: { onClick: () => void } }).action.onClick());
+        const again = await screen.findByRole('dialog', { name: /^Snooze .* until$/ });
+        expect([(within(again).getByLabelText('Date') as HTMLInputElement).value, (within(again).getByLabelText('Time') as HTMLInputElement).value]).toEqual(['2026-12-25', '15:30']);
+      });
+    });
+
+    it('on a phone the menu is a bottom sheet with the same choices', async () => {
+      vi.stubGlobal('matchMedia', (q: string) => ({ matches: true, media: q, addEventListener: () => undefined, removeEventListener: () => undefined, addListener: () => undefined, removeListener: () => undefined }));
+      move(5);
+      await open(detail(1, { status: 'applied' }));
+      fireEvent.click(chevron());
+      const sheet = await screen.findByRole('dialog', { name: 'Snooze Co1 for' });
+      expect(sheet.getAttribute('data-side')).toBe('bottom');
+      expect(screen.queryByRole('menu')).toBeNull();
+      expect(within(sheet).getAllByRole('button').map((b) => b.textContent)).toEqual(['1 hourThu 11:00 AM', '3 hoursThu 1:00 PM', '1 dayFri 10:00 AM', '3 daysSun 10:00 AM', 'Specify a date…']);
+      fireEvent.click(within(sheet).getByRole('button', { name: /^1 day/ }));
+      await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeUntil: at(24 * H), from: 'applied' }]));
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Snooze Co1 for' })).toBeNull());
+    });
+
+    it('on a phone the triggers announce the sheet and get focus back when it closes', async () => {
+      vi.stubGlobal('matchMedia', (q: string) => ({ matches: true, media: q, addEventListener: () => undefined, removeEventListener: () => undefined, addListener: () => undefined, removeListener: () => undefined }));
+      await open(detail(1, { status: 'applied' }));
+      const btn = chevron(); // the page behind an open sheet is hidden from queries: keep the element
+      expect([btn.getAttribute('aria-haspopup'), btn.getAttribute('aria-expanded')]).toEqual(['dialog', 'false']);
+      fireEvent.click(btn);
+      const sheet = await screen.findByRole('dialog', { name: 'Snooze Co1 for' });
+      expect(btn.getAttribute('aria-expanded')).toBe('true');
+      fireEvent.keyDown(sheet, { key: 'Escape' });
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Snooze Co1 for' })).toBeNull());
+      await waitFor(() => expect(document.activeElement).toBe(btn));
+      expect(btn.getAttribute('aria-expanded')).toBe('false');
+    });
+
+    it('on a phone Change… on a snoozed job announces the sheet and gets focus back', async () => {
+      vi.stubGlobal('matchMedia', (q: string) => ({ matches: true, media: q, addEventListener: () => undefined, removeEventListener: () => undefined, addListener: () => undefined, removeListener: () => undefined }));
+      await open(detail(1, { status: 'snoozed', snoozedFrom: 'applied', snoozeUntil: new Date(2026, 11, 19, 15, 30).toISOString() }));
+      const change = screen.getByRole('button', { name: 'Change…' });
+      expect([change.getAttribute('aria-haspopup'), change.getAttribute('aria-expanded')]).toEqual(['dialog', 'false']);
+      fireEvent.click(change);
+      const sheet = await screen.findByRole('dialog', { name: 'Snooze Co1 for' });
+      expect(change.getAttribute('aria-expanded')).toBe('true');
+      fireEvent.keyDown(sheet, { key: 'Escape' });
+      await waitFor(() => expect(document.activeElement).toBe(change));
+    });
+
+    it('the status select, the main part and the chevron share a size and grow to 40 px on a phone', async () => {
+      await open(detail(1, { status: 'applied' }));
+      const parts = [screen.getByRole('combobox', { name: 'Status' }), screen.getByRole('button', { name: 'Snooze for 1 day' }), chevron()];
+      expect(parts.map((p) => p.className.split(/\s+/).includes('max-sm:min-h-10'))).toEqual([true, true, true]);
+      expect(parts.map((p) => /(^| )(h-7|size-7)( |$)|data-\[size=sm\]:h-7/.test(p.className))).toEqual([true, true, true]);
+    });
+
+    describe('focus stays in the panel', () => {
+      // The detail follows the PATCH, as the real server's does: the panel swaps the split button for the strip (and back) while focus is on the button just used.
+      const live = async (start: JobDetail) => {
+        let cur = start;
+        built.push(cur);
+        server.use(
+          http.get('*/api/jobs/:id', () => HttpResponse.json(cur)),
+          http.patch('*/api/jobs/:id/status', async ({ request }) => {
+            const b = await request.json() as { status: JobDetail['status']; snoozeUntil?: string };
+            cur = { ...cur, status: b.status, snoozeUntil: b.snoozeUntil ?? null, snoozedFrom: b.status === 'snoozed' ? cur.status : null };
+            return HttpResponse.json({ ...cur, eventId: 7 });
+          }),
+        );
+        renderWithClient(<DetailSheet id={start.id} onClose={vi.fn()} />);
+        await screen.findByRole('button', { name: 'Close' });
+      };
+      const focused = (name: string) => waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name })));
+      const dialog = () => screen.findByRole('dialog', { name: /^Snooze .* until$/ });
+      const viaSpecify = async (opener: () => HTMLElement) => { openMenu(opener()); fireEvent.click(await screen.findByRole('menuitem', { name: 'Specify a date…' })); return dialog(); };
+
+      it('a snooze from the main part, the menu or Specify lands on Change…', async () => {
+        await live(detail(1, { status: 'applied' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Snooze for 1 day' }));
+        await focused('Change…');
+        cleanup(); await live(detail(1, { status: 'applied' }));
+        openMenu();
+        fireEvent.click(await screen.findByRole('menuitem', { name: /^1 hour/ }));
+        await focused('Change…');
+        cleanup(); await live(detail(1, { status: 'applied' }));
+        fireEvent.click(within(await viaSpecify(chevron)).getByRole('button', { name: 'Snooze' }));
+        await focused('Change…');
+      });
+
+      it('Cancel and Escape on Specify go back to the button that opened it', async () => {
+        await live(detail(1, { status: 'applied' }));
+        fireEvent.click(within(await viaSpecify(chevron)).getByRole('button', { name: 'Cancel' }));
+        await waitFor(() => expect(screen.queryByRole('dialog', { name: /^Snooze .* until$/ })).toBeNull());
+        await focused('Choose snooze time');
+        fireEvent.keyDown(await viaSpecify(chevron), { key: 'Escape' });
+        await waitFor(() => expect(screen.queryByRole('dialog', { name: /^Snooze .* until$/ })).toBeNull());
+        await focused('Choose snooze time');
+        cleanup();
+        await live(detail(1, { status: 'snoozed', snoozedFrom: 'applied', snoozeUntil: at(5 * H) }));
+        fireEvent.click(within(await viaSpecify(() => screen.getByRole('button', { name: 'Change…' }))).getByRole('button', { name: 'Cancel' }));
+        await waitFor(() => expect(screen.queryByRole('dialog', { name: /^Snooze .* until$/ })).toBeNull());
+        await focused('Change…');
+      });
+
+      it('Wake now lands on the Snooze button of the job it returned to', async () => {
+        await live(detail(1, { status: 'snoozed', snoozedFrom: 'applied', snoozeUntil: at(5 * H) }));
+        fireEvent.click(screen.getByRole('button', { name: 'Wake now' }));
+        await focused('Snooze for 1 day');
+      });
+
+      it('a refused snooze moves nothing and focus is not pulled anywhere', async () => {
+        await live(detail(1, { status: 'applied' }));
+        move(null, { status: 500, message: 'busy' });
+        const main = screen.getByRole('button', { name: 'Snooze for 1 day' });
+        main.focus();
+        fireEvent.click(main);
+        await waitFor(() => expect(vi.mocked(toast.error)).toHaveBeenCalled());
+        expect(document.activeElement).toBe(main);
+      });
+    });
+
+    describe('a snoozed job', () => {
+      const snoozed = (o: Partial<JobDetail> = {}) => detail(1, { status: 'snoozed', snoozedFrom: 'screening', snoozeUntil: new Date(2026, 11, 19, 15, 30).toISOString(), ...o });
+
+      it('shows the strip with when it wakes; its status menu keeps the way back', async () => {
+        await open(snoozed());
+        expect(screen.getByText('Snoozed until Sat, Dec 19, 3:30 PM')).toBeTruthy();
+        expect(screen.getByRole('button', { name: 'Wake now' })).toBeTruthy();
+        expect(screen.getByRole('button', { name: 'Change…' })).toBeTruthy();
+        fireEvent.click(screen.getByRole('combobox', { name: 'Status' }));
+        expect(screen.getByText('Back to where it was')).toBeTruthy();
+      });
+
+      it('Wake now sends from snoozed, back to where it was, and toasts "Moved … back to …" with Undo', async () => {
+        move(12);
+        await open(snoozed());
+        fireEvent.click(screen.getByRole('button', { name: 'Wake now' }));
+        await waitFor(() => expect(patches()).toEqual([{ status: 'screening', from: 'snoozed' }]));
+        await waitFor(() => expect([toasts()[0][0], toasts()[0][1].action?.label]).toEqual(['Moved Co1 back to Screening.', 'Undo']));
+      });
+
+      it('Wake now with no snoozedFrom goes to To decide', async () => {
+        move(12);
+        await open(snoozed({ snoozedFrom: null }));
+        fireEvent.click(screen.getByRole('button', { name: 'Wake now' }));
+        await waitFor(() => expect(patches()).toEqual([{ status: 'ingested', from: 'snoozed' }]));
+      });
+
+      it('Change… sends from snoozed with the new time; the answer wrote no event, so the toast has no Undo', async () => {
+        move(null);
+        await open(snoozed());
+        openMenu(screen.getByRole('button', { name: 'Change…' }));
+        fireEvent.click(await screen.findByRole('menuitem', { name: /^1 day/ }));
+        await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeUntil: at(24 * H), from: 'snoozed' }]));
+        await waitFor(() => expect([toasts()[0][0], toasts()[0][1].action]).toEqual(['Snoozed Co1 until Fri, Dec 18, 10:00 AM.', undefined]));
+      });
+
+      it('a snoozed job with no wake time still shows the strip', async () => {
+        await open(snoozed({ snoozeUntil: null }));
+        expect(screen.getByRole('button', { name: 'Wake now' }).parentElement!.textContent).toBe('SnoozedWake nowChange…');
+      });
+    });
   });
 
   it('actions: Re-run research and Re-score post runs; Open original post links the url; Archive patches then closes', async () => {
@@ -1433,7 +1945,7 @@ describe('DetailSheet', () => {
       await open(detail(1, { status: 'screening' }));
       fireEvent.click(screen.getByRole('combobox', { name: 'Status' }));
       fireEvent.click(screen.getByRole('option', { name: 'Applied' }));
-      await waitFor(() => expect(calls).toEqual([{ method: 'PATCH', url: '/api/jobs/1/status', body: { status: 'applied', today: '2026-11-28' } }]));
+      await waitFor(() => expect(calls).toEqual([{ method: 'PATCH', url: '/api/jobs/1/status', body: { status: 'applied', from: 'screening', today: '2026-11-28' } }]));
     });
   });
 

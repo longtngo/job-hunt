@@ -8,3 +8,8 @@ export const safeJson = (s: string | null): unknown => {
     return undefined;
   }
 };
+
+/** For a modal's onInteractOutside: a press or focus on a toast (its Undo) is not "outside", so it must not close the modal. */
+export const keepOpenForToast = (e: Event) => {
+  if (e.target instanceof Element && e.target.closest('[data-sonner-toaster]')) e.preventDefault();
+};

@@ -30,6 +30,8 @@ const Toaster = ({ ...props }: ToasterProps) => {
           '--normal-text': 'var(--popover-foreground)',
           '--normal-border': 'var(--border)',
           '--border-radius': 'var(--radius)',
+          // A modal (the job panel) sets pointer-events: none on body and the toaster inherits it: Undo would hit what is under the toast.
+          pointerEvents: 'auto',
         } as React.CSSProperties
       }
       toastOptions={{

@@ -9,6 +9,7 @@ import { focusAfterUndo } from '@/lib/return-focus';
 import { MetaLine, NewChip } from '@/features/shared/MetaLine';
 import { ScoreTile } from '@/features/shared/ScoreTile';
 import { CardScores, useCardDraft } from './CardScores';
+import { InboxSection, firstNames } from './InboxSection';
 
 export interface RejectedProps {
   /** Already limited to the jobs shown (the filter, archived jobs). */
@@ -120,19 +121,16 @@ export function RejectedSection({ entries, jobs, line, onOpen, say: sayTo }: Rej
   };
 
   return (
-    <section ref={ref} aria-labelledby="inbox-rejected" data-focus-group className="mt-6 first:mt-0">
-      <div className="mb-1 flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <h2 id="inbox-rejected" tabIndex={-1} className="text-lg font-semibold outline-none">{copy.rejected.title}</h2>
-        <span className="text-sm text-muted-foreground">{copy.rejected.header(n, sameLine ? line : null)}</span>
-        {n > 1 && <Button size="sm" variant="outline" disabled={ok.isPending || cardsOut > 0} onClick={(e) => okAll(e.currentTarget)}>{copy.rejected.okAll(n)}</Button>}
-      </div>
+    <InboxSection ref={ref} id="inbox-rejected" data-focus-group title={copy.rejected.title} count={n} summary={firstNames(cards.map(({ job }) => companyLabel(job)))} className="mt-6 first:mt-0"
+      sub={<span className="text-sm text-muted-foreground">{copy.rejected.header(n, sameLine ? line : null)}</span>}
+      actions={n > 1 && <Button size="sm" variant="outline" disabled={ok.isPending || cardsOut > 0} onClick={(e) => okAll(e.currentTarget)}>{copy.rejected.okAll(n)}</Button>}>
       <p className="mb-2.5 text-xs text-muted-foreground">{n ? copy.rejected.hint : copy.rejected.empty(line)}</p>
       {!sayTo && <p role="status" className="sr-only">{said}</p>}
       {list.map(({ e, job }) => <RejectedCard key={job.id} entry={e} job={job} line={line} onOpen={onOpen} onGone={() => gone(job.id)} held={ok.isPending} begin={begin} end={end} undoing={undoing} />)}
       {cards.length > shown && (
         <Button variant="outline" onClick={() => { focusAt.current = shown; setShown(shown + MORE); }}>{copy.rejected.more(Math.min(MORE, cards.length - shown))}</Button>
       )}
-    </section>
+    </InboxSection>
   );
 }
 

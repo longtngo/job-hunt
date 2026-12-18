@@ -8,7 +8,7 @@ import { testQueryClient } from '../test/fixtures';
 import { createQueryClient } from './query-client';
 import {
   hasPending, useActivity, useAddAnswer, useAnswer, useApply, useApplyAction, useApplyRun, useApprove, useConfirmSent, useControl, useCreateManual, useDeleteAnswer, useDeleteRound, useDraftAgain, useEnqueue,
-  useJob, useJobs, useKeepOpen, useMarkViewed, useMoveBack, useNotDuplicate, usePatchAnswer, usePatchJob, usePauseQueue, useResearchRound, useRun, useRunNext, useRuns, useSetAdjust, useSetNote, useSetScores, useSetStatus, useStartOver,
+  useJob, useJobs, useKeepOpen, useMarkViewed, useMoveBack, useNotDuplicate, usePatchAnswer, usePatchJob, usePauseQueue, useResearchRound, useRun, useRunNext, useRuns, useSetAdjust, useSetNote, useSetScores, useSetStatus, useStartOver, useUndoMove,
   useLostSave, useSearches, useSearchRuns, useAddHit, useAiProbe,
 } from './hooks';
 vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
@@ -549,7 +549,7 @@ describe('useSetStatus with useJobs', () => {
     const hook = renderHook(() => { const jobs = useJobs(); const set = useSetStatus(); seen.push(jobs.data?.jobs.find((x) => x.id === 1)?.status); return { jobs, set }; }, { wrapper: wrap(qc) });
     const row = (id: number) => hook.result.current.jobs.data?.jobs.find((x) => x.id === id);
     const shown = (id: number) => row(id)?.status;
-    const move = (id: number, status: string, outcome?: string) => act(() => { void hook.result.current.set.mutateAsync({ id, status, outcome } as never).catch(() => undefined); });
+    const move = (id: number, status: string, outcome?: string, snoozeUntil?: string) => act(() => { void hook.result.current.set.mutateAsync({ id, status, outcome, snoozeUntil } as never).catch(() => undefined); });
     const arrived = (n: number) => waitFor(() => expect(arrivals.length).toBe(n));
     const settle = async (status: string, ok: boolean) => { await waitFor(() => expect(held.find((h) => h.status === status)).toBeTruthy()); await act(async () => { held.find((h) => h.status === status)!.settle(ok); await new Promise((r) => setTimeout(r, 30)); }); };
     // A refetch that has also reached the component: refetchQueries resolves before TanStack notifies observers, so wait for the new dataUpdatedAt and a render tick.
@@ -581,6 +581,23 @@ describe('useSetStatus with useJobs', () => {
     t.move(1, 'done', 'hired'); await t.arrived(2);
     expect((t.row(1) as { outcome: unknown }).outcome).toBe('hired');
     await t.settle('1:done', false);
+  });
+
+  it('a snooze shows the job as snoozed from its old status before the refetch; any other move clears it; a snooze of a snoozed job keeps it', async () => {
+    const t = setup([{ id: 1, status: 'screening', snoozedFrom: null, wokeAt: '2026-12-17T09:00:00.000Z' }, { id: 2, status: 'snoozed', snoozedFrom: 'applied' }] as never);
+    await waitFor(() => expect(t.shown(1)).toBe('screening'));
+    t.move(1, 'snoozed', undefined, '2026-12-20T10:00:00.000Z'); await t.arrived(1);
+    expect(t.row(1)?.snoozedFrom).toBe('screening');
+    expect(t.row(1)?.wokeAt).toBeNull(); // any move clears the woken mark, as the server does
+    expect(t.row(1)?.snoozeUntil).toBe('2026-12-20T10:00:00.000Z'); // the wake time shows at once
+    t.move(2, 'snoozed', undefined, '2026-12-21T10:00:00.000Z'); await t.arrived(2);
+    expect(t.row(2)?.snoozedFrom).toBe('applied'); // already snoozed: a repeat must not record "snoozed" as where it was
+    expect(t.row(2)?.snoozeUntil).toBe('2026-12-21T10:00:00.000Z'); // Change… moves the wake time
+    await t.settle('2:snoozed', false); // one job's moves run in order: the next waits for this one
+    t.move(2, 'applied'); await t.arrived(3);
+    expect(t.row(2)?.snoozedFrom).toBeNull();
+    expect(t.row(2)?.snoozeUntil).toBeNull(); // out of Snoozed: no wake time
+    await t.settle('1:snoozed', false); await t.settle('2:applied', false);
   });
 
   it('a shown move keeps one statusChangedAt, the time it was made', async () => {
@@ -709,5 +726,22 @@ describe('useSetStatus with useJobs', () => {
     t.move(1, 'screening'); t.move(2, 'screening');
     await waitFor(() => expect(t.arrivals).toEqual(['1:screening', '2:screening']));
     await t.settle('1:screening', false); await t.settle('2:screening', false);
+  });
+});
+
+describe('useUndoMove', () => {
+  it('POSTs the event id to the job\'s undo route and refreshes the lists and the open detail', async () => {
+    const hits: string[] = []; const reads = { jobs: 0, job: 0 };
+    server.use(
+      http.post('*/api/jobs/:id/status/undo', async ({ request, params }) => { hits.push(`${params.id} ${await request.text()}`); return HttpResponse.json({ id: 4 }); }),
+      http.get('*/api/jobs', () => { reads.jobs++; return HttpResponse.json({ jobs: [], noProfile: false, rejected: [], line: 5 }); }),
+      http.get('*/api/jobs/:id', () => { reads.job++; return HttpResponse.json({ id: 4 }); }),
+    );
+    const qc = testQueryClient();
+    const { result } = renderHook(() => ({ jobs: useJobs(), job: useJob(4), undo: useUndoMove() }), { wrapper: wrap(qc) });
+    await waitFor(() => expect(reads).toEqual({ jobs: 1, job: 1 }));
+    await act(() => result.current.undo.mutateAsync({ id: 4, eventId: 77 }));
+    expect(hits).toEqual(['4 {"eventId":77}']);
+    await waitFor(() => expect(reads).toEqual({ jobs: 2, job: 2 }));
   });
 });

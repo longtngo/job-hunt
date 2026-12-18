@@ -219,12 +219,12 @@ describe('setStatus', () => {
       expect(() => f.svc.setStatus(id, 'ingested', 'user')).toThrow(BadRequestException);
     });
 
-    it('is refused for a job passed from the Inbox (ingested to done)', () => {
+    it('is a plain move back for a job passed from the Inbox (ingested to done): the outcome is cleared', () => {
       const id = mk();
       f.svc.setStatus(id, 'ingested', 'system');
       f.svc.setStatus(id, 'done', 'user', { outcome: 'Abandoned' });
-      expect(() => f.svc.setStatus(id, 'ingested', 'user')).toThrow(BadRequestException);
-      expect(status(id).status).toBe('done');
+      f.svc.setStatus(id, 'ingested', 'user');
+      expect(status(id)).toMatchObject({ status: 'ingested', outcome: null });
     });
 
     it('never lets a user move to initialized', () => {
@@ -463,7 +463,7 @@ describe('sweep: dismissBelowLine', () => {
     let n = 0;
     vi.spyOn(f.svc, 'setStatus').mockImplementation((...args) => {
       if (++n === 2) throw new Error('disk full');
-      real(...args);
+      return real(...args);
     });
     expect(() => f.svc.dismissBelowLine(5)).toThrow('disk full');
     expect(n).toBe(2);

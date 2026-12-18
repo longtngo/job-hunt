@@ -1,12 +1,12 @@
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, type OnModuleInit } from '@nestjs/common';
 import {
-  addDays, BREAKDOWN_KEYS, MatchOutput, PIPELINE_STEPS, roleKey, statusLabel, autoDismissAfterRefreshNote, bareName, leadingUrl, autoDismissNote, companyKey, isOldResearch, localDay, rejectName, researchExpiresAt, belowLine, copy, shortSalary, postedBand, bandMoved, errorMessage, clearsLine, isSystemStatus, urlKey, effectiveScore, hasRatings, foldRatings, foldNotes, agreement, learnedLine, lessonStats, scoreWeightsFromProfile,
+  addDays, BREAKDOWN_KEYS, MatchOutput, PIPELINE_STEPS, roleKey, statusLabel, autoDismissAfterRefreshNote, bareName, leadingUrl, autoDismissNote, companyKey, isOldResearch, localDay, rejectName, researchExpiresAt, belowLine, copy, shortSalary, postedBand, bandMoved, errorMessage, clearsLine, canMove, urlKey, effectiveScore, hasRatings, foldRatings, foldNotes, agreement, learnedLine, lessonStats, scoreWeightsFromProfile,
   type Client, type CompanyView, type HistoryItem, type RejectedEntry, type SignalKind, type CreateJobsResult, type CreateManualResult, type ManualJobInput, type ErrorKind, type JobDetail, type JobRef, type LearnedLine, type JobSummary, type JobsData, type Outcome, type ParseOutput,
   type PipelineKind, type ResearchOutput, type RunKind, type RunRow as RunDto, type ScoreOutput, type ScreenOutput, type Status, type ScoreKey, type RatingRow, type YourScores, type YourScoresPatch, type BreakdownKey,
-  APPLY_OPEN_STATES, protectedApplying, type ApplyRecord, type ApplyState,
+  APPLY_OPEN_STATES, protectedApplying, SNOOZE_WAKE_NOTE, type ApplyRecord, type ApplyState,
 } from '@jh/shared';
-import type { z } from 'zod';
-import { and, asc, desc, eq, gte, inArray, isNull, sql } from 'drizzle-orm';
+import { z } from 'zod';
+import { and, asc, desc, eq, gte, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { extractText } from 'unpdf';
@@ -28,6 +28,8 @@ type StatusEventRow = typeof statusEvents.$inferSelect;
 
 /** How long after "I applied" its Undo is still taken. */
 const UNDO_WINDOW = 60_000;
+const SNOOZE_MAX = 366 * 86_400_000;
+const SnoozeIso = z.iso.datetime({ offset: true }); // an explicit offset; also rejects date-only and rolled-over days (2027-02-30)
 /** Round outcomes that close a round; a null or Pending round is still upcoming. */
 const SETTLED = ['Passed', 'Failed'];
 const STEP = { read: [1, 'Reading the post'], match: [1, 'Reading the post'], screen: [2, 'Quick check'], research: [3, copy.researching.company], score: [4, 'Scoring fit'] } as const;
@@ -286,6 +288,12 @@ export function historyOf(o: JobRow, events: StatusEventRow[], applied: Applied 
   ];
   return items.sort((a, b) => a.at.localeCompare(b.at));
 }
+/** The move to Applied that the agent's confirmed send made on a snoozed job: agentApplied's setStatus marks its undo record `agent`. A user's Wake now writes the same move without it. */
+export function sentWhileSnoozed(e: Pick<StatusEventRow, 'fromStatus' | 'toStatus' | 'undoJson'>): boolean {
+  if (e.fromStatus !== 'snoozed' || e.toStatus !== 'applied') return false;
+  try { return JSON.parse(e.undoJson ?? 'null')?.agent === true; } catch { return false; }
+}
+
 /** In the Inbox: ingested and not archived (a row has `archivedAt`, a summary `archived`). */
 export const inInbox = (j: { status: string; archivedAt?: Date | null; archived?: boolean }): boolean => j.status === 'ingested' && !j.archivedAt && !j.archived;
 export const onBoard = (j: Pick<JobRow, 'archivedAt' | 'status'>): boolean => j.archivedAt === null && j.status !== 'done';
@@ -339,10 +347,11 @@ export const stoppedByFlag = (j: Pick<JobRow, 'duplicateOf' | 'applyAgainAt' | '
   j.duplicateOf !== null && j.applyAgainAt === null && j.status === 'initialized';
 /** The score a job shows: its newest done score run with real output; an output-less (empty-profile) run never hides it. */
 const newestRealScore = (rs: RunRow[]): RunRow | undefined => rs.filter((r) => r.kind === 'score' && r.state === 'done' && scoreOutput(r) !== null).at(-1);
-/** JobSummary.movedBack (R9): an Inbox job whose newest status event is a move back out of Done. Only a move back writes done -> ingested
- * (a user move to a system status is refused; I applied's Undo deletes its event, leaving the move back newest again). */
+/** JobSummary.movedBack (R9): an Inbox job whose newest status event is a move back out of Done or Snoozed. Only a move back writes
+ * done -> ingested or snoozed -> ingested (canMove refuses every other user move to a system status; I applied's Undo deletes its event,
+ * leaving the move back newest again). */
 const isMovedBack = (j: Pick<JobRow, 'status'>, newest: StatusEventRow | null): boolean =>
-  j.status === 'ingested' && newest?.fromStatus === 'done' && newest.toStatus === 'ingested';
+  j.status === 'ingested' && (newest?.fromStatus === 'done' || newest?.fromStatus === 'snoozed') && newest.toStatus === 'ingested';
 
 /** Why `scoreWeightsFromProfile` reported a loss (invariant 9): the three causes the warn names, and the keys it rejected.
  * Shared has no logger, so the boundary that resolved classifies. Only reached when the reader already set `fellBack`.
@@ -646,7 +655,7 @@ export class JobsService implements OnModuleInit {
   }
 
   /** Not right: a listed job back to the Inbox, saving `scores` first; with scores it moves only if they clear the current line (I4),
-   * else 409 and nothing is saved. The one writer of a done -> ingested event (isMovedBack relies on it). No outcome (R7). */
+   * else 409 and nothing is saved. The writer of a done -> ingested event besides a user's own move (setStatus; isMovedBack reads both). No outcome (R7). */
   moveBack(jobId: number, eventId: number, scores?: YourScoresPatch): void {
     this.job(jobId);
     // Resolved at the TOP, before the transaction: the `moved_back` row is written on the no-scores path too (Rejected.tsx
@@ -689,6 +698,38 @@ export class JobsService implements OnModuleInit {
     this.leftInbox(jobId); // back to Done: out of the Inbox
   }
 
+  /**
+   * A true Undo of the user's newest move (the toast's, eventId from setStatus): deletes the event and its signals and puts back what
+   * undo_json recorded. The agent's confirmed-send signal is detached, not deleted (that application really went out). A follow-up
+   * is restored only when the move changed it (it set one, or Done cleared it), so a later hand edit survives.
+   */
+  undoMove(jobId: number, eventId: number): void {
+    const nothing = () => new BadRequestException('Nothing to undo.');
+    let toStatus: Status;
+    this.db.transaction((tx) => {
+      const j = this.job(jobId);
+      const last = tx.select().from(statusEvents).where(eq(statusEvents.jobId, jobId)).orderBy(desc(statusEvents.id)).limit(1).get();
+      if (!last || last.id !== eventId || !last.fromStatus || j.archivedAt) throw nothing();
+      // Positive parse: an unreadable record (or none: a system move, a move back) refuses rather than restoring garbage.
+      let u: Partial<Record<'outcome' | 'followUpOn' | 'followUpReason' | 'statusChangedAt' | 'snoozeUntil', unknown>> | null;
+      try { u = JSON.parse(last.undoJson ?? 'null'); } catch { throw nothing(); }
+      const str = (v: unknown) => v === null || typeof v === 'string';
+      if (!u || !str(u.outcome) || !str(u.followUpOn) || !str(u.followUpReason) || !Number.isFinite(u.statusChangedAt)) throw nothing();
+      // Only a move out of snoozed carries a wake time to put back; a record without the key (an older move) restores none.
+      if (u.snoozeUntil != null && !Number.isFinite(u.snoozeUntil)) throw nothing();
+      if (this.now() - last.at.getTime() > UNDO_WINDOW) throw new BadRequestException('Too late to undo that move');
+      tx.update(ratingEvents).set({ statusEventId: null }).where(and(eq(ratingEvents.statusEventId, last.id), eq(ratingEvents.by, 'agent'))).run();
+      tx.delete(ratingEvents).where(eq(ratingEvents.statusEventId, last.id)).run(); // foreign keys need it gone first
+      tx.delete(statusEvents).where(eq(statusEvents.id, last.id)).run();
+      const followUp = last.followUpSet || last.toStatus === 'done' ? { followUpOn: u.followUpOn as string | null, followUpReason: u.followUpReason as string | null } : {};
+      tx.update(jobs).set({ status: last.fromStatus as Status, outcome: u.outcome as Outcome | null, statusChangedAt: new Date(u.statusChangedAt as number),
+        snoozeUntil: last.fromStatus === 'snoozed' && u.snoozeUntil != null ? new Date(u.snoozeUntil as number) : null, ...followUp }).where(eq(jobs.id, jobId)).run();
+      toStatus = last.toStatus as Status;
+    });
+    this.lessonsChanged();
+    if (toStatus! === 'ingested') this.leftInbox(jobId); // back out of the Inbox
+  }
+
   /** Every job's newest status event (by id), in one read; a job with none is absent. */
   private newestEvents(): Map<number, StatusEventRow> {
     // ponytail: reads every status event to find each job's newest; fine for one user. Upgrade path: max(id) grouped by job.
@@ -705,6 +746,13 @@ export class JobsService implements OnModuleInit {
       for (const e of this.db.select().from(statusEvents).where(inArray(statusEvents.id, newest)).all()) newestOf.set(e.jobId, e);
     }
     return newestOf;
+  }
+
+  /** Whether the Submitted card's Undo still has its move: the job is in Applied, not archived, and the agent's send is its newest event (or the user's move from the Inbox). */
+  sendUndoable(jobId: number): boolean {
+    const j = this.job(jobId);
+    const last = this.newestEvent(jobId);
+    return j.status === 'applied' && !j.archivedAt && !!last && (last.fromStatus === 'ingested' || sentWhileSnoozed(last));
   }
 
   /** A job's newest status event (by id); null with none. */
@@ -865,23 +913,41 @@ export class JobsService implements OnModuleInit {
     return `${p ? `${cardCompany(rs, j.byHand)} - ${p.positionTitle}` : j.url} (${status})`;
   }
 
-  /** `today` is the user's calendar day (the browser's), for the follow-up a move to Applied sets; else the server's local day. */
-  setStatus(jobId: number, to: Status, by: 'user' | 'system', opts: { outcome?: Outcome; note?: string; today?: string; dismiss?: { score: number; below: number; refresh: boolean }; agentSignal?: boolean } = {}): void {
-    // The one user move to a system status: undoing "I applied" (ingested -> applied), checked against the newest event below.
-    const undoApplied = by === 'user' && to === 'ingested';
-    if (by === 'user' && isSystemStatus(to) && !undoApplied) {
-      throw new BadRequestException(`Status ${to} is set by the system`);
-    }
+  /** `today` is the user's calendar day (the browser's), for the follow-up a move to Applied sets; else the server's local day. `from`: the status the user saw; a different current one is a 409 with nothing written. */
+  setStatus(jobId: number, to: Status, by: 'user' | 'system', opts: { outcome?: Outcome; note?: string; today?: string; from?: Status; dismiss?: { score: number; below: number; refresh: boolean }; agentSignal?: boolean; snoozeUntil?: string } = {}): { eventId: number | null } {
     if (to === 'done' && !opts.outcome) throw new BadRequestException('Done needs an outcome');
     if (to !== 'done' && opts.outcome) throw new BadRequestException('An outcome only goes with Done');
+    if (opts.snoozeUntil !== undefined && to !== 'snoozed') throw new BadRequestException('A wake time only goes with Snoozed');
     // True when the move wrote or dropped a signal: the lessons hook fires only then.
     let left = false;
+    let eventId: number | null = null; // null when nothing was written
     const signalled = this.db.transaction((tx): boolean => {
       const j = tx.select().from(jobs).where(eq(jobs.id, jobId)).get();
       if (!j) throw new NotFoundException(`Job ${jobId} not found`);
-      if (undoApplied) {
+      // `from` is the status the user saw when they chose the move: a stale view writes nothing (before the same-status case, so a stale outcome edit is caught too).
+      if (opts.from !== undefined && opts.from !== j.status) throw new ConflictException('This job has moved since you opened it.');
+      // Invariant 10: a move into snoozed (user or system) needs a wake time in (now, now + 366 days].
+      let until: Date | null = null;
+      if (to === 'snoozed') {
+        if (!SnoozeIso.safeParse(opts.snoozeUntil).success) throw new BadRequestException('Not a valid time.');
+        const t = Date.parse(opts.snoozeUntil!);
+        if (t <= this.now()) throw new BadRequestException('Pick a time after now.');
+        if (t > this.now() + SNOOZE_MAX) throw new BadRequestException('Pick a time within a year.');
+        until = new Date(t);
+      }
+      if (j.status === to) {
+        // Change...: snoozed -> snoozed moves only the wake time (no event, like the outcome edit below).
+        if (until) tx.update(jobs).set({ snoozeUntil: until }).where(eq(jobs.id, jobId)).run();
+        // Outcome edit on a Done job: not a move, so no event and statusChangedAt stays (I12).
+        if (to === 'done' && j.outcome !== opts.outcome) tx.update(jobs).set({ outcome: opts.outcome }).where(eq(jobs.id, jobId)).run();
+        return false;
+      }
+      // The one user move to a system status besides Done/Snoozed back to To decide: undoing "I applied" (applied -> ingested), checked against the newest event below.
+      if (by === 'user' && to === 'ingested' && j.status === 'applied') {
         // A true undo: drop the applied event and put back the time the job entered the Inbox, so no trace of the misclick is left.
         const [last, prior] = tx.select().from(statusEvents).where(eq(statusEvents.jobId, jobId)).orderBy(desc(statusEvents.id)).limit(2).all();
+        // The agent's confirmed send moved a snoozed job to Applied: its card's Undo puts the snooze back (the event's saved record), not the Inbox.
+        if (last && sentWhileSnoozed(last)) { this.undoMove(jobId, last.id); return false; }
         if (last?.fromStatus !== 'ingested' || last.toStatus !== 'applied' || !prior) {
           throw new BadRequestException('Only a move from the Inbox to Applied can be undone');
         }
@@ -897,37 +963,66 @@ export class JobsService implements OnModuleInit {
         tx.update(jobs).set({ status: 'ingested', statusChangedAt: prior.at, ...followUp }).where(eq(jobs.id, jobId)).run();
         return dropped;
       }
-      if (j.status === to) {
-        // Outcome edit on a Done job: not a move, so no event and statusChangedAt stays (I12).
-        if (to === 'done' && j.outcome !== opts.outcome) tx.update(jobs).set({ outcome: opts.outcome }).where(eq(jobs.id, jobId)).run();
-        return false;
-      }
+      if (by === 'user' && !canMove(j.status, to)) throw new BadRequestException(`Can't move a ${statusLabel(j.status)} job to ${statusLabel(to)}`);
+      // A Done job the user moves back while it is listed under Rejected automatically is a "not right" too (the same moved_back signal as moveBack).
+      const newestBefore = by === 'user' && j.status === 'done' && to === 'ingested' ? this.newestEvent(jobId) : null;
+      const wasListed = !!newestBefore && this.rejectedEntries([j], new Map([[jobId, newestBefore]])).length > 0;
+      // Where a snoozed job came from (its snooze event, newest while it is snoozed) decides which signal its next move writes.
+      const origin = j.status === 'snoozed' ? (this.newestEvent(jobId)?.fromStatus ?? null) : j.status;
       const at = new Date(this.now());
       // Applied with no follow-up gets one a week out; Done needs none.
       const followUpSet = to === 'applied' && j.followUpOn === null;
       const followUp = followUpSet ? { followUpOn: addDays(opts.today ?? localDay(at), 7), followUpReason: copy.followUpDefault }
         : to === 'done' ? { followUpOn: null, followUpReason: null } : {};
-      tx.update(jobs).set({ status: to, outcome: opts.outcome ?? null, statusChangedAt: at, ...followUp }).where(eq(jobs.id, jobId)).run();
+      tx.update(jobs).set({ status: to, outcome: opts.outcome ?? null, statusChangedAt: at, snoozeUntil: until, ...followUp }).where(eq(jobs.id, jobId)).run();
       left = j.status === 'ingested';
       const ev = tx.insert(statusEvents)
         .values({
           jobId, fromStatus: j.status, toStatus: to, outcome: opts.outcome ?? null, note: opts.note ?? null, at, followUpSet,
+          // What Undo puts back: the row as it was before a user's move.
+          undoJson: by === 'user' ? JSON.stringify({ outcome: j.outcome, followUpOn: j.followUpOn, followUpReason: j.followUpReason, statusChangedAt: j.statusChangedAt.getTime(), snoozeUntil: j.snoozeUntil?.getTime() ?? null, agent: opts.agentSignal !== undefined || undefined }) : null,
           refreshScore: opts.dismiss?.refresh ? opts.dismiss.score : null, refreshBelow: opts.dismiss?.refresh ? opts.dismiss.below : null, dismissScore: opts.dismiss?.score ?? null, dismissBelow: opts.dismiss?.below ?? null,
         })
         .returning({ id: statusEvents.id }).get();
+      eventId = ev.id;
       // What the user decided on an Inbox job teaches the scorer (I5); every other move writes no signal.
       let kind: SignalKind | null = null;
       // The agent's confirmed send decides its own applied signal (agentApplied: exactly one per job).
       // A hand move after an Undo of the agent's send adds no second one (it is kept: exactly one per job).
       const hasAgent = () => !!tx.select().from(ratingEvents).where(and(eq(ratingEvents.jobId, jobId), eq(ratingEvents.kind, 'applied'), eq(ratingEvents.by, 'agent'))).get();
-      if (by === 'user' && to === 'applied' && (opts.agentSignal ?? (j.status === 'ingested' && !hasAgent()))) kind = 'applied';
-      if (by === 'user' && j.status === 'ingested' && to === 'done' && opts.outcome === 'Abandoned') kind = 'pass';
+      if (by === 'user' && to === 'applied' && (opts.agentSignal ?? (origin === 'ingested' && !hasAgent()))) kind = 'applied';
+      if (by === 'user' && origin === 'ingested' && to === 'done' && opts.outcome === 'Abandoned') kind = 'pass';
       // Resolved here, not at the top: a move that writes no signal (a system one, an outcome edit) resolves nothing.
       if (kind) this.signal(jobId, kind, ev.id, opts.agentSignal ? 'agent' : 'user', this.weights());
-      return kind !== null;
+      if (wasListed) this.signal(jobId, 'moved_back', ev.id, 'user', this.weights());
+      return kind !== null || wasListed;
     });
     if (signalled) this.lessonsChanged();
     if (left) this.leftInbox(jobId);
+    return { eventId };
+  }
+
+  /** Ids of the snoozed, unarchived jobs whose wake time has come; a null wake time (a row from before the column) counts as due. */
+  dueSnoozed(now: number): number[] {
+    return this.db.select({ id: jobs.id }).from(jobs)
+      .where(and(eq(jobs.status, 'snoozed'), isNull(jobs.archivedAt), or(isNull(jobs.snoozeUntil), lte(jobs.snoozeUntil, new Date(now)))))
+      .all().map((r) => r.id);
+  }
+
+  /**
+   * Moves a due snoozed job back to where it came from (Inbox if unknown), as the system: no signal, no undo. BEGIN IMMEDIATE and a
+   * re-read inside it, so a user move, Change... or archive that got in first wins and this is a no-op (false).
+   */
+  wake(jobId: number): boolean {
+    const moved = this.db.transaction((tx) => {
+      const j = tx.select().from(jobs).where(eq(jobs.id, jobId)).get();
+      if (!j || j.status !== 'snoozed' || j.archivedAt || (j.snoozeUntil && j.snoozeUntil.getTime() > this.now())) return null;
+      const to = this.newestEvent(jobId)?.fromStatus ?? 'ingested';
+      this.setStatus(jobId, to as Status, 'system', { note: SNOOZE_WAKE_NOTE });
+      return to;
+    }, { behavior: 'immediate' });
+    if (moved) this.log.log({ event: 'snooze-wake', id: jobId, from: 'snoozed', to: moved });
+    return moved !== null;
   }
 
   /**
@@ -940,7 +1035,9 @@ export class JobsService implements OnModuleInit {
       this.db.delete(ratingEvents).where(and(eq(ratingEvents.jobId, jobId), eq(ratingEvents.kind, 'pass'), gte(ratingEvents.at, since))).run();
       const none = !this.db.select().from(ratingEvents).where(and(eq(ratingEvents.jobId, jobId), eq(ratingEvents.kind, 'applied'))).get();
       const j = this.job(jobId);
-      if (j.status === 'ingested' || j.status === 'done') this.setStatus(jobId, 'applied', 'user', { agentSignal: none });
+      // Snoozed from the Inbox, the send still went out: Applied, which also clears the wake time that would return it to To decide.
+      // Snoozed from Applied or later keeps its snooze (and its place).
+      if (j.status === 'ingested' || j.status === 'done' || (j.status === 'snoozed' && this.newestEvent(jobId)?.fromStatus === 'ingested')) this.setStatus(jobId, 'applied', 'user', { agentSignal: none });
       // The other branch moves the job through setStatus, which resolves its own weights for its signal: one resolve per call.
       else if (none) this.signal(jobId, 'applied', this.newestEvent(jobId)?.id ?? null, 'agent', this.weights());
     });
@@ -1479,6 +1576,8 @@ export class JobsService implements OnModuleInit {
       dealbreakerHit: (score?.dealbreakersHit.length ?? 0) > 0,
       isNew: j.viewedAt === null,
       movedBack: isMovedBack(j, newest),
+      snoozedFrom: j.status === 'snoozed' ? ((newest?.fromStatus ?? null) as Status | null) : null, // P3: the newest event of a snoozed job is its snooze
+      snoozeUntil: j.snoozeUntil?.toISOString() ?? null, wokeAt: newest?.fromStatus === 'snoozed' && newest.note === SNOOZE_WAKE_NOTE && newest.undoJson === null ? newest.at.toISOString() : null, // the newest event is the wake; the next move replaces it
       byHand: j.byHand,
       statusChangedAt: j.statusChangedAt.toISOString(),
       roundCount: roundRows.length, why: score?.rationale ?? null, archived: j.archivedAt !== null, researchSkipped: skip,

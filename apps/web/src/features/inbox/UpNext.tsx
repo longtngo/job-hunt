@@ -8,6 +8,7 @@ import { dayLabel, dueLabel, upNext } from '@/lib/follow-up';
 import { companyLabel, jobAndTitle } from '@/lib/format';
 import { afterGone, focusAfterUndo, focusFallback, focusLost, watchMoved } from '@/lib/return-focus';
 import { statusLabel } from '@/features/shared/MetaLine';
+import { firstNames, InboxSection } from './InboxSection';
 
 /** Jobs whose follow-up day has come, oldest first; hidden when none has. */
 export function UpNext({ jobs, onOpen }: { jobs: JobSummary[]; onOpen: (id: number) => void }) {
@@ -55,10 +56,8 @@ export function UpNext({ jobs, onOpen }: { jobs: JobSummary[]; onOpen: (id: numb
   // One request at a time in the list: a Dismiss Undo after an Abandon would 400.
   const busy = patch.isPending || setStatus.isPending;
   if (!due.length) return null;
-  const title = `Up next (${due.length})`;
   return (
-    <section aria-label={title} className="mb-5">
-      <h2 id="inbox-upnext" tabIndex={-1} className="mb-2 text-lg font-semibold outline-none">{title}</h2>
+    <InboxSection id="inbox-upnext" title="Up next" count={due.length} summary={firstNames(due.map((j) => `${companyLabel(j)}${j.title ? ` - ${j.title}` : ''}`))} className="mb-5">
       <ul className="divide-y rounded-lg border bg-card max-sm:[&_button]:min-h-10">
         {due.map((j) => (
           <li key={j.id} data-job-id={j.id} tabIndex={-1} className="px-3.5 py-2.5">
@@ -89,18 +88,18 @@ export function UpNext({ jobs, onOpen }: { jobs: JobSummary[]; onOpen: (id: numb
             // with no other row returnTo is empty and the dialog's own close hands focus to the page's focus home. The row is hidden while the request is out, so the button that had focus would be gone.
             // A failed request brings the row back: focus goes to its Abandon unless the user moved it (it is still on what we chose, or on the focus home the dialog's close chose when there was no row, or lost).
             // The error toasts from the MutationCache.
-            const { id } = abandoning;
+            const { id, status } = abandoning;
             const to = btn(heirOf(id), 'abandon');
             from.current = to;
             setAbandoning(null);
             // Done: the page may swap the heading we chose (the last Inbox job leaving turns "To decide" into "Inbox clear"), which drops focus on <body>.
-            void setStatus.mutateAsync({ id, status: 'done', outcome, ...(note && { note }) }).then(
+            void setStatus.mutateAsync({ id, from: status, status: 'done', outcome, ...(note && { note }) }).then(
               () => afterGone(() => !to?.isConnected, focusFallback, watchMoved()),
               () => afterGone(() => !!btn(id, 'abandon'), () => btn(id, 'abandon')?.focus(), () => false, () => focusLost(null) || document.activeElement === (to ?? document.querySelector('[role="tabpanel"][data-state="active"] [data-focus-home]'))),
             );
           }}
         />
       )}
-    </section>
+    </InboxSection>
   );
 }

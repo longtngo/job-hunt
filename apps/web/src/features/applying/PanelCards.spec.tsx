@@ -6,6 +6,7 @@ import { server } from '../../test/setup';
 import { detail as jobDetail, testQueryClient } from '../../test/fixtures';
 import { useApplyRun } from '@/api/hooks';
 import { Toaster } from '@/components/ui/sonner';
+import { fullWake } from '../detail/snooze';
 import { MissingBasics, PanelCards } from './PanelCards';
 
 const AT = '2026-11-28T10:47:00.000Z';
@@ -60,7 +61,7 @@ function serve({ status = (): Response | null => null, job = jobDetail(101, { st
 /** Rendered under one query client that a rerender keeps. */
 const mount = (ui: React.ReactElement) => {
   const qc = testQueryClient();
-  return render(ui, { wrapper: ({ children }) => <QueryClientProvider client={qc}>{children}</QueryClientProvider> });
+  return { qc, ...render(ui, { wrapper: ({ children }) => <QueryClientProvider client={qc}>{children}</QueryClientProvider> }) };
 };
 const cbs = () => ({ onOpenJob: vi.fn(), onClose: vi.fn(), onSettings: vi.fn() });
 const btn = (name: string | RegExp) => screen.getByRole('button', { name });
@@ -484,7 +485,7 @@ describe('PanelCards: review', () => {
 });
 
 describe('PanelCards: submitted', () => {
-  const done = (o: Partial<ApplyRunDetail> = {}) => run({ state: 'submitted', turn: null, endedAt: AT, record: { host: 'h', pages: 3, fields: [], answered: 2, tookControl: 0, confirmation: 'Thank you for applying!', sent: [] }, ...o });
+  const done = (o: Partial<ApplyRunDetail> = {}) => run({ state: 'submitted', undoable: true, turn: null, endedAt: AT, record: { host: 'h', pages: 3, fields: [], answered: 2, tookControl: 0, confirmation: 'Thank you for applying!', sent: [] }, ...o });
   const hhmm = new Date(AT).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
 
   it("Submitted at <hh:mm>, the page's words, Applied with the follow-up day; See what was sent, Close", async () => {
@@ -523,14 +524,34 @@ describe('PanelCards: submitted', () => {
   it('Undo the move to Applied PATCHes status ingested', async () => {
     const hits = serve();
     mount(<PanelCards run={done()} {...cbs()} />);
-    fireEvent.click(btn('Undo the move to Applied'));
-    await waitFor(() => expect(hits).toEqual([{ method: 'PATCH', path: '/api/jobs/101/status', body: { status: 'ingested' } }]));
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo the move to Applied' }));
+    await waitFor(() => expect(hits).toEqual([{ method: 'PATCH', path: '/api/jobs/101/status', body: { status: 'ingested', from: 'applied' } }]));
+  });
+
+  it('no Undo, and no note about it, until the job has loaded', async () => {
+    serve();
+    server.use(http.get('*/api/jobs/:id', async () => { await wait(150); return HttpResponse.json(jobDetail(101, { status: 'applied' })); }));
+    mount(<PanelCards run={done()} {...cbs()} />);
+    expect(screen.queryByRole('button', { name: 'Undo the move to Applied' })).toBeNull();
+    expect(screen.queryByText(/Undo only moves the card back/)).toBeNull();
+    expect(await screen.findByRole('button', { name: 'Undo the move to Applied' })).toBeTruthy();
+    expect(screen.getByText(/Undo only moves the card back/)).toBeTruthy();
+  });
+
+  it('a job snoozed since the send: the card says until when, with no Undo and no Undo note', async () => {
+    const until = '2026-12-24T09:00:00.000Z';
+    serve({ job: jobDetail(101, { status: 'snoozed', snoozeUntil: until }) });
+    mount(<PanelCards run={done()} {...cbs()} />);
+    expect(await screen.findByText(`The job is snoozed until ${fullWake(new Date(until))}.`, { exact: false })).toBeTruthy();
+    expect(screen.queryByText(/snoozed again/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Undo the move to Applied' })).toBeNull();
+    expect(screen.queryByText(/Undo only moves the card back/)).toBeNull();
   });
 
   it('undo after the window shows the error inline; the card stays', async () => {
     const hits = serve({ status: () => HttpResponse.json({ message: 'Too late to undo that move' }, { status: 400 }) });
     mount(<PanelCards run={done()} {...cbs()} />);
-    fireEvent.click(btn('Undo the move to Applied'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo the move to Applied' }));
     expect(await screen.findByText('Too late to undo that move')).toBeTruthy();
     expect(hits).toHaveLength(1);
     expect(screen.getByText(`Submitted at ${hhmm}.`)).toBeTruthy();
@@ -540,7 +561,7 @@ describe('PanelCards: submitted', () => {
   it('the refusal shows once, on the card, not as a toast too', async () => {
     serve({ status: () => HttpResponse.json({ message: 'Too late to undo that move' }, { status: 400 }) });
     mount(<><PanelCards run={done()} {...cbs()} /><Toaster /></>);
-    fireEvent.click(btn('Undo the move to Applied'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo the move to Applied' }));
     expect(await screen.findByText('Too late to undo that move')).toBeTruthy();
     await wait(200);
     expect(screen.getAllByText('Too late to undo that move')).toHaveLength(1);
@@ -549,7 +570,10 @@ describe('PanelCards: submitted', () => {
   it('after a successful undo the run is read again: Undo goes, the job reads back in the Inbox', async () => {
     let back = false;
     serve({ status: () => { back = true; return null; } });
-    server.use(http.get('*/api/apply/runs/:id', () => HttpResponse.json(done({ jobBack: back }))));
+    server.use(
+      http.get('*/api/apply/runs/:id', () => HttpResponse.json(done({ jobBack: back }))),
+      http.get('*/api/jobs/:id', () => HttpResponse.json(jobDetail(101, { status: back ? 'ingested' : 'applied' }))),
+    );
     const Live = () => { const d = useApplyRun(1).data; return d ? <PanelCards run={d} {...cbs()} /> : null; };
     mount(<Live />);
     fireEvent.click(await screen.findByRole('button', { name: 'Undo the move to Applied' }));
@@ -557,11 +581,89 @@ describe('PanelCards: submitted', () => {
     expect(screen.queryByRole('button', { name: 'Undo the move to Applied' })).toBeNull();
   });
 
-  it('the job back in the Inbox: no Undo, says so', () => {
+  it('Undo after a send confirmed while the job was snoozed: the same move to To decide puts the snooze back, and the card says so with no second Undo', async () => {
+    let status = 'applied';
+    const hits = serve({ status: () => { status = 'snoozed'; return null; } });
+    server.use(http.get('*/api/jobs/:id', () => HttpResponse.json(jobDetail(101, { status: status as 'applied' }))));
+    mount(<PanelCards run={done()} {...cbs()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo the move to Applied' }));
+    await waitFor(() => expect(hits).toEqual([{ method: 'PATCH', path: '/api/jobs/101/status', body: { status: 'ingested', from: 'applied' } }]));
+    expect(await screen.findByText(/The job is snoozed/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Undo the move to Applied' })).toBeNull();
+  });
+
+  it('the server says the send is no longer the job\'s newest move: no Undo and no note, the job in Applied', async () => {
     serve();
+    mount(<PanelCards run={done({ undoable: false })} {...cbs()} />);
+    expect(await screen.findByText(/The job moved to Applied with a follow-up on Dec 5/)).toBeTruthy(); // the job has loaded
+    expect(screen.queryByRole('button', { name: 'Undo the move to Applied' })).toBeNull();
+    expect(screen.queryByText(/Undo only moves the card back/)).toBeNull();
+  });
+
+  it('a refusal shown on the card goes when the job changes status', async () => {
+    let status = 'applied';
+    serve({ status: () => HttpResponse.json({ message: 'Too late to undo that move' }, { status: 400 }) });
+    server.use(http.get('*/api/jobs/:id', () => HttpResponse.json(jobDetail(101, { status: status as 'applied' }))));
+    const { qc } = mount(<PanelCards run={done()} {...cbs()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo the move to Applied' }));
+    expect(await screen.findByText('Too late to undo that move')).toBeTruthy();
+    status = 'interviewing';
+    await qc.invalidateQueries({ queryKey: ['job'] });
+    expect(await screen.findByText(/The job is now in Interviewing\./)).toBeTruthy();
+    expect(screen.queryByText('Too late to undo that move')).toBeNull();
+  });
+
+  it('before the job loads, a run whose job went back says so (no wait for the job)', () => {
+    serve();
+    server.use(http.get('*/api/jobs/:id', () => new Promise(() => undefined)));
+    mount(<PanelCards run={done({ jobBack: true })} {...cbs()} />);
+    expect(screen.getByText(/The job is back in the Inbox\./)).toBeTruthy();
+  });
+
+  it('before the job loads, a normal run says it moved to Applied', () => {
+    serve();
+    server.use(http.get('*/api/jobs/:id', () => new Promise(() => undefined)));
+    mount(<PanelCards run={done()} {...cbs()} />);
+    expect(screen.getByText(/The job moved to Applied\./)).toBeTruthy();
+    expect(screen.queryByText(/back in the Inbox/)).toBeNull();
+  });
+
+  it('the job back in the Inbox: no Undo, says so', async () => {
+    serve({ job: jobDetail(101, { status: 'ingested' }) });
     mount(<PanelCards run={done({ jobBack: true })} {...cbs()} />);
     expect(screen.queryByRole('button', { name: 'Undo the move to Applied' })).toBeNull();
-    expect(screen.getByText(/The job is back in the Inbox\./)).toBeTruthy();
+    expect(await screen.findByText(/The job is back in the Inbox\./)).toBeTruthy();
+  });
+
+  it.each([['interviewing', 'Interviewing'], ['rejected', 'Rejected']])('a job that moved on to %s: no Undo, no Undo note, and the card says where it is', async (status, label) => {
+    serve({ job: jobDetail(101, { status: status as 'applied' }) });
+    mount(<PanelCards run={done()} {...cbs()} />);
+    expect(await screen.findByText(`The job is now in ${label}.`, { exact: false })).toBeTruthy();
+    expect(screen.queryByText(/moved to Applied/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Undo the move to Applied' })).toBeNull();
+    expect(screen.queryByText(/Undo only moves the card back/)).toBeNull();
+  });
+
+  it('the run says the job went back, and it was then moved on or applied again: the card follows the job', async () => {
+    serve({ job: jobDetail(101, { status: 'interviewing' as 'applied' }) });
+    mount(<PanelCards run={done({ jobBack: true })} {...cbs()} />);
+    expect(await screen.findByText(/The job is now in Interviewing\./)).toBeTruthy();
+    expect(screen.queryByText(/back in the Inbox/)).toBeNull();
+  });
+
+  it('the run says the job went back, and the job is in Applied again: no second Undo', async () => {
+    serve();
+    mount(<PanelCards run={done({ jobBack: true, undoable: false })} {...cbs()} />);
+    expect(await screen.findByText(/The job moved to Applied/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Undo the move to Applied' })).toBeNull();
+  });
+
+  it('the job undone to the Inbox and then snoozed: the card says snoozed, not back in the Inbox', async () => {
+    const until = '2026-12-20T09:00:00.000Z';
+    serve({ job: jobDetail(101, { status: 'snoozed', snoozeUntil: until }) });
+    mount(<PanelCards run={done({ jobBack: true })} {...cbs()} />);
+    expect(await screen.findByText(`The job is snoozed until ${fullWake(new Date(until))}.`, { exact: false })).toBeTruthy();
+    expect(screen.queryByText(/back in the Inbox/)).toBeNull();
   });
 });
 
@@ -728,7 +830,7 @@ describe('one write per click', () => {
   });
 
   const rev = (o: Partial<ReviewInfo> = {}) => run({ state: 'review', turn: null, review: review(o) });
-  const done = run({ state: 'submitted', turn: null, endedAt: AT, record: null });
+  const done = run({ state: 'submitted', undoable: true, turn: null, endedAt: AT, record: null });
   it.each([
     ['Use this answer', run({ questions: [essay] }), 'POST /api/apply/runs/1/answer'],
     ['Draft again', run({ questions: [essay] }), 'POST /api/apply/runs/1/draft'],
@@ -746,7 +848,7 @@ describe('one write per click', () => {
   ] as const)('%s: two clicks in one tick send one request and no refusal; once it settles, a click sends again', async (name, r, want) => {
     const hits = serve({ once: true });
     mount(<><PanelCards run={r} {...cbs()} /><Toaster /></>);
-    const b = btn(name);
+    const b = await screen.findByRole('button', { name });
     fireEvent.click(b);
     fireEvent.click(b);
     await waitFor(() => expect(hits).toHaveLength(1));

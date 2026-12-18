@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { type QueryClient, useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
-import { APPLY_OPEN_STATES, localDay, type AnswerInput, type ApplyData, type ApplyDetails, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type BreakdownKey, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobsData, type LearningData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunView, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView } from '@jh/shared';
+import { APPLY_OPEN_STATES, localDay, type AnswerInput, type ApplyData, type ApplyDetails, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type BreakdownKey, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobSummary, type JobsData, type LearningData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunView, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView } from '@jh/shared';
 import { toast } from 'sonner';
 import { useMounted } from '@/lib/use-mounted';
 import { api, ApiError, DOWN, notFound } from './client';
@@ -14,6 +14,19 @@ export function useJobs() {
   const moves = useMutationState({ filters: { mutationKey: ['setStatus'], status: 'pending' }, select: (m) => ({ ...(m.state.variables as SetStatus), at: m.state.submittedAt }) });
   const select = useCallback((d: JobsData) => moves.reduce<JobsData>((acc, v) => setStatusIn(acc, v, v.at), d), [moves]);
   return useQuery({ queryKey: ['jobs'], queryFn: fetchJobs, select, refetchInterval: (q) => (hasPending(q.state.data) ? 2000 : 30_000), refetchOnWindowFocus: true }); // idle: catches jobs added from another tab or the API
+}
+
+/** An open detail follows the list: a job whose status in the list as the server sent it differs from its cached detail (a wake, or any move
+ * made elsewhere) has its detail refetched, so the panel does not keep showing the old state. Called once, from the App, with the list; it
+ * reads the raw list, not the shown one, so a move still out (already shown over the list) does not refetch the detail mid-flight. */
+export function useFollowJobs(jobs: JobSummary[] | undefined) {
+  const qc = useQueryClient();
+  useEffect(() => {
+    for (const j of jobs ? (qc.getQueryData<JobsData>(['jobs'])?.jobs ?? []) : []) {
+      const d = qc.getQueryData<JobDetail>(['job', j.id]);
+      if (d && d.status !== j.status) void qc.invalidateQueries({ queryKey: ['job', j.id], exact: true });
+    }
+  }, [jobs, qc]);
 }
 
 export const useActivity = () =>
@@ -67,9 +80,15 @@ export function useApi<V, R = unknown>(fn: (v: V) => Promise<R>, extra: string[]
   });
 }
 
-type SetStatus = { id: number; status: Status; outcome?: Outcome; note?: string };
-function setStatusIn(d: JobsData, { id, status, outcome }: SetStatus, at: number): JobsData {
-  return { ...d, jobs: d.jobs.map((j) => (j.id === id ? { ...j, status, outcome: outcome ?? null, statusChangedAt: new Date(at).toISOString() } : j)) };
+/** What a status PATCH answers: the job as the detail panel shows it, and the event the move wrote (null when nothing changed, so nothing to Undo). */
+type MoveResult = JobDetail & { eventId: number | null };
+/**
+ * `from`: the status the user saw when they chose the move; the server refuses (409) when the job is no longer there.
+ * `snoozeUntil`: ISO with offset (`date.toISOString()`), sent for a move into Snoozed (and Change…, Snoozed to Snoozed); the server refuses it with any other target.
+ */
+type SetStatus = { id: number; status: Status; outcome?: Outcome; note?: string; from?: Status; snoozeUntil?: string };
+function setStatusIn(d: JobsData, { id, status, outcome, snoozeUntil }: SetStatus, at: number): JobsData {
+  return { ...d, jobs: d.jobs.map((j) => (j.id === id ? { ...j, status, outcome: outcome ?? null, snoozeUntil: status === 'snoozed' ? (snoozeUntil ?? j.snoozeUntil) : null, snoozedFrom: status === 'snoozed' ? (j.status === 'snoozed' ? j.snoozedFrom : j.status) : null, wokeAt: null, statusChangedAt: new Date(at).toISOString() } : j)) };
 }
 
 // Per client, so one client's held PATCH never blocks another's.
@@ -86,7 +105,7 @@ export function useSetStatus(meta?: { silent: true }) {
     // A move to Applied sets a follow-up a week from the user's own calendar day, so it carries the browser's today.
     mutationFn: ({ id, ...b }: SetStatus) => {
       const moving = chains.get(qc) ?? chains.set(qc, new Map()).get(qc)!;
-      const send = () => api('PATCH', `jobs/${id}/status`, b.status === 'applied' ? { ...b, today: localDay() } : b);
+      const send = () => api<MoveResult>('PATCH', `jobs/${id}/status`, b.status === 'applied' ? { ...b, today: localDay() } : b);
       const run = (moving.get(id) ?? Promise.resolve()).then(send, send);
       moving.set(id, run);
       const done = () => { if (moving.get(id) === run) moving.delete(id); };
@@ -97,6 +116,8 @@ export function useSetStatus(meta?: { silent: true }) {
     onSuccess: (_r, v) => { qc.setQueryData<JobsData>(['jobs'], (d) => d && setStatusIn(d, v, Date.now())); void refresh(); },
   });
 }
+// The Undo on a move toast: the server takes back only the move that event recorded, and refuses (400) once the job has moved on. A refusal toasts from the MutationCache.
+export const useUndoMove = () => useApi(({ id, eventId }: { id: number; eventId: number }) => api<JobDetail>('POST', `jobs/${id}/status/undo`, { eventId }));
 export const useCreateJobs = () => useApi((b: { urls: string[]; dryRun?: boolean }) => api<CreateJobsResult>('POST', 'jobs', b));
 // HandForm shows the error inline. A duplicate answer created nothing: it shows at once, with no list refetch to wait for.
 export function useCreateManual() {

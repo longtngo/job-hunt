@@ -1,12 +1,13 @@
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { MARKED, applyCopy, possessive, type ApplyDetails, type ApplyRunDetail, type FieldSource, type Question, type ReviewInfo, type SentField } from '@jh/shared';
+import { MARKED, applyCopy, possessive, statusLabel, type ApplyDetails, type ApplyRunDetail, type FieldSource, type Question, type ReviewInfo, type SentField } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { useAnswer, useApplyAction, useApplyBasics, useApprove, useAttachFile, useAttaching, useConfirmSent, useControl, useDraftAgain, useEnqueue, type Enqueued, useJob, useOnce, useProfile, usePutProfile, useSetStatus } from '@/api/hooks';
 import { clock, plural } from '@/lib/format';
 import { dayLabel } from '@/lib/follow-up';
+import { fullWake } from '../detail/snooze';
 import { cn } from '@/lib/utils';
 import { Callout, Note, Row } from './ApplyPanel';
 import { Spin } from './StepList';
@@ -203,18 +204,28 @@ function Submitted({ r, onOpenJob, onClose }: { r: ApplyRunDetail } & Omit<Panel
   const { once } = useOnce();
   // Words that end in a period take no second one after the closing quote.
   const said = r.record?.confirmation ? `${possessive(r.company ?? '')} page said "${r.record.confirmation}"${r.record.confirmation.endsWith('.') ? '' : '.'} ` : '';
-  const moved = r.jobBack ? 'The job is back in the Inbox.' : `The job moved to Applied${job?.followUpOn ? ` with a follow-up on ${dayLabel(job.followUpOn, false)}` : ''}.`;
+  // Snoozed from To decide when the send was confirmed: the move to To decide put the snooze back (the server undoes by the event's record), and there is no move left to undo.
+  const snoozed = job?.status === 'snoozed';
+  const at = job?.status;
+  // The server says whether the send's move is still the job's newest (and the job not archived); the job has to be in Applied too, so nothing shows before it loads.
+  const canUndo = at === 'applied' && !!r.undoable;
+  // The job moved (here or elsewhere): a refusal shown belongs to the move before, and the run (not polled once submitted) is read again for undoable and jobBack.
+  useEffect(() => { undo.reset(); if (at) void qc.invalidateQueries({ queryKey: ['apply'] }); }, [at]); // eslint-disable-line react-hooks/exhaustive-deps -- reset and qc are stable
+  // The line is read from where the job is now; before it loads, from the run.
+  const moved = snoozed ? `The job is snoozed${job?.snoozeUntil ? ` until ${fullWake(new Date(job.snoozeUntil))}` : ''}.`
+    : r.jobBack && (!at || at === 'ingested') ? 'The job is back in the Inbox.'
+      : at && at !== 'applied' ? `The job is now in ${statusLabel(at)}.`
+        : `The job moved to Applied${job?.followUpOn ? ` with a follow-up on ${dayLabel(job.followUpOn, false)}` : ''}.`;
   return (
     <>
       <Callout tone="hi"><b>Submitted at {r.endedAt ? clock(r.endedAt) : ''}.</b> {said}{moved}</Callout>
       <Row>
         <Button variant="outline" onClick={() => onOpenJob(r.jobId)}>See what was sent</Button>
         <Button variant="outline" onClick={onClose}>Close</Button>
-        {/* The run is not polled once submitted: its jobBack is read again after a move back. */}
-        {!r.jobBack && <Button variant="ghost" disabled={undo.isPending} onClick={() => once('undo', async () => { await undo.mutateAsync({ id: r.jobId, status: 'ingested' }); await qc.invalidateQueries({ queryKey: ['apply'] }); })}>Undo the move to Applied</Button>}
+        {canUndo && <Button variant="ghost" disabled={undo.isPending} onClick={() => once('undo', async () => { await undo.mutateAsync({ id: r.jobId, status: 'ingested', from: 'applied' }); })}>Undo the move to Applied</Button>}
       </Row>
       {undo.error && <p role="alert" className="text-xs text-lo">{undo.error.message}</p>}
-      <Note>Undo only moves the card back; the application itself was sent.</Note>
+      {canUndo && <Note>Undo only moves the card back; the application itself was sent.</Note>}
     </>
   );
 }

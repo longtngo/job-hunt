@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { cn } from 'cn';
+import { keepOpenForToast } from '@/lib/utils';
 import { useReturnFocus } from '@/lib/return-focus';
 import { Dialog as SheetPrimitive } from 'radix-ui';
 
@@ -65,6 +66,7 @@ function SheetContent({
           className,
         )}
         {...props}
+        onInteractOutside={(e) => { keepOpenForToast(e); props.onInteractOutside?.(e); }}
         {...useReturnFocus(props)}
       >
         {children}

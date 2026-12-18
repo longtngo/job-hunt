@@ -56,6 +56,24 @@ describe('MetaLine', () => {
     expect(screen.getByText(text)).toBeTruthy();
     expect(screen.queryByText(/in Inbox/)).toBeNull();
   });
+  it.each([
+    ['2026-11-26T04:59:00Z', 'Back from snooze today'],
+    ['2026-11-29T20:00:00Z', 'Back from snooze Nov 25'],
+  ] as const)('a woken job reads when it came back, not "Moved back by you" nor its days: now %s', (now, text) => {
+    process.env['TZ'] = 'America/New_York';
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(now));
+    // movedBack is also set for a job woken into To decide (the server widens it); wokeAt wins.
+    render(<MetaLine job={job(1, { status: 'ingested', movedBack: true, wokeAt: moved, statusChangedAt: moved })} />);
+    expect(screen.getByText(text)).toBeTruthy();
+    expect(screen.queryByText(/Moved back/)).toBeNull();
+    expect(screen.queryByText(/in Inbox/)).toBeNull();
+  });
+  it('a line given its own days keeps them over the woken wording', () => {
+    render(<MetaLine job={job(1, { wokeAt: moved })} days="Moved to Done Nov 1" />);
+    expect(screen.getByText('Moved to Done Nov 1')).toBeTruthy();
+    expect(screen.queryByText(/Back from snooze/)).toBeNull();
+  });
   it('a line given its own days (a rejected card) keeps them over the moved-back wording', () => {
     render(<MetaLine job={job(1, { status: 'ingested', movedBack: true })} days="Moved to Done Nov 1" />);
     expect(screen.getByText('Moved to Done Nov 1')).toBeTruthy();

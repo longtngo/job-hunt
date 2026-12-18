@@ -4,11 +4,12 @@ export interface RailItem { id: string; label: string; count: number; disabled: 
 
 /** The Inbox's sections with their counts: a left rail from `lg` up, a wrapping row of chips below it. A click scrolls the section's
  * heading to the top and focuses it. The first enabled item has the raised look; it is a static look, not "you are here". */
-export function Rail({ items }: { items: RailItem[] }) {
+export function Rail({ items, onGo }: { items: RailItem[]; onGo?: (id: string) => void }) {
   const raised = items.find((i) => !i.disabled);
   const go = (i: RailItem) => {
     // aria-disabled, not disabled (focus is kept), so Enter still clicks: the guard is here.
     if (i.disabled) return;
+    onGo?.(i.id); // opens a folded section first, in a flushSync, so its heading is open before the scroll and focus
     const h = document.getElementById(i.id);
     h?.scrollIntoView({ block: 'start' });
     h?.focus({ preventScroll: true });

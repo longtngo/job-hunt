@@ -11,11 +11,12 @@ import { Board } from './Board';
 
 let onDragEnd: (e: DragEndEvent) => void;
 let onDragStart: (e: { active: { id: number } }) => void;
+const droppables = new Map<string, boolean | undefined>();
 vi.mock('@dnd-kit/core', async (orig) => {
   const m = await orig<typeof import('@dnd-kit/core')>();
-  return { ...m, DndContext: (p: React.ComponentProps<typeof m.DndContext>) => { onDragEnd = p.onDragEnd as never; onDragStart = p.onDragStart as never; return <m.DndContext {...p} />; } };
+  return { ...m, useDroppable: (a: Parameters<typeof m.useDroppable>[0]) => { droppables.set(String(a.id), a.disabled); return m.useDroppable(a); }, DndContext: (p: React.ComponentProps<typeof m.DndContext>) => { onDragEnd = p.onDragEnd as never; onDragStart = p.onDragStart as never; return <m.DndContext {...p} />; } };
 });
-vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
+vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
 
 // dnd-kit's live region shows the latest announcement: in jsdom every rect is zero-size, so the card is "moved over" a column at once.
 const LIFTED = /Picked up|was moved over/;
@@ -42,6 +43,7 @@ const keyDrop = (id: number, over: string) => act(async () => onDragEnd({ active
 beforeEach(() => {
   patches = [];
   vi.mocked(toast.error).mockClear();
+  vi.mocked(toast).mockClear();
   server.use(
     http.get('*/api/jobs', () => HttpResponse.json({ jobs: store })),
     http.patch('*/api/jobs/:id/status', async ({ params, request }) => {
@@ -64,9 +66,9 @@ describe('Board', () => {
     expect(onOpen).not.toHaveBeenCalled();
   });
 
-  it('renders 8 columns with name, count and own empty copy; Initialized and Ingested say automatic', async () => {
+  it('renders 9 columns with name, count and own empty copy; Initialized and Ingested say automatic', async () => {
     await view([job(1, { status: 'ingested' }), job(2, { status: 'ingested' })]);
-    const names = ['Being read', 'Inbox', 'Applied', 'Screening', 'Interviewing', 'Offered', 'Negotiation', 'Done'];
+    const names = ['Being read', 'Inbox', 'Applied', 'Screening', 'Interviewing', 'Offered', 'Negotiation', 'Snoozed', 'Done'];
     expect(screen.getAllByRole('region').map((r) => r.getAttribute('aria-label'))).toEqual(names);
     expect(within(col('Inbox')).getByText('2')).toBeTruthy();
     expect(within(col('Being read')).getByText('0')).toBeTruthy();
@@ -74,6 +76,7 @@ describe('Board', () => {
     expect(within(col('Being read')).getByRole('button').title).toBe('Open Being read. Links you add appear here while they are read and researched.');
     expect(within(col('Applied')).getByRole('button').title).toBe('Open Applied. Drag a card here after you apply.');
     expect(within(col('Screening')).getByRole('button').title).toBe('Open Screening. Nothing here.');
+    expect(within(col('Snoozed')).getByRole('button').title).toBe('Open Snoozed. Nothing snoozed.');
     expect(within(col('Inbox')).getByText('automatic')).toBeTruthy();
     expect(within(col('Applied')).queryByText('automatic')).toBeNull();
   });
@@ -97,13 +100,13 @@ describe('Board', () => {
     it('empty columns are narrow strips with name and 0 that stay drop targets; columns with cards keep their width', async () => {
       await view([job(1, { status: 'ingested' }), job(2, { status: 'interviewing' })]);
       const collapsed = screen.getAllByRole('region').filter((r) => r.hasAttribute('data-collapsed')).map((r) => r.getAttribute('aria-label'));
-      expect(collapsed).toEqual(['Being read', 'Applied', 'Screening', 'Offered', 'Negotiation', 'Done']);
+      expect(collapsed).toEqual(['Being read', 'Applied', 'Screening', 'Offered', 'Negotiation', 'Snoozed', 'Done']);
       expect(col('Inbox').className).toContain('w-64');
       expect(col('Applied').className).not.toContain('w-64');
       expect(within(col('Applied')).getByText('Applied')).toBeTruthy();
       expect(within(col('Applied')).getByText('0')).toBeTruthy();
       await drop(1, 'screening');
-      await waitFor(() => expect(patches).toEqual([{ id: '1', body: { status: 'screening' } }]));
+      await waitFor(() => expect(patches).toEqual([{ id: '1', body: { status: 'screening', from: 'ingested' } }]));
       expect(within(col('Screening')).getByText('Co1')).toBeTruthy();
       expect(col('Screening').hasAttribute('data-collapsed')).toBe(false);
     });
@@ -135,6 +138,199 @@ describe('Board', () => {
     });
   });
 
+  describe('drops are gated by canMove', () => {
+    describe('a drop on Snoozed opens the time menu and sends nothing until a time is chosen', () => {
+      const NOW = new Date(2026, 11, 17, 10, 0);
+      beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(NOW); });
+      afterEach(() => vi.useRealTimers());
+      const card = () => document.querySelector<HTMLElement>('article[data-job-id="1"]')!;
+      const menu = async () => { const m = await screen.findByRole('menu', { name: 'Snooze Co1 for' }); expect(m.textContent!.startsWith('Snooze Co1 for')).toBe(true); return m; };
+      it('3 days sends snoozed with the time computed now and from the status the card was in', async () => {
+        await view([job(1, { status: 'applied' })]);
+        await drop(1, 'snoozed');
+        const m = await menu();
+        expect(patches).toEqual([]);
+        expect(within(col('Applied')).getByText('Co1')).toBeTruthy(); // the card stays until a time is chosen
+        fireEvent.click(within(m).getByRole('menuitem', { name: /^3 days/ }));
+        await waitFor(() => expect(patches).toEqual([{ id: '1', body: { status: 'snoozed', from: 'applied', snoozeUntil: new Date(NOW.getTime() + 72 * 3_600_000).toISOString() } }]));
+        await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+      });
+      it('the menu hangs from a fixed zero-height span over the column', async () => {
+        await view([job(1, { status: 'applied' })]);
+        await drop(1, 'snoozed');
+        await menu();
+        const anchor = document.querySelector<HTMLElement>('span[aria-haspopup="menu"]')!;
+        expect(anchor.style.position).toBe('fixed');
+        expect(anchor.style.height).toBe('0px');
+      });
+      it('Escape sends nothing, closes the menu and puts focus back on the card', async () => {
+        await view([job(1, { status: 'applied' })]);
+        await drop(1, 'snoozed');
+        const m = await menu();
+        fireEvent.keyDown(m, { key: 'Escape' });
+        await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+        await waitFor(() => expect(document.activeElement).toBe(card()));
+        expect(patches).toEqual([]);
+        expect(within(col('Applied')).getByText('Co1')).toBeTruthy();
+      });
+      const answer = (status: number, body: object) => server.use(http.patch('*/api/jobs/:id/status', async ({ params, request }) => { patches.push({ id: String(params.id), body: (await request.json()) as Record<string, unknown> }); return HttpResponse.json(body, { status }); }));
+      it('a snooze toasts "Snoozed <company> until <time>." with Undo, and Undo sends the move\'s event; a plain move toasts nothing', async () => {
+        answer(200, { eventId: 7 });
+        const undone: unknown[] = [];
+        server.use(http.post('*/api/jobs/:id/status/undo', async ({ request }) => { undone.push(await request.json()); return HttpResponse.json({}); }));
+        await view([job(1, { status: 'applied' }), job(2, { status: 'applied' })]);
+        await drop(2, 'screening');
+        await waitFor(() => expect(patches).toHaveLength(1));
+        expect(toast).not.toHaveBeenCalled();
+        await drop(1, 'snoozed');
+        fireEvent.click(within(await menu()).getByRole('menuitem', { name: /^3 hours/ }));
+        await waitFor(() => expect(toast).toHaveBeenCalledTimes(1));
+        const [text, opts] = vi.mocked(toast).mock.calls[0] as unknown as [string, { action: { label: string; onClick: () => void } }];
+        expect(text).toBe('Snoozed Co1 until Thu, Dec 17, 1:00 PM.');
+        expect(opts.action.label).toBe('Undo');
+        opts.action.onClick();
+        await waitFor(() => expect(undone).toEqual([{ eventId: 7 }]));
+      });
+      it('a refused snooze toasts "Couldn\'t snooze" with Try again once, and a 409 has no Try again', async () => {
+        answer(500, { message: 'Server is busy.' });
+        await view([job(1, { status: 'applied' })]);
+        await drop(1, 'snoozed');
+        fireEvent.click(within(await menu()).getByRole('menuitem', { name: /^1 hour/ }));
+        await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
+        expect(vi.mocked(toast.error).mock.calls[0][0]).toBe("Couldn't snooze Co1. Server is busy.");
+        expect(vi.mocked(toast.error).mock.calls[0][1]).toMatchObject({ action: { label: 'Try again' } });
+        vi.mocked(toast.error).mockClear();
+        answer(409, { message: 'This job has moved since you opened it.' });
+        await drop(1, 'snoozed');
+        fireEvent.click(within(await menu()).getByRole('menuitem', { name: /^1 hour/ }));
+        await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
+        expect(vi.mocked(toast.error).mock.calls[0][0]).toBe("Couldn't snooze Co1. This job has moved since you opened it.");
+        expect(vi.mocked(toast.error).mock.calls[0][1]).not.toHaveProperty('action');
+      });
+      it('Try again after a refused snooze reopens the time menu and sends nothing until a time is picked', async () => {
+        answer(500, { message: 'Server is busy.' });
+        await view([job(1, { status: 'applied' })]);
+        await drop(1, 'snoozed');
+        fireEvent.click(within(await menu()).getByRole('menuitem', { name: /^1 hour/ }));
+        await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
+        await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+        const again = (vi.mocked(toast.error).mock.calls[0][1] as unknown as { action: { onClick: () => void } }).action.onClick;
+        act(() => again());
+        const m = await menu();
+        expect(patches).toHaveLength(1); // the retry itself sent nothing
+        answer(200, { eventId: 8 });
+        fireEvent.click(within(m).getByRole('menuitem', { name: /^3 hours/ }));
+        await waitFor(() => expect(patches).toHaveLength(2));
+        expect(patches[1].body).toMatchObject({ status: 'snoozed', from: 'applied', snoozeUntil: new Date(NOW.getTime() + 3 * 3_600_000).toISOString() });
+      });
+      it('Try again after a refused Specify reopens the dialog at the time typed and sends nothing until it is submitted', async () => {
+        answer(500, { message: 'Server is busy.' });
+        await view([job(1, { status: 'applied' })]);
+        await drop(1, 'snoozed');
+        fireEvent.click(within(await menu()).getByRole('menuitem', { name: 'Specify a date…' }));
+        const dlg = await screen.findByRole('dialog', { name: 'Snooze Co1 until' });
+        fireEvent.change(within(dlg).getByLabelText('Date'), { target: { value: '2026-12-25' } });
+        fireEvent.change(within(dlg).getByLabelText('Time'), { target: { value: '15:30' } });
+        fireEvent.click(within(dlg).getByRole('button', { name: 'Snooze' }));
+        await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+        const again = (vi.mocked(toast.error).mock.calls[0][1] as unknown as { action: { onClick: () => void } }).action.onClick;
+        act(() => again());
+        const back = await screen.findByRole('dialog', { name: 'Snooze Co1 until' });
+        expect(screen.queryByRole('menu')).toBeNull();
+        expect([(within(back).getByLabelText('Date') as HTMLInputElement).value, (within(back).getByLabelText('Time') as HTMLInputElement).value]).toEqual(['2026-12-25', '15:30']);
+        expect(patches).toHaveLength(1); // the retry itself sent nothing
+        answer(200, { eventId: 8 });
+        fireEvent.click(within(back).getByRole('button', { name: 'Snooze' }));
+        await waitFor(() => expect(patches).toHaveLength(2));
+        expect(patches[1].body.snoozeUntil).toBe(new Date(2026, 11, 25, 15, 30).toISOString());
+      });
+      it('Try again from another page (the Board unmounted) sends at once: a menu choice from now, not from the first try', async () => {
+        answer(500, { message: 'Server is busy.' });
+        store = [job(1, { status: 'applied' })];
+        const r = renderWithClient(<Harness />);
+        await screen.findAllByText('Applied');
+        await drop(1, 'snoozed');
+        fireEvent.click(within(await menu()).getByRole('menuitem', { name: /^1 hour/ }));
+        await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
+        const again = (vi.mocked(toast.error).mock.calls[0][1] as unknown as { action: { onClick: () => void } }).action.onClick;
+        r.unmount();
+        vi.setSystemTime(new Date(NOW.getTime() + 600_000)); // ten minutes pass on the other page
+        answer(200, { eventId: 8 });
+        act(() => again());
+        await waitFor(() => expect(patches).toHaveLength(2));
+        expect(patches[1].body).toMatchObject({ status: 'snoozed', from: 'applied', snoozeUntil: new Date(NOW.getTime() + 600_000 + 3_600_000).toISOString() });
+      });
+      describe('on a phone', () => {
+        const real = window.matchMedia;
+        beforeEach(() => { window.matchMedia = ((q: string) => ({ matches: q === '(width < 640px)', media: q, addEventListener: () => undefined, removeEventListener: () => undefined })) as never; });
+        afterEach(() => { window.matchMedia = real; sessionStorage.clear(); });
+        it('the choices are a bottom sheet; a choice sends the move, and closing it sends nothing and puts focus back on the card', async () => {
+          await view([job(1, { status: 'ingested' })]);
+          await drop(1, 'snoozed');
+          const sheet = await screen.findByRole('dialog', { name: 'Snooze Co1 for' });
+          expect(sheet.getAttribute('data-side')).toBe('bottom');
+          expect(screen.queryByRole('menu')).toBeNull();
+          fireEvent.keyDown(sheet, { key: 'Escape' });
+          await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+          await waitFor(() => expect(document.activeElement).toBe(card()));
+          expect(patches).toEqual([]);
+          await drop(1, 'snoozed');
+          fireEvent.click(within(await screen.findByRole('dialog', { name: 'Snooze Co1 for' })).getByRole('button', { name: /^1 day/ }));
+          await waitFor(() => expect(patches).toEqual([{ id: '1', body: { status: 'snoozed', from: 'ingested', snoozeUntil: new Date(NOW.getTime() + 24 * 3_600_000).toISOString() } }]));
+        });
+      });
+      it('a keyboard drop takes the same path and its move carries from', async () => {
+        await view([job(1, { status: 'screening' })]);
+        await keyDrop(1, 'snoozed');
+        fireEvent.click(within(await menu()).getByRole('menuitem', { name: /^1 hour/ }));
+        await waitFor(() => expect(patches).toEqual([{ id: '1', body: { status: 'snoozed', from: 'screening', snoozeUntil: new Date(NOW.getTime() + 3_600_000).toISOString() } }]));
+      });
+      it('Specify a date… opens the dialog (no move yet); Snooze sends that time, Cancel sends nothing and returns focus to the card', async () => {
+        await view([job(1, { status: 'applied' })]);
+        await drop(1, 'snoozed');
+        fireEvent.click(within(await menu()).getByRole('menuitem', { name: 'Specify a date…' }));
+        const dlg = await screen.findByRole('dialog', { name: 'Snooze Co1 until' });
+        expect(patches).toEqual([]);
+        fireEvent.click(within(dlg).getByRole('button', { name: 'Cancel' }));
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+        await waitFor(() => expect(document.activeElement).toBe(card()));
+        expect(patches).toEqual([]);
+        await drop(1, 'snoozed');
+        fireEvent.click(within(await menu()).getByRole('menuitem', { name: 'Specify a date…' }));
+        fireEvent.click(within(await screen.findByRole('dialog', { name: 'Snooze Co1 until' })).getByRole('button', { name: 'Snooze' }));
+        await waitFor(() => expect(patches).toEqual([{ id: '1', body: { status: 'snoozed', from: 'applied', snoozeUntil: new Date(2026, 11, 18, 9, 0).toISOString() } }]));
+      });
+    });
+    it('a drag refused with 409 (the card moved elsewhere) toasts the reason and puts the card back', async () => {
+      await view([job(1, { status: 'applied' })]);
+      server.use(http.patch('*/api/jobs/:id/status', () => HttpResponse.json({ message: 'This job has moved since you opened it.' }, { status: 409 })));
+      await drop(1, 'screening');
+      await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('moved since you opened it')));
+      expect(within(col('Applied')).getByText('Co1')).toBeTruthy();
+    });
+    it('a Done job cannot be dropped on Snoozed', async () => {
+      await view([job(1, { status: 'done' })]);
+      await drop(1, 'snoozed');
+      await keyDrop(1, 'snoozed');
+      expect(patches).toEqual([]);
+    });
+    it('a snoozed job can be dropped back on Applied', async () => {
+      await view([job(1, { status: 'snoozed' })]);
+      await drop(1, 'applied');
+      await waitFor(() => expect(patches).toEqual([{ id: '1', body: expect.objectContaining({ status: 'applied' }) }]));
+    });
+    it('nothing moves to Being read from the board', async () => {
+      await view([job(1, { status: 'applied' })]);
+      await drop(1, 'initialized');
+      expect(patches).toEqual([]);
+    });
+    it('Inbox and Being read stay non-drop targets; every other column takes drops', async () => {
+      await view([job(1, { status: 'applied' })]);
+      expect(Object.fromEntries(droppables)).toEqual({ initialized: true, ingested: true, applied: false, screening: false, interviewing: false, offered: false, negotiation: false, snoozed: false, done: false });
+    });
+  });
+
   describe('wide screen: a column title folds and opens it', () => {
     beforeEach(() => localStorage.removeItem('jh.boardFolded'));
     const stored = () => localStorage.getItem('jh.boardFolded');
@@ -157,6 +353,21 @@ describe('Board', () => {
       expect(col('Applied').hasAttribute('data-collapsed')).toBe(false);
       expect(within(col('Applied')).getByRole('button', { name: /^Applied\s*\d/ }).getAttribute('aria-expanded')).toBe('true');
       expect(stored()).toBe('{"applied":false}');
+    });
+    it('Snoozed is folded by default with jobs in it and remembers an open', async () => {
+      await view([job(1, { status: 'snoozed' }), job(2, { status: 'ingested' })]);
+      expect(col('Snoozed').hasAttribute('data-collapsed')).toBe(true);
+      expect(within(col('Snoozed')).queryByText('Co1')).toBeNull();
+      expect(col('Inbox').hasAttribute('data-collapsed')).toBe(false);
+      fireEvent.click(within(col('Snoozed')).getByRole('button', { name: 'Open Snoozed' }));
+      expect(col('Snoozed').hasAttribute('data-collapsed')).toBe(false);
+      expect(within(col('Snoozed')).getByText('Co1')).toBeTruthy();
+      expect(stored()).toBe('{"snoozed":false}');
+    });
+    it('an open Snoozed stays open on the next visit', async () => {
+      localStorage.setItem('jh.boardFolded', '{"snoozed":false}');
+      await view([job(1, { status: 'snoozed' })]);
+      expect(col('Snoozed').hasAttribute('data-collapsed')).toBe(false);
     });
     it('the open header keeps its count in its accessible name', async () => {
       await view([job(1, { status: 'ingested' }), job(2, { status: 'ingested' })]);
@@ -781,7 +992,7 @@ describe('Board', () => {
 
     it('a chip per column with its count; the Inbox is picked by default and is the only column shown', async () => {
       await view(jobs());
-      expect(chips().map((c) => c.textContent)).toEqual(['Being read 1', 'Inbox 3', 'Applied 1', 'Screening 0', 'Interviewing 0', 'Offered 0', 'Negotiation 0', 'Done 0']);
+      expect(chips().map((c) => c.textContent)).toEqual(['Being read 1', 'Inbox 3', 'Applied 1', 'Screening 0', 'Interviewing 0', 'Offered 0', 'Negotiation 0', 'Snoozed 0', 'Done 0']);
       expect(chips().filter((c) => c.getAttribute('aria-pressed') === 'true').map((c) => c.textContent)).toEqual(['Inbox 3']);
       expect(screen.getAllByRole('region').map((r) => r.getAttribute('aria-label'))).toEqual(['Inbox']);
       expect(col('Inbox').className).toContain('w-full');
@@ -975,7 +1186,7 @@ describe('Board', () => {
     await view([job(1, { status: 'ingested' })]);
     await drop(1, 'screening');
     await waitFor(() => expect(within(col('Screening')).getByText('Co1')).toBeTruthy());
-    await waitFor(() => expect(patches).toEqual([{ id: '1', body: { status: 'screening' } }]));
+    await waitFor(() => expect(patches).toEqual([{ id: '1', body: { status: 'screening', from: 'ingested' } }]));
   });
 
   it('drops on Initialized, Ingested, the same column, or nowhere send nothing', async () => {
@@ -990,7 +1201,7 @@ describe('Board', () => {
     await drop(1, 'applied');
     expect(patches).toEqual([]);
     await drop(2, 'applied');
-    await waitFor(() => expect(patches).toEqual([{ id: '2', body: { status: 'applied', today: localDay() } }]));
+    await waitFor(() => expect(patches).toEqual([{ id: '2', body: { status: 'applied', from: 'ingested', today: localDay() } }]));
   });
 
   it('drop on Done opens the dialog; the card stays until confirmed; Cancel sends nothing', async () => {
@@ -1010,7 +1221,7 @@ describe('Board', () => {
     fireEvent.click(screen.getByLabelText('Accepted'));
     fireEvent.change(screen.getByLabelText('Note (optional)'), { target: { value: ' no reply ' } });
     fireEvent.click(screen.getByRole('button', { name: 'Move to Done' }));
-    await waitFor(() => expect(patches).toEqual([{ id: '1', body: { status: 'done', outcome: 'Accepted', note: 'no reply' } }]));
+    await waitFor(() => expect(patches).toEqual([{ id: '1', body: { status: 'done', from: 'applied', outcome: 'Accepted', note: 'no reply' } }]));
     await waitFor(() => expect(within(col('Done')).getByText('Co1')).toBeTruthy());
   });
 

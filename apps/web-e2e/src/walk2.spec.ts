@@ -141,8 +141,8 @@ test.describe("Up next's row buttons: when focus is not handed on", () => {
     await page.goto('/');
     const region = page.getByRole('region', { name: /Up next/ });
     await press(page, region.getByRole('listitem').filter({ hasText: 'Beta' }).getByRole('button', { name: '+1 week' }));
-    await page.getByRole('heading', { name: 'Up next (2)' }).click(); // the user's own move: click focuses the heading (tabindex -1)
-    await expect(page.getByRole('heading', { name: 'Up next (2)' })).toBeFocused();
+    await page.evaluate(() => document.getElementById('inbox-upnext')?.focus()); // the user's own move: focus the heading (a click would land on its fold button)
+    await expect(page.getByRole('heading', { name: 'Up next' })).toBeFocused();
     open();
     await expect(region.getByRole('listitem').filter({ hasText: 'Beta' })).toHaveCount(0);
     await frames(page);
@@ -316,7 +316,7 @@ test('Up next: a failed Abandon after the user clicked the heading leaves focus 
   const beta = region.getByRole('listitem').filter({ hasText: 'Beta' });
   await press(page, beta.getByRole('button', { name: 'Abandon' }));
   await press(page, page.getByRole('dialog').getByRole('button', { name: 'Abandon' }));
-  await page.getByRole('heading', { name: /^Up next/ }).click(); // the user's own move while the request is out
+  await page.evaluate(() => document.getElementById('inbox-upnext')?.focus()); // the user's own move while the request is out
   await expect(page.getByRole('heading', { name: /^Up next/ })).toBeFocused();
   status.release();
   await expect(beta).toHaveCount(1); // refused: the row is back

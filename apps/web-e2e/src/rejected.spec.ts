@@ -8,7 +8,7 @@ const job = (id: number, o: object = {}) => ({
   id, url: `https://example.com/rej/${id}`, status: 'ingested', outcome: null, company: `Co${id}`, companySource: 'post', via: [], title: 'Engineer',
   workMode: 'Remote', location: 'Berlin', salary: null, salaryShort: null, techs: ['Go'], score: 8, stale: false, unscored: false, dealbreakerHit: false,
   statusChangedAt: '2026-11-01T10:00:00.000Z', roundCount: 0, why: 'Fits.', archived: false, isNew: false, byHand: false, ratedByYou: 0, scoreYours: false, researchSkipped: null, duplicateOf: null,
-  followUpOn: null, followUpReason: null, movedBack: false, ...o,
+  followUpOn: null, followUpReason: null, movedBack: false, snoozedFrom: null, snoozeUntil: null, wokeAt: null, ...o,
 });
 const rejectedJob = (id: number) => job(id, { status: 'done', outcome: 'Abandoned', score: 3 });
 const ids = [101, 102, 103];
@@ -101,7 +101,7 @@ for (const width of [1280, 360]) {
 
       const heading = page.locator('#inbox-rejected');
       expect((await heading.boundingBox())!.y).toBeGreaterThan(800); // below the fold before the click
-      await page.getByRole('button', { name: /^Rejected automatically/ }).click();
+      await page.getByRole('navigation', { name: 'Inbox sections' }).getByRole('button', { name: /^Rejected automatically/ }).click();
       await expect(heading).toBeFocused();
       await frames(page);
       // At the top of the scrolling tab panel (below the top bar).

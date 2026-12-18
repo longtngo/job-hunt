@@ -1,13 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { DndContext, DragOverlay, KeyboardSensor, PointerSensor, useSensor, useSensors, type DragEndEvent, type DragStartEvent } from '@dnd-kit/core';
-import { isSystemStatus, Outcome, STATUSES, Status, type JobSummary } from '@jh/shared';
-import { useSetStatus } from '@/api/hooks';
-import { plural } from '@/lib/format';
+import { canMove, isSystemStatus, Outcome, STATUSES, Status, type JobSummary } from '@jh/shared';
+import { useSetStatus, useUndoMove } from '@/api/hooks';
+import { jobInSentence, plural } from '@/lib/format';
 import { afterGone, focusLost, watchMoved } from '@/lib/return-focus';
+import { useMounted } from '@/lib/use-mounted';
 import { cn } from '@/lib/utils';
 import { statusLabel } from '@/features/shared/MetaLine';
 import { OutcomeDialog } from '@/features/shared/OutcomeDialog';
+import { SnoozeMenu } from '@/features/detail/SnoozeMenu';
+import { SpecifyDialog } from '@/features/detail/SpecifyDialog';
+import { snoozeChoices } from '@/features/detail/snooze';
+import { moveFailedToast, snoozeToast } from '@/features/detail/moveToast';
 import { Column, canDrag } from './Column';
 import { JobCard } from './JobCard';
 import { inboxGroups } from '@/features/inbox/groups';
@@ -29,10 +34,16 @@ const pressedSince = () => {
 
 export function Board({ jobs, onOpen, onChat, noProfile }: { jobs: JobSummary[]; onOpen: (id: number) => void; onChat: (id: number) => void; noProfile?: boolean }) {
   const setStatus = useSetStatus();
+  // A snooze says when it wakes (with Undo) or why it failed, as in the detail panel: silent, so the failure toasts once, here.
+  const snoozer = useSetStatus({ silent: true });
+  const undoMove = useUndoMove();
   const [showOld, setShowOld] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [held, setHeld] = useState<JobSummary | null>(null);
   const [pending, setPending] = useState<{ job: JobSummary; keyboard: boolean } | null>(null);
+  // A card dropped on Snoozed: the time menu is open over the column (`at`, its box when dropped) and nothing is sent until a time is chosen.
+  // `specify`: the Specify dialog has taken over from the menu.
+  const [snoozing, setSnoozing] = useState<{ job: JobSummary; keyboard: boolean; at: DOMRect | undefined; specify: boolean; initial?: Date } | null>(null);
   const phone = usePhone();
   const [picked, setPicked] = useState(phoneColumn);
   const pick = (s: Status) => { setPicked(s); savePhoneColumn(s); };
@@ -57,6 +68,7 @@ export function Board({ jobs, onOpen, onChat, noProfile }: { jobs: JobSummary[];
   const keyDrops = useRef(0);
   // Keyboard moves still waiting on the server, by drop number: focus on nothing belongs to the latest of them.
   const inFlight = useRef(new Set<number>());
+  const mounted = useMounted();
   useEffect(() => {
     const d = dropped.current;
     // Decide only once the move shows: an empty column folds by rule and opens when the card lands.
@@ -73,22 +85,41 @@ export function Board({ jobs, onOpen, onChat, noProfile }: { jobs: JobSummary[];
     setHeld(null);
     const to = Status.safeParse(over?.id);
     const j = jobs.find((x) => x.id === active.id);
-    // Only a known, user-reachable column, a real move, and a draggable card go through.
-    if (!to.success || !j || isSystemStatus(to.data) || to.data === j.status || !canDrag(j)) return;
+    // Only a known column, a move the user may make (canMove), and a draggable card go through.
+    if (!to.success || !j || !canMove(j.status, to.data) || !canDrag(j)) return;
     const keyboard = activatorEvent instanceof KeyboardEvent;
     if (to.data === 'done') setPending({ job: j, keyboard });
+    else if (to.data === 'snoozed') askSnooze(j, keyboard);
     else send(j, to.data, {}, keyboard);
   };
-  const send = (j: JobSummary, to: Status, extra: { outcome?: Outcome; note?: string }, keyboard: boolean) => {
-    if (!keyboard) return void setStatus.mutate({ id: j.id, status: to, ...extra });
+  const askSnooze = (j: JobSummary, keyboard: boolean, initial?: Date) => setSnoozing({ job: j, keyboard, at: board.current?.querySelector('[data-status="snoozed"]')?.getBoundingClientRect(), specify: !!initial, initial });
+  // `from`: the status the user saw the card in, so the server refuses (409) a drag of a card that has moved since.
+  // `choice`: the menu key a snooze came from (none from Specify), so its Try again can pick a fresh time.
+  const send = (j: JobSummary, to: Status, extra: { outcome?: Outcome; note?: string; snoozeUntil?: string }, keyboard: boolean, choice?: string) => {
+    const body = { id: j.id, status: to, from: j.status, ...extra };
+    const until = extra.snoozeUntil ? new Date(extra.snoozeUntil) : null;
+    // A snooze's toasts hang off a chain of their own, so the keyboard path below still sees the rejection. A 409 offers no Try again; Try again reopens the time menu,
+    // or Specify filled with the time typed (the same time could be past, or refused again), and a click, not a keyboard drop, brings it. With the Board gone
+    // (another page), it sends at once: a menu choice from now, a typed time as typed.
+    const retry = () => {
+      if (mounted.current) return askSnooze(j, false, choice ? undefined : until!);
+      const fresh = choice ? snoozeChoices(Date.now()).find((c) => c.key === choice)?.until : until;
+      if (fresh) send(j, 'snoozed', { snoozeUntil: fresh.toISOString() }, false, choice);
+    };
+    const told = (p: ReturnType<typeof snoozer.mutateAsync>) => void p.then(
+      (r) => snoozeToast(j, until!, r.eventId, (eventId) => void undoMove.mutateAsync({ id: j.id, eventId }).catch(() => undefined)),
+      (e: Error) => moveFailedToast(j, e, retry, 'snooze'),
+    );
+    const run = () => { if (!until) return setStatus.mutateAsync(body); const p = snoozer.mutateAsync(body); told(p); return p; };
+    if (!keyboard) return void (until ? run().catch(() => undefined) : setStatus.mutate(body));
     const nth = ++keyDrops.current;
     const mine = { id: j.id, to, nth };
     dropped.current = mine;
     inFlight.current.add(nth);
     // A rejected move rolls back: drop its focus claim so a later move of the card there does not steal focus. Per-call mutate
     // callbacks run only for the latest call, so a superseded move would keep the claim; each promise settles on its own.
-    // Errors still toast from the MutationCache. Each move leaves `inFlight` in its own handler: a rejection still sees a later one.
-    setStatus.mutateAsync({ id: j.id, status: to, ...extra }).then(() => void inFlight.current.delete(nth), () => {
+    // A plain move's error toasts from the MutationCache, a snooze's from `told`. Each move leaves `inFlight` in its own handler: a rejection still sees a later one.
+    run().then(() => void inFlight.current.delete(nth), () => {
       inFlight.current.delete(nth);
       if (dropped.current === mine) dropped.current = null;
       const moved = watchMoved();
@@ -104,6 +135,14 @@ export function Board({ jobs, onOpen, onChat, noProfile }: { jobs: JobSummary[];
         () => (own && focusLost(null)) || (stripped.current?.nth === nth && !stripped.current.moved() && document.activeElement === board.current?.querySelector(`[data-status="${to}"][data-collapsed] button`)),
       );
     });
+  };
+
+  const snoozeAt = (until: Date, choice?: string) => { if (snoozing) send(snoozing.job, 'snoozed', { snoozeUntil: until.toISOString() }, snoozing.keyboard, choice); setSnoozing(null); };
+  // No time chosen (Escape, a click outside, Cancel): nothing is sent and focus goes back to the card, once the menu is gone.
+  const cancelSnooze = () => {
+    const id = snoozing?.job.id;
+    setSnoozing(null);
+    setTimeout(() => board.current?.querySelector<HTMLElement>(`article[data-job-id="${id}"]`)?.focus(), 0);
   };
 
   // As on the Inbox page: a failed job is not being read, so it waits at the top of the Inbox column.
@@ -167,6 +206,18 @@ export function Board({ jobs, onOpen, onChat, noProfile }: { jobs: JobSummary[];
           document.body,
         )}
       </DndContext>
+      {snoozing && !snoozing.specify && (
+        <SnoozeMenu
+          company={jobInSentence(snoozing.job)}
+          defaultOpen
+          onCancel={cancelSnooze}
+          onPick={(key) => snoozeAt(snoozeChoices(Date.now()).find((c) => c.key === key)!.until, key)}
+          onSpecify={() => setSnoozing({ ...snoozing, specify: true })}
+          // A fixed, zero-height span over the column: the menu opens at the column's top edge (a phone's sheet ignores it).
+          trigger={(p) => <span {...p} style={{ position: 'fixed', left: snoozing.at?.left ?? 0, top: snoozing.at?.top ?? 0, width: snoozing.at?.width ?? 0, height: 0 }} />}
+        />
+      )}
+      {snoozing?.specify && <SpecifyDialog company={jobInSentence(snoozing.job)} initial={snoozing.initial} onSnooze={(until) => snoozeAt(until)} onCancel={cancelSnooze} />}
       {pending && (
         <OutcomeDialog
           job={pending.job}

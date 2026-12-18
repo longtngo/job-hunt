@@ -454,6 +454,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
     const json = l?.json ?? (storedRun(r.fieldsJson) ?? null);
     return {
       ...this.view(r, this.summaries([r.jobId])),
+      undoable: r.state === 'submitted' && this.jobs.sendUndoable(r.jobId),
       steps: l?.steps ?? this.steps(r),
       questions: snap?.questions ?? [],
       drafts: snap?.drafts ?? [],

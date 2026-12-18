@@ -67,6 +67,8 @@ export interface ApplyRunView {
   heldBy?: { company: string | null };
 }
 export interface ApplyRunDetail extends ApplyRunView {
+  /** A submitted run whose send's move to Applied is still the job's newest event, on a job not archived: the card's Undo has its move. Worked out for the run shown only. */
+  undoable?: boolean;
   control: 'agent' | 'user'; steps: RunStep[]; questions: Question[]; review: ReviewInfo | null; closeAt: string | null; keepOpenMin: number;
   /** This run's essay drafts by question, kept from each Take control so you can copy them while you type (latest per question). */
   drafts: { label: string; text: string }[];

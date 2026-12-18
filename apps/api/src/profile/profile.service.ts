@@ -14,14 +14,14 @@ import { readResume } from './extract';
 export const PROFILE_HOME = Symbol('PROFILE_HOME');
 
 const canon = (p: Preferences) => JSON.stringify(Preferences.parse(p));
-/** Per active (not archived, R10) job: its newest real score's profile version (realId null: it never had one) and whether any score run finished. */
+/** Per active (not archived, R10; not snoozed, so the sweep leaves a paused job alone) job: its newest real score's profile version (realId null: it never had one) and whether any score run finished. */
 const SCORES = `SELECT j.id AS jobId, r.id AS realId, r.profile_version AS version,
  CASE WHEN json_valid(r.output_json) THEN json_type(r.output_json, '$.homeCity') END AS cityType, CASE WHEN json_valid(r.output_json) THEN json_extract(r.output_json, '$.homeCity') END AS city,
  (SELECT CASE WHEN json_valid(output_json) AND json_type(output_json, '$.salary') = 'text' THEN json_extract(output_json, '$.salary') END FROM runs WHERE job_id = j.id AND kind = 'read' AND state = 'done' ORDER BY id DESC LIMIT 1) AS salary,
     EXISTS (SELECT 1 FROM runs WHERE job_id = j.id AND kind = 'score' AND state = 'done') AS anyDone
   FROM jobs j LEFT JOIN runs r ON r.id = (SELECT MAX(id) FROM runs WHERE job_id = j.id AND kind = 'score' AND state = 'done'
     AND output_json IS NOT NULL AND output_json <> 'null' AND json_valid(output_json))
-  WHERE j.archived_at IS NULL`;
+  WHERE j.archived_at IS NULL AND j.status <> 'snoozed'`;
 
 @Injectable()
 export class ProfileService {

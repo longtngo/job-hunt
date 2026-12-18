@@ -70,7 +70,10 @@ describe('routes', () => {
 
   it('PATCH status: valid move; system/invalid statuses and outcome rules are 400', async () => {
     const id = (await call('POST', '/jobs', { urls: ['https://a.com/j/1'] })).body.created[0].id;
-    expect((await call('PATCH', `/jobs/${id}/status`, { status: 'applied' })).status).toBe(200);
+    const moved = await call('PATCH', `/jobs/${id}/status`, { status: 'applied' });
+    expect(moved.status).toBe(200);
+    expect(moved.body).toMatchObject({ status: 'applied', eventId: f.handle.db.select().from(statusEvents).where(eq(statusEvents.jobId, id)).all().at(-1)!.id });
+    expect((await call('PATCH', `/jobs/${id}/status`, { status: 'applied' })).body).toMatchObject({ eventId: null });
     expect((await call('PATCH', `/jobs/${id}/status`, { status: 'ingested' })).status).toBe(400);
     expect((await call('PATCH', `/jobs/${id}/status`, { status: 'initialized' })).status).toBe(400);
     expect((await call('PATCH', `/jobs/${id}/status`, { status: 'nope' })).status).toBe(400);
@@ -79,6 +82,30 @@ describe('routes', () => {
     expect((await call('PATCH', `/jobs/${id}/status`, { status: 'done', outcome: 'Rejected' })).status).toBe(200);
     expect((await call('GET', `/jobs/${id}`)).body).toMatchObject({ status: 'done', outcome: 'Rejected' });
     expect((await call('PATCH', '/jobs/999/status', { status: 'applied' })).status).toBe(404);
+  });
+
+  it('PATCH status with `from`: a stale view is 409 and writes nothing; a matching or missing `from` moves as before', async () => {
+    const mk = async (n: number) => (await call('POST', '/jobs', { urls: [`https://a.com/j/${n}`] })).body.created[0].id as number;
+    const [a, b, c, d] = [await mk(1), await mk(2), await mk(3), await mk(4)];
+    f.svc.markIngested(a); f.svc.markIngested(b); f.svc.markIngested(c); f.svc.markIngested(d);
+    // a: Done in another tab. b: snoozed, then resumed by a stale tab that still shows it Snoozed. c: Applied. d: matches.
+    expect((await call('PATCH', `/jobs/${a}/status`, { status: 'done', outcome: 'Rejected' })).status).toBe(200);
+    expect((await call('PATCH', `/jobs/${c}/status`, { status: 'applied' })).status).toBe(200);
+    const snap = (id: number) => JSON.stringify([f.handle.db.select().from(jobs).where(eq(jobs.id, id)).get(), f.handle.db.select().from(statusEvents).where(eq(statusEvents.jobId, id)).all(), f.handle.db.select().from(ratingEvents).where(eq(ratingEvents.jobId, id)).all()]);
+    const [sa, sb, sc] = [snap(a), snap(b), snap(c)];
+    // Done -> Applied is a legal move, so only `from` stops it.
+    expect((await call('PATCH', `/jobs/${a}/status`, { status: 'applied', from: 'snoozed' })).status).toBe(409);
+    // A To decide job "resumed" to Applied by a stale tab: no fresh applied signal.
+    expect((await call('PATCH', `/jobs/${b}/status`, { status: 'applied', from: 'snoozed' })).status).toBe(409);
+    // The same status as now, from a stale view: still 409 (the check comes before the same-status case).
+    const stale = await call('PATCH', `/jobs/${c}/status`, { status: 'applied', from: 'ingested' });
+    expect([stale.status, stale.body.message]).toEqual([409, 'This job has moved since you opened it.']);
+    expect([snap(a), snap(b), snap(c)]).toEqual([sa, sb, sc]);
+    // The other jobs still move, with `from` matching and with `from` omitted.
+    expect((await call('PATCH', `/jobs/${d}/status`, { status: 'applied', from: 'ingested' })).body).toMatchObject({ status: 'applied' });
+    expect((await call('PATCH', `/jobs/${b}/status`, { status: 'applied' })).body).toMatchObject({ status: 'applied' });
+    expect((await call('PATCH', `/jobs/${c}/status`, { status: 'applied', from: 'applied' })).body).toMatchObject({ eventId: null });
+    expect((await call('PATCH', `/jobs/${d}/status`, { status: 'applied', from: 'bogus' })).status).toBe(400);
   });
 
   it('PATCH job: notes and archived; unknown key 400', async () => {
@@ -498,5 +525,32 @@ describe('Rejected automatically: OK, move back and their Undos', () => {
     expect((await call('POST', `/jobs/${id}/apply-again`, { on: 'yes' })).status).toBe(400);
     expect((await call('POST', `/jobs/${id}/apply-again`, {})).status).toBe(400);
     expect((await call('POST', '/jobs/999/apply-again', { on: true })).status).toBe(404);
+  });
+});
+
+describe('PATCH /jobs/:id/status snoozeUntil', () => {
+  it('carries the wake time through; a bad one is a 400 with the reason and the job stays', async () => {
+    const id = (await call('POST', '/jobs', { urls: ['https://t.com/wake'] })).body.created[0].id;
+    f.svc.markIngested(id);
+    const until = new Date(f.clock.t + 3_600_000).toISOString();
+    expect((await call('PATCH', `/jobs/${id}/status`, { status: 'snoozed', snoozeUntil: '2023-11-14' }))).toMatchObject({ status: 400, body: { message: 'Not a valid time.' } });
+    expect((await call('PATCH', `/jobs/${id}/status`, { status: 'applied', snoozeUntil: until })).status).toBe(400);
+    expect((await call('GET', `/jobs/${id}`)).body.status).toBe('ingested');
+    expect((await call('PATCH', `/jobs/${id}/status`, { status: 'snoozed', snoozeUntil: until })).status).toBe(200);
+    expect((await call('GET', `/jobs/${id}`)).body.snoozeUntil).toBe(until);
+  });
+});
+
+describe('POST /jobs/:id/status/undo', () => {
+  it('PATCH returns eventId; the undo returns 201 detail; a repeat or a missing eventId is 400', async () => {
+    const id = (await call('POST', '/jobs', { urls: ['https://t.com/undo'] })).body.created[0].id;
+    f.svc.markIngested(id);
+    const p = await call('PATCH', `/jobs/${id}/status`, { status: 'snoozed', snoozeUntil: new Date(f.clock.t + 3_600_000).toISOString() });
+    expect([p.status, p.body.status, typeof p.body.eventId]).toEqual([200, 'snoozed', 'number']);
+    expect(await call('POST', `/jobs/${id}/status/undo`, { eventId: p.body.eventId })).toMatchObject({ status: 201, body: { id, status: 'ingested' } });
+    expect(await call('POST', `/jobs/${id}/status/undo`, { eventId: p.body.eventId })).toMatchObject({ status: 400, body: { message: 'Nothing to undo.' } });
+    expect((await call('POST', `/jobs/${id}/status/undo`, {})).status).toBe(400);
+    expect((await call('POST', `/jobs/${id}/status/undo`, { eventId: 1.5 })).status).toBe(400);
+    expect((await call('POST', `/jobs/${id}/status/undo`, { eventId: 1, extra: 1 })).status).toBe(400);
   });
 });

@@ -6,13 +6,14 @@ import { Tabs, TabsContent } from '@/components/ui/tabs';
 import { Toaster } from '@/components/ui/sonner';
 import { cn } from '@/lib/utils';
 import { notFound } from '@/api/client';
-import { useAiAuth, useApply, useApplyRun, useBrowser, useFinishSetup, useHealth, useJobs, useProfile, useSearches, useSetup } from '@/api/hooks';
+import { useAiAuth, useApply, useApplyRun, useBrowser, useFinishSetup, useFollowJobs, useHealth, useJobs, useProfile, useSearches, useSetup } from '@/api/hooks';
 import { AiPausedBanner, BrowserBanner, NoMatchBanner, NoProfileBanner, SetupDoneBanner, SignedOutBanner } from '@/features/shell/Banners';
 import { FirstRun } from '@/features/firstrun/FirstRun';
 import { EmptyScreen, ErrorScreen, LoadingScreen } from '@/features/shell/StateScreens';
 import { AddJobsDialog } from '@/features/add-jobs/AddJobsDialog';
 import { EMPTY_DRAFT } from '@/features/add-jobs/HandForm';
 import { SettingsPage, type SettingsTab } from '@/features/profile/SettingsPage';
+import { useWakeToasts } from './useWakeToasts';
 import { formatPlace, parsePlace, replaces, type Place, type Tab } from './place';
 import { ApplyingPage } from '@/features/applying/ApplyingPage';
 import { matches } from '@/lib/match';
@@ -54,6 +55,8 @@ export function App() {
   const draft = useRef(EMPTY_DRAFT);
   const [savedId, setSavedId] = useState<number | null>(null);
   const { data, isError, refetch } = useJobs();
+  useWakeToasts(data?.jobs); // once here: useJobs has other callers
+  useFollowJobs(data?.jobs); // likewise
   const apply = useApply().data;
   // The side panel's tabs (Apply runs and side chats); an expanded or floating run is a tab that is out of the strip.
   const panel = useSidePanel(linked.chat);

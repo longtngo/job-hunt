@@ -9,7 +9,7 @@ import App from './app';
 const job = (id: number, o: Partial<JobSummary> = {}): JobSummary => ({
   id, url: `https://x.test/${id}`, status: 'ingested', outcome: null, company: `Co${id}`, companySource: 'post', via: [], title: 'Engineer',
   workMode: 'Remote', location: null, salary: null, salaryShort: null, techs: ['Go'], score: 7, stale: false, unscored: false, dealbreakerHit: false,
-  statusChangedAt: '2026-11-01', roundCount: 0, why: null, archived: false, isNew: false, movedBack: false, byHand: false, ratedByYou: 0, scoreYours: false, researchSkipped: null, duplicateOf: null, similarApplied: null, matchFailed: false, matchedBy: null, applyAgain: false, copyBlock: false, blockedBy: null, followUpOn: null, followUpReason: null, hasChat: false, stopped: !!o.duplicateOf && !o.applyAgain && o.status === 'initialized', ...o,
+  statusChangedAt: '2026-11-01', roundCount: 0, why: null, archived: false, isNew: false, movedBack: false, snoozedFrom: null, snoozeUntil: null, wokeAt: null, byHand: false, ratedByYou: 0, scoreYours: false, researchSkipped: null, duplicateOf: null, similarApplied: null, matchFailed: false, matchedBy: null, applyAgain: false, copyBlock: false, blockedBy: null, followUpOn: null, followUpReason: null, hasChat: false, stopped: !!o.duplicateOf && !o.applyAgain && o.status === 'initialized', ...o,
 });
 const serve = (body: object) => server.use(http.get('*/api/jobs', () => HttpResponse.json({ noProfile: false, rejected: [], line: 5, ...body })));
 const entry = (jobId: number, refresh = false) => ({ jobId, eventId: 100 + jobId, score: 3, below: 5, refresh, at: '2026-11-20T10:00:00.000Z' });
@@ -615,6 +615,69 @@ describe('App shell', () => {
     for (const r of regions) expect(r?.parentElement?.closest('[role="status"]')).toBeNull();
   });
 
+  it('an open app toasts a job the waker brings back once; nothing toasts for one already woken at load, nor on later refetches', async () => {
+    let jobs = [job(900, { company: 'Early', wokeAt: '2026-12-17T10:00:00.000Z' }), job(901, { company: 'Later' })];
+    server.use(http.get('*/api/jobs', () => HttpResponse.json({ jobs, noProfile: false, rejected: [], line: 5 })));
+    const qc = testQueryClient();
+    render(<QueryClientProvider client={qc}><App /></QueryClientProvider>);
+    await screen.findByText('Early');
+    expect(screen.queryByText(/is back in/)).toBeNull();
+    jobs = [jobs[0], job(901, { company: 'Later', wokeAt: '2026-12-17T10:05:00.000Z' })];
+    await act(async () => { await qc.refetchQueries({ queryKey: ['jobs'] }); });
+    expect(await screen.findByText('Later is back in To decide.')).toBeTruthy();
+    await act(async () => { await qc.refetchQueries({ queryKey: ['jobs'] }); });
+    expect(screen.getAllByText(/is back in/)).toHaveLength(1);
+  });
+
+  it('an open panel on a snoozed job follows the list when the job wakes: the split button comes back, with no refresh', async () => {
+    const snoozed = { status: 'snoozed' as const, snoozedFrom: 'applied' as const, snoozeUntil: '2026-12-17T10:30:00.000Z' };
+    let now: Partial<JobSummary> = snoozed;
+    let detailGets = 0;
+    let score = 7;
+    server.use(
+      http.get('*/api/jobs', () => HttpResponse.json({ jobs: [job(1, { ...now, score })], noProfile: false, rejected: [], line: 5 })),
+      http.get('*/api/jobs/1', () => { detailGets++; return HttpResponse.json(detail(1, now as never)); }),
+    );
+    const qc = testQueryClient();
+    render(<QueryClientProvider client={qc}><App /></QueryClientProvider>);
+    fireEvent.click(within(await screen.findByRole('heading', { name: 'Snoozed' })).getByRole('button')); // the section starts folded
+    fireEvent.click(await screen.findByRole('article'));
+    const panel = await screen.findByRole('dialog');
+    expect(await within(panel).findByRole('button', { name: 'Wake now' })).toBeTruthy();
+    const before = detailGets;
+    score = 8; // the list changes (so the check runs) but not the status
+    await act(async () => { await qc.refetchQueries({ queryKey: ['jobs'] }); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+    expect(detailGets).toBe(before); // the same status in both: no refetch of the detail
+    now = { status: 'applied', wokeAt: '2026-12-17T10:30:00.000Z' };
+    await act(async () => { await qc.refetchQueries({ queryKey: ['jobs'] }); });
+    expect(await within(panel).findByRole('button', { name: 'Snooze for 1 day' })).toBeTruthy();
+    expect(within(panel).queryByRole('button', { name: 'Wake now' })).toBeNull();
+  });
+
+  it('a move made from the open panel does not refetch its detail while the move is still out', async () => {
+    let detailGets = 0;
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((r) => { release = r; });
+    let patched = 0;
+    server.use(
+      http.get('*/api/jobs', () => HttpResponse.json({ jobs: [job(1)], noProfile: false, rejected: [], line: 5 })),
+      http.get('*/api/jobs/1', () => { detailGets++; return HttpResponse.json(detail(1)); }),
+      http.patch('*/api/jobs/1/status', async () => { patched++; await held; return HttpResponse.json({}); }),
+    );
+    renderApp();
+    fireEvent.click(await screen.findByRole('article'));
+    const panel = await screen.findByRole('dialog');
+    await within(panel).findByRole('button', { name: 'Snooze for 1 day' });
+    const before = detailGets;
+    fireEvent.click(within(panel).getByRole('button', { name: 'Snooze for 1 day' }));
+    await waitFor(() => expect(patched).toBe(1));
+    await act(async () => { await new Promise((r) => setTimeout(r, 150)); });
+    expect(detailGets).toBe(before); // still out: the shown list already says applied, the detail does not chase it
+    release();
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+  });
+
   it('a failed background refetch keeps the jobs on screen', async () => {
     let down = false;
     server.use(http.get('*/api/jobs', () => (down ? new HttpResponse(null, { status: 500 }) : HttpResponse.json({ jobs: [job(1)], noProfile: false, rejected: [], line: 5 }))));
@@ -800,7 +863,7 @@ describe('App shell', () => {
     await waitFor(() => expect(screen.getByRole('tab', { name: 'Inbox 1' })).toBeTruthy());
     expect(screen.queryByText('Acme')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
-    await waitFor(() => expect(patches).toEqual([{ status: 'applied', today: localDay() }, { status: 'ingested' }]));
+    await waitFor(() => expect(patches).toEqual([{ status: 'applied', from: 'ingested', today: localDay() }, { status: 'ingested' }]));
     expect(await screen.findByText('Acme')).toBeTruthy();
     await waitFor(() => expect(screen.getByRole('tab', { name: 'Inbox 2' })).toBeTruthy());
   });
@@ -868,7 +931,7 @@ describe('App shell', () => {
     expect(screen.getByText('1 moved to Done below your line of 5')).toBeTruthy();
     expect(screen.queryByRole('region', { name: /Up next/ })).toBeNull();
     fireEvent.change(box, { target: { value: 'forward' } });
-    expect(screen.getByRole('region', { name: 'Up next (1)' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Up next' })).toBeTruthy();
     expect(screen.queryByRole('heading', { name: copy.rejected.title })).toBeNull();
     for (const q of ['payments', 'forward']) {
       fireEvent.change(box, { target: { value: q } });

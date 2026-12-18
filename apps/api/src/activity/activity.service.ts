@@ -1,9 +1,9 @@
 import { Inject, Injectable } from '@nestjs/common';
 import {
-  autoDismissAfterRefreshNote, autoDismissNote, copy, RunKind, SCORE_LABEL, statusLabel,
+  autoDismissAfterRefreshNote, autoDismissNote, copy, RunKind, SCORE_LABEL, SNOOZE_WAKE_NOTE, statusLabel,
   type ActivityData, type ActivityEvent, type ScoreKey,
 } from '@jh/shared';
-import { and, asc, desc, eq, inArray, isNotNull, lte, ne, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, ne, or, sql } from 'drizzle-orm';
 import type { DbHandle } from '../db/db';
 import { jobs, learnRuns, ratingEvents, rounds, runs, searches, searchHits, searchRuns, statusEvents } from '../db/schema';
 import { DB } from '../db/tokens';
@@ -43,7 +43,7 @@ export class ActivityService {
       if (!found.has(h.jobId)) found.set(h.jobId, h.name);
     }
     const rows = db.select({
-      jobId: statusEvents.jobId, from: statusEvents.fromStatus, to: statusEvents.toStatus, outcome: statusEvents.outcome, note: statusEvents.note, at: statusEvents.at,
+      jobId: statusEvents.jobId, from: statusEvents.fromStatus, to: statusEvents.toStatus, outcome: statusEvents.outcome, note: statusEvents.note, system: isNull(statusEvents.undoJson), at: statusEvents.at,
       dismissScore: statusEvents.dismissScore, dismissBelow: statusEvents.dismissBelow, refreshScore: statusEvents.refreshScore, byHand: jobs.byHand,
     }).from(statusEvents).innerJoin(jobs, eq(jobs.id, statusEvents.jobId)).orderBy(desc(statusEvents.at), desc(statusEvents.id)).all();
     const out: Ev[] = [];
@@ -60,6 +60,8 @@ export class ActivityService {
       } else if (r.to === 'done') {
         const passed = r.from === 'ingested' && r.outcome === 'Abandoned';
         out.push(ev({ ...base, kind: passed ? 'dismiss' : 'status', who: 'you', text: passed ? 'Passed' : r.outcome ? `Done: ${r.outcome}` : `Moved to ${statusLabel('done')}` }));
+      } else if (r.from === 'snoozed' && r.note === SNOOZE_WAKE_NOTE && r.system) {
+        out.push(ev({ ...base, detail: null, kind: 'status', who: 'app', text: SNOOZE_WAKE_NOTE })); // the waker stores the sentence as the note: shown once
       } else {
         const back = r.from === 'done' && r.to === 'ingested';
         out.push(ev({ ...base, kind: 'status', who: 'you', text: back ? 'Moved back to the Inbox' : `Moved to ${statusLabel(r.to)}`, applied: r.to === 'applied' }));

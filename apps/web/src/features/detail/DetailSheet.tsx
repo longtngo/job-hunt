@@ -1,16 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
-import { BREAKDOWN_KEYS, copy, isSystemStatus, STATUSES, Status, type JobDetail, type Outcome } from '@jh/shared';
+import { BREAKDOWN_KEYS, canMove, copy, SNOOZABLE, STATUSES, Status, type JobDetail, type Outcome } from '@jh/shared';
 import { Button } from '@/components/ui/button';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { ChevronDownIcon } from 'lucide-react';
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet';
-import { useJob, useMarkViewed, useRun, useSetStatus } from '@/api/hooks';
+import { useJob, useMarkViewed, useRun, useSetStatus, useUndoMove } from '@/api/hooks';
 import { notFound } from '@/api/client';
 import { Badge, MetaLine, statusLabel } from '@/features/shared/MetaLine';
 import { YoursBadge } from '@/features/shared/RatedBadge';
 import { OutcomeDialog } from '@/features/shared/OutcomeDialog';
 import { Progress } from '@/features/shared/Progress';
 import { ScoreTile } from '@/features/shared/ScoreTile';
-import { linkLabel, plural } from '@/lib/format';
+import { jobInSentence, linkLabel, plural } from '@/lib/format';
 import { useUserActive } from '@/lib/use-user-active';
 import { DuplicateNote } from '@/features/shared/DuplicateNote';
 import { SimilarNote } from '@/features/shared/SimilarNote';
@@ -20,11 +21,36 @@ import { FailedSource } from './FailedSource';
 import { FollowUp } from './FollowUp';
 import { FailureTail } from './RunHistory';
 import { Rounds } from './Rounds';
+import { moveFailedToast, moveToast, snoozeToast, targetLabel } from './moveToast';
+import { SnoozeMenu, type TriggerProps } from './SnoozeMenu';
+import { SpecifyDialog } from './SpecifyDialog';
+import { fullWake, readLast, saveLast, snoozeChoices, snoozeLabel, type SnoozeKey } from './snooze';
 import { useArchive } from './useArchive';
 import { Company, companySummary, Description, handNoAi, KnowClient, Loading, Notes, Section, SECTIONS, Timeline, Why, type SectionKey } from './Sections';
 
 // Jobs whose stale research this page load already asked the server to refresh: once per job, however often the panel renders or opens.
 const staleAsked = new Set<number>();
+
+// The status menu: this job's current status (the label it has everywhere else) and every move canMove allows except into Snoozed (the split
+// button is the one way to snooze), with To decide on a Done job marked and a snoozed job's way back first, in its own group.
+function statusItems(d: JobDetail) {
+  const back = d.status === 'snoozed' ? (d.snoozedFrom ?? 'ingested') : null;
+  const item = (s: Status) => (
+    <SelectItem key={s} value={s}>
+      {s === d.status ? statusLabel(s) : targetLabel(s)}
+      {s === back && <>{' '}<span className="text-muted-foreground">where it was</span></>}
+      {s === 'ingested' && d.status === 'done' && <>{' '}<span className="text-muted-foreground">clears the outcome</span></>}
+    </SelectItem>
+  );
+  // STATUSES keeps Snoozed before Done (the Board's column order); the menu puts it last.
+  const offered = STATUSES.filter((s) => s === d.status || (s !== 'snoozed' && canMove(d.status, s))).sort((a, b) => +(a === 'snoozed') - +(b === 'snoozed'));
+  return (
+    <>
+      {back && <SelectGroup><SelectLabel>Back to where it was</SelectLabel>{item(back)}</SelectGroup>}
+      {offered.filter((s) => s !== back).map(item)}
+    </>
+  );
+}
 
 // Under the title: the company, the posters it came through, or that the client is not named (design: header subtitle).
 function Subtitle({ d }: { d: JobDetail }) {
@@ -42,9 +68,16 @@ function Subtitle({ d }: { d: JobDetail }) {
 const knowClient = (d: JobDetail, section: boolean) =>
   d.error?.run === 'research' && (d.via.length > 0 || !d.parse?.postedBy) && !(section && d.companyResearch?.searchedAt) && <div className="mt-2"><KnowClient id={d.id} label="I know the client" /></div>;
 
+type SnoozeFrom = 'chevron' | 'change';
+
 function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDetail; onClose: () => void; onOpen: (id: number) => void; onLearned: () => void; onOpenRun: (runId: number, jobId: number) => void; onChat: (jobId: number) => void }) {
   const [closed, setClosed] = useState<Set<SectionKey>>(new Set());
   const [pending, setPending] = useState(false);
+  // `from`: which snooze button opened Specify, where focus goes back to when it is cancelled.
+  const [specify, setSpecify] = useState<{ initial?: Date; from: SnoozeFrom } | null>(null);
+  // Where focus goes once a snooze or a Wake now has swapped the split button and the strip: the button that took the used one's place.
+  const [refocus, setRefocus] = useState<'snooze' | 'wake' | null>(null);
+  const [last, setLast] = useState(readLast);
   const statusRef = useRef<HTMLButtonElement>(null);
   const run = useRun();
   // ponytail: silent, the automatic ask is not the user's action; a refused or failed ask shows nothing and is tried again next page load.
@@ -64,7 +97,37 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
     if (active && d.isNew) markViewed({ ids: [d.id] });
   }, [active, d.id, d.isNew, markViewed]);
   const archive = useArchive(d, onClose);
-  const setStatus = useSetStatus();
+  // Silent: a refused move toasts below with Try again (the MutationCache would toast it a second time without that button).
+  const setStatus = useSetStatus({ silent: true });
+  const undoMove = useUndoMove();
+  // mutateAsync, as "I applied": Undo runs after a later move or the panel's close; a refused Undo toasts from the MutationCache.
+  const undo = (eventId: number) => void undoMove.mutateAsync({ id: d.id, eventId }).catch(() => undefined);
+  const move = (to: Status, extra: { outcome?: Outcome; note?: string } = {}) =>
+    setStatus.mutateAsync({ id: d.id, status: to, from: d.status, ...extra }).then(
+      (r) => { moveToast(d, to, r.eventId, undo); return true; },
+      (e: Error) => { moveFailedToast(d, e, () => void move(to, extra)); return false; },
+    );
+  // The button used goes with the status it was for, and focus with it (to the panel). Wait for the new status to show, then take the button that replaced it.
+  useEffect(() => {
+    if (!refocus || (d.status === 'snoozed') !== (refocus === 'snooze')) return;
+    document.querySelector<HTMLElement>(`[data-snooze-from="${refocus === 'snooze' ? 'change' : 'main'}"]`)?.focus();
+    setRefocus(null);
+  }, [refocus, d.status]);
+  // Snooze (from the split button, the time menu, Specify or Change…) until a time computed now. A failed one tries again with a fresh time from
+  // the menu, but from Specify the date may have passed, so Try again reopens the dialog.
+  const snooze = (until: Date, retry: () => void) =>
+    setStatus.mutateAsync({ id: d.id, status: 'snoozed', from: d.status, snoozeUntil: until.toISOString() }).then(
+      // A snooze undone from the toast while this panel is open: the toast's click took focus off the panel's buttons, so the one that returns takes it.
+      (r) => { snoozeToast(d, until, r.eventId, (id) => void undoMove.mutateAsync({ id: d.id, eventId: id }).then(() => setRefocus('wake'), () => undefined)); setRefocus('snooze'); },
+      (e: Error) => moveFailedToast(d, e, retry, 'snooze'),
+    );
+  const snoozeFor = (key: SnoozeKey) => {
+    saveLast(key); setLast(key);
+    void snooze(snoozeChoices(Date.now()).find((c) => c.key === key)!.until, () => snoozeFor(key));
+  };
+  const snoozeAt = (until: Date, from: SnoozeFrom) => { setSpecify(null); void snooze(until, () => setSpecify({ initial: until, from })); };
+  const name = jobInSentence(d);
+  const menu = (from: SnoozeFrom, trigger: (p: TriggerProps) => React.ReactNode) => <SnoozeMenu company={name} trigger={trigger} onPick={snoozeFor} onSpecify={() => setSpecify({ from })} />;
   const toggle = (k: SectionKey) => setClosed((c) => { const x = new Set(c); if (!x.delete(k)) x.add(k); return x; });
   const rescore = () => run.mutate({ id: d.id, kind: 'score' });
   const sec = (k: SectionKey) => ({ closed: closed.has(k), onToggle: () => toggle(k) });
@@ -85,10 +148,16 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
       </div>
       <div className="ml-auto flex shrink-0 items-center gap-1.5">
         {!working && (
-          <Select value={d.status} onValueChange={(v) => (v === 'done' ? setPending(true) : setStatus.mutate({ id: d.id, status: Status.parse(v) }))}>
-            <SelectTrigger ref={statusRef} size="sm" aria-label="Status"><SelectValue /></SelectTrigger>
-            <SelectContent>{STATUSES.map((s) => <SelectItem key={s} value={s} disabled={isSystemStatus(s) && s !== d.status}>{statusLabel(s)}</SelectItem>)}</SelectContent>
+          <Select value={d.status} onValueChange={(v) => (v === 'done' ? setPending(true) : void move(Status.parse(v)))}>
+            <SelectTrigger ref={statusRef} size="sm" className="max-sm:min-h-10" aria-label="Status"><SelectValue /></SelectTrigger>
+            <SelectContent>{statusItems(d)}</SelectContent>
           </Select>
+        )}
+        {!working && SNOOZABLE.includes(d.status) && (
+          <span role="group" aria-label="Snooze" className="inline-flex gap-px">
+            <Button variant="outline" size="sm" className="rounded-r-none max-sm:min-h-10" aria-label={`Snooze for ${snoozeLabel(last)}`} data-snooze-from="main" onClick={() => snoozeFor(last)}>Snooze · {last}</Button>
+            {menu('chevron', (p) => <Button variant="outline" size="icon-sm" className="rounded-l-none max-sm:min-h-10" aria-label="Choose snooze time" data-snooze-from="chevron" {...p}><ChevronDownIcon /></Button>)}
+          </span>
         )}
         <Button variant="ghost" size="sm" onClick={onClose}>Close</Button>
       </div>
@@ -103,6 +172,13 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
   return (
     <>
       {head}
+      {d.status === 'snoozed' && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b bg-muted px-5 py-2.5 text-sm">
+          <span className="min-w-0 flex-1">Snoozed{d.snoozeUntil && <> until {fullWake(new Date(d.snoozeUntil))}</>}</span>
+          <Button size="sm" variant="outline" className="max-sm:min-h-10" onClick={() => void move(d.snoozedFrom ?? 'ingested').then((ok) => ok && setRefocus('wake'))}>Wake now</Button>
+          {menu('change', (p) => <Button size="sm" variant="outline" className="max-sm:min-h-10" data-snooze-from="change" {...p}>Change…</Button>)}
+        </div>
+      )}
       <FollowUp d={d} />
       <div className="flex flex-wrap gap-1.5 border-b px-5 py-2.5">
         {/* The job's open apply run (queued through a stopped form) shows in the run panel. */}
@@ -156,13 +232,16 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
         <Section title="Timeline" {...sec('timeline')}><Timeline d={d} /></Section>
         <Section title="Notes" {...sec('notes')}><Notes id={d.id} initial={d.notes} /></Section>
       </div>
+      {specify && <SpecifyDialog company={name} initial={specify.initial} onSnooze={(until) => snoozeAt(until, specify.from)} onCancel={() => setSpecify(null)}
+        // Radix would return focus to the menu item that opened it, which is gone; a snooze that took the button away is refocused by the effect above.
+        onCloseAutoFocus={(e) => { e.preventDefault(); document.querySelector<HTMLElement>(`[data-snooze-from="${specify.from}"]`)?.focus(); }} />}
       {pending && (
         <OutcomeDialog
           job={d}
           preset="Rejected"
           returnTo={statusRef}
           onCancel={() => setPending(false)}
-          onConfirm={(outcome: Outcome, note) => { setStatus.mutate({ id: d.id, status: 'done', outcome, ...(note && { note }) }); setPending(false); }}
+          onConfirm={(outcome: Outcome, note) => { void move('done', { outcome, ...(note && { note }) }); setPending(false); }}
         />
       )}
     </>

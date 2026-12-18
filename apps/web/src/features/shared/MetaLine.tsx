@@ -1,4 +1,4 @@
-import { copy, daysSince, isSystemStatus, localDay, statusLabel, type JobSummary } from '@jh/shared';
+import { copy, daysSince, isSystemStatus, localDay, SNOOZE_WAKE_NOTE, statusLabel, type JobSummary } from '@jh/shared';
 import { dayLabel } from '@/lib/follow-up';
 import { shortDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
@@ -12,6 +12,8 @@ const since = (days: number) => (days === 0 ? 'Today' : days === 1 ? '1 day' : `
 export const Badge = ({ className, ...p }: React.ComponentProps<'span'>) => (
   <span className={cn('inline-block rounded-full border border-transparent bg-muted px-[7px] py-px text-[11.5px] text-muted-foreground', className)} {...p} />
 );
+/** The mark on a job the waker brought back from Snoozed (its `wokeAt` is set). */
+export const WokeBadge = () => <Badge className="flex-none">{SNOOZE_WAKE_NOTE}</Badge>;
 /** The mark for jobs whose detail has not been opened yet: "New" on a card. */
 export const NewChip = () => <Badge className="flex-none bg-primary text-[10.5px] font-bold text-primary-foreground">New</Badge>;
 const nextText = (n: NonNullable<JobSummary['nextRound']>) =>
@@ -37,7 +39,7 @@ export function MetaLine({ job: j, followUp = true, days, outcome = true }: { jo
       {j.workMode && <Badge className="bg-accent text-primary">{j.workMode}</Badge>}
       {!sameText(j.location, j.workMode) && <span>{missing(j.location) ? copy.locationNotListed : j.location}</span>}
       <span>{missing(j.salaryShort) ? copy.salaryNotListed : j.salaryShort}</span>
-      <span>{days ?? (j.movedBack ? copy.rejected.movedBack(daysSince(j.statusChangedAt) > 0 ? shortDate(j.statusChangedAt) : 'today') : `${since(Math.max(0, daysSince(j.statusChangedAt)))} in ${columnLabel(j.status)}`)}</span>
+      <span>{days ?? (j.wokeAt ? `${SNOOZE_WAKE_NOTE} ${daysSince(j.wokeAt) > 0 ? shortDate(j.wokeAt) : 'today'}` : j.movedBack ? copy.rejected.movedBack(daysSince(j.statusChangedAt) > 0 ? shortDate(j.statusChangedAt) : 'today') : `${since(Math.max(0, daysSince(j.statusChangedAt)))} in ${columnLabel(j.status)}`)}</span>
       {followUp && j.followUpOn && <FollowUpBadge on={j.followUpOn} />}
       {j.nextRound && <Badge className="text-foreground">{nextText(j.nextRound)}</Badge>}
       {outcome && j.outcome && <Badge className={j.outcome === 'Accepted' ? 'bg-hi-soft text-hi' : j.outcome === 'Rejected' ? 'bg-lo-soft text-lo' : ''}>{j.outcome}</Badge>}

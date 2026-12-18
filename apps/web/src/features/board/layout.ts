@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { closestCenter, pointerWithin, type CollisionDetection } from '@dnd-kit/core';
 import { Status } from '@jh/shared';
-import { safeJson } from '@/lib/utils';
+import { readFold, saveFold } from '@/lib/folds';
 
 // Tailwind's `sm` breakpoint: below it the board shows one column at a time.
 const PHONE = '(width < 640px)';
@@ -12,7 +12,7 @@ const subscribe = (cb: () => void) => {
 };
 export const usePhone = () => useSyncExternalStore(subscribe, () => window.matchMedia(PHONE).matches);
 
-// On a wide screen an empty column shrinks to a strip, so all eight fit. It stays a strip while a card is dragged, still a drop
+// On a wide screen an empty column shrinks to a strip, so all nine fit. It stays a strip while a card is dragged, still a drop
 // target: opening every strip at once pushed Done, the usual drop, off a 1280 screen, and opening one moves its neighbours.
 // A footer (Done with only old jobs hidden) keeps it open so its Show button stays reachable. A phone shows one full column and
 // never folds: Column checks that before asking.
@@ -46,13 +46,6 @@ export function savePhoneColumn(s: Status) {
 
 const FOLDED = 'jh.boardFolded';
 
-const folds = () => { const m = safeJson(localStorage.getItem(FOLDED)); return m && typeof m === 'object' && !Array.isArray(m) ? (m as Record<string, unknown>) : {}; };
-
 // Columns the user folded or opened by hand, remembered on this device: { [status]: folded }. undefined = never touched (the count decides).
-export function foldedColumn(status: Status): boolean | undefined {
-  try { const v = folds()[status]; return typeof v === 'boolean' ? v : undefined; } catch { return undefined; /* storage unavailable */ }
-}
-
-export function saveFolded(status: Status, folded: boolean) {
-  try { localStorage.setItem(FOLDED, JSON.stringify({ ...folds(), [status]: folded })); } catch { /* storage unavailable: the fold just does not persist */ }
-}
+export const foldedColumn = (status: Status) => readFold(FOLDED, status);
+export const saveFolded = (status: Status, folded: boolean) => saveFold(FOLDED, status, folded);

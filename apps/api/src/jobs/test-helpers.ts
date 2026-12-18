@@ -45,6 +45,9 @@ export async function makeFixture(): Promise<Fixture> {
   const clock = { t: 1_700_000_000_000 };
   const svc = new JobsService(handle, enq, () => clock.t);
   svc.onModuleInit();
+  // A move into Snoozed gets a wake time an hour out unless the test says otherwise; 'in', not `=== undefined`, so a test can pass `{ snoozeUntil: undefined }` to send none.
+  const setStatus = svc.setStatus.bind(svc);
+  svc.setStatus = (id, to, by, o = {}) => setStatus(id, to, by, to === 'snoozed' && !('snoozeUntil' in o) ? { ...o, snoozeUntil: new Date(clock.t + 3_600_000).toISOString() } : o);
   const f: Fixture = {
     home, handle, calls, cancelled, resumed, clock, enq, svc,
     scoreDone(jobId, score) {

@@ -6,7 +6,7 @@ import { server } from '../../test/setup';
 import { job, POSTED_BY, testQueryClient, posterStates, renderWithClient } from '../../test/fixtures';
 import { toast } from 'sonner';
 import { Toaster } from '@/components/ui/sonner';
-import { useJobs } from '@/api/hooks';
+import { useJobs, useSetStatus } from '@/api/hooks';
 import { shortDate } from '@/lib/format';
 import { Inbox } from './Inbox';
 import { Rail } from './Rail';
@@ -22,6 +22,7 @@ const record = (method: string) => async ({ request }: { request: Request }) => 
   return new HttpResponse(null, { status: 200 });
 };
 beforeEach(() => {
+  localStorage.removeItem('jh.inboxFolded');
   calls.length = 0;
   server.use(
     http.patch('*/api/jobs/:id/status', record('PATCH')), http.post('*/api/jobs/:id/run', record('POST')), http.post('*/api/jobs/:id/apply-again', record('POST')),
@@ -252,7 +253,7 @@ describe('Inbox', () => {
   it('I applied PATCHes status applied with no dialog', async () => {
     view([job(5)]);
     fireEvent.click(screen.getByRole('button', { name: 'I applied' }));
-    await waitFor(() => expect(calls).toEqual([{ method: 'PATCH', url: '/api/jobs/5/status', body: { status: 'applied', today: localDay() } }]));
+    await waitFor(() => expect(calls).toEqual([{ method: 'PATCH', url: '/api/jobs/5/status', body: { status: 'applied', from: 'ingested', today: localDay() } }]));
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
@@ -283,7 +284,7 @@ describe('Inbox', () => {
     const dlg = await screen.findByRole('dialog');
     fireEvent.change(within(dlg).getByLabelText('Note (optional)'), { target: { value: 'too far' } });
     fireEvent.click(within(dlg).getByRole('button', { name: 'Pass' }));
-    await waitFor(() => expect(calls).toEqual([{ method: 'PATCH', url: '/api/jobs/5/status', body: { status: 'done', outcome: 'Abandoned', note: 'too far' } }]));
+    await waitFor(() => expect(calls).toEqual([{ method: 'PATCH', url: '/api/jobs/5/status', body: { status: 'done', from: 'ingested', outcome: 'Abandoned', note: 'too far' } }]));
   });
 
   it('a whitespace-padded note is trimmed; a blank note is not sent', async () => {
@@ -291,12 +292,12 @@ describe('Inbox', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Pass' }));
     fireEvent.change(await screen.findByLabelText('Note (optional)'), { target: { value: '  too far \n' } });
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Pass' }));
-    await waitFor(() => expect(calls[0]?.body).toEqual({ status: 'done', outcome: 'Abandoned', note: 'too far' }));
+    await waitFor(() => expect(calls[0]?.body).toEqual({ status: 'done', from: 'ingested', outcome: 'Abandoned', note: 'too far' }));
     fireEvent.click(screen.getByRole('button', { name: 'Pass' }));
     fireEvent.change(await screen.findByLabelText('Note (optional)'), { target: { value: '   ' } });
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Pass' }));
     await waitFor(() => expect(calls).toHaveLength(2));
-    expect(calls[1].body).toEqual({ status: 'done', outcome: 'Abandoned' });
+    expect(calls[1].body).toEqual({ status: 'done', from: 'ingested', outcome: 'Abandoned' });
   });
 
   it('shows the working group with progress text and each waiting copy', () => {
@@ -306,7 +307,7 @@ describe('Inbox', () => {
       job(4, { status: 'initialized', score: null, progress: { step: 1, label: 'Reading', waiting: copy.waiting.claudePaused } }),
       job(6, { status: 'initialized', score: null, progress: { step: 1, label: 'Reading', waiting: copy.waiting.linkedinBusy } }),
     ]);
-    expect(screen.getByText('Being read and researched (4)')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Being read and researched' }).parentElement!.textContent).toBe('Being read and researched4');
     expect(screen.getByText('Step 3 of 4: Researching company')).toBeTruthy();
     for (const w of [copy.waiting.linkedinPacing(4), copy.waiting.claudePaused, copy.waiting.linkedinBusy]) expect(screen.getByText(w)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'I applied' })).toBeNull();
@@ -344,21 +345,21 @@ describe('Inbox', () => {
       job(5),
       job(6, { status: 'initialized', score: null, progress: { step: 1, label: 'Reading' }, error: { run: 'read', kind: 'removed', message: 'old' } }),
     ]);
-    const headings = screen.getAllByText(/^(To decide|Needs your attention \(\d\)|Being read and researched \(\d\))$/).filter((h) => !h.closest('nav')).map((h) => h.textContent);
-    expect(headings).toEqual(['Needs your attention (2)', 'To decide', 'Being read and researched (3)']);
+    const headings = screen.getAllByRole('heading', { name: /^(To decide|Needs your attention|Being read and researched)$/ }).map((h) => h.textContent);
+    expect(headings).toEqual(['Needs your attention', 'To decide', 'Being read and researched']);
     expect(screen.getAllByRole('article').map((a) => within(a).getByText(/^Co\d$/).textContent)).toEqual(['Co2', 'Co4', 'Co5', 'Co1', 'Co3', 'Co6']);
   });
 
   it('an Inbox holding only failed jobs is not "Inbox clear"', () => {
     view([job(2, { status: 'initialized', score: null, error: { run: 'read', kind: 'removed', message: 'gone' } })]);
     expect(screen.queryByText('Inbox clear')).toBeNull();
-    expect(screen.getByText('Needs your attention (1)')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Needs your attention' })).toBeTruthy();
   });
 
   it('no attention group when nothing failed; a queued job with no progress yet stays in the working group', () => {
     view([job(1, { status: 'initialized', score: null, progress: { step: 1, label: 'Reading' } }), job(2, { status: 'initialized', score: null })]);
     expect(screen.queryByText(/Needs your attention/)).toBeNull();
-    expect(screen.getByText('Being read and researched (2)')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Being read and researched' }).parentElement!.textContent).toBe('Being read and researched2');
   });
 
   it('failed row shows the error, Retry runs read, Give PDF or text opens detail', async () => {
@@ -401,8 +402,8 @@ describe('Inbox', () => {
       job(2, { status: 'initialized', score: null, company: 'ACME inc', duplicateOf: ref({ company: 'Acme, Inc.', title: 'Senior Engineer', status: 'ingested', history: [] }) }),
       job(3, { status: 'initialized', score: null }),
     ], { onOpen });
-    const headings = screen.getAllByText(/^(To decide|Needs your attention \(\d\)|Being read and researched \(\d\))$/).filter((h) => !h.closest('nav')).map((h) => h.textContent);
-    expect(headings).toEqual(['Needs your attention (1)', 'To decide', 'Being read and researched (1)']);
+    const headings = screen.getAllByRole('heading', { name: /^(To decide|Needs your attention|Being read and researched)$/ }).map((h) => h.textContent);
+    expect(headings).toEqual(['Needs your attention', 'To decide', 'Being read and researched']);
     const dup = card(2);
     expect(dup.getByText(/^Looks like the same role as/)).toBeTruthy();
     expect(dup.queryByText(/already on your board/)).toBeNull();
@@ -571,7 +572,7 @@ describe('Inbox', () => {
       job(3, { status: 'initialized', score: null, duplicateOf: ref() }),
       job(4, { status: 'ingested', blockedBy: ref(), matchedBy: 'ai' }),
     ]);
-    expect(screen.getByText('Needs your attention (1)')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Needs your attention' })).toBeTruthy();
     expect(card(3).getByText('Not the same job scores it and lets you apply.')).toBeTruthy();
     expect(card(2).queryByText('Not the same job scores it and lets you apply.')).toBeNull();
     expect(card(2).queryByRole('button', { name: 'I applied' })).toBeNull();
@@ -588,7 +589,7 @@ describe('Inbox', () => {
 
   it('a stopped copy is the server\'s `stopped`, also while the other job is unreadable (duplicateOf null): it waits for you, it is not "working"', () => {
     view([job(2, { status: 'initialized', score: null, duplicateOf: null, stopped: true }), job(3, { status: 'initialized', score: null, duplicateOf: null, stopped: false })]);
-    expect(screen.getByText('Needs your attention (1)')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Needs your attention' })).toBeTruthy();
     expect(inboxGroups([job(2, { status: 'initialized', stopped: true }), job(3, { status: 'initialized' })]).failed.map((j) => j.id)).toEqual([2]);
   });
 
@@ -773,7 +774,7 @@ describe('rail and sections', () => {
 
   it('under a filter matching only an Up next job: Up next shows alone, To decide and Rejected disabled', () => {
     view([job(4, { status: 'applied', followUpOn: localDay() })], { filter: 'co4' });
-    expect(screen.getByRole('region', { name: 'Up next (1)' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Up next' })).toBeTruthy();
     expect(screen.queryByText(/No jobs match/)).toBeNull();
     expect(items().map((i) => i[2])).toEqual([null, 'true', 'true']);
   });
@@ -862,8 +863,8 @@ describe('Up next', () => {
       job(4, { followUpOn: '2026-11-01', status: 'done', outcome: 'Rejected' }),
       job(5, { status: 'initialized', error: { run: 'read', kind: 'removed', message: 'gone' } }),
     ]);
-    const region = screen.getByRole('region', { name: 'Up next (2)' });
-    expect(screen.getByRole('heading', { name: 'Up next (2)' })).toBeTruthy();
+    const region = screen.getByRole('region', { name: 'Up next' });
+    expect(screen.getByRole('heading', { name: 'Up next' })).toBeTruthy();
     const items = within(region).getAllByRole('listitem');
     expect(items.map((i) => i.querySelector('[data-testid="up-next-name"]')?.textContent)).toEqual(['Beta - Lead', 'Acme - Engineer']);
     expect(within(items[0]).getByText('Screening')).toBeTruthy();
@@ -872,7 +873,7 @@ describe('Up next', () => {
     expect(within(items[1]).getByText('Due today')).toBeTruthy();
     expect(within(items[1]).getByText('No reply yet?')).toBeTruthy();
     // Above the attention group.
-    expect(region.compareDocumentPosition(screen.getByText('Needs your attention (1)')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(region.compareDocumentPosition(screen.getByRole('heading', { name: 'Needs your attention' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('a client not named reads "Client not named · posted by <poster>"', () => {
@@ -923,7 +924,7 @@ describe('Up next', () => {
     fireEvent.change(screen.getByLabelText('Note (optional)'), { target: { value: 'No reply' } });
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Abandon' }));
     await waitFor(() => expect(calls).toEqual([
-      { method: 'PATCH', url: '/api/jobs/7/status', body: { status: 'done', outcome: 'Abandoned', note: 'No reply' } },
+      { method: 'PATCH', url: '/api/jobs/7/status', body: { status: 'done', from: 'applied', outcome: 'Abandoned', note: 'No reply' } },
     ]));
   });
 
@@ -933,7 +934,7 @@ describe('Up next', () => {
     fireEvent.change(screen.getByLabelText('Note (optional)'), { target: { value: '   ' } });
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Abandon' }));
     await waitFor(() => expect(calls).toHaveLength(1));
-    expect(calls[0].body).toStrictEqual({ status: 'done', outcome: 'Abandoned' });
+    expect(calls[0].body).toStrictEqual({ status: 'done', from: 'applied', outcome: 'Abandoned' });
   });
 
   it('Escape on the Abandon dialog closes it and sends nothing', async () => {
@@ -984,7 +985,7 @@ describe('Up next', () => {
       show([A({ followUpOn: '2026-11-22' }), B()]); // Alpha now sorts after Beta
       expect(screen.getByRole('heading', { name: /^Abandon .*\?$/ }).textContent).toContain('Alpha');
       fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Abandon' }));
-      await waitFor(() => expect(calls).toEqual([{ method: 'PATCH', url: '/api/jobs/7/status', body: { status: 'done', outcome: 'Abandoned' } }]));
+      await waitFor(() => expect(calls).toEqual([{ method: 'PATCH', url: '/api/jobs/7/status', body: { status: 'done', from: 'applied', outcome: 'Abandoned' } }]));
     });
   });
 
@@ -1166,7 +1167,7 @@ describe('Apply for me and Select', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Select' }));
     expect(within(row).queryByRole('checkbox')).toBeNull();
     fireEvent.click(within(row).getByRole('button', { name: 'I applied' }));
-    await waitFor(() => expect(calls).toEqual([{ method: 'PATCH', url: '/api/jobs/2/status', body: { status: 'applied', today: localDay() } }]));
+    await waitFor(() => expect(calls).toEqual([{ method: 'PATCH', url: '/api/jobs/2/status', body: { status: 'applied', from: 'ingested', today: localDay() } }]));
   });
 
   it('Apply for me POSTs {ids:[id]} and opens the panel on the queued run; the row does not open', async () => {
@@ -1320,7 +1321,7 @@ describe('Apply for me and Select', () => {
   it('I applied unchanged: it PATCHes applied and posts nothing to apply', async () => {
     at([job(5)]);
     fireEvent.click(screen.getByRole('button', { name: 'I applied' }));
-    await waitFor(() => expect(calls).toEqual([{ method: 'PATCH', url: '/api/jobs/5/status', body: { status: 'applied', today: localDay() } }]));
+    await waitFor(() => expect(calls).toEqual([{ method: 'PATCH', url: '/api/jobs/5/status', body: { status: 'applied', from: 'ingested', today: localDay() } }]));
     expect(posts).toEqual([]);
   });
 
@@ -1374,7 +1375,30 @@ describe('Apply for me and Select', () => {
       expect(posts).toEqual([]);
     });
 
-    it('Start anyway posts the one job and opens its run', async () => {
+    it('folding To decide while selecting ends the selection and drops the bulk basics card', async () => {
+    at([job(1), job(2)], {}, false);
+    fireEvent.click(screen.getByRole('button', { name: 'Select' }));
+    fireEvent.click(box('Co1'));
+    fireEvent.click(apply('Apply for me (1)'));
+    expect(await screen.findByText('Before the agent starts')).toBeTruthy();
+    const t = within(screen.getByRole('heading', { name: 'To decide' })).getByRole('button');
+    fireEvent.click(t); fireEvent.click(t);
+    expect(screen.queryByText('1 selected')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Select' }));
+    expect(screen.queryByText('Before the agent starts')).toBeNull();
+    expect(screen.getByText('0 selected')).toBeTruthy();
+  });
+
+  it('folding To decide keeps a single row\'s basics card: it is the row\'s, not the Select bar\'s', async () => {
+    at([job(1), job(2)], {}, false);
+    fireEvent.click(within(screen.getByText('Co1').closest('article') as HTMLElement).getByRole('button', { name: 'Apply for me' }));
+    expect(await screen.findByText('Before the agent starts')).toBeTruthy();
+    const t = within(screen.getByRole('heading', { name: 'To decide' })).getByRole('button');
+    fireEvent.click(t); fireEvent.click(t);
+    expect(screen.getByText('Before the agent starts')).toBeTruthy();
+  });
+
+  it('Start anyway posts the one job and opens its run', async () => {
       const onOpenRun = vi.fn();
       at([job(5)], { onOpenRun }, false);
       fireEvent.click(apply());
@@ -1627,5 +1651,208 @@ describe('focus after a row action removes its row', () => {
       press(1, 'I applied');
       await focused(() => screen.getByRole('tab', { name: 'Chat' }));
     });
+  });
+});
+
+describe('Snoozed section', () => {
+  // The browser's calendar day is Sun, Nov 22 2026 (local noon); a snoozed job wakes Tue, Nov 24 at 3:30 PM unless a test says otherwise.
+  const snoozedJob = (id: number, o: Partial<JobSummary> = {}) => job(id, { status: 'snoozed', snoozedFrom: 'applied', statusChangedAt: '2026-11-19T12:00:00', snoozeUntil: new Date(2026, 10, 24, 15, 30).toISOString(), ...o });
+  const withToaster = (jobs: JobSummary[]) => renderWithClient(<><Inbox jobs={jobs} rejected={[]} line={5} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} /><Toaster /></>);
+  const fold = () => within(screen.getByRole('heading', { name: 'Snoozed' })).getByRole('button');
+  const open = () => fireEvent.click(fold());
+  const patches: { id: string; body: unknown }[] = [];
+  let failIds: string[] = [];
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 10, 22, 12));
+    toast.dismiss();
+    patches.length = 0; failIds = [];
+    server.use(http.patch('*/api/jobs/:id/status', async ({ request, params }) => {
+      patches.push({ id: String(params.id), body: await request.json() });
+      return failIds.includes(String(params.id)) ? HttpResponse.json({ error: 'Server is busy.' }, { status: 500 }) : HttpResponse.json({ eventId: 7 });
+    }));
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it('is folded by default and lists snoozed jobs with their badge and meta line, between Being read and Rejected', () => {
+    view([snoozedJob(1, { company: 'Acme', title: 'Snoozer' }), job(2, { status: 'initialized', progress: { run: 'read', step: 'x' } as never }), job(3, { status: 'done' })],
+      { rejected: [{ jobId: 3, eventId: 3, score: 3, below: 5, refresh: false, at: '2026-11-20T10:00:00.000Z' }] });
+    const heads = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent);
+    expect(heads.indexOf(copy.rejected.title)).toBeGreaterThan(-1); // the section is there, so "before it" means something
+    expect(heads.indexOf('Snoozed')).toBeGreaterThan(heads.indexOf('Being read and researched'));
+    expect(heads.indexOf('Snoozed')).toBeLessThan(heads.indexOf(copy.rejected.title));
+    expect(fold().getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByText('Snoozer')).toBeNull(); // rows hidden while folded
+    open();
+    const row = screen.getByText('Snoozer').closest('article') as HTMLElement;
+    expect(within(row).getByText('Snoozed')).toBeTruthy(); // the badge
+    expect(within(row).getByText('Until Tue, Nov 24, 3:30 PM · was Applied')).toBeTruthy();
+    const wake = within(row).getByRole('button', { name: 'Wake now, back to Applied' });
+    expect(wake.textContent).toBe('Wake now');
+  });
+
+  it('no Snoozed section or rail chip when none is snoozed', () => {
+    view([job(1)]);
+    expect(screen.queryByRole('heading', { name: 'Snoozed' })).toBeNull();
+    expect(within(screen.getByRole('navigation', { name: 'Inbox sections' })).queryByText('Snoozed')).toBeNull();
+  });
+
+  it('has a rail chip with the count when jobs are snoozed, and the wake line shows under the header once open', () => {
+    view([snoozedJob(1), snoozedJob(2)]);
+    expect(within(screen.getByRole('navigation', { name: 'Inbox sections' })).getByText('Snoozed').parentElement?.textContent).toContain('2');
+    expect(screen.queryByText('Snoozed jobs come back on their own at the time shown. Until then Apply for me, the re-score sweep and auto-dismiss skip them.')).toBeNull(); // folded
+    open();
+    expect(screen.getByText('Snoozed jobs come back on their own at the time shown. Until then Apply for me, the re-score sweep and auto-dismiss skip them.')).toBeTruthy();
+  });
+
+  it('is found under a filter that only a snoozed job matches (no "nothing matches" page)', () => {
+    view([snoozedJob(1)], { filter: 'Co1' });
+    expect(screen.getByRole('heading', { name: 'Snoozed' })).toBeTruthy();
+  });
+
+  it('lists the soonest wake first, a job with no wake time last (and says so), whatever order the list came in', () => {
+    view([snoozedJob(1, { title: 'Late', snoozeUntil: new Date(2026, 10, 30, 9).toISOString() }), snoozedJob(2, { title: 'None', snoozeUntil: null }), snoozedJob(3, { title: 'Soon', snoozeUntil: new Date(2026, 10, 23, 9).toISOString() })]);
+    open();
+    const rows = [...document.querySelectorAll('[aria-labelledby="inbox-snoozed"] article')];
+    expect(rows.map((a) => ['Soon', 'Late', 'None'].find((t) => a.textContent?.includes(t)))).toEqual(['Soon', 'Late', 'None']);
+    expect((screen.getByText('None').closest('article') as HTMLElement).textContent).toContain('Waking shortly · was Applied');
+  });
+
+  it('Wake now moves the job back and toasts with Undo', async () => {
+    withToaster([snoozedJob(1, { company: 'Acme' })]);
+    open();
+    fireEvent.click(screen.getByRole('button', { name: 'Wake now, back to Applied' }));
+    expect(await screen.findByText('Moved Acme back to Applied.')).toBeTruthy();
+    expect(patches).toMatchObject([{ id: '1', body: { status: 'applied', from: 'snoozed' } }]);
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+  });
+
+  it('snoozedFrom null wakes to To decide', async () => {
+    withToaster([snoozedJob(1, { company: 'Acme', snoozedFrom: null })]);
+    open();
+    fireEvent.click(screen.getByRole('button', { name: 'Wake now, back to To decide' }));
+    expect(await screen.findByText('Moved Acme back to To decide.')).toBeTruthy();
+    expect(patches[0].body).toEqual({ status: 'ingested', from: 'snoozed' });
+  });
+
+  it('the Undo on the toast sends the event it was given', async () => {
+    const undone: unknown[] = [];
+    server.use(http.post('*/api/jobs/:id/status/undo', async ({ request }) => { undone.push(await request.json()); return HttpResponse.json({}); }));
+    withToaster([snoozedJob(1, { company: 'Acme' })]);
+    open();
+    fireEvent.click(screen.getByRole('button', { name: 'Wake now, back to Applied' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(undone).toEqual([{ eventId: 7 }]));
+  });
+
+  it('a refused Wake now toasts "Couldn\'t move" with Try again, the job stays, and the other snoozed row still resumes', async () => {
+    failIds = ['1'];
+    withToaster([snoozedJob(1, { company: 'Acme', title: 'One' }), snoozedJob(2, { company: 'Beta', title: 'Two', snoozedFrom: 'screening' })]);
+    open();
+    fireEvent.click(within(screen.getByText('One').closest('article') as HTMLElement).getByRole('button', { name: 'Wake now, back to Applied' }));
+    expect(await screen.findByText(/Couldn't move Acme\. /)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+    fireEvent.click(within(screen.getByText('Two').closest('article') as HTMLElement).getByRole('button', { name: 'Wake now, back to Screening' }));
+    expect(await screen.findByText('Moved Beta back to Screening.')).toBeTruthy();
+    expect(patches.map((p) => p.id)).toEqual(['1', '2']);
+    failIds = [];
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(patches.map((p) => p.id)).toEqual(['1', '2', '1']));
+  });
+
+  it('a Wake now refused with 409 (the job moved in another tab) toasts the reason with no Try again', async () => {
+    server.use(http.patch('*/api/jobs/:id/status', async ({ request, params }) => {
+      patches.push({ id: String(params.id), body: await request.json() });
+      return HttpResponse.json({ message: 'This job has moved since you opened it.' }, { status: 409 });
+    }));
+    withToaster([snoozedJob(1, { company: 'Acme' })]);
+    open();
+    fireEvent.click(screen.getByRole('button', { name: 'Wake now, back to Applied' }));
+    expect(await screen.findByText("Couldn't move Acme. This job has moved since you opened it.")).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    expect(patches).toMatchObject([{ id: '1', body: { status: 'applied', from: 'snoozed' } }]);
+  });
+
+  it('Wake now does not open the job; the row opens it', () => {
+    const onOpen = vi.fn();
+    view([snoozedJob(1, { title: 'One' })], { onOpen });
+    open();
+    fireEvent.click(screen.getByRole('button', { name: 'Wake now, back to Applied' }));
+    expect(onOpen).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('One'));
+    expect(onOpen).toHaveBeenCalledWith(1);
+  });
+
+  it('an optimistic snooze shows "Until <time> · was <where it was>" before the refetch', async () => {
+    // The first read says applied; the refetch after the move never answers, so only the optimistic write can show the job here.
+    let reads = 0;
+    server.use(http.get('*/api/jobs', () => (++reads > 1 ? new Promise<Response>(() => undefined) : HttpResponse.json({ jobs: [job(1, { status: 'applied', company: 'Acme' })], noProfile: false, rejected: [], line: 5 }))));
+    let snooze: (() => void) | undefined;
+    const Live = () => {
+      const q = useJobs();
+      const set = useSetStatus();
+      snooze = () => void set.mutateAsync({ id: 1, status: 'snoozed', snoozeUntil: new Date(2026, 10, 24, 15, 30).toISOString() });
+      return q.data ? <Inbox jobs={q.data.jobs} rejected={[]} line={5} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} /> : null;
+    };
+    renderWithClient(<Live />);
+    await waitFor(() => expect(snooze).toBeDefined());
+    await vi.waitFor(() => expect(screen.queryByRole('heading', { name: 'Snoozed' })).toBeNull());
+    await act(async () => { snooze!(); });
+    await screen.findByRole('heading', { name: 'Snoozed' });
+    open();
+    expect(screen.getByText('Until Tue, Nov 24, 3:30 PM · was Applied')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Wake now, back to Applied' })).toBeTruthy();
+  });
+
+  it('a woken job shows the Back from snooze badge in its row, and a job that has not woken does not', () => {
+    view([job(1, { title: 'Woken', wokeAt: '2026-11-22T11:00:00' }), job(2, { title: 'Plain' })]);
+    expect(within(screen.getByText('Woken').closest('article') as HTMLElement).getByText('Back from snooze')).toBeTruthy();
+    expect(within(screen.getByText('Plain').closest('article') as HTMLElement).queryByText(/Back from snooze/)).toBeNull();
+  });
+});
+
+describe('moves that carry from', () => {
+  // The server refuses (409) a move of a job that is no longer where the view showed it: each button toasts that, with no Try again.
+  const stale = 'This job has moved since you opened it.';
+  const bodies: unknown[] = [];
+  beforeEach(() => {
+    bodies.length = 0;
+    toast.dismiss();
+    server.use(http.patch('*/api/jobs/:id/status', async ({ request }) => { bodies.push(await request.json()); return HttpResponse.json({ message: stale }, { status: 409 }); }));
+  });
+  const shown = (jobs: JobSummary[]) => renderWithClient(<><Inbox jobs={jobs} rejected={[]} line={5} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} /><Toaster /></>);
+  const refused = async () => { expect(await screen.findByText(stale)).toBeTruthy(); expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull(); };
+
+  it('I applied sends the status the row showed, and a 409 toasts with no Try again', async () => {
+    shown([job(5, { status: 'ingested' })]);
+    fireEvent.click(screen.getByRole('button', { name: 'I applied' }));
+    await refused();
+    expect(bodies).toEqual([{ status: 'applied', from: 'ingested', today: localDay() }]);
+  });
+
+  it('Pass sends the status the row showed, and a 409 toasts with no Try again', async () => {
+    shown([job(5, { status: 'ingested' })]);
+    fireEvent.click(screen.getByRole('button', { name: 'Pass' }));
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Pass' }));
+    await refused();
+    expect(bodies).toEqual([{ status: 'done', from: 'ingested', outcome: 'Abandoned' }]);
+  });
+
+  it('Up next Abandon sends the status the row showed, and a 409 toasts with no Try again', async () => {
+    shown([job(7, { status: 'screening', followUpOn: '2000-01-01' })]);
+    fireEvent.click(screen.getByRole('button', { name: 'Abandon' }));
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Abandon' }));
+    await refused();
+    expect(bodies).toEqual([{ status: 'done', from: 'screening', outcome: 'Abandoned' }]);
+  });
+});
+
+describe('inboxGroups snoozed', () => {
+  it('holds only snoozed jobs, soonest wake first with no wake time last; the other groups never hold one', () => {
+    const sn = (id: number, snoozeUntil: string | null, o: Partial<JobSummary> = {}) => job(id, { status: 'snoozed', snoozeUntil, ...o });
+    // 5 wakes at 01:00Z, 6 at 03:00Z: as text 5 ("...T10:00:00+09:00") sorts after 6, so only a parsed time puts it first.
+    const g = inboxGroups([sn(1, '2026-12-01T00:00:00Z'), sn(2, null), sn(6, '2026-11-25T03:00:00Z'), sn(5, '2026-11-25T10:00:00+09:00'), sn(7, null), job(4)]);
+    expect(g.snoozed.map((j) => j.id)).toEqual([5, 6, 1, 2, 7]);
+    expect([...g.ready, ...g.initial, ...g.failed, ...g.working].map((j) => j.id)).toEqual([4]);
   });
 });

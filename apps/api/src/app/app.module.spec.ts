@@ -7,6 +7,7 @@ import { AI_MODELS, PAGE_READER } from '../pipeline/pipeline.module';
 import type { DbHandle } from '../db/db';
 import { DB } from '../db/tokens';
 import { JobsService } from '../jobs/jobs.service';
+import { SnoozeWaker } from '../jobs/snooze-waker';
 import { PIPELINE_LINKEDIN_GATE, PipelineService } from '../pipeline/pipeline.service';
 import { SearchService } from '../search/search.service';
 import { LinkedinBrowser } from '../reader/linkedin-browser';
@@ -40,6 +41,15 @@ it('closes the database when the app shuts down', async () => {
   expect(handle.sqlite.open).toBe(true);
   await app.close();
   expect(handle.sqlite.open).toBe(false);
+});
+
+it('the snooze waker stops before the database closes', async () => {
+  const app = await boot();
+  const handle = app.get<DbHandle>(DB);
+  let openAtStop: boolean | undefined;
+  vi.spyOn(app.get(SnoozeWaker), 'stop').mockImplementation(() => { openAtStop = handle.sqlite.open; });
+  await app.close();
+  expect(openAtStop).toBe(true);
 });
 
 it('real config: Playwright reader on the shared LinkedIn lane, real AI models; nothing launched at boot', async () => {

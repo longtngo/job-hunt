@@ -42,6 +42,14 @@ describe('add', () => {
     }
   });
 
+  it('a snoozed job stays snoozed when a round is added, and writes no status event', () => {
+    const id = mk(); f.svc.markIngested(id); f.svc.setStatus(id, 'snoozed', 'user');
+    const n0 = events(id).length;
+    expect(svc.add(id, { kind: 'Phone', people: [] })).toMatchObject({ n: 1 });
+    expect(status(id)).toBe('snoozed');
+    expect(events(id).length).toBe(n0);
+  });
+
   it('numbers rounds per job (max+1) and stores people as given', () => {
     const a = jobAt('screening');
     const b = f.svc.create(['https://b.com/j/2'], false).created[0].id;

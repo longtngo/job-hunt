@@ -5,11 +5,25 @@ import type { ApplyDetails, ApplyRecord, ApplyReviewAt, ApplyState, ApplyStop } 
 import type { Agreement, LearnedLine } from './learning';
 import type { YourScores } from './your-scores';
 
-export const STATUSES = ['initialized', 'ingested', 'applied', 'screening', 'interviewing', 'offered', 'negotiation', 'done'] as const;
+export const STATUSES = ['initialized', 'ingested', 'applied', 'screening', 'interviewing', 'offered', 'negotiation', 'snoozed', 'done'] as const;
 export const Status = z.enum(STATUSES);
 export type Status = z.infer<typeof Status>;
 export const SYSTEM_STATUSES = ['initialized', 'ingested'] as const;
 export const isSystemStatus = (s: string): boolean => (SYSTEM_STATUSES as readonly string[]).includes(s);
+/** The note on the status event a wake writes. */
+export const SNOOZE_WAKE_NOTE = 'Back from snooze';
+/** The states a job can be snoozed from: Done is finished and the system states are not the user's to park. */
+export const SNOOZABLE: readonly Status[] = ['ingested', 'applied', 'screening', 'interviewing', 'offered', 'negotiation'];
+const isStatus = (s: string): boolean => (STATUSES as readonly string[]).includes(s);
+/** Which moves a user may make: Snoozed in from SNOOZABLE and out to anywhere but Initialized; Done back to To decide; else any move between the user's own states (never into Snoozed). */
+export const canMove = (from: Status | string, to: Status | string): boolean =>
+  from !== to &&
+  isStatus(from) &&
+  isStatus(to) &&
+  ((to === 'snoozed' && (SNOOZABLE as readonly string[]).includes(from)) ||
+    (from === 'snoozed' && to !== 'initialized') ||
+    (from === 'done' && to === 'ingested') ||
+    (!isSystemStatus(to) && to !== 'snoozed'));
 
 export const Outcome = z.enum(['Accepted', 'Rejected', 'Abandoned']);
 export type Outcome = z.infer<typeof Outcome>;
@@ -323,8 +337,14 @@ export interface JobSummary {
   dealbreakerHit: boolean;
   /** Never had its detail opened (viewed_at null); a job is never made new again. */
   isNew: boolean;
-  /** The user moved this job back out of Rejected automatically; auto-dismiss never takes it again. */
+  /** The job is in To decide by a move back out of Done or out of Snoozed (the automatic wake included); auto-dismiss never takes it again. */
   movedBack: boolean;
+  /** The state a snoozed job was snoozed from (its newest status event's from); null when not snoozed. */
+  snoozedFrom: Status | null;
+  /** When a snoozed job wakes (ISO); null when not snoozed. */
+  snoozeUntil: string | null;
+  /** When the waker last brought this job back (ISO); null if it never did or the user has moved it since. */
+  wokeAt: string | null;
   /** Entered by the user, not read from a link. */
   byHand: boolean;
   statusChangedAt: string;

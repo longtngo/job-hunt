@@ -1,0 +1,1 @@
+ALTER TABLE `jobs` ADD `snooze_until` integer;

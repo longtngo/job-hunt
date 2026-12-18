@@ -9,7 +9,7 @@ const PatchBody = z.object({
   notes: z.string().optional(), archived: z.boolean().optional(), followUpOn: IsoDate.nullable().optional(), followUpReason: z.string().max(120).optional(),
 });
 // `today`: the browser's calendar day, for the follow-up a move to Applied sets.
-const StatusBody = z.object({ status: Status, outcome: Outcome.optional(), note: z.string().optional(), today: IsoDate.optional() });
+const StatusBody = z.object({ status: Status, outcome: Outcome.optional(), note: z.string().optional(), today: IsoDate.optional(), from: Status.optional(), snoozeUntil: z.string().optional() });
 // `intent` and `client` (the employer the user typed) are research only, and one at a time. `client` has each run of whitespace
 // collapsed to one space and is trimmed before its length check, so what is stored and researched is one line.
 const RunBody = z.object({
@@ -89,8 +89,8 @@ export class JobsController {
 
   @Patch(':id/status') status(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
     const b = parse(StatusBody, body);
-    this.jobs.setStatus(id, b.status, 'user', { outcome: b.outcome, note: b.note, today: b.today });
-    return this.jobs.detail(id);
+    const { eventId } = this.jobs.setStatus(id, b.status, 'user', { outcome: b.outcome, note: b.note, today: b.today, from: b.from, snoozeUntil: b.snoozeUntil });
+    return { ...this.jobs.detail(id), eventId };
   }
 
   @Put(':id/scores') scores(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
@@ -101,6 +101,11 @@ export class JobsController {
 
   @Put(':id/adjust') adjust(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
     this.jobs.setAdjust(id, parse(AdjustBody, body).adjust);
+    return this.jobs.detail(id);
+  }
+
+  @Post(':id/status/undo') undoMove(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
+    this.jobs.undoMove(id, parse(z.strictObject({ eventId: z.number().int() }), body).eventId);
     return this.jobs.detail(id);
   }
 
