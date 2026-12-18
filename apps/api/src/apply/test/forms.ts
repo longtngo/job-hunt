@@ -97,11 +97,19 @@ export async function withGated(
   }
 }
 
-/** Waits until the gate decided `method path`, or the server saw it (an ungated leak); gives up after `ms`. */
+/**
+ * Waits until the request is settled, or gives up after `ms`: the server saw it (a pass, or an ungated leak), or the gate
+ * stopped it (fail or 204: it never reaches the server). A pass event is emitted BEFORE Fetch.continueRequest, so it
+ * is not proof the server has the request: asserting on `f.sends()` after it raced the request's flight.
+ */
 export async function seen(f: { log: { method: string; url: string }[] }, gate: Gate, method: string, path: string, ms = 5000): Promise<void> {
   const deadline = Date.now() + ms;
-  const hit = () => eventsOf(gate).some((e) => e.method === method && e.path === path) || f.log.some((l) => l.method === method && pathOf(l.url) === path);
-  while (!hit() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
+  while (!settled(eventsOf(gate), f.log, method, path) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
+}
+
+/** `seen`'s test, apart so a unit spec can pin it: the server has the request, or the gate stopped it. A pass alone is neither. */
+export function settled(events: Pick<GateEvent, 'method' | 'path' | 'verdict'>[], log: { method: string; url: string }[], method: string, path: string): boolean {
+  return events.some((e) => e.method === method && e.path === path && e.verdict !== 'pass') || log.some((l) => l.method === method && pathOf(l.url) === path);
 }
 
 export const NE = '<label for=fn>Full name</label><input id=fn name=fn><label for=em>Email</label><input id=em name=em type=email>';
