@@ -343,3 +343,69 @@ for (const colorScheme of ['light', 'dark'] as const) {
     expect(await contrast(card(page, 101).getByTestId('callout'))).toBeGreaterThanOrEqual(4.5);
   });
 }
+
+// A copy the AI moved to Done: Not the same job takes the card off the list, its Undo (naming the same move) brings it back. The API is
+// answered here: the fake pipeline cannot make a judged copy.
+test('a moved copy: Not the same job removes the card, Undo brings it back', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const orig = { id: 900, company: 'Zillow', companySource: 'post', via: [], url: 'https://example.com/z', status: 'done', archived: false, title: 'Senior SDE', history: [{ kind: 'applied', at: '2026-12-04T12:00:00.000Z' }] };
+  const copyJob = job(7, { status: 'done', outcome: 'Abandoned', score: null, duplicateOf: orig, matchedBy: 'ai', matchConfidence: 92, matchReason: 'Same team.', blockedBy: orig });
+  let listed = true;
+  const sent: { url: string; body: unknown }[] = [];
+  await page.route((u) => u.pathname.startsWith('/api/'), async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname;
+    if (path === '/api/searches') return route.fulfill({ json: { searches: [] } });
+    if (path === '/api/apply') return route.fulfill({ json: { now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
+    if (path === '/api/jobs' && req.method() === 'GET') {
+      return route.fulfill({ json: { jobs: [job(1), copyJob, { ...job(900, { status: 'done', outcome: 'Abandoned' }), company: 'Zillow' }], noProfile: false, rejected: [], line: 5,
+        ...(listed && { duplicates: [{ jobId: 7, eventId: 70, dupOf: 900, confidence: 92, at: '2026-12-16T12:00:00.000Z' }] }) } });
+    }
+    if (path === '/api/jobs/7/duplicate-answer' || path === '/api/jobs/7/duplicate-answer/undo') {
+      sent.push({ url: path, body: req.postDataJSON() });
+      listed = path.endsWith('/undo');
+      return route.fulfill({ json: {} });
+    }
+    return route.fulfill({ json: [] });
+  });
+  await page.goto('/');
+  const a = card(page, 7);
+  await expect(a.getByTestId('score')).toHaveAttribute('aria-label', '92% same');
+  await expect(a.locator('[data-reason]')).toContainText('Same job as Zillow - Senior SDE (you applied Dec 4), 92% sure');
+  await a.getByRole('button', { name: 'Compare posts' }).click();
+  const swatch = await a.getByText('differs').locator('i').evaluate((i) => { const c = getComputedStyle(i); return [c.width, c.height, c.borderTopLeftRadius]; });
+  expect(swatch).toEqual(['10px', '10px', '2px']); // a small square, as in v3, not a circle
+  await a.getByRole('button', { name: 'Hide comparison' }).click();
+  await a.getByRole('button', { name: 'Not the same job' }).click();
+  await expect(a).toHaveCount(0);
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await expect(card(page, 7)).toHaveCount(1);
+  expect(sent).toEqual([{ url: '/api/jobs/7/duplicate-answer', body: { same: false, eventId: 70 } }, { url: '/api/jobs/7/duplicate-answer/undo', body: { eventId: 70 } }]);
+});
+
+// Layout answered by a browser: OK all is at the far right of the header, and a
+// Settings answer row has its title on the first line, the AI line on the second and the pill at the right.
+test('layout at 1280: OK all far right and the answer rows in two lines with the pill at the right', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  const answers = Array.from({ length: 12 }, (_, i) => ({ jobId: 100 + i, otherId: 900, title: `Role ${i} with a fairly long title`, company: `Company ${i}`, confidence: 90, same: true, at: new Date(Date.parse('2026-12-14T12:00:00Z') - i * 86_400_000).toISOString() }));
+  await serve(page);
+  // The Settings page also reads learning, integrations and saved answers: those go to the real api; the jobs and shell routes stay as `serve` made them.
+  await page.route((u) => u.pathname.startsWith('/api/') && !/^\/api\/(jobs|searches|apply$)/.test(u.pathname), (r) => r.continue());
+  await page.route('**/api/profile', async (r) => {
+    if (r.request().method() !== 'GET') return r.continue();
+    const res = await r.fetch();
+    return r.fulfill({ response: res, json: { ...(await res.json()), dupAuto: { enabled: true, min: 85 }, dupAnswers: answers } });
+  });
+  await page.goto('/');
+  const sec = page.locator('section[aria-labelledby="inbox-rejected"]');
+  const okAll = (await sec.getByRole('button', { name: /^OK all/ }).boundingBox())!;
+  const box = (await sec.boundingBox())!;
+  expect(okAll.x + okAll.width).toBeGreaterThan(box.x + box.width - 2);
+  await page.getByRole('button', { name: /^Profile menu/ }).click();
+  await page.getByRole('menuitem', { name: 'Profile & settings' }).click();
+  await page.getByRole('button', { name: /How your answers compare/ }).click();
+  const li = page.getByRole('listitem').filter({ hasText: 'Company 0 - Role 0' });
+  const [title, line, pill] = await Promise.all([li.locator('b'), li.getByText(/^AI said the same job/), li.getByText('You agreed')].map((l) => l.boundingBox()));
+  expect(line!.y).toBeGreaterThan(title!.y + title!.height - 2); // the AI line is under the title
+  expect(pill!.x).toBeGreaterThan(line!.x + line!.width); // the pill is at the right
+});

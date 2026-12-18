@@ -3,10 +3,10 @@ import { eq } from 'drizzle-orm';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_WEIGHTS, effectiveScore, type RunKind, type ScoreOutput } from '@jh/shared';
 import { openDb, type DbHandle } from '../db/db';
-import { jobs, profile, runs } from '../db/schema';
+import { duplicateAnswers, jobs, profile, runs } from '../db/schema';
 import { JobsService, type RunRow } from '../jobs/jobs.service';
 import { defaultClassify } from '../jobs/test-helpers';
 import { PipelineService, type Handler } from '../pipeline/pipeline.service';
@@ -128,6 +128,62 @@ describe('I11 profile version', () => {
     expect(after.version).toBe(before.version);
     expect(after.staleCount).toBe(before.staleCount);
     expect(svc.get().autoDismiss).toEqual({ enabled: true, below: 7 });
+  });
+
+  it('dupAuto defaults on at 85, saves without bumping the version, and a PUT without it leaves it', () => {
+    svc.update({ resumeText: 'cv' });
+    const before = svc.get();
+    expect(before.dupAuto).toEqual({ enabled: true, min: 85 });
+    const after = svc.update({ dupAuto: { enabled: false, min: 60 } });
+    expect([after.dupAuto, after.version]).toEqual([{ enabled: false, min: 60 }, before.version]);
+    expect(row()).toMatchObject({ dupAutoOn: false, dupAutoMin: 60 });
+    expect(svc.update({ autoDismiss: { enabled: true, below: 7 } }).dupAuto).toEqual({ enabled: false, min: 60 });
+  });
+
+  it('dupAnswers lists every counted answer, newest first: the newest row per (job, run), never an OK (same null), original and confidence from the run', () => {
+    const copy = (n: number) => jobsSvc.create([`https://c${n}.com/j/1`], false).created[0].id;
+    const orig = copy(0);
+    handle.db.insert(runs).values({ jobId: orig, kind: 'read', state: 'done', createdAt: new Date(1), outputJson: JSON.stringify({ ...OUT.read as object, companyName: 'Ac me\n$|[*', positionTitle: '-Eng' }) }).run();
+    const run = (jobId: number, o: object | null) => handle.db.insert(runs).values({ jobId, kind: 'match', state: 'done', createdAt: new Date(1), outputJson: o && JSON.stringify(o) }).returning().get().id;
+    const ans = (jobId: number, runId: number, same: boolean | null, at: number) => handle.db.insert(duplicateAnswers).values({ jobId, runId, same, at: new Date(at) }).run();
+    const [a, b, c, d, e] = [copy(1), copy(2), copy(3), copy(4), copy(5)];
+    const m = { copyOf: orig, checked: [orig], failed: false };
+    const [ra, rb, rc, rd, re] = [run(a, { ...m, confidence: 91 }), run(b, { ...m, confidence: 70 }), run(c, { ...m, confidence: 88 }), run(d, { ...m, confidence: 99 }), run(e, null)];
+    ans(a, ra, null, 10); ans(a, ra, false, 20); // OK then Not the same: counted once, as false
+    ans(b, rb, true, 30); ans(b, rb, null, 40); // an OK after: the newest row is an OK, so not counted
+    ans(c, rc, true, 50);
+    ans(d, rd, null, 60); // only an OK
+    ans(e, re, true, 70); // a run with no original: left out
+    const got = svc.get().dupAnswers!;
+    expect(got).toEqual([
+      { jobId: c, otherId: orig, company: 'Ac me\n$|[*', title: '-Eng', confidence: 88, same: true, at: new Date(50).toISOString() },
+      { jobId: a, otherId: orig, company: 'Ac me\n$|[*', title: '-Eng', confidence: 91, same: false, at: new Date(20).toISOString() },
+    ]);
+  });
+
+  it('dupAnswers reads the match runs once and labels each original once, however many answers there are', () => {
+    const copy = (n: number) => jobsSvc.create([`https://r${n}.com/j/1`], false).created[0].id;
+    const orig = copy(0);
+    handle.db.insert(runs).values({ jobId: orig, kind: 'read', state: 'done', createdAt: new Date(1), outputJson: JSON.stringify({ ...OUT.read as object, companyName: 'Acme', positionTitle: 'Eng' }) }).run();
+    const answer = (n: number) => {
+      const id = copy(n);
+      const run = handle.db.insert(runs).values({ jobId: id, kind: 'match', state: 'done', createdAt: new Date(1), outputJson: JSON.stringify({ copyOf: orig, checked: [orig], failed: false, confidence: 80 }) }).returning().get().id;
+      handle.db.insert(duplicateAnswers).values({ jobId: id, runId: run, same: false, at: new Date(n) }).run();
+    };
+    const reads = () => {
+      const seen: string[] = [];
+      const prepare = handle.sqlite.prepare.bind(handle.sqlite) as (q: string) => unknown;
+      const spy = vi.spyOn(handle.sqlite, 'prepare').mockImplementation(((q: string) => (seen.push(q), prepare(q))) as never);
+      const got = svc.get().dupAnswers!;
+      spy.mockRestore();
+      return { n: got.length, runs: seen.filter((q) => q.includes('from "runs"')).length };
+    };
+    answer(1);
+    const one = reads();
+    answer(2); answer(3); answer(4);
+    const four = reads();
+    expect([one.n, four.n]).toEqual([1, 4]);
+    expect(four.runs).toBe(one.runs);
   });
 
   describe('a Home city change marks only the scores whose pay band it moves', () => {
@@ -329,7 +385,7 @@ describe('GET', () => {
   it('shape: defaults, then filled', async () => {
     // The 15th key: every install reads all 1 until the Score weights card saves. Spelled out, not DEFAULT_WEIGHTS, so a
     // change to the default breaks this pin instead of passing through it.
-    expect(svc.get()).toEqual({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, scoreWeights: { skills: 1, level: 1, location: 1, pay: 1, bonus_equity: 1, culture: 1 }, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 6 }, homeCity: null, useLearned: true, name: null, apply: {}, applyStop: 'unsure', applyReviewAt: 'page', applyKeepOpenMin: 10 });
+    expect(svc.get()).toEqual({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, scoreWeights: { skills: 1, level: 1, location: 1, pay: 1, bonus_equity: 1, culture: 1 }, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 6 }, homeCity: null, useLearned: true, name: null, apply: {}, applyStop: 'unsure', applyReviewAt: 'page', applyKeepOpenMin: 10, dupAuto: { enabled: true, min: 85 }, dupAnswers: [] });
     svc.update({ preferences: PREFS });
     await svc.uploadResume('cv.pdf', JOB_PDF);
     svc.update({ linkedinText: 'Ada Lovelace profile text' });

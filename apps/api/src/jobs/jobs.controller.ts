@@ -24,12 +24,16 @@ const AutoDismissBody = z.strictObject({ below: z.int().min(1).max(10) });
 // SQLite's 32,766 bound parameters (markViewed).
 const LISTED_MAX = 10_000;
 const ViewedBody = z.strictObject({ ids: z.array(z.int().positive()).min(1).max(LISTED_MAX) });
-const RejectedItems = z.strictObject({ items: z.array(z.strictObject({ jobId: z.int().positive(), eventId: z.int().positive() })).min(1).max(LISTED_MAX) });
+const RejectedItem = z.strictObject({ jobId: z.int().positive(), eventId: z.int().positive() });
+const RejectedItems = z.strictObject({ items: z.array(RejectedItem).min(1).max(LISTED_MAX) });
+/** OK / OK all: a moved copy's item may carry `same: true` (the user agreed it is the same job); absent means OK all's null answer. */
+const OkItems = z.strictObject({ items: z.array(RejectedItem.extend({ same: z.literal(true).optional() })).min(1).max(LISTED_MAX) });
 /** A body-less action: any body is a client mistake, refused rather than ignored. */
 const NoBody = z.strictObject({});
 /** `source` is the Back / Undo marker, never a score. */
 const ScoresBody = z.intersection(YourScoresPatch, z.strictObject({ source: z.enum(['back', 'undo']).optional() }));
 const MoveBackBody = z.strictObject({ eventId: z.int().positive(), scores: YourScoresPatch.optional() });
+const DuplicateAnswerBody = z.strictObject({ same: z.boolean(), eventId: z.int().positive() });
 const ApplyAgainBody = z.strictObject({ on: z.boolean() });
 const AdjustBody = z.strictObject({ adjust: z.boolean() });
 const SourceBody = z.union([z.strictObject({ pdfPath: z.string().min(1) }), z.strictObject({ text: z.string().min(1) })]);
@@ -51,7 +55,7 @@ export class JobsController {
   }
 
   @Post('rejected/ok') okRejected(@Body() body: unknown) {
-    return this.jobs.okRejected(parse(RejectedItems, body).items);
+    return this.jobs.okRejected(parse(OkItems, body).items);
   }
 
   @Post('rejected/ok/undo') undoOk(@Body() body: unknown) {
@@ -132,6 +136,15 @@ export class JobsController {
 
   @Post(':id/apply-again') @HttpCode(202) applyAgain(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
     this.jobs.applyAgain(id, parse(ApplyAgainBody, body).on);
+  }
+
+  @Post(':id/duplicate-answer') @HttpCode(202) duplicateAnswer(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
+    const { same, eventId } = parse(DuplicateAnswerBody, body);
+    this.jobs.dupAnswer(id, same, eventId);
+  }
+
+  @Post(':id/duplicate-answer/undo') @HttpCode(202) undoDuplicateAnswer(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
+    this.jobs.undoDupAnswer(id, parse(z.strictObject({ eventId: z.int().positive() }), body).eventId);
   }
 
   @Post(':id/source') async source(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {

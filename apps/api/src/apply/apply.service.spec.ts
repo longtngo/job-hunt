@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AnswerInput, ApplyReason, ApplyTurn, Question } from '@jh/shared';
 import type { z } from 'zod';
 import type { Models } from '../ai/models';
-import { applyRuns, jobs, profile, ratingEvents, savedAnswers, statusEvents } from '../db/schema';
+import { applyRuns, jobs, profile, ratingEvents, runs, savedAnswers, statusEvents } from '../db/schema';
 import { makeFixture, seedRun, type Fixture } from '../jobs/test-helpers';
 import { ProfileService } from '../profile/profile.service';
 import { ApplyService, basicsOf, urlRefused, type ApplyOpts, type Runner } from './apply.service';
@@ -1573,6 +1573,19 @@ describe('copies of applied jobs', () => {
     const r = svc.enqueue([b, c]);
     expect(r.skipped).toEqual([{ id: b, why: 'copy-applied' }]);
     expect(r.queued.map((q) => q.jobId)).toEqual([c]);
+    expect(runsOf(b)).toEqual([]);
+  });
+
+  it.each([['copy-applied', true], ['not-in-inbox', false]])('I4: enqueue on a copy the AI moved to Done is skipped %s (original applied: %s) and writes no run', (why, applied) => {
+    const [a, b] = pair();
+    seedRun(f, { jobId: b, kind: 'match', state: 'done', output: { copyOf: a, checked: [a], failed: false, confidence: 99 } });
+    const matchId = f.handle.db.select().from(runs).where(eq(runs.jobId, b)).all().find((r) => r.kind === 'match')!.id;
+    f.handle.db.update(jobs).set({ duplicateOf: a }).where(eq(jobs.id, b)).run();
+    if (applied) f.svc.setStatus(a, 'applied', 'user');
+    f.svc.setStatus(b, 'done', 'system', { outcome: 'Abandoned', note: 'duplicate', dupRun: matchId });
+    const r = svc.enqueue([b]);
+    expect(r.skipped).toEqual([{ id: b, why }]);
+    expect(r.queued).toEqual([]);
     expect(runsOf(b)).toEqual([]);
   });
 

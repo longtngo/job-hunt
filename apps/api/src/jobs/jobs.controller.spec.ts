@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { copy, JOBS_BATCH_MAX } from '@jh/shared';
 import { eq } from 'drizzle-orm';
 import { configureApp } from '../app/configure';
-import { applyRuns, jobs, profile, ratingEvents, statusEvents } from '../db/schema';
+import { applyRuns, duplicateAnswers, jobs, profile, ratingEvents, runs, statusEvents } from '../db/schema';
 import { DB } from '../db/tokens';
 import { ENQUEUER } from './enqueuer';
 import { JobsController } from './jobs.controller';
@@ -22,7 +22,7 @@ beforeEach(async () => {
     providers: [
       JobsService,
       { provide: DB, useValue: f.handle },
-      { provide: ENQUEUER, useValue: { enqueue: (jobId: number, kind: string, _r?: number, intent?: string) => f.calls.push({ jobId, kind, ...(intent && { intent }) } as never), cancelJob: () => undefined, onScoreDone: () => undefined, state: () => ({}), waiting: () => undefined } },
+      { provide: ENQUEUER, useValue: { enqueue: (jobId: number, kind: string, _r?: number, intent?: string) => f.calls.push({ jobId, kind, ...(intent && { intent }) } as never), cancelJob: () => undefined, onScoreDone: () => undefined, onDupMove: () => undefined, state: () => ({}), waiting: () => undefined } },
       { provide: CLOCK, useValue: () => f.clock.t },
     ],
   }).compile();
@@ -389,6 +389,58 @@ describe('Rejected automatically: OK, move back and their Undos', () => {
   };
   const signals = () => f.handle.db.select().from(ratingEvents).all().map((r) => r.kind);
 
+  it('a moved copy is listed in GET /jobs; OK with same:true answers it, writes no rating, and a second OK is 409', async () => {
+    const [orig, id] = f.svc.create(['https://o.com/j/1', 'https://a.com/j/1'], false).created.map((c) => c.id);
+    const run = f.handle.db.insert(runs).values({ jobId: id, kind: 'match', state: 'done', createdAt: new Date(), outputJson: JSON.stringify({ copyOf: orig, checked: [orig], failed: false, confidence: 91 }) }).returning().get();
+    f.svc.setStatus(id, 'done', 'system', { outcome: 'Abandoned', note: 'duplicate', dupRun: run.id });
+    const eventId = f.handle.db.select().from(statusEvents).where(eq(statusEvents.jobId, id)).all().at(-1)!.id;
+    expect((await call('GET', '/jobs')).body.duplicates).toEqual([expect.objectContaining({ jobId: id, eventId, dupOf: orig, confidence: 91 })]);
+    expect(await call('POST', '/jobs/rejected/ok', { items: [{ jobId: id, eventId, same: true }] })).toEqual({ status: 201, body: { cleared: 1 } });
+    expect(f.handle.db.select().from(duplicateAnswers).all()).toEqual([expect.objectContaining({ jobId: id, runId: run.id, same: true })]);
+    expect(signals()).toEqual([]);
+    expect((await call('GET', '/jobs')).body.duplicates).toBeUndefined();
+    expect((await call('POST', '/jobs/rejected/ok', { items: [{ jobId: id, eventId }] })).status).toBe(409);
+    expect((await call('POST', `/jobs/${id}/move-back`, { eventId })).status).toBe(400);
+  });
+
+  it("today's not-duplicate and apply-again{on:true} on a moved copy answer it and return an empty 202", async () => {
+    const orig = f.svc.create(['https://o.com/j/1'], false).created[0].id;
+    for (const [n, path, body, same] of [[1, 'not-duplicate', undefined, false], [2, 'apply-again', { on: true }, true]] as const) {
+      const id = f.svc.create([`https://a.com/j/${n}`], false).created[0].id;
+      const run = f.handle.db.insert(runs).values({ jobId: id, kind: 'match', state: 'done', createdAt: new Date(), outputJson: JSON.stringify({ copyOf: orig, checked: [orig], failed: false, confidence: 91 }) }).returning().get();
+      f.handle.db.update(jobs).set({ duplicateOf: orig }).where(eq(jobs.id, id)).run();
+      f.svc.setStatus(id, 'done', 'system', { outcome: 'Abandoned', note: 'duplicate', dupRun: run.id });
+      const eventId = f.handle.db.select().from(statusEvents).where(eq(statusEvents.jobId, id)).all().at(-1)!.id;
+      expect(await call('POST', `/jobs/${id}/${path}`, body)).toEqual({ status: 202, body: undefined });
+      expect(f.handle.db.select().from(duplicateAnswers).where(eq(duplicateAnswers.jobId, id)).all().map((a) => a.same)).toEqual([same]);
+    }
+  });
+
+  it('POST duplicate-answer and its undo on a moved copy: 202 each, a stale event is 409, bad bodies are 400 and write nothing', async () => {
+    const [orig, id] = f.svc.create(['https://o.com/j/1', 'https://a.com/j/1'], false).created.map((c) => c.id);
+    const run = f.handle.db.insert(runs).values({ jobId: id, kind: 'match', state: 'done', createdAt: new Date(), outputJson: JSON.stringify({ copyOf: orig, checked: [orig], failed: false, confidence: 91 }) }).returning().get();
+    f.handle.db.update(jobs).set({ duplicateOf: orig }).where(eq(jobs.id, id)).run();
+    seedRun(f, { jobId: id, kind: 'read', state: 'done', output: { companyName: 'Acme', positionTitle: 'Eng', location: null, workMode: null, salary: null, technologies: [], description: 'd', benefits: [], companyClaims: [] } }); // a step left after the answer: the chain does not finish at once
+    f.svc.setStatus(id, 'done', 'system', { outcome: 'Abandoned', note: 'duplicate', dupRun: run.id });
+    const eventId = f.handle.db.select().from(statusEvents).where(eq(statusEvents.jobId, id)).all().at(-1)!.id;
+    const answers = () => f.handle.db.select().from(duplicateAnswers).all().map((a) => a.same);
+    for (const body of [{ same: 'yes', eventId }, { same: true }, { eventId }, { same: true, eventId: 0 }, { same: true, eventId, x: 1 }]) {
+      expect((await call('POST', `/jobs/${id}/duplicate-answer`, body)).status).toBe(400);
+    }
+    expect((await call('POST', `/jobs/${id}/duplicate-answer`, { same: false, eventId: eventId - 1 })).status).toBe(409);
+    expect(answers()).toEqual([]);
+    expect((await call('POST', `/jobs/${id}/duplicate-answer`, { same: false, eventId })).status).toBe(202);
+    expect(answers()).toEqual([false]);
+    expect((await call('POST', `/jobs/${id}/duplicate-answer/undo`, { eventId, x: 1 })).status).toBe(400);
+    expect((await call('POST', `/jobs/${id}/duplicate-answer/undo`, {})).status).toBe(400);
+    expect((await call('POST', `/jobs/${id}/duplicate-answer/undo`, { eventId: eventId - 1 })).status).toBe(400); // another event: moved on
+    expect(answers()).toEqual([false]);
+    expect((await call('POST', `/jobs/${id}/duplicate-answer/undo`, { eventId })).status).toBe(202);
+    expect([answers(), f.handle.db.select().from(jobs).where(eq(jobs.id, id)).get()?.status]).toEqual([[], 'done']);
+    expect((await call('POST', `/jobs/${id}/duplicate-answer/undo`, { eventId })).status).toBe(400);
+    expect((await call('POST', '/jobs/999/duplicate-answer', { same: true, eventId })).status).toBe(409);
+  });
+
   it('OK then its Undo; a second OK is 409', async () => {
     const item = dismissed('https://a.com/j/1');
     expect(await call('POST', '/jobs/rejected/ok', { items: [item] })).toEqual({ status: 201, body: { cleared: 1 } });
@@ -427,6 +479,8 @@ describe('Rejected automatically: OK, move back and their Undos', () => {
     ['jobId 0', { items: [{ jobId: 0, eventId: 1 }] }],
     ['a fractional eventId', { items: [{ jobId: 1, eventId: 1.5 }] }],
     ['a string eventId', { items: [{ jobId: 1, eventId: '1' }] }],
+    ['same: false', { items: [{ jobId: 1, eventId: 1, same: false }] }],
+    ['same: "yes"', { items: [{ jobId: 1, eventId: 1, same: 'yes' }] }],
     ['10,001 items', { items: Array.from({ length: 10_001 }, () => ({ jobId: 1, eventId: 1 })) }],
   ])('OK and OK Undo: %s is a validation 400 and writes nothing', async (_n, body) => {
     dismissed('https://a.com/j/1'); // job 1, so a body that got past validation would be a 409 (OK) or "Too late" (Undo)
@@ -434,6 +488,17 @@ describe('Rejected automatically: OK, move back and their Undos', () => {
     const undo = await call('POST', '/jobs/rejected/ok/undo', body);
     expect([undo.status, undo.body.message === 'Too late to undo that.']).toEqual([400, false]);
     expect(signals()).toEqual([]);
+  });
+
+  it('Undo refuses same:true as a validation 400 (only OK takes it); OK refuses it on a Low score item', async () => {
+    const item = dismissed('https://a.com/j/1');
+    await call('POST', '/jobs/rejected/ok', { items: [item] });
+    const undo = await call('POST', '/jobs/rejected/ok/undo', { items: [{ ...item, same: true }] });
+    expect([undo.status, undo.body.message === 'Too late to undo that.']).toEqual([400, false]);
+    expect(signals()).toEqual(['ok']);
+    const other = dismissed('https://b.com/j/1');
+    expect(await call('POST', '/jobs/rejected/ok', { items: [{ ...other, same: true }] })).toMatchObject({ status: 400, body: { message: 'Only a moved copy can be answered the same job.' } });
+    expect(signals()).toEqual(['ok']);
   });
 
   it('10,000 items with the largest ids pass validation and the body limit (the repeated item is then a 409, not a 400)', async () => {

@@ -2,7 +2,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { toast } from 'sonner';
-import { copy, type JobsData, type JobSummary, type RejectedEntry } from '@jh/shared';
+import { copy, type DuplicateEntry, type JobsData, type JobSummary, type RejectedEntry } from '@jh/shared';
 import { Toaster } from '@/components/ui/sonner';
 import { useJobs } from '@/api/hooks';
 import { server } from '../../test/setup';
@@ -56,7 +56,7 @@ const setData = (n: number, o: (i: number) => Partial<RejectedEntry> = () => ({}
 // The section fed from the live list, as app.tsx does, inside the active tab panel the focus helpers look in.
 const Live = ({ onOpen = noop }: { onOpen?: (id: number) => void }) => {
   const q = useJobs();
-  return q.data ? <RejectedSection entries={q.data.rejected} jobs={q.data.jobs} line={q.data.line} onOpen={onOpen} /> : null;
+  return q.data ? <RejectedSection entries={q.data.rejected} duplicates={q.data.duplicates} jobs={q.data.jobs} line={q.data.line} onOpen={onOpen} /> : null;
 };
 const live = async (onOpen?: (id: number) => void) => {
   const qc = testQueryClient();
@@ -90,29 +90,31 @@ describe('a rejected card', () => {
     expect(within(card('Co1')).getByTestId('score').textContent).toBe('6.4'); // the control: a gate reverted to scoreYours reads "6.4yours"
   });
 
-  describe('after the line moved, the card and the header never name two lines', () => {
-    const header = () => screen.getByText(/moved to Done below your line/).textContent;
+  describe('after the line moved, a card names the line it fell below, the Low score group the line now', () => {
+    const header = () => screen.getByText(/moved to Done$/).textContent;
+    const group = () => screen.getByRole('group', { name: /^Low score/ });
     it('raised: the card names the line it fell below, in the past; the header names no line', () => {
       renderWithClient(<RejectedSection entries={[entry(1, { below: 5 }), entry(2, { below: 5 })]} jobs={[done(1), done(2)]} line={6} onOpen={noop} />);
       expect(screen.getAllByText('Fit 3.0 was below your line of 5 when it moved.')).toHaveLength(2);
-      expect(screen.queryByText(/line of 6/)).toBeNull();
-      expect(header()).toBe('2 moved to Done below your line');
+      expect(within(screen.getAllByRole('article')[0]).queryByText(/line of 6/)).toBeNull(); // the Low score group names the line now, the cards the one they fell below
+      expect(header()).toBe('2 moved to Done');
     });
     it('lowered: the same', () => {
       renderWithClient(<RejectedSection entries={[entry(1, { below: 5, refresh: true })]} jobs={[done(1)]} line={4} onOpen={noop} />);
       expect(screen.getByText('Fit 3.0 was below your line of 5 when it moved, after a research refresh.')).toBeTruthy();
-      expect(screen.queryByText(/line of 4/)).toBeNull();
-      expect(header()).toBe('1 moved to Done below your line');
+      expect(within(screen.getAllByRole('article')[0]).queryByText(/line of 4/)).toBeNull();
+      expect(header()).toBe('1 moved to Done');
     });
     it('mixed: a card dismissed against the line now reads the present; the header names no line', () => {
       renderWithClient(<RejectedSection entries={[entry(1, { below: 6 }), entry(2, { below: 5 })]} jobs={[done(1), done(2)]} line={6} onOpen={noop} />);
       expect(within(card('Co1')).getByText('Fit 3.0 is below your line of 6.')).toBeTruthy();
       expect(within(card('Co2')).getByText('Fit 3.0 was below your line of 5 when it moved.')).toBeTruthy();
-      expect(header()).toBe('2 moved to Done below your line');
+      expect(header()).toBe('2 moved to Done');
     });
     it('every listed job dismissed against the line now: the header names it', () => {
       renderWithClient(<RejectedSection entries={[entry(1, { below: 6 }), entry(2, { below: 6 })]} jobs={[done(1), done(2)]} line={6} onOpen={noop} />);
-      expect(header()).toBe('2 moved to Done below your line of 6');
+      expect(header()).toBe('2 moved to Done');
+    expect(within(group()).getByText('below your line of 6')).toBeTruthy();
       expect(screen.getAllByText('Fit 3.0 is below your line of 6.')).toHaveLength(2);
     });
   });
@@ -274,7 +276,7 @@ describe('OK all', () => {
     const all = screen.getByRole('button', { name: copy.rejected.okAll(3) });
     all.focus();
     fireEvent.click(all);
-    const undo = await undoIn('Cleared 3 jobs. They stay in Done on the Board.');
+    const undo = await undoIn(copy.rejected.okAllToast(3));
     const items = [{ jobId: 1, eventId: 10 }, { jobId: 2, eventId: 20 }, { jobId: 3, eventId: 30 }];
     expect(calls).toEqual([{ url: '/api/jobs/rejected/ok', body: { items } }]);
     await waitFor(() => expect(companies()).toEqual([]));
@@ -722,3 +724,212 @@ describe('To decide rows of jobs moved back', () => {
 
 // act keeps a stray state update after a test from warning.
 afterEach(async () => { await act(async () => undefined); });
+
+describe('Duplicates: copies the AI moved to Done', () => {
+  const DEC4 = new Date(2026, 11, 4, 12).toISOString();
+  const orig = (o: object = {}) => ({ id: 99, company: 'Zillow', companySource: 'post' as const, via: [], url: 'https://boards.greenhouse.io/z/1', status: 'done' as const, archived: false, title: 'Senior Software Development Engineer', history: [{ kind: 'applied' as const, at: DEC4 }], ...o });
+  const dupJob = (id: number, o: Partial<JobSummary> = {}) => done(id, { company: `Co${id}`, title: 'Senior Software Engineer', url: 'https://www.linkedin.com/jobs/1', salaryShort: '$178k-$214k', matchReason: 'Same team (Rentals), same duties.', duplicateOf: orig(), ...o });
+  const move = (jobId: number, o: Partial<DuplicateEntry> = {}): DuplicateEntry => ({ jobId, eventId: jobId * 10, dupOf: 99, confidence: 92, at: new Date(2026, 11, 16, 12).toISOString(), ...o });
+  const pool = new Map<number, DuplicateEntry>();
+  let refuse: string | null = null;
+  const gone = (id: number) => { const m = data.duplicates?.find((x) => x.jobId === id); if (m) pool.set(id, m); data = { ...data, duplicates: (data.duplicates ?? []).filter((x) => x.jobId !== id) }; };
+  const back = (id: number) => { const m = pool.get(id); if (m) data = { ...data, duplicates: [...(data.duplicates ?? []), m] }; };
+  const seed = (dups: [JobSummary, DuplicateEntry][], low: number[] = []) => {
+    data = {
+      jobs: [done(99, { company: 'Zillow', salaryShort: '$178k-$214k' }), ...dups.map(([j]) => j), ...low.map((i) => done(i))],
+      rejected: low.map((i) => entry(i)), duplicates: dups.map(([, d]) => d), noProfile: false, line: 5,
+    };
+  };
+  beforeEach(() => {
+    pool.clear(); refuse = null;
+    server.use(
+      post('rejected/ok', (b: { items: { jobId: number }[] }) => gone(b.items[0].jobId)),
+      post('rejected/ok/undo', (b: { items: { jobId: number }[] }) => back(b.items[0].jobId)),
+      post(':id/duplicate-answer', (_b, id) => { gone(id); }),
+      http.post('*/api/jobs/:id/duplicate-answer/undo', async ({ request, params }) => {
+        calls.push({ url: new URL(request.url).pathname, body: await request.json() });
+        if (refuse) return HttpResponse.json({ message: refuse }, { status: 400 });
+        back(Number(params.id));
+        return HttpResponse.json({});
+      }),
+    );
+  });
+
+  it('twelve waiting copies never hide the low scores: each group pages on its own', async () => {
+    seed(Array.from({ length: 12 }, (_, i) => [dupJob(i + 1), move(i + 1)] as [JobSummary, DuplicateEntry]), [50, 51]);
+    await live();
+    expect(screen.queryByText(copy.rejected.lowEmpty(5))).toBeNull();
+    expect(companies().filter((c) => c === 'Co50' || c === 'Co51')).toHaveLength(2);
+    expect(companies()).toHaveLength(12);
+    fireEvent.click(screen.getByRole('button', { name: copy.rejected.more(2) }));
+    await waitFor(() => expect(companies()).toHaveLength(14));
+  });
+
+  it('each group has its own "Show N more" inside it, sized by its own remainder; one pages without the other, and focus goes to its first new card', async () => {
+    seed(Array.from({ length: 12 }, (_, i) => [dupJob(i + 1), move(i + 1)] as [JobSummary, DuplicateEntry]), Array.from({ length: 25 }, (_, i) => 50 + i));
+    await live();
+    const dupGroup = () => within(screen.getByRole('group', { name: /^Duplicates/ }));
+    const lowGroup = () => within(screen.getByRole('group', { name: /^Low score/ }));
+    expect([dupGroup().getAllByRole('article').length, lowGroup().getAllByRole('article').length]).toEqual([10, 10]);
+    expect(dupGroup().getByRole('button', { name: copy.rejected.more(2) })).toBeTruthy();
+    expect(lowGroup().getByRole('button', { name: copy.rejected.more(15) })).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: /^Show \d+ more$/ })).toHaveLength(2); // none after both groups
+    fireEvent.click(lowGroup().getByRole('button', { name: copy.rejected.more(15) }));
+    await waitFor(() => expect(lowGroup().getAllByRole('article')).toHaveLength(25));
+    expect(dupGroup().getAllByRole('article')).toHaveLength(10); // the other group did not move
+    expect(lowGroup().queryByRole('button', { name: /^Show \d+ more$/ })).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getAllByRole('article')[20])); // 10 copies shown, then the low group's 11th
+    fireEvent.click(dupGroup().getByRole('button', { name: copy.rejected.more(2) }));
+    await waitFor(() => expect(dupGroup().getAllByRole('article')).toHaveLength(12));
+    expect(screen.queryByRole('button', { name: /^Show \d+ more$/ })).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getAllByRole('article')[10]));
+  });
+
+  it('shows the Duplicates and Low score groups with their counts and notes, copies first', async () => {
+    seed([[dupJob(1), move(1)], [dupJob(2), move(2, { confidence: 88 })]], [5]);
+    await live();
+    expect(screen.getByRole('heading', { name: 'Duplicates (2) AI at least 85% sure' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Low score (1) below your line of 5' })).toBeTruthy();
+    expect(screen.getByText('3 moved to Done')).toBeTruthy();
+    expect(within(screen.getByRole('group', { name: 'Duplicates (2)' })).getAllByRole('article')).toHaveLength(2);
+    expect(within(screen.getByRole('group', { name: /^Low score/ })).getAllByRole('article')).toHaveLength(1);
+  });
+
+  it('a copy card: the tile, the reason line naming the other job and its state, OK and Not the same job, then the two links', async () => {
+    seed([[dupJob(1), move(1)]]);
+    await live();
+    const a = card('Co1');
+    expect(within(a).getByTestId('score').getAttribute('aria-label')).toBe('92% same');
+    expect(within(a).getByTestId('score').textContent).toBe('92%same');
+    expect(within(a).getByText('Moved to Done Dec 16')).toBeTruthy();
+    const why = a.querySelector('[data-reason]') as HTMLElement;
+    expect(why.textContent).toBe('Same job as Zillow - Senior Software Development Engineer (you applied Dec 4), 92% sure');
+    expect(within(a).getAllByRole('button').map((b) => b.textContent)).toEqual(['Zillow - Senior Software Development Engineer', 'OK', 'Not the same job', 'Same job, apply anyway', 'Compare posts']); // the first is the other job's link
+    expect(within(a).queryByRole('button', { name: copy.rejected.change })).toBeNull();
+  });
+
+  it('a copy with the same title says "Same title and same job as"', async () => {
+    seed([[dupJob(1, { title: 'Senior Software Development Engineer' }), move(1)]]);
+    await live();
+    expect((card('Co1').querySelector('[data-reason]') as HTMLElement).textContent).toMatch(/^Same title and same job as Zillow/);
+  });
+
+  it('Compare posts opens a two-column table, marks the rows that differ, gives the AI reason; Hide comparison closes it', async () => {
+    seed([[dupJob(1, { company: 'Zillow' }), move(1)]]);
+    await live();
+    const a = screen.getByRole('article');
+    const open = within(a).getByRole('button', { name: 'Compare posts' });
+    expect(open.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(open);
+    expect(within(a).getByText('Compare the two posts')).toBeTruthy();
+    expect(within(a).getAllByText('Company - same')).toHaveLength(2); // Zillow on both sides
+    expect(within(a).getAllByText('Pay - same')).toHaveLength(2);
+    expect(within(a).getAllByText('Title')).toHaveLength(2); // differs: no "- same"
+    expect(within(a).getByText('LinkedIn')).toBeTruthy();
+    expect(within(a).getByText('Greenhouse')).toBeTruthy();
+    expect(within(a).getByText('New, moved to Done by the AI')).toBeTruthy();
+    expect(within(a).getByText('Applied Dec 4')).toBeTruthy();
+    expect(a.querySelectorAll('.grid-cols-2 .bg-mid-soft').length).toBe(6); // Title, Board, Status on both sides
+    expect(within(a).getByText("The AI's reason, 92% sure:").parentElement?.textContent).toBe("The AI's reason, 92% sure: Same team (Rentals), same duties.");
+    fireEvent.click(within(a).getByRole('button', { name: 'Hide comparison' }));
+    expect(within(a).queryByText('Compare the two posts')).toBeNull();
+  });
+
+  it('OK on a copy sends same:true for that move; its Undo sends today\'s body, with no same', async () => {
+    seed([[dupJob(1), move(1)], [dupJob(2), move(2)]]);
+    await live();
+    fireEvent.click(btn('Co1', copy.rejected.ok));
+    const undo = await undoIn(copy.rejected.okToast('Co1'));
+    expect(calls).toEqual([{ url: '/api/jobs/rejected/ok', body: { items: [{ jobId: 1, eventId: 10, same: true }] } }]);
+    await waitFor(() => expect(companies()).toEqual(['Co2']));
+    fireEvent.click(undo);
+    await waitFor(() => expect(companies()).toHaveLength(2));
+    expect(calls[1]).toEqual({ url: '/api/jobs/rejected/ok/undo', body: { items: [{ jobId: 1, eventId: 10 }] } });
+  });
+
+  it('OK all sends every copy and low-score job with no same (not counted), and says they stay in Done', async () => {
+    seed([[dupJob(1), move(1)], [dupJob(2), move(2)]], [5]);
+    await live();
+    fireEvent.click(screen.getByRole('button', { name: copy.rejected.okAll(3) }));
+    await screen.findByText(copy.rejected.okAllToast(3));
+    expect(calls[0].body).toEqual({ items: [{ jobId: 1, eventId: 10 }, { jobId: 2, eventId: 20 }, { jobId: 5, eventId: 50 }] });
+  });
+
+  it('Not the same job answers same:false for the move, the card leaves, Undo names that move and brings it back', async () => {
+    seed([[dupJob(1), move(1)], [dupJob(2), move(2)]]);
+    await live();
+    fireEvent.click(btn('Co1', 'Not the same job'));
+    const undo = await undoIn(copy.rejected.backToast('Co1'));
+    expect(calls).toEqual([{ url: '/api/jobs/1/duplicate-answer', body: { same: false, eventId: 10 } }]);
+    await waitFor(() => expect(companies()).toEqual(['Co2']));
+    fireEvent.click(undo);
+    await waitFor(() => expect(companies()).toHaveLength(2));
+    expect(calls[1]).toEqual({ url: '/api/jobs/1/duplicate-answer/undo', body: { eventId: 10 } });
+  });
+
+  it('Same job, apply anyway answers same:true, says the AI was not marked wrong, and its Undo names the move', async () => {
+    seed([[dupJob(1), move(1)]]);
+    await live();
+    fireEvent.click(btn('Co1', 'Same job, apply anyway'));
+    const undo = await undoIn(copy.rejected.sameAnywayToast('Co1'));
+    expect(calls[0]).toEqual({ url: '/api/jobs/1/duplicate-answer', body: { same: true, eventId: 10 } });
+    fireEvent.click(undo);
+    await waitFor(() => expect(calls[1]).toEqual({ url: '/api/jobs/1/duplicate-answer/undo', body: { eventId: 10 } }));
+  });
+
+  it('a refused Undo shows the server\'s message and the card stays gone; the other copy is untouched', async () => {
+    seed([[dupJob(1), move(1)], [dupJob(2), move(2)]]);
+    await live();
+    fireEvent.click(btn('Co1', 'Not the same job'));
+    const undo = await undoIn(copy.rejected.backToast('Co1'));
+    refuse = copy.rejected.undoRefused;
+    fireEvent.click(undo);
+    expect(await screen.findByText("Can't undo: this job has moved on")).toBeTruthy();
+    expect(companies()).toEqual(['Co2']);
+  });
+
+  it('a failed answer keeps the card and toasts the server message once', async () => {
+    seed([[dupJob(1), move(1)]]);
+    await live();
+    server.use(http.post('*/api/jobs/:id/duplicate-answer', () => HttpResponse.json({ message: 'That copy was already answered.' }, { status: 400 })));
+    fireEvent.click(btn('Co1', 'Not the same job'));
+    expect(await screen.findByText('That copy was already answered.')).toBeTruthy();
+    expect(companies()).toEqual(['Co1']);
+  });
+
+  it('a listed move whose job names no original, or whose job is not in the list, shows no card and is not in OK all', async () => {
+    seed([[dupJob(1), move(1)], [dupJob(2, { duplicateOf: null }), move(2)]], [5]);
+    data = { ...data, duplicates: [...data.duplicates!, move(3)] }; // job 3 is not in `jobs`
+    await live();
+    expect(companies()).toEqual(['Co1', 'Co5']);
+    expect(screen.getByRole('heading', { name: 'Duplicates (1) AI at least 85% sure' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: copy.rejected.okAll(2) }));
+    await waitFor(() => expect(calls[0].body).toEqual({ items: [{ jobId: 1, eventId: 10 }, { jobId: 5, eventId: 50 }] }));
+  });
+
+  it('an older API sends no duplicates: the Low score cards show, and the Duplicates group says none', async () => {
+    setData(2);
+    await live();
+    expect(screen.getByRole('heading', { name: 'Duplicates (0) AI at least 85% sure' })).toBeTruthy();
+    expect(screen.getByText(copy.rejected.dupEmpty(85))).toBeTruthy();
+    expect(companies()).toEqual(['Co1', 'Co2']);
+  });
+
+  it('the switch off reads "off" and its own empty line', () => {
+    renderWithClient(<RejectedSection entries={[]} jobs={[]} line={5} dup={{ enabled: false, min: 85 }} onOpen={noop} />);
+    expect(screen.getByRole('heading', { name: 'Duplicates (0) off' })).toBeTruthy();
+    expect(screen.getByText(copy.rejected.dupOff)).toBeTruthy();
+  });
+
+  it('hostile names (space, newline, $, |, [, *, leading -) are text in the card, the reason line and the table', async () => {
+    const bad = '-A $1 | [x] *y*\nz <i>q</i>';
+    seed([[dupJob(1, { company: bad, title: bad, duplicateOf: orig({ company: bad, title: bad }) }), move(1)]]);
+    await live();
+    const a = screen.getByRole('article');
+    expect(a.querySelector('i')).toBeNull();
+    expect((a.querySelector('[data-reason]') as HTMLElement).textContent).toContain(`Same title and same job as ${bad} - ${bad}`);
+    fireEvent.click(within(a).getByRole('button', { name: 'Compare posts' }));
+    expect(a.querySelector('i:not([aria-hidden])')).toBeNull();
+    expect(within(a).getAllByText((_, n) => n?.textContent === bad && n.tagName === 'DIV').length).toBeGreaterThan(0);
+  });
+});

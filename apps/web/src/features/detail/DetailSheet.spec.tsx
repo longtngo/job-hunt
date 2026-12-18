@@ -70,8 +70,8 @@ describe('DetailSheet', () => {
     it('the AI-matched job reads "Same opening (AI)"; another same job reads "Same role"; a job with no poster is named by its link host', async () => {
       await open(detail(5, { company: 'Rula', matchedBy: 'ai', duplicateOf: o(1, true) as never, companyJobs: [o(1, true), o(2, true)] }));
       const items = within(screen.getByRole('heading', { name: 'Your history at Rula' }).parentElement!).getAllByRole('listitem');
-      expect(within(items[0]).getByText(/^Same opening \(AI\) · via jobs\.ashbyhq\.com · job 1$/)).toBeTruthy();
-      expect(within(items[1]).getByText(/^Same role · via jobs\.ashbyhq\.com · job 2$/)).toBeTruthy();
+      expect(within(items[0]).getByText(/^Same opening \(AI\) · via Ashby · job 1$/)).toBeTruthy();
+      expect(within(items[1]).getByText(/^Same role · via Ashby · job 2$/)).toBeTruthy();
     });
     it('one span per event with its own tone: applied green, rejected red, in your Inbox amber, set aside and archived muted', async () => {
       const hist = [{ kind: 'applied', at: '2026-12-04T12:00:00Z' }, { kind: 'done', outcome: 'Rejected', at: '2026-12-06T12:00:00Z' }, { kind: 'done', outcome: 'Abandoned', at: '2026-12-07T12:00:00Z' }, { kind: 'archived', at: '2026-12-08T12:00:00Z' }, { kind: 'inbox' }];
@@ -80,6 +80,13 @@ describe('DetailSheet', () => {
       const spans = ['Applied ', 'Rejected ', 'Set aside ', 'Archived ', 'In your Inbox'].map((t) => within(li).getByText(new RegExp(`^${t}`)));
       expect(spans.map((e) => e.querySelector('i')!.className.match(/bg-(hi|lo|mid|muted-foreground)/)![0])).toEqual(['bg-hi', 'bg-lo', 'bg-muted-foreground', 'bg-muted-foreground', 'bg-mid']);
       expect(spans[0].textContent).toBe('Applied Dec 4');
+    });
+    it('a move the AI made as a copy reads "Moved to Done by the AI as a copy", not "Set aside"', async () => {
+      const hist = [{ kind: 'done', outcome: 'Abandoned', byAi: true, at: '2026-12-16T12:00:00Z' }];
+      await open(detail(5, { company: 'Rula', companyJobs: [o(1, false, { history: hist })] }));
+      const li = within(screen.getByRole('heading', { name: 'Your history at Rula' }).parentElement!).getByRole('listitem');
+      expect(within(li).getByText('Moved to Done by the AI as a copy Dec 16')).toBeTruthy();
+      expect(within(li).queryByText(/Set aside/)).toBeNull();
     });
     it('a title-matched same job reads "Same role", not the AI wording', async () => {
       await open(detail(5, { company: 'Rula', matchedBy: 'title', duplicateOf: o(1, true) as never, companyJobs: [o(1, true)] }));
@@ -103,7 +110,7 @@ describe('DetailSheet', () => {
     const sec = screen.getByRole('heading', { name: 'Your history at Rula' }).parentElement!;
     const items = within(sec).getAllByRole('listitem');
     expect(items.map((li) => li.getAttribute('data-same'))).toEqual(['true', 'false']);
-    expect(within(items[0]).getByText(/^Same role · via jobs\.ashbyhq\.com/)).toBeTruthy();
+    expect(within(items[0]).getByText(/^Same role · via Ashby/)).toBeTruthy();
     expect(within(items[1]).getByText(/^Different role · via Built In/)).toBeTruthy();
     expect(within(sec).getByText('2 other jobs on your board. The highlighted one is the same job as this.')).toBeTruthy();
     expect(items[0].className).toContain('border-primary');
@@ -432,6 +439,12 @@ describe('DetailSheet', () => {
       await menu(detail(1, { status: 'done', outcome: 'Rejected' }));
       expect(screen.getByRole('option', { name: /^To decide\s+clears the outcome$/ })).toBeTruthy();
       expect(screen.queryByRole('option', { name: /Snoozed/ })).toBeNull();
+    });
+
+    it('a Done copy the AI moved offers no To decide (the server answers it with OK or Not the same job); its other moves stay', async () => {
+      await menu(detail(1, { status: 'done', outcome: 'Abandoned', moved: { eventId: 5, confidence: 90 } }));
+      expect(screen.queryByRole('option', { name: /^To decide/ })).toBeNull();
+      expect(screen.getByRole('option', { name: /^Applied/ })).toBeTruthy();
     });
 
     it('a move that wrote nothing (eventId null) toasts with no Undo', async () => {

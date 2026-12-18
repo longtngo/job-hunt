@@ -2,7 +2,7 @@ import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { copy, errorMessage, SNOOZE_WAKE_NOTE, statusLabel, type ActivityEvent } from '@jh/shared';
 import { makeFixture, seedRun, type Fixture } from '../jobs/test-helpers';
-import { jobs, learnRuns, profile, ratingEvents, rounds, runs, searches, searchHits, searchRuns, statusEvents } from '../db/schema';
+import { duplicateAnswers, jobs, learnRuns, profile, ratingEvents, rounds, runs, searches, searchHits, searchRuns, statusEvents } from '../db/schema';
 import { ActivityService } from './activity.service';
 
 let f: Fixture;
@@ -126,6 +126,90 @@ describe('status events', () => {
     f.svc.setStatus(own, 'done', 'system', { outcome: 'Rejected', note: 'my own words', dismiss: { score: 3, below: 5, refresh: false } });
     expect(forJob(a)[0]).toMatchObject({ kind: 'dismiss', who: 'app', text: 'Auto-dismissed: fit score 2.0 is below your line of 5.', detail: null });
     expect(forJob(own)[0]).toMatchObject({ text: 'Auto-dismissed: fit score 3.0 is below your line of 5.', detail: 'Note: my own words' });
+  });
+
+  it('a copy the AI moved reads "Moved to Done by the AI as a copy: same job as <Company - Title>, N% sure", hostile names kept verbatim; a user Done keeps its wording', () => {
+    const orig = mk(1);
+    const own = mk(2);
+    const odd = 'Ac me\nco $HOME | [x] *y* -z';
+    addRun(orig, { output: JSON.stringify({ companyName: odd, positionTitle: '-Staff $(id) | Eng\n[2]*', location: null, workMode: null, salary: null, technologies: [], description: 'd', benefits: [], companyClaims: [] }) });
+    const copyJob = (id: number, output: object | null) => {
+      const run = f.handle.db.insert(runs).values({ jobId: id, kind: 'match', state: 'done', createdAt: new Date(f.clock.t), outputJson: output && JSON.stringify(output) }).returning().get();
+      f.svc.setStatus(id, 'done', 'system', { outcome: 'Abandoned', note: 'duplicate', dupRun: run.id });
+      tick();
+    };
+    const c = mk(3);
+    copyJob(c, { copyOf: orig, checked: [orig], failed: false, confidence: 92 });
+    const d = mk(4);
+    copyJob(d, { copyOf: orig, checked: [orig], failed: false }); // no confidence: the clause is left out
+    const e = mk(5);
+    copyJob(e, { copyOf: 9999, checked: [], failed: false, confidence: 92 }); // an original that is gone
+    f.svc.setStatus(own, 'done', 'user', { outcome: 'Abandoned' });
+    expect(forJob(c)[0]).toMatchObject({ kind: 'status', who: 'app', text: `Moved to Done by the AI as a copy: same job as ${odd} - -Staff $(id) | Eng\n[2]*, 92% sure` });
+    expect(forJob(d)[0].text).toBe(`Moved to Done by the AI as a copy: same job as ${odd} - -Staff $(id) | Eng\n[2]*`);
+    expect(forJob(e)[0].text).toBe('Moved to Done by the AI as a copy');
+    expect(forJob(own)[0].text).toBe('Passed');
+  });
+
+  it('the moved copies of one original cost the same reads of runs as one: the match runs are read once and the original labelled once', () => {
+    const orig = mk(1);
+    addRun(orig, { output: JSON.stringify({ companyName: 'Acme', positionTitle: 'Eng', location: null, workMode: null, salary: null, technologies: [], description: 'd', benefits: [], companyClaims: [] }) });
+    const move = (n: number) => {
+      const id = mk(n);
+      const run = f.handle.db.insert(runs).values({ jobId: id, kind: 'match', state: 'done', createdAt: new Date(f.clock.t), outputJson: JSON.stringify({ copyOf: orig, checked: [orig], failed: false, confidence: 90 }) }).returning().get();
+      f.svc.setStatus(id, 'done', 'system', { outcome: 'Abandoned', note: 'duplicate', dupRun: run.id });
+      tick();
+    };
+    const runReads = () => {
+      const seen: string[] = [];
+      const prepare = f.handle.sqlite.prepare.bind(f.handle.sqlite) as (q: string) => unknown;
+      const spy = vi.spyOn(f.handle.sqlite, 'prepare').mockImplementation(((q: string) => (seen.push(q), prepare(q))) as never);
+      const texts = all().filter((e) => e.text.startsWith('Moved to Done by the AI')).map((e) => e.text);
+      spy.mockRestore();
+      return { reads: seen.filter((q) => q.includes('from "runs"')).length, texts };
+    };
+    move(2);
+    const one = runReads();
+    move(3); move(4); move(5);
+    const four = runReads();
+    expect(one.texts).toHaveLength(1);
+    expect(four.texts).toEqual(Array(4).fill('Moved to Done by the AI as a copy: same job as Acme - Eng, 90% sure'));
+    expect(four.reads).toBe(one.reads);
+  });
+
+  it("an answer's done -> initialized reads by its answer, an OK or a user's own does not; the older of two answers keeps its own wording", () => {
+    const orig = mk(1);
+    /** A moved copy given each answer in turn (null = OK); each real answer is followed by the copy being moved again on the same run. */
+    const answered = (n: number, given: (boolean | null)[]) => {
+      const id = mk(n);
+      const run = f.handle.db.insert(runs).values({ jobId: id, kind: 'match', state: 'done', createdAt: new Date(f.clock.t), outputJson: JSON.stringify({ copyOf: orig, checked: [orig], failed: false, confidence: 92 }) }).returning().get();
+      const move = () => { tick(); f.svc.setStatus(id, 'done', 'system', { outcome: 'Abandoned', note: 'duplicate', dupRun: run.id }); };
+      move();
+      given.forEach((same, i) => {
+        tick();
+        f.handle.db.insert(duplicateAnswers).values({ jobId: id, runId: run.id, same, at: new Date(f.clock.t) }).run();
+        if (same !== null) f.svc.setStatus(id, 'initialized', 'system');
+        if (i < given.length - 1) move();
+      });
+      return id;
+    };
+    const not = answered(2, [false]);
+    const yes = answered(3, [true]);
+    const ok = answered(4, [null]);
+    const both = answered(5, [false, true]);
+    const late = answered(7, [false]);
+    f.handle.db.insert(duplicateAnswers).values({ jobId: late, runId: f.handle.db.select().from(runs).where(eq(runs.jobId, late)).get()!.id, same: null, at: new Date(f.clock.t) }).run(); // an OK in the same millisecond
+    const own = mk(6);
+    f.svc.setStatus(own, 'done', 'user', { outcome: 'Abandoned' });
+    tick();
+    f.svc.setStatus(own, 'initialized', 'system');
+    const back = (id: number) => forJob(id).filter((e) => /Back in the Inbox|Moved to Being read/.test(e.text)).map((e) => e.text);
+    expect(back(not)).toEqual(['Back in the Inbox: you said it is not the same job']);
+    expect(back(yes)).toEqual(['Back in the Inbox to apply anyway']);
+    expect(back(ok)).toEqual([]);
+    expect(back(both)).toEqual(['Back in the Inbox to apply anyway', 'Back in the Inbox: you said it is not the same job']);
+    expect(back(late)).toEqual(['Back in the Inbox: you said it is not the same job']);
+    expect(back(own)).toEqual([`Moved to ${statusLabel('initialized')}`]);
   });
 
   it('a hand job shows Added by hand and no read', () => {

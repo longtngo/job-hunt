@@ -283,4 +283,23 @@ describe('JobCard follow-up badge', () => {
       expect(screen.queryByText('Added by hand')).toBeNull();
     });
   });
+
+  describe('a copy waiting for the user, on the Board', () => {
+    const ref = { id: 9, company: 'Zillow', companySource: 'post' as const, via: [], url: 'https://x.test/9', status: 'done' as const, archived: false, title: 'SDE', history: [] };
+    const waiting = (o = {}) => job(1, { status: 'initialized', stopped: true, score: null, duplicateOf: ref, matchedBy: 'ai', matchConfidence: 61, ...o });
+    it('Not the same job, Apply anyway? and Check again do not open the job; clicking the note itself does not either', () => {
+      server.use(http.post('*/api/jobs/:id/not-duplicate', () => new HttpResponse(null, { status: 202 })), http.post('*/api/jobs/:id/run', () => HttpResponse.json({})));
+      const onOpen = view(waiting());
+      fireEvent.click(screen.getByRole('button', { name: 'Not the same job' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Apply anyway?' }));
+      fireEvent.click(screen.getByText(/^Looks like the same job as/));
+      expect(onOpen).not.toHaveBeenCalled();
+      cleanup();
+      const open2 = view(waiting({ matchFailed: true }));
+      fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
+      expect(open2).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByText('Engineer')); // control: the card itself still opens
+      expect(open2).toHaveBeenCalledWith(1);
+    });
+  });
 });

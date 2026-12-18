@@ -11,7 +11,7 @@ import { AiTimeout } from '../ai/tasks';
 import { fakeModels, type Models, type Task } from '../ai/models';
 import { openDb, type DbHandle } from '../db/db';
 import { and, eq } from 'drizzle-orm';
-import { jobs, learnedPrefs, learnRuns, profile, ratingEvents, rounds, runs, searches, searchHits, searchRuns, statusEvents } from '../db/schema';
+import { duplicateAnswers, jobs, learnedPrefs, learnRuns, profile, ratingEvents, rounds, runs, searches, searchHits, searchRuns, statusEvents } from '../db/schema';
 import type { Enqueuer } from '../jobs/enqueuer';
 import type { RunRow } from '../jobs/jobs.service';
 import { LinkedinLane } from '../reader/linkedin-lane';
@@ -1762,7 +1762,7 @@ describe('company research (client, record, refresh)', () => {
       }],
     ])('a reused record (%s): the score input and the Company section agree it is not the job\'s own', async (_l, seed) => {
       const id = seed();
-      const enq: Enqueuer = { enqueue: () => 0, cancelJob: () => undefined, resumeJob: () => undefined, onScoreDone: () => undefined, state: () => ({}), waiting: () => undefined };
+      const enq: Enqueuer = { enqueue: () => 0, flagExact: () => undefined, cancelJob: () => undefined, resumeJob: () => undefined, onScoreDone: () => undefined, onDupMove: () => undefined, state: () => ({}), waiting: () => undefined };
       const own = new JobsService(handle, enq, () => NOW).detail(id).companyResearch?.research?.own;
       expect(own).toBe(false);
       expect((await score(id)).includes('vsPost')).toBe(own);
@@ -1821,5 +1821,115 @@ describe('round on a no-link job (I8)', () => {
     const r = addRound(j.id, []);
     await handlers({ handle, now: Date.now, reader: spyReader().reader, models }).round(addRun(j.id, 'round', { roundId: r.id }), { signal: live() });
     expect(prompts.round).toHaveLength(1);
+  });
+});
+
+describe('match: confident duplicates', () => {
+  const OK = { finishReason: { unified: 'stop' as const, raw: 'stop' }, usage: { inputTokens: { total: 0, noCache: 0, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 0, text: 0, reasoning: 0 } }, warnings: [] };
+  let n = 0;
+  const seed = (title: string, o: Partial<typeof jobs.$inferInsert> = {}) => {
+    const j = addJob(`https://x.com/cd/${++n}`);
+    if (Object.keys(o).length) db().update(jobs).set(o).where(eq(jobs.id, j.id)).run();
+    addRun(j.id, 'read', { state: 'done', outputJson: JSON.stringify({ ...PARSE, positionTitle: title }) });
+    return j.id;
+  };
+  /** Runs the match step for `me`; `v` scripts a verdict (or an Error) per POST B title. Returns the titles asked and every prompt. */
+  const judge = async (me: number, v: Record<string, unknown>) => {
+    const asked: string[] = [];
+    const sent: string[] = [];
+    const { models } = scripted();
+    models.match = () => new MockLanguageModelV4({ modelId: 'haiku', doGenerate: async (o) => {
+      const text = JSON.parse(JSON.stringify(o.prompt))[0].content[0].text as string;
+      sent.push(text);
+      const title = JSON.parse(/POST B:\n([\s\S]*)/.exec(text)![1]).title as string;
+      asked.push(title);
+      const x = v[title] ?? { verdict: 'different', reason: 'r' };
+      if (x instanceof Error) throw x;
+      return { ...OK, content: [{ type: 'text' as const, text: JSON.stringify(x) }] };
+    } });
+    const res = await handlers({ handle, reader: new FakeReader(), models, now: () => Date.now() }).match(addRun(me, 'match'), { signal: live() });
+    return { res, asked, sent };
+  };
+
+  it('a flagged job is judged only against its original', async () => {
+    const [orig] = [seed('Role A'), seed('Role B')];
+    const me = seed('Staff Eng Me', { duplicateOf: orig });
+    const { asked, res } = await judge(me, { 'Role A': { verdict: 'same', reason: 'r', confidence: 92 } });
+    expect(asked).toEqual(['Role A']);
+    expect(res.output).toEqual({ copyOf: orig, checked: [orig], failed: false, reason: 'r', confidence: 92 });
+  });
+
+  it.each(['different', 'unsure'] as const)('a flagged job judged %s keeps the verdict, reason and confidence; an unflagged one keeps none', async (verdict) => {
+    const [orig] = [seed('Role A'), seed('Role B')];
+    const me = seed('Staff Eng Me', { duplicateOf: orig });
+    const { res } = await judge(me, { 'Role A': { verdict, reason: 'Other team', confidence: 40 } });
+    expect(res.output).toEqual({ copyOf: null, checked: [orig], failed: false, verdict, reason: 'Other team', confidence: 40 });
+    const free = seed('Staff Eng Free');
+    expect((await judge(free, { 'Role A': { verdict, reason: 'x', confidence: 40 } })).res.output).toEqual({ copyOf: null, checked: expect.any(Array), failed: false });
+  });
+
+  it('a flagged job whose original has no readable read asks nobody', async () => {
+    const me = seed('Staff Eng Me', { duplicateOf: addJob('https://x.com/cd/noread').id });
+    seed('Role B');
+    const { asked, res } = await judge(me, {});
+    expect([asked, res.output]).toEqual([[], { copyOf: null, checked: [], failed: false }]);
+  });
+
+  it.each([[101], [120], [0.92], ['90'], [-1], [null]])('confidence %j keeps the verdict, drops the confidence, failed false, later candidates still judged', async (c) => {
+    const [a, b] = [seed('Role A'), seed('Role B')]; // newest first: B is asked, then A
+    const me = seed('Staff Eng Me');
+    const first = await judge(me, { 'Role B': { verdict: 'unsure', reason: 'r', confidence: c } });
+    expect(first.asked).toEqual(['Role B', 'Role A']); // an unusable confidence does not fail or stop the loop
+    expect(first.res.output).toEqual({ copyOf: null, checked: [b, a], failed: false });
+    const same = await judge(me, { 'Role B': { verdict: 'same', reason: 'r', confidence: c } });
+    expect(same.res.output).toEqual({ copyOf: b, checked: [b], failed: false, reason: 'r' }); // no confidence key at all
+  });
+
+  it('0 and 100 are kept', async () => {
+    const b = seed('Role B');
+    const me = seed('Staff Eng Me');
+    for (const c of [0, 100]) expect((await judge(me, { 'Role B': { verdict: 'same', reason: 'r', confidence: c } })).res.output).toMatchObject({ copyOf: b, confidence: c });
+  });
+
+  it('the match-verdict log line carries the kept confidence, and none when dropped', async () => {
+    seed('Role B');
+    const me = seed('Staff Eng Me');
+    const spy = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+    await judge(me, { 'Role B': { verdict: 'different', reason: 'r', confidence: 70 } });
+    await judge(me, { 'Role B': { verdict: 'different', reason: 'r', confidence: 7.5 } });
+    const lines = spy.mock.calls.map((c) => c[0] as { event: string; confidence?: number; droppedConfidence?: number }).filter((l) => l.event === 'match-verdict');
+    spy.mockRestore();
+    expect(lines.map((l) => l.confidence)).toEqual([70, undefined]);
+    expect(lines.map((l) => l.droppedConfidence)).toEqual([undefined, 7.5]); // the raw value is logged when it is dropped
+  });
+
+  it('a failed call still returns failed: true and moves nothing', async () => {
+    const orig = seed('Role A');
+    const me = seed('Staff Eng Me', { duplicateOf: orig });
+    const { res } = await judge(me, { 'Role A': new Error('boom') });
+    expect(res.output).toEqual({ copyOf: null, checked: [], failed: true });
+    expect(db().select().from(jobs).where(eq(jobs.id, me)).get()).toMatchObject({ status: 'initialized', duplicateOf: orig });
+    expect(db().select().from(statusEvents).all()).toEqual([]);
+  });
+
+  it('examples are passed from matchExamples; none when there are no answers', async () => {
+    const [a, b] = [seed('Role A'), seed('Role B')];
+    const me = seed('Staff Eng Me');
+    expect((await judge(me, {})).sent[0]).not.toContain('Past answers');
+    const m = addRun(me, 'match', { state: 'done', outputJson: JSON.stringify({ copyOf: b, checked: [b], failed: false, confidence: 90 }) });
+    db().insert(duplicateAnswers).values({ jobId: me, runId: m.id, same: false, at: new Date() }).run();
+    const { sent } = await judge(me, {});
+    expect(sent[0]).toContain('Past answers');
+    expect(sent[0]).toContain('"Staff Eng Me" vs "Role B": different');
+    void a;
+  });
+
+  it('an examples read failure runs without examples', async () => {
+    seed('Role B');
+    const me = seed('Staff Eng Me');
+    handle.sqlite.exec('alter table duplicate_answers rename to dup_gone');
+    const { asked, sent } = await judge(me, {});
+    expect(asked).toEqual(['Role B']);
+    expect(sent[0]).not.toContain('Past answers');
   });
 });

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { asc, eq } from 'drizzle-orm';
 import { ErrorKind, type RunKind, type ScoreOutput } from '@jh/shared';
 import { openDb, type DbHandle } from '../db/db';
-import { runs } from '../db/schema';
+import { jobs, runs } from '../db/schema';
 import type { Enqueuer } from './enqueuer';
 import type { Classify } from '../pipeline/pipeline.service';
 import { JobsService, newestDone } from './jobs.service';
@@ -36,9 +36,14 @@ export async function makeFixture(): Promise<Fixture> {
   const hooks: ((jobId: number, score: number | null) => void)[] = [];
   const enq: Enqueuer = {
     enqueue: (jobId, kind, roundId, intent) => calls.push({ jobId, kind, roundId, ...(intent && { intent }) }),
+    flagExact: (tx, jobId, original) => {
+      const j = tx.update(jobs).set({ duplicateOf: original }).where(eq(jobs.id, jobId)).returning({ byHand: jobs.byHand }).get();
+      if (j && !j.byHand) calls.push({ jobId, kind: 'match' });
+    },
     cancelJob: (jobId) => void cancelled.push(jobId),
     resumeJob: (jobId) => void resumed.push(jobId),
     onScoreDone: (fn) => void hooks.push(fn),
+    onDupMove: () => undefined,
     state: () => ({}),
     waiting: () => undefined,
   };

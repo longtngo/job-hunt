@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { BREAKDOWN_KEYS, copy, type JobSummary, type RejectedEntry } from '@jh/shared';
+import { BREAKDOWN_KEYS, copy, type DuplicateEntry, type DupAuto, type JobSummary, type RejectedEntry } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import { useMoveBack, useOkRejected, useUndoMoveBack, useUndoOk } from '@/api/hooks';
+import { useDupAnswer, useMoveBack, useOkRejected, useUndoDupAnswer, useUndoMoveBack, useUndoOk } from '@/api/hooks';
 import { companyLabel, jobInSentence, shortDate } from '@/lib/format';
 import { focusAfterUndo } from '@/lib/return-focus';
 import { MetaLine, NewChip } from '@/features/shared/MetaLine';
+import { ComparePosts, ConfTile, OtherLink, paren } from '@/features/shared/DuplicateNote';
 import { ScoreTile } from '@/features/shared/ScoreTile';
 import { CardScores, useCardDraft } from './CardScores';
 import { InboxSection, firstNames } from './InboxSection';
@@ -14,6 +15,10 @@ import { InboxSection, firstNames } from './InboxSection';
 export interface RejectedProps {
   /** Already limited to the jobs shown (the filter, archived jobs). */
   entries: RejectedEntry[];
+  /** The copies the AI moved to Done, already limited like `entries`; missing on an older API. */
+  duplicates?: DuplicateEntry[];
+  /** The copies setting; none (not loaded) reads as on at 85. */
+  dup?: DupAuto;
   jobs: JobSummary[];
   /** The user's auto-dismiss line now. */
   line: number;
@@ -31,11 +36,14 @@ const cardSel = (jobId: number) => `section[aria-labelledby="inbox-rejected"] ar
 /** Where focus goes once `from` has left the page: what `to` finds then (it runs after the refetch), else nothing. */
 type Leaving = { from: Element; to: () => HTMLElement | null };
 
-/** Jobs a below-the-line dismissal moved to Done, last on the Inbox page. */
-export function RejectedSection({ entries, jobs, line, onOpen, say: sayTo }: RejectedProps) {
+/** A card's data: a below-the-line dismissal (`e`) or a copy the AI moved (`d`). */
+type Item = { job: JobSummary; e?: RejectedEntry; d?: DuplicateEntry };
+
+/** The jobs moved to Done for you, last on the Inbox page: the copies the AI moved (Duplicates), then the below-the-line dismissals (Low score). */
+export function RejectedSection({ entries, duplicates = [], dup = { enabled: true, min: 85 }, jobs, line, onOpen, say: sayTo }: RejectedProps) {
   const ok = useOkRejected();
   const undoOk = useUndoOk();
-  const [shown, setShown] = useState(PAGE);
+  const [shown, setShown] = useState({ dup: PAGE, low: PAGE });
   const ref = useRef<HTMLElement>(null);
   // The control acted from goes with the list's refetch and its focus falls to <body>; then focus goes where `to` says. Left alone when the
   // user put focus somewhere since; a failed request leaves its control on the page, so nothing moves.
@@ -55,13 +63,21 @@ export function RejectedSection({ entries, jobs, line, onOpen, say: sayTo }: Rej
   const heading = () => ref.current?.querySelector<HTMLElement>(HEADING) ?? null;
   const okBtn = (jobId: number) => ref.current?.querySelector<HTMLElement>(`article[data-job-id="${jobId}"] [data-ok]`) ?? null;
 
-  const cards = entries.flatMap((e) => {
-    const job = jobs.find((j) => j.id === e.jobId);
-    return job ? [{ e, job }] : [];
-  });
-  const n = entries.length;
-  const sameLine = entries.every((e) => e.below === line);
-  const list = cards.slice(0, shown);
+  // Copies first (the Duplicates group), then low scores; a copy shows only with the job it copies named.
+  const dupCards = duplicates.flatMap((d): Item[] => { const job = jobs.find((j) => j.id === d.jobId); return job?.duplicateOf ? [{ job, d }] : []; });
+  const lowCards = entries.flatMap((e): Item[] => { const job = jobs.find((j) => j.id === e.jobId); return job ? [{ job, e }] : []; });
+  const cards = [...dupCards, ...lowCards];
+  const n = cards.length;
+  // Each group pages on its own, so ten waiting copies never hide the low scores below them; the headers keep the full counts.
+  const dupShown = dupCards.slice(0, shown.dup);
+  const list = [...dupShown, ...lowCards.slice(0, shown.low)];
+  // "Show N more" of a group: N is that group's own remainder; focus goes to the group's first new card once it renders.
+  const more = (key: 'dup' | 'low', total: number) => {
+    const left = total - shown[key];
+    return left > 0 && (
+      <Button variant="outline" onClick={() => { focusAt.current = key === 'dup' ? shown.dup : dupShown.length + shown.low; setShown({ ...shown, [key]: shown[key] + MORE }); }}>{copy.rejected.more(Math.min(MORE, left))}</Button>
+    );
+  };
 
   // Returns what a failed request calls: its control stays, and a later refetch that takes it away is not this action's doing.
   const leave = (l: Leaving) => {
@@ -109,7 +125,7 @@ export function RejectedSection({ entries, jobs, line, onOpen, say: sayTo }: Rej
   const okAll = (btn: HTMLElement) => {
     if (okAllBusy.current || cardsBusy.current) return;
     okAllBusy.current = true;
-    const items = entries.map(({ jobId, eventId }) => ({ jobId, eventId }));
+    const items = cards.map(({ job, e, d }) => ({ jobId: job.id, eventId: (e ?? d)!.eventId })); // no `same`: OK all is not counted
     const stay = leave({ from: btn, to: heading });
     ok.mutateAsync({ items }).then(
       () => toast(copy.rejected.okAllToast(items.length), { duration: UNDO_MS, action: { label: 'Undo', onClick: undoing(cardSel(items[0].jobId), () => undoOk.mutateAsync({ items }), copy.rejected.undoBackAll(items.length)) } }),
@@ -122,20 +138,30 @@ export function RejectedSection({ entries, jobs, line, onOpen, say: sayTo }: Rej
 
   return (
     <InboxSection ref={ref} id="inbox-rejected" data-focus-group title={copy.rejected.title} count={n} summary={firstNames(cards.map(({ job }) => companyLabel(job)))} className="mt-6 first:mt-0"
-      sub={<span className="text-sm text-muted-foreground">{copy.rejected.header(n, sameLine ? line : null)}</span>}
+      sub={<span className="text-sm text-muted-foreground">{n > 0 && copy.rejected.movedCount(n)}</span>}
       actions={n > 1 && <Button size="sm" variant="outline" disabled={ok.isPending || cardsOut > 0} onClick={(e) => okAll(e.currentTarget)}>{copy.rejected.okAll(n)}</Button>}>
-      <p className="mb-2.5 text-xs text-muted-foreground">{n ? copy.rejected.hint : copy.rejected.empty(line)}</p>
+      <p className="mb-2.5 text-xs text-muted-foreground">{copy.rejected.hint}</p>
       {!sayTo && <p role="status" className="sr-only">{said}</p>}
-      {list.map(({ e, job }) => <RejectedCard key={job.id} entry={e} job={job} line={line} onOpen={onOpen} onGone={() => gone(job.id)} held={ok.isPending} begin={begin} end={end} undoing={undoing} />)}
-      {cards.length > shown && (
-        <Button variant="outline" onClick={() => { focusAt.current = shown; setShown(shown + MORE); }}>{copy.rejected.more(Math.min(MORE, cards.length - shown))}</Button>
-      )}
+      {[
+        { ...copy.rejected.duplicates(dupCards.length, dup.min), ...(!dup.enabled && { note: 'off' }), empty: dup.enabled ? copy.rejected.dupEmpty(dup.min) : copy.rejected.dupOff, shown: list.filter((c) => c.d), more: more('dup', dupCards.length) },
+        { ...copy.rejected.lowScore(lowCards.length, line), empty: copy.rejected.lowEmpty(line), shown: list.filter((c) => c.e), more: more('low', lowCards.length) },
+      ].map((g, i) => (
+        <div key={i} role="group" aria-label={g.title}>
+          <h3 className="mt-3 mb-1.5 text-sm font-semibold">{g.title} <small className="font-normal text-muted-foreground">{g.note}</small></h3>
+          {g.shown.length ? g.shown.map(({ e, d, job }) => <RejectedCard key={job.id} entry={e} dupEntry={d} jobs={jobs} job={job} line={line} onOpen={onOpen} onGone={() => gone(job.id)} held={ok.isPending} begin={begin} end={end} undoing={undoing} />)
+            : <p className="rounded-lg border border-dashed bg-card px-3.5 py-3 text-sm text-muted-foreground">{g.empty}</p>}
+          {g.more}
+        </div>
+      ))}
     </InboxSection>
   );
 }
 
 interface RejectedCardProps {
-  entry: RejectedEntry;
+  /** Exactly one of `entry` (below the line) and `dupEntry` (a copy the AI moved) is set. */
+  entry?: RejectedEntry;
+  dupEntry?: DuplicateEntry;
+  jobs: JobSummary[];
   job: JobSummary;
   line: number;
   onOpen: (id: number) => void;
@@ -150,12 +176,15 @@ interface RejectedCardProps {
   undoing: (sel: string, send: () => Promise<unknown>, back: string) => () => void;
 }
 
-/** One rejected job: OK clears it from the list, Not right moves it back to To decide; each toasts with an Undo. */
-function RejectedCard({ entry: e, job: j, line, onOpen, onGone, held, begin, end, undoing }: RejectedCardProps) {
+/** One job moved to Done for you. A low score: OK clears it, Not right moves it back to To decide. A copy the AI moved: OK agrees, Not the same job and Same job, apply anyway answer it. Each toasts with an Undo. */
+function RejectedCard({ entry: e, dupEntry: d, jobs, job: j, line, onOpen, onGone, held, begin, end, undoing }: RejectedCardProps) {
   const ok = useOkRejected();
   const undoOk = useUndoOk();
   const back = useMoveBack(j.id);
   const undoBack = useUndoMoveBack();
+  const answer = useDupAnswer(j.id);
+  const undoAnswer = useUndoDupAnswer(j.id);
+  const [compare, setCompare] = useState(false);
   const [editing, setEditing] = useState(false);
   // The editor's draft lives here: the tile shows its live overall in the same render.
   const ed = useCardDraft(editing ? j.id : null);
@@ -178,15 +207,19 @@ function RejectedCard({ entry: e, job: j, line, onOpen, onGone, held, begin, end
     ).finally(() => { busy.current = false; setOut(false); end(); });
     return p;
   };
-  const items = [{ jobId: j.id, eventId: e.eventId }];
+  const eventId = (e ?? d)!.eventId;
+  const items = [{ jobId: j.id, eventId, ...(d && { same: true as const }) }]; // OK on a copy is the user's agreement
   const name = jobInSentence(j, true);
   const undoMove = () => undoBack.mutateAsync(j.id);
+  // Not the same job (same false) and Same job, apply anyway (same true) answer the move; the Undo names that move, so a later answer is never erased.
+  const answerWith = (same: boolean, text: string) => act(() => answer.mutateAsync({ same, eventId }), { text, undo: () => undoAnswer.mutateAsync({ eventId }) });
+  const orig = j.duplicateOf;
   const closeEditor = () => { setEditing(false); ed.reset(); change.current?.focus(); };
   // The tile's word (ui-spec): "yours" only when all six criteria are rated. The live overall's own `yours` reads a saved overall as
   // all yours with nothing rated, so the editing branch gates on its rated count like the rest.
   const tile = editing && ed.overall ? { ...ed.overall, yours: ed.overall.rated === BREAKDOWN_KEYS.length } : { score: j.score, yours: j.ratedByYou === BREAKDOWN_KEYS.length };
   const live = editing ? ed.overall?.score ?? null : null;
-  const following = live != null && live.toFixed(1) !== e.score.toFixed(1);
+  const following = !!e && live != null && live.toFixed(1) !== e.score.toFixed(1);
   // The reason is green once the live score clears the line: a red box saying "now clears" would contradict itself.
   const liveClears = following && Number(live.toFixed(1)) >= line;
 
@@ -201,28 +234,47 @@ function RejectedCard({ entry: e, job: j, line, onOpen, onGone, held, begin, end
       }}
       className="mb-2 grid cursor-pointer grid-cols-[60px_minmax(0,1fr)] overflow-hidden rounded-lg border bg-card hover:border-primary/45 max-[700px]:grid-cols-[52px_minmax(0,1fr)] max-sm:[&_button]:min-h-10"
     >
-      <ScoreTile score={tile.score} yours={tile.yours} className="text-[21px]" />
+      {d ? <ConfTile kind="same" c={d.confidence} /> : <ScoreTile score={tile.score} yours={tile.yours} className="text-[21px]" />}
       <div className="min-w-0 px-3.5 py-2.5">
         <div className="flex items-center gap-1.5">
           <div className="min-w-0 truncate font-semibold">{companyLabel(j)}</div>
           {j.isNew && <NewChip />}
         </div>
         <div className="text-[13px]">{j.title}</div>
-        <MetaLine job={j} days={copy.rejected.movedOn(shortDate(e.at))} outcome={false} />
-        <div data-reason className={cn('mt-1.5 rounded-md px-2 py-1 text-[12.5px]', liveClears ? 'bg-hi-soft text-hi' : 'bg-lo-soft text-lo')}>{following ? copy.rejected.liveReason(live, line) : copy.rejected.reason(e.score, e.below, e.refresh, e.below !== line)}</div>
+        <MetaLine job={j} days={copy.rejected.movedOn(shortDate((e ?? d)!.at))} outcome={false} />
+        {d ? (
+          <div data-reason className="mt-1.5 rounded-md bg-accent px-2 py-1 text-[12.5px] wrap-anywhere text-primary">
+            {copy.copies.sameAs(j.title !== null && j.title === orig?.title)} {orig && <OtherLink o={orig} onOpen={onOpen} />}{orig && paren(orig.history)}, {d.confidence}% sure
+          </div>
+        ) : e && (
+          <div data-reason className={cn('mt-1.5 rounded-md px-2 py-1 text-[12.5px]', liveClears ? 'bg-hi-soft text-hi' : 'bg-lo-soft text-lo')}>{following ? copy.rejected.liveReason(live, line) : copy.rejected.reason(e.score, e.below, e.refresh, e.below !== line)}</div>
+        )}
       </div>
       <div className="col-start-2 flex flex-wrap items-center gap-1.5 px-3.5 pb-2.5 max-[700px]:col-span-full max-[700px]:border-t max-[700px]:pt-2.5" onClick={(c) => c.stopPropagation()}>
         <Button size="sm" data-ok disabled={inert}
-          onClick={() => act(() => ok.mutateAsync({ items }), { text: copy.rejected.okToast(name), undo: () => undoOk.mutateAsync({ items }) })}>
+          onClick={() => act(() => ok.mutateAsync({ items }), { text: copy.rejected.okToast(name), undo: () => undoOk.mutateAsync({ items: [{ jobId: j.id, eventId }] }) })}>
           {copy.rejected.ok}
         </Button>
-        <Button size="sm" variant="outline" disabled={inert}
-          onClick={() => act(() => back.mutateAsync({ eventId: e.eventId }), { text: copy.rejected.backToast(name), undo: undoMove })}>
+        {e ? (
+          <>
+          <Button size="sm" variant="outline" disabled={inert}
+          onClick={() => act(() => back.mutateAsync({ eventId }), { text: copy.rejected.backToast(name), undo: undoMove })}>
           {copy.rejected.notRight}
         </Button>
-        <Button variant="link" size="sm" className="h-auto p-0 text-[13px] underline" ref={change} aria-expanded={editing} onClick={() => (editing ? closeEditor() : setEditing(true))}>{copy.rejected.change}</Button>
+          <Button variant="link" size="sm" className="ml-auto h-auto p-0 text-[13px] underline max-[700px]:ml-0" ref={change} aria-expanded={editing} onClick={() => (editing ? closeEditor() : setEditing(true))}>{copy.rejected.change}</Button>
+          </>
+        ) : (
+          <>
+            <Button size="sm" variant="outline" disabled={inert} onClick={() => answerWith(false, copy.rejected.backToast(name))}>{copy.copies.notSame}</Button>
+            <span className="ml-auto flex items-center gap-3 max-[700px]:ml-0 max-[700px]:w-full">
+              <Button variant="link" size="sm" className="h-auto p-0 text-[13px] underline" disabled={inert} onClick={() => answerWith(true, copy.rejected.sameAnywayToast(name))}>{copy.copies.sameJobAnyway}</Button>
+              <Button variant="link" size="sm" className="h-auto p-0 text-[13px] underline" aria-expanded={compare} onClick={() => setCompare(!compare)}>{compare ? copy.copies.hideCompare : copy.copies.compare}</Button>
+            </span>
+          </>
+        )}
       </div>
-      {editing && (
+      {compare && d && orig && <ComparePosts job={j} orig={orig} otherJob={jobs.find((x) => x.id === orig.id)} confidence={d.confidence} moved />}
+      {editing && e && (
         <CardScores job={j} entry={e} line={line} onClose={closeEditor} inert={inert} ed={ed}
           send={(send, moves) => act(send, moves ? { text: copy.rejected.saveToast(name), undo: undoMove } : undefined)} />
       )}

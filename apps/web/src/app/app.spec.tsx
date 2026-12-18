@@ -895,13 +895,13 @@ describe('App shell', () => {
     serve({ jobs: [job(1), job(2, { status: 'done' }), job(3, { status: 'done' })], rejected: [entry(2), entry(3)] });
     renderApp();
     expect(await screen.findByRole('tab', { name: 'Inbox 1' })).toBeTruthy();
-    expect(screen.getByText('2 moved to Done below your line of 5')).toBeTruthy();
+    expect(screen.getByText('2 moved to Done')).toBeTruthy();
   });
 
   it('no research-refresh note anywhere, even for a job dismissed after a refresh', async () => {
     serve({ jobs: [job(1), job(2, { status: 'done', company: 'Zed' })], rejected: [entry(2, true)] });
     renderApp();
-    await screen.findByText('1 moved to Done below your line of 5');
+    await screen.findByText('1 moved to Done');
     expect(document.body.textContent).not.toMatch(/research refresh lowered/);
   });
 
@@ -910,14 +910,14 @@ describe('App shell', () => {
     serve({ jobs: [job(1, { status: 'applied', company: 'Acme' }), job(2, { status: 'done', company: 'Zed' })], line: 6 });
     renderApp();
     expect(await screen.findByText('Inbox clear')).toBeTruthy(); // unfiltered, the empty Inbox is clear
-    expect(screen.getByText(copy.rejected.empty(6))).toBeTruthy();
+    expect(screen.getByText(copy.rejected.lowEmpty(6))).toBeTruthy();
     const box = screen.getByLabelText('Filter');
     for (const q of ['zzzz', 'acme', 'zed']) {
       fireEvent.change(box, { target: { value: q } });
       expect(screen.getByText(`No jobs match "${q}".`, { exact: false })).toBeTruthy();
       expect(screen.queryByRole('navigation', { name: 'Inbox sections' })).toBeNull();
       expect(screen.queryByText('Inbox clear')).toBeNull();
-      expect(screen.queryByText(copy.rejected.empty(6))).toBeNull();
+      expect(screen.queryByText(copy.rejected.lowEmpty(6))).toBeNull();
     }
   });
 
@@ -925,10 +925,10 @@ describe('App shell', () => {
     const today = localDay();
     serve({ jobs: [job(1), job(2, { status: 'done', company: 'Stripe', techs: ['Payments'] }), job(3, { status: 'applied', company: 'Trase', title: 'Forward Engineer', followUpOn: today })], rejected: [entry(2)] });
     renderApp();
-    await screen.findByText('1 moved to Done below your line of 5');
+    await screen.findByText('1 moved to Done');
     const box = screen.getByLabelText('Filter');
     fireEvent.change(box, { target: { value: 'payments' } });
-    expect(screen.getByText('1 moved to Done below your line of 5')).toBeTruthy();
+    expect(screen.getByText('1 moved to Done')).toBeTruthy();
     expect(screen.queryByRole('region', { name: /Up next/ })).toBeNull();
     fireEvent.change(box, { target: { value: 'forward' } });
     expect(screen.getByRole('region', { name: 'Up next' })).toBeTruthy();
@@ -943,9 +943,9 @@ describe('App shell', () => {
   it('a filter counts only the rejected jobs it matches; an archived or unlisted job never counts', async () => {
     serve({ jobs: [job(1, { company: 'Acme' }), job(2, { status: 'done', company: 'Zed' }), job(3, { status: 'done', company: 'Acme two' }), job(4, { status: 'done', company: 'Acme old', archived: true })], rejected: [entry(2), entry(3), entry(4), entry(99)] });
     renderApp();
-    expect(await screen.findByText('2 moved to Done below your line of 5')).toBeTruthy();
+    expect(await screen.findByText('2 moved to Done')).toBeTruthy();
     fireEvent.change(screen.getByLabelText('Filter'), { target: { value: 'acme' } });
-    expect(screen.getByText('1 moved to Done below your line of 5')).toBeTruthy();
+    expect(screen.getByText('1 moved to Done')).toBeTruthy();
     const rail = within(screen.getByRole('navigation', { name: 'Inbox sections' }));
     expect(rail.getByText(copy.rejected.title).nextSibling?.textContent).toBe('1');
   });

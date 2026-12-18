@@ -186,12 +186,13 @@ export const isOldResearch = (o: unknown): o is { facts: Fact[] } =>
 export const ScreenOutput = z.object({ obviousMisfit: z.boolean(), reason: z.string() });
 export type ScreenOutput = z.infer<typeof ScreenOutput>;
 
-/** The copy judge's answer for one pair. */
-export const MatchVerdict = z.object({ verdict: z.enum(['same', 'different', 'unsure']), reason: z.string() });
+/** The copy judge's answer for one pair. confidence is an integer 0-100 as the model gave it; the handler keeps it only then and drops anything else (never clamps), so a wrong type reads as absent here. */
+export const MatchVerdict = z.object({ verdict: z.enum(['same', 'different', 'unsure']), reason: z.string(), confidence: z.number().optional().catch(undefined) });
 export type MatchVerdict = z.infer<typeof MatchVerdict>;
 
 /** The `match` step's stored output: the job judged the same (null for none), the candidates asked, and whether the judge failed. */
-export const MatchOutput = z.object({ copyOf: z.number().nullable(), checked: z.array(z.number()), failed: z.boolean(), reason: z.string().optional() });
+/** `verdict` is set only when a flagged copy's own original was judged not the same (copyOf null): its reason and confidence are kept too. */
+export const MatchOutput = z.object({ copyOf: z.number().nullable(), checked: z.array(z.number()), failed: z.boolean(), reason: z.string().optional(), confidence: z.number().optional(), verdict: z.enum(['different', 'unsure']).optional() });
 export type MatchOutput = z.infer<typeof MatchOutput>;
 
 export const BREAKDOWN_KEYS = ['skills', 'level', 'location', 'pay', 'bonus_equity', 'culture'] as const;
@@ -372,6 +373,13 @@ export interface JobSummary {
   matchFailed: boolean;
   /** How `duplicateOf` was set: the read's exact title check or the AI judge. */
   matchedBy: 'title' | 'ai' | null;
+  /** The AI judge's confidence (0-100) and reason for `duplicateOf`, from the newest match since the read; absent when the judge gave none. */
+  matchConfidence?: number;
+  matchReason?: string;
+  /** Set when the AI judged the flagged original not the same (different or unsure); the confidence and reason above are then for that answer. */
+  matchVerdict?: 'different' | 'unsure';
+  /** The AI moved this copy to Done and that move is still its newest event (answered with OK or not): the move's event and the AI's confidence. */
+  moved?: { eventId: number; confidence: number };
   /** The calendar day (YYYY-MM-DD, the user's local day) to follow up on, and why; null for none. */
   followUpOn: string | null;
   followUpReason: string | null;
@@ -383,7 +391,7 @@ export interface JobSummary {
 }
 
 /** One dated entry of another job's history: it was applied to (appliedAt), moved to Done, archived, or is in the Inbox. */
-export type HistoryItem = { kind: 'applied' | 'done' | 'archived' | 'inbox'; outcome?: Outcome; at: string };
+export type HistoryItem = { kind: 'applied' | 'done' | 'archived' | 'inbox'; outcome?: Outcome; at: string; /** This move to Done was the AI's, as a copy of another job. */ byAi?: true };
 /** Another job as a sentence names it: its company with the source and posters the web needs to name a job with no client found by its
  * post ("the Ladders → Dice post"), and its title. */
 export type JobRef = Pick<JobSummary, 'id' | 'company' | 'companySource' | 'via' | 'url' | 'status' | 'archived'> & { title: string; history: HistoryItem[] };
@@ -471,6 +479,30 @@ export interface RejectedEntry {
   at: string;
 }
 
+/** The user's switch for moving confident copies to Done, and the least confidence (50-100) that moves one. */
+export const DupAuto = z.strictObject({ enabled: z.boolean(), min: z.int().min(50).max(100) });
+export type DupAuto = z.infer<typeof DupAuto>;
+
+/** A copy the AI moved to Done: the job, the event that moved it, the job it copies, how sure the AI was (0-100) and when (ISO). */
+export interface DuplicateEntry {
+  jobId: number;
+  eventId: number;
+  dupOf: number;
+  confidence: number;
+  at: string;
+}
+
+/** One answer the user gave on a moved copy (the track record): same = the user agreed it is the same job. */
+export interface DupAnswer {
+  jobId: number;
+  otherId: number;
+  title: string;
+  company: string;
+  confidence: number;
+  same: boolean;
+  at: string;
+}
+
 /** What a user's action on a rejected job teaches the scorer. */
 export type SignalKind = 'ok' | 'moved_back' | 'applied' | 'pass';
 
@@ -481,6 +513,8 @@ export interface JobsData {
   noProfile: boolean;
   /** Jobs moved to Done below the line and not yet confirmed, best score first. */
   rejected: RejectedEntry[];
+  /** Copies the AI moved to Done, still waiting for the user's OK. */
+  duplicates?: DuplicateEntry[];
   /** The user's auto-dismiss line. */
   line: number;
 }
@@ -571,6 +605,10 @@ export interface ProfileData {
   staleCount: number;
   unscoredCount: number;
   autoDismiss: AutoDismiss;
+  /** Move confident copies to Done by itself, from this confidence up. Optional like `duplicates`: older fixtures omit it. */
+  dupAuto?: DupAuto;
+  /** Every counted answer on a moved copy (same is not null), newest first; the page shows them 10 at a time. */
+  dupAnswers?: DupAnswer[];
   homeCity: string | null;
   /** "Use these when scoring": the score prompt gets the learned preferences. */
   useLearned: boolean;

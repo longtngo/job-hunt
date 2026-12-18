@@ -11,7 +11,7 @@ import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
 import { useBackToAi, useLostSave, usePatchJob, usePendingScores, useRun, useSetNote, useSetScores } from '@/api/hooks';
-import { jobInSentence, shortDate } from '@/lib/format';
+import { jobInSentence, shortDate, siteName } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { focusLost } from '@/lib/return-focus';
 import { inputRefused } from '@/api/client';
@@ -500,17 +500,6 @@ const isWeb = (u: string) => /^https?:\/\//i.test(u);
 const SURE: Record<NonNullable<Client['sure']>, string> = { high: 'Very likely', medium: 'Likely', low: 'Unsure' };
 const sureOf = (c: Client) => (c.how === 'post' ? 'Named in the post' : c.how === 'user' ? 'You set it' : c.sure && SURE[c.sure]);
 const KIND: Partial<Record<NonNullable<NonNullable<JobDetail['parse']>['postedBy']>[number]['kind'], string>> = { aggregator: 'aggregator', agency: 'agency', recruiter: 'recruiter' };
-const SITES: Record<string, string> = {
-  'linkedin.com': 'LinkedIn', 'indeed.com': 'Indeed', 'glassdoor.com': 'Glassdoor', 'dice.com': 'Dice', 'wellfound.com': 'Wellfound',
-  'ziprecruiter.com': 'ZipRecruiter', 'theladders.com': 'Ladders',
-};
-/** The job site's name for the chain: a known site (its host or any subdomain) by brand, else the host without `www.`. */
-export function siteName(url: string): string {
-  let host: string;
-  try { host = new URL(url).hostname.replace(/^www\./, ''); } catch { return url; }
-  const known = Object.keys(SITES).find((k) => host === k || host.endsWith(`.${k}`));
-  return known ? SITES[known] : host;
-}
 /** Text cut to 3 lines, with More / Less only when it runs longer (measured). Research stored before the server cut why ran to 1,869
  * characters. */
 function Clamp({ text }: { text: string }) {

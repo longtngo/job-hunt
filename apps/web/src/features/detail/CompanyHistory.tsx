@@ -1,13 +1,13 @@
-import type { HistoryItem, JobDetail } from '@jh/shared';
+import { copy, type HistoryItem, type JobDetail } from '@jh/shared';
 import { eventDot, OtherLink } from '@/features/shared/DuplicateNote';
-import { companyLabel, linkLabel, shortDate } from '@/lib/format';
+import { companyLabel, shortDate, siteName } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
 // One event of the other job's timeline: its label (the dot is eventDot's, as in the card note).
 const EVENT = (x: HistoryItem): string => {
   switch (x.kind) {
     case 'applied': return `Applied ${shortDate(x.at)}`;
-    case 'done': return x.outcome === 'Abandoned' ? `Set aside ${shortDate(x.at)}` : `${x.outcome ?? 'Done'} ${shortDate(x.at)}`;
+    case 'done': return x.byAi ? `${copy.copies.movedHistory} ${shortDate(x.at)}` : x.outcome === 'Abandoned' ? `Set aside ${shortDate(x.at)}` : `${x.outcome ?? 'Done'} ${shortDate(x.at)}`;
     case 'archived': return `Archived ${shortDate(x.at)}`;
     case 'inbox': return 'In your Inbox';
   }
@@ -30,7 +30,7 @@ export function CompanyHistory({ d, onOpen }: { d: JobDetail; onOpen: (id: numbe
           {jobs.map((o) => (
             <li key={o.id} data-same={String(o.same)} className={cn('rounded-md border px-3 py-2', o.same && 'border-primary bg-accent')}>
               <div className="text-[13px] wrap-anywhere"><OtherLink o={o} onOpen={onOpen} text={o.title} /></div>
-              <div className="text-xs text-muted-foreground">{o.same ? (d.matchedBy === 'ai' && o.id === d.duplicateOf?.id ? 'Same opening (AI)' : 'Same role') : 'Different role'} · via {o.via[0] ?? linkLabel(o.url).split('/')[0]} · job {o.id}</div>
+              <div className="text-xs text-muted-foreground">{o.same ? (d.matchedBy === 'ai' && o.id === d.duplicateOf?.id ? 'Same opening (AI)' : 'Same role') : 'Different role'} · via {o.via[0] ?? siteName(o.url)} · job {o.id}</div>
               <div className="mt-1 flex flex-wrap gap-x-3.5 gap-y-0.5">
                 {o.history.map((x, i) => <span key={i} className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"><i aria-hidden className={cn('size-1.5 shrink-0 rounded-full', eventDot(x))} />{EVENT(x)}</span>)}
               </div>

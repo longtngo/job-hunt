@@ -2,7 +2,7 @@ import { Fragment, useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { toast } from 'sonner';
 import { useQueryClient } from '@tanstack/react-query';
-import { awayApplying, BREAKDOWN_KEYS, copy, localDay, type JobSummary, type Outcome, type ProfileData, type RejectedEntry, type Status } from '@jh/shared';
+import { awayApplying, BREAKDOWN_KEYS, copy, localDay, type JobSummary, type Outcome, type DuplicateEntry, type DupAuto, type ProfileData, type RejectedEntry, type Status } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { type Enqueued, useEnqueue, useMarkViewed, useOnce, useSetStatus, useUndoMove } from '@/api/hooks';
 import { MissingBasics, SKIP } from '@/features/applying/PanelCards';
@@ -12,7 +12,7 @@ import { afterGone, focusAfterUndo, focusFallback, watchMoved } from '@/lib/retu
 import { Badge, MetaLine, NewChip, WokeBadge } from '@/features/shared/MetaLine';
 import { HandLine, handLineShown } from '@/features/shared/HandLine';
 import { OutcomeDialog } from '@/features/shared/OutcomeDialog';
-import { DuplicateNote } from '@/features/shared/DuplicateNote';
+import { AttentionTile, CopyMeta, DuplicateFooter, DuplicateNote } from '@/features/shared/DuplicateNote';
 import { SimilarNote } from '@/features/shared/SimilarNote';
 import { Progress } from '@/features/shared/Progress';
 import { ChatButton } from '@/features/chat/ChatButton';
@@ -37,6 +37,10 @@ export interface InboxProps {
   onChat?: (jobId: number) => void;
   /** Jobs rejected automatically, only those whose job is in `jobs`. */
   rejected: RejectedEntry[];
+  /** Copies the AI moved to Done, only those whose job is in `jobs`; missing on an older API. */
+  duplicates?: DuplicateEntry[];
+  /** The user's copies setting; with none (not loaded yet) the section reads it as on at 85. */
+  dup?: DupAuto;
   /** The user's auto-dismiss line. */
   line: number;
   /** The active filter (trimmed): `jobs` and `rejected` already follow it. */
@@ -59,7 +63,7 @@ const focusFirst = (sels: string[]) => {
   }
 };
 
-export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onOpenRun = () => undefined, onChat = () => undefined, rejected, line, filter = '', onClearFilter = () => undefined }: InboxProps) {
+export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onOpenRun = () => undefined, onChat = () => undefined, rejected, duplicates = [], dup, line, filter = '', onClearFilter = () => undefined }: InboxProps) {
   const setStatus = useSetStatus();
   const mark = useMarkViewed();
   const [passing, setPassing] = useState<JobSummary | null>(null);
@@ -246,7 +250,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
         // preventDefault: the panel opens and focuses its status menu within this keydown, and the Enter's keypress would click it open.
         if (e.target === e.currentTarget && e.key === 'Enter') { e.preventDefault(); onOpen(j.id); }
       }}
-      className={cn('relative mb-2 grid cursor-pointer grid-cols-[60px_minmax(0,1fr)] overflow-hidden rounded-lg border bg-card hover:border-primary/45 max-[700px]:grid-cols-[52px_minmax(0,1fr)] max-sm:[&_button]:min-h-10', selectedId === j.id && 'border-primary ring-1 ring-primary')}
+      className={cn('relative mb-2 grid cursor-pointer grid-cols-[60px_minmax(0,1fr)] overflow-hidden rounded-lg border bg-card hover:border-primary/45 max-[700px]:grid-cols-[52px_minmax(0,1fr)] max-sm:[&_button]:min-h-10', selectedId === j.id && 'border-primary ring-1 ring-primary', j.stopped && 'border-l-[3px] border-l-warning')}
     >
       {/* The label is the hit area, 40 px on phones; a click on it (or the box) does not open the job. */}
       {selecting && apply && (
@@ -255,7 +259,9 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
             onChange={(e) => { const next = new Set(ticked); if (e.target.checked) next.add(j.id); else next.delete(j.id); setTicked(next); }} />
         </label>
       )}
-      <ScoreTile score={j.score} yours={j.ratedByYou === BREAKDOWN_KEYS.length} stale={j.stale} noProfile={!!noProfile && j.score == null} ingest={!!j.progress && !j.error && j.status === 'initialized'} error={!!j.error && j.status === 'initialized'} label={handLineShown(j) ? 'no score' : undefined} className="row-span-2 text-[21px] max-[700px]:row-span-1" />
+      {j.stopped ? <AttentionTile job={j} /> : (
+        <ScoreTile score={j.score} yours={j.ratedByYou === BREAKDOWN_KEYS.length} stale={j.stale} noProfile={!!noProfile && j.score == null} ingest={!!j.progress && !j.error && j.status === 'initialized'} error={!!j.error && j.status === 'initialized'} label={handLineShown(j) ? 'no score' : undefined} className="row-span-2 text-[21px] max-[700px]:row-span-1" />
+      )}
       <div className="min-w-0 px-3.5 py-2.5">
         <div className="flex items-center gap-1.5">
           <div className="min-w-0 truncate font-semibold">{companyLabel(j)}</div>
@@ -264,7 +270,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
           <ChatButton jobId={j.id} company={companyLabel(j)} hasChat={j.hasChat} onChat={onChat} />
         </div>
         <div className="text-[13px]">{j.title}</div>
-        {j.status === 'initialized' ? <Progress job={j} onFix={onOpen} /> : (
+        {j.status === 'initialized' ? <><Progress job={j} onFix={onOpen} />{j.stopped && <CopyMeta job={j} />}</> : (
           <>
             <MetaLine job={j} />
             <RatedBadge job={j} />
@@ -273,11 +279,12 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
             {(j.progress || j.error) && <Progress job={j} onFix={onOpen} />}
           </>
         )}
-        <DuplicateNote job={j} onOpen={onOpen} />
+        <DuplicateNote job={j} onOpen={onOpen} actions={!j.stopped} />
         <SimilarNote job={j} onOpen={onOpen} />
         {j.researchSkipped && <div className="mt-1 text-[12.5px] text-muted-foreground">{copy.researchSkipped(j.researchSkipped.reason)}</div>}
       </div>
-      {(j.status === 'ingested' || j.stopped) && (
+      {j.stopped && <DuplicateFooter job={j} other={j.duplicateOf ? jobs.find((x) => x.id === j.duplicateOf!.id) : undefined} />}
+      {j.status === 'ingested' && !j.stopped && (
         <div className="col-start-2 flex flex-wrap items-center gap-1.5 px-3.5 pb-2.5 max-[700px]:col-span-full max-[700px]:border-t max-[700px]:pt-2.5" onClick={(e) => e.stopPropagation()}>
           {run && <Button size="sm" variant="link" className="px-1" onClick={() => onOpenRun(run.runId, j.id)}>Open run</Button>}
           {j.agentApplied && !run && <Button size="sm" onClick={() => onOpen(j.id)}>View application</Button>}
@@ -296,7 +303,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
   const deciding = ready.length + initial.length > 0;
   // Under a filter a section with no match is not shown, and "Inbox clear" or the 0-rejected copy never shows.
   const showDecide = deciding || !filter;
-  const showRejected = rejected.length > 0 || !filter;
+  const showRejected = rejected.length + duplicates.length > 0 || !filter;
   // Under a filter, OK or Not right on the last matching rejected job hides its section, heading and all, and focus falls to <body>:
   // it goes to the section above (To decide, else Up next), else the filter input. Left alone if the user put focus somewhere since.
   const rejectedWasShown = useRef(showRejected);
@@ -314,7 +321,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
     { id: 'inbox-upnext', label: 'Up next', count: due, disabled: !due },
     { id: 'inbox-todecide', label: 'To decide', count: ready.length, disabled: !showDecide },
     ...(snoozed.length ? [{ id: 'inbox-snoozed', label: 'Snoozed', count: snoozed.length, disabled: false }] : []),
-    { id: 'inbox-rejected', label: copy.rejected.title, count: rejected.length, disabled: !showRejected },
+    { id: 'inbox-rejected', label: copy.rejected.title, count: rejected.length + duplicates.length, disabled: !showRejected },
   ];
 
   // On phones every button on the page is a 40 px touch target.
@@ -363,7 +370,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
             {snoozed.map(snoozedRow)}
           </InboxSection>
         )}
-        {showRejected && <RejectedSection entries={rejected} jobs={jobs} line={line} onOpen={onOpen} say={setSaid} />}
+        {showRejected && <RejectedSection entries={rejected} duplicates={duplicates} dup={dup} jobs={jobs} line={line} onOpen={onOpen} say={setSaid} />}
       </div>
       {passing && (
         <OutcomeDialog

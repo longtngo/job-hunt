@@ -1,0 +1,207 @@
+import { QueryClientProvider } from '@tanstack/react-query';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { http, HttpResponse } from 'msw';
+import { toast } from 'sonner';
+import { copy, type HistoryItem, type JobRef } from '@jh/shared';
+import { Toaster } from '@/components/ui/sonner';
+import { server } from '../../test/setup';
+import { job, testQueryClient } from '../../test/fixtures';
+import { DuplicateNote, historyLine, paren } from './DuplicateNote';
+
+const DEC4 = new Date(2026, 11, 4, 12).toISOString();
+const DEC16 = new Date(2026, 11, 16, 12).toISOString();
+const ref = (o: Partial<JobRef> = {}): JobRef => ({ id: 99, company: 'Zillow', companySource: 'post', via: [], url: 'https://x.test/99', status: 'done', archived: false, title: 'Senior SDE', history: [{ kind: 'applied', at: DEC4 }], ...o });
+// The summary's `moved`: the AI's move of job 1 (the job under test), its event and confidence.
+const moved = (confidence = 92) => ({ moved: { eventId: 10, confidence } });
+const calls: { url: string; body: unknown }[] = [];
+const show = (o = {}, profile?: { enabled: boolean; min: number }) => {
+  const qc = testQueryClient();
+  if (profile) qc.setQueryData(['profile'], { dupAuto: profile });
+  render(<QueryClientProvider client={qc}><DuplicateNote job={job(1, { status: 'done', outcome: 'Abandoned', duplicateOf: ref(), copyBlock: true, blockedBy: ref(), ...o })} onOpen={() => undefined} /><Toaster /></QueryClientProvider>);
+};
+let refuse: string | null = null;
+beforeEach(() => {
+  refuse = null;
+  calls.length = 0; toast.dismiss();
+  server.use(
+    http.post('*/api/jobs/:id/not-duplicate', ({ request }) => { calls.push({ url: new URL(request.url).pathname, body: null }); return new HttpResponse(null, { status: 202 }); }),
+    http.post('*/api/jobs/:id/duplicate-answer', async ({ request }) => { calls.push({ url: new URL(request.url).pathname, body: await request.json() }); return HttpResponse.json({}); }),
+    http.post('*/api/jobs/:id/duplicate-answer/undo', async ({ request }) => {
+      calls.push({ url: new URL(request.url).pathname, body: await request.json() });
+      return refuse ? HttpResponse.json({ message: refuse }, { status: 400 }) : HttpResponse.json({});
+    }),
+    http.post('*/api/jobs/:id/apply-again', async ({ request }) => { calls.push({ url: new URL(request.url).pathname, body: await request.json() }); return new HttpResponse(null, { status: 202 }); }),
+  );
+});
+
+describe('DuplicateNote on a copy the AI moved to Done', () => {
+  it('says "Moved to Done by the AI, 92% sure" with the other job and its state, and the two answers', async () => {
+    show(moved());
+    expect(screen.getByText('Moved to Done by the AI, 92% sure.')).toBeTruthy();
+    expect(screen.getByText(/Same job as/).textContent).toContain('Zillow - Senior SDE (you applied Dec 4)');
+    expect(screen.queryByText(copy.copies.off)).toBeNull(); // the applied-copy block line is not shown on a moved copy
+    expect(screen.queryByRole('button', { name: 'Apply anyway?' })).toBeNull();
+  });
+
+  it('an archived copy keeps its note but offers no answer: the server refuses an archived job (flagged path)', () => {
+    show({ archived: true }); // flagged, not moved: Not the same job and Apply anyway are refused too
+    expect(screen.getByText(new RegExp(copy.copies.lead))).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Not the same job' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Apply anyway?' })).toBeNull();
+    cleanup();
+    show({}); // the same copy not archived does offer them (the arm is live)
+    expect(screen.getByRole('button', { name: 'Not the same job' })).toBeTruthy();
+  });
+
+  it('an archived moved copy keeps "Moved to Done by the AI, N% sure" but offers no answer', () => {
+    show({ ...moved(), archived: true });
+    expect(screen.getByText('Moved to Done by the AI, 92% sure.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Not the same job' })).toBeNull();
+    expect(screen.queryByRole('button', { name: copy.copies.sameJobAnyway })).toBeNull();
+    cleanup();
+    show(moved()); // not archived: the arm is live
+    expect(screen.getByRole('button', { name: 'Not the same job' })).toBeTruthy();
+  });
+
+  it('Not the same job answers same:false for the move and toasts with an Undo that names the move', async () => {
+    show(moved());
+    fireEvent.click(screen.getByRole('button', { name: 'Not the same job' }));
+    const t = (await screen.findByText(copy.rejected.backToast('Co1'))).closest('li') as HTMLElement;
+    expect(calls).toEqual([{ url: '/api/jobs/1/duplicate-answer', body: { same: false, eventId: 10 } }]);
+    fireEvent.click(within(t).getByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(calls[1]).toEqual({ url: '/api/jobs/1/duplicate-answer/undo', body: { eventId: 10 } }));
+    expect(await screen.findByText(copy.rejected.undoBack('Co1'))).toBeTruthy(); // announced: the card is gone, so no status line says it
+  });
+
+  it('Same job, apply anyway answers same:true and says the AI was not marked wrong; a refused Undo shows the server message', async () => {
+    show(moved(92));
+    fireEvent.click(screen.getByRole('button', { name: 'Same job, apply anyway' }));
+    const t = (await screen.findByText(copy.rejected.sameAnywayToast('Co1'))).closest('li') as HTMLElement;
+    expect(calls).toEqual([{ url: '/api/jobs/1/duplicate-answer', body: { same: true, eventId: 10 } }]);
+    refuse = copy.rejected.undoRefused;
+    fireEvent.click(within(t).getByRole('button', { name: 'Undo' }));
+    expect(await screen.findByText("Can't undo: this job has moved on")).toBeTruthy();
+  });
+
+
+  it('only for a copy whose summary names its move; any other keeps today\'s note', () => {
+    show();
+    expect(screen.queryByText(/Moved to Done by the AI/)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Not the same job' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Apply anyway?' })).toBeTruthy();
+  });
+
+  it('a listed move whose job names no original keeps today\'s note (nothing to name)', () => {
+    show({ ...moved(), duplicateOf: null });
+    expect(screen.queryByText(/Moved to Done by the AI/)).toBeNull();
+    expect(screen.getByText(/Looks like the same role as/)).toBeTruthy();
+  });
+
+  it('a refusal toasts the server message', async () => {
+    show(moved());
+    server.use(http.post('*/api/jobs/:id/duplicate-answer', () => HttpResponse.json({ message: 'That copy was already answered.' }, { status: 400 })));
+    fireEvent.click(screen.getByRole('button', { name: 'Not the same job' }));
+    expect(await screen.findByText('That copy was already answered.')).toBeTruthy();
+  });
+
+  it('hostile names are text', () => {
+    const bad = '-A $1 | [x] *y*\nz <i>q</i>';
+    show({ ...moved(), duplicateOf: ref({ company: bad, title: bad }) });
+    expect(document.querySelector('i:not([aria-hidden])')).toBeNull();
+    expect(screen.getByText(/Same job as/).textContent).toContain(`${bad} - ${bad}`);
+  });
+});
+
+describe('DuplicateNote on a copy waiting for the user (Board card and sheet)', () => {
+  const waiting = (o = {}, profile?: { enabled: boolean; min: number }) => show({ status: 'initialized', stopped: true, score: null, matchedBy: 'ai', matchConfidence: 61, matchReason: 'Both lead teams.', ...o }, profile);
+  it('an unsure copy offers Not the same job (filled) and Apply anyway?, which post for that job', async () => {
+    waiting({}, { enabled: true, min: 85 });
+    expect(screen.getByText(/^Not sure this is the same job as/)).toBeTruthy();
+    const row = screen.getByRole('button', { name: 'Not the same job' }).parentElement!;
+    expect(within(row).getAllByRole('button').map((b) => b.textContent)).toEqual(['Not the same job', 'Apply anyway?']);
+    fireEvent.click(screen.getByRole('button', { name: 'Not the same job' }));
+    await waitFor(() => expect(calls).toEqual([{ url: '/api/jobs/1/not-duplicate', body: null }]));
+    fireEvent.click(screen.getByRole('button', { name: 'Apply anyway?' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm?' }));
+    await waitFor(() => expect(calls[1]).toEqual({ url: '/api/jobs/1/apply-again', body: { on: true } }));
+  });
+  const line = { enabled: true, min: 85 };
+  it('an archived copy keeps its note on every branch but offers no answer: the server says to restore it first', () => {
+    const buttons = () => screen.queryAllByRole('button').filter((b) => !b.hasAttribute('tabindex')).map((b) => b.textContent);
+    const arms: [string, object, RegExp][] = [
+      ['waiting', { status: 'initialized', stopped: true, matchedBy: 'ai', matchConfidence: 61, matchReason: 'Both lead teams.' }, /the same job as/],
+      ['waiting, review failed', { status: 'initialized', stopped: true, matchFailed: true }, new RegExp(copy.copies.failedThisCopy)],
+      ['older copy-block, no job named', { duplicateOf: null, blockedBy: null }, new RegExp(copy.copies.off)],
+      ['Apply anyway on, no job named', { duplicateOf: null, blockedBy: null, copyBlock: false, applyAgain: true }, new RegExp(copy.copies.overridden)],
+      ['Apply anyway on, job named', { applyAgain: true }, new RegExp(copy.copies.overridden)],
+    ];
+    for (const [name, o, note] of arms) {
+      show({ ...o });
+      expect(buttons(), `${name}: live arm offers a button`).not.toEqual([]); // the arm is live without the archive
+      cleanup();
+      show({ ...o, archived: true });
+      expect(document.body.textContent, name).toMatch(note);
+      expect(buttons(), name).toEqual([]);
+      cleanup();
+    }
+  });
+  it('a same verdict at or over your line that still waits is never called unsure, and never "Below your"', () => {
+    waiting({ matchConfidence: 90 }, line);
+    const t = screen.getByText(/^Looks like the same job as/).textContent!;
+    expect(t).toContain(', 90% sure.');
+    expect(t).not.toMatch(/Below your|Not sure/);
+    expect(screen.queryByText(/unsure/)).toBeNull();
+  });
+  it('a same verdict under your line says Below your N%; with the switch off or no profile it does not', () => {
+    waiting({ matchConfidence: 61 }, line);
+    expect(screen.getByText(/^Not sure this is the same job as/).textContent).toContain('Below your 85%, so it waits for you.');
+    cleanup();
+    waiting({ matchConfidence: 61 }, { enabled: false, min: 85 });
+    expect(screen.getByText(/^Looks like the same job as/).textContent).not.toContain('Below');
+  });
+  it('the profile loading after the first render adds the Below sentence (the note subscribes to the cache)', async () => {
+    const qc = testQueryClient();
+    render(<QueryClientProvider client={qc}><DuplicateNote job={job(1, { status: 'initialized', stopped: true, duplicateOf: ref(), matchedBy: 'ai', matchConfidence: 61 })} onOpen={() => undefined} /></QueryClientProvider>);
+    expect(screen.getByText(/^Looks like the same job as/).textContent).not.toContain('Below');
+    act(() => { qc.setQueryData(['profile'], { dupAuto: line }); });
+    expect((await screen.findByText(/^Not sure this is the same job as/)).textContent).toContain('Below your 85%');
+  });
+  it('a different verdict on the exact original reads as the AI\'s reason with its confidence, not "Not sure"', () => {
+    waiting({ matchVerdict: 'different', matchConfidence: 80, matchReason: 'Other team.' }, line);
+    const t = screen.getByText(/^The AI thinks this is a different job than/).textContent!;
+    expect(t).toContain(', 80% sure.');
+    expect(t).not.toContain('Below your');
+    expect(screen.getByText('Other team.')).toBeTruthy();
+    expect(screen.queryByText(/Not sure/)).toBeNull();
+  });
+  it('an unsure verdict says Not sure with its confidence', () => {
+    waiting({ matchVerdict: 'unsure', matchConfidence: 90 }, line);
+    expect(screen.getByText(/^Not sure this is the same job as/).textContent).toContain(', 90% sure.');
+  });
+  it('a failed review offers Check again first, then both answers', async () => {
+    waiting({ matchFailed: true });
+    expect(screen.getByText("Couldn't check this copy.")).toBeTruthy();
+    const row = screen.getByRole('button', { name: 'Check again' }).parentElement!;
+    expect(within(row).getAllByRole('button').map((b) => b.textContent)).toEqual(['Check again', 'Not the same job', 'Apply anyway?']);
+  });
+  it('with actions off (the Inbox draws them in its own bottom row) the note has none', () => {
+    const qc = testQueryClient();
+    render(<QueryClientProvider client={qc}><DuplicateNote actions={false} job={job(1, { status: 'initialized', stopped: true, duplicateOf: ref(), matchedBy: 'ai', matchConfidence: 61 })} onOpen={() => undefined} /></QueryClientProvider>);
+    expect(screen.queryAllByRole('button').map((b) => b.textContent)).toEqual(['Zillow - Senior SDE']); // only the other job's link
+  });
+});
+
+describe('history lines', () => {
+  const done = (o: Partial<HistoryItem>): HistoryItem => ({ kind: 'done', outcome: 'Abandoned', at: DEC16, ...o });
+  it('a move the AI made reads "Moved to Done by the AI as a copy", never "You set it aside"', () => {
+    expect(historyLine([done({ byAi: true })])).toBe('Moved to Done by the AI as a copy on Dec 16');
+    expect(historyLine([done({})])).toBe('You set it aside on Dec 16');
+  });
+  it('paren(): the other job\'s state, rejection first, then application, then the Inbox; empty for none', () => {
+    expect(paren([{ kind: 'applied', at: DEC4 }, done({ outcome: 'Rejected' })])).toBe(' (rejected you Dec 16)');
+    expect(paren([{ kind: 'applied', at: DEC4 }])).toBe(' (you applied Dec 4)');
+    expect(paren([{ kind: 'inbox', at: DEC4 }])).toBe(' (in your Inbox)');
+    expect(paren([done({})])).toBe(' (you set it aside Dec 16)');
+    expect(paren([])).toBe('');
+  });
+});

@@ -106,11 +106,8 @@ describe('rejected copy', () => {
   it('every other string, word for word from the agreed UI', () => {
     const r = copy.rejected;
     expect(r.title).toBe('Rejected automatically');
-    expect(r.header(3, 5)).toBe('3 moved to Done below your line of 5');
-    expect(r.header(3, null)).toBe('3 moved to Done below your line');
     expect(r.okAll(3)).toBe('OK all 3');
-    expect(r.hint).toBe('OK clears a job from this list; it stays in Done on the Board. OK, Not right, I applied and Pass all teach the scorer.');
-    expect(r.empty(5)).toBe('Nothing rejected automatically. A job whose fit lands below your line of 5 shows here, so you can confirm it or bring it back.');
+    expect(r.hint).toBe('OK clears a job from this list; it stays in Done on the Board. OK, Not right and Not the same job teach the AI.');
     expect(r.ok).toBe('OK');
     expect(r.notRight).toBe('Not right, move back to To decide');
     expect(r.change).toBe('Change scores');
@@ -127,8 +124,8 @@ describe('rejected copy', () => {
     expect(r.undoBack('Acme')).toBe('Acme is back in Rejected automatically.');
     expect(r.undoBackAll(3)).toBe('3 jobs are back in Rejected automatically.');
     expect(r.loadError).toBe("Couldn't load the scores.");
-    expect(r.okToast('Acme')).toBe('Acme cleared from Rejected automatically. It stays in Done on the Board.');
-    expect(r.okAllToast(3)).toBe('Cleared 3 jobs. They stay in Done on the Board.');
+    expect(r.okToast('Acme')).toBe('Acme cleared from Rejected automatically. It stays in Done on the Board (older ones under Show old).');
+    expect(r.okAllToast(3)).toBe('Cleared 3 jobs. They stay in Done on the Board (older ones under Show old).');
     expect(r.backToast('Acme')).toBe('Acme moved back to To decide.');
     expect(r.saveToast('Acme')).toBe('Acme is back in To decide with your scores.');
   });

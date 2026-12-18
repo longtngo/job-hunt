@@ -25,7 +25,7 @@ const tables = (s: Database.Database) =>
 describe('openDb', () => {
   it('fresh home: creates dirs, tables, profile row, pragmas; no backup', async () => {
     const h = await openDb(home);
-    expect(tables(h.sqlite)).toEqual(['apply_runs', 'chat_messages', 'jobs', 'learn_runs', 'learned_prefs', 'mcp_servers', 'profile', 'rating_events', 'rounds', 'runs', 'saved_answers', 'search_adapter_state', 'search_hits', 'search_runs', 'searches', 'status_events']);
+    expect(tables(h.sqlite)).toEqual(['apply_runs', 'chat_messages', 'duplicate_answers', 'jobs', 'learn_runs', 'learned_prefs', 'mcp_servers', 'profile', 'rating_events', 'rounds', 'runs', 'saved_answers', 'search_adapter_state', 'search_hits', 'search_runs', 'searches', 'status_events']);
     expect(h.sqlite.prepare("select \"notnull\" from pragma_table_info('jobs') where name = 'apply_again_at'").pluck().get()).toBe(0); // 0027: nullable, unset on every old row
     expect(existsSync(join(home, 'ai-cwd'))).toBe(true);
     expect(backups()).toEqual([]);
@@ -71,6 +71,16 @@ describe('openDb', () => {
     expect(anyway(1).changes).toBe(1);
     expect(h.sqlite.prepare("select name from sqlite_master where type='index' and name='search_hits_url_key'").all()).toHaveLength(1);
     expect(h.sqlite.prepare("select name from sqlite_master where type='index' and name='search_hits_run_id'").all()).toHaveLength(1); // 0025: the per-run reads (the runs view's counts, the hits endpoint) use it
+    h.close();
+  });
+
+  it('0031 indexes the reads of a moved copy: its newest status event and its answer row use an index, not a scan', async () => {
+    const h = await openDb(home);
+    const plan = (q: string) => (h.sqlite.prepare(`explain query plan ${q}`).all() as { detail: string }[]).map((r) => r.detail).join('\n');
+    const search = /^SEARCH .* USING (COVERING )?INDEX/; // a SCAN line must fail this
+    expect(plan('select id from status_events where job_id=1 order by id desc limit 1')).toMatch(search);
+    expect(plan('select id from duplicate_answers where job_id=1 and run_id=2')).toMatch(search);
+    expect(plan('select job_id, run_id from duplicate_answers where run_id in (1,2,3)')).toMatch(search); // the per-poll read filters by run only
     h.close();
   });
 
@@ -208,6 +218,27 @@ describe('openDb', () => {
       { id: 1, version: 7, auto_dismiss_below: 6 },
       { id: 2, version: 3, auto_dismiss_below: 7 },
     ]);
+    h.close();
+  });
+
+  it('a 0030 database upgrades through 0031: dup_auto_on 1, dup_auto_min 85, profile version kept, old events dup_run null', async () => {
+    const old = join(home, 'old-migrations');
+    cpSync(resolve(__dirname, '../../drizzle'), old, { recursive: true });
+    const jp = join(old, 'meta/_journal.json');
+    const j = JSON.parse(readFileSync(jp, 'utf8'));
+    j.entries = j.entries.filter((e: { tag: string }) => e.tag < '0031'); // up to 0030
+    writeFileSync(jp, JSON.stringify(j));
+    const before = new Database(join(home, 'jobs.sqlite'));
+    migrate(drizzle(before), { migrationsFolder: old });
+    expect(before.prepare("select count(*) from pragma_table_info('profile') where name like 'dup_auto%'").pluck().get()).toBe(0);
+    before.prepare('insert into profile(id, version) values (1, 7)').run();
+    before.prepare("insert into jobs(url,url_key,status,status_changed_at,created_at) values ('u','k','done',0,0)").run();
+    before.prepare("insert into status_events(job_id,to_status,at) values (1,'done',0)").run();
+    before.close();
+    const h = await openDb(home);
+    expect(h.sqlite.prepare('select version, dup_auto_on, dup_auto_min from profile').all()).toEqual([{ version: 7, dup_auto_on: 1, dup_auto_min: 85 }]);
+    expect(h.sqlite.prepare('select dup_run from status_events').all()).toEqual([{ dup_run: null }]);
+    expect(h.sqlite.prepare('select count(*) from duplicate_answers').pluck().get()).toBe(0);
     h.close();
   });
 
@@ -562,7 +593,7 @@ describe('pre-migration backups', () => {
     mkdirSync(join(dir, 'meta'), { recursive: true });
     const entries = Array.from({ length: n }, (_, i) => ({ idx: i, version: '6', when: 1_700_000_000_000 + i * 1000, tag: `000${i}_m`, breakpoints: true }));
     // profile is spelled out column by column because openDb's insert names every column of the schema (drizzle fills the ones `.values()` omits with null or the schema default), so a column added to schema.ts must be added here too.
-    entries.forEach((e, i) => writeFileSync(join(dir, `${e.tag}.sql`), `CREATE TABLE t${i} (id integer);${i === 0 ? '\n--> statement-breakpoint\nCREATE TABLE profile (id integer PRIMARY KEY NOT NULL, linkedin_text text, linkedin_imported_at integer, linkedin_login text, linkedin_login_at integer, linkedin_read_ok_at integer, linkedin_source text, resume_file text, resume_text text, prefs_json text DEFAULT \'{}\' NOT NULL, version integer DEFAULT 1 NOT NULL, auto_dismiss_on integer DEFAULT false NOT NULL, auto_dismiss_below integer DEFAULT 5 NOT NULL, home_city text, use_learned integer DEFAULT true NOT NULL, apply_json text DEFAULT \'{}\' NOT NULL, apply_stop text DEFAULT \'unsure\' NOT NULL, apply_review_at text DEFAULT \'page\' NOT NULL, apply_keep_open_min integer DEFAULT 10 NOT NULL, apply_paused integer DEFAULT false NOT NULL, linkedin_name text, greenhouse_added integer, greenhouse_login text, greenhouse_login_at integer, score_weights text);' : ''}`));
+    entries.forEach((e, i) => writeFileSync(join(dir, `${e.tag}.sql`), `CREATE TABLE t${i} (id integer);${i === 0 ? '\n--> statement-breakpoint\nCREATE TABLE profile (id integer PRIMARY KEY NOT NULL, linkedin_text text, linkedin_imported_at integer, linkedin_login text, linkedin_login_at integer, linkedin_read_ok_at integer, linkedin_source text, resume_file text, resume_text text, prefs_json text DEFAULT \'{}\' NOT NULL, version integer DEFAULT 1 NOT NULL, auto_dismiss_on integer DEFAULT false NOT NULL, auto_dismiss_below integer DEFAULT 5 NOT NULL, home_city text, use_learned integer DEFAULT true NOT NULL, apply_json text DEFAULT \'{}\' NOT NULL, apply_stop text DEFAULT \'unsure\' NOT NULL, apply_review_at text DEFAULT \'page\' NOT NULL, apply_keep_open_min integer DEFAULT 10 NOT NULL, apply_paused integer DEFAULT false NOT NULL, linkedin_name text, greenhouse_added integer, greenhouse_login text, greenhouse_login_at integer, score_weights text, dup_auto_on integer DEFAULT true NOT NULL, dup_auto_min integer DEFAULT 85 NOT NULL);' : ''}`));
     writeFileSync(join(dir, 'meta/_journal.json'), JSON.stringify({ version: '7', dialect: 'sqlite', entries }));
     return dir;
   };

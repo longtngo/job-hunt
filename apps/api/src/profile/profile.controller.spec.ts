@@ -74,6 +74,14 @@ describe('routes', () => {
     expect(ok.body).toMatchObject({ autoDismiss: { enabled: true, below: 7 }, version: 1 });
   });
 
+  it('PUT dupAuto: min 49 and 101 and a non-whole min are 400 and nothing is saved; 50 and a switch round-trip through GET', async () => {
+    for (const min of [49, 101, 85.5]) expect((await json('PUT', '/profile', { dupAuto: { enabled: true, min } })).status).toBe(400);
+    expect((await json('GET', '/profile')).body.dupAuto).toEqual({ enabled: true, min: 85 });
+    const ok = await json('PUT', '/profile', { dupAuto: { enabled: false, min: 50 } });
+    expect(ok.body).toMatchObject({ dupAuto: { enabled: false, min: 50 }, version: 1 });
+    expect((await json('GET', '/profile')).body).toMatchObject({ dupAuto: { enabled: false, min: 50 }, dupAnswers: [] });
+  });
+
   it('PUT /profile scoreWeights: all six save and come back; a partial map or a seventh key is refused', async () => {
     const six = { skills: 1, level: 1, location: 1, pay: 1, bonus_equity: 1, culture: 1 };
     expect((await json('GET', '/profile')).body.scoreWeights).toEqual(six); // nothing stored yet reads all 1

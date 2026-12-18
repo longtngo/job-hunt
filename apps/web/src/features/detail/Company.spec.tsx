@@ -8,7 +8,8 @@ import { company, detail, parse, renderWithClient, SUMMARIES, testQueryClient } 
 import job1Detail from '../../test/gh/job1-detail.json?raw';
 import legacyDetail from '../../test/gh/legacy-detail.json?raw';
 import { DetailSheet } from './DetailSheet';
-import { companySummary, siteName } from './Sections';
+import { companySummary } from './Sections';
+import { siteName } from '@/lib/format';
 
 vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
 
@@ -879,8 +880,8 @@ describe('Company section', () => {
 
   it('the site chip names known job sites by brand (the host or any subdomain), else the bare host', () => {
     expect(['https://www.linkedin.com/jobs/1', 'https://uk.indeed.com/x', 'https://www.glassdoor.com/x', 'https://dice.com/x', 'https://wellfound.com/x',
-      'https://www.ziprecruiter.com/x', 'https://www.theladders.com/x', 'https://jobs.eu.theladders.com/x'].map(siteName))
-      .toEqual(['LinkedIn', 'Indeed', 'Glassdoor', 'Dice', 'Wellfound', 'ZipRecruiter', 'Ladders', 'Ladders']);
+      'https://www.ziprecruiter.com/x', 'https://www.theladders.com/x', 'https://jobs.eu.theladders.com/x', 'https://boards.greenhouse.io/z/1', 'https://jobs.ashbyhq.com/th/1', 'https://builtin.com/job/1'].map(siteName))
+      .toEqual(['LinkedIn', 'Indeed', 'Glassdoor', 'Dice', 'Wellfound', 'ZipRecruiter', 'Ladders', 'Ladders', 'Greenhouse', 'Ashby', 'Built In']);
     expect(['https://www.example.org/x', 'https://notlinkedin.com/x', 'https://linkedin.com.evil.test/x', 'not a url'].map(siteName))
       .toEqual(['example.org', 'notlinkedin.com', 'linkedin.com.evil.test', 'not a url']);
   });

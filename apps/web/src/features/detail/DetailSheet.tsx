@@ -43,7 +43,8 @@ function statusItems(d: JobDetail) {
     </SelectItem>
   );
   // STATUSES keeps Snoozed before Done (the Board's column order); the menu puts it last.
-  const offered = STATUSES.filter((s) => s === d.status || (s !== 'snoozed' && canMove(d.status, s))).sort((a, b) => +(a === 'snoozed') - +(b === 'snoozed'));
+  // A copy the AI moved to Done is answered (OK, Not the same job), not moved back by hand: the server refuses it.
+  const offered = STATUSES.filter((s) => s === d.status || (s !== 'snoozed' && canMove(d.status, s) && !(s === 'ingested' && d.moved))).sort((a, b) => +(a === 'snoozed') - +(b === 'snoozed'));
   return (
     <>
       {back && <SelectGroup><SelectLabel>Back to where it was</SelectLabel>{item(back)}</SelectGroup>}

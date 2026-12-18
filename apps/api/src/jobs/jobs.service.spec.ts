@@ -6,7 +6,7 @@ import { and, eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { agreement, autoDismissAfterRefreshNote, autoDismissNote, companyKey, copy, DAY, DEFAULT_WEIGHTS, differ, foldRatings, newLessons, RESEARCH_TTL_DAYS, SCORE_KEYS, YourScoresPatch } from '@jh/shared';
 import { ActivityService } from '../activity/activity.service';
-import { applyRuns, chatMessages, jobs, learnedPrefs, profile, ratingEvents, rounds, runs, statusEvents } from '../db/schema';
+import { applyRuns, chatMessages, duplicateAnswers, jobs, learnedPrefs, profile, ratingEvents, rounds, runs, statusEvents } from '../db/schema';
 import { cardCompany, dismissedOf, historyOf, resumeStep, type RunRow } from './jobs.service';
 import { chatJobOf } from '../chat/chat.service';
 import { makeFixture, scoreOut, seedRun, type Fixture } from './test-helpers';
@@ -3082,6 +3082,556 @@ describe('OK, move back and their Undos', () => {
     });
   });
 
+  describe('moved copies (I7, I11)', () => {
+    const answers = (id: number) => f.handle.db.select().from(duplicateAnswers).where(eq(duplicateAnswers.jobId, id)).all();
+    /** A copy of `of` the AI moved to Done on a match run it is `confidence` sure of. */
+    const moved = (url: string, of: number, confidence = 90) => {
+      const id = mk(url);
+      const run = f.handle.db.insert(runs).values({ jobId: id, kind: 'match', state: 'done', createdAt: new Date(f.clock.t), outputJson: JSON.stringify({ copyOf: of, checked: [of], failed: false, confidence }) }).returning().get();
+      f.clock.t += 1000;
+      f.handle.db.update(jobs).set({ duplicateOf: of }).where(eq(jobs.id, id)).run(); // the flag the move left in place
+      f.svc.setStatus(id, 'done', 'system', { outcome: 'Abandoned', note: 'duplicate', dupRun: run.id });
+      return { id, run: run.id, ev: newest(id).id };
+    };
+    const dups = () => f.svc.list().duplicates?.map((d) => [d.jobId, d.eventId, d.dupOf, d.confidence]);
+
+    /** A copy waiting in Needs your attention: flagged, stopped, its read done and its match run saying `of` at `confidence`. */
+    const waiting = (url: string, of: number, out: object = { copyOf: of, checked: [of], failed: false, confidence: 70 }) => {
+      const id = mk(url);
+      seedRun(f, { jobId: id, kind: 'read', state: 'done', output: { companyName: 'Acme', positionTitle: 'Staff Eng', location: null, workMode: null, salary: null, technologies: [], description: 'd', benefits: [], companyClaims: [], postedBy: [], employer: null } });
+      const run = f.handle.db.insert(runs).values({ jobId: id, kind: 'match', state: 'done', createdAt: new Date(f.clock.t), outputJson: JSON.stringify(out) }).returning().get();
+      f.handle.db.update(jobs).set({ duplicateOf: of }).where(eq(jobs.id, id)).run();
+      return { id, run: run.id };
+    };
+
+    it('a moved copy carries its move and confidence on the list and the detail, also after OK; a copy answered Not the same, and a score dismissal, carry none', () => {
+      const orig = mk('https://o.com/j/1');
+      const [a, b] = [moved('https://a.com/j/1', orig, 88), moved('https://b.com/j/1', orig, 95)];
+      const s = dismissed('https://s.com/j/1');
+      const mv = (id: number) => f.svc.list().jobs.find((j) => j.id === id)?.moved;
+      expect([mv(a.id), mv(b.id), mv(s)]).toEqual([{ eventId: a.ev, confidence: 88 }, { eventId: b.ev, confidence: 95 }, undefined]);
+      f.svc.okRejected([{ jobId: a.id, eventId: a.ev }]);
+      expect(mv(a.id)).toEqual({ eventId: a.ev, confidence: 88 });
+      expect(f.svc.detail(a.id).moved).toEqual({ eventId: a.ev, confidence: 88 });
+      f.svc.dupAnswer(b.id, false, b.ev);
+      expect(mv(b.id)).toBeUndefined();
+    });
+    it('a moved copy whose outcome the user changed is not listed and carries no move; an archived one keeps its move but is not listed', () => {
+      const orig = mk('https://o.com/j/1');
+      const [kept, changed, archived] = [moved('https://a.com/j/1', orig), moved('https://b.com/j/1', orig), moved('https://c.com/j/1', orig)];
+      f.handle.db.update(jobs).set({ outcome: 'Rejected' }).where(eq(jobs.id, changed.id)).run();
+      f.svc.patch(archived.id, { archived: true });
+      const mv = (id: number) => f.svc.list().jobs.find((j) => j.id === id)?.moved;
+      expect([mv(kept.id), mv(changed.id), mv(archived.id)]).toEqual([{ eventId: kept.ev, confidence: 90 }, undefined, { eventId: archived.ev, confidence: 90 }]);
+      expect(dups()).toEqual([[kept.id, kept.ev, orig, 90]]);
+    });
+    it('list() reads answers and match runs once, however many copies were moved', () => {
+      const orig = mk('https://o.com/j/1');
+      const reads = (n: number) => {
+        for (let i = 0; i < n; i++) moved(`https://m${n}-${i}.com/j/1`, orig);
+        const seen: string[] = [];
+        const prepare = f.handle.sqlite.prepare.bind(f.handle.sqlite) as (q: string) => unknown;
+        const spy = vi.spyOn(f.handle.sqlite, 'prepare').mockImplementation(((q: string) => (seen.push(q), prepare(q))) as never);
+        f.svc.list();
+        spy.mockRestore();
+        return { answers: seen.filter((q) => q.includes('"duplicate_answers"')).length, events: seen.filter((q) => q.includes('"status_events"')).length, runs: seen.filter((q) => q.includes('from "runs"')).length };
+      };
+      const one = reads(1);
+      const many = reads(4);
+      expect(many).toEqual(one);
+    });
+    it('a stopped copy whose original was judged different shows that verdict, reason and confidence; a same verdict shows none', () => {
+      const orig = mk('https://o.com/j/1');
+      const d = waiting('https://a.com/j/1', orig, { copyOf: null, checked: [orig], failed: false, verdict: 'different', confidence: 30, reason: 'Other team' });
+      const s = waiting('https://b.com/j/1', orig);
+      const get = (id: number) => f.svc.list().jobs.find((j) => j.id === id)!;
+      expect(get(d.id)).toMatchObject({ matchVerdict: 'different', matchConfidence: 30, matchReason: 'Other team' });
+      expect(get(s.id)).toMatchObject({ matchConfidence: 70 });
+      expect(get(s.id).matchVerdict).toBeUndefined();
+      const other = waiting('https://c.com/j/1', orig, { copyOf: null, checked: [orig + 100], failed: false, verdict: 'different', confidence: 30, reason: 'x' }); // a verdict about another job
+      expect(get(other.id).matchVerdict).toBeUndefined();
+    });
+    it('Not the same job on a copy waiting in attention records a same=0 answer for its match run; Apply anyway records none', () => {
+      const orig = mk('https://o.com/j/1');
+      const [a, b] = [waiting('https://a.com/j/1', orig), waiting('https://b.com/j/1', orig)];
+      f.svc.notDuplicate(a.id);
+      expect(answers(a.id)).toEqual([expect.objectContaining({ runId: a.run, same: false })]);
+      f.svc.applyAgain(b.id, true);
+      expect(answers(b.id)).toEqual([]);
+    });
+    it('a copy flagged by the exact title whose newest match found no same job records nothing; nor does a second Not the same job', () => {
+      const orig = mk('https://o.com/j/1');
+      const none = waiting('https://a.com/j/1', orig, { copyOf: null, checked: [orig], failed: false, verdict: 'different', confidence: 30, reason: 'r' });
+      f.svc.notDuplicate(none.id);
+      expect(answers(none.id)).toEqual([]);
+      const once = waiting('https://b.com/j/1', orig);
+      f.svc.notDuplicate(once.id);
+      try { f.svc.notDuplicate(once.id); } catch { /* refused or not: either way no second row */ }
+      expect(answers(once.id)).toHaveLength(1);
+    });
+    it('Not the same job on a flagged Done copy the AI did not move clears the flag and queues nothing', () => {
+      const orig = mk('https://o.com/j/1');
+      const w = waiting('https://a.com/j/1', orig);
+      f.svc.setStatus(w.id, 'done', 'user', { outcome: 'Abandoned' }); // the user put it in Done: no move event of the AI's
+      const queued: string[] = [];
+      f.enq.enqueue = (_id: number, kind: string) => (queued.push(kind), 0);
+      f.enq.flagExact = () => queued.push('flagExact') as never;
+      f.svc.notDuplicate(w.id);
+      expect([status(w.id).duplicateOf, status(w.id).status, queued]).toEqual([null, 'done', []]);
+    });
+    it('Not the same job on a flagged Inbox job (not waiting in attention) records no answer', () => {
+      const orig = mk('https://o.com/j/1');
+      const w = waiting('https://a.com/j/1', orig);
+      f.handle.db.update(jobs).set({ status: 'ingested' }).where(eq(jobs.id, w.id)).run(); // in the Inbox, not stopped
+      f.svc.notDuplicate(w.id);
+      expect(answers(w.id)).toEqual([]);
+    });
+    it('a moved copy answered Not the same job still has exactly one answer row (the answer path does not double it)', () => {
+      const orig = mk('https://o.com/j/1');
+      const m = moved('https://a.com/j/1', orig);
+      f.svc.notDuplicate(m.id);
+      expect(answers(m.id)).toEqual([expect.objectContaining({ runId: m.run, same: false })]);
+    });
+
+    it('each moved copy is listed once with its original and confidence; a score dismissal is not, and the score list is unchanged', () => {
+      const orig = mk('https://o.com/j/1');
+      const [a, b] = [moved('https://a.com/j/1', orig, 88), moved('https://b.com/j/1', orig, 95)];
+      const s = dismissed('https://s.com/j/1');
+      expect(dups()).toEqual([[b.id, b.ev, orig, 95], [a.id, a.ev, orig, 88]]);
+      expect(listed()).toEqual([[s, newest(s).id]]);
+      expect(f.svc.list().duplicates?.[0].at).toBe(new Date(f.clock.t).toISOString());
+    });
+
+    it('a note of "duplicate" without dup_run is not listed; no moved copy leaves the field out', () => {
+      const id = mk('https://a.com/j/1');
+      f.svc.setStatus(id, 'done', 'system', { outcome: 'Abandoned', note: 'duplicate' });
+      expect(f.svc.list().duplicates).toBeUndefined();
+    });
+
+    it.each([['no original', '{}'], ['no confidence', JSON.stringify({ copyOf: 1, checked: [1], failed: false })], ['a null original', JSON.stringify({ copyOf: null, checked: [], failed: false, confidence: 90 })]])('a copy whose match run has %s is not listed', (_n, outputJson) => {
+      const id = mk('https://a.com/j/1');
+      const run = f.handle.db.insert(runs).values({ jobId: id, kind: 'match', state: 'done', createdAt: new Date(f.clock.t), outputJson }).returning().get();
+      f.svc.setStatus(id, 'done', 'system', { outcome: 'Abandoned', note: 'duplicate', dupRun: run.id });
+      expect(f.svc.list().duplicates).toBeUndefined();
+    });
+
+    it('OK writes one answer row and no rating row, and the copy leaves the list; same:true writes same=1, OK all without same writes null (3-job fixture)', () => {
+      const orig = mk('https://o.com/j/1');
+      const [a, b, c] = ['https://a.com/j/1', 'https://b.com/j/1', 'https://c.com/j/1'].map((u) => moved(u, orig));
+      expect(f.svc.okRejected([{ jobId: a.id, eventId: a.ev }, { jobId: b.id, eventId: b.ev, same: true }])).toEqual({ cleared: 2 });
+      expect(answers(a.id)).toEqual([expect.objectContaining({ runId: a.run, same: null, at: new Date(f.clock.t) })]);
+      expect(answers(b.id)).toEqual([expect.objectContaining({ runId: b.run, same: true })]);
+      expect([a, b, c].map((x) => kinds(x.id))).toEqual([[], [], []]);
+      expect(dups()).toEqual([[c.id, c.ev, orig, 90]]);
+    });
+
+    it('a mixed batch writes the rating signal for the score item and the answer for the copy, in one go', () => {
+      const orig = mk('https://o.com/j/1');
+      const cp = moved('https://a.com/j/1', orig);
+      const s = dismissed('https://s.com/j/1');
+      expect(f.svc.okRejected([{ jobId: s, eventId: newest(s).id }, { jobId: cp.id, eventId: cp.ev }])).toEqual({ cleared: 2 });
+      expect([kinds(s), kinds(cp.id), answers(cp.id).length]).toEqual([['ok'], [], 1]);
+    });
+
+    it('a stale second OK is 409 and writes no row; so is a copy answered earlier in the same batch', () => {
+      const orig = mk('https://o.com/j/1');
+      const cp = moved('https://a.com/j/1', orig);
+      f.svc.okRejected([{ jobId: cp.id, eventId: cp.ev }]);
+      conflict(() => f.svc.okRejected([{ jobId: cp.id, eventId: cp.ev, same: true }]), GONE);
+      const c2 = moved('https://b.com/j/1', orig);
+      conflict(() => f.svc.okRejected([{ jobId: c2.id, eventId: c2.ev }, { jobId: c2.id, eventId: c2.ev }]), GONE);
+      expect([answers(cp.id).length, answers(c2.id).length]).toEqual([1, 0]);
+    });
+
+    it('a bad item fails the whole batch: the other copy and the score item get no row (3-job fixture)', () => {
+      const orig = mk('https://o.com/j/1');
+      const [a, b] = [moved('https://a.com/j/1', orig), moved('https://b.com/j/1', orig)];
+      const s = dismissed('https://s.com/j/1');
+      f.svc.setStatus(b.id, 'applied', 'user'); // moved on: no longer listed
+      conflict(() => f.svc.okRejected([{ jobId: a.id, eventId: a.ev }, { jobId: s, eventId: newest(s).id }, { jobId: b.id, eventId: b.ev }]), GONE);
+      expect([answers(a.id), answers(b.id), kinds(s)]).toEqual([[], [], []]);
+    });
+
+    it('the eventId must be the move event; a copy given an older event id is 409 and writes nothing', () => {
+      const orig = mk('https://o.com/j/1');
+      const cp = moved('https://a.com/j/1', orig);
+      conflict(() => f.svc.okRejected([{ jobId: cp.id, eventId: cp.ev - 1 }]), GONE);
+      expect(answers(cp.id)).toEqual([]);
+    });
+
+    it('an archived copy is not listed and cannot be OKd', () => {
+      const orig = mk('https://o.com/j/1');
+      const cp = moved('https://a.com/j/1', orig);
+      f.handle.db.update(jobs).set({ archivedAt: new Date(f.clock.t) }).where(eq(jobs.id, cp.id)).run();
+      expect(f.svc.list().duplicates).toBeUndefined();
+      conflict(() => f.svc.okRejected([{ jobId: cp.id, eventId: cp.ev }]), GONE);
+    });
+
+    it('moveBack and undoMoveBack on a moved copy are 400, and nothing changes', () => {
+      const orig = mk('https://o.com/j/1');
+      const cp = moved('https://a.com/j/1', orig);
+      bad(() => f.svc.moveBack(cp.id, cp.ev), 'A moved copy is answered with OK or Not the same job, not moved back.');
+      bad(() => f.svc.undoMoveBack(cp.id), 'Nothing to undo.');
+      expect(status(cp.id)).toMatchObject({ status: 'done', outcome: 'Abandoned' });
+      expect(dups()).toEqual([[cp.id, cp.ev, orig, 90]]);
+    });
+
+    it('a user move of a moved copy back to To decide (Done -> ingested) is 400, whether listed or already OKd; an outcome-edited copy is unaffected', () => {
+      const orig = mk('https://o.com/j/1');
+      const [cp, okd, other] = [moved('https://a.com/j/1', orig), moved('https://b.com/j/1', orig), moved('https://c.com/j/1', orig)];
+      f.svc.okRejected([{ jobId: okd.id, eventId: okd.ev }]);
+      const MSG = 'A moved copy is answered with OK or Not the same job, not moved back.';
+      bad(() => f.svc.setStatus(cp.id, 'ingested', 'user'), MSG);
+      bad(() => f.svc.setStatus(okd.id, 'ingested', 'user'), MSG);
+      expect([status(cp.id).status, status(okd.id).status]).toEqual(['done', 'done']);
+      expect(newest(cp.id).id).toBe(cp.ev);
+      f.svc.setStatus(other.id, 'done', 'user', { outcome: 'Rejected' }); // the user's own outcome edit: no longer the AI's move
+      f.svc.setStatus(other.id, 'ingested', 'user');
+      expect(status(other.id).status).toBe('ingested');
+    });
+
+    it('same:true on a Low score item is 400 and the batch writes nothing (2-item fixture)', () => {
+      const orig = mk('https://o.com/j/1');
+      const cp = moved('https://a.com/j/1', orig);
+      const s = dismissed('https://s.com/j/1');
+      bad(() => f.svc.okRejected([{ jobId: cp.id, eventId: cp.ev }, { jobId: s, eventId: newest(s).id, same: true }]), 'Only a moved copy can be answered the same job.');
+      expect([answers(cp.id), kinds(s)]).toEqual([[], []]);
+    });
+
+    it("another job's move event sent to moveBack is today's 409, not the moved-copy 400", () => {
+      const orig = mk('https://o.com/j/1');
+      const cp = moved('https://a.com/j/1', orig);
+      const s = dismissed('https://s.com/j/1');
+      conflict(() => f.svc.moveBack(s, cp.ev), GONE);
+    });
+
+    describe('answers and their Undo (I5, I10, I15, I16)', () => {
+      const MOVED_ON = "Can't undo: this job has moved on";
+      const state = (id: number) => { const j = status(id); return [j.status, j.outcome, j.duplicateOf, j.notDuplicates, j.applyAgainAt]; };
+      const evs = (id: number) => events(id).map((e) => `${e.fromStatus}>${e.toStatus}`);
+      const sames = (id: number) => answers(id).map((a) => a.same);
+      const setup = (n = 1) => {
+        const orig = mk('https://o.com/j/1');
+        const cps = Array.from({ length: n }, (_x, i) => moved(`https://c${i}.com/j/1`, orig));
+        for (const c of cps) seedRun(f, { jobId: c.id, kind: 'read', state: 'done', output: { companyName: 'Acme', positionTitle: `Eng ${c.id}`, location: null, workMode: null, salary: null, technologies: [], description: 'd', benefits: [], companyClaims: [] } }); // a read (each its own role), so the chain has a step left after the answer
+        return { orig, ...cps[0], cps };
+      };
+
+      it('Not the same job: a false answer, back to initialized, flag cleared; Undo puts back the move exactly (2-copy fixture)', () => {
+        const { orig, id, ev, cps } = setup(2);
+        const other = cps[1];
+        const before = state(id);
+        f.svc.dupAnswer(id, false, ev);
+        expect(sames(id)).toEqual([false]);
+        expect(evs(id).slice(-1)).toEqual(['done>initialized']);
+        expect(state(id)).toEqual(['initialized', null, null, [orig], null]);
+        f.clock.t += 1000;
+        f.cancelled.length = 0;
+        f.svc.undoDupAnswer(id, ev);
+        expect(state(id)).toEqual(before);
+        expect(status(id).duplicateOf).toBe(orig); // a restore with the wrong original goes red
+        expect([answers(id), allEvents(id).at(-1)?.id]).toEqual([[], ev]);
+        expect(f.svc.list().duplicates?.map((d) => d.jobId).sort()).toEqual([id, other.id].sort());
+        expect(f.cancelled).toContain(id);
+        expect([answers(other.id), state(other.id)[0]]).toEqual([[], 'done']);
+      });
+
+      it('Same job, apply anyway: a true answer and Apply anyway on; Undo clears it', () => {
+        const { id, ev } = setup();
+        f.svc.dupAnswer(id, true, ev);
+        expect([sames(id), status(id).status, status(id).applyAgainAt !== null]).toEqual([[true], 'initialized', true]);
+        f.clock.t += 1000;
+        f.svc.undoDupAnswer(id, ev);
+        expect([state(id)[0], status(id).applyAgainAt, answers(id)]).toEqual(['done', null, []]);
+      });
+
+      it('Undo after a screen finished (no event) restores; after the chain reached the Inbox (an event) it is refused and nothing changes', () => {
+        const { id, ev } = setup();
+        f.svc.dupAnswer(id, false, ev);
+        seedRun(f, { jobId: id, kind: 'screen', state: 'done', output: { obviousMisfit: false, reason: '' } });
+        const afterAnswer = [state(id), evs(id)];
+        f.svc.undoDupAnswer(id, ev);
+        expect(status(id).status).toBe('done');
+        f.svc.dupAnswer(id, false, ev);
+        f.svc.markIngested(id);
+        expect(evs(id).slice(-1)).toEqual(['initialized>ingested']);
+        const before = [state(id), evs(id), answers(id)];
+        bad(() => f.svc.undoDupAnswer(id, ev), MOVED_ON);
+        expect([state(id), evs(id), answers(id)]).toEqual(before);
+        expect(afterAnswer[1]).toEqual(evs(id).slice(0, -1));
+      });
+
+      it('OK, Not the same job, Undo: the OK is the answer again, the copy not listed; Undo OK then lists it', () => {
+        const { id, ev, run } = setup();
+        f.svc.okRejected([{ jobId: id, eventId: ev, same: true }]);
+        f.svc.dupAnswer(id, false, ev); // allowed after an OK
+        f.clock.t += 1000;
+        f.svc.undoDupAnswer(id, ev);
+        expect([sames(id), status(id).status, f.svc.list().duplicates]).toEqual([[true], 'done', undefined]);
+        expect(answers(id)[0].runId).toBe(run);
+        f.svc.undoOk([{ jobId: id, eventId: ev }]);
+        expect([answers(id), f.svc.list().duplicates?.map((d) => d.jobId)]).toEqual([[], [id]]);
+      });
+
+      it('an archived copy cannot be answered or undone; the neighbour is untouched', () => {
+        const { id, ev, cps } = setup(2);
+        f.svc.dupAnswer(id, false, ev);
+        f.svc.patch(id, { archived: true });
+        const before = [state(id), answers(id)];
+        bad(() => f.svc.undoDupAnswer(id, ev), MOVED_ON);
+        expect([state(id), answers(id)]).toEqual(before);
+        f.svc.patch(id, { archived: false });
+        f.svc.undoDupAnswer(id, ev);
+        f.svc.patch(id, { archived: true });
+        bad(() => f.svc.dupAnswer(id, false, ev), 'Restore the job first');
+        expect([answers(id), answers(cps[1].id)]).toEqual([[], []]);
+      });
+
+      it('a stale or foreign event id, or a job that is not a moved copy, is 409 and writes nothing', () => {
+        const { id, ev, cps } = setup(2);
+        conflict(() => f.svc.dupAnswer(id, false, ev - 1), GONE);
+        conflict(() => f.svc.dupAnswer(id, false, cps[1].ev), GONE);
+        conflict(() => f.svc.dupAnswer(mk('https://z.com/j/1'), false, 1), GONE);
+        expect([answers(id), state(id)[0]]).toEqual([[], 'done']);
+      });
+
+      it('a failure inside the answer rolls it all back and leaves the neighbour copy alone (2-copy fixture)', () => {
+        const { id, ev, cps } = setup(2);
+        f.handle.db.update(jobs).set({ duplicateOf: null }).where(eq(jobs.id, id)).run(); // nothing to clear or override
+        for (const same of [false, true]) {
+          bad(() => f.svc.dupAnswer(id, same, ev), same ? 'Nothing to apply anyway: this job has no possible duplicate' : 'This job is not marked as a possible duplicate');
+          expect([answers(id), state(id)[0], evs(id).slice(-1)]).toEqual([[], 'done', ['initialized>done']]);
+        }
+        f.svc.dupAnswer(cps[1].id, false, cps[1].ev);
+        expect(answers(id)).toEqual([]);
+      });
+
+      /** The copy is re-flagged to `to` and the AI moves it to Done again, on a new match run. */
+      const remove = (id: number, to: number) => {
+        f.handle.db.update(jobs).set({ duplicateOf: to }).where(eq(jobs.id, id)).run();
+        const r = f.handle.db.insert(runs).values({ jobId: id, kind: 'match', state: 'done', createdAt: new Date(f.clock.t), outputJson: JSON.stringify({ copyOf: to, checked: [to], failed: false, confidence: 95 }) }).returning().get();
+        f.svc.setStatus(id, 'done', 'system', { outcome: 'Abandoned', note: 'duplicate', dupRun: r.id });
+        return newest(id).id;
+      };
+
+      it('I5: OK, Same job apply anyway, Undo of the OK is refused, then Undo of apply anyway restores and the OK is the answer again', () => {
+        const { id, ev } = setup();
+        f.svc.okRejected([{ jobId: id, eventId: ev, same: true }]);
+        f.svc.dupAnswer(id, true, ev);
+        bad(() => f.svc.undoOk([{ jobId: id, eventId: ev }]), MOVED_ON);
+        expect(sames(id)).toEqual([true, true]);
+        f.clock.t += 1000;
+        f.svc.undoDupAnswer(id, ev);
+        expect([status(id).status, status(id).applyAgainAt, sames(id), f.svc.list().duplicates]).toEqual(['done', null, [true], undefined]);
+      });
+
+      it('I16: Not the same job re-flags to C and the copy is moved again: the old Undo is "moved on", not "too late", and nothing changes', () => {
+        const { id, ev } = setup();
+        f.svc.dupAnswer(id, false, ev);
+        const ev2 = remove(id, mk('https://cc.com/j/1'));
+        const before = [state(id), evs(id), answers(id)];
+        f.clock.t += 1000;
+        bad(() => f.svc.undoDupAnswer(id, ev), MOVED_ON);
+        expect([state(id), evs(id), answers(id), newest(id).id]).toEqual([...before, ev2]);
+      });
+
+      it("I16: the first toast's Undo cannot delete the answer given on the later move (to C); that one's own Undo works", () => {
+        const { id, ev, orig } = setup();
+        const c = mk('https://cc.com/j/1');
+        f.svc.dupAnswer(id, false, ev);
+        const ev2 = remove(id, c);
+        f.svc.dupAnswer(id, false, ev2);
+        f.clock.t += 1000;
+        const before = [state(id), evs(id), answers(id)];
+        bad(() => f.svc.undoDupAnswer(id, ev), MOVED_ON);
+        expect([state(id), evs(id), answers(id)]).toEqual(before);
+        f.svc.undoDupAnswer(id, ev2);
+        expect([status(id).status, status(id).duplicateOf, sames(id)]).toEqual(['done', c, [false]]); // the earlier move's own answer stays
+        expect(orig).not.toBe(c);
+      });
+
+      it('I16: OK all, Not the same job, Undo OK all is refused and the Not-the-same stays', () => {
+        const { id, ev } = setup();
+        f.svc.okRejected([{ jobId: id, eventId: ev }]);
+        f.svc.dupAnswer(id, false, ev);
+        bad(() => f.svc.undoOk([{ jobId: id, eventId: ev }]), MOVED_ON);
+        expect([sames(id), status(id).status]).toEqual([[null, false], 'initialized']);
+      });
+
+      it('I16: Not the same job, re-flagged to C, Apply anyway: the first Undo is refused and Apply anyway is kept', () => {
+        const { id, ev } = setup();
+        const c = mk('https://cc.com/j/1');
+        f.svc.dupAnswer(id, false, ev);
+        f.handle.db.update(jobs).set({ duplicateOf: c }).where(eq(jobs.id, id)).run(); // the re-judge flagged C
+        f.svc.applyAgain(id, true); // writes no status event
+        f.clock.t += 1000;
+        bad(() => f.svc.undoDupAnswer(id, ev), MOVED_ON);
+        expect([status(id).applyAgainAt !== null, status(id).duplicateOf, sames(id)]).toEqual([true, c, [false]]);
+      });
+
+      it('a missing move event is 400, not 500', () => {
+        const { id, ev } = setup();
+        f.svc.dupAnswer(id, false, ev);
+        f.handle.db.update(statusEvents).set({ dupRun: null }).where(eq(statusEvents.id, ev)).run();
+        bad(() => f.svc.undoDupAnswer(id, ev), MOVED_ON);
+        expect(answers(id)).toHaveLength(1);
+      });
+
+      it('a move whose run has no original is refused, nothing changes', () => {
+        const { id, ev, run } = setup();
+        f.svc.dupAnswer(id, false, ev);
+        f.handle.db.update(runs).set({ outputJson: '{}' }).where(eq(runs.id, run)).run();
+        bad(() => f.svc.undoDupAnswer(id, ev), MOVED_ON);
+        expect([answers(id).length, status(id).status]).toEqual([1, 'initialized']);
+      });
+
+      it('Undo past UNDO_WINDOW is "Too late" and Undo with no answer is too', () => {
+        const { id, ev } = setup();
+        bad(() => f.svc.undoDupAnswer(id, ev), 'Too late to undo that.');
+        f.svc.dupAnswer(id, false, ev);
+        f.clock.t += 61_000;
+        bad(() => f.svc.undoDupAnswer(id, ev), 'Too late to undo that.');
+        expect(answers(id)).toHaveLength(1);
+      });
+
+      it('Undo of an OK after the window is "Too late"; a repeated Undo of an OK is too', () => {
+        const { id, ev } = setup();
+        f.svc.okRejected([{ jobId: id, eventId: ev }]);
+        f.svc.undoOk([{ jobId: id, eventId: ev }]);
+        bad(() => f.svc.undoOk([{ jobId: id, eventId: ev }]), 'Too late to undo that.');
+        f.svc.okRejected([{ jobId: id, eventId: ev }]);
+        f.clock.t += 61_000;
+        bad(() => f.svc.undoOk([{ jobId: id, eventId: ev }]), 'Too late to undo that.');
+        expect(answers(id)).toHaveLength(1);
+      });
+
+      it('I15: OK all over a Low score item and a copy, then Undo OK all, restores both; past the window restores neither', () => {
+        const { id, ev } = setup();
+        const s = dismissed('https://s.com/j/1');
+        const items = [{ jobId: s, eventId: newest(s).id }, { jobId: id, eventId: ev }];
+        f.svc.okRejected(items);
+        expect([kinds(s), answers(id).length]).toEqual([['ok'], 1]);
+        f.clock.t += 1000;
+        expect(f.svc.undoOk(items)).toEqual({ restored: 2 });
+        expect([kinds(s), answers(id).length]).toEqual([[], 0]);
+        f.svc.okRejected(items);
+        f.clock.t += 61_000;
+        bad(() => f.svc.undoOk(items), 'Too late to undo that.');
+        expect([kinds(s), answers(id).length]).toEqual([['ok'], 1]);
+      });
+
+      it('I15: a refused copy part leaves the Low score ok row in place, whichever item comes first', () => {
+        const { id, ev } = setup();
+        const s = dismissed('https://s.com/j/1');
+        f.svc.okRejected([{ jobId: s, eventId: newest(s).id }, { jobId: id, eventId: ev }]);
+        f.svc.dupAnswer(id, false, ev);
+        for (const items of [[{ jobId: s, eventId: newest(s).id }, { jobId: id, eventId: ev }], [{ jobId: id, eventId: ev }, { jobId: s, eventId: newest(s).id }]]) {
+          bad(() => f.svc.undoOk(items), MOVED_ON);
+          expect([kinds(s), sames(id)]).toEqual([['ok'], [null, false]]);
+        }
+      });
+
+      describe("today's buttons on a moved copy (I14, I16)", () => {
+        it('Not the same job takes the answer path: back to initialized, a false row; a copy after OK keeps the OK row too', () => {
+          const { orig, id, ev, cps } = setup(2);
+          const ok = cps[1];
+          f.svc.okRejected([{ jobId: ok.id, eventId: ok.ev }]);
+          expect(f.svc.notDuplicate(id)).toBeUndefined();
+          expect(f.svc.notDuplicate(ok.id)).toBeUndefined();
+          expect([sames(id), state(id)]).toEqual([[false], ['initialized', null, null, [orig], null]]);
+          expect(sames(ok.id)).toEqual([null, false]); // the answer after OK is what counts
+          expect(evs(id).slice(-1)).toEqual(['done>initialized']);
+        });
+
+        it('a Done copy never reaches carryOn: no run is queued before the status leaves Done', () => {
+          const { id } = setup();
+          const queued = vi.spyOn(f.svc as unknown as { carryOn: () => void }, 'carryOn').mockImplementation(() => expect(status(id).status).toBe('initialized'));
+          f.svc.notDuplicate(id);
+          expect(queued).toHaveBeenCalledTimes(1);
+        });
+
+        it('apply-again on takes the answer path: a true row, Apply anyway on', () => {
+          const { id, ev } = setup();
+          expect(f.svc.applyAgain(id, true)).toBeUndefined();
+          expect([sames(id), status(id).status, status(id).applyAgainAt !== null]).toEqual([[true], 'initialized', true]);
+        });
+
+        it.each([true, false])('apply-again off right after an answer (same %s) is that answer\'s Undo', (same) => {
+          const { id, ev } = setup();
+          f.svc.dupAnswer(id, same, ev);
+          f.clock.t += 1000;
+          expect(f.svc.applyAgain(id, false)).toBeUndefined();
+          expect([state(id)[0], status(id).applyAgainAt, answers(id)]).toEqual(['done', null, []]);
+          expect(allEvents(id).at(-1)?.id).toBe(ev);
+        });
+
+        it('I16: Not the same job, re-flagged to another original, Apply anyway on the new flag; apply-again off is 400 MOVED_ON and Apply anyway stays', () => {
+          const { id, ev } = setup();
+          const c = mk('https://c.com/j/1');
+          f.svc.notDuplicate(id);
+          f.handle.db.update(jobs).set({ duplicateOf: c }).where(eq(jobs.id, id)).run(); // the new flag, at 70: it writes no status event
+          f.svc.applyAgain(id, true);
+          expect(status(id).applyAgainAt).not.toBeNull();
+          f.clock.t += 1000;
+          bad(() => f.svc.applyAgain(id, false), MOVED_ON);
+          expect([status(id).applyAgainAt !== null, sames(id), allEvents(id).at(-1)?.fromStatus, ev > 0]).toEqual([true, [false], 'done', true]);
+        });
+
+        it('apply-again off past the window is a 400 and never today\'s off: Apply anyway stays on', () => {
+          const { id, ev } = setup();
+          f.svc.dupAnswer(id, true, ev);
+          f.clock.t += 61_000;
+          bad(() => f.svc.applyAgain(id, false), 'Too late to undo that.');
+          expect([sames(id), status(id).applyAgainAt !== null]).toEqual([[true], true]);
+        });
+
+        it('apply-again off on an archived answered copy is 400 MOVED_ON and writes nothing, the other copy untouched (2-copy fixture)', () => {
+          const { id, ev, cps } = setup(2);
+          f.svc.dupAnswer(id, true, ev);
+          f.svc.dupAnswer(cps[1].id, true, cps[1].ev);
+          f.svc.patch(id, { archived: true });
+          bad(() => f.svc.applyAgain(id, false), MOVED_ON);
+          expect([sames(id), status(id).applyAgainAt !== null, sames(cps[1].id)]).toEqual([[true], true, [true]]);
+        });
+
+        it('apply-again off after the job went on (newest event is not the answer\'s) is still today\'s off', () => {
+          const { id, ev } = setup();
+          f.svc.dupAnswer(id, true, ev);
+          f.svc.markIngested(id);
+          expect(f.svc.applyAgain(id, false)).toBeUndefined();
+          expect([sames(id), status(id).applyAgainAt]).toEqual([[true], null]); // the answer stays; only the switch went off
+        });
+
+        it.each([['ingested', 'initialized'], ['done', 'applied']])('a newest event %s -> %s after the move is no answer\'s: today\'s off, and the move stays unanswered', (from, to) => {
+          const { id } = setup();
+          f.handle.db.insert(statusEvents).values({ jobId: id, fromStatus: from, toStatus: to, at: new Date(f.clock.t) }).run();
+          f.handle.db.update(jobs).set({ applyAgainAt: new Date(f.clock.t) }).where(eq(jobs.id, id)).run();
+          expect(f.svc.applyAgain(id, false)).toBeUndefined();
+          expect([status(id).applyAgainAt, answers(id)]).toEqual([null, []]);
+        });
+
+        it('a job with a done -> initialized event that is no answer\'s keeps today\'s off', () => {
+          const id = mk('https://p.com/j/1');
+          f.svc.setStatus(id, 'done', 'user', { outcome: 'Abandoned' });
+          f.svc.setStatus(id, 'initialized', 'system');
+          f.handle.db.update(jobs).set({ applyAgainAt: new Date(f.clock.t) }).where(eq(jobs.id, id)).run();
+          f.svc.applyAgain(id, false);
+          expect(status(id).applyAgainAt).toBeNull();
+        });
+      });
+
+      it('I10: Undo of apply anyway cancels what the answer queued (a screen)', () => {
+        const { id, ev } = setup();
+        f.svc.dupAnswer(id, true, ev);
+        seedRun(f, { jobId: id, kind: 'screen', state: 'running' });
+        f.cancelled.length = 0;
+        f.clock.t += 1000;
+        f.svc.undoDupAnswer(id, ev);
+        expect(f.cancelled).toEqual([id]);
+      });
+    });
+  });
+
   describe('OK Undo (I6)', () => {
     it('deletes the ok rows within 60 s: listed again with the same event; the others stay cleared (2-job fixture)', () => {
       const [a, b] = [dismissed('https://a.com/j/1'), dismissed('https://b.com/j/1')];
@@ -3985,6 +4535,12 @@ describe('historyOf (JobRef.history)', () => {
     expect(shape(historyOf(job({ status: 'done', outcome: 'Accepted' }), evs, null))).toEqual([['done', 'Rejected', '03'], ['done', 'Accepted', '07']]);
     expect(shape(historyOf(job({ status: 'applied' }), evs, null))).toEqual([['done', 'Rejected', '03'], ['done', 'Abandoned', '07']]);
   });
+  it('a move the AI made as a copy (dupRun) is marked byAi; any other move to Done is not', () => {
+    const mv = { ...ev('done', 'Abandoned', 3), dupRun: 9 } as Parameters<typeof historyOf>[1][number];
+    const plain = { ...ev('done', 'Abandoned', 5), dupRun: null } as Parameters<typeof historyOf>[1][number];
+    const h = historyOf(job({ status: 'done', outcome: 'Abandoned' }), [mv, plain], null);
+    expect(h.map((x) => x.byAi)).toEqual([true, undefined]);
+  });
   it('no signals, no entries; a non-Done event is no entry', () => {
     expect(historyOf(job({ status: 'applied' }), [ev('applied', null, 2)], null)).toEqual([]);
   });
@@ -4071,12 +4627,12 @@ describe('copies of applied jobs (similarApplied, companyJobs)', () => {
     expect(resumeStep([run(1, 'read'), run(2, 'match'), run(3, 'screen', { obviousMisfit: false, reason: '' })], true)).toBe('research');
   });
 
-  it('Not the same job on a stopped copy re-runs the exact check: another same-role job flags it, nothing is queued', () => {
+  it('Not the same job on a stopped copy re-runs the exact check: another same-role job flags it and queues one review of it', () => {
     const [A, C, B] = [add('Acme', 'Staff Eng'), add('Acme', 'Staff Eng'), add('Acme', 'Staff Eng')];
     f.handle.db.update(jobs).set({ duplicateOf: A }).where(eq(jobs.id, B)).run();
     f.calls.length = 0;
     f.svc.notDuplicate(B);
-    expect([f.handle.db.select().from(jobs).where(eq(jobs.id, B)).get()?.duplicateOf, f.calls]).toEqual([C, []]);
+    expect([f.handle.db.select().from(jobs).where(eq(jobs.id, B)).get()?.duplicateOf, f.calls]).toEqual([C, [{ jobId: B, kind: 'match' }]]);
   });
 
   describe('apply-again guards', () => {
@@ -4263,12 +4819,42 @@ describe('copies of applied jobs (similarApplied, companyJobs)', () => {
     expect(sum(B)).toMatchObject({ matchFailed: false, matchedBy: 'ai' });
   });
 
+  it('matchConfidence and matchReason carry the judge\'s numbers for its own flag, and nothing for another job\'s match or no confidence', () => {
+    const [A, B, C] = [add('Acme', 'Staff Eng'), add('Acme', 'Platform Eng'), add('Acme', 'Data Eng')];
+    f.handle.db.update(jobs).set({ duplicateOf: A }).where(eq(jobs.id, B)).run();
+    seedRun(f, { jobId: B, kind: 'match', state: 'done', output: { copyOf: A, checked: [A], failed: false, reason: 'same team', confidence: 61 } });
+    expect(sum(B)).toMatchObject({ matchConfidence: 61, matchReason: 'same team' });
+    seedRun(f, { jobId: B, kind: 'match', state: 'done', output: { copyOf: A, checked: [A], failed: false } });
+    expect(sum(B)).not.toHaveProperty('matchConfidence');
+    expect(sum(B)).not.toHaveProperty('matchReason');
+    seedRun(f, { jobId: B, kind: 'match', state: 'done', output: { copyOf: C, checked: [C], failed: false, reason: 'other', confidence: 90 } });
+    expect(sum(B)).not.toHaveProperty('matchConfidence'); // names another job: not this flag's
+  });
+
   it('matchedBy is title for a flag the read set, and a match that named another job is no AI flag', () => {
     const [A, B, C] = [add('Acme', 'Staff Eng'), add('Acme', 'Staff Eng'), add('Acme', 'Platform Eng')];
     f.handle.db.update(jobs).set({ duplicateOf: A }).where(eq(jobs.id, B)).run();
     expect(sum(B).matchedBy).toBe('title');
     seedRun(f, { jobId: B, kind: 'match', state: 'done', output: { copyOf: C, checked: [C], failed: false } });
     expect(sum(B).matchedBy).toBe('title');
+  });
+
+  it('matchedBy is title when the titles are equal even if the AI check said same; ai only when the titles differ', () => {
+    const [A, same, other] = [add('Acme', 'Staff Eng'), add('Acme', 'Staff Eng'), add('Acme', 'Platform Eng')];
+    for (const B of [same, other]) {
+      f.handle.db.update(jobs).set({ duplicateOf: A }).where(eq(jobs.id, B)).run();
+      seedRun(f, { jobId: B, kind: 'match', state: 'done', output: { copyOf: A, checked: [A], failed: false, confidence: 95 } });
+    }
+    expect([sum(same).matchedBy, sum(other).matchedBy]).toEqual(['title', 'ai']);
+  });
+
+  it('matchedBy is ai when both titles are blank or punctuation-only: no title to compare is no same title', () => {
+    const [A, blank, dots] = [add('Acme', ''), add('Acme', ''), add('Acme', '...')];
+    for (const [B, orig] of [[blank, A], [dots, A]] as const) {
+      f.handle.db.update(jobs).set({ duplicateOf: orig }).where(eq(jobs.id, B)).run();
+      seedRun(f, { jobId: B, kind: 'match', state: 'done', output: { copyOf: orig, checked: [orig], failed: false, confidence: 95 } });
+    }
+    expect([sum(blank).matchedBy, sum(dots).matchedBy]).toEqual(['ai', 'ai']);
   });
 
   it('appliedPosting: an applied job at the same link key, or whose submitted run landed on it; never itself or an unapplied job', () => {

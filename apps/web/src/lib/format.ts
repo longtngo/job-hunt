@@ -64,3 +64,15 @@ export function formatMessageTime(iso: string, now = Date.now()): string {
   const date = d.toLocaleDateString('en-US', d.getFullYear() === today.getFullYear() ? { month: 'numeric', day: 'numeric' } : { month: 'numeric', day: 'numeric', year: 'numeric' });
   return `${date} ${time}`;
 }
+
+const SITES: Record<string, string> = {
+  'linkedin.com': 'LinkedIn', 'indeed.com': 'Indeed', 'glassdoor.com': 'Glassdoor', 'dice.com': 'Dice', 'wellfound.com': 'Wellfound',
+  'ziprecruiter.com': 'ZipRecruiter', 'theladders.com': 'Ladders', 'greenhouse.io': 'Greenhouse', 'ashbyhq.com': 'Ashby', 'builtin.com': 'Built In',
+};
+/** The job site's name for the chain and the post comparison: a known site (its host or any subdomain) by brand, else the host without `www.`. */
+export function siteName(url: string): string {
+  let host: string;
+  try { host = new URL(url).hostname.replace(/^www\./, ''); } catch { return url; }
+  const known = Object.keys(SITES).find((k) => host === k || host.endsWith(`.${k}`));
+  return known ? SITES[known] : host;
+}

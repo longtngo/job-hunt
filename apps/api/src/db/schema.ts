@@ -61,7 +61,9 @@ export const statusEvents = sqliteTable('status_events', {
   dismissBelow: integer('dismiss_below'),
   /** The job row's outcome, follow-up and statusChangedAt before a user's plain move; null on every other event. */
   undoJson: text('undo_json'),
-});
+  /** Set only when the AI moved a copy to Done: the match run that judged it (its output holds copyOf and confidence). */
+  dupRun: integer('dup_run').references(() => runs.id),
+}, (t) => [index('status_events_job_id_id_idx').on(t.jobId, t.id)]); // a job's newest event (the moved-copy reads)
 
 /** Append-only log of the user's ratings ('score') and of AI re-scores under them ('rescore'); the current ratings are a fold over 'score' rows. */
 export const ratingEvents = sqliteTable(
@@ -168,7 +170,19 @@ export const profile = sqliteTable('profile', {
   applyPaused: integer('apply_paused', { mode: 'boolean' }).notNull().default(false),
   /** The user's score weights as JSON; null = none saved, so the score weighs every criterion equally. */
   scoreWeights: text('score_weights'),
+  /** Move a copy to Done by itself when the judge is at least `dupAutoMin` percent sure it is the same job. */
+  dupAutoOn: integer('dup_auto_on', { mode: 'boolean' }).notNull().default(true),
+  dupAutoMin: integer('dup_auto_min').notNull().default(85),
 });
+
+/** Append-only answers to a moved or flagged copy: the newest row per (job, run) is the answer. same: 1 same job, 0 not the same, null = OK all (never counted). */
+export const duplicateAnswers = sqliteTable('duplicate_answers', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  jobId: integer('job_id').notNull().references(() => jobs.id),
+  runId: integer('run_id').notNull().references(() => runs.id),
+  same: integer('same', { mode: 'boolean' }),
+  at: ts('at').notNull(),
+}, (t) => [index('duplicate_answers_run_id_job_id_idx').on(t.runId, t.jobId)]); // the per-poll read (by run) and a copy's answer for its run
 
 /** One run of the learner; at most one is 'running' (the partial unique index makes the check-and-insert atomic). */
 export const learnRuns = sqliteTable(

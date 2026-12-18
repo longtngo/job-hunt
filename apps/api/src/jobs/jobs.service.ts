@@ -1,17 +1,18 @@
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, type OnModuleInit } from '@nestjs/common';
 import {
   addDays, BREAKDOWN_KEYS, MatchOutput, PIPELINE_STEPS, roleKey, statusLabel, autoDismissAfterRefreshNote, bareName, leadingUrl, autoDismissNote, companyKey, isOldResearch, localDay, rejectName, researchExpiresAt, belowLine, copy, shortSalary, postedBand, bandMoved, errorMessage, clearsLine, canMove, urlKey, effectiveScore, hasRatings, foldRatings, foldNotes, agreement, learnedLine, lessonStats, scoreWeightsFromProfile,
-  type Client, type CompanyView, type HistoryItem, type RejectedEntry, type SignalKind, type CreateJobsResult, type CreateManualResult, type ManualJobInput, type ErrorKind, type JobDetail, type JobRef, type LearnedLine, type JobSummary, type JobsData, type Outcome, type ParseOutput,
+  type Client, type CompanyView, type HistoryItem, type RejectedEntry, type DuplicateEntry, type SignalKind, type CreateJobsResult, type CreateManualResult, type ManualJobInput, type ErrorKind, type JobDetail, type JobRef, type LearnedLine, type JobSummary, type JobsData, type Outcome, type ParseOutput,
   type PipelineKind, type ResearchOutput, type RunKind, type RunRow as RunDto, type ScoreOutput, type ScreenOutput, type Status, type ScoreKey, type RatingRow, type YourScores, type YourScoresPatch, type BreakdownKey,
   APPLY_OPEN_STATES, protectedApplying, SNOOZE_WAKE_NOTE, type ApplyRecord, type ApplyState,
 } from '@jh/shared';
 import { z } from 'zod';
-import { and, asc, desc, eq, gte, inArray, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { extractText } from 'unpdf';
 import type { DbHandle } from '../db/db';
-import { applyRuns, chatMessages, jobs, learnedPrefs, profile, ratingEvents, rounds, runs, statusEvents, type RunJson } from '../db/schema';
+import { answeredPairs, listedDup, movedCopy, moveOf, writeDupAnswer, type Move } from './duplicates';
+import { applyRuns, chatMessages, duplicateAnswers, jobs, learnedPrefs, profile, ratingEvents, rounds, runs, statusEvents, type RunJson } from '../db/schema';
 import { storedRun } from '../stored-json';
 import { activePrefs, CHUNK, learnedOf, out, researchOutput, ratingRows, readOutput, scoreOutput, screenOutput, scoreInputsChanged, storedPairs, useLearned } from '../learning/state';
 import { DB } from '../db/tokens';
@@ -25,9 +26,13 @@ export const CLOCK = Symbol('CLOCK');
 export type RunRow = typeof runs.$inferSelect;
 type JobRow = typeof jobs.$inferSelect;
 type StatusEventRow = typeof statusEvents.$inferSelect;
+/** A moved copy per job id, with its match run's output and whether its run has an answer row. */
+type Moves = Map<number, Move & { answered: boolean; match: MatchOutput | null }>;
 
 /** How long after "I applied" its Undo is still taken. */
 const UNDO_WINDOW = 60_000;
+/** The 400 for any hand move of a copy the AI moved to Done back to To decide. */
+const MOVED_COPY_REFUSAL = 'A moved copy is answered with OK or Not the same job, not moved back.';
 const SNOOZE_MAX = 366 * 86_400_000;
 const SnoozeIso = z.iso.datetime({ offset: true }); // an explicit offset; also rejects date-only and rolled-over days (2027-02-30)
 /** Round outcomes that close a round; a null or Pending round is still upcoming. */
@@ -235,7 +240,7 @@ const atsPosting = (url: string) => {
   return null;
 };
 /** Two postings on one ATS board under different ids are two jobs: a company never posts one job twice on its own board. */
-const sameBoardOtherPosting = (a: string, b: string) => {
+export const sameBoardOtherPosting = (a: string, b: string) => {
   const [x, y] = [atsPosting(a), atsPosting(b)];
   return !!x && !!y && x.board === y.board && x.id !== y.id;
 };
@@ -275,6 +280,21 @@ export interface CopyIndex {
   notSame: Map<number, Set<number>>;
 }
 export const push = <K, V>(m: Map<K, V[]>, k: K, v: V) => { const a = m.get(k); if (a) a.push(v); else m.set(k, [v]); };
+/** A job as a line of text names it: its company as the job's own summary shows it, and its title; null while it has no readable read. */
+export function originalLabel(db: DbHandle['db'], jobId: number): { company: string; title: string } | null {
+  const o = db.select({ byHand: jobs.byHand }).from(jobs).where(eq(jobs.id, jobId)).get();
+  const rs = db.select().from(runs).where(eq(runs.jobId, jobId)).orderBy(asc(runs.id)).all().filter((r) => isPipelineKind(r.kind));
+  const post = o && barePosters(readOutput(newestDone(rs, 'read')));
+  return post ? { company: companyOf(post, rs, typedRead(o.byHand, rs)).name, title: post.positionTitle } : null;
+}
+/** `originalLabel` remembered per job: a caller that labels many moves of the same few originals reads each original once. */
+export function labeller(db: DbHandle['db']): (jobId: number) => { company: string; title: string } | null {
+  const seen = new Map<number, { company: string; title: string } | null>();
+  return (jobId) => { if (!seen.has(jobId)) seen.set(jobId, originalLabel(db, jobId)); return seen.get(jobId)!; };
+}
+/** The runs with `ids`, read once, by id. */
+export const runsById = (db: DbHandle['db'], ids: number[]): Map<number, RunRow> =>
+  new Map(ids.length ? db.select().from(runs).where(inArray(runs.id, ids)).all().map((r) => [r.id, r]) : []);
 export const matchOutput = (r?: RunRow): MatchOutput | null => { const o = MatchOutput.safeParse(out(r)); return o.success ? o.data : null; };
 /** JobRef.history, oldest first: appliedAt, each move to Done (the newest with the job's current outcome: an outcome edit writes no
  * event), the archive, and "in your Inbox". */
@@ -282,7 +302,7 @@ export function historyOf(o: JobRow, events: StatusEventRow[], applied: Applied 
   const done = events.filter((e) => e.toStatus === 'done');
   const items: HistoryItem[] = [
     ...(applied ? [{ kind: 'applied' as const, at: applied.at.toISOString() }] : []),
-    ...done.map((e) => ({ kind: 'done' as const, outcome: ((e === done.at(-1) && o.status === 'done' ? o.outcome : e.outcome) ?? undefined) as Outcome | undefined, at: e.at.toISOString() })),
+    ...done.map((e) => ({ kind: 'done' as const, outcome: ((e === done.at(-1) && o.status === 'done' ? o.outcome : e.outcome) ?? undefined) as Outcome | undefined, at: e.at.toISOString(), ...(e.dupRun != null && { byAi: true as const }) })),
     ...(o.archivedAt ? [{ kind: 'archived' as const, at: o.archivedAt.toISOString() }] : []),
     ...(o.status === 'ingested' && !o.archivedAt ? [{ kind: 'inbox' as const, at: o.statusChangedAt.toISOString() }] : []),
   ];
@@ -443,6 +463,11 @@ export class JobsService implements OnModuleInit {
   }
 
   onModuleInit(): void {
+    this.enqueuer.onDupMove((jobId, runId) => {
+      this.setStatus(jobId, 'done', 'system', { outcome: 'Abandoned', note: 'duplicate', dupRun: runId });
+      this.enqueuer.cancelJob(jobId); // I10: nothing the system queued for the copy runs on
+      this.log.log({ event: 'duplicate-moved', jobId, runId });
+    });
     this.enqueuer.onScoreDone((jobId, score) => {
       this.markIngested(jobId);
       if (score === null) return; // an output-less run has no score of its own; never act on an older one
@@ -621,13 +646,21 @@ export class JobsService implements OnModuleInit {
   }
 
   /** OK (all): one `ok` signal per listed item on its dismissal event, all or nothing (I3). */
-  okRejected(items: { jobId: number; eventId: number }[]): { cleared: number } {
+  okRejected(items: { jobId: number; eventId: number; same?: true }[]): { cleared: number } {
     const r = this.db.transaction(() => {
       // One read of each for the batch; an OK writes no status event, so `newest` stays true while the loop runs.
       const batch = { okd: this.okEvents(), newest: this.newestEventsOf(items.map((i) => i.jobId)) };
       const weights = this.weights(); // one resolve for the batch: signal() runs per item, up to LISTED_MAX
-      for (const { jobId, eventId } of items) {
+      for (const { jobId, eventId, same } of items) {
+        const dup = batch.newest.get(jobId)?.dupRun != null ? listedDup(this.db, jobId) : null; // the batch's one event read says which items are moves
+        if (dup) {
+          // A moved copy: its answer row only, never a rating signal (I11). A repeated item finds its answer and falls to requireListed's 409.
+          if (dup.eventId !== eventId) throw new ConflictException('That job is no longer in Rejected automatically.');
+          writeDupAnswer(this.db, jobId, dup.runId, same ?? null, new Date(this.now()));
+          continue;
+        }
         this.requireListed(jobId, eventId, batch);
+        if (same) throw new BadRequestException('Only a moved copy can be answered the same job.'); // a client mistake is refused, not ignored
         this.signal(jobId, 'ok', eventId, 'user', weights);
         batch.okd.add(eventId); // as the row just written: a repeated item is refused too
       }
@@ -643,6 +676,14 @@ export class JobsService implements OnModuleInit {
     const unique = [...new Map(items.map((i) => [`${i.jobId}:${i.eventId}`, i])).values()];
     const r = this.db.transaction(() => {
       for (const { jobId, eventId } of unique) {
+        const move = this.db.select({ dupRun: statusEvents.dupRun }).from(statusEvents).where(and(eq(statusEvents.id, eventId), eq(statusEvents.jobId, jobId))).get();
+        if (move?.dupRun != null) { // a moved copy: its OK is the newest answer row of the run, not a rating row
+          const a = this.newestAnswer(jobId, move.dupRun);
+          if (!a || this.now() - a.at.getTime() > UNDO_WINDOW) throw new BadRequestException('Too late to undo that.');
+          if (this.newestEvent(jobId)?.id !== eventId) throw new BadRequestException(copy.rejected.undoRefused); // a later answer's event follows the move
+          this.db.delete(duplicateAnswers).where(eq(duplicateAnswers.id, a.id)).run();
+          continue;
+        }
         const ok = this.db.select().from(ratingEvents)
           .where(and(eq(ratingEvents.jobId, jobId), eq(ratingEvents.kind, 'ok'), eq(ratingEvents.statusEventId, eventId))).get();
         if (!ok || this.now() - ok.at.getTime() > UNDO_WINDOW) throw new BadRequestException('Too late to undo that.');
@@ -654,10 +695,55 @@ export class JobsService implements OnModuleInit {
     return r;
   }
 
+  /** The newest answer row of a moved copy's run: the one that counts. */
+  private newestAnswer(jobId: number, runId: number) {
+    return this.db.select().from(duplicateAnswers).where(and(eq(duplicateAnswers.jobId, jobId), eq(duplicateAnswers.runId, runId))).orderBy(desc(duplicateAnswers.id)).get();
+  }
+
+  /** "Not the same job" (`same` false) or "Same job, apply anyway" (true) on a moved copy, also after its OK: appends the answer, puts the
+   * job back to `initialized` (a done -> initialized event) and carries on as today's `notDuplicate` / `applyAgain(on)` do. `eventId`
+   * must be the move event: a stale tab is a 409 and nothing is written. All or nothing. */
+  dupAnswer(jobId: number, same: boolean, eventId: number): void {
+    this.db.transaction(() => {
+      const m = movedCopy(this.db, jobId);
+      if (!m || eventId !== m.eventId) throw new ConflictException('That job is no longer in Rejected automatically.');
+      // an archived copy: notDuplicate / applyAgain refuse it below, and the transaction takes the answer back
+      writeDupAnswer(this.db, jobId, m.runId, same, new Date(this.now()));
+      this.setStatus(jobId, 'initialized', 'system');
+      if (same) this.applyAgain(jobId, true); else this.notDuplicate(jobId);
+    });
+  }
+
+  /** Undo of `dupAnswer`: deletes the run's newest answer and puts the job back as the move left it, only while that answer's own
+   * done -> initialized event is still the job's newest, the job is not archived and Apply anyway still matches the answer (a later one
+   * on a new flag writes no event). `eventId` is the move event the answer was given on. Anything else is a 400 and nothing changes. */
+  undoDupAnswer(jobId: number, eventId: number): void {
+    this.db.transaction(() => {
+      const j = this.job(jobId);
+      const move = this.db.select().from(statusEvents).where(and(eq(statusEvents.jobId, jobId), isNotNull(statusEvents.dupRun))).orderBy(desc(statusEvents.id)).get();
+      if (!move?.dupRun || move.id !== eventId) throw new BadRequestException(copy.rejected.undoRefused); // a toast of an earlier move (the copy was moved again) is stale
+      const a = this.newestAnswer(jobId, move.dupRun);
+      if (!a || this.now() - a.at.getTime() > UNDO_WINDOW) throw new BadRequestException('Too late to undo that.');
+      const since = this.db.select().from(statusEvents).where(and(eq(statusEvents.jobId, jobId), gt(statusEvents.id, move.id))).orderBy(asc(statusEvents.id)).all();
+      const copyOf = matchOutput(this.db.select().from(runs).where(eq(runs.id, move.dupRun)).get())?.copyOf ?? null;
+      const own = since.length === 1 && since[0].fromStatus === 'done' && since[0].toStatus === 'initialized';
+      // an OK row (same null) never equals the boolean, so only an answer of Not the same / apply anyway passes
+      if (!own || (j.applyAgainAt !== null) !== a.same || j.archivedAt || copyOf === null) throw new BadRequestException(copy.rejected.undoRefused);
+      this.db.delete(duplicateAnswers).where(eq(duplicateAnswers.id, a.id)).run();
+      this.db.delete(statusEvents).where(eq(statusEvents.id, since[0].id)).run();
+      const kept = dismissedOf(j).filter((x) => x !== copyOf);
+      this.db.update(jobs).set({ status: 'done', outcome: move.outcome as Outcome | null, statusChangedAt: move.at, duplicateOf: copyOf,
+        notDuplicates: kept.length ? kept : null, notDuplicateOf: null, applyAgainAt: null }).where(eq(jobs.id, jobId)).run();
+      this.enqueuer.cancelJob(jobId); // I10: whatever the answer queued (a screen, a research) is cut again
+    });
+  }
+
   /** Not right: a listed job back to the Inbox, saving `scores` first; with scores it moves only if they clear the current line (I4),
    * else 409 and nothing is saved. The writer of a done -> ingested event besides a user's own move (setStatus; isMovedBack reads both). No outcome (R7). */
   moveBack(jobId: number, eventId: number, scores?: YourScoresPatch): void {
     this.job(jobId);
+    const sent = this.db.select({ dupRun: statusEvents.dupRun }).from(statusEvents).where(and(eq(statusEvents.id, eventId), eq(statusEvents.jobId, jobId))).get();
+    if (sent && sent.dupRun !== null) throw new BadRequestException(MOVED_COPY_REFUSAL);
     // Resolved at the TOP, before the transaction: the `moved_back` row is written on the no-scores path too (Rejected.tsx
     // sends `{ eventId }` alone), so resolving inside `if (scores)` leaves that row on the default weights. `p` is read once
     // and feeds both the weights and the line check below, so threading adds no second profile select.
@@ -914,7 +1000,7 @@ export class JobsService implements OnModuleInit {
   }
 
   /** `today` is the user's calendar day (the browser's), for the follow-up a move to Applied sets; else the server's local day. `from`: the status the user saw; a different current one is a 409 with nothing written. */
-  setStatus(jobId: number, to: Status, by: 'user' | 'system', opts: { outcome?: Outcome; note?: string; today?: string; from?: Status; dismiss?: { score: number; below: number; refresh: boolean }; agentSignal?: boolean; snoozeUntil?: string } = {}): { eventId: number | null } {
+  setStatus(jobId: number, to: Status, by: 'user' | 'system', opts: { outcome?: Outcome; note?: string; today?: string; from?: Status; dismiss?: { score: number; below: number; refresh: boolean }; agentSignal?: boolean; snoozeUntil?: string; dupRun?: number } = {}): { eventId: number | null } {
     if (to === 'done' && !opts.outcome) throw new BadRequestException('Done needs an outcome');
     if (to !== 'done' && opts.outcome) throw new BadRequestException('An outcome only goes with Done');
     if (opts.snoozeUntil !== undefined && to !== 'snoozed') throw new BadRequestException('A wake time only goes with Snoozed');
@@ -964,6 +1050,8 @@ export class JobsService implements OnModuleInit {
         return dropped;
       }
       if (by === 'user' && !canMove(j.status, to)) throw new BadRequestException(`Can't move a ${statusLabel(j.status)} job to ${statusLabel(to)}`);
+      // A copy the AI moved to Done is answered (OK, Not the same job), never moved back by hand: the same refusal as moveBack.
+      if (by === 'user' && j.status === 'done' && to === 'ingested' && movedCopy(this.db, jobId)) throw new BadRequestException(MOVED_COPY_REFUSAL);
       // A Done job the user moves back while it is listed under Rejected automatically is a "not right" too (the same moved_back signal as moveBack).
       const newestBefore = by === 'user' && j.status === 'done' && to === 'ingested' ? this.newestEvent(jobId) : null;
       const wasListed = !!newestBefore && this.rejectedEntries([j], new Map([[jobId, newestBefore]])).length > 0;
@@ -981,7 +1069,7 @@ export class JobsService implements OnModuleInit {
           jobId, fromStatus: j.status, toStatus: to, outcome: opts.outcome ?? null, note: opts.note ?? null, at, followUpSet,
           // What Undo puts back: the row as it was before a user's move.
           undoJson: by === 'user' ? JSON.stringify({ outcome: j.outcome, followUpOn: j.followUpOn, followUpReason: j.followUpReason, statusChangedAt: j.statusChangedAt.getTime(), snoozeUntil: j.snoozeUntil?.getTime() ?? null, agent: opts.agentSignal !== undefined || undefined }) : null,
-          refreshScore: opts.dismiss?.refresh ? opts.dismiss.score : null, refreshBelow: opts.dismiss?.refresh ? opts.dismiss.below : null, dismissScore: opts.dismiss?.score ?? null, dismissBelow: opts.dismiss?.below ?? null,
+          refreshScore: opts.dismiss?.refresh ? opts.dismiss.score : null, refreshBelow: opts.dismiss?.refresh ? opts.dismiss.below : null, dismissScore: opts.dismiss?.score ?? null, dismissBelow: opts.dismiss?.below ?? null, dupRun: opts.dupRun ?? null,
         })
         .returning({ id: statusEvents.id }).get();
       eventId = ev.id;
@@ -1083,8 +1171,12 @@ export class JobsService implements OnModuleInit {
 
   /** "Not the same job": clears the flag (or dismisses the blocking job), remembers the pair, and on a stopped copy re-runs the
    * exact check without it; another match flags that one, else it carries on (resumeStep; a hand-added job skips the judge). A flagged
-   * job that was not stopped (an Inbox job whose re-read the judge flagged) carries on from the screen: whatever step is missing since the read. */
+   * job that was not stopped (an Inbox job whose re-read the judge flagged) first judges the look-alikes its newest match left unchecked
+   * (a full match, as for a stopped copy), then carries on from the screen: whatever step is missing since the read. With Apply anyway on
+   * it never judges: a verdict could not flag it. */
   notDuplicate(jobId: number): void {
+    const m = movedCopy(this.db, jobId); // a copy the AI moved (outcome still its own): the answer is the same button's other path
+    if (m) return this.dupAnswer(jobId, false, m.eventId);
     const j = this.job(jobId);
     if (j.archivedAt) throw new BadRequestException('Restore the job first');
     const other = j.duplicateOf ?? this.appliedCopy(j, this.copyIndex())?.id ?? null;
@@ -1093,14 +1185,19 @@ export class JobsService implements OnModuleInit {
     this.db.transaction(() => {
       const cleared = { duplicateOf: null, notDuplicates: [...dismissedOf(j), other], notDuplicateOf: null };
       this.db.update(jobs).set(cleared).where(eq(jobs.id, jobId)).run();
+      // A copy waiting in Needs your attention whose judge said same: this answer is a counted "not the same" for that match (no Undo, as the
+      // button has none here). A moved copy's answer row is already written (dupAnswer), and Apply anyway records none.
+      const said = stopped ? sinceRead(this.pipelineRuns(jobId), 'match') : undefined;
+      if (said && matchOutput(said)?.copyOf === other && !this.newestAnswer(jobId, said.id)) writeDupAnswer(this.db, jobId, said.id, false, new Date(this.now()));
+      if (j.status === 'done') return; // any flagged Done job (a moved copy whose outcome the user changed, or one the user put in Done): no AI work on it, the flag and the pair are all this answer changes
       // A flag on an Inbox job ended its re-read's chain at the match; a job blocked only through blockedBy lost no step.
       if (!stopped && j.duplicateOf === null) return;
       const pipeline = this.pipelineRuns(jobId);
       const post = readOutput(newestDone(pipeline, 'read'));
       const me = { ...j, ...cleared };
       const next = stopped && post ? exactCopyOf(this.db, me, post, pipeline, (id) => this.pipelineRuns(id), this.log) : undefined;
-      if (next !== undefined) this.db.update(jobs).set({ duplicateOf: next }).where(eq(jobs.id, jobId)).run();
-      else if (post && (pipeline.some((r) => r.kind === 'match' && (r.state === 'queued' || r.state === 'running')) || this.unjudged(me, other, post, pipeline))) {
+      if (next !== undefined) this.enqueuer.flagExact(this.db, jobId, next);
+      else if (post && (pipeline.some((r) => r.kind === 'match' && (r.state === 'queued' || r.state === 'running')) || this.unjudged(me, post, pipeline))) {
         // A live match took its candidates before the dismissal, or the judge stopped at the dismissed job: one fresh match asks the rest
         // (the enqueue supersedes a live one, whose late verdict is then discarded, so a job never has two). It carries the chain on
         // (complete()); with every step already done (a score that finished under the side-path guard) there is nothing for it to carry
@@ -1111,20 +1208,27 @@ export class JobsService implements OnModuleInit {
     });
   }
 
-  /** The judge flagged `me` as a copy of `other` (the newest match since the read) and stopped there: a candidate it never checked is left
-   * (the cap and the dismissed pair taken into account). Never for a hand-added job, which is never judged. */
-  private unjudged(me: JobRow, other: number, post: ParseOutput, pipeline: RunRow[]): boolean {
+  /** A stopped copy's newest match since the read (the flag's own review judges only the flagged original; none at all for a row flagged
+   * before reviews existed) left a candidate unchecked (the cap and the dismissed pair taken into account). Never for a hand-added job,
+   * which is never judged. */
+  private unjudged(me: JobRow, post: ParseOutput, pipeline: RunRow[]): boolean {
     const judged = matchOutput(sinceRead(pipeline, 'match'));
-    if (me.byHand || judged?.copyOf !== other) return false;
+    if (me.byHand || me.applyAgainAt !== null) return false; // a copy with Apply anyway on is never flagged by a verdict: a judge run would be thrown away
     const byJob = new Map<number, RunRow[]>(); // one read of every run, as the judge does
     for (const r of this.db.select().from(runs).orderBy(asc(runs.id)).all()) push(byJob, r.jobId, r);
-    return matchCandidates(this.db, me, post, pipeline, (id) => byJob.get(id) ?? [], this.log).some((c) => !judged.checked.includes(c.job.id));
+    return matchCandidates(this.db, me, post, pipeline, (id) => byJob.get(id) ?? [], this.log).some((c) => !judged?.checked.includes(c.job.id));
   }
 
   /** Apply anyway (on) and its Undo (off): on carries a stopped copy on once, never through the judge; off
    * blocks again and cancels the carry-on step while it is queued (the queued pipeline runs of a job the flag stops, which is a flagged
    * job not yet in the Inbox; any other job keeps its queue). On needs something to override: a flag, an applied copy or a recorded applied-before stop. */
   applyAgain(jobId: number, on: boolean): void {
+    const m = movedCopy(this.db, jobId);
+    if (m && on) return this.dupAnswer(jobId, true, m.eventId);
+    if (!on) { // off on a job whose newest event is an answer's done -> initialized is that answer's Undo, never today's off
+      const [last, before] = this.db.select().from(statusEvents).where(eq(statusEvents.jobId, jobId)).orderBy(desc(statusEvents.id)).limit(2).all();
+      if (last?.fromStatus === 'done' && last.toStatus === 'initialized' && before?.dupRun != null) return this.undoDupAnswer(jobId, before.id);
+    }
     const j = this.job(jobId);
     if (j.archivedAt) throw new BadRequestException('Restore the job first');
     if (on === (j.applyAgainAt !== null)) return;
@@ -1391,8 +1495,10 @@ export class JobsService implements OnModuleInit {
       const applying = this.openRuns();
       const sent = this.sentJobs();
       const chatted = this.chattedJobs();
-      const summaries = all.map((j) => this.view(j, p.version, noProfile, p.homeCity, weights, newest.get(j.id) ?? null, mineOf(j.id), applying, sent, chatted, idx).summary);
-    return { jobs: summaries, ...(aiPaused && { aiPaused }), noProfile, rejected: this.rejectedEntries(all, newest), line: p.autoDismissBelow };
+      const moves = this.movesOf(all, newest);
+      const summaries = all.map((j) => this.view(j, p.version, noProfile, p.homeCity, weights, newest.get(j.id) ?? null, mineOf(j.id), applying, sent, chatted, idx, moves.get(j.id)).summary);
+    const duplicates = this.duplicateEntries(moves, newest);
+    return { jobs: summaries, ...(aiPaused && { aiPaused }), noProfile, rejected: this.rejectedEntries(all, newest), ...(duplicates.length && { duplicates }), line: p.autoDismissBelow };
   }
 
   /** The list summaries of `ids` only (the apply queue's rows), with the open runs and sent jobs read once. */
@@ -1411,6 +1517,23 @@ export class JobsService implements OnModuleInit {
     return rows.map((j) => this.view(j, p.version, noProfile, p.homeCity, weights, undefined, undefined, applying, sent, chatted, idx).summary);
   }
 
+  /** The moved copies among `rows` (`moveOf` on the job and newest event the list already holds), each with its match run's output and
+   * whether its run has an answer row: one read of the answers and one of the runs for all of them, never one per copy. */
+  private movesOf(rows: JobRow[], newest: Map<number, StatusEventRow>): Moves {
+    const moves = rows.flatMap((j) => { const m = moveOf(j, newest.get(j.id)); return m ? [{ jobId: j.id, ...m }] : []; });
+    if (!moves.length) return new Map();
+    const runIds = moves.map((m) => m.runId);
+    const answered = answeredPairs(this.db, runIds);
+    const runRows = runsById(this.db, runIds);
+    return new Map(moves.map((m) => [m.jobId, { ...m, answered: answered.has(`${m.jobId}:${m.runId}`), match: matchOutput(runRows.get(m.runId)) }]));
+  }
+
+  /** `moved` of a summary: the AI's move of a job whose newest event is that move, answered with OK or not (the one way back after OK is its two answers). An archived copy keeps it (its note says so); the web offers it no answer. */
+  private movedOf(m: { eventId: number; match: MatchOutput | null } | undefined): { moved?: { eventId: number; confidence: number } } {
+    const confidence = m?.match?.confidence;
+    return m && confidence !== undefined ? { moved: { eventId: m.eventId, confidence } } : {};
+  }
+
   /** I1: a job is listed iff it is Done, not archived, its newest status event is a below-the-line dismissal, its outcome is still that
    * event's, and no OK confirmed that event. Best score first, ties newest dismissal first (R3). Every other case (moved since, a user's
    * Pass, re-dismissed: its new event; an outcome the user set since, which writes no event: they decided it) is not listed. */
@@ -1420,6 +1543,16 @@ export class JobsService implements OnModuleInit {
       if (j.status !== 'done' || j.archivedAt !== null || e?.toStatus !== 'done' || j.outcome !== e.outcome || e.dismissScore === null || e.dismissBelow === null || okd.has(e.id)) return [];
       return [{ jobId: j.id, eventId: e.id, score: e.dismissScore, below: e.dismissBelow, refresh: e.refreshScore !== null, at: e.at.toISOString() }];
     }).sort((a, b) => b.score - a.score || b.eventId - a.eventId);
+  }
+
+  /** The moved copies waiting for an answer (unarchived, unanswered: `listedDup`'s rule), newest move first; `dupOf` and `confidence` come
+   * from the move's match run. A copy whose run output names no original or confidence is left out. */
+  private duplicateEntries(moves: Moves, newest: Map<number, StatusEventRow>): DuplicateEntry[] {
+    return [...moves].flatMap(([jobId, m]) => {
+      const o = m.match;
+      return !m.archived && !m.answered && o && o.copyOf !== null && o.confidence !== undefined
+        ? [{ jobId, eventId: m.eventId, dupOf: o.copyOf, confidence: o.confidence, at: newest.get(jobId)!.at.toISOString() }] : [];
+    }).sort((a, b) => b.eventId - a.eventId);
   }
 
   detail(id: number): JobDetail {
@@ -1544,7 +1677,7 @@ export class JobsService implements OnModuleInit {
 
   /** `weights`: the caller's resolved set, once per operation (invariant 9) — all five callers resolve before the call.
    * `idx`: the copy index, cached while the database is unchanged (keyed on data_version and total_changes). `newest`: the job's newest status event, `mine`: the user's ratings, `applying`/`sent`/`chatted`: open apply runs, submitted jobs and jobs with a chat (list() passes each from one read). */
-  private view(j: JobRow, profileVersion: number, noProfile: boolean, homeCity: string | null, weights: Record<BreakdownKey, number>, newest = this.newestEvent(j.id), mine?: YourScores, applying = this.openRuns(j.id), sent = this.sentJobs(j.id), chatted = this.chattedJobs(j.id), idx: CopyIndex = this.copyIndex()) {
+  private view(j: JobRow, profileVersion: number, noProfile: boolean, homeCity: string | null, weights: Record<BreakdownKey, number>, newest = this.newestEvent(j.id), mine?: YourScores, applying = this.openRuns(j.id), sent = this.sentJobs(j.id), chatted = this.chattedJobs(j.id), idx: CopyIndex = this.copyIndex(), move = newest ? this.movesOf([j], new Map([[j.id, newest]])).get(j.id) : undefined) {
     const pipeline = idx.runs.get(j.id) ?? [];
     const parse = barePosters(readOutput(newestDone(pipeline, 'read')));
     const { scoreRun, ai: score, mine: ratings, eff } = this.scoreState(j.id, pipeline, mine, weights);
@@ -1565,6 +1698,12 @@ export class JobsService implements OnModuleInit {
     const salary = parse ? (parse.salary ?? copy.notListed) : null;
     const copyOf = this.appliedCopy(j, idx);
     const judged = matchOutput(sinceRead(pipeline, 'match'));
+    // What the judge said about the flagged original: its verdict when it checked that job, and its confidence and reason when it named it a copy or gave a verdict.
+    const verdict = j.duplicateOf !== null && judged?.verdict && judged.checked.includes(j.duplicateOf) ? judged.verdict : undefined;
+    const flagged = this.duplicateOf(j, idx);
+    const flaggedKey = flagged ? roleKey('x', flagged.title) : null; // a blank title has no key: nothing to compare
+    const sameTitle = !!parse && flaggedKey !== null && flaggedKey === roleKey('x', parse.positionTitle);
+    const matchesFlag = j.duplicateOf !== null && (judged?.copyOf === j.duplicateOf || !!verdict);
     const summary: JobSummary = {
       id: j.id, url: j.url, status: j.status as Status, outcome: j.outcome as Outcome | null,
       company: company?.name ?? null, companySource: company?.source ?? null, via: parse ? viaOf(parse, pipeline) : [], title: parse?.positionTitle ?? null, workMode: parse?.workMode ?? null,
@@ -1581,14 +1720,17 @@ export class JobsService implements OnModuleInit {
       byHand: j.byHand,
       statusChangedAt: j.statusChangedAt.toISOString(),
       roundCount: roundRows.length, why: score?.rationale ?? null, archived: j.archivedAt !== null, researchSkipped: skip,
-      duplicateOf: this.duplicateOf(j, idx),
+      duplicateOf: flagged,
       blockedBy: copyOf ? this.jobRef(idx.jobs.get(copyOf.id)!, idx) : null,
       copyBlock: !!copyOf && j.applyAgainAt === null,
       applyAgain: j.applyAgainAt !== null,
       stopped: stoppedByFlag(j),
       similarApplied: this.similarApplied(j, idx, copyOf?.id),
       matchFailed: judged?.failed === true,
-      matchedBy: j.duplicateOf === null ? null : judged?.copyOf === j.duplicateOf ? 'ai' : 'title',
+      ...(judged && matchesFlag && { ...(verdict && { matchVerdict: verdict }), ...(judged.confidence !== undefined && { matchConfidence: judged.confidence }), ...(judged.reason && { matchReason: judged.reason }) }),
+      ...this.movedOf(move),
+      // 'ai' only when the AI named this original under a different title: an exact company+title copy is the title's flag, the AI only confirmed it.
+      matchedBy: j.duplicateOf === null ? null : judged?.copyOf === j.duplicateOf && !sameTitle ? 'ai' : 'title',
       followUpOn: j.followUpOn, followUpReason: j.followUpReason, hasChat: chatted.has(j.id),
     };
     if (next) summary.nextRound = { n: next.n, kind: next.kind, scheduledAt: next.scheduledAt?.toISOString() ?? null };

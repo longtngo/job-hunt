@@ -218,6 +218,13 @@
       "when": 1797558243505,
       "tag": "0030_bumpy_boomerang",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "6",
+      "when": 1797606502837,
+      "tag": "0031_dup_auto",
+      "breakpoints": true
     }
   ]
 }

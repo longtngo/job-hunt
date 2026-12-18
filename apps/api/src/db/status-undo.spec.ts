@@ -1,8 +1,19 @@
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import { DbNewerThanApp, openDb } from './db';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
+import { DbNewerThanApp, openDb, type DbHandle } from './db';
+
+/** A home built by an older migrations folder: openDb's profile seed names today's columns, so the old file is built directly (as db.spec does). */
+function oldHome(home: string, old: string): Database.Database {
+  mkdirSync(home, { recursive: true });
+  const raw = new Database(join(home, 'jobs.sqlite'));
+  migrate(drizzle(raw), { migrationsFolder: old });
+  return raw;
+}
 
 const REAL = resolve(__dirname, '../../drizzle');
 let tmp: string;
@@ -27,11 +38,12 @@ function before0029(): string {
 it('migration 0029 adds a nullable undo_json and an old row reads null', async () => {
   const home = join(tmp, 'home');
   const old = before0029();
-  let h = await openDb(home, { migrationsFolder: old });
-  expect(h.sqlite.prepare("select count(*) from pragma_table_info('status_events') where name = 'undo_json'").pluck().get()).toBe(0);
-  h.sqlite.prepare("insert into jobs (url, url_key, status, created_at, status_changed_at) values ('u', 'u', 'ingested', 1, 1)").run();
-  h.sqlite.prepare("insert into status_events (job_id, to_status, at) values (1, 'ingested', 1)").run();
-  h.close();
+  const raw = oldHome(home, old);
+  expect(raw.prepare("select count(*) from pragma_table_info('status_events') where name = 'undo_json'").pluck().get()).toBe(0);
+  raw.prepare("insert into jobs (url, url_key, status, created_at, status_changed_at) values ('u', 'u', 'ingested', 1, 1)").run();
+  raw.prepare("insert into status_events (job_id, to_status, at) values (1, 'ingested', 1)").run();
+  raw.close();
+  let h: DbHandle;
   h = await openDb(home);
   expect(h.sqlite.prepare("select name, \"notnull\" from pragma_table_info('status_events') where name = 'undo_json'").all()).toEqual([{ name: 'undo_json', notnull: 0 }]);
   expect(h.sqlite.prepare('select undo_json from status_events').all()).toEqual([{ undo_json: null }]);

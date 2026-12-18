@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { AutoDismiss, belowLine, BREAKDOWN_KEYS, protectedApplying, copy, DEFAULT_WEIGHTS, DEFAULT_WORK_MODE, HOME_CITY_NAMES, SCORE_LABEL, scoreWeights, type BreakdownKey, type Preferences, type ProfileData } from '@jh/shared';
+import { AutoDismiss, belowLine, DupAuto, type DupAnswer, BREAKDOWN_KEYS, protectedApplying, copy, DEFAULT_WEIGHTS, DEFAULT_WORK_MODE, HOME_CITY_NAMES, SCORE_LABEL, scoreWeights, type BreakdownKey, type Preferences, type ProfileData } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -9,7 +9,8 @@ import { Textarea } from '@/components/ui/textarea';
 import { ApiError } from '@/api/client';
 import { useAutoDismissNow, useJobs, useLostSave, usePutProfile, useProfile, useRescoreStale, useUploadResume } from '@/api/hooks';
 import { doneHideDays } from '@/features/board/doneFilter';
-import { plural } from '@/lib/format';
+import { plural, shortDate } from '@/lib/format';
+import { cn } from '@/lib/utils';
 import { ApplicationDetails } from './ApplicationDetails';
 import { Learning } from './Learning';
 import { SavedAnswers } from './SavedAnswers';
@@ -204,7 +205,85 @@ function WeightsCard({ saved }: { saved: ProfileData['scoreWeights'] }) {
 const LINE_DEBOUNCE_MS = 300;
 const validLine = (v: string) => AutoDismiss.shape.below.safeParse(Number(v)).success; // '' is 0: refused
 
-function AutoDismissCard({ saved }: { saved: AutoDismiss }) {
+const DUP_DEFAULT: DupAuto = { enabled: true, min: 85 }; // an older API sends none: the server's own default
+const ANSWER_PAGE = 10;
+const pill = 'rounded-full px-2 py-px text-xs font-semibold';
+
+/** Row 2 of the card: the switch and the least confidence that moves a copy. The number saves on Enter or when it loses focus. */
+function DupRow({ saved }: { saved: DupAuto }) {
+  const put = usePutProfile();
+  const track = useLostSave();
+  const [draft, setDraft] = useState<string | null>(null);
+  const shown = put.isPending && put.variables.dupAuto ? put.variables.dupAuto : saved;
+  const valid = (v: string) => DupAuto.shape.min.safeParse(Number(v)).success; // '' and blanks read as 0: refused
+  const invalid = draft !== null && !valid(draft);
+  const statusId = useId();
+  const save = (dupAuto: DupAuto) => {
+    setDraft(null);
+    put.mutateAsync({ dupAuto }).catch(track('dup-auto-save', "Couldn't save your copies setting. Your change was undone.").failed);
+  };
+  const commit = () => { if (draft !== null && valid(draft) && Number(draft) !== shown.min) save({ ...shown, min: Number(draft) }); else if (draft !== null && !invalid) setDraft(null); };
+  const failing = invalid || put.isError;
+  return (
+    <>
+      <div className="mt-3.5 flex flex-wrap items-center gap-x-3 gap-y-2.5 border-t pt-3.5 text-sm">
+        <button type="button" role="switch" aria-checked={shown.enabled} aria-label="Move copies automatically" aria-disabled={put.isPending || undefined} aria-describedby={put.isError && !invalid ? statusId : undefined}
+          onClick={() => { if (!put.isPending) save({ ...shown, enabled: !shown.enabled }); }}
+          className="relative h-[22px] w-10 flex-none rounded-full bg-input transition-colors after:absolute after:left-[3px] after:top-[3px] after:size-4 after:rounded-full after:bg-white after:transition-[left] aria-checked:bg-primary aria-checked:after:left-[21px] aria-disabled:opacity-50" />
+        <Label htmlFor="dup-min">Move copies when the AI is at least</Label>
+        <Input id="dup-min" type="number" min={50} max={100} className="w-20" disabled={!shown.enabled}
+          aria-invalid={invalid} aria-describedby={failing ? statusId : undefined} value={draft ?? String(shown.min)}
+          onChange={(e) => setDraft(e.target.value)} onBlur={commit} onKeyDown={(e) => { if (e.key === 'Enter') commit(); }} />
+        <span className="text-muted-foreground">% sure</span>
+        <span id={statusId} role="status" className="text-sm empty:absolute">
+          {invalid ? <span className="text-destructive">Enter a whole number from 50 to 100.</span> : put.isPending ? <span className="text-muted-foreground">Saving…</span> : put.isError ? <span className="text-destructive">Couldn't save. Your change was undone.</span> : put.isSuccess ? <span className="text-hi">Saved</span> : null}
+        </span>
+      </div>
+      <p className="mt-2.5 text-sm text-muted-foreground">{shown.enabled ? copy.copies.settingsNote : copy.copies.settingsOff}</p>
+    </>
+  );
+}
+
+/** How the AI's confident calls compared with the user's answers: collapsed, the 10 newest when opened, 10 more at a time. */
+function Answers({ answers }: { answers: DupAnswer[] }) {
+  const [open, setOpen] = useState(false);
+  const [shown, setShown] = useState(ANSWER_PAGE);
+  const n = answers.length;
+  const right = answers.filter((a) => a.same).length;
+  const head = <b className="font-semibold">How your answers compare</b>;
+  return (
+    <div className="mt-3.5 border-t pt-3.5 text-sm">
+      {n < ANSWER_PAGE ? (
+        <>{head}<p role="status" className="mt-2 text-muted-foreground">{copy.copies.notEnough(n, ANSWER_PAGE)}</p></>
+      ) : (
+        <>
+          <button type="button" aria-expanded={open} aria-controls="dup-answers" onClick={() => setOpen(!open)} className="flex items-center gap-2 text-left">
+            <svg aria-hidden width="14" height="14" viewBox="0 0 16 16" className={cn('transition-transform', open && 'rotate-90')}><path d="M5 3l5 5-5 5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+            {head}
+            <span className={cn(pill, right === n ? 'bg-hi-soft text-hi' : 'bg-mid-soft text-mid')}>{copy.copies.record(n, right)}</span>
+          </button>
+          {open && (
+            <div id="dup-answers" className="mt-2">
+              <ul>
+                {answers.slice(0, shown).map((a) => (
+                  <li key={`${a.jobId}-${a.at}`} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 border-b py-1.5 last:border-0">
+                    <b className="font-semibold wrap-anywhere">{a.company} - {a.title}</b>
+                    <span className={cn(pill, 'row-span-2 self-center', a.same ? 'bg-hi-soft text-hi' : 'bg-lo-soft text-lo')}>{a.same ? 'You agreed' : 'You disagreed'}</span>
+                    <span className="text-xs text-muted-foreground">{copy.copies.answerLine(a.confidence, shortDate(a.at))}</span>
+                  </li>
+                ))}
+              </ul>
+              {shown < n ? <Button size="sm" variant="outline" className="mt-2" onClick={() => setShown(shown + ANSWER_PAGE)}>Load more</Button> : <p className="mt-2 text-[13px] text-muted-foreground">{copy.copies.showingAll(n)}</p>}
+            </div>
+          )}
+        </>
+      )}
+      <p className="mt-1.5 text-[13px] text-muted-foreground">{copy.copies.answersKept}</p>
+    </div>
+  );
+}
+
+function AutoDismissCard({ saved, dup, answers }: { saved: AutoDismiss; dup: DupAuto; answers: DupAnswer[] }) {
   const put = usePutProfile();
   const sweep = useAutoDismissNow();
   const { data } = useJobs();
@@ -243,7 +322,7 @@ function AutoDismissCard({ saved }: { saved: AutoDismiss }) {
   const failing = invalid || put.isError; // the status line holds an error: the switch and the number point at it (Saving… and Saved are not errors)
   const callout = 'mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-lg bg-mid-soft px-3.5 py-2.5 text-sm';
   return (
-    <Box title="Auto-dismiss" hint="When a job's fit score lands below your line, it moves to Done as Abandoned, with a note saying why. Only jobs still in your Inbox.">
+    <Box title="Auto-dismiss" hint={copy.copies.autoDismissHint}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2.5 text-sm">
         <button type="button" role="switch" aria-checked={shown.enabled} aria-label="Auto-dismiss low scores" aria-disabled={put.isPending || undefined} aria-describedby={put.isError && !invalid ? statusId : undefined}
           onClick={() => { if (!put.isPending) save(withDraft({ ...shown, enabled: !shown.enabled })); }}
@@ -270,6 +349,8 @@ function AutoDismissCard({ saved }: { saved: AutoDismiss }) {
         </div>
       ) : null}
       <div role="status">{sweep.isSuccess && !(n > 0 && draft === null) && <div className={callout}>Moved {plural(sweep.data.moved, 'job')} to Done as Abandoned.</div>}</div>
+      <DupRow saved={dup} />
+      <Answers answers={answers} />
     </Box>
   );
 }
@@ -314,7 +395,7 @@ export function ProfilePage() {
       <Resume p={p} />
       <PrefsForm initial={p.preferences} homeCity={p.homeCity} />
       <WeightsCard saved={p.scoreWeights} />
-      <AutoDismissCard saved={p.autoDismiss} />
+      <AutoDismissCard saved={p.autoDismiss} dup={p.dupAuto ?? DUP_DEFAULT} answers={p.dupAnswers ?? []} />
       <Box id="learning" title={copy.learning.title} hint={copy.learning.hint}><Learning /></Box>
       <Box id="application-details" title="Application details" hint="What the agent puts in application forms. Blanks are asked when a form needs them."><ApplicationDetails p={p} /></Box>
       <Box id="saved-answers" title="Saved answers" hint="Answers you gave the agent. It uses them on the next application that asks the same thing, and tells you when it does. Essays are never saved."><SavedAnswers /></Box>

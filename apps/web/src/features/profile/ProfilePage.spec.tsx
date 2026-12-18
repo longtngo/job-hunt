@@ -1328,3 +1328,133 @@ describe('Score weights card', () => {
     expect(st.puts).toHaveLength(1);
   });
 });
+
+describe('Auto-dismiss card: copies and the track record', () => {
+  const day = 86_400_000;
+  const answers = (n: number, o: (i: number) => object = () => ({})) =>
+    Array.from({ length: n }, (_, i) => ({ jobId: i + 1, otherId: 100 + i, title: `Title ${i + 1}`, company: `Co${i + 1}`, confidence: 90 + (i % 5), same: i !== 3, at: new Date(Date.UTC(2026, 11, 14, 12) - i * day).toISOString(), ...o(i) }));
+  const puts: { dupAuto?: { enabled: boolean; min: number } }[] = [];
+  const stateful = (p: object = {}) => {
+    const st = { ...base, ...p } as Record<string, unknown>;
+    server.use(
+      http.get('*/api/profile', () => HttpResponse.json(st)),
+      http.put('*/api/profile', async ({ request }) => {
+        const b = (await request.json()) as { dupAuto?: { enabled: boolean; min: number } };
+        puts.push(b);
+        if (b.dupAuto) st.dupAuto = b.dupAuto;
+        return HttpResponse.json(st);
+      }),
+    );
+  };
+  const sw = () => screen.getByRole('switch', { name: 'Move copies automatically' });
+  const min = () => screen.getByLabelText('Move copies when the AI is at least') as HTMLInputElement;
+  const toggle = () => screen.getByRole('button', { name: /How your answers compare/ });
+  beforeEach(() => { puts.length = 0; });
+
+  it('on at 85 with the note when the profile has no setting (an older API); an old API has no answers either', async () => {
+    serve();
+    renderWithClient(<ProfilePage />);
+    expect((await screen.findByRole('switch', { name: 'Move copies automatically' })).getAttribute('aria-checked')).toBe('true');
+    expect(min().value).toBe('85');
+    expect(screen.getByText('Less sure, or a review that fails, waits in Needs your attention.')).toBeTruthy();
+    expect(screen.getByText('Not enough answers yet: 0 of 10 answered')).toBeTruthy();
+  });
+
+  it('the switch saves dupAuto and the number saves on blur and on Enter; off disables the number and says so', async () => {
+    stateful({ dupAuto: { enabled: true, min: 85 } });
+    renderWithClient(<ProfilePage />);
+    await screen.findByRole('switch', { name: 'Move copies automatically' });
+    fireEvent.change(min(), { target: { value: '70' } });
+    fireEvent.blur(min());
+    await waitFor(() => expect(puts).toEqual([{ dupAuto: { enabled: true, min: 70 } }]));
+    await waitFor(() => expect(min().value).toBe('70'));
+    fireEvent.change(min(), { target: { value: '90' } });
+    fireEvent.keyDown(min(), { key: 'Enter' });
+    await waitFor(() => expect(puts[1]).toEqual({ dupAuto: { enabled: true, min: 90 } }));
+    fireEvent.click(sw());
+    await waitFor(() => expect(puts[2]).toEqual({ dupAuto: { enabled: false, min: 90 } }));
+    await waitFor(() => expect(min().disabled).toBe(true));
+    expect(screen.getByText('Off. Every copy waits in Needs your attention, as before.')).toBeTruthy();
+  });
+
+  it('the number is named by its visible label, and a save says Saving… then Saved', async () => {
+    stateful({ dupAuto: { enabled: true, min: 85 } });
+    renderWithClient(<ProfilePage />);
+    await screen.findByRole('switch', { name: 'Move copies automatically' });
+    expect(screen.getByRole('spinbutton', { name: 'Move copies when the AI is at least' })).toBe(min());
+    server.use(http.put('*/api/profile', async () => { await new Promise((r) => setTimeout(r, 200)); return HttpResponse.json({ ...base, dupAuto: { enabled: false, min: 85 } }); })); // slow, so the pending line shows
+    fireEvent.click(sw());
+    expect(await screen.findByText('Saving…')).toBeTruthy();
+    expect(await screen.findByText('Saved')).toBeTruthy();
+  });
+
+  it.each(['49', '101', '85.5', ''])('%j is refused with a message and sends nothing', async (v) => {
+    stateful({ dupAuto: { enabled: true, min: 85 } });
+    renderWithClient(<ProfilePage />);
+    await screen.findByRole('switch', { name: 'Move copies automatically' });
+    fireEvent.change(min(), { target: { value: v } });
+    fireEvent.blur(min());
+    expect(await screen.findByText('Enter a whole number from 50 to 100.')).toBeTruthy();
+    expect(min().getAttribute('aria-invalid')).toBe('true');
+    expect(puts).toEqual([]);
+  });
+
+  it('a failed save undoes the change and says so', async () => {
+    server.use(http.get('*/api/profile', () => HttpResponse.json({ ...base, dupAuto: { enabled: true, min: 85 } })), http.put('*/api/profile', () => HttpResponse.json({ message: 'no' }, { status: 500 })));
+    renderWithClient(<ProfilePage />);
+    await screen.findByRole('switch', { name: 'Move copies automatically' });
+    fireEvent.click(sw());
+    expect(await screen.findByText("Couldn't save. Your change was undone.")).toBeTruthy();
+    expect(sw().getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('How your answers compare: collapsed with the total chip; opens to the 10 newest; Load more adds 10; then Showing all', async () => {
+    stateful({ dupAuto: { enabled: true, min: 85 }, dupAnswers: answers(23) });
+    renderWithClient(<ProfilePage />);
+    const t = await screen.findByRole('button', { name: /How your answers compare/ });
+    expect(t.getAttribute('aria-expanded')).toBe('false');
+    expect(within(t).getByText('23 checked, 22 right')).toBeTruthy();
+    expect(screen.queryByText('Co1 - Title 1')).toBeNull();
+    fireEvent.click(t);
+    expect(t.getAttribute('aria-expanded')).toBe('true');
+    const rows = () => screen.getAllByRole('listitem').filter((li) => li.textContent?.includes(' - Title '));
+    expect(rows()).toHaveLength(10);
+    expect(within(rows()[0]).getByText('Co1 - Title 1')).toBeTruthy(); // newest first
+    expect(within(rows()[0]).getByText('AI said the same job, 90% sure · Dec 14')).toBeTruthy();
+    expect(within(rows()[0]).getByText('You agreed')).toBeTruthy();
+    expect(within(rows()[3]).getByText('You disagreed')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+    expect(rows()).toHaveLength(20);
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+    expect(rows()).toHaveLength(23);
+    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull();
+    expect(screen.getByText('Showing all 23')).toBeTruthy();
+    fireEvent.click(t);
+    expect(screen.queryByText('Showing all 23')).toBeNull();
+  });
+
+  it('exactly 10 answers open with no Load more, straight to Showing all 10', async () => {
+    stateful({ dupAuto: { enabled: true, min: 85 }, dupAnswers: answers(10) });
+    renderWithClient(<ProfilePage />);
+    fireEvent.click(await screen.findByRole('button', { name: /How your answers compare/ }));
+    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull();
+    expect(screen.getByText('Showing all 10')).toBeTruthy();
+  });
+
+  it('under 10 answers: "Not enough answers yet: k of 10 answered", nothing to expand', async () => {
+    stateful({ dupAuto: { enabled: true, min: 85 }, dupAnswers: answers(9) });
+    renderWithClient(<ProfilePage />);
+    expect(await screen.findByText('Not enough answers yet: 9 of 10 answered')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /How your answers compare/ })).toBeNull();
+  });
+
+  it('a hostile company and title are text, never markup, and the chip counts every answer', async () => {
+    const bad = 'A $1 | [x] *y* -z\nnext <b>bold</b>';
+    stateful({ dupAnswers: answers(10, (i) => (i === 0 ? { company: bad, title: bad } : {})) });
+    renderWithClient(<ProfilePage />);
+    fireEvent.click(await screen.findByRole('button', { name: /How your answers compare/ }));
+    const li = screen.getAllByRole('listitem').find((x) => x.textContent?.includes('<b>bold</b>'))!;
+    expect(li.querySelector('b b')).toBeNull();
+    expect(li.querySelector('b')!.textContent).toBe(`${bad} - ${bad}`);
+  });
+});

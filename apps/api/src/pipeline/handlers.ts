@@ -1,6 +1,6 @@
 import {
   bareName, ClientCall, companyKey, isLinkedinUrl, ParseCall, ParseOutput, PayCall, Preferences, prompts, rejectName, ResearchCall, ResearchOutput,
-  capLearned, listedHomeCity, MatchOutput, MatchVerdict,  normalizeAdjustments, payNote, researchExpiresAt, RoundOutput, RoundPerson, ScoreCall, Summaries, ScoreLearnedCall, ScreenOutput, type Client, type Fact, type RunKind,
+  capLearned, listedHomeCity, MatchOutput, MatchVerdict,  normalizeAdjustments, payNote, researchExpiresAt, RoundOutput, RoundPerson, ScoreCall, Summaries, ScoreLearnedCall, ScreenOutput, type Client, type Fact, type MatchExample, type RunKind,
 } from '@jh/shared';
 import { Logger } from '@nestjs/common';
 import { asc, eq } from 'drizzle-orm';
@@ -10,6 +10,7 @@ import type { Models } from '../ai/models';
 import { normalizeScore, runTask } from '../ai/tasks';
 import type { DbHandle } from '../db/db';
 import { jobs, profile as profileTable, rounds, runs } from '../db/schema';
+import { matchExamples } from '../jobs/duplicates';
 import { bareUrls, clip, companyRecord, isOwnResearch, matchCandidates, newestDone as newestDoneRun, pickClient, push, researchSkip, shownResearch, sinceRead, type RunRow } from '../jobs/jobs.service';
 import { activePrefs, forgetScoreInputs, learnedBias, noteScoreInputs, out, scorePrefs } from '../learning/state';
 import { profileIsEmpty } from '../profile/empty';
@@ -118,13 +119,23 @@ export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'rea
       const byJob = new Map<number, RunRow[]>(); // one read of every run, not one query per same-company job
       for (const r of db().select().from(runs).orderBy(asc(runs.id)).all()) push(byJob, r.jobId, r);
       let model: string | undefined;
-      for (const c of matchCandidates(db(), me, post, jobRuns(run.jobId), (id) => byJob.get(id) ?? [], log)) {
+      // A flagged copy is judged only against its original; otherwise the same-company jobs under another title.
+      const original = me.duplicateOf === null ? undefined : db().select().from(jobs).where(eq(jobs.id, me.duplicateOf)).get();
+      const orig = original && out<ParseOutput>(newestDoneRun(byJob.get(original.id) ?? [], 'read'));
+      const candidates = me.duplicateOf === null ? matchCandidates(db(), me, post, jobRuns(run.jobId), (id) => byJob.get(id) ?? [], log) : orig ? [{ job: original, post: orig }] : [];
+      let examples: MatchExample[] = [];
+      try { examples = matchExamples(db(), post.companyName); } catch (e) { log.warn({ event: 'match-examples-failed', jobId: run.jobId, error: String(e) }); } // no examples beats no judgement
+      for (const c of candidates) {
         try {
-          const res = await runTask(models, 'match', prompts.match(post, c.post), MatchVerdict, signal);
+          const res = await runTask(models, 'match', prompts.match(post, c.post, examples), MatchVerdict, signal);
           model = res.model;
           output.checked.push(c.job.id);
-          log.log({ event: 'match-verdict', jobId: run.jobId, otherId: c.job.id, verdict: res.output.verdict, reason: res.output.reason });
-          if (res.output.verdict === 'same') return { output: { ...output, copyOf: c.job.id, reason: res.output.reason }, model };
+          const raw = res.output.confidence;
+          const confidence = raw !== undefined && Number.isInteger(raw) && raw >= 0 && raw <= 100 ? raw : undefined; // anything else is dropped, never clamped
+          log.log({ event: 'match-verdict', jobId: run.jobId, otherId: c.job.id, verdict: res.output.verdict, reason: res.output.reason, confidence, ...(confidence === undefined && raw !== undefined && { droppedConfidence: raw }) });
+          if (res.output.verdict === 'same') return { output: { ...output, copyOf: c.job.id, reason: res.output.reason, ...(confidence !== undefined && { confidence }) }, model };
+          // A flagged copy is judged against its original alone: keep the AI's answer for the attention card (it waits there with this reason).
+          if (me.duplicateOf !== null) Object.assign(output, { verdict: res.output.verdict, reason: res.output.reason, ...(confidence !== undefined && { confidence }) });
         } catch (e) {
           if (signal.aborted || AI_PAUSE.includes(classify(e))) throw e;
           log.warn({ event: 'match-failed', jobId: run.jobId, otherId: c.job.id, error: e instanceof Error ? e.message : String(e) });

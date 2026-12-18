@@ -5,12 +5,19 @@ import {
 } from '@jh/shared';
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, ne, or, sql } from 'drizzle-orm';
 import type { DbHandle } from '../db/db';
-import { jobs, learnRuns, ratingEvents, rounds, runs, searches, searchHits, searchRuns, statusEvents } from '../db/schema';
+import { duplicateAnswers, jobs, learnRuns, ratingEvents, rounds, runs, searches, searchHits, searchRuns, statusEvents } from '../db/schema';
 import { DB } from '../db/tokens';
-import { CLOCK, runMessage } from '../jobs/jobs.service';
+import { CLOCK, labeller, matchOutput, runMessage, runsById } from '../jobs/jobs.service';
 
 const DONE: Record<RunKind, string> = { read: 'Read the post', match: 'Checked for copies', screen: 'Quick check', research: 'Researched the company', score: 'Scored', round: 'Prepared for round' };
 const FAILED: Record<RunKind, string> = { read: 'Reading the post failed', match: 'Copy check failed', screen: 'Quick check failed', research: 'Research failed', score: 'Scoring failed', round: 'Round prep failed' };
+const MOVED = copy.copies.movedHistory;
+/** "Moved to Done by the AI as a copy: same job as <Company - Title>, 92% sure" from the move's match output and the original it names. */
+const movedText = (o: ReturnType<typeof matchOutput>, label: ReturnType<typeof labeller>): string => {
+  const orig = o?.copyOf == null ? undefined : label(o.copyOf);
+  if (!o || !orig) return MOVED;
+  return `${MOVED}: same job as ${orig.company} - ${orig.title}${o.confidence === undefined ? '' : `, ${o.confidence}% sure`}`;
+};
 const firstLine = (s: string | null): string | null => s?.split('\n')[0] || null;
 const label = (c: string | null): string => SCORE_LABEL[c as ScoreKey] ?? c ?? '';
 /** An event before its time is written out: the Date is kept so list() can drop an unreadable one and sort by the number. */
@@ -44,16 +51,36 @@ export class ActivityService {
     }
     const rows = db.select({
       jobId: statusEvents.jobId, from: statusEvents.fromStatus, to: statusEvents.toStatus, outcome: statusEvents.outcome, note: statusEvents.note, system: isNull(statusEvents.undoJson), at: statusEvents.at,
+      id: statusEvents.id, dupRun: statusEvents.dupRun,
       dismissScore: statusEvents.dismissScore, dismissBelow: statusEvents.dismissBelow, refreshScore: statusEvents.refreshScore, byHand: jobs.byHand,
     }).from(statusEvents).innerJoin(jobs, eq(jobs.id, statusEvents.jobId)).orderBy(desc(statusEvents.at), desc(statusEvents.id)).all();
+    // The run of the move right before each done -> initialized event of a job: that event is an answer's, not the user's own.
+    const prevRun = new Map<number, number>(); // event id -> the preceding event's dup_run
+    const lastRun = new Map<number, number | null>(); // job id -> newest dup_run so far, by id
+    for (const r of [...rows].sort((x, y) => x.id - y.id)) {
+      const run = lastRun.get(r.jobId);
+      if (r.from === 'done' && r.to === 'initialized' && run != null) prevRun.set(r.id, run);
+      lastRun.set(r.jobId, r.dupRun);
+    }
+    const answers = this.handle.db.select().from(duplicateAnswers).orderBy(desc(duplicateAnswers.id)).all();
+    /** The answer given on the move before event `e`, as `same`; not a boolean for an event no counted answer wrote (an OK is not one). */
+    const answerOf = (e: (typeof rows)[number]): boolean | undefined => {
+      const run = prevRun.get(e.id);
+      return run === undefined ? undefined : answers.find((a) => a.jobId === e.jobId && a.runId === run && a.at.getTime() <= e.at.getTime() && a.same !== null)?.same ?? undefined;
+    };
+    const moves = runsById(db, rows.flatMap((r) => (r.to === 'done' && r.dupRun !== null ? [r.dupRun] : []))); // the match runs, once
+    const label = labeller(db);
     const out: Ev[] = [];
     for (const r of rows) {
       const base = { at: r.at, jobId: r.jobId, detail: r.note ? `Note: ${r.note}` : null };
       const name = found.get(r.jobId);
+      const same = answerOf(r); // only a done -> initialized event that follows a move has one
       if (r.from === null) {
         out.push(ev({ ...base, kind: 'added', who: name === undefined ? 'you' : 'app', text: r.byHand ? copy.addedByHand : name === undefined ? copy.linkAdded : `Found by search "${name}"` }));
       } else if (r.from === 'initialized' && r.to === 'ingested') {
         continue; // the system finishing a read
+      } else if (r.to === 'done' && r.dupRun !== null) { // the AI moved a copy: never the user-choice wording below
+        out.push(ev({ ...base, kind: 'status', who: 'app', text: movedText(matchOutput(moves.get(r.dupRun)), label) }));
       } else if (r.to === 'done' && r.dismissScore !== null && r.dismissBelow !== null) {
         const text = (r.refreshScore !== null ? autoDismissAfterRefreshNote : autoDismissNote)(r.dismissScore, r.dismissBelow);
         out.push(ev({ ...base, detail: r.note === text ? null : base.detail, kind: 'dismiss', who: 'app', text })); // the sweep stores the sentence as the note: shown once
@@ -62,6 +89,8 @@ export class ActivityService {
         out.push(ev({ ...base, kind: passed ? 'dismiss' : 'status', who: 'you', text: passed ? 'Passed' : r.outcome ? `Done: ${r.outcome}` : `Moved to ${statusLabel('done')}` }));
       } else if (r.from === 'snoozed' && r.note === SNOOZE_WAKE_NOTE && r.system) {
         out.push(ev({ ...base, detail: null, kind: 'status', who: 'app', text: SNOOZE_WAKE_NOTE })); // the waker stores the sentence as the note: shown once
+      } else if (typeof same === 'boolean') {
+        out.push(ev({ ...base, kind: 'status', who: 'you', text: same ? 'Back in the Inbox to apply anyway' : 'Back in the Inbox: you said it is not the same job' }));
       } else {
         const back = r.from === 'done' && r.to === 'ingested';
         out.push(ev({ ...base, kind: 'status', who: 'you', text: back ? 'Moved back to the Inbox' : `Moved to ${statusLabel(r.to)}`, applied: r.to === 'applied' }));

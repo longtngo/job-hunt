@@ -1,17 +1,18 @@
 import { ErrorKind as ErrorKindEnum, type ErrorKind, type RunKind } from '@jh/shared';
 import { Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray } from 'drizzle-orm';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { openDb, type DbHandle } from '../db/db';
 import { DbModule } from '../db/db.module';
-import { jobs, profile, ratingEvents, rounds, runs, statusEvents } from '../db/schema';
+import { applyRuns, jobs, profile, ratingEvents, rounds, runs, statusEvents } from '../db/schema';
 import { DB } from '../db/tokens';
 import { JobsModule } from '../jobs/jobs.module';
-import { companyRecord, JobsService, type RunRow } from '../jobs/jobs.service';
+import { companyRecord, JobsService, stoppedByFlag, type RunRow } from '../jobs/jobs.service';
 import { defaultClassify } from '../jobs/test-helpers';
 import {
   PIPELINE_HANDLERS, PipelineService, Superseded,
@@ -21,7 +22,7 @@ import { LinkedinLane } from '../reader/linkedin-lane';
 import { LinkedinBrowser } from '../reader/linkedin-browser';
 import { ReaderError } from '../reader/page-reader';
 import { AiTimeout } from '../ai/tasks';
-import { copy } from '@jh/shared';
+import { APPLY_OPEN_STATES, copy } from '@jh/shared';
 import { vi } from 'vitest';
 
 // ---- fakes ---------------------------------------------------------------------------------------
@@ -1684,7 +1685,7 @@ describe('same role on two sites', () => {
     s.start();
     await flush();
     expect(kinds(A)).toEqual(FULL);
-    expect(kinds(B)).toEqual(['read:done']);
+    expect(kinds(B)).toEqual(['read:done', 'match:done']);
     expect([...f.of(B, 'screen'), ...f.of(B, 'research'), ...f.of(B, 'score')]).toEqual([]);
     const b = s.svc.list().jobs.find((j) => j.id === B);
     expect(b).toMatchObject({ status: 'initialized', score: null, duplicateOf: { id: A, company: 'Acme, Inc.', title: 'Senior Engineer' } });
@@ -1698,7 +1699,7 @@ describe('same role on two sites', () => {
     const again = system(f);
     again.start();
     await flush();
-    expect(kinds(B)).toEqual(['read:done']);
+    expect(kinds(B)).toEqual(['read:done', 'match:done']);
     expect(again.svc.detail(B).duplicateOf?.id).toBe(A);
   });
 
@@ -1757,7 +1758,7 @@ describe('same role on two sites', () => {
     await flush();
     s.svc.run(B, 'read');
     await flush();
-    expect(kinds(B)).toEqual(['read:done', 'read:done']);
+    expect(kinds(B)).toEqual(['read:done', 'match:done', 'read:done', 'match:done']);
     expect(s.svc.detail(B).duplicateOf?.id).toBe(A);
     holdB = true;
     s.svc.notDuplicate(B);
@@ -1769,7 +1770,7 @@ describe('same role on two sites', () => {
     await flush();
     held.reject(held.signal.reason);
     await flush();
-    expect(kinds(B).slice(2)).toEqual(['match:done', 'screen:superseded', 'read:done', 'match:done', 'screen:done', 'research:done', 'score:done']);
+    expect(kinds(B)).toEqual(['read:done', 'match:done', 'read:done', 'match:done', 'screen:superseded', 'read:done', 'match:done', 'screen:done', 'research:done', 'score:done']);
     expect(s.svc.detail(B).duplicateOf).toBeNull();
   });
 
@@ -1803,7 +1804,7 @@ describe('same role on two sites', () => {
     s.svc.setStatus(A, 'done', 'system', { outcome: 'Abandoned', note: 'auto-dismissed' });
     await flush();
     expect(s.svc.detail(B).duplicateOf?.id).toBe(A);
-    expect(kinds(B)).toEqual(['read:done']);
+    expect(kinds(B)).toEqual(['read:done', 'match:done']);
     expect(statusOf(B)).toBe('initialized');
   });
 
@@ -1818,7 +1819,7 @@ describe('same role on two sites', () => {
     f.of(B, 'read')[0].resolve();
     await flush();
     expect(flagOf(B)?.duplicateOf).toBe(A);
-    expect(kinds(B)).toEqual(['read:done']);
+    expect(kinds(B)).toEqual(['read:done', 'match:done']);
   });
 
   it('the dismissal holds either way round: a re-read of the older job does not flag it as a copy of the newer one', async () => {
@@ -1851,7 +1852,7 @@ describe('same role on two sites', () => {
     roles[B] = { companyName: 'Other', positionTitle: 'Engineer' };
     s.svc.run(B, 'read');
     await flush();
-    expect(kinds(B)).toEqual(['read:done', ...FULL]);
+    expect(kinds(B)).toEqual(['read:done', 'match:done', ...FULL]);
     expect(flagOf(B)?.duplicateOf).toBeNull();
   });
 
@@ -1891,7 +1892,7 @@ describe('same role on two sites', () => {
     s.svc.patch(A, { archived: true });
     s.svc.patch(B, { archived: false });
     await flush();
-    expect(kinds(B)).toEqual(['read:superseded', 'read:done']);
+    expect(kinds(B)).toEqual(['read:superseded', 'read:done', 'match:done']);
     expect(s.svc.detail(B).duplicateOf?.id).toBe(A);
   });
 
@@ -1913,14 +1914,14 @@ describe('same role on two sites', () => {
     await flush();
     s.svc.patch(A, { archived: true });
     await flush();
-    expect(kinds(B)).toEqual(['read:done']);
+    expect(kinds(B)).toEqual(['read:done', 'match:done']);
     expect(statusOf(B)).toBe('initialized');
     s.svc.patch(A, { archived: false });
     await flush();
     expect(s.svc.detail(B).duplicateOf?.id).toBe(A);
     s.svc.patch(A, { archived: true });
     await flush();
-    expect(kinds(B)).toEqual(['read:done']);
+    expect(kinds(B)).toEqual(['read:done', 'match:done']);
   });
 
   it('a flagged job archived and restored stays flagged, and stays flagged and idle after the older job is archived meanwhile', async () => {
@@ -1930,16 +1931,16 @@ describe('same role on two sites', () => {
     s.svc.patch(B, { archived: true });
     s.svc.patch(B, { archived: false });
     await flush();
-    expect(kinds(B)).toEqual(['read:done']);
+    expect(kinds(B)).toEqual(['read:done', 'match:done']);
     expect(s.svc.detail(B).duplicateOf?.id).toBe(A);
     s.svc.patch(B, { archived: true });
     s.svc.patch(A, { archived: true });
     await flush();
-    expect(kinds(B)).toEqual(['read:done']); // an archived job never runs
+    expect(kinds(B)).toEqual(['read:done', 'match:done']); // an archived job never runs
     expect(() => s.svc.notDuplicate(B)).toThrow('Restore');
     s.svc.patch(B, { archived: false });
     await flush();
-    expect(kinds(B)).toEqual(['read:done']);
+    expect(kinds(B)).toEqual(['read:done', 'match:done']);
     expect(s.svc.detail(B).duplicateOf?.id).toBe(A);
   });
 
@@ -1960,7 +1961,7 @@ describe('same role on two sites', () => {
     s.start();
     await flush();
     expect(statusOf(A)).toBe('done'); // 7 is under the line
-    expect(kinds(B)).toEqual(['read:done']);
+    expect(kinds(B)).toEqual(['read:done', 'match:done']);
     expect(statusOf(B)).toBe('initialized');
     expect(s.svc.detail(B).duplicateOf?.id).toBe(A);
   });
@@ -1976,12 +1977,12 @@ describe('same role on two sites', () => {
     s.svc.setStatus(A, 'done', 'user', { outcome: 'Rejected' });
     f.of(B, 'read')[0].resolve();
     await flush();
-    expect([flagOf(B)?.duplicateOf, kinds(B)]).toEqual([A, ['read:done']]);
+    expect([flagOf(B)?.duplicateOf, kinds(B)]).toEqual([A, ['read:done', 'match:done']]);
     s.svc.patch(A, { archived: true });
     f.of(C, 'read')[0].resolve();
     await flush();
     expect(flagOf(C)?.duplicateOf).toBe(A);
-    expect(kinds(C)).toEqual(['read:done']);
+    expect(kinds(C)).toEqual(['read:done', 'match:done']);
   });
 
   it('a copy is never released when its original goes Done or archived', async () => {
@@ -1991,7 +1992,7 @@ describe('same role on two sites', () => {
     s.svc.setStatus(A, 'done', 'user', { outcome: 'Rejected' });
     s.svc.patch(A, { archived: true });
     await flush();
-    expect(kinds(B)).toEqual(['read:done']);
+    expect(kinds(B)).toEqual(['read:done', 'match:done']);
     expect([statusOf(B), flagOf(B)?.duplicateOf, s.svc.detail(B).duplicateOf?.id]).toEqual(['initialized', A, A]);
   });
 
@@ -2348,10 +2349,10 @@ describe('the match step', () => {
     const t = twoSitesM(() => verdict);
     t.s.start();
     await flush();
-    expect([flagOf(t.B)?.duplicateOf, kinds(t.B)]).toEqual([t.A, ['read:done']]); // flagged at its read
+    expect([flagOf(t.B)?.duplicateOf, kinds(t.B)]).toEqual([t.A, ['read:done', 'match:done']]); // flagged at its read
     t.s.svc.run(t.B, 'match');
     await flush();
-    expect(kinds(t.B)).toEqual(['read:done', 'match:done']);
+    expect(kinds(t.B)).toEqual(['read:done', 'match:done', 'match:done']);
     expect(statusOf(t.B)).toBe('initialized');
   });
 
@@ -2409,16 +2410,81 @@ describe('the match step', () => {
   // carry-on (resumeStep), Not the same job, Apply anyway.
   const FULL = ['read:done', 'match:done', 'screen:done', 'research:done', 'score:done'];
 
-  it('Not the same job on an exact-flagged copy queues match, then the chain', async () => {
+  it('Not the same job on an exact-flagged copy with no other look-alike carries on from the screen; its review is not repeated', async () => {
     let judged = 0;
     const t = twoSitesM((r) => { if (r.jobId === t.B) judged++; return OUT.match; });
     t.s.start();
     await flush();
-    expect(kinds(t.B)).toEqual(['read:done']);
+    expect(kinds(t.B)).toEqual(['read:done', 'match:done']);
     t.s.svc.notDuplicate(t.B);
     await flush();
     expect(kinds(t.B)).toEqual(FULL);
-    expect(judged).toBe(1); // "only the remaining candidates" is pinned at the handler
+    expect(judged).toBe(1); // nothing else was left to judge, so "Not the same job" queues no second review
+  });
+
+  describe('Not the same job on an exact-flagged copy judges the look-alikes its review never reached', () => {
+    /** A and B are one role (B is flagged at its read, and its review says "not the same" having checked A only); C is another title at
+     * the same company and applied: a candidate the review of A never took. The judge's later verdicts are `next`. */
+    const setup = async () => {
+      let next: unknown = OUT.match;
+      const asked: number[] = [];
+      let first = true;
+      const t = twoSitesM((r) => {
+        if (r.jobId !== t.B) return OUT.match;
+        asked.push(r.id);
+        if (first) { first = false; return { copyOf: null, checked: [t.A], failed: false }; }
+        return next;
+      });
+      const [C] = mkJobs(t.s.svc, 1);
+      t.roles[C] = { companyName: 'Acme, Inc.', positionTitle: 'Staff Engineer' };
+      t.s.start();
+      await flush();
+      t.s.svc.setStatus(C, 'applied', 'user');
+      return Object.assign(t, { C, asked, judge: (v: unknown) => { next = v; } });
+    };
+
+    it('(a) the review said not the same: a match is queued, judges the third look-alike, and flags it', async () => {
+      const t = await setup();
+      expect([flagOf(t.B)?.duplicateOf, kinds(t.B)]).toEqual([t.A, ['read:done', 'match:done']]);
+      t.judge({ copyOf: t.C, checked: [t.C], failed: false });
+      t.s.svc.notDuplicate(t.B);
+      await flush();
+      expect(t.asked).toHaveLength(2);
+      expect(kinds(t.B)).toEqual(['read:done', 'match:done', 'match:done']);
+      expect([flagOf(t.B)?.duplicateOf, statusOf(t.B)]).toEqual([t.C, 'initialized']);
+    });
+
+    it('(c) with Apply anyway on, Not the same job judges nothing more (a verdict could not flag it)', async () => {
+      const t = await setup();
+      t.s.svc.applyAgain(t.B, true);
+      await flush();
+      expect(statusOf(t.B)).toBe('ingested');
+      t.s.svc.notDuplicate(t.B);
+      await flush();
+      expect([t.asked.length, flagOf(t.B)?.duplicateOf, statusOf(t.B)]).toEqual([1, null, 'ingested']); // only the flag's own review
+    });
+
+    it('(d) an Inbox job (not stopped) whose newest match left a look-alike unchecked gets a full match before it carries on', async () => {
+      const t = await setup();
+      t.s.svc.applyAgain(t.B, true); // to the Inbox ...
+      await flush();
+      db().update(jobs).set({ applyAgainAt: null }).where(eq(jobs.id, t.B)).run(); // ... then the undone override leaves it flagged, ingested, not stopped
+      expect([statusOf(t.B), stoppedByFlag(flagOf(t.B)!)]).toEqual(['ingested', false]);
+      t.judge({ copyOf: null, checked: [t.C], failed: false });
+      t.s.svc.notDuplicate(t.B);
+      await flush();
+      expect([t.asked.length, flagOf(t.B)?.duplicateOf]).toEqual([2, null]);
+    });
+
+    it('(b) an exact flag with no review since its read (a row flagged before reviews existed): a match is queued', async () => {
+      const t = await setup();
+      db().delete(runs).where(and(eq(runs.jobId, t.B), eq(runs.kind, 'match'))).run();
+      t.judge({ copyOf: null, checked: [t.C], failed: false });
+      t.s.svc.notDuplicate(t.B);
+      await flush();
+      expect(t.asked).toHaveLength(2);
+      expect([flagOf(t.B)?.duplicateOf, kinds(t.B), statusOf(t.B)]).toEqual([null, ['read:done', 'match:done', 'screen:done', 'research:done', 'score:done'], 'ingested']);
+    });
   });
 
   it('a judge-flagged copy, newest run a done match, Not the same job carries it on from the screen', async () => {
@@ -2456,13 +2522,15 @@ describe('the match step', () => {
     expect(statusOf(B)).toBe('ingested');
   });
 
-  it('Apply anyway on an exact-flagged copy reaches the Inbox with its flag; the judge is never called', async () => {
-    const t = twoSitesM((r) => { if (r.jobId === t.B) throw new Error('judge called'); return OUT.match; });
+  it('Apply anyway on an exact-flagged copy reaches the Inbox with its flag; the judge is not called again', async () => {
+    let judged = 0;
+    const t = twoSitesM((r) => { if (r.jobId === t.B) judged++; return OUT.match; });
     t.s.start();
     await flush();
+    expect(judged).toBe(1); // the flag's own review
     t.s.svc.applyAgain(t.B, true);
     await flush();
-    expect([statusOf(t.B), flagOf(t.B)?.duplicateOf, runsOf(t.B, 'match')]).toEqual(['ingested', t.A, []]);
+    expect([statusOf(t.B), flagOf(t.B)?.duplicateOf, runsOf(t.B, 'match').length, judged]).toEqual(['ingested', t.A, 1, 1]);
   });
 
   it('a carried-on copy whose research fails shows the error, and its Retry is taken', async () => {
@@ -2477,8 +2545,9 @@ describe('the match step', () => {
     expect(() => t.s.svc.run(B, 'research')).not.toThrow();
   });
 
-  it('a re-read of an initialized copy after Apply anyway is flagged again but carries on to the screen, never the judge', async () => {
-    const t = twoSitesM((r) => { if (r.jobId === t.B) throw new Error('judge called'); return OUT.match; });
+  it('a re-read of an initialized copy after Apply anyway is flagged again, queues its review, and carries on to the screen', async () => {
+    let judged = 0;
+    const t = twoSitesM((r) => { if (r.jobId === t.B) judged++; return OUT.match; });
     t.s.start();
     await flush(); // B flagged at its read
     t.s.pipe.pauseAi('ai_quota', 'test'); // hold the carry-on screen so B is still initialized when it is re-read
@@ -2486,8 +2555,8 @@ describe('the match step', () => {
     t.s.svc.run(t.B, 'read'); // supersedes the queued screen
     t.s.pipe.resumeAi();
     await flush();
-    expect(kinds(t.B).filter((k) => !k.endsWith(':superseded'))).toEqual(['read:done', 'read:done', 'screen:done', 'research:done', 'score:done']);
-    expect([statusOf(t.B), flagOf(t.B)?.duplicateOf]).toEqual(['ingested', t.A]);
+    expect(kinds(t.B).filter((k) => !k.endsWith(':superseded'))).toEqual(['read:done', 'match:done', 'read:done', 'match:done', 'screen:done', 'research:done', 'score:done']);
+    expect([statusOf(t.B), flagOf(t.B)?.duplicateOf, judged]).toEqual(['ingested', t.A, 2]); // a review for each read; neither moves the job (I2)
   });
 
   it('a judge verdict naming a copy never flags a job with Apply anyway', async () => {
@@ -3184,6 +3253,159 @@ describe('the match step', () => {
       expect(statusOf(t.B)).toBe('ingested');
     });
   });
+
+  describe('a copy the AI is sure of moves to Done by itself', () => {
+    type T = ReturnType<typeof twoSitesM>;
+    /** B (another title: no exact flag) is judged by a held match; `mid` runs while it is out; then it answers `verdict(A)`. */
+    async function judged(verdict: (A: number) => unknown, o: { prep?: (t: T) => void; mid?: (t: T) => void; plan?: (r: RunRow, nth: number) => Behaviour } = {}) {
+      let release: () => void = () => undefined;
+      const out: { v?: unknown } = {};
+      const t: T = twoSitesM((r) => (r.jobId === t.B ? new Promise((res) => (release = () => res(out.v))) : OUT.match), o.plan);
+      t.roles[t.B] = { companyName: 'Acme, Inc.', positionTitle: 'Platform Engineer' };
+      o.prep?.(t);
+      t.s.start();
+      await flush();
+      o.mid?.(t);
+      out.v = verdict(t.A);
+      release();
+      await flush();
+      return t;
+    }
+    const same = (confidence?: number) => (A: number) => ({ copyOf: A, checked: [A], failed: false, ...(confidence !== undefined && { confidence }) });
+    const setProfile = (v: Partial<typeof profile.$inferInsert>) => db().update(profile).set(v).where(eq(profile.id, 1)).run();
+    const newest = (id: number) => db().select().from(statusEvents).where(eq(statusEvents.jobId, id)).orderBy(desc(statusEvents.id)).get();
+
+    const stays = (t: T) => {
+      expect(statusOf(t.B)).not.toBe('done');
+      expect(newest(t.B)?.dupRun ?? null).toBeNull();
+    };
+
+    it('I10: Same job, apply anyway on a moved copy starts its screen; the answer\'s Undo ends that run superseded and aborts its call', async () => {
+      let B = 0;
+      const t = await judged(same(90), { plan: (r) => (r.jobId === B && r.kind === 'screen' ? 'hold' : 'ok') });
+      B = t.B;
+      const move = newest(B)!;
+      expect(move.dupRun).not.toBeNull();
+      t.s.svc.dupAnswer(B, true, move.id);
+      await flush();
+      expect(runsOf(B, 'screen').map((r) => r.state)).toEqual(['running']);
+      t.s.svc.undoDupAnswer(B, move.id);
+      await flush();
+      expect([runsOf(B, 'screen').map((r) => r.state), t.f.of(B, 'screen')[0].signal.aborted, statusOf(B)]).toEqual([['superseded'], true, 'done']);
+    });
+
+    it('I1: same at the line moves it, its event naming the run; the flag and the cancelled queue follow', async () => {
+      const t = await judged(same(85));
+      expect(newest(t.B)).toMatchObject({ fromStatus: 'initialized', toStatus: 'done', outcome: 'Abandoned', note: 'duplicate', dupRun: runsOf(t.B, 'match')[0].id });
+      expect(statusOf(t.B)).toBe('done');
+      expect(flagOf(t.B)?.duplicateOf).toBe(t.A);
+      expect(runsOf(t.B).filter((r) => r.state === 'queued' || r.state === 'running')).toEqual([]);
+    });
+
+    it.each([
+      ['one under the line', same(84), undefined],
+      ['the switch off', same(99), () => setProfile({ dupAutoOn: false })],
+      ['unsure 99', (A: number) => ({ copyOf: null, checked: [A], failed: false, confidence: 99 }), undefined],
+      ['no confidence (I13: a dropped one)', same(), undefined],
+      ['a custom line of 95 and confidence 90', same(90), () => setProfile({ dupAutoMin: 95 })],
+      ['I8: a failed review', () => ({ copyOf: null, checked: [], failed: true, confidence: 99 }), undefined],
+    ])('I1: %s: stays', async (_l, verdict, prep) => {
+      stays(await judged(verdict, { prep }));
+    });
+
+    it('a custom line of 70 moves a 70', async () => {
+      const t = await judged(same(70), { prep: () => setProfile({ dupAutoMin: 70 }) });
+      expect(statusOf(t.B)).toBe('done');
+    });
+
+    it.each([
+      ['not initialized', (t: T) => db().update(jobs).set({ status: 'ingested' }).where(eq(jobs.id, t.B)).run()],
+      ['snoozed (a snoozed job is never auto-moved)', (t: T) => db().update(jobs).set({ status: 'snoozed', snoozeUntil: new Date(Date.now() + 86_400_000) }).where(eq(jobs.id, t.B)).run()],
+      ['archived', (t: T) => db().update(jobs).set({ archivedAt: new Date() }).where(eq(jobs.id, t.B)).run()],
+      ['added by hand', (t: T) => db().update(jobs).set({ byHand: true }).where(eq(jobs.id, t.B)).run()],
+      ['Apply anyway on', (t: T) => db().update(jobs).set({ applyAgainAt: new Date() }).where(eq(jobs.id, t.B)).run()],
+      ['an open apply run', (t: T) => void db().insert(applyRuns).values({ jobId: t.B, state: APPLY_OPEN_STATES[0], createdAt: new Date() }).run()],
+      ['I3: the flag re-pointed at another job', (t: T) => { const [c] = mkJobs(t.s.svc, 1); db().update(jobs).set({ duplicateOf: c }).where(eq(jobs.id, t.B)).run(); }],
+    ])('I2: %s while the judge ran: stays', async (_l, mid) => {
+      // the flag already names the original, so only the arm's own condition can stop the move
+      stays(await judged(same(99), { mid: (t) => { db().update(jobs).set({ duplicateOf: t.A }).where(eq(jobs.id, t.B)).run(); mid(t); } }));
+    });
+
+    it('I3: Not the same job on an exact-flagged copy while its review ran: the old verdict is discarded, nothing moves', async () => {
+      const t = await judged(same(99), { prep: (u) => { u.roles[u.B] = { companyName: 'ACME inc', positionTitle: '  senior   engineer!' }; }, mid: (u) => u.s.svc.notDuplicate(u.B) });
+      stays(t);
+    });
+
+    it('I3: Not the same job on an exact-flagged copy re-flags another original; that original\'s review saying same at the line moves it again, to that original', async () => {
+      let B = 0;
+      const pending: ((v: unknown) => void)[] = [];
+      const f = fakes(undefined, {}, (r) => ({ ...postOf(r), companyName: 'Acme, Inc.', positionTitle: 'Senior Engineer' }),
+        (r) => (r.jobId === B ? new Promise((res) => pending.push(res)) : OUT.match)); // B's reviews are held until released
+      const s = system(f);
+      const [A, C] = mkJobs(s.svc, 2);
+      [B] = mkJobs(s.svc, 1);
+      s.start();
+      await flush();
+      expect(flagOf(B)?.duplicateOf).toBe(A); // the exact flag; its review of A is out
+      s.svc.notDuplicate(B);
+      await flush();
+      expect(flagOf(B)).toMatchObject({ duplicateOf: C, notDuplicates: [A] }); // re-flagged to C, whose review is out
+      expect(pending).toHaveLength(2);
+      pending[0]({ copyOf: A, checked: [A], failed: false, confidence: 99 }); // the first review's late verdict: discarded
+      await flush();
+      expect(statusOf(B)).toBe('initialized');
+      pending[1]({ copyOf: C, checked: [C], failed: false, confidence: 99 });
+      await flush();
+      expect(statusOf(B)).toBe('done');
+      expect(newest(B)).toMatchObject({ toStatus: 'done', note: 'duplicate', dupRun: runsOf(B, 'match').at(-1)!.id });
+      expect(flagOf(B)).toMatchObject({ duplicateOf: C, notDuplicates: [A] }); // the dismissed pair stays dismissed
+    });
+
+    it('I9: two postings on one Ashby board, different ids, same 99: stays', async () => {
+      const t = await judged(same(99), { prep: (u) => { db().update(jobs).set({ url: 'https://jobs.ashbyhq.com/acme/1111' }).where(eq(jobs.id, u.A)).run(); db().update(jobs).set({ url: 'https://jobs.ashbyhq.com/acme/2222' }).where(eq(jobs.id, u.B)).run(); } });
+      expect(flagOf(t.B)?.duplicateOf).toBe(t.A);
+      stays(t);
+    });
+
+    it('Not the same job on a Done copy whose outcome the user changed clears the flag and queues no AI work', async () => {
+      const t = await judged(same(99));
+      expect(statusOf(t.B)).toBe('done');
+      db().update(jobs).set({ outcome: 'Rejected' }).where(eq(jobs.id, t.B)).run(); // no longer a moved copy
+      const before = runsOf(t.B).length;
+      t.s.svc.notDuplicate(t.B);
+      await flush();
+      expect(flagOf(t.B)?.duplicateOf ?? null).toBeNull();
+      expect(statusOf(t.B)).toBe('done');
+      expect(runsOf(t.B)).toHaveLength(before);
+      expect(runsOf(t.B).filter((r) => r.state === 'queued' || r.state === 'running')).toEqual([]);
+    });
+
+    it('I10: research running at the move is aborted and queues no score; archive then restore of the moved copy queues nothing, a round still resumes', async () => {
+      let B = 0;
+      const t = await judged(same(99), {
+        prep: (u) => { B = u.B; },
+        plan: (r) => (r.jobId === B && r.kind === 'research' ? 'hold' : 'ok'),
+        mid: (u) => u.s.svc.run(u.B, 'research'),
+      });
+      expect(statusOf(t.B)).toBe('done');
+      const research = t.f.of(t.B, 'research')[0];
+      expect(research.signal.aborted).toBe(true);
+      research.reject(research.signal.reason);
+      await flush();
+      expect(runsOf(t.B, 'score')).toEqual([]);
+      expect(runsOf(t.B, 'research').map((r) => r.state)).toEqual(['superseded']);
+      t.s.svc.patch(t.B, { archived: true });
+      t.s.svc.patch(t.B, { archived: false });
+      await flush();
+      expect(runsOf(t.B).filter((r) => r.state === 'queued' || r.state === 'running')).toEqual([]);
+      const round = db().insert(rounds).values({ jobId: t.B, n: 1, kind: 'tech' }).returning().get().id;
+      t.s.pipe.enqueue(t.B, 'round', round);
+      t.s.svc.patch(t.B, { archived: true });
+      t.s.svc.patch(t.B, { archived: false });
+      expect(runsOf(t.B, 'round').map((r) => r.state)).toEqual(['superseded', 'queued']);
+    });
+  });
+
 });
 
 describe('a score run completing on a rated job', () => {
@@ -3248,12 +3470,12 @@ describe('same role keyed by the known employer', () => {
   it('an identical direct post with a name tail matches its copy once that copy is researched (client stored raw, how post)', async () => {
     const aws = 'Amazon Web Services (AWS)';
     const t = await sites([{ post: direct(aws), research: { client: { name: aws, how: 'post' }, companyKey: 'amazon web services aws', facts: [] } }], direct(aws));
-    expect([t.dupOf, t.kinds]).toEqual([t.ids[0], ['read:done']]);
+    expect([t.dupOf, t.kinds]).toEqual([t.ids[0], ['read:done', 'match:done']]);
   });
   it("the new job's own typed client keys it: a Ladders post typed Stripe matches a direct Stripe post; typed Datadog does not", async () => {
     const typeOnB = (name: string) => () => { const b = db().select().from(jobs).all().at(-1)!; db().update(jobs).set({ clientOverride: name }).where(eq(jobs.id, b.id)).run(); };
     const t = await sites([{ post: direct('Stripe') }], LAD, typeOnB('Stripe'));
-    expect([t.dupOf, t.kinds]).toEqual([t.ids[0], ['read:done']]);
+    expect([t.dupOf, t.kinds]).toEqual([t.ids[0], ['read:done', 'match:done']]);
     const c = await sites([{ post: direct('Stripe') }], LAD, typeOnB('Datadog'));
     expect(c.dupOf).toBeNull();
   });
@@ -3285,11 +3507,11 @@ describe('same role keyed by the known employer', () => {
   it('a client found on a job with Apply anyway flags it but still queues the score', async () => {
     const setB = () => { const b = db().select().from(jobs).all().at(-1)!; db().update(jobs).set({ applyAgainAt: new Date() }).where(eq(jobs.id, b.id)).run(); };
     const t = await sites([{ post: direct('Stripe') }], LAD, setB, { research: { client: { name: 'Stripe', how: 'search' }, facts: [] } });
-    expect([db().select().from(jobs).where(eq(jobs.id, t.B)).get()?.duplicateOf, t.kinds]).toEqual([t.ids[0], ['read:done', 'screen:done', 'research:done', 'score:done']]);
+    expect([db().select().from(jobs).where(eq(jobs.id, t.B)).get()?.duplicateOf, t.kinds]).toEqual([t.ids[0], ['read:done', 'screen:done', 'research:done', 'match:done', 'score:done']]); // flagged, reviewed, not stopped
   });
   it('control: a direct post and a direct post for one company are duplicates', async () => {
     const t = await sites([{ post: direct('Stripe') }], direct('Stripe'));
-    expect([t.dupOf === t.ids[0], t.kinds]).toEqual([true, ['read:done']]);
+    expect([t.dupOf === t.ids[0], t.kinds]).toEqual([true, ['read:done', 'match:done']]);
   });
   it('two posts through one poster never match on the poster: a suffixed poster, or a spelling that differs from it', async () => {
     const paren = { companyName: 'Ladders', postedBy: [{ name: 'Ladders (theladders.com)', kind: 'aggregator' }] };
@@ -3304,7 +3526,7 @@ describe('same role keyed by the known employer', () => {
   });
   it('F1/F2: direct posts name one company by its key, whatever the spelling or legal suffix', async () => {
     const aws = await sites([{ post: direct('Amazon Web Services (AWS)') }], direct('Amazon Web Services (AWS)'));
-    expect([aws.dupOf, aws.kinds]).toEqual([aws.ids[0], ['read:done']]);
+    expect([aws.dupOf, aws.kinds]).toEqual([aws.ids[0], ['read:done', 'match:done']]);
     const inc = await sites([{ post: direct('Stripe, Inc.') }], direct('Stripe'));
     expect(inc.dupOf).toBe(inc.ids[0]);
     const lad = await sites([{ post: LAD, research: { client: { name: 'Datadog', how: 'search' }, facts: [] } }], direct('Datadog, Inc.'));
@@ -3360,7 +3582,7 @@ describe('same role keyed by the known employer', () => {
     const badParse = JSON.stringify({ companyName: 'Stripe', positionTitle: `Role ${n + 1}`, postedBy: 'x', employer: 5 });
     const nameless = { client: { how: 'search' }, facts: [] }; // research client with no name
     const t = await sites([{ post: direct('Stripe'), readRaw: badParse }, { post: LAD, research: nameless }, { post: direct('Stripe') }], direct('Stripe'));
-    expect([t.dupOf, t.kinds]).toEqual([t.ids[2], ['read:done']]);
+    expect([t.dupOf, t.kinds]).toEqual([t.ids[2], ['read:done', 'match:done']]);
   });
   it('research since the read keys the role; a re-read after it drops that research\'s client from the key', async () => {
     const t = await sites([{ post: LAD, research: stripe }], direct('Stripe'), () => {
@@ -3414,7 +3636,8 @@ describe('same role once research finds the client', () => {
     return { f, s, ids, B, out, kinds, flag: () => db().select().from(jobs).where(eq(jobs.id, B)).get()?.duplicateOf ?? null };
   }
   const FULL = ['read:done', 'match:done', 'screen:done', 'research:done', 'score:done'];
-  const STOPPED = ['read:done', 'match:done', 'screen:done', 'research:done'];
+  const STOPPED = ['read:done', 'match:done', 'screen:done', 'research:done', 'match:done']; // the research's client check queues its own review
+  const REVIEWED = ['read:done', 'match:done', 'screen:done', 'research:done', 'match:done', 'score:done']; // STOPPED, then "Not a duplicate" carries on to the score
 
   it('M1: a Ladders post with no employer whose search finds Trase Systems is flagged as the Applied Trase job, and not scored', async () => {
     const t = await afterSearch([{ post: LAD, research: TRASE, status: 'applied' }], LAD, TRASE);
@@ -3451,17 +3674,17 @@ describe('same role once research finds the client', () => {
   });
   it('a job flagged at read keeps its flag when research is forced on it, even if the search finds another match', async () => {
     const t = await afterSearch([{ post: { companyName: 'Trase Systems', postedBy: [] } }, { post: LAD, research: found('Datadog') }], { ...LAD, employer: 'Trase Systems' }, found('Datadog'));
-    expect([t.flag(), t.kinds()]).toEqual([t.ids[0], ['read:done']]);
+    expect([t.flag(), t.kinds()]).toEqual([t.ids[0], ['read:done', 'match:done']]);
     t.s.svc.run(t.B, 'research');
     await flush();
     expect(t.flag()).toBe(t.ids[0]);
-    expect(t.kinds()).toEqual(['read:done', 'research:done']);
+    expect(t.kinds()).toEqual(['read:done', 'match:done', 'research:done']);
   });
   it('"Not a duplicate" on a job flagged after research carries on to the score alone; the flag is not set again', async () => {
     const t = await afterSearch([{ post: LAD, research: TRASE, status: 'applied' }], LAD, TRASE);
     t.s.svc.notDuplicate(t.B);
     await flush();
-    expect([t.flag(), t.kinds()]).toEqual([null, FULL]);
+    expect([t.flag(), t.kinds()]).toEqual([null, REVIEWED]);
     expect(t.f.of(t.B, 'screen')).toHaveLength(1);
     expect(t.s.svc.detail(t.B).duplicateOf).toBeNull();
   });
@@ -3489,7 +3712,7 @@ describe('same role once research finds the client', () => {
     expect(t.s.svc.detail(t.B).duplicateOf?.id).toBe(t.ids[0]);
     t.s.svc.notDuplicate(t.B);
     await flush();
-    expect(t.kinds()).toEqual(FULL);
+    expect(t.kinds()).toEqual(REVIEWED);
   });
   it('a research refresh on a job already on the board is never flagged at the research step', async () => {
     const t = await afterSearch([{ post: LAD, research: TRASE, status: 'applied' }], LAD, found('Datadog'));
@@ -3892,5 +4115,73 @@ describe('hasQueued (the shell stays awake while a run waits to be claimed)', ()
     mkJobs(s.svc, 1); await flush();
     expect(db().select().from(runs).all().some((r) => r.state === 'queued')).toBe(true);
     expect(s.pipe.hasQueued()).toBe(false);
+  });
+});
+
+describe('flagExact: every exact copy flag queues a review of that original', () => {
+  const kinds = (id: number) => runsOf(id).map((r) => `${r.kind}:${r.state}`);
+  const dupOf = (id: number) => db().select().from(jobs).where(eq(jobs.id, id)).get()?.duplicateOf ?? null;
+  /** n jobs that are one role; the judge calls of the newest job wait for `release()`, every other call answers at once. */
+  function sameRole(n: number) {
+    const gate = new Map<number, () => void>();
+    const held: number[] = [];
+    const asked: [number, number | null][] = []; // [job, the original it was flagged against when its judge was called]
+    const f = fakes(undefined, {}, (r) => ({ ...postOf(r), companyName: 'Acme, Inc.', positionTitle: 'Senior Engineer' }),
+      (r) => { asked.push([r.jobId, dupOf(r.jobId)]); return held.includes(r.jobId) ? new Promise((res) => gate.set(r.jobId, () => res(OUT.match))) : OUT.match; });
+    const s = system(f);
+    const ids = mkJobs(s.svc, n);
+    held.push(ids[n - 1]);
+    return { f, s, ids, asked, release: () => gate.get(ids[n - 1])?.() };
+  }
+
+  it('only flagExact, the judge write and the exact check\'s clear write duplicate_of in production code', () => {
+    const hits = execFileSync('git', ['grep', '-n', '-E', 'duplicateOf: original|set\\(\\{ duplicateOf', '--', '.', ':!*.spec.ts', ':!*test-helpers.ts'], { encoding: 'utf8', cwd: join(__dirname, '..') })
+      .trim().split('\n').map((l) => l.replace(/^[^:]+:\d+:\s*/, ''));
+    expect(hits.map((h) => ['duplicateOf: original', 'duplicateOf: other.id', 'duplicateOf: flag'].find((k) => h.includes(k)))).toEqual(['duplicateOf: original', 'duplicateOf: flag', 'duplicateOf: other.id']);
+  });
+
+  it('a read that finds an exact copy flags it and queues one match; no screen is queued', async () => {
+    const { s, ids: [A, B], asked } = sameRole(2);
+    s.start();
+    await flush();
+    expect([dupOf(B), kinds(B)]).toEqual([A, ['read:done', 'match:running']]);
+    expect(asked.filter(([j]) => j === B)).toEqual([[B, A]]);
+  });
+
+  it('a hand-added job flagged as an exact copy queues no review', async () => {
+    const { s, ids: [A, B] } = sameRole(2);
+    db().update(jobs).set({ byHand: true }).where(eq(jobs.id, B)).run();
+    s.start();
+    await flush();
+    expect([dupOf(B), kinds(B)]).toEqual([A, ['read:done']]);
+  });
+
+  it('a re-read that keeps a flag the judge set queues no new review', async () => {
+    const f = fakes(undefined, {}, (r) => ({ ...postOf(r), companyName: 'Acme, Inc.', positionTitle: r.jobId === 1 ? 'Senior Engineer' : 'Platform Engineer' }),
+      (r) => (r.jobId === 2 ? { copyOf: 1, checked: [1], failed: false } : OUT.match)); // the titles differ: only the judge flags job 2
+    const s = system(f);
+    const [A, B] = mkJobs(s.svc, 2);
+    s.start();
+    await flush();
+    expect([dupOf(B), kinds(B)]).toEqual([A, ['read:done', 'match:done']]);
+    s.svc.run(B, 'read');
+    await flush();
+    expect([dupOf(B), kinds(B)]).toEqual([A, ['read:done', 'match:done', 'read:done']]);
+  });
+
+  it('"Not the same job" that re-flags to another original supersedes the live review and queues one on the new original', async () => {
+    const { s, ids: [A, C, B], release, asked } = sameRole(3);
+    s.start();
+    await flush();
+    expect(dupOf(B)).toBe(A);
+    expect(kinds(B)).toEqual(['read:done', 'match:running']); // the review of A is out
+    s.svc.notDuplicate(B);
+    await flush();
+    expect(dupOf(B)).toBe(C);
+    expect(kinds(B)).toEqual(['read:done', 'match:superseded', 'match:running']);
+    release();
+    await flush();
+    expect(kinds(B)).toEqual(['read:done', 'match:superseded', 'match:done']);
+    expect(asked.filter(([j]) => j === B)).toEqual([[B, A], [B, C]]); // each review judged its own original
   });
 });
