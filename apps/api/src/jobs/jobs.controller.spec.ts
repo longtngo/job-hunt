@@ -2,7 +2,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { copy } from '@jh/shared';
+import { copy, JOBS_BATCH_MAX } from '@jh/shared';
 import { eq } from 'drizzle-orm';
 import { configureApp } from '../app/configure';
 import { applyRuns, jobs, profile, ratingEvents, statusEvents } from '../db/schema';
@@ -66,6 +66,15 @@ describe('routes', () => {
     expect((await call('GET', '/jobs')).body.jobs).toEqual([]);
     expect((await call('POST', '/jobs', { urls: 'x' })).status).toBe(400);
     expect((await call('POST', '/jobs', {})).status).toBe(400);
+  });
+
+  it(`POST jobs takes up to ${JOBS_BATCH_MAX} links and refuses more with a 400 naming the limit`, async () => {
+    const urls = (n: number) => Array.from({ length: n }, (_, i) => `https://a.com/j/${i}`);
+    expect((await call('POST', '/jobs', { urls: urls(JOBS_BATCH_MAX), dryRun: true })).status).toBe(201);
+    const over = await call('POST', '/jobs', { urls: urls(JOBS_BATCH_MAX + 1) });
+    expect(over.status).toBe(400);
+    expect(JSON.stringify(over.body)).toContain(String(JOBS_BATCH_MAX));
+    expect((await call('GET', '/jobs')).body.jobs).toHaveLength(0); // refused whole: nothing created
   });
 
   it('PATCH status: valid move; system/invalid statuses and outcome rules are 400', async () => {

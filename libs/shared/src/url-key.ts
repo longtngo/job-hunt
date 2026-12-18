@@ -60,6 +60,37 @@ export function urlKey(raw: string): { key: string; canonicalUrl: string } | { i
   return { key: rest, canonicalUrl: orig };
 }
 
+// Narrower than DROP_PARAM: `ref`, `src` and `source` are left on the link, because some sites use one as the job id and the stored
+// link is the page that gets read (the key ignores them either way).
+const STRIP_PARAM = /^(utm_.*|trk.*|gh_src)$/i;
+
+/** The link as sent: tracking parameters (STRIP_PARAM) cut from its query, every other byte as typed. Not an http(s) URL -> unchanged. */
+export function stripTracking(raw: string): string {
+  const s = raw.trim();
+  try {
+    const { protocol } = new URL(s);
+    if (protocol !== 'http:' && protocol !== 'https:') return raw;
+  } catch {
+    return raw;
+  }
+  const m = /^([^?#]*)\?([^#]*)(#.*)?$/.exec(s);
+  if (!m) return s;
+  const pairs = m[2].split('&');
+  const keep = pairs.filter((pair) => {
+    const name = pair.split('=')[0];
+    let decoded = name;
+    try {
+      decoded = decodeURIComponent(name.replace(/\+/g, ' '));
+    } catch {
+      // a malformed escape is kept as written
+    }
+    return !STRIP_PARAM.test(decoded);
+  });
+  if (keep.length === pairs.length) return s; // nothing tracked: the link exactly as typed
+  const query = keep.join('&');
+  return `${m[1]}${query.replace(/&/g, '') ? `?${query}` : ''}${m[3] ?? ''}`;
+}
+
 /** The http(s) URL that leads an entry ("<url> (what the page shows)"), or undefined when none does. One leading "<" or "(" may wrap it;
  * punctuation that ends a sentence or closes a wrapper is not part of it ("https://acme.co.uk," is https://acme.co.uk), except a ")"
  * that closes a "(" inside the URL (https://en.wikipedia.org/wiki/Foo_(bar)). */

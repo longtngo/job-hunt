@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { copy, isLinkedinUrl, type CreateJobsResult } from '@jh/shared';
+import { copy, isLinkedinUrl, JOBS_BATCH_MAX, stripTracking, type CreateJobsResult } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -26,7 +26,9 @@ export function AddJobsDialog({ onClose, onOpen, onAdded, draft: start, onDraft:
   // Held here and not in HandForm: while a job saved by hand is in flight the dialog stays open on its tab, so the answer is handled.
   const manual = useCreateManual();
   const patch = usePatchJob();
-  const lines = text.split(/\s+/).filter(Boolean); // any whitespace: two links on one line are two links
+  // Any whitespace: two links on one line are two links. Sent and listed without tracking parameters, so the API holds less.
+  const lines = text.split(/\s+/).filter(Boolean).map(stripTracking);
+  const tooMany = lines.length > JOBS_BATCH_MAX; // the API refuses the whole batch above it
 
   // Positive classification of each line from the server's answer; a line the answer does not name gets no row text and no add.
   const rows = (r: CreateJobsResult): Row[] => {
@@ -68,6 +70,7 @@ export function AddJobsDialog({ onClose, onOpen, onAdded, draft: start, onDraft:
           <TabsContent value="links" className="grid gap-4">
             <DialogDescription>Paste links, one per line or separated by spaces. New links land in your Inbox while they are read, researched and scored.</DialogDescription>
             <Textarea rows={6} className="max-h-48" aria-label="Job links" disabled={create.isPending} value={text} onChange={(e) => edit(e.target.value)} />
+            {tooMany && <p className="text-sm text-destructive">{copy.tooManyLinks(lines.length)}</p>}
             {result && (
               <ul className="grid max-h-60 grid-cols-[minmax(0,1fr)] gap-1.5 overflow-auto text-sm">
                 {/* minmax(0,1fr): a grid track is otherwise as wide as the longest link, pushing each badge out of the dialog. */}
@@ -88,7 +91,7 @@ export function AddJobsDialog({ onClose, onOpen, onAdded, draft: start, onDraft:
               <Button variant="outline" onClick={cancel}>Cancel</Button>
               {result
                 ? <Button onClick={add} disabled={!n || create.isPending}>{n ? `Add ${plural(n, 'new job')}` : 'Nothing new to add'}</Button>
-                : <Button onClick={check} disabled={!lines.length || create.isPending}>Check {plural(lines.length, 'link')}</Button>}
+                : <Button onClick={check} disabled={!lines.length || tooMany || create.isPending}>Check {plural(lines.length, 'link')}</Button>}
             </DialogFooter>
           </TabsContent>
           <TabsContent value="hand" className="grid gap-4">

@@ -1,10 +1,10 @@
 import { BadRequestException, Body, Controller, Get, HttpCode, Param, ParseIntPipe, Patch, Post, Put, Query } from '@nestjs/common';
-import { copy, IsoDate, ManualJobInput, Outcome, RunKind, Status, YourScoresPatch } from '@jh/shared';
+import { copy, IsoDate, JOBS_BATCH_MAX, ManualJobInput, Outcome, RunKind, Status, YourScoresPatch } from '@jh/shared';
 import { z } from 'zod';
 import { parse } from '../parse';
 import { JobsService } from './jobs.service';
 
-const CreateBody = z.object({ urls: z.array(z.string()), dryRun: z.boolean().optional() });
+const CreateBody = z.object({ urls: z.array(z.string()).max(JOBS_BATCH_MAX, `at most ${JOBS_BATCH_MAX} links per request`), dryRun: z.boolean().optional() });
 const PatchBody = z.object({
   notes: z.string().optional(), archived: z.boolean().optional(), followUpOn: IsoDate.nullable().optional(), followUpReason: z.string().max(120).optional(),
 });

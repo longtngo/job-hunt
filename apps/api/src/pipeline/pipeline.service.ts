@@ -125,7 +125,7 @@ export class PipelineService implements Enqueuer {
           this.controllers.get(sid)?.abort(new Superseded());
         }
       }
-      this.tick();
+      this.tickSoon();
     });
     return id;
   }
@@ -240,6 +240,18 @@ export class PipelineService implements Enqueuer {
     return !!this.db.select({ id: runs.id }).from(runs)
       .where(and(eq(runs.jobId, run.jobId), ne(runs.id, run.id), inArray(runs.state, ['queued', 'running'])))
       .get();
+  }
+
+  private tickPending = false;
+  /** One tick for all the enqueues of this turn: each tick reads every queued run, so a tick per enqueue made a batch of n links
+   * cost n x n reads. The tick runs after the aborts of the enqueues already queued, as a tick per enqueue would. */
+  private tickSoon(): void {
+    if (this.tickPending) return;
+    this.tickPending = true;
+    queueMicrotask(() => {
+      this.tickPending = false;
+      this.tick();
+    });
   }
 
   /** Claims every queued run whose gates hold, oldest first. */

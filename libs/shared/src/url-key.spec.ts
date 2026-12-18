@@ -1,4 +1,4 @@
-import { isLinkedinUrl, leadingUrl, urlKey } from './url-key';
+import { isLinkedinUrl, leadingUrl, stripTracking, urlKey } from './url-key';
 
 const LI = { key: 'linkedin:4087731266', canonicalUrl: 'https://www.linkedin.com/jobs/view/4087731266/' };
 const same: [string, string | typeof LI][] = [
@@ -177,5 +177,30 @@ describe('urlKey: a hash route is part of the key', () => {
   it('a LinkedIn URL with a fragment is unchanged', () => {
     expect(urlKey('https://www.linkedin.com/jobs/view/4087731266/#/x')).toEqual(LI);
     expect(urlKey('https://www.linkedin.com/jobs/view/4087731266/#!/x')).toEqual(LI);
+  });
+});
+
+
+describe('stripTracking', () => {
+  it.each([
+    ['https://boards.greenhouse.io/acme/jobs/1?gh_src=x&utm_source=li&utm_medium=social', 'https://boards.greenhouse.io/acme/jobs/1'],
+    ['https://example.com/job?id=7&utm_campaign=z&ref=feed', 'https://example.com/job?id=7&ref=feed'],
+    ['https://acme.com/careers?ref=JOB-42&source=x&src=y', 'https://acme.com/careers?ref=JOB-42&source=x&src=y'], // a job id on some sites
+    ['https://example.com/s?q=a%20b&t=~!*()&utm_medium=z', 'https://example.com/s?q=a%20b&t=~!*()'], // kept params keep their bytes
+    ['https://example.com/j?UTM_Source=x&id=1&TRK=y', 'https://example.com/j?id=1'],
+    ['https://example.com/x?#f', 'https://example.com/x?#f'], // nothing tracked: every byte kept, a lone ? included
+    ['https://example.com/x?a=1&&b=2', 'https://example.com/x?a=1&&b=2'],
+    ['https://example.com/j?utm_source=x&utm_medium=y', 'https://example.com/j'],
+    ['https://example.com/#/job/1?utm_source=x', 'https://example.com/#/job/1?utm_source=x'], // a hash route is not the query
+    ['https://www.linkedin.com/jobs/view/4087731266/?trk=public_jobs&refId=abc', 'https://www.linkedin.com/jobs/view/4087731266/?refId=abc'],
+    ['https://example.com/job?b=2&a=1#apply', 'https://example.com/job?b=2&a=1#apply'], // nothing to drop: unchanged, order kept
+    ['  https://example.com/job?utm_x=1  ', 'https://example.com/job'],
+    ['not-a-url', 'not-a-url'],
+    ['mailto:a@b.c?utm_source=x', 'mailto:a@b.c?utm_source=x'],
+  ])('%s', (raw, want) => expect(stripTracking(raw)).toBe(want));
+
+  it('keeps the url key: a stripped link is the same job', () => {
+    const raw = 'https://www.example.com/job?b=2&a=1&utm_source=z&gh_src=q';
+    expect(urlKey(stripTracking(raw))).toMatchObject({ key: (urlKey(raw) as { key: string }).key });
   });
 });

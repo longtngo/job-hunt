@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import type { CreateJobsResult } from '@jh/shared';
+import { copy, JOBS_BATCH_MAX, type CreateJobsResult } from '@jh/shared';
 import { server } from '../../test/setup';
 import { renderWithClient } from '../../test/fixtures';
 import { AddJobsDialog } from './AddJobsDialog';
@@ -271,5 +271,28 @@ describe('AddJobsDialog', () => {
     await waitFor(() => expect((screen.getByLabelText('Job links') as HTMLTextAreaElement).disabled).toBe(true));
     await screen.findByRole('button', { name: /^Add/ });
     expect((screen.getByLabelText('Job links') as HTMLTextAreaElement).disabled).toBe(false);
+  });
+
+  it('sends each link without its tracking parameters, and lists it that way', async () => {
+    const clean = 'https://a.test/1?id=4';
+    const { posts } = setup({ ...empty, new: [clean] });
+    type(`${clean}&utm_source=li&gh_src=x`);
+    await check();
+    expect(posts[0]).toEqual({ urls: [clean], dryRun: true });
+    expect(row(clean).textContent).toContain('New');
+  });
+
+  it(`refuses more than ${JOBS_BATCH_MAX} links before sending anything`, () => {
+    const { posts } = setup();
+    const links = (n: number) => Array.from({ length: n }, (_, i) => `https://a.test/${i}`).join('\n');
+    type(links(JOBS_BATCH_MAX + 1));
+    // The Button keeps focus when disabled, so it carries aria-disabled; a click does nothing.
+    expect(screen.getByRole('button', { name: /^Check/ }).getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: /^Check/ }));
+    screen.getByText(copy.tooManyLinks(JOBS_BATCH_MAX + 1));
+    expect(posts).toEqual([]);
+    type(links(JOBS_BATCH_MAX));
+    expect(screen.getByRole('button', { name: /^Check/ }).getAttribute('aria-disabled')).toBeNull();
+    expect(screen.queryByText(copy.tooManyLinks(JOBS_BATCH_MAX + 1))).toBeNull();
   });
 });

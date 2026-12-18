@@ -176,6 +176,20 @@ describe('I4 prerequisites', () => {
     expect(statusOf(ids[1])).toBe('ingested');
   });
 
+  it('a batch of enqueues in one turn is claimed by ONE tick, not one per enqueue', async () => {
+    // Each tick reads every queued run, so a tick per enqueue made a batch of n links cost n x n reads: 21.8 s of ticks
+    // for 3,000 links (~/reports/job-hunt/2026-12/2026-12-18/a1-jobs-url-cap/baseline.txt).
+    const f = fakes(() => 'hold');
+    const s = system(f);
+    s.start();
+    await flush();
+    const tick = vi.spyOn(s.pipe, 'tick');
+    mkJobs(s.svc, 5);
+    await flush();
+    expect(tick).toHaveBeenCalledTimes(1);
+    expect(f.held().length).toBeGreaterThan(0); // the one tick still claimed the batch
+  });
+
   it('a score asked for while the quick check runs waits (research has no run yet, but the check leads to it)', async () => {
     let hold = true;
     const f = fakes((r) => (hold && r.kind === 'screen' ? 'hold' : 'ok'));

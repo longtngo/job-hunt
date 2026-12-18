@@ -600,6 +600,9 @@ export interface LearningData {
 /** Per-field bounds for a job entered by hand. */
 /** Nothing is learned, and no preference reaches a score prompt, below this many rated jobs (here so the copy can name it). */
 export const LEARN_MIN = 5;
+/** The most links one `POST /api/jobs` takes. Each link is a row, a key lookup and a queued read, and a 1,000-link batch OOM-killed
+ * an isolated API at a 2 GB cap (~/reports/job-hunt/2026-12/2026-12-17/b45-ff-review/ffB-api2.log), so a batch is refused whole above it. */
+export const JOBS_BATCH_MAX = 50;
 export const MANUAL_MAX = { company: 200, title: 200, url: 2000, location: 200, salary: 500, description: 50_000, notes: 50_000 } as const;
 const trimmed = (max: number) => z.string().transform((s) => s.trim()).pipe(z.string().max(max));
 export const ManualJobInput = z.strictObject({

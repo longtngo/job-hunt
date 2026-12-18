@@ -1,5 +1,5 @@
 import type { SearchReason } from './search';
-import { LEARN_MIN, MANUAL_MAX, SCORE_LABEL, type BreakdownKey, type ErrorKind, type PipelineKind } from './schemas';
+import { JOBS_BATCH_MAX, LEARN_MIN, MANUAL_MAX, SCORE_LABEL, type BreakdownKey, type ErrorKind, type PipelineKind } from './schemas';
 
 /** `notRun`: the blocking prerequisite never ran (or archive cut it), rather than failed. */
 export interface ErrorCtx { host?: string; chars?: number; status?: number; prerequisite?: string; notRun?: boolean; message?: string; minutes?: number }
@@ -329,6 +329,7 @@ export const copy = {
   locationNotListed: 'Location not listed',
   salaryNotListed: 'Salary not listed',
   variesByLocation: 'Varies by location',
+  tooManyLinks: (n: number) => `${n} links: paste up to ${JOBS_BATCH_MAX} at a time`,
   notAJobLink: 'Not a job link',
   /** a refused Enter by hand save, by the field it fails on; `other` for a request the form never sends (an unknown field). */
   manualInvalid: {
