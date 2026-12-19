@@ -48,8 +48,8 @@ export interface InboxProps {
 }
 
 const FOLDS = 'jh.inboxFolded';
-// Every section's heading id; Snoozed starts folded, the rest open.
-const SECTIONS = ['inbox-upnext', 'inbox-attention', 'inbox-todecide', 'inbox-reading', 'inbox-snoozed', 'inbox-rejected'];
+// Fold keys: each section's heading id, then Rejected's two groups (Duplicates, Low score). Snoozed starts folded, the rest open.
+const SECTIONS = ['inbox-upnext', 'inbox-attention', 'inbox-todecide', 'inbox-reading', 'inbox-snoozed', 'inbox-rejected', 'inbox-rejected-dup', 'inbox-rejected-low'];
 // Where focus rests when no row is left to take it: the To decide / Inbox clear heading, Up next, the filter input.
 const HOMES = ['#inbox-todecide', '#inbox-upnext', 'input[aria-label="Filter"]'];
 /** Focuses the first selector that matches an element on screen and takes focus (a hidden one is skipped; without checkVisibility, Safari
@@ -332,7 +332,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
         <UpNext jobs={listed} onOpen={onOpen} />
         {deciding ? (
           <>
-            {failed.length > 0 && <InboxSection id="inbox-attention" title="Needs your attention" count={failed.length} summary={firstNames(failed.map(companyLabel))} small className="mb-5">{failed.map(row)}</InboxSection>}
+            {failed.length > 0 && <InboxSection id="inbox-attention" title="Needs your attention" count={failed.length} summary={firstNames(failed.map(companyLabel))} className="mb-5">{failed.map(row)}</InboxSection>}
             <InboxSection id="inbox-todecide" data-focus-home title="To decide" count={ready.length} summary={firstNames(ready.map(companyLabel))}
               sub={<span className="text-sm text-muted-foreground">{researched} researched, best fit first{newReady > 0 && ` · ${newReady} new`}</span>}
               actions={<>
@@ -353,7 +353,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
             {selecting && basics?.bulk && basicsCard(basics)}
             {ready.length ? ready.map(row) : <p className="text-sm text-muted-foreground">Nothing researched yet.</p>}
             </InboxSection>
-            {working.length > 0 && <InboxSection id="inbox-reading" title="Being read and researched" count={working.length} summary={firstNames(working.map(companyLabel))} small className="mt-5">{working.map(row)}</InboxSection>}
+            {working.length > 0 && <InboxSection id="inbox-reading" title="Being read and researched" count={working.length} summary={firstNames(working.map(companyLabel))} className="mt-5">{working.map(row)}</InboxSection>}
           </>
         ) : showDecide && (
           <div className="flex justify-center p-16">
@@ -365,7 +365,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
           </div>
         )}
         {snoozed.length > 0 && (
-          <InboxSection id="inbox-snoozed" title="Snoozed" count={snoozed.length} summary={firstNames(snoozed.map(companyLabel))} small className="mt-5"
+          <InboxSection id="inbox-snoozed" title="Snoozed" count={snoozed.length} summary={firstNames(snoozed.map(companyLabel))} className="mt-5"
             sub={<span className="text-sm text-muted-foreground">Snoozed jobs come back on their own at the time shown. Until then Apply for me, the re-score sweep and auto-dismiss skip them.</span>}>
             {snoozed.map(snoozedRow)}
           </InboxSection>

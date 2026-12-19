@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { use, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { BREAKDOWN_KEYS, copy, DUP_AUTO_DEFAULT, type DuplicateEntry, type DupAuto, type JobSummary, type RejectedEntry } from '@jh/shared';
 import { Button } from '@/components/ui/button';
@@ -10,7 +10,7 @@ import { MetaLine, NewChip } from '@/features/shared/MetaLine';
 import { ComparePosts, ConfTile, OtherLink, paren } from '@/features/shared/DuplicateNote';
 import { ScoreTile } from '@/features/shared/ScoreTile';
 import { CardScores, useCardDraft } from './CardScores';
-import { InboxSection, firstNames } from './InboxSection';
+import { FoldButton, Folds, InboxSection, firstNames } from './InboxSection';
 
 export interface RejectedProps {
   /** Already limited to the jobs shown (the filter, archived jobs). */
@@ -31,6 +31,8 @@ const PAGE = 10;
 const MORE = 20;
 const UNDO_MS = 6000;
 const HEADING = '#inbox-rejected';
+const DUP = 'inbox-rejected-dup';
+const LOW = 'inbox-rejected-low';
 const cardSel = (jobId: number) => `section[aria-labelledby="inbox-rejected"] article[data-job-id="${jobId}"]`;
 
 /** Where focus goes once `from` has left the page: what `to` finds then (it runs after the refetch), else nothing. */
@@ -48,7 +50,9 @@ export function RejectedSection({ entries, duplicates = [], dup = DUP_AUTO_DEFAU
   // The control acted from goes with the list's refetch and its focus falls to <body>; then focus goes where `to` says. Left alone when the
   // user put focus somewhere since; a failed request leaves its control on the page, so nothing moves.
   const leaving = useRef<Leaving | null>(null);
-  const focusAt = useRef<number | null>(null);
+  const focusAt = useRef<{ group: string; i: number } | null>(null);
+  const folds = use(Folds);
+  const isFolded = (id: string) => !!folds?.folded[id];
   useEffect(() => {
     const l = leaving.current;
     if (l && !l.from.isConnected) {
@@ -56,7 +60,7 @@ export function RejectedSection({ entries, duplicates = [], dup = DUP_AUTO_DEFAU
       if (document.activeElement === document.body) l.to()?.focus();
     }
     if (focusAt.current != null) {
-      ref.current?.querySelectorAll<HTMLElement>('article')[focusAt.current]?.focus();
+      ref.current?.querySelector(`[data-group="${focusAt.current.group}"]`)?.querySelectorAll<HTMLElement>('article')[focusAt.current.i]?.focus();
       focusAt.current = null;
     }
   });
@@ -75,7 +79,7 @@ export function RejectedSection({ entries, duplicates = [], dup = DUP_AUTO_DEFAU
   const more = (key: 'dup' | 'low', total: number) => {
     const left = total - shown[key];
     return left > 0 && (
-      <Button variant="outline" onClick={() => { focusAt.current = key === 'dup' ? shown.dup : dupShown.length + shown.low; setShown({ ...shown, [key]: shown[key] + MORE }); }}>{copy.rejected.more(Math.min(MORE, left))}</Button>
+      <Button variant="outline" onClick={() => { focusAt.current = { group: key === 'dup' ? DUP : LOW, i: shown[key] }; setShown({ ...shown, [key]: shown[key] + MORE }); }}>{copy.rejected.more(Math.min(MORE, left))}</Button>
     );
   };
 
@@ -87,8 +91,9 @@ export function RejectedSection({ entries, duplicates = [], dup = DUP_AUTO_DEFAU
   // A card leaving: focus its next card's OK, else the previous card's, else the heading; the target is picked now, before the request.
   const gone = (jobId: number) => {
     const from = ref.current?.querySelector(`article[data-job-id="${jobId}"]`);
-    const i = list.findIndex((c) => c.job.id === jobId);
-    const to = list[i + 1] ?? list[i - 1];
+    const open = list.filter((c) => !isFolded(c.d ? DUP : LOW)); // a card in a folded group is not on the page: never a focus target
+    const i = open.findIndex((c) => c.job.id === jobId);
+    const to = open[i + 1] ?? open[i - 1];
     return from ? leave({ from, to: () => (to && okBtn(to.job.id)) || heading() }) : () => undefined;
   };
 
@@ -143,14 +148,14 @@ export function RejectedSection({ entries, duplicates = [], dup = DUP_AUTO_DEFAU
       <p className="mb-2.5 text-xs text-muted-foreground">{copy.rejected.hint}</p>
       {!sayTo && <p role="status" className="sr-only">{said}</p>}
       {[
-        { ...copy.rejected.duplicates(dupCards.length, dup.min), ...(!dup.enabled && { note: 'off' }), empty: dup.enabled ? copy.rejected.dupEmpty(dup.min) : copy.rejected.dupOff, shown: list.filter((c) => c.d), more: more('dup', dupCards.length) },
-        { ...copy.rejected.lowScore(lowCards.length, line), empty: copy.rejected.lowEmpty(line), shown: list.filter((c) => c.e), more: more('low', lowCards.length) },
-      ].map((g, i) => (
-        <div key={i} role="group" aria-label={g.title}>
-          <h3 className="mt-3 mb-1.5 text-sm font-semibold">{g.title} <small className="font-normal text-muted-foreground">{g.note}</small></h3>
-          {g.shown.length ? g.shown.map(({ e, d, job }) => <RejectedCard key={job.id} entry={e} dupEntry={d} jobs={jobs} job={job} line={line} onOpen={onOpen} onGone={() => gone(job.id)} held={ok.isPending} begin={begin} end={end} undoing={undoing} />)
+        { id: DUP, ...copy.rejected.duplicates(dupCards.length, dup.min), ...(!dup.enabled && { note: 'off' }), empty: dup.enabled ? copy.rejected.dupEmpty(dup.min) : copy.rejected.dupOff, shown: list.filter((c) => c.d), more: more('dup', dupCards.length) },
+        { id: LOW, ...copy.rejected.lowScore(lowCards.length, line), empty: copy.rejected.lowEmpty(line), shown: list.filter((c) => c.e), more: more('low', lowCards.length) },
+      ].map((g) => (
+        <div key={g.id} role="group" aria-label={g.title} data-group={g.id}>
+          <h3 className="mt-3 mb-1.5 text-sm font-semibold"><FoldButton id={g.id}>{g.title}</FoldButton> <small className="font-normal text-muted-foreground">{g.note}</small></h3>
+          {isFolded(g.id) ? null : g.shown.length ? g.shown.map(({ e, d, job }) => <RejectedCard key={job.id} entry={e} dupEntry={d} jobs={jobs} job={job} line={line} onOpen={onOpen} onGone={() => gone(job.id)} held={ok.isPending} begin={begin} end={end} undoing={undoing} />)
             : <p className="rounded-lg border border-dashed bg-card px-3.5 py-3 text-sm text-muted-foreground">{g.empty}</p>}
-          {g.more}
+          {!isFolded(g.id) && g.more}
         </div>
       ))}
     </InboxSection>

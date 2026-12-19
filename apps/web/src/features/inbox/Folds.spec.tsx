@@ -9,7 +9,7 @@ const noop = () => undefined;
 const KEY = 'jh.inboxFolded';
 const view = (jobs: ReturnType<typeof job>[], rejected: React.ComponentProps<typeof Inbox>['rejected'] = []) =>
   renderWithClient(<Inbox jobs={jobs} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} rejected={rejected} line={5} />);
-const toggle = (name: string) => within(screen.getByRole('heading', { name })).getByRole('button');
+const toggle = (name: string | RegExp) => within(screen.getByRole('heading', { name })).getByRole('button');
 const failed = (id: number, company: string) => job(id, { company, status: 'initialized', score: null, error: { run: 'read', kind: 'removed', message: 'gone' } });
 const reading = (id: number, company: string) => job(id, { company, status: 'initialized', score: null, progress: { step: 1, label: 'Reading' } });
 const all = () => [
@@ -32,6 +32,16 @@ describe('Inbox folds', () => {
       fireEvent.click(toggle(name));
       expect(region().queryAllByRole(role).length).toBeGreaterThan(0);
     }
+  });
+
+  it('every section header has the same size: Snoozed, Being read and Needs your attention match To decide', () => {
+    view([...all(), job(6, { company: 'Snz Co', status: 'snoozed', snoozeUntil: new Date(Date.now() + 864e5).toISOString(), snoozedFrom: 'ingested' })]);
+    const cls = (id: string) => document.getElementById(id)!.className;
+    for (const id of ['inbox-snoozed', 'inbox-reading', 'inbox-attention']) {
+      expect(document.getElementById(id), id).not.toBeNull();
+      expect(cls(id)).toBe(cls('inbox-todecide'));
+    }
+    expect(cls('inbox-todecide')).toContain('text-lg');
   });
 
   it('folded header shows the count and first names, outside the heading', () => {
@@ -78,6 +88,18 @@ describe('Inbox folds', () => {
     view(all());
     expect(toggle('To decide').getAttribute('aria-expanded')).toBe('false');
     expect(toggle('Up next').getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('the Duplicates and Low score groups fold through the Inbox and start folded after a remount', () => {
+    const rej = [{ jobId: 9, eventId: 90, score: 3, below: 5, refresh: false, at: new Date(2026, 10, 20, 12).toISOString() }];
+    const jobs = [...all(), job(9, { status: 'done', outcome: 'Abandoned', score: 3 })];
+    const u = view(jobs, rej);
+    fireEvent.click(toggle('Low score (1) below your line of 5'));
+    expect(JSON.parse(localStorage.getItem(KEY)!)).toEqual({ 'inbox-rejected-low': true });
+    u.unmount();
+    view(jobs, rej);
+    expect(toggle('Low score (1) below your line of 5').getAttribute('aria-expanded')).toBe('false');
+    expect(toggle(/^Duplicates/).getAttribute('aria-expanded')).toBe('true');
   });
 
   it.each(['not json', '[true]', '{"inbox-todecide":"yes"}', 'null'])('bad jh.inboxFolded %s gives the defaults', (bad) => {

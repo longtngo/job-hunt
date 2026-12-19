@@ -1,4 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query';
+import { useState } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { toast } from 'sonner';
@@ -9,6 +10,8 @@ import { server } from '../../test/setup';
 import { detail, job, renderWithClient, testQueryClient } from '../../test/fixtures';
 import { Inbox } from './Inbox';
 import { RejectedSection } from './Rejected';
+import { Folds } from './InboxSection';
+import { readFold, saveFold } from '@/lib/folds';
 import { Tabs } from '@/components/ui/tabs';
 import { TopBar } from '@/features/shell/TopBar';
 
@@ -57,6 +60,15 @@ const setData = (n: number, o: (i: number) => Partial<RejectedEntry> = () => ({}
 const Live = ({ onOpen = noop }: { onOpen?: (id: number) => void }) => {
   const q = useJobs();
   return q.data ? <RejectedSection entries={q.data.rejected} duplicates={q.data.duplicates} jobs={q.data.jobs} line={q.data.line} onOpen={onOpen} /> : null;
+};
+// The Inbox's own fold state (jh.inboxFolded), for the groups' fold buttons.
+const FoldedLive = () => {
+  const [folded, setFolded] = useState(() => Object.fromEntries(['inbox-rejected-dup', 'inbox-rejected-low'].map((k) => [k, readFold('jh.inboxFolded', k) ?? false])));
+  return <Folds value={{ folded, setFold: (k, f) => { setFolded((m) => ({ ...m, [k]: f })); saveFold('jh.inboxFolded', k, f); } }}><Live /></Folds>;
+};
+const liveFolds = async () => {
+  render(<QueryClientProvider client={testQueryClient()}><div role="tabpanel" data-state="active"><FoldedLive /></div><Toaster /></QueryClientProvider>);
+  await screen.findAllByRole('article');
 };
 const live = async (onOpen?: (id: number) => void) => {
   const qc = testQueryClient();
@@ -783,6 +795,80 @@ describe('Duplicates: copies the AI moved to Done', () => {
     await waitFor(() => expect(dupGroup().getAllByRole('article')).toHaveLength(12));
     expect(screen.queryByRole('button', { name: /^Show \d+ more$/ })).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(screen.getAllByRole('article')[10]));
+  });
+
+  describe('the groups fold like the Inbox sections', () => {
+    const copies = (n: number) => Array.from({ length: n }, (_, i) => [dupJob(i + 1), move(i + 1)] as [JobSummary, DuplicateEntry]);
+    const fold = (name: RegExp) => within(screen.getByRole('heading', { name })).getByRole('button');
+    beforeEach(() => localStorage.removeItem('jh.inboxFolded'));
+
+    it('Duplicates folds away its cards and Show more, Low score stays open, and it opens again', async () => {
+      seed(copies(12), [50, 51]);
+      await liveFolds();
+      const b = fold(/^Duplicates/);
+      expect(screen.getByRole('heading', { name: 'Duplicates (12) AI at least 85% sure' })).toBeTruthy();
+      fireEvent.click(b);
+      expect(b.getAttribute('aria-expanded')).toBe('false');
+      const dup = within(screen.getByRole('group', { name: /^Duplicates/ }));
+      expect(dup.queryAllByRole('article')).toHaveLength(0);
+      expect(dup.queryByRole('button', { name: /^Show \d+ more$/ })).toBeNull();
+      expect(companies()).toEqual(['Co50', 'Co51']);
+      expect(fold(/^Low score/).getAttribute('aria-expanded')).toBe('true');
+      expect(screen.getByRole('heading', { name: 'Duplicates (12) AI at least 85% sure' })).toBeTruthy();
+      fireEvent.click(b);
+      expect(b.getAttribute('aria-expanded')).toBe('true');
+      expect(dup.getAllByRole('article')).toHaveLength(10);
+      expect(dup.getByRole('button', { name: copy.rejected.more(2) })).toBeTruthy();
+    });
+
+    it('a folded empty group hides its empty line', async () => {
+      seed([], [50]);
+      await liveFolds();
+      expect(screen.getByText(copy.rejected.dupEmpty(85))).toBeTruthy();
+      fireEvent.click(fold(/^Duplicates/));
+      expect(screen.queryByText(copy.rejected.dupEmpty(85))).toBeNull();
+    });
+
+    it('the fold persists in jh.inboxFolded and a remount starts folded', async () => {
+      seed(copies(2), [50]);
+      await liveFolds();
+      fireEvent.click(fold(/^Duplicates/));
+      expect(JSON.parse(localStorage.getItem('jh.inboxFolded')!)['inbox-rejected-dup']).toBe(true);
+      cleanup();
+      await liveFolds();
+      expect(fold(/^Duplicates/).getAttribute('aria-expanded')).toBe('false');
+      expect(companies()).toEqual(['Co50']);
+    });
+
+    it('Show more in Low score, with Duplicates folded, focuses the first newly shown Low score card', async () => {
+      seed(copies(12), Array.from({ length: 25 }, (_, i) => 50 + i));
+      await liveFolds();
+      fireEvent.click(fold(/^Duplicates/));
+      fireEvent.click(screen.getByRole('button', { name: copy.rejected.more(15) }));
+      await waitFor(() => expect(companies()).toHaveLength(25));
+      await waitFor(() => expect(document.activeElement).toBe(screen.getAllByRole('article')[10]));
+      expect(document.activeElement!.closest('[data-group]')!.getAttribute('data-group')).toBe('inbox-rejected-low');
+    });
+
+    it('OK on the last copy with Low score folded sends focus to the heading, not into the folded group', async () => {
+      seed(copies(1), [50, 51]);
+      await liveFolds();
+      fireEvent.click(fold(/^Low score/));
+      btn('Co1', copy.rejected.ok).focus();
+      fireEvent.click(btn('Co1', copy.rejected.ok));
+      await waitFor(() => expect(companies()).toEqual([]));
+      await waitFor(() => expect(document.activeElement).toBe(document.getElementById('inbox-rejected')));
+    });
+
+    it('OK on the last copy with Low score folded focuses the previous copy, not a hidden card', async () => {
+      seed(copies(3), [50]);
+      await liveFolds();
+      fireEvent.click(fold(/^Low score/));
+      btn('Co3', copy.rejected.ok).focus();
+      fireEvent.click(btn('Co3', copy.rejected.ok));
+      await waitFor(() => expect(companies()).toEqual(['Co1', 'Co2']));
+      await waitFor(() => expect(document.activeElement).toBe(btn('Co2', copy.rejected.ok)));
+    });
   });
 
   it('shows the Duplicates and Low score groups with their counts and notes, copies first', async () => {
