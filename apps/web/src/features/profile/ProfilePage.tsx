@@ -398,7 +398,7 @@ export function ProfilePage() {
       <AutoDismissCard saved={p.autoDismiss} dup={p.dupAuto ?? DUP_AUTO_DEFAULT} answers={p.dupAnswers ?? []} />
       <Box id="learning" title={copy.learning.title} hint={copy.learning.hint}><Learning /></Box>
       {applyOn && <Box id="application-details" title="Application details" hint="What the agent puts in application forms. Blanks are asked when a form needs them."><ApplicationDetails p={p} /></Box>}
-      <Box id="saved-answers" title="Saved answers" hint="Answers you gave the agent. It uses them on the next application that asks the same thing, and tells you when it does. Essays are never saved."><SavedAnswers /></Box>
+      <Box id="saved-answers" title="Saved answers" hint={applyOn ? 'Answers you gave the agent. It uses them on the next application that asks the same thing, and tells you when it does. Essays are never saved.' : 'Answers you saved earlier. Essays are never saved.'}><SavedAnswers /></Box>
       <Board />
     </div>
   );

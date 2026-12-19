@@ -170,7 +170,7 @@ export function DuplicateNote({ job: j, onOpen, actions = true }: { job: JobSumm
   const overridden = <div className="mt-1 text-hi">{copy.copies.overridden} {!j.archived && <Button variant="link" size="sm" className="h-auto p-0 underline max-sm:min-h-0!" disabled={again.isPending} onClick={() => again.mutate({ id: j.id, on: false })}>Undo</Button>}</div>;
   const failed = j.matchFailed && (
     <>
-      <b>{copy.copies.failedBold}</b> {copy.copies.failedRest}
+      <b>{copy.copies.failedBold}</b> {applyOn ? copy.copies.failedRest : copy.copies.failedRestOff}
       <div className="mt-1.5 text-foreground"><Button size="sm" variant="outline" disabled={run.isPending} onClick={() => run.mutate({ id: j.id, kind: 'match' })}>{copy.copies.checkAgain}</Button></div>
     </>
   );

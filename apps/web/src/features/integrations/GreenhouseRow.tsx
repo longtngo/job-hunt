@@ -21,7 +21,7 @@ export function GreenhouseRow({ gh, onLogin }: { gh: GreenhouseIntegration; onLo
       <div aria-hidden className="grid size-9 flex-none place-items-center rounded-md bg-[#24a47f] text-sm font-bold text-white">G</div>
       <div className="min-w-48 flex-1">
         <div className="flex items-center gap-2"><b>Greenhouse</b><span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${cls}`}>{label}</span></div>
-        <p className={note}>Signs in to Greenhouse as you, so Greenhouse can fill in your details and resume on its forms.</p>
+        <p className={note}>{applyOn ? 'Signs in to Greenhouse as you, so Greenhouse can fill in your details and resume on its forms.' : "Signs in to Greenhouse as you in the app's own browser."}</p>
         <Part title="Login">
           {state === 'ok' && <p className={note}>Logged in, in the app's own browser.{at != null && ` Checked ${dateTime(at)}`}</p>}
           {state === 'expired' && <div role="alert" className="rounded-lg bg-lo-soft px-3 py-2 text-sm text-lo">Greenhouse signed the app's browser out{at != null && ` (it asked to sign in at ${dateTime(at)})`}.{applyOn && ' Until you log in again, Apply for me fills Greenhouse forms itself.'}</div>}

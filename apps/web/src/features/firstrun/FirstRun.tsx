@@ -135,7 +135,7 @@ export const Bar = ({ percent }: { percent: number | null }) => (
   </div>
 );
 
-function BrowserBody({ b, retry }: { b: BrowserState; retry: () => void }) {
+function BrowserBody({ b, retry, applyOn }: { b: BrowserState; retry: () => void; applyOn: boolean }) {
   if (b.installed) return <Ok>Browser ready</Ok>;
   if (b.error === 'disk') return (
     <>
@@ -153,7 +153,7 @@ function BrowserBody({ b, retry }: { b: BrowserState; retry: () => void }) {
   if (b.error) return <Note tone="bad"><b>job-hunt cannot set up its browser.</b><br />Quit job-hunt and open it again.</Note>;
   return (
     <div className="grid gap-2.5">
-      <p className="text-muted-foreground">job-hunt uses its own private browser to fill in applications. It is downloaded once.</p>
+      <p className="text-muted-foreground">job-hunt uses its own private browser to {applyOn ? 'fill in applications' : 'read job posts'}. It is downloaded once.</p>
       <Bar percent={b.percent} />
       <p className="text-[13px] text-muted-foreground">{b.percent == null ? 'Starting the download' : <><b>{b.percent}</b>%</>} - about 200 MB, one time</p>
     </div>
@@ -183,6 +183,7 @@ function ResumeBody({ file, up }: { file: string | null; up: ReturnType<typeof u
 
 /** The setup page: three cards in any order, then Go to Inbox. */
 export function FirstRun({ onDone }: { onDone: () => void }) {
+  const applyOn = useApplyEnabled(); // off (also while loading): the setup copy does not mention applications
   const signin = useSignIn();
   const auth = useAiAuth(true);
   const browser = useBrowser(true);
@@ -219,10 +220,10 @@ export function FirstRun({ onDone }: { onDone: () => void }) {
           <Step n={1} title="Sign in with Claude" chip={signChip[0]} tone={signChip[1]} done={signedIn}>
             {signedIn
               ? <Ok>{auth.data?.email ? `Signed in as ${auth.data.email}` : 'Signed in'}</Ok>
-              : <SignInBody s={signin} intro={<p className="text-muted-foreground">job-hunt uses your Claude account to read job posts and write your applications. You sign in on Claude's own page, never here.</p>} />}
+              : <SignInBody s={signin} intro={<p className="text-muted-foreground">job-hunt uses your Claude account to {applyOn ? 'read job posts and write your applications' : 'read and score job posts'}. You sign in on Claude's own page, never here.</p>} />}
           </Step>
           <Step n={2} title="Get the browser ready" chip={browserChip[0]} tone={browserChip[1]} done={browserOk}>
-            <BrowserBody b={b ?? { installed: false, installing: false, percent: null, error: null }} retry={() => void install()} />
+            <BrowserBody applyOn={applyOn} b={b ?? { installed: false, installing: false, percent: null, error: null }} retry={() => void install()} />
           </Step>
           <Step n={3} title="Add your resume" chip={up.isPending ? 'Reading' : file ? 'Done' : 'To do'} tone={file && !up.isPending ? 'hi' : 'mu'} done={!!file && !up.isPending}>
             <ResumeBody file={file} up={up} />
@@ -270,7 +271,7 @@ export function ClaudeAccount() {
     <>
       <section className="mb-4 rounded-xl border bg-card p-4">
         <h2 className="text-base font-semibold">Claude account</h2>
-        <p className="mb-3 text-sm text-muted-foreground">job-hunt uses this to read jobs and write applications.</p>
+        <p className="mb-3 text-sm text-muted-foreground">job-hunt uses this to {applyOn ? 'read jobs and write applications' : 'read and score job posts'}.</p>
         {auth.loggedIn ? (
           <>
             <div className="flex flex-wrap items-center gap-3">

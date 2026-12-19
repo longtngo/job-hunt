@@ -211,6 +211,23 @@ describe('the copy-block line follows the Apply for me switch', () => {
   });
 });
 
+describe('the failed-check line follows the Apply for me switch', () => {
+  const draw = (enabled: boolean) => {
+    const qc = testQueryClient();
+    qc.setQueryData(['apply'], { now: null, queue: [], finished: [], paused: false, needsYou: 0, enabled });
+    render(<QueryClientProvider client={qc}><DuplicateNote job={job(1, { matchFailed: true, duplicateOf: null, blockedBy: null })} onOpen={() => undefined} /></QueryClientProvider>);
+  };
+  it('on: says the agent checks the employer page too', () => {
+    draw(true);
+    expect(document.body.textContent).toContain("the agent checks the employer's own page too.");
+  });
+  it('off: stops at "before you apply."', () => {
+    draw(false);
+    expect(document.body.textContent).toContain('Look it over before you apply.');
+    expect(document.body.textContent).not.toMatch(/agent/);
+  });
+});
+
 describe('history lines', () => {
   const done = (o: Partial<HistoryItem>): HistoryItem => ({ kind: 'done', outcome: 'Abandoned', at: DEC16, ...o });
   it('a move the AI made reads "Moved to Done by the AI as a copy", never "You set it aside"', () => {

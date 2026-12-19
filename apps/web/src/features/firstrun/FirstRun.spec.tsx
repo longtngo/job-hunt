@@ -80,6 +80,16 @@ describe('FirstRun: the setup page', () => {
     expect(screen.getByText('Still to do: sign in, the browser download, your resume.')).toBeTruthy();
   });
 
+  it('while Apply for me is off: the sign-in and browser copy do not mention applications', async () => {
+    server.use(http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, needsYou: 0, enabled: false })));
+    page();
+    const b = await card('Get the browser ready');
+    expect(await within(b).findByText('job-hunt uses its own private browser to read job posts. It is downloaded once.')).toBeTruthy();
+    const s = await card('Sign in with Claude');
+    expect(within(s).getByText("job-hunt uses your Claude account to read and score job posts. You sign in on Claude's own page, never here.")).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/applications/);
+  });
+
   describe('sign in', () => {
     it('signin-waiting: the button opens the returned link and shows the waiting copy and Cancel', async () => {
       page();
@@ -591,6 +601,13 @@ describe('Settings: Claude account', () => {
     expect(screen.queryByRole('button', { name: 'Sign out of Claude' })).toBeNull();
     expect(screen.queryByText('Remove job-hunt')).toBeNull();
     expect(asked).toEqual([]);
+  });
+
+  it.each([[true, 'job-hunt uses this to read jobs and write applications.'], [false, 'job-hunt uses this to read and score job posts.']])('Apply for me enabled=%s: the account card says "%s"', async (enabled, text) => {
+    server.use(http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, needsYou: 0, enabled })));
+    auth = { loggedIn: true, method: 'claude.ai' };
+    tab();
+    expect(await screen.findByText(text)).toBeTruthy();
   });
 
   it('Open data folder: shown only when the desktop preload exists, and it calls the bridge', async () => {

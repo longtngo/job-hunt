@@ -75,6 +75,7 @@ export const copy = {
     rejectedYouOn: (company: string, date: string) => `${company} rejected you on ${date}`,
     failedBold: "Couldn't check for reworded copies.",
     failedRest: "The exact-title check ran and found none, so this job went on to scoring. Look it over before you apply; the agent checks the employer's own page too.",
+    failedRestOff: 'The exact-title check ran and found none, so this job went on to scoring. Look it over before you apply.', // Apply for me off: no agent
     checkAgain: 'Check again',
     /** Confident duplicates (design 2026-12-16): the tile, the notes, and Settings. */
     sameTile: (c: number) => `${c}% same`,

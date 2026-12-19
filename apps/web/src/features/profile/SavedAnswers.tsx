@@ -3,7 +3,7 @@ import type { SavedAnswer, SavedAnswerInput } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
-import { useAddAnswer, useDeleteAnswer, useOnce, usePatchAnswer, useSavedAnswers } from '@/api/hooks';
+import { useAddAnswer, useApplyEnabled, useDeleteAnswer, useOnce, usePatchAnswer, useSavedAnswers } from '@/api/hooks';
 import { plural } from '@/lib/format';
 import { ApiError, inputRefused } from '@/api/client';
 
@@ -35,6 +35,7 @@ function AnswerForm({ start, busy, error, onSave, onCancel }: { start: SavedAnsw
 /** Profile, Saved answers: question, how often it was used and where last, the answer; Edit, Delete, Add an answer. */
 export function SavedAnswers() {
   const list = useSavedAnswers();
+  const applyOn = useApplyEnabled(); // off: no agent or filling is named
   const add = useAddAnswer();
   const patch = usePatchAnswer();
   const del = useDeleteAnswer();
@@ -54,7 +55,7 @@ export function SavedAnswers() {
     <li key={a.id} className="grid gap-x-4 gap-y-1.5 py-2.5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-start">
       <div className="min-w-0 text-sm font-medium [overflow-wrap:anywhere]">{a.question}
         <div className={`${NOTE} font-normal`}>Used {plural(a.uses, 'time')}{a.lastUsedOn && ` · last ${a.lastUsedOn}`}</div>
-        {a.secret && <div className={`${NOTE} font-normal`}>Looks secret: it fills only a question worded the same way, is never sent to the AI, and shows as (hidden) in records.</div>}
+        {a.secret && <div className={`${NOTE} font-normal`}>{applyOn ? 'Looks secret: it fills only a question worded the same way, is never sent to the AI, and shows as (hidden) in records.' : 'Looks secret: it is never sent to the AI, and shows as (hidden) in records.'}</div>}
       </div>
       <div className="min-w-0 text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">
         {a.secret && !shown.has(a.id) ? <span className="text-muted-foreground">(hidden)</span> : a.answer}
@@ -69,7 +70,7 @@ export function SavedAnswers() {
   );
   return (
     <div className="max-sm:[&_button]:min-h-10">
-      {list.data.length ? <ul className="divide-y">{list.data.map(row)}</ul> : <p className="text-sm">No saved answers yet. When the agent asks you something on a form, tick Remember for next time.</p>}
+      {list.data.length ? <ul className="divide-y">{list.data.map(row)}</ul> : <p className="text-sm">{applyOn ? 'No saved answers yet. When the agent asks you something on a form, tick Remember for next time.' : 'No saved answers yet.'}</p>}
       {editing === 'new' ? (
         <AnswerForm start={{ question: '', answer: '' }} busy={pending('add')} error={add.error} onCancel={() => open(null)}
           onSave={(b) => once('add', async () => { await add.mutateAsync(b); setEditing(null); })} />

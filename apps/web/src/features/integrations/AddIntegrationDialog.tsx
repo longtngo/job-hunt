@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { useAddGreenhouse, useAddLinkedin, useLinkedinTask, useLostSave } from '@/api/hooks';
+import { useAddGreenhouse, useApplyEnabled, useAddLinkedin, useLinkedinTask, useLostSave } from '@/api/hooks';
 import { LiveLogin } from './LiveLogin';
 
 type Step = 1 | 2 | { name?: string };
@@ -18,6 +18,7 @@ export function AddIntegrationDialog({ start, site: first, linkedinAdded, greenh
   const added = { linkedin: linkedinAdded, greenhouse: greenhouseAdded };
   const name = SERVICES.find((x) => x.site === site)?.name;
   const addGh = useAddGreenhouse();
+  const applyOn = useApplyEnabled(); // off: the Greenhouse blurb does not say it fills forms
   const add = useAddLinkedin();
   const read = useLinkedinTask('profile');
   // The errors show in the dialog, or as a toast once it is gone; a late success closes only the dialog that is still open (not one
@@ -47,7 +48,7 @@ export function AddIntegrationDialog({ start, site: first, linkedinAdded, greenh
                   <div aria-hidden className={`grid size-9 flex-none place-items-center rounded-md text-sm font-bold text-white ${x.color}`}>{x.mark}</div>
                   <div className="text-sm">
                     <div className="font-semibold">{x.name}</div>
-                    <div className="text-muted-foreground">{added[x.site] ? 'Already added.' : x.blurb}</div>
+                    <div className="text-muted-foreground">{added[x.site] ? 'Already added.' : x.site === 'greenhouse' && !applyOn ? "Log in to Greenhouse in the app's own browser." : x.blurb}</div>
                   </div>
                 </label>
               ))}

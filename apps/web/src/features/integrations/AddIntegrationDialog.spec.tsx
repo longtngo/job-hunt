@@ -243,6 +243,14 @@ describe('a wizard write that succeeds after the dialog is gone', () => {
       return log;
     };
 
+    it('step 1 with Apply for me off: the Greenhouse blurb does not say it fills forms', async () => {
+      server.use(http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, needsYou: 0, enabled: false })));
+      serveG();
+      render(1);
+      expect(await screen.findByText("Log in to Greenhouse in the app's own browser.")).toBeTruthy();
+      expect(document.body.textContent).not.toMatch(/fills/);
+    });
+
     it('step 1 offers Greenhouse; choosing it and Next adds it, then logs in through its own view', async () => {
       const log = serveG();
       render(1);

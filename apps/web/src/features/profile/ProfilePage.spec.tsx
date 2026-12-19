@@ -49,6 +49,13 @@ describe('ProfilePage', () => {
     expect(names.indexOf('How the scorer learns from you')).toBe(names.indexOf('Auto-dismiss') + 1);
   });
 
+  it.each([[false, 'Answers you saved earlier. Essays are never saved.'], [true, 'Answers you gave the agent. It uses them on the next application that asks the same thing, and tells you when it does. Essays are never saved.']])('Apply for me enabled=%s: the Saved answers hint is %s', async (enabled, hint) => {
+    server.use(http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, needsYou: 0, enabled })));
+    serve();
+    renderWithClient(<ProfilePage />);
+    expect(await screen.findByText(hint)).toBeTruthy();
+  });
+
   it.each([[false, 0], [true, 1]])('Apply for me enabled=%s: the Application details heading count is %s, Saved answers always shows', async (enabled, n) => {
     server.use(http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, needsYou: 0, enabled })));
     serve();

@@ -61,6 +61,12 @@ describe('GreenhouseRow', () => {
       render({ login: { state: 'expired', at: NOW } });
       await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/^Greenhouse signed the app's browser out \(it asked to sign in at .+\)\.$/));
     });
+    it('the intro does not say it fills forms', async () => {
+      off();
+      render();
+      expect(await screen.findByText("Signs in to Greenhouse as you in the app's own browser.")).toBeTruthy();
+      expect(document.body.textContent).not.toMatch(/fill/);
+    });
     it('no login: says "No login." only', async () => {
       off();
       render({ login: { state: 'none', at: null } });

@@ -286,6 +286,17 @@ describe('SavedAnswers', () => {
     expect(within(rows[0]).queryByText(secret)).toBeNull();
   });
 
+  it('Apply for me off: the empty line and the secret note do not name the agent or filling', async () => {
+    server.use(http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, needsYou: 0, enabled: false })));
+    serveAnswers([a(3, { question: 'Social Security Number', secret: true })]);
+    const { unmount } = renderWithClient(<SavedAnswers />);
+    expect(await screen.findByText('Looks secret: it is never sent to the AI, and shows as (hidden) in records.')).toBeTruthy();
+    unmount();
+    serveAnswers([]);
+    renderWithClient(<SavedAnswers />);
+    expect(await screen.findByText('No saved answers yet.')).toBeTruthy();
+  });
+
   it('a secret answer shows as (hidden) until Show; Hide hides it again; Edit reveals it in the field', async () => {
     serveAnswers([a(3, { question: 'Social Security Number', answer: '078-05-1120', secret: true })]);
     renderWithClient(<SavedAnswers />);
