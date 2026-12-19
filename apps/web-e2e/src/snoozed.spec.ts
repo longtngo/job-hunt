@@ -144,7 +144,8 @@ test('at 390px a folded Snoozed header with a 60-character company fits', async 
   await page.setViewportSize({ width: 390, height: 800 });
   const { id, company } = await add(request, `Snz${'x'.repeat(57)}`);
   expect(company).toHaveLength(60);
-  await snoozeVia(request, id);
+  // Ten minutes out sorts first among Snoozed jobs (the header names only the first three), ahead of every other test's snooze (1 hour at the least) however the files interleave.
+  await snoozeVia(request, id, 1 / 6);
   await page.goto('/');
   const header = fold(page, 'Snoozed').locator('xpath=ancestor::section[1]/div[1]');
   await expect(header).toContainText('Snz', { timeout: 60_000 });
