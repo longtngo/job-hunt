@@ -35,7 +35,7 @@ export function classify(toolName: string, error: string, ctx: { keys: string[];
   if (key === 'reports') {
     const b = /^Tool budget of (\d+) calls spent/.exec(error);
     if (b) return { status: 'denied', reason: { code: 'budget', n: +b[1] } };
-    if (error === 'not found') return fail('not-found');
+    if (error.startsWith('not found')) return fail('not-found');
     if (error.startsWith('offset must be')) return fail('bad-range');
     if (error.startsWith('query must be') || error === 'bad cursor') return fail('refused');
   }

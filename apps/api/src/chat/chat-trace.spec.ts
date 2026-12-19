@@ -38,6 +38,11 @@ describe('classify', () => {
     expect(classify('mcp__reports__search', nt, ctx)).toEqual({ status: 'denied', reason: { code: 'permission' } });
     expect(classify('mcp__reports__search', 'something new', ctx)).toEqual({ status: 'failed', reason: { code: 'error' } });
   });
+  it('classifies the prefixed not-found message, anchored at the start', () => {
+    expect(classify('mcp__reports__list', 'not found: a path must start with a report folder name (reports); e.g. "reports/<folder>"', ctx))
+      .toEqual({ status: 'failed', reason: { code: 'not-found' } });
+    expect(classify('mcp__reports__list', 'x not found', ctx)).toEqual({ status: 'failed', reason: { code: 'error' } });
+  });
   it('matches the error phrases only at the start', () => {
     const err = { status: 'failed', reason: { code: 'error' } };
     expect(classify('mcp__reports__list', 'x Permission to use mcp__reports__list has been denied', ctx)).toEqual(err);
