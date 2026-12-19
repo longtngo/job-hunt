@@ -1,4 +1,4 @@
-import { use, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { BREAKDOWN_KEYS, copy, DUP_AUTO_DEFAULT, type DuplicateEntry, type DupAuto, type JobSummary, type RejectedEntry } from '@jh/shared';
 import { Button } from '@/components/ui/button';
@@ -10,7 +10,7 @@ import { MetaLine, NewChip } from '@/features/shared/MetaLine';
 import { ComparePosts, ConfTile, OtherLink, paren } from '@/features/shared/DuplicateNote';
 import { ScoreTile } from '@/features/shared/ScoreTile';
 import { CardScores, useCardDraft } from './CardScores';
-import { FoldButton, Folds, InboxSection, firstNames } from './InboxSection';
+import { FoldButton, InboxSection, useFolded, firstNames } from './InboxSection';
 
 export interface RejectedProps {
   /** Already limited to the jobs shown (the filter, archived jobs). */
@@ -51,8 +51,7 @@ export function RejectedSection({ entries, duplicates = [], dup = DUP_AUTO_DEFAU
   // user put focus somewhere since; a failed request leaves its control on the page, so nothing moves.
   const leaving = useRef<Leaving | null>(null);
   const focusAt = useRef<{ group: string; i: number } | null>(null);
-  const folds = use(Folds);
-  const isFolded = (id: string) => !!folds?.folded[id];
+  const isFolded = useFolded();
   useEffect(() => {
     const l = leaving.current;
     if (l && !l.from.isConnected) {

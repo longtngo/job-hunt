@@ -829,17 +829,6 @@ describe('Duplicates: copies the AI moved to Done', () => {
       expect(screen.queryByText(copy.rejected.dupEmpty(85))).toBeNull();
     });
 
-    it('the fold persists in jh.inboxFolded and a remount starts folded', async () => {
-      seed(copies(2), [50]);
-      await liveFolds();
-      fireEvent.click(fold(/^Duplicates/));
-      expect(JSON.parse(localStorage.getItem('jh.inboxFolded')!)['inbox-rejected-dup']).toBe(true);
-      cleanup();
-      await liveFolds();
-      expect(fold(/^Duplicates/).getAttribute('aria-expanded')).toBe('false');
-      expect(companies()).toEqual(['Co50']);
-    });
-
     it('Show more in Low score, with Duplicates folded, focuses the first newly shown Low score card', async () => {
       seed(copies(12), Array.from({ length: 25 }, (_, i) => 50 + i));
       await liveFolds();

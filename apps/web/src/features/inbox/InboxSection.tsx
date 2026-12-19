@@ -5,10 +5,16 @@ import { cn } from '@/lib/utils';
 /** Folded sections by heading id, and the setter; the Inbox provides it (with the Rail). None: every section open, no fold memory. */
 export const Folds = createContext<{ folded: Record<string, boolean>; setFold: (id: string, folded: boolean) => void } | null>(null);
 
+/** Whether the section or group `id` is folded (never, outside the Inbox's Folds). */
+export const useFolded = () => {
+  const f = use(Folds);
+  return (id: string) => !!f?.folded[id];
+};
+
 /** The chevron button that folds the section or group `id` (a no-op outside the Inbox's Folds). */
 export function FoldButton({ id, children }: { id: string; children: ReactNode }) {
   const f = use(Folds);
-  const folded = !!f?.folded[id];
+  const folded = useFolded()(id);
   return (
     <button type="button" aria-expanded={!folded} onClick={() => f?.setFold(id, !folded)} className="inline-flex items-baseline gap-1.5">
       <ChevronRight aria-hidden className={cn('size-4 self-center transition-transform', !folded && 'rotate-90')} />
@@ -24,8 +30,7 @@ export function InboxSection({ id, title, count, summary, sub, actions, children
   id: string; title: string; count: number; summary: string; sub?: ReactNode; actions?: ReactNode;
   children: ReactNode; ref?: Ref<HTMLElement>; className?: string; 'data-focus-home'?: boolean; 'data-focus-group'?: boolean;
 }) {
-  const f = use(Folds);
-  const folded = !!f?.folded[id];
+  const folded = useFolded()(id);
   return (
     <section ref={ref} aria-labelledby={id} className={className} data-focus-group={focusGroup || undefined}>
       <div className="mb-2 flex flex-wrap items-baseline gap-x-3 gap-y-1">
