@@ -1242,6 +1242,7 @@ describe('App shell', () => {
       expect(screen.queryByRole('complementary', { name: 'Apply for me' })).toBeNull();
       expect(document.querySelector('header')?.parentElement?.className).not.toContain('max-[900px]:hidden'); // the hidden run tab does not take the phone screen from the app
       cleanup();
+      window.history.replaceState(null, '', '/?run=7'); // the first render, off, replaced the run link away
       read({ finished: [run(7, { state: 'confirm', jobId: 1, company: 'Co1', endedAt: AT })], needsYou: 1 });
       server.use(http.get('*/api/apply/runs/:id', ({ params }) => HttpResponse.json({ ...run(Number(params.id), { state: 'confirm', jobId: 1, company: 'Co1', endedAt: AT }), control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1, appliedBefore: null, savedResume: null })));
       renderApp();

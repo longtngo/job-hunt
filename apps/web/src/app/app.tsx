@@ -58,6 +58,7 @@ export function App() {
   useWakeToasts(data?.jobs); // once here: useJobs has other callers
   useFollowJobs(data?.jobs); // likewise
   useWakeRefetch(data?.jobs, dataUpdatedAt); // likewise
+  // Nothing of a hidden place is judged until the read has data: a slow or failed read keeps the link as it is.
   const apply = useApply().data;
   const applyOn = useApplyEnabled();
   const runShown = useRunShown();
@@ -66,6 +67,9 @@ export function App() {
   const showApplying = applyOn || confirms > 0;
   // Off, the page lists only the runs at "Did it go through?": the badge counts those, and answering the last one leaves the tab.
   useEffect(() => { if (apply && !showApplying && tab === 'applying') setTab('inbox'); }, [apply, showApplying, tab]);
+  // While off, the Applying tab (unless a run is at "Did it go through?") and a run that is not shown fall back in the URL (by replace);
+  // judged once the read has data. The Apply section is cleaned in state, just below.
+  const fallback = (p: Place): Place => (!apply ? p : { ...p, tab: p.tab === 'applying' && !showApplying ? 'inbox' : p.tab, run: p.run !== null && runShown(p.run) ? p.run : null });
   // The side panel's tabs (Apply runs and side chats); an expanded or floating run is a tab that is out of the strip.
   const panel = useSidePanel(linked.chat);
   const { state, dispatch } = panel;
@@ -104,28 +108,45 @@ export function App() {
   const [settingsTab, setSettingsTab] = useState<SettingsTab>(linked.section ?? 'profile');
   const [addSource, setAddSource] = useState(false);
   useEffect(() => { if (tab !== 'profile') setSettingsTab('profile'); }, [tab]);
+  useEffect(() => { if (apply && !applyOn && settingsTab === 'apply') setSettingsTab('profile'); }, [apply, applyOn, settingsTab]);
+  // Off, every run tab the switch hid (side, floating or expanded) is closed, not kept for when it comes back on. Closing it moves the
+  // active tab on and hides a panel left with none, as for any closed tab.
+  useEffect(() => {
+    const i = !apply ? -1 : state.tabs.findIndex((t) => t.kind === 'apply' && !runShown(t.runId));
+    if (i >= 0) dispatch({ type: 'close', index: i });
+  });
   // Where the user is, as the URL names it. A hidden panel names nothing; an open panel's active tab (the reducer keeps it a visible one) is the chat or run shown.
   // A pending run link wins (the panel is hidden meanwhile), so the URL and the screen name the same panel item.
-  const placeOf = (s: PanelState, link: { id: number } | null): Place => {
-    const item = s.open && s.active !== null ? s.tabs[s.active] : undefined;
+  // While off, a hidden run tab the panel is still on is stood in for by the last shown tab (as the reducer's close moves on to) (it is closed next render), so the address goes
+  // from the run straight to what the screen shows: one replace.
+  const standIn = (s: PanelState) => { const i = s.active; const ok = (j: number) => { const t = s.tabs[j]; return t.kind === 'chat' || runShown(t.runId); }; return i === null || ok(i) || !apply ? i : (visible(s).filter(ok).at(-1) ?? null); };
+  const rawOf = (s: PanelState, link: { id: number } | null): Place => {
+    const at = s.open ? standIn(s) : null;
+    const item = at !== null ? s.tabs[at] : undefined;
     return { tab, section: settingsTab, job: selectedId, chat: link ? null : item?.kind === 'chat' ? item.jobId : null, run: link?.id ?? (item?.kind === 'apply' ? item.runId : null) };
   };
-  const place = placeOf(state, linkRun);
-  const search = formatPlace(place);
+  const placeOf = (s: PanelState, link: { id: number } | null) => fallback(rawOf(s, link));
+  const search = formatPlace(placeOf(state, linkRun));
+  // Bumped by every Back/Forward: one onto a hidden place changes no state the address shows, and the address still has to be cleaned.
+  const [popped, setPopped] = useState(0);
   // State -> URL, the only history writer. Equal to what the address already shows (Back/Forward, a load, a #hash entry): nothing to write.
   useEffect(() => {
     // (A lone `?` already reads as '' in window.location.search, so there is nothing to normalise.)
     if (search === window.location.search) return;
     // The canonical form of `place` is `search`, so parsing it gives `place` back.
-    const write = replaces(parsePlace(window.location.search), parsePlace(search)) ? 'replaceState' : 'pushState';
+    // An address that falls back (a hidden tab or run while off) is replaced: it was never a place to go Back to.
+    const now = parsePlace(window.location.search);
+    const write = formatPlace(fallback(now)) !== formatPlace(now) || replaces(now, parsePlace(search)) ? 'replaceState' : 'pushState';
     try { window.history[write](null, '', `${search || window.location.origin + window.location.pathname}${window.location.hash}`); } catch { /* Safari's push limit: the screen is right, the next change retries */ }
-  }, [search]);
+  }, [search, popped]);
   // URL -> state, for Back/Forward. It sets what the URL names, so the effect above finds nothing to write.
   // Every panel branch sets linkRun, so a link left over from an earlier place cannot come back.
   const applyPlace = (p: Place) => {
-    setTab(p.tab); setSettingsTab(p.section ?? 'profile'); setSelectedId(p.job);
+    setTab(p.tab); setSettingsTab(p.section ?? 'profile'); setSelectedId(p.job); setPopped((n) => n + 1);
     const inPanel = state.tabs.find((t): t is Extract<PanelTab, { kind: 'apply' }> => t.kind === 'apply' && t.runId === p.run);
     if (p.chat !== null) { setLinkRun(null); dispatch({ type: 'openChat', jobId: p.chat }); }
+    // Off, a run that is not shown is no place to go: the panel stays as it is and the address is replaced by the one shown (no link to wait for).
+    else if (p.run !== null && apply && !runShown(p.run)) setLinkRun(null);
     else if (inPanel) { setLinkRun(null); dispatch({ type: 'openRun', runId: inPanel.runId, jobId: inPanel.jobId }); }
     else if (p.run !== null) { setLinkRun({ id: p.run, wasOpen: linkRun ? linkRun.wasOpen : state.open }); dispatch({ type: 'hide' }); }
     else { setLinkRun(null); dispatch({ type: 'hide' }); }
@@ -140,8 +161,12 @@ export function App() {
   // panel again if it was open, and replace the URL with the place now shown (a push would add an entry for a link that never opened).
   const linkQ = useApplyRun(linkRun?.id ?? null);
   useEffect(() => {
-    if (!linkRun) return;
-    if (linkQ.data) {
+    if (!linkRun || !apply) return;
+    if (!runShown(linkRun.id)) {
+      // Off: a link to a run that is not shown opens nothing (no hidden tab); the address already reads the fallback, by replace.
+      setLinkRun(null);
+      if (linkRun.wasOpen) dispatch({ type: 'show' });
+    } else if (linkQ.data) {
       if (parsePlace(window.location.search).run !== linkRun.id) return;
       dispatch({ type: 'openRun', runId: linkRun.id, jobId: linkQ.data.jobId });
       setLinkRun(null);

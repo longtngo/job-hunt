@@ -343,14 +343,24 @@ describe('SidePanel', () => {
       expect((screen.getByTestId('chat-1') as HTMLElement).closest('[role="tabpanel"]')?.hasAttribute('hidden')).toBe(false);
     });
 
-    it('an apply tab is drawn only for a run at "Did it go through?": no tab, no panel, no Expand for the others', async () => {
+    it('a hidden apply run active beside two chats: the last shown chat is the one selected', async () => {
+      serve({ enabled: false });
+      mount({ ...tabs(chat(1), apply(7, 2), chat(3)), active: 1 });
+      await vi.waitFor(() => expect(screen.getAllByRole('tab')).toHaveLength(2));
+      expect(screen.getByRole('tab', { name: /Chat: .*/, selected: true }).textContent).toBe(screen.getAllByRole('tab')[1].textContent);
+      expect((screen.getByTestId('chat-3') as HTMLElement).hidden).toBe(false);
+      expect((screen.getByTestId('chat-1') as HTMLElement).hidden).toBe(true);
+    });
+
+    it('an apply tab is drawn only for a run at "Did it go through?": no tab, no panel for the others, one Expand', async () => {
       serve({ enabled: false, finished: [run(9, 1, 'confirm')] });
       mount({ ...tabs(chat(1), apply(7, 2), apply(9, 1)), active: 1 });
       await vi.waitFor(() => expect(screen.getAllByRole('tab').map((x) => x.textContent)).toEqual(['💬 Chat: Acme', '🌐 Apply: Acme']));
       expect(screen.queryByText('apply 7')).toBeNull();
-      expect(screen.queryByRole('button', { name: 'Expand' })).toBeNull();
-      fireEvent.click(screen.getByRole('tab', { name: '🌐 Apply: Acme' }));
+      // The hidden run was active: the last shown tab (the confirm run) stands in, as the address names it.
       expect(await screen.findByText('apply 9')).toBeTruthy();
+      expect(screen.getByRole('tab', { name: '🌐 Apply: Acme', selected: true })).toBeTruthy();
+      expect(screen.getAllByRole('button', { name: 'Expand' })).toHaveLength(1); // the confirm run's only
     });
   });
 });

@@ -76,4 +76,15 @@ test.describe('deep links', () => {
     await expect(tab(page, /^Inbox/)).toBeVisible();
     await expect(page).toHaveURL('/');
   });
+  // Labs: with Apply for me off, the Applying tab and a run link fall back to the Inbox, and the address drops both.
+  test('Apply for me off: ?tab=applying&run=7 lands on the Inbox and the address loses both', async ({ page }) => {
+    // Registered after serve(), so these answer first. Run 7 exists, so only the switch (not a 404) can drop the link.
+    const run7 = { id: 7, jobId: 1, company: 'Acme', title: 'Engineer', score: 7, state: 'stopped', reason: null, turn: null, pos: null, filled: false, line: '', startedAt: null, endedAt: null, jobBack: false, control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1, appliedBefore: null, savedResume: null };
+    await page.route((u) => u.pathname === '/api/apply/runs/7', (route) => route.fulfill({ json: run7 }));
+    await page.route((u) => u.pathname === '/api/apply', (route) => route.fulfill({ json: { enabled: false, now: null, queue: [], finished: [], paused: false, needsYou: 0 } }));
+    await page.goto('/?tab=applying&run=7');
+    await expect(tab(page, /^Inbox/)).toBeVisible();
+    await expect(page).toHaveURL('/');
+    await expect(page.getByRole('tab', { name: /Apply:/ })).toHaveCount(0);
+  });
 });

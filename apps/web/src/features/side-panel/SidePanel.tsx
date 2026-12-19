@@ -28,8 +28,8 @@ export function SidePanel({ panel, expanded = false, renderChat, applyProps }: {
   // An apply tab is drawn only while Apply for me is on, or its run waits at "Did it go through?".
   const shown = visible(state).filter((i) => { const t = state.tabs[i]; return t.kind === 'chat' || runShown(t.runId); });
   if (!shown.length) return null;
-  // The active tab may be a hidden apply run: the first shown tab stands in until one is picked.
-  const cur = state.active != null && shown.includes(state.active) ? state.active : shown[0];
+  // The active tab may be a hidden apply run: the last shown tab stands in until one is picked (the one the app's address names: the reducer's close lands there).
+  const cur = state.active != null && shown.includes(state.active) ? state.active : shown.at(-1)!;
 
   const runs = apply ? [...(apply.now ? [apply.now] : []), ...apply.queue, ...apply.finished] : [];
   const company = (jobId: number) => jobs?.find((j) => j.id === jobId)?.company ?? runs.find((r) => r.jobId === jobId)?.company ?? `Job ${jobId}`;

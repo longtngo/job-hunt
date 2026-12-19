@@ -734,3 +734,391 @@ describe('deep links: apply-run links', () => {
     expect(calls(s)).toEqual([0, 0]);
   });
 });
+
+// Labs: while Apply for me is off, the Applying tab, the Apply section and a run link fall back by replace; a run waiting at
+// "Did it go through?" keeps its tab and link. Decided only once the apply read has answered.
+describe('deep links while Apply for me is off', () => {
+  const sum = (enabled: boolean, confirm: number[] = []) => ({ now: null, queue: [], finished: confirm.map((id) => ({ ...runBody(id), state: 'confirm', jobBack: false })), paused: false, enabled, needsYou: confirm.length });
+  // Not seeded as on: the first render is the read still loading.
+  const renderOff = () => renderApp(testQueryClient(false));
+  const applyIs = (enabled: boolean, confirm: number[] = []) => server.use(http.get('*/api/apply', () => HttpResponse.json(sum(enabled, confirm))));
+
+  it('off: ?tab=applying&run=7 lands on the Inbox and the address is replaced, not pushed', async () => {
+    applyIs(false);
+    at('/?tab=applying&run=7');
+    const s = spies();
+    renderOff();
+    await selected(/^Inbox/);
+    await waitFor(() => expect(window.location.search).toBe(''));
+    await settle();
+    expect(calls(s)).toEqual([0, 1]);
+    expect(applyTab('Co1')).toBeNull();
+  });
+  it('off: section=apply becomes section=profile by replace', async () => {
+    applyIs(false);
+    at('/?tab=settings&section=apply');
+    const s = spies();
+    renderOff();
+    await waitFor(() => expect(window.location.search).toBe('?tab=settings&section=profile'));
+    await settle();
+    expect(calls(s)).toEqual([0, 1]);
+  });
+  it('off: a run link alone is dropped by replace and no tab piles up for when the switch comes on', async () => {
+    applyIs(false);
+    at('/?run=7');
+    const s = spies();
+    const qc = testQueryClient(false);
+    renderApp(qc);
+    await waitFor(() => expect(window.location.search).toBe(''));
+    await settle();
+    expect(calls(s)).toEqual([0, 1]);
+    applyIs(true);
+    await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
+    await settle();
+    expect(applyTab('Co1')).toBeNull();
+  });
+  it('on: the same links are left as they are', async () => {
+    at('/?tab=applying&run=7');
+    const s = spies();
+    renderApp();
+    expect(await screen.findByRole('tab', { name: '🌐 Apply: Co1', selected: true })).toBeTruthy();
+    await settle();
+    expect(window.location.search).toBe('?tab=applying&run=7');
+    expect(calls(s)).toEqual([0, 0]);
+    expect(await selected(/^Applying/)).toBeTruthy();
+  });
+  it('on: section=apply stays', async () => {
+    at('/?tab=settings&section=apply');
+    const s = spies();
+    renderApp();
+    await settle();
+    expect(window.location.search).toBe('?tab=settings&section=apply');
+    expect(calls(s)).toEqual([0, 0]);
+  });
+  it('off with a run at "Did it go through?": the Applying tab and that run stay', async () => {
+    applyIs(false, [7]);
+    at('/?tab=applying&run=7');
+    const s = spies();
+    renderOff();
+    expect(await screen.findByRole('tab', { name: '🌐 Apply: Co1', selected: true })).toBeTruthy();
+    await settle();
+    expect(window.location.search).toBe('?tab=applying&run=7');
+    expect(calls(s)).toEqual([0, 0]);
+    expect(await selected(/^Applying/)).toBeTruthy();
+  });
+  it('off with a confirm run 7: a link to run 8 is dropped, the tab stays', async () => {
+    applyIs(false, [7]);
+    at('/?tab=applying&run=8');
+    renderOff();
+    const s = spies();
+    await waitFor(() => expect(window.location.search).toBe('?tab=applying'));
+    expect(await selected(/^Applying/)).toBeTruthy();
+    expect(applyTab('Co2')).toBeNull();
+    expect(calls(s)).toEqual([0, 1]);
+  });
+  it('while the apply read loads the address is untouched, then judged when it lands', async () => {
+    let go!: () => void;
+    const gate = new Promise<void>((r) => { go = r; });
+    server.use(http.get('*/api/apply', async () => { await gate; return HttpResponse.json(sum(false)); }));
+    at('/?tab=applying&run=7');
+    const s = spies();
+    renderOff();
+    await settle();
+    expect(window.location.search).toBe('?tab=applying&run=7');
+    expect(calls(s)).toEqual([0, 0]);
+    go();
+    await waitFor(() => expect(window.location.search).toBe(''));
+    expect(calls(s)).toEqual([0, 1]);
+  });
+  it('loading with the switch on keeps the link and opens the run', async () => {
+    let go!: () => void;
+    const gate = new Promise<void>((r) => { go = r; });
+    server.use(http.get('*/api/apply', async () => { await gate; return HttpResponse.json(sum(true)); }));
+    at('/?tab=applying&run=7');
+    renderOff();
+    await settle();
+    expect(window.location.search).toBe('?tab=applying&run=7');
+    go();
+    expect(await screen.findByRole('tab', { name: '🌐 Apply: Co1', selected: true })).toBeTruthy();
+    expect(window.location.search).toBe('?tab=applying&run=7');
+  });
+  it('turning the switch off on such a place cleans the address by replace', async () => {
+    at('/?tab=applying&run=7');
+    const qc = testQueryClient();
+    renderApp(qc);
+    expect(await screen.findByRole('tab', { name: '🌐 Apply: Co1', selected: true })).toBeTruthy();
+    const s = spies();
+    applyIs(false);
+    await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
+    await waitFor(() => expect(window.location.search).toBe(''));
+    await settle();
+    expect(calls(s)).toEqual([0, 1]);
+  });
+  it('turning the switch off on section=apply cleans it by replace', async () => {
+    at('/?tab=settings&section=apply');
+    const qc = testQueryClient();
+    renderApp(qc);
+    await settle();
+    const s = spies();
+    applyIs(false);
+    await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
+    await waitFor(() => expect(window.location.search).toBe('?tab=settings&section=profile'));
+    await settle();
+    expect(calls(s)).toEqual([0, 1]);
+  });
+
+  // A failed read is not "off": the links are kept, and a later good read judges them.
+  it('a failed apply read leaves ?tab=applying&run=7 alone, and a later "on" read opens the run', async () => {
+    server.use(http.get('*/api/apply', () => HttpResponse.json({ message: 'down' }, { status: 503 })));
+    at('/?tab=applying&run=7');
+    const s = spies();
+    const qc = testQueryClient(false);
+    renderApp(qc);
+    await settle();
+    await settle();
+    expect(window.location.search).toBe('?tab=applying&run=7');
+    expect(calls(s)).toEqual([0, 0]);
+    applyIs(true);
+    await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
+    expect(await screen.findByRole('tab', { name: '🌐 Apply: Co1', selected: true })).toBeTruthy();
+    expect(window.location.search).toBe('?tab=applying&run=7');
+  });
+  it('a failed apply read leaves section=apply alone', async () => {
+    server.use(http.get('*/api/apply', () => HttpResponse.json({ message: 'down' }, { status: 503 })));
+    at('/?tab=settings&section=apply');
+    renderApp(testQueryClient(false));
+    await settle();
+    await settle();
+    expect(window.location.search).toBe('?tab=settings&section=apply');
+  });
+  it('off with a hidden run tab active: the next navigations push, one entry each', async () => {
+    at('/?run=7');
+    const qc = testQueryClient();
+    renderApp(qc);
+    expect(await screen.findByRole('tab', { name: '🌐 Apply: Co1', selected: true })).toBeTruthy();
+    applyIs(false);
+    await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
+    await waitFor(() => expect(window.location.search).toBe(''));
+    await settle();
+    const s = spies();
+    await pick(/^Board/);
+    await waitFor(() => expect(window.location.search).toBe('?tab=board'));
+    expect(calls(s)).toEqual([1, 0]);
+    await pick(/^Inbox/);
+    await waitFor(() => expect(window.location.search).toBe(''));
+    expect(calls(s)).toEqual([2, 0]);
+    // The switch coming back on does not bring the old run back, nor write by itself.
+    applyIs(true);
+    await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
+    await settle();
+    expect(applyTab('Co1')).toBeNull();
+    expect(window.location.search).toBe('');
+    expect(calls(s)).toEqual([2, 0]);
+  });
+  it('off: Forward onto a run whose tab is still in the panel is cleaned by replace and shows no panel', async () => {
+    at('/?run=7');
+    const qc = testQueryClient();
+    renderApp(qc);
+    expect(await screen.findByRole('tab', { name: '🌐 Apply: Co1', selected: true })).toBeTruthy();
+    popQuiet('/'); // Back: the panel hides, its tab is kept
+    await settle();
+    applyIs(false);
+    await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
+    await settle();
+    const s = spies();
+    act(() => { History.prototype.pushState.call(window.history, null, '', '/?run=7'); dispatchEvent(new PopStateEvent('popstate')); });
+    await waitFor(() => expect(window.location.search).toBe(''));
+    expect(calls(s)).toEqual([0, 1]);
+    expect(applyTab('Co1')).toBeNull();
+    expect(document.querySelector('header')?.parentElement?.className).not.toContain('max-[900px]:hidden');
+    await pick(/^Board/);
+    await waitFor(() => expect(window.location.search).toBe('?tab=board'));
+    expect(calls(s)).toEqual([1, 1]);
+  });
+  it('off: Back/Forward onto ?tab=applying, ?run=8 or section=apply is cleaned by replace', async () => {
+    const qc = testQueryClient();
+    renderApp(qc);
+    await selected(/^Inbox/);
+    applyIs(false);
+    await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
+    await settle();
+    const s = spies();
+    act(() => { History.prototype.pushState.call(window.history, null, '', '/?tab=applying'); dispatchEvent(new PopStateEvent('popstate')); });
+    await waitFor(() => expect(window.location.search).toBe(''));
+    expect(calls(s)).toEqual([0, 1]);
+    act(() => { History.prototype.pushState.call(window.history, null, '', '/?run=8'); dispatchEvent(new PopStateEvent('popstate')); });
+    await waitFor(() => expect(window.location.search).toBe(''));
+    expect(calls(s)).toEqual([0, 2]);
+    act(() => { History.prototype.pushState.call(window.history, null, '', '/?tab=settings&section=apply'); dispatchEvent(new PopStateEvent('popstate')); });
+    await waitFor(() => expect(window.location.search).toBe('?tab=settings&section=profile'));
+    expect(calls(s)).toEqual([0, 3]);
+  });
+  it('the last confirm run answered while on ?tab=applying&run=7: replaced away, then navigation pushes', async () => {
+    applyIs(false, [7]);
+    at('/?tab=applying&run=7');
+    const qc = testQueryClient(false);
+    renderApp(qc);
+    expect(await screen.findByRole('tab', { name: '🌐 Apply: Co1', selected: true })).toBeTruthy();
+    const s = spies();
+    applyIs(false);
+    await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
+    await waitFor(() => expect(window.location.search).toBe(''));
+    expect(calls(s)).toEqual([0, 1]);
+    await pick(/^Board/);
+    await waitFor(() => expect(window.location.search).toBe('?tab=board'));
+    expect(calls(s)).toEqual([1, 1]);
+  });
+
+  it('off with a chat tab and a hidden run tab active: the address names the chat shown, and turning on writes nothing', async () => {
+    at('/?chat=2');
+    const qc = testQueryClient();
+    renderApp(qc);
+    await screen.findByRole('tab', { name: '💬 Chat: Co2' });
+    popQuiet('/?run=7');
+    expect(await screen.findByRole('tab', { name: '🌐 Apply: Co1', selected: true })).toBeTruthy();
+    const s = spies();
+    applyIs(false);
+    await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
+    await waitFor(() => expect(window.location.search).toBe('?chat=2'));
+    await settle();
+    expect(calls(s)).toEqual([0, 1]);
+    expect(applyTab('Co1')).toBeNull();
+    expect(await screen.findByRole('tab', { name: '💬 Chat: Co2', selected: true })).toBeTruthy();
+    applyIs(true);
+    await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
+    await settle();
+    expect(window.location.search).toBe('?chat=2');
+    expect(calls(s)).toEqual([0, 1]);
+    expect(await screen.findByRole('tab', { name: '💬 Chat: Co2', selected: true })).toBeTruthy();
+  });
+  it('a floating run hidden by the switch stays closed when it comes back on', async () => {
+    const open = (enabled: boolean) => server.use(http.get('*/api/apply', () => HttpResponse.json({ now: enabled ? { ...runBody(9), state: 'waiting', endedAt: null, jobId: 2 } : null, queue: [], finished: enabled ? [] : [{ ...runBody(9), jobId: 2 }], paused: false, enabled, needsYou: 0 })));
+    open(true);
+    const qc = testQueryClient();
+    renderApp(qc);
+    await pick(/^Applying/);
+    fireEvent.click(await screen.findByRole('button', { name: 'Show' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Pop out' }));
+    await screen.findByRole('dialog', { name: 'Apply for me, floating' });
+    open(false);
+    await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Apply for me, floating' })).toBeNull());
+    open(true);
+    await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
+    await settle();
+    expect(screen.queryByRole('dialog', { name: 'Apply for me, floating' })).toBeNull();
+  });
+
+  it('off, chat shown: Back onto a run that is not shown replaces, so Forward is kept', async () => {
+    at('/?chat=2');
+    const qc = testQueryClient();
+    renderApp(qc);
+    await screen.findByRole('tab', { name: '💬 Chat: Co2', selected: true });
+    applyIs(false);
+    await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
+    await settle();
+    const s = spies();
+    popQuiet('/?run=8');
+    await settle();
+    expect({ q: window.location.search, c: calls(s) }).toEqual({ q: '?chat=2', c: [0, 1] });
+  });
+  it('off then on: a run tab hidden in the strip does not come back', async () => {
+    at('/?chat=2');
+    const qc = testQueryClient();
+    renderApp(qc);
+    await screen.findByRole('tab', { name: '💬 Chat: Co2' });
+    popQuiet('/?run=7');
+    expect(await screen.findByRole('tab', { name: '🌐 Apply: Co1', selected: true })).toBeTruthy();
+    applyIs(false);
+    await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
+    await waitFor(() => expect(window.location.search).toBe('?chat=2'));
+    applyIs(true);
+    await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
+    await settle();
+    expect(applyTab('Co1')).toBeNull();
+    expect(window.location.search).toBe('?chat=2');
+  });
+  it('off with only a hidden run tab, a chat opened, then on: the old run does not appear beside it', async () => {
+    at('/?run=7');
+    const qc = testQueryClient();
+    renderApp(qc);
+    expect(await screen.findByRole('tab', { name: '🌐 Apply: Co1', selected: true })).toBeTruthy();
+    applyIs(false);
+    await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
+    await waitFor(() => expect(window.location.search).toBe(''));
+    await pick(/^Board/);
+    fireEvent.click(await screen.findByRole('button', { name: 'Side chat about Co2' }));
+    await waitFor(() => expect(window.location.search).toBe('?tab=board&chat=2'));
+    const s = spies();
+    applyIs(true);
+    await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
+    await settle();
+    expect(applyTab('Co1')).toBeNull();
+    expect(calls(s)).toEqual([0, 0]);
+  });
+  it('off, chat shown, a run tab hidden in the panel: Back onto that run is one replace to the chat', async () => {
+    at('/?chat=2');
+    const qc = testQueryClient();
+    renderApp(qc);
+    await screen.findByRole('tab', { name: '💬 Chat: Co2' });
+    popQuiet('/?run=7');
+    expect(await screen.findByRole('tab', { name: '🌐 Apply: Co1', selected: true })).toBeTruthy();
+    popQuiet('/?chat=2');
+    await screen.findByRole('tab', { name: '💬 Chat: Co2', selected: true });
+    applyIs(false);
+    await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
+    await settle();
+    const s = spies();
+    popQuiet('/?run=7');
+    await settle();
+    expect({ q: window.location.search, c: calls(s), co1: !!applyTab('Co1') }).toEqual({ q: '?chat=2', c: [0, 1], co1: false });
+  });
+  it('a run link that lands off while the chat panel waits: the chat shows again at its own address', async () => {
+    let go!: () => void;
+    const gate = new Promise<void>((r) => { go = r; });
+    at('/?chat=2');
+    const qc = testQueryClient();
+    renderApp(qc);
+    await screen.findByRole('tab', { name: '💬 Chat: Co2', selected: true });
+    server.use(http.get('*/api/apply', async () => { await gate; return HttpResponse.json(sum(false)); }));
+    await act(() => { qc.removeQueries({ queryKey: ['apply'] }); return Promise.resolve(); });
+    popQuiet('/?run=8');
+    await settle();
+    expect(window.location.search).toBe('?run=8');
+    go();
+    await waitFor(() => expect(window.location.search).toBe('?chat=2'));
+    expect(await screen.findByRole('tab', { name: '💬 Chat: Co2', selected: true })).toBeTruthy();
+  });
+  it('a Back onto a run link while the apply read loads (on) still opens the run', async () => {
+    let go!: () => void;
+    const gate = new Promise<void>((r) => { go = r; });
+    server.use(http.get('*/api/apply', async () => { await gate; return HttpResponse.json(sum(true)); }));
+    renderApp(testQueryClient(false));
+    await selected(/^Inbox/);
+    popQuiet('/?run=7');
+    await settle();
+    expect(window.location.search).toBe('?run=7');
+    go();
+    expect(await screen.findByRole('tab', { name: '🌐 Apply: Co1', selected: true })).toBeTruthy();
+    expect(window.location.search).toBe('?run=7');
+  });
+  it('off with two shown tabs and a hidden run active: one replace, no push, to the tab the panel lands on', async () => {
+    at('/?chat=2');
+    const qc = testQueryClient();
+    renderApp(qc);
+    await screen.findByRole('tab', { name: '💬 Chat: Co2' });
+    popQuiet('/?run=7');
+    await screen.findByRole('tab', { name: '🌐 Apply: Co1', selected: true });
+    popQuiet('/?chat=1');
+    await screen.findByRole('tab', { name: '💬 Chat: Co1', selected: true });
+    popQuiet('/?run=7');
+    await screen.findByRole('tab', { name: '🌐 Apply: Co1', selected: true });
+    const s = spies();
+    applyIs(false);
+    await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
+    await waitFor(() => expect(window.location.search).toBe('?chat=1'));
+    await settle();
+    expect(calls(s)).toEqual([0, 1]);
+    expect(await screen.findByRole('tab', { name: '💬 Chat: Co1', selected: true })).toBeTruthy();
+  });
+});
