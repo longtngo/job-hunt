@@ -297,8 +297,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
     });
     if (l) {
       // Its pages close (and what the sites kept is cleared) before the next run starts.
-      this.endLive(l);
-      this.after('close', () => l.runner.close('closed-by-you'));
+      this.freeSlot(l);
     }
     this.changed();
     return id;
@@ -353,8 +352,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
       if (liveEnd === 'stopped' && this.live === l) {
         this.end(l.id, 'stopped', 'closed-by-you');
         liveEnd = 'closed';
-        this.endLive(l);
-        this.after('close', () => l.runner.close('closed-by-you'));
+        this.freeSlot(l);
       }
     }
     this.log.log({ event: 'apply-disabled', removed, live: l?.id ?? null, liveEnd });
@@ -879,6 +877,12 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
     if (r.state === 'confirm') return;
     this.end(r.id, r.state, 'job-moved');
     this.changed();
+  }
+
+  /** Frees the slot at once (nothing awaits the browser); the close runs on the chore chain; a close already in flight is joined (Runner.close returns it), so the next run starts after it (or the chore limit). */
+  private freeSlot(l: Live): void {
+    this.endLive(l);
+    this.after('close', () => l.runner.close('closed-by-you'));
   }
 
   private endLive(l: Live): void {

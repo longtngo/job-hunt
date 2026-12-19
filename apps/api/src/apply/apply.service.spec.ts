@@ -14,7 +14,7 @@ import { GreenhouseViewer } from '../integrations/greenhouse-viewer';
 import { GREENHOUSE_COPY, IntegrationsService } from '../integrations/integrations.service';
 import { LinkedinLane } from '../reader/linkedin-lane';
 import type { Gate } from './gate';
-import { AttachError, type RunnerOpts } from './runner';
+import { ApplyRunner, AttachError, type RunnerOpts } from './runner';
 import { SavedAnswers } from './saved-answers';
 
 /** A runner that only talks to its host: each test drives the states through `o.host`. */
@@ -64,11 +64,33 @@ class FakeRunner {
     this.o.host.setState('stopped', { reason: 'by-you' });
     if (this.settleOnStop) this.finish();
   }
+  /** As the real runner, a repeat close returns the close in flight (runner.close); `holdClose` keeps one in flight until `releaseClose`. */
+  private closeRun?: Promise<void>;
+  holdClose = false;
+  /** A maybe-sent close's move to confirm: held until `releaseConfirm`. */
+  private confirmRun?: Promise<void>;
+  private confirmPending = false;
+  // Not modelled: a stop()-initiated confirm (`stopToConfirm`) has no pending window here, where the real runner's toConfirm joins a close during it. The real-runner test below covers the guard.
+  holdConfirm = false;
+  releaseConfirm: () => void = () => undefined;
+  releaseClose: () => void = () => undefined;
   async close(r: ApplyReason): Promise<void> {
+    if (this.confirmPending && r !== 'not-sent') return this.confirmRun; // as the real runner: a move to confirm in flight is not turned into a close; once it landed, a close is a full close
+    if (this.closeRun) return this.closeRun;
     this.note(`close ${r}`);
     if (this.closeHangs) return new Promise<void>(() => undefined);
-    if (this.maybeSent) return this.o.host.setState('confirm');
-    this.o.host.closed(r);
+    if (this.maybeSent && !this.confirmRun) { // a close once the move to confirm began is a full close, as the real runner's
+      this.confirmPending = true;
+      return (this.confirmRun = (async () => {
+        if (this.holdConfirm) await new Promise<void>((resolve) => (this.releaseConfirm = resolve));
+        this.o.host.setState('confirm');
+        this.confirmPending = false;
+      })());
+    }
+    return (this.closeRun = (async () => {
+      if (this.holdClose) await new Promise<void>((resolve) => (this.releaseClose = resolve));
+      this.o.host.closed(r);
+    })());
   }
   takeControl(): void {
     this.note('take');
@@ -2583,5 +2605,153 @@ describe('enabled (Labs: Apply for me)', () => {
     expect(svc.summary().enabled).toBe(true);
     await svc.setEnabled(false, []);
     expect(svc.summary().enabled).toBe(false);
+  });
+});
+
+describe('a keep-open timeout close in flight keeps the slot (b49 FU4)', () => {
+  /** Run A stopped, its keep-open timer fired, and its close is held by hand. */
+  const closing = async (o: Partial<ApplyOpts> = {}) => {
+    svc.onModuleDestroy();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    f.handle.db.update(profile).set({ applyKeepOpenMin: 1 }).where(eq(profile.id, 1)).run();
+    svc = build({ minuteMs: 300, ...o });
+    const { runId } = svc.enqueue([job()]).queued[0];
+    await flush();
+    const r = runners[0];
+    r.holdClose = true;
+    await svc.stop(runId);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(r.calls).toContain('close timed-out');
+    return { runId, settle: () => r.releaseClose() };
+  };
+  const closes = () => runners[0].calls.filter((c) => c.startsWith('close'));
+
+  it('startOver while the close is in flight: the next run waits for it, and the close is not issued twice', async () => {
+    const { runId, settle } = await closing();
+    const next = svc.startOver(runId);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(runners).toHaveLength(1); // no second browser on the profile
+    expect(run(next).state).toBe('queued');
+    expect(closes()).toEqual(['close timed-out']);
+    settle();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(runners).toHaveLength(2); // the close ended: the next run starts
+  });
+
+  it('turn-off while the close is in flight: it returns at once, and a run enqueued after turning on waits for the close', async () => {
+    const { runId, settle } = await closing();
+    const q = svc.enqueue([job()]).queued[0].runId;
+    await expect(svc.setEnabled(false, [runId, q])).resolves.toEqual({ removed: 1, liveEnd: 'closed' }); // never awaited the close
+    await svc.setEnabled(true);
+    const c = svc.enqueue([job()]).queued[0].runId;
+    await vi.advanceTimersByTimeAsync(50);
+    expect(runners).toHaveLength(1);
+    expect(run(c).state).toBe('queued');
+    expect(closes()).toEqual(['close timed-out']);
+    settle();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(runners).toHaveLength(2);
+  });
+
+  it.each(['startOver', 'turnOff'])('%s: a close that never settles holds the slot only to the chore limit', async (path) => {
+    const { runId } = await closing({ choreMs: 1000 });
+    if (path === 'startOver') svc.startOver(runId);
+    else {
+      await svc.setEnabled(false, [runId]);
+      await svc.setEnabled(true);
+      svc.enqueue([job()]);
+    }
+    await vi.advanceTimersByTimeAsync(500);
+    expect(runners).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(runners).toHaveLength(2);
+  });
+
+  describe.each([
+    ['a user Close', async (runId: number) => { await svc.stop(runId); void svc.close(runId); }],
+    ['a crash close', async () => runners[0].fail(new Error('boom'))],
+  ] as const)('%s in flight (real timers)', (_n, start) => {
+    it.each(['startOver', 'turnOff'])('%s: run B starts only after A close resolves, and A is closed once', async (path) => {
+      svc.onModuleDestroy();
+      svc = build();
+      const { runId } = svc.enqueue([job()]).queued[0];
+      await flush();
+      const a = runners[0];
+      a.holdClose = true;
+      await start(runId);
+      await flush();
+      expect(a.calls.filter((c) => c.startsWith('close'))).toHaveLength(1);
+      let b: number;
+      if (path === 'startOver') b = svc.startOver(runId);
+      else {
+        await expect(svc.setEnabled(false, [runId])).resolves.toMatchObject({ removed: 0 }); // returns while the close is held
+        await svc.setEnabled(true);
+        b = svc.enqueue([job()]).queued[0].runId;
+      }
+      await flush();
+      expect(runners).toHaveLength(1);
+      expect(run(b).state).toBe('queued');
+      a.releaseClose();
+      await until(() => runners.length === 2, 'B starts after the close resolved');
+      expect(a.calls.filter((c) => c.startsWith('close'))).toHaveLength(1);
+    });
+  });
+
+  describe.each([
+    ['the timer close then a user Close', async (runId: number) => { await vi.advanceTimersByTimeAsync(400); void svc.close(runId); }],
+    ['a double Start over', async (runId: number) => { await vi.advanceTimersByTimeAsync(400); expect(() => svc.startOver(runId)).toThrow(ConflictException); }],
+  ] as const)('a maybe-sent run: %s', (_n, second) => {
+    it('the row ends at confirm, never closed', async () => {
+      svc.onModuleDestroy();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      f.handle.db.update(profile).set({ applyKeepOpenMin: 1 }).where(eq(profile.id, 1)).run();
+      svc = build({ minuteMs: 300 });
+      const { runId } = svc.enqueue([job()]).queued[0];
+      await flush();
+      const r = runners[0];
+      host(1).record({ maybeSent: true });
+      r.maybeSent = true;
+      r.holdConfirm = true;
+      await svc.stop(runId); // stopped; the keep-open timer closes it at 300 ms: the move to confirm is held
+      await vi.advanceTimersByTimeAsync(400);
+      expect(r.calls).toContain('close timed-out');
+      await second(runId);
+      r.releaseConfirm();
+      await vi.advanceTimersByTimeAsync(50);
+      expect(run(runId)).toMatchObject({ state: 'confirm' });
+    });
+  });
+
+  it('on the real runner: a maybe-sent stopped run, the keep-open timer close then a user Close ends at confirm', async () => {
+    svc.onModuleDestroy();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    f.handle.db.update(profile).set({ applyKeepOpenMin: 1 }).where(eq(profile.id, 1)).run();
+    const gate = { origins: () => [], passes: () => [], forget: () => undefined, dropBodies: () => undefined, reset: () => undefined } as unknown as Gate;
+    let release!: () => void;
+    let real!: ApplyRunner;
+    svc = build({
+      minuteMs: 300,
+      runner: (ro) => {
+        real = new ApplyRunner({ ...ro, gate });
+        // No Chrome: run() opens one held page, whose close stands for a slow browser.
+        (real as unknown as { run: () => Promise<void> }).run = () => {
+          (real as unknown as { pages: unknown[] }).pages.push({ close: () => new Promise<void>((r) => (release = r)) });
+          ro.host.setState('running');
+          return new Promise<void>(() => undefined);
+        };
+        return real as unknown as Runner;
+      },
+    });
+    const { runId } = svc.enqueue([job()]).queued[0];
+    await flush();
+    await svc.stop(runId);
+    (real as unknown as { maybeSent: boolean }).maybeSent = true;
+    (real as unknown as { o: RunnerOpts }).o.host.record({ maybeSent: true }); // the row says so too
+    await vi.advanceTimersByTimeAsync(400); // the timer's close goes to confirm and holds on the page close
+    void svc.close(runId).catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(10);
+    release();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(run(runId)).toMatchObject({ state: 'confirm', reason: null });
   });
 });

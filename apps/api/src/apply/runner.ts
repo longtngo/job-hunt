@@ -466,6 +466,8 @@ export class ApplyRunner {
   private onPage?: (p: Page) => void;
   private state: RunState | 'submitted' = 'running';
   private closing = false;
+  /** The close in flight (set with `closing`): a repeat close returns it. */
+  private closeRun?: Promise<void>;
   private questions: Question[] = [];
   private readonly drafting = new Set<string>();
   private readonly log = new Logger('apply');
@@ -529,6 +531,8 @@ export class ApplyRunner {
   private handing: object | null = null;
   /** The confirm write, once begun: a step ending after it waits for it. */
   private confirming: Promise<void> | null = null;
+  /** The move to confirm has begun and its write has not landed. */
+  private confirmPending = false;
   /** The control period not yet decided at a hand-back: the gate's pass count and the latest read when it began. */
   private period: { mark: number; before: PageRead | null; formSeen: boolean } | null = null;
   private latest: PageRead | null = null;
@@ -873,10 +877,11 @@ export class ApplyRunner {
     this.ac.abort(new Error('confirm'));
     this.state = 'confirm'; // Stop, Take control and hand-back refuse from here; the write waits for the pages to close
     this.handing = null;
+    this.confirmPending ||= !this.confirming;
     return (this.confirming ??= this.closePages(true).then(() => {
       this.recordSent(); // what went before the pages closed (a Stop mid-send included)
       this.set('confirm');
-    }));
+    }).finally(() => (this.confirmPending = false)));
   }
 
   /** Whether a non-GET, non-draft pass went in the user window of the open control period. */
@@ -890,10 +895,15 @@ export class ApplyRunner {
    * is not the login), or since the pages closed (confirm: a later run may be live), count as a wall's: kept.
    */
   async close(reason: ApplyReason): Promise<void> {
-    if (this.closing) return;
+    if (this.confirmPending && reason !== 'not-sent') return this.confirming!; // the move to confirm is pending: a repeat never turns it into a close (the question must survive); only a No may close
+    if (this.closing) return this.closeRun; // a repeat joins the close in flight: whoever frees the slot waits for the same end
     // The forward click was committed, or the user sent the form, and may have sent: confirm, never unsent; only a later No clears.
     if (this.releasing || (this.maybeSent && this.state !== 'confirm' && this.state !== 'submitted')) return this.toConfirm();
     this.closing = true;
+    return (this.closeRun = this.closeNow(reason));
+  }
+
+  private async closeNow(reason: ApplyReason): Promise<void> {
     this.handing = null;
     if (this.state !== 'confirm' && this.state !== 'submitted') this.recordDrafts(); // before forget(): a run declined at review still records its drafts
     this.o.gate.forget(); // clears an attach allowance too
