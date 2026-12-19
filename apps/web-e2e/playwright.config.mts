@@ -34,6 +34,8 @@ export default defineConfig({
         // A second report folder can only be added when custom MCP servers are allowed.
         JOB_HUNT_ALLOW_CUSTOM_MCP: '1',
         PORT: String(API_PORT),
+        // The temp HOME above moves this nested nx's task database away from the one the shared daemon keeps, so a task with a new hash fails (FOREIGN KEY constraint failed).
+        NX_DAEMON: 'false',
       },
       reuseExistingServer: false,
       gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 },

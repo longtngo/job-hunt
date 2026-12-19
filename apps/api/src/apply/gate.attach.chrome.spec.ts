@@ -172,4 +172,27 @@ describe('gate: allowAttach', () => {
       expect(await upload(g.page)).toBe('fail');
       expect(ups(f)).toHaveLength(0);
     }), T);
+
+  it('(r) a reservation (no page yet) passes nothing; .to() names the page and it passes', () =>
+    run(async (f, g, id) => {
+      const allow = g.gate.allowAttach();
+      expect(await upload(g.page)).toBe('fail');
+      allow.to(id);
+      expect(await upload(g.page)).toBe('ok');
+      expect(last(g)).toMatchObject({ path: '/up', draft: true });
+    }), T);
+
+  it.each([
+    ['a click', (g: Gated) => g.gate.noteUserAction('click')],
+    ['reset()', (g: Gated) => g.gate.reset()],
+    ['forget()', (g: Gated) => g.gate.forget()],
+    ['its own clear()', (_g: Gated, clear: () => void) => clear()],
+  ] as const)('(r) %s before .to() ends the reservation: naming the page later opens nothing', (_n, end) =>
+    run(async (f, g, id) => {
+      const allow = g.gate.allowAttach();
+      end(g, allow);
+      allow.to(id);
+      expect(await upload(g.page)).toBe('fail');
+      expect(ups(f)).toHaveLength(0);
+    }), T);
 });

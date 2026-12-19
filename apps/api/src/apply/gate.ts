@@ -285,8 +285,8 @@ export class Gate {
   private passById = new Map<string, Pass>();
   private originList: string[] = [];
   private armed = false;
-  /** The one page whose multipart uploads pass as drafts while the user attaches a file; a token so a replaced clear() is inert. */
-  private attach?: { id: string };
+  /** The one page whose multipart uploads pass as drafts while the user attaches a file (no id: reserved, passes nothing); a token so a replaced clear() is inert. */
+  private attach?: { id?: string };
   /** Bumped on every window change, so a stale close() leaves a later window alone. */
   private gen = 0;
   /** The open release window: its carrying non-GET passes, and what to run when one of them responds or it ends. */
@@ -572,14 +572,20 @@ export class Gate {
   /**
    * While the user attaches a file: that page's multipart XHR/Fetch non-GET passes as a draft, from its main frame and from
    * its dedicated worker (Chrome reports both with the main frame's id); a subframe or another page gets none. Returns the
-   * clear function; a second call replaces the first.
+   * clear function; a second call replaces the first. With no id it is a reservation that passes nothing until `.to(id)` names
+   * the page; any end before that (clear, a click/key/text, reset, forget) detaches it, so a later `.to()` opens nothing.
    */
-  allowAttach(pageTargetId: string): () => void {
-    const mine = { id: pageTargetId };
+  allowAttach(pageTargetId?: string): (() => void) & { to(pageTargetId: string): void } {
+    const mine: { id?: string } = { id: pageTargetId };
     this.attach = mine;
-    return () => {
+    const clear = () => {
       if (this.attach === mine) this.attach = undefined;
     };
+    return Object.assign(clear, {
+      to: (id: string) => {
+        mine.id = id;
+      },
+    });
   }
 
   /** After Take control: armed, and no window until the user's first click or key. */

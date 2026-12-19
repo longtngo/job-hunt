@@ -152,6 +152,51 @@ describe('a chooser the user opens under control', () => {
     expect(s3Passes(t.g).at(-1)?.window).toBe('user');
   }, { timing: design }), T);
 
+  it('(zd) a click forwarded before the allowance opens (same tick as the attach) ends it: no draft', run(routes({ delay: 1300 }), async (t) => {
+    await asking(t);
+    const b = (await t.runner.page?.locator('input[type=text]').boundingBox())!;
+    const done = t.runner.attach(file(), signal());
+    const clicked = t.runner.input({ type: 'click', x: b.x + b.width / 2, y: b.y + b.height / 2, clickCount: 1 });
+    await clicked;
+    expect(await done).toBe('taken');
+    expect(s3Passes(t.g).at(-1)?.draft).toBeFalsy();
+    expect(s3Passes(t.g).at(-1)?.window).toBe('user');
+  }, { timing: design }), T);
+
+  it('(zs) Stop during the attach ends the allowance: the late upload is no draft', run(routes({ delay: 1300 }), async (t) => {
+    await asking(t);
+    const done = t.runner.attach(file(), signal());
+    await until(() => t.runner.attaching, 'attaching');
+    await t.runner.stop();
+    await done;
+    await until(() => s3Passes(t.g).length === 1, 'the late upload reached the gate');
+    expect(s3Passes(t.g).at(-1)?.draft).toBeFalsy();
+    expect(s3Passes(t.g).at(-1)?.window).toBe('user');
+  }, { timing: design }), T);
+
+  it('(zk) a key forwarded during the attach ends the allowance', run(routes({ delay: 1300 }), async (t) => {
+    await asking(t);
+    const done = t.runner.attach(file(), signal());
+    await until(() => t.runner.attaching, 'attaching');
+    await t.runner.input({ type: 'key', key: 'a', code: 'KeyA', text: 'a' } as never);
+    expect(await done).toBe('taken');
+    expect(s3Passes(t.g).at(-1)?.draft).toBeFalsy();
+    expect(s3Passes(t.g).at(-1)?.window).toBe('user');
+  }, { timing: design }), T);
+
+  it('(z2) a second attach after a click-cancelled one still gets its allowance', run(routes({ delay: 1300 }), async (t) => {
+    await asking(t);
+    const done = t.runner.attach(file(), signal());
+    await until(() => t.runner.attaching, 'attaching');
+    await click(t.runner, 'input[type=text]');
+    expect(await done).toBe('taken');
+    expect(s3Passes(t.g).at(-1)?.draft).toBeFalsy();
+    await click(t.runner, 'button:text-is("Attach")');
+    await until(() => t.runner.snapshot().ask?.from === 'page', 'the chooser ask again');
+    expect(await t.runner.attach(file('b.pdf'), signal())).toBe('taken');
+    expect(s3Passes(t.g).at(-1)).toMatchObject({ draft: true });
+  }, { timing: design }), T);
+
   it('(g0) the same attach with no click: the late upload (1.3 s) is a draft', run(routes({ delay: 1300 }), async (t) => {
     await asking(t);
     expect(await t.runner.attach(file(), signal())).toBe('taken');

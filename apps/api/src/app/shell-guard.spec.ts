@@ -4,7 +4,7 @@ import { request } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 
 const TOKEN = 'tok-' + 'x'.repeat(40);
 let home: string;
@@ -13,6 +13,8 @@ let app: NestExpressApplication | undefined;
 let port: number;
 const ENV = ['JOB_HUNT_HOME', 'JOB_HUNT_AI', 'JOB_HUNT_READER', 'JOB_HUNT_SHELL_TOKEN', 'JOB_HUNT_WEB_DIR', 'PORT'];
 
+// The first import of ../main pays the cold transform; load it here, under its own bound, not inside the first test's 5 s.
+beforeAll(() => import('../main'), 60_000);
 beforeEach(() => {
   vi.spyOn(process.stdout, 'write').mockReturnValue(true); // Nest's JSON boot log
   home = mkdtempSync(join(tmpdir(), 'jh-shell-'));

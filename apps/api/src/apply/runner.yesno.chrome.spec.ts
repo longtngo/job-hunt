@@ -834,9 +834,9 @@ ${o.rerender ? `setInterval(() => document.querySelectorAll('[aria-pressed]').fo
     T,
   );
 
-  // Once Yes shows pressed, the page un-presses it 2 s later and re-renders the pair (stamp dropped, its listeners gone),
+  // Once the runner reaches review, the test calls jhDrop: the page un-presses Yes and re-renders the pair (stamp dropped, its listeners gone),
   // so the watch leaves review over a pair with a new stamp, and the retry's press never takes.
-  const dropsLater = `<script>let armed = false; setInterval(() => { const y = document.querySelector('[data-option=yes]'); if (armed || y.getAttribute('aria-pressed') !== 'true') return; armed = true; setTimeout(() => document.querySelectorAll('[aria-pressed]').forEach((b) => { const n = b.cloneNode(true); n.removeAttribute('data-jh-f'); n.setAttribute('aria-pressed', 'false'); b.replaceWith(n); }), 2000); }, 100);</script>`;
+  const dropsLater = `<script>window.jhDrop = () => document.querySelectorAll('[aria-pressed]').forEach((b) => { const n = b.cloneNode(true); n.removeAttribute('data-jh-f'); n.setAttribute('aria-pressed', 'false'); b.replaceWith(n); });</script>`;
   it(
     'a pair the watch sees drop after a re-render counts its own two tries, by question, then hands over',
     withRunner(
@@ -844,6 +844,10 @@ ${o.rerender ? `setInterval(() => document.querySelectorAll('[aria-pressed]').fo
       { stop: 'always' },
       async ({ f, h, runner }) => {
         void runner.run(f.url('/p'));
+        await h.until('review', 40_000);
+        await runner.page?.evaluate(() =>
+          (window as unknown as { jhDrop: () => void }).jhDrop(),
+        );
         await h.until('waiting', 40_000);
         expect(h.state).toMatchObject({ s: 'waiting', turn: 'not-ready' });
         expect(h.states.filter((x) => x.s === 'review')).toHaveLength(1);

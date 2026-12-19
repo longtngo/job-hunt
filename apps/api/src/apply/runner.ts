@@ -587,6 +587,8 @@ export class ApplyRunner {
     if (this.attached || this.handing) throw new AttachError('busy');
     if (!a || !page || this.closing) throw new AttachError('no-ask');
     this.attached = true;
+    // Reserved now, so any end (a forwarded click/key/text, Stop, confirm, close, reset) clears it; it passes nothing until it names the page below.
+    const allow = (this.clearAttach = this.o.gate.allowAttach());
     try {
       this.onInput?.();
       let loc = page.locator(field(a.id));
@@ -610,7 +612,7 @@ export class ApplyRunner {
       }
       const s = await (this.ctx as BrowserContext).newCDPSession(page);
       const target = await s.send('Target.getTargetInfo').finally(() => s.detach().catch(() => undefined));
-      this.clearAttach = this.o.gate.allowAttach(target.targetInfo.targetId);
+      allow.to(target.targetInfo.targetId);
       const up = this.uploads as UploadTracker;
       const inputs = this.inputs;
       up.open(a.key);
