@@ -69,7 +69,7 @@ describe('options page (real Chrome)', () => {
     await seed({ address: h.api.origin, hidden: [] });
     await page.locator('#test').click();
 
-    expect(await resultText()).toBe('Job hunt answered');
+    expect(await resultText()).toBe(`${TEXTS.answered}. ${TEXTS.reloadAppTab}`);
     expect(h.api.requests.map((r) => `${r.method} ${r.path}`)).toEqual([
       'GET /api/job-link-rules',
       'POST /api/jobs',
@@ -289,7 +289,7 @@ describe('options page (real Chrome)', () => {
       await options.goto(`${workerUrl.protocol}//${workerUrl.host}/options.html`, { waitUntil: 'load' });
       expect(await options.locator('#address').inputValue()).toBe(first.api.origin);
       await options.locator('#test').click();
-      await expect.poll(() => options.locator('#result').textContent()).toBe(TEXTS.answered);
+      await expect.poll(() => options.locator('#result').textContent()).toContain(TEXTS.answered);
       expect(await read('rulesTriedAt'), 'Test left the retry stamp, so no plus signs for up to 5 minutes').toBeUndefined();
     } finally {
       await first.close().catch(() => undefined);
@@ -312,7 +312,7 @@ describe('options page (real Chrome)', () => {
       await options.goto(`${workerUrl.protocol}//${workerUrl.host}/options.html`, { waitUntil: 'load' });
       await options.locator('#address').fill(apiB.origin);
       await options.locator('#test').click();
-      await expect.poll(() => options.locator('#result').textContent()).toBe(TEXTS.answered);
+      await expect.poll(() => options.locator('#result').textContent()).toContain(TEXTS.answered);
       expect(await read('address')).toBe(apiB.origin);
       expect(await read('rules'), "A's rules survived a Test of B").toBeUndefined();
     } finally {

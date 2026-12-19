@@ -20,6 +20,7 @@ export const TEXTS = {
   rulesUnavailable: "Can't load job-link rules - right-click and drop still work",
   addressHelp: 'Links are sent to this address. The app does the checks later.',
   answered: 'Job hunt answered',
+  reloadAppTab: 'If Job hunt was open before you installed, reload that tab.',
   noHiddenSites: 'No hidden sites',
   hiddenHint: 'Use Hide on this site in the drop spot menu to add one.',
   openingTab: 'Opening Job hunt in a new tab',

@@ -15,6 +15,7 @@ describe('TEXTS', () => {
     expect(TEXTS.rulesUnavailable).toBe("Can't load job-link rules - right-click and drop still work");
     expect(TEXTS.addressHelp).toBe('Links are sent to this address. The app does the checks later.');
     expect(TEXTS.answered).toBe('Job hunt answered');
+    expect(TEXTS.reloadAppTab).toBe('If Job hunt was open before you installed, reload that tab.');
     expect(TEXTS.noHiddenSites).toBe('No hidden sites');
     expect(TEXTS.hiddenHint).toBe('Use Hide on this site in the drop spot menu to add one.');
     expect(TEXTS.openingTab).toBe('Opening Job hunt in a new tab');

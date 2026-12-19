@@ -8,11 +8,13 @@ import { compileRules, makeMatcher } from '@jh/shared';
 import { installCapture, installDragCapture } from './content/capture';
 import { applyState, setDraggedHref, startCorner } from './content/corner';
 import { handleFor, matchedCount, startPlus } from './content/plus';
+import { startHandshake } from './content/handshake';
 import { STATE_RETRY_MS, STATE_TRIES } from './content/state';
 
 installCapture(handleFor);
 installDragCapture(setDraggedHref);
 startCorner();
+startHandshake();
 
 // Test-only, the shape the worker's `jhRefreshRules` export uses (see the comment at the bottom of background.ts):
 // a bundled module's functions are not reachable from a test's evaluate, and a spec about `matched`'s retention has

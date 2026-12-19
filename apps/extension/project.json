@@ -9,10 +9,11 @@
     "build": {
       "executor": "nx:run-commands",
       "cache": true,
+      "inputs": ["default", "^production", "{workspaceRoot}/package.json"],
       "outputs": ["{workspaceRoot}/dist/apps/extension"],
       "options": {
         "cwd": "apps/extension",
-        "command": "vite build -c vite.config.mts && vite build -c vite.content.config.mts"
+        "command": "vite build -c vite.config.mts && vite build -c vite.content.config.mts && node scripts/stamp.mjs"
       }
     },
     "test": {

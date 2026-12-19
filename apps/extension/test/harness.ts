@@ -161,6 +161,8 @@ export type Harness = {
   serveFixture: (html: string) => Promise<string>;
   /** Resolves with the first console line matching, or throws after `timeoutMs`. */
   waitForConsole: (match: (line: ConsoleLine) => boolean, timeoutMs?: number) => Promise<ConsoleLine>;
+  /** True when the install-time Options tab was seen and closed during launch (so every spec starts with none). */
+  optionsOpenedAtLaunch: boolean;
   close: () => Promise<void>;
 };
 
@@ -192,6 +194,21 @@ export async function launchWithExtension(opts: { address?: string } = {}): Prom
 
   const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker', { timeout: 20_000 }));
   await worker.evaluate((address: string) => chrome.storage.local.set({ address }), opts.address ?? api.origin);
+
+  // Every --load-extension launch fires onInstalled 'install', which opens Options in Playwright's initial
+  // about:blank tab (no `page` event fires), so poll. Closing it keeps every spec's tab counts its own.
+  let optionsOpenedAtLaunch = false;
+  for (const started = Date.now(); !optionsOpenedAtLaunch; ) {
+    const tab = context.pages().find((p) => p.url().endsWith('/options.html'));
+    if (tab) {
+      await tab.close();
+      optionsOpenedAtLaunch = true;
+    } else if (Date.now() - started > 10_000) {
+      throw new Error('the install-time Options tab never opened');
+    } else {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
 
   const fixtureServers: Server[] = [];
   const serveFixture = async (html: string): Promise<string> => {
@@ -233,7 +250,7 @@ export async function launchWithExtension(opts: { address?: string } = {}): Prom
     }
   };
 
-  return { context, worker, api, consoleLines, prodHits, serveFixture, waitForConsole, close };
+  return { context, worker, api, consoleLines, prodHits, serveFixture, waitForConsole, optionsOpenedAtLaunch, close };
 }
 
 /**

@@ -6,6 +6,10 @@
   "tags": [],
   "// targets": "to see all targets run: nx show project web --web",
   "targets": {
+    "build": {
+      "dependsOn": ["^build", { "projects": ["extension"], "target": "build" }],
+      "inputs": ["production", "^production", { "externalDependencies": ["vite"] }, { "dependentTasksOutputFiles": "**/*" }]
+    },
     "typecheck": {
       "cache": true,
       "inputs": ["default", "^production", { "externalDependencies": ["typescript"] }],

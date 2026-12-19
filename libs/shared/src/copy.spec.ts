@@ -146,3 +146,14 @@ describe('Rejected liveReason: the line is inclusive', () => {
     expect(copy.rejected.liveReason(4.94, 5)).toBe('Score 4.9 is below your line of 5.');
   });
 });
+
+describe('extension copy', () => {
+  it('pins the lead, the already-have line and the update line', () => {
+    expect(copy.extension.lead).toBe('Send a job link to Job hunt from any web page.');
+    expect(copy.extension.alreadyHave('https://x')).toBe("Already have Job hunt in chrome://extensions? Replace its folder's files with the download and press its reload icon. If it is set to another address, open its settings and change App address to https://x.");
+    expect(copy.extension.updateLine('1', '2')).toBe('Version 1 installed, 2 is ready.');
+    expect(copy.extension.updateSameVersion('1')).toBe('A newer build of version 1 is ready.');
+    // Only the two update-specific steps: the page adds the Open line and the shared reload line around them.
+    expect(copy.extension.updateSteps).toEqual(['Unzip the new download and replace the files inside your old job-hunt-extension folder.', 'Press the reload icon on the Job hunt card.']);
+  });
+});

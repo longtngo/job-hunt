@@ -4,12 +4,18 @@ import type { Locator, Page } from '@playwright/test';
 export const frames = (page: Page) => page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
 
 /** Nothing reaches past the active tab panel's right edge. Every element, not the document alone: the panel scrolls on its own
- * (overflow-auto) and a card clips (overflow-hidden), so what overflows inside them never widens the document. */
+ * (overflow-auto) and a card clips (overflow-hidden), so what overflows inside them never widens the document.
+ * An element inside a tab list that really scrolls sideways (overflow-x auto or scroll, and wider inside than out) is skipped, as the Settings
+ * tab strip is by design; nothing else is: a table wrapper that scrolls, or a tab list that does not scroll, is still measured. */
 export const noOverflow = (page: Page) => page.evaluate(() => {
   const p = document.querySelector('[role="tabpanel"][data-state="active"]');
   if (!p) return false;
   const right = p.getBoundingClientRect().right;
-  return document.documentElement.scrollWidth <= window.innerWidth && [...p.querySelectorAll('*')].every((e) => e.getBoundingClientRect().right <= right + 1);
+  const scrollsSideways = (e: Element) => {
+    const list = e.closest('[role="tablist"]');
+    return list !== null && ['auto', 'scroll'].includes(getComputedStyle(list).overflowX) && list.scrollWidth > list.clientWidth;
+  };
+  return document.documentElement.scrollWidth <= window.innerWidth && [...p.querySelectorAll('*')].every((e) => e.getBoundingClientRect().right <= right + 1 || scrollsSideways(e));
 });
 
 /** The lowest WCAG contrast among `loc`'s elements, from the colours the browser computed: each text colour faded by its own and its

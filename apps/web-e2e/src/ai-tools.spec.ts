@@ -29,19 +29,20 @@ test('AI tools: add Reports, tick it for essays, turn it off, remove it', async 
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
   expect(await noOverflow(page)).toBe(true);
-  // The Settings tab row wraps at phone width: at 390 and 360 px every tab is inside the viewport (laid out, not counted) and none overlaps another.
+  // The Settings tab row is one line that scrolls sideways at phone width: at 390 and 360 px the seven tabs share a row, none overlaps another, and the page itself does not widen.
   for (const width of [390, 360]) {
     await page.setViewportSize({ width, height: 844 });
-    const boxes = await page.getByRole('tab', { name: /^(Profile|Apply for me|Integrations|AI tools|Chat|Labs)$/ }).evaluateAll((els) => els.map((e) => { const r = e.getBoundingClientRect(); return { n: e.textContent, l: r.left, r: r.right, t: r.top, b: r.bottom, fs: getComputedStyle(e).fontSize }; }));
-    expect(boxes.map((b) => b.n)).toEqual(['Profile', 'Apply for me', 'Integrations', 'AI tools', 'Chat', 'Labs']);
-    for (const b of boxes) { expect(b.l).toBeGreaterThanOrEqual(0); expect(b.r).toBeLessThanOrEqual(width); expect(b.fs).toBe('14px'); }
-    expect(boxes.some((b) => b.t > boxes[0].t)).toBe(true); // it did wrap onto a second line
+    const boxes = await page.getByRole('tab', { name: /^(Profile|Apply for me|Integrations|AI tools|Chat|Labs|Extension)$/ }).evaluateAll((els) => els.map((e) => { const r = e.getBoundingClientRect(); return { n: e.textContent, l: r.left, r: r.right, t: r.top, b: r.bottom, fs: getComputedStyle(e).fontSize }; }));
+    expect(boxes.map((b) => b.n)).toEqual(['Profile', 'Apply for me', 'Integrations', 'AI tools', 'Chat', 'Labs', 'Extension']);
+    for (const b of boxes) { expect(b.fs).toBe('14px'); }
+    expect(boxes.every((b) => Math.abs(b.t - boxes[0].t) < 1)).toBe(true); // one row, no wrap
+    expect(await page.getByRole('tablist').last().evaluate((e) => e.scrollWidth > e.clientWidth)).toBe(true); // so it scrolls sideways
     for (const [i, a] of boxes.entries()) for (const b of boxes.slice(i + 1)) expect(a.r <= b.l + 0.5 || b.r <= a.l + 0.5 || a.b <= b.t + 0.5 || b.b <= a.t + 0.5).toBe(true);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-    await page.getByRole('tab', { name: 'Labs' }).click(); // the last one wraps: it is clickable
+    await page.getByRole('tab', { name: 'Labs' }).click(); // Labs may start off-screen: it scrolls into view and is clickable
     await expect(page.getByRole('heading', { name: 'Labs' })).toBeVisible();
     await page.getByRole('tab', { name: 'AI tools' }).focus();
-    await page.keyboard.press('ArrowRight'); // roving focus follows the DOM order across the wrap
+    await page.keyboard.press('ArrowRight'); // roving focus follows the DOM order
     await expect(page.getByRole('tab', { name: 'Chat' })).toBeFocused();
     await page.getByRole('tab', { name: 'AI tools' }).click();
   }

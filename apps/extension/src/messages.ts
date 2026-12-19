@@ -3,6 +3,7 @@
 export type Msg =
   | { type: 'send'; url: string }
   | { type: 'state' }
+  | { type: 'hello' }
   | { type: 'hide' }
   | { type: 'pos'; x: number; y: number }
   | { type: 'open'; page?: 'options' };
@@ -29,6 +30,8 @@ export function parseMessage(m: unknown): Msg | null {
       return isHttpUrl(o.url) ? { type: 'send', url: o.url } : null;
     case 'state':
       return { type: 'state' };
+    case 'hello':
+      return { type: 'hello' };
     case 'hide':
       return { type: 'hide' };
     case 'pos':

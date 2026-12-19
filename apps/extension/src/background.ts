@@ -183,8 +183,20 @@ async function hideFor(sender: chrome.runtime.MessageSender): Promise<{ ok: bool
   return { ok: true };
 }
 
+/**
+ * Whether the Job hunt page that asked may be answered, and whether it is the connected one. Only the top frame, and
+ * only a page on the stored address (or any page while none is stored, so the first connect can be offered). The
+ * origin is the browser's, never one the page wrote.
+ */
+async function helloFor(sender: chrome.runtime.MessageSender): Promise<{ show: boolean; connected: boolean }> {
+  const address = await addressOf();
+  const show = sender.frameId === 0 && (address === '' || address === sender.origin);
+  return { show, connected: show && address !== '' && address === sender.origin };
+}
+
 async function openFor(page: 'options' | undefined): Promise<{ ok: boolean }> {
   if (page === 'options') {
+    console.log('[jh] open options');
     await chrome.runtime.openOptionsPage();
     return { ok: true };
   }
@@ -200,6 +212,8 @@ async function handle(msg: Msg, sender: chrome.runtime.MessageSender): Promise<u
       return stateFor(sender);
     case 'send':
       return doSend(msg.url);
+    case 'hello':
+      return helloFor(sender);
     case 'hide':
       return hideFor(sender);
     case 'pos':
@@ -226,7 +240,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   return true; // keep the channel open for the async reply
 });
 
-chrome.runtime.onInstalled.addListener(() => {
+chrome.runtime.onInstalled.addListener((details) => {
+  console.log('[jh] installed: ' + details.reason);
   chrome.contextMenus.removeAll(() => {
     // An update re-fires onInstalled, so a duplicate id is expected; reading lastError suppresses the warning.
     chrome.contextMenus.create({ id: 'jh-send', title: TEXTS.contextMenu, contexts: ['link'] }, () => {
@@ -234,6 +249,7 @@ chrome.runtime.onInstalled.addListener(() => {
     });
   });
   void refreshRules();
+  if (details.reason === 'install') void chrome.runtime.openOptionsPage(); // first install only: not an update
 });
 
 chrome.runtime.onStartup.addListener(() => {

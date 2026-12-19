@@ -9,7 +9,7 @@ export type Place = { tab: Tab; section: SettingsTab | null; job: number | null;
 // A Map, not an object: `?tab=constructor` must not find Object.prototype members.
 const TAB_OF = new Map<string, Tab>([['board', 'board'], ['applying', 'applying'], ['searches', 'searches'], ['activity', 'activity'], ['settings', 'profile']]);
 // A Record, so a new SettingsTab member fails to compile here until it is listed.
-const SECTIONS = Object.keys({ profile: 1, apply: 1, integrations: 1, 'ai-tools': 1, chat: 1, labs: 1 } satisfies Record<SettingsTab, 1>) as SettingsTab[];
+const SECTIONS = Object.keys({ profile: 1, apply: 1, integrations: 1, 'ai-tools': 1, chat: 1, labs: 1, extension: 1 } satisfies Record<SettingsTab, 1>) as SettingsTab[];
 // Up to 15 digits, no leading zero: stays below Number.MAX_SAFE_INTEGER, and anything else is not an id we wrote.
 const ID = /^[1-9]\d{0,14}$/;
 

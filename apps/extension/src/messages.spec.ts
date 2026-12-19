@@ -14,6 +14,11 @@ describe('parseMessage', () => {
     expect(parseMessage({ type: 'open', page: 'options' })).toEqual({ type: 'open', page: 'options' });
   });
 
+  it('parses hello', () => {
+    expect(parseMessage({ type: 'hello' })).toEqual({ type: 'hello' });
+    expect(parseMessage({ type: 'hello', address: 'https://evil.example' })).toEqual({ type: 'hello' });
+  });
+
   it('rejects a send whose url is not http(s)', () => {
     expect(parseMessage({ type: 'send', url: 'javascript:x' })).toBeNull();
     expect(parseMessage({ type: 'send', url: 'file:///etc/hostname' })).toBeNull();

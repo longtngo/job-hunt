@@ -88,7 +88,7 @@ async function runTest(): Promise<void> {
     // As in saveAddress: an empty or refused list must not leave the install-time retry stamp holding the worker back.
     await chrome.storage.local.remove('rulesTriedAt');
     if (rules.length > 0) await storeRulesIfCurrent(checked.origin, rules);
-    show(TEXTS.answered, 'ok');
+    show(`${TEXTS.answered}. ${TEXTS.reloadAppTab}`, 'ok');
   } finally {
     testButton.disabled = false;
   }
