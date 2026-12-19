@@ -35,7 +35,8 @@ function hasRenderedBox(el: Element): boolean {
 }
 
 /**
- * Where a plus goes for one link.
+ * Where a plus goes for one link. A text-less link (an overlay) gets none: `consider` records the href only after a
+ * non-null placement, so the visible same-href link in the same scope takes the plus instead.
  *
  * ponytail: the ceiling is that this is O(descendants) per link and every read below forces a synchronous layout, so
  * the first scan's cost tracks the DOCUMENT's size, not the number of matches. Measured at 4x throttle against the
@@ -78,5 +79,6 @@ export function placePlus(a: HTMLAnchorElement): Placement | null {
     if (hasText(el) && hasRenderedBox(el)) return { mode: 'inside', anchor: el };
   }
   // A block descendant that renders nothing is still a block descendant: the link has no title line, so no plus.
-  return sawBlock ? null : { mode: 'after', anchor: a };
+  // A text-less link is an overlay (Dice's invisible full-card link): no plus, so its same-href sibling gets it.
+  return sawBlock || !hasText(a) ? null : { mode: 'after', anchor: a };
 }

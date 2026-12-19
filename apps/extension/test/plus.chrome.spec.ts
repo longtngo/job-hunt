@@ -254,6 +254,30 @@ describe('plus signs (real Chrome)', () => {
     await page.close();
   });
 
+  it('dice-cards: plus after the visible title, none on the text-less overlay', async () => {
+    const page = await h.context.newPage();
+    await page.goto(await h.serveFixture(readFixture('dice-cards.html')), { waitUntil: 'load' });
+    await waitForPluses(page, 2);
+    const cards = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('li')).map((li) => {
+        const title = li.querySelector('a.title') as HTMLElement;
+        const overlay = li.querySelector('a.overlay') as HTMLElement;
+        const plus = title.nextElementSibling;
+        return {
+          titlePlus: !!plus?.hasAttribute('data-jh-plus'),
+          overlayPlus: !!overlay.nextElementSibling?.hasAttribute('data-jh-plus'),
+          after: !!plus && plus.getBoundingClientRect().left >= title.getBoundingClientRect().right,
+        };
+      }),
+    );
+    expect(cards).toEqual([
+      { titlePlus: true, overlayPlus: false, after: true },
+      { titlePlus: true, overlayPlus: false, after: true },
+    ]);
+    expect(await page.locator('span[data-jh-plus]').count()).toBe(2);
+    await page.close();
+  });
+
   it('overlay-card: a full-card overlay whose only block child is a clipped 1 px span gets no plus', async () => {
     const page = await h.context.newPage();
     await page.goto(await h.serveFixture(readFixture('overlay-card.html')), { waitUntil: 'load' });
@@ -2132,6 +2156,45 @@ describe('sent state is shared by every plus on one href (real Chrome)', () => {
       expect(count(await axNames(page), TEXTS.sent)).toBe(1);
     } finally {
       h.api.postStatus = null;
+      await page.close();
+    }
+  });
+
+  it('linkedin-search: no plus on links to the current page; navigation re-evaluates', async () => {
+    const start = 'https://www.linkedin.com/jobs/search-results/?currentJobId=4497567806&keywords=staff%20software%20engineer';
+    const ids = ['promo', 'ai', 'feedback', 'remote', 'fulltime', 'interested', 'title', 'other'];
+    const withPlus = (page: Page): Promise<string[]> =>
+      page.evaluate((all) => all.filter((id) => document.getElementById(id)?.nextElementSibling?.hasAttribute('data-jh-plus')), ids);
+    // Served at its real URL (never the network, invariant 7), so a link to the page itself equals `location.href`.
+    await h.context.route('https://www.linkedin.com/**', (route) =>
+      route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: readFixture('linkedin-search.html') }),
+    );
+    const page = await h.context.newPage();
+    try {
+      // (a) a link to the page itself, with or without a bare `#`, gets no plus; the job links do.
+      await page.goto(start, { waitUntil: 'load' });
+      await waitForPluses(page, 2);
+      expect(await withPlus(page)).toEqual(['title', 'other']);
+
+      // (b) the page moves on (no href changes): the same links now point at another page, so they get pluses.
+      await page.evaluate(() => history.pushState({}, '', '/jobs/search-results/?currentJobId=999&keywords=x'));
+      await waitForPluses(page, 8);
+      expect(await withPlus(page)).toEqual(ids);
+
+      // (c) the href moves onto the page's future URL, then the page moves there: plus first, then none.
+      const page2 = await h.context.newPage();
+      await page2.goto(start, { waitUntil: 'load' });
+      await waitForPluses(page2, 2);
+      const next = 'https://www.linkedin.com/jobs/search-results/?currentJobId=555&keywords=x';
+      await page2.evaluate(([n, all]) => all.forEach((id) => ((document.getElementById(id) as HTMLAnchorElement).href = n)), [next, ['feedback', 'remote', 'fulltime', 'interested']] as const);
+      await waitForPluses(page2, 6);
+      expect(await withPlus(page2)).toEqual(['feedback', 'remote', 'fulltime', 'interested', 'title', 'other']);
+      await page2.evaluate(() => history.pushState({}, '', '/jobs/search-results/?currentJobId=555&keywords=x'));
+      await waitForPluses(page2, 4);
+      // The four are now self; promo and ai (their href minus `#` is no longer the page) take their place.
+      expect(await withPlus(page2)).toEqual(['promo', 'ai', 'title', 'other']);
+      await page2.close();
+    } finally {
       await page.close();
     }
   });

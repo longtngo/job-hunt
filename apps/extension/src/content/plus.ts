@@ -47,8 +47,9 @@ const handles = new WeakMap<EventTarget, Plus>();
 // one plus per href there, which is the safe side. Rejected: a generic climb to the card boundary costs a subtree
 // query per link per level, O(N^2) on large flat lists.
 const scopes = new WeakMap<Element, Set<string>>();
-// Links that have had a plus. A plus removed when the resolution stopped being a job has to come back when it is
-// one again, and only a rescan knows that; `reconcile` walks `pluses`, so a link with no plus is invisible to it.
+// Links that have had a plus, or were refused as a link to the current page. A plus removed when the resolution
+// stopped being a job has to come back when it is one again, and only a rescan knows that; `reconcile` walks
+// `pluses`, so a link with no plus is invisible to it.
 const matched = new Set<HTMLAnchorElement>();
 
 let matcher: Matcher | null = null;
@@ -293,11 +294,12 @@ function reconcile(rescan: boolean): void {
 /**
  * Re-makes the plus for a link whose resolution changed back to a job while it had none.
  *
- * ponytail: the ceiling is that this can only re-make a plus for a link that ALREADY had one. `matched` is filled
- * only where `consider` created a plus, so a link that never had one - a card hidden at load, or one whose resolution
- * was never a job - is invisible to a rescan. Measured: a `<base>` repoint back to a job host re-makes 2 of 32
- * pluses. The design already rejected an O(document) walk per rescan, so this stays out of scope. Upgrade path: a
- * bounded `querySelectorAll('a')` pass on rescan, capped at the number of links already in `matched`.
+ * ponytail: the ceiling is that this can only re-make a plus for a link that ALREADY had one or was refused as a
+ * link to the current page. `matched` is filled only where `consider` created a plus or refused that, so a link that
+ * never had one - a card hidden at load, or one whose resolution was never a job - is invisible to a rescan.
+ * Measured: a `<base>` repoint back to a job host re-makes 2 of 32 pluses. The design already rejected an
+ * O(document) walk per rescan, so this stays out of scope. Upgrade path: a bounded `querySelectorAll('a')` pass on
+ * rescan, capped at the number of links already in `matched`.
  */
 function reMakeLost(): void {
   for (const link of Array.from(matched)) {
@@ -344,6 +346,11 @@ function isJobLink(el: Element): el is HTMLAnchorElement {
   return el instanceof HTMLAnchorElement && typeof el.getAttribute('href') === 'string';
 }
 
+/** A link to the page you are already on (a filter chip, a help or feedback link): `#...` ignored on both sides. */
+function isSelf(href: string): boolean {
+  return href.split('#')[0] === location.href.split('#')[0];
+}
+
 function consider(link: HTMLAnchorElement): void {
   const existing = pluses.get(link);
   if (existing) {
@@ -353,6 +360,11 @@ function consider(link: HTMLAnchorElement): void {
   // The resolved href, never getAttribute('href') (design, invariant 2).
   const href = link.href;
   if (!matcher?.(href)) return;
+  // Kept in `matched` though refused, so `reMakeLost` looks at it again once the page URL moves on.
+  if (isSelf(href)) {
+    matched.add(link);
+    return;
+  }
   const scope = scopeOf(link);
   if (!scope) return;
   let seen = scopes.get(scope);
@@ -375,7 +387,12 @@ function consider(link: HTMLAnchorElement): void {
 
 /** The href moved: keep the same host, update the record when it still matches, drop it when it does not. */
 function refresh(link: HTMLAnchorElement, p: Plus): void {
+  // First, before the unchanged-href return: a pushState moves the page, not the href (still in `matched`).
   const href = link.href;
+  if (isSelf(href)) {
+    removePlus(link);
+    return;
+  }
   if (href === p.href) {
     checkPosition(link, p);
     return;
