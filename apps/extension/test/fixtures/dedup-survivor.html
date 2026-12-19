@@ -8,7 +8,8 @@
 <body>
 <!-- The Lever/Greenhouse title+Apply shape the design names: one list item holds two links to the same posting, so
 the second is deduped and gets no plus. Removing the link that HOLDS the plus releases that href from the scope, and
-the survivor must get the plus back (finding 6) - today it stays plus-less until its own href changes. #solo is the
+the survivor must get the plus back (finding 6). Removing the whole #dup item must leave no plus inside it (the Dice
+hang). #solo is the
 control: a link in its own scope always gets a plus, so a null below is not a dead channel. -->
 <ul id="l">
   <li id="dup"><a id="title" href="https://jobs.lever.co/acme/abc61">Title</a><a id="apply" href="https://jobs.lever.co/acme/abc61">Apply</a></li>

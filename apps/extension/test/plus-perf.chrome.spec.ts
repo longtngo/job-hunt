@@ -36,6 +36,14 @@ import { launchWithExtension, seedRules, type Harness } from './harness';
 const MANY_LINKS_MAX_MS = 450;
 const FEED_LONGTASK_MAX_MS = 350;
 const FEED_FRAME_GAP_MAX_MS = 350;
+// The release hand-off bound, sized against the measured ~1,500-2,300 ms at 4x throttle before the fix and ~165-240 ms
+// after (load 2-3). It is checked against the BEST of RELEASE_HANDOFF_RUNS runs (fresh page each), because machine load
+// only ever adds time, so the minimum is the closest reading to the code's own cost. A single run went red in 3 of 7
+// at load average 37-55 (1,010 and 1,260 ms; 479 ms at load 7-8). The held/hosts counts are asserted on every run.
+const RELEASE_HANDOFF_RUNS = 3;
+const RELEASE_HANDOFF_MAX_MS = 500;
+// Three runs, each waiting up to 20 s for its pluses, do not fit the global 30 s test timeout.
+const RELEASE_HANDOFF_TEST_TIMEOUT_MS = 90_000;
 
 const FIXTURES = fileURLToPath(new URL('./fixtures', import.meta.url));
 const readFixture = (name: string): string => readFileSync(join(FIXTURES, name), 'utf8');
@@ -412,6 +420,45 @@ describe('plus performance (real Chrome)', () => {
       pluses: document.querySelectorAll('span[data-jh-plus]').length,
     };
   };
+
+  it('release hand-off: a container losing 1,000 plus holders hands off within 500 ms at 4x throttle (best of 3)', async () => {
+    const pairs = Array.from(
+      { length: 1000 },
+      (_, i) => `<a href="https://jobs.lever.co/acme/p${i}">a${i}</a> <a href="https://jobs.lever.co/acme/p${i}">b${i}</a><br>`,
+    ).join('');
+    const origin = await h.serveFixture(`<!doctype html><meta charset="utf-8"><div id="c">${pairs}</div>`);
+    const elapsed: number[] = [];
+    for (let run = 0; run < RELEASE_HANDOFF_RUNS; run += 1) {
+      const page = await h.context.newPage();
+      const cdp = await h.context.newCDPSession(page);
+      try {
+        await page.goto(origin, { waitUntil: 'load' });
+        expect(await waitForPluses(page, 1000)).toBe(1000);
+        await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
+        const r = await page.evaluate(async () => {
+          const t0 = performance.now();
+          for (const a of Array.from(document.querySelectorAll('#c > a'))) {
+            if (a.nextElementSibling?.hasAttribute('data-jh-plus')) a.remove();
+          }
+          await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          return { elapsed: performance.now() - t0, hosts: document.querySelectorAll('#c span[data-jh-plus]').length,
+            held: Array.from(document.querySelectorAll('#c > a')).filter((x) => x.nextElementSibling?.hasAttribute('data-jh-plus')).length };
+        });
+        console.log(`[perf release hand-off] run ${run + 1}: ${Math.round(r.elapsed)}ms, ${r.held} links hold a plus, ${r.hosts} hosts`);
+        // Every surviving twin holds a plus: the removed links' old hosts no longer count. Checked on EVERY run.
+        expect(r.held).toBe(1000);
+        // No stale host left behind either (a `<br>` after each pair, so a link's next element is only its own plus).
+        expect(r.hosts).toBe(1000);
+        elapsed.push(r.elapsed);
+      } finally {
+        await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 }).catch(() => undefined);
+        await page.close();
+      }
+    }
+    const best = Math.min(...elapsed);
+    console.log(`[perf release hand-off] best of ${RELEASE_HANDOFF_RUNS}: ${Math.round(best)}ms (all: ${elapsed.map((e) => Math.round(e)).join(', ')})`);
+    expect(best, `the best of ${RELEASE_HANDOFF_RUNS} hand-offs took 500 ms or more`).toBeLessThan(RELEASE_HANDOFF_MAX_MS);
+  }, RELEASE_HANDOFF_TEST_TIMEOUT_MS);
 
   it('one-off ancestor class change: recorded against a bare control, no bound asserted', async () => {
     // 10,001 inline anchors, every 4th a job-rule URL (2,501 matches), generated to match `many-links.html` so the

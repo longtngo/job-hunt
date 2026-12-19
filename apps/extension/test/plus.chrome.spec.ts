@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
-import type { Frame, Page } from 'playwright';
+import type { Frame, Page, Route } from 'playwright';
 import { launchWithExtension, matchedCount, refuseState, seedRules, type Harness } from './harness';
 import { TEXTS } from '../src/texts';
 import { STATE_RETRY_MS, STATE_TRIES } from '../src/content/state';
@@ -1573,6 +1573,99 @@ describe('plus signs (real Chrome)', () => {
       expect(posts().at(-1)?.body).toBe(JSON.stringify({ urls: ['https://jobs.lever.co/acme/abc61'] }));
     } finally {
       await page.close();
+    }
+  });
+
+  it('dedup-survivor: removing the whole item does not hang, and leaves no plus inside it (Dice hang)', async () => {
+    const page = await h.context.newPage();
+    try {
+      await page.goto(await h.serveFixture(readFixture('dedup-survivor.html')), { waitUntil: 'load' });
+      await page.evaluate(() => {
+        const dup = document.getElementById('dup');
+        if (!dup) throw new Error('missing #dup');
+        (window as unknown as { __dup: HTMLElement }).__dup = dup;
+        dup.remove();
+      });
+      type Counts = { doc: number; inside: number };
+      // A hung page hangs Playwright calls too, so every call after the removal races a timer.
+      const counts = async (): Promise<Counts | 'hung'> => {
+        let timer: NodeJS.Timeout | undefined;
+        const hung = new Promise<'hung'>((resolve) => {
+          timer = setTimeout(() => resolve('hung'), 5000);
+        });
+        const work = (async (): Promise<Counts> => {
+          await settle(page);
+          return page.evaluate(() => ({
+            doc: document.querySelectorAll('span[data-jh-plus]').length,
+            inside: (window as unknown as { __dup: HTMLElement }).__dup.querySelectorAll('span[data-jh-plus]').length,
+          }));
+        })();
+        work.catch(() => undefined);
+        try {
+          return await Promise.race([work, hung]);
+        } finally {
+          clearTimeout(timer);
+        }
+      };
+      expect(await counts()).toEqual({ doc: 1, inside: 0 });
+      await page.evaluate(() => document.body.appendChild(document.createElement('div')));
+      expect(await counts()).toEqual({ doc: 1, inside: 0 });
+    } finally {
+      await page.close({ runBeforeUnload: false });
+    }
+  });
+
+  it('moved href: the old href goes to a same-href sibling in the item', async () => {
+    const page = await h.context.newPage();
+    try {
+      const html =
+        '<!doctype html><meta charset="utf-8"><ul><li id="i">' +
+        '<a id="A" href="https://jobs.lever.co/acme/x1">A</a> <a id="B" href="https://jobs.lever.co/acme/x1">B</a></li></ul>';
+      await page.goto(await h.serveFixture(html), { waitUntil: 'load' });
+      await settle(page);
+      const shape = (): Promise<{ a: boolean; b: boolean; hosts: number }> =>
+        page.evaluate(() => ({
+          a: !!document.getElementById('A')?.nextElementSibling?.hasAttribute('data-jh-plus'),
+          b: !!document.getElementById('B')?.nextElementSibling?.hasAttribute('data-jh-plus'),
+          hosts: document.querySelectorAll('#i span[data-jh-plus]').length,
+        }));
+      expect(await shape()).toEqual({ a: true, b: false, hosts: 1 });
+      await page.evaluate(() => {
+        (document.getElementById('A') as HTMLAnchorElement).href = 'https://jobs.lever.co/acme/y2';
+      });
+      await settle(page);
+      expect(await shape()).toEqual({ a: true, b: true, hosts: 2 });
+    } finally {
+      await page.close({ runBeforeUnload: false });
+    }
+  });
+
+  it('a release at load with no DOM write still hands off', async () => {
+    const page = await h.context.newPage();
+    try {
+      // The rules reach the content script after DOMContentLoaded, so a plus only exists once the page has been
+      // parsed. A held image keeps `load` away until A has its plus; then the page makes A its own scope through an
+      // attribute the observer does not watch, so only onLoad -> rePlaceAll -> moveScope sees it, and that path
+      // writes nothing to the DOM.
+      let held: Route | undefined;
+      await page.route('**/hold.png', (route) => {
+        held = route;
+      });
+      const html =
+        '<!doctype html><meta charset="utf-8"><div id="d">' +
+        '<a id="A" href="https://jobs.lever.co/acme/x1">A</a> <a id="B" href="https://jobs.lever.co/acme/x1">B</a></div>' +
+        '<img src="/hold.png">';
+      await page.goto(await h.serveFixture(html), { waitUntil: 'commit' });
+      expect(await waitForPluses(page, 1)).toBe(1);
+      expect(held, 'the image request is held, so load has not fired').toBeDefined();
+      await page.evaluate(() => document.getElementById('A')?.setAttribute('role', 'listitem'));
+      await held?.abort();
+      await page.waitForLoadState('load');
+      await settle(page);
+      const bPlus = await page.evaluate(() => !!document.getElementById('B')?.nextElementSibling?.hasAttribute('data-jh-plus'));
+      expect(bPlus, 'B has no plus after A became its own scope').toBe(true);
+    } finally {
+      await page.close({ runBeforeUnload: false });
     }
   });
 

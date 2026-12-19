@@ -49,6 +49,8 @@ let sheet: CSSStyleSheet | null = null;
 let queued = false;
 let pending: MutationRecord[] = [];
 let rescanAll = false;
+// Hrefs given back to a scope this batch, handed to a surviving link at the end of it by `flushReleased`.
+const released = new Map<Element, Set<string>>();
 
 /** The capture listener's lookup: a host is only ever a plus host once one exists. */
 export function handleFor(target: EventTarget | null): PlusHandle | null {
@@ -260,6 +262,7 @@ function runBatch(): void {
   // Upgrade path: process the removedNodes `touched` set before the addedNodes `scanNode`, which reorders this batch and
   // would need its own review. Out of scope here and not attempted.
   for (const link of touched) rePlace(link);
+  flushReleased();
 }
 
 function reconcile(rescan: boolean): void {
@@ -372,7 +375,7 @@ function refresh(link: HTMLAnchorElement, p: Plus): void {
   }
   const seen = scopes.get(p.scope);
   if (seen) {
-    seen.delete(p.href);
+    release(p.scope, p.href);
     // Another link in the same item may already cover the new href.
     if (seen.has(href)) {
       removePlus(link);
@@ -434,9 +437,9 @@ function rePlace(link: HTMLAnchorElement): void {
  *  accessible name). A mode change therefore rebuilds. */
 function applyPlacement(link: HTMLAnchorElement, p: Plus, placement: Placement): void {
   if (placement.mode !== p.mode) {
-    // Rebuild for THIS link. The dedup entry is dropped without the survivor sweep `removePlus` does, because the
-    // link is not leaving the scope - its placement is what changed, and handing the href to a sibling would leave
-    // this link plus-less.
+    // Rebuild for THIS link. The dedup entry is dropped without the `release` that `removePlus` does (so no
+    // end-of-batch hand-off), because the link is not leaving the scope - its placement is what changed, and
+    // `consider(link)` takes the href back at once.
     scopes.get(p.scope)?.delete(p.href);
     dropPlus(link, p);
     consider(link);
@@ -461,14 +464,14 @@ function moveScope(link: HTMLAnchorElement, p: Plus): boolean {
     scopes.set(scope, seen);
   }
   if (seen.has(p.href)) {
-    // The new scope already covers this href, so this link's plus goes. `removePlus` releases the OLD scope - with
-    // its survivor sweep - exactly once, because `p.scope` is still the old one. Releasing it here first would let
-    // that sweep hand the href to a survivor and then delete the entry the survivor had just taken.
+    // The new scope already covers this href, so this link's plus goes. `removePlus` releases the OLD scope exactly
+    // once, because `p.scope` is still the old one. Nothing sweeps mid-batch: `flushReleased` hands the href to a
+    // survivor at the end of the batch.
     removePlus(link);
     return false;
   }
-  // The old scope gives the href back, and to any link still in it that resolves to the same href.
-  releaseScope(link, p);
+  // The old scope gives the href back; `flushReleased` hands it to any link still in that scope with the same href.
+  release(p.scope, p.href);
   seen.add(p.href);
   p.scope = scope;
   return true;
@@ -483,7 +486,7 @@ function removePlus(link: HTMLAnchorElement): void {
   const p = pluses.get(link);
   if (!p) return;
   dropPlus(link, p);
-  releaseScope(link, p);
+  release(p.scope, p.href);
 }
 
 /** Drops the plus and its DOM, leaving the dedup entry alone. */
@@ -496,19 +499,30 @@ function dropPlus(link: HTMLAnchorElement, p: Plus): void {
 }
 
 /**
- * Releases this href from its scope and hands it back to any link still in that scope that resolves to the same
- * href. Without the sweep, removing the link that HOLDS a dedup-suppressed plus leaves the survivor plus-less until
- * its own href changes (finding 6 - the Lever/Greenhouse title+Apply shape, where one list item holds two links to
- * one posting and only the first gets a plus).
+ * Gives this href back to its scope; `flushReleased` hands it to a link still in that scope that resolves to the same
+ * href. Without the hand-off, removing the link that HOLDS a dedup-suppressed plus leaves the survivor plus-less until
+ * its own href changes (finding 6 - the Lever/Greenhouse title+Apply shape). It is deferred because an immediate sweep
+ * inside `reconcile`'s live-Map loop handed the href to a DETACHED survivor, whose new plus the loop then visited,
+ * removed and handed back, forever (the Dice hang). `schedule` makes a release outside a batch get flushed too.
  */
-function releaseScope(link: HTMLAnchorElement, p: Plus): void {
-  const seen = scopes.get(p.scope);
-  if (!seen) return;
-  seen.delete(p.href);
-  for (const a of Array.from(p.scope.querySelectorAll('a'))) {
-    if (a === link || pluses.has(a) || !isJobLink(a)) continue;
-    if (a.href === p.href) consider(a);
+function release(scope: Element, href: string): void {
+  scopes.get(scope)?.delete(href);
+  let hrefs = released.get(scope);
+  if (!hrefs) released.set(scope, (hrefs = new Set()));
+  hrefs.add(href);
+  schedule();
+}
+
+/** End of a batch: one walk per released scope that is still in the document; `consider` re-checks matcher,
+ *  placement and `seen`, so the dedup holds and a link that was just refused stays refused. */
+function flushReleased(): void {
+  for (const [scope, hrefs] of released) {
+    if (!scope.isConnected) continue;
+    for (const a of Array.from(scope.querySelectorAll('a'))) {
+      if (!pluses.has(a) && isJobLink(a) && hrefs.has(a.href)) consider(a);
+    }
   }
+  released.clear();
 }
 
 function build(link: HTMLAnchorElement, scope: Element, placement: Placement, href: string): Plus {
