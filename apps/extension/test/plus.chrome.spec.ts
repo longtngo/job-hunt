@@ -1576,6 +1576,45 @@ describe('plus signs (real Chrome)', () => {
     }
   });
 
+  it('lever: one plus per posting when the title and Apply links sit in different parents', async () => {
+    const page = await h.context.newPage();
+    try {
+      await page.goto(await h.serveFixture(readFixture('lever-postings.html')), { waitUntil: 'load' });
+      await settle(page);
+      const perPosting = await page.evaluate(() =>
+        Array.from(document.querySelectorAll('.posting')).map((p) => p.querySelectorAll('span[data-jh-plus]').length),
+      );
+      expect(await page.locator('span[data-jh-plus]').count(), 'two pluses per posting').toBe(5);
+      expect(perPosting).toEqual([1, 1, 1, 1, 1]);
+
+      const before = posts().length;
+      await page.locator('.posting').nth(2).locator('span[data-jh-plus]').click();
+      await page.waitForTimeout(200);
+      expect(posts()).toHaveLength(before + 1);
+      expect(posts().at(-1)?.body).toBe(JSON.stringify({ urls: ['https://jobs.lever.co/acme/lv3'] }));
+    } finally {
+      await page.close();
+    }
+  });
+
+  it('lever: a div.posting inside a list item does not split the item\'s dedup scope', async () => {
+    const page = await h.context.newPage();
+    try {
+      const href = 'https://jobs.lever.co/acme/lidiv1';
+      await page.goto(
+        await h.serveFixture(
+          `<!doctype html><html><body><ul><li id="item"><div class="posting"><a href="${href}">Title</a></div>` +
+            `<div class="apply"><a href="${href}">Apply</a></div></li></ul></body></html>`,
+        ),
+        { waitUntil: 'load' },
+      );
+      await settle(page);
+      expect(await page.locator('#item span[data-jh-plus]').count()).toBe(1);
+    } finally {
+      await page.close();
+    }
+  });
+
   it('dedup-survivor: removing the whole item does not hang, and leaves no plus inside it (Dice hang)', async () => {
     const page = await h.context.newPage();
     try {

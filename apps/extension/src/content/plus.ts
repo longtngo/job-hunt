@@ -37,8 +37,15 @@ type Plus = PlusHandle & {
 
 const pluses = new Map<HTMLAnchorElement, Plus>();
 const handles = new WeakMap<EventTarget, Plus>();
-// Dedup: at most one plus per resolved href within `closest('li, article, [role=listitem]')`, else the parent.
-// A Lever card holds a title link and an Apply link to the same posting.
+// Dedup: at most one plus per resolved href within the link's list item (`li, article, [role=listitem]`), else its
+// `div.posting`, else its parent. List items take precedence: a `div.posting` inside an `li` must not split the item.
+// A Lever card holds a title link and an Apply link to the same posting. `div.posting` is Lever's card (not bare
+// `.posting`: closest() matches the link itself, so an `a.posting` would become its own scope). It has no
+// li/article/listitem, and the Apply link sits in `div.posting-apply` while the title link sits in `div.posting`, so
+// the parent fallback gave two scopes and two pluses (measured: jobs.lever.co/palantir, 315 postings, 630 pluses).
+// Accepted ceiling: a site that puts `div.posting` on a container wrapping many postings dedups by href across it,
+// one plus per href there, which is the safe side. Rejected: a generic climb to the card boundary costs a subtree
+// query per link per level, O(N^2) on large flat lists.
 const scopes = new WeakMap<Element, Set<string>>();
 // Links that have had a plus. A plus removed when the resolution stopped being a job has to come back when it is
 // one again, and only a rescan knows that; `reconcile` walks `pluses`, so a link with no plus is invisible to it.
@@ -323,9 +330,13 @@ function rePlaceAll(): void {
   for (const link of Array.from(pluses.keys())) rePlace(link);
 }
 
-/** The dedup scope: the nearest list item, else the link's own parent. */
+/**
+ * The dedup scope: the nearest list item (`li, article, [role=listitem]`), which takes precedence over a Lever posting
+ * card (`div.posting`, wrapping both the title and the Apply link; measured double pluses without it), else the link's
+ * own parent. See `scopes` for the accepted ceiling.
+ */
 function scopeOf(link: HTMLAnchorElement): Element | null {
-  return link.closest('li, article, [role=listitem]') ?? link.parentElement;
+  return link.closest('li, article, [role=listitem]') ?? link.closest('div.posting') ?? link.parentElement;
 }
 
 /** Only an HTML anchor with a string href: an SVG `<a>` carries an SVGAnimatedString, and a bare `<a>` has none. */
