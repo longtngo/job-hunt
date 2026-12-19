@@ -1,3 +1,4 @@
+import { onTestFinished } from 'vitest';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
@@ -22,9 +23,12 @@ function serve(get: () => ApplyData, post: () => Response = () => HttpResponse.j
 }
 // Labs reads the switch from the server: no seeded read here, so the loading state is the real one.
 const renderWithClient = (ui: React.ReactElement) => render0(ui, false);
+/** The status regions that say something: the empty always-mounted Saving ones are not a notice. */
+const spoken = () => screen.queryAllByRole('status').map((n) => n.textContent).filter(Boolean);
 const sw = () => screen.findByRole('switch');
 const refuse = () => HttpResponse.json({ message: 'Runs are open.', queued: 2, live: 1, ids: [9, 4, 5] }, { status: 409 });
 
+let gone = false;
 describe('LabsSettings', () => {
   it('shows the Labs copy, the Beta badge and the switch', async () => {
     serve(() => data({ enabled: false }));
@@ -201,7 +205,8 @@ describe('LabsSettings', () => {
     const dlg = await screen.findByRole('dialog');
     expect(dlg.textContent).toContain('The form at an unnamed company closes without submitting');
     fireEvent.click(within(dlg).getByRole('button', { name: 'Stop them and turn off' }));
-    expect((await screen.findByRole('status')).textContent).toContain('The form at an unnamed company may have been sent');
+    await waitFor(() => expect(spoken()).toHaveLength(1));
+    expect(spoken()[0]).toContain('The form at an unnamed company may have been sent');
   });
 
   it('off with a stopped run in its keep-open window shows no Right now line', async () => {
@@ -223,12 +228,134 @@ describe('LabsSettings', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
+  /** Runs `act` and returns, per DOM insertion that first made the notice region non-empty, whether an aria-hidden ancestor hid it at that very moment. */
+  const hiddenWhenNoticeLands = async (act: () => Promise<void>, find = () => [...document.querySelectorAll('[role="status"]')].find((n) => !n.classList.contains('sr-only'))) => {
+    const seen: boolean[] = [];
+    const ap = Node.prototype.appendChild, ib = Node.prototype.insertBefore;
+    const look = () => {
+      const r = find();
+      if (r?.textContent && !seen.length) seen.push(!!r.closest('[aria-hidden="true"]'));
+    };
+    Node.prototype.appendChild = function <T extends Node>(this: Node, n: T) { const x = ap.call(this, n); look(); return x as T; };
+    Node.prototype.insertBefore = function <T extends Node>(this: Node, n: T, c: Node | null) { const x = ib.call(this, n, c); look(); return x as T; };
+    try { await act(); } finally { Node.prototype.appendChild = ap; Node.prototype.insertBefore = ib; }
+    return seen;
+  };
+
+  it('after Stop the notice is written only once the card is no longer aria-hidden by the modal', async () => {
+    serve(busy, () => HttpResponse.json({ removed: 2, liveEnd: 'confirm' }));
+    renderWithClient(<LabsSettings />);
+    fireEvent.click(await sw());
+    const stop = await screen.findByRole('button', { name: 'Stop them and turn off' });
+    const seen = await hiddenWhenNoticeLands(async () => { fireEvent.click(stop); await waitFor(() => expect(spoken()).toHaveLength(1)); });
+    expect(seen).toEqual([false]); // landed once, and not into a hidden subtree
+  });
+
+  /** Stop is saving; the runs end by themselves, so the dialog closes before the save lands. Returns what the notice's insertion saw, and the way to change the list. */
+  const endedMidSave = async (slowClose = false) => {
+    const held: Array<() => void> = [];
+    const real = window.setTimeout;
+    if (slowClose) window.setTimeout = ((f: () => void, ...a: number[]) => (String(f).includes('AUTOFOCUS_ON_UNMOUNT') ? (held.push(f), 0) : real(f, ...a))) as typeof window.setTimeout;
+    onTestFinished(() => { window.setTimeout = real; });
+    let list = busy();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    server.use(
+      http.get('*/api/apply', () => HttpResponse.json(list)),
+      http.post('*/api/apply/enabled', async () => { await gate; return HttpResponse.json({ removed: 0, liveEnd: 'confirm' }); }),
+    );
+    const qc = testQueryClient(false);
+    render(<QueryClientProvider client={qc}><LabsSettings /></QueryClientProvider>);
+    fireEvent.click(await sw());
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop them and turn off' }));
+    await waitFor(() => expect(spoken()).toEqual(['Saving']));
+    list = data();
+    await qc.invalidateQueries({ queryKey: ['apply'] });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull()); // closed by the effect, before the save lands
+    const seen = await hiddenWhenNoticeLands(async () => {
+      release();
+      // slowClose: the save lands between the dialog starting to close and its close finishing (the exit animation), which Radix reports with a timeout.
+      if (slowClose) { await new Promise((r) => setTimeout(r, 100)); expect(spoken()).toEqual([]); held.splice(0).forEach((f) => f()); }
+      await waitFor(() => expect(spoken().join()).toContain('may have been sent'));
+    });
+    return { seen, again: async () => { list = busy(); await qc.invalidateQueries({ queryKey: ['apply'] }); } };
+  };
+
+  it('the runs end while Stop is saving: the dialog closes by itself, and the notice still shows, not into a hidden card', async () => {
+    const { seen } = await endedMidSave();
+    expect(spoken()).toHaveLength(1);
+    expect(seen).toEqual([false]);
+  });
+
+  it('the save lands while the dialog is still closing: the notice waits for the close, and is not wiped by it', async () => {
+    const { seen } = await endedMidSave(true);
+    expect(spoken()).toHaveLength(1);
+    expect(seen).toEqual([false]);
+  });
+
+  it('that notice does not come back at a later dialog close', async () => {
+    const { again } = await endedMidSave();
+    await again();
+    fireEvent.click(await sw());
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await new Promise((r) => setTimeout(r, 50));
+    expect(spoken()).toEqual([]); // the Cancel close clears it; it must not be written again
+  });
+
+  it('after a normal Stop, a later dialog open and Cancel does not bring the old notice back', async () => {
+    let list = busy();
+    serve(() => list, () => HttpResponse.json({ removed: 0, liveEnd: 'confirm' }));
+    const qc = testQueryClient(false);
+    render(<QueryClientProvider client={qc}><LabsSettings /></QueryClientProvider>);
+    fireEvent.click(await sw());
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop them and turn off' }));
+    await waitFor(() => expect(spoken().join()).toContain('may have been sent'));
+    list = busy();
+    await qc.invalidateQueries({ queryKey: ['apply'] });
+    fireEvent.click(await sw());
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await new Promise((r) => setTimeout(r, 50));
+    expect(spoken()).toEqual([]);
+  });
+
+  it.each([
+    ['a 500', () => HttpResponse.json({ message: 'Disk full.' }, { status: 500 }), 'Disk full'],
+    ['a 409 whose re-read finds the runs gone', () => { gone = true; return refuse(); }, 'Runs are open'],
+  ])('after a failed Stop (%s) the error is inserted once the dialog has closed, not into the hidden card', async (_n, post, text) => {
+    gone = false;
+    serve(() => (gone ? data() : busy()), post);
+    renderWithClient(<LabsSettings />);
+    fireEvent.click(await sw());
+    const stop = await screen.findByRole('button', { name: 'Stop them and turn off' });
+    const seen = await hiddenWhenNoticeLands(async () => { fireEvent.click(stop); await waitFor(() => expect(screen.getByRole('alert').textContent).toContain(text)); }, () => document.querySelector('[role="alert"]') ?? undefined);
+    expect(seen).toEqual([false]);
+  });
+
+  it('a failed turn-off with no dialog still shows its error at once', async () => {
+    serve(() => data(), () => HttpResponse.json({ message: 'Disk full.' }, { status: 500 }));
+    renderWithClient(<LabsSettings />);
+    fireEvent.click(await sw());
+    expect((await screen.findByRole('alert')).textContent).toContain('Disk full');
+  });
+
+  it('a turn-off with no dialog posts, flips the switch and says nothing more', async () => {
+    const sv = serve(() => data({ enabled: true }), () => HttpResponse.json({ removed: 0, liveEnd: null }));
+    renderWithClient(<LabsSettings />);
+    fireEvent.click(await sw());
+    await waitFor(() => expect(sv.posts).toEqual([{ enabled: false }]));
+    await waitFor(() => expect((screen.getByRole('switch') as HTMLButtonElement).disabled).toBe(false));
+    expect(spoken()).toEqual([]);
+  });
+
   it('liveEnd confirm shows the turned-off notice with the live run company', async () => {
     serve(busy, () => HttpResponse.json({ removed: 2, liveEnd: 'confirm' }));
     renderWithClient(<LabsSettings />);
     fireEvent.click(await sw());
     fireEvent.click(await screen.findByRole('button', { name: 'Stop them and turn off' }));
-    expect((await screen.findByRole('status')).textContent).toBe('Turned off. The form at Rula may have been sent: answer Did it go through? in Applying.');
+    await waitFor(() => expect(spoken()).toHaveLength(1));
+    expect(spoken()[0]).toBe('Turned off. The form at Rula may have been sent: answer Did it go through? in Applying.');
   });
 
   it('a live run still closing (liveEnd running) says so; a stopped one needs no notice', async () => {
@@ -236,7 +363,8 @@ describe('LabsSettings', () => {
     renderWithClient(<LabsSettings />);
     fireEvent.click(await sw());
     fireEvent.click(await screen.findByRole('button', { name: 'Stop them and turn off' }));
-    expect((await screen.findByRole('status')).textContent).toBe('Turned off. The form at Rula is still closing.');
+    await waitFor(() => expect(spoken()).toHaveLength(1));
+    expect(spoken()[0]).toBe('Turned off. The form at Rula is still closing.');
   });
 
   it.each(['stopped', 'submitted'])('liveEnd %s shows no notice', async (liveEnd) => {
@@ -245,7 +373,7 @@ describe('LabsSettings', () => {
     fireEvent.click(await sw());
     fireEvent.click(await screen.findByRole('button', { name: 'Stop them and turn off' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    expect(screen.queryByRole('status')).toBeNull();
+    expect(spoken()).toEqual([]);
   });
 
   it('liveEnd closed shows no notice', async () => {
@@ -255,7 +383,7 @@ describe('LabsSettings', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Stop them and turn off' }));
     await waitFor(() => expect(s.posts.length).toBe(1));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    expect(screen.queryByRole('status')).toBeNull();
+    expect(spoken()).toEqual([]);
   });
 
   it('a failed save keeps the switch where it was, says why, and Retry posts again', async () => {
@@ -315,7 +443,36 @@ describe('LabsSettings', () => {
     await waitFor(() => expect((screen.getByRole('switch') as HTMLButtonElement).disabled).toBe(true));
     expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('true');
     expect(screen.getByText('On')).toBeTruthy();
+    expect(spoken()).toEqual(['Saving']);
     release();
     await waitFor(() => expect((screen.getByRole('switch') as HTMLButtonElement).disabled).toBe(false));
+    expect(spoken()).toEqual([]);
+    expect(screen.getAllByRole('status')).toHaveLength(2); // Saving and the notice stay mounted, so a screen reader hears the change
+  });
+
+  it('the card has its two status regions mounted and empty before anything is said', async () => {
+    serve(() => data());
+    renderWithClient(<LabsSettings />);
+    await sw();
+    expect(screen.getAllByRole('status').map((n) => n.textContent)).toEqual(['', '']); // Saving, then the turned-off notice
+  });
+
+  it('while Stop saves the dialog says Saving, the card behind it does not', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    server.use(
+      http.get('*/api/apply', () => HttpResponse.json(busy())),
+      http.post('*/api/apply/enabled', async () => { await gate; return HttpResponse.json({ removed: 2, liveEnd: null }); }),
+    );
+    renderWithClient(<LabsSettings />);
+    fireEvent.click(await sw());
+    const dlg = await screen.findByRole('dialog');
+    expect(within(dlg).getAllByRole('status').map((n) => n.textContent)).toEqual(['']); // mounted and empty before Stop, so the change is announced
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Stop them and turn off' }));
+    await waitFor(() => expect(within(screen.getByRole('dialog')).getByRole('status').textContent).toBe('Saving'));
+    expect(spoken()).toEqual(['Saving']); // one voice: the card's own is hidden by the modal
+    release();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(spoken()).toEqual([]);
   });
 });

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Switch } from 'radix-ui';
 import { ApiError } from '@/api/client';
 import { useApply, useSetApplyEnabled } from '@/api/hooks';
@@ -18,6 +18,12 @@ export function LabsSettings() {
   const set = useSetApplyEnabled();
   const [ask, setAsk] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  // The turned-off notice waits in `due` until the modal has closed: text written into the card while the modal hides it (aria-hidden) is never announced.
+  const due = useRef<string | null>(null); // a ref: the close handler may be the one from the last render before the dialog unmounted
+  // Whether the dialog is on screen (hiding the card), from its own open and close edges: `ask` goes false when the close starts, but the card stays hidden until the exit ends.
+  const open = useRef(false);
+  const [onScreen, setOnScreen] = useState(false); // the same edges as `open`, for rendering: the error waits for the close like the notice
+  const edge = (v: boolean) => { open.current = v; setOnScreen(v); };
   const d = apply.data;
   // What the dialog names and what Stop posts are one snapshot: the ids come from the very list the user read.
   const runs = d ? [...(d.now ? [d.now] : []), ...d.queue] : [];
@@ -46,7 +52,7 @@ export function LabsSettings() {
   };
   const stop = () => {
     set.mutate({ enabled: false, stopRuns: ids }, {
-      onSuccess: (r) => { setAsk(false); setNotice(endNotice(r.liveEnd, liveAt)); },
+      onSuccess: (r) => { setAsk(false); const text = endNotice(r.liveEnd, liveAt); if (open.current) due.current = text; else setNotice(text); },
       // Anything but that refusal shows on the card.
       onError: (e) => { if (!reread(e)) setAsk(false); },
     });
@@ -67,12 +73,13 @@ export function LabsSettings() {
               <Switch.Thumb className="block size-5 rounded-full bg-background transition-transform data-[state=checked]:translate-x-5 max-sm:size-7 max-sm:data-[state=checked]:translate-x-6" />
             </Switch.Root>
           </label>
+          <span role="status" className="sr-only">{set.isPending && 'Saving'}</span>
         </div>
         <p className="text-sm">The app opens the job's application page in a browser it controls, fills the form from your profile and saved answers, and stops for you to review before submitting.</p>
         <p className="text-xs text-muted-foreground">Turning it off hides Apply for me everywhere. Your saved answers and past runs are kept.</p>
         {d.enabled && left && <p className="text-sm">Right now: {left}.</p>}
-        {notice && <p role="status" className="rounded-lg bg-lo-soft px-3.5 py-2.5 text-sm text-lo">{notice}</p>}
-        {set.isError && !ask && (
+        <div role="status" className="empty:absolute">{notice && <p className="rounded-lg bg-lo-soft px-3.5 py-2.5 text-sm text-lo">{notice}</p>}</div>
+        {set.isError && !ask && !onScreen && (
           <p role="alert" className="flex flex-wrap items-center gap-2 text-sm text-destructive">
             Could not save: {set.error.message.replace(/\.$/, '')}. {undone ? 'Your choice was undone.' : 'Your choice may or may not have been saved.'}
             <Button size="sm" variant="outline" onClick={() => toggle(set.variables?.enabled === true)}>Retry</Button>
@@ -80,11 +87,12 @@ export function LabsSettings() {
         )}
       </div>
       <Dialog open={ask} onOpenChange={(o) => { if (o || set.isPending) return; set.reset(); setAsk(false); }}>
-        <DialogContent>
+        <DialogContent onOpenAutoFocus={() => edge(true)} onCloseAutoFocus={() => { edge(false); setNotice(due.current); due.current = null; }}>
           <DialogHeader>
             <DialogTitle>Turn off Apply for me?</DialogTitle>
             <DialogDescription>{left} will stop. {d.queue.length ? `Queued runs are removed${d.now ? `; the form at ${liveAt} closes without submitting` : ''}` : `The form at ${liveAt} closes without submitting`}. Your saved answers and past runs are kept.</DialogDescription>
           </DialogHeader>
+          <span role="status" className="sr-only">{set.isPending && 'Saving'}</span>
           <DialogFooter>
             <Button variant="outline" disabled={set.isPending} onClick={() => { set.reset(); setAsk(false); }}>Cancel</Button>
             <Button variant="destructive" disabled={set.isPending} onClick={stop}>Stop them and turn off</Button>
