@@ -113,11 +113,11 @@ function Finished({ r, onOpenJob, onOpenRun }: { r: ApplyRunView; onOpenJob: (id
 interface ApplyingPageProps { onOpenRun: (runId: number, jobId: number) => void; onOpenJob: (id: number) => void; onInbox: () => void }
 
 export function ApplyingPage({ onOpenRun, onOpenJob, onInbox }: ApplyingPageProps) {
-  const { data } = useApply();
+  const { data, isError, refetch } = useApply();
   const on = useApplyEnabled();
   const pause = usePauseQueue();
   const { once } = useOnce();
-  if (!data) return null;
+  if (!data) return isError ? <div className="p-4"><p role="alert" className="text-sm text-destructive">Could not load Apply for me. <Button size="sm" variant="outline" className="ml-1 h-7" onClick={() => void refetch()}>Retry</Button></p></div> : null;
   const { now, queue, paused } = data;
   // Off: only the runs waiting at "Did it go through?" (no Now, queue, Pause or Start over); none, no page.
   const finished = on ? data.finished : data.finished.filter((r) => r.state === 'confirm');

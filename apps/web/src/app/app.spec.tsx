@@ -1204,6 +1204,39 @@ describe('App shell', () => {
       expect((await screen.findByRole('tab', { name: /^Applying/ })).getAttribute('aria-selected')).toBe('true');
     });
 
+    it('a failed first read on the Applying tab keeps the tab and the link, says so with Retry, and Retry brings the page', async () => {
+      window.history.replaceState(null, '', '/?tab=applying');
+      serve({ jobs: [job(1)] });
+      let down = true;
+      server.use(http.get('*/api/apply', () => (down ? new HttpResponse(null, { status: 503 }) : HttpResponse.json({ now: null, queue: [], finished: [], paused: false, enabled: true, needsYou: 0 }))));
+      render(<QueryClientProvider client={testQueryClient(false)}><App /></QueryClientProvider>);
+      const alert = await screen.findByRole('alert');
+      expect(alert.textContent).toContain('Could not load Apply for me');
+      expect((screen.getByRole('tab', { name: 'Applying' })).getAttribute('aria-selected')).toBe('true'); // no count: it is not known
+      expect(window.location.search).toBe('?tab=applying');
+      down = false;
+      fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }));
+      expect(await screen.findByText('Nothing to apply for')).toBeTruthy();
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(screen.getByRole('tab', { name: 'Applying 0' }).getAttribute('aria-selected')).toBe('true'); // a loaded 0 shows
+    });
+
+    it('while the first read is loading, the Applying tab stays on a link to it; off elsewhere the tab is not drawn until the read says on', async () => {
+      window.history.replaceState(null, '', '/?tab=applying');
+      serve({ jobs: [job(1)] });
+      server.use(http.get('*/api/apply', async () => { await new Promise((r) => setTimeout(r, 300)); return HttpResponse.json({ now: null, queue: [], finished: [], paused: false, enabled: true, needsYou: 0 }); }));
+      render(<QueryClientProvider client={testQueryClient(false)}><App /></QueryClientProvider>);
+      await screen.findByRole('tab', { name: 'Inbox 1' });
+      expect(screen.getByRole('tab', { name: 'Applying' }).getAttribute('aria-selected')).toBe('true'); // read still out
+      expect(screen.getByRole('tab', { name: 'Applying' }).childElementCount).toBe(0); // no empty badge either
+      expect(window.location.search).toBe('?tab=applying');
+      cleanup();
+      window.history.replaceState(null, '', '/');
+      render(<QueryClientProvider client={testQueryClient(false)}><App /></QueryClientProvider>);
+      await screen.findByRole('tab', { name: 'Inbox 1' });
+      expect(screen.queryByRole('tab', { name: /^Applying/ })).toBeNull(); // unknown, not on the Applying tab: still hidden
+    });
+
     it('the badge counts only the runs the page lists: a stopped keep-open run in now is not one', async () => {
       serve({ jobs: [job(1)] });
       read({ needsYou: 2, now: run(8, { state: 'stopped' }), finished: [run(5, { state: 'confirm', endedAt: AT })] });

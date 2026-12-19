@@ -64,7 +64,8 @@ export function App() {
   const runShown = useRunShown();
   // While off, a run at "Did it go through?" keeps the Applying tab until answered.
   const confirms = apply?.finished.filter((r) => r.state === 'confirm').length ?? 0;
-  const showApplying = applyOn || confirms > 0;
+  // Unknown (loading, or the first read failed) is not off for a link to the tab: it keeps its button and address until the read says off.
+  const showApplying = applyOn || confirms > 0 || (!apply && tab === 'applying');
   // Off, the page lists only the runs at "Did it go through?": the badge counts those, and answering the last one leaves the tab.
   useEffect(() => { if (apply && !showApplying && tab === 'applying') setTab('inbox'); }, [apply, showApplying, tab]);
   // While off, the Applying tab (unless a run is at "Did it go through?") and a run that is not shown fall back in the URL (by replace);
@@ -252,7 +253,7 @@ export function App() {
             expanded run screen replaces it. */}
         <div className="flex min-h-0 flex-1">
           <div className={cn('flex min-w-0 flex-1 flex-col', expanded ? 'hidden' : shownSide && 'max-[900px]:hidden')}>
-            <TopBar inboxCount={inboxCount} inboxNew={inboxNew} applying={applyOn ? (apply?.now ? 1 : 0) + (apply?.queue.length ?? 0) : confirms} needsYou={applyOn ? apply?.needsYou ?? 0 : confirms} filter={filter} onFilter={setFilter} onProfile={() => { setTab('profile'); setSettingsTab('profile'); }} onIntegrations={() => { setTab('profile'); setSettingsTab('integrations'); }} name={profileName} profileOpen={tab === 'profile'} onAdd={() => setAdding(true)} searching={searching} applyingShown={showApplying} filterShown={tab !== 'searches' && tab !== 'activity'} />
+            <TopBar inboxCount={inboxCount} inboxNew={inboxNew} applying={!apply ? null : applyOn ? (apply.now ? 1 : 0) + apply.queue.length : confirms} needsYou={applyOn ? apply?.needsYou ?? 0 : confirms} filter={filter} onFilter={setFilter} onProfile={() => { setTab('profile'); setSettingsTab('profile'); }} onIntegrations={() => { setTab('profile'); setSettingsTab('integrations'); }} name={profileName} profileOpen={tab === 'profile'} onAdd={() => setAdding(true)} searching={searching} applyingShown={showApplying} filterShown={tab !== 'searches' && tab !== 'activity'} />
             {body}
           </div>
           {state.tabs.map((t, i) => t.kind === 'apply' && t.mode !== 'side' && runShown(t.runId) && <ApplyPanel key={t.runId} {...applyProps} runId={t.runId} mode={t.mode} onMode={(m) => m !== 'tab' && userDispatch({ type: 'setMode', runId: t.runId, mode: m })} onClose={() => userDispatch({ type: 'close', index: i })} />)}
