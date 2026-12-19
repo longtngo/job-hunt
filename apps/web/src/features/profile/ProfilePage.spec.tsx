@@ -49,6 +49,15 @@ describe('ProfilePage', () => {
     expect(names.indexOf('How the scorer learns from you')).toBe(names.indexOf('Auto-dismiss') + 1);
   });
 
+  it.each([[false, 0], [true, 1]])('Apply for me enabled=%s: the Application details heading count is %s, Saved answers always shows', async (enabled, n) => {
+    server.use(http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, needsYou: 0, enabled })));
+    serve();
+    renderWithClient(<ProfilePage />);
+    expect(await screen.findByRole('heading', { name: 'Saved answers' })).toBeTruthy();
+    await waitFor(() => expect(screen.queryAllByRole('heading', { name: 'Application details' })).toHaveLength(n));
+    expect(screen.queryAllByRole('heading', { name: 'Application details' })).toHaveLength(n);
+  });
+
   it('Application details and Saved answers follow the learning section; the details link goes to Saved answers', async () => {
     serve({ apply: { fullName: 'Alex Rivera' } });
     renderWithClient(<ProfilePage />);

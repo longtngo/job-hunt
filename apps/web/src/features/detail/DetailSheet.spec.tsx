@@ -2158,6 +2158,25 @@ describe('DetailSheet', () => {
       expect(onOpenRun).toHaveBeenCalledWith(9, 1);
     });
 
+    describe('Apply for me off', () => {
+      const off = () => server.use(http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, enabled: false, needsYou: 0 })));
+      it('a stopped run has no Open run', async () => {
+        off();
+        serve(detail(1, { status: 'ingested', applying: { runId: 9, state: 'stopped' } }));
+        renderWithClient(<DetailSheet id={1} onClose={vi.fn()} onOpenRun={vi.fn()} />);
+        await screen.findByRole('button', { name: '💬 Side chat' });
+        await waitFor(() => expect(screen.queryByRole('button', { name: 'Open run' })).toBeNull());
+      });
+      it('a run at "Did it go through?" keeps Open run, which opens it', async () => {
+        off();
+        const onOpenRun = vi.fn();
+        serve(detail(1, { status: 'ingested', applying: { runId: 9, state: 'confirm' } }));
+        render(<QueryClientProvider client={testQueryClient(false)}><DetailSheet id={1} onClose={vi.fn()} onOpenRun={onOpenRun} /></QueryClientProvider>); // no seeded read: off from the start
+        fireEvent.click(await screen.findByRole('button', { name: 'Open run' }));
+        expect(onOpenRun).toHaveBeenCalledWith(9, 1);
+      });
+    });
+
     it('💬 Side chat opens the job\'s chat, then closes the popup', async () => {
       const onChat = vi.fn(), onClose = vi.fn();
       serve(detail(1, { status: 'ingested' }));
@@ -2315,7 +2334,7 @@ describe('a job that does not load', () => {
       http.post('*/api/jobs', () => HttpResponse.json({})), http.post('*/api/jobs/manual', () => HttpResponse.json({})),
       http.get('*/api/jobs', () => HttpResponse.json({ jobs: [] })), http.get('*/api/activity', () => HttpResponse.json({})),
       // the poll sees a different run each time, which is what makes it refresh the jobs and details
-      http.get('*/api/apply', () => { applyHits += 1; return HttpResponse.json({ now: { id: applyHits, state: 'running' }, queue: [], finished: [], paused: false, needsYou: 0 }); }),
+      http.get('*/api/apply', () => { applyHits += 1; return HttpResponse.json({ now: { id: applyHits, state: 'running' }, queue: [], finished: [], paused: false, needsYou: 0, enabled: true }); }),
     );
     const mountJob = async (status = 404) => {
       applyHits = 0;

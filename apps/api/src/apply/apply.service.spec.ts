@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Logger, NotFoundException } from '@nestjs/common';
 import { and, desc, eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AnswerInput, ApplyReason, ApplyTurn, Question } from '@jh/shared';
@@ -31,6 +31,14 @@ class FakeRunner {
   settleOnStop = false;
   /** As the real runner after a user send under control: a close asks "Did it go through?" instead of closing (p16). */
   maybeSent = false;
+  /** As the real runner's maybe-sent stop (runner.ts:741): stop() lands in confirm. */
+  stopToConfirm = false;
+  /** As the real runner's stop() during a close in flight (runner.ts:740): nothing happens. */
+  stopNoop = false;
+  /** stop() rejects before it changes anything (a browser that is gone). */
+  stopThrows = false;
+  /** A browser close that never settles. */
+  closeHangs = false;
   constructor(readonly o: RunnerOpts, readonly log: string[], readonly n: number) {}
   private step(): Promise<void> {
     return new Promise<void>((resolve, reject) => {
@@ -50,11 +58,15 @@ class FakeRunner {
   }
   async stop(): Promise<void> {
     this.note('stop');
+    if (this.stopThrows) throw new Error('browser gone');
+    if (this.stopNoop) return;
+    if (this.stopToConfirm) return this.o.host.setState('confirm');
     this.o.host.setState('stopped', { reason: 'by-you' });
     if (this.settleOnStop) this.finish();
   }
   async close(r: ApplyReason): Promise<void> {
     this.note(`close ${r}`);
+    if (this.closeHangs) return new Promise<void>(() => undefined);
     if (this.maybeSent) return this.o.host.setState('confirm');
     this.o.host.closed(r);
   }
@@ -166,7 +178,7 @@ beforeEach(async () => {
   closes = 0;
   busy = 0;
   most = 0;
-  f.handle.db.update(profile).set({ applyJson: JSON.stringify({ basicsConfirmed: true }) }).where(eq(profile.id, 1)).run();
+  f.handle.db.update(profile).set({ applyJson: JSON.stringify({ basicsConfirmed: true }), applyEnabled: true }).where(eq(profile.id, 1)).run();
   svc = build();
 });
 afterEach(() => {
@@ -2385,5 +2397,191 @@ describe('a step kind that is an Object.prototype name', () => {
   it.each(['toString', 'constructor', 'hasOwnProperty', '__proto__'])('kind %s is dropped like any unknown kind', (kind) => {
     const id = rowOf(job(), JSON.stringify([{ at: '2026-11-28T10:47:00.000Z', kind, text: 'x' }]));
     expect(svc.detail(id).steps).toEqual([]);
+  });
+});
+
+describe('enabled (Labs: Apply for me)', () => {
+  const OFF_TEXT = 'Apply for me is off. Turn it on in Settings, Labs.';
+  const off = () => f.handle.db.update(profile).set({ applyEnabled: false }).where(eq(profile.id, 1)).run();
+  const flag = () => f.handle.db.select().from(profile).where(eq(profile.id, 1)).get()!.applyEnabled;
+  const rows = () => f.handle.db.select().from(applyRuns).all().map((r) => ({ ...r }));
+  /** 1 live + 2 queued; returns their run ids (live first). */
+  const three = async () => {
+    const { queued } = svc.enqueue([job(), job(), job()]);
+    await flush();
+    return queued.map((q) => q.runId).sort((a, b) => a - b);
+  };
+  const refusal = async (p: Promise<unknown>) => {
+    const e = await p.then(() => null, (x: unknown) => x);
+    expect(e).toBeInstanceOf(ConflictException);
+    return (e as ConflictException).getResponse() as { message: string; queued: number; live: number; ids: number[] };
+  };
+
+  it('I1 off: enqueue and startOver refuse with the off text; tick starts nothing; requeueHeld closes the held run as removed', async () => {
+    const [a, b, c] = await three();
+    expect(run(a).state).toBe('running');
+    const j = run(c).jobId;
+    off();
+    expect(() => svc.enqueue([job()])).toThrow(OFF_TEXT);
+    expect(() => svc.startOver(c)).toThrow(OFF_TEXT);
+    // the live run ends while off: the next queued run must not start
+    host(1).closed('closed-by-you');
+    await flush();
+    expect(rows().filter((r) => ['starting', 'running'].includes(r.state))).toEqual([]);
+    expect(run(b).state).toBe('queued');
+    // requeueHeld while off (a copy-pending close): no throw, the held run is born closed/removed
+    const before = rows().length;
+    (svc as unknown as { requeueHeld(j: number, w: number): void }).requeueHeld(j, 1);
+    const added = rows().slice(before);
+    expect(added).toHaveLength(1);
+    expect(added[0]).toMatchObject({ state: 'closed', reason: 'removed' });
+  });
+
+  it('I3 turn-off with the ids of all 3: queued closed/removed, live closed/closed-by-you, slot free', async () => {
+    const ids = await three();
+    await expect(svc.setEnabled(false, ids)).resolves.toEqual({ removed: 2, liveEnd: 'closed' });
+    expect(flag()).toBe(false);
+    expect(ids.map((i) => [run(i).state, run(i).reason])).toEqual([['closed', 'closed-by-you'], ['closed', 'removed'], ['closed', 'removed']]);
+    expect(svc.summary()).toMatchObject({ now: null, enabled: false });
+    expect(log).toContain('1 close closed-by-you');
+  });
+
+  it('I2 an existing confirm row is untouched, and confirm() still answers while off', async () => {
+    const [a, b, c] = await three();
+    runners[0].maybeSent = true;
+    await runners[0].close('closed-by-you'); // -> confirm, slot freed, the next run starts
+    await flush();
+    expect(run(a).state).toBe('confirm');
+    expect(run(b).state).toBe('running');
+    await expect(svc.setEnabled(false, [b, c])).resolves.toEqual({ removed: 1, liveEnd: 'closed' });
+    expect(run(a)).toMatchObject({ state: 'confirm', reason: null });
+    svc.confirm(a, false); // never gated
+    expect(run(a).state).toBe('closed');
+  });
+
+  it('I2 a runner-only maybe-sent live run lands in confirm, liveEnd confirm; the queued rows still close', async () => {
+    const [a, b, c] = await three();
+    runners[0].stopToConfirm = true;
+    await expect(svc.setEnabled(false, [a, b, c])).resolves.toEqual({ removed: 2, liveEnd: 'confirm' });
+    expect(run(a).state).toBe('confirm');
+    expect([run(b).state, run(c).state]).toEqual(['closed', 'closed']);
+    expect(log).not.toContain('1 close closed-by-you');
+    svc.confirm(a, true);
+  });
+
+  it('I3 a stop that changes nothing (close in flight) leaves the live run alone and reports its state', async () => {
+    const ids = await three();
+    runners[0].stopNoop = true;
+    await expect(svc.setEnabled(false, ids)).resolves.toEqual({ removed: 2, liveEnd: 'running' });
+    expect(run(ids[0]).state).toBe('running');
+    expect(log).not.toContain('1 close closed-by-you');
+  });
+
+  it('I3 a live stop that throws after the off is saved: the live run lands in confirm (answerable), the slot is free, the flag and both queued closes survive, and it is logged', async () => {
+    const ids = await three();
+    runners[0].stopThrows = true;
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    await expect(svc.setEnabled(false, ids)).resolves.toEqual({ removed: 2, liveEnd: 'confirm' });
+    expect(flag()).toBe(false);
+    expect([run(ids[1]).state, run(ids[2]).state]).toEqual(['closed', 'closed']);
+    expect(run(ids[0])).toMatchObject({ state: 'confirm', reason: null });
+    expect(svc.summary().now).toBeNull();
+    expect(warn).toHaveBeenCalledWith(expect.objectContaining({ event: 'apply-disable-stop-failed', run: ids[0], error: 'browser gone' }));
+    warn.mockRestore();
+    // on again: the slot is free, so the next run starts; a second turn-off with a working stop closes it
+    await svc.setEnabled(true);
+    const j = job();
+    const next = svc.enqueue([j]).queued[0].runId;
+    await until(() => ['starting', 'running'].includes(run(next).state), 'the next run starts in the freed slot');
+    runners[runners.length - 1].stopThrows = false;
+    await expect(svc.setEnabled(false, [next])).resolves.toEqual({ removed: 0, liveEnd: 'closed' });
+    await svc.setEnabled(true);
+    const again = svc.enqueue([job()]).queued[0].runId;
+    await until(() => ['starting', 'running'].includes(run(again).state), 'a third run starts after the second off');
+    // the confirm row stays answerable
+    svc.confirm(ids[0], false);
+    expect(run(ids[0]).state).toBe('closed');
+  });
+
+  it('turning on logs apply-enabled', async () => {
+    const info = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+    await svc.setEnabled(true);
+    expect(info).toHaveBeenCalledWith({ event: 'apply-enabled' });
+    info.mockRestore();
+  });
+
+  it('I4 off then on: apply details, settings and past rows are unchanged', async () => {
+    const ids = await three();
+    const prof = () => { const { applyEnabled: _e, ...rest } = f.handle.db.select().from(profile).where(eq(profile.id, 1)).get()!; return rest; };
+    const before = prof();
+    await svc.setEnabled(false, ids);
+    const past = rows();
+    await expect(svc.setEnabled(true)).resolves.toEqual({ removed: 0, liveEnd: null });
+    expect(flag()).toBe(true);
+    expect(prof()).toEqual(before);
+    expect(rows()).toEqual(past);
+  });
+
+  it('I9 hung close: the request resolves, the row is closed, the slot is free; on + enqueue starts the next run', async () => {
+    svc.onModuleDestroy();
+    svc = build({ choreMs: 40 });
+    const ids = await three();
+    runners[0].closeHangs = true;
+    await expect(svc.setEnabled(false, ids)).resolves.toMatchObject({ removed: 2, liveEnd: 'closed' });
+    expect(run(ids[0])).toMatchObject({ state: 'closed', reason: 'closed-by-you' });
+    expect(svc.summary().now).toBeNull();
+    await svc.setEnabled(true);
+    const j = job();
+    svc.enqueue([j]);
+    await until(() => runsOf(j).some((r) => r.state === 'starting' || r.state === 'running'), 'the next run starts after the chore bound');
+  });
+
+  it('I10 no stopRuns with a live run: 409 with counts and ids, nothing changed', async () => {
+    const ids = await three();
+    const before = rows();
+    expect(await refusal(svc.setEnabled(false))).toMatchObject({ queued: 2, live: 1, ids: expect.arrayContaining(ids) });
+    expect(flag()).toBe(true);
+    expect(rows()).toEqual(before);
+    expect(log).not.toContain('1 stop');
+  });
+
+  it('I10 ABA: shown [A,B]; A submits, B starts, C queued: 409 naming C, nothing changed', async () => {
+    const [a, b] = await (async () => { const { queued } = svc.enqueue([job(), job()]); await flush(); return queued.map((q) => q.runId).sort((x, y) => x - y); })();
+    host(1).closed('closed-by-you'); // A leaves, B starts
+    await flush();
+    const c = svc.enqueue([job()]).queued[0].runId;
+    const before = rows();
+    const body = await refusal(svc.setEnabled(false, [a, b]));
+    expect(body.ids).toContain(c);
+    expect(flag()).toBe(true);
+    expect(rows()).toEqual(before);
+  });
+
+  it('I10 progress: shown [A,B]; A submits, B starts: succeeds', async () => {
+    const [a, b] = await (async () => { const { queued } = svc.enqueue([job(), job()]); await flush(); return queued.map((q) => q.runId).sort((x, y) => x - y); })();
+    host(1).closed('closed-by-you');
+    await flush();
+    await expect(svc.setEnabled(false, [a, b])).resolves.toEqual({ removed: 0, liveEnd: 'closed' });
+    expect(run(b)).toMatchObject({ state: 'closed', reason: 'closed-by-you' });
+  });
+
+  it('on: writes the flag and lets tick start a queued run', async () => {
+    const j = job();
+    const q = svc.enqueue([j]).queued[0].runId;
+    await flush();
+    await svc.setEnabled(false, [q]); // closes it
+    const j2 = job();
+    f.handle.db.insert(applyRuns).values({ jobId: j2, state: 'queued', pos: 1, createdAt: new Date() }).run(); // a queued row that arrived while off
+    await flush();
+    expect(runsOf(j2)[0].state).toBe('queued');
+    await svc.setEnabled(true);
+    await flush();
+    expect(runsOf(j2)[0].state).not.toBe('queued');
+  });
+
+  it('summary carries enabled', async () => {
+    expect(svc.summary().enabled).toBe(true);
+    await svc.setEnabled(false, []);
+    expect(svc.summary().enabled).toBe(false);
   });
 });

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { type QueryClient, useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
-import { APPLY_OPEN_STATES, localDay, type AnswerInput, type ApplyData, type ApplyDetails, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type DupAuto, type BreakdownKey, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobSummary, type JobsData, type LearningData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunView, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView } from '@jh/shared';
+import { APPLY_OPEN_STATES, localDay, type AnswerInput, type ApplyData, type ApplyDetails, type EnabledResult, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type DupAuto, type BreakdownKey, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobSummary, type JobsData, type LearningData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunView, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView } from '@jh/shared';
 import { toast } from 'sonner';
 import { useMounted } from '@/lib/use-mounted';
 import { api, ApiError, DOWN, notFound } from './client';
@@ -336,6 +336,15 @@ export const useApply = () => {
     return d;
   }, refetchInterval: (q) => (q.state.data?.now || q.state.data?.queue.length ? 2000 : 30_000), refetchOnWindowFocus: true });
 };
+/** Labs: Apply for me (Beta) is on. False while loading or when the read failed: every surface that gates on it stays hidden until it is known. */
+export const useApplyEnabled = (): boolean => useApply().data?.enabled === true;
+/** Whether a run may be drawn (its panel tab): Labs is on, or the run is at "Did it go through?", which stays until you answer it. */
+export const useRunShown = () => {
+  const d = useApply().data;
+  return (runId: number) => d?.enabled === true || !!d?.finished.some((r) => r.id === runId && r.state === 'confirm');
+};
+/** Turn it on or off. Off with runs answers 409 until their ids are in `stopRuns`; the Labs card shows its own error. */
+export const useSetApplyEnabled = () => useApi((b: { enabled: boolean; stopRuns?: number[] }) => api<EnabledResult>('POST', 'apply/enabled', b), ['apply', 'health'], { silent: true });
 export const useApplyRun = (id: number | null) =>
   useQuery({ queryKey: ['apply', 'runs', id], enabled: id != null, queryFn: () => api<ApplyRunDetail>('GET', `apply/runs/${id}`), refetchInterval: (q) => (q.state.data && OPEN.includes(q.state.data.state) ? 1000 : false) });
 export const useApplyBasics = () =>

@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { APPLY_SLOT_STATES, applyCopy, noUsableApply, type ApplyRunView, type ApplyState } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { ApiError } from '@/api/client';
-import { useApply, useApplyAction, useConfirmSent, useOnce, usePauseQueue, useRunNext, useStartOver } from '@/api/hooks';
+import { useApply, useApplyAction, useApplyEnabled, useConfirmSent, useOnce, usePauseQueue, useRunNext, useStartOver } from '@/api/hooks';
 import { clock, dateTime, shortDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { ScoreTile } from '@/features/shared/ScoreTile';
@@ -114,10 +114,14 @@ interface ApplyingPageProps { onOpenRun: (runId: number, jobId: number) => void;
 
 export function ApplyingPage({ onOpenRun, onOpenJob, onInbox }: ApplyingPageProps) {
   const { data } = useApply();
+  const on = useApplyEnabled();
   const pause = usePauseQueue();
   const { once } = useOnce();
   if (!data) return null;
-  const { now, queue, finished, paused } = data;
+  const { now, queue, paused } = data;
+  // Off: only the runs waiting at "Did it go through?" (no Now, queue, Pause or Start over); none, no page.
+  const finished = on ? data.finished : data.finished.filter((r) => r.state === 'confirm');
+  if (!on) return finished.length ? <div className="w-full max-w-[820px] p-4">{finished.map((r) => <Finished key={r.id} r={r} onOpenJob={onOpenJob} onOpenRun={onOpenRun} />)}</div> : null;
   const idle = !now && !queue.length;
   return (
     <div className="w-full max-w-[820px] p-4">

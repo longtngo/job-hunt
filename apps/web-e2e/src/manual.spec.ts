@@ -21,7 +21,7 @@ async function serve(page: Page) {
     const path = new URL(req.url()).pathname;
     if (path === '/api/searches') return route.fulfill({ json: { searches: [] } }); // the shell polls it
     // The Applying tab's summary: nothing applying (the top bar reads its queue).
-    if (path === '/api/apply') return route.fulfill({ json: { now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
+    if (path === '/api/apply') return route.fulfill({ json: { enabled: true, now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
     if (req.method() === 'POST') posts.push(path);
     if (path === '/api/jobs' && req.method() === 'GET') return route.fulfill({ json: { jobs: [job(1), job(2), ...(saved ? [added] : [])], noProfile: false, rejected: [], line: 5 } });
     if (path === '/api/jobs/manual') { saved = true; return route.fulfill({ status: 201, json: { created: { id: 99 } } }); }
@@ -69,7 +69,7 @@ for (const width of [1280, 360]) {
       const req = route.request();
       const path = new URL(req.url()).pathname;
       // The Applying tab's summary: nothing applying (the top bar reads its queue).
-      if (path === '/api/apply') return route.fulfill({ json: { now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
+      if (path === '/api/apply') return route.fulfill({ json: { enabled: true, now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
       const now = { ...hand, ...(asked && { progress: { step: 2, label: 'Quick check' } }) };
       if (path === '/api/jobs' && req.method() === 'GET') return route.fulfill({ json: { jobs: [now], noProfile: false, rejected: [], line: 5 } });
       if (path === '/api/jobs/99/run') { asked = true; return route.fulfill({ status: 202, body: '' }); }

@@ -28,7 +28,7 @@ function serve(get: () => ApplyRunDetail, { frames = [] as ApplyFrame[], queue =
   };
   server.use(
     http.get('*/api/apply/runs/:id', () => HttpResponse.json(get())),
-    http.get('*/api/apply', () => HttpResponse.json({ now: null, queue, finished: [], paused: false, needsYou: 0 } satisfies ApplyData)),
+    http.get('*/api/apply', () => HttpResponse.json({ now: null, queue, finished: [], paused: false, enabled: true, needsYou: 0 } satisfies ApplyData)),
     http.get('*/api/apply/live', async ({ request }) => {
       const after = Number(new URL(request.url).searchParams.get('after'));
       const f = frames.find((x) => x.seq > after);
@@ -577,6 +577,26 @@ describe('ApplyPanel', () => {
     expect(await screen.findByText(/^2 more queued: Lumen Health, Brightline Freight ·/)).toBeTruthy();
     fireEvent.click(btn('See the Applying tab'));
     expect(p.onApplying).toHaveBeenCalled();
+  });
+
+  describe('a run at "Did it go through?"', () => {
+    const open = (enabled: boolean) => {
+      serve(() => detail({ state: 'confirm' }), { queue: [view(2, 'Lumen Health')] });
+      server.use(http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [view(2, 'Lumen Health')], finished: [], paused: false, enabled, needsYou: 0 } satisfies ApplyData)));
+      return renderWithClient(<ApplyPanel {...props()} />, false); // no seeded read: the read is what it says from the start
+    };
+    it('on, the queue line shows beside the card', async () => {
+      open(true);
+      expect(await screen.findByText(/^1 more queued: Lumen Health ·/)).toBeTruthy();
+      expect(btn('Yes, it was sent')).toBeTruthy();
+    });
+    it('off, only the card: no queue line pointing at the Applying tab', async () => {
+      open(false);
+      expect(await screen.findByRole('button', { name: 'Yes, it was sent' })).toBeTruthy();
+      await wait(150);
+      expect(screen.queryByText(/more queued/)).toBeNull();
+      expect(screen.queryByRole('button', { name: 'See the Applying tab' })).toBeNull();
+    });
   });
 
   it('Expand, Back to side panel and Pop out switch modes; Close closes', async () => {

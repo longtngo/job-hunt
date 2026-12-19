@@ -1,3 +1,4 @@
+import type { EnabledResult } from '@jh/shared';
 import { ConflictException } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
@@ -29,6 +30,7 @@ const fakeService = () => {
     basics: vi.fn(() => ({ fullName: 'Ada', email: 'ada@x.io', phone: null, city: null })),
     frame: vi.fn<(after: number) => Promise<unknown>>(async () => null),
     setPaused: vi.fn(),
+    setEnabled: vi.fn(async (_on: boolean, _stop?: number[]): Promise<EnabledResult> => ({ removed: 0, liveEnd: null })),
     detail: throws((id: number) => ({ id, state: 'running', record: id === 2 ? { host: 'acme.example', pages: 1, fields: [{ label: 'SSN', value: '(hidden)' }], answered: 0, tookControl: 0, confirmation: null, sent: [] } : null })),
     remove: throws(() => undefined),
     stop: rejects(async () => undefined),
@@ -84,6 +86,7 @@ const json = send;
 const WRITES: [string, string, unknown, keyof ReturnType<typeof fakeService>, unknown[]][] = [
   ['POST', '/apply', { ids: [3] }, 'enqueue', [[3]]],
   ['POST', '/apply/pause', { paused: true }, 'setPaused', [true]],
+  ['POST', '/apply/enabled', { enabled: false, stopRuns: [4, 5] }, 'setEnabled', [false, [4, 5]]],
   ['DELETE', '/apply/runs/1?action=remove', undefined, 'remove', [1]],
   ['DELETE', '/apply/runs/1?action=stop', undefined, 'stop', [1]],
   ['DELETE', '/apply/runs/1?action=close', undefined, 'close', [1]],
@@ -118,12 +121,35 @@ describe('/apply routes', () => {
     expect((await send('GET', '/apply/runs/1/record')).status).toBe(404);
   });
 
+  it('POST /apply/enabled: parsed values reach setEnabled and its result is the body', async () => {
+    svc.setEnabled.mockResolvedValueOnce({ removed: 2, liveEnd: 'confirm' });
+    expect(await json('POST', '/apply/enabled', { enabled: false, stopRuns: [4, 5] })).toMatchObject({ status: 200, body: { removed: 2, liveEnd: 'confirm' } });
+    expect(svc.setEnabled).toHaveBeenLastCalledWith(false, [4, 5]);
+    await json('POST', '/apply/enabled', { enabled: true });
+    expect(svc.setEnabled).toHaveBeenLastCalledWith(true, undefined);
+  });
+
+  it('POST /apply/enabled: more than 1000 open runs can still be turned off (the queue is uncapped)', async () => {
+    const ids = Array.from({ length: 1001 }, (_, i) => i + 1);
+    svc.setEnabled.mockResolvedValueOnce({ removed: 1001, liveEnd: null });
+    expect((await json('POST', '/apply/enabled', { enabled: false, stopRuns: ids })).status).toBe(200);
+    expect(svc.setEnabled).toHaveBeenLastCalledWith(false, ids);
+  });
+
+  it('POST /apply/enabled: the stale-list refusal is 409 with { message, queued, live, ids } as parsed JSON', async () => {
+    const body = { message: 'The runs changed. Check the list and try again.', queued: 2, live: 1, ids: [4, 5, 9] };
+    svc.setEnabled.mockRejectedValueOnce(new ConflictException(body));
+    const r = await json('POST', '/apply/enabled', { enabled: false, stopRuns: [4] });
+    expect(r.status).toBe(409);
+    expect(r.body).toEqual(body);
+  });
+
   it('writes: each reaches its service method with the parsed values; answers 201 with a body or 204', async () => {
     expect(await json('POST', '/apply', { ids: [3, 4] })).toMatchObject({ status: 201, body: { queued: [{ jobId: 3, runId: 100 }, { jobId: 4, runId: 101 }], skipped: [] } });
     expect(svc.enqueue).toHaveBeenCalledWith([3, 4]);
     expect(await json('POST', '/apply/runs/1/start-over')).toMatchObject({ status: 201, body: { id: 42 } });
     expect(svc.startOver).toHaveBeenCalledWith(1);
-    for (const [method, path, body, fn, args] of WRITES.slice(1, -1).filter((w) => w[3] !== 'draftAgain')) {
+    for (const [method, path, body, fn, args] of WRITES.slice(1, -1).filter((w) => w[3] !== 'draftAgain' && w[3] !== 'setEnabled')) {
       vi.clearAllMocks();
       expect([path, (await json(method, path, body)).status]).toEqual([path, 204]);
       // Exactly its own method, once, with the parsed values.
@@ -161,6 +187,10 @@ describe('/apply routes', () => {
       ['POST', '/apply', { ids: [1.5] }],
       ['POST', '/apply', { ids: [1], extra: 1 }],
       ['POST', '/apply/pause', { paused: 'yes' }],
+      ['POST', '/apply/enabled', { enabled: 'yes' }],
+      ['POST', '/apply/enabled', { enabled: false, stopRuns: [0] }],
+      ['POST', '/apply/enabled', { enabled: false, stopRuns: [1.5] }],
+      ['POST', '/apply/enabled', { enabled: false, extra: 1 }],
       ['DELETE', '/apply/runs/1', undefined],
       ['DELETE', '/apply/runs/1?action=delete', undefined],
       ['POST', '/apply/runs/1/answer', { fieldId: 'f1', value: 'x', extra: 1 }],

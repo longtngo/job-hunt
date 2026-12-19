@@ -303,6 +303,11 @@ describe('I11 profile version', () => {
     expect(svc.applyPaused()).toBe(false);
     svc.setApplyPaused(true);
     expect(svc.applyPaused()).toBe(true);
+    expect(row().applyEnabled).toBe(false);
+    svc.setApplyEnabled(true);
+    expect(row().applyEnabled).toBe(true);
+    svc.setApplyEnabled(false);
+    expect(row().applyEnabled).toBe(false);
     expect(svc.get().version).toBe(v);
   });
 

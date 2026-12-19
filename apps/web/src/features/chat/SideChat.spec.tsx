@@ -51,7 +51,7 @@ function serve(o: { rows?: ChatMessage[]; busy?: boolean; sources?: ChatSource[]
     http.get('*/api/jobs/:id', () => HttpResponse.json(detail(101, { company: CO, title: 'Senior Engineer', ...(o.run !== null && { applying: { runId: 9, state: o.run?.state ?? 'waiting' } }), ...o.job }))),
     http.get('*/api/profile', () => HttpResponse.json({ resumeFile: o.resume === undefined ? 'cv.pdf' : o.resume })),
     http.get('*/api/apply/runs/:id', () => HttpResponse.json({ id: 9, jobId: 101, state: 'waiting', questions: [text, essay], ...o.run })),
-    http.get('*/api/apply', () => HttpResponse.json({ now: o.run === null ? null : { id: 9, jobId: 101, state: 'waiting' }, queue: [], finished: [], paused: false, needsYou: 0 })),
+    http.get('*/api/apply', () => HttpResponse.json({ now: o.run === null ? null : { id: 9, jobId: 101, state: 'waiting' }, queue: [], finished: [], paused: false, needsYou: 0, enabled: true })),
     http.get('*/api/jobs', async () => { await new Promise((r) => setTimeout(r, 30)); return HttpResponse.json({ jobs: [], rejected: [], line: null, noProfile: false }); }),
     http.post('*/api/jobs/:id/chat/stop', ({ request }) => { hits.push({ method: 'POST', path: new URL(request.url).pathname, body: null }); return new HttpResponse(null, { status: 204 }); }),
     http.post('*/api/jobs/:id/chat', async ({ request }) => {
@@ -70,7 +70,7 @@ function mount(jobId = 101, onClose: () => void = () => undefined) {
   const counts: Record<string, number[]> = {};
   const probes: string[] = [];
   const onRender = () => { for (const p of probes) (counts[p] ??= []).push(document.body.textContent!.split(p).length - 1); };
-  const qc = testQueryClient();
+  const qc = testQueryClient(false);
   const view = render(
     <QueryClientProvider client={qc}><Toaster /><JobsObserver /><Profiler id="p" onRender={onRender}><SideChat jobId={jobId} hidden={false} onAddSource={() => undefined} onManageSources={() => undefined} onClose={onClose} /></Profiler></QueryClientProvider>,
   );
@@ -319,7 +319,7 @@ describe('SideChat', () => {
 
   it('a tab shown again after its reply landed while hidden scrolls to the newest text', async () => {
     serve({ rows: [msg(1, 'user', 'Old?'), msg(2, 'assistant', 'Old answer')] });
-    const qc = testQueryClient();
+    const qc = testQueryClient(false);
     const ui = (hidden: boolean) => <QueryClientProvider client={qc}><SideChat jobId={101} hidden={hidden} onAddSource={() => undefined} onManageSources={() => undefined} onClose={() => undefined} /></QueryClientProvider>;
     const view = render(ui(false));
     await screen.findByText('Old answer');
@@ -347,7 +347,7 @@ describe('SideChat', () => {
       http.get('*/api/jobs/:id', () => { jobGets++; return HttpResponse.json(detail(101, { company: CO, applying: { runId: 9, state: 'waiting' } })); }),
       http.get('*/api/apply/runs/:id', () => { runGets++; return HttpResponse.json({ id: 9, jobId: 101, state: 'waiting', questions: [essay] }); }),
     );
-    const qc = testQueryClient();
+    const qc = testQueryClient(false);
     const ui = (hidden: boolean) => <QueryClientProvider client={qc}><SideChat jobId={101} hidden={hidden} onAddSource={() => undefined} onManageSources={() => undefined} onClose={() => undefined} /></QueryClientProvider>;
     const view = render(ui(true));
     await waitFor(() => expect(qc.getQueryData(['chat', 101])).toBeTruthy());
@@ -360,7 +360,7 @@ describe('SideChat', () => {
 
   it('a tab shown again reads the chat at once: a reply started elsewhere while it was hidden shows Stop', async () => {
     const { st } = serve({ rows: [msg(1, 'user', 'Old?'), msg(2, 'assistant', 'Old answer')] });
-    const qc = testQueryClient();
+    const qc = testQueryClient(false);
     const ui = (hidden: boolean) => <QueryClientProvider client={qc}><SideChat jobId={101} hidden={hidden} onAddSource={() => undefined} onManageSources={() => undefined} onClose={() => undefined} /></QueryClientProvider>;
     const view = render(ui(false));
     await screen.findByText('Old answer');
@@ -376,7 +376,7 @@ describe('SideChat', () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => { release = r; });
     server.use(http.get('*/api/jobs/:id', async () => { await gate; return HttpResponse.json(detail(101, { company: CO, companyResearch: { research: { facts: [{ key: 'k', value: 'v', asOf: null, sources: [] }] } } } as never)); }));
-    const qc = testQueryClient();
+    const qc = testQueryClient(false);
     const ui = (hidden: boolean) => <QueryClientProvider client={qc}><SideChat jobId={101} hidden={hidden} onAddSource={() => undefined} onManageSources={() => undefined} onClose={() => undefined} /></QueryClientProvider>;
     const view = render(ui(true));
     await screen.findByText('Ask anything about this job');
@@ -391,7 +391,7 @@ describe('SideChat', () => {
 
   it('a reply that ends while its tab is hidden is saved once and shown once, with no Stop, when the tab is shown', async () => {
     serve();
-    const qc = testQueryClient();
+    const qc = testQueryClient(false);
     const ui = (hidden: boolean) => <QueryClientProvider client={qc}><SideChat jobId={101} hidden={hidden} onAddSource={() => undefined} onManageSources={() => undefined} onClose={() => undefined} /></QueryClientProvider>;
     const view = render(ui(false));
     await screen.findByText('Ask anything about this job');
@@ -590,9 +590,21 @@ describe('SideChat', () => {
 
   it('chips come from the job\'s own open run, also when it is not the one running now', async () => {
     serve({ run: { state: 'stopped' } });
-    server.use(http.get('*/api/apply', () => HttpResponse.json({ now: { id: 4, jobId: 555, state: 'running' }, queue: [], finished: [{ id: 9, jobId: 101, state: 'stopped' }], paused: false, needsYou: 1 })));
+    server.use(http.get('*/api/apply', () => HttpResponse.json({ now: { id: 4, jobId: 555, state: 'running' }, queue: [], finished: [{ id: 9, jobId: 101, state: 'stopped' }], paused: false, needsYou: 1, enabled: true })));
     mount();
     expect(await screen.findByRole('button', { name: 'Ask about: Why do you want to work here?' })).toBeTruthy();
+  });
+
+  it('while Apply for me is off the run is not read and no essay chip shows (the on arm is the chip test above)', async () => {
+    serve();
+    server.use(http.get('*/api/apply', () => HttpResponse.json({ now: { id: 9, jobId: 101, state: 'waiting' }, queue: [], finished: [], paused: false, needsYou: 0, enabled: false })));
+    let runGets = 0;
+    server.use(http.get('*/api/apply/runs/:id', () => { runGets++; return HttpResponse.json({ id: 9, jobId: 101, state: 'waiting', questions: [essay] }); }));
+    const off = mount();
+    await off.findByText(`💬 Context from · ${CO} · Senior Engineer`);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(runGets).toBe(0);
+    expect(screen.queryByRole('button', { name: /^Ask about:/ })).toBeNull();
   });
 
   it.each(['queued', 'confirm'] as const)('a %s run (no questions to ask) is not read for chips', async (state) => {

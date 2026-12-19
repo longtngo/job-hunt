@@ -8,7 +8,7 @@ async function crash(page: Page) {
   await page.route((u) => u.pathname.startsWith('/api/'), (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/jobs') return route.fulfill({ json: { jobs: [], noProfile: false, rejected: [], line: 5 } });
-    if (path === '/api/apply') return route.fulfill({ json: { now: null, queue: [], needsYou: 0 } });
+    if (path === '/api/apply') return route.fulfill({ json: { enabled: true, now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
     if (path === '/api/searches') return route.fulfill({ json: { searches: [{ id: 1, name: 'Old shape', running: false, last: null }] } });
     return route.fulfill({ json: {} });
   });

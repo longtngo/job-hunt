@@ -6,7 +6,7 @@ async function serve(page: Page, jobs: object[], apply: object = {}) {
   await page.route((u) => u.pathname.startsWith('/api/'), (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/searches') return route.fulfill({ json: { searches: [] } });
-    if (path === '/api/apply') return route.fulfill({ json: { now: null, queue: [], finished: [], paused: false, needsYou: 0, ...apply } });
+    if (path === '/api/apply') return route.fulfill({ json: { enabled: true, now: null, queue: [], finished: [], paused: false, needsYou: 0, ...apply } });
     if (path === '/api/jobs' && route.request().method() === 'GET') return route.fulfill({ json: { jobs, noProfile: false, rejected: [], line: 5 } });
     return route.fulfill({ json: [] });
   });

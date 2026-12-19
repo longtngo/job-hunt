@@ -1,7 +1,13 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { fireEvent, render as rtl, screen, within } from '@testing-library/react';
 import type { ApplyRecord, JobDetail } from '@jh/shared';
-import { detail } from '../../test/fixtures';
+import { detail, testQueryClient } from '../../test/fixtures';
 import { ApplicationSent } from './ApplicationSent';
+
+// The step-log button reads the Apply for me switch, so every render has a client (on unless a test seeds off).
+let qc = testQueryClient();
+beforeEach(() => { qc = testQueryClient(); });
+const render = (ui: React.ReactElement) => rtl(ui, { wrapper: ({ children }) => <QueryClientProvider client={qc}>{children}</QueryClientProvider> });
 
 // Local 10:47 on Nov 28, so the stamp reads the same in any time zone.
 const AT = new Date(2026, 10, 28, 10, 47).toISOString();
@@ -52,6 +58,14 @@ describe('ApplicationSent', () => {
     render(<ApplicationSent d={job(record())} onOpenRun={onOpenRun} />);
     fireEvent.click(screen.getByRole('button', { name: "Open the run's step log" }));
     expect(onOpenRun).toHaveBeenCalledWith(42, 7);
+  });
+
+  it('Apply for me off: the step-log button is gone, the rest of the record stays', () => {
+    qc.setQueryData(['apply'], { now: null, queue: [], finished: [], paused: false, needsYou: 0, enabled: false });
+    render(<ApplicationSent d={job(record())} onOpenRun={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: "Open the run's step log" })).toBeNull();
+    screen.getByRole('link', { name: 'Download the record (JSON)' });
+    screen.getByRole('region', { name: 'Application sent by the agent' });
   });
 
   it('a run with no screenshot (the route 404s) drops the image and its stamp', () => {

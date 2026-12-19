@@ -38,7 +38,7 @@ const jobAt = (f: Fixture, url: string) => {
 function setup(f: Fixture) {
   const gate = new Gate();
   const browser = applyBrowserFor({ home: f.home, fakeReader: true }, gate, { userAgent: async () => 'Mozilla/5.0 Chrome/150' });
-  f.handle.db.update(profile).set({ applyJson: JSON.stringify({ fullName: 'Ada Lovelace', email: 'ada@x.io', basicsConfirmed: true }), applyStop: 'never' }).where(eq(profile.id, 1)).run();
+  f.handle.db.update(profile).set({ applyJson: JSON.stringify({ fullName: 'Ada Lovelace', email: 'ada@x.io', basicsConfirmed: true }), applyStop: 'never', applyEnabled: true }).where(eq(profile.id, 1)).run();
   const svc = new ApplyService(f.handle, f.svc, new ProfileService(f.handle, {} as never, f.home), new SavedAnswers(f.handle), browser, gate, fakeModels(), Date.now, {
     cfg: { home: f.home, port: 3430, fakeReader: true },
     runner: (o) => new ApplyRunner({ ...o, timing: TIMING }),

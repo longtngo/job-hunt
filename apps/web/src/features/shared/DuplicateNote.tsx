@@ -3,7 +3,7 @@ import { copy, type HistoryItem, type JobRef, type JobSummary } from '@jh/shared
 import { Button } from '@/components/ui/button';
 import { ConfirmButton } from '@/components/ui/confirm-button';
 import { toast } from 'sonner';
-import { useApplyAgain, useDupAnswer, useDupAuto, useNotDuplicate, useRun, useUndoDupAnswer } from '@/api/hooks';
+import { useApplyAgain, useApplyEnabled, useDupAnswer, useDupAuto, useNotDuplicate, useRun, useUndoDupAnswer } from '@/api/hooks';
 import { jobInSentence, shortDate, siteName } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
@@ -123,11 +123,12 @@ function WaitingButtons({ job: j }: { job: JobSummary }) {
   const notDuplicate = useNotDuplicate();
   const again = useApplyAgain();
   const run = useRun();
+  const applyOn = useApplyEnabled();
   return (
     <>
       {j.matchFailed && <Button size="sm" disabled={run.isPending} onClick={() => run.mutate({ id: j.id, kind: 'match' })}>{copy.copies.checkAgain}</Button>}
       {j.duplicateOf && <Button size="sm" variant={j.matchFailed ? 'outline' : 'default'} disabled={notDuplicate.isPending} onClick={() => notDuplicate.mutate(j.id)}>{copy.copies.notSame}</Button>}
-      <ConfirmButton size="sm" disabled={again.isPending} label={copy.copies.applyAnyway} onConfirm={() => again.mutate({ id: j.id, on: true })} />
+      {applyOn && <ConfirmButton size="sm" disabled={again.isPending} label={copy.copies.applyAnyway} onConfirm={() => again.mutate({ id: j.id, on: true })} />}
     </>
   );
 }
@@ -158,6 +159,7 @@ export function DuplicateNote({ job: j, onOpen, actions = true }: { job: JobSumm
   const notDuplicate = useNotDuplicate();
   const again = useApplyAgain();
   const run = useRun();
+  const applyOn = useApplyEnabled(); // off: no Apply anyway?; the history line, Not the same job and the Undo of a choice stay
   const answer = useDupAnswer(j.id);
   const undoAnswer = useUndoDupAnswer(j.id);
   // The AI's move of this copy, while it is still the job's newest event (answered with OK or not): the summary says so.
@@ -178,8 +180,8 @@ export function DuplicateNote({ job: j, onOpen, actions = true }: { job: JobSumm
     // Blocked by a job whose read is unreadable: nothing to name, so no Not the same job, but Apply anyway still works.
     if (j.copyBlock) return (
       <NoteBox>
-        <span className="text-lo">{copy.copies.off}</span>
-        {act && <div className="mt-1.5 text-foreground"><ConfirmButton size="sm" disabled={again.isPending} label={copy.copies.applyAnyway} onConfirm={() => again.mutate({ id: j.id, on: true })} /></div>}
+        <span className="text-lo">{applyOn ? copy.copies.off : copy.copies.offQuiet}</span>
+        {act && applyOn && <div className="mt-1.5 text-foreground"><ConfirmButton size="sm" disabled={again.isPending} label={copy.copies.applyAnyway} onConfirm={() => again.mutate({ id: j.id, on: true })} /></div>}
       </NoteBox>
     );
     return failed ? <NoteBox>{failed}</NoteBox> : null;
@@ -241,11 +243,11 @@ export function DuplicateNote({ job: j, onOpen, actions = true }: { job: JobSumm
         overridden
       ) : (
         <>
-          {j.copyBlock ? <div className="mt-1 text-lo">{copy.copies.off}</div> : j.stopped && <div className="mt-1">{copy.copies.scoresIt}</div>}
+          {j.copyBlock ? <div className="mt-1 text-lo">{applyOn ? copy.copies.off : copy.copies.offQuiet}</div> : j.stopped && <div className="mt-1">{copy.copies.scoresIt}</div>}
           {act && (
             <div className="mt-1.5 flex flex-wrap gap-1.5 text-foreground">
               <Button size="sm" variant="outline" disabled={notDuplicate.isPending} onClick={() => notDuplicate.mutate(j.id)}>{copy.copies.notSame}</Button>
-              {j.copyBlock && <ConfirmButton size="sm" disabled={again.isPending} label={copy.copies.applyAnyway} onConfirm={() => again.mutate({ id: j.id, on: true })} />}
+              {j.copyBlock && applyOn && <ConfirmButton size="sm" disabled={again.isPending} label={copy.copies.applyAnyway} onConfirm={() => again.mutate({ id: j.id, on: true })} />}
             </div>
           )}
         </>

@@ -293,6 +293,23 @@ describe('AiToolsPage', () => {
     expect(screen.getByText('Add Reports so essay drafts can draw on your own engineering reports.')).toBeTruthy();
   });
 
+  const applyOff = () => server.use(http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, needsYou: 0, enabled: false })));
+  it('Apply for me off: the Essay drafts row and the empty-state pointer are hidden, the Side chat row stays', async () => {
+    applyOff();
+    serve([]);
+    renderWithClient(<AiToolsPage />, false);
+    expect(await screen.findByText('No MCP servers yet')).toBeTruthy();
+    await waitFor(() => expect(screen.queryByText('Add Reports so essay drafts can draw on your own engineering reports.')).toBeNull());
+    expect(screen.queryByText('Essay drafts')).toBeNull();
+    expect(screen.getByText('Side chat')).toBeTruthy();
+  });
+  it('Apply for me on: the Essay drafts row and the empty-state pointer show', async () => {
+    serve([]);
+    renderWithClient(<AiToolsPage />, false);
+    expect(await screen.findByText('Add Reports so essay drafts can draw on your own engineering reports.')).toBeTruthy();
+    expect(screen.getByText('Essay drafts')).toBeTruthy();
+  });
+
   it('loading skeleton, then error text', async () => {
     server.use(http.get('*/api/ai-tools', () => new HttpResponse(null, { status: 500 })));
     const { container } = renderWithClient(<AiToolsPage />);

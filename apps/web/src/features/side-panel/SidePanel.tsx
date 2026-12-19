@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { APPLY_OPEN_STATES, needsYouOf } from '@jh/shared';
-import { useApply, useJobs } from '@/api/hooks';
+import { useApply, useApplyEnabled, useJobs, useRunShown } from '@/api/hooks';
 import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { cn } from '@/lib/utils';
@@ -16,6 +16,8 @@ export function SidePanel({ panel, expanded = false, renderChat, applyProps }: {
   const { state, dispatch, width, setWidth } = panel;
   const jobs = useJobs().data?.jobs;
   const apply = useApply().data;
+  const applyOn = useApplyEnabled();
+  const runShown = useRunShown();
   const [picking, setPicking] = useState(false);
   const el = useRef<HTMLElement>(null);
   const drag = useRef<{ x: number; w: number; now: number } | null>(null);
@@ -23,12 +25,15 @@ export function SidePanel({ panel, expanded = false, renderChat, applyProps }: {
   useEffect(() => {
     if (state.open && state.active != null) document.getElementById(`side-tab-${state.active}`)?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   }, [state.active, state.open]);
-  const shown = visible(state);
+  // An apply tab is drawn only while Apply for me is on, or its run waits at "Did it go through?".
+  const shown = visible(state).filter((i) => { const t = state.tabs[i]; return t.kind === 'chat' || runShown(t.runId); });
   if (!shown.length) return null;
+  // The active tab may be a hidden apply run: the first shown tab stands in until one is picked.
+  const cur = state.active != null && shown.includes(state.active) ? state.active : shown[0];
 
   const runs = apply ? [...(apply.now ? [apply.now] : []), ...apply.queue, ...apply.finished] : [];
   const company = (jobId: number) => jobs?.find((j) => j.id === jobId)?.company ?? runs.find((r) => r.jobId === jobId)?.company ?? `Job ${jobId}`;
-  const active = state.active != null ? state.tabs[state.active] : undefined;
+  const active = state.tabs[cur];
   const aJob = active && jobs?.find((j) => j.id === active.jobId);
   // "Open" is the repo's APPLY_OPEN_STATES (a `confirm` run sits in `finished`).
   const openRun = active && runs.find((r) => r.jobId === active.jobId && (APPLY_OPEN_STATES as readonly string[]).includes(r.state));
@@ -69,8 +74,8 @@ export function SidePanel({ panel, expanded = false, renderChat, applyProps }: {
               const label = `${t.kind === 'apply' ? '🌐 Apply' : '💬 Chat'}: ${company(t.jobId)}`;
               const needs = t.kind === 'apply' && runs.some((r) => r.id === t.runId && needsYouOf(r));
               return (
-                <span key={i} role="presentation" className={cn('flex shrink-0 items-center rounded-md border', i === state.active ? 'bg-accent' : 'bg-transparent')}>
-                  <button type="button" role="tab" id={`side-tab-${i}`} aria-controls={`side-tabpanel-${i}`} aria-selected={i === state.active} className="flex items-center gap-1.5 px-2 py-1 text-[13px]" onClick={() => dispatch({ type: 'focus', index: i })}>
+                <span key={i} role="presentation" className={cn('flex shrink-0 items-center rounded-md border', i === cur ? 'bg-accent' : 'bg-transparent')}>
+                  <button type="button" role="tab" id={`side-tab-${i}`} aria-controls={`side-tabpanel-${i}`} aria-selected={i === cur} className="flex items-center gap-1.5 px-2 py-1 text-[13px]" onClick={() => dispatch({ type: 'focus', index: i })}>
                     {label}
                     {needs && <span title="Needs you" className="size-2 rounded-full bg-mid" />}
                   </button>
@@ -86,9 +91,9 @@ export function SidePanel({ panel, expanded = false, renderChat, applyProps }: {
                 <>
                   <DropdownMenuLabel>For {company(active.jobId)}{aJob ? ` · ${aJob.title}` : ''}</DropdownMenuLabel>
                   <DropdownMenuItem onSelect={() => dispatch({ type: 'openChat', jobId: active.jobId })}>Side chat</DropdownMenuItem>
-                  <DropdownMenuItem disabled={!openRun} onSelect={() => openRun && dispatch({ type: 'openRun', runId: openRun.id, jobId: openRun.jobId })}>
+                  {applyOn && <DropdownMenuItem disabled={!openRun} onSelect={() => openRun && dispatch({ type: 'openRun', runId: openRun.id, jobId: openRun.jobId })}>
                     Apply for me{!openRun && <span className="ml-auto text-xs text-muted-foreground">no run</span>}
-                  </DropdownMenuItem>
+                  </DropdownMenuItem>}
                   <DropdownMenuSeparator />
                 </>
               )}
@@ -100,10 +105,10 @@ export function SidePanel({ panel, expanded = false, renderChat, applyProps }: {
           <Button size="sm" variant="ghost" aria-label="Close the side panel" onClick={() => dispatch({ type: 'closeAll' })}>✕</Button>
         </div>
         {state.tabs.map((t, i) => {
-          const on = i === state.active;
+          const on = i === cur;
           if (t.kind === 'chat') return <div key={`c${t.jobId}`} id={`side-tabpanel-${i}`} role="tabpanel" aria-labelledby={`side-tab-${i}`} hidden={!on} className="flex min-h-0 flex-1 flex-col">{renderChat(t.jobId, !on || !state.open)}</div>;
           // An expanded or floating apply tab has no strip tab; every strip tab keeps its panel element, mounted only while active.
-          if (t.mode !== 'side') return null;
+          if (t.mode !== 'side' || !runShown(t.runId)) return null;
           return (
             <div key={`a${t.runId}`} id={`side-tabpanel-${i}`} role="tabpanel" aria-labelledby={`side-tab-${i}`} hidden={!on} className="flex min-h-0 flex-1 flex-col">
               {on && state.open && <ApplyPanel {...applyProps} runId={t.runId} mode="tab" onMode={(m) => m !== 'tab' && dispatch({ type: 'setMode', runId: t.runId, mode: m })} onClose={() => dispatch({ type: 'close', index: i })} />}

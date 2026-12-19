@@ -35,6 +35,31 @@ describe('trayModel', () => {
     expect(m).toMatchObject({ status: 'Apply for me is paused', warning: false });
     expect(m.items[0]).toBe(ITEM.resumeApply);
   });
+  describe('Apply for me off (enabled false)', () => {
+    const off = (o: Partial<HealthShell['apply']> = {}) => h({ apply: apply({ enabled: false, ...o }) });
+    it('no Pause/Resume item and no Applying status, even with a run and a queue', () => {
+      const m = trayModel(off({ running: true, queued: 3 }), {});
+      expect(m).toEqual({ status: 'job-hunt is running', warning: false, items: [SEP, ITEM.open, SEP, ITEM.diagnostics, ITEM.dataFolder, SEP, ITEM.login, SEP, ITEM.quit] });
+      expect(m.items).not.toContain(ITEM.pause);
+    });
+    it('wins over paused: no Resume Apply for me', () => {
+      const m = trayModel(off({ paused: true }), {});
+      expect(m.status).toBe('job-hunt is running');
+      expect(m.items).not.toContain(ITEM.resumeApply);
+    });
+    it('update available keeps Download, no Pause', () => {
+      const m = trayModel(off({ paused: true }), { updateAvailable: '2026.12.1' });
+      expect(m.items.slice(0, 4)).toEqual([ITEM.download, SEP, ITEM.open, SEP]);
+    });
+    it('a Claude pause still shows (not Apply)', () => {
+      expect(trayModel(h({ aiPaused: { kind: 'ai_auth' }, apply: apply({ enabled: false }) }), {}).status).toBe('Paused: sign in to Claude');
+    });
+  });
+  it('enabled true or missing reads as on', () => {
+    expect(trayModel(h({ apply: apply({ enabled: true, paused: true }) }), {})).toEqual(trayModel(h({ apply: apply({ paused: true }) }), {}));
+    expect(trayModel(h({ apply: apply({ enabled: true }) }), {})).toEqual(trayModel(h(), {}));
+    expect(trayModel(h(), {}).items).toContain(ITEM.pause);
+  });
   it('update available idle: header, Download first, no Pause (v2)', () => {
     const m = trayModel(h(), { updateAvailable: '2026.12.1' });
     expect(m.status).toBe('Update available: 2026.12.1');
@@ -100,10 +125,22 @@ describe('parseHealth', () => {
     { shell: { apply: { queued: 0, running: true } } }])('null for %j', (b) => expect(parseHealth(b)).toBeNull());
 });
 
+describe('parseHealth enabled', () => {
+  const base = { queued: 0, running: false, paused: false };
+  it('keeps a boolean, leaves a missing one out', () => {
+    expect(parseHealth({ shell: { apply: { ...base, enabled: false } } })?.apply).toEqual({ ...base, enabled: false });
+    expect(parseHealth({ shell: { apply: { ...base, enabled: true } } })?.apply).toEqual({ ...base, enabled: true });
+    expect(parseHealth({ shell: { apply: base } })?.apply).toEqual(base);
+  });
+  it.each([null, 0, 1, 'true', 'false', {}, []])('present but not a boolean (%j) reads as off', (enabled) => {
+    expect(parseHealth({ shell: { apply: { ...base, enabled } } })?.apply.enabled).toBe(false);
+  });
+});
+
 describe('status and warning', () => {
   it('every status the model can produce has exactly one warning flag (notifyChanges relies on it)', () => {
     const seen = new Map<string, boolean>();
-    const healths = [null, h(), h({ apply: apply({ running: true }) }), h({ apply: apply({ queued: 1 }) }), h({ apply: apply({ paused: true }) }),
+    const healths = [null, h(), h({ apply: apply({ running: true }) }), h({ apply: apply({ queued: 1 }) }), h({ apply: apply({ paused: true }) }), h({ apply: apply({ enabled: false, running: true }) }),
       ...['ai_auth', 'ai_quota', 'ai_billing', 'ai_config', 'weird'].map((kind) => h({ aiPaused: { kind } }))];
     const states = [{}, { updateAvailable: '2026.1.1' }, ...['crash-loop', 'db-newer', 'migration-failed', 'update-installed', 'new-kind'].map((fatal) => ({ fatal }))];
     for (const hh of healths) for (const st of states) {

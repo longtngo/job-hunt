@@ -64,6 +64,7 @@ export const copy = {
     aiLead: 'Looks like the same opening as',
     aiTail: 'The title is different; the AI check matched the rest.',
     off: 'Apply for me is off for this job.',
+    offQuiet: 'You applied, or may have applied, to a copy of this job.', // the same block while the Labs switch is off: no feature named
     scoresIt: 'Not the same job scores it and lets you apply.',
     overridden: 'You chose to apply again.',
     notSame: 'Not the same job',

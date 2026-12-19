@@ -25,7 +25,7 @@ async function serve(page: Page, listed = ids, opts: { failOk?: boolean; extra?:
     const path = new URL(req.url()).pathname;
     if (path === '/api/searches') return route.fulfill({ json: { searches: [] } }); // the shell polls it
     // The Applying tab's summary: nothing applying (the top bar reads its queue).
-    if (path === '/api/apply') return route.fulfill({ json: { now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
+    if (path === '/api/apply') return route.fulfill({ json: { enabled: true, now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
     if (path === '/api/jobs' && req.method() === 'GET') {
       // Enough To decide jobs that the page scrolls well past the Rejected heading.
       const jobs = Array.from({ length: 24 }, (_, i) => job(i + 1, { score: 9 - i / 10 })).concat(listed.map(rejectedJob), opts.extra ?? []).map(withStatus);
@@ -283,7 +283,7 @@ test('at 360px the banners\' buttons are 40 px touch targets', async ({ page }) 
   await page.setViewportSize({ width: 360, height: 800 });
   await page.route((u) => u.pathname.startsWith('/api/'), (route) => {
     const path = new URL(route.request().url()).pathname;
-    if (path === '/api/apply') return route.fulfill({ json: { now: null, queue: [], finished: [], paused: false, needsYou: 0 } }); // the top bar reads its queue
+    if (path === '/api/apply') return route.fulfill({ json: { enabled: true, now: null, queue: [], finished: [], paused: false, needsYou: 0 } }); // the top bar reads its queue
     return path === '/api/jobs'
       ? route.fulfill({ json: { jobs: [job(1)], noProfile: true, aiPaused: { kind: 'ai_auth', message: 'x' }, rejected: [], line: 5 } })
       : route.fulfill({ json: {} });
@@ -356,7 +356,7 @@ test('a moved copy: Not the same job removes the card, Undo brings it back', asy
     const req = route.request();
     const path = new URL(req.url()).pathname;
     if (path === '/api/searches') return route.fulfill({ json: { searches: [] } });
-    if (path === '/api/apply') return route.fulfill({ json: { now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
+    if (path === '/api/apply') return route.fulfill({ json: { enabled: true, now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
     if (path === '/api/jobs' && req.method() === 'GET') {
       return route.fulfill({ json: { jobs: [job(1), copyJob, { ...job(900, { status: 'done', outcome: 'Abandoned' }), company: 'Zillow' }], noProfile: false, rejected: [], line: 5,
         ...(listed && { duplicates: [{ jobId: 7, eventId: 70, dupOf: 900, confidence: 92, at: '2026-12-16T12:00:00.000Z' }] }) } });

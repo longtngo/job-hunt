@@ -186,6 +186,10 @@ export class ProfileService {
     this.store({ applyPaused: p });
   }
 
+  setApplyEnabled(on: boolean): void {
+    this.store({ applyEnabled: on });
+  }
+
   // ponytail: scoreWeights is stored as the controller's strict schema parsed it, not re-parsed here (apply is). Ceiling: a
   // caller that bypasses the controller could store an out-of-range weight. Upgrade: scoreWeights.parse(b.scoreWeights) -
   // the reader already resets a refused key to the default on read, so no score breaks either way.

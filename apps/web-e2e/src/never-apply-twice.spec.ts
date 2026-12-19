@@ -11,7 +11,7 @@ async function serve(page: Page) {
     const req = route.request();
     const path = new URL(req.url()).pathname;
     if (path === '/api/searches') return route.fulfill({ json: { searches: [] } });
-    if (path === '/api/apply') return route.fulfill({ json: { now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
+    if (path === '/api/apply') return route.fulfill({ json: { enabled: true, now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
     if (req.method() === 'POST') posts.push({ path, body: req.postDataJSON() });
     if (path === '/api/jobs' && req.method() === 'GET') return route.fulfill({ json: { jobs: [job(1, 'Acme'), copyJob], noProfile: false, rejected: [], line: 5 } });
     return route.fulfill({ status: 202, json: {} });

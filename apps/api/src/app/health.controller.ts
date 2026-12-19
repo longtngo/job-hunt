@@ -32,8 +32,8 @@ export class HealthController {
     // The agent is working (waiting on the user is idle): the shell holds the OS awake. A queued pipeline run counts too: a LinkedIn read waits 30-90 s between pages with no claim in flight.
     const apply = this.apply.summary();
     const busy = inFlightAi > 0 || this.pipeline.hasQueued() || applyWorking(apply) || this.search.isRunning() || this.learning.isRunning();
-    const { queue, now, paused } = apply;
+    const { queue, now, paused, enabled } = apply;
     // Only the pause kind: its message may hold account text.
-    return { ...base, shell: { ...(busy && { busy }), ...(aiPaused && { aiPaused: { kind: aiPaused.kind } }), apply: { queued: queue.length, running: now != null, paused } } };
+    return { ...base, shell: { ...(busy && { busy }), ...(aiPaused && { aiPaused: { kind: aiPaused.kind } }), apply: { queued: queue.length, running: now != null, paused, enabled } } };
   }
 }

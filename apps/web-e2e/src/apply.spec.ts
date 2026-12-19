@@ -37,7 +37,9 @@ let server: Server;
 let origin = '';
 const added: number[] = [];
 
-test.beforeAll(async () => {
+test.beforeAll(async ({ request }) => {
+  // A fresh server has Apply for me off (Settings, Labs); this file drives it.
+  expect((await request.post('/api/apply/enabled', { headers: H, data: { enabled: true } })).ok()).toBe(true);
   server = createServer((req, res) => {
     let body = '';
     req.setEncoding('utf8');
@@ -54,6 +56,9 @@ test.beforeAll(async () => {
 });
 
 test.afterAll(async ({ request }) => {
+  const s = (await (await request.get('/api/apply')).json()) as { now: { id: number } | null; queue: { id: number }[] };
+  const off = await request.post('/api/apply/enabled', { headers: H, data: { enabled: false, stopRuns: [...(s.now ? [s.now.id] : []), ...s.queue.map((r) => r.id)] } });
+  expect(off.ok()).toBe(true); // back to a fresh server's off (labs.spec starts from it)
   await request.put('/api/profile', { headers: H, data: { applyStop: 'unsure', applyReviewAt: 'page' } });
   for (const id of added) await request.patch(`/api/jobs/${id}`, { headers: H, data: { archived: true } });
   await new Promise<void>((r) => (server ? server.close(() => r()) : r()));

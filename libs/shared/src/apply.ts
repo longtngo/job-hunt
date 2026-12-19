@@ -80,7 +80,9 @@ export interface ApplyRunDetail extends ApplyRunView {
   /** The file name of the profile's saved resume; null when there is none. */
   savedResume: string | null;
 }
-export interface ApplyData { now: ApplyRunView | null; queue: ApplyRunView[]; finished: ApplyRunView[]; paused: boolean; /** A sign-in view holds the browser, so no queued run starts (present only then). */ signIn?: true; /** The slot's keep-open close timer is armed (present only then): the queue advances when it fires. */ closing?: true; needsYou: number }
+export interface ApplyData { now: ApplyRunView | null; queue: ApplyRunView[]; finished: ApplyRunView[]; paused: boolean; /** Labs: "Apply for me (Beta)" is on; off refuses every run starter. */ enabled: boolean; /** A sign-in view holds the browser, so no queued run starts (present only then). */ signIn?: true; /** The slot's keep-open close timer is armed (present only then): the queue advances when it fires. */ closing?: true; needsYou: number }
+/** What turning Apply for me off did: queued runs closed, and where the live run's stop landed (`confirm`: it may have sent; the client tells the user about `confirm` and any state still closing, and nothing for `closed`, `stopped`, `submitted` or none). */
+export type EnabledResult = { removed: number; liveEnd: ApplyState | null };
 export type ApplyFrame = { seq: number; runId: number | null; jpeg?: string; path?: string; host?: string };
 
 export const AnswerInput = z.strictObject({ fieldId: z.string().max(20), value: z.string().max(20_000).optional(), remember: z.boolean().optional(), skip: z.literal(true).optional() });

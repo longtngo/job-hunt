@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { cn } from 'cn';
 import { api } from '@/api/client';
-import { useAiAuth, useBrowser, useHealth, useInstallBrowser, useProfile, useUploadResume, type BrowserState } from '@/api/hooks';
+import { useAiAuth, useApplyEnabled, useBrowser, useHealth, useInstallBrowser, useProfile, useUploadResume, type BrowserState } from '@/api/hooks';
 import { Spin } from '@/features/applying/StepList';
 import { LoadingScreen } from '@/features/shell/StateScreens';
 
@@ -249,6 +249,7 @@ export function ClaudeAccount() {
   const qc = useQueryClient();
   const shell = !!useHealth().data?.shell;
   const auth = useAiAuth(shell).data;
+  const applyOn = useApplyEnabled(); // off: the sign-out notes do not mention Apply for me
   const signin = useSignIn(shell);
   const [asking, setAsking] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -278,7 +279,7 @@ export function ClaudeAccount() {
             </div>
             {asking && (
               <div className="mt-3 rounded-lg bg-lo-soft p-3.5">
-                <p><b>Sign out of Claude?</b> Apply for me will pause until you sign in again. Your jobs and resume stay.</p>
+                <p><b>Sign out of Claude?</b>{applyOn && ' Apply for me will pause until you sign in again.'} Your jobs and resume stay.</p>
                 {error && <p className="mt-2 text-sm text-destructive" role="alert">{error}</p>}
                 <div className="mt-2.5 flex gap-2"><Button onClick={signOut}>Sign out</Button><Button variant="outline" onClick={() => { setAsking(false); setError(null); }}>Stay signed in</Button></div>
               </div>
@@ -286,7 +287,7 @@ export function ClaudeAccount() {
           </>
         ) : (
           <div className="flex flex-wrap items-center gap-3">
-            <div className="min-w-48 flex-1"><span className="rounded-full bg-mid-soft px-2 py-px text-xs font-semibold text-mid">Signed out</span><span className="ml-1.5 text-muted-foreground">Apply for me is paused.</span></div>
+            <div className="min-w-48 flex-1"><span className="rounded-full bg-mid-soft px-2 py-px text-xs font-semibold text-mid">Signed out</span>{applyOn && <span className="ml-1.5 text-muted-foreground">Apply for me is paused.</span>}</div>
             <SignInBody s={signin} size="default" />
           </div>
         )}

@@ -3,14 +3,14 @@ import { useQueryClient } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { ApiError, api } from '@/api/client';
-import { pollFrames } from '@/api/hooks';
+import { pollFrames, useApplyEnabled } from '@/api/hooks';
 import { LiveFrame } from '@/features/live/LiveFrame';
 
 const LAUNCH = 'Chrome is not installed there, or the profile is in use by another window.';
 /** Per site: the view's path, the address bar's host and the copy that names it. */
 const SITES = {
-  linkedin: { name: 'LinkedIn', host: 'linkedin.com', waiting: 'Waiting for a LinkedIn read to finish…' },
-  greenhouse: { name: 'Greenhouse', host: 'my.greenhouse.io', waiting: 'Waiting for Apply for me to finish…' },
+  linkedin: { name: 'LinkedIn', host: 'linkedin.com', waiting: 'Waiting for a LinkedIn read to finish…', idle: 'Waiting for a LinkedIn read to finish…' },
+  greenhouse: { name: 'Greenhouse', host: 'my.greenhouse.io', waiting: 'Waiting for Apply for me to finish…', idle: 'Waiting for the app\'s browser to be free…' },
 } as const;
 
 type Ui = { s: 'starting'; waiting?: boolean } | { s: 'open'; jpeg: string; path: string } | { s: 'lost' } | { s: 'closed' } | { s: 'error'; message: string };
@@ -25,7 +25,9 @@ const startView = (V: string) => api('POST', V).then(() => undefined, (e: Error)
  * a tap opens the keyboard.
  */
 export function LiveLogin({ onLoggedIn, site = 'linkedin' }: { onLoggedIn: (name?: string) => void; site?: keyof typeof SITES }) {
-  const { name: SITE, host, waiting } = SITES[site];
+  const applyOn = useApplyEnabled();
+  const { name: SITE, host, ...text } = SITES[site];
+  const waiting = applyOn ? text.waiting : text.idle; // off: the wait is not named Apply for me
   const V = `integrations/${site}/view`;
   const qc = useQueryClient();
   const [ui, setUi] = useState<Ui>({ s: 'starting' });

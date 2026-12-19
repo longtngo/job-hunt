@@ -19,7 +19,7 @@ async function serve(page: Page, jobs: ReturnType<typeof job>[], rejectAfterMs =
     // A run with no detail: the run panel shows nothing (answering {} crashes it).
     if (path.startsWith('/api/apply/runs/')) return route.fulfill({ status: 404, json: { message: 'Not found' } });
     // The Applying tab's summary: nothing applying (the top bar reads its queue).
-    if (path === '/api/apply') return route.fulfill({ json: { now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
+    if (path === '/api/apply') return route.fulfill({ json: { enabled: true, now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
     const id = Number(path.split('/')[3]);
     const body = req.postDataJSON() as Record<string, unknown> | null;
     if (path === '/api/jobs' && req.method() === 'GET') return route.fulfill({ json: { jobs, noProfile: false, rejected: [], line: 5 } });
@@ -297,7 +297,7 @@ test.describe('focus returns', () => {
       const req = route.request();
       const path = new URL(req.url()).pathname;
       if (path === '/api/searches') return route.fulfill({ json: { searches: [] } });
-      if (path === '/api/apply') return route.fulfill({ json: { now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
+      if (path === '/api/apply') return route.fulfill({ json: { enabled: true, now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
       if (path === '/api/jobs' && req.method() === 'GET') {
         const snap = JSON.parse(JSON.stringify(s.jobs)); // the server's state when the request arrived
         const after = [...answered];

@@ -11,7 +11,7 @@ async function serve(page: Page) {
     if (path === '/api/searches') return route.fulfill({ json: { searches: [] } });
     if (path === '/api/profile') return route.fulfill({ json: { apply: { basicsConfirmed: true } } });
     if (path.startsWith('/api/apply/runs/')) return route.fulfill({ status: 404, json: { message: 'Not found' } });
-    if (path === '/api/apply') return route.fulfill({ json: { now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
+    if (path === '/api/apply') return route.fulfill({ json: { enabled: true, now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
     if (path === '/api/jobs') return route.fulfill({ json: { jobs, noProfile: false, rejected: [], line: 5 } });
     if (/^\/api\/jobs\/\d+\/runs$/.test(path)) return route.fulfill({ json: [] });
     const m = path.match(/^\/api\/jobs\/(\d+)$/);

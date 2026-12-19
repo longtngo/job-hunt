@@ -1,0 +1,96 @@
+import { useEffect, useState } from 'react';
+import { Switch } from 'radix-ui';
+import { ApiError } from '@/api/client';
+import { useApply, useSetApplyEnabled } from '@/api/hooks';
+import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Skeleton } from '@/components/ui/skeleton';
+
+/** What to tell the user about the live run after Stop: nothing when it closed, was stopped or was submitted (the job already shows as Applied); a confirm may have sent; any other state is still closing. */
+const endNotice = (end: string | null, at: string) => {
+  if (end === null || end === 'closed' || end === 'stopped' || end === 'submitted') return null;
+  return end === 'confirm' ? `Turned off. The form at ${at} may have been sent: answer Did it go through? in Applying.` : `Turned off. The form at ${at} is still closing.`;
+};
+
+/** Labs: the "Apply for me (Beta)" switch. Saves on change; turning it off with runs open asks first. */
+export function LabsSettings() {
+  const apply = useApply();
+  const set = useSetApplyEnabled();
+  const [ask, setAsk] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const d = apply.data;
+  // What the dialog names and what Stop posts are one snapshot: the ids come from the very list the user read.
+  const runs = d ? [...(d.now ? [d.now] : []), ...d.queue] : [];
+  const ids = runs.map((r) => r.id);
+  const liveAt = d?.now?.company ?? 'an unnamed company';
+  const left = [d?.queue.length ? `${d.queue.length} queued` : '', d?.now ? `1 ${d.now.state === 'stopped' ? 'form open' : 'filling a form'} at ${liveAt}` : ''].filter(Boolean).join(', ');
+  // The runs ended on their own while the dialog was open: nothing is left to stop, so it goes away (the switch stays on).
+  useEffect(() => { if (!ids.length) setAsk(false); }, [ids.length]);
+
+  if (apply.isError && !d) return <div className="p-4 text-sm">Could not load your settings.</div>;
+  if (!d) return <div className="p-4"><Skeleton className="h-40 w-full" /></div>;
+
+  const shown = set.isPending ? !!set.variables?.enabled : d.enabled;
+  // Any failure re-reads the server's answer (the off may be saved though the reply was lost). A 409 means a run came or went since the list was read: if any run is open, show the dialog with the fresh list so the user decides again. True when it was that refusal.
+  const reread = (e: Error) => {
+    const clash = e instanceof ApiError && e.status === 409;
+    void apply.refetch().then((r) => { if (clash && (r.data?.now || r.data?.queue.length)) setAsk(true); });
+    return clash;
+  };
+  // Only a 400 or 409 changed nothing; any other failure may have saved.
+  const undone = set.error instanceof ApiError && (set.error.status === 400 || set.error.status === 409);
+  const toggle = (enabled: boolean) => {
+    if (!enabled && ids.length) return setAsk(true);
+    setNotice(null);
+    set.mutate({ enabled }, { onError: reread });
+  };
+  const stop = () => {
+    set.mutate({ enabled: false, stopRuns: ids }, {
+      onSuccess: (r) => { setAsk(false); setNotice(endNotice(r.liveEnd, liveAt)); },
+      // Anything but that refusal shows on the card.
+      onError: (e) => { if (!reread(e)) setAsk(false); },
+    });
+  };
+
+  return (
+    <div className="w-full">
+      <h2 className="text-lg font-semibold">Labs</h2>
+      <p className="mb-3 text-sm text-muted-foreground">Features still being tried out. They are off until you turn them on.</p>
+      <div className="mb-4 grid gap-2 rounded-xl border bg-card p-4">
+        <div className="flex items-center justify-between gap-2">
+          <h3 id="labs-apply" className="flex items-center gap-2 text-base font-semibold">Apply for me <span className="rounded-full border px-2 py-0.5 text-xs font-normal text-muted-foreground">Beta</span></h3>
+          <label className="flex items-center gap-2 text-sm">
+            {set.isPending && <span aria-hidden="true" className="inline-block size-[13px] animate-spin rounded-full border-2 border-current border-t-transparent" />}
+            {shown ? 'On' : 'Off'}
+            <Switch.Root aria-labelledby="labs-apply" checked={shown} disabled={set.isPending} onCheckedChange={toggle}
+              className="inline-flex h-6 w-11 items-center rounded-full bg-input p-0.5 transition-colors data-[state=checked]:bg-primary disabled:opacity-50 max-sm:h-8 max-sm:w-14">
+              <Switch.Thumb className="block size-5 rounded-full bg-background transition-transform data-[state=checked]:translate-x-5 max-sm:size-7 max-sm:data-[state=checked]:translate-x-6" />
+            </Switch.Root>
+          </label>
+        </div>
+        <p className="text-sm">The app opens the job's application page in a browser it controls, fills the form from your profile and saved answers, and stops for you to review before submitting.</p>
+        <p className="text-xs text-muted-foreground">Turning it off hides Apply for me everywhere. Your saved answers and past runs are kept.</p>
+        {d.enabled && left && <p className="text-sm">Right now: {left}.</p>}
+        {notice && <p role="status" className="rounded-lg bg-lo-soft px-3.5 py-2.5 text-sm text-lo">{notice}</p>}
+        {set.isError && !ask && (
+          <p role="alert" className="flex flex-wrap items-center gap-2 text-sm text-destructive">
+            Could not save: {set.error.message.replace(/\.$/, '')}. {undone ? 'Your choice was undone.' : 'Your choice may or may not have been saved.'}
+            <Button size="sm" variant="outline" onClick={() => toggle(set.variables?.enabled === true)}>Retry</Button>
+          </p>
+        )}
+      </div>
+      <Dialog open={ask} onOpenChange={(o) => { if (o || set.isPending) return; set.reset(); setAsk(false); }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Turn off Apply for me?</DialogTitle>
+            <DialogDescription>{left} will stop. {d.queue.length ? `Queued runs are removed${d.now ? `; the form at ${liveAt} closes without submitting` : ''}` : `The form at ${liveAt} closes without submitting`}. Your saved answers and past runs are kept.</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" disabled={set.isPending} onClick={() => { set.reset(); setAsk(false); }}>Cancel</Button>
+            <Button variant="destructive" disabled={set.isPending} onClick={stop}>Stop them and turn off</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

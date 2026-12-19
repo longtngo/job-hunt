@@ -4,7 +4,7 @@ export interface HealthShell {
   aiPaused?: { kind: string };
   /** Health's `shell.busy`: the agent is actually working (search, pipeline, learning run, apply); waiting on the user is idle, except a stopped run whose keep-open timer will start the next queued run, which counts as working. Only ever true when present. */
   busy?: true;
-  apply: { queued: number; running: boolean; paused: boolean };
+  apply: { queued: number; running: boolean; paused: boolean; /** Labs switch; absent reads as on (older API, dev only). */ enabled?: boolean };
 }
 interface TrayModel {
   status: string;
@@ -31,13 +31,14 @@ export const ITEM = {
 /** The `shell` part of GET /api/health, or null unless every field has the expected type (the API is a separate process: check, don't cast). */
 export function parseHealth(body: unknown): HealthShell | null {
   const shell = (body as { shell?: unknown } | null)?.shell as { aiPaused?: unknown; apply?: unknown; busy?: unknown } | undefined;
-  const a = shell?.apply as { queued?: unknown; running?: unknown; paused?: unknown } | undefined;
+  const a = shell?.apply as { queued?: unknown; running?: unknown; paused?: unknown; enabled?: unknown } | undefined;
   if (!a || !Number.isInteger(a.queued) || typeof a.running !== 'boolean' || typeof a.paused !== 'boolean') return null;
   const kind = (shell?.aiPaused as { kind?: unknown } | undefined)?.kind;
   return {
     ...(typeof kind === 'string' && { aiPaused: { kind } }),
     ...(shell?.busy === true && { busy: true as const }),
-    apply: { queued: a.queued as number, running: a.running, paused: a.paused },
+    // enabled: absent = on; true = on; anything else (present, not a boolean) = off, so the tray never offers Apply actions it cannot justify.
+    apply: { queued: a.queued as number, running: a.running, paused: a.paused, ...(a.enabled !== undefined && { enabled: a.enabled === true }) },
   };
 }
 
@@ -67,11 +68,12 @@ export function trayModel(health: HealthShell | null, state: { fatal?: string; u
     const status = kind === 'ai_quota' ? 'Paused: Claude usage limit reached' : 'Paused: Claude needs attention'; // ponytail: billing/config/missing CLI share one line; the Inbox banner has the detail
     return { status, warning: true, items: menu([ITEM.resumeAi, ...update]) };
   }
-  const { queued, running, paused } = health.apply;
-  if (paused) return { status: 'Apply for me is paused', warning: false, items: menu([ITEM.resumeApply, ...update]) };
-  if (running || queued > 0) return { status: `Applying: ${running ? 1 : 0} running, ${queued} queued`, warning: false, items: menu(update, true) };
+  const { queued, running, paused, enabled } = health.apply;
+  const on = enabled !== false; // off wins over paused and running: no Apply status, no Apply actions
+  if (on && paused) return { status: 'Apply for me is paused', warning: false, items: menu([ITEM.resumeApply, ...update]) };
+  if (on && (running || queued > 0)) return { status: `Applying: ${running ? 1 : 0} running, ${queued} queued`, warning: false, items: menu(update, true) };
   if (state.updateAvailable) return { status: `Update available: ${state.updateAvailable}`, warning: false, items: menu(update) }; // v2: no Pause here
-  return { status: 'job-hunt is running', warning: false, items: menu([], true) };
+  return { status: 'job-hunt is running', warning: false, items: menu([], on) };
 }
 
 /** The notification text when `next` is a warning that differs from `prev` (null: first sight); null otherwise. */

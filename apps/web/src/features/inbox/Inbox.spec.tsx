@@ -1806,6 +1806,14 @@ describe('Snoozed section', () => {
     expect(within(screen.getByRole('navigation', { name: 'Inbox sections' })).queryByText('Snoozed')).toBeNull();
   });
 
+  it('off, the wake line does not name Apply for me', async () => {
+    server.use(http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, enabled: false, needsYou: 0 })));
+    view([snoozedJob(1)]);
+    open();
+    await waitFor(() => expect(screen.getByText('Snoozed jobs come back on their own at the time shown. Until then the re-score sweep and auto-dismiss skip them.')).toBeTruthy());
+    expect(screen.queryByText(/Until then Apply for me/)).toBeNull();
+  });
+
   it('has a rail chip with the count when jobs are snoozed, and the wake line shows under the header once open', () => {
     view([snoozedJob(1), snoozedJob(2)]);
     expect(within(screen.getByRole('navigation', { name: 'Inbox sections' })).getByText('Snoozed').parentElement?.textContent).toContain('2');
@@ -1963,5 +1971,53 @@ describe('inboxGroups snoozed', () => {
     const g = inboxGroups([sn(1, '2026-12-01T00:00:00Z'), sn(2, null), sn(6, '2026-11-25T03:00:00Z'), sn(5, '2026-11-25T10:00:00+09:00'), sn(7, null), job(4)]);
     expect(g.snoozed.map((j) => j.id)).toEqual([5, 6, 1, 2, 7]);
     expect([...g.ready, ...g.initial, ...g.failed, ...g.working].map((j) => j.id)).toEqual([4]);
+  });
+});
+
+describe('Inbox while Apply for me is off', () => {
+  const read = (enabled: boolean) => server.use(http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, enabled, needsYou: 0 })));
+  const ref = (o: object = {}) => ({ id: 1, company: 'CircleCI', companySource: 'post' as const, via: [], url: 'https://x.com/1', status: 'done' as const, archived: false, title: 'Staff Engineer', history: [{ kind: 'applied' as const, at: '2026-12-04T12:00:00Z' }], ...o });
+  const card = (id: number) => within(document.querySelector(`article[data-job-id="${id}"]`) as HTMLElement);
+  const rows = () => [job(1), job(2, { applying: { runId: 7, state: 'stopped' } })];
+  /** The surface goes once the off read lands (the client starts seeded "on"). */
+  const gone = (q: () => unknown) => waitFor(() => expect(q()).toBeNull());
+
+  it('on, Apply for me, Select and Open run show', async () => {
+    read(true);
+    view(rows());
+    expect(card(1).getByRole('button', { name: 'Apply for me' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Select' })).toBeTruthy();
+    expect(card(2).getByRole('button', { name: 'Open run' })).toBeTruthy();
+  });
+
+  it('off: no Apply for me, Select (so no bulk or basics card) or Open run; I applied stays', async () => {
+    read(false);
+    view(rows());
+    await gone(() => screen.queryByRole('button', { name: 'Select' }));
+    expect(screen.queryByRole('button', { name: 'Apply for me' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Apply for me \(/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Open run' })).toBeNull();
+    expect(card(1).getByRole('button', { name: 'I applied' })).toBeTruthy();
+    expect(card(2).getByRole('button', { name: 'I applied' })).toBeTruthy();
+  });
+
+  // The three places a copy's note offers it: the bottom row of a stopped copy, a block with no job named, a block with the job named.
+  const dups = () => [
+    job(2, { status: 'initialized', score: null, duplicateOf: ref(), blockedBy: ref(), copyBlock: true }),
+    job(7, { status: 'ingested', copyBlock: true }),
+    job(8, { status: 'ingested', duplicateOf: ref(), blockedBy: ref(), copyBlock: true }),
+  ];
+  it('on, every copy offers Apply anyway?', async () => {
+    read(true);
+    view(dups());
+    for (const id of [2, 7, 8]) expect(card(id).getByRole('button', { name: 'Apply anyway?' })).toBeTruthy();
+  });
+  it('off: no Apply anyway? on any copy; Not the same job and the history line stay', async () => {
+    read(false);
+    view(dups());
+    await gone(() => screen.queryByRole('button', { name: 'Apply anyway?' }));
+    expect(card(2).getByRole('button', { name: 'Not the same job' })).toBeTruthy();
+    expect(card(8).getByRole('button', { name: 'Not the same job' })).toBeTruthy();
+    expect(card(8).getByText(/You applied on/)).toBeTruthy();
   });
 });

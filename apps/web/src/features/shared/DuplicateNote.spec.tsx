@@ -191,6 +191,26 @@ describe('DuplicateNote on a copy waiting for the user (Board card and sheet)', 
   });
 });
 
+describe('the copy-block line follows the Apply for me switch', () => {
+  const OFF_ARMS: [string, object][] = [['a job is named', {}], ['no job is named', { duplicateOf: null, blockedBy: null }]];
+  const draw = (o: object, enabled: boolean) => {
+    const qc = testQueryClient();
+    qc.setQueryData(['apply'], { now: null, queue: [], finished: [], paused: false, needsYou: 0, enabled });
+    render(<QueryClientProvider client={qc}><DuplicateNote job={job(1, { status: 'done', outcome: 'Abandoned', duplicateOf: ref(), copyBlock: true, blockedBy: ref(), ...o })} onOpen={() => undefined} /></QueryClientProvider>);
+  };
+  it.each(OFF_ARMS)('on (%s): says Apply for me is off for this job', (_n, o) => {
+    draw(o, true);
+    expect(screen.getByText(copy.copies.off)).toBeTruthy();
+    expect(screen.queryByText(copy.copies.offQuiet)).toBeNull();
+  });
+  it.each(OFF_ARMS)('off (%s): names no feature', (_n, o) => {
+    draw(o, false);
+    expect(screen.getByText('You applied, or may have applied, to a copy of this job.')).toBeTruthy();
+    expect(screen.queryByText(copy.copies.off)).toBeNull();
+    expect(document.body.textContent).not.toContain('Apply for me');
+  });
+});
+
 describe('history lines', () => {
   const done = (o: Partial<HistoryItem>): HistoryItem => ({ kind: 'done', outcome: 'Abandoned', at: DEC16, ...o });
   it('a move the AI made reads "Moved to Done by the AI as a copy", never "You set it aside"', () => {

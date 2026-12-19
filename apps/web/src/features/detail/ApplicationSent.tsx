@@ -1,5 +1,6 @@
 import { useId, useState } from 'react';
 import type { JobDetail } from '@jh/shared';
+import { useApplyEnabled } from '@/api/hooks';
 import { Button } from '@/components/ui/button';
 import { Fields } from '@/features/applying/PanelCards';
 import { clock, dateTime, plural } from '@/lib/format';
@@ -7,6 +8,7 @@ import { clock, dateTime, plural } from '@/lib/format';
 /** What the agent sent for this job (its newest submitted run), above Interview rounds. Values come as recorded: a secret reads "(hidden)". */
 export function ApplicationSent({ d, onOpenRun }: { d: JobDetail; onOpenRun: (runId: number, jobId: number) => void }) {
   const id = useId();
+  const applyOn = useApplyEnabled(); // off: the run panel is hidden, so the step log has nowhere to open
   // A run the user confirmed went through has a record but may have no screenshot: the route 404s and the image goes.
   const [noShot, setNoShot] = useState(false);
   if (!d.applyRecord) return null;
@@ -34,7 +36,7 @@ export function ApplicationSent({ d, onOpenRun }: { d: JobDetail; onOpenRun: (ru
       ))}
       <div className="flex flex-wrap gap-1.5">
         <Button size="sm" variant="outline" className="max-sm:min-h-10" asChild><a href={`/api/apply/runs/${runId}/record`} download>Download the record (JSON)</a></Button>
-        <Button size="sm" variant="outline" className="max-sm:min-h-10" onClick={() => onOpenRun(runId, d.id)}>Open the run&apos;s step log</Button>
+        {applyOn && <Button size="sm" variant="outline" className="max-sm:min-h-10" onClick={() => onOpenRun(runId, d.id)}>Open the run&apos;s step log</Button>}
       </div>
     </section>
   );

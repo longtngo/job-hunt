@@ -1,6 +1,6 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { detail, noLearning, openProfileMenu, testQueryClient } from '../test/fixtures';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { copy, localDay, type JobSummary } from '@jh/shared';
 import { server } from '../test/setup';
@@ -27,7 +27,7 @@ describe('App shell', () => {
   beforeEach(() => server.use(
     http.get('*/api/profile', () => HttpResponse.json({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, autoDismiss: { enabled: false, below: 5 }, apply: {}, applyStop: 'unsure', applyReviewAt: 'page', applyKeepOpenMin: 10 })),
     http.get('*/api/learning', () => HttpResponse.json(noLearning)),
-    http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, needsYou: 0 })),
+    http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, enabled: true, needsYou: 0 })),
     http.get('*/api/apply/answers', () => HttpResponse.json([])),
     http.get('*/api/searches', () => HttpResponse.json({ searches: [] })),
     http.get('*/api/activity', () => HttpResponse.json({ events: [] })),
@@ -123,7 +123,7 @@ describe('App shell', () => {
   it('a job with an open apply run leaves the Inbox count; Applying counts the run and the queue, with what needs you', async () => {
     const r = (id: number, state: string) => ({ id, jobId: id, company: `Co${id}`, title: 'Engineer', score: 7, state, reason: null, turn: null, pos: null, filled: false, line: '', startedAt: null, endedAt: null, jobBack: false });
     serve({ jobs: [job(1, { applying: { runId: 1, state: 'waiting' } }), job(2, { applying: { runId: 2, state: 'queued' } }), job(3, { applying: { runId: 3, state: 'confirm' }, isNew: true }), job(4), job(5, { isNew: true }), job(6, { applying: { runId: 6, state: 'stopped' }, isNew: true })] });
-    server.use(http.get('*/api/apply', () => HttpResponse.json({ now: r(1, 'waiting'), queue: [r(2, 'queued')], finished: [r(3, 'confirm')], paused: false, needsYou: 2 })));
+    server.use(http.get('*/api/apply', () => HttpResponse.json({ now: r(1, 'waiting'), queue: [r(2, 'queued')], finished: [r(3, 'confirm')], paused: false, enabled: true, needsYou: 2 })));
     renderApp();
     expect(await screen.findByRole('tab', { name: 'Applying 2, 2 needs you' })).toBeTruthy();
     // A stopped run's job is back in the Inbox (Stop puts the job back).
@@ -144,7 +144,7 @@ describe('App shell', () => {
     const r = { id: 1, jobId: 1, company: 'Co1', title: 'Engineer', score: 7, reason: null, turn: null, pos: null, filled: true, line: '', startedAt: null, endedAt: '2026-11-28T10:00:00.000Z', jobBack: true, ...o };
     serve({ jobs: [job(1, { applying: { runId: 1, state: 'review' } })] });
     server.use(
-      http.get('*/api/apply', () => HttpResponse.json({ now: r, queue: [], finished: [], paused: false, needsYou: 1 })),
+      http.get('*/api/apply', () => HttpResponse.json({ now: r, queue: [], finished: [], paused: false, enabled: true, needsYou: 1 })),
       http.get('*/api/apply/runs/1', () => HttpResponse.json({ ...r, control: 'agent', steps: [], questions: [], drafts: [], closeAt: null, keepOpenMin: 10, record: null, host: 'x.test', stepOf: null, page: 1, review: null, ...o })),
       http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })),
     );
@@ -170,7 +170,7 @@ describe('App shell', () => {
       const r = { id: 1, jobId: 1, company: 'Co1', title: 'Engineer', score: 7, reason: null, turn: null, pos: null, filled: true, line: '', startedAt: null, endedAt: '2026-11-28T10:00:00.000Z', jobBack: true, ...o };
       serve({ jobs: [job(1, { applying: { runId: 1, state: 'review' } })] });
       server.use(
-        http.get('*/api/apply', () => HttpResponse.json({ now: r, queue: [], finished: [], paused: false, needsYou: 1 })),
+        http.get('*/api/apply', () => HttpResponse.json({ now: r, queue: [], finished: [], paused: false, enabled: true, needsYou: 1 })),
         http.get('*/api/apply/runs/1', () => HttpResponse.json({ ...r, control: 'agent', steps: [], questions: [], drafts: [], closeAt: null, keepOpenMin: 10, record: null, host: 'x.test', stepOf: null, page: 1, review: null, ...o })),
         http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })),
       );
@@ -190,7 +190,7 @@ describe('App shell', () => {
     const r = { id: 1, jobId: 1, company: 'Co1', title: 'Engineer', score: 7, state: 'running', reason: null, turn: null, pos: null, filled: false, line: '', startedAt: null, endedAt: null, jobBack: true };
     serve({ jobs: [job(1, { applying: { runId: 1, state: 'running' } })] });
     server.use(
-      http.get('*/api/apply', () => HttpResponse.json({ now: r, queue: [], finished: [], paused: false, needsYou: 0 })),
+      http.get('*/api/apply', () => HttpResponse.json({ now: r, queue: [], finished: [], paused: false, enabled: true, needsYou: 0 })),
       http.get('*/api/apply/runs/1', () => HttpResponse.json({ ...r, control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1 })),
       http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })),
     );
@@ -221,7 +221,7 @@ describe('App shell', () => {
       const r = { id: 1, jobId: 1, company: 'Co1', title: 'Engineer', score: 7, turn: null, pos: null, filled: true, line: '', startedAt: null, endedAt: '2026-11-28T10:00:00.000Z', jobBack: true, ...o };
       serve({ jobs: [job(1, { applying: { runId: 1, state: 'review' } })] });
       server.use(
-        http.get('*/api/apply', () => HttpResponse.json({ now: r, queue: [], finished: [], paused: false, needsYou: 1 })),
+        http.get('*/api/apply', () => HttpResponse.json({ now: r, queue: [], finished: [], paused: false, enabled: true, needsYou: 1 })),
         http.get('*/api/apply/runs/1', () => HttpResponse.json({ ...r, control: 'agent', steps: [], questions: [], drafts: [], closeAt: null, keepOpenMin: 10, record: null, host: 'x.test', stepOf: null, page: 1, review: null, ...o })),
         http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })),
         http.get('*/api/jobs/:id/chat', () => HttpResponse.json({ messages: [], busy: false })),
@@ -252,7 +252,7 @@ describe('App shell', () => {
       const r = { id: 1, jobId: 1, company: 'Co1', title: 'Engineer', score: 7, reason: null, turn: null, pos: null, filled: true, line: '', startedAt: null, endedAt: '2026-11-28T10:00:00.000Z', jobBack: true, ...o };
       serve({ jobs: [job(1, { applying: { runId: 1, state: 'review' } })] });
       server.use(
-        http.get('*/api/apply', () => HttpResponse.json({ now: r, queue: [], finished: [], paused: false, needsYou: 1 })),
+        http.get('*/api/apply', () => HttpResponse.json({ now: r, queue: [], finished: [], paused: false, enabled: true, needsYou: 1 })),
         http.get('*/api/apply/runs/1', () => HttpResponse.json({ ...r, control: 'agent', steps: [], questions: [], drafts: [], closeAt: null, keepOpenMin: 10, record: null, host: 'x.test', stepOf: null, page: 1, review: null, ...o })),
         http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })),
       );
@@ -274,7 +274,7 @@ describe('App shell', () => {
     const r = { id: 1, jobId: 1, company: 'Co1', title: 'Engineer', score: 7, state: 'running', reason: null, turn: null, pos: null, filled: false, line: '', startedAt: null, endedAt: null, jobBack: true };
     serve({ jobs: [job(1, { applying: { runId: 1, state: 'running' } }), job(2)] });
     server.use(
-      http.get('*/api/apply', () => HttpResponse.json({ now: r, queue: [], finished: [], paused: false, needsYou: 0 })),
+      http.get('*/api/apply', () => HttpResponse.json({ now: r, queue: [], finished: [], paused: false, enabled: true, needsYou: 0 })),
       http.get('*/api/apply/runs/1', () => HttpResponse.json({ ...r, control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1 })),
       http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })),
       http.get('*/api/jobs/:id/chat', () => HttpResponse.json({ messages: [], busy: false })),
@@ -309,7 +309,7 @@ describe('App shell', () => {
     const r = { id: 1, jobId: 1, company: 'Co1', title: 'Engineer', score: 7, state: 'running', reason: null, turn: null, pos: null, filled: false, line: '', startedAt: null, endedAt: null, jobBack: true };
     serve({ jobs: [job(1, { applying: { runId: 1, state: 'running' } })] });
     server.use(
-      http.get('*/api/apply', () => HttpResponse.json({ now: r, queue: [], finished: [], paused: false, needsYou: 0 })),
+      http.get('*/api/apply', () => HttpResponse.json({ now: r, queue: [], finished: [], paused: false, enabled: true, needsYou: 0 })),
       http.get('*/api/apply/runs/1', () => HttpResponse.json({ ...r, control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1 })),
       http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })),
     );
@@ -364,7 +364,7 @@ describe('App shell', () => {
     const r = { id: 1, jobId: 1, company: 'Co1', title: 'Engineer', score: 7, state: 'stopped', reason: 'by-you', turn: null, pos: null, filled: false, line: '', startedAt: null, endedAt: null, jobBack: true };
     serve({ jobs: [job(1, { applying: { runId: 1, state: 'stopped' } })] });
     server.use(
-      http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [r], paused: false, needsYou: 0 })),
+      http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [r], paused: false, enabled: true, needsYou: 0 })),
       http.get('*/api/apply/runs/1', () => HttpResponse.json({ ...r, control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1 })),
       http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })),
       http.get('*/api/jobs/:id/chat', () => HttpResponse.json({ messages: [], busy: false })),
@@ -1155,5 +1155,112 @@ describe('App shell', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Open' }));
     await waitFor(() => expect(screen.queryByLabelText('Job links')).toBeNull());
     expect(await screen.findByRole('button', { name: 'Close' })).toBeTruthy();
+  });
+
+  describe('Apply for me off', () => {
+    const AT = '2026-11-28T10:47:00.000Z';
+    const run = (id: number, o: object = {}) => ({ id, jobId: id, company: `Co${id}`, title: 'Engineer', score: 7, state: 'queued', reason: null, turn: null, pos: null, filled: false, line: '', startedAt: AT, endedAt: null, jobBack: false, ...o });
+    const read = (o: object = {}) => server.use(http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, enabled: false, needsYou: 0, ...o })));
+    const tabs = () => screen.getAllByRole('tab').map((t) => t.textContent);
+
+    it('hides the Applying tab and its badge; on, the tab is there', async () => {
+      serve({ jobs: [job(1)] });
+      read();
+      renderApp();
+      await screen.findByRole('tab', { name: 'Inbox 1' });
+      await waitFor(() => expect(tabs()).toEqual(['Inbox 1', 'Board', 'Searches', 'Activity']));
+      cleanup();
+      server.use(http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, enabled: true, needsYou: 0 })));
+      renderApp();
+      expect(await screen.findByRole('tab', { name: /^Applying/ })).toBeTruthy();
+    });
+
+    it('a run at "Did it go through?" keeps the Applying tab with its needs-you badge, its page lists only that run, and Show opens its answer card', async () => {
+      serve({ jobs: [job(1)] });
+      read({ needsYou: 1, finished: [run(5, { state: 'confirm', endedAt: AT }), run(6, { state: 'submitted', endedAt: AT })] });
+      server.use(
+        http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })),
+        http.get('*/api/apply/runs/:id', ({ params }) => HttpResponse.json({ ...run(Number(params.id), { state: 'confirm', endedAt: AT }), control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1, appliedBefore: null, savedResume: null })),
+      );
+      renderApp();
+      const tab = await screen.findByRole('tab', { name: 'Applying 1, 1 needs you' });
+      fireEvent.mouseDown(tab, { button: 0 });
+      expect(await screen.findByText('Co5')).toBeTruthy();
+      expect(screen.queryByText('Co6')).toBeNull();
+      expect(screen.queryByRole('heading', { name: 'Now' })).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Show' }));
+      expect(await screen.findByRole('button', { name: 'Yes, it was sent' })).toBeTruthy();
+      expect(screen.getByRole('tab', { name: '🌐 Apply: Co5' })).toBeTruthy();
+    });
+
+    it('a link to the Applying tab is not left before the apply read lands: on, it stays', async () => {
+      window.history.replaceState(null, '', '/?tab=applying');
+      serve({ jobs: [job(1)] });
+      server.use(http.get('*/api/apply', async () => { await new Promise((r) => setTimeout(r, 150)); return HttpResponse.json({ now: null, queue: [], finished: [], paused: false, enabled: true, needsYou: 0 }); }));
+      render(<QueryClientProvider client={testQueryClient(false)}><App /></QueryClientProvider>); // no seeded read: unknown until it lands
+      await screen.findByRole('tab', { name: 'Inbox 1' });
+      await act(async () => { await new Promise((r) => setTimeout(r, 60)); });
+      expect(window.location.search).toBe('?tab=applying'); // not moved to the Inbox meanwhile
+      expect((await screen.findByRole('tab', { name: /^Applying/ })).getAttribute('aria-selected')).toBe('true');
+    });
+
+    it('the badge counts only the runs the page lists: a stopped keep-open run in now is not one', async () => {
+      serve({ jobs: [job(1)] });
+      read({ needsYou: 2, now: run(8, { state: 'stopped' }), finished: [run(5, { state: 'confirm', endedAt: AT })] });
+      renderApp();
+      expect(await screen.findByRole('tab', { name: 'Applying 1, 1 needs you' })).toBeTruthy();
+    });
+
+    it('answering the last run at "Did it go through?" leaves the empty Applying tab for the Inbox', async () => {
+      serve({ jobs: [job(1)] });
+      let answered = false;
+      server.use(
+        http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: answered ? [] : [run(5, { state: 'confirm', endedAt: AT })], paused: false, enabled: false, needsYou: answered ? 0 : 1 })),
+        http.post('*/api/apply/runs/:id/confirm', () => { answered = true; return new HttpResponse(null, { status: 204 }); }),
+      );
+      renderApp();
+      fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Applying 1, 1 needs you' }), { button: 0 });
+      fireEvent.click(await screen.findByRole('button', { name: 'Yes' }));
+      const inbox = await screen.findByRole('tab', { name: 'Inbox 1' });
+      await waitFor(() => expect(inbox.getAttribute('aria-selected')).toBe('true'));
+      expect(screen.queryByRole('tab', { name: /^Applying/ })).toBeNull();
+      expect(document.querySelector('article[data-job-id="1"]')).toBeTruthy();
+    });
+
+    it('a run tab in the side panel is not drawn while off, unless that run waits at "Did it go through?"', async () => {
+      window.history.replaceState(null, '', '/?run=7');
+      serve({ jobs: [job(1)] });
+      server.use(
+        http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })),
+        http.get('*/api/apply/runs/:id', ({ params }) => HttpResponse.json({ ...run(Number(params.id), { state: 'stopped', jobId: 1, company: 'Co1', endedAt: AT }), control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1, appliedBefore: null, savedResume: null })),
+      );
+      read();
+      renderApp();
+      await screen.findByRole('tab', { name: 'Inbox 1' });
+      await act(async () => { await new Promise((r) => setTimeout(r, 150)); });
+      expect(screen.queryByRole('tab', { name: '🌐 Apply: Co1' })).toBeNull();
+      expect(screen.queryByRole('complementary', { name: 'Apply for me' })).toBeNull();
+      expect(document.querySelector('header')?.parentElement?.className).not.toContain('max-[900px]:hidden'); // the hidden run tab does not take the phone screen from the app
+      cleanup();
+      read({ finished: [run(7, { state: 'confirm', jobId: 1, company: 'Co1', endedAt: AT })], needsYou: 1 });
+      server.use(http.get('*/api/apply/runs/:id', ({ params }) => HttpResponse.json({ ...run(Number(params.id), { state: 'confirm', jobId: 1, company: 'Co1', endedAt: AT }), control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1, appliedBefore: null, savedResume: null })));
+      renderApp();
+      expect(await screen.findByRole('tab', { name: '🌐 Apply: Co1' })).toBeTruthy();
+    });
+
+    it('an expanded run left open when it goes off neither fills the screen nor hides the app', async () => {
+      window.history.replaceState(null, '', '/?run=7');
+      serve({ jobs: [job(1)] });
+      const body = (id: number) => ({ ...run(id, { state: 'stopped', jobId: 1, company: 'Co1', endedAt: AT }), control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1, appliedBefore: null, savedResume: null });
+      server.use(http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })), http.get('*/api/apply/runs/:id', ({ params }) => HttpResponse.json(body(Number(params.id)))));
+      renderApp(); // seeded on, and the default read says on
+      fireEvent.click(await screen.findByRole('button', { name: 'Expand' }));
+      const shell = () => document.querySelector('header')?.parentElement as HTMLElement;
+      await waitFor(() => expect(shell().className).toMatch(/(^|\s)hidden(\s|$)/)); // on: the run fills the screen
+      read();
+      await act(async () => { await qc.invalidateQueries({ queryKey: ['apply'] }); });
+      await waitFor(() => expect(screen.queryByLabelText('Run screen')).toBeNull());
+      expect(shell().className).not.toMatch(/(^|\s)hidden(\s|$)/);
+    });
   });
 });

@@ -68,7 +68,7 @@ function setup(f: Fixture) {
       cfg: { home: f.home, port: 3430, fakeReader: true },
       runner: (o) => new ApplyRunner({ ...o, timing: TIMING }),
     });
-  f.handle.db.update(profile).set({ applyJson: JSON.stringify({ fullName: 'Ada Lovelace', email: 'ada@x.io', basicsConfirmed: true }), applyStop: 'never' }).where(eq(profile.id, 1)).run();
+  f.handle.db.update(profile).set({ applyJson: JSON.stringify({ fullName: 'Ada Lovelace', email: 'ada@x.io', basicsConfirmed: true }), applyStop: 'never', applyEnabled: true }).where(eq(profile.id, 1)).run();
   return { browser, service };
 }
 const jobAt = (f: Fixture, url: string) => {

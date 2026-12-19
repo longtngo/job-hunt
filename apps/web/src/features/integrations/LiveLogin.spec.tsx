@@ -509,6 +509,14 @@ describe('LiveLogin', () => {
       expect(screen.queryByText(/LinkedIn/)).toBeNull();
     });
 
+    it('while Apply for me is off the wait does not name it', async () => {
+      server.use(http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, enabled: false, needsYou: 0 })));
+      gh([open(1, { state: 'starting', jpeg: undefined, waiting: true }), open(2, { state: 'starting', jpeg: undefined }), open(3)]);
+      renderWithClient(<LiveLogin onLoggedIn={vi.fn()} site="greenhouse" />, false); // no seeded read: off from the start
+      expect(await screen.findByText("Waiting for the app's browser to be free…")).toBeTruthy();
+      expect(screen.queryByText(/Apply for me/)).toBeNull();
+    });
+
     it('closed, error and Reconnect name Greenhouse; the Reconnect probe polls the greenhouse frame, not a second start', async () => {
       const li = linkedinHits();
       const log = gh([open(1), 'error', open(3), { seq: 4, viewId: 'v1', state: 'closed', reason: 'idle' }]);

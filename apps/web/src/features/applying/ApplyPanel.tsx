@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { APPLY_SLOT_STATES, applyCopy, copy, noUsableApply, type ApplyRunDetail } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { ConfirmButton } from '@/components/ui/confirm-button';
-import { useApply, useApplyAction, useApplyAgain, useApplyRun, useAttaching, useControl, useEnqueue, useKeepOpen, useOnce, useStartOver } from '@/api/hooks';
+import { useApply, useApplyEnabled, useApplyAction, useApplyAgain, useApplyRun, useAttaching, useControl, useEnqueue, useKeepOpen, useOnce, useStartOver } from '@/api/hooks';
 import { cn } from '@/lib/utils';
 import { mmss, plural, shortDate } from '@/lib/format';
 import { History, OtherLink } from '@/features/shared/DuplicateNote';
@@ -183,7 +183,10 @@ function StateCard({ r, closingIn, onClose, onSettings, onOpenJob, onProfile }: 
 /** The run's page, its cards and its steps: the side panel's own `aside`, a tab of the side panel (no aside, no Expand, no Close), the expanded run screen, or a floating view. */
 export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings, onProfile, onApplying }: ApplyPanelProps) {
   const { data: r, isError } = useApplyRun(runId);
-  const queue = (useApply().data?.queue ?? []).filter((q) => q.id !== runId);
+  const applyOn = useApplyEnabled();
+  // Off, the panel is only the "Did it go through?" card: no queue line pointing at the Applying tab.
+  const waiting = useApply().data?.queue ?? [];
+  const queue = applyOn ? waiting.filter((q) => q.id !== runId) : [];
   // The stopped page's keep-open countdown: from a minute before closeAt, ticking each second.
   const ticking = r?.state === 'stopped' && r.closeAt != null;
   const [now, setNow] = useState(Date.now);

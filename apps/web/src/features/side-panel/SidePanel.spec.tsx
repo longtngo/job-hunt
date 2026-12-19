@@ -18,7 +18,7 @@ const jobs = [job(1, { company: 'Acme', title: 'Backend' }), job(2, { company: '
 const run = (id: number, jobId: number, state: ApplyRunView['state'] = 'running'): ApplyRunView => ({ id, jobId, company: `Run${id}`, title: 't', score: 7, state, reason: null, turn: null, pos: null, filled: false, line: '', startedAt: null, endedAt: null, jobBack: true });
 const serve = (apply: Partial<ApplyData> = {}) => server.use(
   http.get('*/api/jobs', () => HttpResponse.json({ jobs })),
-  http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, needsYou: 0, ...apply })),
+  http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, needsYou: 0, enabled: true, ...apply })),
 );
 
 /** The real hook, seeded with `seed`, with every dispatched action recorded. */
@@ -311,6 +311,46 @@ describe('SidePanel', () => {
       const s = await sep();
       expect(fireEvent.keyDown(s, { key: 'Tab' })).toBe(true);
       expect(fireEvent.keyDown(s, { key: 'ArrowLeft' })).toBe(false);
+    });
+  });
+
+  describe('while Apply for me is off', () => {
+    it('on, the ＋ menu offers Apply for me and every apply tab is drawn', async () => {
+      serve({ now: run(7, 2), finished: [run(9, 1, 'confirm')] });
+      mount({ ...tabs(chat(1), apply(7, 2), apply(9, 1)), active: 1 });
+      await vi.waitFor(() => expect(screen.getAllByRole('tab').map((x) => x.textContent)).toEqual(['💬 Chat: Acme', '🌐 Apply: Globex', '🌐 Apply: Acme']));
+      expect(await screen.findByText('apply 7')).toBeTruthy();
+      const menu = await openMenu();
+      expect(within(menu).getByRole('menuitem', { name: /Apply for me/ })).toBeTruthy();
+    });
+
+    it('the ＋ menu has no Apply for me', async () => {
+      serve({ enabled: false });
+      mount(tabs(chat(1)));
+      await vi.waitFor(async () => {
+        const menu = await openMenu();
+        expect(within(menu).queryByRole('menuitem', { name: /Apply for me/ })).toBeNull();
+        expect(within(menu).getByRole('menuitem', { name: 'Side chat' })).toBeTruthy();
+      });
+    });
+
+    it('a hidden apply run active beside a chat: the chat tab is selected and its body shows before any click', async () => {
+      serve({ enabled: false });
+      mount({ ...tabs(chat(1), apply(7, 2)), active: 1 });
+      const t = await screen.findByRole('tab', { name: '💬 Chat: Acme' });
+      await vi.waitFor(() => expect(screen.getAllByRole('tab')).toHaveLength(1));
+      expect(t.getAttribute('aria-selected')).toBe('true');
+      expect((screen.getByTestId('chat-1') as HTMLElement).closest('[role="tabpanel"]')?.hasAttribute('hidden')).toBe(false);
+    });
+
+    it('an apply tab is drawn only for a run at "Did it go through?": no tab, no panel, no Expand for the others', async () => {
+      serve({ enabled: false, finished: [run(9, 1, 'confirm')] });
+      mount({ ...tabs(chat(1), apply(7, 2), apply(9, 1)), active: 1 });
+      await vi.waitFor(() => expect(screen.getAllByRole('tab').map((x) => x.textContent)).toEqual(['💬 Chat: Acme', '🌐 Apply: Acme']));
+      expect(screen.queryByText('apply 7')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Expand' })).toBeNull();
+      fireEvent.click(screen.getByRole('tab', { name: '🌐 Apply: Acme' }));
+      expect(await screen.findByText('apply 9')).toBeTruthy();
     });
   });
 });

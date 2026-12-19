@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { ChevronDownIcon } from 'lucide-react';
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet';
-import { useJob, useMarkViewed, useRun, useSetStatus, useUndoMove } from '@/api/hooks';
+import { useApplyEnabled, useJob, useMarkViewed, useRun, useSetStatus, useUndoMove } from '@/api/hooks';
 import { notFound } from '@/api/client';
 import { Badge, MetaLine, statusLabel } from '@/features/shared/MetaLine';
 import { YoursBadge } from '@/features/shared/RatedBadge';
@@ -81,6 +81,7 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
   const [last, setLast] = useState(readLast);
   const statusRef = useRef<HTMLButtonElement>(null);
   const run = useRun();
+  const applyOn = useApplyEnabled();
   // ponytail: silent, the automatic ask is not the user's action; a refused or failed ask shows nothing and is tried again next page load.
   const { mutate: askStale } = useRun({ silent: true });
   const stale = !!d.companyResearch?.research?.stale;
@@ -182,8 +183,8 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
       )}
       <FollowUp d={d} />
       <div className="flex flex-wrap gap-1.5 border-b px-5 py-2.5">
-        {/* The job's open apply run (queued through a stopped form) shows in the run panel. */}
-        {openRun && <Button size="sm" className="max-sm:min-h-10" onClick={() => onOpenRun(openRun.runId, d.id)}>Open run</Button>}
+        {/* The job's open apply run (queued through a stopped form) shows in the run panel; off, only one at "Did it go through?" does. */}
+        {openRun && (applyOn || openRun.state === 'confirm') && <Button size="sm" className="max-sm:min-h-10" onClick={() => onOpenRun(openRun.runId, d.id)}>Open run</Button>}
         <Button size="sm" variant="outline" className="max-sm:min-h-10" onClick={() => { onChat(d.id); onClose(); }}>💬 Side chat</Button>
         {d.url !== '' && <Button size="sm" variant="outline" asChild><a href={d.url} target="_blank" rel="noopener noreferrer">Open original post</a></Button>}
         {/* A stopped copy is carried on only from its note: these would skip that decision. */}

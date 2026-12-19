@@ -404,7 +404,7 @@ const renderApp = () => { qcApp = testQueryClient(); return render(<QueryClientP
 beforeEach(() => server.use(
   http.get('*/api/jobs', () => HttpResponse.json({ ...jobsBody, ...(aiPaused && { aiPaused }) })),
   http.get('*/api/learning', () => HttpResponse.json(noLearning)),
-  http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, needsYou: 0 })),
+  http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, needsYou: 0, enabled: true })),
   http.get('*/api/apply/answers', () => HttpResponse.json([])),
   http.get('*/api/searches', () => HttpResponse.json({ searches: [] })),
   http.get('*/api/activity', () => HttpResponse.json({ events: [] })),
@@ -642,6 +642,24 @@ describe('Settings: Claude account', () => {
     expect(count('ai/auth/logout')).toBe(1);
     expect(screen.getByText('Apply for me is paused.')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Sign in with Claude' })).toBeTruthy();
+  });
+
+  describe('Apply for me off', () => {
+    const off = () => server.use(http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, enabled: false, needsYou: 0 })));
+    it('the sign-out question does not mention Apply for me', async () => {
+      off();
+      auth = { loggedIn: true, method: 'claude.ai' };
+      tab();
+      fireEvent.click(await screen.findByRole('button', { name: 'Sign out of Claude' }));
+      await waitFor(() => expect(screen.getByText(/^Sign out of Claude\?/).closest('p')?.textContent).toBe('Sign out of Claude? Your jobs and resume stay.'));
+    });
+    it('the signed-out row does not say Apply for me is paused', async () => {
+      off();
+      auth = { loggedIn: false, method: null };
+      tab();
+      expect(await screen.findByText('Signed out')).toBeTruthy();
+      await waitFor(() => expect(screen.queryByText('Apply for me is paused.')).toBeNull());
+    });
   });
 
   it('a refused sign-out shows the reason and keeps the question open', async () => {

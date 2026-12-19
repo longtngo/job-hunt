@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react';
 import type { McpFeature, McpServerView } from '@jh/shared';
 import { MCP_FEATURES } from '@jh/shared';
-import { usePatchMcpServer } from '@/api/hooks';
+import { useApplyEnabled, usePatchMcpServer } from '@/api/hooks';
 
 const SAVED_MS = 2500;
 
 /** Features by servers. A tick sends the server's whole `features` list. */
 export function FeatureGrid({ servers, customAllowed, added }: { servers: McpServerView[]; customAllowed: boolean; added?: McpServerView }) {
   const patch = usePatchMcpServer();
+  const applyOn = useApplyEnabled(); // Essay drafts exist only for Apply for me
   const [saved, setSaved] = useState<McpFeature | null>(null); // the feature whose tick was just saved; clears after a moment or on the next tick
   useEffect(() => {
     if (!saved) return;
@@ -22,7 +23,7 @@ export function FeatureGrid({ servers, customAllowed, added }: { servers: McpSer
         <table className="w-full text-sm">
           <thead><tr><th className="p-2 text-left font-medium">Feature</th>{servers.map((s) => <th key={s.id} className="p-2 text-center font-medium">{s.name}</th>)}</tr></thead>
           <tbody>
-            {MCP_FEATURES.map((f) => (
+            {MCP_FEATURES.filter((f) => f.id !== 'essay' || applyOn).map((f) => (
               <tr key={f.id} className="border-t">
                 <td className="p-2">
                   <b>{f.label}</b>{saved === f.id && <span role="status" className="ml-2 text-hi">Saved</span>}

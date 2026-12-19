@@ -5,7 +5,7 @@ import { TriangleAlert } from 'lucide-react';
 import { EMPTY_TRACE, type ChatEvent, type ChatInput, type ChatMessage } from '@jh/shared';
 import { ApiError, notFound } from '@/api/client';
 import { sendChat, useChat, useClearChat, useStopChat } from '@/api/chat';
-import { useApplyRun, useJob, useProfile } from '@/api/hooks';
+import { useApplyEnabled, useApplyRun, useJob, useProfile } from '@/api/hooks';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -104,11 +104,12 @@ export function SideChat({ jobId, hidden, onAddSource, onManageSources, onClose 
   const msgs = useRef<HTMLDivElement>(null);
   const chat = useChat(jobId, { hidden, streaming });
   // A hidden tab reads neither the job nor its apply run (both poll); they load from the cache when it is shown.
+  const applyOn = useApplyEnabled(); // off: no run is read, so no essay chips
   const jobQ = useJob(hidden ? null : jobId);
   const job = jobQ.data;
   const resumeFile = useProfile().data?.resumeFile ?? null;
   // Questions live on a run with a page open: a queued run has none yet and a confirm run none left (its 1 s poll would buy nothing).
-  const asking = job?.applying && job.applying.state !== 'queued' && job.applying.state !== 'confirm' ? job.applying.runId : null;
+  const asking = applyOn && job?.applying && job.applying.state !== 'queued' && job.applying.state !== 'confirm' ? job.applying.runId : null;
   const essays = useApplyRun(hidden ? null : asking).data?.questions.filter((q) => q.kind === 'essay') ?? [];
   const stop = useStopChat(jobId);
   // A hidden tab neither polls nor refetches on focus: shown again, it reads the chat at once (a reply may have started or ended meanwhile).

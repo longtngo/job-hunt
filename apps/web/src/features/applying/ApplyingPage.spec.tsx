@@ -1,9 +1,9 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import type { ApplyData, ApplyRunView } from '@jh/shared';
 import { Tabs } from '@/components/ui/tabs';
 import { server } from '../../test/setup';
-import { renderWithClient } from '../../test/fixtures';
+import { renderWithClient as render0 } from '../../test/fixtures';
 import { TopBar } from '@/features/shell/TopBar';
 import { ApplyingPage } from './ApplyingPage';
 import { ApplyPanel } from './ApplyPanel';
@@ -23,8 +23,10 @@ const seeded = (o: Partial<ApplyData> = {}): ApplyData => ({
     run(16, { company: 'Kestrel Bank', state: 'closed', reason: 'timed-out', jobBack: false, pos: null, endedAt: ENDED }),
     run(17, { company: 'Orbital Freight', state: 'closed', reason: 'no-apply', jobBack: true, pos: null, endedAt: ENDED }),
   ],
-  paused: false, needsYou: 2, ...o,
+  paused: false, enabled: true, needsYou: 2, ...o,
 });
+// Every test serves its own read: no seeded one.
+const renderWithClient = (ui: React.ReactElement) => render0(ui, false);
 const serve = (d: ApplyData) => server.use(http.get('*/api/apply', () => HttpResponse.json(d)));
 /** Records each request's path, query and body; answers with the status. */
 const spy = (method: 'post' | 'delete', path: string, status = 204, body?: object) => {
@@ -237,6 +239,11 @@ describe('TopBar', () => {
     expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Inbox 11', 'Applying 3, 1 needs you', 'Board', 'Searches', 'Activity']);
   });
 
+  it('applyingShown false drops the Applying tab and its badge; the rest stay', () => {
+    render(<Tabs value="inbox"><TopBar inboxCount={11} inboxNew={0} applying={3} needsYou={1} filter="" onFilter={() => undefined} onProfile={() => undefined} applyingShown={false} /></Tabs>);
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Inbox 11', 'Board', 'Searches', 'Activity']);
+  });
+
   it('the count is a badge: green with a "3 new" title for new jobs, amber when a run needs you, grey with no title otherwise', () => {
     render(<Tabs value="inbox"><TopBar inboxCount={4} inboxNew={3} applying={2} needsYou={1} filter="" onFilter={() => undefined} onProfile={() => undefined} /></Tabs>);
     const [inbox, applying] = screen.getAllByRole('tab');
@@ -328,5 +335,37 @@ describe('ApplyingPage: one request per click', () => {
     await new Promise((r) => setTimeout(r, 150));
     expect(hits).toEqual(['/api/apply/runs/11?action=stop']);
     expect(removes).toHaveLength(1);
+  });
+});
+
+describe('ApplyingPage while Apply for me is off', () => {
+  it('lists only the run at "Did it go through?": no Now, Up next, Finished heading, Pause or Start over, and its Show still opens the run', async () => {
+    serve(seeded({ enabled: false }));
+    const p = props();
+    renderWithClient(<ApplyingPage {...p} />);
+    const north = await screen.findByText('Northwind');
+    expect(within(row('Northwind')).getByText(/Did it go through/)).toBeTruthy();
+    for (const co of ['Acme', 'Lumen Health', 'Brightline Freight', 'Datadog', 'Parcelwise', 'Kestrel Bank', 'Orbital Freight']) expect(screen.queryByText(co)).toBeNull();
+    for (const h of ['Now', 'Up next', 'Finished']) expect(screen.queryByRole('heading', { name: h })).toBeNull();
+    for (const b of [/Pause the queue/, /Resume the queue/, 'Start over', 'Run next', 'Remove']) expect(screen.queryByRole('button', { name: b })).toBeNull();
+    expect(screen.getAllByRole('article')).toHaveLength(1);
+    fireEvent.click(within(north.closest('article') as HTMLElement).getByRole('button', { name: 'Show' }));
+    expect(p.onOpenRun).toHaveBeenCalledWith(13, 113);
+  });
+
+  it('with no run at "Did it go through?" the page is empty', async () => {
+    serve(seeded({ enabled: false, finished: seeded().finished.filter((r) => r.state !== 'confirm') }));
+    const { container } = renderWithClient(<ApplyingPage {...props()} />);
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Now' })).toBeNull());
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+    expect(container.textContent).toBe('');
+  });
+
+  it('on, the same data shows Now, Up next, Finished and Pause (the other arm)', async () => {
+    serve(seeded({ enabled: true }));
+    renderWithClient(<ApplyingPage {...props()} />);
+    for (const h of ['Now', 'Up next', 'Finished']) expect(await screen.findByRole('heading', { name: h })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Pause the queue' })).toBeTruthy();
+    expect(screen.getByText('Datadog')).toBeTruthy();
   });
 });

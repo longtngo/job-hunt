@@ -571,7 +571,7 @@ describe('apply hooks', () => {
     const hits: string[] = [];
     let reads = 0;
     server.use(
-      http.get('*/api/apply', () => { reads++; return HttpResponse.json({ now: null, queue: [], finished: [], paused: false, needsYou: 0 }); }),
+      http.get('*/api/apply', () => { reads++; return HttpResponse.json({ now: null, queue: [], finished: [], paused: false, needsYou: 0, enabled: true }); }),
       http.get('*/api/apply/runs/5', () => { reads++; return HttpResponse.json(view('closed')); }),
       http.get('*/api/jobs', () => { reads++; return HttpResponse.json({ jobs: [], noProfile: false, rejected: [], line: 5 }); }),
       http.all('*/api/apply/*', async ({ request }) => {

@@ -7,7 +7,7 @@ import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
 import { ApiError } from '@/api/client';
-import { useAutoDismissNow, useJobs, useLostSave, usePutProfile, useProfile, useRescoreStale, useUploadResume } from '@/api/hooks';
+import { useApplyEnabled, useAutoDismissNow, useJobs, useLostSave, usePutProfile, useProfile, useRescoreStale, useUploadResume } from '@/api/hooks';
 import { doneHideDays } from '@/features/board/doneFilter';
 import { plural, shortDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
@@ -380,6 +380,7 @@ function Board() {
 export function ProfilePage() {
   const { data: p, isError } = useProfile();
   const rescore = useRescoreStale();
+  const applyOn = useApplyEnabled(); // off: the details box is hidden, the data is kept
   if (isError && !p) return <div className="p-4 text-sm">Couldn't load your profile.</div>;
   if (!p) return <div className="p-4"><Skeleton className="h-40 w-full" /></div>;
   return (
@@ -396,7 +397,7 @@ export function ProfilePage() {
       <WeightsCard saved={p.scoreWeights} />
       <AutoDismissCard saved={p.autoDismiss} dup={p.dupAuto ?? DUP_AUTO_DEFAULT} answers={p.dupAnswers ?? []} />
       <Box id="learning" title={copy.learning.title} hint={copy.learning.hint}><Learning /></Box>
-      <Box id="application-details" title="Application details" hint="What the agent puts in application forms. Blanks are asked when a form needs them."><ApplicationDetails p={p} /></Box>
+      {applyOn && <Box id="application-details" title="Application details" hint="What the agent puts in application forms. Blanks are asked when a form needs them."><ApplicationDetails p={p} /></Box>}
       <Box id="saved-answers" title="Saved answers" hint="Answers you gave the agent. It uses them on the next application that asks the same thing, and tells you when it does. Essays are never saved."><SavedAnswers /></Box>
       <Board />
     </div>

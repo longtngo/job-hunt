@@ -54,6 +54,21 @@ describe('GreenhouseRow', () => {
     expect(onLogin).toHaveBeenCalledOnce();
   });
 
+  describe('Apply for me off', () => {
+    const off = () => server.use(http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, enabled: false, needsYou: 0 })));
+    it('expired: the callout stops at the sign-out; Apply for me is not named', async () => {
+      off();
+      render({ login: { state: 'expired', at: NOW } });
+      await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/^Greenhouse signed the app's browser out \(it asked to sign in at .+\)\.$/));
+    });
+    it('no login: says "No login." only', async () => {
+      off();
+      render({ login: { state: 'none', at: null } });
+      expect(await screen.findByText('No login.')).toBeTruthy();
+      expect(screen.queryByText(/Apply for me/)).toBeNull();
+    });
+  });
+
   it('Log in again opens the login', () => {
     const { onLogin } = render();
     fireEvent.click(btn('Log in again'));

@@ -5,7 +5,7 @@ import { basename, extname, join } from 'node:path';
 import { BadRequestException, ConflictException, HttpException, Inject, Injectable, Logger, NotFoundException, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import {
   APPLY_OPEN_STATES, APPLY_SLOT_STATES, companyKey, needsYouOf, noUsableApply,
-  type AnswerInput, type ApplyData, type ApplyDetails, type ApplyFrame, type ApplyReason, type ApplyReviewAt, type ApplyRunDetail, type ApplyRunView, type ApplyState, type ApplyStop, type ApplyTurn, type JobSummary, type RunStep, type ViewInput,
+  type AnswerInput, type ApplyData, type ApplyDetails, type EnabledResult, type ApplyFrame, type ApplyReason, type ApplyReviewAt, type ApplyRunDetail, type ApplyRunView, type ApplyState, type ApplyStop, type ApplyTurn, type JobSummary, type RunStep, type ViewInput,
 } from '@jh/shared';
 import { and, asc, eq, gte, inArray, isNotNull, max, min, or, sql } from 'drizzle-orm';
 import type { BrowserContext, CDPSession, Cookie, Page } from 'playwright';
@@ -30,6 +30,7 @@ import { ApplyRunner, AttachError, type RunHost, type RunnerOpts } from './runne
 import { SavedAnswers, savedKey } from './saved-answers';
 
 export const APPLY_OPTS = Symbol('APPLY_OPTS');
+const OFF = 'Apply for me is off. Turn it on in Settings, Labs.';
 /** A browser chore that has not settled in 60 s (above the 37 s worst measured) is abandoned and the browser force-closed. */
 const CHORE_MS = 60_000;
 /** Longest a timed-out close keeps `armed` (health busy): a close measures 19-27 ms, seconds on a slow site. */
@@ -220,6 +221,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
   // --- the queue ---
 
   enqueue(ids: number[]): { queued: { jobId: number; runId: number }[]; skipped: { id: number; why: SkipWhy }[] } {
+    if (!this.prof().applyEnabled) throw new ConflictException(OFF);
     if ((JSON.parse(this.prof().applyJson) as ApplyDetails).basicsConfirmed !== true) throw new ConflictException('Confirm your application details first.');
     const byId = new Map(this.jobs.list().jobs.map((j) => [j.id, j]));
     const skipped: { id: number; why: SkipWhy }[] = [];
@@ -273,6 +275,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
 
   /** The job's open run closes (closed-by-you) and a new run is queued first, in one transaction. */
   startOver(runId: number): number {
+    if (!this.prof().applyEnabled) throw new ConflictException(OFF);
     const r = this.row(runId);
     const j = this.db.select().from(jobs).where(eq(jobs.id, r.jobId)).get();
     if (!j || !inInbox(j)) throw new ConflictException('The job is no longer in the Inbox.');
@@ -311,6 +314,52 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
   setPaused(p: boolean): void {
     this.profiles.setApplyPaused(p);
     this.changed();
+  }
+
+  /**
+   * Off (design §4): the ids the caller was shown must cover every queued run and the live one (else 409, nothing changed); the flag and
+   * the queued rows go in one transaction; the live run is stopped (a maybe-sent run lands in `confirm` and stays answerable, I8; a stop that throws is logged and the run lands in `confirm` the same way) and
+   * its slot freed at once, its browser close left to the chore chain (startOver's pattern, I9). On: just the flag.
+   */
+  async setEnabled(on: boolean, stopRuns?: number[]): Promise<EnabledResult> {
+    if (on) {
+      this.profiles.setApplyEnabled(true);
+      this.log.log({ event: 'apply-enabled' });
+      this.changed();
+      return { removed: 0, liveEnd: null };
+    }
+    const l = this.live;
+    const queued = this.db.select({ id: applyRuns.id }).from(applyRuns).where(eq(applyRuns.state, 'queued')).all().map((r) => r.id);
+    const ids = [...queued, ...(l ? [l.id] : [])];
+    const shown = new Set(stopRuns);
+    if (ids.some((id) => !shown.has(id))) throw new ConflictException({ message: 'The runs changed. Check the list and try again.', queued: queued.length, live: l ? 1 : 0, ids });
+    const removed = this.db.transaction((tx) => {
+      tx.update(profile).set({ applyEnabled: false }).where(eq(profile.id, 1)).run();
+      return tx.update(applyRuns).set({ state: 'closed', reason: 'removed', endedAt: new Date(this.now()) }).where(eq(applyRuns.state, 'queued')).run().changes;
+    });
+    let liveEnd: ApplyState | null = null;
+    if (l) {
+      // The off is saved: a stop that fails is logged. Whether the form was sent is unknown, so the run is asked about (confirm, I8) and its slot freed; resetBrowser (in toConfirm) closes the browser. The runner is dropped from `confirming` (its context is gone), so a No clears the stored origins instead of closing it.
+      let failed = false;
+      await l.runner.stop().catch((e: unknown) => {
+        failed = true;
+        this.log.warn({ event: 'apply-disable-stop-failed', run: l.id, error: e instanceof Error ? e.message : String(e) });
+      });
+      if (failed && this.live === l) {
+        this.toConfirm(l);
+        this.confirming.delete(l.id);
+      }
+      liveEnd = this.row(l.id).state as ApplyState;
+      if (liveEnd === 'stopped' && this.live === l) {
+        this.end(l.id, 'stopped', 'closed-by-you');
+        liveEnd = 'closed';
+        this.endLive(l);
+        this.after('close', () => l.runner.close('closed-by-you'));
+      }
+    }
+    this.log.log({ event: 'apply-disabled', removed, live: l?.id ?? null, liveEnd });
+    this.changed();
+    return { removed, liveEnd };
   }
 
   // --- a run's actions ---
@@ -441,6 +490,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
       queue: rows.filter((r) => r.state === 'queued').map((r) => this.view(r, sums)),
       finished,
       paused: this.profiles.applyPaused(),
+      enabled: this.prof().applyEnabled,
       ...(this.login && { signIn: true as const }),
       ...(this.live?.armed && { closing: true as const }),
       needsYou: [nowView, ...finished].filter((v) => v && needsYouOf(v)).length,
@@ -517,6 +567,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
     const hold = this.loginWaiters.shift();
     if (hold) return hold();
     if (this.profiles.applyPaused()) return;
+    if (!this.prof().applyEnabled) return;
     // A snapshot, oldest first, never a re-read of the head: a run held by a pending copy (Did it go through? on the other job)
     // stays queued and the next is tried, where a `while … .get()` would re-read the same held row forever.
     for (const r of this.db.select().from(applyRuns).where(eq(applyRuns.state, 'queued')).orderBy(asc(applyRuns.pos), asc(applyRuns.id)).all()) {
@@ -743,7 +794,9 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
   private requeueHeld(jobId: number, waitOn: number | undefined): void {
     const j = this.db.select().from(jobs).where(eq(jobs.id, jobId)).get();
     if (!j || !inInbox(j) || waitOn === undefined) return;
-    this.db.insert(applyRuns).values({ jobId, state: 'queued', pos: this.queuedPos(this.db, 'first'), createdAt: new Date(this.now()), fieldsJson: JSON.stringify({ waitOn }) }).run();
+    // Off: not user-initiated, so no throw; the held run is born closed.
+    const off = !this.prof().applyEnabled;
+    this.db.insert(applyRuns).values({ jobId, ...(off ? { state: 'closed', reason: 'removed', endedAt: new Date(this.now()) } : { state: 'queued' }), pos: this.queuedPos(this.db, 'first'), createdAt: new Date(this.now()), fieldsJson: JSON.stringify({ waitOn }) }).run();
   }
 
   /** The job a queued run put back by a copy-pending stop waits on, while this job is not overridden: pending until it is answered,
@@ -771,7 +824,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
   /** The origins loaded so far go on the row: a restart (no runner left to clear them) clears them on boot. */
   private syncOrigins(l: Live): void {
     const origins = this.gate.origins();
-    if (origins.length !== (l.json.cleanup?.length ?? 0)) this.record(l, { cleanup: origins });
+    if (origins.length !== (l.json.cleanup?.length ?? 0)) this.record(l, { cleanup: [...origins] }); // a copy: the gate's list keeps growing, and the stored one must not
   }
 
   private toConfirm(l: Live): void {

@@ -168,6 +168,8 @@ export const profile = sqliteTable('profile', {
   applyReviewAt: text('apply_review_at').notNull().default('page'),
   applyKeepOpenMin: integer('apply_keep_open_min').notNull().default(10),
   applyPaused: integer('apply_paused', { mode: 'boolean' }).notNull().default(false),
+  /** Labs switch "Apply for me (Beta)": off for a new install; migration 0032 turns it on for an install that already has a profile row. */
+  applyEnabled: integer('apply_enabled', { mode: 'boolean' }).notNull().default(false),
   /** The user's score weights as JSON; null = none saved, so the score weighs every criterion equally. */
   scoreWeights: text('score_weights'),
   /** Move a copy to Done by itself when the judge is at least `dupAutoMin` percent sure it is the same job. */

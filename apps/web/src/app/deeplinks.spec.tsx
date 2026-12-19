@@ -24,7 +24,7 @@ beforeEach(() => server.use(
   http.get('*/api/jobs/:id/chat', () => HttpResponse.json({ messages: [], busy: false })),
   http.get('*/api/profile', () => HttpResponse.json(PROFILE)),
   http.get('*/api/learning', () => HttpResponse.json(noLearning)),
-  http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, needsYou: 0 })),
+  http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, enabled: true, needsYou: 0 })),
   http.get('*/api/apply/answers', () => HttpResponse.json([])),
   http.get('*/api/searches', () => HttpResponse.json({ searches: [] })),
   http.get('*/api/activity', () => HttpResponse.json({ events: [] })),
@@ -444,7 +444,7 @@ describe('deep links: apply-run links', () => {
   });
 
   it('opening a run from Applying pushes ?tab=applying&run=<id>', async () => {
-    server.use(http.get('*/api/apply', () => HttpResponse.json({ now: ARUN, queue: [], finished: [], paused: false, needsYou: 0 })));
+    server.use(http.get('*/api/apply', () => HttpResponse.json({ now: ARUN, queue: [], finished: [], paused: false, enabled: true, needsYou: 0 })));
     renderApp();
     await pick(/^Applying/);
     const show = await screen.findByRole('button', { name: 'Show' });
@@ -539,7 +539,7 @@ describe('deep links: apply-run links', () => {
 
   describe('I10d: a floating run, then Back to ?run=7 loading', () => {
     const floating = async () => {
-      server.use(http.get('*/api/apply', () => HttpResponse.json({ now: ARUN, queue: [], finished: [], paused: false, needsYou: 0 })));
+      server.use(http.get('*/api/apply', () => HttpResponse.json({ now: ARUN, queue: [], finished: [], paused: false, enabled: true, needsYou: 0 })));
       renderApp();
       await pick(/^Applying/);
       fireEvent.click(await screen.findByRole('button', { name: 'Show' }));
@@ -575,7 +575,7 @@ describe('deep links: apply-run links', () => {
   it('opening a run by hand while a link loads cancels the link', async () => {
     const go = hold(7);
     at('/?tab=applying&run=7');
-    server.use(http.get('*/api/apply', () => HttpResponse.json({ now: ARUN, queue: [], finished: [], paused: false, needsYou: 0 })));
+    server.use(http.get('*/api/apply', () => HttpResponse.json({ now: ARUN, queue: [], finished: [], paused: false, enabled: true, needsYou: 0 })));
     renderApp();
     fireEvent.click(await screen.findByRole('button', { name: 'Show' }));
     await waitFor(() => expect(window.location.search).toBe('?tab=applying&run=9'));

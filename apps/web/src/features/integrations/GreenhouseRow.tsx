@@ -1,11 +1,12 @@
 import type { GreenhouseIntegration } from '@jh/shared';
 import { Button } from '@/components/ui/button';
-import { useGreenhouseCheck, useGreenhouseLogout, useLostSave, useRemoveGreenhouse } from '@/api/hooks';
+import { useApplyEnabled, useGreenhouseCheck, useGreenhouseLogout, useLostSave, useRemoveGreenhouse } from '@/api/hooks';
 import { CHIP, Err, Part, note } from './LinkedinRow';
 
 const dateTime = (ms: number) => new Date(ms).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
 export function GreenhouseRow({ gh, onLogin }: { gh: GreenhouseIntegration; onLogin: () => void }) {
+  const applyOn = useApplyEnabled(); // off: the notes do not mention Apply for me
   const check = useGreenhouseCheck();
   const logout = useGreenhouseLogout();
   const remove = useRemoveGreenhouse();
@@ -23,8 +24,8 @@ export function GreenhouseRow({ gh, onLogin }: { gh: GreenhouseIntegration; onLo
         <p className={note}>Signs in to Greenhouse as you, so Greenhouse can fill in your details and resume on its forms.</p>
         <Part title="Login">
           {state === 'ok' && <p className={note}>Logged in, in the app's own browser.{at != null && ` Checked ${dateTime(at)}`}</p>}
-          {state === 'expired' && <div role="alert" className="rounded-lg bg-lo-soft px-3 py-2 text-sm text-lo">Greenhouse signed the app's browser out{at != null && ` (it asked to sign in at ${dateTime(at)})`}. Until you log in again, Apply for me fills Greenhouse forms itself.</div>}
-          {state === 'none' && <p className={note}>No login: Apply for me fills Greenhouse forms itself, without your Greenhouse profile.</p>}
+          {state === 'expired' && <div role="alert" className="rounded-lg bg-lo-soft px-3 py-2 text-sm text-lo">Greenhouse signed the app's browser out{at != null && ` (it asked to sign in at ${dateTime(at)})`}.{applyOn && ' Until you log in again, Apply for me fills Greenhouse forms itself.'}</div>}
+          {state === 'none' && <p className={note}>{applyOn ? 'No login: Apply for me fills Greenhouse forms itself, without your Greenhouse profile.' : 'No login.'}</p>}
           {gh.task?.error && !checking && <p className="mt-2 text-sm text-destructive">{gh.task.error}</p>}
           <div className="mt-2 flex flex-wrap items-center gap-2">
             {state === 'none' ? <Button variant="outline" onClick={onLogin}>Log in</Button> : (

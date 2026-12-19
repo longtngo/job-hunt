@@ -11,6 +11,7 @@ import { SavedAnswers } from './saved-answers';
 const After = z.coerce.number().int().min(0);
 const Enqueue = z.strictObject({ ids: z.array(z.number().int().positive()).min(1).max(1000) });
 const Paused = z.strictObject({ paused: z.boolean() });
+const Enabled = z.strictObject({ enabled: z.boolean(), stopRuns: z.array(z.number().int().positive()).optional() });
 const Action = z.enum(['remove', 'stop', 'close']);
 const Draft = z.strictObject({ fieldId: AnswerInput.shape.fieldId, mine: AnswerInput.shape.value });
 const Take = z.strictObject({ take: z.boolean() });
@@ -54,6 +55,11 @@ export class ApplyController {
 
   @Post('pause') @HttpCode(204) pause(@Body() body: unknown) {
     this.svc.setPaused(parse(Paused, body).paused);
+  }
+
+  @Post('enabled') @HttpCode(200) setEnabled(@Body() body: unknown) {
+    const b = parse(Enabled, body);
+    return this.svc.setEnabled(b.enabled, b.stopRuns);
   }
 
   @Get('runs/:id') detail(@Param('id', ParseIntPipe) id: number) {

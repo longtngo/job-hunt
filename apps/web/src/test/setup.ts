@@ -3,7 +3,11 @@ import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
 
 // Off the desktop shell by default (no `shell` key); a test of shell mode overrides it. resetHandlers() returns to this.
-export const server = setupServer(http.get('*/api/health', () => HttpResponse.json({ ok: true, version: 'test', commit: 'test' })));
+// Apply for me (Beta) is on by default, so a spec of a surface it gates sees the surface; an off arm overrides the read with `enabled: false`.
+export const server = setupServer(
+  http.get('*/api/health', () => HttpResponse.json({ ok: true, version: 'test', commit: 'test' })),
+  http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, needsYou: 0, enabled: true })),
+);
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
 afterEach(() => server.resetHandlers());
 // A theme a test picked (next-themes stores it and sets the class and colour-scheme) never leaks into the next test.

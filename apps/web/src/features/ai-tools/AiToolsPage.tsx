@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
-import { useAiTools } from '@/api/hooks';
+import { useAiTools, useApplyEnabled } from '@/api/hooks';
 import { AddServer } from './AddServer';
 import { FeatureGrid } from './FeatureGrid';
 import { ServerRow } from './ServerRow';
@@ -9,6 +9,7 @@ import { ServerRow } from './ServerRow';
 /** `openAdd`: open the add form when this page shows (the Side chat's "Add a source…"); `onOpened` tells the caller it did. */
 export function AiToolsPage({ openAdd, onOpened }: { openAdd?: boolean; onOpened?: () => void }) {
   const { data, isError } = useAiTools();
+  const applyOn = useApplyEnabled();
   const [adding, setAdding] = useState(false);
   const [addedId, setAddedId] = useState<number | null>(null); // the server just added: highlighted until it is ticked for the Side chat
   const ready = !!data;
@@ -30,7 +31,7 @@ export function AiToolsPage({ openAdd, onOpened }: { openAdd?: boolean; onOpened
         {data.servers.length === 0 && !adding && (
           <div className="rounded-lg bg-muted px-4 py-6 text-center text-sm text-muted-foreground">
             <div className="text-base font-medium text-foreground">No MCP servers yet</div>
-            Add Reports so essay drafts can draw on your own engineering reports.
+            {applyOn && 'Add Reports so essay drafts can draw on your own engineering reports.'}
           </div>
         )}
       </section>

@@ -4,7 +4,7 @@ import { toast } from 'sonner';
 import { useQueryClient } from '@tanstack/react-query';
 import { awayApplying, BREAKDOWN_KEYS, copy, localDay, type JobSummary, type Outcome, type DuplicateEntry, type DupAuto, type ProfileData, type RejectedEntry, type Status } from '@jh/shared';
 import { Button } from '@/components/ui/button';
-import { type Enqueued, useEnqueue, useMarkViewed, useOnce, useSetStatus, useUndoMove } from '@/api/hooks';
+import { type Enqueued, useApplyEnabled, useEnqueue, useMarkViewed, useOnce, useSetStatus, useUndoMove } from '@/api/hooks';
 import { MissingBasics, SKIP } from '@/features/applying/PanelCards';
 import { companyLabel, jobInSentence } from '@/lib/format';
 import { cn } from '@/lib/utils';
@@ -65,6 +65,7 @@ const focusFirst = (sels: string[]) => {
 
 export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onOpenRun = () => undefined, onChat = () => undefined, rejected, duplicates = [], dup, line, filter = '', onClearFilter = () => undefined }: InboxProps) {
   const setStatus = useSetStatus();
+  const applyOn = useApplyEnabled(); // off: no Apply for me, Select, bulk start, basics card or Open run
   const mark = useMarkViewed();
   const [passing, setPassing] = useState<JobSummary | null>(null);
   const [said, setSaid] = useState('');
@@ -174,7 +175,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
   // Apply for me: a To decide row (ingested; the other groups are initialized) with a link to open (a by-hand job may have none) and no
   // open run (a stopped one has Open run; the server refuses a second run).
   // A job the agent already sent (back in the Inbox after an Undo) shows View application instead.
-  const canApply = (j: JobSummary) => j.status === 'ingested' && !!j.url && !j.applying && !j.agentApplied && !j.copyBlock;
+  const canApply = (j: JobSummary) => applyOn && j.status === 'ingested' && !!j.url && !j.applying && !j.agentApplied && !j.copyBlock;
   const qc = useQueryClient();
   const enqueue = useEnqueue();
   const { once, pending } = useOnce();
@@ -286,7 +287,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
       {j.stopped && <DuplicateFooter job={j} other={j.duplicateOf ? jobs.find((x) => x.id === j.duplicateOf!.id) : undefined} />}
       {j.status === 'ingested' && !j.stopped && (
         <div className="col-start-2 flex flex-wrap items-center gap-1.5 px-3.5 pb-2.5 max-[700px]:col-span-full max-[700px]:border-t max-[700px]:pt-2.5" onClick={(e) => e.stopPropagation()}>
-          {run && <Button size="sm" variant="link" className="px-1" onClick={() => onOpenRun(run.runId, j.id)}>Open run</Button>}
+          {run && applyOn && <Button size="sm" variant="link" className="px-1" onClick={() => onOpenRun(run.runId, j.id)}>Open run</Button>}
           {j.agentApplied && !run && <Button size="sm" onClick={() => onOpen(j.id)}>View application</Button>}
           {apply && <Button size="sm" disabled={pending(`apply-${j.id}`)} onClick={() => start([j.id], false)}>Apply for me</Button>}
           <Button size="sm" variant={apply || j.agentApplied ? 'outline' : 'default'} onClick={() => applied(j)}>I applied</Button>
@@ -366,7 +367,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
         )}
         {snoozed.length > 0 && (
           <InboxSection id="inbox-snoozed" title="Snoozed" count={snoozed.length} summary={firstNames(snoozed.map(companyLabel))} className="mt-5"
-            sub={<span className="text-sm text-muted-foreground">Snoozed jobs come back on their own at the time shown. Until then Apply for me, the re-score sweep and auto-dismiss skip them.</span>}>
+            sub={<span className="text-sm text-muted-foreground">Snoozed jobs come back on their own at the time shown. Until then {applyOn && 'Apply for me, '}the re-score sweep and auto-dismiss skip them.</span>}>
             {snoozed.map(snoozedRow)}
           </InboxSection>
         )}

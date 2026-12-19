@@ -60,6 +60,18 @@ it('in shell mode, maps the apply summary to counts and flags', async () => {
   await app.close();
 });
 
+it('in shell mode, shell.apply.enabled reflects the flag', async () => {
+  shell.SHELL = {};
+  const app = await boot();
+  const apply = app.get(ApplyService);
+  const enabled = () => (app.get(HealthController).health() as { shell: { apply: { enabled: boolean } } }).shell.apply.enabled;
+  vi.spyOn(apply, 'summary').mockReturnValue({ now: null, queue: [], paused: false, enabled: false } as never);
+  expect(enabled()).toBe(false);
+  vi.mocked(apply.summary).mockReturnValue({ now: null, queue: [], paused: false, enabled: true } as never);
+  expect(enabled()).toBe(true);
+  await app.close();
+});
+
 it('in shell mode, busy is present only while the agent works: a pipeline claim or queued run, an Apply run, a search or a learning run', async () => {
   shell.SHELL = {};
   const app = await boot();
