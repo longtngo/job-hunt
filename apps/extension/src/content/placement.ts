@@ -11,11 +11,15 @@ function isBlockLevel(el: Element): boolean {
   return display !== 'none' && display !== 'contents' && display !== 'run-in' && !display.startsWith('inline');
 }
 
-/** Renders text of its own or of a descendant; whitespace only does not count. */
+// ponytail: whitespace (incl. nbsp, U+FEFF) plus the four zero-width characters; other invisible code points
+// (soft hyphen, bidi marks) still count as text. Upgrade path: widen the class if a real site uses one.
+const INVISIBLE_ONLY = /^[\s\u200B-\u200D\u2060]*$/;
+
+/** Renders visible text of its own or of a descendant; whitespace, zero-width characters and SVG text do not count (a link whose only text is in an SVG `<text>` or `<foreignObject>` gets no plus: accepted, no job site titles that way; before, the plus landed inside the SVG). */
 function hasText(el: Element): boolean {
   const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    if (node.nodeValue && node.nodeValue.trim() !== '') return true;
+    if (node.nodeValue && !INVISIBLE_ONLY.test(node.nodeValue) && !node.parentElement?.closest('svg')) return true;
   }
   return false;
 }

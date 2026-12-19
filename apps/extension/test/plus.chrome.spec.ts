@@ -278,6 +278,24 @@ describe('plus signs (real Chrome)', () => {
     await page.close();
   });
 
+  it('dice-invisible-text: an overlay holding only zero-width characters or an SVG title loses the plus to its title link', async () => {
+    const page = await h.context.newPage();
+    await page.goto(await h.serveFixture(readFixture('dice-invisible-text.html')), { waitUntil: 'load' });
+    await waitForPluses(page, 6);
+    const cards = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('li')).map((li) => ({
+        name: li.dataset.case,
+        titlePlus: !!li.querySelector('a.title')?.nextElementSibling?.hasAttribute('data-jh-plus'),
+        overlayPlus: !!li.querySelector('a.overlay')?.nextElementSibling?.hasAttribute('data-jh-plus'),
+      })),
+    );
+    expect(cards.map((c) => c.name)).toEqual(['space', 'zwsp', 'nbsp-zwsp', 'wj-zwj', 'zwnj', 'svg']);
+    expect(cards.filter((c) => c.overlayPlus)).toEqual([]);
+    expect(cards.filter((c) => !c.titlePlus)).toEqual([]);
+    expect(await page.locator('span[data-jh-plus]').count()).toBe(6);
+    await page.close();
+  });
+
   it('overlay-card: a full-card overlay whose only block child is a clipped 1 px span gets no plus', async () => {
     const page = await h.context.newPage();
     await page.goto(await h.serveFixture(readFixture('overlay-card.html')), { waitUntil: 'load' });

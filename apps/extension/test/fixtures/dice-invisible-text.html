@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>dice-invisible-text</title>
+</head>
+<body>
+<!-- Dice cards whose invisible overlay holds only zero-width characters or an SVG title: the visible title link gets the plus. -->
+<ul>
+<li data-case="space">
+<div role="article" data-testid="job-card">
+  <div style="position:relative;display:flex;flex-direction:column;padding:16px">
+    <a class="overlay" style="position:absolute;top:0;left:0;width:100%;height:100%;opacity:0" href="https://www.dice.com/job-detail/11111111-aaaa-4bbb-8ccc-000000000001"> </a>
+    <div><a class="title" href="https://www.dice.com/job-detail/11111111-aaaa-4bbb-8ccc-000000000001">Staff Software Engineer</a></div>
+  </div>
+</div>
+</li>
+<li data-case="zwsp">
+<div role="article" data-testid="job-card">
+  <div style="position:relative;display:flex;flex-direction:column;padding:16px">
+    <a class="overlay" style="position:absolute;top:0;left:0;width:100%;height:100%;opacity:0" href="https://www.dice.com/job-detail/21111111-aaaa-4bbb-8ccc-000000000002">&#8203;</a>
+    <div><a class="title" href="https://www.dice.com/job-detail/21111111-aaaa-4bbb-8ccc-000000000002">Staff Software Engineer</a></div>
+  </div>
+</div>
+</li>
+<li data-case="nbsp-zwsp">
+<div role="article" data-testid="job-card">
+  <div style="position:relative;display:flex;flex-direction:column;padding:16px">
+    <a class="overlay" style="position:absolute;top:0;left:0;width:100%;height:100%;opacity:0" href="https://www.dice.com/job-detail/31111111-aaaa-4bbb-8ccc-000000000003">&nbsp;&#8203;</a>
+    <div><a class="title" href="https://www.dice.com/job-detail/31111111-aaaa-4bbb-8ccc-000000000003">Staff Software Engineer</a></div>
+  </div>
+</div>
+</li>
+<li data-case="wj-zwj">
+<div role="article" data-testid="job-card">
+  <div style="position:relative;display:flex;flex-direction:column;padding:16px">
+    <a class="overlay" style="position:absolute;top:0;left:0;width:100%;height:100%;opacity:0" href="https://www.dice.com/job-detail/41111111-aaaa-4bbb-8ccc-000000000004">&#x2060;&#x200D;</a>
+    <div><a class="title" href="https://www.dice.com/job-detail/41111111-aaaa-4bbb-8ccc-000000000004">Staff Software Engineer</a></div>
+  </div>
+</div>
+</li>
+<li data-case="zwnj">
+<div role="article" data-testid="job-card">
+  <div style="position:relative;display:flex;flex-direction:column;padding:16px">
+    <a class="overlay" style="position:absolute;top:0;left:0;width:100%;height:100%;opacity:0" href="https://www.dice.com/job-detail/61111111-aaaa-4bbb-8ccc-000000000006">&#x200C;</a>
+    <div><a class="title" href="https://www.dice.com/job-detail/61111111-aaaa-4bbb-8ccc-000000000006">Staff Software Engineer</a></div>
+  </div>
+</div>
+</li>
+<li data-case="svg">
+<div role="article" data-testid="job-card">
+  <div style="position:relative;display:flex;flex-direction:column;padding:16px">
+    <a class="overlay" style="position:absolute;top:0;left:0;width:100%;height:100%;opacity:0" href="https://www.dice.com/job-detail/51111111-aaaa-4bbb-8ccc-000000000005"><svg width="10" height="10"><title>Job</title></svg></a>
+    <div><a class="title" href="https://www.dice.com/job-detail/51111111-aaaa-4bbb-8ccc-000000000005">Staff Software Engineer</a></div>
+  </div>
+</div>
+</li>
+</ul>
+</body>
+</html>
