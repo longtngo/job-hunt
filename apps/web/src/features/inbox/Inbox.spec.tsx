@@ -447,6 +447,7 @@ describe('Inbox', () => {
   it('a stopped copy offers Not the same job and Apply anyway? in its bottom row, and no I applied or Pass', async () => {
     view([job(2, { status: 'initialized', score: null, duplicateOf: ref(), blockedBy: ref(), copyBlock: true })]);
     const c = card(2);
+    for (const k of ['row-span-2', 'max-[700px]:row-span-1']) expect(c.getByTestId('score').classList.contains(k)).toBe(true); // the tile runs both rows
     expect(c.queryByRole('button', { name: 'Pass' })).toBeNull();
     expect(c.queryByRole('button', { name: 'I applied' })).toBeNull();
     fireEvent.click(c.getByRole('button', { name: 'Not the same job' }));

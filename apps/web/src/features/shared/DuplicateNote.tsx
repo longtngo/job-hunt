@@ -60,11 +60,11 @@ const statusOf = (h: HistoryItem[]) => {
 };
 
 /** The score tile of a copy card: "92% same" (moved), "61% unsure" (waiting), "!" (the review failed), "-" (an older flag with no confidence). */
-export function ConfTile({ kind, c }: { kind: 'same' | 'unsure' | 'failed' | 'legacy'; c?: number }) {
+export function ConfTile({ kind, c, className }: { kind: 'same' | 'unsure' | 'failed' | 'legacy'; c?: number; className?: string }) {
   const tone = kind === 'same' ? 'bg-accent text-primary' : kind === 'unsure' ? 'bg-mid-soft text-mid' : kind === 'failed' ? 'bg-lo-soft text-lo' : 'bg-muted text-muted-foreground';
   const [big, small] = kind === 'same' ? [`${c}%`, 'same'] : kind === 'unsure' ? [`${c}%`, 'unsure'] : [kind === 'failed' ? '!' : '-', ''];
   return (
-    <div data-testid="score" aria-label={kind === 'same' ? copy.copies.sameTile(c!) : kind === 'unsure' ? copy.copies.unsureTile(c!) : undefined} className={cn('flex flex-col items-center justify-center text-center font-bold', tone, big.length > 1 ? 'text-[17px] leading-tight' : 'text-[21px]')}>
+    <div data-testid="score" aria-label={kind === 'same' ? copy.copies.sameTile(c!) : kind === 'unsure' ? copy.copies.unsureTile(c!) : undefined} className={cn('flex flex-col items-center justify-center text-center font-bold', tone, big.length > 1 ? 'text-[17px] leading-tight' : 'text-[21px]', className)}>
       {big}{small && <small className="text-[10px] font-semibold">{small}</small>}
     </div>
   );
@@ -72,12 +72,12 @@ export function ConfTile({ kind, c }: { kind: 'same' | 'unsure' | 'failed' | 'le
 
 /** The tile of a copy waiting in Needs your attention, by the AI's verdict: a same verdict under your line is "N% unsure", at or over it "N% same"
  * (it waits for another reason), an unsure verdict "N% unsure", a different verdict "-", a failed review "!". */
-export function AttentionTile({ job: j }: { job: JobSummary }) {
+export function AttentionTile({ job: j, className }: { job: JobSummary; className?: string }) {
   const min = useDupAuto();
   const c = j.matchConfidence;
   const sameUnder = !!min?.enabled && c !== undefined && c < min.min;
   const kind = j.matchFailed ? 'failed' : !j.duplicateOf || c === undefined || j.matchVerdict === 'different' ? 'legacy' : j.matchVerdict === 'unsure' || sameUnder ? 'unsure' : 'same';
-  return <ConfTile kind={kind} c={c} />;
+  return <ConfTile kind={kind} c={c} className={className} />;
 }
 
 /** A summary's pay when it has one (`copy.notListed` is the absence). */

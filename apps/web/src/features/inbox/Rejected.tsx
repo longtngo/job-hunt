@@ -238,7 +238,7 @@ function RejectedCard({ entry: e, dupEntry: d, jobs, job: j, line, onOpen, onGon
       }}
       className="mb-2 grid cursor-pointer grid-cols-[60px_minmax(0,1fr)] overflow-hidden rounded-lg border bg-card hover:border-primary/45 max-[700px]:grid-cols-[52px_minmax(0,1fr)] max-sm:[&_button]:min-h-10"
     >
-      {d ? <ConfTile kind="same" c={d.confidence} /> : <ScoreTile score={tile.score} yours={tile.yours} className="text-[21px]" />}
+      {d ? <ConfTile kind="same" c={d.confidence} className="row-span-2 max-[700px]:row-span-1" /> : <ScoreTile score={tile.score} yours={tile.yours} className="row-span-2 text-[21px] max-[700px]:row-span-1" />}
       <div className="min-w-0 px-3.5 py-2.5">
         <div className="flex items-center gap-1.5">
           <div className="min-w-0 truncate font-semibold">{companyLabel(j)}</div>

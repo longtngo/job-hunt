@@ -260,7 +260,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
             onChange={(e) => { const next = new Set(ticked); if (e.target.checked) next.add(j.id); else next.delete(j.id); setTicked(next); }} />
         </label>
       )}
-      {j.stopped ? <AttentionTile job={j} /> : (
+      {j.stopped ? <AttentionTile job={j} className="row-span-2 max-[700px]:row-span-1" /> : (
         <ScoreTile score={j.score} yours={j.ratedByYou === BREAKDOWN_KEYS.length} stale={j.stale} noProfile={!!noProfile && j.score == null} ingest={!!j.progress && !j.error && j.status === 'initialized'} error={!!j.error && j.status === 'initialized'} label={handLineShown(j) ? 'no score' : undefined} className="row-span-2 text-[21px] max-[700px]:row-span-1" />
       )}
       <div className="min-w-0 px-3.5 py-2.5">

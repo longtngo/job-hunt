@@ -86,6 +86,7 @@ describe('a rejected card', () => {
     renderWithClient(<RejectedSection entries={[entry(1, { score: 2.96 })]} jobs={[done(1, { score: 6.4, ratedByYou: 6, scoreYours: true, isNew: true })]} line={5} onOpen={noop} />);
     const a = card('Co1');
     expect(within(a).getByTestId('score').textContent).toBe(`6.4${copy.yours.badge}`); // the job's current score
+    for (const k of ['row-span-2', 'max-[700px]:row-span-1']) expect(within(a).getByTestId('score').classList.contains(k)).toBe(true); // the tile runs both rows
     expect(within(a).getByText('New')).toBeTruthy();
     expect(within(a).getByText('Engineer')).toBeTruthy();
     expect(within(a).getByText('Moved to Done Nov 20')).toBeTruthy();
@@ -876,6 +877,7 @@ describe('Duplicates: copies the AI moved to Done', () => {
     const a = card('Co1');
     expect(within(a).getByTestId('score').getAttribute('aria-label')).toBe('92% same');
     expect(within(a).getByTestId('score').textContent).toBe('92%same');
+    for (const k of ['row-span-2', 'max-[700px]:row-span-1']) expect(within(a).getByTestId('score').classList.contains(k)).toBe(true); // the tile runs both rows
     expect(within(a).getByText('Moved to Done Dec 16')).toBeTruthy();
     const why = a.querySelector('[data-reason]') as HTMLElement;
     expect(why.textContent).toBe('Same job as Zillow - Senior Software Development Engineer (you applied Dec 4), 92% sure');

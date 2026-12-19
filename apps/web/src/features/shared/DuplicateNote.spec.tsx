@@ -6,7 +6,7 @@ import { copy, type HistoryItem, type JobRef } from '@jh/shared';
 import { Toaster } from '@/components/ui/sonner';
 import { server } from '../../test/setup';
 import { job, testQueryClient } from '../../test/fixtures';
-import { DuplicateNote, historyLine, paren } from './DuplicateNote';
+import { ConfTile, DuplicateNote, historyLine, paren } from './DuplicateNote';
 
 const DEC4 = new Date(2026, 11, 4, 12).toISOString();
 const DEC16 = new Date(2026, 11, 16, 12).toISOString();
@@ -240,5 +240,15 @@ describe('history lines', () => {
     expect(paren([{ kind: 'inbox', at: DEC4 }])).toBe(' (in your Inbox)');
     expect(paren([done({})])).toBe(' (you set it aside Dec 16)');
     expect(paren([])).toBe('');
+  });
+});
+
+describe('ConfTile className', () => {
+  it('is appended to the tile and keeps its own size classes', () => {
+    const { unmount } = render(<ConfTile kind="failed" className="row-span-2" />);
+    for (const k of ['text-[21px]', 'row-span-2']) expect(screen.getByTestId('score').classList.contains(k)).toBe(true);
+    unmount();
+    render(<ConfTile kind="same" c={92} className="row-span-2" />);
+    for (const k of ['text-[17px]', 'leading-tight', 'row-span-2']) expect(screen.getByTestId('score').classList.contains(k)).toBe(true);
   });
 });
