@@ -420,7 +420,8 @@ describe('Auto-dismiss card', () => {
     const quiet = () => screen.getByRole('switch', { name: 'Skip confirmation for auto-dismissed jobs' }) as HTMLButtonElement;
     await screen.findByRole('switch', { name: 'Auto-dismiss low scores' });
     expect(quiet().disabled).toBe(true);
-    expect(screen.getByText('Dismissed jobs go straight to Done instead of waiting under Rejected automatically.')).toBeTruthy();
+    expect(screen.getByText('Jobs dismissed for a low score go straight to Done instead of waiting under Rejected automatically.')).toBeTruthy();
+    expect(quiet().getAttribute('aria-describedby')).toBe(screen.getByText(/^Jobs dismissed for a low score/).id);
     fireEvent.click(sw());
     await waitFor(() => expect(quiet().disabled).toBe(false));
     expect(await screen.findByText('Saved')).toBeTruthy();
