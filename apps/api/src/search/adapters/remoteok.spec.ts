@@ -87,7 +87,7 @@ describe('remoteok adapter', () => {
 
   it('windowing boundary: a job whose postedAt equals windowStart exactly is kept (>=)', async () => {
     const body = JSON.stringify([meta, job({ epoch: 1_796_428_800 })]); // exactly 2026-12-05T00:00:00.000Z
-    const r = await runFeed(createRemoteokAdapter({ fetch: fetchReturning(body) }));
+    const r = await runFeed(createRemoteokAdapter({ fetch: fetchReturning(body) }), ctx({ queries: ['p'] }));
     expect(r.hits).toHaveLength(1);
     expect(r.hits[0].postedAt).toBe('2026-12-05T00:00:00.000Z');
   });
@@ -96,7 +96,7 @@ describe('remoteok adapter', () => {
     const body = JSON.stringify([
       meta, job({}), job({ epoch: null }), job({ epoch: 'abc' }), job({ epoch: -5 }), job({ epoch: 1_796_312_404 }),
     ]);
-    const r = await runFeed(createRemoteokAdapter({ fetch: fetchReturning(body) }));
+    const r = await runFeed(createRemoteokAdapter({ fetch: fetchReturning(body) }), ctx({ queries: ['p'] }));
     expect(r.observed).toBe(5);
     expect(r.hits).toHaveLength(4); // the four undated jobs pass through; the one old dated job (2026-12-03) is windowed out
     expect(r.hits.map((h) => h.postedAt)).toEqual([null, null, null, null]);
@@ -110,14 +110,14 @@ describe('remoteok adapter', () => {
     // Invalid Date throws RangeError - which would fail the WHOLE board. The contract is null -> the job
     // passes windowing (the safe side), never a guessed date, never a throw.
     const body = JSON.stringify([meta, job({ epoch: 1e18 }), job({ epoch: Number.MAX_SAFE_INTEGER })]);
-    const r = await runFeed(createRemoteokAdapter({ fetch: fetchReturning(body) }));
+    const r = await runFeed(createRemoteokAdapter({ fetch: fetchReturning(body) }), ctx({ queries: ['p'] }));
     expect(r.hits).toHaveLength(2); // both overflow jobs pass windowing undated
     expect(r.hits.map((h) => h.postedAt)).toEqual([null, null]);
   });
 
   it('epoch units: seconds and milliseconds both map to the same ISO (the live API sends seconds; the brief said ms)', async () => {
     const body = JSON.stringify([meta, job({ epoch: 1_796_560_808 }), job({ epoch: 1_796_560_808_000 })]);
-    const r = await runFeed(createRemoteokAdapter({ fetch: fetchReturning(body) }));
+    const r = await runFeed(createRemoteokAdapter({ fetch: fetchReturning(body) }), ctx({ queries: ['p'] }));
     expect(r.hits.map((h) => h.postedAt)).toEqual(['2026-12-06T12:40:08.000Z', '2026-12-06T12:40:08.000Z']);
   });
 
@@ -218,5 +218,40 @@ describe('remoteok adapter', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  describe('query-word filter', () => {
+    const titles = async (body: unknown[], queries: string[]) =>
+      (await runFeed(createRemoteokAdapter({ fetch: fetchReturning(JSON.stringify([meta, ...body])) }), ctx({ queries }))).hits.map((h) => h.title);
+    const dated = (position: string, epoch = 1_796_560_808) => job({ position, epoch });
+
+    it('keeps titles sharing a query word; "remote" and "us" alone keep nothing', async () => {
+      const queries = ['Staff Software Engineer TypeScript NestJS React remote US', 'Staff Engineer AI agents LLM platform remote US'];
+      const kept = await titles([
+        dated('Staff Software Engineer, Full Stack'), dated('Staff Engineer AI Native Commerce'),
+        dated('Enterprise Account Executive - US'), dated('Senior Product Marketing Manager'), dated('Remote Sales Representative'),
+      ], queries);
+      expect(kept).toEqual(['Staff Software Engineer, Full Stack', 'Staff Engineer AI Native Commerce']);
+    });
+
+    it('whole words, case-insensitive', async () => {
+      expect(await titles([dated('Reactor Operator'), dated('React Developer')], ['react'])).toEqual(['React Developer']);
+      expect(await titles([dated('staff engineer'), dated('Cook')], ['STAFF'])).toEqual(['staff engineer']);
+    });
+
+    it('no usable words keeps every windowed job', async () => {
+      const body = [dated('Cook'), dated('Welder'), dated('Old', 1_796_312_404)]; // last one is outside the window
+      expect(await titles(body, [])).toEqual(['Cook', 'Welder']);
+      expect(await titles(body, ['remote US'])).toEqual(['Cook', 'Welder']);
+    });
+
+    it('observed, raw and staleNewest count all jobs even when the filter drops the newest', async () => {
+      const body = JSON.stringify([meta, dated('Engineer', 1_796_428_900), dated('Cook', 1_796_560_808)]);
+      const r = await runFeed(createRemoteokAdapter({ fetch: fetchReturning(body) }), ctx({ queries: ['engineer'] }));
+      expect(r.hits.map((h) => h.title)).toEqual(['Engineer']);
+      expect(r.observed).toBe(2);
+      expect(r.raw).toBe(2);
+      expect(r.staleNewest).toEqual(new Date('2026-12-06T12:40:08.000Z'));
+    });
   });
 });

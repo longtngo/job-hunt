@@ -30,6 +30,11 @@ function epochToIso(epoch: unknown): string | null {
   return msToIsoOrInvalid(epoch < 1e11 ? epoch * 1000 : epoch); // the overflow guard lives in the helper
 }
 
+// The feed has no query param, so hits are filtered here: a title must share a whole word with the search's queries.
+// Words that name the work mode or place, or are filler, say nothing about the role.
+const STOP = new Set(['remote', 'us', 'usa', 'hybrid', 'onsite', 'and', 'or', 'the', 'of', 'in', 'for', 'a', 'an', 'with']);
+const words = (s: string): string[] => s.toLowerCase().split(/[^\p{L}\p{N}+#]+/u).filter(Boolean);
+
 const str = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
 
 function toHit(j: Job): AdapterHit {
@@ -71,7 +76,11 @@ export function createRemoteokAdapter(deps: { fetch: typeof fetch | null }): Sea
       for (const h of all) {
         if (h.postedAt !== null && (staleNewest === null || Date.parse(h.postedAt) > staleNewest.getTime())) staleNewest = new Date(h.postedAt);
       }
-      return { hits: windowByPostedAt(all, ctx.windowStart), observed: jobs.length, raw: jobs.length, validated: true, staleNewest, error: null };
+      // observed/raw/staleNewest stay over ALL jobs; no usable query word means no filtering, never zero hits.
+      const q = new Set(ctx.queries.flatMap(words).filter((w) => !STOP.has(w)));
+      const windowed = windowByPostedAt(all, ctx.windowStart);
+      const hits = q.size === 0 ? windowed : windowed.filter((h) => words(h.title).some((w) => q.has(w)));
+      return { hits, observed: jobs.length, raw: jobs.length, validated: true, staleNewest, error: null };
     },
   };
 }
