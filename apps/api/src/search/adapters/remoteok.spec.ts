@@ -12,7 +12,7 @@ const NOW = new Date('2026-12-07T00:00:00.000Z');
 const T0 = 1_000;
 
 function ctx(over: Partial<AdapterRunCtx> = {}): AdapterRunCtx {
-  return { queries: ['engineer'], titles: 'engineer', locations: ['US'], windowStart: WINDOW_START, now: NOW, searchId: 1, state: fakeState(), deadlineAt: Number.MAX_SAFE_INTEGER, nowMs: () => 0, ...over };
+  return { queries: ['engineer'], ownQuery: 'engineer', titles: 'engineer', locations: ['US'], windowStart: WINDOW_START, now: NOW, searchId: 1, state: fakeState(), deadlineAt: Number.MAX_SAFE_INTEGER, nowMs: () => 0, ...over };
 }
 
 const fixture = (name: string) => readFileSync(fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url)), 'utf8');
@@ -243,6 +243,19 @@ describe('remoteok adapter', () => {
       const body = [dated('Cook'), dated('Welder'), dated('Old', 1_796_312_404)]; // last one is outside the window
       expect(await titles(body, [])).toEqual(['Cook', 'Welder']);
       expect(await titles(body, ['remote US'])).toEqual(['Cook', 'Welder']);
+    });
+
+    it('no own query: filters on titles, not the fallback queries; no titles keeps all', async () => {
+      const body = [dated('Staff Engineer, Platform'), dated('New York Sales Lead')];
+      const fallback = ['Staff Engineer', 'hybrid', 'New York, NY'];
+      const run = async (titlesStr: string) =>
+        (await runFeed(createRemoteokAdapter({ fetch: fetchReturning(JSON.stringify([meta, ...body])) }), ctx({ queries: fallback, ownQuery: undefined, titles: titlesStr }))).hits.map((h) => h.title);
+      expect(await run('Staff Engineer')).toEqual(['Staff Engineer, Platform']);
+      expect(await run('')).toEqual(['Staff Engineer, Platform', 'New York Sales Lead']);
+    });
+
+    it('keeps + and # inside words', async () => {
+      expect(await titles([dated('Senior C# Developer'), dated('Senior C Developer')], ['C#'])).toEqual(['Senior C# Developer']);
     });
 
     it('observed, raw and staleNewest count all jobs even when the filter drops the newest', async () => {

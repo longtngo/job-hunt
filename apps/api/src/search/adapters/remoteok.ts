@@ -77,7 +77,9 @@ export function createRemoteokAdapter(deps: { fetch: typeof fetch | null }): Sea
         if (h.postedAt !== null && (staleNewest === null || Date.parse(h.postedAt) > staleNewest.getTime())) staleNewest = new Date(h.postedAt);
       }
       // observed/raw/staleNewest stay over ALL jobs; no usable query word means no filtering, never zero hits.
-      const q = new Set(ctx.queries.flatMap(words).filter((w) => !STOP.has(w)));
+      // Without an own query, ctx.queries is a fallback (titles, work mode, locations): only the titles are role words.
+      const src = ctx.ownQuery !== undefined ? ctx.queries : [ctx.titles];
+      const q = new Set(src.flatMap(words).filter((w) => !STOP.has(w)));
       const windowed = windowByPostedAt(all, ctx.windowStart);
       const hits = q.size === 0 ? windowed : windowed.filter((h) => words(h.title).some((w) => q.has(w)));
       return { hits, observed: jobs.length, raw: jobs.length, validated: true, staleNewest, error: null };
