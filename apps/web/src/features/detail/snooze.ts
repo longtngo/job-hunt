@@ -1,9 +1,9 @@
 import { safeJson } from '@/lib/utils';
 
-export type SnoozeKey = '1h' | '3h' | '1d' | '3d';
+export type SnoozeKey = '1h' | '3h' | '1d' | '3d' | '1w';
 const HOUR = 3_600_000;
 const CHOICES: { key: SnoozeKey; label: string; ms: number }[] = [
-  { key: '1h', label: '1 hour', ms: HOUR }, { key: '3h', label: '3 hours', ms: 3 * HOUR }, { key: '1d', label: '1 day', ms: 24 * HOUR }, { key: '3d', label: '3 days', ms: 72 * HOUR },
+  { key: '1h', label: '1 hour', ms: HOUR }, { key: '3h', label: '3 hours', ms: 3 * HOUR }, { key: '1d', label: '1 day', ms: 24 * HOUR }, { key: '3d', label: '3 days', ms: 72 * HOUR }, { key: '1w', label: '1 week', ms: 168 * HOUR },
 ];
 const MAX_SNOOZE_MS = 366 * 24 * HOUR; // the server's bound: now < t <= now + 366 days
 
@@ -14,7 +14,7 @@ export const snoozeChoices = (now: number) => CHOICES.map(({ key, label, ms }) =
 export const snoozeLabel = (key: SnoozeKey) => CHOICES.find((c) => c.key === key)!.label;
 
 const LAST = 'jh.snoozeLast';
-/** The last choice, repeated by the main part. Anything not one of the four keys (nothing stored, bad JSON, storage off) is 1 day. */
+/** The last choice, repeated by the main part. Anything not one of the five keys (nothing stored, bad JSON, storage off) is 1 day. */
 export function readLast(): SnoozeKey {
   try { const v = safeJson(localStorage.getItem(LAST)); return CHOICES.find((c) => c.key === v)?.key ?? '1d'; } catch { return '1d'; }
 }
@@ -23,8 +23,10 @@ export function saveLast(key: SnoozeKey) {
 }
 
 const t = (d: Date) => d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
-/** "Thu 6:42 PM", beside each choice. */
-export const shortWake = (d: Date) => `${d.toLocaleDateString('en-US', { weekday: 'short' })} ${t(d)}`;
+/** "Thu 6:42 PM", beside each choice; "Thu, Dec 24 6:42 PM" from 6 days out, where the bare weekday would read as today. */
+export const shortWake = (d: Date, now: number) => d.getTime() - now >= 144 * HOUR
+  ? `${d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })} ${t(d)}`
+  : `${d.toLocaleDateString('en-US', { weekday: 'short' })} ${t(d)}`;
 /** "Thu, Dec 17, 6:42 PM", the form every wake time takes in a sentence. */
 export const fullWake = (d: Date) => `${d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}, ${t(d)}`;
 /** "in 5 min" under an hour, "in 5 h" under 2 days, else "in 3 d": always rounded down, so it never promises more time than there is. */

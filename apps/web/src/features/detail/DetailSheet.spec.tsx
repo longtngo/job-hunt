@@ -575,13 +575,13 @@ describe('DetailSheet', () => {
       }
     });
 
-    it('the menu is captioned and lists the four choices with their times from the clock, then Specify a date', async () => {
+    it('the menu is captioned and lists the five choices with their times from the clock, then Specify a date', async () => {
       await open(detail(1, { status: 'applied', company: '-$1 |[a*]\nb' }));
       openMenu();
       const menu = await screen.findByRole('menu');
-      expect(within(menu).getAllByRole('menuitem')).toHaveLength(5);
+      expect(within(menu).getAllByRole('menuitem')).toHaveLength(6);
       expect(menu.textContent!.startsWith('Snooze -$1 |[a*]\nb for1 hour')).toBe(true);
-      expect(within(menu).getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['1 hourThu 11:00 AM', '3 hoursThu 1:00 PM', '1 dayFri 10:00 AM', '3 daysSun 10:00 AM', 'Specify a date…']);
+      expect(within(menu).getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['1 hourThu 11:00 AM', '3 hoursThu 1:00 PM', '1 dayFri 10:00 AM', '3 daysSun 10:00 AM', '1 weekThu, Dec 24 10:00 AM', 'Specify a date…']);
     });
 
     it('the times are worked out when the menu opens: a panel left open an hour shows times from the later now', async () => {
@@ -589,7 +589,7 @@ describe('DetailSheet', () => {
       vi.setSystemTime(new Date(NOW.getTime() + H));
       openMenu();
       const menu = await screen.findByRole('menu');
-      expect(within(menu).getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['1 hourThu 12:00 PM', '3 hoursThu 2:00 PM', '1 dayFri 11:00 AM', '3 daysSun 11:00 AM', 'Specify a date…']);
+      expect(within(menu).getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['1 hourThu 12:00 PM', '3 hoursThu 2:00 PM', '1 dayFri 11:00 AM', '3 daysSun 11:00 AM', '1 weekThu, Dec 24 11:00 AM', 'Specify a date…']);
     });
 
     it('the split pair is a group named Snooze', async () => {
@@ -612,6 +612,14 @@ describe('DetailSheet', () => {
       await waitFor(() => expect(calls.at(-1)).toEqual({ method: 'POST', url: '/api/jobs/1/status/undo', body: { eventId: 41 } }));
     });
 
+    it('picking 1 week sends a wake time exactly 7 days out', async () => {
+      move(1);
+      await open(detail(1, { status: 'applied' }));
+      openMenu();
+      fireEvent.click(await screen.findByRole('menuitem', { name: /^1 week/ }));
+      await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeUntil: at(168 * H), from: 'applied' }]));
+    });
+
     it('the time is computed when it is chosen, not when the menu opened', async () => {
       move(1);
       await open(detail(1, { status: 'applied' }));
@@ -624,7 +632,7 @@ describe('DetailSheet', () => {
 
     it('the main part repeats jh.snoozeLast; no, bad or unknown storage means 1 day', async () => {
       move(1);
-      for (const [stored, want] of [[null, '1 day'], ['{bad', '1 day'], ['"9d"', '1 day'], ['5', '1 day'], ['"3d"', '3 days']] as const) {
+      for (const [stored, want] of [[null, '1 day'], ['{bad', '1 day'], ['"9d"', '1 day'], ['5', '1 day'], ['"1w"', '1 week'], ['"3d"', '3 days']] as const) {
         cleanup(); localStorage.clear(); if (stored != null) localStorage.setItem('jh.snoozeLast', stored);
         await open(detail(1, { status: 'applied' }));
         expect(screen.getByRole('button', { name: `Snooze for ${want}` }), String(stored)).toBeTruthy();
@@ -757,7 +765,7 @@ describe('DetailSheet', () => {
       const sheet = await screen.findByRole('dialog', { name: 'Snooze Co1 for' });
       expect(sheet.getAttribute('data-side')).toBe('bottom');
       expect(screen.queryByRole('menu')).toBeNull();
-      expect(within(sheet).getAllByRole('button').map((b) => b.textContent)).toEqual(['1 hourThu 11:00 AM', '3 hoursThu 1:00 PM', '1 dayFri 10:00 AM', '3 daysSun 10:00 AM', 'Specify a date…']);
+      expect(within(sheet).getAllByRole('button').map((b) => b.textContent)).toEqual(['1 hourThu 11:00 AM', '3 hoursThu 1:00 PM', '1 dayFri 10:00 AM', '3 daysSun 10:00 AM', '1 weekThu, Dec 24 10:00 AM', 'Specify a date…']);
       fireEvent.click(within(sheet).getByRole('button', { name: /^1 day/ }));
       await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeUntil: at(24 * H), from: 'applied' }]));
       await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Snooze Co1 for' })).toBeNull());

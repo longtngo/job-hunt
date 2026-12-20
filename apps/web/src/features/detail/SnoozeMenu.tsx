@@ -7,7 +7,7 @@ import { shortWake, snoozeChoices, type SnoozeKey } from './snooze';
 
 export type TriggerProps = { ref?: Ref<HTMLButtonElement>; onClick?: () => void; 'aria-haspopup'?: 'dialog'; 'aria-expanded'?: boolean };
 
-/** The time menu: "Snooze <company> for" with the four choices and their wake times, then "Specify a date…". A dropdown, or a bottom sheet on a
+/** The time menu: "Snooze <company> for" with the five choices and their wake times, then "Specify a date…". A dropdown, or a bottom sheet on a
  * phone. `trigger` is the button that opens it (given props for the phone, whose sheet has no Radix trigger; the dropdown wires its own). The choice
  * is handed back as a key, so the caller computes its time when it is chosen. The Board's drop opens it at once (`defaultOpen`) and is told when it
  * closed with no choice (`onCancel`: Escape, or a click outside). */
@@ -20,7 +20,8 @@ export function SnoozeMenu({ company, trigger, onPick, onSpecify, defaultOpen = 
   const picked = (f: () => void) => () => { chose.current = true; f(); };
   const opener = useRef<HTMLButtonElement>(null);
   const caption = `Snooze ${company} for`;
-  const choices = snoozeChoices(Date.now());
+  const now = Date.now();
+  const choices = snoozeChoices(now);
   if (!phone) {
     return (
       <DropdownMenu open={open} onOpenChange={setOpen}>
@@ -29,7 +30,7 @@ export function SnoozeMenu({ company, trigger, onPick, onSpecify, defaultOpen = 
         <DropdownMenuContent align="end" className="min-w-56" aria-label={caption} aria-labelledby={undefined}>
           <DropdownMenuLabel>{caption}</DropdownMenuLabel>
           {choices.map((c) => (
-            <DropdownMenuItem key={c.key} onSelect={picked(() => onPick(c.key))}>{c.label}<span className="ml-auto text-xs text-muted-foreground">{shortWake(c.until)}</span></DropdownMenuItem>
+            <DropdownMenuItem key={c.key} onSelect={picked(() => onPick(c.key))}>{c.label}<span className="ml-auto text-xs text-muted-foreground">{shortWake(c.until, now)}</span></DropdownMenuItem>
           ))}
           <DropdownMenuSeparator />
           <DropdownMenuItem onSelect={picked(onSpecify)}>Specify a date…</DropdownMenuItem>
@@ -45,7 +46,7 @@ export function SnoozeMenu({ company, trigger, onPick, onSpecify, defaultOpen = 
         <SheetContent side="bottom" showCloseButton={false} aria-describedby={undefined} className="gap-1 p-3" onCloseAutoFocus={(e) => { e.preventDefault(); opener.current?.focus(); }}>
           <SheetTitle className="px-2 py-1.5 text-xs font-normal text-muted-foreground">{caption}</SheetTitle>
           {choices.map((c) => (
-            <Button key={c.key} variant="ghost" className="min-h-11 justify-start" onClick={done(() => onPick(c.key))}>{c.label}<span className="ml-auto text-xs text-muted-foreground">{shortWake(c.until)}</span></Button>
+            <Button key={c.key} variant="ghost" className="min-h-11 justify-start" onClick={done(() => onPick(c.key))}>{c.label}<span className="ml-auto text-xs text-muted-foreground">{shortWake(c.until, now)}</span></Button>
           ))}
           <Button variant="ghost" className="min-h-11 justify-start border-t" onClick={done(onSpecify)}>Specify a date…</Button>
         </SheetContent>
