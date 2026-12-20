@@ -1,5 +1,5 @@
 import { BadRequestException, Body, Controller, Get, HttpCode, Param, ParseIntPipe, Patch, Post, Put, Query } from '@nestjs/common';
-import { copy, IsoDate, JOBS_BATCH_MAX, ManualJobInput, Outcome, RunKind, Status, YourScoresPatch } from '@jh/shared';
+import { copy, IsoDate, JOBS_BATCH_MAX, LISTED_MAX, ManualJobInput, Outcome, RunKind, Status, YourScoresPatch } from '@jh/shared';
 import { z } from 'zod';
 import { parse } from '../parse';
 import { JobsService } from './jobs.service';
@@ -21,8 +21,7 @@ const RunBody = z.object({
 const AutoDismissBody = z.strictObject({ below: z.int().min(1).max(10) });
 // Mark all viewed and OK all send every listed id in one request. 10,000 is twice the 5,000-job board the app is sized for: about
 // 540 KB of JSON for OK items and 170 KB for viewed ids at the largest ids, under the 1 MB body limit (configure.ts), and under
-// SQLite's 32,766 bound parameters (markViewed).
-const LISTED_MAX = 10_000;
+// SQLite's 32,766 bound parameters (markViewed). LISTED_MAX lives in @jh/shared.
 const ViewedBody = z.strictObject({ ids: z.array(z.int().positive()).min(1).max(LISTED_MAX) });
 const RejectedItem = z.strictObject({ jobId: z.int().positive(), eventId: z.int().positive() });
 const RejectedItems = z.strictObject({ items: z.array(RejectedItem).min(1).max(LISTED_MAX) });

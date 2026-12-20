@@ -240,6 +240,38 @@ describe('I11 profile version', () => {
       expect(jobsSvc.list().jobs.filter((j) => j.stale).map((j) => j.id).sort()).toEqual([stale, snoozed].sort());
       expect(svc.get().staleCount).toBe(before);
     });
+    // Past SQLite's 32,766 bound parameters an unchunked update throws "too many SQL variables".
+    it('dismisses and undoes more stale jobs than one SQLite statement can bind', async () => {
+      svc.update({ resumeText: 'cv' });
+      svc.update({ preferences: PREFS }); // version 3
+      const seed = mkJob();
+      await flush();
+      handle.db.delete(runs).where(eq(runs.jobId, seed)).run();
+      handle.db.insert(runs).values({ jobId: seed, kind: 'score', state: 'done', createdAt: new Date(), profileVersion: 2, outputJson: JSON.stringify(OUT.score), finishedAt: new Date() }).run();
+      const N = 33_000; // copies of the stale seed: its job row (fresh url) and its score run
+      const cols = (t: string) => (handle.sqlite.prepare(`pragma table_info(${t})`).all() as { name: string }[]).map((c) => c.name).filter((c) => c !== 'id');
+      const jc = cols('jobs');
+      const pick = (c: string) => (c === 'url' || c === 'url_key' ? `${c} || '-' || n.i` : c);
+      handle.sqlite.exec(`with recursive n(i) as (select 1 union all select i + 1 from n where i < ${N})
+        insert into jobs (${jc.join(',')}) select ${jc.map(pick).join(',')} from jobs, n where jobs.id = ${seed}`);
+      const rc = cols('runs');
+      handle.sqlite.exec(`insert into runs (${rc.join(',')}) select ${rc.map((c) => (c === 'job_id' ? 'j.id' : `r.${c}`)).join(',')} from runs r, jobs j where r.job_id = ${seed} and j.id <> ${seed}`);
+      const got = svc.dismissAllStale().ids;
+      expect(got.length).toBe(N + 1);
+      expect(jobsSvc.undoStaleOk(got).ids.length).toBe(N + 1);
+      expect(svc.get().staleCount).toBe(N + 1);
+      // A write that fails in a later chunk rolls back the earlier ones: all or nothing, as one statement was.
+      const last = Math.max(...got);
+      handle.sqlite.exec(`create trigger boom before update of stale_ok on jobs when new.id = ${last} begin select raise(abort, 'boom'); end`);
+      const keyed = () => (handle.sqlite.prepare('select count(*) n from jobs where stale_ok is not null').get() as { n: number }).n;
+      expect(() => svc.dismissAllStale()).toThrow('boom');
+      expect(keyed()).toBe(0);
+      handle.sqlite.exec('drop trigger boom');
+      svc.dismissAllStale();
+      handle.sqlite.exec(`create trigger boom before update of stale_ok on jobs when new.id = ${last} begin select raise(abort, 'boom'); end`);
+      expect(() => jobsSvc.undoStaleOk(got)).toThrow('boom');
+      expect(keyed()).toBe(N + 1);
+    }, 60_000);
     it('with an empty profile nothing is dismissed', async () => {
       expect(svc.dismissAllStale()).toEqual({ ids: [] });
     });

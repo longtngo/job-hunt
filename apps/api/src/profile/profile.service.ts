@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import type { DbHandle } from '../db/db';
 import { duplicateAnswers, jobs, profile, runs } from '../db/schema';
 import { newestAnswers } from '../jobs/duplicates';
+import { CHUNK } from '../learning/state';
 import { labeller, matchOutput, runsById } from '../jobs/jobs.service';
 import { DB } from '../db/tokens';
 import { PipelineService } from '../pipeline/pipeline.service';
@@ -57,8 +58,13 @@ export class ProfileService {
   dismissAllStale(): { ids: number[] } {
     const p = this.row();
     const { stale } = this.staleAndUnscored(p, true);
-    if (!stale.length) return { ids: [] };
-    return { ids: this.db.update(jobs).set({ staleOk: staleOkKey(p.version, p.homeCity) }).where(inArray(jobs.id, stale)).returning({ id: jobs.id }).all().map((r) => r.id) };
+    const key = staleOkKey(p.version, p.homeCity);
+    const ids: number[] = [];
+    // One statement per CHUNK ids (SQLite refuses more than 32,766 bound parameters), in one transaction: all or nothing, as one statement was.
+    this.db.transaction(() => {
+      for (let i = 0; i < stale.length; i += CHUNK) ids.push(...this.db.update(jobs).set({ staleOk: key }).where(inArray(jobs.id, stale.slice(i, i + CHUNK))).returning({ id: jobs.id }).all().map((r) => r.id));
+    });
+    return { ids };
   }
 
   get(): ProfileData {

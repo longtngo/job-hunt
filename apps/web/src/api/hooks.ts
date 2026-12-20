@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { type QueryClient, useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
-import { APPLY_OPEN_STATES, copy, localDay, type AnswerInput, type ApplyData, type ApplyDetails, type EnabledResult, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type DupAuto, type BreakdownKey, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobSummary, type JobsData, type LearningData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunView, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView } from '@jh/shared';
+import { APPLY_OPEN_STATES, copy, localDay, type AnswerInput, type ApplyData, type ApplyDetails, type EnabledResult, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type DupAuto, type BreakdownKey, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobSummary, type JobsData, LISTED_MAX, type LearningData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunView, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView } from '@jh/shared';
 import { toast } from 'sonner';
 import { useMounted } from '@/lib/use-mounted';
 import { api, ApiError, DOWN, notFound } from './client';
@@ -249,7 +249,12 @@ export const UNDO_MS = 6000;
 function useStaleOkUndo() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (b: { ids: number[] }) => api<{ ids: number[] }>('POST', 'jobs/stale-ok/undo', b),
+    // Dismiss all can return more ids than one request may carry (LISTED_MAX): send them LISTED_MAX at a time.
+    mutationFn: async ({ ids }: { ids: number[] }) => {
+      const out: number[] = [];
+      for (let i = 0; i < ids.length; i += LISTED_MAX) out.push(...(await api<{ ids: number[] }>('POST', 'jobs/stale-ok/undo', { ids: ids.slice(i, i + LISTED_MAX) })).ids);
+      return { ids: out };
+    },
     meta: { silent: true },
     onError: () => { toast.error(copy.staleOk.undoFailed); },
     onSettled: () => Promise.all(['jobs', 'job', 'profile'].map((k) => qc.invalidateQueries({ queryKey: [k] }))),

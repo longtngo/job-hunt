@@ -861,7 +861,11 @@ export class JobsService implements OnModuleInit {
 
   /** Undo of a dismissal: clear the key on those of `ids` that hold one. Returns the ids cleared. */
   undoStaleOk(ids: number[]): { ids: number[] } {
-    return { ids: this.db.update(jobs).set({ staleOk: null }).where(and(inArray(jobs.id, ids), isNotNull(jobs.staleOk))).returning({ id: jobs.id }).all().map((r) => r.id) };
+    const out: number[] = [];
+    this.db.transaction(() => { // one statement per CHUNK ids, all or nothing
+      for (let i = 0; i < ids.length; i += CHUNK) out.push(...this.db.update(jobs).set({ staleOk: null }).where(and(inArray(jobs.id, ids.slice(i, i + CHUNK)), isNotNull(jobs.staleOk))).returning({ id: jobs.id }).all().map((r) => r.id));
+    });
+    return { ids: out };
   }
 
   private profileRow() {

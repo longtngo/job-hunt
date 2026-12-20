@@ -2,7 +2,7 @@ import { StrictMode } from 'react';
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { toast } from 'sonner';
-import { copy, HOME_CITY_NAMES } from '@jh/shared';
+import { copy, HOME_CITY_NAMES, LISTED_MAX } from '@jh/shared';
 import { server } from '../../test/setup';
 import { job, noLearning, renderWithClient } from '../../test/fixtures';
 import { ProfilePage } from './ProfilePage';
@@ -132,6 +132,23 @@ describe('ProfilePage', () => {
     renderWithClient(<ProfilePage />);
     await screen.findByRole('button', { name: 'Score 2 jobs' });
     expect(screen.queryByRole('button', { name: copy.staleOk.all })).toBeNull();
+  });
+
+  it('Undo of a Dismiss all longer than LISTED_MAX ids posts them LISTED_MAX at a time, in order', async () => {
+    const ids = Array.from({ length: 2 * LISTED_MAX + 5 }, (_, i) => i + 1);
+    const posted: number[][] = [];
+    server.use(
+      http.post('*/api/jobs/stale-ok/all', () => HttpResponse.json({ ids })),
+      http.post('*/api/jobs/stale-ok/undo', async ({ request }) => { const b = (await request.json()) as { ids: number[] }; posted.push(b.ids); return HttpResponse.json({ ids: b.ids }); }),
+    );
+    serve({ staleCount: ids.length });
+    renderWithClient(<ProfilePage />);
+    fireEvent.click(await screen.findByRole('button', { name: copy.staleOk.all }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(copy.staleOk.done, expect.anything()));
+    const opts = vi.mocked(toast).mock.calls.find((c) => c[0] === copy.staleOk.done)![1] as unknown as { action: { onClick: () => void } };
+    opts.action.onClick();
+    await waitFor(() => expect(posted.map((p) => p.length)).toEqual([LISTED_MAX, LISTED_MAX, 5]));
+    expect(posted.flat()).toEqual(ids);
   });
 
   // A request that never answers: the banner must already be gone (optimistic), and a 500 brings it back.
