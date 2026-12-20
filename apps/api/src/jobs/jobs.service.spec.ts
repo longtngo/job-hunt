@@ -5004,3 +5004,57 @@ describe('copies of applied jobs (similarApplied, companyJobs)', () => {
     expect(reads()).toBe(few);
   });
 });
+
+describe('auto-dismiss: Skip confirmation (quiet)', () => {
+  const quiet = (on: boolean) => f.handle.db.update(profile).set({ autoDismissQuiet: on }).run();
+  const scored = (url: string, score: number) => {
+    const id = mk(url);
+    seedRun(f, { jobId: id, kind: 'score', state: 'done', output: { score, rationale: 'r', strengths: [], gaps: [], dealbreakersHit: [] } });
+    return id;
+  };
+  const rating = (id: number) => f.handle.db.select().from(ratingEvents).where(eq(ratingEvents.jobId, id)).all();
+
+  it('on: a score under the line goes to Done with the note, is not listed, writes no rating row', () => {
+    line(true, 5); quiet(true);
+    const id = mk();
+    f.scoreDone(id, 2);
+    expect([status(id).status, status(id).outcome]).toEqual(['done', 'Abandoned']);
+    expect(f.svc.detail(id).timeline.at(-1)?.note).toBe(autoDismissNote(2, 5));
+    expect(f.svc.list().rejected).toEqual([]);
+    expect(rating(id)).toEqual([]);
+  });
+
+  it('on: the sweep dismisses without listing', () => {
+    line(true, 5); quiet(true);
+    const id = scored('https://a.com/j/1', 2);
+    expect(f.svc.dismissBelowLine(5)).toEqual({ moved: 1 });
+    expect(status(id).status).toBe('done');
+    expect(f.svc.list().rejected).toEqual([]);
+    expect(rating(id)).toEqual([]);
+  });
+
+  it('off: still listed', () => {
+    line(true, 5);
+    const id = mk();
+    f.scoreDone(id, 2);
+    expect(f.svc.list().rejected).toMatchObject([{ jobId: id }]);
+  });
+
+  it('switching on later hides only later dismissals (2-job fixture)', () => {
+    line(true, 5);
+    const a = mk('https://a.com/j/1');
+    f.scoreDone(a, 2);
+    quiet(true);
+    const b = mk('https://b.com/j/1');
+    f.scoreDone(b, 3);
+    expect(f.svc.list().rejected.map((r) => r.jobId)).toEqual([a]);
+  });
+
+  it('a hand move back of a quiet dismissal still writes one moved_back row', () => {
+    line(true, 5); quiet(true);
+    const id = mk();
+    f.scoreDone(id, 2);
+    f.svc.setStatus(id, 'ingested', 'user');
+    expect(rating(id).filter((r) => r.kind === 'moved_back')).toHaveLength(1);
+  });
+});

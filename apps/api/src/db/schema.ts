@@ -61,6 +61,8 @@ export const statusEvents = sqliteTable('status_events', {
   dismissScore: real('dismiss_score'),
   /** The line (1-10) that score fell below. */
   dismissBelow: integer('dismiss_below'),
+  /** Set true only on a dismissal made while "Skip confirmation" was on: the Rejected list never shows it. */
+  dismissQuiet: integer('dismiss_quiet', { mode: 'boolean' }),
   /** The job row's outcome, follow-up and statusChangedAt before a user's plain move; null on every other event. */
   undoJson: text('undo_json'),
   /** Set only when the AI moved a copy to Done: the match run that judged it (its output holds copyOf and confidence). */
@@ -155,6 +157,8 @@ export const profile = sqliteTable('profile', {
   version: integer('version').notNull().default(1),
   autoDismissOn: integer('auto_dismiss_on', { mode: 'boolean' }).notNull().default(false),
   autoDismissBelow: integer('auto_dismiss_below').notNull().default(6),
+  /** Skip the Rejected automatically confirmation: a dismissal goes straight to Done. */
+  autoDismissQuiet: integer('auto_dismiss_quiet', { mode: 'boolean' }).notNull().default(false),
   homeCity: text('home_city'),
   /** Whether the score prompt gets the preferences learned from the user's ratings. */
   useLearned: integer('use_learned', { mode: 'boolean' }).notNull().default(true),

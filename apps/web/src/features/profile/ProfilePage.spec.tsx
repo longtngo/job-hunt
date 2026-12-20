@@ -10,7 +10,7 @@ import { ProfilePage } from './ProfilePage';
 vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
 
 const base = { preferences: { minSalary: '$180k', workMode: 'remote-only', locations: ['NYC', 'Remote'], titles: 'Staff', companySize: '50+', preferredTech: ['TS'], dealbreakers: ['Onsite'], note: 'hi' },
-  resumeFile: 'cv.pdf', resumeImportedAt: 1, version: 3, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 5 },
+  resumeFile: 'cv.pdf', resumeImportedAt: 1, version: 3, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 5, quiet: false },
   apply: {}, applyStop: 'unsure', applyReviewAt: 'page', applyKeepOpenMin: 10 };
 const serve = (p: object = {}) => server.use(http.get('*/api/profile', () => HttpResponse.json({ ...base, ...p })));
 const chips = () => screen.getAllByTestId('chip').map((c) => c.textContent);
@@ -374,7 +374,7 @@ describe('ProfilePage', () => {
 
 describe('Auto-dismiss card', () => {
   // A profile server that keeps what is PUT, so the refetch after a save shows it.
-  const stateful = (autoDismiss = { enabled: false, below: 5 }, put?: () => Response | Promise<Response | undefined> | undefined) => {
+  const stateful = (autoDismiss = { enabled: false, below: 5, quiet: false }, put?: () => Response | Promise<Response | undefined> | undefined) => {
     const st = { autoDismiss, puts: [] as unknown[] };
     server.use(
       http.get('*/api/profile', () => HttpResponse.json({ ...base, autoDismiss: st.autoDismiss })),
@@ -403,28 +403,43 @@ describe('Auto-dismiss card', () => {
     expect(screen.queryByRole('button', { name: /Dismiss \d+ now/ })).toBeNull();
   });
 
-  it('turning on PUTs { autoDismiss: { enabled: true, below: 5 } }', async () => {
+  it('turning on PUTs { autoDismiss: { enabled: true, below: 5, quiet: false } }', async () => {
     const st = stateful();
     renderWithClient(<ProfilePage />);
     fireEvent.click(await screen.findByRole('switch', { name: 'Auto-dismiss low scores' }));
     expect(await screen.findByText('Saved')).toBeTruthy();
-    expect(st.puts).toEqual([{ autoDismiss: { enabled: true, below: 5 } }]);
+    expect(st.puts).toEqual([{ autoDismiss: { enabled: true, below: 5, quiet: false } }]);
     expect(sw().getAttribute('aria-checked')).toBe('true');
     expect(line().disabled).toBe(false);
     expect(screen.getByText('Applies to jobs scored from now on. No Inbox job scores below 5 right now.')).toBeTruthy();
   });
 
+  it('Skip confirmation: disabled while auto-dismiss is off; on, clicking PUTs quiet: true with the current line', async () => {
+    const st = stateful();
+    renderWithClient(<ProfilePage />);
+    const quiet = () => screen.getByRole('switch', { name: 'Skip confirmation for auto-dismissed jobs' }) as HTMLButtonElement;
+    await screen.findByRole('switch', { name: 'Auto-dismiss low scores' });
+    expect(quiet().disabled).toBe(true);
+    expect(screen.getByText('Dismissed jobs go straight to Done instead of waiting under Rejected automatically.')).toBeTruthy();
+    fireEvent.click(sw());
+    await waitFor(() => expect(quiet().disabled).toBe(false));
+    expect(await screen.findByText('Saved')).toBeTruthy();
+    fireEvent.click(quiet());
+    await waitFor(() => expect(st.puts).toEqual([{ autoDismiss: { enabled: true, below: 5, quiet: false } }, { autoDismiss: { enabled: true, below: 5, quiet: true } }]));
+    await waitFor(() => expect(quiet().getAttribute('aria-checked')).toBe('true'));
+  });
+
   it('typing 7 PUTs below 7', async () => {
-    const st = stateful({ enabled: true, below: 5 });
+    const st = stateful({ enabled: true, below: 5, quiet: false });
     renderWithClient(<ProfilePage />);
     fireEvent.change(await screen.findByLabelText('Dismiss below'), { target: { value: '7' } });
     expect(await screen.findByText('Saved')).toBeTruthy();
-    expect(st.puts).toEqual([{ autoDismiss: { enabled: true, below: 7 } }]);
+    expect(st.puts).toEqual([{ autoDismiss: { enabled: true, below: 7, quiet: false } }]);
     expect(line().value).toBe('7');
   });
 
   it('typing 1 then 10 saves once, 300 ms after the last keystroke', async () => {
-    const st = stateful({ enabled: true, below: 5 });
+    const st = stateful({ enabled: true, below: 5, quiet: false });
     renderWithClient(<ProfilePage />);
     const field = await screen.findByLabelText('Dismiss below');
     // The debounce runs on a clock only this test moves: one that also followed the wall clock fired the save early under load.
@@ -440,7 +455,7 @@ describe('Auto-dismiss card', () => {
     } finally {
       vi.useRealTimers();
     }
-    await waitFor(() => expect(st.puts).toEqual([{ autoDismiss: { enabled: true, below: 10 } }]));
+    await waitFor(() => expect(st.puts).toEqual([{ autoDismiss: { enabled: true, below: 10, quiet: false } }]));
     await new Promise((r) => setTimeout(r, 400)); // a save of the first keystroke would have landed by now
     expect(st.puts).toHaveLength(1);
   });
@@ -448,11 +463,11 @@ describe('Auto-dismiss card', () => {
   it('a line still waiting is saved when the page unmounts', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
-      const st = stateful({ enabled: true, below: 5 });
+      const st = stateful({ enabled: true, below: 5, quiet: false });
       const { unmount } = renderWithClient(<ProfilePage />);
       fireEvent.change(await screen.findByLabelText('Dismiss below'), { target: { value: '8' } });
       unmount();
-      await waitFor(() => expect(st.puts).toEqual([{ autoDismiss: { enabled: true, below: 8 } }]));
+      await waitFor(() => expect(st.puts).toEqual([{ autoDismiss: { enabled: true, below: 8, quiet: false } }]));
     } finally {
       vi.useRealTimers();
     }
@@ -460,7 +475,7 @@ describe('Auto-dismiss card', () => {
 
   describe('a failed line save', () => {
     const failing = () => {
-      return stateful({ enabled: true, below: 5 }, () => HttpResponse.json({ message: 'Internal server error' }, { status: 500 })).puts;
+      return stateful({ enabled: true, below: 5, quiet: false }, () => HttpResponse.json({ message: 'Internal server error' }, { status: 500 })).puts;
     };
     it('after leaving the page shows the global error', async () => {
       const sent = failing();
@@ -476,7 +491,7 @@ describe('Auto-dismiss card', () => {
       let release!: () => void;
       const gate = new Promise<void>((r) => { release = r; });
       let n = 0;
-      const st = stateful({ enabled: true, below: 5 }, async () => { if (++n === 1) { await gate; return HttpResponse.json({ message: 'Internal server error' }, { status: 500 }); } });
+      const st = stateful({ enabled: true, below: 5, quiet: false }, async () => { if (++n === 1) { await gate; return HttpResponse.json({ message: 'Internal server error' }, { status: 500 }); } });
       const { unmount } = renderWithClient(<ProfilePage />);
       fireEvent.change(await screen.findByLabelText('Dismiss below'), { target: { value: '8' } });
       await waitFor(() => expect(st.puts).toHaveLength(1), { timeout: 2000 });
@@ -493,7 +508,7 @@ describe('Auto-dismiss card', () => {
       let release!: () => void;
       const gate = new Promise<void>((r) => { release = r; });
       let n = 0;
-      const st = stateful({ enabled: true, below: 5 }, async () => { if (++n === 1) { await gate; return HttpResponse.json({ message: 'Internal server error' }, { status: 500 }); } });
+      const st = stateful({ enabled: true, below: 5, quiet: false }, async () => { if (++n === 1) { await gate; return HttpResponse.json({ message: 'Internal server error' }, { status: 500 }); } });
       const first = renderWithClient(<ProfilePage />);
       fireEvent.change(await screen.findByLabelText('Dismiss below'), { target: { value: '8' } });
       await waitFor(() => expect(st.puts).toHaveLength(1), { timeout: 2000 });
@@ -518,12 +533,12 @@ describe('Auto-dismiss card', () => {
   it('turning off while a typed line waits saves both in one PUT', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
-      const st = stateful({ enabled: true, below: 5 });
+      const st = stateful({ enabled: true, below: 5, quiet: false });
       renderWithClient(<ProfilePage />);
       fireEvent.change(await screen.findByLabelText('Dismiss below'), { target: { value: '8' } });
       fireEvent.click(screen.getByRole('switch', { name: 'Auto-dismiss low scores' }));
       await act(() => vi.advanceTimersByTimeAsync(400));
-      await waitFor(() => expect(st.puts).toEqual([{ autoDismiss: { enabled: false, below: 8 } }]));
+      await waitFor(() => expect(st.puts).toEqual([{ autoDismiss: { enabled: false, below: 8, quiet: false } }]));
     } finally {
       vi.useRealTimers();
     }
@@ -531,7 +546,7 @@ describe('Auto-dismiss card', () => {
 
   it('shows Saving… and disables the switch while the save is in flight', async () => {
     let release!: () => void;
-    stateful({ enabled: false, below: 5 }, () => new Promise<undefined>((r) => (release = () => r(undefined))));
+    stateful({ enabled: false, below: 5, quiet: false }, () => new Promise<undefined>((r) => (release = () => r(undefined))));
     renderWithClient(<ProfilePage />);
     fireEvent.click(await screen.findByRole('switch', { name: 'Auto-dismiss low scores' }));
     expect(await screen.findByText('Saving…')).toBeTruthy();
@@ -545,7 +560,7 @@ describe('Auto-dismiss card', () => {
   });
 
   it.each(['0', '11', '5.5', '-1', ''])('typing %j shows the error and sends nothing', async (v) => {
-    const st = stateful({ enabled: true, below: 5 });
+    const st = stateful({ enabled: true, below: 5, quiet: false });
     serveJobs(below);
     renderWithClient(<ProfilePage />);
     expect(await screen.findByRole('button', { name: 'Dismiss 2 now' })).toBeTruthy();
@@ -559,11 +574,11 @@ describe('Auto-dismiss card', () => {
     fireEvent.change(line(), { target: { value: '10' } }); // a valid value clears the error and saves
     expect(await screen.findByText('Saved')).toBeTruthy();
     expect(line().getAttribute('aria-invalid')).toBe('false');
-    expect(st.puts).toEqual([{ autoDismiss: { enabled: true, below: 10 } }]);
+    expect(st.puts).toEqual([{ autoDismiss: { enabled: true, below: 10, quiet: false } }]);
   });
 
   it('save error reverts the switch', async () => {
-    const st = stateful({ enabled: false, below: 5 }, () => HttpResponse.json({ message: 'disk full' }, { status: 500 }));
+    const st = stateful({ enabled: false, below: 5, quiet: false }, () => HttpResponse.json({ message: 'disk full' }, { status: 500 }));
     renderWithClient(<ProfilePage />);
     fireEvent.click(await screen.findByRole('switch', { name: 'Auto-dismiss low scores' }));
     expect(await screen.findByText("Couldn't save. Your change was undone.")).toBeTruthy();
@@ -574,7 +589,7 @@ describe('Auto-dismiss card', () => {
   });
 
   it('save error reverts the number', async () => {
-    stateful({ enabled: true, below: 5 }, () => HttpResponse.json({ message: 'disk full' }, { status: 500 }));
+    stateful({ enabled: true, below: 5, quiet: false }, () => HttpResponse.json({ message: 'disk full' }, { status: 500 }));
     renderWithClient(<ProfilePage />);
     fireEvent.change(await screen.findByLabelText('Dismiss below'), { target: { value: '7' } });
     expect(await screen.findByText("Couldn't save. Your change was undone.")).toBeTruthy();
@@ -582,7 +597,7 @@ describe('Auto-dismiss card', () => {
   });
 
   it('F9: the line field is described by its error text while invalid, and by nothing once valid', async () => {
-    stateful({ enabled: true, below: 5 });
+    stateful({ enabled: true, below: 5, quiet: false });
     renderWithClient(<ProfilePage />);
     await screen.findByLabelText('Dismiss below');
     expect(line().hasAttribute('aria-describedby')).toBe(false); // nothing wrong yet
@@ -594,7 +609,7 @@ describe('Auto-dismiss card', () => {
   });
 
   it("F9: a failed save is in the description of the number it undid and of the switch", async () => {
-    stateful({ enabled: true, below: 5 }, () => HttpResponse.json({ message: 'disk full' }, { status: 500 }));
+    stateful({ enabled: true, below: 5, quiet: false }, () => HttpResponse.json({ message: 'disk full' }, { status: 500 }));
     renderWithClient(<ProfilePage />);
     fireEvent.change(await screen.findByLabelText('Dismiss below'), { target: { value: '7' } });
     await screen.findByText("Couldn't save. Your change was undone.");
@@ -603,7 +618,7 @@ describe('Auto-dismiss card', () => {
   });
 
   it('R2: with a failed save showing and the number then invalid, the switch is not described by the number text', async () => {
-    stateful({ enabled: true, below: 5 }, () => HttpResponse.json({ message: 'disk full' }, { status: 500 }));
+    stateful({ enabled: true, below: 5, quiet: false }, () => HttpResponse.json({ message: 'disk full' }, { status: 500 }));
     renderWithClient(<ProfilePage />);
     fireEvent.click(await screen.findByRole('switch', { name: 'Auto-dismiss low scores' }));
     await screen.findByText("Couldn't save. Your change was undone.");
@@ -615,7 +630,7 @@ describe('Auto-dismiss card', () => {
 
   it('count uses the saved line and lists only Inbox jobs below it', async () => {
     let release!: () => void;
-    stateful({ enabled: true, below: 5 }, () => new Promise<undefined>((r) => (release = () => r(undefined))));
+    stateful({ enabled: true, below: 5, quiet: false }, () => new Promise<undefined>((r) => (release = () => r(undefined))));
     serveJobs(below);
     renderWithClient(<ProfilePage />);
     // 3 (Inbox) and 4.9 (Inbox, initialized) count; 4.96 shows as 5.0, applied/archived/unscored do not.
@@ -631,14 +646,14 @@ describe('Auto-dismiss card', () => {
 
   // Task 21 fix round 2: the server never dismisses a job with an open run, a stopped one included, so the count leaves them out.
   it('count leaves out a job with an open run, a stopped one included', async () => {
-    serve({ autoDismiss: { enabled: true, below: 5 } });
+    serve({ autoDismiss: { enabled: true, below: 5, quiet: false } });
     serveJobs([job(1, { score: 3 }), job(2, { score: 3, applying: { runId: 2, state: 'running' } }), job(3, { score: 3, applying: { runId: 3, state: 'stopped' } })]);
     renderWithClient(<ProfilePage />);
     expect(await screen.findByText('1 job in your Inbox already score below 5.')).toBeTruthy();
   });
 
   it('one job below uses the singular', async () => {
-    serve({ autoDismiss: { enabled: true, below: 4 } });
+    serve({ autoDismiss: { enabled: true, below: 4, quiet: false } });
     serveJobs([job(1, { score: 3 })]);
     renderWithClient(<ProfilePage />);
     expect(await screen.findByText('1 job in your Inbox already score below 4.')).toBeTruthy();
@@ -646,7 +661,7 @@ describe('Auto-dismiss card', () => {
   });
 
   it('Dismiss N now POSTs { below } and shows the moved count', async () => {
-    serve({ autoDismiss: { enabled: true, below: 6 } });
+    serve({ autoDismiss: { enabled: true, below: 6, quiet: false } });
     let left = below;
     server.use(http.get('*/api/jobs', () => HttpResponse.json({ jobs: left, noProfile: false })));
     const posts: unknown[] = [];
@@ -667,7 +682,7 @@ describe('Auto-dismiss card', () => {
   });
 
   it('sweep error shows the message and Try again resends the same line', async () => {
-    serve({ autoDismiss: { enabled: true, below: 5 } });
+    serve({ autoDismiss: { enabled: true, below: 5, quiet: false } });
     serveJobs(below);
     const posts: unknown[] = [];
     server.use(http.post('*/api/jobs/auto-dismiss', async ({ request }) => { posts.push(await request.json()); return HttpResponse.json({ message: 'disk full' }, { status: 500 }); }));
@@ -681,7 +696,7 @@ describe('Auto-dismiss card', () => {
   });
 
   it('an invalid line hides a sweep error and its Try again', async () => {
-    serve({ autoDismiss: { enabled: true, below: 5 } });
+    serve({ autoDismiss: { enabled: true, below: 5, quiet: false } });
     serveJobs(below);
     server.use(http.post('*/api/jobs/auto-dismiss', () => HttpResponse.json({ message: 'disk full' }, { status: 500 })));
     renderWithClient(<ProfilePage />);
@@ -695,12 +710,12 @@ describe('Auto-dismiss card', () => {
 
   // The line moved to 8 elsewhere (another tab) while this page still counted at 5.
   const lineMovesTo8 = (status: number, message: string) => {
-    const st = stateful({ enabled: true, below: 5 });
+    const st = stateful({ enabled: true, below: 5, quiet: false });
     serveJobs(below);
     let profileGets = 0;
     server.use(http.get('*/api/profile', () => { profileGets++; return HttpResponse.json({ ...base, autoDismiss: st.autoDismiss }); }));
     const posts: unknown[] = [];
-    server.use(http.post('*/api/jobs/auto-dismiss', async ({ request }) => { posts.push(await request.json()); st.autoDismiss = { enabled: true, below: 8 }; return HttpResponse.json({ message }, { status }); }));
+    server.use(http.post('*/api/jobs/auto-dismiss', async ({ request }) => { posts.push(await request.json()); st.autoDismiss = { enabled: true, below: 8, quiet: false }; return HttpResponse.json({ message }, { status }); }));
     return { posts, gets: () => profileGets };
   };
 
@@ -722,7 +737,7 @@ describe('Auto-dismiss card', () => {
     const f = lineMovesTo8(409, 'the line changed');
     const gate = new Promise<void>(() => undefined); // the refetch after the 409 never answers
     let n = 0;
-    server.use(http.get('*/api/profile', async () => { if (++n > 1) await gate; return HttpResponse.json({ ...base, autoDismiss: { enabled: true, below: 5 } }); }));
+    server.use(http.get('*/api/profile', async () => { if (++n > 1) await gate; return HttpResponse.json({ ...base, autoDismiss: { enabled: true, below: 5, quiet: false } }); }));
     renderWithClient(<ProfilePage />);
     fireEvent.click(await screen.findByRole('button', { name: 'Dismiss 2 now' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
@@ -746,7 +761,7 @@ describe('Auto-dismiss card', () => {
 
   it('Dismiss N now is disabled while a line save is in flight', async () => {
     let release!: () => void;
-    stateful({ enabled: true, below: 5 }, () => new Promise<undefined>((r) => (release = () => r(undefined))));
+    stateful({ enabled: true, below: 5, quiet: false }, () => new Promise<undefined>((r) => (release = () => r(undefined))));
     serveJobs(below);
     renderWithClient(<ProfilePage />);
     expect((await screen.findByRole('button', { name: 'Dismiss 2 now' })).getAttribute('aria-disabled')).toBe(null);
@@ -758,7 +773,7 @@ describe('Auto-dismiss card', () => {
   });
 
   it('a new save clears an old sweep error', async () => {
-    stateful({ enabled: true, below: 5 });
+    stateful({ enabled: true, below: 5, quiet: false });
     serveJobs(below);
     server.use(http.post('*/api/jobs/auto-dismiss', () => HttpResponse.json({ message: 'the line changed' }, { status: 409 })));
     renderWithClient(<ProfilePage />);
@@ -771,7 +786,7 @@ describe('Auto-dismiss card', () => {
   });
 
   it('no jobs below: no callout, "No Inbox job scores below 5 right now."', async () => {
-    serve({ autoDismiss: { enabled: true, below: 5 } });
+    serve({ autoDismiss: { enabled: true, below: 5, quiet: false } });
     serveJobs([job(1, { score: 5 }), job(2, { score: 2, status: 'applied' })]);
     renderWithClient(<ProfilePage />);
     expect(await screen.findByText('Applies to jobs scored from now on. No Inbox job scores below 5 right now.')).toBeTruthy();
@@ -1140,7 +1155,7 @@ describe('a save that fails after leaving Profile', () => {
       "Couldn't dismiss the jobs below your line. Nothing was moved.", 'auto-dismiss-sweep'],
   ];
   it.each(arms)('%s toasts once, under its own id', async (_n, method, path, act_, text, id) => {
-    serve({ autoDismiss: { enabled: true, below: 5 } });
+    serve({ autoDismiss: { enabled: true, below: 5, quiet: false } });
     serveJobs([job(1, { score: 3 })]);
     const h = held(method, path);
     const { unmount } = renderWithClient(<ProfilePage />);
@@ -1153,7 +1168,7 @@ describe('a save that fails after leaving Profile', () => {
   });
 
   it.each(arms)('%s failing on the page shows only the inline error', async (_n, method, path, act_) => {
-    serve({ autoDismiss: { enabled: true, below: 5 } });
+    serve({ autoDismiss: { enabled: true, below: 5, quiet: false } });
     serveJobs([job(1, { score: 3 })]);
     const h = held(method, path);
     renderWithClient(<StrictMode><ProfilePage /></StrictMode>);
@@ -1205,7 +1220,7 @@ describe('status lines are mounted before their text arrives (some screen reader
   });
 
   it('the Auto-dismiss line status, and the moved count', async () => {
-    serve({ autoDismiss: { enabled: true, below: 5 } });
+    serve({ autoDismiss: { enabled: true, below: 5, quiet: false } });
     serveJobs([job(1, { score: 3 })]);
     server.use(http.post('*/api/jobs/auto-dismiss', () => { serveJobs([]); return HttpResponse.json({ moved: 1 }); }));
     renderWithClient(<ProfilePage />);
@@ -1247,14 +1262,14 @@ describe('Score weights card', () => {
   const stateful = (scoreWeights?: Record<string, number>, put?: () => Response) => {
     const st = { scoreWeights, puts: [] as unknown[] };
     server.use(
-      http.get('*/api/profile', () => HttpResponse.json({ ...base, autoDismiss: { enabled: false, below: 6 }, ...(st.scoreWeights && { scoreWeights: st.scoreWeights }) })),
+      http.get('*/api/profile', () => HttpResponse.json({ ...base, autoDismiss: { enabled: false, below: 6, quiet: false }, ...(st.scoreWeights && { scoreWeights: st.scoreWeights }) })),
       http.put('*/api/profile', async ({ request }) => {
         const b = (await request.json()) as { scoreWeights: Record<string, number> };
         st.puts.push(b);
         const r = put?.();
         if (r) return r;
         st.scoreWeights = b.scoreWeights;
-        return HttpResponse.json({ ...base, autoDismiss: { enabled: false, below: 6 }, scoreWeights: st.scoreWeights });
+        return HttpResponse.json({ ...base, autoDismiss: { enabled: false, below: 6, quiet: false }, scoreWeights: st.scoreWeights });
       }),
     );
     return st;

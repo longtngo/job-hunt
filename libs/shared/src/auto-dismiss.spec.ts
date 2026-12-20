@@ -1,6 +1,6 @@
 import { AutoDismiss, autoDismissAfterRefreshNote, autoDismissNote, belowLine, clearsLine } from './auto-dismiss';
 
-const on = { enabled: true, below: 5 };
+const on = { enabled: true, below: 5, quiet: false };
 const job = { status: 'ingested' as const, archived: false, progress: undefined, score: 3, movedBack: false };
 
 describe('clearsLine', () => {

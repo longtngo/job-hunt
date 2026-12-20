@@ -13,7 +13,7 @@ const applyData = (enabled: boolean) => HttpResponse.json({ now: null, queue: []
 
 beforeEach(() => server.use(
   http.get('*/api/apply', () => applyData(true)),
-  http.get('*/api/profile', () => HttpResponse.json({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 5 }, apply: {}, applyStop: 'unsure', applyReviewAt: 'page', applyKeepOpenMin: 10 })),
+  http.get('*/api/profile', () => HttpResponse.json({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 5, quiet: false }, apply: {}, applyStop: 'unsure', applyReviewAt: 'page', applyKeepOpenMin: 10 })),
   http.get('*/api/apply/answers', () => HttpResponse.json([])),
   http.get('*/api/jobs', () => HttpResponse.json({ jobs: [], noProfile: false })),
   http.get('*/api/learning', () => HttpResponse.json(noLearning)),

@@ -120,14 +120,20 @@ describe('I11 profile version', () => {
     expect(row().version).toBe(4);
   });
 
+  it('autoDismiss quiet round-trips through update and get', () => {
+    expect(svc.get().autoDismiss.quiet).toBe(false);
+    expect(svc.update({ autoDismiss: { enabled: true, below: 7, quiet: true } }).autoDismiss).toEqual({ enabled: true, below: 7, quiet: true });
+    expect(svc.get().autoDismiss).toEqual({ enabled: true, below: 7, quiet: true });
+  });
+
   it('autoDismiss save keeps the profile version', () => {
     svc.update({ resumeText: 'cv' }); // non-empty profile, version 2
     const before = svc.get();
-    const after = svc.update({ autoDismiss: { enabled: true, below: 7 } });
-    expect(after.autoDismiss).toEqual({ enabled: true, below: 7 });
+    const after = svc.update({ autoDismiss: { enabled: true, below: 7, quiet: false } });
+    expect(after.autoDismiss).toEqual({ enabled: true, below: 7, quiet: false });
     expect(after.version).toBe(before.version);
     expect(after.staleCount).toBe(before.staleCount);
-    expect(svc.get().autoDismiss).toEqual({ enabled: true, below: 7 });
+    expect(svc.get().autoDismiss).toEqual({ enabled: true, below: 7, quiet: false });
   });
 
   it('dupAuto defaults on at 85, saves without bumping the version, and a PUT without it leaves it', () => {
@@ -137,7 +143,7 @@ describe('I11 profile version', () => {
     const after = svc.update({ dupAuto: { enabled: false, min: 60 } });
     expect([after.dupAuto, after.version]).toEqual([{ enabled: false, min: 60 }, before.version]);
     expect(row()).toMatchObject({ dupAutoOn: false, dupAutoMin: 60 });
-    expect(svc.update({ autoDismiss: { enabled: true, below: 7 } }).dupAuto).toEqual({ enabled: false, min: 60 });
+    expect(svc.update({ autoDismiss: { enabled: true, below: 7, quiet: false } }).dupAuto).toEqual({ enabled: false, min: 60 });
   });
 
   it('dupAnswers lists every counted answer, newest first: the newest row per (job, run), never an OK (same null), original and confidence from the run', () => {
@@ -434,9 +440,9 @@ describe('I11 profile version', () => {
   });
 
   it('preferences and autoDismiss in one PUT: both stored, version bumps once', () => {
-    const r = svc.update({ preferences: PREFS, autoDismiss: { enabled: true, below: 3 } });
+    const r = svc.update({ preferences: PREFS, autoDismiss: { enabled: true, below: 3, quiet: false } });
     expect(r.version).toBe(2);
-    expect(r.autoDismiss).toEqual({ enabled: true, below: 3 });
+    expect(r.autoDismiss).toEqual({ enabled: true, below: 3, quiet: false });
     expect(r.preferences).toMatchObject({ minSalary: '100k' });
   });
 
@@ -497,7 +503,7 @@ describe('GET', () => {
   it('shape: defaults, then filled', async () => {
     // The 15th key: every install reads all 1 until the Score weights card saves. Spelled out, not DEFAULT_WEIGHTS, so a
     // change to the default breaks this pin instead of passing through it.
-    expect(svc.get()).toEqual({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, scoreWeights: { skills: 1, level: 1, location: 1, pay: 1, bonus_equity: 1, culture: 1 }, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 6 }, homeCity: null, useLearned: true, name: null, apply: {}, applyStop: 'unsure', applyReviewAt: 'page', applyKeepOpenMin: 10, dupAuto: { enabled: true, min: 85 }, dupAnswers: [] });
+    expect(svc.get()).toEqual({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, scoreWeights: { skills: 1, level: 1, location: 1, pay: 1, bonus_equity: 1, culture: 1 }, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 6, quiet: false }, homeCity: null, useLearned: true, name: null, apply: {}, applyStop: 'unsure', applyReviewAt: 'page', applyKeepOpenMin: 10, dupAuto: { enabled: true, min: 85 }, dupAnswers: [] });
     svc.update({ preferences: PREFS });
     await svc.uploadResume('cv.pdf', JOB_PDF);
     svc.update({ linkedinText: 'Ada Lovelace profile text' });
@@ -545,11 +551,11 @@ describe('score weights', () => {
   });
 
   it('a weights save keeps every other stored setting', () => {
-    svc.update({ preferences: PREFS, autoDismiss: { enabled: true, below: 7 }, homeCity: 'Austin, TX' });
+    svc.update({ preferences: PREFS, autoDismiss: { enabled: true, below: 7, quiet: false }, homeCity: 'Austin, TX' });
     const before = svc.get();
     const after = svc.update({ scoreWeights: heavy });
     expect(after.preferences).toEqual(before.preferences);
-    expect(after.autoDismiss).toEqual({ enabled: true, below: 7 });
+    expect(after.autoDismiss).toEqual({ enabled: true, below: 7, quiet: false });
     expect(after.homeCity).toBe('Austin, TX');
     expect(after.version).toBe(before.version);
   });

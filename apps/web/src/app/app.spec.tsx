@@ -25,7 +25,7 @@ const renderApp = () => {
 
 describe('App shell', () => {
   beforeEach(() => server.use(
-    http.get('*/api/profile', () => HttpResponse.json({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, autoDismiss: { enabled: false, below: 5 }, apply: {}, applyStop: 'unsure', applyReviewAt: 'page', applyKeepOpenMin: 10 })),
+    http.get('*/api/profile', () => HttpResponse.json({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, autoDismiss: { enabled: false, below: 5, quiet: false }, apply: {}, applyStop: 'unsure', applyReviewAt: 'page', applyKeepOpenMin: 10 })),
     http.get('*/api/learning', () => HttpResponse.json(noLearning)),
     http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, enabled: true, needsYou: 0 })),
     http.get('*/api/apply/answers', () => HttpResponse.json([])),
@@ -830,7 +830,7 @@ describe('App shell', () => {
     });
 
     it('a saved name shows its initial on the avatar', async () => {
-      server.use(http.get('*/api/profile', () => HttpResponse.json({ name: 'Ada', preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, autoDismiss: { enabled: false, below: 5 } })));
+      server.use(http.get('*/api/profile', () => HttpResponse.json({ name: 'Ada', preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, autoDismiss: { enabled: false, below: 5, quiet: false } })));
       serve({ jobs: [job(1)] });
       renderApp();
       await waitFor(() => expect(screen.getByRole('button', { name: 'Profile menu, Ada' }).textContent).toBe('A'));

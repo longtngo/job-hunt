@@ -333,6 +333,13 @@ function AutoDismissCard({ saved, dup, answers }: { saved: AutoDismiss; dup: Dup
         {/* Every status region here stays mounted, so a screen reader hears its text arrive; empty, it takes no room in the row. */}
         <span id={statusId} role="status" className="empty:absolute">{status}</span>
       </div>
+      <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+        <button type="button" role="switch" aria-checked={shown.quiet} aria-label="Skip confirmation for auto-dismissed jobs" disabled={!shown.enabled} aria-disabled={put.isPending || undefined}
+          onClick={() => { if (!put.isPending) save(withDraft({ ...shown, quiet: !shown.quiet })); }}
+          className="relative h-[22px] w-10 flex-none rounded-full bg-input transition-colors after:absolute after:left-[3px] after:top-[3px] after:size-4 after:rounded-full after:bg-white after:transition-[left] aria-checked:bg-primary aria-checked:after:left-[21px] aria-disabled:opacity-50 disabled:opacity-50" />
+        <span>Skip confirmation</span>
+        <span className="text-muted-foreground">Dismissed jobs go straight to Done instead of waiting under Rejected automatically.</span>
+      </div>
       <p className="mt-2.5 text-sm text-muted-foreground">
         {!saved.enabled ? 'Off. Nothing is dismissed.' : n > 0 ? 'Applies to jobs scored from now on, and to re-scores.' : `Applies to jobs scored from now on. No Inbox job scores below ${saved.below} right now.`}
       </p>

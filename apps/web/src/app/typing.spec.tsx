@@ -15,7 +15,7 @@ vi.mock('@/features/inbox/Inbox', async (load) => {
 
 beforeEach(() => server.use(
   http.get('*/api/jobs', () => HttpResponse.json({ jobs: [job(1), job(2)], noProfile: false, rejected: [], line: 5 })),
-  http.get('*/api/profile', () => HttpResponse.json({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, autoDismiss: { enabled: false, below: 5 } })),
+  http.get('*/api/profile', () => HttpResponse.json({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, autoDismiss: { enabled: false, below: 5, quiet: false } })),
   http.get('*/api/learning', () => HttpResponse.json(noLearning)),
 ));
 

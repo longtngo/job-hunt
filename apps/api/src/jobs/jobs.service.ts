@@ -504,7 +504,7 @@ export class JobsService implements OnModuleInit {
     // this score run is done, so it is the only done score after the refresh; a later rescore (a profile edit) gets the plain note.
     const r = sinceRead(rs, 'research');
     const refresh = r?.intent === 'refresh' && rs.filter((x) => x.kind === 'score' && x.state === 'done' && x.id > r.id).length <= 1;
-    this.dismiss(jobId, after, p.autoDismissBelow, refresh);
+    this.dismiss(jobId, after, p.autoDismissBelow, p.autoDismissQuiet, refresh);
   }
 
   /** A new AI score on a rated job: records the score it now makes, with the runs in force (the hook gets no run id). */
@@ -516,9 +516,9 @@ export class JobsService implements OnModuleInit {
     }).run();
   }
 
-  private dismiss(jobId: number, score: number, below: number, refresh = false): void {
+  private dismiss(jobId: number, score: number, below: number, quiet: boolean, refresh = false): void {
     const note = (refresh ? autoDismissAfterRefreshNote : autoDismissNote)(score, below);
-    this.setStatus(jobId, 'done', 'system', { outcome: 'Abandoned', note, dismiss: { score, below, refresh } });
+    this.setStatus(jobId, 'done', 'system', { outcome: 'Abandoned', note, dismiss: { score, below, refresh, quiet } });
   }
 
   /** Dismisses every job `belowLine` picks from its list summary, all or nothing. `below` is the line the user saw. */
@@ -538,7 +538,7 @@ export class JobsService implements OnModuleInit {
       const hits = [...idx.jobs.values()]
         .map((j) => this.view(j, p.version, noProfile, p.homeCity, weights, newest.get(j.id) ?? null, mineOf(j.id), applying, sent, chatted, idx).summary)
         .filter((j) => !protectedApplying(j) && belowLine(j, { enabled: p.autoDismissOn, below }));
-      for (const j of hits) this.dismiss(j.id, j.score!, below); // belowLine passed only scored jobs
+      for (const j of hits) this.dismiss(j.id, j.score!, below, p.autoDismissQuiet); // belowLine passed only scored jobs
       return { moved: hits.length };
     });
   }
@@ -1019,7 +1019,7 @@ export class JobsService implements OnModuleInit {
   }
 
   /** `today` is the user's calendar day (the browser's), for the follow-up a move to Applied sets; else the server's local day. `from`: the status the user saw; a different current one is a 409 with nothing written. */
-  setStatus(jobId: number, to: Status, by: 'user' | 'system', opts: { outcome?: Outcome; note?: string; today?: string; from?: Status; dismiss?: { score: number; below: number; refresh: boolean }; agentSignal?: boolean; snoozeUntil?: string; dupRun?: number } = {}): { eventId: number | null } {
+  setStatus(jobId: number, to: Status, by: 'user' | 'system', opts: { outcome?: Outcome; note?: string; today?: string; from?: Status; dismiss?: { score: number; below: number; refresh: boolean; quiet?: boolean }; agentSignal?: boolean; snoozeUntil?: string; dupRun?: number } = {}): { eventId: number | null } {
     if (to === 'done' && !opts.outcome) throw new BadRequestException('Done needs an outcome');
     if (to !== 'done' && opts.outcome) throw new BadRequestException('An outcome only goes with Done');
     if (opts.snoozeUntil !== undefined && to !== 'snoozed') throw new BadRequestException('A wake time only goes with Snoozed');
@@ -1073,7 +1073,7 @@ export class JobsService implements OnModuleInit {
       if (by === 'user' && j.status === 'done' && to === 'ingested' && movedCopy(this.db, jobId)) throw new BadRequestException(MOVED_COPY_REFUSAL);
       // A Done job the user moves back while it is listed under Rejected automatically is a "not right" too (the same moved_back signal as moveBack).
       const newestBefore = by === 'user' && j.status === 'done' && to === 'ingested' ? this.newestEvent(jobId) : null;
-      const wasListed = !!newestBefore && this.rejectedEntries([j], new Map([[jobId, newestBefore]])).length > 0;
+      const wasListed = !!newestBefore && this.rejectedEntries([j], new Map([[jobId, newestBefore]]), this.okEvents(), true).length > 0; // quiet ones too: moving one back by hand is still the user's signal
       // Where a snoozed job came from (its snooze event, newest while it is snoozed) decides which signal its next move writes.
       const origin = j.status === 'snoozed' ? (this.newestEvent(jobId)?.fromStatus ?? null) : j.status;
       const at = new Date(this.now());
@@ -1088,7 +1088,7 @@ export class JobsService implements OnModuleInit {
           jobId, fromStatus: j.status, toStatus: to, outcome: opts.outcome ?? null, note: opts.note ?? null, at, followUpSet,
           // What Undo puts back: the row as it was before a user's move.
           undoJson: by === 'user' ? JSON.stringify({ outcome: j.outcome, followUpOn: j.followUpOn, followUpReason: j.followUpReason, statusChangedAt: j.statusChangedAt.getTime(), snoozeUntil: j.snoozeUntil?.getTime() ?? null, agent: opts.agentSignal !== undefined || undefined }) : null,
-          refreshScore: opts.dismiss?.refresh ? opts.dismiss.score : null, refreshBelow: opts.dismiss?.refresh ? opts.dismiss.below : null, dismissScore: opts.dismiss?.score ?? null, dismissBelow: opts.dismiss?.below ?? null, dupRun: opts.dupRun ?? null,
+          refreshScore: opts.dismiss?.refresh ? opts.dismiss.score : null, refreshBelow: opts.dismiss?.refresh ? opts.dismiss.below : null, dismissScore: opts.dismiss?.score ?? null, dismissBelow: opts.dismiss?.below ?? null, dismissQuiet: opts.dismiss?.quiet || null, dupRun: opts.dupRun ?? null,
         })
         .returning({ id: statusEvents.id }).get();
       eventId = ev.id;
@@ -1555,10 +1555,10 @@ export class JobsService implements OnModuleInit {
   /** I1: a job is listed iff it is Done, not archived, its newest status event is a below-the-line dismissal, its outcome is still that
    * event's, and no OK confirmed that event. Best score first, ties newest dismissal first (R3). Every other case (moved since, a user's
    * Pass, re-dismissed: its new event; an outcome the user set since, which writes no event: they decided it) is not listed. */
-  private rejectedEntries(rows: JobRow[], newest: Map<number, StatusEventRow>, okd = this.okEvents()): RejectedEntry[] {
+  private rejectedEntries(rows: JobRow[], newest: Map<number, StatusEventRow>, okd = this.okEvents(), withQuiet = false): RejectedEntry[] {
     return rows.flatMap((j) => {
       const e = newest.get(j.id);
-      if (j.status !== 'done' || j.archivedAt !== null || e?.toStatus !== 'done' || j.outcome !== e.outcome || e.dismissScore === null || e.dismissBelow === null || okd.has(e.id)) return [];
+      if (j.status !== 'done' || j.archivedAt !== null || e?.toStatus !== 'done' || j.outcome !== e.outcome || e.dismissScore === null || e.dismissBelow === null || okd.has(e.id) || (e.dismissQuiet && !withQuiet)) return [];
       return [{ jobId: j.id, eventId: e.id, score: e.dismissScore, below: e.dismissBelow, refresh: e.refreshScore !== null, at: e.at.toISOString() }];
     }).sort((a, b) => b.score - a.score || b.eventId - a.eventId);
   }

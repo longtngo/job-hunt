@@ -239,6 +239,13 @@
       "when": 1797717563041,
       "tag": "0033_steady_the_stranger",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "6",
+      "when": 1797803728301,
+      "tag": "0034_auto_dismiss_quiet",
+      "breakpoints": true
     }
   ]
 }
