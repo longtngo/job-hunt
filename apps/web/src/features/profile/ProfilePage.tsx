@@ -335,9 +335,9 @@ function AutoDismissCard({ saved, dup, answers }: { saved: AutoDismiss; dup: Dup
         <span id={statusId} role="status" className="empty:absolute">{status}</span>
       </div>
       <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-        <button type="button" role="switch" aria-checked={shown.quiet} aria-label="Skip confirmation for auto-dismissed jobs" aria-describedby={`${quietHint}${put.isError && !invalid ? ` ${statusId}` : ''}`} disabled={!shown.enabled} aria-disabled={put.isPending || undefined}
-          onClick={() => { if (!put.isPending) save(withDraft({ ...shown, quiet: !shown.quiet })); }}
-          className="relative h-[22px] w-10 flex-none rounded-full bg-input transition-colors after:absolute after:left-[3px] after:top-[3px] after:size-4 after:rounded-full after:bg-white after:transition-[left] aria-checked:bg-primary aria-checked:after:left-[21px] aria-disabled:opacity-50 disabled:opacity-50" />
+        <button type="button" role="switch" aria-checked={shown.quiet} aria-label="Skip confirmation for auto-dismissed jobs" aria-describedby={`${quietHint}${put.isError && !invalid ? ` ${statusId}` : ''}`} aria-disabled={!shown.enabled || put.isPending || undefined}
+          onClick={() => { if (shown.enabled && !put.isPending) save(withDraft({ ...shown, quiet: !shown.quiet })); }}
+          className="relative h-[22px] w-10 flex-none rounded-full bg-input transition-colors after:absolute after:left-[3px] after:top-[3px] after:size-4 after:rounded-full after:bg-white after:transition-[left] aria-checked:bg-primary aria-checked:after:left-[21px] aria-disabled:opacity-50" />
         <span>Skip confirmation</span>
         <span id={quietHint} className="text-muted-foreground">Jobs dismissed for a low score go straight to Done instead of waiting under Rejected automatically.</span>
       </div>
