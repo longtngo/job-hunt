@@ -408,4 +408,5 @@ test('layout at 1280: OK all far right and the answer rows in two lines with the
   const [title, line, pill] = await Promise.all([li.locator('b'), li.getByText(/^AI said the same job/), li.getByText('You agreed')].map((l) => l.boundingBox()));
   expect(line!.y).toBeGreaterThan(title!.y + title!.height - 2); // the AI line is under the title
   expect(pill!.x).toBeGreaterThan(line!.x + line!.width); // the pill is at the right
+  await page.unrouteAll({ behavior: 'ignoreErrors' }); // a profile GET still in flight must not reach `r.fetch()` after the test ended
 });
