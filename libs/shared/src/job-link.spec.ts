@@ -60,6 +60,17 @@ describe('JOB_LINK_RULES', () => {
     expect(match('https://www.linkedin.com/jobs/search/')).toBe(false); // no currentJobId: not a posting
   });
 
+  it('no plus where urlKey would reject the URL (LinkedIn without a numeric job id)', () => {
+    const match = matcherOf(JOB_LINK_RULES);
+    const B = 'https://www.linkedin.com/jobs/';
+    for (const p of ['view/abc/', 'view/abc', 'view/senior-engineer-at-acme/', 'search/?currentJobId=abc', 'search-results/?currentJobId=abc']) {
+      expect(match(B + p), p).toBe(false);
+    }
+    for (const p of ['view/123', 'view/123/', 'view/senior-engineer-at-acme-4087731266/', 'search-results/?currentJobId=123']) {
+      expect(match(B + p), p).toBe(true);
+    }
+  });
+
   it('a 2,048-char job-shaped href still matches and a 2,049-char one does not', () => {
     const match = matcherOf(JOB_LINK_RULES);
     const base = 'https://boards.greenhouse.io/acme/jobs/1';

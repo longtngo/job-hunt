@@ -41,8 +41,9 @@ export function urlKey(raw: string): { key: string; canonicalUrl: string } | { i
   const host = u.host.toLowerCase().replace(/\.(:\d+)?$/, '$1').replace(/^www\./, '');
 
   if (isLinkedinHost(u.hostname)) {
+    // On /jobs/view/<id> the path id is the job; currentJobId applies only when the path has none.
     const param = LI_JOBS.test(u.pathname) ? u.searchParams.get('currentJobId') : null;
-    const id = (param && /^\d+$/.test(param) ? param : null) ?? LI_VIEW.exec(u.pathname)?.[1];
+    const id = LI_VIEW.exec(u.pathname)?.[1] ?? (param && /^\d+$/.test(param) ? param : null);
     return id ? { key: `linkedin:${id}`, canonicalUrl: `https://www.linkedin.com/jobs/view/${id}/` } : { invalid: true };
   }
 

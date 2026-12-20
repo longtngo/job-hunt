@@ -1,3 +1,5 @@
+import { urlKey } from './url-key';
+
 // Job-link rules: the one list of "this URL points at a job posting", owned by the app and fetched by the
 // extension (design: anti-goal - the extension never grows its own copy). The rules are URLPattern inputs,
 // so they are JSON-serialisable and need no version field or custom wildcard syntax.
@@ -175,7 +177,8 @@ export function compileRules(rules: unknown): CompiledRule[] {
  * The matcher the content script runs per href. A host gate first: the rules whose hostname matches
  * `https://<hostname>/` are cached per hostname, so only those run per href (measured: first scan of 5,000
  * links 465 -> 134 ms at 4x CPU throttle, identical matches). Hrefs over `MAX_HREF_CHARS` and non-strings
- * are false before any pattern runs.
+ * are false before any pattern runs. A URL a rule matches still needs `urlKey` to accept it (the app rejects e.g. a
+ * LinkedIn link with no job id), so no plus appears on a link that sending would fail.
  */
 export function makeMatcher(compiled: CompiledRule[]): (href: string) => boolean {
   const byHost = new Map<string, CompiledRule[]>();
@@ -192,6 +195,7 @@ export function makeMatcher(compiled: CompiledRule[]): (href: string) => boolean
       rules = compiled.filter((r) => r.host.test(`https://${hostname}/`));
       byHost.set(hostname, rules);
     }
-    return rules.some((r) => r.full.test(href));
+    // A plus only where the server would accept the URL: urlKey runs after a rule matched, so non-matching links cost nothing extra.
+    return rules.some((r) => r.full.test(href)) && 'key' in urlKey(href);
   };
 }
