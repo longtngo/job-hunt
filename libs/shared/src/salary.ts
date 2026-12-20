@@ -193,3 +193,15 @@ export function payNote(posted: string | null, homeCity: string | null): string 
  * score is out of date; false for a salary with no bands (or one the card cannot read: it names no band to move). */
 export const bandMoved = (posted: string | null, scored: string | null, now: string | null): boolean =>
   shortSalary(posted, scored) !== shortSalary(posted, now); // a city outside the list reads as none, as the card does
+
+/** What a stale-label dismissal is stamped with: the profile version and Home city it was made under. A change to either makes it a different key. */
+export const staleOkKey = (version: number, homeCity: string | null): string => `${version}|${homeCity ?? ''}`;
+
+/** The one rule for "this score is out of date", for the job summary, the Re-score count and the Re-score run. `city` is the Home city the score
+ * recorded (undefined: it recorded none, so it is never stale for a city). A dismissal stamped with the current key silences it; callers keep their own no-profile and archived guards. */
+export const scoreStale = (
+  score: { version: number | null; city: string | null | undefined; salary: string | null; staleOk: string | null },
+  current: { version: number; homeCity: string | null },
+): boolean =>
+  ((score.version !== null && score.version < current.version) || (score.city !== undefined && bandMoved(score.salary, score.city, current.homeCity))) &&
+  score.staleOk !== staleOkKey(current.version, current.homeCity);

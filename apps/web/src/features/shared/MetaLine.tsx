@@ -1,4 +1,5 @@
-import { Clock } from 'lucide-react';
+import { Clock, X } from 'lucide-react';
+import { useStaleOk } from '@/api/hooks';
 import { copy, daysSince, isSystemStatus, localDay, statusLabel, type JobSummary } from '@jh/shared';
 import { dayLabel } from '@/lib/follow-up';
 import { shortDate } from '@/lib/format';
@@ -26,6 +27,17 @@ function FollowUpBadge({ on }: { on: string }) {
   return <Badge className={on === today ? 'bg-mid-soft text-mid' : on < today ? 'bg-lo-soft text-lo' : 'text-foreground'}>Follow up {dayLabel(on, false)}</Badge>;
 }
 
+/** The stale mark with its x. The x stops click, pointerdown and keydown, so on a card it neither opens the job nor starts a drag. */
+function StaleBadge({ id }: { id: number }) {
+  const dismiss = useStaleOk();
+  const stop = (e: React.SyntheticEvent) => e.stopPropagation();
+  return (
+    <Badge className="inline-flex items-center gap-1 bg-mid-soft text-mid" title="Scored against an older profile">score stale
+      <button type="button" aria-label={copy.staleOk.aria} className="-mr-1 rounded-full outline-none hover:bg-mid/20 focus-visible:ring-3 focus-visible:ring-ring/50" onClick={(e) => { stop(e); dismiss.mutate({ ids: [id] }); }} onPointerDown={stop} onKeyDown={stop}><X className="size-3" aria-hidden /></button>
+    </Badge>
+  );
+}
+
 // The API sends copy.notListed for a read post that gives none; an unread job has null.
 const missing = (v: string | null) => v == null || v === copy.notListed;
 
@@ -37,7 +49,7 @@ const sameText = (a: string | null, b: string | null) => !!a && !!b && a.trim().
 export function MetaLine({ job: j, followUp = true, days, outcome = true }: { job: JobSummary; followUp?: boolean; days?: string; outcome?: boolean }) {
   return (
     <div className="mt-1 flex flex-wrap gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
-      {j.workMode && <Badge className="bg-accent text-primary">{j.workMode}</Badge>}
+      {j.workMode && <Badge className={j.workMode === 'Onsite' ? 'bg-onsite-soft text-onsite' : 'bg-accent text-primary'}>{j.workMode}</Badge>}
       {!sameText(j.location, j.workMode) && <span>{missing(j.location) ? copy.locationNotListed : j.location}</span>}
       <span>{missing(j.salaryShort) ? copy.salaryNotListed : j.salaryShort}</span>
       {days == null && j.wokeAt && <span>Woke {daysSince(j.wokeAt) > 0 ? shortDate(j.wokeAt) : 'today'}</span>}
@@ -45,7 +57,7 @@ export function MetaLine({ job: j, followUp = true, days, outcome = true }: { jo
       {followUp && j.followUpOn && <FollowUpBadge on={j.followUpOn} />}
       {j.nextRound && <Badge className="text-foreground">{nextText(j.nextRound)}</Badge>}
       {outcome && j.outcome && <Badge className={j.outcome === 'Accepted' ? 'bg-hi-soft text-hi' : j.outcome === 'Rejected' ? 'bg-lo-soft text-lo' : ''}>{j.outcome}</Badge>}
-      {j.stale && <Badge className="bg-mid-soft text-mid" title="Scored against an older profile">score stale</Badge>}
+      {j.stale && <StaleBadge id={j.id} />}
       {j.dealbreakerHit && <Badge className="bg-lo-soft text-lo">Dealbreaker</Badge>}
     </div>
   );

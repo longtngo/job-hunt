@@ -2,6 +2,8 @@
 // `<style>` element per root would mean one parse per plus). Colours and geometry are ui-spec v3: grey badge,
 // darker on hover, visible focus ring, solid green check, solid red X, and the OS theme via prefers-color-scheme.
 // The dark check/X glyph uses the spec's own dark on-colour rather than white: white on #7ccf9a is unreadable.
+import { registerSheet } from './look';
+
 const CSS = `
 :host{display:inline-block;width:18px;height:18px;box-sizing:border-box;margin-left:8px;vertical-align:middle;
   line-height:1;position:relative}
@@ -37,5 +39,6 @@ const CSS = `
 export function makeStyleSheet(): CSSStyleSheet {
   const sheet = new CSSStyleSheet();
   sheet.replaceSync(CSS);
+  registerSheet(sheet);
   return sheet;
 }

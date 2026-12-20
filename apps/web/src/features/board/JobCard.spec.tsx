@@ -304,4 +304,15 @@ describe('JobCard follow-up badge', () => {
       expect(open2).toHaveBeenCalledWith(1);
     });
   });
+
+  // I7: the stale mark's x is inside the card, which opens on click and Enter and starts a drag on pointerdown.
+  it('the stale x does not open the card, by click, pointerdown or Enter', () => {
+    server.use(http.post('*/api/jobs/stale-ok', () => HttpResponse.json({ ids: [1] })));
+    const onOpen = view(job(1, { stale: true }));
+    const x = screen.getByRole('button', { name: copy.staleOk.aria });
+    fireEvent.pointerDown(x);
+    fireEvent.click(x);
+    fireEvent.keyDown(x, { key: 'Enter' });
+    expect(onOpen).not.toHaveBeenCalled();
+  });
 });

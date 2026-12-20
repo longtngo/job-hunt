@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_WEIGHTS, effectiveScore, type RunKind, type ScoreOutput } from '@jh/shared';
+import { DEFAULT_WEIGHTS, effectiveScore, staleOkKey, type RunKind, type ScoreOutput } from '@jh/shared';
 import { openDb, type DbHandle } from '../db/db';
 import { duplicateAnswers, jobs, profile, runs } from '../db/schema';
 import { JobsService, type RunRow } from '../jobs/jobs.service';
@@ -184,6 +184,81 @@ describe('I11 profile version', () => {
     const four = reads();
     expect([one.n, four.n]).toEqual([1, 4]);
     expect(four.runs).toBe(one.runs);
+  });
+
+  describe('a dismissed stale label (stale_ok) holds until the profile version or city changes', () => {
+    const scoredAt = async (version: number, staleOk: string | null) => {
+      const id = mkJob();
+      await flush();
+      handle.db.delete(runs).where(eq(runs.jobId, id)).run();
+      handle.db.insert(runs).values({ jobId: id, kind: 'score', state: 'done', createdAt: new Date(), profileVersion: version, outputJson: JSON.stringify(OUT.score), finishedAt: new Date() }).run();
+      handle.db.update(jobs).set({ staleOk }).where(eq(jobs.id, id)).run();
+      return id;
+    };
+    const flags = (ids: number[]) => ids.map((id) => jobsSvc.list().jobs.find((j) => j.id === id)!.stale);
+    it('summary, staleCount and rescoreStale agree; a profile change brings the dismissed one back', async () => {
+      svc.update({ resumeText: 'cv' }); // version 2
+      svc.update({ preferences: PREFS }); // version 3
+      const stale = await scoredAt(2, null);
+      const dismissed = await scoredAt(2, staleOkKey(3, null));
+      const fresh = await scoredAt(3, null);
+      expect(flags([stale, dismissed, fresh])).toEqual([true, false, false]);
+      expect(svc.get().staleCount).toBe(1);
+      expect(svc.rescoreStale()).toEqual({ queued: 1 });
+      expect(handle.db.select().from(runs).where(eq(runs.state, 'queued')).all().map((r) => r.jobId)).toEqual([stale]);
+      svc.update({ resumeText: 'cv2' }); // version 4: the dismissal key is old
+      expect(flags([stale, dismissed, fresh])).toEqual([true, true, true]);
+      expect(svc.get().staleCount).toBe(3);
+    });
+  });
+
+  describe('dismissAllStale follows the card rule', () => {
+    it('dismisses stale and stale+snoozed, leaves archived and fresh; Undo (per id) brings them back and staleCount returns', async () => {
+      svc.update({ resumeText: 'cv' });
+      svc.update({ preferences: PREFS }); // version 3
+      const mk = async (version: number) => {
+        const id = mkJob();
+        await flush();
+        handle.db.delete(runs).where(eq(runs.jobId, id)).run();
+        handle.db.insert(runs).values({ jobId: id, kind: 'score', state: 'done', createdAt: new Date(), profileVersion: version, outputJson: JSON.stringify(OUT.score), finishedAt: new Date() }).run();
+        return id;
+      };
+      const stale = await mk(2);
+      const snoozed = await mk(2);
+      const archived = await mk(2);
+      const fresh = await mk(3);
+      handle.db.update(jobs).set({ status: 'snoozed' }).where(eq(jobs.id, snoozed)).run();
+      handle.db.update(jobs).set({ archivedAt: new Date() }).where(eq(jobs.id, archived)).run();
+      const before = svc.get().staleCount;
+      expect(before).toBe(1); // the sweep's count leaves the snoozed one alone
+      expect(svc.dismissAllStale().ids.sort()).toEqual([stale, snoozed].sort());
+      const key = (id: number) => handle.db.select().from(jobs).where(eq(jobs.id, id)).get()!.staleOk;
+      expect([key(archived), key(fresh)]).toEqual([null, null]);
+      expect(jobsSvc.list().jobs.filter((j) => j.stale)).toEqual([]);
+      expect(svc.get().staleCount).toBe(0);
+      expect(jobsSvc.undoStaleOk([stale, snoozed]).ids.sort()).toEqual([stale, snoozed].sort());
+      expect(jobsSvc.list().jobs.filter((j) => j.stale).map((j) => j.id).sort()).toEqual([stale, snoozed].sort());
+      expect(svc.get().staleCount).toBe(before);
+    });
+    it('with an empty profile nothing is dismissed', async () => {
+      expect(svc.dismissAllStale()).toEqual({ ids: [] });
+    });
+    it('JobsService.dismissStale judges and keys under ONE profile read: a profile that moves after the first read never reaches the key', async () => {
+      svc.update({ resumeText: 'cv' });
+      svc.update({ preferences: PREFS }); // version 3
+      const id = mkJob();
+      await flush();
+      handle.db.delete(runs).where(eq(runs.jobId, id)).run();
+      handle.db.insert(runs).values({ jobId: id, kind: 'score', state: 'done', createdAt: new Date(), profileVersion: 2, outputJson: JSON.stringify(OUT.score), finishedAt: new Date() }).run();
+      type Row = typeof profile.$inferSelect;
+      const priv = jobsSvc as unknown as { profileRow: () => Row };
+      const real = priv.profileRow.call(jobsSvc);
+      let reads = 0;
+      vi.spyOn(priv, 'profileRow').mockImplementation(() => (reads++ === 0 ? real : { ...real, version: real.version + 5 }));
+      expect(jobsSvc.dismissStale([id]).ids).toEqual([id]);
+      expect(reads).toBe(1);
+      expect(handle.db.select().from(jobs).where(eq(jobs.id, id)).get()!.staleOk).toBe(staleOkKey(real.version, real.homeCity));
+    });
   });
 
   describe('a Home city change marks only the scores whose pay band it moves', () => {

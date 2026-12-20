@@ -30,7 +30,7 @@
       section { margin-bottom: 24px; }
       h2 { margin: 0 0 8px; font-size: 15px; }
       label { display: block; margin-bottom: 4px; }
-      input {
+      input, select {
         width: 100%; box-sizing: border-box; padding: 8px; font: inherit;
         border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--ink);
       }
@@ -63,6 +63,15 @@
         <p class="help" id="address-help"></p>
         <button id="test" type="button"></button>
         <p id="result" role="status"></p>
+      </section>
+      <section>
+        <label for="look" id="look-label"></label>
+        <select id="look">
+          <option value="page"></option>
+          <option value="light"></option>
+          <option value="dark"></option>
+        </select>
+        <p class="help" id="look-help"></p>
       </section>
       <section>
         <h2 id="hidden-heading"></h2>

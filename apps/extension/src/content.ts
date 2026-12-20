@@ -7,8 +7,9 @@
 import { compileRules, makeMatcher } from '@jh/shared';
 import { installCapture, installDragCapture } from './content/capture';
 import { applyState, setDraggedHref, startCorner } from './content/corner';
-import { handleFor, matchedCount, startPlus } from './content/plus';
+import { handleFor, matchedCount, startPlus, stopPlus } from './content/plus';
 import { startHandshake } from './content/handshake';
+import { isWatching, parseLook, setLook, stopLook } from './content/look';
 import { STATE_RETRY_MS, STATE_TRIES } from './content/state';
 
 installCapture(handleFor);
@@ -22,6 +23,7 @@ startHandshake();
 // consumes it.
 const g = globalThis as Record<string, unknown>;
 g.jhMatchedCount = matchedCount;
+g.jhLookWatching = isWatching;
 
 // A page loaded before the rules exist is the normal first-run shape, and asking once left it with no plus signs
 // until a reload (finding 7). So `state` is asked again until rules is an array, bounded by STATE_TRIES.
@@ -49,7 +51,7 @@ function askState(attempt: number): void {
       lastErrorLogged = true;
       console.warn('[jh] the worker answered no state:', error.message);
     }
-    const s = reply as { configured?: unknown; rules?: unknown; hidden?: unknown; pos?: unknown } | undefined;
+    const s = reply as { configured?: unknown; rules?: unknown; hidden?: unknown; pos?: unknown; look?: unknown } | undefined;
     // The corner button is built on the first real reply, and every later reply re-sets its two looks. It is built
     // here rather than at startup so a site the user hid never flashes one, and a worker that answers nothing leaves
     // no button rather than a dead one.
@@ -62,6 +64,8 @@ function askState(attempt: number): void {
         // A malformed spot would put an invalid left/top on the host, so it reads as the default corner instead.
         pos: p !== null && p !== undefined && isFiniteCoord(p.x) && isFiniteCoord(p.y) ? { x: p.x, y: p.y } : null,
       });
+      // A hidden site shows nothing, so nothing is resolved or watched there (no look observers).
+      if (s.hidden !== true) setLook(parseLook(s.look));
     }
     const rules = s?.rules;
     // Rules unavailable means no plus signs at all, not plus signs that match nothing (operator-path table).
@@ -69,8 +73,17 @@ function askState(attempt: number): void {
       if (attempt + 1 < STATE_TRIES) setTimeout(() => askState(attempt + 1), STATE_RETRY_MS);
       return;
     }
+    if (s?.hidden === true) return;
     startPlus(makeMatcher(compileRules(rules)));
   });
 }
+
+// The worker broadcasts `hidden` to every frame of the tab when the site is hidden (the corner's own listener is the
+// top frame's and answers other types).
+chrome.runtime.onMessage.addListener((message: unknown) => {
+  if ((message as { type?: unknown } | null)?.type !== 'hidden') return;
+  stopPlus();
+  stopLook();
+});
 
 askState(0);

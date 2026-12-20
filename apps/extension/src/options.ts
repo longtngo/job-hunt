@@ -2,6 +2,7 @@
 // itself; the address is only ever set here. The field's initial value is DEFAULT_ADDRESS, never a stored one,
 // so nothing reaches that host unless the user presses Test or edits the field and saves it (invariant 7: saving an
 // address fetches its rules, so plus signs appear without Test; the field's untouched default is still never sent to).
+import { parseLook } from './content/look';
 import { DEFAULT_ADDRESS, normalizeOrigin } from './origin';
 import { acceptRules, storeRulesIfCurrent } from './rules';
 import { fetchRules, testApp } from './send';
@@ -24,9 +25,15 @@ el<HTMLParagraphElement>('#page-name').textContent = TEXTS.pageName;
 el<HTMLLabelElement>('#address-label').textContent = TEXTS.addressLabel;
 el<HTMLParagraphElement>('#address-help').textContent = TEXTS.addressHelp;
 testButton.textContent = TEXTS.testButton;
+el<HTMLLabelElement>('#look-label').textContent = TEXTS.lookLabel;
+el<HTMLParagraphElement>('#look-help').textContent = TEXTS.lookHelp;
+const lookSelect = el<HTMLSelectElement>('#look');
+for (const [value, label] of [['page', TEXTS.lookPage], ['light', TEXTS.lookLight], ['dark', TEXTS.lookDark]] as const) {
+  el<HTMLOptionElement>(`#look option[value="${value}"]`).textContent = label;
+}
 el<HTMLHeadingElement>('#hidden-heading').textContent = TEXTS.hiddenHeading;
 
-type Stored = { address?: string; hidden?: string[] };
+type Stored = { address?: string; hidden?: string[]; look?: string };
 
 async function read(keys: (keyof Stored)[]): Promise<Partial<Stored>> {
   return (await chrome.storage.local.get(keys)) as Partial<Stored>;
@@ -125,8 +132,12 @@ async function showAgain(site: string): Promise<void> {
 }
 
 async function init(): Promise<void> {
-  const stored = (await read(['address'])).address;
+  const { address: stored, look } = await read(['address', 'look']);
   address.value = typeof stored === 'string' && stored !== '' ? stored : DEFAULT_ADDRESS;
+  lookSelect.value = parseLook(look);
+  lookSelect.addEventListener('change', () => {
+    void chrome.storage.local.set({ look: parseLook(lookSelect.value) });
+  });
   await renderHidden();
   address.addEventListener('change', () => {
     void saveAddress();

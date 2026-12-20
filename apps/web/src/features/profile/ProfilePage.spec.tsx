@@ -1,13 +1,13 @@
 import { StrictMode } from 'react';
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { toast } from 'sonner';
-import { HOME_CITY_NAMES } from '@jh/shared';
+import { copy, HOME_CITY_NAMES } from '@jh/shared';
 import { server } from '../../test/setup';
 import { job, noLearning, renderWithClient } from '../../test/fixtures';
 import { ProfilePage } from './ProfilePage';
 
-vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
+vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
 
 const base = { preferences: { minSalary: '$180k', workMode: 'remote-only', locations: ['NYC', 'Remote'], titles: 'Staff', companySize: '50+', preferredTech: ['TS'], dealbreakers: ['Onsite'], note: 'hi' },
   resumeFile: 'cv.pdf', resumeImportedAt: 1, version: 3, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 5 },
@@ -23,7 +23,7 @@ const serveLearning = () => server.use(http.get('*/api/learning', () => HttpResp
 // Application details and Saved answers have their own spec (ApplyProfile.spec); here the list only needs an answer.
 const serveAnswers = () => server.use(http.get('*/api/apply/answers', () => HttpResponse.json([])));
 
-beforeEach(() => { localStorage.clear(); vi.mocked(toast.error).mockClear(); serveJobs(); serveLearning(); serveAnswers(); });
+beforeEach(() => { localStorage.clear(); vi.mocked(toast.error).mockClear(); vi.mocked(toast).mockClear(); serveJobs(); serveLearning(); serveAnswers(); });
 
 describe('ProfilePage', () => {
   it('renders the sections from the profile; no LinkedIn card', async () => {
@@ -117,6 +117,47 @@ describe('ProfilePage', () => {
     renderWithClient(<ProfilePage />);
     fireEvent.click(await screen.findByRole('button', { name: 'Re-score 9 jobs' }));
     await waitFor(() => expect(screen.queryByRole('button', { name: /Re-score/ })).toBeNull());
+  });
+
+  it('Dismiss all posts stale-ok/all and toasts with Undo; with no stale job there is no button', async () => {
+    let hit = 0;
+    server.use(http.post('*/api/jobs/stale-ok/all', () => { hit++; return HttpResponse.json({ ids: [1, 2, 3] }); }));
+    serve({ staleCount: 3 });
+    renderWithClient(<ProfilePage />);
+    fireEvent.click(await screen.findByRole('button', { name: copy.staleOk.all }));
+    await waitFor(() => expect(hit).toBe(1));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(copy.staleOk.done, expect.objectContaining({ action: expect.objectContaining({ label: 'Undo' }) })));
+    cleanup();
+    serve({ staleCount: 0, unscoredCount: 2 });
+    renderWithClient(<ProfilePage />);
+    await screen.findByRole('button', { name: 'Score 2 jobs' });
+    expect(screen.queryByRole('button', { name: copy.staleOk.all })).toBeNull();
+  });
+
+  // A request that never answers: the banner must already be gone (optimistic), and a 500 brings it back.
+  it('Dismiss all clears the stale line at once, before the response; a 500 brings it back', async () => {
+    let fail = false;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    server.use(http.post('*/api/jobs/stale-ok/all', async () => { await gate; return fail ? new HttpResponse(null, { status: 500 }) : HttpResponse.json({ ids: [] }); }));
+    serve({ staleCount: 5 }); // more than the 3 stale jobs the page has loaded: Dismiss all means 0, not 5 minus 3
+    server.use(http.get('*/api/jobs', () => HttpResponse.json({ jobs: [job(1, { stale: true }), job(2, { stale: true }), job(3, { stale: true })], noProfile: false })));
+    renderWithClient(<ProfilePage />);
+    fireEvent.click(await screen.findByRole('button', { name: copy.staleOk.all }));
+    await waitFor(() => expect(screen.queryByText(/scores were computed/)).toBeNull());
+    fail = true;
+    release();
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(copy.staleOk.failed));
+    await waitFor(() => expect(screen.getByText(/since 5 scores were computed/)).toBeTruthy());
+  });
+
+  it('Dismiss all that finds nothing left (ids []) toasts "Nothing to dismiss" with no Undo', async () => {
+    server.use(http.post('*/api/jobs/stale-ok/all', () => HttpResponse.json({ ids: [] })));
+    serve({ staleCount: 2 });
+    renderWithClient(<ProfilePage />);
+    fireEvent.click(await screen.findByRole('button', { name: copy.staleOk.all }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(copy.staleOk.none));
+    expect(toast).not.toHaveBeenCalledWith(copy.staleOk.done, expect.anything());
   });
 
   it('stale banner uses the singular for one job', async () => {

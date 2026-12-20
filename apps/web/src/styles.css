@@ -14,6 +14,8 @@
   --color-lo: var(--lo);
   --color-hi-soft: var(--hi-soft);
   --color-mid-soft: var(--mid-soft);
+  --color-onsite: var(--onsite);
+  --color-onsite-soft: var(--onsite-soft);
   --color-warning: var(--warning);
   --color-warning-foreground: var(--warning-foreground);
   --color-lo-soft: var(--lo-soft);
@@ -86,6 +88,8 @@
   --lo: #ab4137;
   --hi-soft: #e2f1e7;
   --mid-soft: #f7ebd6;
+  --onsite: #6b3fa0;
+  --onsite-soft: #efe6f8;
   --warning: #f2b84b;
   --warning-foreground: #3d2a00;
   --lo-soft: #f7e1de;
@@ -117,6 +121,8 @@
   --lo: #e07c70;
   --hi-soft: #1c3326;
   --mid-soft: #3a2e17;
+  --onsite: #c3a6f2;
+  --onsite-soft: #2e2347;
   --warning: #d9a03f;
   --warning-foreground: #1f1500;
   --lo-soft: #3b2220;

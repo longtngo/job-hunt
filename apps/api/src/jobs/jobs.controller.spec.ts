@@ -3,7 +3,7 @@ import { Test } from '@nestjs/testing';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { copy, JOBS_BATCH_MAX } from '@jh/shared';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { configureApp } from '../app/configure';
 import { applyRuns, duplicateAnswers, jobs, profile, ratingEvents, runs, statusEvents } from '../db/schema';
 import { DB } from '../db/tokens';
@@ -626,5 +626,56 @@ describe('POST /jobs/:id/status/undo', () => {
     expect((await call('POST', `/jobs/${id}/status/undo`, {})).status).toBe(400);
     expect((await call('POST', `/jobs/${id}/status/undo`, { eventId: 1.5 })).status).toBe(400);
     expect((await call('POST', `/jobs/${id}/status/undo`, { eventId: 1, extra: 1 })).status).toBe(400);
+  });
+});
+
+describe('Dismiss score stale: stale-ok and its Undo', () => {
+  const READ = { companyName: 'Acme', positionTitle: 'Eng', location: null, workMode: null, salary: null, technologies: [], description: 'd', benefits: [], companyClaims: [] };
+  const SCORE = { score: 7, rationale: 'r', strengths: [], gaps: [], dealbreakersHit: [] };
+  /** A job whose newest score ran under profile version `v`; the profile is at version 1 and non-empty. */
+  const scored = (v: number) => {
+    const id = f.svc.create([`https://a.com/s/${Math.random()}`], false).created[0].id;
+    seedRun(f, { jobId: id, kind: 'read', state: 'done', output: READ });
+    seedRun(f, { jobId: id, kind: 'score', state: 'done', output: SCORE, profileVersion: v });
+    return id;
+  };
+  const staleOf = (id: number) => f.svc.list().jobs.find((j) => j.id === id)!.stale;
+  const column = (id: number) => f.handle.db.select().from(jobs).where(eq(jobs.id, id)).get()!.staleOk;
+  beforeEach(() => {
+    f.handle.sqlite.prepare("UPDATE profile SET resume_text = 'cv' WHERE id = 1").run();
+  });
+
+  it('dismisses only the ids whose card shows stale, and Undo brings them back', async () => {
+    const fresh = scored(1);
+    const stale = scored(0);
+    expect(await call('POST', '/jobs/stale-ok', { ids: [fresh, stale] })).toEqual({ status: 201, body: { ids: [stale] } });
+    expect(column(fresh)).toBeNull(); // not stale: nothing written, so a later profile change cannot be pre-dismissed
+    expect(staleOf(stale)).toBe(false);
+    expect(await call('POST', '/jobs/stale-ok/undo', { ids: [stale, fresh] })).toEqual({ status: 201, body: { ids: [stale] } });
+    expect(staleOf(stale)).toBe(true);
+    expect(column(stale)).toBeNull();
+  });
+
+  it('a dismissal made at a Home city holds until a band move changes the city (the label comes back)', async () => {
+    const id = scored(1);
+    f.handle.db.update(profile).set({ homeCity: 'Austin, TX' }).where(eq(profile.id, 1)).run();
+    f.handle.db.update(runs).set({ outputJson: JSON.stringify({ ...SCORE, homeCity: 'Austin, TX' }) }).where(eq(runs.jobId, id)).run();
+    f.handle.db.update(runs).set({ outputJson: JSON.stringify({ ...READ, salary: '$180,000 - $240,000 USD; $210,000 - $270,000 NYC/SF' }) }).where(and(eq(runs.jobId, id), eq(runs.kind, 'read'))).run();
+    f.handle.db.update(runs).set({ profileVersion: 0 }).where(eq(runs.jobId, id)).run();
+    expect(staleOf(id)).toBe(true);
+    await call('POST', '/jobs/stale-ok', { ids: [id] });
+    expect(staleOf(id)).toBe(false);
+    f.handle.db.update(profile).set({ homeCity: 'New York, NY' }).where(eq(profile.id, 1)).run();
+    expect(staleOf(id)).toBe(true);
+  });
+
+  it.each([
+    ['empty', []], ['a fraction', [1.5]], ['a string', ['1']], ['zero', [0]], ['too many', Array.from({ length: 10_001 }, (_, i) => i + 1)],
+  ])('refuses %s ids with a 400 on both routes', async (_l, ids) => {
+    for (const path of ['/jobs/stale-ok', '/jobs/stale-ok/undo']) expect((await call('POST', path, { ids })).status).toBe(400);
+  });
+  it('refuses a body without ids or with another key (400)', async () => {
+    expect((await call('POST', '/jobs/stale-ok', {})).status).toBe(400);
+    expect((await call('POST', '/jobs/stale-ok', { ids: [1], x: 1 })).status).toBe(400);
   });
 });

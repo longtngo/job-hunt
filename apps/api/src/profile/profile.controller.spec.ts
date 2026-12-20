@@ -221,3 +221,10 @@ describe('routes', () => {
     expect(pipe.resumeAi).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('POST jobs/stale-ok/all', () => {
+  it('is a body-less 201 with the dismissed ids', async () => {
+    expect(await json('POST', '/jobs/stale-ok/all')).toEqual({ status: 201, body: { ids: [] } });
+  });
+});
+

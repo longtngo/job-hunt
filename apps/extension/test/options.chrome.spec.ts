@@ -320,4 +320,19 @@ describe('options page (real Chrome)', () => {
       await first.close().catch(() => undefined);
     }
   });
+
+  it('Plus sign look: three options, default Match page, a change persists look', async () => {
+    await seed({});
+    await h.worker.evaluate(() => chrome.storage.local.remove('look'));
+    await page.reload({ waitUntil: 'load' });
+    expect(await page.locator('#look-label').textContent()).toBe(TEXTS.lookLabel);
+    expect(await page.locator('#look option').allTextContents()).toEqual([TEXTS.lookPage, TEXTS.lookLight, TEXTS.lookDark]);
+    expect(await page.locator('#look').inputValue(), 'the default is not Match page').toBe('page');
+    await page.locator('#look').selectOption('dark');
+    const t0 = Date.now();
+    while ((await stored('look')) !== 'dark' && Date.now() - t0 < 3_000) await page.waitForTimeout(100);
+    expect(await stored('look')).toBe('dark');
+    await page.reload({ waitUntil: 'load' });
+    expect(await page.locator('#look').inputValue(), 'the stored look is not shown').toBe('dark');
+  });
 });

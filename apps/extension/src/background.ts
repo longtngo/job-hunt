@@ -7,6 +7,7 @@ import { isHttpUrl, parseMessage, type Msg } from './messages';
 import { acceptRules, storeRulesIfCurrent, type StoredRule } from './rules';
 import { fetchRules, sendLink, type SendResult } from './send';
 import { stripTracking } from '@jh/shared';
+import { parseLook, type Look } from './content/look';
 
 /** A `state` request with no cached rules fetches again only after this long (the manifest has no alarms). */
 const RETRY_MS = 5 * 60 * 1000;
@@ -49,6 +50,7 @@ type Stored = {
   rulesTriedAt?: number;
   hidden?: string[];
   pos?: { x: number; y: number } | null;
+  look?: string;
 };
 
 async function stored(keys: (keyof Stored)[]): Promise<Partial<Stored>> {
@@ -151,11 +153,12 @@ async function stateFor(sender: chrome.runtime.MessageSender): Promise<{
   rules: StoredRule[] | null;
   hidden: boolean;
   pos: { x: number; y: number } | null;
+  look: Look;
 }> {
   const hostname = hostnameOf(sender.tab?.url);
   // `pos` rides along with the state because the content script cannot read storage itself: `case 'pos'` stores where
   // the user dragged the button, and this is the only way it gets back to the frame that has to place it.
-  const s = await stored(['address', 'rules', 'rulesTriedAt', 'hidden', 'pos']);
+  const s = await stored(['address', 'rules', 'rulesTriedAt', 'hidden', 'pos', 'look']);
   let rules = Array.isArray(s.rules) ? s.rules : null;
   if (rules === null && rulesInFlight !== null) {
     // A refresh is already on the wire and has stamped `rulesTriedAt`, so waiting for it is the only way this
@@ -170,6 +173,7 @@ async function stateFor(sender: chrome.runtime.MessageSender): Promise<{
     rules,
     hidden: hostname !== null && Array.isArray(s.hidden) && s.hidden.includes(hostname),
     pos: s.pos ?? null,
+    look: parseLook(s.look),
   };
 }
 
@@ -180,6 +184,9 @@ async function hideFor(sender: chrome.runtime.MessageSender): Promise<{ ok: bool
   const hidden = Array.isArray(s.hidden) ? s.hidden.filter((h): h is string => typeof h === 'string') : [];
   if (!hidden.includes(hostname)) hidden.push(hostname);
   await chrome.storage.local.set({ hidden });
+  // No frameId: every frame of the tab hears it and stops its plus signs. A frame with no listener yet rejects
+  // ("Receiving end does not exist"); it asks `state` on load and sees `hidden` itself.
+  if (sender.tab?.id !== undefined) chrome.tabs.sendMessage(sender.tab.id, { type: 'hidden' }).catch(() => undefined);
   return { ok: true };
 }
 

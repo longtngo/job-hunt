@@ -53,6 +53,9 @@ const scopes = new WeakMap<Element, Set<string>>();
 const matched = new Set<HTMLAnchorElement>();
 
 let matcher: Matcher | null = null;
+// Set by `stopPlus` (the site was hidden) and never cleared: a `state` reply that lands after it must build nothing.
+let stopped = false;
+let observer: MutationObserver | null = null;
 let sheet: CSSStyleSheet | null = null;
 let queued = false;
 let pending: MutationRecord[] = [];
@@ -74,7 +77,29 @@ export function matchedCount(): number {
   return matched.size;
 }
 
+/** Hide on this site: every plus goes and nothing watches the page any more. Idempotent; a reload is the only way back. */
+export function stopPlus(): void {
+  stopped = true;
+  matcher = null;
+  observer?.disconnect();
+  observer = null;
+  if (typeof navigation !== 'undefined') navigation.removeEventListener('currententrychange', onNavigate);
+  document.removeEventListener('DOMContentLoaded', fullScan);
+  window.removeEventListener('load', onLoad);
+  for (const plus of pluses.values()) plus.host.remove();
+  pluses.clear();
+  matched.clear();
+  pending = [];
+  released.clear();
+}
+
+function onNavigate(): void {
+  rescanAll = true;
+  schedule();
+}
+
 export function startPlus(check: Matcher): void {
+  if (stopped) return;
   // ponytail: the ceiling is a start-up cost on EVERY page, job links or not. Measured at 4x throttle: a ~95-100 ms
   // longtask at `document_start`, present with the extension on and absent with it off, on a page with ZERO job links
   // (~24 ms unthrottled, below the observer's own 50 ms floor and below every bound the design states). The mechanism
@@ -104,17 +129,15 @@ export function startPlus(check: Matcher): void {
   // a number on it. Marked here so this clause is not read as resting on a measurement it does not have.
   // Upgrade path: add `role` behind a per-container link index, so an ancestor's links are walked once per batch
   // instead of once per record - and measure the volume first, since that is the part nobody has measured.
-  new MutationObserver((records) => {
+  observer = new MutationObserver((records) => {
     for (const record of records) pending.push(record);
     schedule();
-  }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['href', 'style', 'class'] });
+  });
+  observer.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['href', 'style', 'class'] });
 
   // A pushState changes relative hrefs with no DOM mutation (measured), so the navigation entry is watched too.
   if (typeof navigation !== 'undefined') {
-    navigation.addEventListener('currententrychange', () => {
-      rescanAll = true;
-      schedule();
-    });
+    navigation.addEventListener('currententrychange', onNavigate);
   }
 
   // document_start means readyState is 'loading', but a frame restored from the bfcache is not, and a missed
@@ -142,6 +165,7 @@ function schedule(): void {
 }
 
 function runBatch(): void {
+  if (stopped) return;
   const records = pending;
   pending = [];
   let rescan = rescanAll;

@@ -62,6 +62,14 @@ export class JobsController {
     return this.jobs.undoOk(parse(RejectedItems, body).items);
   }
 
+  @Post('stale-ok') staleOk(@Body() body: unknown) {
+    return this.jobs.dismissStale(parse(ViewedBody, body).ids);
+  }
+
+  @Post('stale-ok/undo') undoStaleOk(@Body() body: unknown) {
+    return this.jobs.undoStaleOk(parse(ViewedBody, body).ids);
+  }
+
   @Get(':id') detail(@Param('id', ParseIntPipe) id: number) {
     return this.jobs.detail(id);
   }

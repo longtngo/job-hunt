@@ -3,7 +3,7 @@ import { toast } from 'sonner';
 import { BREAKDOWN_KEYS, copy, DUP_AUTO_DEFAULT, type DuplicateEntry, type DupAuto, type JobSummary, type RejectedEntry } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import { useDupAnswer, useMoveBack, useOkRejected, useUndoDupAnswer, useUndoMoveBack, useUndoOk } from '@/api/hooks';
+import { UNDO_MS, useDupAnswer, useMoveBack, useOkRejected, useUndoDupAnswer, useUndoMoveBack, useUndoOk } from '@/api/hooks';
 import { companyLabel, jobInSentence, shortDate } from '@/lib/format';
 import { focusAfterUndo } from '@/lib/return-focus';
 import { MetaLine, NewChip } from '@/features/shared/MetaLine';
@@ -29,7 +29,6 @@ export interface RejectedProps {
 
 const PAGE = 10;
 const MORE = 20;
-const UNDO_MS = 6000;
 const HEADING = '#inbox-rejected';
 const DUP = 'inbox-rejected-dup';
 const LOW = 'inbox-rejected-low';

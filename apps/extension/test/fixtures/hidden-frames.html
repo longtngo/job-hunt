@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>hidden-frames</title></head>
+<body>
+<ul id="jobs"><li><a href="__JOB__">Top job</a></li></ul>
+<script>
+// One html serves three documents: the top page, its same-origin /inner copy, and a cross-origin copy the spec
+// serves on a second loopback origin. The spec replaces __JOB__ and __CROSS__ (the cross-origin frame's address).
+if (window.self === window.top) {
+  for (const src of ['/inner', '__CROSS__']) {
+    const f = document.createElement('iframe');
+    f.src = src;
+    f.width = '300';
+    f.height = '80';
+    document.body.appendChild(f);
+  }
+}
+</script>
+</body></html>

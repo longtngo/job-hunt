@@ -258,6 +258,22 @@ describe('openDb', () => {
     h.close();
   });
 
+  it('migration 0033: an existing job reads stale_ok null (not dismissed)', async () => {
+    const old = join(home, 'old-migrations');
+    cpSync(resolve(__dirname, '../../drizzle'), old, { recursive: true });
+    const jp = join(old, 'meta/_journal.json');
+    const j = JSON.parse(readFileSync(jp, 'utf8'));
+    j.entries = j.entries.filter((e: { tag: string }) => e.tag < '0033'); // up to 0032
+    writeFileSync(jp, JSON.stringify(j));
+    const before = new Database(join(home, 'jobs.sqlite'));
+    migrate(drizzle(before), { migrationsFolder: old });
+    before.prepare("insert into jobs(url, url_key, status, status_changed_at, created_at) values ('https://a.com/1', 'k', 'new', 1, 1)").run();
+    before.close();
+    const h = await openDb(home);
+    expect(h.sqlite.prepare('select stale_ok from jobs').all()).toEqual([{ stale_ok: null }]);
+    h.close();
+  });
+
   it('fresh install reads apply_enabled 0', async () => {
     const h = await openDb(home);
     expect(h.sqlite.prepare('select apply_enabled from profile').pluck().all()).toEqual([0]);

@@ -232,6 +232,13 @@
       "when": 1797618076201,
       "tag": "0032_dear_mister_fear",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "6",
+      "when": 1797717563041,
+      "tag": "0033_steady_the_stranger",
+      "breakpoints": true
     }
   ]
 }

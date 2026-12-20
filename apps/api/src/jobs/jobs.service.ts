@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, type OnModuleInit } from '@nestjs/common';
 import {
-  addDays, BREAKDOWN_KEYS, MatchOutput, PIPELINE_STEPS, roleKey, statusLabel, autoDismissAfterRefreshNote, bareName, leadingUrl, autoDismissNote, companyKey, isOldResearch, localDay, rejectName, researchExpiresAt, belowLine, copy, shortSalary, postedBand, bandMoved, errorMessage, clearsLine, canMove, urlKey, effectiveScore, hasRatings, foldRatings, foldNotes, agreement, learnedLine, lessonStats, scoreWeightsFromProfile,
+  addDays, BREAKDOWN_KEYS, MatchOutput, PIPELINE_STEPS, roleKey, scoreStale, staleOkKey, statusLabel, autoDismissAfterRefreshNote, bareName, leadingUrl, autoDismissNote, companyKey, isOldResearch, localDay, rejectName, researchExpiresAt, belowLine, copy, shortSalary, postedBand, errorMessage, clearsLine, canMove, urlKey, effectiveScore, hasRatings, foldRatings, foldNotes, agreement, learnedLine, lessonStats, scoreWeightsFromProfile,
   type Client, type CompanyView, type HistoryItem, type RejectedEntry, type DuplicateEntry, type SignalKind, type CreateJobsResult, type CreateManualResult, type ManualJobInput, type ErrorKind, type JobDetail, type JobRef, type LearnedLine, type JobSummary, type JobsData, type Outcome, type ParseOutput,
   type PipelineKind, type ResearchOutput, type RunKind, type RunRow as RunDto, type ScoreOutput, type ScreenOutput, type Status, type ScoreKey, type RatingRow, type YourScores, type YourScoresPatch, type BreakdownKey,
   APPLY_OPEN_STATES, protectedApplying, SNOOZE_WAKE_NOTE, type ApplyRecord, type ApplyState,
@@ -851,6 +851,19 @@ export class JobsService implements OnModuleInit {
     return { marked: r.changes };
   }
 
+  /** Dismiss the Score stale label on those of `ids` whose card shows it now (the summary's own test), under the current profile version and Home city. Returns the ids dismissed. */
+  dismissStale(ids: number[]): { ids: number[] } {
+    const p = this.profileRow(); // one snapshot: the stale check and the key written both use it
+    const stale = this.summariesOf(ids, p).filter((j) => j.stale).map((j) => j.id);
+    if (!stale.length) return { ids: [] };
+    return { ids: this.db.update(jobs).set({ staleOk: staleOkKey(p.version, p.homeCity) }).where(inArray(jobs.id, stale)).returning({ id: jobs.id }).all().map((r) => r.id) };
+  }
+
+  /** Undo of a dismissal: clear the key on those of `ids` that hold one. Returns the ids cleared. */
+  undoStaleOk(ids: number[]): { ids: number[] } {
+    return { ids: this.db.update(jobs).set({ staleOk: null }).where(and(inArray(jobs.id, ids), isNotNull(jobs.staleOk))).returning({ id: jobs.id }).all().map((r) => r.id) };
+  }
+
   private profileRow() {
     return this.db.select().from(profile).where(eq(profile.id, 1)).get()!; // row 1 always exists (db.ts)
   }
@@ -1504,9 +1517,8 @@ export class JobsService implements OnModuleInit {
   }
 
   /** The list summaries of `ids` only (the apply queue's rows), with the open runs and sent jobs read once. */
-  summariesOf(ids: number[]): JobSummary[] {
+  summariesOf(ids: number[], p = this.profileRow()): JobSummary[] { // `p`: a caller that already read the profile passes it, so the batch judges under that same row
     if (!ids.length) return [];
-    const p = this.profileRow();
     const noProfile = profileIsEmpty(p);
     const weights = this.weights(p); // once for the batch, not once per id
     const applying = this.openRuns();
@@ -1712,7 +1724,7 @@ export class JobsService implements OnModuleInit {
       location: parse ? (parse.location ?? copy.notListed) : null, salary, salaryShort: shortSalary(salary, homeCity),
       techs: parse?.technologies ?? [], score: eff.score, ratedByYou: eff.rated, scoreYours: eff.yours,
       // Stale only for a real score under a non-empty profile; no recorded version or city: not stale (same rules as ProfileService's counts).
-      stale: !noProfile && j.archivedAt === null && ((scoreRun?.profileVersion != null && scoreRun.profileVersion < profileVersion) || (score?.homeCity !== undefined && bandMoved(parse?.salary ?? null, score.homeCity, homeCity))),
+      stale: !noProfile && j.archivedAt === null && scoreStale({ version: scoreRun?.profileVersion ?? null, city: score?.homeCity, salary: parse?.salary ?? null, staleOk: j.staleOk }, { version: profileVersion, homeCity }),
       unscored: !noProfile && !scoreRun && !!newestDone(pipeline, 'score'),
       dealbreakerHit: (score?.dealbreakersHit.length ?? 0) > 0,
       isNew: j.viewedAt === null,

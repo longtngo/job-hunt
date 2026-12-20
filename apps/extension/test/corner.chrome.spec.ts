@@ -13,6 +13,8 @@
 // menu is open by its AX names.
 // Nothing here reaches prod (invariant 7): the only network is the harness fake API and the fixture server, both on
 // loopback ports, and the double-click arm's new tab is the fake API's own origin.
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Frame, Page, Worker } from 'playwright';
 import { launchWithExtension, refuseSend, seedRules, type Harness } from './harness';
@@ -936,7 +938,7 @@ describe('corner drop button (real Chrome)', () => {
 
   // Hide stores the HOSTNAME, and every fixture origin is 127.0.0.1, so these arms get their own harness: hiding in
   // the shared one would take the button away from every later arm in this file.
-  it('the menu hides the button on this site, stores the site, and keeps the plus signs', async () => {
+  it('the menu hides the button on this site, stores the site, and removes the plus signs', async () => {
     const guard = await launchWithExtension();
     try {
       await seedRules(guard.worker);
@@ -954,8 +956,82 @@ describe('corner drop button (real Chrome)', () => {
       await waitForCorner(page, 0, 'hiding the site did not take the button away', 3_000);
       const stored = (await guard.worker.evaluate(() => chrome.storage.local.get('hidden'))) as { hidden?: string[] };
       expect(stored.hidden, 'the site was not stored as hidden').toContain(new URL(origin).hostname);
-      // Hiding the drop spot must not take the plus signs with it: they are a different feature.
-      expect(await plusCount(page), 'hiding the site removed the plus signs').toBeGreaterThanOrEqual(2);
+      // Hiding the site takes the plus signs too (design 4.A, I1).
+      expect(await plusCount(page), 'hiding the site left plus signs').toBe(0);
+      await page.close();
+    } finally {
+      await guard.close().catch(() => undefined);
+    }
+  });
+
+  // I1: Hide on this site removes the plus signs in every frame, they stay gone under new links and a reload, and a
+  // site hidden at load never builds any.
+  const HIDDEN_FRAMES = readFileSync(join(import.meta.dirname, 'fixtures/hidden-frames.html'), 'utf8');
+
+  async function openFrames(guard: Harness): Promise<{ page: Page; frames: Frame[] }> {
+    const crossOrigin = await guard.serveFixture(`<!doctype html><html><body><a href="${JOB}">Cross job</a></body></html>`);
+    const html = HIDDEN_FRAMES.replaceAll('__JOB__', JOB).replace('__CROSS__', `${crossOrigin}/`);
+    const page = await guard.context.newPage();
+    await page.goto(await guard.serveFixture(html), { waitUntil: 'load' });
+    await waitForCorner(page, 1, 'no corner button');
+    const frames = page.frames().filter((f) => f !== page.mainFrame());
+    expect(frames, 'the same-origin and cross-origin frames did not both load').toHaveLength(2);
+    for (const target of [page, ...frames]) await waitForPluses(target, 1);
+    return { page, frames };
+  }
+
+  const plusCounts = (page: Page, frames: Frame[]): Promise<number[]> =>
+    Promise.all([page, ...frames].map((t) => plusCount(t)));
+
+  it('hide from the menu removes the plus signs in the top frame and both iframes, for good', async () => {
+    const guard = await launchWithExtension();
+    try {
+      await seedRules(guard.worker);
+      const { page, frames } = await openFrames(guard);
+      const box = await page.locator(CORNER).boundingBox();
+      if (!box) throw new Error('the corner host has no box');
+      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { button: 'right' });
+      expect(await waitAx(page, TEXTS.menuHide, true), 'the menu did not open').toBe(true);
+      const item = await menuItemAt(page, 2);
+      await page.mouse.click(item.x, item.y);
+      const t0 = Date.now();
+      while (Date.now() - t0 < 3_000 && (await plusCounts(page, frames)).some((n) => n > 0)) await page.waitForTimeout(100);
+      expect(await plusCounts(page, frames), 'plus signs survived the hide').toEqual([0, 0, 0]);
+      const late = (j: string) => {
+        const a = document.createElement('a');
+        a.href = j;
+        a.textContent = 'late';
+        document.body.appendChild(a);
+      };
+      for (const t of [page, ...frames]) await t.evaluate(late, `${JOB}9`);
+      await page.waitForTimeout(1_000);
+      expect(await plusCounts(page, frames), 'a new matching link got a plus after the hide').toEqual([0, 0, 0]);
+      await page.reload({ waitUntil: 'load' });
+      await page.waitForTimeout(2_000);
+      const after = page.frames().filter((f) => f !== page.mainFrame());
+      expect(after, 'the frames did not reload').toHaveLength(2);
+      expect(await plusCounts(page, after), 'plus signs came back after a reload').toEqual([0, 0, 0]);
+      expect(await cornerCount(page), 'the corner came back after a reload').toBe(0);
+      await page.close();
+    } finally {
+      await guard.close().catch(() => undefined);
+    }
+  });
+
+  it('a site already hidden at load gets no plus signs and no corner', async () => {
+    const guard = await launchWithExtension();
+    try {
+      await seedRules(guard.worker);
+      await guard.worker.evaluate(() => chrome.storage.local.set({ hidden: ['127.0.0.1'] }));
+      const crossOrigin = await guard.serveFixture(`<!doctype html><html><body><a href="${JOB}">Cross job</a></body></html>`);
+      const html = HIDDEN_FRAMES.replaceAll('__JOB__', JOB).replace('__CROSS__', `${crossOrigin}/`);
+      const page = await guard.context.newPage();
+      await page.goto(await guard.serveFixture(html), { waitUntil: 'load' });
+      await page.waitForTimeout(2_500);
+      const frames = page.frames().filter((f) => f !== page.mainFrame());
+      expect(frames).toHaveLength(2);
+      expect(await plusCounts(page, frames)).toEqual([0, 0, 0]);
+      expect(await cornerCount(page)).toBe(0);
       await page.close();
     } finally {
       await guard.close().catch(() => undefined);

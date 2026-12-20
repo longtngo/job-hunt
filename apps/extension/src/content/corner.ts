@@ -16,6 +16,7 @@
 import { isHttpUrl, type Msg } from '../messages';
 import { MENU, MENU_ABOVE } from './corner-geometry';
 import { TEXTS } from '../texts';
+import { registerSheet } from './look';
 
 const MARKER = 'data-jh-corner';
 /** ui-spec: the check or the X stays about 2 s, then idle. The same window the plus badges use. */
@@ -281,6 +282,7 @@ function removeCorner(): void {
 function makeSheet(): CSSStyleSheet {
   const s = new CSSStyleSheet();
   s.replaceSync(CSS);
+  registerSheet(s);
   return s;
 }
 

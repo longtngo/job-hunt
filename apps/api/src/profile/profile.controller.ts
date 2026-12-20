@@ -49,6 +49,10 @@ export class ProfileController {
     return this.profile.rescoreStale();
   }
 
+  @Post('jobs/stale-ok/all') dismissAllStale() {
+    return this.profile.dismissAllStale();
+  }
+
   @Post('ai/resume') resumeAi() {
     this.pipeline.resumeAi();
   }

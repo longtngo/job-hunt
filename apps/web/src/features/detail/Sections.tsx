@@ -10,7 +10,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/component
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
-import { useBackToAi, useLostSave, usePatchJob, usePendingScores, useRun, useSetNote, useSetScores } from '@/api/hooks';
+import { useBackToAi, useLostSave, usePatchJob, usePendingScores, useRun, useSetNote, useSetScores, UNDO_MS } from '@/api/hooks';
 import { jobInSentence, shortDate, siteName } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { focusLost } from '@/lib/return-focus';
@@ -45,7 +45,6 @@ const List = ({ title, items }: { title: string; items: string[] }) => !!items.l
 const FILL = { hi: 'var(--hi)', mid: 'var(--mid)', lo: 'var(--lo)' } as const;
 const barFill = (v: number) => `linear-gradient(to right, ${FILL[tier(v)]} ${Math.round(v * 10)}%, transparent ${Math.round(v * 10)}%)`;
 const f1 = (n: number) => n.toFixed(1);
-const UNDO_MS = 6000; // as long as the house's Undo toasts (useArchive)
 
 /** The AI's overall the box strikes beside yours: its weighted average of its own criteria under the job's weights, with nothing of
  * yours in it. A job whose run has no breakdown has no criteria to average, so this is the AI's own score; one with no AI score is

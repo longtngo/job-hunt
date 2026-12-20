@@ -1075,6 +1075,14 @@ describe('DetailSheet', () => {
     expect(screen.queryByText(/older version of your profile/)).toBeNull();
   });
 
+  it('the stale x clears the banner before the request answers', async () => {
+    server.use(http.post('*/api/jobs/stale-ok', () => new Promise<never>(() => undefined))); // never answers: only the optimistic write can clear it
+    await open(detail(1, { stale: true }));
+    expect(screen.getByText(copy.staleProfile)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: copy.staleOk.aria }));
+    await waitFor(() => expect(screen.queryByText(copy.staleProfile)).toBeNull());
+  });
+
   it('stale banner text and its Re-score button', async () => {
     await open(detail(1, { stale: true }));
     const banner = screen.getByText(/This score used an older version of your profile/).parentElement as HTMLElement;

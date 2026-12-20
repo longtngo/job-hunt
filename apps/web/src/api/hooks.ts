@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { type QueryClient, useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
-import { APPLY_OPEN_STATES, localDay, type AnswerInput, type ApplyData, type ApplyDetails, type EnabledResult, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type DupAuto, type BreakdownKey, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobSummary, type JobsData, type LearningData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunView, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView } from '@jh/shared';
+import { APPLY_OPEN_STATES, copy, localDay, type AnswerInput, type ApplyData, type ApplyDetails, type EnabledResult, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type DupAuto, type BreakdownKey, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobSummary, type JobsData, type LearningData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunView, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView } from '@jh/shared';
 import { toast } from 'sonner';
 import { useMounted } from '@/lib/use-mounted';
 import { api, ApiError, DOWN, notFound } from './client';
@@ -238,6 +238,52 @@ export const useUndoMoveBack = () => useApi((jobId: number) => api('POST', `jobs
 // An answer on a moved copy: Not the same job (same false) or Same job, apply anyway (same true); `eventId` is the move's. Its Undo names the same move.
 export const useDupAnswer = (jobId: number) => useApi((b: { same: boolean; eventId: number }) => api('POST', `jobs/${jobId}/duplicate-answer`, b));
 export const useUndoDupAnswer = (jobId: number) => useApi((b: { eventId: number }) => api('POST', `jobs/${jobId}/duplicate-answer/undo`, b));
+// Dismissing the "score stale" label (one job, or every stale one). The label goes at once and comes back if the request fails; one error toast
+// (silent: the MutationCache stays out), one Undo toast on success. ponytail: Undo sends back the ids the server changed; a refused undo is silent in the MutationCache and useStaleOkUndo toasts copy.staleOk.undoFailed itself.
+const setStale = (qc: QueryClient, ids: Set<number>, stale: boolean) => {
+  qc.setQueriesData<JobsData>({ queryKey: ['jobs'] }, (d) => d && { ...d, jobs: d.jobs.map((j) => (ids.has(j.id) ? { ...j, stale } : j)) });
+  for (const id of ids) qc.setQueryData<JobDetail>(['job', id], (d) => d && { ...d, stale });
+};
+/** How long an Undo toast stays (shared with the Rejected section). */
+export const UNDO_MS = 6000;
+function useStaleOkUndo() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (b: { ids: number[] }) => api<{ ids: number[] }>('POST', 'jobs/stale-ok/undo', b),
+    meta: { silent: true },
+    onError: () => { toast.error(copy.staleOk.undoFailed); },
+    onSettled: () => Promise.all(['jobs', 'job', 'profile'].map((k) => qc.invalidateQueries({ queryKey: [k] }))),
+  });
+}
+function useDismissStale<V>(send: (v: V) => Promise<{ ids: number[] }>, which: (qc: QueryClient, v: V) => number[], all = false) {
+  const qc = useQueryClient();
+  const undo = useStaleOkUndo();
+  return useMutation({
+    mutationFn: send,
+    meta: { silent: true },
+    onMutate: async (v: V) => {
+      const ids = new Set(which(qc, v));
+      await Promise.all([qc.cancelQueries({ queryKey: ['jobs'] }), qc.cancelQueries({ queryKey: ['profile'] }), ...[...ids].map((id) => qc.cancelQueries({ queryKey: ['job', id] }))]);
+      // The Profile banner's count drops at once too: all -> 0; per job -> minus the ids that show the label now and that the server's count includes (it leaves snoozed out; never below 0).
+      const staleNow = (qc.getQueryData<JobsData>(['jobs'])?.jobs ?? []).filter((j) => ids.has(j.id) && j.stale && j.status !== 'snoozed').length;
+      const prev = qc.getQueryData<ProfileData>(['profile'])?.staleCount;
+      qc.setQueryData<ProfileData>(['profile'], (d) => d && { ...d, staleCount: all ? 0 : Math.max(0, d.staleCount - staleNow) });
+      setStale(qc, ids, false);
+      return { ids, prev };
+    },
+    onError: (_e, _v, c) => {
+      if (c) {
+        setStale(qc, c.ids, true);
+        if (c.prev !== undefined) qc.setQueryData<ProfileData>(['profile'], (d) => d && { ...d, staleCount: c.prev! });
+      }
+      toast.error(copy.staleOk.failed);
+    },
+    onSuccess: ({ ids }) => { if (ids.length) toast(copy.staleOk.done, { duration: UNDO_MS, action: { label: 'Undo', onClick: () => undo.mutate({ ids }) } }); else toast(copy.staleOk.none); },
+    onSettled: () => Promise.all(['jobs', 'job', 'profile'].map((k) => qc.invalidateQueries({ queryKey: [k] }))),
+  });
+}
+export const useStaleOk = () => useDismissStale((b: { ids: number[] }) => api<{ ids: number[] }>('POST', 'jobs/stale-ok', b), (_qc, b) => b.ids);
+export const useStaleOkAll = () => useDismissStale(() => api<{ ids: number[] }>('POST', 'jobs/stale-ok/all'), (qc) => (qc.getQueryData<JobsData>(['jobs'])?.jobs ?? []).filter((j) => j.stale).map((j) => j.id), true);
 export const useResumeAi = () => useApi(() => api('POST', 'ai/resume'));
 export const useRescoreStale = () => useApi(() => api('POST', 'jobs/rescore-stale'), ['profile']);
 // How the scorer learns from you. Polls while a run is running, so its end shows; the section shows every error inline.

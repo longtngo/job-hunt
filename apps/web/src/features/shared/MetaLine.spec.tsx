@@ -1,6 +1,11 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { http, HttpResponse } from 'msw';
+import { toast } from 'sonner';
+import { server } from '../../test/setup';
+import { Toaster } from '@/components/ui/sonner';
+import { useJobs, useProfile } from '@/api/hooks';
 import { copy } from '@jh/shared';
-import { job } from '../../test/fixtures';
+import { job, renderWithClient } from '../../test/fixtures';
 import { MetaLine, WokeBadge } from './MetaLine';
 
 describe('MetaLine', () => {
@@ -20,6 +25,16 @@ describe('MetaLine', () => {
     expect(screen.getByText('Berlin')).toBeTruthy();
     expect(screen.getByText('$100k')).toBeTruthy();
     expect(screen.queryByText(/not listed/i)).toBeNull();
+  });
+
+  it('shows Onsite in purple and Remote/Hybrid unchanged', () => {
+    for (const [mode, cls] of [['Onsite', 'bg-onsite-soft text-onsite'], ['Remote', 'bg-accent text-primary'], ['Hybrid', 'bg-accent text-primary']] as const) {
+      const { unmount } = render(<MetaLine job={job(1, { workMode: mode })} />);
+      const badge = screen.getByText(mode);
+      expect(badge.className).toContain(cls);
+      expect(badge.className.includes('onsite')).toBe(mode === 'Onsite');
+      unmount();
+    }
   });
 
   const TZ = process.env['TZ'];
@@ -104,5 +119,110 @@ describe('MetaLine', () => {
     render(<MetaLine job={job(1, { salary: '$177,000.00 - $284,000.00', salaryShort: '$177K/yr - $284K/yr' })} />);
     expect(screen.getByText('$177K/yr - $284K/yr')).toBeTruthy();
     expect(screen.queryByText(/\$177,000\.00/)).toBeNull();
+  });
+});
+
+// The stale mark's x: the badge reads the live list, so the optimistic write and the rollback show.
+const Live = () => <>{useJobs().data?.jobs.map((j) => <MetaLine key={j.id} job={j} />)}<Toaster /></>;
+const Count = () => <i data-testid="n">{useProfile().data?.staleCount}</i>;
+describe('MetaLine: dismissing score stale', () => {
+  let stale: boolean, posts: { url: string; body: unknown }[], hold: Promise<void> | null, fail: boolean;
+  beforeEach(() => {
+    toast.dismiss(); stale = true; posts = []; hold = null; fail = false;
+    server.use(
+      http.get('*/api/jobs', () => HttpResponse.json({ jobs: [job(1, { stale })], noProfile: false })),
+      http.post('*/api/jobs/stale-ok', async ({ request }) => { posts.push({ url: 'stale-ok', body: await request.json() }); await hold; if (fail) return HttpResponse.json({ message: 'boom' }, { status: 500 }); stale = false; return HttpResponse.json({ ids: [1] }); }),
+      http.post('*/api/jobs/stale-ok/undo', async ({ request }) => { posts.push({ url: 'undo', body: await request.json() }); stale = true; return HttpResponse.json({ ids: [1] }); }),
+    );
+  });
+  const x = () => screen.findByRole('button', { name: copy.staleOk.aria });
+
+  it('the badge goes before the request answers; the toast offers Undo, which posts the ids and brings the badge back', async () => {
+    let release!: () => void;
+    hold = new Promise<void>((r) => (release = r));
+    renderWithClient(<Live />);
+    fireEvent.click(await x());
+    await waitFor(() => expect(screen.queryByText('score stale')).toBeNull()); // request still held: optimistic
+    release();
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+    expect(await screen.findByText(copy.staleOk.done)).toBeTruthy();
+    await waitFor(() => expect(posts[1]).toEqual({ url: 'undo', body: { ids: [1] } }));
+    expect(posts[0]).toEqual({ url: 'stale-ok', body: { ids: [1] } });
+    expect(await screen.findByText('score stale')).toBeTruthy();
+  });
+
+  it('a failed request puts the badge back and shows exactly one toast', async () => {
+    fail = true;
+    renderWithClient(<Live />);
+    const first = await x();
+    server.use(http.get('*/api/jobs', () => new Promise<never>(() => undefined))); // the refetch never answers: the badge must come back by rollback alone
+    fireEvent.click(first);
+    expect(await screen.findByText(copy.staleOk.failed)).toBeTruthy();
+    expect(await screen.findByText('score stale')).toBeTruthy();
+    expect(screen.getAllByText(/Could not dismiss/)).toHaveLength(1);
+    expect(screen.queryByText('boom')).toBeNull(); // not the MutationCache's second toast
+  });
+
+  // The Profile banner's "N scores stale" loses this job's share at once, never goes below 0, and comes back on a failed request.
+  describe('the profile stale count', () => {
+    const serveCount = (n: number) => server.use(http.get('*/api/profile', () => HttpResponse.json({ staleCount: n })));
+    it('drops by one before the response; never below 0', async () => {
+      for (const [from, to] of [[3, '2'], [0, '0']] as const) {
+        hold = new Promise<void>(() => undefined); // never answers
+        serveCount(from);
+        const { unmount } = renderWithClient(<><Live /><Count /></>);
+        await waitFor(() => expect(screen.getByTestId('n').textContent).toBe(String(from)));
+        fireEvent.click(await x());
+        await waitFor(() => expect(screen.queryByText('score stale')).toBeNull()); // onMutate has run (the badge goes in the same step), so a 0 here is a clamp, not the start value
+        expect(screen.getByTestId('n').textContent).toBe(to);
+        unmount();
+        stale = true;
+      }
+    });
+    it('a snoozed job is not in the count (the server leaves it out): dismissing it leaves the count, a non-snoozed one drops it', async () => {
+      hold = new Promise<void>(() => undefined);
+      serveCount(3);
+      server.use(http.get('*/api/jobs', () => HttpResponse.json({ jobs: [job(1, { stale: true, status: 'snoozed' }), job(2, { stale: true })], noProfile: false })));
+      renderWithClient(<><Live /><Count /></>);
+      await waitFor(() => expect(screen.getByTestId('n').textContent).toBe('3'));
+      const [snoozed, live] = await screen.findAllByRole('button', { name: copy.staleOk.aria });
+      fireEvent.click(snoozed!);
+      await waitFor(() => expect(screen.getAllByText('score stale')).toHaveLength(1)); // onMutate has run
+      expect(screen.getByTestId('n').textContent).toBe('3');
+      fireEvent.click(live!);
+      await waitFor(() => expect(screen.queryByText('score stale')).toBeNull());
+      expect(screen.getByTestId('n').textContent).toBe('2');
+    });
+    it('comes back on a failed request', async () => {
+      fail = true;
+      serveCount(3);
+      renderWithClient(<><Live /><Count /></>);
+      await waitFor(() => expect(screen.getByTestId('n').textContent).toBe('3'));
+      const first = await x();
+      server.use(http.get('*/api/jobs', () => new Promise<never>(() => undefined)), http.get('*/api/profile', () => new Promise<never>(() => undefined))); // refetches never answer: rollback alone restores it
+      fireEvent.click(first);
+      expect(await screen.findByText(copy.staleOk.failed)).toBeTruthy();
+      expect(screen.getByTestId('n').textContent).toBe('3');
+    });
+  });
+
+  it('a failed Undo shows exactly one toast, with our words and not the server\'s', async () => {
+    server.use(http.post('*/api/jobs/stale-ok/undo', () => HttpResponse.json({ message: 'kaput' }, { status: 500 })));
+    renderWithClient(<Live />);
+    fireEvent.click(await x());
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+    expect(await screen.findByText(copy.staleOk.undoFailed)).toBeTruthy();
+    expect(screen.getAllByText(/Could not undo/)).toHaveLength(1);
+    expect(screen.queryByText('kaput')).toBeNull();
+  });
+
+  // A drag sensor (pointer or keyboard) listens on the card, so the x must not let these reach it.
+  it('the x keeps pointerdown, keydown and click from reaching its ancestors', () => {
+    server.use(http.post('*/api/jobs/stale-ok', () => HttpResponse.json({ ids: [1] })));
+    const seen = vi.fn();
+    renderWithClient(<div onPointerDown={() => seen('pointerdown')} onKeyDown={() => seen('keydown')} onClick={() => seen('click')}><MetaLine job={job(1, { stale: true })} /></div>);
+    const x = screen.getByRole('button', { name: copy.staleOk.aria });
+    fireEvent.pointerDown(x); fireEvent.keyDown(x, { key: 'Enter' }); fireEvent.click(x);
+    expect(seen).not.toHaveBeenCalled();
   });
 });

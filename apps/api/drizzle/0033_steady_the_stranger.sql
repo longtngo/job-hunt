@@ -1,0 +1,1 @@
+ALTER TABLE `jobs` ADD `stale_ok` text;

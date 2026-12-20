@@ -7,7 +7,7 @@ import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
 import { ApiError } from '@/api/client';
-import { useApplyEnabled, useAutoDismissNow, useJobs, useLostSave, usePutProfile, useProfile, useRescoreStale, useUploadResume } from '@/api/hooks';
+import { useApplyEnabled, useAutoDismissNow, useJobs, useLostSave, usePutProfile, useProfile, useRescoreStale, useStaleOkAll, useUploadResume } from '@/api/hooks';
 import { doneHideDays } from '@/features/board/doneFilter';
 import { plural, shortDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
@@ -380,6 +380,7 @@ function Board() {
 export function ProfilePage() {
   const { data: p, isError } = useProfile();
   const rescore = useRescoreStale();
+  const dismissAll = useStaleOkAll();
   const applyOn = useApplyEnabled(); // off: the details box is hidden, the data is kept
   if (isError && !p) return <div className="p-4 text-sm">Couldn't load your profile.</div>;
   if (!p) return <div className="p-4"><Skeleton className="h-40 w-full" /></div>;
@@ -389,6 +390,7 @@ export function ProfilePage() {
         <div className="mb-4 flex flex-wrap items-center gap-2.5 rounded-lg bg-mid-soft px-3.5 py-2.5 text-sm">
           {p.staleCount > 0 && <span>{copy.staleScores(p.staleCount)}</span>}
           {p.unscoredCount > 0 && <span>{copy.unscoredJobs(p.unscoredCount)}</span>}
+          {p.staleCount > 0 && <Button size="sm" variant="outline" disabled={dismissAll.isPending} onClick={() => dismissAll.mutate(undefined)}>{copy.staleOk.all}</Button>}
           <Button size="sm" disabled={rescore.isPending} onClick={() => rescore.mutate(undefined)}>{p.staleCount > 0 ? 'Re-score' : 'Score'} {plural(p.staleCount + p.unscoredCount, 'job')}</Button>
         </div>
       )}</div>

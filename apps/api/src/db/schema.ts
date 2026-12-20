@@ -35,6 +35,8 @@ export const jobs = sqliteTable('jobs', {
   clientOverride: text('client_override'),
   /** "Apply anyway": the user chose to apply to this copy of an applied job; null blocks Apply for me. Undo clears it. */
   applyAgainAt: ts('apply_again_at'),
+  /** The staleOkKey a dismissed Score stale label was made under; null: not dismissed. */
+  staleOk: text('stale_ok'),
   /** When a snoozed job comes back on its own; non-null exactly while its status is snoozed. */
   snoozeUntil: ts('snooze_until'),
 });

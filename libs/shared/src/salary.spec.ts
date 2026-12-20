@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { bandMoved, HOME_CITY_NAMES, payNote, postedBand, postedTops, shortSalary } from './salary';
+import { bandMoved, scoreStale, staleOkKey, HOME_CITY_NAMES, payNote, postedBand, postedTops, shortSalary } from './salary';
 
 const GEO = '$180K-$220K (NYC/SF); $160K-$200K (other US)';
 describe('shortSalary', () => {
@@ -197,5 +197,30 @@ describe('postedBand', () => {
         expect(nums).toEqual(b.low === b.high ? [kk(b.low)] : [kk(b.low), kk(b.high)]);
       }
     expect(hits).toBeGreaterThan(100); // the check is not vacuous
+  });
+});
+
+describe('scoreStale: the one stale rule, with a dismissal that lasts until the profile or city changes', () => {
+  const geo = '$180,000 - $240,000 USD; $210,000 - $270,000 NYC/SF';
+  const cur = { version: 3, homeCity: null as string | null };
+  const sc = (o: Partial<Parameters<typeof scoreStale>[0]> = {}) => ({ version: 3, city: undefined, salary: null, staleOk: null, ...o });
+  it('an older profile version is stale; the same version with no band move is not', () => {
+    expect(scoreStale(sc({ version: 2 }), cur)).toBe(true);
+    expect(scoreStale(sc(), cur)).toBe(false);
+    expect(scoreStale(sc({ version: null }), cur)).toBe(false);
+  });
+  it('a dismissal for the current key silences it; one for an older version does not', () => {
+    expect(scoreStale(sc({ version: 2, staleOk: staleOkKey(3, null) }), cur)).toBe(false);
+    expect(scoreStale(sc({ version: 2, staleOk: staleOkKey(2, null) }), cur)).toBe(true);
+  });
+  it('a band move dismissed at the same version but another city is stale again', () => {
+    const now = { version: 3, homeCity: 'New York, NY' };
+    expect(scoreStale(sc({ city: 'Austin, TX', salary: geo }), now)).toBe(true);
+    expect(scoreStale(sc({ city: 'Austin, TX', salary: geo, staleOk: staleOkKey(3, 'New York, NY') }), now)).toBe(false);
+    expect(scoreStale(sc({ city: 'Austin, TX', salary: geo, staleOk: staleOkKey(3, 'Austin, TX') }), now)).toBe(true);
+  });
+  it('a null and an empty Home city make the same key', () => {
+    expect(staleOkKey(3, null)).toBe(staleOkKey(3, ''));
+    expect(staleOkKey(3, 'A|b')).toBe('3|A|b');
   });
 });
