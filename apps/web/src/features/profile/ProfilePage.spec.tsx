@@ -1545,6 +1545,20 @@ describe('Auto-dismiss card: copies and the track record', () => {
     expect(screen.queryByText('Showing all 23')).toBeNull();
   });
 
+  // ponytail: the row filter is copied from the 23-answer spec above, not shared; upgrade: lift one `rows` into the describe if a third spec needs it.
+  it('exactly 11 answers show Load more once, then Showing all 11', async () => {
+    stateful({ dupAuto: { enabled: true, min: 85 }, dupAnswers: answers(11) });
+    renderWithClient(<ProfilePage />);
+    fireEvent.click(await screen.findByRole('button', { name: /How your answers compare/ }));
+    const rows = () => screen.getAllByRole('listitem').filter((li) => li.textContent?.includes(' - Title '));
+    expect(rows()).toHaveLength(10);
+    expect(screen.getByRole('button', { name: 'Load more' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+    expect(rows()).toHaveLength(11);
+    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull();
+    expect(screen.getByText('Showing all 11')).toBeTruthy();
+  });
+
   it('exactly 10 answers open with no Load more, straight to Showing all 10', async () => {
     stateful({ dupAuto: { enabled: true, min: 85 }, dupAnswers: answers(10) });
     renderWithClient(<ProfilePage />);
