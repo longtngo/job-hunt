@@ -212,7 +212,9 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
       for (const r of rows) {
         if (stale()) return;
         const json = this.json(r);
-        await clearUnsent(await this.context(), { origins: json.cleanup ?? [], atFirstFill: null, walls: [] });
+        const ctx = await this.context();
+        if (stale()) return; // the chore timed out while the browser was starting: a later run may hold the slot
+        await clearUnsent(ctx, { origins: json.cleanup ?? [], atFirstFill: null, walls: [] });
         this.db.update(applyRuns).set({ fieldsJson: JSON.stringify({ ...json, cleanup: [] }) }).where(eq(applyRuns.id, r.id)).run();
       }
     } finally {
@@ -914,7 +916,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
             void this.browser.close().catch((e: unknown) => this.warn('chore-close', e));
             // A timed-out close leaves its run's origins on the row: clear them at the next free slot, not the next restart.
             // Not for a timed-out clear itself (it would re-queue forever and hold the queue).
-            if (name !== 'clear' && !this.deferred.includes(this.clearChore)) this.deferred.push(this.clearChore);
+            if (name !== 'clear') this.deferred.push(this.clearChore);
             resolve();
           }, bound);
         });

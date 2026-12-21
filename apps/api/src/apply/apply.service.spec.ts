@@ -145,6 +145,8 @@ let log: string[];
 let ctxFails: boolean;
 /** The fake Chrome's context never answers (a frozen Chrome). */
 let ctxHangs: boolean;
+/** The fake Chrome's context answers only once this settles. */
+let ctxHold: Promise<void> | null;
 /** What the gate reports as loaded, and what the fake Chrome was told to clear (S5). */
 let origins: string[];
 let cleared: string[];
@@ -174,7 +176,7 @@ const fakeCtx = () => ({
 const build = (o: Partial<ApplyOpts> = {}) => {
   const s = new ApplyService(
     f.handle, f.svc, new ProfileService(f.handle, {} as never, f.home), new SavedAnswers(f.handle),
-    { context: async () => (ctxHangs ? new Promise<never>(() => undefined) : ctxFails ? Promise.reject(new Error('no chrome')) : fakeCtx()), close: () => (closeHook ? closeHook() : slowly()) }, { origins: () => origins } as unknown as Gate, {} as Models, () => Date.now(),
+    { context: async () => (ctxHold ? ctxHold.then(fakeCtx) : ctxHangs ? new Promise<never>(() => undefined) : ctxFails ? Promise.reject(new Error('no chrome')) : fakeCtx()), close: () => (closeHook ? closeHook() : slowly()) }, { origins: () => origins } as unknown as Gate, {} as Models, () => Date.now(),
     { ...opts, cfg: { ...opts.cfg, home: f.home }, runner: (ro) => {
       const r = new FakeRunner(ro, log, runners.length + 1);
       runners.push(r);
@@ -193,6 +195,7 @@ beforeEach(async () => {
   log = [];
   ctxFails = false;
   ctxHangs = false;
+  ctxHold = null;
   origins = [];
   cleared = [];
   slow = false;
@@ -2694,8 +2697,8 @@ describe('a keep-open timeout close in flight keeps the slot (b49 FU4)', () => {
 
   const cleanupOf = (id: number): string[] => JSON.parse(run(id).fieldsJson!).cleanup;
   /** Run A (origins on its row) whose close never settles, run B waiting at confirm with its own origins, then A's slot is freed. */
-  const twoRuns = async (path: string, choreMs = 1000) => {
-    const { runId } = await closing({ choreMs }, ['https://a.example']);
+  const twoRuns = async (path: string) => {
+    const { runId } = await closing({ choreMs: 1000 }, ['https://a.example']);
     const b = f.handle.db.insert(applyRuns).values({ jobId: job(), state: 'confirm', fieldsJson: JSON.stringify({ filled: true, cleanup: ['https://other.example'] }), createdAt: new Date() }).returning({ id: applyRuns.id }).get().id;
     if (path === 'startOver') svc.startOver(runId);
     else {
@@ -2726,6 +2729,18 @@ describe('a keep-open timeout close in flight keeps the slot (b49 FU4)', () => {
     expect(runners).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(1500); // the clear times out: not queued again
     expect(runners).toHaveLength(2);
+    expect(cleanupOf(runId)).toEqual(['https://a.example']); // kept for the next boot
+  });
+
+  it.each(['startOver', 'turnOff'])('%s: a clear whose browser answers after its chore timed out clears nothing under the next run', async (path) => {
+    const { runId } = await twoRuns(path);
+    let answer!: () => void;
+    ctxHold = new Promise<void>((r) => (answer = r));
+    await vi.advanceTimersByTimeAsync(3000); // the close times out, the clear waits on the browser and times out, run 2 starts
+    expect(runners).toHaveLength(2);
+    answer();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(cleared).toEqual([]);
     expect(cleanupOf(runId)).toEqual(['https://a.example']); // kept for the next boot
   });
 
