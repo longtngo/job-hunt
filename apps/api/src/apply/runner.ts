@@ -843,7 +843,7 @@ export class ApplyRunner {
           await this.finishSubmitted(page, confirmationOf(read));
           return;
         }
-        if (out === 'confirm') return this.toConfirm();
+        if (out === 'confirm') return this.toConfirm(p, read);
         // A Yes/No pair you left unpressed is the agent's to press again, as a text field you cleared is its to fill.
         for (const f of read.fields)
           if (f.kind === 'buttons' && f.value === '') {
@@ -873,12 +873,19 @@ export class ApplyRunner {
   }
 
   /** The send may have happened: the pages close, then the user is asked whether it went through. */
-  private toConfirm(): Promise<void> {
+  private toConfirm(period = this.period, read = this.latest): Promise<void> {
+    // A user send of the open control period is what went to confirm: its fields join the record the way a submitted hand-back's do.
+    // An agent release's fields are the release path's (released()), never folded twice.
+    const fold = !this.releasing && period && read && sendsOf(this.o.gate.passes().slice(period.mark)).some((x) => x.window === 'user') ? { period, read } : null;
     this.ac.abort(new Error('confirm'));
     this.state = 'confirm'; // Stop, Take control and hand-back refuse from here; the write waits for the pages to close
     this.handing = null;
     this.confirmPending ||= !this.confirming;
-    return (this.confirming ??= this.closePages(true).then(() => {
+    return (this.confirming ??= this.closePages(true).then(async () => {
+      if (fold) {
+        this.sent.push(...(await this.wentFields(fold.period, fold.read))); // before recordSent drops the kept bodies
+        this.pageFields = [];
+      }
       this.recordSent(); // what went before the pages closed (a Stop mid-send included)
       this.set('confirm');
     }).finally(() => (this.confirmPending = false)));
