@@ -18,7 +18,7 @@ const seeded = (o: Partial<ApplyData> = {}): ApplyData => ({
   queue: [run(11, { company: 'Lumen Health', score: 7.9 }), run(12, { company: 'Brightline Freight', score: 6.1 })],
   finished: [
     run(13, { company: 'Northwind', state: 'confirm', pos: null, endedAt: ENDED }),
-    run(14, { company: 'Datadog', state: 'submitted', pos: null, endedAt: ENDED }),
+    run(14, { company: 'Datadog', state: 'submitted', jobStatus: 'done', pos: null, endedAt: ENDED }),
     run(15, { company: 'Parcelwise', state: 'closed', reason: 'closed-by-you', filled: true, jobBack: true, pos: null, endedAt: ENDED }),
     run(16, { company: 'Kestrel Bank', state: 'closed', reason: 'timed-out', jobBack: false, pos: null, endedAt: ENDED }),
     run(17, { company: 'Orbital Freight', state: 'closed', reason: 'no-apply', jobBack: true, pos: null, endedAt: ENDED }),
@@ -160,7 +160,7 @@ describe('ApplyingPage', () => {
 
     const dd = row('Datadog');
     expect(within(dd).getByText('Submitted')).toBeTruthy();
-    expect(within(dd).getByText(/ · now in Applied$/)).toBeTruthy();
+    expect(within(dd).getByText(/ · now in Done$/)).toBeTruthy();
     fireEvent.click(within(dd).getByRole('button', { name: 'What was sent' }));
     expect(p.onOpenJob).toHaveBeenCalledWith(114);
 
