@@ -212,7 +212,7 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
         {/* The job's open apply run (queued through a stopped form) shows in the run panel; off, only one at "Did it go through?" does. */}
         {openRun && (applyOn || openRun.state === 'confirm') && <Button size="sm" className="max-sm:min-h-10" onClick={() => onOpenRun(openRun.runId, d.id)}>Open run</Button>}
         <Button size="sm" variant="outline" className="max-sm:min-h-10" onClick={() => { onChat(d.id); onClose(); }}>💬 Chat</Button>
-        {d.url !== '' && <Button size="sm" variant="outline" asChild><a href={d.url} target="_blank" rel="noopener noreferrer"><ArrowUpRight />Open post</a></Button>}
+        {d.url !== '' && <Button size="sm" variant="outline" className="max-sm:min-h-10" asChild><a href={d.url} target="_blank" rel="noopener noreferrer"><ArrowUpRight />Open post</a></Button>}
         {/* The job's four actions, in the menu behind ⋯. A stopped copy is carried on only from its note: the three below would skip that
             decision, so its menu holds Archive alone — and no divider above it, which would draw an empty line. */}
         <DropdownMenu>

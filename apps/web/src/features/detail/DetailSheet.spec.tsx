@@ -900,11 +900,12 @@ describe('DetailSheet', () => {
       await waitFor(() => expect(document.activeElement).toBe(change));
     });
 
-    it('the status select, the main part, the chevron and the ⋯ trigger share a size and grow to 40 px on a phone', async () => {
+    it('the status select, the main part, the chevron, Open post and the ⋯ trigger share a size and grow to 40 px on a phone', async () => {
       await open(detail(1, { status: 'applied' }));
-      const parts = [screen.getByRole('combobox', { name: 'Status' }), screen.getByRole('button', { name: 'Snooze for 1 day' }), chevron(), screen.getByRole('button', { name: 'More actions' })];
-      expect(parts.map((p) => p.className.split(/\s+/).includes('max-sm:min-h-10'))).toEqual([true, true, true, true]);
-      expect(parts.map((p) => /(^| )(h-7|size-7)( |$)|data-\[size=sm\]:h-7/.test(p.className))).toEqual([true, true, true, true]);
+      // Open post is an asChild anchor: it carries the Button's classes, so it is measured like the rest of the toolbar.
+      const parts = [screen.getByRole('combobox', { name: 'Status' }), screen.getByRole('button', { name: 'Snooze for 1 day' }), chevron(), screen.getByRole('link', { name: 'Open post' }), screen.getByRole('button', { name: 'More actions' })];
+      expect(parts.map((p) => p.className.split(/\s+/).includes('max-sm:min-h-10'))).toEqual([true, true, true, true, true]);
+      expect(parts.map((p) => /(^| )(h-7|size-7)( |$)|data-\[size=sm\]:h-7/.test(p.className))).toEqual([true, true, true, true, true]);
     });
 
     describe('focus stays in the panel', () => {
