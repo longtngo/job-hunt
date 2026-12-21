@@ -24,7 +24,7 @@ export const resumeFile = (): string => {
   return resume;
 };
 
-export function fakeHost(o: { stop?: ApplyStop; reviewAt?: ApplyReviewAt; firstForEmployer?: (host: string) => boolean; blocked?: (url: string, full: boolean) => number | { other: number; pending: boolean } | null; saved?: SavedAnswer[]; include?: string[] } = {}) {
+export function fakeHost(o: { stop?: ApplyStop; reviewAt?: ApplyReviewAt; toolCalls?: number; firstForEmployer?: (host: string) => boolean; blocked?: (url: string, full: boolean) => number | { other: number; pending: boolean } | null; saved?: SavedAnswer[]; include?: string[] } = {}) {
   const calls: string[] = [];
   const states: { s: State; reason?: ApplyReason; turn?: ApplyTurn }[] = [];
   const steps: Omit<RunStep, 'at'>[] = [];
@@ -53,6 +53,7 @@ export function fakeHost(o: { stop?: ApplyStop; reviewAt?: ApplyReviewAt; firstF
         resumeText: 'Ada Lovelace. Engineer.',
         stop: o.stop ?? 'never',
         reviewAt: o.reviewAt ?? 'page',
+        toolCalls: o.toolCalls ?? 8,
       }),
       blocked: (url: string, full = false): { other: number; pending: boolean } | null => {
         const b = o.blocked?.(url, full) ?? null;

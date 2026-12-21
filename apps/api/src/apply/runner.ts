@@ -43,7 +43,7 @@ import { ask, type FillPlan, matchOption, resolveRules, resumeSlot, type Resolve
 
 export interface RunHost {
   job(): { company: string; title: string; url: string; description: string; ingested: boolean }; // re-read from the DB on every call (I18)
-  profile(): { details: ApplyDetails; resumePath: string | null; resumeText: string | null; stop: ApplyStop; reviewAt: ApplyReviewAt };
+  profile(): { details: ApplyDetails; resumePath: string | null; resumeText: string | null; stop: ApplyStop; reviewAt: ApplyReviewAt; toolCalls: number };
   saved(): SavedAnswer[];
   include(): string[]; // the Reports row's include list; a draft's folders are filtered to it
   firstForEmployer(host: string): boolean; // no submitted run to this job's company on this host (Q-C)
@@ -1579,7 +1579,7 @@ export class ApplyRunner {
 
   /** One essay draft (`mine`: your edit, rewritten; `max`: the field's maxlength, told to the model): the text (null on an error or timeout), the report lookups it made, the folders it read, and whether any MCP server was attached to the call (the ask-or-fill gate: a server's instructions reach the model with no tool call). Logs counts only. */
   private async draft(question: string, resume: string | null, job: RunJob, mine: string | null = null, max?: number): Promise<{ text: string | null; lookups: number; folders: string[]; serversAttached: boolean }> {
-    const prompt = prompts.applyEssay({ question, job: { ...jobRef(job), description: job.description }, resume, mine, max });
+    const prompt = prompts.applyEssay({ question, job: { ...jobRef(job), description: job.description }, resume, mine, max, calls: this.o.host.profile().toolCalls });
     const t0 = Date.now();
     let error: string | null = null;
     const out = await runTask(this.o.models, 'applyEssay', prompt, ApplyEssayOutput, this.ac.signal).catch((e: unknown) => {

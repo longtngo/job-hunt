@@ -22,7 +22,7 @@ const search = use(`${R}search`, { query: 'event sourcing' });
 const read = use(`${R}read`, { path: 'reports/atlas/a.md' });
 
 /** The ticked server: the stub in `mode`, with the tools the app would allow (never `list`). */
-const reports = (mode: string, include: string[] = []): Server => ({ id: 1, key: 'reports', name: 'Reports', include, argv: [process.execPath, stub, mode], env: { PATH: process.env.PATH ?? '' }, tools: ['search', 'read'] }) as Server;
+const reports = (mode: string, include: string[] = []): Server => ({ id: 1, key: 'reports', name: 'Reports', include, argv: [process.execPath, stub, mode], env: { PATH: process.env.PATH ?? '' }, tools: ['search', 'read'], calls: 8 }) as Server;
 
 let script: { plan: Use[][]; pretext: boolean; webError: boolean } = { plan: [], pretext: false, webError: false };
 const requests: { tools: string[]; isWeb: boolean }[] = [];

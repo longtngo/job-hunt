@@ -363,6 +363,22 @@ describe('prompts.pay', () => {
 });
 
 describe('prompts.chat', () => {
+  describe('tool call limit in prompts', () => {
+    const job = { company: 'Acme', title: 'Eng', description: 'D' };
+    const arms = (calls?: number) => [
+      prompts.chat(cj, profile, { tools: true, reports: true, ...(calls && { calls }) }),
+      prompts.applyEssay({ question: 'q', job, resume: 'R', ...(calls && { calls }) }),
+      prompts.applyEssay({ question: 'q', job, resume: 'R', mine: 'M', ...(calls && { calls }) }),
+    ];
+    it('chat, draft and rewrite say the given number', () => {
+      for (const p of arms(50)) { expect(p).toContain('at most 50 calls'); expect(p).not.toContain('at most 8'); }
+      for (const p of arms(1)) expect(p).toContain('at most 1 calls');
+    });
+    it('without the number they say 8', () => {
+      for (const p of arms()) expect(p).toContain('at most 8 calls');
+    });
+  });
+
   const cj: ChatJob = {
     company: 'Acme', title: 'Eng', location: 'Berlin', workMode: 'Remote', salary: '$1', technologies: ['Go'], description: 'Use <b>x</b>',
     facts: [{ key: 'pay', value: 'FACTVALUE', asOf: '2026-01', sources: ['https://s.test'] }],

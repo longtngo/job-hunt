@@ -173,6 +173,8 @@ export const profile = sqliteTable('profile', {
   /** Review scope: page | end (anything else reads as page). */
   applyReviewAt: text('apply_review_at').notNull().default('page'),
   applyKeepOpenMin: integer('apply_keep_open_min').notNull().default(10),
+  /** Most tool calls the AI may make per answer (chat, essay draft); 1-50. */
+  toolCalls: integer('tool_calls').notNull().default(8),
   applyPaused: integer('apply_paused', { mode: 'boolean' }).notNull().default(false),
   /** Labs switch "Apply for me (Beta)": off for a new install; migration 0032 turns it on for an install that already has a profile row. */
   applyEnabled: integer('apply_enabled', { mode: 'boolean' }).notNull().default(false),

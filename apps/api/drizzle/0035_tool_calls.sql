@@ -1,0 +1,1 @@
+ALTER TABLE `profile` ADD `tool_calls` integer DEFAULT 8 NOT NULL;

@@ -53,7 +53,8 @@ export function settingsFor(task: Task, servers: Server[], cwd: string): ClaudeC
   };
   if (!servers.length) return base;
   const allowedTools = [...TOOLS[task], ...servers.flatMap((s) => s.tools.map((t) => `mcp__${s.key}__${t}`))];
-  return { ...base, permissionMode: 'dontAsk', maxTurns: 16,
+  return { ...base, permissionMode: 'dontAsk', // 16 floor, or the limit plus 8 turns for the model's own steps beside its tool calls (every server carries the same limit)
+    maxTurns: Math.max(16, Math.max(...servers.map((s) => s.calls)) + 8),
     env: { ...base.env, MCP_TOOL_TIMEOUT: '30000', MCP_TIMEOUT: '10000' },
     hooks: breaker(servers.map((s) => s.key), allowedTools), allowedTools,
     mcpServers: Object.fromEntries(servers.map((s) => [s.key, { type: 'stdio' as const, command: s.argv[0], args: s.argv.slice(1), env: s.env }])),

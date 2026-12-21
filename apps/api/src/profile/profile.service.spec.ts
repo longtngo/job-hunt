@@ -503,7 +503,7 @@ describe('GET', () => {
   it('shape: defaults, then filled', async () => {
     // The 15th key: every install reads all 1 until the Score weights card saves. Spelled out, not DEFAULT_WEIGHTS, so a
     // change to the default breaks this pin instead of passing through it.
-    expect(svc.get()).toEqual({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, scoreWeights: { skills: 1, level: 1, location: 1, pay: 1, bonus_equity: 1, culture: 1 }, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 6, quiet: false }, homeCity: null, useLearned: true, name: null, apply: {}, applyStop: 'unsure', applyReviewAt: 'page', applyKeepOpenMin: 10, dupAuto: { enabled: true, min: 85 }, dupAnswers: [] });
+    expect(svc.get()).toEqual({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, scoreWeights: { skills: 1, level: 1, location: 1, pay: 1, bonus_equity: 1, culture: 1 }, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 6, quiet: false }, homeCity: null, useLearned: true, name: null, apply: {}, applyStop: 'unsure', applyReviewAt: 'page', applyKeepOpenMin: 10, toolCalls: 8, dupAuto: { enabled: true, min: 85 }, dupAnswers: [] });
     svc.update({ preferences: PREFS });
     await svc.uploadResume('cv.pdf', JOB_PDF);
     svc.update({ linkedinText: 'Ada Lovelace profile text' });

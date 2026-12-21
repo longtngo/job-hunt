@@ -95,6 +95,7 @@ export class ProfileService {
       applyStop: p.applyStop as ApplyStop,
       applyReviewAt: ApplyReviewAt.catch('page').parse(p.applyReviewAt),
       applyKeepOpenMin: p.applyKeepOpenMin,
+      toolCalls: p.toolCalls,
     };
   }
 
@@ -113,10 +114,10 @@ export class ProfileService {
   }
 
   /** What the side chat's prompt is given about you: resume, LinkedIn text and preferences, read live (never cached). */
-  chatProfile(): { resumeText: string | null; linkedinText: string | null; preferences: Preferences } {
+  chatProfile(): { resumeText: string | null; linkedinText: string | null; preferences: Preferences; toolCalls: number } {
     const p = this.row();
     const preferences = Preferences.partial().parse(JSON.parse(p.prefsJson));
-    return { resumeText: p.resumeText, linkedinText: p.linkedinText, preferences: { ...preferences, dealbreakers: preferences.dealbreakers ?? [] } as Preferences };
+    return { resumeText: p.resumeText, linkedinText: p.linkedinText, toolCalls: p.toolCalls, preferences: { ...preferences, dealbreakers: preferences.dealbreakers ?? [] } as Preferences };
   }
 
   linkedinText(): { text: string | null } {
@@ -208,11 +209,11 @@ export class ProfileService {
   // ponytail: scoreWeights is stored as the controller's strict schema parsed it, not re-parsed here (apply is). Ceiling: a
   // caller that bypasses the controller could store an out-of-range weight. Upgrade: scoreWeights.parse(b.scoreWeights) -
   // the reader already resets a refused key to the default on read, so no score breaks either way.
-  update(b: { preferences?: Preferences; resumeText?: string; linkedinText?: string | null; autoDismiss?: AutoDismiss; scoreWeights?: Record<BreakdownKey, number>; homeCity?: string | null; useLearned?: boolean; apply?: ApplyDetails; applyStop?: ApplyStop; applyReviewAt?: ApplyReviewAt; applyKeepOpenMin?: number; dupAuto?: DupAuto }) {
+  update(b: { preferences?: Preferences; resumeText?: string; linkedinText?: string | null; autoDismiss?: AutoDismiss; scoreWeights?: Record<BreakdownKey, number>; homeCity?: string | null; useLearned?: boolean; apply?: ApplyDetails; applyStop?: ApplyStop; applyReviewAt?: ApplyReviewAt; applyKeepOpenMin?: number; toolCalls?: number; dupAuto?: DupAuto }) {
     // Pasted LinkedIn text; blank or null removes it.
     const li = b.linkedinText === undefined ? undefined : b.linkedinText?.trim() || null;
     // Typed text replaces the uploaded file as the resume source, so the file name must not linger.
-    this.store({ ...(b.preferences && { prefsJson: canon(b.preferences) }), ...(b.resumeText !== undefined && { resumeText: b.resumeText, resumeFile: null }), ...(li !== undefined && { linkedinText: li, linkedinImportedAt: li ? new Date() : null, linkedinSource: li ? 'paste' : null, ...(li && { linkedinLogin: this.row().linkedinLogin ?? 'none' }) }), ...(b.autoDismiss && { autoDismissOn: b.autoDismiss.enabled, autoDismissBelow: b.autoDismiss.below, autoDismissQuiet: b.autoDismiss.quiet }), ...(b.dupAuto && { dupAutoOn: b.dupAuto.enabled, dupAutoMin: b.dupAuto.min }), ...(b.scoreWeights && { scoreWeights: JSON.stringify(b.scoreWeights) }), ...(b.homeCity !== undefined && { homeCity: b.homeCity }), ...(b.useLearned !== undefined && { useLearned: b.useLearned }), ...(b.apply && { applyJson: JSON.stringify(ApplyDetails.parse(b.apply)) }), ...(b.applyStop && { applyStop: b.applyStop }), ...(b.applyReviewAt && { applyReviewAt: b.applyReviewAt }), ...(b.applyKeepOpenMin !== undefined && { applyKeepOpenMin: b.applyKeepOpenMin }) }); // autoDismiss, dupAuto, homeCity, useLearned, the apply settings and the score weights stay out of store()'s `changed`: none bumps the profile version (a city marks score stale only through its own recorded city and band: bandMoved). A weight is not an AI input, so re-scoring cannot change the displayed average, and a bump would mark every scored job stale so one Re-score click queues an AI call each.
+    this.store({ ...(b.preferences && { prefsJson: canon(b.preferences) }), ...(b.resumeText !== undefined && { resumeText: b.resumeText, resumeFile: null }), ...(li !== undefined && { linkedinText: li, linkedinImportedAt: li ? new Date() : null, linkedinSource: li ? 'paste' : null, ...(li && { linkedinLogin: this.row().linkedinLogin ?? 'none' }) }), ...(b.autoDismiss && { autoDismissOn: b.autoDismiss.enabled, autoDismissBelow: b.autoDismiss.below, autoDismissQuiet: b.autoDismiss.quiet }), ...(b.dupAuto && { dupAutoOn: b.dupAuto.enabled, dupAutoMin: b.dupAuto.min }), ...(b.scoreWeights && { scoreWeights: JSON.stringify(b.scoreWeights) }), ...(b.homeCity !== undefined && { homeCity: b.homeCity }), ...(b.useLearned !== undefined && { useLearned: b.useLearned }), ...(b.apply && { applyJson: JSON.stringify(ApplyDetails.parse(b.apply)) }), ...(b.applyStop && { applyStop: b.applyStop }), ...(b.applyReviewAt && { applyReviewAt: b.applyReviewAt }), ...(b.applyKeepOpenMin !== undefined && { applyKeepOpenMin: b.applyKeepOpenMin }), ...(b.toolCalls !== undefined && { toolCalls: b.toolCalls }) }); // autoDismiss, dupAuto, homeCity, useLearned, toolCalls, the apply settings and the score weights stay out of store()'s `changed`: none bumps the profile version (a city marks score stale only through its own recorded city and band: bandMoved). A weight is not an AI input, so re-scoring cannot change the displayed average, and a bump would mark every scored job stale so one Re-score click queues an AI call each.
     return this.get();
   }
 

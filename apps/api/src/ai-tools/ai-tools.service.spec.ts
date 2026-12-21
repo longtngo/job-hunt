@@ -67,7 +67,7 @@ describe('Reports', () => {
     expect(v.roots).toEqual([{ name: 'reports', root: join(home, 'reports'), include: ['atlas'], folders: [{ name: 'atlas', files: 5 }, { name: 'job-hunt', files: 3 }] }]);
     expect(v.argv).toEqual([join(bin, 'reports-mcp'), `--dir=${join(home, 'reports')}`, '--include=reports/atlas', '--max-calls=8']); // the row shows the command it runs
     expect(enabledFor(handle, opts.cfg, 'essay', home)).toEqual([
-      { key: 'reports', name: 'Reports', include: ['reports/atlas'], argv: [join(bin, 'reports-mcp'), `--dir=${join(home, 'reports')}`, '--include=reports/atlas', '--max-calls=8'], env: expect.objectContaining({ PATH: process.env.PATH }), tools: ['search', 'read', 'list'] },
+      { key: 'reports', name: 'Reports', include: ['reports/atlas'], calls: 8, argv: [join(bin, 'reports-mcp'), `--dir=${join(home, 'reports')}`, '--include=reports/atlas', '--max-calls=8'], env: expect.objectContaining({ PATH: process.env.PATH }), tools: ['search', 'read', 'list'] },
     ]);
     expect(enabledFor(handle, opts.cfg, 'chat', home)).toEqual([]);
   });
@@ -257,7 +257,7 @@ describe('custom servers and the flag (B5): every site, off then on', () => {
     opts.cfg.allowCustomMcp = true;
     const { id } = await svc.add({ ...c, command: custom() });
     await svc.patch(id, { features: ['essay'] });
-    expect(enabledFor(handle, opts.cfg, 'essay', home)).toEqual([{ key: `s${id}`, name: expect.any(String), include: [], argv: [process.execPath, stub, 'ok'], env: expect.objectContaining({ PATH: process.env.PATH }), tools: ['search', 'read', 'list'] }]);
+    expect(enabledFor(handle, opts.cfg, 'essay', home)).toEqual([{ key: `s${id}`, name: expect.any(String), include: [], calls: 8, argv: [process.execPath, stub, 'ok'], env: expect.objectContaining({ PATH: process.env.PATH }), tools: ['search', 'read', 'list'] }]);
     opts.cfg.allowCustomMcp = false;
     await rejects(svc.patch(id, { name: 'x' }), ForbiddenException, OFF);
     await rejects(svc.patch(id, { command: custom() }), ForbiddenException, OFF);
@@ -1006,5 +1006,23 @@ describe('F3: ~/reports itself must pass the home, hidden and node_modules rules
     mkdirSync(join(home, 'other'));
     relink(home);
     await rejects(addReports(join(home, 'other')), BadRequestException, new RegExp(`^${join(home, 'other')}: `));
+  });
+});
+
+describe('tool call limit', () => {
+  const setCalls = (n: number) => handle.sqlite.prepare('update profile set tool_calls = ?').run(n);
+  it.each([1, 8, 50])('toolCalls=%i: the launch argv and the row view both carry it', async (n) => {
+    await addReports();
+    setCalls(n);
+    const want = `--max-calls=${n}`;
+    expect(enabledFor(handle, opts.cfg, 'essay', home)).toMatchObject([{ calls: n }]);
+    expect(enabledFor(handle, opts.cfg, 'essay', home)[0].argv.at(-1)).toBe(want);
+    expect(svc.list().servers[0]).toMatchObject({ argv: expect.arrayContaining([want]) });
+    expect((svc.list().servers[0] as { argv: string[] }).argv.at(-1)).toBe(want);
+  });
+  it('test() launches the probe with the limit too', async () => {
+    const v = await addReports();
+    setCalls(50);
+    expect(((await svc.test(v.id)) as { argv: string[] }).argv.at(-1)).toBe('--max-calls=50');
   });
 });

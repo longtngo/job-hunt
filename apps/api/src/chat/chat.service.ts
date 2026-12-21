@@ -156,7 +156,8 @@ export class ChatService {
     try {
       res.writeHead(200, { 'content-type': ndjson ? 'application/x-ndjson; charset=utf-8' : 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'x-accel-buffering': 'no' });
       servers = this.servers.enabled(); // inside the try: a throw ends the send as an error row, never leaves the chat live
-      const system = prompts.chat(chatJobOf(detail), this.profiles.chatProfile(), { tools: servers.length > 0, reports: servers.some((s) => s.key === 'reports') });
+      const profile = this.profiles.chatProfile();
+      const system = prompts.chat(chatJobOf(detail), profile, { tools: servers.length > 0, reports: servers.some((s) => s.key === 'reports'), calls: profile.toolCalls });
       promptChars = system.length + history.reduce((n, m) => n + m.content.length, 0);
       this.log.log(`chat-start ${JSON.stringify({ jobId, promptChars, historyRows })}`);
       const model = this.models.chat({

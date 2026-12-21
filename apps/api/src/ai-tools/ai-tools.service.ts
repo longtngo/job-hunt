@@ -1,12 +1,12 @@
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
-import { parseCommand, type AddServer, type ChatSource, type McpFeature, type McpServerView, type McpTest, type PatchServer, type DeleteServer, type ProbeBody, type ReportsFolder } from '@jh/shared';
+import { parseCommand, TOOL_CALLS_DEFAULT, type AddServer, type ChatSource, type McpFeature, type McpServerView, type McpTest, type PatchServer, type DeleteServer, type ProbeBody, type ReportsFolder } from '@jh/shared';
 import { and, eq } from 'drizzle-orm';
 import { accessSync, constants, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, sep } from 'node:path';
 import type { Config } from '../config';
 import type { DbHandle } from '../db/db';
-import { mcpServers } from '../db/schema';
+import { mcpServers, profile } from '../db/schema';
 import { DB } from '../db/tokens';
 import { probe, reportsEnv, safeToolName, type ProbeResult } from './probe';
 import { prefixedInclude, probeArgv, reportsArgv, reportsConfig, rootName, type ReportsCfg } from './reports-config';
@@ -17,7 +17,6 @@ export type AiToolsOpts = { cfg: Pick<Config, 'allowCustomMcp'>; home: string; p
 
 const changed = () => new ConflictException('This server changed elsewhere. Reload and try again.');
 const OFF = 'Custom MCP servers are turned off on this server.';
-const ESSAY_CALLS = 8;
 const log = new Logger('ai-tools'); // ids, flags and times only: never an argv, a tail or a tool name
 
 type Row = typeof mcpServers.$inferSelect;
@@ -71,10 +70,14 @@ function tickedRows(handle: DbHandle, cfg: Pick<Config, 'allowCustomMcp'>, featu
 }
 
 /** The servers a feature may use, read from the table on every call. Custom rows only while the flag is on. */
+/** The user's limit on tool calls per answer (Settings): the one profile row. */
+const callsOf = (handle: DbHandle): number => handle.db.select({ n: profile.toolCalls }).from(profile).get()?.n ?? TOOL_CALLS_DEFAULT;
+
 export function enabledFor(handle: DbHandle, cfg: Pick<Config, 'allowCustomMcp'>, feature: McpFeature, home = homedir()) {
+  const calls = callsOf(handle);
   return tickedRows(handle, cfg, feature, home).flatMap(({ r, test, c, why, key }) => (why ? [] : [{
-    key, name: r.name, include: c ? prefixedInclude(c) : [],
-    ...launchOf(r),
+    key, name: r.name, include: c ? prefixedInclude(c) : [], calls,
+    ...launchOf(r, calls),
     tools: toolsOf(test),
   }]));
 }
@@ -100,7 +103,7 @@ export class AiToolsService {
   private requireCustom() { if (!this.customAllowed) throw new ForbiddenException(OFF); } // a server setting, not the request's fault
 
   list() {
-    return { servers: this.handle.db.select().from(mcpServers).orderBy(mcpServers.id).all().map((r) => view(r, this.opts)), customAllowed: this.customAllowed, reportsRoot: reportsRootOf(this.opts.home) };
+    return { servers: this.handle.db.select().from(mcpServers).orderBy(mcpServers.id).all().map((r) => view(r, this.opts, callsOf(this.handle))), customAllowed: this.customAllowed, reportsRoot: reportsRootOf(this.opts.home) };
   }
 
   async dryRun(body: ProbeBody) {
@@ -128,7 +131,7 @@ export class AiToolsService {
     try {
       const { id } = this.handle.db.insert(mcpServers).values({ ...row, testJson: JSON.stringify(testOf(r)) }).returning({ id: mcpServers.id }).get();
       log.log(`added id=${id} ok=${r.ok} ms=${r.ms}`);
-      return view(this.row(id), this.opts);
+      return view(this.row(id), this.opts, callsOf(this.handle));
     } catch (e) {
       if ((e as { code?: string }).code === 'SQLITE_CONSTRAINT_UNIQUE') throw new ConflictException('Reports is already added.');
       throw e;
@@ -180,7 +183,7 @@ export class AiToolsService {
       if (!this.handle.db.update(mcpServers).set(set).where(same).run().changes) this.lost(id);
       if (patchedLog) log.log(`patched id=${id} ${patchedLog}`);
     }
-    return view(this.row(id), this.opts);
+    return view(this.row(id), this.opts, callsOf(this.handle));
   }
 
   remove(id: number, { base }: DeleteServer): void {
@@ -199,13 +202,13 @@ export class AiToolsService {
     const row = this.row(id);
     if (row.kind === 'custom') this.requireCustom();
     const refused = row.kind === 'reports' ? refusedRoot(this.opts.cfg, this.opts.home, reportsConfig(row.configJson)) : undefined; // the add-time root rule, again, for every root: the flag may have gone off since
-    if (refused !== undefined) { log.log(`refused id=${id}`); return view(row, this.opts); } // nothing was probed: the view says why, and no stored result outlives the refusal
-    const { argv, env } = launchOf(row);
+    if (refused !== undefined) { log.log(`refused id=${id}`); return view(row, this.opts, callsOf(this.handle)); } // nothing was probed: the view says why, and no stored result outlives the refusal
+    const { argv, env } = launchOf(row, callsOf(this.handle));
     const r = await probe(argv, env);
     // Only while the row still holds the config this probe ran: a command saved during the probe keeps its own result.
     this.handle.db.update(mcpServers).set({ testJson: JSON.stringify(testOf(r)) }).where(and(eq(mcpServers.id, id), eq(mcpServers.configJson, row.configJson))).run();
     log.log(`tested id=${id} ok=${r.ok} ms=${r.ms}`);
-    return view(this.row(id), this.opts);
+    return view(this.row(id), this.opts, callsOf(this.handle));
   }
 
   /** A conditioned write matched nothing: 404 when the row is gone, else 409 (it changed since it was read). */
@@ -258,8 +261,8 @@ export class AiToolsService {
 }
 
 /** What a stored row runs: its argv and the env it gets. */
-function launchOf(row: Row): { argv: string[]; env: Record<string, string> } {
-  return row.kind === 'reports' ? { argv: reportsArgv(reportsConfig(row.configJson), ESSAY_CALLS), env: reportsEnv() } : { argv: (JSON.parse(row.configJson) as { argv: string[] }).argv, env: processEnv() };
+function launchOf(row: Row, calls: number): { argv: string[]; env: Record<string, string> } {
+  return row.kind === 'reports' ? { argv: reportsArgv(reportsConfig(row.configJson), calls), env: reportsEnv() } : { argv: (JSON.parse(row.configJson) as { argv: string[] }).argv, env: processEnv() };
 }
 const processEnv = () => Object.fromEntries(Object.entries(process.env).filter(([, v]) => v !== undefined)) as Record<string, string>;
 const failed = (r: ProbeResult) => new BadRequestException({ message: 'The server did not start.', tail: r.tail });
@@ -280,12 +283,12 @@ function checkInclude(root: string, include: string[], folders: ReportsFolder[],
 }
 
 /** A Reports row with a root refused at launch shows a failed test naming it, computed here and never stored: the chip says "Not starting" for the reason the launch rule gives. */
-function view(r: Row, { cfg, home }: AiToolsOpts): McpServerView {
+function view(r: Row, { cfg, home }: AiToolsOpts, calls: number): McpServerView {
   const stored = r.testJson ? (JSON.parse(r.testJson) as McpTest) : null;
   const base = { id: r.id, name: r.name, enabled: r.enabled, features: JSON.parse(r.featuresJson) as McpFeature[], test: stored };
   if (r.kind !== 'reports') return { ...base, kind: 'custom', argv: (JSON.parse(r.configJson) as { argv: string[] }).argv };
   const c = reportsConfig(r.configJson);
   const roots = c.roots.map((x) => ({ name: rootName(x.root), ...x, refused: rootProblem(cfg, home, x.root) }));
   const refused = roots.find((x) => x.refused !== undefined)?.refused;
-  return { ...base, test: refused === undefined ? stored : { at: Date.now(), ok: false, ms: 0, tools: [], tail: refused, refused: true }, kind: 'reports', roots, argv: reportsArgv(c, ESSAY_CALLS) };
+  return { ...base, test: refused === undefined ? stored : { at: Date.now(), ok: false, ms: 0, tools: [], tail: refused, refused: true }, kind: 'reports', roots, argv: reportsArgv(c, calls) };
 }

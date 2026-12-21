@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { aiModels, mcpAttached, settingsFor, TOOLS, type Task } from './models';
 
-const server = { id: 1, name: 'Reports', include: [] as string[], key: 'reports', argv: ['reports-mcp', '--root=/r'], env: { A: 'b' }, tools: ['search', 'my_tool'] };
+const server = { id: 1, name: 'Reports', include: [] as string[], key: 'reports', argv: ['reports-mcp', '--root=/r'], env: { A: 'b' }, tools: ['search', 'my_tool'], calls: 8 };
 
 describe('settingsFor', () => {
   it('with no servers is today\'s object exactly', () => {
@@ -14,6 +14,16 @@ describe('settingsFor', () => {
     const s = settingsFor('applyEssay', [server], '/c');
     expect(s).toMatchObject({ permissionMode: 'dontAsk', maxTurns: 16, strictMcpConfig: true, allowedTools: ['mcp__reports__search', 'mcp__reports__my_tool'],
       mcpServers: { reports: { type: 'stdio', command: 'reports-mcp', args: ['--root=/r'], env: { A: 'b' } } } });
+  });
+});
+
+describe('settingsFor turn cap follows the tool call limit', () => {
+  it.each([[1, 16], [8, 16], [9, 17], [50, 58]])('calls=%i gives maxTurns %i', (calls, turns) => {
+    expect(settingsFor('applyEssay', [{ ...server, calls }], '/c').maxTurns).toBe(turns);
+    expect(settingsFor('chat', [{ ...server, calls }], '/c').maxTurns).toBe(turns);
+  });
+  it('with no servers the base turns stand', () => {
+    expect([settingsFor('applyEssay', [], '/c').maxTurns, settingsFor('research', [], '/c').maxTurns, settingsFor('pay', [], '/c').maxTurns]).toEqual([12, 25, 29]);
   });
 });
 

@@ -717,7 +717,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
       },
       profile: () => {
         const p = this.prof();
-        return { details: JSON.parse(p.applyJson) as ApplyDetails, resumePath: this.resumePath(p.resumeFile), resumeText: p.resumeText, stop: p.applyStop as ApplyStop, reviewAt: p.applyReviewAt as ApplyReviewAt }; // needsReview reads anything but 'end' as page
+        return { details: JSON.parse(p.applyJson) as ApplyDetails, resumePath: this.resumePath(p.resumeFile), resumeText: p.resumeText, stop: p.applyStop as ApplyStop, reviewAt: p.applyReviewAt as ApplyReviewAt, toolCalls: p.toolCalls }; // needsReview reads anything but 'end' as page
       },
       saved: () => this.saved.list(),
       include: () => {

@@ -621,7 +621,12 @@ export interface ProfileData {
   applyStop: ApplyStop;
   applyReviewAt: ApplyReviewAt;
   applyKeepOpenMin: number;
+  /** Most tool calls the AI may make per answer (Settings, 1-TOOL_CALLS_MAX). */
+  toolCalls: number;
 }
+/** The limit on AI tool calls per answer: its default and its top (Settings, `toolCalls`). */
+export const TOOL_CALLS_DEFAULT = 8;
+export const TOOL_CALLS_MAX = 50;
 
 /** The Profile's "How the scorer learns from you" section (`GET /learning`). */
 export interface LearningData {

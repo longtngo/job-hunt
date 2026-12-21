@@ -472,9 +472,11 @@ describe('enqueue and remove (I9)', () => {
     f.handle.db.update(profile).set({ applyJson: JSON.stringify({ email: 'a@b.co', basicsConfirmed: true }), resumeFile: 'cv.pdf', resumeText: 'Ada', applyStop: 'always' }).where(eq(profile.id, 1)).run();
     svc.enqueue([job()]);
     await flush();
-    expect(host(1).profile()).toEqual({ details: { email: 'a@b.co', basicsConfirmed: true }, resumePath: join(f.home, 'resume', 'cv.pdf'), resumeText: 'Ada', stop: 'always', reviewAt: 'page' });
+    expect(host(1).profile()).toEqual({ details: { email: 'a@b.co', basicsConfirmed: true }, resumePath: join(f.home, 'resume', 'cv.pdf'), resumeText: 'Ada', stop: 'always', reviewAt: 'page', toolCalls: 8 });
     f.handle.db.update(profile).set({ applyReviewAt: 'end' }).where(eq(profile.id, 1)).run();
     expect(host(1).profile().reviewAt).toBe('end');
+    f.handle.db.update(profile).set({ toolCalls: 23 }).where(eq(profile.id, 1)).run();
+    expect(host(1).profile().toolCalls).toBe(23);
   });
 });
 

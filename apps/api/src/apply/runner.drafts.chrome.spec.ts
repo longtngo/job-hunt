@@ -131,6 +131,15 @@ describe('essay drafts', () => {
     expect(runner.snapshot().questions.map((q) => [q.label, q.draft])).toEqual([['Years of Rust', null], ['Biggest win', null]]);
   }), T);
 
+  it('the draft prompt carries the profile tool call limit', withRunner(ONE, { toolCalls: 23 }, async ({ f, h, runner }) => {
+    const seen: string[] = [];
+    const m = new MockLanguageModelV4({ doGenerate: async ({ prompt }) => { seen.push(JSON.stringify(prompt)); return calls('Hi there') as never; } });
+    (runner as unknown as { o: { models: Models } }).o.models = modelsOf(m);
+    void runner.run(f.url('/one'));
+    await h.until('waiting');
+    expect(seen.length).toBeGreaterThan(0);
+    for (const p of seen) { expect(p).toContain('at most 23 calls'); expect(p).not.toContain('at most 8 calls'); }
+  }), T);
   it('each draft carries its lookups and the folders it read, limited to the include list', withRunner(ONE, { include: ['reports/atlas', 'reports/notes'] }, async ({ f, h, runner }) => {
     // A call to another MCP server (here S3, reading into an included folder) is not a report lookup: not counted, no folder.
     const reports = calls('Hi there', 'reports/atlas/a.md', 'reports/private/b.md', 'reports/atlas/c.md') as unknown as { content: unknown[] };

@@ -590,6 +590,14 @@ describe('tool calls', () => {
     expect(done).toMatchObject({ lookups: 3, failed: 0, denied: 0, mcp: [{ key: 'reports', status: 'connected' }] });
   });
 
+  it('the prompt carries the profile tool call limit', async () => {
+    f.handle.db.update(profile).set({ toolCalls: 23 }).where(eq(profile.id, 1)).run();
+    await rebootWith();
+    await send('hi');
+    expect(fakeChatCalls.at(-1)!.system).toContain('at most 23 calls');
+    expect(fakeChatCalls.at(-1)!.system).not.toContain('at most 8 calls');
+  });
+
   it('C1: the servers given to the model are CHAT_SERVERS.enabled()', async () => {
     const m = fakeModels();
     const seen: string[][] = [];

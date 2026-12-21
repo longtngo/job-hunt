@@ -1,14 +1,15 @@
 import { BadRequestException, Body, Controller, Get, Post, Put, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { ApplyDetails, ApplyReviewAt, ApplyStop, AutoDismiss, DupAuto, HOME_CITY_NAMES, LINKEDIN_MAX, Preferences, scoreWeights } from '@jh/shared';
+import { ApplyDetails, ApplyReviewAt, ApplyStop, AutoDismiss, DupAuto, HOME_CITY_NAMES, LINKEDIN_MAX, Preferences, TOOL_CALLS_MAX, scoreWeights } from '@jh/shared';
 import { z } from 'zod';
 import { parse } from '../parse';
 import { PipelineService } from '../pipeline/pipeline.service';
 import { ProfileService } from './profile.service';
 
 // Settings shows it under the minutes field.
+const CALLS = `Enter a whole number of calls from 1 to ${TOOL_CALLS_MAX}.`;
 const MINUTES = 'Enter a whole number of minutes from 1 to 120.';
-const PutBody = z.strictObject({ preferences: Preferences.optional(), resumeText: z.string().optional(), linkedinText: z.string().max(LINKEDIN_MAX, 'LinkedIn text can be at most 50,000 characters.').nullable().optional(), autoDismiss: AutoDismiss.optional(), dupAuto: DupAuto.optional(), scoreWeights: scoreWeights.optional(), homeCity: z.enum(HOME_CITY_NAMES as [string, ...string[]]).nullable().optional(), useLearned: z.boolean().optional(), apply: ApplyDetails.optional(), applyStop: ApplyStop.optional(), applyReviewAt: ApplyReviewAt.optional(), applyKeepOpenMin: z.number(MINUTES).int(MINUTES).min(1, MINUTES).max(120, MINUTES).optional() });
+const PutBody = z.strictObject({ preferences: Preferences.optional(), resumeText: z.string().optional(), linkedinText: z.string().max(LINKEDIN_MAX, 'LinkedIn text can be at most 50,000 characters.').nullable().optional(), autoDismiss: AutoDismiss.optional(), dupAuto: DupAuto.optional(), scoreWeights: scoreWeights.optional(), homeCity: z.enum(HOME_CITY_NAMES as [string, ...string[]]).nullable().optional(), useLearned: z.boolean().optional(), apply: ApplyDetails.optional(), applyStop: ApplyStop.optional(), applyReviewAt: ApplyReviewAt.optional(), applyKeepOpenMin: z.number(MINUTES).int(MINUTES).min(1, MINUTES).max(120, MINUTES).optional(), toolCalls: z.number(CALLS).int(CALLS).min(1, CALLS).max(TOOL_CALLS_MAX, CALLS).optional() });
 export const MAX_UPLOAD = 10 * 1024 * 1024;
 
 @Controller()

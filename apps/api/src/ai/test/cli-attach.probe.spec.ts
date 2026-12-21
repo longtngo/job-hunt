@@ -131,7 +131,7 @@ describe.runIf(process.env.JH_CLI_PROBE === '1')('the real CLI against a fake AP
   }, 60_000);
 
   it('the app chat model with a ticked server attaches nothing', async () => {
-    const server = { id: 1, key: 'reports', name: 'Reports', include: [], argv: [process.execPath, stub, 'ok'], env: { PATH: process.env.PATH ?? '' }, tools: ['search', 'read'] } as Ticked;
+    const server = { id: 1, key: 'reports', name: 'Reports', include: [], argv: [process.execPath, stub, 'ok'], env: { PATH: process.env.PATH ?? '' }, tools: ['search', 'read'], calls: 8 } as Ticked;
     const out = await withApi(() => sent(aiModels(home).chat({ servers: [server] }), mentions(), true));
     console.log(`arm app chat+server: hit=${out.includes(MARK)} requests=${bodies.length}`);
     expect(out).toContain('canary.txt');

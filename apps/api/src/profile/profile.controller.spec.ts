@@ -141,6 +141,19 @@ describe('routes', () => {
     expect((await json('PUT', '/profile', { applyReviewAt: 'page' })).body.applyReviewAt).toBe('page');
   });
 
+  it('PUT /profile toolCalls: 1 and 50 save and read back; 0, 51, 8.5, a string and null are 400 naming the field', async () => {
+    expect((await json('GET', '/profile')).body.toolCalls).toBe(8);
+    for (const n of [1, 50]) {
+      expect((await json('PUT', '/profile', { toolCalls: n })).body.toolCalls).toBe(n);
+      expect((await json('GET', '/profile')).body.toolCalls).toBe(n);
+    }
+    for (const bad of [0, 51, 8.5, '8', null]) {
+      const r = await json('PUT', '/profile', { toolCalls: bad });
+      expect(r.status).toBe(400);
+      expect(r.body.message).toBe('toolCalls: Enter a whole number of calls from 1 to 50.');
+    }
+    expect((await json('GET', '/profile')).body.toolCalls).toBe(50);
+  });
   it('PUT /profile useLearned: a boolean saves; anything else is 400', async () => {
     expect((await json('PUT', '/profile', { useLearned: false })).body.useLearned).toBe(false);
     expect((await json('PUT', '/profile', { useLearned: 'no' })).status).toBe(400);
