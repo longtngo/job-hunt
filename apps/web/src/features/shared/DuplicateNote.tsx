@@ -254,8 +254,8 @@ export function DuplicateNote({ job: j, onOpen, actions = true, detail }: { job:
           {j.copyBlock ? <div className="mt-1 text-lo">{applyOn ? copy.copies.off : copy.copies.offQuiet}</div> : j.stopped && <div className="mt-1">{copy.copies.scoresIt}</div>}
           {act && (
             <div className="mt-1.5 flex flex-wrap gap-1.5 text-foreground">
-              <Button size="sm" variant="outline" disabled={notDuplicate.isPending} onClick={() => notDuplicate.mutate(j.id)}>{copy.copies.different}</Button>
-              {j.copyBlock && applyOn && <ConfirmButton size="sm" disabled={again.isPending} label={copy.copies.applyAnyway} onConfirm={() => again.mutate({ id: j.id, on: true })} />}
+              {j.stopped && j.duplicateOf ? <WaitingButtons job={j} detail={detail} /> : <Button size="sm" variant="outline" disabled={notDuplicate.isPending} onClick={() => notDuplicate.mutate(j.id)}>{copy.copies.different}</Button>}
+              {j.copyBlock && applyOn && !(j.stopped && j.duplicateOf) && <ConfirmButton size="sm" disabled={again.isPending} label={copy.copies.applyAnyway} onConfirm={() => again.mutate({ id: j.id, on: true })} />}
             </div>
           )}
         </>

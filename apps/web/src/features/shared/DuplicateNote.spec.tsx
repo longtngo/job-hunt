@@ -192,6 +192,14 @@ describe('DuplicateNote on a copy waiting for the user (Board card and sheet)', 
     expect(within(row).getAllByRole('button').map((b) => b.textContent)).toEqual(['Check again', 'Same', 'Different']);
     expect(screen.getByRole('button', { name: 'Same' }).className).not.toContain('bg-primary'); // outline once the review failed
   });
+  it('an unreviewed waiting copy (no verdict, confidence or failure) offers Same and Different on the card, plus Apply anyway? in the sheet', () => {
+    const btns = () => screen.getAllByRole('button').filter((b) => !b.hasAttribute('tabindex')).map((b) => b.textContent);
+    show({ status: 'initialized', stopped: true, score: null, matchedBy: 'title' });
+    expect(btns()).toEqual(['Same', 'Different']);
+    cleanup();
+    show({ status: 'initialized', stopped: true, score: null, matchedBy: 'title' }, undefined, true);
+    expect(btns()).toEqual(['Same', 'Different', 'Apply anyway?']);
+  });
   it('the card shows exactly Same and Different (Same in the default variant) and no Apply anyway?', () => {
     waiting({}, line);
     expect(screen.getAllByRole('button').filter((b) => !b.hasAttribute('tabindex')).map((b) => b.textContent)).toEqual(['Same', 'Different']);
