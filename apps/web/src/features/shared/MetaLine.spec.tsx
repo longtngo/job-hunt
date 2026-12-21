@@ -225,4 +225,11 @@ describe('MetaLine: dismissing score stale', () => {
     fireEvent.pointerDown(x); fireEvent.keyDown(x, { key: 'Enter' }); fireEvent.click(x);
     expect(seen).not.toHaveBeenCalled();
   });
+
+  // An Inbox row sets `max-sm:[&_button]:min-h-10`, and that descendant rule outranks a plain class on the x: it stretched the badge
+  // to 44 px on a phone (measured in Chrome at 360 and 390). The `!` is what beats it, as the apply-again Undo already does.
+  it('the x keeps the badge its own height on a phone', () => {
+    renderWithClient(<MetaLine job={job(1, { stale: true })} />);
+    expect(screen.getByRole('button', { name: copy.staleOk.aria }).className).toContain('max-sm:min-h-0!');
+  });
 });

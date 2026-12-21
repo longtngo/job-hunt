@@ -33,7 +33,7 @@ function StaleBadge({ id }: { id: number }) {
   const stop = (e: React.SyntheticEvent) => e.stopPropagation();
   return (
     <Badge className="inline-flex items-center gap-1 bg-mid-soft text-mid" title="Scored against an older profile">score stale
-      <button type="button" aria-label={copy.staleOk.aria} className="-mr-1 rounded-full outline-none hover:bg-mid/20 focus-visible:ring-3 focus-visible:ring-ring/50" onClick={(e) => { stop(e); dismiss.mutate({ ids: [id] }); }} onPointerDown={stop} onKeyDown={stop}><X className="size-3" aria-hidden /></button>
+      <button type="button" aria-label={copy.staleOk.aria} className="-mr-1 rounded-full outline-none hover:bg-mid/20 focus-visible:ring-3 focus-visible:ring-ring/50 max-sm:min-h-0!" onClick={(e) => { stop(e); dismiss.mutate({ ids: [id] }); }} onPointerDown={stop} onKeyDown={stop}><X className="size-3" aria-hidden /></button>
     </Badge>
   );
 }
