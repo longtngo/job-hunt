@@ -261,7 +261,7 @@ describe('prompts', () => {
       expect(p).toContain(f.label);
     }
     expect(p).not.toContain('"gender"');
-    expect(prompts.applyMap({ fields, job: { company: 'Acme', title: 'Eng' }, candidate: { gender: 'Male' }, resume: null, saved: [] })).toContain('gender');
+    expect(prompts.applyMap({ fields, job: { company: 'Acme', title: 'Eng' }, candidate: { gender: 'Male' }, resume: null, saved: [] })).toContain('"gender":"Male"');
   });
 
   it('applyMap tells the AI to judge an option answer given in other words', () => {

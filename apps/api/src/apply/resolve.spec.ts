@@ -310,7 +310,8 @@ describe('mapInputs: the main call', () => {
     const fields = [f('Country'), f('Gender identity', { kind: 'select', options: ['Male', 'Female'] }), f('Veteran status')];
     const input = mapInputs(fields, d, [saved('Gender', 'Male'), saved('How did you hear?', 'A friend')]).main;
     const text = prompts.applyMap({ ...input, job: { company: 'Acme', title: 'Eng' }, resume: null });
-    expect(text.slice(text.indexOf('Candidate profile'))).not.toMatch(/Male|Asian|veteran|Gender|Disab|basicsConfirmed/i);
+    expect(text.indexOf('Candidate profile')).toBeGreaterThan(0);
+  expect(text.slice(text.indexOf('Candidate profile'))).not.toMatch(/Male|Asian|veteran|Gender|Disab|basicsConfirmed/i);
     expect(text).toContain('Country');
     expect(text).toContain('A friend');
     expect(input.candidate).toEqual({ fullName: 'Ada King Lovelace', email: 'ada@x.io', phone: '5550100', city: 'London', authorizedUs: 'Yes', sponsorship: 'No, now or later' });
@@ -1099,6 +1100,10 @@ describe('backlog 42 follow-up: self-ID sibling wording', () => {
     expect([r.action, r.source === 'profile']).toEqual(['ask', false]);
     const c = one(f('Please select', { kind: 'select', attrs: 'Gender', options: ['Male', 'Female'] }), ctx({ details: d })).plan;
     expect(c).toMatchObject({ value: 'Female', source: 'profile' });
+  const w = one(f('Which applies to you?', { kind: 'select', attrs: 'Gender', options: ['Male', 'Female'] }), ctx({ details: d })).plan;
+  expect(w).toMatchObject({ value: 'Female', source: 'profile' });
+  const i = one(f('Do you prefer a male or female interviewer', { kind: 'select', attrs: 'Interviewer gender preference', options: ['Male', 'Female', 'No preference'] }), ctx({ details: d })).plan;
+  expect([i.action, i.source === 'profile']).toEqual(['ask', false]);
   });
   it('S3: a label without closing punctuation followed by its element id is asked, saved not sent (ownTexts newline)', () => {
     for (const [l, attrs] of [['Are you male', 'question_123'], ['Do you have a chronic condition', 'q_77'], ['Have you served in the U.S. military', 'q1']]) {
