@@ -18,16 +18,32 @@ const Toaster = ({ ...props }: ToasterProps) => {
   const { theme = 'system' } = useTheme();
 
   // A modal's focus trap (Radix FocusScope, on document) pulls focus back from the toasts, so Alt+T and Tab never reach Undo.
-  // Stop focus events aimed at the toaster before they reach it; window capture runs first.
+  // Stop focus moves INTO the toaster at body, bubble phase: React's root (sonner's own handlers) sits below body and has already run,
+  // and Radix, on document, never sees them. Moves out of the toaster must still reach Radix.
   useEffect(() => {
-    const keepFocus = (e: FocusEvent) => {
-      if (inToaster(e.target) || inToaster(e.relatedTarget)) e.stopImmediatePropagation();
+    let before: Element | null = null; // what had focus before it entered the toaster
+    const focusin = (e: FocusEvent) => {
+      if (!inToaster(e.target)) return;
+      if (!inToaster(e.relatedTarget) && e.relatedTarget instanceof Element) before = e.relatedTarget;
+      e.stopPropagation();
     };
-    window.addEventListener('focusin', keepFocus, true);
-    window.addEventListener('focusout', keepFocus, true);
+    const focusout = (e: FocusEvent) => {
+      if (inToaster(e.relatedTarget)) e.stopPropagation();
+    };
+    // Radix closes the modal on Escape wherever focus is; preventDefault makes it skip this one. Sonner still collapses on it.
+    const escape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || !inToaster(e.target) || !document.querySelector('[role=dialog][data-state=open]')) return;
+      e.preventDefault();
+      const back = before;
+      setTimeout(() => back instanceof HTMLElement && back.focus(), 0);
+    };
+    document.body.addEventListener('focusin', focusin);
+    document.body.addEventListener('focusout', focusout);
+    window.addEventListener('keydown', escape, true);
     return () => {
-      window.removeEventListener('focusin', keepFocus, true);
-      window.removeEventListener('focusout', keepFocus, true);
+      document.body.removeEventListener('focusin', focusin);
+      document.body.removeEventListener('focusout', focusout);
+      window.removeEventListener('keydown', escape, true);
     };
   }, []);
 

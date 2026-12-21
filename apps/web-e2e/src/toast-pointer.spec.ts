@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 
 // A toast's button works with a real mouse click while the job panel (a modal) is open, and the click does not close the panel.
 const H = { 'x-job-hunt': '1' };
@@ -110,4 +110,100 @@ test('with no toast interaction, Tab stays inside an open dialog', async ({ page
     await page.keyboard.press('Tab');
     expect(await page.evaluate(() => !!document.activeElement?.closest('[role=dialog]'))).toBe(true);
   }
+});
+
+// Leaving the toaster, Escape from it, and no-modal focus return (fix round 1).
+const addJobs = async (page: Page) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Add jobs' }).first().click({ timeout: 60_000 });
+  await expect(page.getByRole('dialog')).toBeVisible();
+};
+const probeToast = async (page: Page) => {
+  await page.evaluate(async () => {
+    const url = performance.getEntriesByType('resource').map((e) => e.name).find((n) => /\/deps\/sonner\.js/.test(n))!;
+    const m = await import(/* @vite-ignore */ url);
+    m.toast('Dialog probe', { duration: 60_000, action: { label: 'Act', onClick: () => { (window as { acted?: boolean }).acted = true; } } });
+  });
+  await expect(page.locator('[data-sonner-toast]').filter({ hasText: 'Dialog probe' })).toBeVisible();
+  await page.waitForTimeout(700);
+};
+const markFocus = (page: Page) => page.evaluate(() => { (window as { before?: Element | null }).before = document.activeElement; });
+const focusBack = (page: Page) => page.evaluate(() => document.activeElement === (window as { before?: Element | null }).before);
+const inDialog = (page: Page) => page.evaluate(() => !!document.activeElement?.closest('[role=dialog]'));
+// opens the job panel with an Undo toast showing (the first existing test's steps); returns cleanup
+const panelWithToast = async (page: Page, request: APIRequestContext) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const company = `ToastEsc${Date.now().toString(36)}`;
+  const r = await request.post('/api/jobs/manual', { headers: H, data: { company, title: 'Engineer', description: `Company: ${company}\nBuild services.` } });
+  expect(r.ok()).toBe(true);
+  const { id } = ((await r.json()) as { created: { id: number } }).created;
+  await page.goto('/');
+  await page.locator('[aria-labelledby="inbox-todecide"] article').filter({ hasText: company }).click({ timeout: 60_000 });
+  await page.getByRole('button', { name: 'Choose snooze time' }).click();
+  await page.getByRole('menuitem', { name: /^1 hour/ }).click();
+  await expect(page.locator('[data-sonner-toast]').filter({ hasText: `Snoozed ${company} until` })).toBeVisible({ timeout: 30_000 });
+  await page.waitForTimeout(700);
+  return () => request.patch(`/api/jobs/${id}`, { headers: H, data: { archived: true } });
+};
+
+test('Shift+Tab out of the toaster lands back inside the Add jobs dialog', async ({ page }) => {
+  await addJobs(page);
+  await probeToast(page);
+  await page.keyboard.press('Alt+t');
+  await expect.poll(() => focusInToaster(page)).toBe(true);
+  await page.keyboard.press('Shift+Tab');
+  await expect.poll(() => inDialog(page)).toBe(true);
+});
+
+test('Shift+Tab out of the toaster lands back inside the job panel', async ({ page, request }) => {
+  const cleanup = await panelWithToast(page, request);
+  try {
+    await page.keyboard.press('Alt+t');
+    await expect.poll(() => focusInToaster(page)).toBe(true);
+    await page.keyboard.press('Shift+Tab');
+    await expect.poll(() => inDialog(page)).toBe(true);
+  } finally { await cleanup(); }
+});
+
+test('Escape from the toaster collapses it, keeps the Add jobs dialog and returns focus', async ({ page }) => {
+  await addJobs(page);
+  await probeToast(page);
+  await markFocus(page);
+  await page.keyboard.press('Alt+t');
+  await expect.poll(() => focusInToaster(page)).toBe(true);
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(800);
+  await expect(page.getByRole('dialog')).toBeVisible();
+  expect(await focusBack(page)).toBe(true);
+  await expect(page.locator('[data-sonner-toast]').first()).toHaveAttribute('data-expanded', 'false');
+});
+
+test('Escape from the toaster collapses it, keeps the job panel and returns focus', async ({ page, request }) => {
+  const cleanup = await panelWithToast(page, request);
+  try {
+    await markFocus(page);
+    await page.keyboard.press('Alt+t');
+    await expect.poll(() => focusInToaster(page)).toBe(true);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(800);
+    await expect(page.getByRole('dialog')).toBeVisible();
+    expect(await focusBack(page)).toBe(true);
+    await expect(page.locator('[data-sonner-toast]').first()).toHaveAttribute('data-expanded', 'false');
+  } finally { await cleanup(); }
+});
+
+test('with no modal, sonner returns focus to Add jobs after a toast action by keyboard', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/');
+  const add = page.getByRole('button', { name: 'Add jobs' }).first();
+  await add.waitFor({ timeout: 60_000 });
+  await probeToast(page);
+  await add.focus();
+  await page.keyboard.press('Alt+t');
+  await expect.poll(() => focusInToaster(page)).toBe(true);
+  await tabToButton(page, 'Act');
+  await page.keyboard.press('Enter');
+  await expect.poll(() => page.evaluate(() => (window as { acted?: boolean }).acted)).toBe(true);
+  await expect(add).toBeFocused();
 });
