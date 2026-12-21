@@ -147,9 +147,11 @@ test.describe('focus returns', () => {
   // The card leaves Applied ~115 ms after Space, then the delayed rejection puts it back 20-100 ms later; polling toHaveCount(0) misses that window, so an in-page observer latches the moment Applied empties.
   async function dropAndExpectRolledBack(page: Page) {
     await page.evaluate(() => {
+      const sel = 'section[aria-label="Applied"] article';
+      if (!document.querySelector(sel)) throw new Error('no card in Applied before the drop');
       const w = window as unknown as { __appliedEmptied: boolean };
       w.__appliedEmptied = false;
-      new MutationObserver(() => { if (!document.querySelector('section[aria-label="Applied"] article')) w.__appliedEmptied = true; }).observe(document.body, { subtree: true, childList: true });
+      new MutationObserver(() => { if (!document.querySelector(sel)) w.__appliedEmptied = true; }).observe(document.body, { subtree: true, childList: true });
     });
     await page.keyboard.press('Space');
     await expect.poll(() => page.evaluate(() => (window as unknown as { __appliedEmptied: boolean }).__appliedEmptied)).toBe(true);
