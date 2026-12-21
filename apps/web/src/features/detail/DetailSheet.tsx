@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import { BREAKDOWN_KEYS, canMove, copy, SNOOZABLE, STATUSES, Status, type JobDetail, type Outcome } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { ChevronDownIcon } from 'lucide-react';
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet';
 import { useApplyEnabled, useJob, useMarkViewed, useRun, useSetStatus, useUndoMove } from '@/api/hooks';
 import { notFound } from '@/api/client';
@@ -23,9 +22,9 @@ import { FollowUp } from './FollowUp';
 import { FailureTail } from './RunHistory';
 import { Rounds } from './Rounds';
 import { moveFailedToast, moveToast, snoozeToast, targetLabel } from './moveToast';
-import { SnoozeMenu, type TriggerProps } from './SnoozeMenu';
+import { SnoozeMenu, SnoozeSplit, type TriggerProps } from './SnoozeMenu';
 import { SpecifyDialog } from './SpecifyDialog';
-import { fullWake, readLast, saveLast, snoozeChoices, snoozeLabel, type SnoozeKey } from './snooze';
+import { fullWake, readLast, saveLast, snoozeChoices, type SnoozeKey } from './snooze';
 import { useArchive } from './useArchive';
 import { Company, companySummary, Description, handNoAi, KnowClient, Loading, Notes, Section, SECTIONS, Timeline, Why, type SectionKey } from './Sections';
 
@@ -163,10 +162,7 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
           </Select>
         )}
         {!working && SNOOZABLE.includes(d.status) && (
-          <span role="group" aria-label="Snooze" className="inline-flex gap-px">
-            <Button variant="outline" size="sm" className="rounded-r-none max-sm:min-h-10" aria-label={`Snooze for ${snoozeLabel(last)}`} data-snooze-from="main" onClick={() => snoozeFor(last)}>Snooze · {last}</Button>
-            {menu('chevron', (p) => <Button variant="outline" size="icon-sm" className="rounded-l-none max-sm:min-h-10" aria-label="Choose snooze time" data-snooze-from="chevron" {...p}><ChevronDownIcon /></Button>)}
-          </span>
+          <SnoozeSplit company={name} last={last} onPick={snoozeFor} onSpecify={() => setSpecify({ from: 'chevron' })} />
         )}
         <Button variant="ghost" size="sm" onClick={onClose}>Close</Button>
       </div>

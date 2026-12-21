@@ -1,9 +1,10 @@
+import { ChevronDownIcon, ClockIcon } from 'lucide-react';
 import { useRef, useState, type ReactNode, type Ref } from 'react';
 import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet';
 import { usePhone } from '@/features/board/layout';
-import { shortWake, snoozeChoices, type SnoozeKey } from './snooze';
+import { shortWake, snoozeChoices, snoozeLabel, type SnoozeKey } from './snooze';
 
 export type TriggerProps = { ref?: Ref<HTMLButtonElement>; onClick?: () => void; 'aria-haspopup'?: 'dialog'; 'aria-expanded'?: boolean };
 
@@ -52,5 +53,16 @@ export function SnoozeMenu({ company, trigger, onPick, onSpecify, defaultOpen = 
         </SheetContent>
       </Sheet>
     </>
+  );
+}
+
+/** The split snooze control: a clock button that snoozes for the last-used time, and a chevron that opens the time menu. Icon-only; the title and
+ * name say for how long. `data-snooze-from` marks the two parts for the caller's refocus. */
+export function SnoozeSplit({ company, last, onPick, onSpecify }: { company: string; last: SnoozeKey; onPick: (key: SnoozeKey) => void; onSpecify: () => void }) {
+  return (
+    <span role="group" aria-label="Snooze" className="inline-flex gap-px">
+      <Button variant="outline" size="icon-sm" className="rounded-r-none max-sm:min-h-10" title={`Snooze · ${snoozeLabel(last)}`} aria-label={`Snooze for ${snoozeLabel(last)}`} data-snooze-from="main" onClick={() => onPick(last)}><ClockIcon /></Button>
+      <SnoozeMenu company={company} onPick={onPick} onSpecify={onSpecify} trigger={(p) => <Button variant="outline" size="icon-sm" className="rounded-l-none max-sm:min-h-10" aria-label="Choose snooze time" data-snooze-from="chevron" {...p}><ChevronDownIcon /></Button>} />
+    </span>
   );
 }

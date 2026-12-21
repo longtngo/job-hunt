@@ -792,9 +792,12 @@ describe('DetailSheet', () => {
         await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeUntil: new Date(2026, 11, 20, 8, 30).toISOString(), from: 'applied' }]));
       });
 
-      it('the main part keeps the visible text "Snooze · 1d" while its name says for how long', async () => {
+      it('the main part is an icon with no visible text; its title and name say for how long', async () => {
         await open(detail(1, { status: 'applied' }));
-        expect(screen.getByRole('button', { name: 'Snooze for 1 day' }).textContent).toBe('Snooze · 1d');
+        const main = screen.getByRole('button', { name: 'Snooze for 1 day' });
+        expect(main.textContent).toBe('');
+        expect(main.querySelector('svg')).toBeTruthy();
+        expect(main.getAttribute('title')).toBe('Snooze · 1 day');
       });
 
       it('Cancel sends nothing', async () => {
