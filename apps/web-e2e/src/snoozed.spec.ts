@@ -176,6 +176,10 @@ test('the Woke badge goes when the job is opened or its x is clicked, and comes 
   await page.goto('/'); // the waker lands about a second after the time; a page opened before or after it shows the same badges
   const woke = (j: { company: string }) => row(page, 'inbox-todecide', j.company).getByText('Woke', { exact: true });
   for (const j of [A, B, C, D]) await expect(woke(j)).toBeVisible(WAIT);
+  // On a phone the card makes every button 40 px tall; the x must not stretch the badge.
+  await page.setViewportSize({ width: 390, height: 800 });
+  expect((await woke(A).boundingBox())!.height).toBeLessThan(24);
+  await page.setViewportSize({ width: 1280, height: 720 });
   // A: opening the detail dismisses it.
   await row(page, 'inbox-todecide', A.company).click();
   await expect(page.getByRole('dialog')).toBeVisible();

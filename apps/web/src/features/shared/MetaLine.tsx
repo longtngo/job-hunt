@@ -20,7 +20,7 @@ export function WokeBadge({ id }: { id: number }) {
   const stop = (e: React.SyntheticEvent) => e.stopPropagation();
   return (
     <Badge className="inline-flex flex-none items-center gap-1"><Clock className="size-3" aria-hidden />Woke
-      <button type="button" aria-label={copy.wokeDismiss.aria} className="-mr-1 rounded-full outline-none hover:bg-foreground/10 focus-visible:ring-3 focus-visible:ring-ring/50" onClick={(e) => { stop(e); seen.mutate({ ids: [id] }); }} onPointerDown={stop} onKeyDown={stop}><X className="size-3" aria-hidden /></button>
+      <button type="button" aria-label={copy.wokeDismiss.aria} className="-mr-1 rounded-full outline-none max-sm:min-h-0! hover:bg-foreground/10 focus-visible:ring-3 focus-visible:ring-ring/50" onClick={(e) => { stop(e); seen.mutate({ ids: [id] }); }} onPointerDown={stop} onKeyDown={stop}><X className="size-3" aria-hidden /></button>
     </Badge>
   );
 }
