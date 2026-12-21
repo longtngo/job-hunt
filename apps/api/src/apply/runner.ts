@@ -1150,7 +1150,7 @@ export class ApplyRunner {
         if (f.userValue && i >= 0) plans[i] = { fieldId: f.id, action: 'keep', value: f.value, source: 'typed' };
       }
       const filled = await this.fill(page, fresh.fields, plans);
-      if (filled === 'stop') return this.set('waiting', { turn: 'not-ready' });
+      if (filled === 'stop') return this.notReadyStop(fresh.fields, plans);
       if (filled === 'retry') {
         await sleep(this.t.actionMs, undefined, { signal: this.ac.signal });
         continue;
@@ -1167,7 +1167,7 @@ export class ApplyRunner {
         return stuck();
       }
       const before = await unshown(after, plans);
-      if (before === 'stop') return this.set('waiting', { turn: 'not-ready' });
+      if (before === 'stop') return this.notReadyStop(fresh.fields, plans);
       if (before) {
         if (again()) continue;
         return stuck();
@@ -1220,7 +1220,7 @@ export class ApplyRunner {
         if (await this.fileStopped(after.fields, prof)) return;
         if (off) {
           host.step({ kind: 'now', text: 'The page changed while it waited for your OK' });
-          if ((await notReadyOf(off)) === 'stop') return this.set('waiting', { turn: 'not-ready' });
+          if ((await notReadyOf(off)) === 'stop') return this.notReadyStop(fresh.fields, plans);
           if (again()) continue; // the round cap bounds this loop too, whatever the page does
           return stuck();
         }
@@ -1232,7 +1232,7 @@ export class ApplyRunner {
           return stuck();
         }
         const ok = await unshown(now, plans);
-        if (ok === 'stop') return this.set('waiting', { turn: 'not-ready' });
+        if (ok === 'stop') return this.notReadyStop(fresh.fields, plans);
         if (ok) {
           if (again()) continue;
           return stuck();
@@ -1815,6 +1815,20 @@ export class ApplyRunner {
     const w = Object.values(this.setInto).find((x) => unmarked(x.label) === unmarked(label));
     if (w) return w.resume ? 'resume-file' : 'asked';
     return /resume|\bcv\b/i.test(label) ? 'resume-file' : 'profile'; // a chip the run set nothing into is the site's own
+  }
+
+  /**
+   * The user's turn at a field that was not ready twice: the page's list keeps what the agent filled or kept, never the
+   * not-ready field's plan or a plan fill never reached, so a send the user then makes records those fields (backlog 36).
+   */
+  private notReadyStop(fields: Field[], plans: FillPlan[]) {
+    const done = (p: FillPlan) => {
+      const f = fields.find((x) => x.id === p.fieldId);
+      const k = f && keyOf(f, fields);
+      return !!k && (this.notReady[k] ?? 0) < 2 && (p.action === 'keep' || this.written[k] !== undefined);
+    };
+    this.pageFields = this.sentPairs(fields, plans.filter(done));
+    return this.set('waiting', { turn: 'not-ready' });
   }
 
   /** What this page sends: every field the agent set or kept, with its source (and its form name). */
