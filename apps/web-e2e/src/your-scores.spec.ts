@@ -76,7 +76,7 @@ for (const width of [1280, 360]) {
       // The bar is the control: no box and no Enter; fill writes the value at once (it dispatches input and change).
       await row(label).getByRole('slider', { name: `${label}: AI ${ai}. Set your own ${label} score`, exact: true }).fill(n);
       await expect(row(label).getByRole('slider')).toBeFocused(); // fill leaves focus on the bar, and it survives the save's renders
-      await expect(row(label).locator('b')).toHaveText(n); // your rating, bold; the panel's rows carry no "yours" badge
+      await expect(row(label).locator('b')).toHaveText(`${n}.0`); // your rating, bold; the panel's rows carry no "yours" badge
       await expect(row(label).locator('s')).toHaveText(`AI ${ai}`); // the AI's value, struck
     }
     const overall = page.getByTestId('overall');
@@ -106,7 +106,7 @@ for (const width of [1280, 360]) {
     await page.keyboard.press('Enter');
     await expect(status).toHaveCount(0);
     await expect(overall).toContainText('7.0'); // Undo put pay 2 and culture 8 back, so the box reads 7.0 again
-    await expect(row('Pay').locator('b')).toHaveText('2');
+    await expect(row('Pay').locator('b')).toHaveText('2.0');
     await expect(row('Pay').locator('s')).toHaveText('AI 3.0');
     expect(puts).toEqual([
       { pay: 2 }, { culture: 8 },
@@ -127,7 +127,7 @@ for (const width of [1280, 360]) {
     await expect(row).toContainText('AI read: post: annual bonus and RSUs');
     expect(await noOverflow(page)).toBe(true);
     await row.getByRole('slider', { name: 'Bonus & equity: AI 7.0. Set your own Bonus & equity score', exact: true }).fill('10');
-    await expect(row.locator('b')).toHaveText('10'); // your rating, bold; the AI's value struck beside it
+    await expect(row.locator('b')).toHaveText('10.0'); // your rating, bold; the AI's value struck beside it
     // bonus_equity 10, culture counted three times: 7 + 6 + 10 + 3 + 10 + 18 over 8 = 6.8.
     await expect(page.getByTestId('overall')).toContainText('6.8');
     await expect(page.getByTestId('overall')).toContainText("The weighted average of the scores below. Yours replace the AI's for the ones you rated.");
@@ -150,6 +150,29 @@ for (const width of [1280, 360]) {
     expect(widths.every((w) => w === widths[0])).toBe(true);
     expect(widths[0]).toBeGreaterThan(40);
     expect(await noOverflow(page)).toBe(true);
+  });
+}
+
+// Your rating sits on the row's line, not on the Reset button's line box below it (backlog 99): the bold number, the name and the struck
+// AI value share one vertical center, and the struck value stays clear of the number beside it. Real layout, three widths.
+for (const width of [360, 390, 1280]) {
+  test(`at ${width}px: your rating, the name and the struck AI value share a center`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await serve(page);
+    await page.goto('/');
+    await page.getByRole('article').filter({ hasText: 'Trase' }).click();
+    const row = page.getByRole('list', { name: 'Fit breakdown' }).getByRole('listitem').filter({ has: page.getByText('Pay', { exact: true }) });
+    await row.getByRole('slider').fill('2');
+    const mine = row.locator('b');
+    await expect(mine).toHaveText('2.0');
+    await expect(row.getByRole('button', { name: 'Reset Pay' })).toBeVisible(); // saved and refetched: the struck value and Reset are both drawn
+    await expect(row.locator('s')).toBeVisible();
+    const mid = async (l: typeof mine) => { const b = (await l.boundingBox())!; return b.y + b.height / 2; };
+    const [m, name, ai] = [await mid(mine), await mid(row.getByText('Pay', { exact: true })), await mid(row.locator('s'))];
+    expect(Math.abs(m - name), `rating center ${m} vs name center ${name}`).toBeLessThanOrEqual(1.5);
+    expect(Math.abs(m - ai), `rating center ${m} vs struck AI center ${ai}`).toBeLessThanOrEqual(1.5);
+    const [sb, mb] = [(await row.locator('s').boundingBox())!, (await mine.boundingBox())!];
+    expect(mb.x - (sb.x + sb.width), 'gap between struck AI value and your rating').toBeGreaterThanOrEqual(2);
   });
 }
 

@@ -284,7 +284,7 @@ export function ScoreRowLook({ label, ai, mine, before = null, cols = 3, onSet, 
   // `notSaved` is `false` when nothing failed, so this is a truthiness check, not `??`.
   const you = notSaved || (mine != null ? (
     <>
-      <b>{mine}</b>
+      <b>{f1(mine)}</b>
       {saving ? <YoursBadge>{copy.yours.savingBadge}</YoursBadge> : cols === 3 && <YoursBadge>{copy.yours.badge}</YoursBadge>}
       {reset && !saving && resetBtn(reset)}
     </>
@@ -300,8 +300,8 @@ export function ScoreRowLook({ label, ai, mine, before = null, cols = 3, onSet, 
       <ScoreBar shown={shown} name={name} onSet={onSet} />
       {cols === 5 ? (
         <>
-          <span className="text-right tabular-nums">{aiCol}</span>
-          <span className="text-right tabular-nums">{you}</span>
+          <span className="inline-flex items-center justify-end gap-1 tabular-nums">{aiCol}</span>
+          <span className="inline-flex items-center justify-end gap-1 tabular-nums">{you}</span>
           <span className="text-right">{noteToggle}</span>
         </>
       ) : (

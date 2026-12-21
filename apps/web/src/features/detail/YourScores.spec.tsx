@@ -109,7 +109,7 @@ describe('your scores in the fit breakdown', () => {
 
   it('partly yours: rows, the average caption and the struck AI overall', async () => {
     await open(partly());
-    expect(rows().map((r) => r.textContent)).toEqual(['Skills7.0', 'Level6.0', 'Location10.0', 'PayAI 3.02', 'Bonus & equitynot scored yetScored before this row existed. Re-score', 'CultureAI 6.08']);
+    expect(rows().map((r) => r.textContent)).toEqual(['Skills7.0', 'Level6.0', 'Location10.0', 'PayAI 3.02.0', 'Bonus & equitynot scored yetScored before this row existed. Re-score', 'CultureAI 6.08.0']);
     expect(slider('Skills').getAttribute('aria-label')).toBe('Skills: AI 7.0. Set your own Skills score');
     expect(within(row('Pay')).getByRole('button', { name: 'Reset Pay' })).toBeTruthy();
     // The AI's rate sits in its own column, struck once the criterion is rated; the bar carries the fill, banded by the shown value.
@@ -235,7 +235,7 @@ describe('your scores in the fit breakdown', () => {
     });
     it('your own score on it shows as yours, struck against the AI value shown', async () => {
       await open(moved([adj('pay', -1)], { score: 7, yourScores: { pay: 6 }, ratedByYou: 1 })); // your pay 6 for the AI's 3: 35 / 5 = 7
-      expect(row('Pay').textContent).toBe('PayAI 3.06');
+      expect(row('Pay').textContent).toBe('PayAI 3.06.0');
     });
   });
 
@@ -293,7 +293,7 @@ describe('your scores in the fit breakdown', () => {
     const now = [row('Skills').textContent, within(overall()).queryByText('7.0') != null];
     h.open();
     await settle(30);
-    expect(now).toEqual(['SkillsAI 7.09saving…', true]);
+    expect(now).toEqual(['SkillsAI 7.09.0saving…', true]);
   });
   it('the render an overall Set is entered in shows the new overall', async () => {
     await open(partly());
@@ -319,7 +319,7 @@ describe('your scores in the fit breakdown', () => {
 
   it('a rating equal to the AI value still strikes the AI value in its own column', async () => {
     await open(noTick()); // pay 3 is the AI's 3, saved: a rating, so the AI's value is struck beside it
-    expect(row('Pay').textContent).toBe('PayAI 3.03');
+    expect(row('Pay').textContent).toBe('PayAI 3.03.0');
     expect(slider('Pay').value).toBe('3');
   });
 
@@ -329,11 +329,11 @@ describe('your scores in the fit breakdown', () => {
     await open(partly());
     drag('Pay', '7');
     await waitFor(() => expect(puts).toEqual([{ pay: 7 }]));
-    expect(row('Pay').textContent).toBe('PayAI 3.07saving…');
+    expect(row('Pay').textContent).toBe('PayAI 3.07.0saving…');
     expect(within(row('Pay')).queryByRole('button', { name: 'Reset Pay' })).toBeNull(); // ↺ hidden while saving
     expect(saving().map((e) => e.textContent)).toEqual(['Saving your Pay score…']);
     h.open();
-    await waitFor(() => expect(row('Pay').textContent).toBe('PayAI 3.07'));
+    await waitFor(() => expect(row('Pay').textContent).toBe('PayAI 3.07.0'));
     expect(saving()).toEqual([]);
     expect(within(overall()).getByText('7.6')).toBeTruthy(); // 7+6+10+7+8 = 38 / 5
     expect(toast.error).not.toHaveBeenCalled();
@@ -349,7 +349,7 @@ describe('your scores in the fit breakdown', () => {
     expect(screen.getByRole('alert').textContent).toBe("Couldn't save your 8 for Culture: it did not go through. The AI's score shows until it saves.");
     expect(toast.error).not.toHaveBeenCalled();
     fireEvent.click(within(row('Culture')).getByRole('button', { name: 'Retry 8' }));
-    await waitFor(() => expect(row('Culture').textContent).toBe('CultureAI 6.08'));
+    await waitFor(() => expect(row('Culture').textContent).toBe('CultureAI 6.08.0'));
     expect(puts).toEqual([{ culture: 8 }, { culture: 8 }]);
     expect(screen.queryByRole('alert')).toBeNull();
   });
@@ -362,7 +362,7 @@ describe('your scores in the fit breakdown', () => {
     drag('Pay', '4');
     await waitFor(() => expect(puts).toEqual([{ skills: 9 }]));
     h.open();
-    await waitFor(() => expect(row('Pay').textContent).toBe('PayAI 3.04'));
+    await waitFor(() => expect(row('Pay').textContent).toBe('PayAI 3.04.0'));
     expect(row('Skills').textContent).toBe('Skills7.0Not savedRetry 9');
     expect(screen.getByRole('alert').textContent).toMatch(/^Couldn't save your 9 for Skills/);
     expect(puts).toEqual([{ skills: 9 }, { pay: 4 }]);
@@ -378,7 +378,7 @@ describe('your scores in the fit breakdown', () => {
     await settle(30);
     expect(puts).toEqual([{ pay: 4 }]); // the second waits for the first
     h.open();
-    await waitFor(() => expect(row('Pay').textContent).toBe('PayAI 3.05'));
+    await waitFor(() => expect(row('Pay').textContent).toBe('PayAI 3.05.0'));
     expect(puts).toEqual([{ pay: 4 }, { pay: 5 }]);
   });
 
@@ -421,7 +421,7 @@ describe('your scores in the fit breakdown', () => {
     fireEvent.click(within(row('Pay')).getByRole('button', { name: 'Reset Pay' }));
     await screen.findByRole('alert');
     expect(screen.getByRole('alert').textContent).toBe("Couldn't reset your Pay score: it did not go through.");
-    expect(row('Pay').textContent).toBe('PayAI 3.02');
+    expect(row('Pay').textContent).toBe('PayAI 3.02.0');
     expect(within(row('Pay')).getByRole('button', { name: 'Reset Pay' })).toBeTruthy();
   });
 
@@ -495,7 +495,7 @@ describe('your scores in the fit breakdown', () => {
   it('no AI score, a hand job: the hand line, Score it with AI, rate rows and the no-AI caption', async () => {
     await open(detail(1, { scoreDetail: null, byHand: true, score: 6, ratedByYou: 3, yourScores: { skills: 7, level: 6, pay: 5 } }));
     expect(screen.getByText(copy.yours.handNoAi, { exact: false })).toBeTruthy();
-    expect(rows().map((r) => r.textContent)).toEqual(['Skills–7', 'Level–6', 'Location–', 'Pay–5', 'Bonus & equity–', 'Culture–']);
+    expect(rows().map((r) => r.textContent)).toEqual(['Skills–7.0', 'Level–6.0', 'Location–', 'Pay–5.0', 'Bonus & equity–', 'Culture–']);
     expect(within(overall()).getByText('No AI score: the average of the criteria you rated.')).toBeTruthy();
     expect(within(overall()).getByText('6.0')).toBeTruthy(); // 7+6+5 = 18 / 3
     expect(within(overall()).queryByText(/^AI /)).toBeNull();
@@ -526,14 +526,14 @@ describe('your scores in the fit breakdown', () => {
     await open(detail(1, { scoreDetail: null, score: 6, yourScores: { skills: 6 }, error: { run: 'score', kind: 'ai_quota', message: 'x' } }));
     expect(screen.queryByText(copy.yours.handNoAi, { exact: false })).toBeNull();
     expect(screen.queryByText(/Add your resume/)).toBeNull();
-    expect(row('Skills').textContent).toBe('Skills–6');
+    expect(row('Skills').textContent).toBe('Skills–6.0');
   });
 
   it('no breakdown: every row reads –, and a rating there is set like any other', async () => {
     await open(detail(1, { score: 5, scoreDetail: { ...AI, breakdown: undefined } }));
     expect(rows().map((r) => r.textContent)).toEqual(['Skills–', 'Level–', 'Location–', 'Pay–', 'Bonus & equity–', 'Culture–']);
     drag('Pay', '4');
-    await waitFor(() => expect(row('Pay').textContent).toBe('Pay–4'));
+    await waitFor(() => expect(row('Pay').textContent).toBe('Pay–4.0'));
   });
 
   it('a job with no read shows no rows', async () => {
@@ -639,7 +639,7 @@ describe('your scores in the fit breakdown', () => {
       await open(partly());
       // Skills' drag leaves focus in its row; focus moved out of it, so Skills must not take focus back when Pay's ↺ goes away.
       drag('Skills', '9');
-      await waitFor(() => expect(row('Skills').textContent).toBe('SkillsAI 7.09'));
+      await waitFor(() => expect(row('Skills').textContent).toBe('SkillsAI 7.09.0'));
       const reset = within(row('Pay')).getByRole('button', { name: 'Reset Pay' });
       reset.focus();
       fireEvent.click(reset);
@@ -662,7 +662,7 @@ describe('your scores in the fit breakdown', () => {
       // The bar never went away, so focus stays on the control the user is holding; Retry is a Tab away.
       expect(document.activeElement).toBe(slider('Culture'));
       fireEvent.click(within(row('Culture')).getByRole('button', { name: 'Retry 8' }));
-      await waitFor(() => expect(row('Culture').textContent).toBe('CultureAI 6.08'));
+      await waitFor(() => expect(row('Culture').textContent).toBe('CultureAI 6.08.0'));
       await waitFor(() => expect(document.activeElement).toBe(slider('Culture')));
     });
     // Pay's ↺ goes away under focus by a refetch another row's save starts (the rating was cleared elsewhere), not by a Pay save.
@@ -672,7 +672,7 @@ describe('your scores in the fit breakdown', () => {
     ])('after a drag, %s keeps the row taking focus back', async (_, move) => {
       await open(partly());
       drag('Pay', '6');
-      await waitFor(() => expect(row('Pay').textContent).toBe('PayAI 3.06'));
+      await waitFor(() => expect(row('Pay').textContent).toBe('PayAI 3.06.0'));
       expect(document.activeElement).toBe(slider('Pay')); // the drag left focus on the bar, as a press does
       move();
       const { pay: _p, ...rest } = job.yourScores;
@@ -813,7 +813,7 @@ describe("Back to the AI's scores", () => {
     fireEvent.click(u);
     expect(confirm()).toBeNull();
     expect(document.activeElement).toBe(slider('Skills')); // not lost with Undo: the first bar
-    await waitFor(() => expect(row('Pay').textContent).toBe('PayAI 3.02'));
+    await waitFor(() => expect(row('Pay').textContent).toBe('PayAI 3.02.0'));
     expect(puts).toEqual([ALL_NULL, { pay: 2, culture: 8, source: 'undo' }]);
   });
 
@@ -884,7 +884,7 @@ describe("Back to the AI's scores", () => {
     expect(confirm()).toBeNull();
     expect(screen.queryByRole('button', { name: copy.yours.undo })).toBeNull();
     h.open();
-    await waitFor(() => expect(row('Pay').textContent).toBe('PayAI 3.04'));
+    await waitFor(() => expect(row('Pay').textContent).toBe('PayAI 3.04.0'));
     expect(puts).toEqual([ALL_NULL, { pay: 4 }]);
   });
 
@@ -973,14 +973,14 @@ describe("Back to the AI's scores", () => {
     back();
     await waitFor(() => expect(puts).toEqual([ALL_NULL]));
     // Back out: both still show your ratings, which a row can change under it.
-    expect([row('Pay').textContent, within(overall()).getByText('6.6').textContent]).toEqual(['PayAI 3.02', '6.6']);
+    expect([row('Pay').textContent, within(overall()).getByText('6.6').textContent]).toEqual(['PayAI 3.02.0', '6.6']);
     h.open();
     const u = await undo();
     held = true;
     fireEvent.click(u);
     await waitFor(() => expect(puts).toHaveLength(2));
     await settle(30); // the Undo PUT is answered; its refetch is held
-    expect([row('Pay').textContent, row('Culture').textContent]).toEqual(['PayAI 3.02', 'CultureAI 6.08']);
+    expect([row('Pay').textContent, row('Culture').textContent]).toEqual(['PayAI 3.02.0', 'CultureAI 6.08.0']);
     expect(within(overall()).getByText('6.6')).toBeTruthy();
     held = false;
     g.open();
@@ -1001,7 +1001,7 @@ describe("Back to the AI's scores", () => {
   it('after a Set, focus on the Back link still goes to Undo, not back to the row', async () => {
     await open(partly());
     drag('Skills', '9');
-    await waitFor(() => expect(row('Skills').textContent).toBe('SkillsAI 7.09'));
+    await waitFor(() => expect(row('Skills').textContent).toBe('SkillsAI 7.09.0'));
     const link = screen.getByRole('button', { name: copy.yours.back });
     link.focus();
     fireEvent.click(link);
@@ -1013,7 +1013,7 @@ describe("Back to the AI's scores", () => {
     replies = [{}, { gate: h.gate }, { status: 500 }];
     await open(partly());
     drag('Skills', '9'); // a change before Back, so Back's success is a new count the rows see
-    await waitFor(() => expect(row('Skills').textContent).toBe('SkillsAI 7.09'));
+    await waitFor(() => expect(row('Skills').textContent).toBe('SkillsAI 7.09.0'));
     back();
     await waitFor(() => expect(puts).toHaveLength(2));
     drag('Pay', '4');
@@ -1066,9 +1066,9 @@ describe("Back to the AI's scores", () => {
     expect((await screen.findByRole('alert')).textContent).toBe(copy.yours.backError);
     expect(toast.error).not.toHaveBeenCalled();
     expect(screen.queryByRole('button', { name: copy.yours.undo })).toBeNull();
-    expect(row('Pay').textContent).toBe('PayAI 3.02');
+    expect(row('Pay').textContent).toBe('PayAI 3.02.0');
     drag('Pay', '4');
-    await waitFor(() => expect(row('Pay').textContent).toBe('PayAI 3.04'));
+    await waitFor(() => expect(row('Pay').textContent).toBe('PayAI 3.04.0'));
     expect(screen.queryByText(copy.yours.backError)).toBeNull();
   });
 });
@@ -1185,17 +1185,17 @@ describe('the Bonus & equity row', () => {
   it('rated with no AI value, the note adds that your rating counts against the AI overall', async () => {
     await open(be('absent'));
     drag('Bonus & equity', '6');
-    await waitFor(() => expect(row('Bonus & equity').textContent).toBe('Bonus & equitynot scored yet6Scored before this row existed. Re-score Your rating counts against the AI overall until then.'));
+    await waitFor(() => expect(row('Bonus & equity').textContent).toBe('Bonus & equitynot scored yet6.0Scored before this row existed. Re-score Your rating counts against the AI overall until then.'));
     cleanup();
     await open(be(null));
     drag('Bonus & equity', '6');
-    await waitFor(() => expect(row('Bonus & equity').textContent).toBe('Bonus & equitynot stated6Not stated in the post, so the AI left it out. Your rating counts against the AI overall.'));
+    await waitFor(() => expect(row('Bonus & equity').textContent).toBe('Bonus & equitynot stated6.0Not stated in the post, so the AI left it out. Your rating counts against the AI overall.'));
   });
 
   it('a scored row rated by you gets no counts-against sentence', async () => {
     await open(be(8.4, 'post: bonus'));
     drag('Bonus & equity', '6');
-    await waitFor(() => expect(row('Bonus & equity').textContent).toBe('Bonus & equityAI 8.46AI read: post: bonus'));
+    await waitFor(() => expect(row('Bonus & equity').textContent).toBe('Bonus & equityAI 8.46.0AI read: post: bonus'));
     expect(row('Bonus & equity').textContent).not.toContain('counts against');
   });
 
@@ -1207,7 +1207,7 @@ describe('the Bonus & equity row', () => {
     // assertion has to hold on the same render. A row the AI gave nothing for has no value to strike, in any render.
     await waitFor(() => {
       expect(puts).toEqual([{ bonus_equity: 6 }]);
-      expect(row('Bonus & equity').querySelector('b')?.textContent).toBe('6');
+      expect(row('Bonus & equity').querySelector('b')?.textContent).toBe('6.0');
       expect(slider('Bonus & equity').value).toBe('6');
       expect(row('Bonus & equity').querySelector('s')?.textContent ?? '').toBe(struck);
     });

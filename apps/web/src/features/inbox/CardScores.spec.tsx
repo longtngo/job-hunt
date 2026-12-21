@@ -106,7 +106,7 @@ describe('Change scores in a rejected card', () => {
     expect(tile()).toBe('6.8'); // the tile reads the live overall: 8+6+9+4+7 = 34 / 5
     expect(callout()).toContain(copy.rejected.clears('6.8', 5));
     expect(callout()).toContain('The average of the scores below');
-    expect(row('Location').textContent).toBe(`LocationAI 1.09${copy.yours.badge}`);
+    expect(row('Location').textContent).toBe(`LocationAI 1.09.0${copy.yours.badge}`);
     expect(row('Location').querySelector('s')?.textContent).toBe('AI 1.0'); // the AI's rate struck in its own place
     expect(inCard().getByTestId('callout').className).toMatch(/bg-hi-soft/);
     saveBtn(copy.rejected.saveMove).focus();
@@ -205,7 +205,7 @@ describe('Change scores in a rejected card', () => {
     const reset = within(row('Culture')).getByRole('button', { name: 'Reset Culture' });
     expect(reset.title).toBe('Back to your saved Culture');
     fireEvent.click(reset);
-    expect(row('Culture').textContent).toBe(`CultureAI 7.08${copy.yours.badge}`);
+    expect(row('Culture').textContent).toBe(`CultureAI 7.08.0${copy.yours.badge}`);
   });
 
   it("setting a saved rating to the AI's value clears it: no yours badge, and Save sends null", async () => {
@@ -224,7 +224,7 @@ describe('Change scores in a rejected card', () => {
     const undo = within(row('Culture')).getByRole('button', { name: 'Reset Culture' });
     expect(undo.getAttribute('title')).toBe('Back to your saved Culture');
     fireEvent.click(undo);
-    expect(row('Culture').textContent).toBe(`CultureAI 7.08${copy.yours.badge}`);
+    expect(row('Culture').textContent).toBe(`CultureAI 7.08.0${copy.yours.badge}`);
     expect(within(row('Culture')).queryByRole('button', { name: 'Reset Culture' })).toBeNull();
     expect(saveBtn(copy.rejected.saveStay).getAttribute('aria-disabled')).toBe('true'); // nothing changed
     expect(document.activeElement).toBe(slider('Culture'));
@@ -238,7 +238,7 @@ describe('Change scores in a rejected card', () => {
   it('a score you saved earlier reads yours with no ↺ (↺ drops only a draft), and counts in the overall', async () => {
     d = { ...d, yourScores: { culture: 8 } };
     await start();
-    expect(row('Culture').textContent).toBe(`CultureAI 7.08${copy.yours.badge}`);
+    expect(row('Culture').textContent).toBe(`CultureAI 7.08.0${copy.yours.badge}`);
     expect(within(row('Culture')).queryByRole('button', { name: 'Reset Culture' })).toBeNull();
     expect(callout()).toContain(copy.rejected.stays('4.4', 5)); // culture 8 saved: 3+6+1+4+8 = 22 / 5
   });
@@ -588,7 +588,7 @@ describe('Change scores: the Bonus & equity row', () => {
     expect(row('Bonus & equity').textContent).toBe('Bonus & equitynot stated');
     expect(slider('Bonus & equity').value).toBe('0'); // an empty, draggable bar: the post says nothing
     drag('Bonus & equity', '7');
-    expect(row('Bonus & equity').textContent).toBe(`Bonus & equitynot stated7${copy.yours.badge}Not stated in the post, so the AI left it out. Your rating counts against the AI overall.`);
+    expect(row('Bonus & equity').textContent).toBe(`Bonus & equitynot stated7.0${copy.yours.badge}Not stated in the post, so the AI left it out. Your rating counts against the AI overall.`);
     fireEvent.click(saveBtn(copy.rejected.saveStay));
     await waitFor(() => expect(calls).toEqual([{ method: 'PUT', url: '/api/jobs/1/scores', body: { bonus_equity: 7 } }]));
   });
@@ -630,6 +630,6 @@ describe('Change scores: the Bonus & equity row', () => {
     withBe('absent');
     await start();
     drag('Bonus & equity', '7');
-    expect(row('Bonus & equity').textContent).toBe(`Bonus & equitynot scored yet7${copy.yours.badge}Scored before this row existed. Re-score Your rating counts against the AI overall until then.`);
+    expect(row('Bonus & equity').textContent).toBe(`Bonus & equitynot scored yet7.0${copy.yours.badge}Scored before this row existed. Re-score Your rating counts against the AI overall until then.`);
   });
 });
