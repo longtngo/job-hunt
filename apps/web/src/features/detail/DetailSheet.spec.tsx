@@ -153,7 +153,7 @@ describe('DetailSheet', () => {
       await open(detail(9, { company: 'Rula', companyJobs: Array.from({ length: 6 }, (_, i) => o(6 - i)) as never }));
       expect(cards()).toHaveLength(5);
       expect(more()).not.toBeNull();
-      fireEvent.click(more()!);
+      fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
       expect(cards()).toHaveLength(6);
       expect(more()).toBeNull();
     });
