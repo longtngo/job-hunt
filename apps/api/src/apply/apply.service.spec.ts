@@ -2633,7 +2633,7 @@ describe('enabled (Labs: Apply for me)', () => {
 
 describe('a keep-open timeout close in flight keeps the slot (b49 FU4)', () => {
   /** Run A stopped, its keep-open timer fired, and its close is held by hand. */
-  const closing = async (o: Partial<ApplyOpts> = {}) => {
+  const closing = async (o: Partial<ApplyOpts> = {}, loaded: string[] = []) => {
     svc.onModuleDestroy();
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     f.handle.db.update(profile).set({ applyKeepOpenMin: 1 }).where(eq(profile.id, 1)).run();
@@ -2641,6 +2641,8 @@ describe('a keep-open timeout close in flight keeps the slot (b49 FU4)', () => {
     const { runId } = svc.enqueue([job()]).queued[0];
     await flush();
     const r = runners[0];
+    origins = loaded;
+    if (loaded.length) host(1).step({ kind: 'ok', text: 'Opened' }); // the origins loaded so far go on the row
     r.holdClose = true;
     await svc.stop(runId);
     await vi.advanceTimersByTimeAsync(400);
@@ -2688,6 +2690,43 @@ describe('a keep-open timeout close in flight keeps the slot (b49 FU4)', () => {
     expect(runners).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(1500);
     expect(runners).toHaveLength(2);
+  });
+
+  const cleanupOf = (id: number): string[] => JSON.parse(run(id).fieldsJson!).cleanup;
+  /** Run A (origins on its row) whose close never settles, run B waiting at confirm with its own origins, then A's slot is freed. */
+  const twoRuns = async (path: string, choreMs = 1000) => {
+    const { runId } = await closing({ choreMs }, ['https://a.example']);
+    const b = f.handle.db.insert(applyRuns).values({ jobId: job(), state: 'confirm', fieldsJson: JSON.stringify({ filled: true, cleanup: ['https://other.example'] }), createdAt: new Date() }).returning({ id: applyRuns.id }).get().id;
+    if (path === 'startOver') svc.startOver(runId);
+    else {
+      await svc.setEnabled(false, [runId]);
+      await svc.setEnabled(true);
+      svc.enqueue([job()]);
+    }
+    return { runId, b };
+  };
+
+  it.each(['startOver', 'turnOff'])('%s: a close that times out queues its run\'s origins to be cleared before the next run, and only those', async (path) => {
+    const { runId, b } = await twoRuns(path);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(runners).toHaveLength(1);
+    expect(cleared).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(runners).toHaveLength(2);
+    expect(cleared).toEqual(['https://a.example']);
+    expect(log.indexOf('clear https://a.example')).toBeLessThan(log.indexOf('2 run'));
+    expect(cleanupOf(runId)).toEqual([]);
+    expect(cleanupOf(b)).toEqual(['https://other.example']); // B is still open: its storage stays
+  });
+
+  it.each(['startOver', 'turnOff'])('%s: a clear that never settles times out once; the queue then moves on', async (path) => {
+    const { runId } = await twoRuns(path);
+    ctxHangs = true; // the clear's browser never answers
+    await vi.advanceTimersByTimeAsync(1500); // the close times out, the clear starts
+    expect(runners).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1500); // the clear times out: not queued again
+    expect(runners).toHaveLength(2);
+    expect(cleanupOf(runId)).toEqual(['https://a.example']); // kept for the next boot
   });
 
   describe.each([

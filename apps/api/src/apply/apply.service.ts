@@ -131,6 +131,8 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
   private readonly confirming = new Map<number, Runner>();
   /** Cleanups that wait for a free slot (a No at confirm: a later run may be live on the same site). */
   private readonly deferred: ((stale: () => boolean) => Promise<void>)[] = [];
+  /** The stored-origins clear: one identity, so tick can name it and a timed-out chore queues it once, never from itself. */
+  private readonly clearChore = (stale: () => boolean): Promise<void> => this.clearStored(stale);
   /** Browser chores (cleanups, resets) queued or running: the next run starts after them. */
   private chores = 0;
   /** The Greenhouse sign-in (or its check or logout) holds the browser: no run starts and no deferred cleanup runs until it lets go. */
@@ -196,7 +198,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
         .where(and(inArray(applyRuns.state, [...APPLY_SLOT_STATES]), sql`${safeExtract(applyRuns.fieldsJson, '$.maybeSent')} = 1`)).run();
       tx.update(applyRuns).set({ state: 'closed', reason: 'restart', endedAt: at }).where(inArray(applyRuns.state, [...APPLY_SLOT_STATES])).run();
     });
-    this.deferred.push((stale) => this.clearStored(stale)); // the site storage of runs a restart cut short or a No left waiting, before the next run starts
+    this.deferred.push(this.clearChore); // the site storage of runs a restart cut short or a No left waiting, before the next run starts
   }
 
   /**
@@ -371,7 +373,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
     this.end(runId, 'confirm', 'not-sent');
     // The clear waits for a free slot: a later run may be live on the same site (its storage must stay).
     // After a restart there is no runner: the origins on the row are cleared instead.
-    this.deferred.push(runner ? () => runner.close('not-sent') : (stale) => this.clearStored(stale));
+    this.deferred.push(runner ? () => runner.close('not-sent') : this.clearChore);
     this.changed();
   }
 
@@ -560,7 +562,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
   private tick(): void {
     // `login` first, before the deferred flush: a No at confirm while the sign-in is open must not clear or reset under it.
     if (this.down || this.live || this.login) return;
-    for (const f of this.deferred.splice(0)) this.after('cleanup', f);
+    for (const f of this.deferred.splice(0)) this.after(f === this.clearChore ? 'clear' : 'cleanup', f);
     if (this.chores) return;
     const hold = this.loginWaiters.shift();
     if (hold) return hold();
@@ -910,6 +912,9 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
             this.log.warn({ event: 'chore-timeout', chore: name, boundMs: bound });
             // The browser's own close kills the Chrome this app launched, by its verified PID, after its 10 s bound.
             void this.browser.close().catch((e: unknown) => this.warn('chore-close', e));
+            // A timed-out close leaves its run's origins on the row: clear them at the next free slot, not the next restart.
+            // Not for a timed-out clear itself (it would re-queue forever and hold the queue).
+            if (name !== 'clear' && !this.deferred.includes(this.clearChore)) this.deferred.push(this.clearChore);
             resolve();
           }, bound);
         });
