@@ -131,7 +131,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
   private readonly confirming = new Map<number, Runner>();
   /** Cleanups that wait for a free slot (a No at confirm: a later run may be live on the same site). */
   private readonly deferred: ((stale: () => boolean) => Promise<void>)[] = [];
-  /** The stored-origins clear: one identity, so tick can name it and a timed-out chore queues it once, never from itself. */
+  /** The stored-origins clear: one identity, so tick can name it; a timed-out chore queues it, but a timed-out clear never does. */
   private readonly clearChore = (stale: () => boolean): Promise<void> => this.clearStored(stale);
   /** Browser chores (cleanups, resets) queued or running: the next run starts after them. */
   private chores = 0;
