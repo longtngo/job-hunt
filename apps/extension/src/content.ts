@@ -7,9 +7,9 @@
 import { compileRules, makeMatcher } from '@jh/shared';
 import { installCapture, installDragCapture } from './content/capture';
 import { applyState, setDraggedHref, startCorner } from './content/corner';
-import { handleFor, matchedCount, startPlus, stopPlus } from './content/plus';
+import { handleFor, matchedCount, plusStarts, startPlus, stopPlus } from './content/plus';
 import { startHandshake } from './content/handshake';
-import { isWatching, parseLook, setLook, stopLook } from './content/look';
+import { isWatching, parseLook, setLook, sheetCount, stopLook } from './content/look';
 import { STATE_RETRY_MS, STATE_TRIES } from './content/state';
 
 installCapture(handleFor);
@@ -24,6 +24,8 @@ startHandshake();
 const g = globalThis as Record<string, unknown>;
 g.jhMatchedCount = matchedCount;
 g.jhLookWatching = isWatching;
+g.jhPlusStarts = plusStarts;
+g.jhLookSheets = sheetCount;
 
 // A page loaded before the rules exist is the normal first-run shape, and asking once left it with no plus signs
 // until a reload (finding 7). So `state` is asked again until rules is an array, bounded by STATE_TRIES.
@@ -67,11 +69,6 @@ function askState(attempt: number): void {
       // A hidden site shows nothing, so nothing is resolved or watched there (no look observers).
       if (s.hidden !== true) setLook(parseLook(s.look));
     }
-    // The Options switch for plus signs; the corner button and the look above work either way. Absent reads as on.
-    if (s?.plus === false) {
-      stopPlus(false);
-      return;
-    }
     const rules = s?.rules;
     // Rules unavailable means no plus signs at all, not plus signs that match nothing (operator-path table).
     if (!Array.isArray(rules)) {
@@ -79,6 +76,12 @@ function askState(attempt: number): void {
       return;
     }
     if (s?.hidden === true) return;
+    // The Options switch for plus signs. It sits after the rules retry above on purpose: the corner's rules warning
+    // clears only on a reply carrying rules, so the retry has to run with plus off too. Absent reads as on.
+    if (s?.plus === false) {
+      stopPlus(false);
+      return;
+    }
     startPlus(makeMatcher(compileRules(rules)));
   });
 }

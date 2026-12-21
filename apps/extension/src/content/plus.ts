@@ -58,6 +58,8 @@ let matcher: Matcher | null = null;
 let stopped = false;
 let observer: MutationObserver | null = null;
 let sheet: CSSStyleSheet | null = null;
+// How many times `startPlus` got past its guards. TEST-ONLY (content.ts exposes it): the guard against a double start.
+let starts = 0;
 let queued = false;
 let pending: MutationRecord[] = [];
 let rescanAll = false;
@@ -67,6 +69,11 @@ const released = new Map<Element, Set<string>>();
 /** The capture listener's lookup: a host is only ever a plus host once one exists. */
 export function handleFor(target: EventTarget | null): PlusHandle | null {
   return target === null ? null : handles.get(target) ?? null;
+}
+
+/** How many times `startPlus` actually started. TEST-ONLY, see `starts`. */
+export function plusStarts(): number {
+  return starts;
 }
 
 /**
@@ -116,8 +123,10 @@ export function startPlus(check: Matcher): void {
   // `state` round trip. Recorded, not chased: neither perf arm measures it and no bound is breached unthrottled.
   // Upgrade path: time the three candidates separately in the content script's own world and move the expensive one
   // off `document_start`.
+  starts += 1;
   matcher = check;
-  sheet = makeStyleSheet();
+  // Kept across stopPlus(false): look.ts holds every sheet it is given, so a new one per restart would pile up.
+  sheet ??= makeStyleSheet();
 
   // `style` and `class` are observed because a visibility change is what moves a plus: a card hidden at load has no
   // rendered title line, so it gets no plus, and revealing it is a style change the observer never saw (N3/S6:

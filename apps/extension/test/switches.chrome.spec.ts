@@ -2,10 +2,13 @@
 // tab; the right-click item follows its switch, including across an extension update. Real Chrome.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Page, Worker } from 'playwright';
-import { launchWithExtension, seedRules, type Harness } from './harness';
+import { evaluateInContentWorld, launchWithExtension, seedRules, type Harness } from './harness';
+import { TEXTS } from '../src/texts';
 
 const JOB = 'https://boards.greenhouse.io/acme/jobs/1234567890';
 const html = `<!doctype html><html><body><ul><li><a href="${JOB}">Engineer</a></li></ul></body></html>`;
+
+const pluses = (p: Page): Promise<number> => p.locator('span[data-jh-plus]').count();
 
 describe('Options switches (real Chrome)', () => {
   let h: Harness;
@@ -19,7 +22,6 @@ describe('Options switches (real Chrome)', () => {
 
   const set = (v: Record<string, unknown>): Promise<unknown> => h.worker.evaluate((x) => chrome.storage.local.set(x), v);
   const unset = (k: string): Promise<unknown> => h.worker.evaluate((x) => chrome.storage.local.remove(x), k);
-  const pluses = (p: Page): Promise<number> => p.locator('span[data-jh-plus]').count();
   const corner = (p: Page): Promise<number> => p.locator('span[data-jh-corner]').count();
   /** Whether the right-click item exists: update() sets lastError for an id that is not there. */
   const menuPresent = (worker: Worker = h.worker): Promise<boolean> =>
@@ -45,15 +47,41 @@ describe('Options switches (real Chrome)', () => {
     return p;
   };
 
+  const hook = (p: Page, name: string): Promise<unknown> =>
+    evaluateInContentWorld(p, (n) => ((globalThis as Record<string, unknown>)[n as string] as () => number)(), name);
+
   it('plus signs follow the switch in the same open tab, the corner stays', async () => {
     await unset('showPlus');
     const p = await open();
     await expect.poll(() => pluses(p)).toBe(1);
+    const sheets = await hook(p, 'jhLookSheets');
     await set({ showPlus: false });
     await expect.poll(() => pluses(p)).toBe(0);
     expect(await corner(p)).toBe(1);
     await set({ showPlus: true });
-    await expect.poll(() => pluses(p)).toBe(1); // exactly one: a second start must not double them
+    await expect.poll(() => pluses(p)).toBe(1);
+    // Restarts reuse the plus sheet: look.ts keeps every sheet it is handed.
+    await set({ showPlus: false });
+    await expect.poll(() => pluses(p)).toBe(0);
+    await set({ showPlus: true });
+    await expect.poll(() => pluses(p)).toBe(1);
+    expect(await hook(p, 'jhPlusStarts')).toBe(3);
+    expect(await hook(p, 'jhLookSheets')).toBe(sheets);
+    await p.close();
+  });
+
+  it('a `plus` message while the plus is already running starts nothing twice', async () => {
+    await unset('showPlus');
+    const p = await open();
+    await expect.poll(() => pluses(p)).toBe(1);
+    expect(await hook(p, 'jhPlusStarts')).toBe(1);
+    // onChanged cannot fire without a change, so send the message the worker would: the tab asks `state` again.
+    await h.worker.evaluate(async () => {
+      for (const t of await chrome.tabs.query({})) if (t.id !== undefined) await chrome.tabs.sendMessage(t.id, { type: 'plus' }).catch(() => undefined);
+    });
+    await p.waitForTimeout(500);
+    expect(await hook(p, 'jhPlusStarts')).toBe(1);
+    expect(await pluses(p)).toBe(1);
     await p.close();
   });
 
@@ -131,5 +159,33 @@ describe('Options switches (real Chrome)', () => {
     await reload();
     const again = await newWorker();
     await expect.poll(() => menuPresent(again)).toBe(true); // control: the same reload creates it when the switch is not off
+  });
+});
+
+describe('plus off, rules unavailable at load (real Chrome)', () => {
+  it('the corner warning dot still clears once the rules arrive', async () => {
+    const h = await launchWithExtension();
+    try {
+      await h.worker.evaluate(() => chrome.storage.local.set({ showPlus: false }));
+      await h.worker.evaluate(() => chrome.storage.local.remove(['rules']));
+      const p = await h.context.newPage();
+      await p.goto(await h.serveFixture(html), { waitUntil: 'load' });
+      await p.waitForSelector('span[data-jh-corner]', { state: 'attached' });
+      const dot = async (): Promise<boolean> => {
+        const cdp = await p.context().newCDPSession(p);
+        try {
+          const { nodes } = await cdp.send('Accessibility.getFullAXTree', {});
+          return nodes.some((n: { name?: { value?: string } }) => n.name?.value === TEXTS.rulesUnavailable);
+        } finally {
+          await cdp.detach();
+        }
+      };
+      await expect.poll(dot).toBe(true); // the shape is real: no rules, so the warning dot shows
+      await seedRules(h.worker); // the rules become available; the tab's retry loop must pick them up
+      await expect.poll(dot, { timeout: 6_000 }).toBe(false);
+      expect(await pluses(p)).toBe(0); // and plus is still off
+    } finally {
+      await h.close();
+    }
   });
 });
