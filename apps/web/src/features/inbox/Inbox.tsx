@@ -24,8 +24,10 @@ import { Rail } from './Rail';
 import { Folds, InboxSection, firstNames } from './InboxSection';
 import { readFold, saveFold } from '@/lib/folds';
 import { RejectedSection } from './Rejected';
-import { moveFailedToast, moveToast, targetLabel } from '@/features/detail/moveToast';
-import { fullWake } from '@/features/detail/snooze';
+import { moveFailedToast, moveToast, snoozeToast, targetLabel } from '@/features/detail/moveToast';
+import { fullWake, readLast, saveLast, snoozeChoices, type SnoozeKey } from '@/features/detail/snooze';
+import { SnoozeSplit } from '@/features/detail/SnoozeMenu';
+import { SpecifyDialog } from '@/features/detail/SpecifyDialog';
 import { upNext as upNextDue } from '@/lib/follow-up';
 import { NoMatchBanner } from '@/features/shell/Banners';
 
@@ -153,6 +155,20 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
       (e: Error) => moveFailedToast(j, e, () => void resume(j)),
     );
   };
+  // Snooze from a card: the time is worked out now, the row leaves at once (focus to the next card), the toast carries Undo or Try again.
+  const [last, setLast] = useState(readLast);
+  const [specifying, setSpecifying] = useState<JobSummary | null>(null);
+  const snoozeUntil = (j: JobSummary, until: Date, retry: () => void) => {
+    handOn([j.id]);
+    return resumer.mutateAsync({ id: j.id, status: 'snoozed', from: j.status, snoozeUntil: until.toISOString() }).then(
+      (r) => snoozeToast(j, until, r.eventId, (eventId) => void undoMove.mutateAsync({ id: j.id, eventId }).catch(() => undefined)),
+      (e: Error) => moveFailedToast(j, e, retry, 'snooze'),
+    );
+  };
+  const snoozeFor = (j: JobSummary, key: SnoozeKey) => {
+    saveLast(key); setLast(key);
+    void snoozeUntil(j, snoozeChoices(Date.now()).find((c) => c.key === key)!.until, () => snoozeFor(j, key));
+  };
   const snoozedRow = (j: JobSummary) => {
     const from = targetLabel(j.snoozedFrom ?? 'ingested');
     return (
@@ -269,6 +285,8 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
           {j.isNew && <NewChip />}
           {j.wokeAt && <WokeBadge />}
           <ChatButton jobId={j.id} company={companyLabel(j)} hasChat={j.hasChat} onChat={onChat} />
+          {/* The click stays off the card; React bubbles the portalled menu's clicks here too. */}
+          {j.status === 'ingested' && !j.stopped && <span onClick={(e) => e.stopPropagation()}><SnoozeSplit company={companyLabel(j)} last={last} onPick={(k) => snoozeFor(j, k)} onSpecify={() => setSpecifying(j)} /></span>}
         </div>
         <div className="text-[13px]">{j.title}</div>
         {j.status === 'initialized' ? <><Progress job={j} onFix={onOpen} />{j.stopped && <CopyMeta job={j} />}</> : (
@@ -373,6 +391,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
         )}
         {showRejected && <RejectedSection entries={rejected} duplicates={duplicates} dup={dup} jobs={jobs} line={line} onOpen={onOpen} say={setSaid} />}
       </div>
+      {specifying && <SpecifyDialog company={companyLabel(specifying)} onSnooze={(until) => { const j = specifying; setSpecifying(null); void snoozeUntil(j, until, () => setSpecifying(j)); }} onCancel={() => setSpecifying(null)} />}
       {passing && (
         <OutcomeDialog
           job={passing}

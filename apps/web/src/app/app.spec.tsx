@@ -666,6 +666,43 @@ describe('App shell', () => {
     expect(within(panel).queryByRole('button', { name: 'Wake now' })).toBeNull();
   });
 
+  describe('with To decide cards under the open panel (they carry the same snooze marks)', () => {
+    let st: 'ingested' | 'snoozed';
+    const open = async () => {
+      st = 'ingested';
+      server.use(
+        http.get('*/api/jobs', () => HttpResponse.json({ jobs: [job(1, { status: st, score: 9 }), job(2, { score: 8 })], noProfile: false, rejected: [], line: 5 })),
+        http.get('*/api/jobs/1', () => HttpResponse.json(detail(1, { status: st }))),
+        http.patch('*/api/jobs/1/status', () => { st = 'snoozed'; return HttpResponse.json({ eventId: 5 }); }),
+        http.post('*/api/jobs/1/status/undo', () => { st = 'ingested'; return HttpResponse.json(detail(1)); }),
+      );
+      renderApp();
+      fireEvent.click((await screen.findAllByRole('article'))[0]);
+      const panel = await screen.findByRole('dialog');
+      await within(panel).findByRole('button', { name: 'Snooze for 1 day' });
+      return panel;
+    };
+
+    it('snoozing from the panel and undoing it refocuses the panel\'s clock, not the first card\'s', async () => {
+      const panel = await open();
+      fireEvent.click(within(panel).getByRole('button', { name: 'Snooze for 1 day' }));
+      const change = await within(panel).findByRole('button', { name: 'Change…' });
+      await waitFor(() => expect(document.activeElement).toBe(change));
+      fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+      const clock = await within(panel).findByRole('button', { name: 'Snooze for 1 day' });
+      await waitFor(() => expect(document.activeElement).toBe(clock));
+    });
+
+    it('cancelling Specify from the panel\'s chevron returns focus to that chevron, not a card\'s', async () => {
+      const panel = await open();
+      const chevron = within(panel).getByRole('button', { name: 'Choose snooze time' });
+      fireEvent.pointerDown(chevron, { button: 0, ctrlKey: false });
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Specify a date…' }));
+      fireEvent.click(within(await screen.findByRole('dialog', { name: /^Snooze .* until$/ })).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => expect(document.activeElement).toBe(chevron));
+    });
+  });
+
   it('a move made from the open panel does not refetch its detail while the move is still out', async () => {
     let detailGets = 0;
     let release: () => void = () => undefined;

@@ -112,10 +112,10 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
       (r) => { moveToast(d, to, r.eventId, undo); return true; },
       (e: Error) => { moveFailedToast(d, e, () => void move(to, extra)); return false; },
     );
-  // The button used goes with the status it was for, and focus with it (to the panel). Wait for the new status to show, then take the button that replaced it.
+  // The button used goes with the status it was for, and focus with it (to the panel; the Inbox cards under it carry the same marks, so the query stays inside the sheet). Wait for the new status to show, then take the button that replaced it.
   useEffect(() => {
     if (!refocus || (d.status === 'snoozed') !== (refocus === 'snooze')) return;
-    document.querySelector<HTMLElement>(`[data-snooze-from="${refocus === 'snooze' ? 'change' : 'main'}"]`)?.focus();
+    document.querySelector<HTMLElement>(`[data-slot="sheet-content"] [data-snooze-from="${refocus === 'snooze' ? 'change' : 'main'}"]`)?.focus();
     setRefocus(null);
   }, [refocus, d.status]);
   // Snooze (from the split button, the time menu, Specify or Change…) until a time computed now. A failed one tries again with a fresh time from
@@ -239,7 +239,7 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
       </div>
       {specify && <SpecifyDialog company={name} initial={specify.initial} onSnooze={(until) => snoozeAt(until, specify.from)} onCancel={() => setSpecify(null)}
         // Radix would return focus to the menu item that opened it, which is gone; a snooze that took the button away is refocused by the effect above.
-        onCloseAutoFocus={(e) => { e.preventDefault(); document.querySelector<HTMLElement>(`[data-snooze-from="${specify.from}"]`)?.focus(); }} />}
+        onCloseAutoFocus={(e) => { e.preventDefault(); document.querySelector<HTMLElement>(`[data-slot="sheet-content"] [data-snooze-from="${specify.from}"]`)?.focus(); }} />}
       {pending && (
         <OutcomeDialog
           job={d}

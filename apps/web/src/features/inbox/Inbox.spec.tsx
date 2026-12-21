@@ -762,7 +762,7 @@ describe('Inbox', () => {
   it('on phones (under 640 px) every row button is at least 40 px tall: the row sets the touch-size class (measured in Chrome)', () => {
     view([job(1), job(2, { status: 'initialized', score: null, error: { run: 'read', kind: 'removed', message: 'gone' } })]);
     for (const a of screen.getAllByRole('article')) expect(a.className).toContain('max-sm:[&_button]:min-h-10');
-    expect(screen.getAllByRole('button').filter((b) => b.closest('article')).length).toBe(7); // the 💬 on each row, Apply for me, I applied, Pass, Retry, Give PDF or text all sit inside a row
+    expect(screen.getAllByRole('button').filter((b) => b.closest('article')).length).toBe(9); // the 💬 on each row, the snooze clock and chevron, Apply for me, I applied, Pass, Retry, Give PDF or text all sit inside a row
     for (const b of within(screen.getByRole('navigation')).getAllByRole('button')) expect(b.className).toMatch(/(^|\s)max-sm:min-h-10(\s|$)/); // the rail's chips too
   });
 
@@ -1613,6 +1613,14 @@ describe('focus after a row action removes its row', () => {
     } finally { Element.prototype.checkVisibility = saved; }
   });
 
+  it('Snooze on a card hands focus to the next card', async () => {
+    localStorage.clear();
+    server.use(http.patch('*/api/jobs/:id/status', async ({ params }) => { store = store.map((j) => (j.id === Number(params.id) ? { ...j, status: 'snoozed' } : j)); return HttpResponse.json({ eventId: 1 }); }));
+    await mount(rows(1, 2, 3));
+    press(2, 'Snooze for 1 day');
+    await focused(() => art(3));
+  });
+
   it('a refused Undo on the I applied toast hands focus on again, not <body>', async () => {
     await mount(rows(1, 2, 3));
     press(2, 'I applied');
@@ -1923,6 +1931,79 @@ describe('Snoozed section', () => {
     view([job(1, { title: 'Woken', wokeAt: '2026-11-22T11:00:00' }), job(2, { title: 'Plain' })]);
     expect(within(screen.getByText('Woken').closest('article') as HTMLElement).getByText('Woke')).toBeTruthy();
     expect(within(screen.getByText('Plain').closest('article') as HTMLElement).queryByText(/^Woke/)).toBeNull();
+  });
+});
+
+describe('snooze from a To decide card', () => {
+  const patches: { id: string; body: { status: string; snoozeUntil?: string } }[] = [];
+  const undone: unknown[] = [];
+  let fail = false;
+  const card = (id: number) => within(document.querySelector(`article[data-job-id="${id}"]`) as HTMLElement);
+  const withToaster = (jobs: JobSummary[], onOpen = noop) => renderWithClient(<><Inbox jobs={jobs} rejected={[]} line={5} selectedId={null} onOpen={onOpen} onAdd={noop} onBoard={noop} /><Toaster /></>);
+  const days = (iso?: string) => (new Date(iso!).getTime() - Date.now()) / 86_400_000;
+  beforeEach(() => {
+    localStorage.clear(); toast.dismiss(); patches.length = 0; undone.length = 0; fail = false;
+    server.use(
+      http.patch('*/api/jobs/:id/status', async ({ request, params }) => {
+        patches.push({ id: String(params.id), body: (await request.json()) as never });
+        return fail ? HttpResponse.json({ error: 'Server is busy.' }, { status: 500 }) : HttpResponse.json({ eventId: 9 });
+      }),
+      http.post('*/api/jobs/:id/status/undo', async ({ request }) => { undone.push(await request.json()); return HttpResponse.json({}); }),
+    );
+  });
+  afterEach(() => { act(() => { toast.dismiss(); }); localStorage.clear(); });
+
+  it('the clock snoozes for the last time without opening the card, and toasts with an Undo that posts its event', async () => {
+    const onOpen = vi.fn();
+    withToaster([job(1, { company: 'Acme', score: 9 }), job(2, { company: 'Beta', score: 8 })], onOpen);
+    fireEvent.click(card(1).getByRole('button', { name: 'Snooze for 1 day' }));
+    await waitFor(() => expect(patches).toHaveLength(1));
+    expect(patches[0].id).toBe('1');
+    expect(patches[0].body).toMatchObject({ status: 'snoozed', from: 'ingested' });
+    expect(days(patches[0].body.snoozeUntil)).toBeCloseTo(1, 2);
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(await screen.findByText(/^Snoozed Acme until /)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(undone).toEqual([{ eventId: 9 }]));
+  });
+
+  it('the chevron picks a time (1 week), stores it as the new last, and does not open the card', async () => {
+    const onOpen = vi.fn();
+    withToaster([job(1, { company: 'Acme' }), job(2, { company: 'Beta' })], onOpen);
+    fireEvent.pointerDown(card(2).getByRole('button', { name: 'Choose snooze time' }), { button: 0, ctrlKey: false });
+    fireEvent.click(await screen.findByRole('menuitem', { name: /1 week/ }));
+    await waitFor(() => expect(patches).toHaveLength(1));
+    expect(patches[0].id).toBe('2');
+    expect(days(patches[0].body.snoozeUntil)).toBeCloseTo(7, 2);
+    expect(localStorage.getItem('jh.snoozeLast')).toBe('"1w"');
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(await card(1).findByRole('button', { name: 'Snooze for 1 week' })).toBeTruthy();
+  });
+
+  it('Specify a date opens the dialog for that job', async () => {
+    withToaster([job(1, { company: 'Acme' }), job(2, { company: 'Beta' })]);
+    fireEvent.pointerDown(card(2).getByRole('button', { name: 'Choose snooze time' }), { button: 0, ctrlKey: false });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Specify a date…' }));
+    expect(await screen.findByRole('dialog', { name: /^Snooze Beta until/ })).toBeTruthy();
+  });
+
+  it('shows no snooze control on a stopped duplicate, a job still being read, or a snoozed row', () => {
+    withToaster([job(1, { score: 9 }), job(2, { status: 'initialized', duplicateOf: { id: 1, company: 'Co1', title: 't' } as never }), job(3, { status: 'initialized', progress: { run: 'read', step: 'x' } as never }), job(4, { status: 'snoozed', snoozedFrom: 'ingested', snoozeUntil: new Date(Date.now() + 86_400_000).toISOString() })]);
+    fireEvent.click(within(screen.getByRole('heading', { name: 'Snoozed' })).getByRole('button'));
+    expect(screen.getAllByRole('article')).toHaveLength(4);
+    expect(screen.getAllByRole('group', { name: 'Snooze' })).toHaveLength(1);
+    expect(card(1).getByRole('group', { name: 'Snooze' })).toBeTruthy();
+  });
+
+  it('a refused snooze toasts "Couldn\'t snooze" with Try again, and Try again sends it again', async () => {
+    fail = true;
+    withToaster([job(1, { company: 'Acme' })]);
+    fireEvent.click(card(1).getByRole('button', { name: 'Snooze for 1 day' }));
+    expect(await screen.findByText(/Couldn't snooze Acme\. /)).toBeTruthy();
+    fail = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(patches).toHaveLength(2));
+    expect(patches[1].body.status).toBe('snoozed');
   });
 });
 
