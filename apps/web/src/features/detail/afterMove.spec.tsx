@@ -1,0 +1,175 @@
+import { QueryClientProvider } from '@tanstack/react-query';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { http, HttpResponse } from 'msw';
+import { toast } from 'sonner';
+import type { JobDetail } from '@jh/shared';
+import { server } from '../../test/setup';
+import { detail, job, testQueryClient } from '../../test/fixtures';
+import { DetailSheet } from './DetailSheet';
+import { readAfterMove } from './afterMove';
+
+vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
+
+const rows = (ids: number[]) => ids.map((i) => `<article data-job-id="${i}"></article>`).join('');
+// Two sections as the Inbox draws them: 11-14, then 21-22. `withList: false` is a job opened from Searches or Activity.
+const LIST = `<section>${rows([11, 12, 13, 14])}</section><section>${rows([21, 22])}</section>`;
+const calls: { method: string; url: string; body: unknown }[] = [];
+const onOpen = vi.fn();
+const onClose = vi.fn();
+const clickUndo = (i = 0) => act(() => (vi.mocked(toast).mock.calls[i][1] as unknown as { action: { onClick: () => void } }).action.onClick());
+
+const mount = async (d: JobDetail, { mode, list = LIST, reading = [] as number[], delay }: { mode?: string; list?: string; reading?: number[]; delay?: Promise<void> } = {}) => {
+  if (mode) localStorage.setItem('jh.afterMove', JSON.stringify(mode));
+  server.use(http.get('*/api/jobs/:id', () => HttpResponse.json(d)));
+  server.use(http.patch('*/api/jobs/:id/status', async ({ request, params }) => {
+    calls.push({ method: 'PATCH', url: `/api/jobs/${params.id}/status`, body: await request.json() });
+    await delay;
+    return d.title === 'FAIL' ? HttpResponse.json({ message: 'no' }, { status: 500 }) : HttpResponse.json({ ...d, eventId: 7 });
+  }));
+  const qc = testQueryClient();
+  qc.setQueryData(['jobs'], { jobs: reading.map((id) => job(id, { status: 'initialized' })), noProfile: false });
+  render(
+    <QueryClientProvider client={qc}>
+      <div role="tabpanel" data-state="active" dangerouslySetInnerHTML={{ __html: list }} />
+      <DetailSheet id={d.id} onClose={onClose} onOpen={onOpen} />
+    </QueryClientProvider>,
+  );
+  await screen.findByRole('button', { name: 'Close' });
+};
+const moveTo = (name: string) => { fireEvent.click(screen.getByRole('combobox', { name: 'Status' })); fireEvent.click(screen.getByRole('option', { name })); };
+const patched = () => waitFor(() => expect(calls).toHaveLength(1));
+
+beforeEach(() => {
+  localStorage.clear(); calls.length = 0; onOpen.mockClear(); onClose.mockClear(); vi.mocked(toast).mockClear(); vi.mocked(toast.error).mockClear();
+  server.use(
+    http.post('*/api/jobs/:id/status/undo', async ({ request, params }) => { calls.push({ method: 'POST', url: `/api/jobs/${params.id}/status/undo`, body: await request.json() }); return HttpResponse.json(detail(Number(params.id))); }),
+    http.patch('*/api/jobs/:id', async ({ params }) => { calls.push({ method: 'PATCH', url: `/api/jobs/${params.id}`, body: null }); return HttpResponse.json({}); }),
+    http.get('*/api/jobs/:id/runs', () => HttpResponse.json([])),
+  );
+});
+afterEach(cleanup);
+
+describe('after a move: next', () => {
+  it('opens the following row from a middle row', async () => {
+    await mount(detail(12, { status: 'applied' }), { mode: 'next' });
+    moveTo('Offered');
+    await waitFor(() => expect(onOpen).toHaveBeenCalledWith(13));
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('skips a row still being read (initialized in the cache)', async () => {
+    await mount(detail(12, { status: 'applied' }), { mode: 'next', reading: [13] });
+    moveTo('Offered');
+    await waitFor(() => expect(onOpen).toHaveBeenCalledWith(14));
+  });
+
+  it('from the last row of a section closes, not into the next section', async () => {
+    await mount(detail(14, { status: 'applied' }), { mode: 'next' });
+    moveTo('Offered');
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it('only rendered rows are candidates (a filter hid 13)', async () => {
+    await mount(detail(12, { status: 'applied' }), { mode: 'next', list: `<section>${rows([11, 12, 14])}</section>` });
+    moveTo('Offered');
+    await waitFor(() => expect(onOpen).toHaveBeenCalledWith(14));
+  });
+
+  it('a job not on screen closes', async () => {
+    await mount(detail(99, { status: 'applied' }), { mode: 'next' });
+    moveTo('Offered');
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it('is decided before the move resolves: the row leaving the list while the PATCH is pending does not change it', async () => {
+    let release!: () => void;
+    await mount(detail(12, { status: 'applied' }), { mode: 'next', delay: new Promise<void>((r) => { release = r; }) });
+    moveTo('Offered');
+    await patched();
+    document.querySelector('article[data-job-id="12"]')!.remove();
+    release();
+    await waitFor(() => expect(onOpen).toHaveBeenCalledWith(13));
+  });
+
+  it('a failed move neither closes nor opens', async () => {
+    await mount(detail(12, { status: 'applied', title: 'FAIL' }), { mode: 'next' });
+    moveTo('Offered');
+    await waitFor(() => expect(vi.mocked(toast.error)).toHaveBeenCalled());
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('snooze from the split button opens the next row', async () => {
+    await mount(detail(12, { status: 'ingested' }), { mode: 'next' });
+    fireEvent.click(screen.getByRole('button', { name: 'Snooze for 1 day' }));
+    await waitFor(() => expect(onOpen).toHaveBeenCalledWith(13));
+  });
+
+  it('Change… on a snoozed job does not navigate', async () => {
+    await mount(detail(12, { status: 'snoozed', snoozedFrom: 'ingested', snoozeUntil: '2026-12-30T10:00:00.000Z' }), { mode: 'next' });
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Change…' }), { button: 0, ctrlKey: false });
+    fireEvent.click(await screen.findByRole('menuitem', { name: /^3 hours/ }));
+    await patched();
+    await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalled());
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('Archive opens the next row', async () => {
+    await mount(detail(12, { status: 'applied' }), { mode: 'next' });
+    fireEvent.click(screen.getByRole('button', { name: 'Archive' }));
+    await waitFor(() => expect(onOpen).toHaveBeenCalledWith(13));
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('Undo on the toast reopens the moved job and sends the undo', async () => {
+    await mount(detail(12, { status: 'applied' }), { mode: 'next' });
+    moveTo('Offered');
+    await waitFor(() => expect(onOpen).toHaveBeenCalledWith(13));
+    clickUndo();
+    await waitFor(() => expect(onOpen).toHaveBeenLastCalledWith(12));
+    expect(calls.at(-1)).toEqual({ method: 'POST', url: '/api/jobs/12/status/undo', body: { eventId: 7 } });
+  });
+});
+
+describe('after a move: close and stay', () => {
+  it('close closes', async () => {
+    await mount(detail(12, { status: 'applied' }), { mode: 'close' });
+    moveTo('Offered');
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it('stay neither closes nor opens, and Undo does not reopen', async () => {
+    await mount(detail(12, { status: 'applied' }));
+    moveTo('Offered');
+    await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalled());
+    clickUndo();
+    await waitFor(() => expect(calls.at(-1)?.url).toBe('/api/jobs/12/status/undo'));
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('Archive under stay closes, as today', async () => {
+    await mount(detail(12, { status: 'applied' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Archive' }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+});
+
+describe('readAfterMove', () => {
+  it.each([[null], ['not json'], ['"sideways"'], ['3']])('reads %s as stay', (v) => {
+    localStorage.clear();
+    if (v !== null) localStorage.setItem('jh.afterMove', v);
+    expect(readAfterMove()).toBe('stay');
+  });
+  it('reads the stored choices', () => {
+    localStorage.setItem('jh.afterMove', '"next"');
+    expect(readAfterMove()).toBe('next');
+    localStorage.setItem('jh.afterMove', '"close"');
+    expect(readAfterMove()).toBe('close');
+  });
+});

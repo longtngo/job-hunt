@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { BREAKDOWN_KEYS, canMove, copy, SNOOZABLE, STATUSES, Status, type JobDetail, type Outcome } from '@jh/shared';
+import { useQueryClient } from '@tanstack/react-query';
+import { BREAKDOWN_KEYS, canMove, copy, SNOOZABLE, STATUSES, Status, type JobDetail, type JobsData, type Outcome } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet';
@@ -25,6 +26,7 @@ import { moveFailedToast, moveToast, snoozeToast, targetLabel } from './moveToas
 import { SnoozeMenu, SnoozeSplit, type TriggerProps } from './SnoozeMenu';
 import { SpecifyDialog } from './SpecifyDialog';
 import { fullWake, readLast, saveLast, snoozeChoices, type SnoozeKey } from './snooze';
+import { nextOnScreen, readAfterMove } from './afterMove';
 import { useArchive } from './useArchive';
 import { Company, companySummary, Description, handNoAi, KnowClient, Loading, Notes, Section, SECTIONS, Timeline, Why, type SectionKey } from './Sections';
 
@@ -101,17 +103,27 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
   useEffect(() => {
     if (active && d.isNew) markViewed({ ids: [d.id] });
   }, [active, d.id, d.isNew, markViewed]);
-  const archive = useArchive(d, onClose);
+  // Where the panel goes after a move, decided before it starts (the moved row leaves its list as the move applies): go() on success, reopen() when Undo is clicked.
+  // Archive closes under Stay too (as before).
+  const qc = useQueryClient();
+  const after = (archiving = false) => {
+    const mode = readAfterMove();
+    const next = mode === 'next' ? nextOnScreen(d.id, (n) => qc.getQueryData<JobsData>(['jobs'])?.jobs.find((j) => j.id === n)?.status === 'initialized') : null;
+    return { go: mode === 'stay' ? (archiving ? onClose : () => undefined) : next != null ? () => onOpen(next) : onClose, reopen: mode === 'stay' ? () => undefined : () => onOpen(d.id) };
+  };
+  const archive = useArchive(d, onClose, () => after(true));
   // Silent: a refused move toasts below with Try again (the MutationCache would toast it a second time without that button).
   const setStatus = useSetStatus({ silent: true });
   const undoMove = useUndoMove();
   // mutateAsync, as "I applied": Undo runs after a later move or the panel's close; a refused Undo toasts from the MutationCache.
-  const undo = (eventId: number) => void undoMove.mutateAsync({ id: d.id, eventId }).catch(() => undefined);
-  const move = (to: Status, extra: { outcome?: Outcome; note?: string } = {}) =>
-    setStatus.mutateAsync({ id: d.id, status: to, from: d.status, ...extra }).then(
-      (r) => { moveToast(d, to, r.eventId, undo); return true; },
+  const undo = (eventId: number, reopen: () => void) => void undoMove.mutateAsync({ id: d.id, eventId }).then(reopen, () => undefined);
+  const move = (to: Status, extra: { outcome?: Outcome; note?: string } = {}) => {
+    const { go, reopen } = after();
+    return setStatus.mutateAsync({ id: d.id, status: to, from: d.status, ...extra }).then(
+      (r) => { moveToast(d, to, r.eventId, (id) => undo(id, reopen)); go(); return true; },
       (e: Error) => { moveFailedToast(d, e, () => void move(to, extra)); return false; },
     );
+  };
   // The button used goes with the status it was for, and focus with it (to the panel; the Inbox cards under it carry the same marks, so the query stays inside the sheet). Wait for the new status to show, then take the button that replaced it.
   useEffect(() => {
     if (!refocus || (d.status === 'snoozed') !== (refocus === 'snooze')) return;
@@ -120,12 +132,15 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
   }, [refocus, d.status]);
   // Snooze (from the split button, the time menu, Specify or Change…) until a time computed now. A failed one tries again with a fresh time from
   // the menu, but from Specify the date may have passed, so Try again reopens the dialog.
-  const snooze = (until: Date, retry: () => void) =>
-    setStatus.mutateAsync({ id: d.id, status: 'snoozed', from: d.status, snoozeUntil: until.toISOString() }).then(
+  const snooze = (until: Date, retry: () => void) => {
+    // Change… on a snoozed job keeps its status: nowhere to go.
+    const { go, reopen } = d.status === 'snoozed' ? { go: () => undefined, reopen: () => undefined } : after();
+    return setStatus.mutateAsync({ id: d.id, status: 'snoozed', from: d.status, snoozeUntil: until.toISOString() }).then(
       // A snooze undone from the toast while this panel is open: the toast's click took focus off the panel's buttons, so the one that returns takes it.
-      (r) => { snoozeToast(d, until, r.eventId, (id) => void undoMove.mutateAsync({ id: d.id, eventId: id }).then(() => setRefocus('wake'), () => undefined)); setRefocus('snooze'); },
+      (r) => { snoozeToast(d, until, r.eventId, (id) => void undoMove.mutateAsync({ id: d.id, eventId: id }).then(() => { setRefocus('wake'); reopen(); }, () => undefined)); setRefocus('snooze'); go(); },
       (e: Error) => moveFailedToast(d, e, retry, 'snooze'),
     );
+  };
   const snoozeFor = (key: SnoozeKey) => {
     saveLast(key); setLast(key);
     void snooze(snoozeChoices(Date.now()).find((c) => c.key === key)!.until, () => snoozeFor(key));
