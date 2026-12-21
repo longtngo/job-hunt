@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { inHowLong } from './snooze';
+import { inHowLong, shortWake } from './snooze';
 
 const MIN = 60_000, HOUR = 60 * MIN;
 const at = (ms: number) => inHowLong(new Date(1_000_000 + ms), 1_000_000);
@@ -13,5 +13,15 @@ describe('inHowLong', () => {
   });
   it('whole days (floor) from 2 days', () => {
     expect([at(48 * HOUR), at(60 * HOUR), at(72 * HOUR), at(366 * 24 * HOUR)]).toEqual(['in 2 d', 'in 2 d', 'in 3 d', 'in 366 d']);
+  });
+});
+
+describe('shortWake', () => {
+  // Built and read locally, so these strings hold in every timezone (probed: UTC, New_York, Berlin, Tokyo, Auckland, Santiago, Lord_Howe, Chicago).
+  // ponytail: one `now`, in a week with no daylight-saving switch in any probed zone; a window that crosses one is not covered. Upgrade: a second `now` in early March.
+  const NOW = new Date(2026, 11, 17, 10, 0).getTime();
+  const wake = (ms: number) => shortWake(new Date(NOW + ms), NOW);
+  it('the bare weekday up to 6 days out, the month and day from 6 days', () => {
+    expect([wake(144 * HOUR - 1), wake(144 * HOUR)]).toEqual(['Wed 9:59 AM', 'Wed, Dec 23 10:00 AM']);
   });
 });
