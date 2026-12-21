@@ -33,6 +33,7 @@ const open = async (d: JobDetail, onClose = vi.fn()) => {
   return onClose;
 };
 beforeEach(() => {
+  localStorage.removeItem('detail-folds');
   calls.length = 0;
   vi.mocked(toast.error).mockClear();
   vi.mocked(toast).mockClear();
@@ -43,12 +44,19 @@ beforeEach(() => {
   );
 });
 
+// Your history starts folded: open it by hand, return its section.
+const openHist = (name = 'Rula') => {
+  const t = screen.getByText(`Your history at ${name}`);
+  if (t.closest('button')!.getAttribute('data-state') === 'closed') fireEvent.click(t);
+  return t.closest('div')!;
+};
+
 describe('DetailSheet', () => {
   describe('Your history at <Company> edges', () => {
     const o = (id: number, same: boolean, over: object = {}) => ({ id, company: 'Rula', companySource: 'post' as const, via: [], url: 'https://jobs.ashbyhq.com/rula/1', status: 'done' as const, archived: false, title: `T${id}`, history: [], same, ...over });
     it('no other jobs: says so and lists nothing', async () => {
       await open(detail(5, { company: 'Rula', companyJobs: [] }));
-      const sec = screen.getByRole('heading', { name: 'Your history at Rula' }).parentElement!;
+      const sec = openHist();
       expect(within(sec).getByText('No other Rula jobs on your board.')).toBeTruthy();
       expect(within(sec).queryByRole('list')).toBeNull();
     });
@@ -65,18 +73,19 @@ describe('DetailSheet', () => {
     });
     it('one job, none the same: singular and "None of them is this job."', async () => {
       await open(detail(5, { company: 'Rula', companyJobs: [o(1, false)] }));
+      openHist();
       expect(screen.getByText('1 other job on your board. None of them is this job.')).toBeTruthy();
     });
     it('the AI-matched job reads "Same opening (AI)"; another same job reads "Same role"; a job with no poster is named by its link host', async () => {
       await open(detail(5, { company: 'Rula', matchedBy: 'ai', duplicateOf: o(1, true) as never, companyJobs: [o(1, true), o(2, true)] }));
-      const items = within(screen.getByRole('heading', { name: 'Your history at Rula' }).parentElement!).getAllByRole('listitem');
+      const items = within(openHist()).getAllByRole('listitem');
       expect(within(items[0]).getByText(/^Same opening \(AI\) · via Ashby · job 1$/)).toBeTruthy();
       expect(within(items[1]).getByText(/^Same role · via Ashby · job 2$/)).toBeTruthy();
     });
     it('one span per event with its own tone: applied green, rejected red, in your Inbox amber, set aside and archived muted', async () => {
       const hist = [{ kind: 'applied', at: '2026-12-04T12:00:00Z' }, { kind: 'done', outcome: 'Rejected', at: '2026-12-06T12:00:00Z' }, { kind: 'done', outcome: 'Abandoned', at: '2026-12-07T12:00:00Z' }, { kind: 'archived', at: '2026-12-08T12:00:00Z' }, { kind: 'inbox' }];
       await open(detail(5, { company: 'Rula', companyJobs: [o(1, false, { history: hist })] }));
-      const li = within(screen.getByRole('heading', { name: 'Your history at Rula' }).parentElement!).getByRole('listitem');
+      const li = within(openHist()).getByRole('listitem');
       const spans = ['Applied ', 'Rejected ', 'Set aside ', 'Archived ', 'In your Inbox'].map((t) => within(li).getByText(new RegExp(`^${t}`)));
       expect(spans.map((e) => e.querySelector('i')!.className.match(/bg-(hi|lo|mid|muted-foreground)/)![0])).toEqual(['bg-hi', 'bg-lo', 'bg-muted-foreground', 'bg-muted-foreground', 'bg-mid']);
       expect(spans[0].textContent).toBe('Applied Dec 4');
@@ -84,20 +93,82 @@ describe('DetailSheet', () => {
     it('a move the AI made as a copy reads "Moved to Done by the AI as a copy", not "Set aside"', async () => {
       const hist = [{ kind: 'done', outcome: 'Abandoned', byAi: true, at: '2026-12-16T12:00:00Z' }];
       await open(detail(5, { company: 'Rula', companyJobs: [o(1, false, { history: hist })] }));
-      const li = within(screen.getByRole('heading', { name: 'Your history at Rula' }).parentElement!).getByRole('listitem');
+      const li = within(openHist()).getByRole('listitem');
       expect(within(li).getByText('Moved to Done by the AI as a copy Dec 16')).toBeTruthy();
       expect(within(li).queryByText(/Set aside/)).toBeNull();
     });
     it('a title-matched same job reads "Same role", not the AI wording', async () => {
       await open(detail(5, { company: 'Rula', matchedBy: 'title', duplicateOf: o(1, true) as never, companyJobs: [o(1, true)] }));
+      openHist();
       expect(screen.getByText(/^Same role · via/)).toBeTruthy();
     });
     it('a title click opens that job', async () => {
       const onOpen = vi.fn();
       serve(detail(5, { company: 'Rula', companyJobs: [o(7, false)] }));
       renderWithClient(<DetailSheet id={5} onClose={vi.fn()} onOpen={onOpen} />);
+      await screen.findByRole('button', { name: 'Close' });
+      openHist();
       fireEvent.click(await screen.findByRole('button', { name: 'T7' }));
       expect(onOpen).toHaveBeenCalledWith(7);
+    });
+  });
+
+  describe('Your history at <Company> fold', () => {
+    const ev = (kind: string, over: object = {}) => ({ kind, at: '2026-12-04T12:00:00Z', ...over });
+    const o = (id: number, same = false, history: object[] = []) => ({ id, company: 'Rula', companySource: 'post' as const, via: [], url: 'https://jobs.ashbyhq.com/rula/1', status: 'done' as const, archived: false, title: `T${id}`, history, same });
+    const cards = () => within(openHist()).queryAllByRole('listitem');
+    const more = () => screen.queryByRole('button', { name: 'Load more' });
+
+    it('a job-499 shape (8 other jobs, none the same) starts closed with the counts in its summary', async () => {
+      const jobs = [
+        o(8, false, [ev('applied'), ev('done', { outcome: 'Rejected' })]), o(7, false, [ev('applied'), ev('done', { outcome: 'Rejected' })]), o(6, false, [ev('applied')]),
+        o(5, false, [ev('done', { outcome: 'Abandoned' })]), o(4, false, [ev('done', { outcome: 'Abandoned', byAi: true })]), o(3, false, [ev('archived')]), o(2), o(1),
+      ];
+      await open(detail(9, { company: 'Rula', companyJobs: jobs as never }));
+      expect(screen.getByText('Your history at Rula').closest('button')!.getAttribute('data-state')).toBe('closed');
+      expect(screen.getByText('8 other jobs · applied 3 · rejected 2 · set aside 1')).toBeTruthy();
+      expect(screen.queryByText('T8')).toBeNull();
+    });
+
+    it('12 jobs: five cards, then Load more adds five, then the last two and the button goes', async () => {
+      await open(detail(99, { company: 'Rula', companyJobs: Array.from({ length: 12 }, (_, i) => o(12 - i)) as never }));
+      expect(cards()).toHaveLength(5);
+      fireEvent.click(more()!);
+      expect(cards()).toHaveLength(10);
+      fireEvent.click(more()!);
+      expect(cards()).toHaveLength(12);
+      expect(more()).toBeNull();
+    });
+
+    it('a same job starts it open, with the same card first even when it has the oldest id; the summary says "same job"', async () => {
+      await open(detail(9, { company: 'Rula', companyJobs: [o(5), o(4), o(3, true)] as never }));
+      expect(screen.getByText('Your history at Rula').closest('button')!.getAttribute('data-state')).toBe('open');
+      expect(screen.getByText('3 other jobs · same job')).toBeTruthy();
+      expect(cards().map((li) => li.getAttribute('data-same'))).toEqual(['true', 'false', 'false']);
+      expect(within(cards()[0]).getByText(/job 3$/)).toBeTruthy();
+    });
+
+    it('opening it by hand is remembered for the next job; Collapse all and Expand all are not', async () => {
+      await open(detail(9, { company: 'Rula', companyJobs: [o(1)] as never }));
+      fireEvent.click(screen.getByRole('button', { name: 'Collapse all' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Expand all' }));
+      expect(localStorage.getItem('detail-folds')).toBeNull();
+      openHist(); // already open from Expand all; fold it, then open it by hand
+      fireEvent.click(screen.getByText('Your history at Rula'));
+      fireEvent.click(screen.getByText('Your history at Rula'));
+      expect(JSON.parse(localStorage.getItem('detail-folds')!)).toEqual({ history: false });
+      cleanup();
+      await open(detail(10, { company: 'Rula', companyJobs: [o(2)] as never }));
+      expect(screen.getByText('Your history at Rula').closest('button')!.getAttribute('data-state')).toBe('open');
+    });
+
+    it('with history folded the toggle still reads Collapse all; Collapse all closes it and Expand all opens it', async () => {
+      await open(detail(9, { company: 'Rula', companyJobs: [o(1)] as never }));
+      expect(screen.getByText('Your history at Rula').closest('button')!.getAttribute('data-state')).toBe('closed');
+      fireEvent.click(screen.getByRole('button', { name: 'Collapse all' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Expand all' }));
+      expect(screen.getByText('Your history at Rula').closest('button')!.getAttribute('data-state')).toBe('open');
+      expect(screen.getByRole('button', { name: 'Collapse all' })).toBeTruthy();
     });
   });
 
@@ -107,7 +178,7 @@ describe('DetailSheet', () => {
       { id: 36, company: 'Rula', companySource: 'post', via: [], url: 'https://jobs.ashbyhq.com/rula/1', status: 'done', archived: false, title: 'Staff SWE', history: h, same: true },
       { id: 171, company: 'Rula', companySource: 'post', via: ['Built In'], url: 'https://builtin.com/job/171', status: 'ingested', archived: false, title: 'Billing Eng', history: [], same: false },
     ] }));
-    const sec = screen.getByRole('heading', { name: 'Your history at Rula' }).parentElement!;
+    const sec = openHist();
     const items = within(sec).getAllByRole('listitem');
     expect(items.map((li) => li.getAttribute('data-same'))).toEqual(['true', 'false']);
     expect(within(items[0]).getByText(/^Same role · via Ashby/)).toBeTruthy();
@@ -326,20 +397,22 @@ describe('DetailSheet', () => {
     expect(actions.className).toMatch(/\bml-auto\b/);
   });
 
-  it('sections appear in order Why, Interview rounds, Job description, Company insights, Timeline, Notes', async () => {
+  it('sections appear in order Your history, Why, Interview rounds, Job description, Company insights, Timeline, Notes', async () => {
     await open(detail(1));
-    expect(screen.getAllByTestId('section-title').map((e) => e.textContent)).toEqual(['Why 7.0', 'Interview rounds', 'Job description', 'Company insights', 'Timeline', 'Notes']);
+    expect(screen.getAllByTestId('section-title').map((e) => e.textContent)).toEqual(['Your history at Co1', 'Why 7.0', 'Interview rounds', 'Job description', 'Company insights', 'Timeline', 'Notes']);
   });
 
   it('Collapse all hides every section body and the toggle flips; Expand all restores', async () => {
     await open(detail(1));
     expect(screen.getByText('Strong match.')).toBeTruthy();
+    expect(screen.queryByText('No other Co1 jobs on your board.')).toBeNull(); // folded, yet the toggle reads Collapse all
     fireEvent.click(screen.getByRole('button', { name: 'Collapse all' }));
     expect(screen.queryByText('Strong match.')).toBeNull();
     expect(screen.queryByText('Build things.')).toBeNull();
     expect(screen.queryByLabelText('Notes')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Expand all' }));
     expect(screen.getByText('Strong match.')).toBeTruthy();
+    expect(screen.getByText('No other Co1 jobs on your board.')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Collapse all' })).toBeTruthy();
   });
 
@@ -1047,7 +1120,7 @@ describe('DetailSheet', () => {
   it('a failed re-read past Inbox offers the PDF or text fallback above the sections, with Retry the link and no second Archive', async () => {
     server.use(http.post('*/api/jobs/:id/source', rec('POST')));
     await open(detail(3, { status: 'screening', error: { run: 'read', kind: 'needs_login', message: 'The page needs a login.' } }));
-    expect(screen.getAllByTestId('section-title')).toHaveLength(6);
+    expect(screen.getAllByTestId('section-title')).toHaveLength(7);
     expect(screen.getAllByRole('button', { name: 'Archive' })).toHaveLength(1);
     fireEvent.change(screen.getByLabelText('Paste the job post text'), { target: { value: 'Senior dev at X' } });
     fireEvent.click(screen.getByRole('button', { name: 'Read it' }));
@@ -1100,13 +1173,13 @@ describe('DetailSheet', () => {
 
   it('the Why heading shows the score the job shows, with a "yours" badge beside it only when the score is all yours', async () => {
     await open(detail(1, { score: 5.2, ratedByYou: 2, scoreDetail: { score: 5, rationale: 'Ok.', strengths: [], gaps: [], dealbreakersHit: [] } }));
-    const title = screen.getAllByTestId('section-title')[0];
+    const title = screen.getAllByTestId('section-title')[1];
     expect(title.textContent).toBe('Why 5.2');
     expect(within(title.parentElement as HTMLElement).queryByText('yours')).toBeNull();
     expect(screen.getAllByTestId('score')[0].textContent).toBe('5.2'); // some rated: the tile carries no word
     cleanup();
     await open(detail(1, { score: 4.8, ratedByYou: 5, scoreYours: true }));
-    const yours = screen.getAllByTestId('section-title')[0];
+    const yours = screen.getAllByTestId('section-title')[1];
     expect(yours.textContent).toBe('Why 4.8');
     expect(within(yours.parentElement as HTMLElement).getByText('yours')).toBeTruthy();
     expect(screen.getAllByTestId('score')[0].textContent).toBe('4.8'); // five of six: the tile's word needs all six; the heading badge reads its own rule (the score is all yours)
@@ -1812,7 +1885,7 @@ describe('DetailSheet', () => {
     it('a failed re-score shows the error above all sections and Retry re-scores', async () => {
       await open(detail(5, { status: 'applied', error: { run: 'score', kind: 'unknown', message: 'boom' } }));
       expect(screen.getByText('Scoring failed: boom')).toBeTruthy();
-      expect(screen.getAllByTestId('section-title')).toHaveLength(6);
+      expect(screen.getAllByTestId('section-title')).toHaveLength(7);
       expect(screen.getByRole('combobox', { name: 'Status' })).toBeTruthy();
       fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
       await waitFor(() => expect(calls).toEqual([{ method: 'POST', url: '/api/jobs/5/run', body: { kind: 'score' } }]));
@@ -1821,7 +1894,7 @@ describe('DetailSheet', () => {
     it('a re-run in flight shows its progress and keeps the sections and the score', async () => {
       await open(detail(6, { status: 'applied', progress: { step: 4, label: 'Scoring fit' } }));
       expect(screen.getByText('Step 4 of 4: Scoring fit')).toBeTruthy();
-      expect(screen.getAllByTestId('section-title')).toHaveLength(6);
+      expect(screen.getAllByTestId('section-title')).toHaveLength(7);
       expect(screen.getByTestId('score').textContent).toContain('7.0');
     });
   });

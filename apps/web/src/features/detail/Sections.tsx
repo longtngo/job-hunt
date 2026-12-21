@@ -18,7 +18,7 @@ import { inputRefused } from '@/api/client';
 import { Insights, InsightsSkeleton, WebLink } from './Insights';
 import { LearnedLine } from './LearnedLine';
 
-export const SECTIONS = ['why', 'rounds', 'jd', 'company', 'timeline', 'notes'] as const;
+export const SECTIONS = ['history', 'why', 'rounds', 'jd', 'company', 'timeline', 'notes'] as const;
 export type SectionKey = (typeof SECTIONS)[number];
 
 export function Section({ title, badge, summary, closed, onToggle, children }: { title: string; /** Beside the title, outside its text. */ badge?: React.ReactNode; summary?: string; closed: boolean; onToggle: () => void; children: React.ReactNode }) {

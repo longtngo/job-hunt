@@ -12,6 +12,7 @@ import { OutcomeDialog } from '@/features/shared/OutcomeDialog';
 import { Progress } from '@/features/shared/Progress';
 import { ScoreTile } from '@/features/shared/ScoreTile';
 import { jobInSentence, linkLabel, plural } from '@/lib/format';
+import { readFold, saveFold } from '@/lib/folds';
 import { useUserActive } from '@/lib/use-user-active';
 import { DuplicateNote } from '@/features/shared/DuplicateNote';
 import { SimilarNote } from '@/features/shared/SimilarNote';
@@ -69,10 +70,13 @@ function Subtitle({ d }: { d: JobDetail }) {
 const knowClient = (d: JobDetail, section: boolean) =>
   d.error?.run === 'research' && (d.via.length > 0 || !d.parse?.postedBy) && !(section && d.companyResearch?.searchedAt) && <div className="mt-2"><KnowClient id={d.id} label="I know the client" /></div>;
 
+const FOLDS = 'detail-folds'; // the user's own fold of Your history, on this browser
+
 type SnoozeFrom = 'chevron' | 'change';
 
 function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDetail; onClose: () => void; onOpen: (id: number) => void; onLearned: () => void; onOpenRun: (runId: number, jobId: number) => void; onChat: (jobId: number) => void }) {
-  const [closed, setClosed] = useState<Set<SectionKey>>(new Set());
+  // Your history starts folded, open when a job there is this one or the user last left it open.
+  const [closed, setClosed] = useState<Set<SectionKey>>(() => new Set(d.companyJobs?.some((o) => o.same) || readFold(FOLDS, 'history') === false ? [] : ['history']));
   const [pending, setPending] = useState(false);
   // `from`: which snooze button opened Specify, where focus goes back to when it is cancelled.
   const [specify, setSpecify] = useState<{ initial?: Date; from: SnoozeFrom } | null>(null);
@@ -130,7 +134,10 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
   const snoozeAt = (until: Date, from: SnoozeFrom) => { setSpecify(null); void snooze(until, () => setSpecify({ initial: until, from })); };
   const name = jobInSentence(d);
   const menu = (from: SnoozeFrom, trigger: (p: TriggerProps) => React.ReactNode) => <SnoozeMenu company={name} trigger={trigger} onPick={snoozeFor} onSpecify={() => setSpecify({ from })} />;
-  const toggle = (k: SectionKey) => setClosed((c) => { const x = new Set(c); if (!x.delete(k)) x.add(k); return x; });
+  // Only a hand toggle of history is remembered; Collapse all and Expand all are not.
+  const toggle = (k: SectionKey) => { const x = new Set(closed); if (!x.delete(k)) x.add(k); setClosed(x); if (k === 'history') saveFold(FOLDS, k, x.has(k)); };
+  // The toggle's label reads the other sections: history starting folded must not make it say Expand all.
+  const othersClosed = [...closed].some((k) => k !== 'history');
   const rescore = () => run.mutate({ id: d.id, kind: 'score' });
   const sec = (k: SectionKey) => ({ closed: closed.has(k), onToggle: () => toggle(k) });
   // Only an Initialized job is wholly failed or still ingesting (no status, actions or sections yet); past Ingested a re-run's progress or failure shows inline above the sections.
@@ -201,12 +208,12 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
           </>
         )}
         <Button size="sm" variant="ghost" onClick={archive}>Archive</Button>
-        <Button size="sm" variant="ghost" className="ml-auto" onClick={() => setClosed(closed.size ? new Set() : new Set(SECTIONS))}>{closed.size ? 'Expand all' : 'Collapse all'}</Button>
+        <Button size="sm" variant="ghost" className="ml-auto" onClick={() => setClosed(othersClosed ? new Set() : new Set(SECTIONS))}>{othersClosed ? 'Expand all' : 'Collapse all'}</Button>
       </div>
       <div className="px-5 pb-6">
         <DuplicateNote job={d} onOpen={onOpen} detail />
         <SimilarNote job={d} onOpen={onOpen} />
-        <CompanyHistory d={d} onOpen={onOpen} />
+        <CompanyHistory d={d} onOpen={onOpen} {...sec('history')} />
         {d.researchSkipped && <p className="mt-3 rounded-md bg-muted px-3 py-2 text-[13px] text-muted-foreground">{copy.researchSkipped(d.researchSkipped.reason)}</p>}
         {d.error?.run === 'read' ? <FailedSource job={d} onClose={onClose} inline /> : (d.error || d.progress) && <div className="mt-3"><Progress job={d} onFix={() => undefined} />{knowClient(d, true)}{d.error?.kind === 'unknown' && <FailureTail id={d.id} run={d.error.run} />}</div>}
         {d.stale && (
