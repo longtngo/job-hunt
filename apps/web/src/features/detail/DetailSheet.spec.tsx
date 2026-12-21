@@ -1997,6 +1997,17 @@ describe('DetailSheet', () => {
       expect(screen.getByLabelText('Raw error').textContent).not.toContain('re-run it first');
     });
 
+    it('a research failure on a job still ingesting offers Archive beside Retry; Archive patches and closes. A read failure keeps its one Archive', async () => {
+      const onClose = await open(detail(4, { status: 'initialized', score: null, error: { run: 'research', kind: 'ai_timeout', message: 'Timed out after 5 minutes.' } }));
+      expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Archive' }));
+      await waitFor(() => expect(onClose).toHaveBeenCalled());
+      expect(calls.at(-1)).toEqual({ method: 'PATCH', url: '/api/jobs/4', body: { archived: true } });
+      cleanup();
+      await open(detail(2, { status: 'initialized', score: null, error: { run: 'read', kind: 'removed', message: 'gone' } }));
+      expect(screen.getAllByRole('button', { name: 'Archive' })).toHaveLength(1);
+    });
+
     it('an unknown failure on a job still ingesting shows the raw error too', async () => {
       server.use(http.get('*/api/jobs/:id/runs', ({ request }) => HttpResponse.json(new URL(request.url).searchParams.get('kind') === 'research' ? [{ id: 8, kind: 'research', state: 'failed', error: 'Something went wrong.\nError: claude exited 1' }] : [])));
       await open(detail(4, { status: 'initialized', score: null, error: { run: 'research', kind: 'unknown', message: 'Something went wrong.' } }));

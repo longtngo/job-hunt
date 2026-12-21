@@ -377,6 +377,28 @@ describe('Inbox', () => {
     expect(onOpen).toHaveBeenCalledWith(8);
   });
 
+  it('a job whose research failed offers Archive beside Retry (not read-failed, being-read or ingested ones); it archives that job only and Undo shows; it waits while Retry is out', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    server.use(http.patch('*/api/jobs/:id', record('PATCH')), http.post('*/api/jobs/:id/run', async () => { await gate; return new HttpResponse(null, { status: 200 }); }));
+    renderWithClient(<><Inbox jobs={[
+      job(7, { status: 'initialized', score: null, error: { run: 'research', kind: 'unknown', message: 'boom' } }),
+      job(8, { status: 'initialized', score: null, error: { run: 'read', kind: 'removed', message: 'gone' } }),
+      job(9, { status: 'initialized', score: null, progress: { step: 1, label: 'Reading' } }),
+      job(10, { error: { run: 'research', kind: 'unknown', message: 'boom' } }),
+    ]} rejected={[]} line={5} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} /><Toaster /></>);
+    const art = (id: number) => within(document.querySelector(`article[data-job-id="${id}"]`) as HTMLElement);
+    expect([7, 8, 9, 10].map((id) => art(id).queryByRole('button', { name: 'Archive' }) != null)).toEqual([true, false, false, false]);
+    fireEvent.click(art(7).getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(art(7).getByRole('button', { name: 'Archive' }).ariaDisabled).toBe('true'));
+    release();
+    await waitFor(() => expect(art(7).getByRole('button', { name: 'Archive' }).ariaDisabled).not.toBe('true'));
+    fireEvent.click(art(7).getByRole('button', { name: 'Archive' }));
+    await waitFor(() => expect(calls.filter((c) => c.method === 'PATCH')).toEqual([{ method: 'PATCH', url: '/api/jobs/7', body: { archived: true } }]));
+    const t = (await screen.findByText(/^Archived /)).closest('li') as HTMLElement;
+    expect(within(t).getByRole('button', { name: 'Undo' })).toBeTruthy();
+  });
+
   it('a site_blocked row offers Give PDF or text but no Retry; a row failed another way keeps Retry', () => {
     view([
       job(7, { status: 'initialized', score: null, error: { run: 'read', kind: 'site_blocked', message: copy.errorMessage('site_blocked') } }),

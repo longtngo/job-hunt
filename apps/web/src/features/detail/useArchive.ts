@@ -1,12 +1,12 @@
 import { toast } from 'sonner';
-import type { JobDetail } from '@jh/shared';
+import type { JobSummary } from '@jh/shared';
 import { usePatchJob } from '@/api/hooks';
 import { jobAndTitle } from '@/lib/format';
 import { focusAfterUndo } from '@/lib/return-focus';
 
 /** Archive closes the panel and the job leaves every list, so a toast says which one went and Undo restores it (as Add jobs' Restore does).
  * mutateAsync, as "I applied": Undo runs after the panel has unmounted. Errors toast from the MutationCache. */
-export function useArchive(d: JobDetail, onClose: () => void, after?: () => { go: () => void; reopen: () => void }) {
+export function useArchive(d: Pick<JobSummary, 'id' | 'company' | 'companySource' | 'via' | 'url' | 'title'>, onClose: () => void, after?: () => { go: () => void; reopen: () => void }) {
   const patch = usePatchJob();
   return () => {
     // `after`: where the panel goes (decided before the archive applies) and what Undo reopens; without it, close.

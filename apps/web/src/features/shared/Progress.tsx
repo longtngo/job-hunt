@@ -1,11 +1,13 @@
 import { copy, PIPELINE_STEPS, type JobSummary } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { useRun } from '@/api/hooks';
+import { useArchive } from '@/features/detail/useArchive';
 
 // A failed run with its way out (Retry re-enqueues the kind that failed, except on a site that blocks bots, where it would fail the same way;
-// a failed read, at any status, also offers the PDF or text fallback), or the current step.
-export function Progress({ job: j, onFix }: { job: JobSummary; onFix: (id: number) => void }) {
+// a failed read, at any status, also offers the PDF or text fallback; an Initialized job whose research failed can also be archived, since it has no menu), or the current step.
+export function Progress({ job: j, onFix, onClose = () => undefined }: { job: JobSummary; onFix: (id: number) => void; onClose?: () => void }) {
   const run = useRun();
+  const archive = useArchive(j, onClose);
   const err = j.error;
   if (err) {
     return (
@@ -13,6 +15,7 @@ export function Progress({ job: j, onFix }: { job: JobSummary; onFix: (id: numbe
         <div className="mt-1.5 text-xs text-lo">{copy.runFailed(err.run, err.message)}</div>
         <div className="mt-1.5 flex flex-wrap gap-1.5">
           {err.kind !== 'site_blocked' && <Button size="sm" variant="outline" disabled={run.isPending} onClick={(e) => { e.stopPropagation(); run.mutate({ id: j.id, kind: err.run }); }}>Retry</Button>}
+          {j.status === 'initialized' && err.run !== 'read' && <Button size="sm" variant="outline" disabled={run.isPending} onClick={(e) => { e.stopPropagation(); void archive(); }}>Archive</Button>}
           {err.run === 'read' && <Button size="sm" variant="outline" onClick={(e) => { e.stopPropagation(); onFix(j.id); }}>Give PDF or text</Button>}
         </div>
       </>
