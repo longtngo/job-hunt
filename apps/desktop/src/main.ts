@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir, release, tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { app, BrowserWindow, clipboard, Menu, net, Notification, powerSaveBlocker, session, shell, Tray, nativeImage, utilityProcess } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, Menu, net, Notification, powerSaveBlocker, session, shell, Tray, nativeImage, utilityProcess } from 'electron';
 import { ApiProcess, type ApiFatalKind } from './api-process';
 import { pinAppName } from './app-name';
 import { appPaths } from './app-paths';
@@ -15,7 +15,7 @@ import { listenOnce, loadOrPickPort, pickPort } from './port-store';
 import { createApi, makePowerGate } from './power';
 import { onApiListening } from './listening';
 import { RestartPolicy } from './restart-policy';
-import { checkLatest, claimUpdateNotice, readJsonCapped, scheduleUpdateChecks, UPDATE_FETCH_TIMEOUT_MS } from './updates';
+import { checkLatest, claimUpdateNotice, readJsonCapped, scheduleUpdateChecks, UPDATE_FETCH_TIMEOUT_MS, updateDialog } from './updates';
 import { claimFirstRun, ITEM, latestOnly, makeNotifier, makeStatusLogger, parseHealth, SEP, trayModel, type HealthShell } from './tray';
 import { createMainWindow, denyPermissions, harden, installShellHeader, shellRequestInit, trustedHandle } from './window';
 
@@ -182,6 +182,8 @@ async function run(): Promise<void> {
   // Held only while work runs (a macOS NoIdleSleep assertion would keep the Mac from ever idling to sleep); decided by each health poll.
   const power = makePowerGate(powerSaveBlocker);
   let update: { version: string; url: string } | undefined;
+  let check: 'idle' | 'checking' | undefined; // the manual check: absent = not offered (unpackaged, smoke)
+  let manualCheck: (() => Promise<void>) | undefined;
   const notify = makeNotifier();
   let tray: Tray | null = null;
   const loginItem = makeLoginItem({
@@ -200,6 +202,7 @@ async function run(): Promise<void> {
     [ITEM.pause]: () => shellFetch('/api/apply/pause', { method: 'POST', body: '{"paused":true}' }).then(refresh),
     [ITEM.resumeApply]: () => shellFetch('/api/apply/pause', { method: 'POST', body: '{"paused":false}' }).then(refresh),
     [ITEM.download]: () => update && shell.openExternal(update.url),
+    [ITEM.check]: () => manualCheck?.(),
     [ITEM.restart]: () => {
       restart();
       return refresh();
@@ -218,7 +221,7 @@ async function run(): Promise<void> {
     }
     if (!current()) return; // a newer poll started while this one waited: its answer wins
     power.poll(health);
-    const model = trayModel(health, { ...(fatal && { fatal }), ...(update && { updateAvailable: update.version }) });
+    const model = trayModel(health, { ...(fatal && { fatal }), ...(update && { updateAvailable: update.version }), ...(check && { check }) });
     const msg = notify(model);
     if (msg && !SMOKE) new Notification({ title: 'job-hunt', body: msg }).show();
     if (!tray) return;
@@ -232,7 +235,7 @@ async function run(): Promise<void> {
           if (label === ITEM.login) {
             return { label, type: 'checkbox', checked: loginItem.get(), click: (i) => setLogin(i.checked) };
           }
-          return { label, click: () => void Promise.resolve(actions[label]?.()).catch((e) => log(`menu "${label}" failed: ${e}`)) };
+          return { label, enabled: label !== ITEM.checking, click: () => void Promise.resolve(actions[label]?.()).catch((e) => log(`menu "${label}" failed: ${e}`)) };
         }),
       ]),
     );
@@ -256,22 +259,43 @@ async function run(): Promise<void> {
       net
         .fetch(url, { headers: { accept: 'application/vnd.github+json' }, redirect: 'error', signal: AbortSignal.timeout(UPDATE_FETCH_TIMEOUT_MS) })
         .then((res) => {
-          if (!res.ok) throw new Error(`${res.status}`);
+          if (!res.ok) throw new Error(`GitHub answered ${res.status}`);
           return readJsonCapped(res);
         })
         .catch((e) => {
           log(`update check failed: ${e instanceof Error ? e.message : e}`);
           throw e;
         });
-    scheduleUpdateChecks(
-      () => checkLatest(fetchJson, app.getVersion(), log),
-      (u) => {
-        update = u;
-        log(`update available ${u.version}`);
-        if (claimUpdateNotice(join(userData, 'update-notified'), u.version)) new Notification({ title: 'job-hunt', body: `Update available: ${u.version}` }).show();
+    const found = (u: { version: string; url: string }) => {
+      update = u;
+      log(`update available ${u.version}`);
+      if (claimUpdateNotice(join(userData, 'update-notified'), u.version)) new Notification({ title: 'job-hunt', body: `Update available: ${u.version}` }).show();
+      void refresh();
+    };
+    const schedule = scheduleUpdateChecks(() => checkLatest(fetchJson, app.getVersion(), log), found);
+    check = 'idle';
+    manualCheck = async () => {
+      if (check === 'checking') return;
+      check = 'checking';
+      void refresh();
+      try {
+        const r = await checkLatest(fetchJson, app.getVersion(), log);
+        schedule.restart();
+        if (r.kind === 'newer') {
+          update = r;
+          log(`update available ${r.version}`);
+          claimUpdateNotice(join(userData, 'update-notified'), r.version); // the dialog is the notice
+        }
+        check = 'idle';
         void refresh();
-      },
-    );
+        const { message, buttons } = updateDialog(r, app.getVersion());
+        const { response } = await dialog.showMessageBox({ type: 'info', message, buttons, defaultId: 0, cancelId: buttons.length - 1 });
+        if (r.kind === 'newer' && response === 0) await shell.openExternal(r.url);
+      } finally {
+        check = 'idle';
+        void refresh();
+      }
+    };
   }
   const poll = setInterval(() => void refresh(), HEALTH_POLL_MS);
   poll.unref();
