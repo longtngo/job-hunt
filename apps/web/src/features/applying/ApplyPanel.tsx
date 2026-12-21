@@ -246,7 +246,7 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
 
   if (mode === 'expanded') return (
     <section aria-label="Run screen" className="grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)_360px] overflow-auto max-[900px]:grid-cols-1">
-      <div className="grid min-w-0 content-start gap-2.5 p-3.5">
+      <div className="grid min-w-0 content-start gap-2.5 p-3.5 min-[900px]:overflow-y-auto">
         <div className="flex flex-wrap items-center gap-2">
           <b>{company}</b><span className="text-[12.5px] text-muted-foreground">· {r.title}</span>
           <span className="ml-auto flex flex-wrap items-center gap-1.5"><RunStatePill r={r} /><Controls r={r} />
@@ -254,9 +254,9 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
             <Button size="sm" variant="ghost" onClick={() => onMode('floating')}>Pop out</Button>
           </span>
         </div>
-        {live}
+        <div>{live}</div>
       </div>
-      <aside aria-label="What the agent is doing" className="grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-3 border-l bg-popover p-3.5 max-[900px]:border-t max-[900px]:border-l-0">
+      <aside aria-label="What the agent is doing" className="grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-3 border-l bg-popover p-3.5 max-[900px]:border-t max-[900px]:border-l-0 min-[900px]:overflow-y-auto">
         <h3 className="text-sm font-semibold">Agent</h3>
         {cards}
         {steps}
@@ -285,9 +285,9 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
             <Button variant="link" className="h-auto p-0 text-[12.5px] underline" onClick={onApplying}>See the Applying tab</Button>
           </div>
         )}
-        {live}
-        {cards}
-        {steps}
+        <div className="sticky top-0 z-10 bg-popover max-[900px]:static min-[900px]:mx-auto min-[900px]:w-full min-[900px]:max-w-[calc(40dvh*1366/900)]">{live}</div>
+        {/* contents: the grid still lays them out. The margin keeps a focused control below the pinned view (Chrome ignores it when focusing a textarea, so onFocus scrolls that one in); scroll-padding on the panel would also move it when you type into the view. */}
+        <div className="contents min-[900px]:[&_*]:scroll-mt-[calc(40dvh+3rem)]" onFocus={(e) => { if (e.target instanceof HTMLTextAreaElement) e.target.scrollIntoView({ block: 'nearest' }); }}>{cards}{steps}</div>
       </div>
     </Root>
   );

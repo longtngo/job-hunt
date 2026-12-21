@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import { ArrowLeft, RotateCw } from 'lucide-react';
 import { ViewKey, type ViewInput } from '@jh/shared';
 import { Button } from '@/components/ui/button';
@@ -22,10 +22,23 @@ export function LiveFrame(p: {
   const send = (e: ViewInput) => { if (p.enabled) queue.current = queue.current.then(() => api<void>('POST', p.inputPath, e)).catch(() => undefined); };
   // Array.from keeps surrogate pairs whole; 1000 code points are at most 2000 UTF-16 units, the API's limit.
   const sendText = (s: string) => { const cs = Array.from(s); for (let i = 0; i < cs.length; i += 1000) send({ type: 'text', text: cs.slice(i, i + 1000).join('') }); };
-  const at = (e: React.MouseEvent) => {
+  const at = (e: { currentTarget: Element; clientX: number; clientY: number }) => {
     const r = e.currentTarget.getBoundingClientRect();
     return { x: lim(((e.clientX - r.left) * W) / r.width, 0, W), y: lim(((e.clientY - r.top) * H) / r.height, 0, H) };
   };
+  // React's onWheel is passive and cannot preventDefault, so the wheel is a native non-passive listener (re-bound each render so `send` sees the current `enabled`).
+  const area = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    const t = area.current;
+    if (!t) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!p.enabled) return;
+      e.preventDefault();
+      send({ type: 'wheel', ...at({ currentTarget: t, clientX: e.clientX, clientY: e.clientY }), dx: lim(e.deltaX, -10_000, 10_000), dy: lim(e.deltaY, -10_000, 10_000) });
+    };
+    t.addEventListener('wheel', onWheel, { passive: false });
+    return () => t.removeEventListener('wheel', onWheel);
+  });
   const flush = (t: HTMLTextAreaElement) => { if (t.value) sendText(t.value); t.value = ''; };
 
   return (
@@ -45,11 +58,11 @@ export function LiveFrame(p: {
             <img src={`data:image/jpeg;base64,${p.jpeg}`} alt={p.imgAlt} className="absolute inset-0 size-full" draggable={false} />
             {/* ponytail: wheel only, no touch-drag scrolling and no coalescing of wheel bursts; add them if phones need to scroll. */}
             <textarea
+              ref={area}
               aria-label={p.inputLabel}
               className="absolute inset-0 size-full cursor-default resize-none bg-transparent text-base text-transparent caret-transparent outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
               autoCapitalize="off" autoCorrect="off" autoComplete="off" spellCheck={false}
               onClick={(e) => { e.currentTarget.focus(); send({ type: 'click', ...at(e), clickCount: e.detail >= 2 ? 2 : 1 }); }}
-              onWheel={(e) => send({ type: 'wheel', ...at(e), dx: lim(e.deltaX, -10_000, 10_000), dy: lim(e.deltaY, -10_000, 10_000) })}
               // Plain keys only: Shift+Tab still moves focus out, and the page never gets a modifier.
               onKeyDown={(e) => { const key = ViewKey.safeParse(e.key); if (key.success && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); send({ type: 'key', key: key.data }); } }}
               onChange={(e) => { if (!(e.nativeEvent as InputEvent).isComposing) flush(e.currentTarget); }}

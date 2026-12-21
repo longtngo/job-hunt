@@ -36,6 +36,21 @@ describe('LiveFrame', () => {
     expect(got).toEqual([]);
   });
 
+  it('a wheel is prevented (so the app does not scroll) and sent while enabled; neither when not', async () => {
+    const got = record();
+    const { rerender } = render(<LiveFrame {...base} />);
+    const t = screen.getByLabelText('type here');
+    t.getBoundingClientRect = () => rect as DOMRect;
+    const wheel = () => { const e = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 120, clientX: 341.5, clientY: 225 }); t.dispatchEvent(e); return e; };
+    expect(wheel().defaultPrevented).toBe(true);
+    await wait();
+    expect(got).toEqual([{ type: 'wheel', x: 683, y: 450, dx: 0, dy: 120 }]);
+    rerender(<LiveFrame {...base} enabled={false} />);
+    expect(wheel().defaultPrevented).toBe(false);
+    await wait();
+    expect(got).toHaveLength(1);
+  });
+
   it('sends two typed chunks in order', async () => {
     const got = record();
     server.use(http.post(`*/api/${IN}`, async ({ request }) => {
