@@ -156,17 +156,17 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
     );
   };
   // Snooze from a card: the time is worked out now, the row leaves at once (focus to the next card), the toast carries Undo or Try again.
-  const [last, setLast] = useState(readLast);
   const [specifying, setSpecifying] = useState<JobSummary | null>(null);
+  const specifyCancelled = useRef(false);
   const snoozeUntil = (j: JobSummary, until: Date, retry: () => void) => {
     handOn([j.id]);
     return resumer.mutateAsync({ id: j.id, status: 'snoozed', from: j.status, snoozeUntil: until.toISOString() }).then(
-      (r) => snoozeToast(j, until, r.eventId, (eventId) => void undoMove.mutateAsync({ id: j.id, eventId }).catch(() => undefined)),
+      (r) => snoozeToast(j, until, r.eventId, (eventId) => focusAfterUndo(`article[data-job-id="${j.id}"]`, undoMove.mutateAsync({ id: j.id, eventId }).catch(() => undefined))),
       (e: Error) => moveFailedToast(j, e, retry, 'snooze'),
     );
   };
   const snoozeFor = (j: JobSummary, key: SnoozeKey) => {
-    saveLast(key); setLast(key);
+    saveLast(key);
     void snoozeUntil(j, snoozeChoices(Date.now()).find((c) => c.key === key)!.until, () => snoozeFor(j, key));
   };
   const snoozedRow = (j: JobSummary) => {
@@ -286,7 +286,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
           {j.wokeAt && <WokeBadge />}
           <ChatButton jobId={j.id} company={companyLabel(j)} hasChat={j.hasChat} onChat={onChat} />
           {/* The click stays off the card; React bubbles the portalled menu's clicks here too. */}
-          {j.status === 'ingested' && !j.stopped && <span onClick={(e) => e.stopPropagation()}><SnoozeSplit company={companyLabel(j)} last={last} onPick={(k) => snoozeFor(j, k)} onSpecify={() => setSpecifying(j)} /></span>}
+          {j.status === 'ingested' && !j.stopped && <span onClick={(e) => e.stopPropagation()}><SnoozeSplit company={jobInSentence(j)} last={readLast()} onPick={(k) => snoozeFor(j, k)} onSpecify={() => { specifyCancelled.current = false; setSpecifying(j); }} /></span>}
         </div>
         <div className="text-[13px]">{j.title}</div>
         {j.status === 'initialized' ? <><Progress job={j} onFix={onOpen} />{j.stopped && <CopyMeta job={j} />}</> : (
@@ -391,7 +391,9 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
         )}
         {showRejected && <RejectedSection entries={rejected} duplicates={duplicates} dup={dup} jobs={jobs} line={line} onOpen={onOpen} say={setSaid} />}
       </div>
-      {specifying && <SpecifyDialog company={companyLabel(specifying)} onSnooze={(until) => { const j = specifying; setSpecifying(null); void snoozeUntil(j, until, () => setSpecifying(j)); }} onCancel={() => setSpecifying(null)} />}
+      {specifying && <SpecifyDialog company={jobInSentence(specifying)} onSnooze={(until) => { const j = specifying; setSpecifying(null); void snoozeUntil(j, until, () => setSpecifying(j)); }} onCancel={() => { specifyCancelled.current = true; setSpecifying(null); }}
+        // Radix would return focus to the menu item, which is gone: a cancel goes back to that card's chevron; a snooze is handed on by snoozeUntil.
+        onCloseAutoFocus={(e) => { e.preventDefault(); if (specifyCancelled.current) document.querySelector<HTMLElement>(`article[data-job-id="${specifying.id}"] [data-snooze-from="chevron"]`)?.focus(); }} />}
       {passing && (
         <OutcomeDialog
           job={passing}

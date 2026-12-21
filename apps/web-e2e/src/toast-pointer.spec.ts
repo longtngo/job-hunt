@@ -20,7 +20,7 @@ test("a toast's Undo can be clicked while the job panel is open", async ({ page,
     await expect.poll(async () => ((await (await request.get(`/api/jobs/${id}`)).json()) as { status: string }).status, { timeout: 30_000 }).not.toBe('snoozed');
     await page.waitForTimeout(800); // past the panel's close animation, which would still show it
     await expect(page.getByRole('dialog')).toBeVisible();
-    await expect(page.locator('[data-snooze-from="main"]')).toBeFocused(); // not on the panel itself
+    await expect(page.getByRole('dialog').locator('[data-snooze-from="main"]')).toBeFocused(); // not on the panel itself
   } finally {
     await request.patch(`/api/jobs/${id}`, { headers: H, data: { archived: true } });
   }

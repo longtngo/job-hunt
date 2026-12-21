@@ -1613,12 +1613,46 @@ describe('focus after a row action removes its row', () => {
     } finally { Element.prototype.checkVisibility = saved; }
   });
 
-  it('Snooze on a card hands focus to the next card', async () => {
-    localStorage.clear();
-    server.use(http.patch('*/api/jobs/:id/status', async ({ params }) => { store = store.map((j) => (j.id === Number(params.id) ? { ...j, status: 'snoozed' } : j)); return HttpResponse.json({ eventId: 1 }); }));
-    await mount(rows(1, 2, 3));
-    press(2, 'Snooze for 1 day');
-    await focused(() => art(3));
+  describe('Snooze on a card', () => {
+    beforeEach(() => {
+      localStorage.clear();
+      server.use(
+        http.patch('*/api/jobs/:id/status', async ({ params }) => { store = store.map((j) => (j.id === Number(params.id) ? { ...j, status: 'snoozed' } : j)); return HttpResponse.json({ eventId: 1 }); }),
+        http.post('*/api/jobs/:id/status/undo', ({ params }) => { store = store.map((j) => (j.id === Number(params.id) ? { ...j, status: 'ingested' } : j)); return HttpResponse.json({}); }),
+      );
+    });
+    const viaSpecify = async (id: number) => {
+      const chevron = btn(id, 'Choose snooze time');
+      chevron.focus(); fireEvent.pointerDown(chevron, { button: 0, ctrlKey: false });
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Specify a date…' }));
+      return within(await screen.findByRole('dialog', { name: /^Snooze .* until$/ }));
+    };
+
+    it('hands focus to the next card', async () => {
+      await mount(rows(1, 2, 3));
+      press(2, 'Snooze for 1 day');
+      await focused(() => art(3));
+    });
+
+    it('Undo puts focus on the restored card', async () => {
+      await mount(rows(1, 2, 3));
+      press(2, 'Snooze for 1 day');
+      await focused(() => art(3));
+      fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+      await waitFor(() => expect(art(2)).toBeTruthy());
+      await focused(() => art(2));
+    });
+
+    it('Specify: Cancel and Escape go back to that card\'s chevron; a snooze from it hands focus to the next card', async () => {
+      await mount(rows(1, 2, 3));
+      fireEvent.click((await viaSpecify(2)).getByRole('button', { name: 'Cancel' }));
+      await focused(() => btn(2, 'Choose snooze time'));
+      await viaSpecify(2);
+      fireEvent.keyDown(screen.getByRole('dialog', { name: /^Snooze .* until$/ }), { key: 'Escape' });
+      await focused(() => btn(2, 'Choose snooze time'));
+      fireEvent.click((await viaSpecify(2)).getByRole('button', { name: 'Snooze' }));
+      await focused(() => art(3));
+    });
   });
 
   it('a refused Undo on the I applied toast hands focus on again, not <body>', async () => {
@@ -1965,6 +1999,22 @@ describe('snooze from a To decide card', () => {
     expect(await screen.findByText(/^Snoozed Acme until /)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
     await waitFor(() => expect(undone).toEqual([{ eventId: 9 }]));
+  });
+
+  it('the menu and the Specify dialog name a poster-only job by its post, as the panel does', async () => {
+    withToaster([job(1, { company: null, companySource: 'poster', via: ['Dice'] })]);
+    fireEvent.pointerDown(card(1).getByRole('button', { name: 'Choose snooze time' }), { button: 0, ctrlKey: false });
+    expect(await screen.findByRole('menu', { name: 'Snooze the Dice post for' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Specify a date…' }));
+    expect(await screen.findByRole('dialog', { name: 'Snooze the Dice post until' })).toBeTruthy();
+  });
+
+  it('a card repeats the time stored since it was drawn (the panel saved a new one)', () => {
+    withToaster([job(1), job(2), job(3, { status: 'snoozed', snoozedFrom: 'ingested', snoozeUntil: new Date(Date.now() + 86_400_000).toISOString() })]);
+    expect(card(1).getByRole('button', { name: 'Snooze for 1 day' })).toBeTruthy();
+    localStorage.setItem('jh.snoozeLast', '"1w"');
+    fireEvent.click(within(screen.getByRole('heading', { name: 'Snoozed' })).getByRole('button')); // any re-render of the Inbox
+    expect(card(1).getByRole('button', { name: 'Snooze for 1 week' })).toBeTruthy();
   });
 
   it('the chevron picks a time (1 week), stores it as the new last, and does not open the card', async () => {
