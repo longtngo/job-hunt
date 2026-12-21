@@ -31,9 +31,11 @@ const lookSelect = el<HTMLSelectElement>('#look');
 for (const [value, label] of [['page', TEXTS.lookPage], ['light', TEXTS.lookLight], ['dark', TEXTS.lookDark]] as const) {
   el<HTMLOptionElement>(`#look option[value="${value}"]`).textContent = label;
 }
+el<HTMLSpanElement>('#show-plus-label').textContent = TEXTS.showPlusLabel;
+el<HTMLSpanElement>('#show-menu-label').textContent = TEXTS.showMenuLabel;
 el<HTMLHeadingElement>('#hidden-heading').textContent = TEXTS.hiddenHeading;
 
-type Stored = { address?: string; hidden?: string[]; look?: string };
+type Stored = { address?: string; hidden?: string[]; look?: string; showPlus?: boolean; showMenu?: boolean };
 
 async function read(keys: (keyof Stored)[]): Promise<Partial<Stored>> {
   return (await chrome.storage.local.get(keys)) as Partial<Stored>;
@@ -138,6 +140,14 @@ async function init(): Promise<void> {
   lookSelect.addEventListener('change', () => {
     void chrome.storage.local.set({ look: parseLook(lookSelect.value) });
   });
+  // Both switches read as on unless stored `false` (absent = on); a change writes the checkbox's value.
+  for (const key of ['showPlus', 'showMenu'] as const) {
+    const box = el<HTMLInputElement>(key === 'showPlus' ? '#show-plus' : '#show-menu');
+    box.checked = (await read([key]))[key] !== false;
+    box.addEventListener('change', () => {
+      void chrome.storage.local.set({ [key]: box.checked });
+    });
+  }
   await renderHidden();
   address.addEventListener('change', () => {
     void saveAddress();

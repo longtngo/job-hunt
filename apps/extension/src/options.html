@@ -34,6 +34,8 @@
         width: 100%; box-sizing: border-box; padding: 8px; font: inherit;
         border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--ink);
       }
+      label.check { display: flex; align-items: center; gap: 8px; }
+      label.check input { width: auto; }
       .help { margin: 6px 0 10px; opacity: 0.75; }
       button {
         padding: 6px 12px; font: inherit; cursor: pointer;
@@ -72,6 +74,10 @@
           <option value="dark"></option>
         </select>
         <p class="help" id="look-help"></p>
+      </section>
+      <section>
+        <label class="check"><input id="show-plus" type="checkbox" /> <span id="show-plus-label"></span></label>
+        <label class="check"><input id="show-menu" type="checkbox" /> <span id="show-menu-label"></span></label>
       </section>
       <section>
         <h2 id="hidden-heading"></h2>

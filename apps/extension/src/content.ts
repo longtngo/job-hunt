@@ -51,7 +51,7 @@ function askState(attempt: number): void {
       lastErrorLogged = true;
       console.warn('[jh] the worker answered no state:', error.message);
     }
-    const s = reply as { configured?: unknown; rules?: unknown; hidden?: unknown; pos?: unknown; look?: unknown } | undefined;
+    const s = reply as { configured?: unknown; rules?: unknown; hidden?: unknown; pos?: unknown; look?: unknown; plus?: unknown } | undefined;
     // The corner button is built on the first real reply, and every later reply re-sets its two looks. It is built
     // here rather than at startup so a site the user hid never flashes one, and a worker that answers nothing leaves
     // no button rather than a dead one.
@@ -67,6 +67,11 @@ function askState(attempt: number): void {
       // A hidden site shows nothing, so nothing is resolved or watched there (no look observers).
       if (s.hidden !== true) setLook(parseLook(s.look));
     }
+    // The Options switch for plus signs; the corner button and the look above work either way. Absent reads as on.
+    if (s?.plus === false) {
+      stopPlus(false);
+      return;
+    }
     const rules = s?.rules;
     // Rules unavailable means no plus signs at all, not plus signs that match nothing (operator-path table).
     if (!Array.isArray(rules)) {
@@ -81,7 +86,11 @@ function askState(attempt: number): void {
 // The worker broadcasts `hidden` to every frame of the tab when the site is hidden (the corner's own listener is the
 // top frame's and answers other types).
 chrome.runtime.onMessage.addListener((message: unknown) => {
-  if ((message as { type?: unknown } | null)?.type !== 'hidden') return;
+  const type = (message as { type?: unknown } | null)?.type;
+  // The plus switch changed: ask again. `hidden` in the reply keeps a hidden site plus-free; the latch covers a frame
+  // that was hidden in this page's life.
+  if (type === 'plus') askState(0);
+  if (type !== 'hidden') return;
   stopPlus();
   stopLook();
 });

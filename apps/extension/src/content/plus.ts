@@ -53,7 +53,8 @@ const scopes = new WeakMap<Element, Set<string>>();
 const matched = new Set<HTMLAnchorElement>();
 
 let matcher: Matcher | null = null;
-// Set by `stopPlus` (the site was hidden) and never cleared: a `state` reply that lands after it must build nothing.
+// Set by `stopPlus()` (the site was hidden) and never cleared: a `state` reply that lands after it must build nothing.
+// `stopPlus(false)` (the plus switch went off) leaves it clear, so the switch coming back on can start again.
 let stopped = false;
 let observer: MutationObserver | null = null;
 let sheet: CSSStyleSheet | null = null;
@@ -77,16 +78,23 @@ export function matchedCount(): number {
   return matched.size;
 }
 
-/** Hide on this site: every plus goes and nothing watches the page any more. Idempotent; a reload is the only way back. */
-export function stopPlus(): void {
-  stopped = true;
+/**
+ * Every plus goes and nothing watches the page any more. Idempotent. By default this is Hide on this site and a reload
+ * is the only way back; `stopPlus(false)` is the plus switch going off, and `startPlus` may run again.
+ */
+export function stopPlus(final = true): void {
+  if (final) stopped = true;
   matcher = null;
   observer?.disconnect();
   observer = null;
   if (typeof navigation !== 'undefined') navigation.removeEventListener('currententrychange', onNavigate);
   document.removeEventListener('DOMContentLoaded', fullScan);
   window.removeEventListener('load', onLoad);
-  for (const plus of pluses.values()) plus.host.remove();
+  for (const plus of pluses.values()) {
+    plus.host.remove();
+    // The dedup entry goes too, or a restart would take its own old plus for a duplicate and build none.
+    scopes.get(plus.scope)?.delete(plus.href);
+  }
   pluses.clear();
   matched.clear();
   pending = [];
@@ -99,7 +107,8 @@ function onNavigate(): void {
 }
 
 export function startPlus(check: Matcher): void {
-  if (stopped) return;
+  // Already running (the observer is the running marker): a second start would double every listener and plus.
+  if (stopped || observer !== null) return;
   // ponytail: the ceiling is a start-up cost on EVERY page, job links or not. Measured at 4x throttle: a ~95-100 ms
   // longtask at `document_start`, present with the extension on and absent with it off, on a page with ZERO job links
   // (~24 ms unthrottled, below the observer's own 50 ms floor and below every bound the design states). The mechanism

@@ -39,4 +39,6 @@ export const TEXTS = {
   menuOptions: 'Options',
   menuHide: 'Hide on this site',
   menuChevron: 'Drop spot menu',
+  showPlusLabel: 'Show a plus beside job links',
+  showMenuLabel: 'Show "Send link to Job hunt" when right-clicking a link',
 } as const;

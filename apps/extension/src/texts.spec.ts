@@ -42,6 +42,11 @@ describe('TEXTS', () => {
     expect(TEXTS.menuChevron).toBe('Drop spot menu');
   });
 
+  it('holds the two switch labels exactly', () => {
+    expect(TEXTS.showPlusLabel).toBe('Show a plus beside job links');
+    expect(TEXTS.showMenuLabel).toBe('Show "Send link to Job hunt" when right-clicking a link');
+  });
+
   it('formats the refusal with the status code', () => {
     expect(TEXTS.refused(403)).toBe('Job hunt refused the link (HTTP 403)');
     expect(TEXTS.refused(500)).toBe('Job hunt refused the link (HTTP 500)');

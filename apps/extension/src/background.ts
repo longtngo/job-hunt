@@ -51,6 +51,8 @@ type Stored = {
   hidden?: string[];
   pos?: { x: number; y: number } | null;
   look?: string;
+  showPlus?: boolean;
+  showMenu?: boolean;
 };
 
 async function stored(keys: (keyof Stored)[]): Promise<Partial<Stored>> {
@@ -154,11 +156,12 @@ async function stateFor(sender: chrome.runtime.MessageSender): Promise<{
   hidden: boolean;
   pos: { x: number; y: number } | null;
   look: Look;
+  plus: boolean;
 }> {
   const hostname = hostnameOf(sender.tab?.url);
   // `pos` rides along with the state because the content script cannot read storage itself: `case 'pos'` stores where
   // the user dragged the button, and this is the only way it gets back to the frame that has to place it.
-  const s = await stored(['address', 'rules', 'rulesTriedAt', 'hidden', 'pos', 'look']);
+  const s = await stored(['address', 'rules', 'rulesTriedAt', 'hidden', 'pos', 'look', 'showPlus']);
   let rules = Array.isArray(s.rules) ? s.rules : null;
   if (rules === null && rulesInFlight !== null) {
     // A refresh is already on the wire and has stamped `rulesTriedAt`, so waiting for it is the only way this
@@ -174,6 +177,7 @@ async function stateFor(sender: chrome.runtime.MessageSender): Promise<{
     hidden: hostname !== null && Array.isArray(s.hidden) && s.hidden.includes(hostname),
     pos: s.pos ?? null,
     look: parseLook(s.look),
+    plus: s.showPlus !== false,
   };
 }
 
@@ -247,12 +251,31 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   return true; // keep the channel open for the async reply
 });
 
+/** Adds or removes the right-click item; lastError (a duplicate id, or one already gone) is read and dropped. */
+function setMenu(on: boolean): void {
+  const done = (): void => void chrome.runtime.lastError;
+  if (on) chrome.contextMenus.create({ id: 'jh-send', title: TEXTS.contextMenu, contexts: ['link'] }, done);
+  else chrome.contextMenus.remove('jh-send', done);
+}
+
+// The two Options switches (design: both default on). Plus: every frame of every tab is told to ask `state` again; a
+// frame with no listener rejects, and asks `state` itself on load.
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local') return;
+  if (changes.showMenu) setMenu(changes.showMenu.newValue !== false);
+  if (changes.showPlus) {
+    void chrome.tabs.query({}).then((tabs) => {
+      for (const tab of tabs) if (tab.id !== undefined) chrome.tabs.sendMessage(tab.id, { type: 'plus' }).catch(() => undefined);
+    });
+  }
+});
+
 chrome.runtime.onInstalled.addListener((details) => {
   console.log('[jh] installed: ' + details.reason);
+  // An update re-fires onInstalled, so the item is only created while its Options switch is not off.
   chrome.contextMenus.removeAll(() => {
-    // An update re-fires onInstalled, so a duplicate id is expected; reading lastError suppresses the warning.
-    chrome.contextMenus.create({ id: 'jh-send', title: TEXTS.contextMenu, contexts: ['link'] }, () => {
-      void chrome.runtime.lastError;
+    void chrome.storage.local.get('showMenu').then((s) => {
+      if (s.showMenu !== false) setMenu(true);
     });
   });
   void refreshRules();
