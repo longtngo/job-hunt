@@ -68,7 +68,7 @@ describe('ApplyPanel', () => {
       expect(box.textContent).toBe(`Stopped before filling anything. You already applied to this posting on ${shortDate('2026-12-02T12:00:00Z')} (Rula - Staff SWE), and Rula rejected you on ${shortDate('2026-12-07T12:00:00Z')}. Nothing was sent.`);
       expect(screen.getByText('Nothing was sent.')).toBeTruthy();
       expect(screen.getByText("The agent checks the employer's own page because boards repost the same job under other titles.")).toBeTruthy();
-      expect(screen.queryByRole('button', { name: 'Not the same job' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Different' })).toBeNull();
       fireEvent.click(screen.getByRole('button', { name: 'Apply anyway?' }));
       expect(hits).toEqual([]); // the first press only arms
       fireEvent.click(screen.getByRole('button', { name: 'Confirm?' }));

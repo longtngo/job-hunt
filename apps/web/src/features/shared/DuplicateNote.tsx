@@ -3,7 +3,7 @@ import { copy, type HistoryItem, type JobRef, type JobSummary } from '@jh/shared
 import { Button } from '@/components/ui/button';
 import { ConfirmButton } from '@/components/ui/confirm-button';
 import { toast } from 'sonner';
-import { useApplyAgain, useApplyEnabled, useDupAnswer, useDupAuto, useNotDuplicate, useRun, useUndoDupAnswer } from '@/api/hooks';
+import { useApplyAgain, useApplyEnabled, useDupAnswer, useDupAuto, useNotDuplicate, useRun, useSameCopy, useUndoDupAnswer, useUndoMove, UNDO_MS } from '@/api/hooks';
 import { jobInSentence, shortDate, siteName } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
@@ -118,17 +118,25 @@ export function CopyMeta({ job: j }: { job: JobSummary }) {
   return parts.length ? <div className="mt-1 text-xs text-muted-foreground wrap-anywhere">{parts.join(' · ')}</div> : null;
 }
 
-/** What a copy waiting in Needs your attention offers: Check again after a failed review, Not the same job, Apply anyway?. The Inbox card has them in its bottom row, the Board card and the sheet in the note. */
-function WaitingButtons({ job: j }: { job: JobSummary }) {
+/** What a copy waiting in Needs your attention offers: Check again after a failed review, Same, Different; Apply anyway? only in the job's sheet (`detail`). The Inbox card has them in its bottom row, the Board card and the sheet in the note. */
+function WaitingButtons({ job: j, detail }: { job: JobSummary; detail?: boolean }) {
   const notDuplicate = useNotDuplicate();
+  const same = useSameCopy();
+  const undoMove = useUndoMove();
   const again = useApplyAgain();
   const run = useRun();
   const applyOn = useApplyEnabled();
   return (
     <>
       {j.matchFailed && <Button size="sm" disabled={run.isPending} onClick={() => run.mutate({ id: j.id, kind: 'match' })}>{copy.copies.checkAgain}</Button>}
-      {j.duplicateOf && <Button size="sm" variant={j.matchFailed ? 'outline' : 'default'} disabled={notDuplicate.isPending} onClick={() => notDuplicate.mutate(j.id)}>{copy.copies.notSame}</Button>}
-      {applyOn && <ConfirmButton size="sm" disabled={again.isPending} label={copy.copies.applyAnyway} onConfirm={() => again.mutate({ id: j.id, on: true })} />}
+      {j.duplicateOf && (
+        <>
+          <Button size="sm" variant={j.matchFailed ? 'outline' : 'default'} disabled={same.isPending}
+            onClick={() => same.mutateAsync(j.id).then(({ eventId }) => toast(copy.copies.sameToast(jobInSentence(j, true)), { duration: UNDO_MS, action: { label: 'Undo', onClick: () => undoMove.mutate({ id: j.id, eventId }) } }), () => undefined /* the MutationCache toasts the refusal */)}>{copy.copies.same}</Button>
+          <Button size="sm" variant="outline" disabled={notDuplicate.isPending} onClick={() => notDuplicate.mutate(j.id)}>{copy.copies.different}</Button>
+        </>
+      )}
+      {detail && applyOn && <ConfirmButton size="sm" disabled={again.isPending} label={copy.copies.applyAnyway} onConfirm={() => again.mutate({ id: j.id, on: true })} />}
     </>
   );
 }
@@ -155,11 +163,11 @@ export function DuplicateFooter({ job: j, other }: { job: JobSummary; other?: Jo
 
 // The grey box on the card and in the sheet, for a flagged copy, a copy the AI moved to Done, a job blocked by an applied copy, or a failed AI check.
 // `actions` false: a copy waiting in Needs your attention, whose buttons sit in the card's bottom row (DuplicateFooter).
-export function DuplicateNote({ job: j, onOpen, actions = true }: { job: JobSummary; onOpen: (id: number) => void; actions?: boolean }) {
+export function DuplicateNote({ job: j, onOpen, actions = true, detail }: { job: JobSummary; onOpen: (id: number) => void; actions?: boolean; detail?: boolean }) {
   const notDuplicate = useNotDuplicate();
   const again = useApplyAgain();
   const run = useRun();
-  const applyOn = useApplyEnabled(); // off: no Apply anyway?; the history line, Not the same job and the Undo of a choice stay
+  const applyOn = useApplyEnabled(); // off: no Apply anyway?; the history line, Different and the Undo of a choice stay
   const answer = useDupAnswer(j.id);
   const undoAnswer = useUndoDupAnswer(j.id);
   // The AI's move of this copy, while it is still the job's newest event (answered with OK or not): the summary says so.
@@ -177,7 +185,7 @@ export function DuplicateNote({ job: j, onOpen, actions = true }: { job: JobSumm
   if (!other) {
     // Apply anyway with no job named: the server keeps naming none, so the choice and its Undo show, and a failed check still says so.
     if (j.applyAgain) return <NoteBox>{overridden}{failed}</NoteBox>;
-    // Blocked by a job whose read is unreadable: nothing to name, so no Not the same job, but Apply anyway still works.
+    // Blocked by a job whose read is unreadable: nothing to name, so no Same or Different, but Apply anyway still works.
     if (j.copyBlock) return (
       <NoteBox>
         <span className="text-lo">{applyOn ? copy.copies.off : copy.copies.offQuiet}</span>
@@ -203,8 +211,8 @@ export function DuplicateNote({ job: j, onOpen, actions = true }: { job: JobSumm
       <div><b className="text-foreground">{copy.copies.movedByAi(moved.confidence)}.</b> {copy.copies.sameAs(false)} <OtherLink o={other} onOpen={onOpen} />{paren(history)}.</div>
       <History h={history} />
       {act && <div className="mt-1.5 flex flex-wrap gap-1.5 text-foreground">
-        <Button size="sm" variant="outline" disabled={answer.isPending} onClick={() => answerWith(false, copy.rejected.backToast(name))}>{copy.copies.notSame}</Button>
-        <Button size="sm" variant="outline" disabled={answer.isPending} onClick={() => answerWith(true, copy.rejected.sameAnywayToast(name))}>{copy.copies.sameJobAnyway}</Button>
+        <Button size="sm" variant="outline" disabled={answer.isPending} onClick={() => answerWith(false, copy.rejected.backToast(name))}>{copy.copies.different}</Button>
+        {detail && applyOn && <ConfirmButton size="sm" disabled={answer.isPending} label={copy.copies.applyAnyway} onConfirm={() => answerWith(true, copy.rejected.sameAnywayToast(name))} />}
       </div>}
     </NoteBox>
   );
@@ -230,7 +238,7 @@ export function DuplicateNote({ job: j, onOpen, actions = true }: { job: JobSumm
           )}
         </div>
         {unsure && <div className="mt-1 text-[12.5px]"><History h={history} /></div>}
-        {act && <div className="mt-1.5 flex flex-wrap gap-1.5 text-foreground" onClick={(e) => e.stopPropagation()}><WaitingButtons job={j} /></div>}
+        {act && <div className="mt-1.5 flex flex-wrap gap-1.5 text-foreground" onClick={(e) => e.stopPropagation()}><WaitingButtons job={j} detail={detail} /></div>}
       </>
     );
   }
@@ -246,7 +254,7 @@ export function DuplicateNote({ job: j, onOpen, actions = true }: { job: JobSumm
           {j.copyBlock ? <div className="mt-1 text-lo">{applyOn ? copy.copies.off : copy.copies.offQuiet}</div> : j.stopped && <div className="mt-1">{copy.copies.scoresIt}</div>}
           {act && (
             <div className="mt-1.5 flex flex-wrap gap-1.5 text-foreground">
-              <Button size="sm" variant="outline" disabled={notDuplicate.isPending} onClick={() => notDuplicate.mutate(j.id)}>{copy.copies.notSame}</Button>
+              <Button size="sm" variant="outline" disabled={notDuplicate.isPending} onClick={() => notDuplicate.mutate(j.id)}>{copy.copies.different}</Button>
               {j.copyBlock && applyOn && <ConfirmButton size="sm" disabled={again.isPending} label={copy.copies.applyAnyway} onConfirm={() => again.mutate({ id: j.id, on: true })} />}
             </div>
           )}

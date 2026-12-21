@@ -1105,7 +1105,7 @@ describe('Board', () => {
     const card = document.querySelector('article[data-job-id="2"]') as HTMLElement;
     expect(within(card).getByText(/^Looks like the same role as/)).toBeTruthy();
     expect(within(card).getByRole('button', { name: 'Co1 - Engineer' })).toBeTruthy();
-    expect(within(card).getByRole('button', { name: 'Not the same job' })).toBeTruthy();
+    expect(within(card).getByRole('button', { name: 'Different' })).toBeTruthy();
   });
 
   it('a similar role shows its note on the Board card too', async () => {

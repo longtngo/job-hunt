@@ -14,16 +14,18 @@ const ref = (o: Partial<JobRef> = {}): JobRef => ({ id: 99, company: 'Zillow', c
 // The summary's `moved`: the AI's move of job 1 (the job under test), its event and confidence.
 const moved = (confidence = 92) => ({ moved: { eventId: 10, confidence } });
 const calls: { url: string; body: unknown }[] = [];
-const show = (o = {}, profile?: { enabled: boolean; min: number }) => {
+const show = (o = {}, profile?: { enabled: boolean; min: number }, detail = false) => {
   const qc = testQueryClient();
   if (profile) qc.setQueryData(['profile'], { dupAuto: profile });
-  render(<QueryClientProvider client={qc}><DuplicateNote job={job(1, { status: 'done', outcome: 'Abandoned', duplicateOf: ref(), copyBlock: true, blockedBy: ref(), ...o })} onOpen={() => undefined} /><Toaster /></QueryClientProvider>);
+  render(<QueryClientProvider client={qc}><DuplicateNote job={job(1, { status: 'done', outcome: 'Abandoned', duplicateOf: ref(), copyBlock: true, blockedBy: ref(), ...o })} onOpen={() => undefined} detail={detail} /><Toaster /></QueryClientProvider>);
 };
 let refuse: string | null = null;
 beforeEach(() => {
   refuse = null;
   calls.length = 0; toast.dismiss();
   server.use(
+    http.post('*/api/jobs/:id/same', ({ request }) => { calls.push({ url: new URL(request.url).pathname, body: null }); return HttpResponse.json({ eventId: 77 }); }),
+    http.post('*/api/jobs/:id/status/undo', async ({ request }) => { calls.push({ url: new URL(request.url).pathname, body: await request.json() }); return HttpResponse.json({}); }),
     http.post('*/api/jobs/:id/not-duplicate', ({ request }) => { calls.push({ url: new URL(request.url).pathname, body: null }); return new HttpResponse(null, { status: 202 }); }),
     http.post('*/api/jobs/:id/duplicate-answer', async ({ request }) => { calls.push({ url: new URL(request.url).pathname, body: await request.json() }); return HttpResponse.json({}); }),
     http.post('*/api/jobs/:id/duplicate-answer/undo', async ({ request }) => {
@@ -46,26 +48,27 @@ describe('DuplicateNote on a copy the AI moved to Done', () => {
   it('an archived copy keeps its note but offers no answer: the server refuses an archived job (flagged path)', () => {
     show({ archived: true }); // flagged, not moved: Not the same job and Apply anyway are refused too
     expect(screen.getByText(new RegExp(copy.copies.lead))).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Not the same job' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Different' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Apply anyway?' })).toBeNull();
     cleanup();
     show({}); // the same copy not archived does offer them (the arm is live)
-    expect(screen.getByRole('button', { name: 'Not the same job' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Different' })).toBeTruthy();
   });
 
   it('an archived moved copy keeps "Moved to Done by the AI, N% sure" but offers no answer', () => {
-    show({ ...moved(), archived: true });
+    show({ ...moved(), archived: true }, undefined, true);
     expect(screen.getByText('Moved to Done by the AI, 92% sure.')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Not the same job' })).toBeNull();
-    expect(screen.queryByRole('button', { name: copy.copies.sameJobAnyway })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Different' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Apply anyway?' })).toBeNull();
     cleanup();
-    show(moved()); // not archived: the arm is live
-    expect(screen.getByRole('button', { name: 'Not the same job' })).toBeTruthy();
+    show(moved(), undefined, true); // not archived: the arm is live
+    expect(screen.getByRole('button', { name: 'Different' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Apply anyway?' })).toBeTruthy();
   });
 
   it('Not the same job answers same:false for the move and toasts with an Undo that names the move', async () => {
     show(moved());
-    fireEvent.click(screen.getByRole('button', { name: 'Not the same job' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Different' }));
     const t = (await screen.findByText(copy.rejected.backToast('Co1'))).closest('li') as HTMLElement;
     expect(calls).toEqual([{ url: '/api/jobs/1/duplicate-answer', body: { same: false, eventId: 10 } }]);
     fireEvent.click(within(t).getByRole('button', { name: 'Undo' }));
@@ -73,9 +76,10 @@ describe('DuplicateNote on a copy the AI moved to Done', () => {
     expect(await screen.findByText(copy.rejected.undoBack('Co1'))).toBeTruthy(); // announced: the card is gone, so no status line says it
   });
 
-  it('Same job, apply anyway answers same:true and says the AI was not marked wrong; a refused Undo shows the server message', async () => {
-    show(moved(92));
-    fireEvent.click(screen.getByRole('button', { name: 'Same job, apply anyway' }));
+  it('Apply anyway? (sheet only) on a moved copy answers same:true and says the AI was not marked wrong; a refused Undo shows the server message', async () => {
+    show(moved(92), undefined, true);
+    fireEvent.click(screen.getByRole('button', { name: 'Apply anyway?' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm?' }));
     const t = (await screen.findByText(copy.rejected.sameAnywayToast('Co1'))).closest('li') as HTMLElement;
     expect(calls).toEqual([{ url: '/api/jobs/1/duplicate-answer', body: { same: true, eventId: 10 } }]);
     refuse = copy.rejected.undoRefused;
@@ -87,7 +91,7 @@ describe('DuplicateNote on a copy the AI moved to Done', () => {
   it('only for a copy whose summary names its move; any other keeps today\'s note', () => {
     show();
     expect(screen.queryByText(/Moved to Done by the AI/)).toBeNull();
-    expect(screen.getByRole('button', { name: 'Not the same job' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Different' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Apply anyway?' })).toBeTruthy();
   });
 
@@ -100,7 +104,7 @@ describe('DuplicateNote on a copy the AI moved to Done', () => {
   it('a refusal toasts the server message', async () => {
     show(moved());
     server.use(http.post('*/api/jobs/:id/duplicate-answer', () => HttpResponse.json({ message: 'That copy was already answered.' }, { status: 400 })));
-    fireEvent.click(screen.getByRole('button', { name: 'Not the same job' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Different' }));
     expect(await screen.findByText('That copy was already answered.')).toBeTruthy();
   });
 
@@ -113,13 +117,16 @@ describe('DuplicateNote on a copy the AI moved to Done', () => {
 });
 
 describe('DuplicateNote on a copy waiting for the user (Board card and sheet)', () => {
-  const waiting = (o = {}, profile?: { enabled: boolean; min: number }) => show({ status: 'initialized', stopped: true, score: null, matchedBy: 'ai', matchConfidence: 61, matchReason: 'Both lead teams.', ...o }, profile);
-  it('an unsure copy offers Not the same job (filled) and Apply anyway?, which post for that job', async () => {
+  const waiting = (o = {}, profile?: { enabled: boolean; min: number }, detail = false) => show({ status: 'initialized', stopped: true, score: null, matchedBy: 'ai', matchConfidence: 61, matchReason: 'Both lead teams.', ...o }, profile, detail);
+  it('an unsure copy offers Same (filled) and Different, and Apply anyway? only in the sheet; they post for that job', async () => {
     waiting({}, { enabled: true, min: 85 });
+    expect(screen.queryByRole('button', { name: 'Apply anyway?' })).toBeNull(); // the card has none
+    cleanup();
+    waiting({}, { enabled: true, min: 85 }, true);
     expect(screen.getByText(/^Not sure this is the same job as/)).toBeTruthy();
-    const row = screen.getByRole('button', { name: 'Not the same job' }).parentElement!;
-    expect(within(row).getAllByRole('button').map((b) => b.textContent)).toEqual(['Not the same job', 'Apply anyway?']);
-    fireEvent.click(screen.getByRole('button', { name: 'Not the same job' }));
+    const row = screen.getByRole('button', { name: 'Different' }).parentElement!;
+    expect(within(row).getAllByRole('button').map((b) => b.textContent)).toEqual(['Same', 'Different', 'Apply anyway?']);
+    fireEvent.click(screen.getByRole('button', { name: 'Different' }));
     await waitFor(() => expect(calls).toEqual([{ url: '/api/jobs/1/not-duplicate', body: null }]));
     fireEvent.click(screen.getByRole('button', { name: 'Apply anyway?' }));
     fireEvent.click(screen.getByRole('button', { name: 'Confirm?' }));
@@ -182,7 +189,26 @@ describe('DuplicateNote on a copy waiting for the user (Board card and sheet)', 
     waiting({ matchFailed: true });
     expect(screen.getByText("Couldn't check this copy.")).toBeTruthy();
     const row = screen.getByRole('button', { name: 'Check again' }).parentElement!;
-    expect(within(row).getAllByRole('button').map((b) => b.textContent)).toEqual(['Check again', 'Not the same job', 'Apply anyway?']);
+    expect(within(row).getAllByRole('button').map((b) => b.textContent)).toEqual(['Check again', 'Same', 'Different']);
+    expect(screen.getByRole('button', { name: 'Same' }).className).not.toContain('bg-primary'); // outline once the review failed
+  });
+  it('the card shows exactly Same and Different (Same in the default variant) and no Apply anyway?', () => {
+    waiting({}, line);
+    expect(screen.getAllByRole('button').filter((b) => !b.hasAttribute('tabindex')).map((b) => b.textContent)).toEqual(['Same', 'Different']);
+    expect(screen.getByRole('button', { name: 'Same' }).className).toContain('bg-primary');
+    expect(screen.getByRole('button', { name: 'Different' }).className).not.toContain('bg-primary');
+  });
+  it('Same posts jobs/<id>/same and its toast Undo posts status/undo with that event', async () => {
+    waiting({}, line);
+    fireEvent.click(screen.getByRole('button', { name: 'Same' }));
+    const t = (await screen.findByText(copy.copies.sameToast('Co1'))).closest('li') as HTMLElement;
+    expect(calls).toEqual([{ url: '/api/jobs/1/same', body: null }]);
+    fireEvent.click(within(t).getByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(calls[1]).toEqual({ url: '/api/jobs/1/status/undo', body: { eventId: 77 } }));
+  });
+  it('the sheet (detail) shows Apply anyway? after Same and Different; the card does not; a waiting copy with the switch on in both', () => {
+    waiting({}, line, true);
+    expect(screen.getAllByRole('button').filter((b) => !b.hasAttribute('tabindex')).map((b) => b.textContent)).toEqual(['Same', 'Different', 'Apply anyway?']);
   });
   it('with actions off (the Inbox draws them in its own bottom row) the note has none', () => {
     const qc = testQueryClient();

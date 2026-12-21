@@ -179,7 +179,7 @@ interface RejectedCardProps {
   undoing: (sel: string, send: () => Promise<unknown>, back: string) => () => void;
 }
 
-/** One job moved to Done for you. A low score: OK clears it, Not right moves it back to To decide. A copy the AI moved: OK agrees, Not the same job and Same job, apply anyway answer it. Each toasts with an Undo. */
+/** One job moved to Done for you. A low score: OK clears it, Not right moves it back to To decide. A copy the AI moved: OK agrees, Same and Different answer it. Each toasts with an Undo. */
 function RejectedCard({ entry: e, dupEntry: d, jobs, job: j, line, onOpen, onGone, held, begin, end, undoing }: RejectedCardProps) {
   const ok = useOkRejected();
   const undoOk = useUndoOk();
@@ -214,7 +214,7 @@ function RejectedCard({ entry: e, dupEntry: d, jobs, job: j, line, onOpen, onGon
   const items = [{ jobId: j.id, eventId, ...(d && { same: true as const }) }]; // OK on a copy is the user's agreement
   const name = jobInSentence(j, true);
   const undoMove = () => undoBack.mutateAsync(j.id);
-  // Not the same job (same false) and Same job, apply anyway (same true) answer the move; the Undo names that move, so a later answer is never erased.
+  // Different (same false) and Same (same true) answer the move; the Undo names that move, so a later answer is never erased.
   const answerWith = (same: boolean, text: string) => act(() => answer.mutateAsync({ same, eventId }), { text, undo: () => undoAnswer.mutateAsync({ eventId }) });
   const orig = j.duplicateOf;
   const closeEditor = () => { setEditing(false); ed.reset(); change.current?.focus(); };
@@ -256,7 +256,7 @@ function RejectedCard({ entry: e, dupEntry: d, jobs, job: j, line, onOpen, onGon
       <div className="col-start-2 flex flex-wrap items-center gap-1.5 px-3.5 pb-2.5 max-[700px]:col-span-full max-[700px]:border-t max-[700px]:pt-2.5" onClick={(c) => c.stopPropagation()}>
         <Button size="sm" data-ok disabled={inert}
           onClick={() => act(() => ok.mutateAsync({ items }), { text: copy.rejected.okToast(name), undo: () => undoOk.mutateAsync({ items: [{ jobId: j.id, eventId }] }) })}>
-          {copy.rejected.ok}
+          {d ? copy.copies.same : copy.rejected.ok}
         </Button>
         {e ? (
           <>
@@ -268,9 +268,8 @@ function RejectedCard({ entry: e, dupEntry: d, jobs, job: j, line, onOpen, onGon
           </>
         ) : (
           <>
-            <Button size="sm" variant="outline" disabled={inert} onClick={() => answerWith(false, copy.rejected.backToast(name))}>{copy.copies.notSame}</Button>
+            <Button size="sm" variant="outline" disabled={inert} onClick={() => answerWith(false, copy.rejected.backToast(name))}>{copy.copies.different}</Button>
             <span className="ml-auto flex items-center gap-3 max-[700px]:ml-0 max-[700px]:w-full">
-              <Button variant="link" size="sm" className="h-auto p-0 text-[13px] underline" disabled={inert} onClick={() => answerWith(true, copy.rejected.sameAnywayToast(name))}>{copy.copies.sameJobAnyway}</Button>
               <Button variant="link" size="sm" className="h-auto p-0 text-[13px] underline" aria-expanded={compare} onClick={() => setCompare(!compare)}>{compare ? copy.copies.hideCompare : copy.copies.compare}</Button>
             </span>
           </>

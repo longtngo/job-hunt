@@ -344,9 +344,9 @@ for (const colorScheme of ['light', 'dark'] as const) {
   });
 }
 
-// A copy the AI moved to Done: Not the same job takes the card off the list, its Undo (naming the same move) brings it back. The API is
+// A copy the AI moved to Done: Different takes the card off the list, its Undo (naming the same move) brings it back. The API is
 // answered here: the fake pipeline cannot make a judged copy.
-test('a moved copy: Not the same job removes the card, Undo brings it back', async ({ page }) => {
+test('a moved copy: Different removes the card, Undo brings it back', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   const orig = { id: 900, company: 'Zillow', companySource: 'post', via: [], url: 'https://example.com/z', status: 'done', archived: false, title: 'Senior SDE', history: [{ kind: 'applied', at: '2026-12-04T12:00:00.000Z' }] };
   const copyJob = job(7, { status: 'done', outcome: 'Abandoned', score: null, duplicateOf: orig, matchedBy: 'ai', matchConfidence: 92, matchReason: 'Same team.', blockedBy: orig });
@@ -376,7 +376,7 @@ test('a moved copy: Not the same job removes the card, Undo brings it back', asy
   const swatch = await a.getByText('differs').locator('i').evaluate((i) => { const c = getComputedStyle(i); return [c.width, c.height, c.borderTopLeftRadius]; });
   expect(swatch).toEqual(['10px', '10px', '2px']); // a small square, as in v3, not a circle
   await a.getByRole('button', { name: 'Hide comparison' }).click();
-  await a.getByRole('button', { name: 'Not the same job' }).click();
+  await a.getByRole('button', { name: 'Different' }).click();
   await expect(a).toHaveCount(0);
   await page.getByRole('button', { name: 'Undo' }).click();
   await expect(card(page, 7)).toHaveCount(1);

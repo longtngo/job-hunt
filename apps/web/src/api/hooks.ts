@@ -167,6 +167,7 @@ export const useRun = (meta?: { silent: true }) => useApi(({ id, ...b }: RunBody
 // Don't adjust this job (false) and Adjust it again (true); each queues a score run. The detail line shows the error inline.
 export const useSetAdjust = () => useApi(({ id, adjust }: { id: number; adjust: boolean }) => api('PUT', `jobs/${id}/adjust`, { adjust }), ['runs'], { silent: true }, undefined, queuesOnly);
 export const useNotDuplicate = () => useApi((id: number) => api('POST', `jobs/${id}/not-duplicate`), ['runs'], undefined, undefined, queuesOnly);
+export const useSameCopy = () => useApi((id: number) => api<{ eventId: number }>('POST', `jobs/${id}/same`));
 export const useApplyAgain = () => useApi(({ id, on }: { id: number; on: boolean }) => api('POST', `jobs/${id}/apply-again`, { on }), ['runs'], undefined, undefined, queuesOnly);
 type JobPatch = { id: number; notes?: string; archived?: boolean; followUpOn?: string | null; followUpReason?: string };
 const QUIET_KEYS = new Set(['id', 'notes', 'followUpOn', 'followUpReason']);

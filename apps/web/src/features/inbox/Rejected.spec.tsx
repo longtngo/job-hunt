@@ -844,8 +844,8 @@ describe('Duplicates: copies the AI moved to Done', () => {
       seed(copies(1), [50, 51]);
       await liveFolds();
       fireEvent.click(fold(/^Low score/));
-      btn('Co1', copy.rejected.ok).focus();
-      fireEvent.click(btn('Co1', copy.rejected.ok));
+      btn('Co1', copy.copies.same).focus();
+      fireEvent.click(btn('Co1', copy.copies.same));
       await waitFor(() => expect(companies()).toEqual([]));
       await waitFor(() => expect(document.activeElement).toBe(document.getElementById('inbox-rejected')));
     });
@@ -854,10 +854,10 @@ describe('Duplicates: copies the AI moved to Done', () => {
       seed(copies(3), [50]);
       await liveFolds();
       fireEvent.click(fold(/^Low score/));
-      btn('Co3', copy.rejected.ok).focus();
-      fireEvent.click(btn('Co3', copy.rejected.ok));
+      btn('Co3', copy.copies.same).focus();
+      fireEvent.click(btn('Co3', copy.copies.same));
       await waitFor(() => expect(companies()).toEqual(['Co1', 'Co2']));
-      await waitFor(() => expect(document.activeElement).toBe(btn('Co2', copy.rejected.ok)));
+      await waitFor(() => expect(document.activeElement).toBe(btn('Co2', copy.copies.same)));
     });
   });
 
@@ -871,7 +871,7 @@ describe('Duplicates: copies the AI moved to Done', () => {
     expect(within(screen.getByRole('group', { name: /^Low score/ })).getAllByRole('article')).toHaveLength(1);
   });
 
-  it('a copy card: the tile, the reason line naming the other job and its state, OK and Not the same job, then the two links', async () => {
+  it('a copy card: the tile, the reason line naming the other job and its state, Same and Different, then Compare posts', async () => {
     seed([[dupJob(1), move(1)]]);
     await live();
     const a = card('Co1');
@@ -881,8 +881,9 @@ describe('Duplicates: copies the AI moved to Done', () => {
     expect(within(a).getByText('Moved to Done Dec 16')).toBeTruthy();
     const why = a.querySelector('[data-reason]') as HTMLElement;
     expect(why.textContent).toBe('Same job as Zillow - Senior Software Development Engineer (you applied Dec 4), 92% sure');
-    expect(within(a).getAllByRole('button').map((b) => b.textContent)).toEqual(['Zillow - Senior Software Development Engineer', 'OK', 'Not the same job', 'Same job, apply anyway', 'Compare posts']); // the first is the other job's link
+    expect(within(a).getAllByRole('button').map((b) => b.textContent)).toEqual(['Zillow - Senior Software Development Engineer', 'Same', 'Different', 'Compare posts']); // the first is the other job's link
     expect(within(a).queryByRole('button', { name: copy.rejected.change })).toBeNull();
+    expect(within(a).queryByRole('button', { name: /apply anyway/i })).toBeNull();
   });
 
   it('a copy with the same title says "Same title and same job as"', async () => {
@@ -912,10 +913,10 @@ describe('Duplicates: copies the AI moved to Done', () => {
     expect(within(a).queryByText('Compare the two posts')).toBeNull();
   });
 
-  it('OK on a copy sends same:true for that move; its Undo sends today\'s body, with no same', async () => {
+  it('Same on a copy sends same:true for that move; its Undo sends today\'s body, with no same', async () => {
     seed([[dupJob(1), move(1)], [dupJob(2), move(2)]]);
     await live();
-    fireEvent.click(btn('Co1', copy.rejected.ok));
+    fireEvent.click(btn('Co1', copy.copies.same));
     const undo = await undoIn(copy.rejected.okToast('Co1'));
     expect(calls).toEqual([{ url: '/api/jobs/rejected/ok', body: { items: [{ jobId: 1, eventId: 10, same: true }] } }]);
     await waitFor(() => expect(companies()).toEqual(['Co2']));
@@ -932,10 +933,10 @@ describe('Duplicates: copies the AI moved to Done', () => {
     expect(calls[0].body).toEqual({ items: [{ jobId: 1, eventId: 10 }, { jobId: 2, eventId: 20 }, { jobId: 5, eventId: 50 }] });
   });
 
-  it('Not the same job answers same:false for the move, the card leaves, Undo names that move and brings it back', async () => {
+  it('Different answers same:false for the move, the card leaves, Undo names that move and brings it back', async () => {
     seed([[dupJob(1), move(1)], [dupJob(2), move(2)]]);
     await live();
-    fireEvent.click(btn('Co1', 'Not the same job'));
+    fireEvent.click(btn('Co1', 'Different'));
     const undo = await undoIn(copy.rejected.backToast('Co1'));
     expect(calls).toEqual([{ url: '/api/jobs/1/duplicate-answer', body: { same: false, eventId: 10 } }]);
     await waitFor(() => expect(companies()).toEqual(['Co2']));
@@ -944,20 +945,10 @@ describe('Duplicates: copies the AI moved to Done', () => {
     expect(calls[1]).toEqual({ url: '/api/jobs/1/duplicate-answer/undo', body: { eventId: 10 } });
   });
 
-  it('Same job, apply anyway answers same:true, says the AI was not marked wrong, and its Undo names the move', async () => {
-    seed([[dupJob(1), move(1)]]);
-    await live();
-    fireEvent.click(btn('Co1', 'Same job, apply anyway'));
-    const undo = await undoIn(copy.rejected.sameAnywayToast('Co1'));
-    expect(calls[0]).toEqual({ url: '/api/jobs/1/duplicate-answer', body: { same: true, eventId: 10 } });
-    fireEvent.click(undo);
-    await waitFor(() => expect(calls[1]).toEqual({ url: '/api/jobs/1/duplicate-answer/undo', body: { eventId: 10 } }));
-  });
-
   it('a refused Undo shows the server\'s message and the card stays gone; the other copy is untouched', async () => {
     seed([[dupJob(1), move(1)], [dupJob(2), move(2)]]);
     await live();
-    fireEvent.click(btn('Co1', 'Not the same job'));
+    fireEvent.click(btn('Co1', 'Different'));
     const undo = await undoIn(copy.rejected.backToast('Co1'));
     refuse = copy.rejected.undoRefused;
     fireEvent.click(undo);
@@ -969,7 +960,7 @@ describe('Duplicates: copies the AI moved to Done', () => {
     seed([[dupJob(1), move(1)]]);
     await live();
     server.use(http.post('*/api/jobs/:id/duplicate-answer', () => HttpResponse.json({ message: 'That copy was already answered.' }, { status: 400 })));
-    fireEvent.click(btn('Co1', 'Not the same job'));
+    fireEvent.click(btn('Co1', 'Different'));
     expect(await screen.findByText('That copy was already answered.')).toBeTruthy();
     expect(companies()).toEqual(['Co1']);
   });

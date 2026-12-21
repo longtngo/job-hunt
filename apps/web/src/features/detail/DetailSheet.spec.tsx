@@ -1978,7 +1978,7 @@ describe('DetailSheet', () => {
     });
   });
 
-  it('a possible duplicate shows the note with the name link and Not the same job', async () => {
+  it('a possible duplicate shows the note with the name link and Different', async () => {
     const onOpen = vi.fn();
     server.use(http.post('*/api/jobs/:id/not-duplicate', rec('POST')));
     serve(detail(2, { status: 'initialized', duplicateOf: { id: 1, company: 'Acme', companySource: 'post', via: [], url: 'https://x.com/1', status: 'ingested', archived: false, title: 'Engineer', history: [] } }));
@@ -1989,8 +1989,15 @@ describe('DetailSheet', () => {
     expect(screen.getByRole('button', { name: 'Archive' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Acme - Engineer' }));
     expect(onOpen).toHaveBeenCalledWith(1);
-    fireEvent.click(screen.getByRole('button', { name: 'Not the same job' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Different' }));
     await waitFor(() => expect(calls).toEqual([{ method: 'POST', url: '/api/jobs/2/not-duplicate', body: undefined }]));
+  });
+
+  it('a copy waiting for you shows Same, Different and Apply anyway? in the sheet (the card has no Apply anyway?)', async () => {
+    const other = { id: 1, company: 'Acme', companySource: 'post' as const, via: [], url: 'https://x.com/1', status: 'done' as const, archived: false, title: 'Engineer', history: [] };
+    await open(detail(2, { status: 'initialized', stopped: true, score: null, scoreDetail: null, duplicateOf: other, matchedBy: 'ai', matchConfidence: 61 }));
+    const row = screen.getByRole('button', { name: 'Different' }).parentElement!;
+    expect(within(row).getAllByRole('button').map((b) => b.textContent)).toEqual(['Same', 'Different', 'Apply anyway?']);
   });
 
   it('an overridden copy keeps Re-score and shows the sheet note with Undo; a similar role shows its sentence', async () => {
@@ -2031,7 +2038,7 @@ describe('DetailSheet', () => {
 
   it('a job not flagged has no duplicate note', async () => {
     await open(detail(1));
-    expect(screen.queryByRole('button', { name: 'Not the same job' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Different' })).toBeNull();
     for (const name of ['Re-score', 'Re-run research', 'Re-read the post']) expect(screen.getByRole('button', { name })).toBeTruthy();
   });
 

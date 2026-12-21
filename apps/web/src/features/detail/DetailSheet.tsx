@@ -204,7 +204,7 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
         <Button size="sm" variant="ghost" className="ml-auto" onClick={() => setClosed(closed.size ? new Set() : new Set(SECTIONS))}>{closed.size ? 'Expand all' : 'Collapse all'}</Button>
       </div>
       <div className="px-5 pb-6">
-        <DuplicateNote job={d} onOpen={onOpen} />
+        <DuplicateNote job={d} onOpen={onOpen} detail />
         <SimilarNote job={d} onOpen={onOpen} />
         <CompanyHistory d={d} onOpen={onOpen} />
         {d.researchSkipped && <p className="mt-3 rounded-md bg-muted px-3 py-2 text-[13px] text-muted-foreground">{copy.researchSkipped(d.researchSkipped.reason)}</p>}

@@ -107,7 +107,7 @@ describe('rejected copy', () => {
     const r = copy.rejected;
     expect(r.title).toBe('Rejected automatically');
     expect(r.okAll(3)).toBe('OK all 3');
-    expect(r.hint).toBe('OK clears a job from this list; it stays in Done on the Board. OK, Not right and Not the same job teach the AI.');
+    expect(r.hint).toBe('OK clears a job from this list; it stays in Done on the Board. OK, Not right, Same and Different teach the AI.');
     expect(r.ok).toBe('OK');
     expect(r.notRight).toBe('Not right, move back to To decide');
     expect(r.change).toBe('Change scores');
