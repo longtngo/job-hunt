@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { chmodSync, mkdirSync, readFileSync } from 'node:fs';
 import { hostileDir } from './test-dir';
-import { claimUpdateNotice, readJsonCapped, CHECK_EVERY_MS, FIRST_CHECK_MS, scheduleUpdateChecks, checkLatest, isNewer, isReleaseTag } from './updates';
+import { claimUpdateNotice, readJsonCapped, CHECK_EVERY_MS, FIRST_CHECK_MS, scheduleUpdateChecks, checkLatest, isNewer, isReleaseTag, updateDialog, type CheckResult } from './updates';
 
 describe('isReleaseTag', () => {
   it.each([['v2026.12.0', true], ['v2026.1.10', true], ['v2026.12.01', false], ['2026.12.0', false], ['v2026.13.0', false],
@@ -19,6 +19,7 @@ describe('checkLatest', () => {
   it('returns the version and a url built from the tag, asking the latest-release endpoint', async () => {
     const fetchJson = vi.fn(async () => ({ tag_name: 'v2026.12.2', html_url: 'https://evil.example/x' }));
     expect(await checkLatest(fetchJson, '2026.12.1')).toEqual({
+      kind: 'newer',
       version: '2026.12.2',
       url: 'https://github.com/longtngo/job-hunt/releases/tag/v2026.12.2',
     });
@@ -27,14 +28,18 @@ describe('checkLatest', () => {
   it.each([
     ['same version', { tag_name: 'v2026.12.1' }],
     ['older version', { tag_name: 'v2026.11.9' }],
+  ])('current for %s', async (_n, body) => {
+    expect(await checkLatest(async () => body, '2026.12.1')).toEqual({ kind: 'current' });
+  });
+  it.each([
     ['malformed tag', { tag_name: 'v2027.1.0/../x' }],
     ['non-string tag', { tag_name: 5 }],
     ['a tag with no leading v (the rest is a newer version)', { tag_name: 'x2026.12.5' }],
     ['an array holding a tag', { tag_name: ['v2026.12.5'] }],
     ['not an object', null],
     ['a string', 'v2027.1.0'],
-  ])('null for %s', async (_n, body) => {
-    expect(await checkLatest(async () => body, '2026.12.1')).toBeNull();
+  ])('failed (unexpected answer) for %s', async (_n, body) => {
+    expect(await checkLatest(async () => body, '2026.12.1')).toEqual({ kind: 'failed', reason: 'unexpected answer from GitHub' });
   });
   describe('logs one line per outcome', () => {
     const run = async (body: unknown) => {
@@ -43,14 +48,14 @@ describe('checkLatest', () => {
       return { r, lines };
     };
     it.each([['same version', 'v2026.12.1'], ['older version', 'v2026.11.9']])('up to date: %s', async (_n, tag) => {
-      expect(await run({ tag_name: tag })).toEqual({ r: null, lines: ['update check: up to date (v2026.12.1)'] });
+      expect(await run({ tag_name: tag })).toEqual({ r: { kind: 'current' }, lines: ['update check: up to date (v2026.12.1)'] });
     });
     it('a newer version logs nothing here (the caller logs "update available")', async () => {
       expect((await run({ tag_name: 'v2026.12.2' })).lines).toEqual([]);
     });
     it.each(['v2027.1.0/../x', 'v2026.12.0\n', '$(x) |[*] -rf', 'v' + 'a'.repeat(500)])('a rejected tag is printed quoted and cut: %j', async (tag) => {
       const { r, lines } = await run({ tag_name: tag });
-      expect(r).toBeNull();
+      expect(r).toEqual({ kind: 'failed', reason: 'unexpected answer from GitHub' });
       expect(lines).toEqual([`update check: ignored tag ${JSON.stringify(tag.slice(0, 40))}`]);
       expect(lines[0]).not.toMatch(/[\r\n]/);
     });
@@ -58,18 +63,29 @@ describe('checkLatest', () => {
       expect((await run({ tag_name: tag })).lines).toEqual([`update check: ignored tag ${shown}`]);
     });
   });
-  it('null when the fetch fails', async () => {
-    expect(await checkLatest(async () => { throw new Error('offline'); }, '2026.12.1')).toBeNull();
+  it('failed with the error message when the fetch fails (a non-2xx message is passed through)', async () => {
+    expect(await checkLatest(async () => { throw new Error('offline'); }, '2026.12.1')).toEqual({ kind: 'failed', reason: 'offline' });
+    expect(await checkLatest(async () => { throw new Error('GitHub answered 403'); }, '2026.12.1')).toEqual({ kind: 'failed', reason: 'GitHub answered 403' });
+    expect(await checkLatest(async () => { throw 'odd'; }, '2026.12.1')).toEqual({ kind: 'failed', reason: 'odd' });
   });
 });
 
+describe('updateDialog', () => {
+  it.each<[CheckResult, { message: string; buttons: string[] }]>([
+    [{ kind: 'newer', version: '2026.12.2', url: 'https://x' }, { message: 'Version 2026.12.2 is available', buttons: ['Download', 'Later'] }],
+    [{ kind: 'current' }, { message: 'Up to date (version 2026.12.1)', buttons: ['OK'] }],
+    [{ kind: 'failed', reason: 'GitHub answered 403' }, { message: "Couldn't check updates: GitHub answered 403", buttons: ['OK'] }],
+  ])('%j', (r, want) => expect(updateDialog(r, '2026.12.1')).toEqual(want));
+});
+
 describe('scheduleUpdateChecks', () => {
-  const u = (v: string) => ({ version: v, url: `https://x/${v}` });
+  const u = (v: string): CheckResult => ({ kind: 'newer', version: v, url: `https://x/${v}` });
+  const none: CheckResult = { kind: 'current' };
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
-  it('first check after 1 minute, then daily; reports each check that finds a newer version (the persisted claim dedupes the notice); a null reports nothing', async () => {
-    const answers = [u('2026.12.2'), u('2026.12.2'), null, u('2026.12.3')];
-    const check = vi.fn(async () => answers.shift() ?? null);
+  it('first check after 1 minute, then daily; reports each check that finds a newer version (the persisted claim dedupes the notice); a current result reports nothing', async () => {
+    const answers = [u('2026.12.2'), u('2026.12.2'), none, u('2026.12.3')];
+    const check = vi.fn(async () => answers.shift() ?? none);
     const got: string[] = [];
     const stop = scheduleUpdateChecks(check, (x) => got.push(x.version));
     await vi.advanceTimersByTimeAsync(FIRST_CHECK_MS - 1);
@@ -111,9 +127,33 @@ describe('scheduleUpdateChecks', () => {
     expect(onUpdate).toHaveBeenCalledTimes(1);
   });
   it('stop before the first check means no check at all', async () => {
-    const check = vi.fn(async () => null);
+    const check = vi.fn(async () => none);
     scheduleUpdateChecks(check, () => undefined)();
     await vi.advanceTimersByTimeAsync(FIRST_CHECK_MS + CHECK_EVERY_MS);
+    expect(check).not.toHaveBeenCalled();
+  });
+  it('restart() at T: the next check is at T+24h, not the old slot; a pending first check is cancelled', async () => {
+    const check = vi.fn(async () => none);
+    const s = scheduleUpdateChecks(check, () => undefined);
+    await vi.advanceTimersByTimeAsync(FIRST_CHECK_MS / 2);
+    s.restart(); // before the first check
+    await vi.advanceTimersByTimeAsync(CHECK_EVERY_MS - 1);
+    expect(check).not.toHaveBeenCalled(); // neither the 1-minute first check nor a daily slot counted from launch
+    await vi.advanceTimersByTimeAsync(1);
+    expect(check).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(CHECK_EVERY_MS / 2);
+    s.restart(); // mid-day, after the schedule is running
+    await vi.advanceTimersByTimeAsync(CHECK_EVERY_MS / 2); // the old slot
+    expect(check).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(CHECK_EVERY_MS / 2);
+    expect(check).toHaveBeenCalledTimes(2);
+  });
+  it('stop still ends everything after restart()', async () => {
+    const check = vi.fn(async () => none);
+    const s = scheduleUpdateChecks(check, () => undefined);
+    s.restart();
+    s();
+    await vi.advanceTimersByTimeAsync(2 * CHECK_EVERY_MS);
     expect(check).not.toHaveBeenCalled();
   });
 });

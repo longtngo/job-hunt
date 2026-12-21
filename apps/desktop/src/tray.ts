@@ -21,6 +21,8 @@ export const ITEM = {
   pause: 'Pause Apply for me',
   resumeApply: 'Resume Apply for me',
   download: 'Download',
+  check: 'Check updates...',
+  checking: 'Checking updates...',
   restart: 'Restart',
   diagnostics: 'Copy diagnostics',
   dataFolder: 'Open data folder',
@@ -45,10 +47,10 @@ export function parseHealth(body: unknown): HealthShell | null {
 const TAIL = [ITEM.diagnostics, ITEM.dataFolder, SEP, ITEM.login, SEP, ITEM.quit];
 
 /** The menu under the header: the state's own actions (no separator before the first), a separator, Open job-hunt, Pause when `pause`, the common tail. */
-const menu = (actions: string[], pause = false): string[] => [...actions, SEP, ITEM.open, ...(pause ? [ITEM.pause] : []), SEP, ...TAIL];
+const menu = (actions: string[], pause = false, check: string[] = []): string[] => [...actions, SEP, ITEM.open, ...(pause ? [ITEM.pause] : []), SEP, ...check, ...TAIL];
 
 /** Menu header text, warning flag and item labels per ui-spec "Menu bar". SEP is a separator. `fatal` is the API's fatal kind. */
-export function trayModel(health: HealthShell | null, state: { fatal?: string; updateAvailable?: string }): TrayModel {
+export function trayModel(health: HealthShell | null, state: { fatal?: string; updateAvailable?: string; check?: 'idle' | 'checking' }): TrayModel {
   const fatalTail = [SEP, ITEM.diagnostics, ITEM.dataFolder, SEP, ITEM.quit];
   switch (state.fatal) {
     case undefined:
@@ -60,20 +62,22 @@ export function trayModel(health: HealthShell | null, state: { fatal?: string; u
     default: // db-newer, migration-failed, and any kind not known yet: a restart cannot fix it, the screen explains
       return { status: 'job-hunt stopped working', warning: true, items: [ITEM.open, ...fatalTail] };
   }
-  if (!health) return { status: STARTING, warning: false, items: menu([]) };
+  const check = state.check ? [state.check === 'checking' ? ITEM.checking : ITEM.check] : [];
+  const m = (actions: string[], pause = false) => menu(actions, pause, check);
+  if (!health) return { status: STARTING, warning: false, items: m([]) };
   const update = state.updateAvailable ? [ITEM.download] : [];
   const kind = health.aiPaused?.kind;
-  if (kind === 'ai_auth') return { status: 'Paused: sign in to Claude', warning: true, items: menu([ITEM.signIn, ...update]) };
+  if (kind === 'ai_auth') return { status: 'Paused: sign in to Claude', warning: true, items: m([ITEM.signIn, ...update]) };
   if (kind) {
     const status = kind === 'ai_quota' ? 'Paused: Claude usage limit reached' : 'Paused: Claude needs attention'; // ponytail: billing/config/missing CLI share one line; the Inbox banner has the detail
-    return { status, warning: true, items: menu([ITEM.resumeAi, ...update]) };
+    return { status, warning: true, items: m([ITEM.resumeAi, ...update]) };
   }
   const { queued, running, paused, enabled } = health.apply;
   const on = enabled !== false; // off wins over paused and running: no Apply status, no Apply actions
-  if (on && paused) return { status: 'Apply for me is paused', warning: false, items: menu([ITEM.resumeApply, ...update]) };
-  if (on && (running || queued > 0)) return { status: `Applying: ${running ? 1 : 0} running, ${queued} queued`, warning: false, items: menu(update, true) };
-  if (state.updateAvailable) return { status: `Update available: ${state.updateAvailable}`, warning: false, items: menu(update) }; // v2: no Pause here
-  return { status: 'job-hunt is running', warning: false, items: menu([], on) };
+  if (on && paused) return { status: 'Apply for me is paused', warning: false, items: m([ITEM.resumeApply, ...update]) };
+  if (on && (running || queued > 0)) return { status: `Applying: ${running ? 1 : 0} running, ${queued} queued`, warning: false, items: m(update, true) };
+  if (state.updateAvailable) return { status: `Update available: ${state.updateAvailable}`, warning: false, items: m(update) }; // v2: no Pause here
+  return { status: 'job-hunt is running', warning: false, items: m([], on) };
 }
 
 /** The notification text when `next` is a warning that differs from `prev` (null: first sight); null otherwise. */

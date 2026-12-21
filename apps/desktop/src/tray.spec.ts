@@ -60,6 +60,28 @@ describe('trayModel', () => {
     expect(trayModel(h({ apply: apply({ enabled: true }) }), {})).toEqual(trayModel(h(), {}));
     expect(trayModel(h(), {}).items).toContain(ITEM.pause);
   });
+  describe('check updates item', () => {
+    const tail = [SEP, ITEM.diagnostics, ITEM.dataFolder, SEP, ITEM.login, SEP, ITEM.quit];
+    it.each([['idle', ITEM.check], ['checking', ITEM.checking]] as const)('%s: label sits right above Copy diagnostics', (check, label) => {
+      expect(trayModel(h(), { check }).items).toEqual([SEP, ITEM.open, ITEM.pause, SEP, label, ...tail.slice(1)]);
+      expect(trayModel(null, { check }).items).toContain(label);
+      expect(trayModel(h({ aiPaused: { kind: 'ai_auth' } }), { check }).items).toContain(label);
+      expect(trayModel(h(), { check, updateAvailable: '2026.12.1' }).items).toContain(label);
+    });
+    it('absent: not offered', () => {
+      const items = trayModel(h(), {}).items;
+      expect(items).not.toContain(ITEM.check);
+      expect(items).not.toContain(ITEM.checking);
+    });
+    it('never in a fatal menu', () => {
+      for (const fatal of ['crash-loop', 'update-installed', 'db-newer', 'some-future-kind'])
+        for (const check of ['idle', 'checking'] as const) {
+          const items = trayModel(h(), { fatal, check }).items;
+          expect(items).not.toContain(ITEM.check);
+          expect(items).not.toContain(ITEM.checking);
+        }
+    });
+  });
   it('update available idle: header, Download first, no Pause (v2)', () => {
     const m = trayModel(h(), { updateAvailable: '2026.12.1' });
     expect(m.status).toBe('Update available: 2026.12.1');

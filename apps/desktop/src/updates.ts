@@ -21,29 +21,38 @@ export function isNewer(a: string, b: string): boolean {
   return false;
 }
 
-/** Latest release newer than `current`, or null (also on any fetch/shape failure: the check is best-effort). */
+export type CheckResult = { kind: 'newer'; version: string; url: string } | { kind: 'current' } | { kind: 'failed'; reason: string };
+
+/** What the latest release is next to `current`: newer, current, or failed with a short human reason (never raw internet text). Best-effort: never throws. */
 export async function checkLatest(
   fetchJson: (url: string) => Promise<unknown>,
   current: string,
   log: (l: string) => void = () => undefined,
-): Promise<{ version: string; url: string } | null> {
+): Promise<CheckResult> {
   try {
     const body = (await fetchJson(`https://api.github.com/repos/${REPO}/releases/latest`)) as { tag_name?: unknown } | null;
     const tag = body?.tag_name;
     if (typeof tag !== 'string' || !isReleaseTag(tag)) {
       // The tag comes from the internet: printed quoted and cut, never raw.
       log(`update check: ignored tag ${typeof tag === 'string' ? JSON.stringify(tag.slice(0, 40)) : `(${tag === null ? 'null' : typeof tag})`}`);
-      return null;
+      return { kind: 'failed', reason: 'unexpected answer from GitHub' };
     }
     const version = tag.slice(1);
     if (!isNewer(version, current)) {
       log(`update check: up to date (v${current})`);
-      return null;
+      return { kind: 'current' };
     }
-    return { version, url: `https://github.com/${REPO}/releases/tag/${tag}` };
-  } catch {
-    return null;
+    return { kind: 'newer', version, url: `https://github.com/${REPO}/releases/tag/${tag}` };
+  } catch (e) {
+    return { kind: 'failed', reason: e instanceof Error ? e.message : String(e) };
   }
+}
+
+/** Copy and buttons of the dialog a manual check answers with. A newer result's first button (Download) opens its url. */
+export function updateDialog(r: CheckResult, current: string): { message: string; buttons: string[] } {
+  if (r.kind === 'newer') return { message: `Version ${r.version} is available`, buttons: ['Download', 'Later'] };
+  if (r.kind === 'current') return { message: `Up to date (version ${current})`, buttons: ['OK'] };
+  return { message: `Couldn't check updates: ${r.reason}`, buttons: ['OK'] };
 }
 
 export const FIRST_CHECK_MS = 60_000;
@@ -51,29 +60,40 @@ export const CHECK_EVERY_MS = 24 * 60 * 60_000;
 
 /**
  * First check after `FIRST_CHECK_MS`, then every `CHECK_EVERY_MS`. `onUpdate` fires for every check that finds a newer
- * version (once per version is `claimUpdateNotice`'s job, across launches; a null result, e.g. offline, reports nothing). Returns a stop function. Timers are unref'd.
+ * version (once per version is `claimUpdateNotice`'s job, across launches; current or failed reports nothing). Returns a stop function;
+ * its `restart()` is for a check run by hand: it cancels a pending first check and makes the next one a full `CHECK_EVERY_MS` away. Timers are unref'd.
  */
 export function scheduleUpdateChecks(
-  check: () => Promise<{ version: string; url: string } | null>,
+  check: () => Promise<CheckResult>,
   onUpdate: (u: { version: string; url: string }) => void,
-): () => void {
+): (() => void) & { restart: () => void } {
   const run = () =>
     void check()
-      .then((u) => {
-        if (u) onUpdate(u);
+      .then((r) => {
+        if (r.kind === 'newer') onUpdate(r);
       })
       .catch(() => undefined); // best-effort: a failed check is tomorrow's retry
   let every: ReturnType<typeof setInterval> | undefined;
-  const first = setTimeout(() => {
-    run();
+  const startEvery = () => {
+    clearInterval(every);
     every = setInterval(run, CHECK_EVERY_MS);
     every.unref();
+  };
+  const first = setTimeout(() => {
+    run();
+    startEvery();
   }, FIRST_CHECK_MS);
   first.unref();
-  return () => {
+  const stop = () => {
     clearTimeout(first);
     clearInterval(every);
   };
+  return Object.assign(stop, {
+    restart: () => {
+      clearTimeout(first);
+      startEvery();
+    },
+  });
 }
 
 export const UPDATE_FETCH_TIMEOUT_MS = 20_000;
