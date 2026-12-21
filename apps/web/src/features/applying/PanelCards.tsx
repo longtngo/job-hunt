@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { MARKED, applyCopy, possessive, statusLabel, type ApplyDetails, type ApplyRunDetail, type FieldSource, type Question, type ReviewInfo, type SentField } from '@jh/shared';
 import { Button } from '@/components/ui/button';
@@ -208,9 +208,21 @@ function Submitted({ r, onOpenJob, onClose }: { r: ApplyRunDetail } & Omit<Panel
   const snoozed = job?.status === 'snoozed';
   const at = job?.status;
   // The server says whether the send's move is still the job's newest (and the job not archived); the job has to be in Applied too, so nothing shows before it loads.
-  const canUndo = at === 'applied' && !!r.undoable;
-  // The job moved (here or elsewhere): a refusal shown belongs to the move before, and the run (not polled once submitted) is read again for undoable and jobBack.
-  useEffect(() => { undo.reset(); if (at) void qc.invalidateQueries({ queryKey: ['apply'] }); }, [at]); // eslint-disable-line react-hooks/exhaustive-deps -- reset and qc are stable
+  // undoableForMs is what was left when the server built the response: timed from its arrival on this clock, never against a server timestamp. The card hides Undo when it runs out, with no click.
+  const [lapsed, setLapsed] = useState(false);
+  const seen = useMemo(() => Date.now(), [r]); // eslint-disable-line react-hooks/exhaustive-deps -- when the card got this run, if the query has no arrival time
+  const arrived = qc.getQueryState(['apply', 'runs', r.id])?.dataUpdatedAt || seen;
+  useEffect(() => {
+    const left = arrived + (r.undoableForMs ?? 0) - Date.now();
+    setLapsed(left <= 0);
+    if (left <= 0) return;
+    const t = setTimeout(() => setLapsed(true), left);
+    return () => clearTimeout(t);
+  }, [arrived, r.undoableForMs]);
+  const canUndo = at === 'applied' && (r.undoableForMs ?? 0) > 0 && !lapsed;
+  // The job moved or was archived/unarchived (here or elsewhere): a refusal shown belongs to the move before, and the run (not polled once submitted) is read again for undoableForMs and jobBack.
+  const archived = job?.archived;
+  useEffect(() => { undo.reset(); if (at) void qc.invalidateQueries({ queryKey: ['apply'] }); }, [at, archived]); // eslint-disable-line react-hooks/exhaustive-deps -- reset and qc are stable
   // The line is read from where the job is now; before it loads, from the run.
   const moved = snoozed ? `The job is snoozed${job?.snoozeUntil ? ` until ${fullWake(new Date(job.snoozeUntil))}` : ''}.`
     : r.jobBack && (!at || at === 'ingested') ? 'The job is back in the Inbox.'

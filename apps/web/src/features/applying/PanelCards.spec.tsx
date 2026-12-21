@@ -493,7 +493,7 @@ describe('PanelCards: review', () => {
 });
 
 describe('PanelCards: submitted', () => {
-  const done = (o: Partial<ApplyRunDetail> = {}) => run({ state: 'submitted', undoable: true, turn: null, endedAt: AT, record: { host: 'h', pages: 3, fields: [], answered: 2, tookControl: 0, confirmation: 'Thank you for applying!', sent: [] }, ...o });
+  const done = (o: Partial<ApplyRunDetail> = {}) => run({ state: 'submitted', undoableForMs: 60_000, turn: null, endedAt: AT, record: { host: 'h', pages: 3, fields: [], answered: 2, tookControl: 0, confirmation: 'Thank you for applying!', sent: [] }, ...o });
   const hhmm = new Date(AT).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
 
   it("Submitted at <hh:mm>, the page's words, Applied with the follow-up day; See what was sent, Close", async () => {
@@ -534,6 +534,44 @@ describe('PanelCards: submitted', () => {
     mount(<PanelCards run={done()} {...cbs()} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Undo the move to Applied' }));
     await waitFor(() => expect(hits).toEqual([{ method: 'PATCH', path: '/api/jobs/101/status', body: { status: 'ingested', from: 'applied' } }]));
+  });
+
+  it('opened late (no time left, or none sent): no Undo and no note', async () => {
+    serve();
+    for (const o of [{ undoableForMs: 0 }, { undoableForMs: undefined }]) {
+      const { unmount } = mount(<PanelCards run={done(o)} {...cbs()} />);
+      expect(await screen.findByText(/The job moved to Applied/)).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Undo the move to Applied' })).toBeNull();
+      expect(screen.queryByText(/Undo only moves the card back/)).toBeNull();
+      unmount();
+    }
+  });
+
+  it('left open past the window: Undo and the note go when the time runs out, with no click', async () => {
+    serve();
+    mount(<PanelCards run={done({ undoableForMs: 300 })} {...cbs()} />);
+    expect(await screen.findByRole('button', { name: 'Undo the move to Applied' })).toBeTruthy();
+    expect(screen.getByText(/Undo only moves the card back/)).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Undo the move to Applied' })).toBeNull(), { timeout: 1500 });
+    expect(screen.queryByText(/Undo only moves the card back/)).toBeNull();
+  });
+
+  it('the job archived: the run is read again, and Undo goes when it has no time left', async () => {
+    serve();
+    let archived = false;
+    let gets = 0;
+    server.use(
+      http.get('*/api/jobs/:id', () => HttpResponse.json(jobDetail(101, { status: 'applied', archived }))),
+      http.get('*/api/apply/runs/:id', () => { gets++; return HttpResponse.json(done(archived ? { undoableForMs: 0 } : {})); }),
+    );
+    const Live = () => { const d = useApplyRun(1).data; return d ? <PanelCards run={d} {...cbs()} /> : null; };
+    const { qc } = mount(<Live />);
+    expect(await screen.findByRole('button', { name: 'Undo the move to Applied' })).toBeTruthy();
+    const before = gets;
+    archived = true;
+    await qc.invalidateQueries({ queryKey: ['job'] });
+    await waitFor(() => expect(gets).toBeGreaterThan(before));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Undo the move to Applied' })).toBeNull());
   });
 
   it('no Undo, and no note about it, until the job has loaded', async () => {
@@ -602,7 +640,7 @@ describe('PanelCards: submitted', () => {
 
   it('the server says the send is no longer the job\'s newest move: no Undo and no note, the job in Applied', async () => {
     serve();
-    mount(<PanelCards run={done({ undoable: false })} {...cbs()} />);
+    mount(<PanelCards run={done({ undoableForMs: 0 })} {...cbs()} />);
     expect(await screen.findByText(/The job moved to Applied with a follow-up on Dec 5/)).toBeTruthy(); // the job has loaded
     expect(screen.queryByRole('button', { name: 'Undo the move to Applied' })).toBeNull();
     expect(screen.queryByText(/Undo only moves the card back/)).toBeNull();
@@ -661,7 +699,7 @@ describe('PanelCards: submitted', () => {
 
   it('the run says the job went back, and the job is in Applied again: no second Undo', async () => {
     serve();
-    mount(<PanelCards run={done({ jobBack: true, undoable: false })} {...cbs()} />);
+    mount(<PanelCards run={done({ jobBack: true, undoableForMs: 0 })} {...cbs()} />);
     expect(await screen.findByText(/The job moved to Applied/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Undo the move to Applied' })).toBeNull();
   });
@@ -838,7 +876,7 @@ describe('one write per click', () => {
   });
 
   const rev = (o: Partial<ReviewInfo> = {}) => run({ state: 'review', turn: null, review: review(o) });
-  const done = run({ state: 'submitted', undoable: true, turn: null, endedAt: AT, record: null });
+  const done = run({ state: 'submitted', undoableForMs: 60_000, turn: null, endedAt: AT, record: null });
   it.each([
     ['Use this answer', run({ questions: [essay] }), 'POST /api/apply/runs/1/answer'],
     ['Draft again', run({ questions: [essay] }), 'POST /api/apply/runs/1/draft'],
