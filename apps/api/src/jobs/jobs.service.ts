@@ -1541,7 +1541,7 @@ export class JobsService implements OnModuleInit {
       const moves = this.movesOf(all, newest);
       const summaries = all.map((j) => this.view(j, p.version, noProfile, p.homeCity, weights, newest.get(j.id) ?? null, mineOf(j.id), applying, sent, chatted, idx, moves.get(j.id)).summary);
     const duplicates = this.duplicateEntries(moves, newest);
-    return { jobs: summaries, ...(aiPaused && { aiPaused }), noProfile, rejected: this.withCause(this.rejectedEntries(all, newest)), ...(duplicates.length && { duplicates }), line: p.autoDismissBelow };
+    return { jobs: summaries, ...(aiPaused && { aiPaused }), noProfile, rejected: this.withCause(this.rejectedEntries(all, newest)), ...(duplicates.length && { duplicates }), line: p.autoDismissBelow, now: new Date().toISOString() };
   }
 
   /** The list summaries of `ids` only (the apply queue's rows), with the open runs and sent jobs read once. */

@@ -255,7 +255,7 @@ describe('useWakeRefetch', () => {
   let inv: ReturnType<typeof vi.spyOn>;
   beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(NOW); qc = new QueryClient(); inv = vi.spyOn(qc, 'invalidateQueries'); });
   afterEach(() => { vi.useRealTimers(); });
-  const mount = (jobs: unknown[], at = 1) => renderHook((p: { jobs: unknown[]; at: number }) => useWakeRefetch(p.jobs as never, p.at), { wrapper: wrap(qc), initialProps: { jobs, at } });
+  const mount = (jobs: unknown[], at = 1, now?: string) => renderHook((p: { jobs: unknown[]; at: number }) => useWakeRefetch(p.jobs as never, p.at, now), { wrapper: wrap(qc), initialProps: { jobs, at } });
 
   it('refetches the list about a second after the soonest wake time, once', () => {
     mount([snz(1, 60_000), snz(2, 5_000), snz(3, 1_000, 'ingested'), snz(4, null)]);
@@ -318,6 +318,29 @@ describe('useWakeRefetch', () => {
     view.rerender({ jobs: [snz(1, 5_000, 'ingested')], at: 3 }); // woken: the time leaves the list
     vi.advanceTimersByTime(60_000);
     expect(inv).toHaveBeenCalledTimes(2);
+  });
+  // The device clock is the system time (NOW); the response arrived at NOW (`at`) carrying the server's clock; the wake is the server's time.
+  const skewed = (skew: number, wakeAfter: number) => mount([snz(1, wakeAfter - skew)], NOW, new Date(NOW - skew).toISOString());
+  it.each([
+    ['5 s ahead', 5_000, 5_000],
+    ['60 s ahead', 60_000, 10_000],
+    ['30 s behind', -30_000, 5_000],
+  ])('device clock %s of the server: the first refetch is +1 s after the server wakes it', (_n, skew, wakeAfter) => {
+    skewed(skew, wakeAfter);
+    vi.advanceTimersByTime(wakeAfter + 900);
+    expect(inv).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(200);
+    expect(inv).toHaveBeenCalledTimes(1);
+  });
+  it('a wake time that used its 3 attempts, left the list and came back is tried again', () => {
+    const jobs = [snz(1, -30_000)];
+    const view = mount(jobs);
+    for (let i = 2; i < 6; i++) { vi.advanceTimersByTime(0); view.rerender({ jobs, at: i }); }
+    expect(inv).toHaveBeenCalledTimes(3);
+    view.rerender({ jobs: [], at: 6 }); // woken or moved: the time leaves the list
+    view.rerender({ jobs, at: 7 }); // re-snoozed to the same time
+    vi.advanceTimersByTime(0);
+    expect(inv).toHaveBeenCalledTimes(4);
   });
   it('a changed wake time re-arms, and the list emptied of snoozed jobs disarms', () => {
     const view = mount([snz(1, 3_000)]);

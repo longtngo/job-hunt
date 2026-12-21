@@ -542,6 +542,8 @@ export interface JobsData {
   duplicates?: DuplicateEntry[];
   /** The user's auto-dismiss line. */
   line: number;
+  /** The server's clock (ISO) when it built the list; an older API has none. */
+  now?: string;
 }
 
 export interface RunRow {

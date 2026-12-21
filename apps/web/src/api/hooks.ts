@@ -24,19 +24,23 @@ const TIMER_MAX = 2 ** 31 - 1;
  * after every poll. Archived jobs are skipped (the server never wakes them, so their time would stay stuck and block every later one). A
  * time is tried up to 3 times, at +1 s, +2 s and +4 s after it (a browser clock a little ahead of the server, or a wake a few ms late, misses
  * the first); one attempt that shows the job woken ends it, since the time leaves the list. After the third it waits for the normal poll, so
- * a server that is down or slow is not asked in a loop.
+ * a server that is down or slow is not asked in a loop. `now` is the server's clock in that same response: the wake times are the server's,
+ * so the device's offset from it (`updatedAt` is when the response arrived on the device) is added to each wait, and a device clock ahead of or
+ * behind the server still fires after the server has woken the job. Without `now` (an older API) the offset is 0.
  */
-export function useWakeRefetch(jobs: JobSummary[] | undefined, updatedAt: number) {
+export function useWakeRefetch(jobs: JobSummary[] | undefined, updatedAt: number, now?: string) {
   const qc = useQueryClient();
   const tries = useRef(new Map<number, number>());
   const times = [...new Set((jobs ?? []).filter((j) => j.status === 'snoozed' && !j.archived && j.snoozeUntil).map((j) => Date.parse(j.snoozeUntil!)))].filter(Number.isFinite).sort((a, b) => a - b);
   const key = times.join();
+  const server = Date.parse(now ?? '');
+  const offset = Number.isFinite(server) ? updatedAt - server : 0;
   useEffect(() => {
     for (const t of tries.current.keys()) if (!times.includes(t)) tries.current.delete(t); // a time that left the list (woken, moved, changed) starts fresh if it returns
     const next = times.find((t) => (tries.current.get(t) ?? 0) < 3);
     if (next === undefined) return;
     const n = tries.current.get(next) ?? 0;
-    const wait = Math.max(0, next + 1000 * 2 ** n - Date.now());
+    const wait = Math.max(0, next + offset + 1000 * 2 ** n - Date.now());
     if (wait > TIMER_MAX) return;
     const t = setTimeout(() => { tries.current.set(next, n + 1); void qc.invalidateQueries({ queryKey: ['jobs'] }); }, wait);
     return () => clearTimeout(t);

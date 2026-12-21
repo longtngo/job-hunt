@@ -493,6 +493,11 @@ describe('list and detail', () => {
   const parse = { companyName: 'Acme', positionTitle: 'Eng', location: null, workMode: null, salary: null, technologies: ['ts'], description: 'd', benefits: [], companyClaims: [] };
   const score = { score: 7, rationale: 'good fit', strengths: [], gaps: [], dealbreakersHit: [] };
 
+  it('list() sends the server clock, so the web can time a wake from it', () => {
+    const now = f.svc.list().now;
+    expect(Math.abs(Date.parse(now!) - Date.now())).toBeLessThan(1000);
+  });
+
   it('fills Not listed for missing salary and location', () => {
     const id = mk();
     seedRun(f, { jobId: id, kind: 'read', state: 'done', output: parse });
