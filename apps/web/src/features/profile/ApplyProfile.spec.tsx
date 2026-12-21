@@ -10,7 +10,7 @@ import { SavedAnswers } from './SavedAnswers';
 
 const profile = (o: object = {}) => ({
   preferences: {}, resumeFile: 'cv.pdf', resumeImportedAt: 1, version: 1, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 5, quiet: false }, homeCity: null, useLearned: true,
-  apply: {}, applyStop: 'unsure', applyReviewAt: 'page', applyKeepOpenMin: 10, ...o,
+  apply: {}, applyStop: 'unsure', applyReviewAt: 'page', applyKeepOpenMin: 10, toolCalls: 8, ...o,
 });
 /** Serves the profile and records every PUT body; `answer` may answer a PUT (else: 200, and the profile keeps the change). */
 const serveProfile = (o: object = {}, answer?: (b: Record<string, unknown>) => Response | undefined) => {

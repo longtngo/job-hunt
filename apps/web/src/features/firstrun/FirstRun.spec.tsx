@@ -36,7 +36,7 @@ beforeEach(() => {
     http.post('*/api/setup/done', () => { setup = { done: true }; posts.push({ path: 'setup/done' }); return new HttpResponse(null, { status: 204 }); }),
     http.get('*/api/ai/auth', () => HttpResponse.json(auth)),
     http.get('*/api/browser', () => HttpResponse.json(browser)),
-    http.get('*/api/profile', () => HttpResponse.json({ preferences: {}, resumeFile, resumeImportedAt: null, version: 1, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 5, quiet: false }, apply: {}, applyStop: 'unsure', applyReviewAt: 'page', applyKeepOpenMin: 10 })),
+    http.get('*/api/profile', () => HttpResponse.json({ preferences: {}, resumeFile, resumeImportedAt: null, version: 1, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 5, quiet: false }, apply: {}, applyStop: 'unsure', applyReviewAt: 'page', applyKeepOpenMin: 10, toolCalls: 8 })),
     post('ai/auth/login', 200, { url: OPENED, manualUrl: MANUAL }),
     post('ai/auth/login/code', 204), post('ai/auth/login/cancel', 204), post('ai/auth/logout', 204),
     post('browser/install', 202, { installed: false, installing: true, percent: null, error: null }),

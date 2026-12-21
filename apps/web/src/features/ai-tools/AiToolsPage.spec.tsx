@@ -15,7 +15,8 @@ const reports = (o: Partial<McpServerView> = {}, r: Partial<ReportsRootView> = {
 const custom = (o: Partial<McpServerView> = {}): McpServerView => ({ id: 2, name: 'Notes search', kind: 'custom', enabled: true, features: [], argv: ['npx', '-y', 'notes-mcp'], test: test({ tools: ['find_note', 'get_note'] }), ...o });
 const list = (servers: McpServerView[], customAllowed = true) => HttpResponse.json({ servers, customAllowed, reportsRoot: '/home/u/reports' });
 let probes = 0;
-beforeEach(() => { probes = 0; });
+const PROFILE = { preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, autoDismiss: { enabled: false, below: 5, quiet: false }, apply: {}, applyStop: 'unsure', applyReviewAt: 'page', applyKeepOpenMin: 10, toolCalls: 8 };
+beforeEach(() => { probes = 0; server.use(http.get('*/api/profile', () => HttpResponse.json(PROFILE))); });
 const serve = (servers: McpServerView[], customAllowed = true, probeBody: object = { ok: true, ms: 300, tools: ['search'], folders: FOLDERS, tail: '' }) => server.use(
   http.get('*/api/ai-tools', () => list(servers, customAllowed)),
   http.post('*/api/ai-tools/probe', async ({ request }) => { probes++; const { root } = await request.json() as { root: string }; return HttpResponse.json({ name: root.replace(/\/+$/, '').split('/').pop(), ...probeBody }); }),
@@ -1362,5 +1363,37 @@ describe('AiToolsPage', () => {
     serve([]);
     renderWithClient(<AiToolsPage />);
     expect(await screen.findByText('Add a server above to tick it here.')).toBeTruthy();
+  });
+});
+
+describe('Most tool calls per answer', () => {
+  const field = async () => (await screen.findByLabelText('Most tool calls per answer')) as HTMLInputElement;
+  it('shows the saved value with its limits and help text', async () => {
+    server.use(http.get('*/api/profile', () => HttpResponse.json({ ...PROFILE, toolCalls: 12 })));
+    serve([]);
+    renderWithClient(<AiToolsPage />);
+    const f = await field();
+    expect([f.value, f.min, f.max]).toEqual(['12', '1', '50']);
+    expect(screen.getByText('More calls can find better material, but each answer takes longer and costs more.')).toBeTruthy();
+  });
+  it('typing 50 and leaving the field saves toolCalls: 50', async () => {
+    const puts: unknown[] = [];
+    server.use(http.put('*/api/profile', async ({ request }) => { puts.push(await request.json()); return HttpResponse.json({ ...PROFILE, toolCalls: 50 }); }));
+    serve([]);
+    renderWithClient(<AiToolsPage />);
+    const f = await field();
+    fireEvent.change(f, { target: { value: '50' } });
+    fireEvent.blur(f);
+    await waitFor(() => expect(puts).toEqual([{ toolCalls: 50 }]));
+  });
+  it("a 400 shows the server's message without its field prefix", async () => {
+    server.use(http.put('*/api/profile', () => HttpResponse.json({ message: 'toolCalls: Enter a whole number of calls from 1 to 50.' }, { status: 400 })));
+    serve([]);
+    renderWithClient(<AiToolsPage />);
+    const f = await field();
+    fireEvent.change(f, { target: { value: '99' } });
+    fireEvent.blur(f);
+    expect((await screen.findByRole('alert')).textContent).toBe('Enter a whole number of calls from 1 to 50.');
+    expect(f.getAttribute('aria-invalid')).toBe('true');
   });
 });
