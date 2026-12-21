@@ -26,9 +26,9 @@ export function Section({ title, badge, summary, closed, onToggle, children }: {
     <Collapsible open={!closed} onOpenChange={onToggle} className="border-b">
       <CollapsibleTrigger className="group flex w-full cursor-pointer items-center gap-2 pt-3.5 pb-2.5 text-sm font-semibold">
         <ChevronRight className="size-3.5 text-muted-foreground transition-transform group-data-[state=open]:rotate-90" />
-        <span data-testid="section-title" className="shrink-0">{title}</span>
+        <span data-testid="section-title" className="min-w-0 [overflow-wrap:anywhere] text-left">{title}</span>
         {badge}
-        <span title={summary} className="ml-auto min-w-0 truncate text-xs font-normal text-muted-foreground">{summary}</span>
+        <span title={summary} className="min-w-0 flex-1 basis-0 truncate text-right text-xs font-normal text-muted-foreground">{summary}</span>
       </CollapsibleTrigger>
       <CollapsibleContent className="pb-4">{children}</CollapsibleContent>
     </Collapsible>

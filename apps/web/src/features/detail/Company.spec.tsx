@@ -729,13 +729,16 @@ describe('Company section', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('the summary carries its full text as a title (it may be cut); the section title never shrinks', async () => {
+  it('the summary carries its full text as a title (it may be cut); the summary takes the width the title leaves and gives way first, so a long name wraps', async () => {
     const long = `${'Very Long Company Name '.repeat(5)}Inc`;
     await open(detail(66, { company: long, companyResearch: company({ client: { name: long, how: 'post' }, research: research({ name: long }) }) }));
     const title = within(section()).getByTestId('section-title');
-    expect(title.className).toMatch(/\bshrink-0\b/);
+    expect(title.className).toMatch(/overflow-wrap:anywhere/);
     const summary = title.nextElementSibling as HTMLElement;
     expect(summary.className).toMatch(/\btruncate\b/);
+    expect(summary.className).toMatch(/\bflex-1\b/);
+    expect(summary.className).toMatch(/\bbasis-0\b/);
+    expect(summary.className).toMatch(/\btext-right\b/);
     expect(summary.getAttribute('title')).toBe(`${long} · researched Nov 19`);
     expect(summary.textContent).toBe(`${long} · researched Nov 19`);
   });
