@@ -99,6 +99,20 @@ describe('cause C2: a not-ready stop, then the user takes control and sends', ()
     only(c.h);
   }), T);
 
+  // A readonly Phone comes after the not-ready field: the agent never reaches its fill, so the record must not list the planned
+  // profile phone as sent (with no name the body cannot replace it; with a name the body only says ''). Stop after the user's send.
+  for (const ph of ['', ' name=ph']) {
+    const page = `<form id=f method=post action=/slow-ok>${NE}<label for=n>Your nick*</label><input id=n name=n required readonly><label for=p>Phone</label><input id=p${ph} type=tel readonly><button type=submit>Submit</button></form>`;
+    it(`a field fill never reached (readonly Phone${ph || ', no name'}) is not recorded as sent`, withRunner({ '/real': { html: page }, '/slow-ok': { ...RECEIVED, delayMs: 1500 } }, {}, async (c) => {
+      await stopped(c);
+      const deadline = Date.now() + 5000;
+      while (!c.g.gate.passes().some((x) => x.body) && Date.now() < deadline) await wait(25);
+      await c.runner.stop();
+      expect(c.h.state).toEqual({ s: 'confirm' });
+      expect(labels(c.h)).toEqual(['Full name', 'Email', 'Your nick']);
+    }), T);
+  }
+
   // The not-ready stop at the read after the fill (the other sites share the helper): the Yes press was written, then the
   // agent's Phone fill un-pressed it. The page sends no body field for a pair, so only the helper's exclusion keeps "Yes" out.
   const TITLE = 'Are you authorized to work in the United States?';
@@ -117,4 +131,44 @@ document.getElementById('ph').addEventListener('input', () => document.querySele
     expect(h.calls.at(-1)).toBe('submitted');
     expect(labels(h)).toEqual(['Full name', 'Email', 'Phone']);
   }), T);
+});
+
+describe('an agent release whose send is in flight, then Stop (backlog 36, same symptom)', () => {
+  const approved = async ({ f, h, runner }: Parameters<Parameters<typeof withRunner>[2]>[0]) => {
+    void runner.run(f.url('/real'));
+    await h.until('review');
+    runner.approve();
+    const deadline = Date.now() + 10_000;
+    while (!h.steps.some((x) => x.text.startsWith('Clicked')) && Date.now() < deadline) await wait(25);
+    expect(h.steps.some((x) => x.text.startsWith('Clicked'))).toBe(true);
+  };
+  it('Stop while the outcome is awaited: confirm, the approved fields recorded once each', withRunner(SLOW, { stop: 'always' }, async (c) => {
+    await approved(c);
+    await c.runner.stop();
+    expect(c.h.state).toEqual({ s: 'confirm' });
+    expect(labels(c.h)).toEqual(['Full name', 'Email']);
+    expect(c.h.records.at(-1)?.sent?.length).toBeGreaterThan(0);
+  }), T);
+
+  it('release that goes through records each field once', withRunner({ '/real': { html: form('/apply-ok') }, '/apply-ok': RECEIVED }, { stop: 'always' }, async ({ f, h, runner }) => {
+    void runner.run(f.url('/real'));
+    await h.until('review');
+    runner.approve();
+    for (const t = Date.now(); !h.calls.includes('submitted') && Date.now() - t < 20_000; ) await wait(50);
+    expect(h.calls).toContain('submitted');
+    expect(labels(h)).toEqual(['Full name', 'Email']);
+  }), T);
+
+  it('Stop before the click (in beforeRelease): confirm, no fields', async () => {
+    let r: ApplyRunner | undefined;
+    await withRunner(SLOW, { stop: 'always', beforeRelease: () => r?.stop() }, async (c) => {
+      r = c.runner;
+      void c.runner.run(c.f.url('/real'));
+      await c.h.until('review');
+      c.runner.approve();
+      await c.h.until('confirm');
+      expect(c.h.steps.map((s) => s.text).some((t) => t.startsWith('Clicked'))).toBe(false);
+      expect(labels(c.h) ?? []).toEqual([]);
+    })();
+  }, T);
 });

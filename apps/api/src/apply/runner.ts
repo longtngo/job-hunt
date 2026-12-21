@@ -1946,9 +1946,13 @@ export class ApplyRunner {
       this.set('running');
       return 'again';
     }
+    this.ac.signal.throwIfAborted(); // Stop during the look is still before the click
     const page = this.page as Page;
     const forward = before.forward as NonNullable<PageRead['forward']>;
     const at = this.now();
+    // The click is made from here: the approved fields join the record now, so a Stop while the outcome is awaited (which
+    // throws) still has them when toConfirm records. Never pushed again below.
+    this.sent.push(...fields);
     const w = gate.openRelease();
     let out: Awaited<ReturnType<typeof awaitOutcome>>;
     try {
@@ -1970,7 +1974,6 @@ export class ApplyRunner {
     this.runCarrying = gate.hasCarryingPass();
     const passes = gate.passes().filter((p) => p.window === 'release' && p.at >= at && !p.draft);
     for (const p of passes) host.step({ kind: 'sent', text: `Sent ${p.method} ${p.host}${p.path} (${p.status ?? 'no answer'})` });
-    this.sent.push(...fields);
     this.pageFields = [];
     this.recordSent();
     switch (out.kind) {
