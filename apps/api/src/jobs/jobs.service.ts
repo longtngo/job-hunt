@@ -806,6 +806,10 @@ export class JobsService implements OnModuleInit {
       if (this.now() - last.at.getTime() > UNDO_WINDOW) throw new BadRequestException('Too late to undo that move');
       tx.update(ratingEvents).set({ statusEventId: null }).where(and(eq(ratingEvents.statusEventId, last.id), eq(ratingEvents.by, 'agent'))).run();
       tx.delete(ratingEvents).where(eq(ratingEvents.statusEventId, last.id)).run(); // foreign keys need it gone first
+      // Same on a waiting copy (initialized -> done, 'duplicate') wrote its same=true answer at the event's own time: take it back too.
+      if (last.fromStatus === 'initialized' && last.toStatus === 'done' && last.note === 'duplicate') {
+        tx.delete(duplicateAnswers).where(and(eq(duplicateAnswers.jobId, jobId), eq(duplicateAnswers.same, true), eq(duplicateAnswers.at, last.at))).run();
+      }
       tx.delete(statusEvents).where(eq(statusEvents.id, last.id)).run();
       const followUp = last.followUpSet || last.toStatus === 'done' ? { followUpOn: u.followUpOn as string | null, followUpReason: u.followUpReason as string | null } : {};
       tx.update(jobs).set({ status: last.fromStatus as Status, outcome: u.outcome as Outcome | null, statusChangedAt: new Date(u.statusChangedAt as number),
@@ -1186,6 +1190,22 @@ export class JobsService implements OnModuleInit {
       }
     });
     if (p.archived && !j.archivedAt) this.leftInbox(jobId);
+  }
+
+  /** "Same" on a copy waiting in Needs your attention: moves it to Done as a duplicate and, when its newest match named the job the flag
+   * names, records a counted same=true answer so the AI check learns. All or nothing. Undo is undoMove with the returned eventId. */
+  sameCopy(jobId: number): { eventId: number } {
+    const j = this.job(jobId);
+    if (j.archivedAt) throw new BadRequestException('Restore the job first');
+    if (!stoppedByFlag(j)) throw new BadRequestException('This job is not a copy waiting for you');
+    return this.db.transaction(() => {
+      const eventId = this.setStatus(jobId, 'done', 'user', { outcome: 'Abandoned', note: 'duplicate' }).eventId!;
+      const said = sinceRead(this.pipelineRuns(jobId), 'match');
+      if (said && matchOutput(said)?.copyOf === j.duplicateOf && !this.newestAnswer(jobId, said.id)) {
+        writeDupAnswer(this.db, jobId, said.id, true, this.db.select().from(statusEvents).where(eq(statusEvents.id, eventId)).get()!.at);
+      }
+      return { eventId };
+    });
   }
 
   /** "Not the same job": clears the flag (or dismisses the blocking job), remembers the pair, and on a stopped copy re-runs the

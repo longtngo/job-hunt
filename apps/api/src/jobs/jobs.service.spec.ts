@@ -7,7 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { agreement, autoDismissAfterRefreshNote, autoDismissNote, companyKey, copy, DAY, DEFAULT_WEIGHTS, differ, foldRatings, newLessons, RESEARCH_TTL_DAYS, SCORE_KEYS, YourScoresPatch } from '@jh/shared';
 import { ActivityService } from '../activity/activity.service';
 import { applyRuns, chatMessages, duplicateAnswers, jobs, learnedPrefs, profile, ratingEvents, rounds, runs, statusEvents } from '../db/schema';
-import { cardCompany, dismissedOf, historyOf, resumeStep, type RunRow } from './jobs.service';
+import { cardCompany, dismissedOf, historyOf, resumeStep, stoppedByFlag, type RunRow } from './jobs.service';
+import { matchExamples } from './duplicates';
 import { chatJobOf } from '../chat/chat.service';
 import { makeFixture, scoreOut, seedRun, type Fixture } from './test-helpers';
 import { forgetScoreInputs, noteScoreInputs, ratingRows, scorePrefs, storedPairs } from '../learning/state';
@@ -3644,6 +3645,57 @@ describe('OK, move back and their Undos', () => {
         f.clock.t += 1000;
         f.svc.undoDupAnswer(id, ev);
         expect(f.cancelled).toEqual([id]);
+      });
+    });
+
+    describe('Same on a waiting copy', () => {
+      const events = (id: number) => f.handle.db.select().from(statusEvents).where(eq(statusEvents.jobId, id)).all();
+      it('moves it to Done as a duplicate, keeps the flag, records a counted same=true answer the AI check learns from', () => {
+        const orig = mk('https://o.com/j/1');
+        seedRun(f, { jobId: orig, kind: 'read', state: 'done', output: { companyName: 'Acme', positionTitle: 'Staff Engineer', location: null, workMode: null, salary: null, technologies: [], description: 'd', benefits: [], companyClaims: [], postedBy: [], employer: null } });
+        const w = waiting('https://a.com/j/1', orig);
+        f.svc.sameCopy(w.id);
+        expect(status(w.id)).toMatchObject({ status: 'done', outcome: 'Abandoned', duplicateOf: orig });
+        expect(answers(w.id)).toEqual([expect.objectContaining({ runId: w.run, same: true })]);
+        expect(matchExamples(f.handle.db, 'Acme')).toEqual([expect.objectContaining({ same: true })]);
+      });
+      it('Undo puts it back waiting in attention and takes the answer back', () => {
+        const orig = mk('https://o.com/j/1');
+        const w = waiting('https://a.com/j/1', orig);
+        const { eventId } = f.svc.sameCopy(w.id);
+        f.svc.undoMove(w.id, eventId);
+        expect(status(w.id).status).toBe('initialized');
+        expect(stoppedByFlag(status(w.id))).toBe(true);
+        expect(answers(w.id)).toEqual([]);
+      });
+      it('refuses an archived copy, an Inbox job, a moved copy and a plain job, writing nothing', () => {
+        const orig = mk('https://o.com/j/1');
+        const arch = waiting('https://a.com/j/1', orig);
+        f.svc.patch(arch.id, { archived: true });
+        const inbox = waiting('https://b.com/j/1', orig);
+        f.handle.db.update(jobs).set({ status: 'ingested' }).where(eq(jobs.id, inbox.id)).run();
+        const mv = moved('https://c.com/j/1', orig);
+        const plain = mk('https://d.com/j/1');
+        for (const id of [arch.id, inbox.id, mv.id, plain]) {
+          const before = [events(id).length, answers(id).length, status(id).status];
+          expect(() => f.svc.sameCopy(id)).toThrow(BadRequestException);
+          expect([events(id).length, answers(id).length, status(id).status]).toEqual(before);
+        }
+      });
+      it('a copy whose newest match found no same job moves to Done and records no answer', () => {
+        const orig = mk('https://o.com/j/1');
+        const w = waiting('https://a.com/j/1', orig, { copyOf: null, checked: [orig], failed: false, verdict: 'different', confidence: 30, reason: 'r' });
+        f.svc.sameCopy(w.id);
+        expect(status(w.id).status).toBe('done');
+        expect(answers(w.id)).toEqual([]);
+      });
+      it('is all or nothing: a failing answer insert leaves the status and its events alone', () => {
+        const orig = mk('https://o.com/j/1');
+        const w = waiting('https://a.com/j/1', orig);
+        f.handle.sqlite.exec("CREATE TRIGGER no_answers BEFORE INSERT ON duplicate_answers BEGIN SELECT RAISE(ABORT, 'x'); END");
+        const n = events(w.id).length;
+        expect(() => f.svc.sameCopy(w.id)).toThrow();
+        expect([status(w.id).status, events(w.id).length]).toEqual(['initialized', n]);
       });
     });
   });

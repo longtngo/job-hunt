@@ -104,6 +104,11 @@ export class JobsController {
     return { ...this.jobs.detail(id), eventId };
   }
 
+  @Post(':id/same') same(@Param('id', ParseIntPipe) id: number) {
+    const { eventId } = this.jobs.sameCopy(id);
+    return { ...this.jobs.detail(id), eventId };
+  }
+
   @Put(':id/scores') scores(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
     const { source, ...patch } = parse(ScoresBody, body);
     this.jobs.setScores(id, patch, source);
