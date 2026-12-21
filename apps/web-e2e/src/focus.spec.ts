@@ -144,9 +144,15 @@ test.describe('focus returns', () => {
   }
   const inApplied = (page: Page) => page.getByRole('region', { name: 'Applied' }).getByRole('article');
 
-  // The card leaves Applied, then the rejection puts it back; asked sooner, it still holds the focus it had before the drop.
-  async function expectRolledBack(page: Page) {
-    await expect(inApplied(page)).toHaveCount(0);
+  // The card leaves Applied ~115 ms after Space, then the delayed rejection puts it back 20-100 ms later; polling toHaveCount(0) misses that window, so an in-page observer latches the moment Applied empties.
+  async function dropAndExpectRolledBack(page: Page) {
+    await page.evaluate(() => {
+      const w = window as unknown as { __appliedEmptied: boolean };
+      w.__appliedEmptied = false;
+      new MutationObserver(() => { if (!document.querySelector('section[aria-label="Applied"] article')) w.__appliedEmptied = true; }).observe(document.body, { subtree: true, childList: true });
+    });
+    await page.keyboard.press('Space');
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __appliedEmptied: boolean }).__appliedEmptied)).toBe(true);
     await expect(inApplied(page)).toHaveCount(1);
     await expectFocus(page, inApplied(page));
   }
@@ -156,8 +162,7 @@ test.describe('focus returns', () => {
     await page.goto('/');
     await page.getByRole('tab', { name: 'Board' }).click();
     await liftTo(page, 'Screening');
-    await page.keyboard.press('Space');
-    await expectRolledBack(page);
+    await dropAndExpectRolledBack(page);
   });
 
   test('a keyboard drop the server rejects into a column the user folded: focus goes from its strip to the card in Applied', async ({ page }) => {
@@ -166,8 +171,7 @@ test.describe('focus returns', () => {
     await page.goto('/');
     await page.getByRole('tab', { name: 'Board' }).click();
     await liftTo(page, 'Screening');
-    await page.keyboard.press('Space');
-    await expectRolledBack(page);
+    await dropAndExpectRolledBack(page);
   });
 
   test('a keyboard drop to Done keeps focus on the card in Done', async ({ page }) => {
