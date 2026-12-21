@@ -3689,6 +3689,24 @@ describe('OK, move back and their Undos', () => {
         expect(status(w.id).status).toBe('done');
         expect(answers(w.id)).toEqual([]);
       });
+      it('Different on a copy the user said Same to ends the answers [true, false]; the AI check then learns the pair as different', () => {
+        const orig = mk('https://o.com/j/1');
+        seedRun(f, { jobId: orig, kind: 'read', state: 'done', output: { companyName: 'Acme', positionTitle: 'Staff Engineer', location: null, workMode: null, salary: null, technologies: [], description: 'd', benefits: [], companyClaims: [], postedBy: [], employer: null } });
+        const w = waiting('https://a.com/j/1', orig);
+        f.svc.sameCopy(w.id);
+        f.clock.t += 1000;
+        f.svc.notDuplicate(w.id);
+        expect(answers(w.id).map((a) => a.same)).toEqual([true, false]);
+        expect(matchExamples(f.handle.db, 'Acme')).toEqual([expect.objectContaining({ same: false })]);
+      });
+      it('Same cancels the job\'s queued and running AI work once; a refused Same does not', () => {
+        const orig = mk('https://o.com/j/1');
+        const w = waiting('https://a.com/j/1', orig);
+        expect(() => f.svc.sameCopy(orig)).toThrow(BadRequestException);
+        expect(f.cancelled).toEqual([]);
+        f.svc.sameCopy(w.id);
+        expect(f.cancelled).toEqual([w.id]);
+      });
       it('is all or nothing: a failing answer insert leaves the status and its events alone', () => {
         const orig = mk('https://o.com/j/1');
         const w = waiting('https://a.com/j/1', orig);

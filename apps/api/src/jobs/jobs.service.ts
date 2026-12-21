@@ -1204,6 +1204,7 @@ export class JobsService implements OnModuleInit {
       if (said && matchOutput(said)?.copyOf === j.duplicateOf && !this.newestAnswer(jobId, said.id)) {
         writeDupAnswer(this.db, jobId, said.id, true, this.db.select().from(statusEvents).where(eq(statusEvents.id, eventId)).get()!.at);
       }
+      this.enqueuer.cancelJob(jobId); // I10: nothing queued or running for the copy goes on, as for the AI's own move
       return { eventId };
     });
   }
@@ -1226,8 +1227,10 @@ export class JobsService implements OnModuleInit {
       this.db.update(jobs).set(cleared).where(eq(jobs.id, jobId)).run();
       // A copy waiting in Needs your attention whose judge said same: this answer is a counted "not the same" for that match (no Undo, as the
       // button has none here). A moved copy's answer row is already written (dupAnswer), and Apply anyway records none.
-      const said = stopped ? sinceRead(this.pipelineRuns(jobId), 'match') : undefined;
-      if (said && matchOutput(said)?.copyOf === other && !this.newestAnswer(jobId, said.id)) writeDupAnswer(this.db, jobId, said.id, false, new Date(this.now()));
+      // A Done copy the user said Same to (sameCopy) keeps its same=true answer: this answer appends a same=false after it, so the newest one (what matchExamples reads) is Different.
+      const said = stopped || j.status === 'done' ? sinceRead(this.pipelineRuns(jobId), 'match') : undefined;
+      const prev = said && matchOutput(said)?.copyOf === other ? this.newestAnswer(jobId, said.id) : undefined;
+      if (said && matchOutput(said)?.copyOf === other && (stopped ? !prev : prev?.same === true)) writeDupAnswer(this.db, jobId, said.id, false, new Date(this.now()));
       if (j.status === 'done') return; // any flagged Done job (a moved copy whose outcome the user changed, or one the user put in Done): no AI work on it, the flag and the pair are all this answer changes
       // A flag on an Inbox job ended its re-read's chain at the match; a job blocked only through blockedBy lost no step.
       if (!stopped && j.duplicateOf === null) return;
