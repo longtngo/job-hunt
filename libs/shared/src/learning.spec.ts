@@ -3,11 +3,14 @@ import {
   agreement,
   capLearned,
   differ,
+  chipHits,
+  normText,
   foldNotes,
   foldRatings,
   learnedLine,
   lessons,
   newLessons,
+  lessonStats,
   nets,
   normalizeAdjustments,
   pairs,
@@ -85,6 +88,13 @@ describe('foldNotes', () => {
 });
 
 describe('lessons', () => {
+  it('lessonStats: lessons is rated jobs plus comment-only jobs, a job counted once', () => {
+    const rows = [1, 2, 3].map((j) => score(j, 'overall', 6));
+    const st = lessonStats(rows, [3, 4, 5]);
+    expect(st.lessons).toBe(5);
+    expect(st.rated.length).toBe(3);
+    expect(lessonStats(rows).lessons).toBe(3);
+  });
   it('weighs a rating 1, applied 0.5, ok 0.25, and a signal-only job is not rated', () => {
     const m = lessons([score(1, 'pay', 6), row(1, 'applied'), row(1, 'ok'), row(2, 'pass')]);
     expect(m.get(1)).toEqual({ jobId: 1, ratings: { pay: 6 }, signals: { ok: 1, moved_back: 0, applied: 1, pass: 0 }, weight: 1.75, rated: true });
@@ -100,6 +110,17 @@ describe('lessons', () => {
 });
 
 describe('newLessons', () => {
+  it('newLessons: +1 per comment past the comment cursor; its own pass row is not counted again', () => {
+    const rows = [row(9, 'pass', { id: 10, statusEventId: 40 })];
+    expect(newLessons(rows, 0, [{ jobId: 9, eventId: 40 }], 0)).toBe(1);
+    expect(newLessons(rows, 0, [{ jobId: 9, eventId: 40 }], 40)).toBe(0.5);
+    expect(newLessons(rows, 0)).toBe(0.5);
+  });
+  it('newLessons: a pass row already behind the cursor is not subtracted; only the matching comment is', () => {
+    const rows = [row(9, 'pass', { id: 10, statusEventId: 40 }), row(8, 'pass', { id: 11, statusEventId: 41 })];
+    expect(newLessons(rows, 10, [{ jobId: 9, eventId: 40 }, { jobId: 8, eventId: 41 }], 0)).toBe(2);
+    expect(newLessons(rows, 0, [{ jobId: 9, eventId: 40 }, { jobId: 7, eventId: 99 }], 0)).toBe(2.5);
+  });
   it('five jobs rated after the cursor are 5', () => {
     expect(newLessons([1, 2, 3, 4, 5].map((j) => score(j, 'pay', 6)), 0)).toBe(5);
   });
@@ -321,6 +342,10 @@ describe('capLearned (R2)', () => {
   const sc = (o: object = {}) => ({ score: 7, rationale: 'r', strengths: [], gaps: [], dealbreakersHit: [], breakdown: { skills: 7, level: 7, location: 7, pay: 4, culture: 7 }, ...o }) as never;
   const a = (criterion: string, delta: number, preferenceId = 1) => ({ criterion, delta, preferenceId, because: 'b' }) as never;
   const all = () => true;
+  it('capLearned keeps a learned-hit cap after a cut adjustment', () => {
+    const r = capLearned(sc({ score: 2, dealbreakersHit: ['Post requires C#/.NET as the primary language'], learnedHits: [{ id: 7, text: 'Post requires C#/.NET as the primary language' }] }), [a('pay', -3)], { pay: { lower: -2 } }, all);
+    expect(r.scored.score).toBeLessThanOrEqual(2);
+  });
   it('cuts to the bias and puts the rest back into the breakdown and a fifth into the score', () => {
     const r = capLearned(sc(), [a('pay', -3)], { pay: { lower: -2 } }, all);
     expect(r.adjustments).toEqual([a('pay', -2)]);
@@ -543,8 +568,8 @@ describe('copy.learning, word for word from the design and the agreed UI', () =>
     expect(l.matchedOnly(5)).toBe("On only 5 of your last 10 rated jobs were the AI's scores within 1 point of yours on average.");
     expect(l.nothing).toBe('Not adjusted: nothing the scorer learned changes this job.');
     expect(l.below(0)).toBe('Not adjusted. Rate this job yourself to start teaching the scorer.');
-    expect(l.below(3)).toBe('Not adjusted yet: you have rated 3 of 5 jobs. Rate 2 more jobs before your ratings change scores.');
-    expect(l.below(4)).toBe('Not adjusted yet: you have rated 4 of 5 jobs. Rate 1 more job before your ratings change scores.');
+    expect(l.below(3)).toBe('Not adjusted yet: the scorer has learned from 3 of 5 jobs. Rate or comment on 2 more jobs before they change scores.');
+    expect(l.below(4)).toBe('Not adjusted yet: the scorer has learned from 4 of 5 jobs. Rate or comment on 1 more job before they change scores.');
     expect(l.off).toBe('Not adjusted: Use these when scoring is off.');
     expect(l.noPrefs).toBe('Not adjusted: the scorer has nothing learned to use yet.');
     expect(l.scoredBefore).toBe('Scored before the scorer learned from your ratings. Re-score to adjust it.');
@@ -553,7 +578,7 @@ describe('copy.learning, word for word from the design and the agreed UI', () =>
   });
   it('profile', () => {
     expect(l.title).toBe('How the scorer learns from you');
-    expect(l.few(3)).toBe('3 jobs rated. Not enough to learn from yet.');
+    expect(l.few(3)).toBe('3 jobs rated or commented on. Not enough to learn from yet.');
     expect(l.fewMore(3)).toBe('2 more and the scorer starts using them.');
     expect(l.agreement(8, 10, 19, 25)).toBe("On 8 of your last 10 rated jobs, the AI's scores for what you rated were within 1 point of yours on average (19 of all 25).");
     expect(l.dropped(5, 10, 8, 10)).toBe('within 1 point of your ratings on average on 5 of your last 10 rated jobs, down from 8 of 10.');
@@ -562,12 +587,34 @@ describe('copy.learning, word for word from the design and the agreed UI', () =>
     expect(l.differ('level', 0.5)).toBe('You rate level 0.5 higher than the AI');
     expect(l.differ('skills', -0.4)).toBe('About the same');
     expect(l.differ('bonus_equity', 1.2)).toBe('You rate bonus & equity 1.2 higher than the AI');
-    expect(l.deleted).toBe('Deleted. The scorer stops using it now; it may learn it again if new ratings point that way.');
+    expect(l.chip.waiting(1, 2)).toBe('Waiting for more comments (1 of 2)');
+    expect(l.chip.paused(1)).toBe('Paused: you moved back 1 job it rejected');
+    expect(l.warn.ignored('note', 'no remote')).toBe('Ignored because it conflicts with your note: "no remote". Your words win. Switch it on if you want it anyway.');
+    expect(l.fromComments(1)).toBe('From 1 comment');
+    expect(l.source('Dev', 'Acme', 'no ruby experience')).toBe('Dev @ Acme - "no ruby experience"');
     expect(l.failed('Claude timed out.')).toBe("Couldn't learn from your ratings: Claude timed out.");
     expect(l.weighted(1.75)).toBe('Weighted, that is 1.75 lessons.');
   });
   it('holds no em-dash, undefined or NaN', () => {
     const all = JSON.stringify(l) + [l.few(1), l.fewMore(4), l.agreement(1, 2, 3, 4), l.dropped(1, 2, 3, 4), l.differ('pay', 2), l.failed('x'), l.ratingsOf5(2), l.sinceLearning(2), l.fromRated(2)].join();
     expect(all).not.toMatch(/—|undefined|NaN/);
+  });
+});
+
+describe('normText', () => {
+  it('trims, collapses every run of whitespace (newline, tab, no-break space) to one space, and lower-cases', () => {
+    expect(normText('  Post \t requires\n C#  ')).toBe('post requires c#');
+    expect(normText('-x  *Y|[z] $')).toBe('-x *y|[z] $'); // other characters are left alone
+    expect(normText('   ')).toBe('');
+  });
+});
+
+describe('chipHits', () => {
+  it('keeps the chip hits and drops the ones a learned rule owns (exact text)', () => {
+    expect(chipHits(['No agencies', 'Rule A', 'rule a'], [{ text: 'Rule A' }])).toEqual(['No agencies', 'rule a']);
+    expect(chipHits(['Rule A'], [{ text: 'Rule A' }])).toEqual([]);
+    expect(chipHits(['Chip'], [])).toEqual(['Chip']);
+    expect(chipHits(['Chip'], undefined)).toEqual(['Chip']);
+    expect(chipHits(undefined, [{ text: 'x' }])).toEqual([]);
   });
 });

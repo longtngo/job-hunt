@@ -10,7 +10,7 @@ import { applyRuns, chatMessages, duplicateAnswers, jobs, learnedPrefs, profile,
 import { cardCompany, dismissedOf, historyOf, resumeStep, stoppedByFlag, type RunRow } from './jobs.service';
 import { matchExamples } from './duplicates';
 import { chatJobOf } from '../chat/chat.service';
-import { makeFixture, scoreOut, seedRun, type Fixture } from './test-helpers';
+import { makeFixture, rejectedBy, scoreOut, seedRule, seedRun, type Fixture } from './test-helpers';
 import { forgetScoreInputs, noteScoreInputs, ratingRows, scorePrefs, storedPairs } from '../learning/state';
 
 let f: Fixture;
@@ -5072,6 +5072,158 @@ describe('copies of applied jobs (similarApplied, companyJobs)', () => {
     const few = reads();
     flagged(12);
     expect(reads()).toBe(few);
+  });
+});
+
+describe('rejected entries name their cause', () => {
+  beforeEach(() => { f.handle.db.update(profile).set({ autoDismissOn: true, autoDismissBelow: 5 }).run(); });
+  /** A job the user commented on, so it backs a rule. */
+  const commented = (n: number) => {
+    const id = mk(`https://a.com/j/c${n}`);
+    f.svc.setStatus(id, 'done', 'user', { outcome: 'Abandoned', note: `no ${n}` });
+    return id;
+  };
+  const rejected = (jobId: number) => f.svc.list().rejected.find((r) => r.jobId === jobId);
+  const why = (ruleId: number) => ({ [`d${ruleId}`]: 'because' });
+  /** `rejectedBy`, then the stored score output also carries the why. */
+  const rejectWith = (jobId: number, ruleId: number, text: string) => {
+    seedRun(f, { jobId, kind: 'score', state: 'done', output: { ...scoreOut(2), dealbreakersHit: [text], learnedHits: [{ id: ruleId, text }], dealbreakerWhy: why(ruleId) } });
+    f.scoreDone(jobId, 2);
+  };
+
+  it('a job a learned rule rejected lists rule id, text, why, support, move-backs and N', () => {
+    f.handle.db.update(profile).set({ learnRuleMin: 3 }).run();
+    const rule = seedRule(f, { text: 'No onsite', jobs: [commented(1), commented(2), commented(3)] });
+    const mb = mk('https://a.com/j/mb');
+    f.svc.moveBack(mb, rejectedBy(f, mb, [{ id: rule, text: 'No onsite' }]));
+    const j = mk('https://a.com/j/x');
+    rejectWith(j, rule, 'No onsite');
+    expect(rejected(j)).toMatchObject({ rule: { id: rule, text: 'No onsite', why: 'because', support: 3, movedBack: 1, min: 3, deleted: false } });
+    expect(rejected(j)?.dealbreaker).toBeUndefined();
+  });
+
+  it('after the rule is deleted: id null, deleted true', () => {
+    const rule = seedRule(f, { text: 'No onsite', jobs: [commented(1)] });
+    const j = mk('https://a.com/j/x');
+    rejectWith(j, rule, 'No onsite');
+    f.handle.db.update(learnedPrefs).set({ state: 'deleted' }).where(eq(learnedPrefs.id, rule)).run();
+    expect(rejected(j)?.rule).toEqual({ id: null, text: 'No onsite', why: 'because', support: 0, movedBack: 0, min: 2, deleted: true });
+  });
+
+  it('after a rewrite (new lineage): id null, deleted false, the hit text, no why', () => {
+    const rule = seedRule(f, { text: 'No onsite', jobs: [commented(1)] });
+    const j = mk('https://a.com/j/x');
+    rejectWith(j, rule, 'No onsite');
+    f.handle.db.update(learnedPrefs).set({ state: 'replaced' }).where(eq(learnedPrefs.id, rule)).run();
+    seedRule(f, { text: 'No hybrid' }); // a new lineage of its own
+    expect(rejected(j)?.rule).toEqual({ id: null, text: 'No onsite', why: null, support: 0, movedBack: 0, min: 2, deleted: false });
+  });
+
+  it('after an unchanged restate: links to the new row', () => {
+    const rule = seedRule(f, { text: 'No onsite', jobs: [commented(1)] });
+    const j = mk('https://a.com/j/x');
+    rejectWith(j, rule, 'No onsite');
+    f.handle.db.update(learnedPrefs).set({ state: 'replaced' }).where(eq(learnedPrefs.id, rule)).run();
+    const next = seedRule(f, { text: 'No onsite', jobs: [commented(2), commented(3)], lineageId: rule });
+    expect(rejected(j)?.rule).toMatchObject({ id: next, text: 'No onsite', support: 2, deleted: false });
+  });
+
+  /** Rejected jobs of every kind of cause: `n` of each, so the list has 6n entries. */
+  const setup = () => {
+    const live = seedRule(f, { text: 'No onsite', jobs: [commented(100), commented(101)] });
+    const gone = seedRule(f, { text: 'No hybrid', jobs: [commented(102)] });
+    f.handle.db.update(learnedPrefs).set({ state: 'deleted' }).where(eq(learnedPrefs.id, gone)).run();
+    return { live, gone };
+  };
+  let seq = 0;
+  const mixed = (n: number, { live, gone } = setup()) => {
+    const ids = { rule: [] as number[], chip: [] as number[], both: [] as number[], rated: [] as number[], deleted: [] as number[], rescored: [] as number[] };
+    for (let i = 0; i < n; i++) {
+      const r = mk(`https://a.com/j/r${seq}-${i}`);
+      rejectWith(r, live, 'No onsite');
+      ids.rule.push(r);
+      const c = mk(`https://a.com/j/c${seq}-${i}`);
+      seedRun(f, { jobId: c, kind: 'score', state: 'done', output: { ...scoreOut(2), dealbreakersHit: ['No crypto'] } });
+      f.scoreDone(c, 2);
+      ids.chip.push(c);
+      const b = mk(`https://a.com/j/b${seq}-${i}`);
+      rejectedBy(f, b, [{ id: live, text: 'No onsite' }], ['No crypto']);
+      ids.both.push(b);
+      const u = mk(`https://a.com/j/u${seq}-${i}`);
+      rejectWith(u, live, 'No onsite');
+      f.handle.db.insert(ratingEvents).values({ jobId: u, kind: 'score', by: 'user', criterion: 'overall', value: 1, at: new Date(f.clock.t) }).run(); // rated as it was dismissed
+      ids.rated.push(u);
+      const d = mk(`https://a.com/j/d${seq}-${i}`);
+      rejectWith(d, gone, 'No hybrid');
+      ids.deleted.push(d);
+      const x = mk(`https://a.com/j/x${seq}-${i}`);
+      rejectWith(x, live, 'No onsite');
+      f.clock.t += 60_000;
+      seedRun(f, { jobId: x, kind: 'score', state: 'done', output: { ...scoreOut(2), dealbreakersHit: ['No crypto'] } }); // a rescore after the dismissal: ignored
+      ids.rescored.push(x);
+    }
+    seq++;
+    return { live, gone, ids };
+  };
+
+  it('a list of every kind of cause names each its own', () => {
+    const { live, ids } = mixed(2);
+    const by = new Map(f.svc.list().rejected.map((r) => [r.jobId, r]));
+    expect(by.size).toBe(12);
+    for (const j of [...ids.rule, ...ids.rescored]) expect(by.get(j)).toMatchObject({ rule: { id: live, text: 'No onsite', why: 'because', deleted: false } });
+    for (const j of ids.chip) expect(by.get(j)).toMatchObject({ dealbreaker: 'No crypto' });
+    for (const j of ids.both) expect(by.get(j)).toMatchObject({ dealbreaker: 'No crypto' });
+    for (const j of ids.both) expect(by.get(j)?.rule).toBeUndefined();
+    // An overall rated by the user at the dismissal: no rule, and its text is not a dealbreaker either.
+    for (const j of ids.rated) expect(by.get(j)?.rule).toBeUndefined();
+    for (const j of ids.deleted) expect(by.get(j)).toMatchObject({ rule: { id: null, text: 'No hybrid', why: 'because', deleted: true } });
+  });
+
+  it('the cause reads of list() (runs, ratings, rules) are the same number of statements for 6 rejected entries as for 24 of every kind of cause', () => {
+    const count = () => {
+      const spy = vi.spyOn(f.handle.sqlite, 'prepare');
+      f.svc.list();
+      const n = spy.mock.calls.filter(([q]) => /from "(runs|rating_events|learned_prefs)"/.test(String(q))).length;
+      spy.mockRestore();
+      return n;
+    };
+    const base = mixed(1);
+    const few = count();
+    mixed(1, base);
+    mixed(1, base);
+    mixed(1, base);
+    expect(count()).toBe(few);
+  });
+
+  it('a user chip hit lists dealbreaker and no rule', () => {
+    const j = mk('https://a.com/j/x');
+    seedRun(f, { jobId: j, kind: 'score', state: 'done', output: { ...scoreOut(2), dealbreakersHit: ['No crypto'] } });
+    f.scoreDone(j, 2);
+    expect(rejected(j)).toMatchObject({ dealbreaker: 'No crypto' });
+    expect(rejected(j)?.rule).toBeUndefined();
+  });
+
+  it('a chip and a learned rule both hit: the chip is the dealbreaker and no rule is named', () => {
+    const rule = seedRule(f, { text: 'No onsite', jobs: [commented(1)] });
+    const j = mk('https://a.com/j/x');
+    rejectedBy(f, j, [{ id: rule, text: 'No onsite' }], ['No crypto']);
+    expect(rejected(j)).toMatchObject({ dealbreaker: 'No crypto' });
+    expect(rejected(j)?.rule).toBeUndefined();
+  });
+
+  it('a learned hit whose rule row is gone entirely: no rule, and its text is not a dealbreaker', () => {
+    const j = mk('https://a.com/j/x');
+    rejectWith(j, 9999, 'No onsite');
+    expect(rejected(j)?.rule).toBeUndefined();
+    expect(rejected(j)?.dealbreaker).toBeUndefined();
+  });
+
+  it('requireListed and OK still work on an entry (no cause read there)', () => {
+    const j = mk('https://a.com/j/x');
+    seedRun(f, { jobId: j, kind: 'score', state: 'done', output: { ...scoreOut(2), dealbreakersHit: ['No crypto'] } });
+    f.scoreDone(j, 2);
+    const e = rejected(j)!;
+    expect(f.svc.okRejected([{ jobId: j, eventId: e.eventId }])).toEqual({ cleared: 1 });
   });
 });
 

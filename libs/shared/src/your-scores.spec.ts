@@ -18,6 +18,12 @@ const cap = (
 ) => scoreCaption(effectiveScore(ai, mine));
 
 describe('effectiveScore', () => {
+  it('effectiveScore: a learned-hit dealbreakersHit caps; an overall rating still wins', () => {
+    const L = { score: 8, breakdown: { skills: 8, level: 8, location: 8, pay: 8, culture: 8, bonus_equity: null }, dealbreakersHit: ['Post requires C#/.NET as the primary language'] };
+    expect(effectiveScore(L, {}).score).toBe(2);
+    expect(effectiveScore(L, { skills: 9 }).score).toBe(2);
+    expect(effectiveScore(L, { overall: 9 }).score).toBe(9);
+  });
   it('the plain mean of the criteria that have a value (I1, the baseline probe fixtures)', () => {
     // The probe's AI: score 3.2, breakdown with bonus_equity null.
     const P = {

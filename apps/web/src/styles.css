@@ -157,3 +157,8 @@
   -webkit-background-clip: text; background-clip: text; color: transparent; animation: live-tool-shine 2.2s linear infinite;
 }
 @media (prefers-reduced-motion: reduce) { .live-tool-shine { animation: none; } }
+
+/* A learned rule's row, flashed once when a Rejected card's rule link brings you to it. */
+@keyframes flash { from { box-shadow: 0 0 0 3px var(--primary); } to { box-shadow: 0 0 0 3px transparent; } }
+[data-flash] { animation: flash 1.6s ease-out; }
+@media (prefers-reduced-motion: reduce) { [data-flash] { animation: none; } }

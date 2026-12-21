@@ -1,7 +1,7 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { toast } from 'sonner';
-import { copy, type LearningData } from '@jh/shared';
+import { copy, type LearnedRule, type LearningData } from '@jh/shared';
 import { server } from '../../test/setup';
 import { renderWithClient, testQueryClient } from '../../test/fixtures';
 import { QueryClientProvider } from '@tanstack/react-query';
@@ -14,8 +14,16 @@ const PREFS: LearningData['prefs'] = [
   { id: 1, text: 'Base pay matters more than equity.', criterion: 'pay', origin: 'learned', support: 9 },
   { id: 2, text: 'Remote only.', criterion: 'location', origin: 'learned', support: 6 },
 ];
+const rule = (o: Partial<LearnedRule> = {}): LearnedRule => ({
+  id: 10, text: 'No ruby roles.', state: 'rejecting', on: true, support: 3, moveBacks: 0, block: null, blockWhy: null, conflictWith: null,
+  sources: [
+    { jobId: 1, title: 'Backend Dev', company: 'Acme', comment: 'no ruby experience', rating: null },
+    { jobId: 2, title: 'Engineer', company: 'Globex', comment: null, rating: 2 },
+  ],
+  ...o,
+});
 const learning = (o: Partial<LearningData> = {}): LearningData => ({
-  rated: 25, ratedNames: [],
+  rated: 25, ratedNames: [], dealbreakers: [], lessons: 25, comments: 0, ruleMin: 2,
   agreement: { counted: 25, last: { within: 8, of: 10 }, all: { within: 19, of: 25 }, trend: [0.45, 0.5, 0.58, 0.6, 0.68, 0.72, 0.8], dropped: null },
   differ: [{ criterion: 'pay', delta: -1.5 }, { criterion: 'level', delta: 0.8 }, { criterion: 'skills', delta: 0.2 }],
   prefs: PREFS, use: true,
@@ -53,6 +61,8 @@ const show = async (d: LearningData, writes?: Parameters<typeof serve>[1]) => {
 /** A click as a user makes it: the button takes focus first (fireEvent alone does not). */
 const press = (el: HTMLElement) => { el.focus(); fireEvent.click(el); };
 const row = (text: string) => screen.getByText(text).closest('li') as HTMLElement;
+/** Delete as a user makes it: the first press arms, the second within 5 s confirms. */
+const del = (r: HTMLElement) => { const b = within(r).queryByRole('button', { name: L.deletePref }) ?? within(r).getByRole('button', { name: L.deleteRule }); press(b); press(b); };
 /** A write held until `open()`, then answered by `then`. */
 const gate = (then: () => Response | void) => { let open!: () => void; const held = new Promise<void>((r) => (open = r)); return { open, fn: () => held.then(then) }; };
 // A refetch the section did not start: the switch's save invalidates ['learning'] too.
@@ -62,19 +72,28 @@ beforeEach(() => vi.mocked(toast.error).mockClear());
 
 describe('Learning', () => {
   it('0 ratings: a call to rate, an empty meter, and the signals that count once 5 are rated', async () => {
-    await show(learning({ rated: 0, signals: { rated: 0, movedBack: 0, applied: 2, pass: 3, ok: 1, weight: 0 }, prefs: [] }));
+    await show(learning({ rated: 0, lessons: 0, signals: { rated: 0, movedBack: 0, applied: 2, pass: 3, ok: 1, weight: 0 }, prefs: [] }));
     expect(screen.getByText(L.zeroTitle)).toBeTruthy();
     expect(screen.getByText(L.zeroBody)).toBeTruthy();
-    expect(screen.getByText('0 of 5 ratings')).toBeTruthy();
-    expect(screen.getByText(/These count once you have rated 5 jobs yourself\./)).toBeTruthy();
+    expect(screen.getByText(L.ratingsOf5(0))).toBeTruthy();
+    expect(screen.getByText(/These count once you have rated or commented on 5 jobs yourself\./)).toBeTruthy();
     expect(screen.queryByText(L.jobsRated)).toBeNull();
   });
 
+  it('an older API that sends no rule fields: lessons read as the rated count, no rules, and the comments setting reads 2', async () => {
+    const { dealbreakers: _d, lessons: _l, comments: _c, ruleMin: _r, ...old } = learning();
+    await show(old as LearningData);
+    const rated = screen.getByText(L.jobsRated).parentElement as HTMLElement;
+    expect(within(rated).getByText('25')).toBeTruthy();
+    expect((screen.getByLabelText(L.ruleMinLabel) as HTMLInputElement).value).toBe('2');
+    expect(screen.getByText(L.nothingYet)).toBeTruthy();
+  });
+
   it('3 ratings: not enough yet, how many more, and the 3 rated companies', async () => {
-    await show(learning({ rated: 3, ratedNames: ['Trase Systems', 'Datadog', 'Stripe'] }));
-    expect(screen.getByText('3 jobs rated. Not enough to learn from yet.')).toBeTruthy();
+    await show(learning({ rated: 3, lessons: 3, ratedNames: ['Trase Systems', 'Datadog', 'Stripe'] }));
+    expect(screen.getByText(L.few(3))).toBeTruthy();
     expect(screen.getByText('2 more and the scorer starts using them.')).toBeTruthy();
-    expect(screen.getByText('3 of 5 ratings · Trase Systems, Datadog, Stripe')).toBeTruthy();
+    expect(screen.getByText(`${L.ratingsOf5(3)} · Trase Systems, Datadog, Stripe`)).toBeTruthy();
     expect(screen.queryByText(L.learnedTitle)).toBeNull();
   });
 
@@ -129,7 +148,7 @@ describe('Learning', () => {
 
   it('Edit then Save sends the text and the row reads written by you', async () => {
     await show(learning(), { 'PATCH learning/prefs/:id': (b) => { data = { ...data, prefs: data.prefs.map((p) => (p.id === 1 ? { ...p, text: (b as { text: string }).text, origin: 'user' } /* an edit keeps the support, as the API does */ : p)) }; } });
-    fireEvent.click(within(row(PREFS[0].text)).getByRole('button', { name: L.edit }));
+    fireEvent.click(within(row(PREFS[0].text)).getByRole('button', { name: L.editLabel }));
     const input = screen.getByRole('textbox', { name: L.editLabel });
     expect((input as HTMLInputElement).value).toBe(PREFS[0].text);
     fireEvent.change(input, { target: { value: 'Base pay first.' } });
@@ -142,7 +161,7 @@ describe('Learning', () => {
   it('Save with the text unchanged (or only padded) closes the editor and sends nothing', async () => {
     await show(learning());
     for (const value of [PREFS[0].text, `  ${PREFS[0].text} `]) {
-      fireEvent.click(within(row(PREFS[0].text)).getByRole('button', { name: L.edit }));
+      fireEvent.click(within(row(PREFS[0].text)).getByRole('button', { name: L.editLabel }));
       fireEvent.change(screen.getByRole('textbox', { name: L.editLabel }), { target: { value } });
       fireEvent.click(screen.getByRole('button', { name: L.save }));
       expect(screen.queryByRole('textbox', { name: L.editLabel })).toBeNull();
@@ -154,32 +173,10 @@ describe('Learning', () => {
 
   it('Cancel leaves the row as it was and sends nothing', async () => {
     await show(learning());
-    fireEvent.click(within(row(PREFS[0].text)).getByRole('button', { name: L.edit }));
+    fireEvent.click(within(row(PREFS[0].text)).getByRole('button', { name: L.editLabel }));
     fireEvent.click(screen.getByRole('button', { name: L.cancel }));
     expect(row(PREFS[0].text)).toBeTruthy();
     expect(sent).toEqual([]);
-  });
-
-  it('Delete strikes the row with Undo; Undo restores it', async () => {
-    await show(learning(), {
-      'PATCH learning/prefs/:id': (b) => {
-        const st = (b as { state: string }).state;
-        data = { ...data, prefs: st === 'deleted' ? data.prefs.filter((p) => p.id !== 2) : PREFS };
-      },
-    });
-    fireEvent.click(within(row(PREFS[1].text)).getByRole('button', { name: L.del }));
-    await screen.findByText(L.deleted);
-    const gone = row(PREFS[1].text);
-    expect(gone.querySelector('s')?.textContent).toBe(PREFS[1].text);
-    expect(within(gone).queryByRole('button', { name: L.edit })).toBeNull();
-    fireEvent.click(within(gone).getByRole('button', { name: L.undo }));
-    await waitFor(() => expect(screen.queryByText(L.deleted)).toBeNull());
-    expect(within(row(PREFS[1].text)).getByText('from 6 rated jobs')).toBeTruthy();
-    expect(sent.map((s) => s.body)).toEqual([{ state: 'deleted' }, { state: 'active' }]);
-    data = { ...data, prefs: [PREFS[0]] }; // a learn run replaced it after the Undo: not something you deleted
-    refetch();
-    await waitFor(() => expect(screen.queryByText(PREFS[1].text)).toBeNull());
-    expect(screen.queryByText(L.deleted)).toBeNull();
   });
 
   it('Add a preference posts the text', async () => {
@@ -267,7 +264,7 @@ describe('Learning', () => {
     const line = await screen.findByText(L.justLearned, undefined, { timeout: 6000 });
     expect(line.closest('[role="status"]')).toBeTruthy();
     // Still there after a refetch the section did not start: the switch's save refetches, and its data (26 rated) lands.
-    data = { ...data, rated: 26 };
+    data = { ...data, rated: 26, lessons: 26 };
     refetch();
     await screen.findByText('26');
     await waitFor(() => expect(screen.getByRole('switch', { name: L.use }).getAttribute('aria-disabled')).toBe('false'));
@@ -334,7 +331,7 @@ describe('Learning', () => {
 
   it('the edit and add fields are required and stop at 200 characters', async () => {
     await show(learning());
-    fireEvent.click(within(row(PREFS[0].text)).getByRole('button', { name: L.edit }));
+    fireEvent.click(within(row(PREFS[0].text)).getByRole('button', { name: L.editLabel }));
     fireEvent.click(screen.getByRole('button', { name: L.addPref }));
     for (const f of [screen.getByRole('textbox', { name: L.editLabel }), screen.getByRole('textbox', { name: L.addPref })]) {
       expect((f as HTMLInputElement).required).toBe(true);
@@ -342,18 +339,17 @@ describe('Learning', () => {
     }
   });
 
-  it('a second press while a save, delete, undo or add is on its way sends nothing more', async () => {
+  it('a second press while a save, delete or add is on its way sends nothing more', async () => {
     const g = gate(() => undefined);
     await show(learning(), { 'PATCH learning/prefs/:id': g.fn, 'POST learning/prefs': g.fn });
-    fireEvent.click(within(row(PREFS[0].text)).getByRole('button', { name: L.edit }));
+    fireEvent.click(within(row(PREFS[0].text)).getByRole('button', { name: L.editLabel }));
     fireEvent.change(screen.getByRole('textbox', { name: L.editLabel }), { target: { value: 'Edited.' } });
     fireEvent.click(screen.getByRole('button', { name: L.save }));
     await waitFor(() => expect(sent.length).toBe(1));
     fireEvent.click(screen.getByRole('button', { name: L.save }));
-    const del = within(row(PREFS[1].text)).getByRole('button', { name: L.del });
-    fireEvent.click(del);
+    del(row(PREFS[1].text));
     await waitFor(() => expect(sent.length).toBe(2));
-    fireEvent.click(del);
+    del(row(PREFS[1].text));
     fireEvent.click(screen.getByRole('button', { name: L.addPref }));
     fireEvent.change(screen.getByRole('textbox', { name: L.addPref }), { target: { value: 'x' } });
     fireEvent.click(screen.getByRole('button', { name: L.add }));
@@ -364,57 +360,320 @@ describe('Learning', () => {
     g.open();
   });
 
-  it('a second Undo while one is on its way sends nothing more', async () => {
-    const g = gate(() => { data = { ...data, prefs: PREFS }; });
-    await show(learning(), { 'PATCH learning/prefs/:id': (b) => ((b as { state: string }).state === 'active' ? g.fn() : void (data = { ...data, prefs: [PREFS[0]] })) });
-    fireEvent.click(within(row(PREFS[1].text)).getByRole('button', { name: L.del }));
-    fireEvent.click(await screen.findByRole('button', { name: L.undo }));
-    await waitFor(() => expect(sent.length).toBe(2));
-    fireEvent.click(screen.getByRole('button', { name: L.undo }));
-    await new Promise((r) => setTimeout(r, 30));
-    expect(sent.length).toBe(2);
-    g.open();
+  describe('learned rules', () => {
+    const sw = (text: string) => within(row(text)).getByRole('switch', { name: L.ruleSwitch });
+    it('rules list first, each state shows its chip, switch state and warning', async () => {
+      await show(learning({ dealbreakers: [
+        rule({ id: 10, text: 'Rule rejecting.' }),
+        rule({ id: 11, text: 'Rule waiting.', state: 'waiting', on: false, support: 1 }),
+        rule({ id: 12, text: 'Rule paused.', state: 'paused', moveBacks: 2 }),
+        rule({ id: 13, text: 'Rule ignored.', state: 'off', on: false, block: 'conflict', conflictWith: 'note', blockWhy: 'no remote' }),
+        rule({ id: 14, text: 'Rule newer.', state: 'off', on: false, block: 'newer', blockWhy: 'remote is fine' }),
+        rule({ id: 15, text: 'Rule off.', state: 'off', on: false }),
+        rule({ id: 16, text: 'Rule despite.', block: 'conflict', conflictWith: 'note', blockWhy: 'no remote' }),
+        rule({ id: 17, text: 'Rule despite newer.', block: 'newer', blockWhy: 'remote is fine' }),
+        rule({ id: 18, text: 'Rule unverified.', state: 'off', on: false, block: 'conflict', conflictWith: null, blockWhy: 'The learn run says it conflicts' }),
+      ] }));
+      const lis = [...document.querySelectorAll('ul[aria-labelledby="learned-title"] > li')];
+      expect(lis[0].id).toBe('rule-10');
+      expect(lis[0].className).toMatch(/\bfocus:ring-2\b/); // a focus cue that needs no flash, so reduced motion keeps it
+      expect(lis.at(-2)?.textContent).toContain(PREFS[0].text); // prefs follow the rules, in one list
+      const r = (t: string) => within(row(t));
+      expect(r('Rule rejecting.').getByText(L.chip.rejecting)).toBeTruthy();
+      expect(sw('Rule rejecting.').getAttribute('aria-checked')).toBe('true');
+      expect(sw('Rule rejecting.').getAttribute('title')).toBe(L.ruleTitle.on);
+      expect(r('Rule waiting.').getByText(L.chip.waiting(1, 2))).toBeTruthy();
+      expect(sw('Rule waiting.').getAttribute('aria-disabled')).toBe('true');
+      expect(sw('Rule waiting.').getAttribute('title')).toBe(L.ruleTitle.waiting(1, 2));
+      expect(r('Rule paused.').getByText(L.chip.paused(2))).toBeTruthy();
+      expect(r('Rule paused.').getByText(L.warn.paused(2))).toBeTruthy();
+      expect(sw('Rule paused.').getAttribute('aria-disabled')).toBe('true');
+      expect(sw('Rule paused.').getAttribute('title')).toBe(L.ruleTitle.paused);
+      expect(r('Rule ignored.').getByText(L.chip.ignored('note'))).toBeTruthy();
+      expect(r('Rule ignored.').getByText(L.warn.ignored('note', 'no remote'))).toBeTruthy();
+      expect(sw('Rule ignored.').getAttribute('aria-checked')).toBe('false');
+      expect(sw('Rule ignored.').getAttribute('title')).toBe(L.ruleTitle.off);
+      expect(r('Rule newer.').getByText(L.chip.newer)).toBeTruthy();
+      expect(r('Rule newer.').getByText(L.warn.newer('remote is fine'))).toBeTruthy();
+      expect(r('Rule off.').getByText(L.chip.offByYou)).toBeTruthy();
+      expect(r('Rule despite.').getByText(L.warn.onDespiteConflict('note'))).toBeTruthy();
+      expect(r('Rule despite newer.').getByText(L.warn.onDespiteNewer)).toBeTruthy();
+      expect(r('Rule unverified.').getByText(L.warn.ignoredUnverified('The learn run says it conflicts'))).toBeTruthy();
+      expect(r('Rule unverified.').queryByText(L.warn.ignored('note', 'The learn run says it conflicts'))).toBeNull();
+    });
+
+    it('each rule\'s switch and delete button are described by that rule\'s own text (sanitize r6 C)', async () => {
+      await show(learning({ dealbreakers: [rule({ text: 'On rule.' }), rule({ id: 11, text: 'Waiting rule.', state: 'waiting', on: false, support: 1 })] }));
+      for (const t of ['On rule.', 'Waiting rule.']) {
+        expect(within(row(t)).getByRole('switch', { description: t })).toBeTruthy();
+        expect(within(row(t)).getByRole('button', { name: L.deleteRule, description: t })).toBeTruthy();
+      }
+    });
+
+    it('each preference\'s delete button is described by that preference\'s own text (sanitize r7 B)', async () => {
+      await show(learning());
+      for (const t of [PREFS[0].text, PREFS[1].text]) expect(within(row(t)).getByRole('button', { name: L.deletePref, description: t })).toBeTruthy();
+    });
+
+    it('a failed rule switch is described by the rule text and its error, the delete button by the text alone', async () => {
+      await show(learning({ dealbreakers: [rule({ text: 'On rule.' })] }), { 'PATCH learning/prefs/:id': () => fail(500, 'boom') });
+      press(sw('On rule.'));
+      await screen.findByRole('alert');
+      expect(within(row('On rule.')).getByRole('switch', { description: `On rule. ${L.ruleSwitchLost('On rule.')}` })).toBeTruthy();
+      expect(within(row('On rule.')).getByRole('button', { name: L.deleteRule, description: 'On rule.' })).toBeTruthy();
+    });
+
+    it('flipping a rule switch sends PATCH { on: false }; a disabled switch sends nothing', async () => {
+      await show(learning({ dealbreakers: [rule({ text: 'On rule.' }), rule({ id: 11, text: 'Waiting rule.', state: 'waiting', on: false, support: 1 })] }));
+      press(sw('Waiting rule.'));
+      await new Promise((r) => setTimeout(r, 30));
+      expect(sent).toEqual([]);
+      press(sw('On rule.'));
+      await waitFor(() => expect(sent).toEqual([{ method: 'PATCH', path: 'learning/prefs/10', body: { on: false } }]));
+    });
+
+    it('a failed rule switch says nothing was changed, by toast once the section is gone', async () => {
+      const g = gate(() => fail(500, 'boom'));
+      serve(learning({ dealbreakers: [rule({ text: 'On rule.' })] }), { 'PATCH learning/prefs/:id': g.fn });
+      const { unmount } = renderWithClient(<Learning />);
+      await screen.findByText(L.signalsTitle);
+      press(sw('On rule.'));
+      await waitFor(() => expect(sent.length).toBe(1));
+      unmount();
+      g.open();
+      await waitFor(() => expect(toast.error).toHaveBeenCalledWith(L.ruleSwitchLost('On rule.'), { id: 'pref-10' }));
+    });
+
+    it('a failed rule switch shows its error inline while the section is there', async () => {
+      await show(learning({ dealbreakers: [rule({ text: 'On rule.' })] }), { 'PATCH learning/prefs/:id': () => fail(500, 'boom') });
+      press(sw('On rule.'));
+      expect((await screen.findByRole('alert')).textContent).toBe(L.ruleSwitchLost('On rule.'));
+      expect(sw('On rule.').getAttribute('aria-checked')).toBe('true');
+    });
+
+    it('Delete on a rule: one press sends nothing; a second press within 5 s sends one PATCH { state: deleted }', async () => {
+      await show(learning({ dealbreakers: [rule({ text: 'On rule.' })] }));
+      const b = within(row('On rule.')).getByRole('button', { name: L.deleteRule });
+      press(b);
+      await new Promise((r) => setTimeout(r, 30));
+      expect(sent).toEqual([]);
+      press(b);
+      await waitFor(() => expect(sent).toEqual([{ method: 'PATCH', path: 'learning/prefs/10', body: { state: 'deleted' } }]));
+    });
+
+    it('a second Delete confirmed while the first is on its way sends nothing more', async () => {
+      const g = gate(() => undefined);
+      await show(learning({ dealbreakers: [rule({ text: 'On rule.' })] }), { 'PATCH learning/prefs/:id': g.fn });
+      del(row('On rule.'));
+      await waitFor(() => expect(sent.length).toBe(1));
+      del(row('On rule.'));
+      await new Promise((r) => setTimeout(r, 30));
+      expect(sent.length).toBe(1);
+      g.open();
+    });
+
+    it('the source list opens under the row, outside the first line', async () => {
+      await show(learning({ dealbreakers: [rule({ text: 'On rule.' })] }));
+      const li = row('On rule.');
+      press(within(li).getByRole('button', { name: L.fromComments(3) }));
+      const list = screen.getByText(L.sourceRated('Engineer', 'Globex', 2)).closest('ul') as HTMLElement;
+      const first = li.firstElementChild as HTMLElement;
+      expect(first.contains(within(li).getByRole('switch'))).toBe(true);
+      expect(first.contains(list)).toBe(false);
+      expect(list.parentElement).toBe(li);
+    });
+
+    it('the first line is two columns: the text column holds chip and expander, the actions are the only flex-none', async () => {
+      await show(learning({ dealbreakers: [rule({ text: 'On rule.' })] }));
+      const first = row('On rule.').firstElementChild as HTMLElement;
+      expect(first.children).toHaveLength(2);
+      const [left, right] = [...first.children] as HTMLElement[];
+      expect(left.className).toContain('min-w-0');
+      expect(left.className).toContain('flex-1');
+      expect(left.contains(screen.getByText(L.chip.rejecting))).toBe(true);
+      expect(left.contains(screen.getByRole('button', { name: L.fromComments(3) }))).toBe(true);
+      expect(right.className).toContain('flex-none');
+      expect(right.contains(within(row('On rule.')).getByRole('switch'))).toBe(true);
+      expect(left.className).not.toContain('flex-none');
+      expect(left.querySelectorAll('.flex-none')).toHaveLength(0);
+    });
+
+    it('the paused warning is red, the others amber', async () => {
+      await show(learning({ dealbreakers: [
+        rule({ id: 12, text: 'Rule paused.', state: 'paused', moveBacks: 2 }),
+        rule({ id: 13, text: 'Rule ignored.', state: 'off', on: false, block: 'conflict', conflictWith: 'note', blockWhy: 'no remote' }),
+      ] }));
+      expect(within(row('Rule paused.')).getByText(L.warn.paused(2)).className).toContain('text-lo');
+      expect(within(row('Rule ignored.')).getByText(L.warn.ignored('note', 'no remote')).className).toContain('text-mid');
+    });
+
+    it('a failed rule delete shows its error inline and keeps the row', async () => {
+      await show(learning({ dealbreakers: [rule({ text: 'On rule.' }), rule({ id: 11, text: 'Other rule.' })] }), { 'PATCH learning/prefs/:id': () => fail(500, 'boom') });
+      del(row('On rule.'));
+      expect((await screen.findByRole('alert')).textContent).toBe(L.deleteLost('On rule.'));
+      expect(within(row('Other rule.')).queryByRole('alert')).toBeNull();
+    });
+
+    it('the setting error is linked to the input while invalid and when the save failed', async () => {
+      await show(learning(), { 'PUT profile': () => fail(500, 'boom') });
+      const box = screen.getByLabelText(L.ruleMinLabel);
+      expect(box.getAttribute('aria-describedby')?.split(' ')).toHaveLength(1);
+      fireEvent.change(box, { target: { value: '0' } });
+      fireEvent.blur(box);
+      expect(screen.getByRole('spinbutton', { name: L.ruleMinLabel, description: new RegExp(L.ruleMinInvalid) })).toBe(box);
+      fireEvent.change(box, { target: { value: '4' } });
+      fireEvent.blur(box);
+      await screen.findByText(L.ruleMinLost);
+      expect(screen.getByRole('spinbutton', { name: L.ruleMinLabel, description: new RegExp(L.ruleMinLost.slice(0, 20)) })).toBe(box);
+    });
+
+    it('Delete on a preference: one press sends nothing; a second press within 5 s sends one PATCH { state: deleted }', async () => {
+      await show(learning());
+      const b = within(row(PREFS[1].text)).getByRole('button', { name: L.deletePref });
+      press(b);
+      await new Promise((r) => setTimeout(r, 30));
+      expect(sent).toEqual([]);
+      press(b);
+      await waitFor(() => expect(sent).toEqual([{ method: 'PATCH', path: 'learning/prefs/2', body: { state: 'deleted' } }]));
+    });
+
+    it('From 2 comments opens the source comments: Role @ Co - "no ruby experience"', async () => {
+      await show(learning({ dealbreakers: [rule({ text: 'On rule.', support: 2 })] }));
+      const btn = within(row('On rule.')).getByRole('button', { name: L.fromComments(2) });
+      expect(btn.getAttribute('aria-expanded')).toBe('false');
+      expect(screen.queryByText(L.source('Backend Dev', 'Acme', 'no ruby experience'))).toBeNull();
+      press(btn);
+      expect(btn.getAttribute('aria-expanded')).toBe('true');
+      expect(screen.getByText(L.source('Backend Dev', 'Acme', 'no ruby experience'))).toBeTruthy();
+      expect(screen.getByText(L.sourceRated('Engineer', 'Globex', 2))).toBeTruthy();
+      press(btn);
+      expect(screen.queryByText(L.sourceRated('Engineer', 'Globex', 2))).toBeNull();
+    });
+
+    it('the setting saves learnRuleMin on blur; 0 and 11 show the error and send nothing', async () => {
+      await show(learning());
+      const box = screen.getByLabelText(L.ruleMinLabel) as HTMLInputElement;
+      expect(box.value).toBe('2');
+      expect(box.min).toBe('1');
+      expect(box.max).toBe('10');
+      expect(screen.getByText(L.ruleMinHelp)).toBeTruthy();
+      for (const v of ['0', '11', '', '2.5']) {
+        fireEvent.change(box, { target: { value: v } });
+        fireEvent.blur(box);
+        expect(screen.getByText(L.ruleMinInvalid)).toBeTruthy();
+      }
+      await new Promise((r) => setTimeout(r, 30));
+      expect(sent).toEqual([]);
+      fireEvent.change(box, { target: { value: '3' } });
+      fireEvent.blur(box);
+      await waitFor(() => expect(sent).toEqual([{ method: 'PUT', path: 'profile', body: { learnRuleMin: 3 } }]));
+      expect(screen.queryByText(L.ruleMinInvalid)).toBeNull();
+    });
+
+    it('the setting unchanged sends nothing; Enter saves', async () => {
+      await show(learning());
+      const box = screen.getByLabelText(L.ruleMinLabel);
+      fireEvent.change(box, { target: { value: '02' } }); // the same number, typed differently
+      fireEvent.blur(box);
+      fireEvent.change(box, { target: { value: '4' } });
+      fireEvent.keyDown(box, { key: 'Enter' });
+      await waitFor(() => expect(sent).toEqual([{ method: 'PUT', path: 'profile', body: { learnRuleMin: 4 } }]));
+    });
+
+    it('a lost save of the setting says so, by toast once the section is gone', async () => {
+      const g = gate(() => fail(500, 'boom'));
+      serve(learning(), { 'PUT profile': g.fn });
+      const { unmount } = renderWithClient(<Learning />);
+      await screen.findByText(L.signalsTitle);
+      const box = screen.getByLabelText(L.ruleMinLabel);
+      fireEvent.change(box, { target: { value: '4' } });
+      fireEvent.blur(box);
+      await waitFor(() => expect(sent.length).toBe(1));
+      unmount();
+      g.open();
+      await waitFor(() => expect(toast.error).toHaveBeenCalledWith(L.ruleMinLost, { id: 'rule-min-save' }));
+    });
+
+    it('setting raised: refetched data shows rules waiting', async () => {
+      await show(learning({ dealbreakers: [rule({ text: 'On rule.', support: 2 })] }), {
+        'PUT profile': () => { data = { ...data, ruleMin: 3, dealbreakers: [rule({ text: 'On rule.', support: 2, state: 'waiting', on: false })] }; },
+      });
+      expect(within(row('On rule.')).getByText(L.chip.rejecting)).toBeTruthy();
+      const box = screen.getByLabelText(L.ruleMinLabel);
+      fireEvent.change(box, { target: { value: '3' } });
+      fireEvent.blur(box);
+      expect(await within(row('On rule.')).findByText(L.chip.waiting(2, 3))).toBeTruthy();
+      expect((screen.getByLabelText(L.ruleMinLabel) as HTMLInputElement).value).toBe('3');
+    });
+
+    it('no rules and no comments: Nothing learned yet; comments but no rules: No learned dealbreaker has enough comments yet', async () => {
+      await show(learning());
+      expect(screen.getByText(L.nothingYet)).toBeTruthy();
+      expect(screen.queryByText(L.noRulesYet)).toBeNull();
+      cleanup();
+      await show(learning({ comments: 3 }));
+      expect(screen.getByText(L.noRulesYet)).toBeTruthy();
+      expect(screen.queryByText(L.nothingYet)).toBeNull();
+      cleanup();
+      await show(learning({ comments: 3, dealbreakers: [rule()] }));
+      expect(screen.queryByText(L.noRulesYet)).toBeNull();
+      expect(screen.queryByText(L.nothingYet)).toBeNull();
+    });
+  });
+
+  it('Edit is a pencil button named Edit preference', async () => {
+    await show(learning());
+    const b = within(row(PREFS[0].text)).getByRole('button', { name: L.editLabel });
+    expect(b.querySelector('svg')).toBeTruthy();
+    expect(b.textContent).toBe('');
+  });
+
+  it('5 comment jobs and 0 ratings show the learned view', async () => {
+    await show(learning({ lessons: 5, rated: 0, signals: { rated: 0, movedBack: 0, applied: 0, pass: 0, ok: 0, weight: 5 } }));
+    expect(screen.getByText(L.jobsRated)).toBeTruthy();
+    expect(screen.queryByText(L.zeroTitle)).toBeNull();
+    expect(screen.getByText(L.sinceLearning(0))).toBeTruthy(); // never negative
+    expect(screen.getByText(/Weighted, that is/)).toBeTruthy(); // the lessons count gates it, not the ratings
+    expect(screen.queryByText(/These count once/)).toBeNull();
+  });
+
+  it('4 lessons show the not-enough view, counted in lessons whatever the rated count', async () => {
+    await show(learning({ lessons: 4, rated: 0, ratedNames: [], signals: { rated: 0, movedBack: 0, applied: 0, pass: 0, ok: 0, weight: 4 } }));
+    expect(screen.queryByText(L.jobsRated)).toBeNull();
+    expect(screen.getByText(L.ratingsOf5(4))).toBeTruthy();
+    expect(screen.getByText(L.few(4))).toBeTruthy();
+    expect(screen.getByText(/These count once/)).toBeTruthy();
+  });
+
+  it('above the gate the stat counts lessons: 7 lessons, 2 ratings', async () => {
+    await show(learning({ lessons: 7, rated: 2 }));
+    const stat = screen.getByText(L.jobsRated).parentElement as HTMLElement;
+    expect(within(stat).getByText('7')).toBeTruthy();
+    expect(within(stat).getByText(L.sinceLearning(2))).toBeTruthy();
   });
 
   describe('focus never drops to the page', () => {
     it('Edit focuses the field; Save returns focus to the row Edit', async () => {
       await show(learning(), { 'PATCH learning/prefs/:id': (b) => { data = { ...data, prefs: data.prefs.map((p) => (p.id === 1 ? { ...p, text: (b as { text: string }).text, origin: 'user' } : p)) }; } });
-      press(within(row(PREFS[0].text)).getByRole('button', { name: L.edit }));
+      press(within(row(PREFS[0].text)).getByRole('button', { name: L.editLabel }));
       const input = screen.getByRole('textbox', { name: L.editLabel });
       expect(document.activeElement).toBe(input);
       fireEvent.change(input, { target: { value: 'Pay first.' } });
       fireEvent.submit(input.closest('form') as HTMLFormElement); // Enter in the field submits the form
-      await waitFor(() => expect(document.activeElement).toBe(within(row('Pay first.')).getByRole('button', { name: L.edit })));
+      await waitFor(() => expect(document.activeElement).toBe(within(row('Pay first.')).getByRole('button', { name: L.editLabel })));
       expect(sent).toEqual([{ method: 'PATCH', path: 'learning/prefs/1', body: { text: 'Pay first.' } }]);
     });
 
     it('Cancel and Escape return focus to the row Edit and send nothing', async () => {
       await show(learning());
-      press(within(row(PREFS[0].text)).getByRole('button', { name: L.edit }));
+      press(within(row(PREFS[0].text)).getByRole('button', { name: L.editLabel }));
       press(screen.getByRole('button', { name: L.cancel }));
-      expect(document.activeElement).toBe(within(row(PREFS[0].text)).getByRole('button', { name: L.edit }));
-      press(within(row(PREFS[0].text)).getByRole('button', { name: L.edit }));
+      expect(document.activeElement).toBe(within(row(PREFS[0].text)).getByRole('button', { name: L.editLabel }));
+      press(within(row(PREFS[0].text)).getByRole('button', { name: L.editLabel }));
       fireEvent.keyDown(screen.getByRole('textbox', { name: L.editLabel }), { key: 'Escape' });
       expect(screen.queryByRole('textbox', { name: L.editLabel })).toBeNull();
-      expect(document.activeElement).toBe(within(row(PREFS[0].text)).getByRole('button', { name: L.edit }));
+      expect(document.activeElement).toBe(within(row(PREFS[0].text)).getByRole('button', { name: L.editLabel }));
       expect(sent).toEqual([]);
-    });
-
-    it('Delete focuses Undo; Undo focuses the restored row Delete', async () => {
-      await show(learning(), { 'PATCH learning/prefs/:id': (b) => { data = { ...data, prefs: (b as { state: string }).state === 'deleted' ? [PREFS[0]] : PREFS }; } });
-      press(within(row(PREFS[1].text)).getByRole('button', { name: L.del }));
-      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: L.undo })));
-      press(screen.getByRole('button', { name: L.undo }));
-      await waitFor(() => expect(document.activeElement).toBe(within(row(PREFS[1].text)).getByRole('button', { name: L.del })));
-    });
-
-    it('a failed Undo keeps focus on Undo', async () => {
-      await show(learning(), { 'PATCH learning/prefs/:id': (b) => ((b as { state: string }).state === 'active' ? fail(409, L.full) : void (data = { ...data, prefs: [PREFS[0]] })) });
-      press(within(row(PREFS[1].text)).getByRole('button', { name: L.del }));
-      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: L.undo })));
-      press(screen.getByRole('button', { name: L.undo }));
-      await screen.findByRole('alert');
-      expect(document.activeElement).toBe(screen.getByRole('button', { name: L.undo }));
     });
 
     it('Add a preference focuses the field; Add and Escape return focus to Add a preference', async () => {
@@ -486,7 +745,7 @@ describe('Learning', () => {
     serve(learning());
     renderWithClient(<section><h2 tabIndex={-1}>How the scorer learns from you</h2><Learning /></section>);
     await screen.findByText(L.signalsTitle);
-    within(row(PREFS[0].text)).getByRole('button', { name: L.edit }).focus();
+    within(row(PREFS[0].text)).getByRole('button', { name: L.editLabel }).focus();
     (document.activeElement as HTMLElement).blur(); // a click on blank page space
     await new Promise((r) => setTimeout(r, 0));
     data = { ...data, prefs: PREFS.slice(1) };
@@ -518,7 +777,7 @@ describe('Learning', () => {
 
     it('a refused edit gives the reason without the field name', async () => {
       await show(learning(), { 'PATCH learning/prefs/:id': () => fail(400, `text: ${L.textLength}`) });
-      fireEvent.click(within(row(PREFS[0].text)).getByRole('button', { name: L.edit }));
+      fireEvent.click(within(row(PREFS[0].text)).getByRole('button', { name: L.editLabel }));
       fireEvent.change(screen.getByRole('textbox', { name: L.editLabel }), { target: { value: '  ' } });
       fireEvent.click(screen.getByRole('button', { name: L.save }));
       expect((await screen.findByRole('alert')).textContent).toBe(`${L.saveError} ${L.textLength}`);
@@ -588,7 +847,7 @@ describe('Learning', () => {
       press(screen.getByRole('button', { name: L.learnNow }));
       await screen.findByRole('alert');
       act(() => (document.activeElement as HTMLElement).blur());
-      data = { ...data, rated: 26 };
+      data = { ...data, rated: 26, lessons: 26 };
       refetch();
       await screen.findByText('26');
       expect(document.activeElement).not.toBe(screen.getByRole('list', { name: L.learnedTitle }));
@@ -602,7 +861,7 @@ describe('Learning', () => {
 
     it.each([[400, `text: ${L.textLength}`, `${L.saveError} ${L.textLength}`, 'true'], [500, 'boom', L.saveError, null]])('F9: the edit box is described by its save error while it shows; invalid only when the text was refused (%s)', async (status, msg, shown, invalid) => {
       await show(learning(), { 'PATCH learning/prefs/:id': () => fail(status, msg) });
-      fireEvent.click(within(row(PREFS[0].text)).getByRole('button', { name: L.edit }));
+      fireEvent.click(within(row(PREFS[0].text)).getByRole('button', { name: L.editLabel }));
       const box = screen.getByRole('textbox', { name: L.editLabel });
       expect(box.hasAttribute('aria-describedby')).toBe(false);
       fireEvent.change(box, { target: { value: 'Mine now.' } });
@@ -634,7 +893,7 @@ describe('Learning', () => {
 
     it('a failed edit keeps the typed text and says so; the other rows are untouched', async () => {
       await show(learning(), { 'PATCH learning/prefs/:id': () => fail(500, 'boom') });
-      fireEvent.click(within(row(PREFS[0].text)).getByRole('button', { name: L.edit }));
+      fireEvent.click(within(row(PREFS[0].text)).getByRole('button', { name: L.editLabel }));
       fireEvent.change(screen.getByRole('textbox', { name: L.editLabel }), { target: { value: 'Mine now.' } });
       fireEvent.click(screen.getByRole('button', { name: L.save }));
       expect((await screen.findByRole('alert')).textContent).toBe(L.saveError);
@@ -651,35 +910,18 @@ describe('Learning', () => {
       expect((screen.getByPlaceholderText(L.addPlaceholder) as HTMLInputElement).value).toBe('One more.');
     });
 
-    it('a failed delete leaves the row as it was, never struck while it waits, nor later if it goes for another reason', async () => {
+    it('a failed delete leaves the row as it was', async () => {
       const g = gate(() => fail(500, 'boom'));
       await show(learning(), { 'PATCH learning/prefs/:id': g.fn });
-      fireEvent.click(within(row(PREFS[1].text)).getByRole('button', { name: L.del }));
+      del(row(PREFS[1].text));
       await waitFor(() => expect(sent.length).toBe(1));
-      expect(screen.queryByText(L.deleted)).toBeNull();
       expect(screen.getAllByText(PREFS[1].text)).toHaveLength(1);
       g.open();
       expect((await screen.findByRole('alert')).textContent).toBe(L.deleteError);
-      expect(screen.queryByText(L.deleted)).toBeNull();
-      expect(within(row(PREFS[1].text)).getByRole('button', { name: L.edit })).toBeTruthy();
+      expect(within(row(PREFS[1].text)).getByRole('button', { name: L.editLabel })).toBeTruthy();
       data = { ...data, prefs: [PREFS[0]] }; // a learn run replaced it: you did not delete it
       refetch();
       await waitFor(() => expect(screen.queryByText(PREFS[1].text)).toBeNull());
-      expect(screen.queryByText(L.deleted)).toBeNull();
-    });
-
-    it('a failed undo leaves the row deleted and says why', async () => {
-      await show(learning(), {
-        'PATCH learning/prefs/:id': (b) => {
-          if ((b as { state: string }).state === 'active') return fail(409, L.full);
-          data = { ...data, prefs: data.prefs.filter((p) => p.id !== 2) };
-        },
-      });
-      fireEvent.click(within(row(PREFS[1].text)).getByRole('button', { name: L.del }));
-      await screen.findByText(L.deleted);
-      fireEvent.click(screen.getByRole('button', { name: L.undo }));
-      expect((await screen.findByRole('alert')).textContent).toBe(`${L.undoError} ${L.full}`);
-      expect(screen.getByText(L.deleted)).toBeTruthy();
     });
 
     it('a failed switch save reverts and says so', async () => {
@@ -713,11 +955,11 @@ describe('Learning', () => {
         press(screen.getByRole('button', { name: L.add }));
       }, L.addLost(HOSTILE.replace('\n', '')), `learning-add-${HOSTILE.replace('\n', '')}`], // a one-line field drops the newline
       ['an edit', 'PATCH learning/prefs/:id', async () => {
-        press(within(row(PREFS[0].text)).getByRole('button', { name: L.edit }));
+        press(within(row(PREFS[0].text)).getByRole('button', { name: L.editLabel }));
         fireEvent.change(screen.getByRole('textbox', { name: L.editLabel }), { target: { value: HOSTILE } });
         press(screen.getByRole('button', { name: L.save }));
       }, L.saveLost(PREFS[0].text), 'pref-1'],
-      ['a delete', 'PATCH learning/prefs/:id', async () => { press(within(row(PREFS[0].text)).getByRole('button', { name: L.del })); }, L.deleteLost(PREFS[0].text), 'pref-1'],
+      ['a delete', 'PATCH learning/prefs/:id', async () => { del(row(PREFS[0].text)); }, L.deleteLost(PREFS[0].text), 'pref-1'],
     ] as const)('%s that fails after you left tells by toast, once, under its own id', async (_n, key, act_, text, id) => {
       const g = gate(() => fail(500, 'boom'));
       serve(learning({ run: null }), { [key]: g.fn });
@@ -728,21 +970,6 @@ describe('Learning', () => {
       unmount();
       g.open();
       await waitFor(() => expect(toast.error).toHaveBeenCalledWith(text, { id }));
-      expect(toast.error).toHaveBeenCalledTimes(1);
-    });
-
-    it('an Undo that fails after you left tells by toast', async () => {
-      let n = 0;
-      const g = gate(() => fail(500, 'boom'));
-      serve(learning(), { 'PATCH learning/prefs/:id': () => (++n === 1 ? void (data = { ...data, prefs: PREFS.slice(1) }) : g.fn()) });
-      const { unmount } = renderWithClient(<Learning />);
-      await screen.findByText(L.signalsTitle);
-      press(within(row(PREFS[0].text)).getByRole('button', { name: L.del }));
-      press(await screen.findByRole('button', { name: L.undo }));
-      await waitFor(() => expect(sent.length).toBe(2));
-      unmount();
-      g.open();
-      await waitFor(() => expect(toast.error).toHaveBeenCalledWith(L.undoLost(PREFS[0].text), { id: 'pref-1' }));
       expect(toast.error).toHaveBeenCalledTimes(1);
     });
 
@@ -772,7 +999,7 @@ describe('Learning', () => {
     it.each([
       ['an add', 'POST learning/prefs', () => { press(screen.getByRole('button', { name: L.addPref })); fireEvent.change(screen.getByRole('textbox', { name: L.addPref }), { target: { value: 'Small teams' } }); press(screen.getByRole('button', { name: L.add })); },
         () => screen.getByRole('textbox', { name: L.addPref }), L.addLost('Small teams'), 'learning-add-Small teams'],
-      ['an edit', 'PATCH learning/prefs/:id', () => { press(within(row(PREFS[0].text)).getByRole('button', { name: L.edit })); fireEvent.change(screen.getByRole('textbox', { name: L.editLabel }), { target: { value: 'Pay first' } }); press(screen.getByRole('button', { name: L.save })); },
+      ['an edit', 'PATCH learning/prefs/:id', () => { press(within(row(PREFS[0].text)).getByRole('button', { name: L.editLabel })); fireEvent.change(screen.getByRole('textbox', { name: L.editLabel }), { target: { value: 'Pay first' } }); press(screen.getByRole('button', { name: L.save })); },
         () => screen.getByRole('textbox', { name: L.editLabel }), L.saveLost(PREFS[0].text), 'pref-1'],
     ] as const)('%s closed with Escape while it is out, then failing, toasts', async (_n, key, act_, field, text, id) => {
       const g = gate(() => fail(500, 'boom'));
@@ -789,7 +1016,7 @@ describe('Learning', () => {
 
     it.each([
       ['an add', 'POST learning/prefs', () => { press(screen.getByRole('button', { name: L.addPref })); fireEvent.change(screen.getByRole('textbox', { name: L.addPref }), { target: { value: 'Small teams' } }); press(screen.getByRole('button', { name: L.add })); }],
-      ['an edit', 'PATCH learning/prefs/:id', () => { press(within(row(PREFS[0].text)).getByRole('button', { name: L.edit })); fireEvent.change(screen.getByRole('textbox', { name: L.editLabel }), { target: { value: 'Pay first' } }); press(screen.getByRole('button', { name: L.save })); }],
+      ['an edit', 'PATCH learning/prefs/:id', () => { press(within(row(PREFS[0].text)).getByRole('button', { name: L.editLabel })); fireEvent.change(screen.getByRole('textbox', { name: L.editLabel }), { target: { value: 'Pay first' } }); press(screen.getByRole('button', { name: L.save })); }],
     ] as const)('%s failing with its form still open shows only the inline error', async (_n, key, act_) => {
       const g = gate(() => fail(500, 'boom'));
       await show(learning(), { [key]: g.fn });
@@ -804,7 +1031,7 @@ describe('Learning', () => {
     const reopen = {
       add: { key: 'POST learning/prefs', open: () => press(screen.getByRole('button', { name: L.addPref })), field: () => screen.getByRole('textbox', { name: L.addPref }),
         submit: () => press(screen.getByRole('button', { name: L.add })), text: 'Small teams', lost: L.addLost('Small teams'), id: 'learning-add-Small teams' },
-      edit: { key: 'PATCH learning/prefs/:id', open: () => press(within(row(PREFS[0].text)).getByRole('button', { name: L.edit })), field: () => screen.getByRole('textbox', { name: L.editLabel }),
+      edit: { key: 'PATCH learning/prefs/:id', open: () => press(within(row(PREFS[0].text)).getByRole('button', { name: L.editLabel })), field: () => screen.getByRole('textbox', { name: L.editLabel }),
         submit: () => press(screen.getByRole('button', { name: L.save })), text: 'Pay first', lost: L.saveLost(PREFS[0].text), id: 'pref-1' },
     };
     const heldThenReopened = async (f: (typeof reopen)['add'], answer: () => Response | void) => {
@@ -837,9 +1064,9 @@ describe('Learning', () => {
     it('Edit is ignored while that row\'s delete is out, so a failed delete still shows its error', async () => {
       const g = gate(() => fail(500, 'boom'));
       await show(learning(), { 'PATCH learning/prefs/:id': g.fn });
-      press(within(row(PREFS[0].text)).getByRole('button', { name: L.del }));
+      del(row(PREFS[0].text));
       await waitFor(() => expect(sent.length).toBe(1));
-      const edit = within(row(PREFS[0].text)).getByRole('button', { name: L.edit });
+      const edit = within(row(PREFS[0].text)).getByRole('button', { name: L.editLabel });
       expect(edit.getAttribute('aria-disabled')).toBe('true');
       press(edit);
       expect(screen.queryByRole('textbox', { name: L.editLabel })).toBeNull();
@@ -853,8 +1080,8 @@ describe('Learning', () => {
       serve(learning(), { 'PATCH learning/prefs/:id': g.fn });
       const { unmount } = renderWithClient(<Learning />);
       await screen.findByText(L.signalsTitle);
-      press(within(row(PREFS[0].text)).getByRole('button', { name: L.del }));
-      press(within(row(PREFS[1].text)).getByRole('button', { name: L.del }));
+      del(row(PREFS[0].text));
+      del(row(PREFS[1].text));
       await waitFor(() => expect(sent.length).toBe(2));
       unmount();
       g.open();

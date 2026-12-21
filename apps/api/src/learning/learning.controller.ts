@@ -8,7 +8,7 @@ import { LearningService } from './learning.service';
 const PrefText = z.string().trim().refine((s) => Array.from(s).length >= 1 && Array.from(s).length <= PREF_TEXT_MAX, copy.learning.textLength);
 const RunBody = z.strictObject({ fresh: z.boolean().optional() });
 const AddBody = z.strictObject({ text: PrefText });
-const PatchBody = z.union([z.strictObject({ text: PrefText }), z.strictObject({ state: z.enum(['deleted', 'active']) })]);
+const PatchBody = z.union([z.strictObject({ text: PrefText }), z.strictObject({ state: z.enum(['deleted', 'active']) }), z.strictObject({ on: z.boolean() })]);
 
 @Controller('learning')
 export class LearningController {
@@ -28,6 +28,7 @@ export class LearningController {
 
   @Patch('prefs/:id') patch(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
     const b = parse(PatchBody, body);
+    if ('on' in b) return this.learning.setRuleOn(id, b.on);
     return 'text' in b ? this.learning.editPref(id, b.text) : this.learning.setPrefState(id, b.state);
   }
 }

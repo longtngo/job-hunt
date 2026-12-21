@@ -101,7 +101,7 @@ export const FIXED: Record<Task, unknown> = {
     bonusEquityFrom: 'post: annual bonus and RSUs',
   },
   round: { people: [], likelyTopics: ['Systems'], tips: ['Be concise'] },
-  learn: { preferences: [] },
+  learn: { preferences: [], dealbreakers: [] },
   search: {
     hits: [
       { url: 'https://boards.greenhouse.io/acme/jobs/1', title: 'Senior Engineer', company: 'Acme', location: 'Remote', workMode: 'Remote', salary: null, snippet: 'Fake hit.', postedAt: null },
@@ -158,10 +158,21 @@ const fakeClient = (text: string) => {
   const client = decoded(CLIENT_IN_POST, text);
   return client ? { ...(FIXED.client as object), client, poster: decoded(POSTER_IN_POST, text) ?? decoded(POSTER_LINE_IN_POST, text) ?? null, confidence: 'high', how: 'fake' } : FIXED.client;
 };
-/** The fake score gives one adjustment (pay -1) from the first learned preference sent (`"id":"p<n>"` in the prompt), so the learned line and its opt-out run end to end. */
+/** The fake score gives one adjustment (pay -1) from the first learned preference sent (`"id":"p<n>"` in the prompt), so the learned line and its opt-out run end to end.
+ * A learned dealbreaker fence plus a `rule-hit/` post (on the `Job:` line, which the fake reader's title carries) hits the first rule sent. */
 const fakeScore = (text: string) => {
   const id = /"id":"(p\d+)"/.exec(text)?.[1];
-  return id ? { ...(FIXED.score as object), adjustments: [{ criterion: 'pay', delta: -1, preferenceId: id, because: 'fake' }] } : FIXED.score;
+  const base = id ? { ...(FIXED.score as object), adjustments: [{ criterion: 'pay', delta: -1, preferenceId: id, because: 'fake' }] } : FIXED.score;
+  const rule = /<learned-dealbreakers>\n[\s\S]*?<\/learned-dealbreakers>/.exec(text)?.[0].match(/"id":"(d\d+)"/)?.[1];
+  return rule && /^Job: .*rule-hit\//m.test(text) ? { ...(base as object), learnedHit: [rule], dealbreakerWhy: { [rule]: 'title' } } : base;
+};
+/** The fake learn call: one rule, "Post title says rule-hit", citing the jobs whose comment (in the comments fence only) holds `FAKE-RULE`;
+ * it restates the first current learned dealbreaker (`from`) when the prompt lists one. */
+const fakeLearn = (text: string) => {
+  const lines = /<comments>\n([\s\S]*?)\n?<\/comments>/.exec(text)?.[1].split('\n') ?? [];
+  const jobs = lines.flatMap((l) => { try { const c = JSON.parse(l) as { job: number; comment: string }; return c.comment.includes('FAKE-RULE') ? [c.job] : []; } catch { return []; } });
+  const from = /^Current learned dealbreakers: .*?"id":"(d\d+)"/m.exec(text)?.[1] ?? null;
+  return { preferences: [], dealbreakers: jobs.length ? [{ text: 'Post title says rule-hit', jobs, from, replaces: null, conflict: null }] : [] };
 };
 const fakeScreen = (text: string) => {
   const reason = decoded(MISFIT_IN_POST, text);
@@ -271,7 +282,7 @@ export function fakeModels(): Models {
     supportedUrls: {},
     doStream: task === 'chat' ? fakeChatStream(o) : () => Promise.reject(new Error('fake model does not stream')),
     doGenerate: async (options) => ({
-      content: [{ type: 'text', text: JSON.stringify(task === 'parse' ? fakeParse(promptText(options.prompt)) : task === 'screen' ? fakeScreen(promptText(options.prompt)) : task === 'client' ? fakeClient(promptText(options.prompt)) : task === 'score' ? fakeScore(promptText(options.prompt)) : FIXED[task]) }],
+      content: [{ type: 'text', text: JSON.stringify(task === 'parse' ? fakeParse(promptText(options.prompt)) : task === 'screen' ? fakeScreen(promptText(options.prompt)) : task === 'client' ? fakeClient(promptText(options.prompt)) : task === 'score' ? fakeScore(promptText(options.prompt)) : task === 'learn' ? fakeLearn(promptText(options.prompt)) : FIXED[task]) }],
       finishReason: { unified: 'stop', raw: 'stop' },
       usage: {
         inputTokens: { total: 0, noCache: 0, cacheRead: 0, cacheWrite: 0 },

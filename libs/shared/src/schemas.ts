@@ -234,22 +234,40 @@ export const ScoreOutput = z.object({
   learned: LearnedOutput.optional(),
   /** The Home city the pay band was read for (null: none set); runs scored before it was recorded have none and are never stale for it. */
   homeCity: z.string().nullable().optional(),
+  /** The learned dealbreakers this run hit, as sent (id and text); written by the handler, absent when none. */
+  learnedHits: z.array(z.object({ id: z.number(), text: z.string() })).optional(),
+  /** Why each hit rule applies, keyed `d<id>`; a malformed value reads as absent. */
+  dealbreakerWhy: z.record(z.string(), z.string()).optional().catch(undefined),
 });
 export type ScoreOutput = z.infer<typeof ScoreOutput>;
 /** What the score step parses: the stored fields but `learned` and `homeCity`, which only the handler writes (a model's own is stripped). The prompt
  * asks for the breakdown, but a reply without one still scores (none shown). */
-export const ScoreCall = ScoreOutput.omit({ learned: true, homeCity: true });
+export const ScoreCall = ScoreOutput.omit({ learned: true, homeCity: true, learnedHits: true }).extend({
+  /** Ids (`d<id>`) of the learned dealbreakers the job triggers: absent reads as [], a wrong type as null (malformed). */
+  learnedHit: z.array(z.string()).nullable().default([]).catch(null),
+});
 /** The score call when learned preferences are sent: the model's adjustments, normalised against the ids sent before they are stored. */
 export const ScoreLearnedCall = ScoreCall.extend({
   // The SDK sends this schema to the model, so it keeps the item's shape; but a bad item never fails the score (design section 9): it
   // reads as null, which normalizeAdjustments drops, and a missing one (optional in the schema the model gets) or a non-array reads as [].
   adjustments: z.array(z.object({ criterion: z.enum(BREAKDOWN_KEYS), delta: z.number(), preferenceId: z.string(), because: z.string() }).nullable().catch(null)).default([]).catch([]),
 });
+/** One learned dealbreaker the learn call returns: `from` restates a current rule, `replaces` supersedes one, `conflict` quotes the user's note. */
+const DistilledRule = z.object({
+  text: z.string(),
+  jobs: z.array(z.number()),
+  from: z.string().nullable().default(null),
+  replaces: z.string().nullable().default(null),
+  conflict: z.string().nullable().default(null),
+});
+export type DistilledRule = z.infer<typeof DistilledRule>;
 /** The learn call: at most 6 preferences, each citing the jobs that show it and the current preference it restates (`from`). */
 export const Distilled = z.object({
   preferences: z.array(
     z.object({ text: z.string(), criterion: z.enum(BREAKDOWN_KEYS), direction: z.enum(['higher', 'lower']), from: z.string().nullable(), jobs: z.array(z.number()) }),
   ),
+  /** Lenient: a bad item reads as null, a non-array as null, absent stays undefined, so a format regression is countable, not silent. */
+  dealbreakers: z.array(DistilledRule.nullable().catch(null)).nullable().optional().catch(null),
 });
 export type Distilled = z.infer<typeof Distilled>;
 
@@ -477,6 +495,11 @@ export interface RejectedEntry {
   below: number;
   refresh: boolean;
   at: string;
+  /** The learned rule that rejected it: `id` is the rule's active row now (null once deleted or rewritten), `text` the wording the score hit,
+   * `support`/`movedBack` how it stands now and `min` the move-backs that pause it; `deleted`: the user removed it. Absent when no rule did. */
+  rule?: { id: number | null; text: string; why: string | null; support: number; movedBack: number; min: number; deleted: boolean };
+  /** The user's own dealbreaker the score hit, when no learned rule is named. */
+  dealbreaker?: string;
 }
 
 /** The user's switch for moving confident copies to Done, and the least confidence (50-100) that moves one. */
@@ -629,8 +652,30 @@ export const TOOL_CALLS_MIN = 1;
 export const TOOL_CALLS_DEFAULT = 8;
 export const TOOL_CALLS_MAX = 50;
 
+/** A learned dealbreaker rule as the Profile shows it. */
+export interface LearnedRule {
+  id: number;
+  text: string;
+  state: 'rejecting' | 'waiting' | 'paused' | 'off';
+  on: boolean;
+  support: number;
+  moveBacks: number;
+  block: 'conflict' | 'newer' | null;
+  blockWhy: string | null;
+  /** What a conflict is with: the user's own dealbreaker chip, or their note. Null when not blocked by a conflict. */
+  conflictWith: 'note' | 'dealbreaker' | null;
+  /** The jobs that back it now, newest first. */
+  sources: { jobId: number; title: string; company: string; comment: string | null; rating: number | null }[];
+}
+
 /** The Profile's "How the scorer learns from you" section (`GET /learning`). */
 export interface LearningData {
+  /** Jobs the learn run can learn from: rated, plus commented. */
+  lessons: number;
+  comments: number;
+  /** Comments or low ratings a rule needs before it rejects (profile.learnRuleMin). */
+  ruleMin: number;
+  dealbreakers: LearnedRule[];
   rated: number;
   /** Up to 3 company names of the newest rated jobs, for the 3-rating state. */
   ratedNames: string[];

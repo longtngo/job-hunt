@@ -45,6 +45,8 @@ export interface InboxProps {
   dup?: DupAuto;
   /** The user's auto-dismiss line. */
   line: number;
+  /** Shows a learned rule on the Profile. */
+  onRule?: (ruleId: number) => void;
   /** The active filter (trimmed): `jobs` and `rejected` already follow it. */
   filter?: string; onClearFilter?: () => void;
 }
@@ -65,7 +67,7 @@ const focusFirst = (sels: string[]) => {
   }
 };
 
-export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onOpenRun = () => undefined, onChat = () => undefined, rejected, duplicates = [], dup, line, filter = '', onClearFilter = () => undefined }: InboxProps) {
+export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onOpenRun = () => undefined, onChat = () => undefined, rejected, duplicates = [], dup, line, onRule, filter = '', onClearFilter = () => undefined }: InboxProps) {
   const setStatus = useSetStatus();
   const applyOn = useApplyEnabled(); // off: no Apply for me, Select, bulk start, basics card or Open run
   const mark = useMarkViewed();
@@ -389,7 +391,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
             {snoozed.map(snoozedRow)}
           </InboxSection>
         )}
-        {showRejected && <RejectedSection entries={rejected} duplicates={duplicates} dup={dup} jobs={jobs} line={line} onOpen={onOpen} say={setSaid} />}
+        {showRejected && <RejectedSection entries={rejected} duplicates={duplicates} dup={dup} jobs={jobs} line={line} onOpen={onOpen} onRule={onRule} say={setSaid} />}
       </div>
       {specifying && <SpecifyDialog company={jobInSentence(specifying)} onSnooze={(until) => { const j = specifying; setSpecifying(null); void snoozeUntil(j, until, () => setSpecifying(j)); }} onCancel={() => { specifyCancelled.current = true; setSpecifying(null); }}
         // Radix would return focus to the menu item, which is gone: a cancel goes back to that card's chevron; a snooze is handed on by snoozeUntil.

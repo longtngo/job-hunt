@@ -32,8 +32,8 @@ test('rate five jobs, see what it learned, edit the preferences, switch it off, 
 
     await openSettings(page);
     const section = page.locator('#learning');
-    await expect(section.getByText('Jobs you rated')).toBeVisible(WAIT);
-    await expect(section.getByText('Jobs you rated').locator('xpath=following-sibling::div[1]')).toHaveText('5');
+    await expect(section.getByText('Jobs rated or commented on')).toBeVisible(WAIT);
+    await expect(section.getByText('Jobs rated or commented on').locator('xpath=following-sibling::div[1]')).toHaveText('5');
     await expect(section.getByText(/^Learned from 5 ratings, /)).toBeVisible();
 
     // Learn now hands focus to the status line when GET /learning answers at once (the local case; jsdom cannot see this timing).
@@ -88,7 +88,7 @@ test('rate five jobs, see what it learned, edit the preferences, switch it off, 
     const own = section.getByRole('row').filter({ hasText: 'Your own score' });
     await expect(own.getByRole('cell').nth(2)).toHaveText('5');
 
-    // Add, edit, delete, undo.
+    // Add, edit, delete, add again.
     const list = section.getByRole('list', { name: 'What it learned' });
     await section.getByRole('button', { name: 'Add a preference' }).click();
     await section.getByRole('textbox', { name: 'Add a preference' }).fill('Small teams are fine');
@@ -100,12 +100,15 @@ test('rate five jobs, see what it learned, edit the preferences, switch it off, 
     await section.getByRole('button', { name: 'Save', exact: true }).click();
     const edited = list.getByRole('listitem').filter({ hasText: 'Small teams are fine if the pay is right' });
     await expect(edited).toHaveCount(1);
-    await edited.getByRole('button', { name: 'Delete' }).click();
-    const gone = list.getByRole('listitem').filter({ hasText: 'Deleted.' });
-    await expect(gone).toHaveCount(1);
-    await gone.getByRole('button', { name: 'Undo' }).click();
-    await expect(list.getByRole('listitem').filter({ hasText: 'Small teams are fine if the pay is right' }).getByRole('button', { name: 'Edit' })).toBeVisible();
-    await expect(list.getByRole('listitem').filter({ hasText: 'Deleted.' })).toHaveCount(0);
+    // Delete takes two presses (the second confirms); the row is gone, with no Undo.
+    await edited.getByRole('button', { name: 'Delete preference' }).click();
+    await edited.getByRole('button', { name: 'Delete preference' }).click();
+    await expect(edited).toHaveCount(0);
+    // The re-score below needs a preference to adjust from.
+    await section.getByRole('button', { name: 'Add a preference' }).click();
+    await section.getByRole('textbox', { name: 'Add a preference' }).fill('Small teams are fine if the pay is right');
+    await section.getByRole('button', { name: 'Add', exact: true }).click();
+    await expect(edited).toHaveCount(1);
 
     // The switch saves to the profile and comes back.
     const sw = section.getByRole('switch', { name: 'Use these when scoring' });
@@ -139,7 +142,7 @@ test('rate five jobs, see what it learned, edit the preferences, switch it off, 
 // Focus when new data takes away what had it. GET /learning is a test double, so no ratings or real runs are needed; focus is read
 // two frames after the change, once React has rendered and its effects have run.
 test.describe('focus never falls to the page when the learning data changes under it', () => {
-  const L = { rated: 25, ratedNames: [], agreement: { counted: 0, last: { within: 0, of: 0 }, all: { within: 0, of: 0 }, trend: [null, null, null, null, null, null, null], dropped: null },
+  const L = { lessons: 25, comments: 0, ruleMin: 2, dealbreakers: [], rated: 25, ratedNames: [], agreement: { counted: 0, last: { within: 0, of: 0 }, all: { within: 0, of: 0 }, trend: [null, null, null, null, null, null, null], dropped: null },
     differ: [], prefs: [{ id: 1, text: 'Base pay matters.', criterion: 'pay', origin: 'learned', support: 3 }], use: true,
     signals: { rated: 25, movedBack: 0, applied: 0, pass: 0, ok: 0, weight: 25 }, run: { state: 'done', at: '2026-11-26T10:00:00.000Z' } };
   const running = (at: string) => ({ ...L, run: { state: 'running', at } });

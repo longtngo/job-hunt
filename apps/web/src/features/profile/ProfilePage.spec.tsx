@@ -45,7 +45,7 @@ describe('ProfilePage', () => {
     renderWithClient(<ProfilePage />);
     const h = await screen.findByRole('heading', { name: 'How the scorer learns from you' });
     expect(h.closest('section')?.id).toBe('learning');
-    expect(await screen.findByText('Rate a few jobs to teach the scorer.')).toBeTruthy();
+    expect(await screen.findByText(copy.learning.zeroTitle)).toBeTruthy();
     const names = screen.getAllByRole('heading', { level: 2 }).map((x) => x.textContent);
     expect(names.indexOf('How the scorer learns from you')).toBe(names.indexOf('Auto-dismiss') + 1);
   });

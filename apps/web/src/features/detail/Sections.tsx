@@ -4,7 +4,7 @@ import { ChevronRight, MessageSquare, RotateCcw, X } from 'lucide-react';
 import { columnLabel, statusLabel } from '@/features/shared/MetaLine';
 import { YoursBadge } from '@/features/shared/RatedBadge';
 import { tier } from '@/features/shared/ScoreTile';
-import { BREAKDOWN_KEYS, copy, DEFAULT_WEIGHTS, effectiveScore, hasRatings, nets, RESEARCH_TTL_DAYS, SCORE_LABEL, scoreCaption, type BreakdownKey, type Client, type JobDetail, type JobRef, type ScoreKey, type YourScores } from '@jh/shared';
+import { BREAKDOWN_KEYS, chipHits, copy, DEFAULT_WEIGHTS, effectiveScore, hasRatings, nets, RESEARCH_TTL_DAYS, SCORE_LABEL, scoreCaption, type BreakdownKey, type Client, type JobDetail, type JobRef, type ScoreKey, type YourScores } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Input } from '@/components/ui/input';
@@ -475,6 +475,9 @@ export function Why({ d, onLearned }: { d: JobDetail; onLearned: () => void }) {
     out.current = keep.current = true;
     run.mutate({ id: d.id, kind: 'score' }, { onError: () => { keep.current = false; }, onSettled: () => { out.current = false; } });
   };
+  // A learned rule's hit is also in dealbreakersHit (the score caps on it); it reads as its own line, the user's chips as theirs.
+  const learnedTexts = (s?.learnedHits ?? []).map((h) => h.text);
+  const chips = chipHits(s?.dealbreakersHit, s?.learnedHits);
   // Each case named: a job none covers (a failed score run) has no line here.
   const lead = s ? s.rationale
     : d.unscored ? 'No score yet. Re-score to get one.'
@@ -489,7 +492,8 @@ export function Why({ d, onLearned }: { d: JobDetail; onLearned: () => void }) {
       {s && <div className="mt-2 grid grid-cols-2 gap-3"><List title="Strengths" items={s.strengths} /><List title="Gaps" items={s.gaps} /></div>}
       {s && d.profileVersion != null && d.scoredAt && <p className="mt-2 text-xs text-muted-foreground">Scored {shortDate(d.scoredAt)} against profile v{d.profileVersion}.</p>}
       {/* The cap applies only when no overall is set — effectiveScore returns the user's overall before it caps — so this reads the same pending scores the box reads and renders only when the cap bites, including while an overall save is in flight. */}
-      {!!s?.dealbreakersHit.length && scores.overall == null && <p className="mt-2 text-xs text-lo">{copy.yours.dealbreakerCapped(s.dealbreakersHit.join(', '))}</p>}
+      {chips.length > 0 && scores.overall == null && <p className="mt-2 text-xs text-lo">{copy.yours.dealbreakerCapped(chips.join(', '))}</p>}
+      {!!learnedTexts.length && scores.overall == null && <p className="mt-2 text-xs text-lo">{copy.yours.learnedCapped(learnedTexts.join(', '))}</p>}
     </div>
   );
 }

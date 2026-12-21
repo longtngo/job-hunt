@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BREAKDOWN_KEYS } from '@jh/shared';
+import { profile } from '../db/schema';
 import { DB } from '../db/tokens';
 import { openDb, type DbHandle } from '../db/db';
 import { PipelineService } from '../pipeline/pipeline.service';
@@ -68,6 +69,7 @@ describe('routes', () => {
   });
 
   it('PUT rejects below 11 with 400; a valid autoDismiss is saved', async () => {
+    expect((await json('PUT', '/profile', { autoDismiss: { enabled: true, below: 6 } })).status).toBe(400); // quiet is required
     expect((await json('PUT', '/profile', { autoDismiss: { enabled: true, below: 11, quiet: false } })).status).toBe(400);
     expect((await json('GET', '/profile')).body.autoDismiss).toEqual({ enabled: false, below: 6, quiet: false });
     const ok = await json('PUT', '/profile', { autoDismiss: { enabled: true, below: 7, quiet: false } });
@@ -158,6 +160,19 @@ describe('routes', () => {
     expect((await json('PUT', '/profile', { useLearned: false })).body.useLearned).toBe(false);
     expect((await json('PUT', '/profile', { useLearned: 'no' })).status).toBe(400);
     expect((await json('GET', '/profile')).body.useLearned).toBe(false);
+  });
+
+  it('PUT learnRuleMin 1 and 10 save; 0, 11 and 2.5 are 400', async () => {
+    const stored = () => handle.db.select({ n: profile.learnRuleMin }).from(profile).get()!.n;
+    for (const n of [1, 10]) {
+      expect((await json('PUT', '/profile', { learnRuleMin: n })).status).toBe(200);
+      expect(stored()).toBe(n);
+    }
+    for (const n of [0, 11, 2.5]) expect((await json('PUT', '/profile', { learnRuleMin: n })).status).toBe(400);
+    expect(stored()).toBe(10);
+    const v = (await json('GET', '/profile')).body.version;
+    await json('PUT', '/profile', { learnRuleMin: 3 });
+    expect((await json('GET', '/profile')).body.version).toBe(v); // no version bump
   });
 
   it('PUT /profile homeCity: a listed city saves; an unlisted one is 400 and not stored', async () => {

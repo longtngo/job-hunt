@@ -4,6 +4,7 @@ import { copy } from '@jh/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { configureApp } from '../app/configure';
 import { fakeModels } from '../ai/models';
+import { learnedPrefs } from '../db/schema';
 import { makeFixture, type Fixture } from '../jobs/test-helpers';
 import type { PipelineService } from '../pipeline/pipeline.service';
 import { LearningController } from './learning.controller';
@@ -72,5 +73,23 @@ describe('POST /learning/run', () => {
     expect(await json('POST', '/learning/run')).toMatchObject({ status: 202, body: { runId: expect.any(Number) } });
     expect((await fetch(`${base}/learning/run`, { method: 'POST', headers: { 'x-job-hunt': '1' } })).status).toBe(202);
     expect((await json('GET', '/learning')).body).toMatchObject({ rated: 5, run: { state: expect.any(String) } });
+  });
+});
+
+describe('PATCH /learning/prefs/:id { on }', () => {
+  it('{ on } routes to setRuleOn; { on, text } is 400', async () => {
+    const cs = ['C', 'D'].map((co) => {
+      const r = f.svc.createManual({ company: co, title: 'T', anyway: true });
+      const id = 'created' in r ? r.created.id : -1;
+      f.svc.setStatus(id, 'done', 'user', { outcome: 'Abandoned', note: `no ${co}` });
+      return id;
+    });
+    const at = new Date(f.clock.t);
+    const id = f.handle.db.insert(learnedPrefs).values({ text: 'Rule', origin: 'learned', kind: 'dealbreaker', state: 'active', jobsJson: cs, createdAt: at, updatedAt: at }).returning({ id: learnedPrefs.id }).get().id;
+    expect(await json('PATCH', `/learning/prefs/${id}`, { on: false, text: 'x' })).toMatchObject({ status: 400 });
+    expect(await json('PATCH', `/learning/prefs/${id}`, { on: 'no' })).toMatchObject({ status: 400 });
+    const ok = await json('PATCH', `/learning/prefs/${id}`, { on: false });
+    expect(ok.status).toBe(200);
+    expect(ok.body.dealbreakers[0]).toMatchObject({ id, on: false, state: 'off' });
   });
 });

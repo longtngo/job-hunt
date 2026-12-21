@@ -274,6 +274,28 @@ describe('openDb', () => {
     h.close();
   });
 
+  it('migration 0036: existing prefs read kind pref, rule columns null, learn_rule_min 2, version kept', async () => {
+    const old = join(home, 'old-migrations');
+    cpSync(resolve(__dirname, '../../drizzle'), old, { recursive: true });
+    const jp = join(old, 'meta/_journal.json');
+    const j = JSON.parse(readFileSync(jp, 'utf8'));
+    j.entries = j.entries.filter((e: { tag: string }) => e.tag < '0036'); // up to 0035
+    writeFileSync(jp, JSON.stringify(j));
+    const before = new Database(join(home, 'jobs.sqlite'));
+    migrate(drizzle(before), { migrationsFolder: old });
+    before.prepare("insert into learn_runs(state, fresh, rated, weight, max_event_id, job_ids, sent_ids, started_at) values ('done', 0, 1, 1, 1, '[]', '[]', 1)").run();
+    before.prepare("insert into learned_prefs(text, origin, state, created_at, updated_at) values ('p', 'learned', 'active', 1, 1)").run();
+    before.prepare('insert into profile(id, version) values (1, 7)').run();
+    before.close();
+    const h = await openDb(home);
+    expect(h.sqlite.prepare('select kind, jobs_json, block, block_why, user_on, lineage_id from learned_prefs').all()).toEqual([
+      { kind: 'pref', jobs_json: null, block: null, block_why: null, user_on: null, lineage_id: null },
+    ]);
+    expect(h.sqlite.prepare('select max_status_event_id, dropped_json from learn_runs').all()).toEqual([{ max_status_event_id: null, dropped_json: null }]);
+    expect(h.sqlite.prepare('select learn_rule_min, version from profile').all()).toEqual([{ learn_rule_min: 2, version: 7 }]);
+    h.close();
+  });
+
   it('fresh install reads apply_enabled 0', async () => {
     const h = await openDb(home);
     expect(h.sqlite.prepare('select apply_enabled from profile').pluck().all()).toEqual([0]);
@@ -631,7 +653,7 @@ describe('pre-migration backups', () => {
     mkdirSync(join(dir, 'meta'), { recursive: true });
     const entries = Array.from({ length: n }, (_, i) => ({ idx: i, version: '6', when: 1_700_000_000_000 + i * 1000, tag: `000${i}_m`, breakpoints: true }));
     // profile is spelled out column by column because openDb's insert names every column of the schema (drizzle fills the ones `.values()` omits with null or the schema default), so a column added to schema.ts must be added here too.
-    entries.forEach((e, i) => writeFileSync(join(dir, `${e.tag}.sql`), `CREATE TABLE t${i} (id integer);${i === 0 ? '\n--> statement-breakpoint\nCREATE TABLE profile (id integer PRIMARY KEY NOT NULL, linkedin_text text, linkedin_imported_at integer, linkedin_login text, linkedin_login_at integer, linkedin_read_ok_at integer, linkedin_source text, resume_file text, resume_text text, prefs_json text DEFAULT \'{}\' NOT NULL, version integer DEFAULT 1 NOT NULL, auto_dismiss_on integer DEFAULT false NOT NULL, auto_dismiss_below integer DEFAULT 5 NOT NULL, home_city text, use_learned integer DEFAULT true NOT NULL, apply_json text DEFAULT \'{}\' NOT NULL, apply_stop text DEFAULT \'unsure\' NOT NULL, apply_review_at text DEFAULT \'page\' NOT NULL, apply_keep_open_min integer DEFAULT 10 NOT NULL, apply_paused integer DEFAULT false NOT NULL, linkedin_name text, greenhouse_added integer, greenhouse_login text, greenhouse_login_at integer, score_weights text, dup_auto_on integer DEFAULT true NOT NULL, dup_auto_min integer DEFAULT 85 NOT NULL, apply_enabled integer DEFAULT false NOT NULL, auto_dismiss_quiet integer DEFAULT false NOT NULL, tool_calls integer DEFAULT 8 NOT NULL);' : ''}`));
+    entries.forEach((e, i) => writeFileSync(join(dir, `${e.tag}.sql`), `CREATE TABLE t${i} (id integer);${i === 0 ? '\n--> statement-breakpoint\nCREATE TABLE profile (id integer PRIMARY KEY NOT NULL, linkedin_text text, linkedin_imported_at integer, linkedin_login text, linkedin_login_at integer, linkedin_read_ok_at integer, linkedin_source text, resume_file text, resume_text text, prefs_json text DEFAULT \'{}\' NOT NULL, version integer DEFAULT 1 NOT NULL, auto_dismiss_on integer DEFAULT false NOT NULL, auto_dismiss_below integer DEFAULT 5 NOT NULL, home_city text, use_learned integer DEFAULT true NOT NULL, apply_json text DEFAULT \'{}\' NOT NULL, apply_stop text DEFAULT \'unsure\' NOT NULL, apply_review_at text DEFAULT \'page\' NOT NULL, apply_keep_open_min integer DEFAULT 10 NOT NULL, apply_paused integer DEFAULT false NOT NULL, linkedin_name text, greenhouse_added integer, greenhouse_login text, greenhouse_login_at integer, score_weights text, dup_auto_on integer DEFAULT true NOT NULL, dup_auto_min integer DEFAULT 85 NOT NULL, apply_enabled integer DEFAULT false NOT NULL, auto_dismiss_quiet integer DEFAULT false NOT NULL, tool_calls integer DEFAULT 8 NOT NULL, learn_rule_min integer DEFAULT 2 NOT NULL);' : ''}`));
     writeFileSync(join(dir, 'meta/_journal.json'), JSON.stringify({ version: '7', dialect: 'sqlite', entries }));
     return dir;
   };

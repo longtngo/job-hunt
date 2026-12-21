@@ -429,8 +429,8 @@ describe('learn and search runs', () => {
     const l = all().filter((e) => e.kind === 'learning');
     expect(l.map((e) => [e.who, e.jobId, e.text, e.detail, e.failed])).toEqual([
       ['ai', null, 'Learning failed', 'Broke here', true],
-      ['ai', null, 'Learned from 4 ratings', null, false],
-      ['ai', null, 'Learned from 1 rating', null, false],
+      ['ai', null, 'Learned from 4 rated or commented jobs', null, false],
+      ['ai', null, 'Learned from 1 rated or commented job', null, false],
     ]);
   });
 
@@ -485,7 +485,7 @@ describe('order', () => {
     }
     expect(all().filter((e) => e.at === iso(T)).map((e) => e.jobId === null ? e.text : `${e.text} #${e.jobId === j1 ? 1 : 2}`)).toEqual([
       'Moved to Screening #2', 'Moved to Applied #1', 'Archived #2', 'Archived #1', 'You rated Pay 5 #2', 'You rated Pay 4 #1',
-      'Round 2 (Onsite) #1', 'Round 1 (Phone) #1', 'Researched the company #1', 'Quick check #1', 'Learned from 3 ratings', 'Learned from 2 ratings',
+      'Round 2 (Onsite) #1', 'Round 1 (Phone) #1', 'Researched the company #1', 'Quick check #1', 'Learned from 3 rated or commented jobs', 'Learned from 2 rated or commented jobs',
       'Search "T" ran', 'Search "S" ran',
     ]);
   });

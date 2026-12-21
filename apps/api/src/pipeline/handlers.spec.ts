@@ -343,6 +343,95 @@ describe('score with learned preferences', () => {
     });
   });
 
+  describe('learned dealbreakers (rules)', () => {
+    const TEXT = 'Post requires C#/.NET as the primary language';
+    /** A rule that is rejecting: two jobs the user rated 1 (under the auto-dismiss threshold) back it. */
+    const addRule = () => {
+      db().update(profile).set({ autoDismissBelow: 5 }).where(eq(profile.id, 1)).run();
+      const backers = [0, 1].map((i) => {
+        const j = addJob(`https://rule.com/${i}`);
+        db().insert(ratingEvents).values({ jobId: j.id, kind: 'score', by: 'user', criterion: 'overall', value: 1, at: new Date() }).run();
+        return j.id;
+      });
+      const row = db().insert(learnedPrefs).values({ text: TEXT, kind: 'dealbreaker', origin: 'learned', jobsJson: backers, createdAt: new Date(), updatedAt: new Date() }).returning().get();
+      db().update(learnedPrefs).set({ lineageId: row.id }).where(eq(learnedPrefs.id, row.id)).run();
+      return row;
+    };
+    /** rated jobs and a rule, no preferences; the model's reply is built from the rule's id. */
+    const ruleSetup = (reply: (id: number) => object) => {
+      rateJobs(5);
+      const r = addRule();
+      addLearnRun('done');
+      const s = scoreSetup({ dealbreakersHit: [], ...reply(r.id) });
+      return { ...s, rule: r };
+    };
+    const spied = async (fn: () => Promise<unknown>) => {
+      const log = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+      const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      try { await fn(); return { log: log.mock.calls.map((c) => c[0]), warn: warn.mock.calls.map((c) => c[0]) }; } finally { log.mockRestore(); warn.mockRestore(); }
+    };
+    it('a rule and no prefs: plain path, the prompt has the learned-dealbreakers block and no learned-preferences block, a hit logs learned-rule-hit', async () => {
+      const s = ruleSetup((id) => ({ learnedHit: [`d${id}`], dealbreakerWhy: { [`d${id}`]: 'needs C#' } }));
+      let res: { output: ScoreOutput | null } | undefined;
+      const logs = await spied(async () => { res = await score(s.models, s.run); });
+      expect(s.prompts.score[0]).toContain('<learned-dealbreakers>');
+      expect(s.prompts.score[0]).toContain(TEXT);
+      expect(s.prompts.score[0]).not.toContain('Learned preferences');
+      expect(res?.output).toMatchObject({ score: 2, dealbreakersHit: [TEXT], learnedHits: [{ id: s.rule.id, text: TEXT }], dealbreakerWhy: { [`d${s.rule.id}`]: 'needs C#' } });
+      expect(res?.output).not.toHaveProperty('learned');
+      expect(res?.output).not.toHaveProperty('learnedHit');
+      expect(logs.log).toEqual([{ event: 'learned-rule-hit', runId: s.run.id, jobId: s.run.jobId, ruleId: s.rule.id }]);
+    });
+    it('learnedHit holding rule text: scored, uncapped, learned-hit-malformed logged', async () => {
+      const s = ruleSetup(() => ({ learnedHit: TEXT }));
+      let res: { output: ScoreOutput | null } | undefined;
+      const logs = await spied(async () => { res = await score(s.models, s.run); });
+      expect(res?.output).toMatchObject({ score: 8, dealbreakersHit: [] });
+      expect(res?.output).not.toHaveProperty('learnedHits');
+      expect(logs.warn).toEqual([{ event: 'learned-hit-malformed', runId: s.run.id, jobId: s.run.jobId }]);
+      expect(logs.log).toEqual([]);
+    });
+    it('learnedHit as an ARRAY holding rule text: scored, uncapped, learned-hit-malformed logged', async () => {
+      const s = ruleSetup(() => ({ learnedHit: [TEXT] }));
+      let res: { output: ScoreOutput | null } | undefined;
+      const logs = await spied(async () => { res = await score(s.models, s.run); });
+      expect(res?.output).toMatchObject({ score: 8, dealbreakersHit: [] });
+      expect(res?.output).not.toHaveProperty('learnedHits');
+      expect(logs.warn).toEqual([{ event: 'learned-hit-malformed', runId: s.run.id, jobId: s.run.jobId }]);
+    });
+    for (const [name, withPref] of [['plain path', false], ['learned path', true]] as const) {
+      for (const learnedHit of ['text', ['d9']]) {
+        it(`no rules sent (${name}): learnedHit ${JSON.stringify(learnedHit)} logs nothing`, async () => {
+          if (withPref) { rateJobs(5); addPref('Likes small teams'); addLearnRun('done'); }
+          const s = scoreSetup({ dealbreakersHit: [], learnedHit, adjustments: [] });
+          const logs = await spied(async () => { await score(s.models, s.run); });
+          expect(logs.warn).toEqual([]);
+        });
+      }
+    }
+    it('a rule and a preference: the learned path also reports the rule hit', async () => {
+      rateJobs(5);
+      const r = addRule();
+      addPref('Likes small teams');
+      addLearnRun('done');
+      const s = scoreSetup({ dealbreakersHit: [], learnedHit: [`d${r.id}`], adjustments: [] });
+      let res: { output: ScoreOutput | null } | undefined;
+      const logs = await spied(async () => { res = await score(s.models, s.run); });
+      expect(s.prompts.score[0]).toContain('Learned preferences');
+      expect(res?.output).toMatchObject({ score: 2, dealbreakersHit: [TEXT], learned: { adjustments: [] } });
+      expect(logs.log).toEqual([{ event: 'learned-rule-hit', runId: s.run.id, jobId: s.run.jobId, ruleId: r.id }]);
+    });
+    it('a rule and a preference: a malformed learnedHit is logged on the learned path too', async () => {
+      rateJobs(5);
+      addRule();
+      addPref('Likes small teams');
+      addLearnRun('done');
+      const s = scoreSetup({ dealbreakersHit: [], learnedHit: [TEXT], adjustments: [] });
+      const logs = await spied(async () => { await score(s.models, s.run); });
+      expect(logs.warn).toEqual([{ event: 'learned-hit-malformed', runId: s.run.id, jobId: s.run.jobId }]);
+    });
+  });
+
   describe('adjustments stay within what the lessons show (R2)', () => {
     /** 5 jobs the user rated pay 4 against the AI's 6 (a bias of -2), so the lessons show pay -2 and nothing else. */
     const biased = () => {

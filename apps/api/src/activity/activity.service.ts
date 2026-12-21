@@ -153,7 +153,7 @@ export class ActivityService {
       .where(and(isNotNull(learnRuns.finishedAt), inArray(learnRuns.state, ['done', 'failed']))).orderBy(desc(learnRuns.finishedAt), desc(learnRuns.id)).all()
       .map((r) => r.state === 'failed'
         ? ev({ at: r.at!, kind: 'learning', who: 'ai', text: 'Learning failed', detail: firstLine(r.error), failed: true })
-        : ev({ at: r.at!, kind: 'learning', who: 'ai', text: `Learned from ${r.rated} rating${r.rated === 1 ? '' : 's'}` }));
+        : ev({ at: r.at!, kind: 'learning', who: 'ai', text: copy.learning.learnedJobs(r.rated) }));
   }
 
   /** The search's name is read through search_runs, deleted searches included. */

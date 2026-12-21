@@ -767,6 +767,24 @@ describe('App shell', () => {
     } finally { Element.prototype.scrollIntoView = orig; }
   });
 
+  it('onRule shows the Profile tab and focuses #rule-7', async () => {
+    const rule = { id: 7, text: 'no C# roles', why: null, support: 3, movedBack: 1, min: 2, deleted: false };
+    serve({ jobs: [job(1, { status: 'done', outcome: 'Abandoned', score: 3 })], rejected: [{ ...entry(1), rule }] });
+    const learning = { ...noLearning, rated: 6, lessons: 6, comments: 3, dealbreakers: [{ id: 7, text: 'no C# roles', state: 'rejecting', on: true, support: 3, moveBacks: 1, block: null, blockWhy: null, conflictWith: null, sources: [] }] };
+    server.use(http.get('*/api/learning', () => HttpResponse.json(learning)));
+    const scroll = vi.fn();
+    const orig = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scroll;
+    try {
+      renderApp();
+      fireEvent.click(await screen.findByRole('button', { name: 'no C# roles' }));
+      const li = await waitFor(() => { const el = document.getElementById('rule-7'); if (!el) throw new Error('no row'); return el; });
+      await waitFor(() => expect(document.activeElement).toBe(li));
+      expect(scroll.mock.calls[scroll.mock.contexts.indexOf(li)]).toEqual([{ block: 'center' }]);
+      expect(li.hasAttribute('data-flash')).toBe(true);
+    } finally { Element.prototype.scrollIntoView = orig; }
+  });
+
   // Opens a job, presses See what the scorer learned, and holds the panel's exit animation until `then` ends it.
   const seeLearnedWithHeldPanel = async (then: (panel: HTMLElement, heading: HTMLElement) => Promise<void>) => {
     serve({ jobs: [job(1)] });

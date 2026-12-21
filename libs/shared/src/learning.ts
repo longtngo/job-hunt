@@ -5,7 +5,19 @@ export { LEARN_MIN };
 /** Auto learning runs once this many new lessons have come in since the last run. */
 export const LEARN_EVERY = 5;
 export const PREFS_MAX = 8;
+/** A learned dealbreaker id the score model cites: `d<id>`, no leading zero. */
+export const RULE_ID = /^d([1-9]\d*)$/;
+/** Active learned dealbreakers at most; separate from PREFS_MAX. */
+export const RULES_MAX = 8;
+/** Comment lessons one learn run carries; separate from LESSONS_MAX so comments do not crowd out rated lessons. */
+export const COMMENTS_MAX = 100;
 export const PREF_TEXT_MAX = 200;
+/** The one way a rule's or chip's text is compared with another: trimmed, inner whitespace collapsed to one space, lower-cased. */
+export const normText = (s: string): string => s.trim().replace(/\s+/g, ' ').toLowerCase();
+/** A learned rule's hit is also in dealbreakersHit (the score caps on it); the hits left are the user's own chips. */
+export const chipHits = (hit: string[] = [], learnedHits: { text: string }[] = []): string[] => hit.filter((t) => !learnedHits.some((h) => h.text === t));
+/** Opens the reason of a conflict the learn run claimed but the API could not verify against the user's note or chips. */
+export const LEARN_RUN_SAYS = 'The learn run says';
 export const LESSONS_MAX = 60;
 /** Deleted preferences the learn prompt carries, newest deleted first. */
 export const DELETED_MAX = 20;
@@ -31,6 +43,8 @@ export type RatingRow = {
   aiScore: number | null;
   scoreRunId: number | null;
   source: 'back' | 'undo' | null;
+  /** The status event a signal row was written with (a pass's own comment); null or absent for none. */
+  statusEventId?: number | null;
   at: number;
 };
 
@@ -92,22 +106,30 @@ export function lessons(rows: RatingRow[]): Map<number, Lesson> {
   return out;
 }
 
-/** Every job's lesson, the rated ones (LEARN_MIN counts these), and the total weight. */
-export function lessonStats(rows: RatingRow[]): { all: Lesson[]; rated: Lesson[]; weight: number } {
+/** Every job's lesson, the rated ones (LEARN_MIN counts these), the total weight, and `lessons`: rated jobs plus comment-only jobs, each once. */
+export function lessonStats(rows: RatingRow[], commentJobIds: number[] = []): { all: Lesson[]; rated: Lesson[]; weight: number; lessons: number } {
   const all = [...lessons(rows).values()];
-  return { all, rated: all.filter((l) => l.rated), weight: all.reduce((s, l) => s + l.weight, 0) };
+  const rated = all.filter((l) => l.rated);
+  return { all, rated, weight: all.reduce((s, l) => s + l.weight, 0), lessons: new Set([...rated.map((l) => l.jobId), ...commentJobIds]).size };
 }
 
 /** Two folds hold the same value (or none) on every key. */
 export const sameScores = (a: YourScores, b: YourScores) => SCORE_KEYS.every((k) => (a[k] ?? null) === (b[k] ?? null));
 
 /** Lessons since `cursor` (a rating_events id): +1 per job whose fold changed and is rated now, + each newer signal row's weight.
- * Back then Undo, or a flip-flop back to where it began, nets 0. */
-export function newLessons(rows: RatingRow[], cursor: number): number {
+ * Back then Undo, or a flip-flop back to where it began, nets 0. Each comment past `commentCursor` (a status event id) adds 1, less the weight
+ * of its own newer signal row (`statusEventId` = the comment's `eventId`), so a pass with a comment counts 1, not 1.5. */
+export function newLessons(rows: RatingRow[], cursor: number, comments: { jobId: number; eventId: number }[] = [], commentCursor = 0): number {
   const before = lessons(rows.filter((r) => r.id <= cursor));
   let n = 0;
   for (const [jobId, now] of lessons(rows)) if (now.rated && !sameScores(before.get(jobId)?.ratings ?? {}, now.ratings)) n++;
-  for (const r of rows) if (r.id > cursor && isSignal(r.kind)) n += SIGNAL_WEIGHT[r.kind];
+  const counted = new Set(comments.filter((c) => c.eventId > commentCursor).map((c) => c.eventId));
+  n += counted.size;
+  for (const r of rows) {
+    if (r.id <= cursor || !isSignal(r.kind)) continue;
+    n += SIGNAL_WEIGHT[r.kind];
+    if (r.statusEventId != null && counted.has(r.statusEventId)) n -= SIGNAL_WEIGHT[r.kind];
+  }
   return n;
 }
 

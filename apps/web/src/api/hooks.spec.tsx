@@ -9,7 +9,7 @@ import { createQueryClient } from './query-client';
 import {
   hasPending, useActivity, useAddAnswer, useAnswer, useApply, useApplyAction, useApplyRun, useApprove, useConfirmSent, useControl, useCreateManual, useDeleteAnswer, useDeleteRound, useDraftAgain, useEnqueue,
   useJob, useJobs, useKeepOpen, useMarkViewed, useMoveBack, useNotDuplicate, usePatchAnswer, usePatchJob, usePauseQueue, useResearchRound, useRun, useRunNext, useRuns, useSetAdjust, useSetNote, useSetScores, useSetStatus, useStartOver, useUndoMove,
-  useLostSave, useSearches, useSearchRuns, useAddHit, useAiProbe, useWakeRefetch,
+  usePutProfile, useLostSave, useSearches, useSearchRuns, useAddHit, useAiProbe, useWakeRefetch,
 } from './hooks';
 vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
 
@@ -106,6 +106,16 @@ describe('hooks', () => {
     await waitFor(() => expect(list + one).toBe(2));
     await act(() => result.current.m.mutateAsync({ id: 1, status: 'applied' }));
     await waitFor(() => expect(list + one).toBe(4));
+  });
+
+  it('a profile save invalidates jobs too (Rejected cards read the setting), with profile, integrations and learning', async () => {
+    server.use(http.put('*/api/profile', async ({ request }) => HttpResponse.json(await request.json())));
+    const qc = new QueryClient();
+    const inv = vi.spyOn(qc, 'invalidateQueries');
+    const { result } = renderHook(() => usePutProfile(), { wrapper: wrap(qc) });
+    await act(() => result.current.mutateAsync({ learnRuleMin: 3 }));
+    const keys = inv.mock.calls.map((c) => JSON.stringify((c[0] as { queryKey: unknown }).queryKey));
+    for (const k of ['profile', 'integrations', 'learning', 'jobs']) expect(keys).toContain(JSON.stringify([k]));
   });
 
   it('a note-only save refreshes only that job\'s detail: not the list, not Activity, not another open detail', async () => {

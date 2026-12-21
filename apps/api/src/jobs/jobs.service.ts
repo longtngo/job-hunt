@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, type OnModuleInit } from '@nestjs/common';
 import {
-  addDays, BREAKDOWN_KEYS, MatchOutput, PIPELINE_STEPS, roleKey, scoreStale, staleOkKey, statusLabel, autoDismissAfterRefreshNote, bareName, leadingUrl, autoDismissNote, companyKey, isOldResearch, localDay, rejectName, researchExpiresAt, belowLine, copy, shortSalary, postedBand, errorMessage, clearsLine, canMove, urlKey, effectiveScore, hasRatings, foldRatings, foldNotes, agreement, learnedLine, lessonStats, scoreWeightsFromProfile,
+  addDays, BREAKDOWN_KEYS, chipHits, MatchOutput, PIPELINE_STEPS, roleKey, scoreStale, staleOkKey, statusLabel, autoDismissAfterRefreshNote, bareName, leadingUrl, autoDismissNote, companyKey, isOldResearch, localDay, rejectName, researchExpiresAt, belowLine, copy, shortSalary, postedBand, errorMessage, clearsLine, canMove, urlKey, effectiveScore, hasRatings, foldRatings, foldNotes, agreement, learnedLine, scoreWeightsFromProfile,
   type Client, type CompanyView, type HistoryItem, type RejectedEntry, type DuplicateEntry, type SignalKind, type CreateJobsResult, type CreateManualResult, type ManualJobInput, type ErrorKind, type JobDetail, type JobRef, type LearnedLine, type JobSummary, type JobsData, type Outcome, type ParseOutput,
   type PipelineKind, type ResearchOutput, type RunKind, type RunRow as RunDto, type ScoreOutput, type ScreenOutput, type Status, type ScoreKey, type RatingRow, type YourScores, type YourScoresPatch, type BreakdownKey,
   APPLY_OPEN_STATES, protectedApplying, SNOOZE_WAKE_NOTE, type ApplyRecord, type ApplyState,
@@ -14,7 +14,7 @@ import type { DbHandle } from '../db/db';
 import { answeredPairs, listedDup, movedCopy, moveOf, writeDupAnswer, type Move } from './duplicates';
 import { applyRuns, chatMessages, duplicateAnswers, jobs, learnedPrefs, profile, ratingEvents, rounds, runs, statusEvents, type RunJson } from '../db/schema';
 import { storedRun } from '../stored-json';
-import { activePrefs, CHUNK, learnedOf, out, researchOutput, ratingRows, readOutput, scoreOutput, screenOutput, scoreInputsChanged, storedPairs, useLearned } from '../learning/state';
+import { activePrefs, CHUNK, dismissals, learnedOf, lessonCount, out, researchOutput, ratingRows, readOutput, ruleMin, ruleStates, scoreOutput, screenOutput, scoreInputsChanged, storedPairs, useLearned } from '../learning/state';
 import { DB } from '../db/tokens';
 import { toRound } from '../rounds/to-round';
 import { profileIsEmpty } from '../profile/empty';
@@ -1106,7 +1106,7 @@ export class JobsService implements OnModuleInit {
       // Resolved here, not at the top: a move that writes no signal (a system one, an outcome edit) resolves nothing.
       if (kind) this.signal(jobId, kind, ev.id, opts.agentSignal ? 'agent' : 'user', this.weights());
       if (wasListed) this.signal(jobId, 'moved_back', ev.id, 'user', this.weights());
-      return kind !== null || wasListed;
+      return kind !== null || wasListed || (by === 'user' && to === 'done' && opts.outcome === 'Abandoned' && !!opts.note?.trim());
     });
     if (signalled) this.lessonsChanged();
     if (left) this.leftInbox(jobId);
@@ -1540,7 +1540,7 @@ export class JobsService implements OnModuleInit {
       const moves = this.movesOf(all, newest);
       const summaries = all.map((j) => this.view(j, p.version, noProfile, p.homeCity, weights, newest.get(j.id) ?? null, mineOf(j.id), applying, sent, chatted, idx, moves.get(j.id)).summary);
     const duplicates = this.duplicateEntries(moves, newest);
-    return { jobs: summaries, ...(aiPaused && { aiPaused }), noProfile, rejected: this.rejectedEntries(all, newest), ...(duplicates.length && { duplicates }), line: p.autoDismissBelow };
+    return { jobs: summaries, ...(aiPaused && { aiPaused }), noProfile, rejected: this.withCause(this.rejectedEntries(all, newest)), ...(duplicates.length && { duplicates }), line: p.autoDismissBelow };
   }
 
   /** The list summaries of `ids` only (the apply queue's rows), with the open runs and sent jobs read once. */
@@ -1584,6 +1584,39 @@ export class JobsService implements OnModuleInit {
       if (j.status !== 'done' || j.archivedAt !== null || e?.toStatus !== 'done' || j.outcome !== e.outcome || e.dismissScore === null || e.dismissBelow === null || okd.has(e.id) || (e.dismissQuiet && !withQuiet)) return [];
       return [{ jobId: j.id, eventId: e.id, score: e.dismissScore, below: e.dismissBelow, refresh: e.refreshScore !== null, at: e.at.toISOString() }];
     }).sort((a, b) => b.score - a.score || b.eventId - a.eventId);
+  }
+
+  /** Each entry with what rejected it: the learned rule (as it stands now) or the user's own dealbreaker. List path only. */
+  private withCause(entries: RejectedEntry[]): RejectedEntry[] {
+    if (!entries.length) return entries;
+    const states = ruleStates(this.handle);
+    const min = ruleMin(this.handle);
+    // One read of the score runs and ratings, one of the hit rule rows and one of the deleted lineages, for every entry: never one per entry.
+    const dismissed = dismissals(this.handle, entries.map((en) => ({ jobId: en.jobId, at: new Date(en.at) })));
+    const rids = [...new Set(dismissed.flatMap((d) => (d.rule === null ? [] : [d.rule])))];
+    const hits = new Map<number, typeof learnedPrefs.$inferSelect>();
+    for (let i = 0; i < rids.length; i += CHUNK) {
+      for (const r of this.db.select().from(learnedPrefs).where(inArray(learnedPrefs.id, rids.slice(i, i + CHUNK))).all()) hits.set(r.id, r);
+    }
+    const lineages = [...new Set([...hits.values()].flatMap((h) => (h.lineageId === null ? [] : [h.lineageId])))];
+    const deleted = new Set<number>();
+    for (let i = 0; i < lineages.length; i += CHUNK) {
+      for (const r of this.db.select({ l: learnedPrefs.lineageId }).from(learnedPrefs).where(and(inArray(learnedPrefs.lineageId, lineages.slice(i, i + CHUNK)), eq(learnedPrefs.state, 'deleted'))).all()) deleted.add(r.l!);
+    }
+    return entries.map((en, i) => {
+      const { output: o, rule: rid } = dismissed[i];
+      const hit = rid === null ? undefined : hits.get(rid);
+      if (hit) {
+        const why = o?.dealbreakerWhy?.[`d${rid}`] ?? null;
+        const active = hit.lineageId === null ? undefined : states.find((s) => s.row.lineageId === hit.lineageId);
+        if (active) return { ...en, rule: { id: active.row.id, text: active.row.text, why, support: active.support, movedBack: active.moveBacks.length, min, deleted: false } };
+        const gone = hit.lineageId !== null && deleted.has(hit.lineageId);
+        // A deleted rule keeps its why; a rewritten or dropped one shows none (its card names the old text only).
+        return { ...en, rule: { id: null, text: hit.text, why: gone ? why : null, support: 0, movedBack: 0, min, deleted: gone } };
+      }
+      const dealbreaker = chipHits(o?.dealbreakersHit, o?.learnedHits)[0];
+      return dealbreaker === undefined ? en : { ...en, dealbreaker };
+    });
   }
 
   /** The moved copies waiting for an answer (unarchived, unanswered: `listedDup`'s rule), newest move first; `dupOf` and `confidence` come
@@ -1646,7 +1679,7 @@ export class JobsService implements OnModuleInit {
     const prev = scoreOutput(newestRealScore(pipeline.filter((r) => r.id < scoreRun.id)));
     const rows = once(() => ratingRows(this.handle));
     const deleted = once(() => new Set(this.db.select({ id: learnedPrefs.id }).from(learnedPrefs).where(eq(learnedPrefs.state, 'deleted')).all().map((p) => p.id)));
-    const rated = once(() => lessonStats(rows()).rated.length);
+    const rated = once(() => lessonCount(this.handle, rows()));
     const use = once(() => useLearned(this.handle));
     const active = once(() => activePrefs(this.handle).length);
     // Only the adjusted line shows the drop; agreement reads every rated job's score run.

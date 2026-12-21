@@ -6,8 +6,9 @@ import { effectiveScore } from '@jh/shared';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openDb, type DbHandle } from '../db/db';
-import { jobs, learnedPrefs, learnRuns, profile, ratingEvents } from '../db/schema';
-import { newestDoneRun, newestRun, ratingRows, researchOutput, scoreOutput, scorePrefs, useLearned } from './state';
+import { jobs, learnedPrefs, learnRuns, profile, ratingEvents, runs, statusEvents } from '../db/schema';
+import { makeFixture, rejectedBy, seedRule, type Fixture } from '../jobs/test-helpers';
+import { backing, commentCursor, commentJobs, lessonCount, newestDoneRun, newestRun, ratingRows, researchOutput, scoreOutput, ruleStates, scorePrefs, useLearned, activeRules, noteScoreInputs, scoreInputsChanged } from './state';
 
 let home: string;
 let handle: DbHandle;
@@ -46,7 +47,7 @@ describe('scorePrefs', () => {
     addLearnRun('done');
     const done = addLearnRun('done');
     addLearnRun('failed');
-    expect(scorePrefs(handle, id)).toEqual({ prefs: [{ id: a.id, text: 'a' }, { id: b.id, text: 'b' }], runId: done.id });
+    expect(scorePrefs(handle, id)).toEqual({ prefs: [{ id: a.id, text: 'a' }, { id: b.id, text: 'b' }], rules: [], runId: done.id });
   });
 
   it('runId is null with no done learn run', () => {
@@ -179,5 +180,265 @@ describe('scoreOutput bonusEquityFrom read', () => {
     expect(read({ bonusEquityFrom: 'RSUs' })?.bonusEquityFrom).toBe('RSUs');
     expect(read({ bonusEquityFrom: null })?.bonusEquityFrom).toBeNull();
     expect(read({})).not.toHaveProperty('bonusEquityFrom');
+  });
+});
+
+describe('commentJobs', () => {
+  let f: Fixture;
+  beforeEach(async () => {
+    f = await makeFixture();
+  });
+  afterEach(() => f.cleanup());
+  const mk = (n: number) => f.svc.create([`https://c.com/j/${n}`], false).created[0].id;
+  const cj = () => commentJobs(f.handle);
+  const outcomeOf = (id: number, outcome: string) => f.handle.db.update(jobs).set({ outcome: outcome as 'Abandoned' }).where(eq(jobs.id, id)).run();
+  const events = (id: number) => f.handle.db.select().from(statusEvents).where(eq(statusEvents.jobId, id)).all();
+
+  it('an Inbox pass with a note and an Applied job moved to Done with a note are comment jobs, newest first', () => {
+    const a = mk(1), b = mk(2);
+    f.svc.setStatus(a, 'done', 'user', { outcome: 'Abandoned', note: '  too junior \n' });
+    f.svc.setStatus(b, 'applied', 'user');
+    f.svc.setStatus(b, 'done', 'user', { outcome: 'Abandoned', note: 'ghosted' });
+    expect(cj().map((c) => [c.jobId, c.note])).toEqual([[b, 'ghosted'], [a, 'too junior']]);
+    expect(cj()[0].eventId).toBeGreaterThan(cj()[1].eventId);
+  });
+
+  it('I19: a legacy pass with no undo_json (pass row only) and an undo_json-only move both count', () => {
+    const a = mk(1), b = mk(2);
+    const ev = f.handle.db.insert(statusEvents).values({ jobId: a, fromStatus: 'ingested', toStatus: 'done', outcome: 'Abandoned', note: 'too junior', undoJson: null, at: new Date() }).returning().get();
+    f.handle.db.insert(ratingEvents).values({ jobId: a, kind: 'pass', by: 'user', statusEventId: ev.id, at: new Date() }).run();
+    outcomeOf(a, 'Abandoned');
+    f.svc.setStatus(b, 'applied', 'user');
+    f.svc.setStatus(b, 'done', 'user', { outcome: 'Abandoned', note: 'ghosted' });
+    f.handle.db.delete(ratingEvents).where(eq(ratingEvents.jobId, b)).run(); // b has its undo_json only
+    expect(cj().map((c) => c.jobId).sort()).toEqual([a, b].sort());
+  });
+
+  it('I8: an auto-dismiss note, a moved copy, a system move with a note, a blank note and a job moved out of Done are not', () => {
+    const [auto, copyOf, sys, blank, moved] = [1, 2, 3, 4, 5].map(mk);
+    f.handle.db.update(profile).set({ autoDismissOn: true, autoDismissBelow: 5 }).run();
+    f.scoreDone(auto, 3);
+    expect(events(auto).at(-1)!.dismissScore).toBe(3);
+    const run = f.handle.db.insert(runs).values({ jobId: copyOf, kind: 'match', state: 'done', createdAt: new Date() }).returning().get();
+    f.svc.setStatus(copyOf, 'done', 'system', { outcome: 'Abandoned', note: 'duplicate', dupRun: run.id });
+    f.svc.setStatus(sys, 'done', 'system', { outcome: 'Abandoned', note: 'a system note' });
+    f.svc.setStatus(blank, 'done', 'user', { outcome: 'Abandoned', note: ' \n\t ' });
+    f.svc.setStatus(moved, 'done', 'user', { outcome: 'Abandoned', note: 'meh' });
+    expect(cj().map((c) => c.jobId)).toEqual([moved]);
+    f.svc.setStatus(moved, 'ingested', 'user');
+    expect(cj()).toEqual([]);
+  });
+
+  it('each exclusion holds on its own: dismiss score, dup run, a pass row of another author or kind', () => {
+    const [d, u, by, kind, ok] = [1, 2, 3, 4, 5].map(mk);
+    const run = f.handle.db.insert(runs).values({ jobId: u, kind: 'match', state: 'done', createdAt: new Date() }).returning().get();
+    const ev = (jobId: number, o: Partial<typeof statusEvents.$inferInsert> = {}) =>
+      f.handle.db.insert(statusEvents).values({ jobId, fromStatus: 'ingested', toStatus: 'done', outcome: 'Abandoned', note: 'n', undoJson: o.undoJson === undefined ? null : o.undoJson, at: new Date(), ...o }).returning().get();
+    const pass = (jobId: number, e: { id: number }, o: { kind?: string; by?: string } = {}) =>
+      f.handle.db.insert(ratingEvents).values({ jobId, kind: o.kind ?? 'pass', by: o.by ?? 'user', statusEventId: e.id, at: new Date() }).run();
+    for (const j of [d, u, by, kind, ok]) outcomeOf(j, 'Abandoned');
+    ev(d, { undoJson: '{}', dismissScore: 3 }); // would pass the undo clause; only the dismiss guard excludes it
+    ev(u, { undoJson: '{}', dupRun: run.id });
+    pass(by, ev(by), { by: 'system' });
+    pass(kind, ev(kind), { kind: 'moved_back' });
+    pass(ok, ev(ok));
+    expect(cj().map((c) => c.jobId)).toEqual([ok]);
+  });
+
+  it('only a job whose current outcome is Abandoned counts: Rejected, Accepted, or a non-Done target, each with a note and undo_json, do not', () => {
+    const [rej, acc, applied, ok] = [1, 2, 3, 4].map(mk);
+    const ev = (jobId: number, o: Partial<typeof statusEvents.$inferInsert> = {}) =>
+      f.handle.db.insert(statusEvents).values({ jobId, fromStatus: 'ingested', toStatus: 'done', outcome: 'Abandoned', note: 'n', undoJson: '{}', at: new Date(), ...o }).run();
+    ev(rej, { outcome: 'Rejected' }); outcomeOf(rej, 'Rejected');
+    ev(acc, { outcome: 'Accepted' }); outcomeOf(acc, 'Accepted');
+    ev(applied, { toStatus: 'applied' });
+    ev(ok); outcomeOf(ok, 'Abandoned');
+    expect(cj().map((c) => c.jobId)).toEqual([ok]);
+  });
+
+  it('an outcome edit on a Done job changes whether its comment counts, in both directions, and leaves other jobs alone', () => {
+    const [a, b, c] = [1, 2, 3].map(mk);
+    f.svc.setStatus(a, 'done', 'user', { outcome: 'Abandoned', note: 'no ruby' });
+    f.svc.setStatus(b, 'done', 'user', { outcome: 'Rejected', note: 'they said no' });
+    f.svc.setStatus(c, 'done', 'user', { outcome: 'Abandoned', note: 'too junior' });
+    expect(cj().map((x) => x.jobId).sort()).toEqual([a, c].sort());
+    f.svc.setStatus(a, 'done', 'user', { outcome: 'Rejected' }); // Abandoned -> Rejected: stops counting
+    expect(cj().map((x) => x.jobId)).toEqual([c]);
+    f.svc.setStatus(b, 'done', 'user', { outcome: 'Abandoned' }); // Rejected -> Abandoned: its note now counts
+    expect(cj().map((x) => x.jobId).sort()).toEqual([b, c].sort());
+    expect(lessonCount(f.handle)).toBe(2);
+  });
+
+  it('lessonCount: 3 rated plus 2 comment-only jobs is 5; scorePrefs then sends active prefs', () => {
+    for (const i of [1, 2, 3]) f.svc.setScores(mk(i), { overall: 7 });
+    expect(lessonCount(f.handle)).toBe(3);
+    f.svc.setStatus(mk(4), 'done', 'user', { outcome: 'Abandoned', note: 'a' });
+    f.svc.setStatus(mk(5), 'done', 'user', { outcome: 'Abandoned', note: 'b' });
+    expect(lessonCount(f.handle)).toBe(5);
+    f.handle.db.update(profile).set({ useLearned: true }).run();
+    f.handle.db.insert(learnedPrefs).values({ text: 'p', origin: 'user', createdAt: new Date(), updatedAt: new Date() }).run();
+    expect(scorePrefs(f.handle, mk(6))?.prefs.map((p) => p.text)).toEqual(['p']);
+  });
+
+  it('commentCursor: the newest non-null max_status_event_id; a newer row with null (old code) is skipped; none is 0', () => {
+    const run = (m: number | null) => f.handle.db.insert(learnRuns).values({ state: 'failed', fresh: false, rated: 5, weight: 5, maxEventId: 0, maxStatusEventId: m, jobIds: [], sentIds: [], startedAt: new Date() }).run();
+    expect(commentCursor(f.handle)).toBe(0);
+    run(7);
+    run(9);
+    run(null);
+    expect(commentCursor(f.handle)).toBe(9);
+  });
+});
+
+describe('ruleStates and scorePrefs rules', () => {
+  let f: Fixture;
+  beforeEach(async () => {
+    f = await makeFixture();
+    f.handle.db.update(profile).set({ autoDismissOn: true, autoDismissBelow: 5 }).run();
+  });
+  afterEach(() => f.cleanup());
+  const mk = (n: number) => f.svc.create([`https://c.com/j/${n}`], false).created[0].id;
+  const comment = (n: number) => { const id = mk(n); f.svc.setStatus(id, 'done', 'user', { outcome: 'Abandoned', note: `c${n}` }); return id; };
+  /** 5 rated jobs (the LEARN_MIN gate), then the job to score. */
+  const target = () => { for (let i = 100; i < 105; i++) f.svc.setScores(mk(i), { overall: 7 }); return mk(999); };
+  const rules = (id: number) => scorePrefs(f.handle, id)?.rules ?? [];
+  const set = (v: Partial<typeof profile.$inferInsert>) => f.handle.db.update(profile).set(v).run();
+
+  it('I1: waiting, paused, conflict-blocked, off and the switch off each send no rule; the control sends it', () => {
+    const t = target();
+    const [c1, c2] = [comment(1), comment(2)];
+    const waiting = seedRule(f, { text: 'W', jobs: [c1] });
+    expect(rules(t)).toEqual([]);
+    f.handle.db.delete(learnedPrefs).where(eq(learnedPrefs.id, waiting)).run();
+
+    const paused = seedRule(f, { text: 'P', jobs: [c1, c2] });
+    for (const n of [10, 11]) { const m = mk(n); f.svc.moveBack(m, rejectedBy(f, m, [{ id: paused, text: 'P' }])); }
+    expect(ruleStates(f.handle).map((s) => s.state)).toEqual(['paused']);
+    expect(rules(t)).toEqual([]);
+    f.handle.db.delete(learnedPrefs).where(eq(learnedPrefs.id, paused)).run();
+
+    const blocked = seedRule(f, { text: 'B', jobs: [c1, c2], block: 'conflict' });
+    expect(rules(t)).toEqual([]);
+    f.handle.db.delete(learnedPrefs).where(eq(learnedPrefs.id, blocked)).run();
+
+    const off = seedRule(f, { text: 'O', jobs: [c1, c2], userOn: false });
+    expect(rules(t)).toEqual([]);
+    f.handle.db.delete(learnedPrefs).where(eq(learnedPrefs.id, off)).run();
+
+    const ok = seedRule(f, { text: 'OK', jobs: [c1, c2] });
+    expect(rules(t)).toEqual([{ id: ok, text: 'OK' }]);
+    set({ useLearned: false });
+    expect(scorePrefs(f.handle, t)).toBeNull();
+  });
+
+  it('I15: a rule whose text equals a dealbreaker chip (any case or spacing) is not sent: the chip covers it; another text still is', () => {
+    const t = target();
+    const [c1, c2] = [comment(1), comment(2)];
+    const same = seedRule(f, { text: 'No  Java roles', jobs: [c1, c2] });
+    const other = seedRule(f, { text: 'No Ruby', jobs: [c1, c2] });
+    set({ prefsJson: JSON.stringify({ dealbreakers: ['no java ROLES'] }) });
+    expect(rules(t)).toEqual([{ id: other, text: 'No Ruby' }]);
+    set({ prefsJson: JSON.stringify({ dealbreakers: [] }) });
+    expect(rules(t).map((r) => r.id)).toEqual([other, same]); // equal support: newest first
+  });
+
+  it('rules list by stored support desc, then newest first (an older, better supported rule precedes a newer, lesser one)', () => {
+    const [c1, c2] = [comment(1), comment(2)];
+    const [a, b, c] = ['A', 'B', 'C'].map((text) => seedRule(f, { text, jobs: [c1, c2] }));
+    for (const [id, support] of [[a, 3], [b, 2], [c, 3]] as const) f.handle.db.update(learnedPrefs).set({ support }).where(eq(learnedPrefs.id, id)).run();
+    expect(rules(target()).map((r) => r.id)).toEqual([c, b, a]); // the stored support (3, 2, 3) does not decide: live support is equal, newest first
+    expect(activeRules(f.handle).map((r) => r.id)).toEqual([c, a, b]); // the learn and finish readers keep the stored order
+  });
+
+  it('rules and the score prompt order by current backing, not the stored support: reopening backing jobs inverts them with no learn run', () => {
+    const [j1, j2, j3, j4, j5] = [1, 2, 3, 4, 5].map(mk);
+    f.handle.db.update(profile).set({ learnRuleMin: 1 }).run();
+    for (const j of [j1, j2, j3, j4, j5]) f.svc.setStatus(j, 'done', 'user', { outcome: 'Abandoned', note: `n${j}` });
+    const a = seedRule(f, { text: 'A', jobs: [j1, j2, j3] });
+    const b = seedRule(f, { text: 'B', jobs: [j4, j5] });
+    for (const [id, support] of [[a, 3], [b, 2]] as const) f.handle.db.update(learnedPrefs).set({ support }).where(eq(learnedPrefs.id, id)).run();
+    const t = f.svc.create(['https://c.com/j/99'], false).created[0].id;
+    f.svc.setScores(t, { overall: 7 });
+    f.handle.db.update(profile).set({ useLearned: true }).run();
+    for (const i of [11, 12, 13]) f.svc.setScores(mk(i), { overall: 7 });
+    expect(ruleStates(f.handle).map((r) => [r.row.id, r.support])).toEqual([[a, 3], [b, 2]]);
+    f.svc.setStatus(j1, 'ingested', 'user');
+    f.svc.setStatus(j2, 'ingested', 'user');
+    expect(ruleStates(f.handle).map((r) => [r.row.id, r.support])).toEqual([[b, 2], [a, 1]]);
+    expect(scorePrefs(f.handle, t)?.rules.map((r) => r.id)).toEqual([b, a]);
+  });
+
+  it('I3: a conflict-blocked rule rejects only once the user switched it on', () => {
+    const t = target();
+    const id = seedRule(f, { text: 'B', jobs: [comment(1), comment(2)], block: 'conflict' });
+    expect(rules(t)).toEqual([]);
+    f.handle.db.update(learnedPrefs).set({ userOn: true }).where(eq(learnedPrefs.id, id)).run();
+    expect(rules(t)).toEqual([{ id, text: 'B' }]);
+  });
+
+  it('I7: lowering N makes a waiting rule reject on the next score, no learn run', () => {
+    const t = target();
+    const id = seedRule(f, { text: 'W', jobs: [comment(1)] });
+    expect(rules(t)).toEqual([]);
+    set({ learnRuleMin: 1 });
+    expect(rules(t)).toEqual([{ id, text: 'W' }]);
+  });
+
+  it('support counts a cited job only while it backs: a rated-9 job, a cleared rating and an unknown id do not', () => {
+    const hi = mk(1), cleared = mk(2), low = mk(3);
+    f.svc.setScores(hi, { overall: 9 });
+    f.svc.setScores(cleared, { overall: 2 });
+    f.svc.setScores(cleared, { overall: null });
+    f.svc.setScores(low, { overall: 3 });
+    const edge = mk(4);
+    f.svc.setScores(edge, { overall: 5 }); // equal to autoDismissBelow: not below
+    seedRule(f, { text: 'R', jobs: [hi, cleared, low, edge, 987654] });
+    expect(ruleStates(f.handle)[0]).toMatchObject({ support: 1, state: 'waiting' });
+    f.svc.setScores(hi, { overall: 4 });
+    expect(ruleStates(f.handle)[0]).toMatchObject({ support: 2, state: 'rejecting' });
+    expect([...backing(f.handle).keys()].sort()).toEqual([hi, low].sort());
+  });
+
+  it('P13: a rule and no prefs: scorePrefs is non-null with prefs []', () => {
+    const t = target();
+    const id = seedRule(f, { text: 'R', jobs: [comment(1), comment(2)] });
+    expect(scorePrefs(f.handle, t)).toMatchObject({ prefs: [], rules: [{ id, text: 'R' }] });
+  });
+  describe('scoreInputsChanged on a backing change', () => {
+    const setup = () => {
+      const [j1, j2, j3, j4, j5] = [1, 2, 3, 4, 5].map(mk);
+      f.handle.db.update(profile).set({ learnRuleMin: 1 }).run();
+      for (const j of [j1, j2, j3, j4, j5]) f.svc.setStatus(j, 'done', 'user', { outcome: 'Abandoned', note: `n${j}` });
+      const a = seedRule(f, { text: 'A', jobs: [j1, j2, j3] });
+      const b = seedRule(f, { text: 'B', jobs: [j4, j5] });
+      for (const [id, support] of [[a, 3], [b, 2]] as const) f.handle.db.update(learnedPrefs).set({ support }).where(eq(learnedPrefs.id, id)).run();
+      const t = f.svc.create(['https://c.com/j/99'], false).created[0].id;
+      f.svc.setScores(t, { overall: 7 });
+      f.handle.db.update(profile).set({ useLearned: true }).run();
+      for (const i of [11, 12, 13]) f.svc.setScores(mk(i), { overall: 7 });
+      noteScoreInputs(f.handle, 4242, scorePrefs(f.handle, t));
+      return { j1, j2, a, b, t };
+    };
+
+    it('a change that only reorders the same rules is not a change', () => {
+      const { j1, j2, a, b, t } = setup();
+      f.svc.setStatus(j1, 'ingested', 'user');
+      f.svc.setStatus(j2, 'ingested', 'user');
+      expect(scorePrefs(f.handle, t)?.rules.map((r) => r.id)).toEqual([b, a]);
+      expect(scoreInputsChanged(f.handle, { id: 4242, jobId: t })).toBe(false);
+    });
+
+    it('a rule edited is still a change', () => {
+      const { a, t } = setup();
+      f.handle.db.update(learnedPrefs).set({ text: 'A edited' }).where(eq(learnedPrefs.id, a)).run();
+      expect(scoreInputsChanged(f.handle, { id: 4242, jobId: t })).toBe(true);
+    });
+
+    it('a rule removed is still a change', () => {
+      const { b, t } = setup();
+      f.handle.db.delete(learnedPrefs).where(eq(learnedPrefs.id, b)).run();
+      expect(scorePrefs(f.handle, t)?.rules).toHaveLength(1);
+      expect(scoreInputsChanged(f.handle, { id: 4242, jobId: t })).toBe(true);
+    });
   });
 });

@@ -183,6 +183,7 @@ export const profile = sqliteTable('profile', {
   /** Move a copy to Done by itself when the judge is at least `dupAutoMin` percent sure it is the same job. */
   dupAutoOn: integer('dup_auto_on', { mode: 'boolean' }).notNull().default(DUP_AUTO_DEFAULT.enabled),
   dupAutoMin: integer('dup_auto_min').notNull().default(DUP_AUTO_DEFAULT.min),
+  learnRuleMin: integer('learn_rule_min').notNull().default(2),
 });
 
 /** Append-only answers to a moved or flagged copy: the newest row per (job, run) is the answer. same: 1 same job, 0 not the same, null = OK all (never counted). */
@@ -214,6 +215,8 @@ export const learnRuns = sqliteTable(
     model: text('model'),
     startedAt: ts('started_at').notNull(),
     finishedAt: ts('finished_at'),
+    maxStatusEventId: integer('max_status_event_id'),
+    droppedJson: text('dropped_json', { mode: 'json' }).$type<string[]>(),
   },
   (t) => [uniqueIndex('learn_runs_one_running').on(t.state).where(sql`${t.state} = 'running'`)],
 );
@@ -235,6 +238,12 @@ export const learnedPrefs = sqliteTable('learned_prefs', {
   createdAt: ts('created_at').notNull(),
   updatedAt: ts('updated_at').notNull(),
   deletedAt: ts('deleted_at'),
+  kind: text('kind').notNull().default('pref').$type<'pref' | 'dealbreaker'>(),
+  jobsJson: text('jobs_json', { mode: 'json' }).$type<number[]>(),
+  block: text('block').$type<'conflict' | 'newer'>(),
+  blockWhy: text('block_why'),
+  userOn: integer('user_on', { mode: 'boolean' }),
+  lineageId: integer('lineage_id'),
 });
 
 /** A saved web search: what to look for, where, how often, and how many links one run may add. */

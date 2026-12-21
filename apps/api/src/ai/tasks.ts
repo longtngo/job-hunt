@@ -1,5 +1,5 @@
 import { generateText, Output } from 'ai';
-import { LEARN_TIMEOUT_MS, PAY_TIMEOUT_MS, type ScoreOutput } from '@jh/shared';
+import { cutReason, LEARN_TIMEOUT_MS, normText, PAY_TIMEOUT_MS, RULE_ID, type ScoreOutput } from '@jh/shared';
 import type { z } from 'zod';
 import { mcpAttached, type Models, type Task } from './models';
 import { toolCallsOf, type ToolCall } from './tool-calls';
@@ -38,11 +38,20 @@ export async function runTask<S extends z.ZodType>(
   return { output: result.output as z.infer<S>, model: typeof model === 'string' ? model : model.modelId, costUsd: typeof cost === 'number' && Number.isFinite(cost) ? cost : null, toolCalls: toolCallsOf(result.steps), mcpAttached: mcpAttached(model) };
 }
 
-/** Keeps only dealbreakers that are profile chips; any hit caps the score at 2. */
-export function normalizeScore(out: ScoreOutput, dealbreakers: string[]): ScoreOutput {
-  const chips = new Set(dealbreakers.map((d) => d.toLowerCase()));
+/** Keeps only dealbreakers that are profile chips, and the learned rules (`learned`, as sent) the model named by id in `learnedHit`: a rule's text
+ * joins `dealbreakersHit`, which the three score caps read; any hit caps the score at 2. An id not sent, or not spelled `d<id>`, is no hit. */
+export function normalizeScore(out: ScoreOutput & { learnedHit?: string[] | null }, dealbreakers: string[], learned: { id: number; text: string }[] = []): ScoreOutput {
+  const { learnedHit, learnedHits: _h, dealbreakerWhy, ...rest } = out;
+  const chips = new Set(dealbreakers.map(normText));
   const trim = (xs: string[]) => xs.map((x) => x.trim()).filter(Boolean);
-  const hit = trim(out.dealbreakersHit).filter((d) => chips.has(d.toLowerCase()));
+  const byId = new Map(learned.map((r) => [r.id, r]));
+  const idOf = (x: unknown) => { const m = typeof x === 'string' ? RULE_ID.exec(x.trim()) : null; return m && byId.has(Number(m[1])) ? [Number(m[1])] : []; };
+  const ids = [...new Set((learnedHit ?? []).flatMap(idOf))];
+  const hits = ids.map((id) => byId.get(id)!);
+  const why = ids.flatMap((id) => { const v = dealbreakerWhy?.[`d${id}`]; return typeof v === 'string' ? [[`d${id}`, cutReason(v)] as const] : []; });
+  const chipHit = trim(out.dealbreakersHit).filter((d) => chips.has(normText(d)));
+  const seen = new Set(chipHit.map(normText));
+  const hit = [...chipHit, ...hits.map((r) => r.text).filter((t) => !seen.has(normText(t)))];
   // A non-finite score (NaN, Infinity) is no score: 0, never NaN on the board.
   const clamp = (n: number) => (Number.isFinite(n) ? Math.round(Math.min(10, Math.max(0, n)) * 10) / 10 : 0);
   const score = clamp(hit.length ? Math.min(out.score, 2) : out.score);
@@ -50,5 +59,5 @@ export function normalizeScore(out: ScoreOutput, dealbreakers: string[]): ScoreO
   const breakdown = b && { skills: clamp(b.skills), level: clamp(b.level), location: clamp(b.location), pay: clamp(b.pay), culture: clamp(b.culture), bonus_equity: typeof b.bonus_equity === 'number' && Number.isFinite(b.bonus_equity) ? clamp(b.bonus_equity) : null };
   // Only a rated bonus_equity has a source; clipped to 80 characters.
   const bonusEquityFrom = (breakdown?.bonus_equity != null && Array.from(out.bonusEquityFrom?.trim() ?? '').slice(0, 80).join('')) || null;
-  return { ...out, bonusEquityFrom, strengths: trim(out.strengths), gaps: trim(out.gaps), dealbreakersHit: hit, score, ...(breakdown && { breakdown }) };
+  return { ...rest, bonusEquityFrom, strengths: trim(out.strengths), gaps: trim(out.gaps), dealbreakersHit: hit, score, ...(breakdown && { breakdown }), ...(hits.length && { learnedHits: hits }), ...(why.length && { dealbreakerWhy: Object.fromEntries(why) }) };
 }

@@ -732,6 +732,23 @@ describe('your scores in the fit breakdown', () => {
     expect(within(overall()).queryByText(/^AI /)).toBeNull();
   });
 
+  it('learned hits read Learned rule hit, user chips Dealbreaker hit', async () => {
+    await open(detail(1, { score: 2, scoreDetail: { ...HIT, learnedHits: [{ id: 4, text: 'crypto' }] } }));
+    expect(screen.getByText('Dealbreaker hit: on-call. The score is capped at 2.')).toBeTruthy();
+    expect(screen.getByText('Learned rule hit: crypto. The score is capped at 2.')).toBeTruthy();
+  });
+
+  it('only learned hits: no Dealbreaker hit line', async () => {
+    await open(detail(1, { score: 2, scoreDetail: { ...AI, score: 2, dealbreakersHit: ['crypto'], learnedHits: [{ id: 4, text: 'crypto' }] } }));
+    expect(screen.queryByText(/^Dealbreaker hit/)).toBeNull();
+    expect(screen.getByText('Learned rule hit: crypto. The score is capped at 2.')).toBeTruthy();
+  });
+
+  it('learned hits show no line when the overall is your own', async () => {
+    await open(detail(1, { score: 6, yourScores: { overall: 6 }, scoreDetail: { ...HIT, learnedHits: [{ id: 4, text: 'crypto' }] } }));
+    expect(screen.queryByText(/Learned rule hit/)).toBeNull();
+  });
+
   it('the dealbreaker cap line is absent when the overall is your own: the cap does not apply to it', async () => {
     await open(detail(1, { score: 6, yourScores: { overall: 6 }, scoreDetail: { ...AI, score: 2, dealbreakersHit: ['on-call'] } }));
     expect(screen.queryByText(copy.yours.dealbreakerCapped('on-call'))).toBeNull();

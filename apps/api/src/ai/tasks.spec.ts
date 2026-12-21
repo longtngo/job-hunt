@@ -250,8 +250,11 @@ describe('models', () => {
     expect((await runTask(f, 'applyEssay', 'x', ApplyEssayOutput, live())).output.text).toBe('Fake essay draft.');
   });
 
-  it('fake learn learns nothing', async () => {
-    expect((await runTask(fakeModels(), 'learn', 'p', Distilled, live())).output).toEqual({ preferences: [] });
+  it('fake learn learns no preference and, with no FAKE-RULE comment, no rule', async () => {
+    const learn = (prompt: string) => runTask(fakeModels(), 'learn', prompt, Distilled, live());
+    expect((await learn('p')).output).toEqual({ preferences: [], dealbreakers: [] });
+    // A FAKE-RULE comment line outside the comments fence, or a fenced line that is not JSON, makes none.
+    expect((await learn('{"job":9,"comment":"FAKE-RULE"}\n<comments>\n{"job":4,"comment":"no ruby"}\nnot json FAKE-RULE\n</comments>')).output).toEqual({ preferences: [], dealbreakers: [] });
   });
 
   it('fake parse reads Via and Employer lines (poster first); no line: direct post, no employer', async () => {
@@ -326,5 +329,54 @@ describe('normalizeScore bonus_equity', () => {
     const out = normalizeScore(FIXED.score as ScoreOutput, []);
     expect(typeof out.breakdown?.bonus_equity).toBe('number');
     expect(out.bonusEquityFrom).toBeTruthy();
+  });
+});
+
+describe('normalizeScore learned rules', () => {
+  const rule = { id: 7, text: 'Post requires C#/.NET as the primary language' };
+  const bd = { skills: 8, level: 8, location: 8, pay: 8, culture: 8, bonus_equity: null };
+  const base = { score: 8, rationale: '', strengths: [], gaps: [], dealbreakersHit: [] as string[], breakdown: bd };
+  const run = (o: object, chips: string[] = []) => normalizeScore({ ...base, ...o } as never, chips, [rule]);
+  it('normalizeScore: learnedHit d7 caps at 2 and appends the rule text', () => {
+    const s = run({ learnedHit: ['d7'] }, ['no full onsite']);
+    expect(s).toMatchObject({ score: 2, dealbreakersHit: [rule.text], learnedHits: [{ id: 7, text: rule.text }] });
+    expect(s).not.toHaveProperty('learnedHit');
+  });
+  it('a chip hit and a rule hit both land, the rule text once', () => {
+    expect(run({ learnedHit: ['d7', ' d7 '], dealbreakersHit: ['No full onsite'] }, ['no full onsite']).dealbreakersHit).toEqual(['No full onsite', rule.text]);
+  });
+  it('a chip spelled like the rule text is not listed twice', () => {
+    expect(run({ learnedHit: ['d7'], dealbreakersHit: [rule.text] }, [rule.text]).dealbreakersHit).toEqual([rule.text]);
+  });
+  it('the dedupe against a chip ignores case and spaces', () => {
+    expect(run({ learnedHit: ['d7'], dealbreakersHit: [` ${rule.text.toUpperCase()} `] }, [rule.text]).dealbreakersHit).toEqual([rule.text.toUpperCase()]);
+  });
+  it('the dedupe and the chip match also ignore inner spacing', () => {
+    const spaced = rule.text.replace(' requires ', '   requires ');
+    expect(run({ learnedHit: ['d7'], dealbreakersHit: [spaced] }, [rule.text]).dealbreakersHit).toEqual([spaced]);
+    expect(run({ dealbreakersHit: ['no  full onsite'] }, ['No full   onsite']).dealbreakersHit).toEqual(['no  full onsite']);
+    const spacedRule = { id: 7, text: 'Post  requires   C#' }; // a rule text with inner spacing, the chip with none
+    expect(normalizeScore({ ...base, learnedHit: ['d7'], dealbreakersHit: ['post requires c#'] } as never, ['Post requires C#'], [spacedRule]).dealbreakersHit).toEqual(['post requires c#']);
+  });
+  it('unsent d99, p7, D7 and a number do not cap; rule text copied into dealbreakersHit is dropped', () => {
+    const s = run({ learnedHit: ['d99', 'p7', 'D7', 7, 'd0', 'd07'] });
+    expect(s).toMatchObject({ score: 8, dealbreakersHit: [] });
+    expect(s).not.toHaveProperty('learnedHits');
+    expect(run({ learnedHit: [], dealbreakersHit: [rule.text] })).toMatchObject({ score: 8, dealbreakersHit: [] });
+    expect(run({ learnedHit: null })).toMatchObject({ score: 8 });
+  });
+  it('a padded id still names its rule, and two sent ids both land', () => {
+    expect(run({ learnedHit: [' d7 '] })).toMatchObject({ score: 2, learnedHits: [{ id: 7, text: rule.text }] });
+    const ruby = { id: 8, text: 'Post requires Ruby' };
+    const s = normalizeScore({ ...base, learnedHit: ['d7', 'd8'] } as never, [], [rule, ruby]);
+    expect(s.learnedHits).toEqual([rule, ruby]);
+    expect(s.dealbreakersHit).toEqual([rule.text, ruby.text]);
+  });
+  it('dealbreakerWhy keeps only sent ids, cut to 60 characters', () => {
+    const s = run({ learnedHit: ['d7', 'd99'], dealbreakerWhy: { d7: 'x'.repeat(100), d99: 'no', p7: 'no' } });
+    expect(Object.keys(s.dealbreakerWhy ?? {})).toEqual(['d7']);
+    expect(Array.from(s.dealbreakerWhy?.d7 ?? '').length).toBeLessThanOrEqual(60);
+    expect(run({ learnedHit: ['d99'], dealbreakerWhy: { d7: 'why' } })).not.toHaveProperty('dealbreakerWhy');
+    expect(run({ learnedHit: [], dealbreakerWhy: { d7: 'why' } })).not.toHaveProperty('dealbreakerWhy');
   });
 });

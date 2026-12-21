@@ -11,7 +11,7 @@ export const job = (id: number, o: Partial<JobSummary> = {}): JobSummary => ({
 
 /** The Profile's learning section with nothing rated yet; a page that renders the Profile needs an answer for it. */
 export const noLearning: LearningData = {
-  rated: 0, ratedNames: [], agreement: { counted: 0, last: { within: 0, of: 0 }, all: { within: 0, of: 0 }, trend: [null, null, null, null, null, null, null], dropped: null },
+  rated: 0, ratedNames: [], dealbreakers: [], lessons: 0, comments: 0, ruleMin: 2, agreement: { counted: 0, last: { within: 0, of: 0 }, all: { within: 0, of: 0 }, trend: [null, null, null, null, null, null, null], dropped: null },
   differ: [], prefs: [], use: true, signals: { rated: 0, movedBack: 0, applied: 0, pass: 0, ok: 0, weight: 0 }, run: null,
 };
 

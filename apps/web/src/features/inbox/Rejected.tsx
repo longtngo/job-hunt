@@ -25,6 +25,8 @@ export interface RejectedProps {
   onOpen: (id: number) => void;
   /** Where the Undo status lines go: the Inbox's, which outlives this section (a filter hides it with its last card). Without it, here. */
   say?: (text: string) => void;
+  /** Shows a learned rule on the Profile (the card's rule link). */
+  onRule?: (ruleId: number) => void;
 }
 
 const PAGE = 10;
@@ -41,7 +43,7 @@ type Leaving = { from: Element; to: () => HTMLElement | null };
 type Item = { job: JobSummary; e?: RejectedEntry; d?: DuplicateEntry };
 
 /** The jobs moved to Done for you, last on the Inbox page: the copies the AI moved (Duplicates), then the below-the-line dismissals (Low score). */
-export function RejectedSection({ entries, duplicates = [], dup = DUP_AUTO_DEFAULT, jobs, line, onOpen, say: sayTo }: RejectedProps) {
+export function RejectedSection({ entries, duplicates = [], dup = DUP_AUTO_DEFAULT, jobs, line, onOpen, onRule, say: sayTo }: RejectedProps) {
   const ok = useOkRejected();
   const undoOk = useUndoOk();
   const [shown, setShown] = useState({ dup: PAGE, low: PAGE });
@@ -151,7 +153,7 @@ export function RejectedSection({ entries, duplicates = [], dup = DUP_AUTO_DEFAU
       ].map((g) => (
         <div key={g.id} role="group" aria-label={g.title} data-group={g.id}>
           <h3 className="mt-3 mb-1.5 text-sm font-semibold"><FoldButton id={g.id}>{g.title}</FoldButton> <small className="font-normal text-muted-foreground">{g.note}</small></h3>
-          {isFolded(g.id) ? null : g.shown.length ? g.shown.map(({ e, d, job }) => <RejectedCard key={job.id} entry={e} dupEntry={d} jobs={jobs} job={job} line={line} onOpen={onOpen} onGone={() => gone(job.id)} held={ok.isPending} begin={begin} end={end} undoing={undoing} />)
+          {isFolded(g.id) ? null : g.shown.length ? g.shown.map(({ e, d, job }) => <RejectedCard key={job.id} entry={e} dupEntry={d} jobs={jobs} job={job} line={line} onOpen={onOpen} onRule={onRule} onGone={() => gone(job.id)} held={ok.isPending} begin={begin} end={end} undoing={undoing} />)
             : <p className="rounded-lg border border-dashed bg-card px-3.5 py-3 text-sm text-muted-foreground">{g.empty}</p>}
           {!isFolded(g.id) && g.more}
         </div>
@@ -168,6 +170,7 @@ interface RejectedCardProps {
   job: JobSummary;
   line: number;
   onOpen: (id: number) => void;
+  onRule?: (ruleId: number) => void;
   /** Called before OK or Not right is sent: this card will leave. Returns what to call if it stays (the request failed). */
   onGone: () => () => void;
   /** The section's OK all is out: this card's buttons are inert. */
@@ -179,8 +182,24 @@ interface RejectedCardProps {
   undoing: (sel: string, send: () => Promise<unknown>, back: string) => () => void;
 }
 
+/** The learned rule that rejected a card: a link to its row when the rule still has one (a deleted or rewritten rule is plain text). */
+function Cause({ rule: r, onRule }: { rule: NonNullable<RejectedEntry['rule']>; onRule?: (id: number) => void }) {
+  const R = copy.rejected;
+  const id = r.id;
+  return (
+    <div>
+      <div>
+        <b>{R.ruleLead}</b>{' '}
+        {id !== null && onRule ? <button type="button" className="underline" onClick={(c) => { c.stopPropagation(); onRule(id); }}>{r.text}</button> : r.text}
+        {r.why && R.ruleWhy(r.why)}{r.deleted && R.ruleDeleted}{R.capped}
+      </div>
+      {id !== null && <div className="text-[11.5px]">{R.ruleBacked(r.support, r.movedBack, r.min)}</div>}
+    </div>
+  );
+}
+
 /** One job moved to Done for you. A low score: OK clears it, Not right moves it back to To decide. A copy the AI moved: OK agrees, Same and Different answer it. Each toasts with an Undo. */
-function RejectedCard({ entry: e, dupEntry: d, jobs, job: j, line, onOpen, onGone, held, begin, end, undoing }: RejectedCardProps) {
+function RejectedCard({ entry: e, dupEntry: d, jobs, job: j, line, onOpen, onRule, onGone, held, begin, end, undoing }: RejectedCardProps) {
   const ok = useOkRejected();
   const undoOk = useUndoOk();
   const back = useMoveBack(j.id);
@@ -250,7 +269,10 @@ function RejectedCard({ entry: e, dupEntry: d, jobs, job: j, line, onOpen, onGon
             {copy.copies.sameAs(j.title !== null && j.title === orig?.title)} {orig && <OtherLink o={orig} onOpen={onOpen} />}{orig && paren(orig.history)}, {d.confidence}% sure
           </div>
         ) : e && (
-          <div data-reason className={cn('mt-1.5 rounded-md px-2 py-1 text-[12.5px]', liveClears ? 'bg-hi-soft text-hi' : 'bg-lo-soft text-lo')}>{following ? copy.rejected.liveReason(live, line) : copy.rejected.reason(e.score, e.below, e.refresh, e.below !== line)}</div>
+          <div data-reason className={cn('mt-1.5 rounded-md px-2 py-1 text-[12.5px]', liveClears ? 'bg-hi-soft text-hi' : 'bg-lo-soft text-lo')}>{following ? copy.rejected.liveReason(live, line) : copy.rejected.reason(e.score, e.below, e.refresh, e.below !== line)}
+            {e.rule && <Cause rule={e.rule} onRule={onRule} />}
+            {!e.rule && e.dealbreaker && <div>{copy.rejected.userDealbreaker(e.dealbreaker)}</div>}
+          </div>
         )}
       </div>
       <div className="col-start-2 flex flex-wrap items-center gap-1.5 px-3.5 pb-2.5 max-[700px]:col-span-full max-[700px]:border-t max-[700px]:pt-2.5" onClick={(c) => c.stopPropagation()}>

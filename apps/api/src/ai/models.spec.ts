@@ -2,7 +2,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
-import { aiModels, mcpAttached, settingsFor, TOOLS, type Task } from './models';
+import { prompts } from '@jh/shared';
+import { aiModels, fakeModels, mcpAttached, settingsFor, TOOLS, type Task } from './models';
 
 const server = { id: 1, name: 'Reports', include: [] as string[], key: 'reports', argv: ['reports-mcp', '--root=/r'], env: { A: 'b' }, tools: ['search', 'my_tool'], calls: 8 };
 
@@ -142,5 +143,45 @@ describe('every CLI call has file attachments off', () => {
     const model = aiModels(home, () => [server])['applyEssay']() as unknown as { settings: { env?: Record<string, string>; mcpServers?: object } };
     expect(model.settings.mcpServers).toBeDefined();
     expect(model.settings.env).toMatchObject({ CLAUDE_CODE_DISABLE_ATTACHMENTS: '1' });
+  });
+});
+
+describe('the fake learn and score models and learned dealbreakers', () => {
+  const run = async (task: 'learn' | 'score', text: string) => {
+    const r = await (fakeModels()[task]() as unknown as { doGenerate: (o: unknown) => Promise<{ content: { text: string }[] }> }).doGenerate({ prompt: [{ role: 'user', content: [{ type: 'text', text }] }] });
+    return JSON.parse(r.content[0].text);
+  };
+  const comment = (job: number, comment: string) => JSON.stringify({ job, title: 't', comment });
+  const learnText = (comments: string[], current = '[]') => `Current learned dealbreakers: ${current}\n<comments>\n${comments.join('\n')}\n</comments>`;
+  it('fake learn turns FAKE-RULE comments into one rule citing those jobs', async () => {
+    const out = await run('learn', learnText([comment(4, 'FAKE-RULE too far'), comment(5, 'not about it'), comment(6, 'FAKE-RULE again')]));
+    expect(out).toEqual({ preferences: [], dealbreakers: [{ text: 'Post title says rule-hit', jobs: [4, 6], from: null, replaces: null, conflict: null }] });
+    expect((await run('learn', learnText([comment(4, 'FAKE-RULE x')], '[{"id":"d7","text":"a"},{"id":"d9"}]'))).dealbreakers[0].from).toBe('d7');
+    expect(await run('learn', learnText([comment(4, 'no marker')]))).toEqual({ preferences: [], dealbreakers: [] });
+    // A FAKE-RULE word outside the comments fence (the lessons) is not a comment.
+    expect(await run('learn', `<lessons>\n${comment(1, 'FAKE-RULE')}\n</lessons>\n${learnText([])}`)).toEqual({ preferences: [], dealbreakers: [] });
+    // `from` is read from the Current learned dealbreakers line only.
+    expect((await run('learn', `Dropped: [{"id":"d2"}]\n${learnText([comment(4, 'FAKE-RULE x')])}`)).dealbreakers[0].from).toBeNull();
+  });
+  it('fake score hits the first sent rule only for a rule-hit/ post', async () => {
+    const fence = '<learned-dealbreakers>\n[{"id":"d3","text":"a"},{"id":"d5","text":"b"}]\n</learned-dealbreakers>';
+    const hit = await run('score', `${fence}\nJob: {"positionTitle":"Engineer, example.com/rule-hit/1"}`);
+    expect(hit).toMatchObject({ score: 7, learnedHit: ['d3'], dealbreakerWhy: { d3: 'title' } });
+    const miss = await run('score', `${fence}\nJob: {"positionTitle":"Engineer, example.com/rules/1"}`);
+    expect(miss).not.toHaveProperty('learnedHit');
+    // No fence, no hit.
+    expect(await run('score', 'Job: {"positionTitle":"Engineer, example.com/rule-hit/1"}')).not.toHaveProperty('learnedHit');
+    // The marker only counts on the Job line, not inside the rule fence.
+    expect(await run('score', '<learned-dealbreakers>\n[{"id":"d3","text":"rule-hit/"}]\n</learned-dealbreakers>\nJob: {"positionTitle":"Engineer"}')).not.toHaveProperty('learnedHit');
+  });
+  it('reads the prompts the app really builds', async () => {
+    const prefs = { minSalary: '', workMode: 'remote-or-hybrid', locations: [], titles: '', companySize: '', preferredTech: [], dealbreakers: [], note: '' } as never;
+    const c = { job: 4, title: 't', company: 'c', workMode: null, salary: null, technologies: [], ai: 7, line: 6, comment: 'FAKE-RULE <b> "q"', correction: true };
+    const learn = prompts.learn({ lessons: [], own: [], current: [], deleted: [], preferences: prefs, comments: [c], rules: [{ id: 7, text: 'r', movedBack: [] }], dropped: [], ruleMin: 2 });
+    expect(await run('learn', learn)).toMatchObject({ dealbreakers: [{ jobs: [4], from: 'd7' }] });
+    const parse = { positionTitle: 'Engineer, example.com/rule-hit/1' } as never;
+    const score = prompts.score({ resumeText: null, linkedinText: null, preferences: prefs }, parse, { none: 'unknown' }, [], null, {}, [{ id: 3, text: 'r' }, { id: 5, text: 's' }]);
+    expect(await run('score', score)).toMatchObject({ learnedHit: ['d3'] });
+    expect(await run('score', prompts.score({ resumeText: null, linkedinText: null, preferences: prefs }, parse, { none: 'unknown' }))).not.toHaveProperty('learnedHit');
   });
 });

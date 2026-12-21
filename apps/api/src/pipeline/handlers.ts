@@ -1,6 +1,6 @@
 import {
   bareName, ClientCall, companyKey, isLinkedinUrl, ParseCall, ParseOutput, PayCall, Preferences, prompts, rejectName, ResearchCall, ResearchOutput,
-  capLearned, listedHomeCity, MatchOutput, MatchVerdict,  normalizeAdjustments, payNote, researchExpiresAt, RoundOutput, RoundPerson, ScoreCall, Summaries, ScoreLearnedCall, ScreenOutput, type Client, type Fact, type MatchExample, type RunKind,
+  capLearned, listedHomeCity, MatchOutput, MatchVerdict,  normalizeAdjustments, payNote, researchExpiresAt, RoundOutput, RoundPerson, ScoreCall, Summaries, ScoreLearnedCall, ScreenOutput, type Client, type ScoreOutput, type Fact, type MatchExample, type RunKind,
 } from '@jh/shared';
 import { Logger } from '@nestjs/common';
 import { asc, eq } from 'drizzle-orm';
@@ -245,7 +245,10 @@ export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'rea
       noteScoreInputs(handle, run.id, learned);
       try {
       const parsed = newestDone(run.jobId, 'read', ParseOutput);
-      const bias = learned ? learnedBias(handle) : {};
+      const rules = learned?.rules ?? [];
+      // Rules alone take the plain path: a preferences list, bias and `learned` output exist only when preferences were sent.
+      const withPrefs = learned && learned.prefs.length > 0 ? learned : null;
+      const bias = withPrefs ? learnedBias(handle) : {};
       const origins = new Map(activePrefs(handle).map((p) => [p.id, p.origin]));
       const homeCity = listedHomeCity(db().select({ c: profileTable.homeCity }).from(profileTable).where(eq(profileTable.id, 1)).get()?.c);
       const prompt = prompts.score(
@@ -253,23 +256,32 @@ export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'rea
         parsed,
         // A research the quick check skipped is none, even when an older read's research exists.
         scoreResearch(run.jobId),
-        learned?.prefs.map((p) => ({ ...p, origin: origins.get(p.id) })),
+        withPrefs?.prefs.map((p) => ({ ...p, origin: origins.get(p.id) })),
         payNote(parsed.salary, homeCity),
         bias,
+        rules,
       );
-      if (!learned) {
+      // After normalizing: a rule hit is logged; a learnedHit that is malformed, or names no sent rule id (rule text instead), is warned (only when rules were sent).
+      const note = (raw: string[] | null, o: ScoreOutput) => {
+        if (rules.length && (raw === null || (raw.length > 0 && !o.learnedHits))) log.warn({ event: 'learned-hit-malformed', runId: run.id, jobId: run.jobId });
+        for (const h of o.learnedHits ?? []) log.log({ event: 'learned-rule-hit', runId: run.id, jobId: run.jobId, ruleId: h.id });
+      };
+      if (!withPrefs) {
         const res = await runTask(models, 'score', prompt, ScoreCall, signal);
-        return { ...res, output: { ...normalizeScore(res.output, dealbreakers), homeCity } };
+        const scored = normalizeScore(res.output, dealbreakers, rules);
+        note(res.output.learnedHit, scored);
+        return { ...res, output: { ...scored, homeCity } };
       }
       const res = await runTask(models, 'score', prompt, ScoreLearnedCall, signal);
       const { adjustments, ...rest } = res.output;
-      const scored = normalizeScore(rest, dealbreakers);
-      const sent = learned.prefs.map((p) => p.id);
+      const scored = normalizeScore(rest, dealbreakers, rules);
+      note(rest.learnedHit, scored);
+      const sent = withPrefs.prefs.map((p) => p.id);
       const asked = normalizeAdjustments(adjustments, sent, scored.breakdown);
       const capped = capLearned(scored, asked, bias, (id) => origins.get(id) === 'learned');
       // The stored output keeps only what was kept: this is the one trace that the cap cut or dropped what the model asked for.
       if (JSON.stringify(capped.adjustments) !== JSON.stringify(asked)) log.log({ event: 'learned-capped', runId: run.id, jobId: run.jobId, asked: asked.length, kept: capped.adjustments.length });
-      return { ...res, output: { ...capped.scored, learned: { sent, runId: learned.runId, adjustments: capped.adjustments }, homeCity } };
+      return { ...res, output: { ...capped.scored, learned: { sent, runId: withPrefs.runId, adjustments: capped.adjustments }, homeCity } };
       } finally {
         forgetScoreInputs(handle, run.id);
       }

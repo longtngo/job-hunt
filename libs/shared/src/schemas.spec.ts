@@ -2,7 +2,7 @@ import { asSchema } from 'ai';
 import { toJSONSchema } from 'zod';
 import type { BreakdownKey, CompanyView, JobDetail } from './schemas';
 import { DAY } from './dates';
-import { BREAKDOWN_KEYS, isOldResearch, Outcome, RESEARCH_TTL_DAYS, researchExpiresAt, ParseCall, ParseOutput, ResearchCall, ResearchOutput, RoundInput, RoundPatch, TOPICS, INSIGHTS, OVERVIEW, PayFigure, PayList, PayCall, StoredInsights, RunKind, ScoreCall, ScoreLearnedCall, ScreenOutput, MatchOutput, MatchVerdict, DupAuto, ScoreOutput, scoreWeights, SYSTEM_STATUSES, Status, ViewInput } from './schemas';
+import { BREAKDOWN_KEYS, isOldResearch, Outcome, RESEARCH_TTL_DAYS, researchExpiresAt, ParseCall, ParseOutput, ResearchCall, ResearchOutput, RoundInput, RoundPatch, TOPICS, INSIGHTS, OVERVIEW, PayFigure, PayList, PayCall, StoredInsights, RunKind, ScoreCall, ScoreLearnedCall, Distilled, ScreenOutput, MatchOutput, MatchVerdict, DupAuto, ScoreOutput, scoreWeights, SYSTEM_STATUSES, Status, ViewInput } from './schemas';
 
 const JOB1 = {"companyName":"Ladders (posting for a client company)","positionTitle":"Forward Deployed Engineer","location":"United States","workMode":"Remote","salary":"$180K/yr - $240K/yr","technologies":["AI/ML","LLM-based methods","APIs","Distributed systems","Backend","Frontend","Infrastructure"],"description":"A Forward Deployed Engineer role at the intersection of software engineering, customer delivery, and applied AI, for a client in the Enterprise Technology space. Responsibilities include engaging directly with customers to identify workflows and pain points, developing core platform features and customer-specific integrations, building and deploying AI-enabled applications and workflow automation, translating customer needs into technical requirements, overseeing delivery from prototype to production, integrating with customer systems and data sources, collaborating with cross-functional teams, and debugging deployed environments. Requires 8+ years of software engineering experience, proficiency in applying AI/ML techniques (especially LLM-based methods), scalable system design experience, strong backend/distributed systems/API background, full-stack comfort, ability to navigate ambiguous customer environments, and strong communication and debugging skills.","benefits":["Career advancement opportunities with strong performance","100% employer-paid comprehensive health care for employees and families","14 weeks of paid maternity and paternity leave at normal pay","Unlimited PTO with management approval","Professional development and continued learning opportunities","Optional 401K, FSA, and equity incentives available","Mental health benefits through Tara Mind"],"companyClaims":["Equal opportunity employer","Encourages applicants even if they don't meet every qualification"]};
 
@@ -39,6 +39,24 @@ describe('schemas', () => {
     expect(ScoreCall.safeParse(old).success).toBe(true);
     expect(ScoreCall.safeParse({ ...old, breakdown: { ...breakdown, culture: undefined } }).success).toBe(false);
     expect(ScoreCall.safeParse({ ...old, breakdown }).success).toBe(true);
+  });
+  it('Distilled: dealbreakers absent, null, a bad item and a bad array', () => {
+    expect(Distilled.parse({ preferences: [] }).dealbreakers).toBeUndefined();
+    expect(Distilled.parse({ preferences: [], dealbreakers: 'x' }).dealbreakers).toBeNull();
+    expect(Distilled.parse({ preferences: [], dealbreakers: null }).dealbreakers).toBeNull();
+    expect(Distilled.parse({ preferences: [], dealbreakers: [{ text: 'a', jobs: [1] }, { text: 'b', jobs: '1,2' }] }).dealbreakers).toEqual([
+      { text: 'a', jobs: [1], from: null, replaces: null, conflict: null },
+      null,
+    ]);
+  });
+  it('ScoreCall: learnedHit absent is [], a non-array is null', () => {
+    const base = { score: 7, rationale: 'r', strengths: [], gaps: [], dealbreakersHit: [] };
+    expect(ScoreCall.parse(base).learnedHit).toEqual([]);
+    expect(ScoreCall.parse({ ...base, learnedHit: 'd7' }).learnedHit).toBeNull();
+    expect(ScoreCall.parse({ ...base, learnedHit: ['d7'] }).learnedHit).toEqual(['d7']);
+    expect(ScoreCall.parse({ ...base, dealbreakerWhy: 5 }).dealbreakerWhy).toBeUndefined();
+    expect(ScoreCall.parse({ ...base, dealbreakerWhy: { d7: 'why' } }).dealbreakerWhy).toEqual({ d7: 'why' });
+    expect(ScoreLearnedCall.parse({ ...base, learnedHit: ['d7'] }).learnedHit).toEqual(['d7']);
   });
   it('ScoreOutput breakdown: bonus_equity is optional, null stays null, a number stays, a wrong type reads as absent', () => {
     const old = { score: 7, rationale: 'r', strengths: [], gaps: [], dealbreakersHit: [] };

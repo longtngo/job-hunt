@@ -646,6 +646,72 @@ describe('under a filter, the last matching rejected job leaving hides the secti
   });
 });
 
+describe('a rejected card names its cause', () => {
+  const rule = (o: Partial<NonNullable<RejectedEntry['rule']>> = {}) => ({ id: 7, text: 'no C# roles', why: 'C#', support: 3, movedBack: 1, min: 2, deleted: false, ...o });
+  const reason = () => within(card('Co1')).getByText(/Fit 3\.0/).closest('[data-reason]') as HTMLElement;
+  const show = (e: Partial<RejectedEntry>, onRule: (id: number) => void = noop) =>
+    renderWithClient(<RejectedSection entries={[entry(1, e)]} jobs={[done(1)]} line={5} onOpen={noop} onRule={onRule} />);
+
+  it('a learned rule card: Learned rule: <link> (C#). Score capped at 2. and Backed by 3 comments. Moved back 1 of 2.', () => {
+    show({ rule: rule() });
+    expect(reason().textContent).toContain('Learned rule: no C# roles (C#). Score capped at 2.');
+    expect(reason().textContent).toContain('Backed by 3 comments. Moved back 1 of 2.');
+    expect(within(reason()).getByRole('button', { name: 'no C# roles' })).toBeTruthy();
+  });
+
+  it('one comment reads comment, not comments', () => {
+    show({ rule: rule({ support: 1 }) });
+    expect(reason().textContent).toContain('Backed by 1 comment. Moved back');
+  });
+
+  it('the rule link calls onRule with the rule id', () => {
+    const onRule = vi.fn();
+    const onOpen = vi.fn();
+    renderWithClient(<RejectedSection entries={[entry(1, { rule: rule() })]} jobs={[done(1)]} line={5} onOpen={onOpen} onRule={onRule} />);
+    fireEvent.click(within(reason()).getByRole('button', { name: 'no C# roles' }));
+    expect(onRule.mock.calls).toEqual([[7]]);
+    expect(onOpen).not.toHaveBeenCalled(); // the link does not open the job under it
+  });
+
+  it('a deleted rule: (rule since deleted), no link, no backed line', () => {
+    show({ rule: rule({ id: null, deleted: true }) });
+    expect(reason().textContent).toContain('Learned rule: no C# roles (C#) (rule since deleted). Score capped at 2.');
+    expect(within(reason()).queryByRole('button')).toBeNull();
+    expect(reason().textContent).not.toContain('Backed by');
+  });
+
+  it('a rewritten rule: the hit text, no link', () => {
+    show({ rule: rule({ id: null, why: null }) });
+    expect(reason().textContent).toContain('Learned rule: no C# roles. Score capped at 2.');
+    expect(reason().textContent).not.toContain('since deleted');
+    expect(within(reason()).queryByRole('button')).toBeNull();
+    expect(reason().textContent).not.toContain('Backed by');
+  });
+
+  it('a user dealbreaker: Your dealbreaker: no full onsite. Score capped at 2.', () => {
+    show({ dealbreaker: 'no full onsite' });
+    expect(reason().textContent).toContain('Your dealbreaker: no full onsite. Score capped at 2.');
+    expect(reason().textContent).not.toContain('Learned rule');
+  });
+
+  it('a card with a rule and a dealbreaker names the rule only', () => {
+    show({ rule: rule(), dealbreaker: 'no full onsite' });
+    expect(reason().textContent).not.toContain('Your dealbreaker');
+  });
+
+  it('a card with neither shows only the score reason', () => {
+    show({});
+    expect(reason().textContent).toBe('Fit 3.0 is below your line of 5.');
+  });
+
+  it('Not right still sends move-back for a rule card', async () => {
+    setData(1, () => ({ rule: rule() }));
+    await live();
+    fireEvent.click(btn('Co1', copy.rejected.notRight));
+    await waitFor(() => expect(calls).toEqual([{ url: '/api/jobs/1/move-back', body: { eventId: 10 } }]));
+  });
+});
+
 describe('Not right', () => {
   it('posts move-back with no scores, toasts, and the card leaves; Undo posts /move-back/undo and it is back', async () => {
     setData(2);

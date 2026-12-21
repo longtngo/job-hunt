@@ -1,10 +1,10 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { asc, eq } from 'drizzle-orm';
+import { asc, desc, eq } from 'drizzle-orm';
 import { ErrorKind, type RunKind, type ScoreOutput } from '@jh/shared';
 import { openDb, type DbHandle } from '../db/db';
-import { jobs, runs } from '../db/schema';
+import { jobs, learnedPrefs, runs, statusEvents } from '../db/schema';
 import type { Enqueuer } from './enqueuer';
 import type { Classify } from '../pipeline/pipeline.service';
 import { JobsService, newestDone } from './jobs.service';
@@ -92,3 +92,27 @@ export const defaultClassify: Classify = (err) => {
   const k = (err as { kind?: unknown } | null)?.kind;
   return ErrorKind.safeParse(k).success ? (k as ErrorKind) : 'unknown';
 };
+
+/** A learned dealbreaker row; `lineageId` defaults to its own id (a fresh rule starts its own lineage). Returns its id. */
+export function seedRule(
+  f: Fixture,
+  o: { text: string; jobs?: number[]; block?: 'conflict' | 'newer' | null; blockWhy?: string | null; userOn?: boolean | null; lineageId?: number; state?: 'active' | 'deleted' | 'replaced'; rev?: number },
+): number {
+  const now = new Date(f.clock.t);
+  const row = f.handle.db.insert(learnedPrefs).values({
+    text: o.text, origin: 'learned', kind: 'dealbreaker', state: o.state ?? 'active', rev: o.rev ?? 0, jobsJson: o.jobs ?? null,
+    block: o.block ?? null, blockWhy: o.blockWhy ?? null, userOn: o.userOn ?? null, lineageId: o.lineageId ?? null, createdAt: now, updatedAt: now,
+  }).returning({ id: learnedPrefs.id }).get();
+  if (o.lineageId === undefined) f.handle.db.update(learnedPrefs).set({ lineageId: row.id }).where(eq(learnedPrefs.id, row.id)).run();
+  return row.id;
+}
+
+/** Seeds a done score run of `jobId` that hit `learned` rules (and `chips`), scores it 2 so auto-dismiss lists it, and returns the dismissal's
+ * status event id. The test sets `autoDismissOn` and `autoDismissBelow` first. */
+export function rejectedBy(f: Fixture, jobId: number, learned: { id: number; text: string }[], chips: string[] = []): number {
+  seedRun(f, { jobId, kind: 'score', state: 'done', output: { ...scoreOut(2), dealbreakersHit: [...chips, ...learned.map((l) => l.text)], learnedHits: learned } });
+  f.scoreDone(jobId, 2);
+  const ev = f.handle.db.select().from(statusEvents).where(eq(statusEvents.jobId, jobId)).orderBy(desc(statusEvents.id)).get();
+  if (ev?.dismissScore !== 2) throw new Error(`job ${jobId} was not auto-dismissed at score 2`);
+  return ev.id;
+}

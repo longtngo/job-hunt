@@ -184,15 +184,20 @@ export function App() {
   // See what the scorer learned: the Profile's learning section, once the panel has gone (its focus trap would take focus back, and
   // its close hands focus out) and the section is drawn. Measured: the panel goes 230-260 ms after the press; past 2 s the user has
   // moved on, and focus must not jump later.
-  const [toLearning, setToLearning] = useState(false);
+  const [toLearning, setToLearning] = useState<string | null>(null);
   useEffect(() => {
     if (!toLearning) return;
     let frame = 0;
     const until = performance.now() + 2000;
     const look = () => {
-      const h = document.querySelector('[role="dialog"]') ? null : document.querySelector<HTMLElement>('#learning h2');
-      if (h) { h.scrollIntoView({ block: 'start' }); h.focus({ preventScroll: true }); }
-      if (h || performance.now() > until) return setToLearning(false);
+      const h = document.querySelector('[role="dialog"]') ? null : document.querySelector<HTMLElement>(toLearning);
+      if (h) {
+        const row = toLearning.startsWith('#rule-');
+        h.scrollIntoView({ block: row ? 'center' : 'start' });
+        h.focus({ preventScroll: true });
+        if (row) { h.setAttribute('data-flash', ''); setTimeout(() => h.removeAttribute('data-flash'), 1600); }
+      }
+      if (h || performance.now() > until) return setToLearning(null);
       frame = requestAnimationFrame(look);
     };
     frame = requestAnimationFrame(look);
@@ -232,7 +237,7 @@ export function App() {
       {!live.length ? ((tab === 'inbox' || tab === 'board') && <EmptyScreen onAdd={() => setAdding(true)} onProfile={toProfile} />) : (
         <>
           {(tab === 'board' || tab === 'profile') && !shown.length && <NoMatchBanner filter={filter.trim()} onClear={() => setFilter('')} />}
-          <TabsContent value="inbox" className="min-h-0 overflow-auto"><Inbox jobs={shown} rejected={data.rejected.filter((e) => shown.some((j) => j.id === e.jobId))} duplicates={(data.duplicates ?? []).filter((e) => shown.some((j) => j.id === e.jobId))} dup={profile?.dupAuto} line={data.line} filter={filter.trim()} onClearFilter={() => setFilter('')} selectedId={selectedId} onOpen={setSelectedId} onAdd={() => setAdding(true)} onBoard={() => setTab('board')} noProfile={data.noProfile} onOpenRun={openRun} onChat={openChat} /></TabsContent>
+          <TabsContent value="inbox" className="min-h-0 overflow-auto"><Inbox jobs={shown} rejected={data.rejected.filter((e) => shown.some((j) => j.id === e.jobId))} duplicates={(data.duplicates ?? []).filter((e) => shown.some((j) => j.id === e.jobId))} dup={profile?.dupAuto} line={data.line} filter={filter.trim()} onClearFilter={() => setFilter('')} selectedId={selectedId} onOpen={setSelectedId} onAdd={() => setAdding(true)} onBoard={() => setTab('board')} noProfile={data.noProfile} onOpenRun={openRun} onChat={openChat} onRule={(id) => { setTab('profile'); setSettingsTab('profile'); setToLearning(`#rule-${id}`); }} /></TabsContent>
           <TabsContent value="board" className="min-h-0 overflow-auto"><Board jobs={shown} onOpen={setSelectedId} onChat={openChat} noProfile={data.noProfile} /></TabsContent>
         </>
       )}
@@ -263,7 +268,7 @@ export function App() {
           <AddJobsDialog draft={draft.current} onDraft={(d) => { draft.current = d; }} homeCity={homeCity} onClose={() => setAdding(false)} onOpen={(id) => { setSelectedId(id); setAdding(false); }}
             onAdded={(id) => { setAdding(false); setTab('inbox'); if (id != null) { draft.current = EMPTY_DRAFT; setSavedId(id); } }} />
         )}
-        <DetailSheet id={selectedId} onClose={() => setSelectedId(null)} onOpen={setSelectedId} onOpenRun={openRun} onChat={openChat} onInbox={() => { setSelectedId(null); setTab('inbox'); }} onLearned={() => { setSelectedId(null); setTab('profile'); setSettingsTab('profile'); setToLearning(true); }} />
+        <DetailSheet id={selectedId} onClose={() => setSelectedId(null)} onOpen={setSelectedId} onOpenRun={openRun} onChat={openChat} onInbox={() => { setSelectedId(null); setTab('inbox'); }} onLearned={() => { setSelectedId(null); setTab('profile'); setSettingsTab('profile'); setToLearning('#learning h2'); }} />
         <Toaster />
       </Tabs>
       )}
