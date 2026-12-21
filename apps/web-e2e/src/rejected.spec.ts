@@ -140,24 +140,31 @@ for (const width of [1280, 360]) {
   });
 }
 
+// Click-to-card measured 4.3-9.2 s at 8x in the full suite (the app's refetch lands in under 0.1 s): the 8x waits that span an Inbox re-render get 20 s.
+const slow = (rate: number) => (rate > 1 ? { timeout: 20_000 } : {});
+
 // Slowed 8x as well: sonner hands focus back from an effect that runs late on a busy machine, after the card has it (seen in the full run).
 for (const rate of [1, 8]) {
   test(`OK all's Undo brings the cards back and focuses the first${rate > 1 ? ` (CPU ${rate}x slower)` : ''}`, async ({ page }) => {
+    test.slow(rate > 1, 'the 8x Inbox re-render takes seconds');
     await serve(page);
     await page.goto('/');
-    if (rate > 1) await (await page.context().newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate });
+    if (rate > 1) {
+      await expect(card(page, 101)).toBeVisible(); // throttle after the first render
+      await (await page.context().newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate });
+    }
     const all = page.getByRole('button', { name: 'OK all 3' });
     await all.focus();
     await page.keyboard.press('Enter');
-    await expect(page.locator('section[aria-labelledby="inbox-rejected"] article')).toHaveCount(0);
+    await expect(page.locator('section[aria-labelledby="inbox-rejected"] article')).toHaveCount(0, slow(rate));
     await frames(page);
     await expect(page.locator('#inbox-rejected')).toBeFocused();
     await page.getByRole('button', { name: 'Undo' }).click();
-    await expect(card(page, 103)).toHaveCount(1);
+    await expect(card(page, 103)).toHaveCount(1, slow(rate));
     await expect(page.locator('[data-sonner-toast]')).toHaveCount(0); // the toast is gone, and with it sonner's hand-back
     await frames(page);
     await frames(page);
-    await expect(card(page, 101)).toBeFocused();
+    await expect(card(page, 101)).toBeFocused(slow(rate));
     if (rate > 1) return;
     // Where the user goes next is theirs, within the same 2 s: only sonner's hand-back from the card is undone.
     await page.keyboard.press('Tab');
@@ -208,16 +215,20 @@ for (const what of ['a card\'s OK', 'OK all'] as const) {
 // then takes it, and the user clicks Filter again within the 2 s the late hand-back guard watches.
 for (const rate of [1, 8]) {
   test(`after an Undo focuses the card, a click back into Filter stays there${rate > 1 ? ` (CPU ${rate}x slower)` : ''}`, async ({ page }) => {
+    test.slow(rate > 1, 'the 8x Inbox re-render takes seconds');
     await serve(page);
     await page.goto('/');
-    if (rate > 1) await (await page.context().newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate });
+    if (rate > 1) {
+      await expect(card(page, 101)).toBeVisible(); // throttle after the first render
+      await (await page.context().newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate });
+    }
     await card(page, 101).getByRole('button', { name: 'OK', exact: true }).click();
-    await expect(card(page, 101)).toHaveCount(0);
+    await expect(card(page, 101)).toHaveCount(0, slow(rate));
     const filter = page.getByLabel('Filter');
     await filter.click();
     await filter.fill('Co10');
     await page.getByRole('button', { name: 'Undo' }).click();
-    await expect(card(page, 101)).toBeFocused();
+    await expect(card(page, 101)).toBeFocused(slow(rate));
     await filter.click();
     await frames(page);
     await page.waitForTimeout(100);
