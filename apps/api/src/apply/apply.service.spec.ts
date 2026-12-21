@@ -1156,7 +1156,7 @@ describe('round B: C2 an Undo does not queue a second application', () => {
       await flush();
       host(1).record({ host: 'acme.example' });
       host(1).submitted(Buffer.from('jpeg'), 'Thank you');
-      return { a, runId, undoable: () => svc.detail(runId).undoable };
+      return { a, runId, undoable: () => svc.detail(runId).undoableForMs! > 0 };
     };
     it('true right after the send; false once the job moved on (Interviewing and back, an archive)', async () => {
       const { a, undoable } = await sent();
@@ -1165,6 +1165,20 @@ describe('round B: C2 an Undo does not queue a second application', () => {
       expect(undoable()).toBe(false);
       f.clock.t += 1000; f.svc.setStatus(a, 'applied', 'user');
       expect([f.svc.list().jobs.find((j) => j.id === a)!.status, undoable()]).toEqual(['applied', false]);
+    });
+    it('counts down the window: 59_999 ms after the send leaves 1, at 60_000 it is 0, and the server refuses past it', async () => {
+      const { a, runId } = await sent();
+      vi.useFakeTimers({ toFake: ['Date'], now: Date.now() }); // this spec's clock is the real one: freeze it, then place it from the send's own time
+      try {
+        const sentAt = Date.now() - (60_000 - svc.detail(runId).undoableForMs!);
+        vi.setSystemTime(sentAt + 59_999);
+        expect(svc.detail(runId).undoableForMs).toBe(1);
+        vi.setSystemTime(sentAt + 60_000);
+        expect(svc.detail(runId).undoableForMs).toBe(0);
+        vi.setSystemTime(sentAt + 60_001); // the server refuses
+        expect(svc.detail(runId).undoableForMs).toBe(0);
+        expect(() => f.svc.setStatus(a, 'ingested', 'user')).toThrow('Too late to undo that move');
+      } finally { vi.useRealTimers(); }
     });
     it('false on an archived job', async () => {
       const { a, undoable } = await sent();
@@ -1186,12 +1200,12 @@ describe('round B: C2 an Undo does not queue a second application', () => {
     });
     it('the summary list does not work it out (only the run shown does)', async () => {
       const { runId } = await sent();
-      const spy = vi.spyOn(f.svc, 'sendUndoable');
+      const spy = vi.spyOn(f.svc, 'sendUndoMs');
       const row = svc.summary().finished.find((v) => v.id === runId);
       expect(row).toBeDefined();
-      expect(row).not.toHaveProperty('undoable');
+      expect(row).not.toHaveProperty('undoableForMs');
       expect(spy).not.toHaveBeenCalled();
-      expect(svc.detail(runId).undoable).toBe(true);
+      expect(svc.detail(runId).undoableForMs).toBeGreaterThan(0);
       expect(spy).toHaveBeenCalledTimes(1);
     });
     it('true for a send confirmed while snoozed from To decide (the job is in Applied)', async () => {
@@ -1201,7 +1215,7 @@ describe('round B: C2 an Undo does not queue a second application', () => {
       f.svc.setStatus(a, 'snoozed', 'user', { snoozeUntil: new Date(f.clock.t + 3_600_000).toISOString() });
       host(1).record({ host: 'acme.example' });
       host(1).submitted(Buffer.from('jpeg'), 'Thank you');
-      expect(svc.detail(runId).undoable).toBe(true);
+      expect(svc.detail(runId).undoableForMs).toBeGreaterThan(0);
     });
   });
 

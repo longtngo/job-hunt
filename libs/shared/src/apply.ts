@@ -69,8 +69,8 @@ export interface ApplyRunView {
   heldBy?: { company: string | null };
 }
 export interface ApplyRunDetail extends ApplyRunView {
-  /** A submitted run whose send's move to Applied is still the job's newest event, on a job not archived: the card's Undo has its move. Worked out for the run shown only. */
-  undoable?: boolean;
+  /** Ms left, from when this response was built, before the server refuses the card's Undo (a submitted run whose send's move to Applied is still the job's newest event, on a job not archived). Absent or 0: no Undo. A duration, not a deadline, so a skewed client clock cannot matter. Worked out for the run shown only. */
+  undoableForMs?: number;
   control: 'agent' | 'user'; steps: RunStep[]; questions: Question[]; review: ReviewInfo | null; closeAt: string | null; keepOpenMin: number;
   /** This run's essay drafts by question, kept from each Take control so you can copy them while you type (latest per question). */
   drafts: { label: string; text: string }[];

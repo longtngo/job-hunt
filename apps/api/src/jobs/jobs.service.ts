@@ -838,11 +838,12 @@ export class JobsService implements OnModuleInit {
     return newestOf;
   }
 
-  /** Whether the Submitted card's Undo still has its move: the job is in Applied, not archived, and the agent's send is its newest event (or the user's move from the Inbox). */
-  sendUndoable(jobId: number): boolean {
+  /** Ms the Submitted card's Undo has left, from now: 0 unless the job is in Applied, not archived, and the agent's send is its newest event (or the user's move from the Inbox), and the move is inside UNDO_WINDOW. Never above 0 where the server would refuse. */
+  sendUndoMs(jobId: number): number {
     const j = this.job(jobId);
     const last = this.newestEvent(jobId);
-    return j.status === 'applied' && !j.archivedAt && !!last && (last.fromStatus === 'ingested' || sentWhileSnoozed(last));
+    if (!(j.status === 'applied' && !j.archivedAt && !!last && (last.fromStatus === 'ingested' || sentWhileSnoozed(last)))) return 0;
+    return Math.max(0, UNDO_WINDOW - (this.now() - last.at.getTime()));
   }
 
   /** A job's newest status event (by id); null with none. */

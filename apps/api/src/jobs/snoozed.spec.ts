@@ -281,7 +281,7 @@ describe('undoMove', () => {
     const id = inbox(); f.svc.setStatus(id, 'applied', 'user'); f.svc.setStatus(id, 'done', 'user', { outcome: 'Abandoned' }); f.svc.setStatus(id, 'ingested', 'user');
     expect(sig(id)).toContain('applied:user');
     f.svc.setStatus(id, 'snoozed', 'user'); f.svc.agentApplied(id, new Date(0));
-    expect(f.svc.sendUndoable(id)).toBe(true);
+    expect(f.svc.sendUndoMs(id)).toBeGreaterThan(0);
     undo(id);
     expect(row(id).status).toBe('snoozed');
   });
