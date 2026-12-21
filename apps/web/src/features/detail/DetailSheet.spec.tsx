@@ -148,6 +148,16 @@ describe('DetailSheet', () => {
       expect(more()).toBeNull();
     });
 
+    // PAGE is 5: six is the first count past the limit, the one where `n > shown` and `n > shown + 1` disagree, so the first appearance is pinned.
+    it('six jobs: Load more is there, and clicking it shows all six and the button goes', async () => {
+      await open(detail(9, { company: 'Rula', companyJobs: Array.from({ length: 6 }, (_, i) => o(6 - i)) as never }));
+      expect(cards()).toHaveLength(5);
+      expect(more()).not.toBeNull();
+      fireEvent.click(more()!);
+      expect(cards()).toHaveLength(6);
+      expect(more()).toBeNull();
+    });
+
     it('a same job starts it open, with the same card first even when it has the oldest id; the summary says "same job"', async () => {
       await open(detail(9, { company: 'Rula', companyJobs: [o(5), o(4), o(3, true)] as never }));
       expect(screen.getByText('Your history at Rula').closest('button')!.getAttribute('data-state')).toBe('open');
