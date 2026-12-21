@@ -125,13 +125,13 @@ function unwatch(): void {
 }
 
 /** TEST-ONLY (exposed by content.ts like jhMatchedCount): whether any look observer is running. */
+export function isWatching(): boolean {
+  return watching;
+}
+
 /** How many sheets are registered. TEST-ONLY, like `isWatching`: a restart that made a sheet each time grows it. */
 export function sheetCount(): number {
   return sheets.size;
-}
-
-export function isWatching(): boolean {
-  return watching;
 }
 
 /** Resolves the look and applies it to every registered sheet; observers run only while the look is `page`. */
