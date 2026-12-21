@@ -1093,6 +1093,13 @@ describe('backlog 42 follow-up: self-ID sibling wording', () => {
     const b = one(f('Do you prefer a male or female interviewer?', { kind: 'select', options: ['Male', 'Female', 'No preference'] }), ctx({ details: d })).plan;
     expect([b.action, b.source === 'profile']).toEqual(['ask', false]);
   });
+  it('B44: a question label naming no topic does not take its topic from nearby text: asked, not filled', () => {
+    const x = f('Do you prefer a male or female interviewer?', { kind: 'select', attrs: 'Interviewer gender preference', options: ['Male', 'Female', 'No preference'] });
+    const r = one(x, ctx({ details: d })).plan;
+    expect([r.action, r.source === 'profile']).toEqual(['ask', false]);
+    const c = one(f('Please select', { kind: 'select', attrs: 'Gender', options: ['Male', 'Female'] }), ctx({ details: d })).plan;
+    expect(c).toMatchObject({ value: 'Female', source: 'profile' });
+  });
   it('S3: a label without closing punctuation followed by its element id is asked, saved not sent (ownTexts newline)', () => {
     for (const [l, attrs] of [['Are you male', 'question_123'], ['Do you have a chronic condition', 'q_77'], ['Have you served in the U.S. military', 'q1']]) {
       const x = f(l, { attrs });

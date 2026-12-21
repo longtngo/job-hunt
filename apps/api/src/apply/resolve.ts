@@ -227,7 +227,7 @@ function rule(f: Field, c: ResolveCtx, resumeId?: string): FillPlan | null {
   // The class picks the detail (label first); option texts alone only make a field voluntary, so it is always asked.
   if (isVoluntary(texts(f))) {
     // The label's topic word picks the profile key (the nearby texts' only when the label names none), set only on an exact option match (a loose pick could state the opposite); a Yes/No button pair never, its options could state the opposite of the question; never an accommodation question (label, attrs, section or an option) or a text naming two topics (the label, or the nearby text when the label names none; one profile detail answers only one of them), and a disability detail only when an option names disability (a bare Yes/No set may ask about accommodation).
-    const named = VOLUNTARY.some(([re]) => re.test(f.label)) ? f.label : ownTexts(f);
+    const named = VOLUNTARY.some(([re]) => re.test(f.label)) || f.label.includes('?') ? f.label : ownTexts(f);
     const own = VOLUNTARY.find(([re]) => re.test(named));
     const exact = own?.[1] && c.details[own[1]] ? matchOption(f.options, c.details[own[1]]!) : null;
     if (exact && !exact.loose && f.kind !== 'buttons' && !accommodation(f) && VOLUNTARY.filter(([re, t]) => t && re.test(named)).length < 2 && (own![1] !== 'disability' || SELF_ID.disability(f.options))) return { fieldId: f.id, action: actionOf(f), value: exact.option, source: 'profile' };
