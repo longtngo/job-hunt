@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
 // A toast's button works with a real mouse click while the job panel (a modal) is open, and the click does not close the panel.
 const H = { 'x-job-hunt': '1' };
@@ -43,4 +43,71 @@ test("a toast's action can be clicked while a dialog is open, and the dialog sta
   await expect.poll(() => page.evaluate(() => (window as { acted?: boolean }).acted)).toBe(true);
   await page.waitForTimeout(800); // past a close animation
   await expect(page.getByRole('dialog')).toBeVisible();
+});
+
+// Keyboard: Alt+T focuses sonner's toast list, and a modal's focus trap must let it.
+const tabToButton = async (page: Page, name: string) => {
+  for (let i = 0; i < 15; i++) {
+    await page.keyboard.press('Tab');
+    if (await page.evaluate((n) => document.activeElement?.textContent?.trim() === n && !!document.activeElement.closest('[data-sonner-toaster]'), name)) return;
+  }
+  throw new Error(`never focused ${name}`);
+};
+const focusInToaster = (page: Page) => page.evaluate(() => !!document.activeElement?.closest('section:has([data-sonner-toaster])'));
+
+test("Alt+T then Tab reaches a toast's Undo while the job panel is open", async ({ page, request }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const company = `ToastKbd${Date.now().toString(36)}`;
+  const r = await request.post('/api/jobs/manual', { headers: H, data: { company, title: 'Engineer', description: `Company: ${company}\nBuild services.` } });
+  expect(r.ok()).toBe(true);
+  const { id } = ((await r.json()) as { created: { id: number } }).created;
+  try {
+    await page.goto('/');
+    await page.locator('[aria-labelledby="inbox-todecide"] article').filter({ hasText: company }).click({ timeout: 60_000 });
+    await page.getByRole('button', { name: 'Choose snooze time' }).click();
+    await page.getByRole('menuitem', { name: /^1 hour/ }).click();
+    await expect(page.locator('[data-sonner-toast]').filter({ hasText: `Snoozed ${company} until` })).toBeVisible({ timeout: 30_000 });
+    await page.waitForTimeout(700); // past the toast's entrance
+    await page.keyboard.press('Alt+t');
+    await expect.poll(() => focusInToaster(page)).toBe(true);
+    await tabToButton(page, 'Undo');
+    await page.keyboard.press('Enter');
+    await expect.poll(async () => ((await (await request.get(`/api/jobs/${id}`)).json()) as { status: string }).status, { timeout: 30_000 }).not.toBe('snoozed');
+    await page.waitForTimeout(800);
+    await expect(page.getByRole('dialog')).toBeVisible();
+  } finally {
+    await request.patch(`/api/jobs/${id}`, { headers: H, data: { archived: true } });
+  }
+});
+
+test('Alt+T then Tab reaches a toast action while a dialog is open', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Add jobs' }).first().click({ timeout: 60_000 });
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.evaluate(async () => {
+    const url = performance.getEntriesByType('resource').map((e) => e.name).find((n) => /\/deps\/sonner\.js/.test(n))!;
+    const m = await import(/* @vite-ignore */ url);
+    m.toast('Dialog probe', { duration: 60_000, action: { label: 'Act', onClick: () => { (window as { acted?: boolean }).acted = true; } } });
+  });
+  await expect(page.locator('[data-sonner-toast]').filter({ hasText: 'Dialog probe' })).toBeVisible();
+  await page.waitForTimeout(700);
+  await page.keyboard.press('Alt+t');
+  await expect.poll(() => focusInToaster(page)).toBe(true);
+  await tabToButton(page, 'Act');
+  await page.keyboard.press('Enter');
+  await expect.poll(() => page.evaluate(() => (window as { acted?: boolean }).acted)).toBe(true);
+  await page.waitForTimeout(800);
+  await expect(page.getByRole('dialog')).toBeVisible();
+});
+
+test('with no toast interaction, Tab stays inside an open dialog', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Add jobs' }).first().click({ timeout: 60_000 });
+  await expect(page.getByRole('dialog')).toBeVisible();
+  for (let i = 0; i < 12; i++) {
+    await page.keyboard.press('Tab');
+    expect(await page.evaluate(() => !!document.activeElement?.closest('[role=dialog]'))).toBe(true);
+  }
 });
