@@ -7,7 +7,7 @@ import { detail as jobDetail, testQueryClient } from '../../test/fixtures';
 import { useApplyRun } from '@/api/hooks';
 import { Toaster } from '@/components/ui/sonner';
 import { fullWake } from '../detail/snooze';
-import { MissingBasics, PanelCards } from './PanelCards';
+import { Fields, MissingBasics, PanelCards } from './PanelCards';
 
 const AT = '2026-11-28T10:47:00.000Z';
 /** A hostile company name: printed as text everywhere. */
@@ -66,6 +66,14 @@ const mount = (ui: React.ReactElement) => {
 const cbs = () => ({ onOpenJob: vi.fn(), onClose: vi.fn(), onSettings: vi.fn() });
 const btn = (name: string | RegExp) => screen.getByRole('button', { name });
 const wait = (ms = 80) => new Promise((r) => setTimeout(r, ms));
+
+describe('Fields', () => {
+  it('a sent answer keeps its line breaks', () => {
+    mount(<Fields fields={[{ page: 1, label: 'Why us?', value: 'Line one\nLine two', source: 'essay' }]} />);
+    const cell = screen.getByText((_, el) => el?.tagName === 'TD' && !!el.textContent?.startsWith('Line one\nLine two'));
+    expect(cell.className).toContain('whitespace-pre-wrap');
+  });
+});
 
 describe('PanelCards: questions', () => {
   it('a question note keeps its line break: the held value and the section read on two lines', () => {

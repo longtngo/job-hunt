@@ -138,7 +138,7 @@ export function Fields({ fields }: { fields: SentField[] }) {
               <td className="w-[38%] border-t px-1.5 py-[5px] align-top [overflow-wrap:anywhere] text-muted-foreground">
                 {f.label}{m && <> <span className="rounded-full bg-mid-soft px-[7px] py-px text-[10.5px] font-semibold whitespace-nowrap text-mid">{m}</span></>}
               </td>
-              <td className={cn('border-t px-1.5 py-[5px] align-top [overflow-wrap:anywhere]', m === 'you answered' && 'font-semibold')}>
+              <td className={cn('border-t px-1.5 py-[5px] align-top whitespace-pre-wrap [overflow-wrap:anywhere]', m === 'you answered' && 'font-semibold')}>
                 {f.value}<span className="block text-[11px] font-normal text-muted-foreground">{SOURCE[f.source] ?? f.source}</span>
               </td>
             </tr>
