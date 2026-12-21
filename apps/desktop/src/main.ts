@@ -278,23 +278,23 @@ async function run(): Promise<void> {
       if (check === 'checking') return;
       check = 'checking';
       void refresh();
+      let r;
       try {
-        const r = await checkLatest(fetchJson, app.getVersion(), log);
+        r = await checkLatest(fetchJson, app.getVersion(), log);
         schedule.restart();
         if (r.kind === 'newer') {
           update = r;
           log(`update available ${r.version}`);
           claimUpdateNotice(join(userData, 'update-notified'), r.version); // the dialog is the notice
         }
-        check = 'idle';
-        void refresh();
-        const { message, buttons } = updateDialog(r, app.getVersion());
-        const { response } = await dialog.showMessageBox({ type: 'info', message, buttons, defaultId: 0, cancelId: buttons.length - 1 });
-        if (r.kind === 'newer' && response === 0) await shell.openExternal(r.url);
       } finally {
-        check = 'idle';
+        check = 'idle'; // before the dialog: the item is usable while it is open
         void refresh();
       }
+      const { message, buttons } = updateDialog(r, app.getVersion());
+      app.focus({ steal: true }); // the window is usually hidden: a parentless dialog could open behind other apps
+      const { response } = await dialog.showMessageBox({ type: 'info', message, buttons, defaultId: 0, cancelId: buttons.length - 1 });
+      if (r.kind === 'newer' && response === 0) await shell.openExternal(r.url);
     };
   }
   const poll = setInterval(() => void refresh(), HEALTH_POLL_MS);

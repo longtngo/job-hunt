@@ -68,6 +68,9 @@ describe('trayModel', () => {
       expect(trayModel(h({ aiPaused: { kind: 'ai_auth' } }), { check }).items).toContain(label);
       expect(trayModel(h(), { check, updateAvailable: '2026.12.1' }).items).toContain(label);
     });
+    it('the approved labels', () => {
+      expect([ITEM.check, ITEM.checking]).toEqual(['Check for updates...', 'Checking for updates...']);
+    });
     it('absent: not offered', () => {
       const items = trayModel(h(), {}).items;
       expect(items).not.toContain(ITEM.check);

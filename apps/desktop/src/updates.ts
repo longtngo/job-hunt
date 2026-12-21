@@ -44,7 +44,7 @@ export async function checkLatest(
     }
     return { kind: 'newer', version, url: `https://github.com/${REPO}/releases/tag/${tag}` };
   } catch (e) {
-    return { kind: 'failed', reason: e instanceof Error ? e.message : String(e) };
+    return { kind: 'failed', reason: e instanceof SyntaxError ? 'unexpected answer from GitHub' : (e instanceof Error ? e.message : String(e)).slice(0, 120) }; // a JSON SyntaxError quotes the body: never shown
   }
 }
 
@@ -52,7 +52,7 @@ export async function checkLatest(
 export function updateDialog(r: CheckResult, current: string): { message: string; buttons: string[] } {
   if (r.kind === 'newer') return { message: `Version ${r.version} is available`, buttons: ['Download', 'Later'] };
   if (r.kind === 'current') return { message: `Up to date (version ${current})`, buttons: ['OK'] };
-  return { message: `Couldn't check updates: ${r.reason}`, buttons: ['OK'] };
+  return { message: `Couldn't check for updates: ${r.reason}`, buttons: ['OK'] };
 }
 
 export const FIRST_CHECK_MS = 60_000;

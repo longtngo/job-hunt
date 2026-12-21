@@ -68,13 +68,20 @@ describe('checkLatest', () => {
     expect(await checkLatest(async () => { throw new Error('GitHub answered 403'); }, '2026.12.1')).toEqual({ kind: 'failed', reason: 'GitHub answered 403' });
     expect(await checkLatest(async () => { throw 'odd'; }, '2026.12.1')).toEqual({ kind: 'failed', reason: 'odd' });
   });
+  it('a JSON SyntaxError (its message quotes the body) gives the fixed reason, never the body', async () => {
+    const fetchJson = async () => JSON.parse('<!DOCTYPE html><title>portal</title>');
+    expect(await checkLatest(fetchJson, '2026.12.1')).toEqual({ kind: 'failed', reason: 'unexpected answer from GitHub' });
+  });
+  it('a long error message is cut to 120 characters', async () => {
+    const r = await checkLatest(async () => { throw new Error('x'.repeat(500)); }, '2026.12.1');
+    expect(r).toEqual({ kind: 'failed', reason: 'x'.repeat(120) });  });
 });
 
 describe('updateDialog', () => {
   it.each<[CheckResult, { message: string; buttons: string[] }]>([
     [{ kind: 'newer', version: '2026.12.2', url: 'https://x' }, { message: 'Version 2026.12.2 is available', buttons: ['Download', 'Later'] }],
     [{ kind: 'current' }, { message: 'Up to date (version 2026.12.1)', buttons: ['OK'] }],
-    [{ kind: 'failed', reason: 'GitHub answered 403' }, { message: "Couldn't check updates: GitHub answered 403", buttons: ['OK'] }],
+    [{ kind: 'failed', reason: 'GitHub answered 403' }, { message: "Couldn't check for updates: GitHub answered 403", buttons: ['OK'] }],
   ])('%j', (r, want) => expect(updateDialog(r, '2026.12.1')).toEqual(want));
 });
 
