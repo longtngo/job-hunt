@@ -15,7 +15,7 @@ const job = (o: object = {}) => ({
 });
 const parse = { companyName: 'Trase', positionTitle: 'Engineer', location: 'Berlin', workMode: 'Remote', salary: null, technologies: ['Go'], description: 'Build things.', benefits: [], companyClaims: [], postedBy: [] };
 
-async function serve(page: Page) {
+async function serve(page: Page, learned = false) {
   let mine: Partial<Record<Key, number>> = {};
   const puts: unknown[] = [];
   // The score the API would store: the weighted average of the criteria that have a value (yours, else the AI's). Computed here and
@@ -43,7 +43,7 @@ async function serve(page: Page) {
     if (path === '/api/jobs/1') {
       return route.fulfill({ json: {
         ...summary(), notes: '', timeline: [], noProfile: false, rounds: [], profileVersion: 1, scoredAt: '2026-11-01T10:00:00.000Z', pasted: false, parse, companyResearch: null,
-        scoreDetail: { score: 5, rationale: 'Fits.', strengths: [], gaps: [], dealbreakersHit: [], breakdown: AI, bonusEquityFrom: 'post: annual bonus and RSUs' }, yourScores: mine, scoreWeights: W,
+        scoreDetail: { score: 5, rationale: 'Fits.', strengths: [], gaps: [], dealbreakersHit: [], breakdown: AI, bonusEquityFrom: 'post: annual bonus and RSUs', ...(learned && { learned: { sent: [1, 2], runId: null, adjustments: [{ criterion: 'pay', delta: -1, preferenceId: 1, because: 'x' }] } }) }, yourScores: mine, scoreWeights: W,
       } });
     }
     return route.fulfill({ json: [] });
@@ -173,6 +173,27 @@ for (const width of [360, 390, 1280]) {
     expect(Math.abs(m - ai), `rating center ${m} vs struck AI center ${ai}`).toBeLessThanOrEqual(1.5);
     const [sb, mb] = [(await row.locator('s').boundingBox())!, (await mine.boundingBox())!];
     expect(mb.x - (sb.x + sb.width), 'gap between struck AI value and your rating').toBeGreaterThanOrEqual(2);
+  });
+}
+
+// The struck "before your ratings" value and the AI value beside it (an unrated row a learned preference moved) must not run together
+// as "6.08.0": the gap is the AI cell's own gap-1, measured between the <s> and a Range over the AI value's text node.
+for (const width of [360, 390, 1280]) {
+  test(`at ${width}px: the struck before value keeps a gap from the AI value`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await serve(page, true);
+    await page.goto('/');
+    await page.getByRole('article').filter({ hasText: 'Trase' }).click();
+    const row = page.getByRole('list', { name: 'Fit breakdown' }).getByRole('listitem').filter({ has: page.getByText('Pay', { exact: true }) });
+    const struck = row.locator('s');
+    await expect(struck).toBeVisible();
+    const gap = await struck.evaluate((s) => {
+      const t = s.nextSibling!; // the AI value's bare text node, the cell's other flex item
+      const r = document.createRange();
+      r.selectNodeContents(t);
+      return r.getBoundingClientRect().left - s.getBoundingClientRect().right;
+    });
+    expect(gap, 'gap between the struck before value and the AI value').toBeGreaterThanOrEqual(2);
   });
 }
 
