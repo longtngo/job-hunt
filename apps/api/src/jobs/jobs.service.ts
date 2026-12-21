@@ -856,6 +856,11 @@ export class JobsService implements OnModuleInit {
     return { marked: r.changes };
   }
 
+  markWakeSeen(ids: number[]): { marked: number } {
+    const r = this.db.update(jobs).set({ wakeSeenAt: new Date(this.now()) }).where(inArray(jobs.id, ids)).run();
+    return { marked: r.changes };
+  }
+
   /** Dismiss the Score stale label on those of `ids` whose card shows it now (the summary's own test), under the current profile version and Home city. Returns the ids dismissed. */
   dismissStale(ids: number[]): { ids: number[] } {
     const p = this.profileRow(); // one snapshot: the stale check and the key written both use it
@@ -1791,7 +1796,7 @@ export class JobsService implements OnModuleInit {
       isNew: j.viewedAt === null,
       movedBack: isMovedBack(j, newest),
       snoozedFrom: j.status === 'snoozed' ? ((newest?.fromStatus ?? null) as Status | null) : null, // P3: the newest event of a snoozed job is its snooze
-      snoozeUntil: j.snoozeUntil?.toISOString() ?? null, wokeAt: newest?.fromStatus === 'snoozed' && newest.note === SNOOZE_WAKE_NOTE && newest.undoJson === null ? newest.at.toISOString() : null, // the newest event is the wake; the next move replaces it
+      snoozeUntil: j.snoozeUntil?.toISOString() ?? null, wokeAt: newest?.fromStatus === 'snoozed' && newest.note === SNOOZE_WAKE_NOTE && newest.undoJson === null && !(j.wakeSeenAt && j.wakeSeenAt >= newest.at) ? newest.at.toISOString() : null, // the newest event is the wake; the next move replaces it
       byHand: j.byHand,
       statusChangedAt: j.statusChangedAt.toISOString(),
       roundCount: roundRows.length, why: score?.rationale ?? null, archived: j.archivedAt !== null, researchSkipped: skip,

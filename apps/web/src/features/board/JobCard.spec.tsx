@@ -40,6 +40,15 @@ describe('JobCard', () => {
     expect([!!screen.queryByText('$1/yr'), !!screen.queryByText('2 of 6 rated by you')]).toEqual([shown, shown]);
   });
 
+  it('the x on a Woke badge posts that job\'s id and does not open the card', async () => {
+    const seen: unknown[] = [];
+    server.use(http.post('*/api/jobs/wake-seen', async ({ request }) => { seen.push(await request.json()); return HttpResponse.json({ marked: 1 }, { status: 201 }); }));
+    const onOpen = view(job(5, { wokeAt: new Date().toISOString() }));
+    fireEvent.click(screen.getByRole('button', { name: copy.wokeDismiss.aria }));
+    await waitFor(() => expect(seen).toEqual([{ ids: [5] }]));
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
   it('a new job carries a New chip beside the company, outside its text; a viewed one has none', () => {
     view(job(1, { isNew: true }));
     expect(screen.getByText('New')).toBeTruthy();

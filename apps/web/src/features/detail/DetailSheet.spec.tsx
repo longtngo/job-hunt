@@ -272,6 +272,30 @@ describe('DetailSheet', () => {
     });
   });
 
+  describe('the Woke badge', () => {
+    const seen: unknown[] = [];
+    beforeEach(() => { seen.length = 0; server.use(http.post('*/api/jobs/wake-seen', async ({ request }) => { seen.push(await request.json()); return HttpResponse.json({ marked: 1 }, { status: 201 }); })); });
+    const mount = async (d: JobDetail) => {
+      serve(d);
+      const qc = testQueryClient();
+      render(<QueryClientProvider client={qc}><DetailSheet id={7} onClose={vi.fn()} /></QueryClientProvider>);
+      await screen.findByRole('button', { name: 'Close' });
+      return qc;
+    };
+    it("opening a woke job posts its id once", async () => {
+      const qc = await mount(detail(7, { wokeAt: '2026-11-22T11:00:00' }));
+      await waitFor(() => expect(seen).toEqual([{ ids: [7] }]));
+      await waitFor(() => expect(qc.isFetching()).toBe(0));
+      expect(seen).toHaveLength(1);
+    });
+    it('a job that has not woken posts nothing', async () => {
+      const qc = await mount(detail(7, { wokeAt: null }));
+      await waitFor(() => expect(qc.isFetching()).toBe(0));
+      expect(qc.getMutationCache().getAll()).toHaveLength(0);
+      expect(seen).toEqual([]);
+    });
+  });
+
   // A page another site sent the browser to (/?job=3) has had no user activation: the two writes the panel makes on its own wait for one.
   describe('writes on landing wait for the user', () => {
     let seq = 40; // staleAsked is per page load, so each test uses its own job

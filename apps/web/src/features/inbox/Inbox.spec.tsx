@@ -1988,6 +1988,17 @@ describe('Snoozed section', () => {
     expect(within(screen.getByText('Woken').closest('article') as HTMLElement).getByText('Woke')).toBeTruthy();
     expect(within(screen.getByText('Plain').closest('article') as HTMLElement).queryByText(/^Woke/)).toBeNull();
   });
+
+  it('the x on a Woke badge posts only that job\'s id and does not open the row', async () => {
+    const seen: unknown[] = [];
+    server.use(http.post('*/api/jobs/wake-seen', async ({ request }) => { seen.push(await request.json()); return HttpResponse.json({ marked: 1 }, { status: 201 }); }));
+    const onOpen = vi.fn();
+    view([1, 2, 3].map((i) => job(i, { title: `T${i}`, wokeAt: '2026-11-22T11:00:00' })), { onOpen });
+    expect(screen.getAllByRole('button', { name: copy.wokeDismiss.aria })).toHaveLength(3);
+    fireEvent.click(within(screen.getByText('T2').closest('article') as HTMLElement).getByRole('button', { name: copy.wokeDismiss.aria }));
+    await waitFor(() => expect(seen).toEqual([{ ids: [2] }]));
+    expect(onOpen).not.toHaveBeenCalled();
+  });
 });
 
 describe('snooze from a To decide card', () => {

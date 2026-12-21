@@ -168,3 +168,33 @@ for (const [width, h] of [[1280, 28], [390, 40]] as const) {
     expect(got).toEqual([h, h, h]);
   });
 }
+
+test('the Woke badge goes when the job is opened or its x is clicked, and comes back on a later wake', async ({ page, request }) => {
+  test.setTimeout(120_000);
+  const [A, B, C, D] = [await add(request), await add(request), await add(request), await add(request)];
+  for (const j of [A, B, C, D]) await snoozeVia(request, j.id, 2 / 3600);
+  await page.goto('/'); // the waker lands about a second after the time; a page opened before or after it shows the same badges
+  const woke = (j: { company: string }) => row(page, 'inbox-todecide', j.company).getByText('Woke', { exact: true });
+  for (const j of [A, B, C, D]) await expect(woke(j)).toBeVisible(WAIT);
+  // A: opening the detail dismisses it.
+  await row(page, 'inbox-todecide', A.company).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await closeDetail(page);
+  await expect(woke(A)).toHaveCount(0, WAIT);
+  // B: its x dismisses it and opens nothing.
+  await row(page, 'inbox-todecide', B.company).getByRole('button', { name: 'Dismiss woke' }).click();
+  await expect(woke(B)).toHaveCount(0, WAIT);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(woke(C)).toBeVisible();
+  // D: opened (badge gone), snoozed again and woken again: the badge is back.
+  await row(page, 'inbox-todecide', D.company).click();
+  await closeDetail(page);
+  await expect(woke(D)).toHaveCount(0, WAIT);
+  await snoozeVia(request, D.id, 2 / 3600);
+  await expect.poll(async () => ((await (await request.get(`/api/jobs/${D.id}`)).json()) as { wokeAt: string | null }).wokeAt, WAIT).not.toBeNull(); // woken again; the reload reads the new list
+  await page.reload();
+  await expect(woke(D)).toBeVisible(WAIT);
+  await expect(woke(A)).toHaveCount(0);
+  await expect(woke(B)).toHaveCount(0);
+  await expect(woke(C)).toBeVisible();
+});

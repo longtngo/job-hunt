@@ -53,6 +53,10 @@ export class JobsController {
     return this.jobs.markViewed(parse(ViewedBody, body).ids);
   }
 
+  @Post('wake-seen') wakeSeen(@Body() body: unknown) {
+    return this.jobs.markWakeSeen(parse(ViewedBody, body).ids);
+  }
+
   @Post('rejected/ok') okRejected(@Body() body: unknown) {
     return this.jobs.okRejected(parse(OkItems, body).items);
   }

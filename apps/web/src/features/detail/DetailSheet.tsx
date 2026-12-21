@@ -6,7 +6,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { ArrowUpRight, MoreHorizontal } from 'lucide-react';
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet';
-import { useApplyEnabled, useJob, useMarkViewed, useRun, useSetStatus, useUndoMove } from '@/api/hooks';
+import { useApplyEnabled, useJob, useMarkViewed, useMarkWakeSeen, useRun, useSetStatus, useUndoMove } from '@/api/hooks';
 import { notFound } from '@/api/client';
 import { Badge, MetaLine, statusLabel } from '@/features/shared/MetaLine';
 import { YoursBadge } from '@/features/shared/RatedBadge';
@@ -105,6 +105,11 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
   useEffect(() => {
     if (active && d.isNew) markViewed({ ids: [d.id] });
   }, [active, d.id, d.isNew, markViewed]);
+  // Same for the Woke badge: opening the job is seeing it.
+  const { mutate: markWakeSeen } = useMarkWakeSeen({ silent: true });
+  useEffect(() => {
+    if (active && d.wokeAt) markWakeSeen({ ids: [d.id] });
+  }, [active, d.id, d.wokeAt, markWakeSeen]);
   // Where the panel goes after a move, decided before it starts (the moved row leaves its list as the move applies): go() on success, reopen() when Undo is clicked.
   // Archive closes under Stay too (as before).
   const qc = useQueryClient();

@@ -39,6 +39,8 @@ export const jobs = sqliteTable('jobs', {
   staleOk: text('stale_ok'),
   /** When a snoozed job comes back on its own; non-null exactly while its status is snoozed. */
   snoozeUntil: ts('snooze_until'),
+  /** When the user dismissed the Woke badge (opened the job or clicked its x); a wake at or before it no longer shows. */
+  wakeSeenAt: ts('wake_seen_at'),
 });
 
 export const statusEvents = sqliteTable('status_events', {

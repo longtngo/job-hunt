@@ -462,6 +462,7 @@ export const copy = {
   linkedinReadNote: 'read in your browser, one at a time',
   notScored: 'Not scored yet.',
   unscoredJobs: (n: number) => `${n} ${n === 1 ? 'job has' : 'jobs have'} no score yet.`,
+  wokeDismiss: { aria: 'Dismiss woke' },
   staleOk: { aria: 'Dismiss score stale', done: 'Stale label dismissed', failed: 'Could not dismiss - try again', undoFailed: 'Could not undo - try again', none: 'Nothing to dismiss', all: 'Dismiss all' },
   staleScores: (n: number) => `You changed your profile since ${n} ${n === 1 ? 'score was' : 'scores were'} computed.`,
 };

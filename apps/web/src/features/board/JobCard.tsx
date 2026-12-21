@@ -32,7 +32,7 @@ export function JobCard({ job: j, onOpen, draggable, selected, noProfile, onChat
         <div className="flex items-start gap-1.5">
           <div className="line-clamp-2 min-w-0 break-words font-semibold" title={companyLabel(j)}>{companyLabel(j)}</div>
           {j.isNew && <NewChip />}
-          {j.wokeAt && <WokeBadge />}
+          {j.wokeAt && <WokeBadge id={j.id} />}
           {onChat && <ChatButton jobId={j.id} company={companyLabel(j)} hasChat={j.hasChat} onChat={onChat} />}
         </div>
         <div className="line-clamp-2 text-[13px]">{j.title}</div>

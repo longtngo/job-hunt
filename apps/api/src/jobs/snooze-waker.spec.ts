@@ -87,6 +87,29 @@ describe('wake / tick', () => {
     expect(summary(id).wokeAt).toBeNull();
   });
 
+  it('markWakeSeen clears only the marked jobs\' wokeAt; a later wake of a marked job shows again; no event, no viewed change', () => {
+    const [A, B, C, D] = [snoozed(1), snoozed(1), snoozed(1), snoozed(1)];
+    f.clock.t += HOUR;
+    waker.tick();
+    const wake1 = new Date(f.clock.t).toISOString();
+    expect([A, B, C, D].map((i) => summary(i).wokeAt)).toEqual([wake1, wake1, wake1, wake1]);
+    const evBefore = [A, B, C, D].map((i) => evs(i).length), newBefore = [A, B, C, D].map((i) => summary(i).isNew);
+    f.clock.t += 1000;
+    expect(f.svc.markWakeSeen([A])).toEqual({ marked: 1 });
+    expect([A, B, C, D].map((i) => summary(i).wokeAt)).toEqual([null, wake1, wake1, wake1]);
+    f.svc.markWakeSeen([B, D]);
+    expect([A, B, C, D].map((i) => summary(i).wokeAt)).toEqual([null, null, wake1, null]);
+    expect([A, B, C, D].map((i) => evs(i).length)).toEqual(evBefore);
+    expect([A, B, C, D].map((i) => summary(i).isNew)).toEqual(newBefore);
+    expect([A, B, C, D].map((i) => row(i).viewedAt)).toEqual([null, null, null, null]);
+    // D snoozed again and woken again later: its badge is back, at the second wake time.
+    f.clock.t += 1000;
+    f.svc.setStatus(D, 'snoozed', 'user', { snoozeUntil: new Date(f.clock.t + HOUR).toISOString() });
+    f.clock.t += HOUR;
+    waker.tick();
+    expect([A, B, C, D].map((i) => summary(i).wokeAt)).toEqual([null, null, wake1, new Date(f.clock.t).toISOString()]);
+  });
+
   it('a null wake time counts as due, and a job with no origin returns to the Inbox', () => {
     const id = snoozed(5);
     f.handle.db.update(jobs).set({ snoozeUntil: null }).where(eq(jobs.id, id)).run();

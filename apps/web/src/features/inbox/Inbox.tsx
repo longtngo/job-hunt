@@ -285,7 +285,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
         <div className="flex items-center gap-1.5">
           <div className="min-w-0 truncate font-semibold">{companyLabel(j)}</div>
           {j.isNew && <NewChip />}
-          {j.wokeAt && <WokeBadge />}
+          {j.wokeAt && <WokeBadge id={j.id} />}
           <ChatButton jobId={j.id} company={companyLabel(j)} hasChat={j.hasChat} onChat={onChat} />
           {/* The click stays off the card; React bubbles the portalled menu's clicks here too. */}
           {j.status === 'ingested' && !j.stopped && <span onClick={(e) => e.stopPropagation()}><SnoozeSplit company={jobInSentence(j)} last={readLast()} onPick={(k) => snoozeFor(j, k)} onSpecify={() => { specifyCancelled.current = false; setSpecifying(j); }} /></span>}

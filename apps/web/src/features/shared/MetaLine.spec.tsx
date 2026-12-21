@@ -86,8 +86,9 @@ describe('MetaLine', () => {
     expect(screen.queryByText(/Back from snooze/)).toBeNull();
   });
   it('the Woke badge is a clock and the word Woke', () => {
-    render(<WokeBadge />);
+    renderWithClient(<WokeBadge id={1} />);
     expect(screen.getByText('Woke')).toBeTruthy();
+    expect(screen.getByRole('button', { name: copy.wokeDismiss.aria })).toBeTruthy();
     expect(document.querySelector('svg.lucide-clock[aria-hidden="true"]')).toBeTruthy();
   });
   it('a line given its own days keeps them over the woken wording', () => {

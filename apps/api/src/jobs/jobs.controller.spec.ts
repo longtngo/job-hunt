@@ -236,6 +236,11 @@ describe('routes', () => {
     expect(ok.status).toBe(201);
     expect(ok.body).toEqual({ marked: 1 });
   });
+  it('POST jobs/wake-seen marks; a bad body is 400', async () => {
+    const id = f.svc.create(['https://a.com/1'], false).created[0].id;
+    for (const body of [{ ids: 'x' }, { ids: [] }, { ids: [1], x: 1 }]) expect((await call('POST', '/jobs/wake-seen', body)).status).toBe(400);
+    expect(await call('POST', '/jobs/wake-seen', { ids: [id] })).toEqual({ status: 201, body: { marked: 1 } });
+  });
   it('Mark all viewed of 1001 or 10,000 shown jobs is one request', async () => {
     const ids = f.svc.create(Array.from({ length: 1001 }, (_, i) => `https://a.com/v/${i}`), false).created.map((c) => c.id);
     expect(await call('POST', '/jobs/viewed', { ids })).toEqual({ status: 201, body: { marked: 1001 } });
