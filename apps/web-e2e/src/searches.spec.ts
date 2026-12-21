@@ -28,7 +28,7 @@ test('a run with a cap of 1 adds one job, and Add anyway adds the one over the c
   await expect(row('Acme').getByRole('button', { name: 'Add anyway' })).toHaveCount(0);
   await row('Acme').getByRole('button', { name: 'Open' }).click(); // opens the job it added
   // Other specs' jobs are Acme too: the search's own job is the one whose original post is the link found.
-  await expect(page.getByRole('dialog').getByRole('link', { name: 'Open original post' })).toHaveAttribute('href', FOUND[0]);
+  await expect(page.getByRole('dialog').getByRole('link', { name: 'Open post' })).toHaveAttribute('href', FOUND[0]);
   await page.keyboard.press('Escape');
   await expect(row('Beta').getByRole('button', { name: 'Open' })).toHaveCount(0);
 

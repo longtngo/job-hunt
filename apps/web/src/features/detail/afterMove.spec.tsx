@@ -1,10 +1,10 @@
 import { QueryClientProvider } from '@tanstack/react-query';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { toast } from 'sonner';
 import type { JobDetail } from '@jh/shared';
 import { server } from '../../test/setup';
-import { detail, job, testQueryClient } from '../../test/fixtures';
+import { detail, job, openActions, testQueryClient } from '../../test/fixtures';
 import { DetailSheet } from './DetailSheet';
 import { readAfterMove } from './afterMove';
 
@@ -119,7 +119,7 @@ describe('after a move: next', () => {
 
   it('Archive opens the next row', async () => {
     await mount(detail(12, { status: 'applied' }), { mode: 'next' });
-    fireEvent.click(screen.getByRole('button', { name: 'Archive' }));
+    fireEvent.click(within(await openActions()).getByRole('menuitem', { name: 'Archive' }));
     await waitFor(() => expect(onOpen).toHaveBeenCalledWith(13));
     expect(onClose).not.toHaveBeenCalled();
   });
@@ -154,7 +154,7 @@ describe('after a move: close and stay', () => {
 
   it('Archive under stay closes, as today', async () => {
     await mount(detail(12, { status: 'applied' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Archive' }));
+    fireEvent.click(within(await openActions()).getByRole('menuitem', { name: 'Archive' }));
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(onOpen).not.toHaveBeenCalled();
   });

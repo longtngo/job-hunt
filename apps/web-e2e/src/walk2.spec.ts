@@ -57,18 +57,19 @@ test('Save preferences keeps focus while it saves, and a second press sends noth
   await expect(save).toBeFocused();
 });
 
-test.describe('the detail panel keeps focus on a run button while its run starts', () => {
+// The three runs are menu items behind ⋯ now. Radix closes the menu on select and gives focus back to the trigger, so a second Enter
+// would only reopen the menu; this claims just that selecting an item fires one run.
+test.describe('a ⋯ menu item fires one run', () => {
   for (const name of ['Re-score', 'Re-run research', 'Re-read the post']) {
     test(`${name}`, async ({ page }) => {
       await serveJobs(page, [job(1, 'Acme')]);
       const run = await hold(page, '/api/jobs/1/run', 'POST');
       await page.goto('/');
       await page.getByRole('article').filter({ hasText: 'Acme' }).click();
-      const b = page.getByRole('dialog').getByRole('button', { name, exact: true });
+      await page.getByRole('button', { name: 'More actions' }).click();
+      const b = page.getByRole('menuitem', { name, exact: true });
       await press(page, b);
-      await expect(b).toBeFocused();
-      await page.keyboard.press('Enter');
-      expect(run.hits).toBe(1);
+      await expect.poll(() => run.hits).toBe(1);
       run.release();
     });
   }

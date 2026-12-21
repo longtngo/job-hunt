@@ -14,7 +14,7 @@ import { useArchive } from './useArchive';
 const sentence = (m: string) => m.trimEnd().replace(/(?<![.!?])$/, '.');
 
 // A failed read: the reason, then three ways out. The typed path and text stay when the server refuses them.
-// `inline`: a failed re-read above the sections of a job past the Inbox, whose action row already has Archive.
+// `inline`: a failed re-read above the sections of a job past the Inbox, whose action row's menu holds Archive.
 export function FailedSource({ job: j, onClose, inline = false }: { job: JobDetail; onClose: () => void; inline?: boolean }) {
   const [pdf, setPdf] = useState('');
   const [text, setText] = useState('');

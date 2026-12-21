@@ -77,7 +77,7 @@ export function HandForm({ draft, onDraft, onOpen, onAdded, onCancel, homeCity =
         <div className="grid gap-3 sm:grid-cols-2">
           {field('company', 'Company', <Input placeholder="e.g. Datadog" aria-required="true" {...ctl('company')} />)}
           {field('title', 'Job title', <Input placeholder="e.g. Senior Software Engineer" aria-required="true" {...ctl('title')} />)}
-          {field('url', 'Link to the post', <Input type="url" placeholder="e.g. https://example.com/jobs/123" {...ctl('url')} />, { optional: true, full: true, hint: 'Without a link, the detail panel has no Open original post or Re-read the post.' })}
+          {field('url', 'Link to the post', <Input type="url" placeholder="e.g. https://example.com/jobs/123" {...ctl('url')} />, { optional: true, full: true, hint: 'Without a link, the detail panel has no Open post or Re-read the post.' })}
           {field('location', 'Location', <Input {...ctl('location')} />, { optional: true })}
           {field('workMode', 'Work mode', (
             <select {...ctl('workMode')} className="h-8 w-full rounded-lg border border-input bg-transparent px-2 text-sm disabled:opacity-50">

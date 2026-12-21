@@ -4,7 +4,7 @@ import { http, HttpResponse } from 'msw';
 import { toast } from 'sonner';
 import { copy, type CompanyView, type Fact, type JobDetail } from '@jh/shared';
 import { server } from '../../test/setup';
-import { company, detail, parse, renderWithClient, SUMMARIES, testQueryClient } from '../../test/fixtures';
+import { company, detail, openActions, parse, renderWithClient, SUMMARIES, testQueryClient } from '../../test/fixtures';
 import job1Detail from '../../test/gh/job1-detail.json?raw';
 import legacyDetail from '../../test/gh/legacy-detail.json?raw';
 import { DetailSheet } from './DetailSheet';
@@ -942,13 +942,13 @@ describe('research failure view', () => {
   });
 });
 
-describe('action bar research button', () => {
+describe("the ⋯ menu's research items", () => {
   it('"Re-run research" sends intent refresh and is disabled while a run is live; "Research now" stays plain', async () => {
     const r = await open(detail(50, { progress: { step: 4, label: 'Scoring fit' } }));
-    expect(screen.getByRole('button', { name: 'Re-run research' }).getAttribute('aria-disabled')).toBe('true');
+    expect(within(await openActions()).getByRole('menuitem', { name: 'Re-run research' }).getAttribute('aria-disabled')).toBe('true');
     r.unmount();
     await open(detail(51, { companyResearch: null, researchSkipped: { reason: 'Sales role.' } }));
-    fireEvent.click(screen.getByRole('button', { name: 'Research now' }));
+    fireEvent.click(within(await openActions()).getByRole('menuitem', { name: 'Research now' }));
     await waitFor(() => expect(posts()).toEqual([{ kind: 'research' }]));
   });
 });

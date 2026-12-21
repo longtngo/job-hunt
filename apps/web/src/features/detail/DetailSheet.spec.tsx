@@ -8,7 +8,7 @@ import { canMove, copy, DEFAULT_WEIGHTS, effectiveScore, ErrorKind, STATUSES, ty
 import { ApiError } from '../../api/client';
 import { createQueryClient } from '../../api/query-client';
 import { server } from '../../test/setup';
-import { company, detail, parse, renderWithClient, testQueryClient } from '../../test/fixtures';
+import { company, detail, openActions, parse, renderWithClient, testQueryClient } from '../../test/fixtures';
 import { DetailSheet } from './DetailSheet';
 
 vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
@@ -16,7 +16,8 @@ vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }))
 const settle = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)); }); // lets in-flight query results land inside act
 const BAD = ['java', 'script:alert(1)'].join(''); // built so lint's script-URL rule does not flag the fixture
 const calls: { method: string; url: string; body: unknown }[] = [];
-const rec = (method: string, res: () => Response = () => HttpResponse.json({})) => async ({ request }: { request: Request }) => {
+// `res` may return a promise that never answers, which is how a test holds a request in flight (`run.isPending` stays true).
+const rec = (method: string, res: () => Response | Promise<Response> = () => HttpResponse.json({})) => async ({ request }: { request: Request }) => {
   const text = await request.text();
   calls.push({ method, url: new URL(request.url).pathname + new URL(request.url).search, body: text ? JSON.parse(text) : undefined });
   return res();
@@ -873,11 +874,11 @@ describe('DetailSheet', () => {
       await waitFor(() => expect(document.activeElement).toBe(change));
     });
 
-    it('the status select, the main part and the chevron share a size and grow to 40 px on a phone', async () => {
+    it('the status select, the main part, the chevron and the ⋯ trigger share a size and grow to 40 px on a phone', async () => {
       await open(detail(1, { status: 'applied' }));
-      const parts = [screen.getByRole('combobox', { name: 'Status' }), screen.getByRole('button', { name: 'Snooze for 1 day' }), chevron()];
-      expect(parts.map((p) => p.className.split(/\s+/).includes('max-sm:min-h-10'))).toEqual([true, true, true]);
-      expect(parts.map((p) => /(^| )(h-7|size-7)( |$)|data-\[size=sm\]:h-7/.test(p.className))).toEqual([true, true, true]);
+      const parts = [screen.getByRole('combobox', { name: 'Status' }), screen.getByRole('button', { name: 'Snooze for 1 day' }), chevron(), screen.getByRole('button', { name: 'More actions' })];
+      expect(parts.map((p) => p.className.split(/\s+/).includes('max-sm:min-h-10'))).toEqual([true, true, true, true]);
+      expect(parts.map((p) => /(^| )(h-7|size-7)( |$)|data-\[size=sm\]:h-7/.test(p.className))).toEqual([true, true, true, true]);
     });
 
     describe('focus stays in the panel', () => {
@@ -988,14 +989,114 @@ describe('DetailSheet', () => {
     });
   });
 
-  it('actions: Re-run research and Re-score post runs; Open original post links the url; Archive patches then closes', async () => {
+  // The row and the ⋯ menu, in every job state: the row's controls in order, the menu's items in order once it is open, the item whose
+  // condition fails left out of that open menu (a closed menu renders nothing, so absence proves nothing), and the menu never empty.
+  describe('the row and the ⋯ menu', () => {
+    // The row's controls left to right, each by its accessible name: its direct children in order (the ⋯ trigger carries no visible text).
+    const rowNames = () => [...(screen.getByRole('button', { name: 'Collapse all' }).parentElement as HTMLElement).children]
+      .map((c) => (c as HTMLElement).getAttribute('aria-label') ?? (c as HTMLElement).textContent!.trim());
+    const other = { id: 1, company: 'Acme', companySource: 'post' as const, via: [], url: 'https://x.com/1', status: 'done' as const, archived: false, title: 'Engineer', history: [] };
+    const queued = { step: 3 as const, label: 'Researching company', waiting: 'Waiting its turn' };
+    // `sep` is the divider's count: the three above it are all gone in a stopped copy, so there the line would be empty.
+    const states: { name: string; d: JobDetail; row: string[]; menu: string[]; gone: string[]; sep: number; aria?: Record<string, string | null> }[] = [
+      { name: 'a normal job with a link', d: detail(1), row: ['💬 Chat', 'Open post', 'More actions', 'Collapse all'], menu: ['Re-read the post', 'Re-run research', 'Re-score', 'Archive'], gone: [], sep: 1 },
+      // A stopped copy is carried on only from its note: the three would skip that decision, so the menu holds Archive alone.
+      { name: 'a stopped copy', d: detail(2, { status: 'initialized', duplicateOf: other }), row: ['💬 Chat', 'Open post', 'More actions', 'Collapse all'], menu: ['Archive'], gone: ['Re-read the post', 'Re-run research', 'Research now', 'Re-score'], sep: 0 },
+      // Its Why's Score it is the one way to score it: a Re-score here would send a second request.
+      { name: 'a hand job with no AI score', d: detail(1, { byHand: true, score: null, scoreDetail: null, url: 'https://x.test/j' }), row: ['💬 Chat', 'Open post', 'More actions', 'Collapse all'], menu: ['Re-read the post', 'Re-run research', 'Archive'], gone: ['Re-score'], sep: 1 },
+      // Nothing to read again, and no Open post in the row. Re-score's condition is url-independent, so it stays.
+      { name: 'a job with no link', d: detail(1, { url: '' }), row: ['💬 Chat', 'More actions', 'Collapse all'], menu: ['Re-run research', 'Re-score', 'Archive'], gone: ['Re-read the post'], sep: 1 },
+      // Both of those gone at once: Research is the only one left above the divider, so the line still draws. This is the state the
+      // divider's own conditions and a narrower proxy part company in — the divider counts the three, not the link.
+      { name: 'a job with no link and no AI score', d: detail(1, { url: '', byHand: true, score: null, scoreDetail: null }), row: ['💬 Chat', 'More actions', 'Collapse all'], menu: ['Re-run research', 'Archive'], gone: ['Re-read the post', 'Re-score'], sep: 1 },
+      // The running window: `progress` is set and nothing is pending, so the two that follow a run are disabled and Re-score
+      // (which disables on `run.isPending` alone) stays. The other window — `run.isPending`, the run's POST still in flight —
+      // is the test further down that holds the POST and greys all three.
+      { name: 'a run running', d: detail(1, { status: 'ingested', progress: queued }), row: ['💬 Chat', 'Open post', 'More actions', 'Collapse all'], menu: ['Re-read the post', 'Re-run research', 'Re-score', 'Archive'], gone: [], sep: 1, aria: { 'Re-read the post': 'true', 'Re-run research': 'true', 'Re-score': null } },
+      // The job's open apply run stays in the row, ahead of Chat.
+      { name: 'an apply run open', d: detail(1, { status: 'ingested', applying: { runId: 9, state: 'stopped' } }), row: ['Open run', '💬 Chat', 'Open post', 'More actions', 'Collapse all'], menu: ['Re-read the post', 'Re-run research', 'Re-score', 'Archive'], gone: [], sep: 1 },
+    ];
+    it.each(states)('$name: the row and the menu keep their order, the failed condition left out', async (s) => {
+      await open(s.d);
+      expect(rowNames()).toEqual(s.row);
+      const m = await openActions();
+      expect(within(m).getAllByRole('menuitem').map((i) => i.textContent)).toEqual(s.menu); // the open menu's own list, so the menu is not empty
+      expect(within(m).queryAllByRole('separator')).toHaveLength(s.sep);
+      // Archive is last and set apart: the divider is the element directly before it.
+      if (s.sep) expect(within(m).getByRole('menuitem', { name: 'Archive' }).previousElementSibling?.getAttribute('role')).toBe('separator');
+      for (const g of s.gone) expect(within(m).queryByRole('menuitem', { name: g })).toBeNull();
+      for (const [n, v] of Object.entries(s.aria ?? {})) expect(within(m).getByRole('menuitem', { name: n }).getAttribute('aria-disabled')).toBe(v);
+    });
+
+    // The divider renders only when at least one of the three is present, so a stopped copy's menu holds Archive alone
+    // and draws no empty line above it. The table row above counts the same two things; this is the pin a reader looks for when the
+    // divider's condition changes.
+    it('a stopped copy holds Archive alone, with no divider above it', async () => {
+      await open(detail(2, { status: 'initialized', duplicateOf: other }));
+      const m = await openActions();
+      expect(within(m).getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['Archive']);
+      expect(within(m).queryAllByRole('separator')).toHaveLength(0);
+    });
+
+    // The trigger announces the menu it opens and whether it is open, and the menu is aligned to the trigger's end.
+    it('the ⋯ trigger announces the menu, and the menu is aligned to its end', async () => {
+      await open(detail(1));
+      const trigger = screen.getByRole('button', { name: 'More actions' });
+      expect(trigger.getAttribute('aria-haspopup')).toBe('menu');
+      expect(trigger.getAttribute('aria-expanded')).toBe('false');
+      fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+      const m = await screen.findByRole('menu');
+      expect(trigger.getAttribute('aria-expanded')).toBe('true');
+      expect(m.getAttribute('data-align')).toBe('end'); // the repo has no jest-dom, so the attribute is read, not matched
+    });
+
+    it('Escape from the open menu closes it, keeps the sheet open and returns focus to the ⋯', async () => {
+      await open(detail(1));
+      const trigger = screen.getByRole('button', { name: 'More actions' });
+      fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+      fireEvent.keyDown(await screen.findByRole('menu'), { key: 'Escape' });
+      await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+      await waitFor(() => expect(document.activeElement).toBe(trigger));
+      expect(screen.getByRole('button', { name: 'Close' })).toBeTruthy();
+    });
+
+    // Archive from the menu: the menu closes, the patch runs, and the panel hands focus to where the page behind it rests — the section's
+    // heading, which apps/web-e2e/src/focus.spec.ts already checks for the in-sheet button this replaces. Not <body>.
+    it('Archive from the menu closes the menu, patches and leaves focus on the page behind it', async () => {
+      serve(detail(1));
+      // The card that opened the panel leaves the list with it, so the panel hands focus to the section's resting heading.
+      const Host = () => {
+        const [id, setId] = useState<number | null>(null);
+        const [listed, setListed] = useState(true);
+        return (<div role="tabpanel" data-state="active">
+          <h2 tabIndex={-1} data-focus-home>To decide</h2>
+          {listed && <article data-job-id="1" tabIndex={0} onClick={() => setId(1)}>card</article>}
+          <DetailSheet id={id} onClose={() => { setId(null); setListed(false); }} />
+        </div>);
+      };
+      renderWithClient(<Host />);
+      const card = screen.getByRole('article');
+      card.focus(); // what the panel hands focus back from: the card that opened it
+      fireEvent.click(card);
+      await screen.findByRole('button', { name: 'Close' });
+      fireEvent.click(within(await openActions()).getByRole('menuitem', { name: 'Archive' }));
+      await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+      await waitFor(() => expect(calls.at(-1)).toEqual({ method: 'PATCH', url: '/api/jobs/1', body: { archived: true } }));
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'To decide' })));
+    });
+  });
+
+  it('actions: research and score from the menu post runs; Open post links the url; Archive patches then closes', async () => {
     const onClose = await open(detail(1));
-    expect(screen.getByRole('link', { name: 'Open original post' }).getAttribute('href')).toBe('https://x.test/1');
-    fireEvent.click(screen.getByRole('button', { name: 'Re-run research' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Re-score' }));
+    const post = screen.getByRole('link', { name: 'Open post' });
+    expect(post.getAttribute('href')).toBe('https://x.test/1');
+    expect(post.getAttribute('target')).toBe('_blank');
+    expect(post.getAttribute('rel')).toBe('noopener noreferrer');
+    fireEvent.click(within(await openActions()).getByRole('menuitem', { name: 'Re-run research' }));
+    fireEvent.click(within(await openActions()).getByRole('menuitem', { name: 'Re-score' }));
     await waitFor(() => expect(calls.filter((c) => c.method === 'POST').map((c) => c.body)).toEqual([{ kind: 'research', intent: 'refresh' }, { kind: 'score' }]));
     expect(onClose).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: 'Archive' }));
+    fireEvent.click(within(await openActions()).getByRole('menuitem', { name: 'Archive' }));
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(calls.at(-1)).toEqual({ method: 'PATCH', url: '/api/jobs/1', body: { archived: true } });
   });
@@ -1006,7 +1107,12 @@ describe('DetailSheet', () => {
     // The job's card (on the page under the panel) and something else the user may move focus to.
     const Host = () => { const [id, setId] = useState<number | null>(d.id); return <><article data-job-id={d.id} tabIndex={0}>card</article><button>elsewhere</button><DetailSheet id={id} onClose={() => setId(null)} /></>; };
     renderWithClient(<Host />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Archive' }));
+    await screen.findByRole('button', { name: 'Close' }); // the head, in every panel shape; below it nothing exists while the job loads
+    // Archive sits in the row's ⋯ menu. A failed read's panel has no row at all, and FailedSource carries its own Archive button.
+    const archive = screen.queryByRole('button', { name: 'More actions' })
+      ? within(await openActions()).getByRole('menuitem', { name: 'Archive' })
+      : screen.getByRole('button', { name: 'Archive' });
+    fireEvent.click(archive);
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Close' })).toBeNull());
     expect(vi.mocked(toast)).toHaveBeenCalledTimes(1);
     const [msg, opts] = vi.mocked(toast).mock.calls[0];
@@ -1041,7 +1147,7 @@ describe('DetailSheet', () => {
   it('a failed Archive toasts nothing but the error', async () => {
     server.use(http.patch('*/api/jobs/:id', () => new HttpResponse('{"message":"boom"}', { status: 500 })));
     await open(detail(1));
-    fireEvent.click(screen.getByRole('button', { name: 'Archive' }));
+    fireEvent.click(within(await openActions()).getByRole('menuitem', { name: 'Archive' }));
     await waitFor(() => expect(toast.error).toHaveBeenCalled());
     expect(vi.mocked(toast)).not.toHaveBeenCalled();
   });
@@ -1102,21 +1208,23 @@ describe('DetailSheet', () => {
   it('a skipped research: the note shows and "Research now" (not "Re-run research") runs research', async () => {
     await open(detail(1, { companyResearch: null, researchSkipped: { reason: 'Sales role.' } }));
     expect(screen.getByText('Quick check: Sales role. Research skipped.')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Re-run research' })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Research now' }));
+    const m = await openActions(); // open first: a closed menu renders nothing, so the absence below would prove nothing
+    expect(within(m).queryByRole('menuitem', { name: 'Re-run research' })).toBeNull();
+    fireEvent.click(within(m).getByRole('menuitem', { name: 'Research now' }));
     await waitFor(() => expect(calls).toEqual([{ method: 'POST', url: '/api/jobs/1/run', body: { kind: 'research' } }]));
   });
 
   it('a researched job has no quick-check note and keeps "Re-run research"', async () => {
     await open(detail(1));
     expect(screen.queryByText(/Quick check/)).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Research now' })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Re-run research' })).toBeTruthy();
+    const m = await openActions();
+    expect(within(m).queryByRole('menuitem', { name: 'Research now' })).toBeNull();
+    expect(within(m).getByRole('menuitem', { name: 'Re-run research' })).toBeTruthy();
   });
 
   it('Re-read the post runs read again, keeping any pasted text (the server reads that text, else the link)', async () => {
     await open(detail(1, { status: 'applied' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Re-read the post' }));
+    fireEvent.click(within(await openActions()).getByRole('menuitem', { name: 'Re-read the post' }));
     await waitFor(() => expect(calls).toEqual([{ method: 'POST', url: '/api/jobs/1/run', body: { kind: 'read' } }]));
   });
 
@@ -1124,34 +1232,61 @@ describe('DetailSheet', () => {
     server.use(http.post('*/api/jobs/:id/source', rec('POST')));
     await open(detail(3, { status: 'screening', error: { run: 'read', kind: 'needs_login', message: 'The page needs a login.' } }));
     expect(screen.getAllByTestId('section-title')).toHaveLength(7);
-    expect(screen.getAllByRole('button', { name: 'Archive' })).toHaveLength(1);
+    // The button half of "no second Archive": the row's own is the menuitem counted at the end, so the inline fallback must not add one of
+    // its own beside it. Checked before the menu opens, because the sheet is aria-hidden once it does.
+    expect(screen.queryByRole('button', { name: 'Archive' })).toBeNull();
     fireEvent.change(screen.getByLabelText('Paste the job post text'), { target: { value: 'Senior dev at X' } });
     fireEvent.click(screen.getByRole('button', { name: 'Read it' }));
     await waitFor(() => expect(calls).toEqual([{ method: 'POST', url: '/api/jobs/3/source', body: { text: 'Senior dev at X' } }]));
     fireEvent.click(screen.getByRole('button', { name: 'Retry the link' }));
     await waitFor(() => expect(calls.at(-1)).toEqual({ method: 'POST', url: '/api/jobs/3/run', body: { kind: 'read', fromLink: true } }));
+    // The menuitem half, last because the sheet is aria-hidden while a menu is open and the fallback's buttons above cannot be queried
+    // then. Counting menuitems, so a menu that dropped Archive reads 0 rather than a missing button.
+    await openActions();
+    expect(screen.getAllByRole('menuitem', { name: 'Archive' })).toHaveLength(1);
   });
 
   it.each([
     ['queued', { step: 3 as const, label: 'Researching company', waiting: 'Waiting its turn' }],
     ['running', { step: 4 as const, label: 'Scoring' }],
-  ])('Re-read the post is disabled while a pipeline run is %s', async (_, progress) => {
+  ])('Re-read the post is disabled while a pipeline run is %s, and pressing it sends nothing', async (_, progress) => {
     await open(detail(1, { status: 'ingested', progress }));
-    expect(screen.getByRole('button', { name: 'Re-read the post' }).getAttribute('aria-disabled')).toBe('true');
+    const item = within(await openActions()).getByRole('menuitem', { name: 'Re-read the post' });
+    expect(item.getAttribute('aria-disabled')).toBe('true');
+    // A menuitem has no `disabled` attribute to stop a press the way the row's button did, so Radix's own guard is what is checked here.
+    fireEvent.click(item);
+    await settle(50);
+    expect(calls).toEqual([]);
+  });
+
+  // The queued window, which the two arms above do not reach: `progress` is still unset, so what greys the three is
+  // `run.isPending` alone. The held POST is recorded on the way in, so a press that gets through is counted rather than lost to a
+  // request that never answers — an unrecorded handler would let a fired action pass for a guarded one.
+  it('a run queued: all three are disabled while the POST is in flight, and pressing any of them sends nothing', async () => {
+    server.use(http.post('*/api/jobs/:id/run', rec('POST', () => new Promise<never>(() => undefined)))); // never answers: the run stays queued
+    await open(detail(1, { status: 'ingested' }));
+    fireEvent.click(within(await openActions()).getByRole('menuitem', { name: 'Re-score' })); // queues the run; the menu closes on select
+    const m = await openActions();
+    const three = ['Re-read the post', 'Re-run research', 'Re-score'];
+    for (const n of three) expect(within(m).getByRole('menuitem', { name: n }).getAttribute('aria-disabled')).toBe('true');
+    // A menuitem carries no `disabled` attribute, so each press goes to Radix's own guard: reverting any of the three to `onClick`
+    // fires its action instead, and the count below catches it.
+    for (const n of three) fireEvent.click(within(m).getByRole('menuitem', { name: n }));
+    await settle(50);
+    expect(calls).toEqual([{ method: 'POST', url: '/api/jobs/1/run', body: { kind: 'score' } }]); // only the press that queued the run
   });
 
   it('Re-read the post is enabled when nothing runs, even after a failed re-run', async () => {
     await open(detail(1, { status: 'ingested', error: { run: 'research', kind: 'ai_quota', message: 'x' } }));
-    expect(screen.getByRole('button', { name: 'Re-read the post' }).getAttribute('aria-disabled')).toBe(null);
+    expect(within(await openActions()).getByRole('menuitem', { name: 'Re-read the post' }).getAttribute('aria-disabled')).toBe(null);
   });
 
   it('a failed Archive keeps the sheet open', async () => {
     server.use(http.patch('*/api/jobs/:id', () => new HttpResponse('{"message":"boom"}', { status: 500 })));
     const onClose = await open(detail(1));
-    fireEvent.click(screen.getByRole('button', { name: 'Archive' }));
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Archive' })).toBeTruthy());
-    await settle(50);
-    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.click(within(await openActions()).getByRole('menuitem', { name: 'Archive' }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalled()); // the refusal landed: without it the assertion below could pass before the patch answered
+    expect(onClose).not.toHaveBeenCalled(); // and so the sheet is still open
   });
 
   it('stale banner appears only when stale and Re-score posts a score run', async () => {
@@ -1193,12 +1328,12 @@ describe('DetailSheet', () => {
   it('a never-scored job: the Score section says so, no banner, no "Why no score yet"; the toolbar Re-score posts a score run', async () => {
     await open(detail(1, { score: null, scoreDetail: null, unscored: true }));
     expect(screen.getByText('Score', { selector: '[data-testid="section-title"]' })).toBeTruthy();
-    expect(screen.getByText('No score yet. Re-score to get one.')).toBeTruthy();
+    expect(screen.getByText('No score yet. Re-score from the ⋯ menu to get one.')).toBeTruthy();
     expect(screen.queryByText('Not scored yet.')).toBeNull();
     expect(screen.queryByText(/older version of your profile/)).toBeNull();
     expect(screen.queryByText(/Why no score yet/)).toBeNull();
     expect(screen.queryByText(/Add your resume and preferences/)).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Re-score' }));
+    fireEvent.click(within(await openActions()).getByRole('menuitem', { name: 'Re-score' }));
     await waitFor(() => expect(calls).toEqual([{ method: 'POST', url: '/api/jobs/1/run', body: { kind: 'score' } }]));
   });
 
@@ -2061,8 +2196,11 @@ describe('DetailSheet', () => {
     renderWithClient(<DetailSheet id={2} onClose={vi.fn()} onOpen={onOpen} />);
     expect(await screen.findByText(/^Looks like the same role as/)).toBeTruthy();
     // Re-score, research and re-read would skip the decision (or wait on a research that never ran): only the note's buttons carry it on.
-    for (const name of ['Re-score', 'Re-run research', 'Research now', 'Re-read the post']) expect(screen.queryByRole('button', { name })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Archive' })).toBeTruthy();
+    const m = await openActions();
+    for (const name of ['Re-score', 'Re-run research', 'Research now', 'Re-read the post']) expect(within(m).queryByRole('menuitem', { name })).toBeNull();
+    expect(within(m).getByRole('menuitem', { name: 'Archive' })).toBeTruthy();
+    fireEvent.keyDown(m, { key: 'Escape' }); // shut before the note's buttons below: the sheet is aria-hidden while a menu is open
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
     fireEvent.click(screen.getByRole('button', { name: 'Acme - Engineer' }));
     expect(onOpen).toHaveBeenCalledWith(1);
     fireEvent.click(screen.getByRole('button', { name: 'Different' }));
@@ -2081,20 +2219,20 @@ describe('DetailSheet', () => {
     await open(detail(2, { status: 'ingested', duplicateOf: other, applyAgain: true, similarApplied: { ...other, id: 3, title: 'Other role', history: [{ kind: 'applied', at: '2026-12-02T12:00:00Z' }] } }));
     expect(screen.getByText(/You chose to apply again\./)).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Re-score' })).toBeTruthy();
+    expect(within(await openActions()).getByRole('menuitem', { name: 'Re-score' })).toBeTruthy();
     expect(screen.getByText(/^You applied for another Acme role:/)).toBeTruthy();
   });
 
   it('an overridden Initialized copy and a flagged Ingested job both keep Re-score (neither is a stopped copy)', async () => {
     const other = { id: 1, company: 'Acme', companySource: 'post' as const, via: [], url: 'https://x.com/1', status: 'done' as const, archived: false, title: 'Engineer', history: [] };
     await open(detail(2, { status: 'initialized', duplicateOf: other, applyAgain: true }));
-    expect(screen.getByRole('button', { name: 'Re-score' })).toBeTruthy();
+    expect(within(await openActions()).getByRole('menuitem', { name: 'Re-score' })).toBeTruthy();
   });
 
   it('a flagged Ingested job keeps Re-score and its score tile', async () => {
     const other = { id: 1, company: 'Acme', companySource: 'post' as const, via: [], url: 'https://x.com/1', status: 'done' as const, archived: false, title: 'Engineer', history: [] };
     await open(detail(3, { status: 'ingested', duplicateOf: other }));
-    expect(screen.getByRole('button', { name: 'Re-score' })).toBeTruthy();
+    expect(within(await openActions()).getByRole('menuitem', { name: 'Re-score' })).toBeTruthy();
     expect(screen.getByTestId('score')).toBeTruthy();
   });
 
@@ -2115,15 +2253,17 @@ describe('DetailSheet', () => {
   it('a job not flagged has no duplicate note', async () => {
     await open(detail(1));
     expect(screen.queryByRole('button', { name: 'Different' })).toBeNull();
-    for (const name of ['Re-score', 'Re-run research', 'Re-read the post']) expect(screen.getByRole('button', { name })).toBeTruthy();
+    const m = await openActions();
+    for (const name of ['Re-score', 'Re-run research', 'Re-read the post']) expect(within(m).getByRole('menuitem', { name })).toBeTruthy();
   });
 
   describe('a job added by hand', () => {
     const hand = (o: Partial<JobDetail> = {}) => detail(1, { byHand: true, score: null, scoreDetail: null, url: '', status: 'ingested', ...o });
-    it('with no link: no Open original post, no Re-read, no Link row, Timeline starts "Added by hand"', async () => {
+    it('with no link: no Open post, no Re-read, no Link row, Timeline starts "Added by hand"', async () => {
       await open(hand());
-      expect(screen.queryByText('Open original post')).toBeNull(); // not a role query: React drops an empty href, so the link role would be absent anyway
-      expect(screen.queryByRole('button', { name: 'Re-read the post' })).toBeNull(); // nothing to read again, so the button is not offered
+      expect(screen.queryByText('Open post')).toBeNull(); // not a role query: React drops an empty href, so the link role would be absent anyway
+      const m = await openActions(); // nothing to read again, so the item is not offered; open first, or the absence proves nothing
+      expect(within(m).queryByRole('menuitem', { name: 'Re-read the post' })).toBeNull();
       expect(screen.queryByText('Link', { selector: 'dt' })).toBeNull();
       expect(screen.getByText(/Added by hand/)).toBeTruthy();
       expect(screen.queryByText(/Link added/)).toBeNull();
@@ -2132,10 +2272,10 @@ describe('DetailSheet', () => {
       await open(hand({ pasted: true }));
       expect(screen.getByText('Source', { selector: 'dt' })).toBeTruthy();
     });
-    it('with a link it keeps Open original post and Re-read', async () => {
+    it('with a link it keeps Open post and Re-read', async () => {
       await open(hand({ url: 'https://x.test/j' }));
-      expect(screen.getByRole('link', { name: 'Open original post' })).toBeTruthy();
-      expect(screen.getByRole('button', { name: 'Re-read the post' }).getAttribute('aria-disabled')).toBe(null);
+      expect(screen.getByRole('link', { name: 'Open post' })).toBeTruthy();
+      expect(within(await openActions()).getByRole('menuitem', { name: 'Re-read the post' }).getAttribute('aria-disabled')).toBe(null);
       expect(screen.getByText(/Added by hand/)).toBeTruthy();
     });
     it('a job read from a link says "Link added"', async () => {
@@ -2158,7 +2298,7 @@ describe('DetailSheet', () => {
       ['rated by you, no AI score', { score: 6, ratedByYou: 1, yourScores: { skills: 6 } }],
     ] as const)('no Re-score on a hand job with no AI score (%s)', async (_n, o) => {
       await open(hand(o as Partial<JobDetail>));
-      expect(screen.queryByRole('button', { name: 'Re-score' })).toBeNull();
+      expect(within(await openActions()).queryByRole('menuitem', { name: 'Re-score' })).toBeNull();
     });
     it.each([
       ['scored by the AI', { score: 5, scoreDetail: { score: 5, rationale: 'Ok.', strengths: [], gaps: [], dealbreakersHit: [] } }],
@@ -2166,7 +2306,7 @@ describe('DetailSheet', () => {
       ['with no profile', { noProfile: true }],
     ] as const)('a hand job %s keeps Re-score', async (_n, o) => {
       await open(hand(o as Partial<JobDetail>));
-      expect(screen.getByRole('button', { name: 'Re-score' })).toBeTruthy();
+      expect(within(await openActions()).getByRole('menuitem', { name: 'Re-score' })).toBeTruthy();
     });
     it('with no profile only "Why no score yet" shows, with no Score it', async () => {
       await open(hand({ noProfile: true }));
@@ -2263,7 +2403,7 @@ describe('DetailSheet', () => {
         off();
         serve(detail(1, { status: 'ingested', applying: { runId: 9, state: 'stopped' } }));
         renderWithClient(<DetailSheet id={1} onClose={vi.fn()} onOpenRun={vi.fn()} />);
-        await screen.findByRole('button', { name: '💬 Side chat' });
+        await screen.findByRole('button', { name: '💬 Chat' });
         await waitFor(() => expect(screen.queryByRole('button', { name: 'Open run' })).toBeNull());
       });
       it('a run at "Did it go through?" keeps Open run, which opens it', async () => {
@@ -2276,11 +2416,11 @@ describe('DetailSheet', () => {
       });
     });
 
-    it('💬 Side chat opens the job\'s chat, then closes the popup', async () => {
+    it('💬 Chat opens the job\'s chat, then closes the popup', async () => {
       const onChat = vi.fn(), onClose = vi.fn();
       serve(detail(1, { status: 'ingested' }));
       renderWithClient(<DetailSheet id={1} onClose={onClose} onChat={onChat} />);
-      fireEvent.click(await screen.findByRole('button', { name: '💬 Side chat' }));
+      fireEvent.click(await screen.findByRole('button', { name: '💬 Chat' }));
       expect(onChat).toHaveBeenCalledWith(1);
       expect(onClose).toHaveBeenCalledTimes(1);
     });

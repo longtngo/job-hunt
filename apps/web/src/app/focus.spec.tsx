@@ -126,7 +126,7 @@ describe('focus return', () => {
     clear.focus();
     fireEvent.click(clear);
     await waitFor(() => expect(screen.queryByRole('group', { name: 'Follow up' })).toBeNull());
-    expect(focused()).toBe(screen.getByRole('button', { name: '💬 Side chat' }));
+    expect(focused()).toBe(screen.getByRole('button', { name: '💬 Chat' }));
   });
 
   it('a card that leaves in the background later does not pull focus to another card (nothing scrolls the page by itself)', async () => {

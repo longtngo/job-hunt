@@ -263,8 +263,17 @@ test.describe('focus returns', () => {
       await page.goto('/');
       const card = page.getByRole('article').filter({ hasText: 'Acme' });
       if (how === 'keyboard') { await card.focus(); await page.keyboard.press('Enter'); } else await card.click();
-      const archive = page.getByRole('dialog').getByRole('button', { name: 'Archive', exact: true });
-      if (how === 'keyboard') { await archive.focus(); await page.keyboard.press('Enter'); } else await archive.click();
+      // Archive is behind ⋯ now, in a Portal'd menu: the keyboard arm opens it (its first item focused) and walks down to Archive,
+      // the last of the four. Radix moves focus on an arrow behind a timer, so every press waits the two frames. The landing below is unchanged.
+      // ponytail: the three arrows are a fixed count because the fixture's job 1 (support.ts: url, byHand false, scoreDetail) holds all four menu actions with Archive last; DetailSheet.spec.tsx:1001-1018 pins the menu order over seven states, Archive last in each.
+      // upgrade path: walk the arrows until Archive is focused, if the menu ever grows past one screen or reorders.
+      const more = page.getByRole('button', { name: 'More actions' });
+      const archive = page.getByRole('menuitem', { name: 'Archive', exact: true });
+      if (how === 'keyboard') {
+        await more.focus(); await page.keyboard.press('Enter'); await frames(page);
+        for (let i = 0; i < 3; i++) { await page.keyboard.press('ArrowDown'); await frames(page); }
+        await page.keyboard.press('Enter');
+      } else { await more.click(); await archive.click(); }
       await expect(card).toHaveCount(0);
       await expectFocus(page, page.getByRole('heading', { name: 'To decide' }));
       await undo(page, 'Archived Acme · Engineer.', how);

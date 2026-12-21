@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { BREAKDOWN_KEYS, canMove, copy, SNOOZABLE, STATUSES, Status, type JobDetail, type JobsData, type Outcome } from '@jh/shared';
 import { Button } from '@/components/ui/button';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { ArrowUpRight, MoreHorizontal } from 'lucide-react';
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet';
 import { useApplyEnabled, useJob, useMarkViewed, useRun, useSetStatus, useUndoMove } from '@/api/hooks';
 import { notFound } from '@/api/client';
@@ -189,6 +191,12 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
 
   const rounds = d.rounds.length;
   const openRun = d.applying;
+  // The ⋯ menu's three run actions, each on its own condition. The divider under them renders only when at least one of the three is
+  // present, so it is written from those same conditions rather than from a proxy that happens to agree today; a fourth action must be
+  // added to it by hand. Upgrade: build the items and the divider from one array when a fourth appears.
+  const canRead = !d.stopped && d.url !== '';
+  const canResearch = !d.stopped; // the one of the three with no condition of its own
+  const canScore = !d.stopped && !handNoAi(d);
   return (
     <>
       {head}
@@ -203,22 +211,26 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
       <div className="flex flex-wrap gap-1.5 border-b px-5 py-2.5">
         {/* The job's open apply run (queued through a stopped form) shows in the run panel; off, only one at "Did it go through?" does. */}
         {openRun && (applyOn || openRun.state === 'confirm') && <Button size="sm" className="max-sm:min-h-10" onClick={() => onOpenRun(openRun.runId, d.id)}>Open run</Button>}
-        <Button size="sm" variant="outline" className="max-sm:min-h-10" onClick={() => { onChat(d.id); onClose(); }}>💬 Side chat</Button>
-        {d.url !== '' && <Button size="sm" variant="outline" asChild><a href={d.url} target="_blank" rel="noopener noreferrer">Open original post</a></Button>}
-        {/* A stopped copy is carried on only from its note: these would skip that decision. */}
-        {!d.stopped && (
-          <>
+        <Button size="sm" variant="outline" className="max-sm:min-h-10" onClick={() => { onChat(d.id); onClose(); }}>💬 Chat</Button>
+        {d.url !== '' && <Button size="sm" variant="outline" asChild><a href={d.url} target="_blank" rel="noopener noreferrer"><ArrowUpRight />Open post</a></Button>}
+        {/* The job's four actions, in the menu behind ⋯. A stopped copy is carried on only from its note: the three below would skip that
+            decision, so its menu holds Archive alone — and no divider above it, which would draw an empty line. */}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button size="sm" variant="outline" aria-label="More actions" className="max-sm:min-h-10"><MoreHorizontal /></Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
             {/* Reads the post again (pasted text if there is any, else the link); research and score follow. Not while a run is queued or running (`progress`). */}
-            {/* Hidden for a job with no link: there is nothing to read again. */}
-            {d.url !== '' && <Button size="sm" variant="outline" disabled={run.isPending || !!d.progress} onClick={() => run.mutate({ id: d.id, kind: 'read' })}>Re-read the post</Button>}
+            {canRead && <DropdownMenuItem disabled={run.isPending || !!d.progress} onSelect={() => run.mutate({ id: d.id, kind: 'read' })}>Re-read the post</DropdownMenuItem>}
             {/* Research then re-scores (NEXT); after a quick check skipped it, this is the way to research anyway (a plain run). Re-run research
                 is a refresh: it researches the company again rather than reusing its record. Not while a run is queued or running. */}
-            <Button size="sm" variant="outline" disabled={run.isPending || !!d.progress} onClick={() => run.mutate(d.researchSkipped ? { id: d.id, kind: 'research' } : { id: d.id, kind: 'research', intent: 'refresh' })}>{d.researchSkipped ? 'Research now' : 'Re-run research'}</Button>
+            {canResearch && <DropdownMenuItem disabled={run.isPending || !!d.progress} onSelect={() => run.mutate(d.researchSkipped ? { id: d.id, kind: 'research' } : { id: d.id, kind: 'research', intent: 'refresh' })}>{d.researchSkipped ? 'Research now' : 'Re-run research'}</DropdownMenuItem>}
             {/* Its Why's Score it is the way: both would send two requests. */}
-            {!handNoAi(d) && <Button size="sm" variant="outline" disabled={run.isPending} onClick={rescore}>Re-score</Button>}
-          </>
-        )}
-        <Button size="sm" variant="ghost" onClick={archive}>Archive</Button>
+            {canScore && <DropdownMenuItem disabled={run.isPending} onSelect={rescore}>Re-score</DropdownMenuItem>}
+            {(canRead || canResearch || canScore) && <DropdownMenuSeparator />}
+            <DropdownMenuItem onSelect={archive}>Archive</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
         <Button size="sm" variant="ghost" className="ml-auto" onClick={() => setClosed(othersClosed ? new Set() : new Set(SECTIONS))}>{othersClosed ? 'Expand all' : 'Collapse all'}</Button>
       </div>
       <div className="px-5 pb-6">

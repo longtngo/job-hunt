@@ -16,7 +16,7 @@ test('a link added shows in Activity: AI work, Group by Job, the job dialog, and
   await page.getByRole('tab', { name: /^Activity/ }).click();
   const today = page.getByRole('region', { name: /^Today · / }); // rows count only inside the Today card
   const rows = (text: string) => today.getByRole('listitem').filter({ has: page.getByText(text, { exact: true }) });
-  const original = page.getByRole('dialog').getByRole('link', { name: 'Open original post' });
+  const original = page.getByRole('dialog').getByRole('link', { name: 'Open post' });
   /** Opens each row's job until the dialog shows our link: true when one does. */
   const ours = async (text: string) => {
     for (let i = 0, n = await rows(text).count(); i < n; i++) {

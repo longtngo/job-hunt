@@ -71,3 +71,10 @@ export const openProfileMenu = async (): Promise<HTMLElement> => {
   fireEvent.pointerDown(await screen.findByRole('button', { name: /^Profile menu/ }), { button: 0, ctrlKey: false });
   return screen.findByRole('menu');
 };
+
+/** Opens the job detail's `⋯` menu the same way and returns it: a closed Radix menu renders nothing, so an absence check only means
+ * something once the menu is open. */
+export const openActions = async (): Promise<HTMLElement> => {
+  fireEvent.pointerDown(await screen.findByRole('button', { name: 'More actions' }), { button: 0, ctrlKey: false });
+  return screen.findByRole('menu');
+};

@@ -360,7 +360,7 @@ describe('App shell', () => {
     expect(screen.queryByRole('button', { name: 'Next' })).toBeNull();
   });
 
-  it('Open run adds an Apply tab, 💬 a Chat tab beside it, the popup\'s Side chat focuses that tab; Expand keeps the chat tab; Close the side panel removes all', async () => {
+  it('Open run adds an Apply tab, 💬 a Chat tab beside it, the popup\'s Chat focuses that tab; Expand keeps the chat tab; Close the side panel removes all', async () => {
     const r = { id: 1, jobId: 1, company: 'Co1', title: 'Engineer', score: 7, state: 'stopped', reason: 'by-you', turn: null, pos: null, filled: false, line: '', startedAt: null, endedAt: null, jobBack: true };
     serve({ jobs: [job(1, { applying: { runId: 1, state: 'stopped' } })] });
     server.use(
@@ -377,13 +377,17 @@ describe('App shell', () => {
     const chat = await screen.findByRole('tab', { name: '💬 Chat: Co1' });
     expect(chat.getAttribute('aria-selected')).toBe('true');
     expect(screen.queryByRole('dialog', { name: /Co1/ })).toBeNull(); // the 💬 did not open the detail
-    // The popup's Side chat re-focuses the one chat tab and closes the popup.
+    // The popup's Chat re-focuses the one chat tab and closes the popup.
     fireEvent.click(screen.getByRole('tab', { name: /^🌐 Apply: Co1/ }));
     fireEvent.click(document.querySelector('article[data-job-id="1"]')!);
-    fireEvent.click(await screen.findByRole('button', { name: '💬 Side chat' }));
+    const chatBtn = await screen.findByRole('button', { name: '💬 Chat' });
+    // The spec puts the ↗ before the text: the arrow is the link's first child NODE, so a text-first link fails.
+    const post = await screen.findByRole('link', { name: 'Open post' });
+    expect(post.firstChild).toBe(post.querySelector('svg'));
+    fireEvent.click(chatBtn);
     await waitFor(() => expect(screen.getAllByRole('tab', { name: '💬 Chat: Co1' })).toHaveLength(1));
     expect(screen.getByRole('tab', { name: '💬 Chat: Co1' }).getAttribute('aria-selected')).toBe('true');
-    await waitFor(() => expect(screen.queryByRole('button', { name: '💬 Side chat' })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('button', { name: '💬 Chat' })).toBeNull());
     // Expanding the run puts it in the main area; the strip keeps the chat tab.
     fireEvent.click(screen.getByRole('tab', { name: /^🌐 Apply: Co1/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Expand' }));

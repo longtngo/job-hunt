@@ -480,7 +480,7 @@ export function Why({ d, onLearned }: { d: JobDetail; onLearned: () => void }) {
   const chips = chipHits(s?.dealbreakersHit, s?.learnedHits);
   // Each case named: a job none covers (a failed score run) has no line here.
   const lead = s ? s.rationale
-    : d.unscored ? 'No score yet. Re-score to get one.'
+    : d.unscored ? 'No score yet. Re-score from the ⋯ menu to get one.'
     : d.noProfile ? 'Add your resume and preferences on the Profile page; every researched job then gets scored.'
     : handNoAi(d) && <>{copy.yours.handNoAi} {!d.progress && <Button variant="link" size="sm" className="h-auto p-0 underline" onClick={scoreIt}>{copy.yours.scoreIt}</Button>}</>;
   return (
@@ -688,7 +688,7 @@ export function Description({ d }: { d: JobDetail }) {
         <dd className="flex flex-wrap gap-1">{p?.technologies?.length ? p.technologies.map((t) => <span key={t} className="rounded-full bg-muted px-2 py-px text-xs">{t}</span>) : p ? copy.notListed : null}</dd>
         <dt className="text-muted-foreground">Salary as posted</dt>
         <dd className="break-words">{d.salary ?? (p ? copy.notListed : null)}</dd>
-        {/* Text the user pasted was read, not the link (often a login page); Open original post still opens the link. */}
+        {/* Text the user pasted was read, not the link (often a login page); Open post still opens the link. */}
         {(d.pasted || d.url !== '') && (
           <>
             <dt className="text-muted-foreground">{d.pasted ? 'Source' : 'Link'}</dt>
