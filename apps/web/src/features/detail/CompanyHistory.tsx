@@ -26,7 +26,7 @@ export function CompanyHistory({ d, onOpen, closed, onToggle }: { d: JobDetail; 
   // Same-job cards first; the sort is stable, so the rest keep the server's newest-first order.
   const jobs = [...d.companyJobs].sort((a, b) => Number(b.same) - Number(a.same));
   const name = companyLabel(d);
-  const count = (f: (x: HistoryItem) => boolean) => d.companyJobs!.filter((o) => o.history.some(f)).length;
+  const count = (f: (x: HistoryItem) => boolean) => jobs.filter((o) => o.history.some(f)).length;
   const applied = count((x) => x.kind === 'applied');
   const rejected = count((x) => x.kind === 'done' && x.outcome === 'Rejected');
   const setAside = count((x) => x.kind === 'done' && x.outcome === 'Abandoned' && !x.byAi);

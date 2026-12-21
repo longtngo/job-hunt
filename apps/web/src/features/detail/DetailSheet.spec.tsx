@@ -141,6 +141,13 @@ describe('DetailSheet', () => {
       expect(more()).toBeNull();
     });
 
+    // PAGE is 5: five jobs is exactly the limit, so every card shows and the button must not appear.
+    it('exactly five jobs: all five show and there is no Load more', async () => {
+      await open(detail(9, { company: 'Rula', companyJobs: Array.from({ length: 5 }, (_, i) => o(5 - i)) as never }));
+      expect(cards()).toHaveLength(5);
+      expect(more()).toBeNull();
+    });
+
     it('a same job starts it open, with the same card first even when it has the oldest id; the summary says "same job"', async () => {
       await open(detail(9, { company: 'Rula', companyJobs: [o(5), o(4), o(3, true)] as never }));
       expect(screen.getByText('Your history at Rula').closest('button')!.getAttribute('data-state')).toBe('open');
@@ -161,6 +168,15 @@ describe('DetailSheet', () => {
       cleanup();
       await open(detail(10, { company: 'Rula', companyJobs: [o(2)] as never }));
       expect(screen.getByText('Your history at Rula').closest('button')!.getAttribute('data-state')).toBe('open');
+    });
+
+    it('a hand fold of another section is not remembered: detail-folds stays null', async () => {
+      await open(detail(9, { company: 'Rula', companyJobs: [o(1)] as never }));
+      const trigger = screen.getByText('Interview rounds').closest('button');
+      expect(trigger?.getAttribute('data-state')).toBe('open'); // read before the click: the flip below proves toggle ran, so the test is not vacuous
+      fireEvent.click(screen.getByText('Interview rounds'));
+      expect(trigger?.getAttribute('data-state')).toBe('closed');
+      expect(localStorage.getItem('detail-folds')).toBeNull();
     });
 
     it('with history folded the toggle still reads Collapse all; Collapse all closes it and Expand all opens it', async () => {
