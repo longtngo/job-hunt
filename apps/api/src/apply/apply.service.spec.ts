@@ -1491,11 +1491,18 @@ describe('sanitize round 1, batch B', () => {
       const all = f.svc.list().jobs;
       for (const v of [s.now!, ...s.queue]) {
         const j = all.find((x) => x.id === v.jobId)!;
-        expect([v.company, v.title, v.score, v.jobBack]).toEqual([j.company, j.title, j.score, j.status === 'ingested' && !j.archived]);
+        expect([v.company, v.title, v.score, v.jobBack, v.jobStatus]).toEqual([j.company, j.title, j.score, j.status === 'ingested' && !j.archived, j.status]);
       }
       expect(f.svc.summariesOf([a, c])).toEqual(all.filter((x) => [a, c].includes(x.id)).sort((x, y) => x.id - y.id));
       expect(f.svc.summariesOf([])).toEqual([]);
     });
+  });
+
+  it('a submitted run\'s row carries its job\'s current status', () => {
+    const a = job();
+    f.handle.db.insert(applyRuns).values({ jobId: a, state: 'submitted', endedAt: new Date(), createdAt: new Date() }).run();
+    f.svc.setStatus(a, 'done', 'user', { outcome: 'Abandoned' });
+    expect(svc.summary().finished.find((v) => v.jobId === a)?.jobStatus).toBe('done');
   });
 
   describe('B3: the screencast follows the viewer', () => {

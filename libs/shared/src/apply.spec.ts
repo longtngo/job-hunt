@@ -1,4 +1,5 @@
 import { APPLY_STATES, ApplyDetails, ApplyMapOutput, MARKED, applyCopy, awayApplying, needsYouOf, noUsableApply, protectedApplying, possessive, type ApplyState, type ApplyReason } from './apply';
+import type { Status } from './schemas';
 
 describe('apply', () => {
   it.each<[ApplyState, ApplyReason | null, boolean]>([
@@ -85,7 +86,13 @@ describe('apply', () => {
 
   it('finished lines', () => {
     const f = (state: ApplyState, reason: ApplyReason | null, filled = false, jobBack = false) => applyCopy.finished({ state, reason, filled, jobBack }, 'Nov 21, 16:05');
-    expect(f('submitted', null)).toBe('Nov 21, 16:05 · now in Applied');
+    const sub = (jobStatus: Status | null) => applyCopy.finished({ state: 'submitted', reason: null, filled: true, jobBack: false, jobStatus }, 'Nov 21, 16:05');
+    expect(sub('applied')).toBe('Nov 21, 16:05 · now in Applied');
+    expect(sub('done')).toBe('Nov 21, 16:05 · now in Done');
+    expect(sub('ingested')).toBe('Nov 21, 16:05 · now in Inbox');
+    expect(sub('snoozed')).toBe('Nov 21, 16:05 · now in Snoozed');
+    expect(sub(null)).toBe('Nov 21, 16:05');
+    expect(f('submitted', null)).toBe('Nov 21, 16:05');
     expect(f('closed', 'closed-by-you', true, true)).toBe('Stopped by you, not submitted · back in the Inbox');
     expect(f('closed', 'timed-out')).toBe('Timed out, nothing sent');
     expect(f('closed', 'crash', true)).toBe('The page stopped responding. Not submitted.');

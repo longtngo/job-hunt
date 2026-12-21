@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import { plural } from './copy';
-import type { JobRef } from './schemas';
+import { plural, statusLabel } from './copy';
+import type { JobRef, Status } from './schemas';
 
 export const APPLY_SLOT_STATES = ['starting', 'running', 'waiting', 'review', 'submitting', 'stopped'] as const;
 export const APPLY_OPEN_STATES = [...APPLY_SLOT_STATES, 'queued', 'confirm'] as const;
@@ -61,6 +61,8 @@ export interface ApplyRunView {
   startedAt: string | null; endedAt: string | null;
   /** The job is ingested and not archived. */
   jobBack: boolean;
+  /** The job's current status; null or absent when the job is gone. */
+  jobStatus?: Status | null;
   /** Who drives the page (the live run only; absent or 'agent' otherwise). */
   control?: 'agent' | 'user';
   /** A queued run held because a copy of its job awaits "Did it go through?": that job (its company, null while unreadable). Absent otherwise. */
@@ -146,9 +148,9 @@ export const applyCopy = {
   heldBy: (company: string | null) => `Waiting: did your ${company ?? 'other'} application go through? Answer that first.`,
   confirm: { title: 'Did it go through?', note: 'The agent pressed a button that may have sent your application, but it saw no confirmation page.', yes: 'Yes, it was sent', no: 'No' },
   /** `date` is shown for a submitted run only; the row adds its own date after the others. */
-  finished: (r: Pick<ApplyRunView, 'state' | 'reason' | 'filled' | 'jobBack'>, date: string): string => {
+  finished: (r: Pick<ApplyRunView, 'state' | 'reason' | 'filled' | 'jobBack' | 'jobStatus'>, date: string): string => {
     const back = r.jobBack ? ' · back in the Inbox' : '';
-    if (r.state === 'submitted') return `${date} · now in Applied`;
+    if (r.state === 'submitted') return r.jobStatus ? `${date} · now in ${statusLabel(r.jobStatus)}` : date;
     switch (r.reason) {
       case 'closed-by-you': return `Stopped by you, ${notSentShort(r.filled)}${back}`;
       case 'timed-out': return `Timed out, ${notSentShort(r.filled)}${back}`;
