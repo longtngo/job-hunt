@@ -625,6 +625,7 @@ export interface ProfileData {
   toolCalls: number;
 }
 /** The limit on AI tool calls per answer: its default and its top (Settings, `toolCalls`). */
+export const TOOL_CALLS_MIN = 1;
 export const TOOL_CALLS_DEFAULT = 8;
 export const TOOL_CALLS_MAX = 50;
 

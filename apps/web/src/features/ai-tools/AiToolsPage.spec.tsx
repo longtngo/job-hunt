@@ -1386,6 +1386,18 @@ describe('Most tool calls per answer', () => {
     fireEvent.blur(f);
     await waitFor(() => expect(puts).toEqual([{ toolCalls: 50 }]));
   });
+  it('saving 50 refreshes the Reports row command to --max-calls=50', async () => {
+    let calls = 8;
+    server.use(http.get('*/api/ai-tools', () => list([reports({ argv: ['/bin/reports-mcp', '--dir=/home/u/reports', '--include=reports/atlas,reports/pickup-v2', `--max-calls=${calls}`] })])),
+      http.put('*/api/profile', () => { calls = 50; return HttpResponse.json({ ...PROFILE, toolCalls: 50 }); }));
+    renderWithClient(<AiToolsPage />);
+    fireEvent.click(await screen.findByText('Command'));
+    expect(await screen.findByText('/bin/reports-mcp --dir=/home/u/reports --include=reports/atlas,reports/pickup-v2 --max-calls=8')).toBeTruthy();
+    const f = await field();
+    fireEvent.change(f, { target: { value: '50' } });
+    fireEvent.blur(f);
+    expect(await screen.findByText('/bin/reports-mcp --dir=/home/u/reports --include=reports/atlas,reports/pickup-v2 --max-calls=50')).toBeTruthy();
+  });
   it("a 400 shows the server's message without its field prefix", async () => {
     server.use(http.put('*/api/profile', () => HttpResponse.json({ message: 'toolCalls: Enter a whole number of calls from 1 to 50.' }, { status: 400 })));
     serve([]);

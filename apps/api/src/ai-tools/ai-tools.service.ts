@@ -69,10 +69,10 @@ function tickedRows(handle: DbHandle, cfg: Pick<Config, 'allowCustomMcp'>, featu
   });
 }
 
-/** The servers a feature may use, read from the table on every call. Custom rows only while the flag is on. */
 /** The user's limit on tool calls per answer (Settings): the one profile row. */
 const callsOf = (handle: DbHandle): number => handle.db.select({ n: profile.toolCalls }).from(profile).get()?.n ?? TOOL_CALLS_DEFAULT;
 
+/** The servers a feature may use, read from the table on every call. Custom rows only while the flag is on. */
 export function enabledFor(handle: DbHandle, cfg: Pick<Config, 'allowCustomMcp'>, feature: McpFeature, home = homedir()) {
   const calls = callsOf(handle);
   return tickedRows(handle, cfg, feature, home).flatMap(({ r, test, c, why, key }) => (why ? [] : [{
