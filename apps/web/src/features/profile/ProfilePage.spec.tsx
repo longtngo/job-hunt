@@ -634,6 +634,23 @@ describe('Auto-dismiss card', () => {
     expect(sw().hasAttribute('aria-describedby')).toBe(false); // the status line now says the number's text, not the save's
   });
 
+  it('R2: the Skip confirmation switch is described by the hint and the save error, and by the hint alone once the number is invalid', async () => {
+    stateful({ enabled: true, below: 5, quiet: false }, () => HttpResponse.json({ message: 'disk full' }, { status: 500 }));
+    renderWithClient(<ProfilePage />);
+    const quiet = () => screen.getByRole('switch', { name: 'Skip confirmation for auto-dismissed jobs' }) as HTMLButtonElement;
+    await screen.findByRole('switch', { name: 'Skip confirmation for auto-dismissed jobs' });
+    fireEvent.click(quiet());
+    await screen.findByText("Couldn't save. Your change was undone.");
+    // Both ids are useId()'s, so they come from the live DOM, never hardcoded.
+    const hint = screen.getByText(/^Jobs dismissed for a low score/);
+    const status = screen.getByText("Couldn't save. Your change was undone.").closest('[role="status"]')!;
+    expect(quiet().getAttribute('aria-describedby')).toBe(`${hint.id} ${status.id}`);
+    // ponytail: a regex, not the whole joined string - it proves the announced description ends with the error; the attribute line above is the pin for both ids and their order.
+    expect(screen.getByRole('switch', { name: 'Skip confirmation for auto-dismissed jobs', description: /Couldn't save\. Your change was undone\.$/ })).toBe(quiet());
+    fireEvent.change(line(), { target: { value: '0' } });
+    expect(quiet().getAttribute('aria-describedby')).toBe(hint.id); // the status line now says the number's text, not the save's
+  });
+
   it('count uses the saved line and lists only Inbox jobs below it', async () => {
     let release!: () => void;
     stateful({ enabled: true, below: 5, quiet: false }, () => new Promise<undefined>((r) => (release = () => r(undefined))));
