@@ -219,7 +219,7 @@ function Submitted({ r, onOpenJob, onClose }: { r: ApplyRunDetail } & Omit<Panel
     const t = setTimeout(() => setLapsed(true), left);
     return () => clearTimeout(t);
   }, [arrived, r.undoableForMs]);
-  const canUndo = at === 'applied' && (r.undoableForMs ?? 0) > 0 && !lapsed;
+  const canUndo = at === 'applied' && arrived + (r.undoableForMs ?? 0) > Date.now() && !lapsed; // checked in render too: a run cached long ago shows nothing, even for the commit before the effect runs
   // The job moved or was archived/unarchived (here or elsewhere): a refusal shown belongs to the move before, and the run (not polled once submitted) is read again for undoableForMs and jobBack.
   const archived = job?.archived;
   useEffect(() => { undo.reset(); if (at) void qc.invalidateQueries({ queryKey: ['apply'] }); }, [at, archived]); // eslint-disable-line react-hooks/exhaustive-deps -- reset and qc are stable

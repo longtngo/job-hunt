@@ -556,6 +556,26 @@ describe('PanelCards: submitted', () => {
     expect(screen.queryByText(/Undo only moves the card back/)).toBeNull();
   });
 
+  it('a run cached 2 minutes ago with 60 s left at the time: no Undo and no note, not even on the first commit', async () => {
+    serve();
+    const r = done({ id: 5 });
+    const qc = testQueryClient();
+    qc.setQueryData(['apply', 'runs', r.id], r, { updatedAt: Date.now() - 120_000 });
+    qc.setQueryData(['job', 101], jobDetail(101, { status: 'applied' })); // the job is cached too, so the first commit knows it is in Applied
+    const seen: string[] = [];
+    const watch = new MutationObserver((rs) => { for (const m of rs) m.addedNodes.forEach((n) => { if (n.textContent?.includes('Undo')) seen.push(n.textContent); }); }); // inserted at any point, even if removed again before the check
+    watch.observe(document.body, { childList: true, subtree: true, characterData: true });
+    const { unmount } = render(<QueryClientProvider client={qc}><PanelCards run={r} {...cbs()} /></QueryClientProvider>);
+    expect(screen.queryByText(/Undo/)).toBeNull(); // synchronously after mount
+    expect(await screen.findByText(/The job moved to Applied/)).toBeTruthy();
+    await wait(150);
+    expect(screen.queryByText(/Undo/)).toBeNull();
+    expect(watch.takeRecords().flatMap((m) => [...m.addedNodes]).filter((n) => n.textContent?.includes('Undo'))).toEqual([]);
+    expect(seen).toEqual([]); // never in the DOM at any point
+    watch.disconnect();
+    unmount();
+  });
+
   it('the job archived: the run is read again, and Undo goes when it has no time left', async () => {
     serve();
     let archived = false;

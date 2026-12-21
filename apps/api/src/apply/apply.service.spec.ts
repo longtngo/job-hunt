@@ -1170,7 +1170,7 @@ describe('round B: C2 an Undo does not queue a second application', () => {
       const { a, runId } = await sent();
       vi.useFakeTimers({ toFake: ['Date'], now: Date.now() }); // this spec's clock is the real one: freeze it, then place it from the send's own time
       try {
-        const sentAt = Date.now() - (60_000 - svc.detail(runId).undoableForMs!);
+        const sentAt = f.handle.db.select().from(statusEvents).where(eq(statusEvents.jobId, a)).orderBy(desc(statusEvents.id)).get()!.at.getTime(); // the send's own time from its status event, never derived from undoableForMs
         vi.setSystemTime(sentAt + 59_999);
         expect(svc.detail(runId).undoableForMs).toBe(1);
         vi.setSystemTime(sentAt + 60_000);
