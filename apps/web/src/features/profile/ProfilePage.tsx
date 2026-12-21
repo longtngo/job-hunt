@@ -4,11 +4,13 @@ import { AutoDismiss, belowLine, DupAuto, DUP_AUTO_DEFAULT, type DupAnswer, BREA
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
 import { ApiError } from '@/api/client';
 import { useApplyEnabled, useAutoDismissNow, useJobs, useLostSave, usePutProfile, useProfile, useRescoreStale, useStaleOkAll, useUploadResume } from '@/api/hooks';
 import { doneHideDays } from '@/features/board/doneFilter';
+import { readAfterMove, saveAfterMove, type AfterMove } from '@/features/detail/afterMove';
 import { plural, shortDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { ApplicationDetails } from './ApplicationDetails';
@@ -385,6 +387,21 @@ function Board() {
   );
 }
 
+const AFTER_MOVE: [AfterMove, string][] = [['stay', 'Stay on the job'], ['close', 'Close the job'], ['next', 'Go to the next job']];
+function JobDetailBox() {
+  const [v, setV] = useState(readAfterMove);
+  return (
+    <Box title="Job detail">
+      <RadioGroup aria-label="After moving a job" value={v} onValueChange={(x) => { const a = x as AfterMove; setV(a); saveAfterMove(a); }}>
+        <p className="mb-1 text-sm font-medium">After moving a job</p>
+        {AFTER_MOVE.map(([k, label]) => (
+          <div key={k} className="flex items-center gap-2 text-sm"><RadioGroupItem value={k} id={`after-move-${k}`} /><Label htmlFor={`after-move-${k}`}>{label}</Label></div>
+        ))}
+      </RadioGroup>
+    </Box>
+  );
+}
+
 export function ProfilePage() {
   const { data: p, isError } = useProfile();
   const rescore = useRescoreStale();
@@ -410,6 +427,7 @@ export function ProfilePage() {
       {applyOn && <Box id="application-details" title="Application details" hint="What the agent puts in application forms. Blanks are asked when a form needs them."><ApplicationDetails p={p} /></Box>}
       <Box id="saved-answers" title="Saved answers" hint={applyOn ? 'Answers you gave the agent. It uses them on the next application that asks the same thing, and tells you when it does. Essays are never saved.' : 'Answers you saved earlier. Essays are never saved.'}><SavedAnswers /></Box>
       <Board />
+      <JobDetailBox />
     </div>
   );
 }

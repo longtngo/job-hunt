@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 import { copy, HOME_CITY_NAMES, LISTED_MAX } from '@jh/shared';
 import { server } from '../../test/setup';
 import { job, noLearning, renderWithClient } from '../../test/fixtures';
+import { readAfterMove } from '../detail/afterMove';
 import { ProfilePage } from './ProfilePage';
 
 vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
@@ -1550,5 +1551,24 @@ describe('Auto-dismiss card: copies and the track record', () => {
     const li = screen.getAllByRole('listitem').find((x) => x.textContent?.includes('<b>bold</b>'))!;
     expect(li.querySelector('b b')).toBeNull();
     expect(li.querySelector('b')!.textContent).toBe(`${bad} - ${bad}`);
+  });
+});
+
+describe('Job detail card: after moving a job', () => {
+  const show = async () => { serve(); renderWithClient(<ProfilePage />); return screen.findByRole('radiogroup', { name: 'After moving a job' }); };
+  it('defaults to Stay', async () => {
+    await show();
+    expect((screen.getByRole('radio', { name: 'Stay on the job' }) as HTMLButtonElement).getAttribute('aria-checked')).toBe('true');
+  });
+  it('choosing Go to the next job stores it', async () => {
+    await show();
+    fireEvent.click(screen.getByRole('radio', { name: 'Go to the next job' }));
+    expect(readAfterMove()).toBe('next');
+    expect(screen.getByRole('radio', { name: 'Go to the next job' }).getAttribute('aria-checked')).toBe('true');
+  });
+  it('a stored close shows Close checked', async () => {
+    localStorage.setItem('jh.afterMove', '"close"');
+    await show();
+    expect(screen.getByRole('radio', { name: 'Close the job' }).getAttribute('aria-checked')).toBe('true');
   });
 });
