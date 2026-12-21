@@ -310,7 +310,7 @@ describe('mapInputs: the main call', () => {
     const fields = [f('Country'), f('Gender identity', { kind: 'select', options: ['Male', 'Female'] }), f('Veteran status')];
     const input = mapInputs(fields, d, [saved('Gender', 'Male'), saved('How did you hear?', 'A friend')]).main;
     const text = prompts.applyMap({ ...input, job: { company: 'Acme', title: 'Eng' }, resume: null });
-    expect(text).not.toMatch(/Male|Asian|veteran|Gender|Disab|basicsConfirmed/i);
+    expect(text.slice(text.indexOf('Candidate profile'))).not.toMatch(/Male|Asian|veteran|Gender|Disab|basicsConfirmed/i);
     expect(text).toContain('Country');
     expect(text).toContain('A friend');
     expect(input.candidate).toEqual({ fullName: 'Ada King Lovelace', email: 'ada@x.io', phone: '5550100', city: 'London', authorizedUs: 'Yes', sponsorship: 'No, now or later' });

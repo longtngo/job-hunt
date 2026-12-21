@@ -260,7 +260,7 @@ describe('prompts', () => {
       expect(p).toContain(f.id);
       expect(p).toContain(f.label);
     }
-    expect(p).not.toContain('gender');
+    expect(p).not.toContain('"gender"');
     expect(prompts.applyMap({ fields, job: { company: 'Acme', title: 'Eng' }, candidate: { gender: 'Male' }, resume: null, saved: [] })).toContain('gender');
   });
 
@@ -284,6 +284,12 @@ describe('prompts', () => {
       expect(p.indexOf(t)).toBeLessThan(data);
     }
     expect(p).toContain('"detail":"Male"');
+  });
+
+  it('applyMap: a field without "detail" asking a self-identification question is answered null, unknown; the voluntary detail sentence stays', () => {
+    const p = prompts.applyMap({ fields: [], job: { company: 'Acme', title: 'Eng' }, candidate: {}, resume: null, saved: [] });
+    expect(p).toContain('A field without "detail" that asks about the candidate\'s own gender, sex, race, ethnicity, veteran or military service, disability or health is voluntary: return value null and basis "unknown", whatever the resume, profile or saved answers say.');
+    expect(p).toContain('A field with a "detail" is the candidate\'s answer for that field only');
   });
 
   it('applyMap and applyEssay fence the resume', () => {
