@@ -191,8 +191,8 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
     </div>
   );
 
-  if (readFailed) return <>{head}<FailedSource job={d} onClose={onClose} /></>;
-  if (working) return <>{head}<div className="px-5 pb-6">{!d.error && <h3 className="mt-5 mb-2 text-[13.5px] font-semibold">Progress</h3>}<Progress job={d} onFix={() => undefined} onClose={onClose} />{d.progress?.step === 3 && !d.progress.waiting && !d.error && <div className="mt-4 text-sm"><Loading progress={d.progress} /></div>}{knowClient(d, false)}{d.error?.kind === 'unknown' && <FailureTail id={d.id} run={d.error.run} />}</div></>;
+  if (readFailed) return <>{head}<FailedSource job={d} onArchive={archive} /></>;
+  if (working) return <>{head}<div className="px-5 pb-6">{!d.error && <h3 className="mt-5 mb-2 text-[13.5px] font-semibold">Progress</h3>}<Progress job={d} onFix={() => undefined} onArchive={archive} />{d.progress?.step === 3 && !d.progress.waiting && !d.error && <div className="mt-4 text-sm"><Loading progress={d.progress} /></div>}{knowClient(d, false)}{d.error?.kind === 'unknown' && <FailureTail id={d.id} run={d.error.run} />}</div></>;
 
   const rounds = d.rounds.length;
   const openRun = d.applying;
@@ -243,7 +243,7 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
         <SimilarNote job={d} onOpen={onOpen} />
         <CompanyHistory d={d} onOpen={onOpen} {...sec('history')} />
         {d.researchSkipped && <p className="mt-3 rounded-md bg-muted px-3 py-2 text-[13px] text-muted-foreground">{copy.researchSkipped(d.researchSkipped.reason)}</p>}
-        {d.error?.run === 'read' ? <FailedSource job={d} onClose={onClose} inline /> : (d.error || d.progress) && <div className="mt-3"><Progress job={d} onFix={() => undefined} />{knowClient(d, true)}{d.error?.kind === 'unknown' && <FailureTail id={d.id} run={d.error.run} />}</div>}
+        {d.error?.run === 'read' ? <FailedSource job={d} onArchive={archive} inline /> : (d.error || d.progress) && <div className="mt-3"><Progress job={d} onFix={() => undefined} />{knowClient(d, true)}{d.error?.kind === 'unknown' && <FailureTail id={d.id} run={d.error.run} />}</div>}
         {d.stale && (
           <div className="mt-3 flex items-center gap-2 rounded-md bg-mid-soft px-3 py-2 text-[13px] text-mid">
             <span>{copy.staleProfile}</span>

@@ -160,6 +160,41 @@ describe('after a move: close and stay', () => {
   });
 });
 
+// An Initialized job's panel has no menu: its Archive is the failed read's or the failed run's own button.
+describe.each(['read', 'research'] as const)('after a move: Archive on a failed %s', (failed) => {
+  const archiveFailed = async (mode?: string) => {
+    await mount(detail(12, { status: 'initialized', error: { run: failed, kind: 'ai_timeout', message: 'Timed out.' } }), { mode });
+    fireEvent.click(screen.getByRole('button', { name: 'Archive' }));
+    await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalled());
+  };
+  const undone = () => waitFor(() => expect(calls).toHaveLength(2)); // archive, then restore
+
+  it('next opens the following row, and Undo reopens the archived job', async () => {
+    await archiveFailed('next');
+    expect(onOpen).toHaveBeenCalledWith(13);
+    expect(onClose).not.toHaveBeenCalled();
+    clickUndo();
+    await waitFor(() => expect(onOpen).toHaveBeenLastCalledWith(12));
+  });
+
+  it('close closes, and Undo reopens the archived job', async () => {
+    await archiveFailed('close');
+    expect(onClose).toHaveBeenCalled();
+    expect(onOpen).not.toHaveBeenCalled();
+    clickUndo();
+    await waitFor(() => expect(onOpen).toHaveBeenCalledWith(12));
+  });
+
+  it('stay closes, and Undo does not reopen', async () => {
+    await archiveFailed();
+    expect(onClose).toHaveBeenCalled();
+    clickUndo();
+    await undone();
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+});
+
 describe('readAfterMove', () => {
   it.each([[null], ['not json'], ['"sideways"'], ['3']])('reads %s as stay', (v) => {
     localStorage.clear();

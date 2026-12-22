@@ -8,20 +8,18 @@ import { Textarea } from '@/components/ui/textarea';
 import { useLostSave, useRun, useSetSource } from '@/api/hooks';
 import { jobInSentence } from '@/lib/format';
 import { FailureTail } from './RunHistory';
-import { useArchive } from './useArchive';
 
 /** The reason ends its own sentence so the advice after it reads as a second one; a raw error often has no full stop. */
 const sentence = (m: string) => m.trimEnd().replace(/(?<![.!?])$/, '.');
 
 // A failed read: the reason, then three ways out. The typed path and text stay when the server refuses them.
 // `inline`: a failed re-read above the sections of a job past the Inbox, whose action row's menu holds Archive.
-export function FailedSource({ job: j, onClose, inline = false }: { job: JobDetail; onClose: () => void; inline?: boolean }) {
+export function FailedSource({ job: j, onArchive, inline = false }: { job: JobDetail; onArchive: () => void; inline?: boolean }) {
   const [pdf, setPdf] = useState('');
   const [text, setText] = useState('');
   const setSource = useSetSource();
   const track = useLostSave();
   const run = useRun();
-  const archive = useArchive(j, onClose);
   const path = pdf.trim();
   // A path wins over pasted text. Failing once this is gone (the panel closed, or the read moved on), only a toast can say so.
   const read = () => {
@@ -50,7 +48,7 @@ export function FailedSource({ job: j, onClose, inline = false }: { job: JobDeta
       <div className="mt-3 flex gap-1.5">
         <Button disabled={setSource.isPending || !(path || text.trim())} onClick={read}>Read it</Button>
         {err?.kind !== 'site_blocked' && j.url !== '' && <Button variant="outline" disabled={run.isPending} onClick={() => run.mutate({ id: j.id, kind: 'read', fromLink: true })}>Retry the link</Button>}
-        {!inline && <Button variant="ghost" onClick={archive}>Archive</Button>}
+        {!inline && <Button variant="ghost" onClick={onArchive}>Archive</Button>}
       </div>
     </div>
   );
