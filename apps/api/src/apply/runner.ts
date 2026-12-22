@@ -1686,7 +1686,7 @@ export class ApplyRunner {
           this.pickedFor[k] = asked;
         }
         this.written[k] = p.action === 'upload' ? basename(got) : got;
-        if (p.source) this.wroteWith[k] = p.source;
+        if (plans[i].source) this.wroteWith[k] = plans[i].source; // the plan as filled: a pick by overlap stays `loose`
         if (plans[i].savedId !== undefined) this.wroteSaved[k] = plans[i].savedId!;
         else delete this.wroteSaved[k];
         if (p.action === 'check' && f.kind === 'checkbox') this.ticked[f.id] = [...new Set([...(this.ticked[f.id] ?? f.chosen ?? []), p.value])];
@@ -1824,16 +1824,31 @@ export class ApplyRunner {
   /**
    * The user's turn at a field that was not ready twice: the page's list keeps what the agent filled or kept, never the
    * not-ready field's plan or a plan fill never reached, so a send the user then makes records those fields (backlog 36).
+   * A filled field is listed as it was written, whatever the plan now says, and not at all once the page emptied it.
    */
-  private notReadyStop(read: PageRead, plans: FillPlan[]) {
+  private async notReadyStop(read: PageRead, plans: FillPlan[]): Promise<void> {
     const { fields } = read;
-    const done = (p: FillPlan) => {
+    // The page as it is at the stop; one that does not answer leaves the read the fill worked from.
+    const now = await this.read().catch(() => read);
+    this.ac.signal.throwIfAborted();
+    const emptied = (id: string) => {
+      const f = now.fields.find((x) => x.id === id || x.was === id);
+      // An option field is read raw (`chosen`): `value` reads a default option as empty. A page may empty a file input whose file it took.
+      if (!f || f.kind === 'file') return false;
+      return f.chosen ? !f.chosen.some((c) => c !== '' && c !== f.placeholder) : f.value === '';
+    };
+    const listed = plans.flatMap((p): FillPlan[] => {
       const f = fields.find((x) => x.id === p.fieldId);
       const k = f && keyOf(f, fields);
-      return !!k && (this.notReady[k] ?? 0) < 2 && (p.action === 'keep' || this.written[k] !== undefined);
-    };
-    this.list(read, plans.filter(done), read.chips);
-    return this.set('waiting', { turn: 'not-ready' });
+      if (!k || (this.notReady[k] ?? 0) >= 2) return [];
+      if (p.action === 'keep') return [p];
+      const wrote = this.written[k];
+      if (wrote === undefined || !ACTS.has(p.action) || emptied(f.id)) return [];
+      if (wrote === p.value) return [p];
+      return [{ ...withoutSaved(p), value: wrote, source: this.wroteWith[k] ?? 'guess', ...(this.wroteSaved[k] !== undefined && { savedId: this.wroteSaved[k] }) }];
+    });
+    this.list(read, listed, now.chips);
+    this.set('waiting', { turn: 'not-ready' });
   }
 
   /**

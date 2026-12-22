@@ -1,12 +1,14 @@
 // The sent-field list of a run the user took control of and that ends at confirm (backlog 36): one describe per cause.
-import type { SavedAnswer } from '@jh/shared';
+import type { SavedAnswer, SentField } from '@jh/shared';
+import type { LanguageModel } from 'ai';
 import { describe, expect, it } from 'vitest';
+import { fakeModels, type Models } from '../ai/models';
 import type { ApplyRunner } from './runner';
 import { savedKey } from './saved-answers';
 import { ASHBY_CSS, ASHBY_LIVE } from './test/ashby-live';
 import { NE, until, wait } from './test/forms';
 import { answering, type FakeHost, withRunner } from './test/host';
-import { ghUploaded } from './test/react-select';
+import { ghPage, ghUploaded, rsBox } from './test/react-select';
 
 const T = 60_000;
 const withAlways: typeof withRunner = (routes, o, body) => withRunner(routes, { stop: 'always', ...o }, body);
@@ -717,5 +719,144 @@ describe('the user sends from another page than the list was made on (backlog 11
     await sendTwo(c);
     await landed(c);
     expect(rows(c.h)).toEqual([['Full name', 'Ada Lovelace', 'profile'], ['Email', 'ada@x.io', 'profile'], ['Phone', '5550100', 'profile'], ...COVER]);
+  }), T);
+});
+
+describe('a not-ready stop lists what the agent wrote and the page still holds (backlog 117)', () => {
+  const rows = (h: FakeHost) => h.records.at(-1)?.fields?.map((x) => [x.label, x.value, x.source]);
+  // "Your nick" comes first and never takes its fill, so the second round stops before it reaches the fields after it.
+  const page = (rest: string, script = '') => ({
+    '/real': { html: `<form id=f method=post action=/apply-ok><label for=n>Your nick*</label><input id=n name=n required readonly>${NE}${rest}<button type=submit>Submit</button></form><script>${script}</script>` },
+    '/apply-ok': RECEIVED,
+  });
+  const JSON_BODY = "f.onsubmit=(e)=>{e.preventDefault();fetch('/api',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(Object.fromEntries(new FormData(f)))}).then(()=>location.href='/apply-ok')};";
+  /** The run stops not ready, the user types their nick and sends; the hand-back is submitted. */
+  const sent = async ({ f, h, runner }: Parameters<Parameters<typeof withRunner>[2]>[0]) => {
+    void runner.run(f.url('/real'));
+    await h.until('waiting');
+    runner.answer({ fieldId: runner.snapshot().questions[0].fieldId, value: 'Ada' }, () => undefined);
+    await until(() => (h.state as { turn?: string } | undefined)?.turn === 'not-ready', 'not-ready');
+    runner.takeControl();
+    await runner.page?.locator('#n').evaluate((e) => void Object.assign(e, { readOnly: false, value: 'Bob' }));
+    await click(runner, 'button[type=submit]');
+    await runner.page?.waitForURL(/\/apply-ok$/);
+    await runner.handBack();
+    expect(h.calls.at(-1)).toBe('submitted');
+  };
+  const NAME = ['Full name', 'Ada Lovelace', 'profile'];
+  const EMAIL = ['Email', 'ada@x.io', 'profile'];
+
+  // The AI answers Region from its options: "Other" (the page's default), then "California" once the list has grown.
+  const region = (asked: string[]): Models => {
+    const base = fakeModels();
+    const model = base.applyMap() as Exclude<LanguageModel, string>;
+    type Call = { prompt: { content: unknown }[] };
+    const gen = model.doGenerate as unknown as (o: Call) => Promise<object>;
+    return { ...base, applyMap: () => ({ ...model, doGenerate: async (o: Call) => {
+      const text = JSON.stringify(o.prompt);
+      const id = /\\"id\\":\\"([^\\"]+)\\",\\"label\\":\\"Region\\"/.exec(text)?.[1];
+      const value = text.includes('California') ? 'California' : 'Other';
+      asked.push(value);
+      return { ...(await gen(o)), content: [{ type: 'text', text: JSON.stringify({ fields: id ? [{ id, value, basis: 'guess', essay: false }] : [] }) }] };
+    } }) } as unknown as Models;
+  };
+  for (const [body, script] of [['form', ''], ['JSON', JSON_BODY]]) {
+    it(`a select answered again after its list grew, not reached before the stop: the option on the page, never the new one (${body} body)`, async () => {
+      const asked: string[] = [];
+      await withRunner(page('<label for=r>Region</label><select id=r name=r><option>Other</option><option>Ontario</option></select>', `r.onchange=()=>{if(r.options.length<3)r.add(new Option('California'))};${script}`), { models: region(asked) }, async (c) => {
+        await sent(c);
+        expect(asked).toEqual(['Other', 'California']);
+        expect(rows(c.h)).toEqual([NAME, EMAIL, ['Region', 'Other', 'guess'], ...(script ? [] : [['Your nick', 'Bob', 'typed']])]);
+      })();
+    }, T);
+
+    it(`a field the page cleared after its fill, not reached before the stop, is left out (${body} body)`, withRunner(page('', `em.oninput=()=>setTimeout(()=>{em.value=''},200);${script}`), {}, async (c) => {
+      await sent(c);
+      expect(rows(c.h)).toEqual([NAME, ...(script ? [] : [['Your nick', 'Bob', 'typed']])]);
+    }), T);
+  }
+
+  // The second try at "Your nick" runs from about 1 s to 2 s after Email's fill: the read it works from still shows Email.
+  it('a field the page clears during the second try, after its read, is left out', withRunner(page('', `em.oninput=()=>setTimeout(()=>{em.value=''},1600);${JSON_BODY}`), {}, async (c) => {
+    await sent(c);
+    expect(rows(c.h)).toEqual([NAME]);
+  }), T);
+
+  it('a saved answer changed in Settings after its fill: the value written, with its own saved answer', async () => {
+    const saved = [{ id: 7, key: savedKey('Your favourite city'), question: 'Your favourite city', answer: 'Paris', uses: 0, lastUsedOn: null, secret: false }] satisfies SavedAnswer[];
+    await withRunner(page('<label for=c>Your favourite city</label><input id=c name=c>', JSON_BODY), { saved }, async (c) => {
+      const run = sent(c);
+      await until(() => c.h.steps.some((x) => x.text.startsWith('Filled')), 'the first fill');
+      saved[0] = { ...saved[0], id: 8, answer: 'Lyon' };
+      await run;
+      expect(c.h.records.at(-1)?.fields?.at(-1)).toEqual({ page: 1, label: 'Your favourite city', value: 'Paris', source: 'saved', savedId: 7 });
+    })();
+  }, T);
+
+  it('a field the page relabels and clears during the second try is left out', withRunner(page('', `em.oninput=()=>setTimeout(()=>{document.querySelector('label[for=em]').textContent='Work email';em.value=''},1600);${JSON_BODY}`), {}, async (c) => {
+    await sent(c);
+    expect(rows(c.h)).toEqual([NAME]);
+  }), T);
+
+  it('a select the page puts back to its placeholder is left out', withRunner(page('<label for=au>Are you authorized to work in the United States?</label><select id=au name=au><option value="">Select...</option><option>Yes</option><option>No</option></select>', `au.onchange=()=>setTimeout(()=>{au.selectedIndex=0},300);${JSON_BODY}`), {}, async (c) => {
+    await sent(c);
+    expect(rows(c.h)).toEqual([NAME, EMAIL]);
+  }), T);
+
+  type Inner = { read: () => Promise<unknown>; notReadyStop: (...a: unknown[]) => Promise<void>; pageFields: { sent: SentField }[] };
+  const inner = (runner: ApplyRunner) => runner as unknown as Inner;
+  /** `read` stands in for the page read a not-ready stop makes. */
+  const atStop = async ({ f, h, runner }: Parameters<Parameters<typeof withRunner>[2]>[0], read: () => Promise<unknown>) => {
+    const r = inner(runner);
+    const stop = r.notReadyStop.bind(runner);
+    r.notReadyStop = (...a) => {
+      r.read = read;
+      return stop(...a);
+    };
+    void runner.run(f.url('/real'));
+    await h.until('waiting');
+    runner.answer({ fieldId: runner.snapshot().questions[0].fieldId, value: 'Ada' }, () => undefined);
+  };
+  it('Stop while the not-ready stop reads the page: stays stopped', withRunner(page(''), {}, async (c) => {
+    let answer: ((e: Error) => void) | undefined;
+    await atStop(c, () => new Promise((_, reject) => (answer = reject)));
+    await until(() => !!answer, 'the read');
+    await c.runner.stop();
+    answer?.(new Error('stopped'));
+    await wait(200);
+    expect(c.h.state).toEqual({ s: 'stopped', reason: 'by-you' });
+  }), T);
+
+  it('a page that does not answer the read at the stop: the user\'s turn, with what was filled', withRunner(page(''), {}, async (c) => {
+    await atStop(c, () => Promise.reject(new Error('The page did not answer')));
+    await until(() => (c.h.state as { turn?: string } | undefined)?.turn === 'not-ready', 'not-ready');
+    expect(inner(c.runner).pageFields.map((x) => x.sent.label)).toEqual(['Full name', 'Email']);
+  }), T);
+
+  const LQ = 'Do you hold a licence?';
+  const loosePick = { '/real': { html: ghPage(`<form id=f method=post action=/apply-ok><label for=n>Your nick*</label><input id=n name=n required readonly>${NE}${rsBox({ id: 'question_7', label: LQ, required: true, options: [], incremental: ['Yes, I am', 'No'], step: 1200 })}<button type=submit>Submit</button></form>`, { form: (x) => x }) } };
+  for (const kept of [false, true])
+    it(`a saved answer picked by overlap is a guess at a not-ready stop, no use of the saved answer${kept ? ' (answer deleted meanwhile, the question about it left as it shows)' : ''}`, async () => {
+      const saved: SavedAnswer[] = [{ id: 9, key: savedKey(LQ), question: LQ, answer: 'Yes', uses: 0, lastUsedOn: null, secret: false }];
+      await withRunner(loosePick, { saved }, async (c) => {
+        const turn = () => (c.h.state as { turn?: string } | undefined)?.turn;
+        void c.runner.run(c.f.url('/real'));
+        await c.h.until('waiting');
+        c.runner.answer({ fieldId: c.runner.snapshot().questions[0].fieldId, value: 'Ada' }, () => undefined);
+        if (kept) {
+          await until(() => c.h.steps.some((x) => x.text.startsWith('Filled')), 'the first fill', 20_000);
+          saved.length = 0;
+          await until(() => c.runner.snapshot().questions[0]?.label.startsWith(LQ), 'the question about it');
+          c.runner.answer({ fieldId: c.runner.snapshot().questions[0].fieldId, skip: true }, () => undefined);
+        }
+        await until(() => turn() === 'not-ready', 'not-ready', 20_000);
+        expect(inner(c.runner).pageFields.map((x) => x.sent).at(-1)).toEqual({ page: 1, label: LQ, value: 'Yes, I am', source: 'loose' });
+      })();
+    }, T);
+
+  // A page that sends by script keeps the file itself, so an emptied input says nothing about it.
+  it('a file input the page empties once it has the file: the resume stays listed', withRunner(page('<label for=cv>Resume</label><input type=file id=cv name=cv>', "cv.onchange=()=>setTimeout(()=>{cv.value=''},200);" + JSON_BODY), {}, async (c) => {
+    await sent(c);
+    expect(rows(c.h)).toEqual([NAME, EMAIL, ['Resume', 'resume.pdf', 'resume-file']]);
   }), T);
 });
