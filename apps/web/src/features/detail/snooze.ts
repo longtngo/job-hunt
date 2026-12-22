@@ -32,7 +32,7 @@ export function saveLast(key: SnoozeKey) {
 }
 
 const t = (d: Date) => d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
-/** "Thu 6:42 PM", beside each choice; "Thu, Dec 24 6:42 PM" from 6 days out, where the bare weekday would read as today. */
+/** "Thu 6:42 PM", beside each choice; "Thu, Dec 24 6:42 PM" from 6 days out, a day before the bare weekday would read as today. */
 export const shortWake = (d: Date, now: number) => d.getTime() - now >= 144 * HOUR
   ? `${d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })} ${t(d)}`
   : `${d.toLocaleDateString('en-US', { weekday: 'short' })} ${t(d)}`;
