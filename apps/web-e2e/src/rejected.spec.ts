@@ -282,12 +282,35 @@ for (const [listed, from, to] of [[ids, 102, 103], [ids, 103, 102], [[101], 101,
 
 test('at 360px every button on the Inbox page is a 40 px touch target', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 800 });
-  await serve(page, Array.from({ length: 12 }, (_, i) => 101 + i)); // 12: Show 2 more
+  // The stale job puts the badge's x on the page: 12 px of its own, but a 40 px hit area on a phone.
+  await serve(page, Array.from({ length: 12 }, (_, i) => 101 + i), { extra: [job(900, { stale: true })] }); // 12: Show 2 more
   await page.goto('/');
   await expect(page.getByRole('button', { name: 'Show 2 more' })).toBeVisible();
-  const short = await page.locator('[role="tabpanel"][data-state="active"] button').evaluateAll((bs) =>
-    bs.filter((b) => b.getBoundingClientRect().width > 0).map((b) => [b.textContent?.trim(), Math.round(b.getBoundingClientRect().height)] as const).filter(([, h]) => h < 40));
+  // The hit box is the button's own rect unioned with a centred absolutely positioned ::after (the x's hit area). Height only, as
+  // today: nine icon buttons are 28-29 px wide on purpose. The label is the aria-label where there is one, so a failing x names itself.
+  const short = await page.locator('[role="tabpanel"][data-state="active"] button').evaluateAll((bs) => {
+    const px = (v: string) => Number.parseFloat(v) || 0;
+    return bs.filter((b) => b.getBoundingClientRect().width > 0).map((b) => {
+      const r = b.getBoundingClientRect();
+      const cs = getComputedStyle(b, '::after');
+      const afterH = cs.content !== 'none' && cs.position === 'absolute' ? px(cs.height) : 0;
+      return [(b.getAttribute('aria-label') || b.textContent?.trim() || '?'), Math.round(Math.max(r.height, afterH))] as const;
+    }).filter(([, h]) => h < 40);
+  });
   expect(short).toEqual([]);
+
+  // The x's hit area is really hittable: the ::after box generated, not clipped by the card, not painted over by a later sibling.
+  // Its card sits off screen among the 24 To decide cards, so scroll it into view first; elementFromPoint at the four corners of
+  // the 40 px box must return the x or a descendant. Chrome hits the box's right and bottom edges as outside (measured at 360 and
+  // 390: the exact TR/BL/BR corners return the card content underneath), so each corner is sampled 1 px inside.
+  await card(page, 900).scrollIntoViewIfNeeded();
+  const corners = await page.getByRole('button', { name: 'Dismiss score stale' }).evaluate((b) => {
+    const r = b.getBoundingClientRect();
+    const cx = r.x + r.width / 2, cy = r.y + r.height / 2;
+    const hits = (x: number, y: number) => { const el = document.elementFromPoint(x, y); return !!el && (el === b || b.contains(el)); };
+    return [hits(cx - 19, cy - 19), hits(cx + 19, cy - 19), hits(cx - 19, cy + 19), hits(cx + 19, cy + 19)]; // TL TR BL BR, 1 px inside
+  });
+  expect(corners).toEqual([true, true, true, true]);
 });
 
 test('at 360px the banners\' buttons are 40 px touch targets', async ({ page }) => {

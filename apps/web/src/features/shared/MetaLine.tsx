@@ -35,13 +35,14 @@ function FollowUpBadge({ on }: { on: string }) {
   return <Badge className={on === today ? 'bg-mid-soft text-mid' : on < today ? 'bg-lo-soft text-lo' : 'text-foreground'}>Follow up {dayLabel(on, false)}</Badge>;
 }
 
-/** The stale mark with its x. The x stops click, pointerdown and keydown, so on a card it neither opens the job nor starts a drag. */
+/** The stale mark with its x. The x stops click, pointerdown and keydown, so on a card it neither opens the job nor starts a drag.
+ * On a phone the x's own 12 px is not its tap area: an absolutely positioned ::after gives it 40 px, out of flow so the badge keeps its height. */
 function StaleBadge({ id }: { id: number }) {
   const dismiss = useStaleOk();
   const stop = (e: React.SyntheticEvent) => e.stopPropagation();
   return (
     <Badge className="inline-flex items-center gap-1 bg-mid-soft text-mid" title="Scored against an older profile">score stale
-      <button type="button" aria-label={copy.staleOk.aria} className="-mr-1 rounded-full outline-none hover:bg-mid/20 focus-visible:ring-3 focus-visible:ring-ring/50 max-sm:min-h-0!" onClick={(e) => { stop(e); dismiss.mutate({ ids: [id] }); }} onPointerDown={stop} onKeyDown={stop}><X className="size-3" aria-hidden /></button>
+      <button type="button" aria-label={copy.staleOk.aria} className="relative -mr-1 rounded-full outline-none hover:bg-mid/20 focus-visible:ring-3 focus-visible:ring-ring/50 max-sm:min-h-0! max-sm:after:content-[''] max-sm:after:absolute max-sm:after:left-1/2 max-sm:after:top-1/2 max-sm:after:size-10 max-sm:after:-translate-x-1/2 max-sm:after:-translate-y-1/2" onClick={(e) => { stop(e); dismiss.mutate({ ids: [id] }); }} onPointerDown={stop} onKeyDown={stop}><X className="size-3" aria-hidden /></button>
     </Badge>
   );
 }

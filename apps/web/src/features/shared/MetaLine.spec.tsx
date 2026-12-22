@@ -233,4 +233,13 @@ describe('MetaLine: dismissing score stale', () => {
     renderWithClient(<MetaLine job={job(1, { stale: true })} />);
     expect(screen.getByRole('button', { name: copy.staleOk.aria }).className).toContain('max-sm:min-h-0!');
   });
+
+  // The x's tap area on a phone is a 40 px ::after centred on it, absolutely positioned so it is out of flow and cannot grow the
+  // badge. content-[''] is needed: Tailwind does not emit a content for after: utilities on its own. Desktop keeps the 12 px x.
+  it('the x has a 40 px hit area on a phone', () => {
+    renderWithClient(<MetaLine job={job(1, { stale: true })} />);
+    const cls = screen.getByRole('button', { name: copy.staleOk.aria }).className;
+    expect(cls).toContain('relative'); // the ::after positions against the x, not the card
+    for (const c of ["max-sm:after:content-['']", 'max-sm:after:absolute', 'max-sm:after:left-1/2', 'max-sm:after:top-1/2', 'max-sm:after:size-10', 'max-sm:after:-translate-x-1/2', 'max-sm:after:-translate-y-1/2']) expect(cls).toContain(c);
+  });
 });
