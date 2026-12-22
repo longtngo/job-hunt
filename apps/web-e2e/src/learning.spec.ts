@@ -11,18 +11,19 @@ type Row = { id: number; url: string; title: string; score: number | null };
 const mine = async (api: APIRequestContext) =>
   ((await (await api.get('/api/jobs')).json()) as { jobs: Row[] }).jobs.filter((j) => URLS.includes(j.url));
 
-// Learn now's mutation settles only after its refetches (jobs, job, activity, learning) are answered, and the hand-off to the status
+// Learn now's mutation settles only after its refetches (the active queries: on Settings, jobs and learning) are answered, and the hand-off to the status
 // line waits for that. Watch from before the click; `settled()` is true once the POST is answered and every request since, at least
 // one of them the learning refetch, is answered. Until then the routed running body must stay in place.
-// ponytail: counting open requests misses a refetch sent after the count reaches zero; upgrade: match each refetch by url.
+// ponytail: settles when nothing is in flight, so a refetch sent only after a quiet moment is missed; upgrade: match each expected refetch by url.
 const watchLearn = (page: Page) => {
-  let answered = false, open = 0, refetched = false;
-  const onReq = (r: Request) => { open++; if (answered && /\/api\/learning(\?|$)/.test(r.url())) refetched = true; };
-  const onEnd = () => { open--; };
+  let answered = false, refetched = false;
+  const open = new Set<Request>();
+  const onReq = (r: Request) => { open.add(r); if (answered && /\/api\/learning(\?|$)/.test(r.url())) refetched = true; };
+  const onEnd = (r: Request) => { open.delete(r); };
   const onRes = (r: { request(): Request }) => { if (r.request().method() === 'POST' && /\/api\/learning\/run$/.test(r.request().url())) answered = true; };
   page.on('request', onReq); page.on('requestfinished', onEnd); page.on('requestfailed', onEnd); page.on('response', onRes);
   return {
-    settled: () => answered && refetched && open === 0,
+    settled: () => answered && refetched && open.size === 0,
     off: () => { page.off('request', onReq); page.off('requestfinished', onEnd); page.off('requestfailed', onEnd); page.off('response', onRes); },
   };
 };
