@@ -392,8 +392,8 @@ function JobDetailBox() {
   const [v, setV] = useState(readAfterMove);
   return (
     <Box title="Job detail">
-      <RadioGroup aria-label="After moving a job" value={v} onValueChange={(x) => { const a = x as AfterMove; setV(a); saveAfterMove(a); }}>
-        <p className="mb-1 text-sm font-medium">After moving a job</p>
+      <RadioGroup aria-labelledby="after-move-label" value={v} onValueChange={(x) => { const a = x as AfterMove; setV(a); saveAfterMove(a); }}>
+        <p id="after-move-label" className="mb-1 text-sm font-medium">After moving a job</p>
         {AFTER_MOVE.map(([k, label]) => (
           <div key={k} className="flex items-center gap-2 text-sm"><RadioGroupItem value={k} id={`after-move-${k}`} /><Label htmlFor={`after-move-${k}`}>{label}</Label></div>
         ))}
