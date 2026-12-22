@@ -272,6 +272,14 @@ describe('useWakeRefetch', () => {
     for (let i = 2; i < 8; i++) { view.rerender({ jobs: [snz(1, -30_000)], at: i }); vi.advanceTimersByTime(30_000); }
     expect(inv).toHaveBeenCalledTimes(3);
   });
+  it('no wake date: a job with no wake time arms no timer, while a dated job in the same list still does', () => {
+    mount([snz(1, null)]);
+    vi.advanceTimersByTime(600_000);
+    expect(inv).not.toHaveBeenCalled();
+    mount([snz(2, null), snz(3, 5_000)]);
+    vi.advanceTimersByTime(6_100);
+    expect(inv).toHaveBeenCalledTimes(1);
+  });
   it('a failed refetch (the list is not updated) is not retried in a loop', () => {
     mount([snz(1, 1_000)]);
     vi.advanceTimersByTime(300_000);
@@ -679,7 +687,7 @@ describe('useSetStatus with useJobs', () => {
     const hook = renderHook(() => { const jobs = useJobs(); const set = useSetStatus(); seen.push(jobs.data?.jobs.find((x) => x.id === 1)?.status); return { jobs, set }; }, { wrapper: wrap(qc) });
     const row = (id: number) => hook.result.current.jobs.data?.jobs.find((x) => x.id === id);
     const shown = (id: number) => row(id)?.status;
-    const move = (id: number, status: string, outcome?: string, snoozeUntil?: string) => act(() => { void hook.result.current.set.mutateAsync({ id, status, outcome, snoozeUntil } as never).catch(() => undefined); });
+    const move = (id: number, status: string, outcome?: string, snoozeUntil?: string, snoozeForever?: true) => act(() => { void hook.result.current.set.mutateAsync({ id, status, outcome, snoozeUntil, snoozeForever } as never).catch(() => undefined); });
     const arrived = (n: number) => waitFor(() => expect(arrivals.length).toBe(n));
     const settle = async (status: string, ok: boolean) => { await waitFor(() => expect(held.find((h) => h.status === status)).toBeTruthy()); await act(async () => { held.find((h) => h.status === status)!.settle(ok); await new Promise((r) => setTimeout(r, 30)); }); };
     // A refetch that has also reached the component: refetchQueries resolves before TanStack notifies observers, so wait for the new dataUpdatedAt and a render tick.
@@ -728,6 +736,17 @@ describe('useSetStatus with useJobs', () => {
     expect(t.row(2)?.snoozedFrom).toBeNull();
     expect(t.row(2)?.snoozeUntil).toBeNull(); // out of Snoozed: no wake time
     await t.settle('1:snoozed', false); await t.settle('2:applied', false);
+  });
+
+  it('no wake date: Change… between dated and no date shows at once, leaving no stale time', async () => {
+    const t = setup([{ id: 1, status: 'snoozed', snoozedFrom: 'applied', snoozeUntil: '2026-12-20T10:00:00.000Z' }] as never); await waitFor(() => expect(t.shown(1)).toBe('snoozed'));
+    t.move(1, 'snoozed', undefined, undefined, true); await t.arrived(1);
+    expect(t.row(1)?.snoozeUntil).toBeNull();
+    expect(t.row(1)?.snoozedFrom).toBe('applied');
+    await t.settle('1:snoozed', false);
+    t.move(1, 'snoozed', undefined, '2026-12-22T10:00:00.000Z'); await t.arrived(2);
+    expect(t.row(1)?.snoozeUntil).toBe('2026-12-22T10:00:00.000Z');
+    await t.settle('1:snoozed', false);
   });
 
   it('a shown move keeps one statusChangedAt, the time it was made', async () => {

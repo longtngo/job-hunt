@@ -1872,16 +1872,16 @@ describe('Snoozed section', () => {
     server.use(http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, enabled: false, needsYou: 0 })));
     view([snoozedJob(1)]);
     open();
-    await waitFor(() => expect(screen.getByText('Snoozed jobs come back on their own at the time shown. Until then the re-score sweep and auto-dismiss skip them.')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('Snoozed jobs come back on their own at the time shown, or stay until you bring them back. Until then the re-score sweep and auto-dismiss skip them.')).toBeTruthy());
     expect(screen.queryByText(/Until then Apply for me/)).toBeNull();
   });
 
   it('has a rail chip with the count when jobs are snoozed, and the wake line shows under the header once open', () => {
     view([snoozedJob(1), snoozedJob(2)]);
     expect(within(screen.getByRole('navigation', { name: 'Inbox sections' })).getByText('Snoozed').parentElement?.textContent).toContain('2');
-    expect(screen.queryByText('Snoozed jobs come back on their own at the time shown. Until then Apply for me, the re-score sweep and auto-dismiss skip them.')).toBeNull(); // folded
+    expect(screen.queryByText('Snoozed jobs come back on their own at the time shown, or stay until you bring them back. Until then Apply for me, the re-score sweep and auto-dismiss skip them.')).toBeNull(); // folded
     open();
-    expect(screen.getByText('Snoozed jobs come back on their own at the time shown. Until then Apply for me, the re-score sweep and auto-dismiss skip them.')).toBeTruthy();
+    expect(screen.getByText('Snoozed jobs come back on their own at the time shown, or stay until you bring them back. Until then Apply for me, the re-score sweep and auto-dismiss skip them.')).toBeTruthy();
   });
 
   it('is found under a filter that only a snoozed job matches (no "nothing matches" page)', () => {
@@ -1894,7 +1894,7 @@ describe('Snoozed section', () => {
     open();
     const rows = [...document.querySelectorAll('[aria-labelledby="inbox-snoozed"] article')];
     expect(rows.map((a) => ['Soon', 'Late', 'None'].find((t) => a.textContent?.includes(t)))).toEqual(['Soon', 'Late', 'None']);
-    expect((screen.getByText('None').closest('article') as HTMLElement).textContent).toContain('Waking shortly · was Applied');
+    expect((screen.getByText('None').closest('article') as HTMLElement).textContent).toContain('Snoozed, no wake date · was Applied');
   });
 
   it('Wake now moves the job back and toasts with Undo', async () => {
@@ -2063,6 +2063,16 @@ describe('snooze from a To decide card', () => {
     expect(await card(1).findByRole('button', { name: 'Snooze for 1 week' })).toBeTruthy();
   });
 
+  it('no wake date: the chevron sends snoozeForever, keeps the last choice timed, and toasts it', async () => {
+    withToaster([job(1, { company: 'Acme' }), job(2, { company: 'Beta' })]);
+    fireEvent.pointerDown(card(2).getByRole('button', { name: 'Choose snooze time' }), { button: 0, ctrlKey: false });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Until I bring it back' }));
+    await waitFor(() => expect(patches).toHaveLength(1));
+    expect(patches[0].body).toEqual({ status: 'snoozed', from: 'ingested', snoozeForever: true });
+    expect(localStorage.getItem('jh.snoozeLast')).toBeNull();
+    expect(await screen.findByText('Snoozed Beta, no wake date.')).toBeTruthy();
+  });
+
   it('Specify a date opens the dialog for that job', async () => {
     withToaster([job(1, { company: 'Acme' }), job(2, { company: 'Beta' })]);
     fireEvent.pointerDown(card(2).getByRole('button', { name: 'Choose snooze time' }), { button: 0, ctrlKey: false });
@@ -2127,6 +2137,10 @@ describe('moves that carry from', () => {
 });
 
 describe('inboxGroups snoozed', () => {
+  it('no wake date: a snoozed job with no wake time sorts after every dated one, however far out', () => {
+    const sn = (id: number, snoozeUntil: string | null) => job(id, { status: 'snoozed', snoozeUntil });
+    expect(inboxGroups([sn(1, null), sn(2, '2099-01-01T00:00:00Z'), sn(3, '2026-12-01T00:00:00Z')]).snoozed.map((j) => j.id)).toEqual([3, 2, 1]);
+  });
   it('holds only snoozed jobs, soonest wake first with no wake time last; the other groups never hold one', () => {
     const sn = (id: number, snoozeUntil: string | null, o: Partial<JobSummary> = {}) => job(id, { status: 'snoozed', snoozeUntil, ...o });
     // 5 wakes at 01:00Z, 6 at 03:00Z: as text 5 ("...T10:00:00+09:00") sorts after 6, so only a parsed time puts it first.

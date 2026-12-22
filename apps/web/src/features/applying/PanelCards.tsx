@@ -224,7 +224,7 @@ function Submitted({ r, onOpenJob, onClose }: { r: ApplyRunDetail } & Omit<Panel
   const archived = job?.archived;
   useEffect(() => { undo.reset(); if (at) void qc.invalidateQueries({ queryKey: ['apply'] }); }, [at, archived]); // eslint-disable-line react-hooks/exhaustive-deps -- reset and qc are stable
   // The line is read from where the job is now; before it loads, from the run.
-  const moved = snoozed ? `The job is snoozed${job?.snoozeUntil ? ` until ${fullWake(new Date(job.snoozeUntil))}` : ''}.`
+  const moved = snoozed ? `The job is snoozed${job?.snoozeUntil ? ` until ${fullWake(new Date(job.snoozeUntil))}` : ' with no wake date'}.`
     : r.jobBack && (!at || at === 'ingested') ? 'The job is back in the Inbox.'
       : at && at !== 'applied' ? `The job is now in ${statusLabel(at)}.`
         : `The job moved to Applied${job?.followUpOn ? ` with a follow-up on ${dayLabel(job.followUpOn, false)}` : ''}.`;

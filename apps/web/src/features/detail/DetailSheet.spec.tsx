@@ -703,9 +703,9 @@ describe('DetailSheet', () => {
       await open(detail(1, { status: 'applied', company: '-$1 |[a*]\nb' }));
       openMenu();
       const menu = await screen.findByRole('menu');
-      expect(within(menu).getAllByRole('menuitem')).toHaveLength(6);
+      expect(within(menu).getAllByRole('menuitem')).toHaveLength(7);
       expect(menu.textContent!.startsWith('Snooze -$1 |[a*]\nb for1 hour')).toBe(true);
-      expect(within(menu).getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['1 hourThu 11:00 AM', '3 hoursThu 1:00 PM', '1 dayFri 10:00 AM', '3 daysSun 10:00 AM', '1 weekThu, Dec 24 10:00 AM', 'Specify a date…']);
+      expect(within(menu).getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['1 hourThu 11:00 AM', '3 hoursThu 1:00 PM', '1 dayFri 10:00 AM', '3 daysSun 10:00 AM', '1 weekThu, Dec 24 10:00 AM', 'Specify a date…', 'Until I bring it back']);
     });
 
     it('the times are worked out when the menu opens: a panel left open an hour shows times from the later now', async () => {
@@ -713,7 +713,7 @@ describe('DetailSheet', () => {
       vi.setSystemTime(new Date(NOW.getTime() + H));
       openMenu();
       const menu = await screen.findByRole('menu');
-      expect(within(menu).getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['1 hourThu 12:00 PM', '3 hoursThu 2:00 PM', '1 dayFri 11:00 AM', '3 daysSun 11:00 AM', '1 weekThu, Dec 24 11:00 AM', 'Specify a date…']);
+      expect(within(menu).getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['1 hourThu 12:00 PM', '3 hoursThu 2:00 PM', '1 dayFri 11:00 AM', '3 daysSun 11:00 AM', '1 weekThu, Dec 24 11:00 AM', 'Specify a date…', 'Until I bring it back']);
     });
 
     it('the split pair is a group named Snooze', async () => {
@@ -734,6 +734,19 @@ describe('DetailSheet', () => {
       expect(screen.getByRole('button', { name: 'Snooze for 3 hours' })).toBeTruthy();
       act(() => toasts()[0][1].action!.onClick());
       await waitFor(() => expect(calls.at(-1)).toEqual({ method: 'POST', url: '/api/jobs/1/status/undo', body: { eventId: 41 } }));
+    });
+
+    it('no wake date: Until I bring it back sends snoozeForever with no time, toasts with Undo, and the last choice stays timed', async () => {
+      move(41); undo();
+      await open(detail(1, { status: 'applied' }));
+      openMenu();
+      const items = await screen.findAllByRole('menuitem');
+      expect(items.at(-1)!.textContent).toBe('Until I bring it back');
+      fireEvent.click(items.at(-1)!);
+      await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeForever: true, from: 'applied' }]));
+      await waitFor(() => expect([toasts()[0][0], toasts()[0][1].action?.label]).toEqual(['Snoozed Co1, no wake date.', 'Undo']));
+      expect(localStorage.getItem('jh.snoozeLast')).toBeNull();
+      expect(screen.getByRole('button', { name: 'Snooze for 1 day' })).toBeTruthy();
     });
 
     it('picking 1 week sends a wake time exactly 7 days out', async () => {
@@ -892,10 +905,22 @@ describe('DetailSheet', () => {
       const sheet = await screen.findByRole('dialog', { name: 'Snooze Co1 for' });
       expect(sheet.getAttribute('data-side')).toBe('bottom');
       expect(screen.queryByRole('menu')).toBeNull();
-      expect(within(sheet).getAllByRole('button').map((b) => b.textContent)).toEqual(['1 hourThu 11:00 AM', '3 hoursThu 1:00 PM', '1 dayFri 10:00 AM', '3 daysSun 10:00 AM', '1 weekThu, Dec 24 10:00 AM', 'Specify a date…']);
+      expect(within(sheet).getAllByRole('button').map((b) => b.textContent)).toEqual(['1 hourThu 11:00 AM', '3 hoursThu 1:00 PM', '1 dayFri 10:00 AM', '3 daysSun 10:00 AM', '1 weekThu, Dec 24 10:00 AM', 'Specify a date…', 'Until I bring it back']);
       fireEvent.click(within(sheet).getByRole('button', { name: /^1 day/ }));
       await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeUntil: at(24 * H), from: 'applied' }]));
       await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Snooze Co1 for' })).toBeNull());
+    });
+
+    it('no wake date: the phone sheet ends with Until I bring it back, and picking it sends snoozeForever', async () => {
+      move(41); undo();
+      vi.stubGlobal('matchMedia', (q: string) => ({ matches: true, media: q, addEventListener: () => undefined, removeEventListener: () => undefined, addListener: () => undefined, removeListener: () => undefined }));
+      await open(detail(1, { status: 'applied' }));
+      fireEvent.click(chevron());
+      const sheet = await screen.findByRole('dialog', { name: 'Snooze Co1 for' });
+      const buttons = within(sheet).getAllByRole('button');
+      expect(buttons.at(-1)!.textContent).toBe('Until I bring it back');
+      fireEvent.click(buttons.at(-1)!);
+      await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeForever: true, from: 'applied' }]));
     });
 
     it('on a phone the triggers announce the sheet and get focus back when it closes', async () => {
@@ -1033,9 +1058,18 @@ describe('DetailSheet', () => {
         await waitFor(() => expect([toasts()[0][0], toasts()[0][1].action]).toEqual(['Snoozed Co1 until Fri, Dec 18, 10:00 AM.', undefined]));
       });
 
-      it('a snoozed job with no wake time still shows the strip', async () => {
+      it('no wake date: Change… to Until I bring it back sends snoozeForever from snoozed, with no Undo', async () => {
+        move(null);
+        await open(snoozed());
+        openMenu(screen.getByRole('button', { name: 'Change…' }));
+        fireEvent.click(await screen.findByRole('menuitem', { name: 'Until I bring it back' }));
+        await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeForever: true, from: 'snoozed' }]));
+        await waitFor(() => expect([toasts()[0][0], toasts()[0][1].action]).toEqual(['Snoozed Co1, no wake date.', undefined]));
+      });
+
+      it('no wake date: a snoozed job with no wake time shows the strip reading "Snoozed, no wake date"', async () => {
         await open(snoozed({ snoozeUntil: null }));
-        expect(screen.getByRole('button', { name: 'Wake now' }).parentElement!.textContent).toBe('SnoozedWake nowChange…');
+        expect(screen.getByRole('button', { name: 'Wake now' }).parentElement!.textContent).toBe('Snoozed, no wake dateWake nowChange…');
       });
     });
   });

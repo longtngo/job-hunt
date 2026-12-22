@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet';
 import { usePhone } from '@/features/board/layout';
-import { shortWake, snoozeChoices, snoozeLabel, type SnoozeKey } from './snooze';
+import { shortWake, snoozeChoices, snoozeLabel, type SnoozeKey, type TimedKey } from './snooze';
 
 export type TriggerProps = { ref?: Ref<HTMLButtonElement>; onClick?: () => void; 'aria-haspopup'?: 'dialog'; 'aria-expanded'?: boolean };
 
@@ -35,6 +35,7 @@ export function SnoozeMenu({ company, trigger, onPick, onSpecify, defaultOpen = 
           ))}
           <DropdownMenuSeparator />
           <DropdownMenuItem onSelect={picked(onSpecify)}>Specify a date…</DropdownMenuItem>
+          <DropdownMenuItem onSelect={picked(() => onPick('forever'))}>Until I bring it back</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
     );
@@ -50,6 +51,7 @@ export function SnoozeMenu({ company, trigger, onPick, onSpecify, defaultOpen = 
             <Button key={c.key} variant="ghost" className="min-h-11 justify-start" onClick={done(() => onPick(c.key))}>{c.label}<span className="ml-auto text-xs text-muted-foreground">{shortWake(c.until, now)}</span></Button>
           ))}
           <Button variant="ghost" className="min-h-11 justify-start border-t" onClick={done(onSpecify)}>Specify a date…</Button>
+          <Button variant="ghost" className="min-h-11 justify-start" onClick={done(() => onPick('forever'))}>Until I bring it back</Button>
         </SheetContent>
       </Sheet>
     </>
@@ -58,7 +60,7 @@ export function SnoozeMenu({ company, trigger, onPick, onSpecify, defaultOpen = 
 
 /** The split snooze control: a clock button that snoozes for the last-used time, and a chevron that opens the time menu. Icon-only; the title and
  * name say for how long. `data-snooze-from` marks the two parts for the caller's refocus. */
-export function SnoozeSplit({ company, last, onPick, onSpecify }: { company: string; last: SnoozeKey; onPick: (key: SnoozeKey) => void; onSpecify: () => void }) {
+export function SnoozeSplit({ company, last, onPick, onSpecify }: { company: string; last: TimedKey; onPick: (key: SnoozeKey) => void; onSpecify: () => void }) {
   return (
     <span role="group" aria-label="Snooze" className="inline-flex gap-px">
       <Button variant="outline" size="icon-sm" className="rounded-r-none max-sm:min-h-10" title={`Snooze · ${snoozeLabel(last)}`} aria-label={`Snooze for ${snoozeLabel(last)}`} data-snooze-from="main" onClick={() => onPick(last)}><ClockIcon /></Button>

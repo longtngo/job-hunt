@@ -11,7 +11,7 @@ import { statusLabel } from '@/features/shared/MetaLine';
 import { OutcomeDialog } from '@/features/shared/OutcomeDialog';
 import { SnoozeMenu } from '@/features/detail/SnoozeMenu';
 import { SpecifyDialog } from '@/features/detail/SpecifyDialog';
-import { snoozeChoices } from '@/features/detail/snooze';
+import { snoozeBody, untilFor, type SnoozeKey } from '@/features/detail/snooze';
 import { moveFailedToast, snoozeToast } from '@/features/detail/moveToast';
 import { Column, canDrag } from './Column';
 import { JobCard } from './JobCard';
@@ -95,7 +95,7 @@ export function Board({ jobs, onOpen, onChat, noProfile }: { jobs: JobSummary[];
   const askSnooze = (j: JobSummary, keyboard: boolean, initial?: Date) => setSnoozing({ job: j, keyboard, at: board.current?.querySelector('[data-status="snoozed"]')?.getBoundingClientRect(), specify: !!initial, initial });
   // `from`: the status the user saw the card in, so the server refuses (409) a drag of a card that has moved since.
   // `choice`: the menu key a snooze came from (none from Specify), so its Try again can pick a fresh time.
-  const send = (j: JobSummary, to: Status, extra: { outcome?: Outcome; note?: string; snoozeUntil?: string }, keyboard: boolean, choice?: string) => {
+  const send = (j: JobSummary, to: Status, extra: { outcome?: Outcome; note?: string; snoozeUntil?: string; snoozeForever?: true }, keyboard: boolean, choice?: SnoozeKey) => {
     const body = { id: j.id, status: to, from: j.status, ...extra };
     const until = extra.snoozeUntil ? new Date(extra.snoozeUntil) : null;
     // A snooze's toasts hang off a chain of their own, so the keyboard path below still sees the rejection. A 409 offers no Try again; Try again reopens the time menu,
@@ -103,15 +103,15 @@ export function Board({ jobs, onOpen, onChat, noProfile }: { jobs: JobSummary[];
     // (another page), it sends at once: a menu choice from now, a typed time as typed.
     const retry = () => {
       if (mounted.current) return askSnooze(j, false, choice ? undefined : until!);
-      const fresh = choice ? snoozeChoices(Date.now()).find((c) => c.key === choice)?.until : until;
-      if (fresh) send(j, 'snoozed', { snoozeUntil: fresh.toISOString() }, false, choice);
+      send(j, 'snoozed', snoozeBody(choice ? untilFor(choice, new Date()) : until), false, choice);
     };
     const told = (p: ReturnType<typeof snoozer.mutateAsync>) => void p.then(
-      (r) => snoozeToast(j, until!, r.eventId, (eventId) => void undoMove.mutateAsync({ id: j.id, eventId }).catch(() => undefined)),
+      (r) => snoozeToast(j, until, r.eventId, (eventId) => void undoMove.mutateAsync({ id: j.id, eventId }).catch(() => undefined)),
       (e: Error) => moveFailedToast(j, e, retry, 'snooze'),
     );
-    const run = () => { if (!until) return setStatus.mutateAsync(body); const p = snoozer.mutateAsync(body); told(p); return p; };
-    if (!keyboard) return void (until ? run().catch(() => undefined) : setStatus.mutate(body));
+    const isSnooze = to === 'snoozed';
+    const run = () => { if (!isSnooze) return setStatus.mutateAsync(body); const p = snoozer.mutateAsync(body); told(p); return p; };
+    if (!keyboard) return void (isSnooze ? run().catch(() => undefined) : setStatus.mutate(body));
     const nth = ++keyDrops.current;
     const mine = { id: j.id, to, nth };
     dropped.current = mine;
@@ -137,7 +137,7 @@ export function Board({ jobs, onOpen, onChat, noProfile }: { jobs: JobSummary[];
     });
   };
 
-  const snoozeAt = (until: Date, choice?: string) => { if (snoozing) send(snoozing.job, 'snoozed', { snoozeUntil: until.toISOString() }, snoozing.keyboard, choice); setSnoozing(null); };
+  const snoozeAt = (until: Date | null, choice?: SnoozeKey) => { if (snoozing) send(snoozing.job, 'snoozed', snoozeBody(until), snoozing.keyboard, choice); setSnoozing(null); };
   // No time chosen (Escape, a click outside, Cancel): nothing is sent and focus goes back to the card, once the menu is gone.
   const cancelSnooze = () => {
     const id = snoozing?.job.id;
@@ -211,7 +211,7 @@ export function Board({ jobs, onOpen, onChat, noProfile }: { jobs: JobSummary[];
           company={jobInSentence(snoozing.job)}
           defaultOpen
           onCancel={cancelSnooze}
-          onPick={(key) => snoozeAt(snoozeChoices(Date.now()).find((c) => c.key === key)!.until, key)}
+          onPick={(key) => snoozeAt(untilFor(key, new Date()), key)}
           onSpecify={() => setSnoozing({ ...snoozing, specify: true })}
           // A fixed, zero-height span over the column: the menu opens at the column's top edge (a phone's sheet ignores it).
           trigger={(p) => <span {...p} style={{ position: 'fixed', left: snoozing.at?.left ?? 0, top: snoozing.at?.top ?? 0, width: snoozing.at?.width ?? 0, height: 0 }} />}

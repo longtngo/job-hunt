@@ -202,6 +202,32 @@ describe('Board', () => {
         opts.action.onClick();
         await waitFor(() => expect(undone).toEqual([{ eventId: 7 }]));
       });
+      it('no wake date: Until I bring it back sends snoozeForever with no snoozeUntil and toasts "Snoozed <job>, no wake date." with Undo', async () => {
+        answer(200, { eventId: 7 });
+        await view([job(1, { status: 'applied' })]);
+        await drop(1, 'snoozed');
+        fireEvent.click(within(await menu()).getByRole('menuitem', { name: 'Until I bring it back' }));
+        await waitFor(() => expect(patches).toHaveLength(1));
+        expect(patches[0].body).toEqual({ status: 'snoozed', from: 'applied', snoozeForever: true });
+        await waitFor(() => expect(toast).toHaveBeenCalledTimes(1));
+        const [text, opts] = vi.mocked(toast).mock.calls[0] as unknown as [string, { action: { label: string } }];
+        expect([text, opts.action.label]).toEqual(['Snoozed Co1, no wake date.', 'Undo']);
+      });
+      it('no wake date: Try again after a refused one reopens the menu, and a retry from another page resends snoozeForever', async () => {
+        answer(500, { message: 'Server is busy.' });
+        store = [job(1, { status: 'applied' })];
+        const r = renderWithClient(<Harness />);
+        await screen.findAllByText('Applied');
+        await drop(1, 'snoozed');
+        fireEvent.click(within(await menu()).getByRole('menuitem', { name: 'Until I bring it back' }));
+        await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
+        const again = (vi.mocked(toast.error).mock.calls[0][1] as unknown as { action: { onClick: () => void } }).action.onClick;
+        r.unmount();
+        answer(200, { eventId: 8 });
+        act(() => again());
+        await waitFor(() => expect(patches).toHaveLength(2));
+        expect(patches[1].body).toEqual({ status: 'snoozed', from: 'applied', snoozeForever: true });
+      });
       it('a refused snooze toasts "Couldn\'t snooze" with Try again once, and a 409 has no Try again', async () => {
         answer(500, { message: 'Server is busy.' });
         await view([job(1, { status: 'applied' })]);

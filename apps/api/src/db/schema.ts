@@ -37,8 +37,10 @@ export const jobs = sqliteTable('jobs', {
   applyAgainAt: ts('apply_again_at'),
   /** The staleOkKey a dismissed Score stale label was made under; null: not dismissed. */
   staleOk: text('stale_ok'),
-  /** When a snoozed job comes back on its own; non-null exactly while its status is snoozed. */
+  /** When a snoozed job comes back on its own; null when not snoozed, or snoozed with no wake date (snoozeForever). */
   snoozeUntil: ts('snooze_until'),
+  /** Snoozed with no wake date: the waker never wakes it. A wake time always wins over this flag. */
+  snoozeForever: integer('snooze_forever', { mode: 'boolean' }).notNull().default(false),
   /** When the user dismissed the Woke badge (opened the job or clicked its x); a wake at or before it no longer shows. */
   wakeSeenAt: ts('wake_seen_at'),
 });

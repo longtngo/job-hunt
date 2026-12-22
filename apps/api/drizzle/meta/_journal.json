@@ -267,6 +267,13 @@
       "when": 1797892848956,
       "tag": "0037_wake_seen",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "6",
+      "when": 1797902871519,
+      "tag": "0038_snooze_forever",
+      "breakpoints": true
     }
   ]
 }

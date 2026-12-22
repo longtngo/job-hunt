@@ -797,12 +797,13 @@ export class JobsService implements OnModuleInit {
       const last = tx.select().from(statusEvents).where(eq(statusEvents.jobId, jobId)).orderBy(desc(statusEvents.id)).limit(1).get();
       if (!last || last.id !== eventId || !last.fromStatus || j.archivedAt) throw nothing();
       // Positive parse: an unreadable record (or none: a system move, a move back) refuses rather than restoring garbage.
-      let u: Partial<Record<'outcome' | 'followUpOn' | 'followUpReason' | 'statusChangedAt' | 'snoozeUntil', unknown>> | null;
+      let u: Partial<Record<'outcome' | 'followUpOn' | 'followUpReason' | 'statusChangedAt' | 'snoozeUntil' | 'snoozeForever', unknown>> | null;
       try { u = JSON.parse(last.undoJson ?? 'null'); } catch { throw nothing(); }
       const str = (v: unknown) => v === null || typeof v === 'string';
       if (!u || !str(u.outcome) || !str(u.followUpOn) || !str(u.followUpReason) || !Number.isFinite(u.statusChangedAt)) throw nothing();
       // Only a move out of snoozed carries a wake time to put back; a record without the key (an older move) restores none.
       if (u.snoozeUntil != null && !Number.isFinite(u.snoozeUntil)) throw nothing();
+      if (u.snoozeForever !== undefined && typeof u.snoozeForever !== 'boolean') throw nothing(); // a record without the key (an older move) restores no flag
       if (this.now() - last.at.getTime() > UNDO_WINDOW) throw new BadRequestException('Too late to undo that move');
       tx.update(ratingEvents).set({ statusEventId: null }).where(and(eq(ratingEvents.statusEventId, last.id), eq(ratingEvents.by, 'agent'))).run();
       tx.delete(ratingEvents).where(eq(ratingEvents.statusEventId, last.id)).run(); // foreign keys need it gone first
@@ -813,7 +814,8 @@ export class JobsService implements OnModuleInit {
       tx.delete(statusEvents).where(eq(statusEvents.id, last.id)).run();
       const followUp = last.followUpSet || last.toStatus === 'done' ? { followUpOn: u.followUpOn as string | null, followUpReason: u.followUpReason as string | null } : {};
       tx.update(jobs).set({ status: last.fromStatus as Status, outcome: u.outcome as Outcome | null, statusChangedAt: new Date(u.statusChangedAt as number),
-        snoozeUntil: last.fromStatus === 'snoozed' && u.snoozeUntil != null ? new Date(u.snoozeUntil as number) : null, ...followUp }).where(eq(jobs.id, jobId)).run();
+        snoozeUntil: last.fromStatus === 'snoozed' && u.snoozeUntil != null ? new Date(u.snoozeUntil as number) : null,
+        snoozeForever: last.fromStatus === 'snoozed' && u.snoozeForever === true, ...followUp }).where(eq(jobs.id, jobId)).run();
       toStatus = last.toStatus as Status;
     });
     this.lessonsChanged();
@@ -1029,10 +1031,10 @@ export class JobsService implements OnModuleInit {
   }
 
   /** `today` is the user's calendar day (the browser's), for the follow-up a move to Applied sets; else the server's local day. `from`: the status the user saw; a different current one is a 409 with nothing written. */
-  setStatus(jobId: number, to: Status, by: 'user' | 'system', opts: { outcome?: Outcome; note?: string; today?: string; from?: Status; dismiss?: { score: number; below: number; refresh: boolean; quiet?: boolean }; agentSignal?: boolean; snoozeUntil?: string; dupRun?: number } = {}): { eventId: number | null } {
+  setStatus(jobId: number, to: Status, by: 'user' | 'system', opts: { outcome?: Outcome; note?: string; today?: string; from?: Status; dismiss?: { score: number; below: number; refresh: boolean; quiet?: boolean }; agentSignal?: boolean; snoozeUntil?: string; snoozeForever?: true; dupRun?: number } = {}): { eventId: number | null } {
     if (to === 'done' && !opts.outcome) throw new BadRequestException('Done needs an outcome');
     if (to !== 'done' && opts.outcome) throw new BadRequestException('An outcome only goes with Done');
-    if (opts.snoozeUntil !== undefined && to !== 'snoozed') throw new BadRequestException('A wake time only goes with Snoozed');
+    if ((opts.snoozeUntil !== undefined || opts.snoozeForever) && to !== 'snoozed') throw new BadRequestException('A wake time or no wake date only goes with Snoozed');
     // True when the move wrote or dropped a signal: the lessons hook fires only then.
     let left = false;
     let eventId: number | null = null; // null when nothing was written
@@ -1041,9 +1043,11 @@ export class JobsService implements OnModuleInit {
       if (!j) throw new NotFoundException(`Job ${jobId} not found`);
       // `from` is the status the user saw when they chose the move: a stale view writes nothing (before the same-status case, so a stale outcome edit is caught too).
       if (opts.from !== undefined && opts.from !== j.status) throw new ConflictException('This job has moved since you opened it.');
-      // Invariant 10: a move into snoozed (user or system) needs a wake time in (now, now + 366 days].
+      // Invariant 10: a move into snoozed (user or system) needs a wake time in (now, now + 366 days], or no wake date (snoozeForever).
       let until: Date | null = null;
-      if (to === 'snoozed') {
+      const forever = to === 'snoozed' && !!opts.snoozeForever;
+      if (forever && opts.snoozeUntil !== undefined) throw new BadRequestException('Pick a wake time or no wake date, not both.');
+      if (to === 'snoozed' && !forever) {
         if (!SnoozeIso.safeParse(opts.snoozeUntil).success) throw new BadRequestException('Not a valid time.');
         const t = Date.parse(opts.snoozeUntil!);
         if (t <= this.now()) throw new BadRequestException('Pick a time after now.');
@@ -1052,7 +1056,7 @@ export class JobsService implements OnModuleInit {
       }
       if (j.status === to) {
         // Change...: snoozed -> snoozed moves only the wake time (no event, like the outcome edit below).
-        if (until) tx.update(jobs).set({ snoozeUntil: until }).where(eq(jobs.id, jobId)).run();
+        if (to === 'snoozed') tx.update(jobs).set({ snoozeUntil: until, snoozeForever: forever }).where(eq(jobs.id, jobId)).run();
         // Outcome edit on a Done job: not a move, so no event and statusChangedAt stays (I12).
         if (to === 'done' && j.outcome !== opts.outcome) tx.update(jobs).set({ outcome: opts.outcome }).where(eq(jobs.id, jobId)).run();
         return false;
@@ -1091,13 +1095,13 @@ export class JobsService implements OnModuleInit {
       const followUpSet = to === 'applied' && j.followUpOn === null;
       const followUp = followUpSet ? { followUpOn: addDays(opts.today ?? localDay(at), 7), followUpReason: copy.followUpDefault }
         : to === 'done' ? { followUpOn: null, followUpReason: null } : {};
-      tx.update(jobs).set({ status: to, outcome: opts.outcome ?? null, statusChangedAt: at, snoozeUntil: until, ...followUp }).where(eq(jobs.id, jobId)).run();
+      tx.update(jobs).set({ status: to, outcome: opts.outcome ?? null, statusChangedAt: at, snoozeUntil: until, snoozeForever: forever, ...followUp }).where(eq(jobs.id, jobId)).run();
       left = j.status === 'ingested';
       const ev = tx.insert(statusEvents)
         .values({
           jobId, fromStatus: j.status, toStatus: to, outcome: opts.outcome ?? null, note: opts.note ?? null, at, followUpSet,
           // What Undo puts back: the row as it was before a user's move.
-          undoJson: by === 'user' ? JSON.stringify({ outcome: j.outcome, followUpOn: j.followUpOn, followUpReason: j.followUpReason, statusChangedAt: j.statusChangedAt.getTime(), snoozeUntil: j.snoozeUntil?.getTime() ?? null, agent: opts.agentSignal !== undefined || undefined }) : null,
+          undoJson: by === 'user' ? JSON.stringify({ outcome: j.outcome, followUpOn: j.followUpOn, followUpReason: j.followUpReason, statusChangedAt: j.statusChangedAt.getTime(), snoozeUntil: j.snoozeUntil?.getTime() ?? null, snoozeForever: j.snoozeForever, agent: opts.agentSignal !== undefined || undefined }) : null,
           refreshScore: opts.dismiss?.refresh ? opts.dismiss.score : null, refreshBelow: opts.dismiss?.refresh ? opts.dismiss.below : null, dismissScore: opts.dismiss?.score ?? null, dismissBelow: opts.dismiss?.below ?? null, dismissQuiet: opts.dismiss?.quiet || null, dupRun: opts.dupRun ?? null,
         })
         .returning({ id: statusEvents.id }).get();
@@ -1119,10 +1123,10 @@ export class JobsService implements OnModuleInit {
     return { eventId };
   }
 
-  /** Ids of the snoozed, unarchived jobs whose wake time has come; a null wake time (a row from before the column) counts as due. */
+  /** Ids of the snoozed, unarchived jobs whose wake time has come; a null wake time counts as due (a row from before the column) unless the job is snoozed with no wake date. A wake time wins over the flag. */
   dueSnoozed(now: number): number[] {
     return this.db.select({ id: jobs.id }).from(jobs)
-      .where(and(eq(jobs.status, 'snoozed'), isNull(jobs.archivedAt), or(isNull(jobs.snoozeUntil), lte(jobs.snoozeUntil, new Date(now)))))
+      .where(and(eq(jobs.status, 'snoozed'), isNull(jobs.archivedAt), or(and(isNull(jobs.snoozeUntil), eq(jobs.snoozeForever, false)), lte(jobs.snoozeUntil, new Date(now)))))
       .all().map((r) => r.id);
   }
 
@@ -1133,7 +1137,7 @@ export class JobsService implements OnModuleInit {
   wake(jobId: number): boolean {
     const moved = this.db.transaction((tx) => {
       const j = tx.select().from(jobs).where(eq(jobs.id, jobId)).get();
-      if (!j || j.status !== 'snoozed' || j.archivedAt || (j.snoozeUntil && j.snoozeUntil.getTime() > this.now())) return null;
+      if (!j || j.status !== 'snoozed' || j.archivedAt || (j.snoozeUntil && j.snoozeUntil.getTime() > this.now()) || (j.snoozeForever && !j.snoozeUntil)) return null;
       const to = this.newestEvent(jobId)?.fromStatus ?? 'ingested';
       this.setStatus(jobId, to as Status, 'system', { note: SNOOZE_WAKE_NOTE });
       return to;

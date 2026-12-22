@@ -27,7 +27,7 @@ import { Rounds } from './Rounds';
 import { moveFailedToast, moveToast, snoozeToast, targetLabel } from './moveToast';
 import { SnoozeMenu, SnoozeSplit, type TriggerProps } from './SnoozeMenu';
 import { SpecifyDialog } from './SpecifyDialog';
-import { fullWake, readLast, saveLast, snoozeChoices, type SnoozeKey } from './snooze';
+import { fullWake, readLast, saveLast, snoozeBody, untilFor, type SnoozeKey } from './snooze';
 import { nextOnScreen, readAfterMove } from './afterMove';
 import { useArchive } from './useArchive';
 import { Company, companySummary, Description, handNoAi, KnowClient, Loading, Notes, Section, SECTIONS, Timeline, Why, type SectionKey } from './Sections';
@@ -139,18 +139,18 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
   }, [refocus, d.status]);
   // Snooze (from the split button, the time menu, Specify or Change…) until a time computed now. A failed one tries again with a fresh time from
   // the menu, but from Specify the date may have passed, so Try again reopens the dialog.
-  const snooze = (until: Date, retry: () => void) => {
+  const snooze = (until: Date | null, retry: () => void) => {
     // Change… on a snoozed job keeps its status: nowhere to go.
     const { go, reopen } = d.status === 'snoozed' ? { go: () => undefined, reopen: () => undefined } : after();
-    return setStatus.mutateAsync({ id: d.id, status: 'snoozed', from: d.status, snoozeUntil: until.toISOString() }).then(
+    return setStatus.mutateAsync({ id: d.id, status: 'snoozed', from: d.status, ...snoozeBody(until) }).then(
       // A snooze undone from the toast while this panel is open: the toast's click took focus off the panel's buttons, so the one that returns takes it.
       (r) => { snoozeToast(d, until, r.eventId, (id) => void undoMove.mutateAsync({ id: d.id, eventId: id }).then(() => { setRefocus('wake'); reopen(); }, () => undefined)); setRefocus('snooze'); go(); },
       (e: Error) => moveFailedToast(d, e, retry, 'snooze'),
     );
   };
   const snoozeFor = (key: SnoozeKey) => {
-    saveLast(key); setLast(key);
-    void snooze(snoozeChoices(Date.now()).find((c) => c.key === key)!.until, () => snoozeFor(key));
+    saveLast(key); if (key !== 'forever') setLast(key);
+    void snooze(untilFor(key, new Date()), () => snoozeFor(key));
   };
   const snoozeAt = (until: Date, from: SnoozeFrom) => { setSpecify(null); void snooze(until, () => setSpecify({ initial: until, from })); };
   const name = jobInSentence(d);
@@ -207,7 +207,7 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
       {head}
       {d.status === 'snoozed' && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b bg-muted px-5 py-2.5 text-sm">
-          <span className="min-w-0 flex-1">Snoozed{d.snoozeUntil && <> until {fullWake(new Date(d.snoozeUntil))}</>}</span>
+          <span className="min-w-0 flex-1">Snoozed{d.snoozeUntil ? <> until {fullWake(new Date(d.snoozeUntil))}</> : ', no wake date'}</span>
           <Button size="sm" variant="outline" className="max-sm:min-h-10" onClick={() => void move(d.snoozedFrom ?? 'ingested').then((ok) => ok && setRefocus('wake'))}>Wake now</Button>
           {menu('change', (p) => <Button size="sm" variant="outline" className="max-sm:min-h-10" data-snooze-from="change" {...p}>Change…</Button>)}
         </div>

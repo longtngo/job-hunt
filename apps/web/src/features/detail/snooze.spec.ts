@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { inHowLong, shortWake } from './snooze';
+import { afterEach, describe, expect, it } from 'vitest';
+import { inHowLong, readLast, saveLast, shortWake, snoozeBody, untilFor } from './snooze';
 
 const MIN = 60_000, HOUR = 60 * MIN;
 const at = (ms: number) => inHowLong(new Date(1_000_000 + ms), 1_000_000);
@@ -23,5 +23,25 @@ describe('shortWake', () => {
   const wake = (ms: number) => shortWake(new Date(NOW + ms), NOW);
   it('the bare weekday up to 6 days out, the month and day from 6 days', () => {
     expect([wake(144 * HOUR - 1), wake(144 * HOUR)]).toEqual(['Wed 9:59 AM', 'Wed, Dec 23 10:00 AM']);
+  });
+});
+
+describe('no wake date', () => {
+  afterEach(() => localStorage.clear());
+  it('untilFor(forever) is null; a timed key is now plus its span', () => {
+    const now = new Date(1_000_000);
+    expect(untilFor('forever', now)).toBeNull();
+    expect(untilFor('3h', now)!.getTime()).toBe(1_000_000 + 3 * HOUR);
+  });
+  it('snoozeBody sends exactly one of a time or snoozeForever', () => {
+    const d = new Date(1_000_000);
+    expect(snoozeBody(null)).toEqual({ snoozeForever: true });
+    expect(snoozeBody(d)).toEqual({ snoozeUntil: d.toISOString() });
+  });
+  it('picking forever is not saved as the last choice', () => {
+    saveLast('3h');
+    saveLast('forever');
+    expect(readLast()).toBe('3h');
+    expect(localStorage.getItem('jh.snoozeLast')).toBe('"3h"');
   });
 });

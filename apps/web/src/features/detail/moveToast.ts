@@ -19,8 +19,8 @@ export function moveToast(j: JobSummary, to: Status, eventId: number | null, und
 }
 
 /** The toast after a snooze (a time from the menu, Specify or Change…). A Change… writes no event (eventId null), so no Undo. */
-export function snoozeToast(j: JobSummary, until: Date, eventId: number | null, undo: (eventId: number) => void) {
-  toast(`Snoozed ${jobInSentence(j)} until ${fullWake(until)}.`, { duration: 6000, ...(typeof eventId === 'number' && { action: { label: 'Undo', onClick: () => undo(eventId) } }) });
+export function snoozeToast(j: JobSummary, until: Date | null, eventId: number | null, undo: (eventId: number) => void) {
+  toast(`Snoozed ${jobInSentence(j)}${until ? ` until ${fullWake(until)}` : ', no wake date'}.`, { duration: 6000, ...(typeof eventId === 'number' && { action: { label: 'Undo', onClick: () => undo(eventId) } }) });
 }
 
 /** A refused or failed move: the job stays where it was, and Try again sends the same move. A 409 (the job moved since the view the user

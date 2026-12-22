@@ -121,10 +121,11 @@ type MoveResult = JobDetail & { eventId: number | null };
 /**
  * `from`: the status the user saw when they chose the move; the server refuses (409) when the job is no longer there.
  * `snoozeUntil`: ISO with offset (`date.toISOString()`), sent for a move into Snoozed (and Change…, Snoozed to Snoozed); the server refuses it with any other target.
+ * `snoozeForever`: a move into Snoozed with no wake date; never sent together with `snoozeUntil`.
  */
-type SetStatus = { id: number; status: Status; outcome?: Outcome; note?: string; from?: Status; snoozeUntil?: string };
-function setStatusIn(d: JobsData, { id, status, outcome, snoozeUntil }: SetStatus, at: number): JobsData {
-  return { ...d, jobs: d.jobs.map((j) => (j.id === id ? { ...j, status, outcome: outcome ?? null, snoozeUntil: status === 'snoozed' ? (snoozeUntil ?? j.snoozeUntil) : null, snoozedFrom: status === 'snoozed' ? (j.status === 'snoozed' ? j.snoozedFrom : j.status) : null, wokeAt: null, statusChangedAt: new Date(at).toISOString() } : j)) };
+type SetStatus = { id: number; status: Status; outcome?: Outcome; note?: string; from?: Status; snoozeUntil?: string; snoozeForever?: true };
+function setStatusIn(d: JobsData, { id, status, outcome, snoozeUntil, snoozeForever }: SetStatus, at: number): JobsData {
+  return { ...d, jobs: d.jobs.map((j) => (j.id === id ? { ...j, status, outcome: outcome ?? null, snoozeUntil: status === 'snoozed' ? (snoozeForever ? null : (snoozeUntil ?? j.snoozeUntil)) : null, snoozedFrom: status === 'snoozed' ? (j.status === 'snoozed' ? j.snoozedFrom : j.status) : null, wokeAt: null, statusChangedAt: new Date(at).toISOString() } : j)) };
 }
 
 // Per client, so one client's held PATCH never blocks another's.

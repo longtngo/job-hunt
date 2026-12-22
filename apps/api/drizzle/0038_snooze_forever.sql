@@ -1,0 +1,1 @@
+ALTER TABLE `jobs` ADD `snooze_forever` integer DEFAULT false NOT NULL;

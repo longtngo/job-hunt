@@ -93,6 +93,27 @@ test('snooze 1 hour from the split button, Specify a date, Change…, Wake now a
   expect((await apiJob(request, a.id)).snoozeUntil).not.toBeNull();
 });
 
+test('snooze with no wake date from the detail, then Wake now', async ({ page, request }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const { id, company } = await add(request);
+  await page.goto('/');
+  await row(page, 'inbox-todecide', company).click({ timeout: 60_000 });
+  await page.getByRole('button', { name: 'Choose snooze time' }).click();
+  const sent = page.waitForRequest((r) => r.method() === 'PATCH' && r.url().endsWith(`/api/jobs/${id}/status`));
+  await page.getByRole('menuitem', { name: 'Until I bring it back' }).click();
+  expect((await sent).postDataJSON()).toEqual({ status: 'snoozed', from: 'ingested', snoozeForever: true });
+  await expect(page.getByRole('dialog').getByText('Snoozed, no wake date')).toBeVisible(WAIT); // the detail banner
+  expect(await apiJob(request, id)).toMatchObject({ status: 'snoozed', snoozeUntil: null });
+  await closeDetail(page);
+  await fold(page, 'Snoozed').click();
+  const r = row(page, 'inbox-snoozed', company);
+  await expect(r).toContainText('Snoozed, no wake date');
+  await r.getByRole('button', { name: 'Wake now, back to To decide' }).click();
+  await expect(row(page, 'inbox-todecide', company)).toHaveCount(1, WAIT);
+  await expect(r).toHaveCount(0);
+  expect(await apiJob(request, id)).toMatchObject({ status: 'ingested', snoozeUntil: null });
+});
+
 test('Wake now on the detail strip puts the job back in its state', async ({ page, request }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   const { id, company } = await add(request);

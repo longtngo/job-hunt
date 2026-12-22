@@ -25,7 +25,7 @@ import { Folds, InboxSection, firstNames } from './InboxSection';
 import { readFold, saveFold } from '@/lib/folds';
 import { RejectedSection } from './Rejected';
 import { moveFailedToast, moveToast, snoozeToast, targetLabel } from '@/features/detail/moveToast';
-import { fullWake, readLast, saveLast, snoozeChoices, type SnoozeKey } from '@/features/detail/snooze';
+import { fullWake, readLast, saveLast, snoozeBody, untilFor, type SnoozeKey } from '@/features/detail/snooze';
 import { SnoozeSplit } from '@/features/detail/SnoozeMenu';
 import { SpecifyDialog } from '@/features/detail/SpecifyDialog';
 import { upNext as upNextDue } from '@/lib/follow-up';
@@ -160,16 +160,16 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
   // Snooze from a card: the time is worked out now, the row leaves at once (focus to the next card), the toast carries Undo or Try again.
   const [specifying, setSpecifying] = useState<JobSummary | null>(null);
   const specifyCancelled = useRef(false);
-  const snoozeUntil = (j: JobSummary, until: Date, retry: () => void) => {
+  const snoozeUntil = (j: JobSummary, until: Date | null, retry: () => void) => {
     handOn([j.id]);
-    return resumer.mutateAsync({ id: j.id, status: 'snoozed', from: j.status, snoozeUntil: until.toISOString() }).then(
+    return resumer.mutateAsync({ id: j.id, status: 'snoozed', from: j.status, ...snoozeBody(until) }).then(
       (r) => snoozeToast(j, until, r.eventId, (eventId) => focusAfterUndo(`article[data-job-id="${j.id}"]`, undoMove.mutateAsync({ id: j.id, eventId }).catch(() => undefined))),
       (e: Error) => moveFailedToast(j, e, retry, 'snooze'),
     );
   };
   const snoozeFor = (j: JobSummary, key: SnoozeKey) => {
     saveLast(key);
-    void snoozeUntil(j, snoozeChoices(Date.now()).find((c) => c.key === key)!.until, () => snoozeFor(j, key));
+    void snoozeUntil(j, untilFor(key, new Date()), () => snoozeFor(j, key));
   };
   const snoozedRow = (j: JobSummary) => {
     const from = targetLabel(j.snoozedFrom ?? 'ingested');
@@ -181,7 +181,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
         <div className="min-w-0 px-3.5 py-2.5">
           <div className="flex items-center gap-1.5"><div className="min-w-0 truncate font-semibold">{companyLabel(j)}</div><Badge>Snoozed</Badge></div>
           <div className="text-[13px]">{j.title}</div>
-          <div className="mt-1 text-[12.5px] text-muted-foreground">{j.snoozeUntil ? `Until ${fullWake(new Date(j.snoozeUntil))}` : 'Waking shortly'} · was {from}</div>
+          <div className="mt-1 text-[12.5px] text-muted-foreground">{j.snoozeUntil ? `Until ${fullWake(new Date(j.snoozeUntil))}` : 'Snoozed, no wake date'} · was {from}</div>
         </div>
         <div className="col-start-2 px-3.5 pb-2.5 max-[700px]:col-span-full max-[700px]:border-t max-[700px]:pt-2.5" onClick={(e) => e.stopPropagation()}>
           <Button size="sm" aria-label={`Wake now, back to ${from}`} onClick={() => void resume(j)}>Wake now</Button>
@@ -387,7 +387,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
         )}
         {snoozed.length > 0 && (
           <InboxSection id="inbox-snoozed" title="Snoozed" count={snoozed.length} summary={firstNames(snoozed.map(companyLabel))} className="mt-5"
-            sub={<span className="text-sm text-muted-foreground">Snoozed jobs come back on their own at the time shown. Until then {applyOn && 'Apply for me, '}the re-score sweep and auto-dismiss skip them.</span>}>
+            sub={<span className="text-sm text-muted-foreground">Snoozed jobs come back on their own at the time shown, or stay until you bring them back. Until then {applyOn && 'Apply for me, '}the re-score sweep and auto-dismiss skip them.</span>}>
             {snoozed.map(snoozedRow)}
           </InboxSection>
         )}

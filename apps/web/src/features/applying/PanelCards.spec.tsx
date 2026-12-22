@@ -604,6 +604,12 @@ describe('PanelCards: submitted', () => {
     expect(screen.getByText(/Undo only moves the card back/)).toBeTruthy();
   });
 
+  it('no wake date: a snoozed job with no wake time reads "The job is snoozed with no wake date."', async () => {
+    serve({ job: jobDetail(101, { status: 'snoozed', snoozeUntil: null }) });
+    mount(<PanelCards run={done()} {...cbs()} />);
+    expect(await screen.findByText('The job is snoozed with no wake date.', { exact: false })).toBeTruthy();
+  });
+
   it('a job snoozed since the send: the card says until when, with no Undo and no Undo note', async () => {
     const until = '2026-12-24T09:00:00.000Z';
     serve({ job: jobDetail(101, { status: 'snoozed', snoozeUntil: until }) });

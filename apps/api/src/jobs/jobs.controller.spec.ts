@@ -620,6 +620,19 @@ describe('PATCH /jobs/:id/status snoozeUntil', () => {
   });
 });
 
+describe('PATCH /jobs/:id/status snoozeForever', () => {
+  it('no wake date: status body accepts snoozeForever true, refuses false', async () => {
+    const id = (await call('POST', '/jobs', { urls: ['https://t.com/forever'] })).body.created[0].id;
+    f.svc.markIngested(id);
+    expect((await call('PATCH', `/jobs/${id}/status`, { status: 'snoozed', snoozeForever: false })).status).toBe(400);
+    expect((await call('PATCH', `/jobs/${id}/status`, { status: 'snoozed', snoozeForever: false, snoozeUntil: new Date(f.clock.t + 3_600_000).toISOString() })).status).toBe(400); // false is not a dated snooze in disguise
+    expect((await call('GET', `/jobs/${id}`)).body.status).toBe('ingested');
+    const p = await call('PATCH', `/jobs/${id}/status`, { status: 'snoozed', from: 'ingested', snoozeForever: true });
+    expect([p.status, p.body.status, p.body.snoozeUntil, typeof p.body.eventId]).toEqual([200, 'snoozed', null, 'number']);
+    expect((await call('PATCH', `/jobs/${id}/status`, { status: 'applied', snoozeForever: true })).status).toBe(400);
+  });
+});
+
 describe('POST /jobs/:id/status/undo', () => {
   it('PATCH returns eventId; the undo returns 201 detail; a repeat or a missing eventId is 400', async () => {
     const id = (await call('POST', '/jobs', { urls: ['https://t.com/undo'] })).body.created[0].id;

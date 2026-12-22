@@ -231,7 +231,7 @@ describe('undo_json and eventId', () => {
     f.svc.setStatus(id, 'ingested', 'user');
     const e = evs(id);
     expect(e.map((x) => x.undoJson !== null)).toEqual([false, false, true, true, true]); // created, ingested (system), then the user's three
-    expect(JSON.parse(e[3].undoJson!)).toEqual({ outcome: null, followUpOn: before.followUpOn, followUpReason: before.followUpReason, statusChangedAt: before.statusChangedAt.getTime(), snoozeUntil: null });
+    expect(JSON.parse(e[3].undoJson!)).toEqual({ outcome: null, followUpOn: before.followUpOn, followUpReason: before.followUpReason, statusChangedAt: before.statusChangedAt.getTime(), snoozeUntil: null, snoozeForever: false });
     expect(JSON.parse(e[4].undoJson!)).toMatchObject({ outcome: 'Rejected', followUpOn: null, followUpReason: null });
     const sys = f.svc.create(['https://a.com/sys'], false).created[0].id;
     f.svc.setStatus(sys, 'ingested', 'system');
@@ -454,7 +454,7 @@ describe('snoozeUntil (invariants 10, 11, 14)', () => {
   it('a wake time on any other target is a 400 and writes nothing', () => {
     const id = inbox(); const before = snapshot(id);
     for (const to of ['applied', 'ingested', 'done'] as const) {
-      msg(() => f.svc.setStatus(id, to, 'user', { snoozeUntil: iso(f.clock.t + HOUR), ...(to === 'done' ? { outcome: 'Rejected' as const } : {}) }), 'A wake time only goes with Snoozed');
+      msg(() => f.svc.setStatus(id, to, 'user', { snoozeUntil: iso(f.clock.t + HOUR), ...(to === 'done' ? { outcome: 'Rejected' as const } : {}) }), 'A wake time or no wake date only goes with Snoozed');
     }
     expect(snapshot(id)).toEqual(before);
   });
@@ -530,7 +530,7 @@ describe('snoozeUntil (invariants 10, 11, 14)', () => {
     snooze(id, iso(f.clock.t + HOUR)); expect(summary(id).snoozeUntil).toBe(iso(f.clock.t + HOUR));
     f.svc.setStatus(id, 'ingested', 'user'); expect(summary(id).snoozeUntil).toBeNull();
   });
-  it('property (invariant 11): after any sequence of snooze/change/move/undo, snooze_until is non-null iff snoozed', () => {
+  it('property (invariant 11, no wake date): after any sequence of snooze/no wake date/change/move/undo, not snoozed => no time and no flag; snoozed => exactly one of them', () => {
     let seed = 12345; const rnd = (k: number) => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) >> 8) % k; // high bits: an LCG's low bits cycle with a tiny period
     let undoable: { id: number; eventId: number } | null = null;
     const ids = [inbox(), inbox(), inbox()];
@@ -539,16 +539,21 @@ describe('snoozeUntil (invariants 10, 11, 14)', () => {
     for (let i = 0; i < 400; i++) {
       const id = ids[rnd(ids.length)]; f.clock.t += 1000 + rnd(2000);
       try {
-        const op = rnd(4);
+        const op = rnd(6);
         if (op === 0 && undoable) { f.svc.undoMove(undoable.id, undoable.eventId); sawRestore ||= row(undoable.id).status === 'snoozed'; undoable = null; }
         else if (op === 1) f.svc.setStatus(id, 'snoozed', 'user', { from: 'snoozed', snoozeUntil: iso(f.clock.t + HOUR) }); // Change
+        else if (op === 4) f.svc.setStatus(id, 'snoozed', 'user', { from: 'snoozed', snoozeForever: true }); // Change to no wake date
+        else if (op === 5) { const r = f.svc.setStatus(id, 'snoozed', 'user', { snoozeForever: true }); if (r.eventId !== null) undoable = { id, eventId: r.eventId }; } // snooze with no wake date
         else {
           const to = targets[rnd(targets.length)];
           const r = f.svc.setStatus(id, to, 'user', to === 'done' ? { outcome: 'Rejected' } : {});
           if (r.eventId !== null) undoable = { id, eventId: r.eventId };
         }
       } catch (e) { if (!(e instanceof BadRequestException || e instanceof ConflictException)) throw e; }
-      for (const j of ids) expect(row(j).snoozeUntil !== null, `step ${i}`).toBe(row(j).status === 'snoozed');
+      for (const j of ids) {
+        const r = row(j);
+        expect([r.snoozeUntil !== null, r.snoozeForever].filter(Boolean).length, `step ${i}`).toBe(r.status === 'snoozed' ? 1 : 0);
+      }
     }
     expect(sawRestore).toBe(true); // the sequence did undo a move out of snoozed
   });

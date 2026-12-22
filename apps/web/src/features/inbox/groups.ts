@@ -10,7 +10,7 @@ export function inboxGroups(jobs: JobSummary[]) {
   // A failed job, or a copy stopped by its flag, is not being worked on; it waits for the user.
   const failed = initial.filter((j) => (j.error || j.stopped) && !j.progress);
   const working = initial.filter((j) => !failed.includes(j));
-  // Soonest wake first; a null wake time (a job snoozed under the earlier untimed rules, woken at the next tick) last. Date.parse: offsets differ.
+  // Soonest wake first; no wake time (a snooze with no wake date, or a legacy untimed row) sorts last. Date.parse: offsets differ.
   const at = (j: JobSummary) => (j.snoozeUntil ? Date.parse(j.snoozeUntil) : Number.MAX_SAFE_INTEGER);
   const snoozed = jobs.filter((j) => j.status === 'snoozed').sort((a, b) => at(a) - at(b));
   return { ready, initial, failed, working, snoozed };
