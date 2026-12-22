@@ -8,6 +8,12 @@ import { job, noLearning, renderWithClient } from '../../test/fixtures';
 import { readAfterMove } from '../detail/afterMove';
 import { ProfilePage } from './ProfilePage';
 
+/** Stands in for `!`: a lookup that found nothing fails the test naming what was missing, rather than dereferencing null. */
+const need = <T,>(v: T | null | undefined, what: string): NonNullable<T> => {
+  if (v === null || v === undefined) throw new Error(`no ${what}`);
+  return v as NonNullable<T>;
+};
+
 vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
 
 const base = { preferences: { minSalary: '$180k', workMode: 'remote-only', locations: ['NYC', 'Remote'], titles: 'Staff', companySize: '50+', preferredTech: ['TS'], dealbreakers: ['Onsite'], note: 'hi' },
@@ -31,7 +37,7 @@ describe('ProfilePage', () => {
     serve();
     renderWithClient(<ProfilePage />);
     expect(await screen.findByDisplayValue('$180k')).toBeTruthy();
-    expect(within(screen.getByRole('heading', { name: 'Resume' }).closest('section')!).getByText('cv.pdf')).toBeTruthy();
+    expect(within(need(screen.getByRole('heading', { name: 'Resume' }).closest('section'), 'Resume section')).getByText('cv.pdf')).toBeTruthy();
     expect(screen.getByDisplayValue('NYC, Remote')).toBeTruthy();
     expect((screen.getByLabelText('Work mode') as HTMLSelectElement).value).toBe('remote-only');
     expect(chips()).toEqual(['Onsite×']);
@@ -146,7 +152,7 @@ describe('ProfilePage', () => {
     renderWithClient(<ProfilePage />);
     fireEvent.click(await screen.findByRole('button', { name: copy.staleOk.all }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith(copy.staleOk.done, expect.anything()));
-    const opts = vi.mocked(toast).mock.calls.find((c) => c[0] === copy.staleOk.done)![1] as unknown as { action: { onClick: () => void } };
+    const opts = need(vi.mocked(toast).mock.calls.find((c) => c[0] === copy.staleOk.done), 'Dismiss all toast call')[1] as unknown as { action: { onClick: () => void } };
     opts.action.onClick();
     await waitFor(() => expect(posted.map((p) => p.length)).toEqual([LISTED_MAX, LISTED_MAX, 5]));
     expect(posted.flat()).toEqual(ids);
@@ -245,7 +251,7 @@ describe('ProfilePage', () => {
     });
     fireEvent.change(input, { target: { files: [new File(['x'], 'new.pdf', { type: 'application/pdf' })] } });
     await waitFor(() => expect(sent).toBeInstanceOf(FormData));
-    expect((sent!.get('file') as File).name).toBe('new.pdf');
+    expect((need(sent, 'resume upload body').get('file') as File).name).toBe('new.pdf');
     spy.mockRestore();
   });
 
@@ -643,7 +649,7 @@ describe('Auto-dismiss card', () => {
     await screen.findByText("Couldn't save. Your change was undone.");
     // Both ids are useId()'s, so they come from the live DOM, never hardcoded.
     const hint = screen.getByText(/^Jobs dismissed for a low score/);
-    const status = screen.getByText("Couldn't save. Your change was undone.").closest('[role="status"]')!;
+    const status = need(screen.getByText("Couldn't save. Your change was undone.").closest('[role="status"]'), 'save error status line');
     expect(quiet().getAttribute('aria-describedby')).toBe(`${hint.id} ${status.id}`);
     // ponytail: a regex, not the whole joined string - it proves the announced description ends with the error; the attribute line above is the pin for both ids and their order.
     expect(screen.getByRole('switch', { name: 'Skip confirmation for auto-dismissed jobs', description: /Couldn't save\. Your change was undone\.$/ })).toBe(quiet());
@@ -1298,7 +1304,7 @@ describe('Score weights card', () => {
     return st;
   };
   // Scoped to the card, so a label elsewhere on the page cannot answer for one of the six.
-  const card = () => screen.getByRole('heading', { name: 'Score weights' }).closest('section')!;
+  const card = () => need(screen.getByRole('heading', { name: 'Score weights' }).closest('section'), 'Score weights card');
   const input = (name: string) => within(card()).getByLabelText(name) as HTMLInputElement;
   const saves = () => screen.getByRole('button', { name: 'Save weights' });
   // The page is a skeleton until the profile lands, so every arm waits for the card's own save button first.
@@ -1579,9 +1585,9 @@ describe('Auto-dismiss card: copies and the track record', () => {
     stateful({ dupAnswers: answers(10, (i) => (i === 0 ? { company: bad, title: bad } : {})) });
     renderWithClient(<ProfilePage />);
     fireEvent.click(await screen.findByRole('button', { name: /How your answers compare/ }));
-    const li = screen.getAllByRole('listitem').find((x) => x.textContent?.includes('<b>bold</b>'))!;
+    const li = need(screen.getAllByRole('listitem').find((x) => x.textContent?.includes('<b>bold</b>')), 'list item holding the hostile text');
     expect(li.querySelector('b b')).toBeNull();
-    expect(li.querySelector('b')!.textContent).toBe(`${bad} - ${bad}`);
+    expect(need(li.querySelector('b'), '<b> element in that item').textContent).toBe(`${bad} - ${bad}`);
   });
 });
 
