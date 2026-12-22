@@ -257,9 +257,8 @@ for (const width of [360, 390, 1280]) {
     const notSaved = row('Skills').getByText('Not saved');
     const retry = row('Skills').getByRole('button', { name: 'Retry 9' });
     await expect(retry).toBeVisible();
-    await expect(row('Skills')).toContainText('Not saved');
+    await expect(notSaved).toBeVisible(); // sr-only passes and display:none does not: screen readers keep the words
     if (width === 1280) {
-      await expect(notSaved).toBeVisible();
       expect((await box(notSaved)).width, '"Not saved" drawn, not just read out').toBeGreaterThan(20); // sr-only still counts as visible
       const mid = async (l: typeof retry) => { const b = await box(l); return b.y + b.height / 2; };
       expect(Math.abs(await mid(notSaved) - await mid(retry)), '"Not saved" and Retry on one line').toBeLessThanOrEqual(1);
