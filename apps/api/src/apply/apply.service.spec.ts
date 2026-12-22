@@ -147,6 +147,13 @@ let ctxFails: boolean;
 let ctxHangs: boolean;
 /** The fake Chrome's context answers only once this settles. */
 let ctxHold: Promise<void> | null;
+/** The fake Chrome's newPage and clearCookies answer only once this settles. */
+let answerHold: Promise<void> | null;
+/** The fake Chrome's cookies, the names it was told to add and to clear, and its pages still open and ever opened. */
+let jar: { name: string; value: string; domain: string; path: string; expires: number }[];
+let added: string[];
+let clearedCookies: string[];
+let pages: { open: number; ever: number };
 /** What the gate reports as loaded, and what the fake Chrome was told to clear (S5). */
 let origins: string[];
 let cleared: string[];
@@ -165,12 +172,18 @@ const slowly = async (): Promise<void> => {
 };
 const opts: ApplyOpts = { cfg: { home: '', port: 3430, fakeReader: false } };
 
-/** A browser context that only takes Storage.clearDataForOrigin: each origin is noted in `cleared` and the log. */
+/** A browser context that only takes cookies and Storage.clearDataForOrigin: each origin is noted in `cleared` and the log. */
 const fakeCtx = () => ({
-  newPage: async () => ({ close: async () => undefined }),
+  newPage: async () => {
+    pages.ever++;
+    await answerHold;
+    pages.open++;
+    return { close: async () => void pages.open-- };
+  },
   newCDPSession: async () => ({ send: async (_m: string, p: { origin: string }) => (await slowly(), void (cleared.push(p.origin), log.push(`clear ${p.origin}`))) }),
-  cookies: async () => [],
-  addCookies: async () => undefined,
+  cookies: async () => jar,
+  addCookies: async (cs: { name: string }[]) => void added.push(...cs.map((c) => c.name)),
+  clearCookies: async (c: { name: string }) => (clearedCookies.push(c.name), await answerHold),
 }) as never;
 
 const build = (o: Partial<ApplyOpts> = {}) => {
@@ -196,6 +209,11 @@ beforeEach(async () => {
   ctxFails = false;
   ctxHangs = false;
   ctxHold = null;
+  answerHold = null;
+  jar = [];
+  added = [];
+  clearedCookies = [];
+  pages = { open: 0, ever: 0 };
   origins = [];
   cleared = [];
   slow = false;
@@ -2742,6 +2760,228 @@ describe('a keep-open timeout close in flight keeps the slot (b49 FU4)', () => {
     await vi.advanceTimersByTimeAsync(500);
     expect(cleared).toEqual([]);
     expect(cleanupOf(runId)).toEqual(['https://a.example']); // kept for the next boot
+  });
+
+  /** Holds the fake Chrome's newPage and clearCookies until the returned call. */
+  const holdAnswer = () => {
+    let answer!: () => void;
+    answerHold = new Promise<void>((r) => (answer = r));
+    return () => answer();
+  };
+  const cookie = (name: string) => ({ name, value: '1', domain: 'a.example', path: '/', expires: -1 });
+
+  it.each(['startOver', 'turnOff'])('%s: a late stored clear leaves the next run its context, and a session cookie that run sets is carried to run 3', async (path) => {
+    await twoRuns(path);
+    const answer = holdAnswer();
+    await vi.advanceTimersByTimeAsync(3000); // the close times out, the clear waits on its page and times out, run 2 starts
+    expect(runners).toHaveLength(2);
+    const ctx = () => (svc as unknown as { ctx?: unknown }).ctx;
+    const second = ctx();
+    expect(second).toBeDefined();
+    answer();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(ctx()).toBe(second);
+    jar = [cookie('sid')]; // run 2 signs in
+    svc.enqueue([job()]);
+    host(2).closed('crash');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(runners).toHaveLength(3);
+    expect(added).toEqual(['sid']);
+  });
+
+  it.each(['startOver', 'turnOff'])('%s: a stored clear whose page answers after its chore timed out clears nothing under the next run', async (path) => {
+    const { runId } = await twoRuns(path);
+    const answer = holdAnswer();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(runners).toHaveLength(2);
+    answer();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(cleared).toEqual([]);
+    expect(cleanupOf(runId)).toEqual(['https://a.example']);
+    expect(pages).toEqual({ open: 0, ever: 1 }); // its own page is closed
+  });
+
+  it.each(['startOver', 'turnOff'])('control, %s: a stored clear whose page answers slowly inside the bound clears', async (path) => {
+    const { runId } = await twoRuns(path);
+    const answer = holdAnswer();
+    await vi.advanceTimersByTimeAsync(1500); // the close timed out; the clear waits on its page
+    expect(pages.ever).toBe(1);
+    expect(runners).toHaveLength(1);
+    answer();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(cleared).toEqual(['https://a.example']);
+    expect(cleanupOf(runId)).toEqual([]);
+    expect(runners).toHaveLength(2);
+  });
+
+  describe("a run's own close, on the real runner", () => {
+    let real: ApplyRunner;
+    /** Run A on the real runner with no Chrome: it filled a form on a.example, which set two cookies. The runs after it are fakes. */
+    const start = async () => {
+      svc.onModuleDestroy();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      f.handle.db.update(profile).set({ applyKeepOpenMin: 1 }).where(eq(profile.id, 1)).run();
+      origins = ['https://a.example'];
+      jar = [cookie('one'), cookie('two')];
+      const gate = { origins: () => origins, passes: () => [], forget: () => undefined, dropBodies: () => undefined } as unknown as Gate;
+      let first = true;
+      svc = build({
+        minuteMs: 300,
+        choreMs: 1000,
+        runner: (ro) => {
+          if (!first) {
+            runners.push(new FakeRunner(ro, log, runners.length + 2));
+            return runners[runners.length - 1] as unknown as Runner;
+          }
+          first = false;
+          real = new ApplyRunner({ ...ro, gate });
+          Object.assign(real, {
+            run: async () => {
+              Object.assign(real, { ctx: await ro.context(), atFirstFill: [] });
+              ro.host.setState('running');
+              ro.host.step({ kind: 'ok', text: 'Opened' });
+              return new Promise<void>(() => undefined);
+            },
+          });
+          return real as unknown as Runner;
+        },
+      });
+      const { runId } = svc.enqueue([job()]).queued[0];
+      await flush();
+      await svc.stop(runId);
+      return runId;
+    };
+    /** Each way a chore gets to the run's close; every one leaves a run queued behind it. */
+    const ways: [string, (runId: number) => Promise<void>][] = [
+      ['Start over', async (runId) => void svc.startOver(runId)],
+      ['Start over joining the keep-open close in flight', async (runId) => {
+        await vi.advanceTimersByTimeAsync(400);
+        svc.startOver(runId);
+      }],
+      ["a No at confirm, after another chore's timeout", async (runId) => {
+        Object.assign(real, { maybeSent: true });
+        closeHook = () => new Promise<void>(() => undefined); // the reset at confirm never settles: the generation moves on
+        await svc.close(runId);
+        await vi.advanceTimersByTimeAsync(1100);
+        closeHook = null;
+        expect(run(runId).state).toBe('confirm');
+        svc.confirm(runId, false);
+        svc.enqueue([job()]);
+      }],
+    ];
+
+    it.each(ways)('%s: Chrome answers after the chore timed out: nothing more is cleared under the next run', async (_n, go) => {
+      const runId = await start();
+      const answer = holdAnswer();
+      await go(runId);
+      await vi.advanceTimersByTimeAsync(3000); // the close, then the stored clear it queued, time out
+      expect(runners).toHaveLength(1);
+      expect(clearedCookies).toEqual(['one']); // asked before the bound
+      answer();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(cleared).toEqual([]);
+      expect(clearedCookies).toEqual(['one']);
+      expect(cleanupOf(runId)).toEqual(['https://a.example']);
+      expect(pages.open).toBe(0);
+    });
+
+    it.each(ways)('control, %s: Chrome answers slowly inside the bound: all is cleared before the next run', async (_n, go) => {
+      const runId = await start();
+      const answer = holdAnswer();
+      await go(runId);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(cleared).toEqual([]);
+      expect(runners).toHaveLength(0);
+      answer();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(cleared).toEqual(['https://a.example']);
+      expect(clearedCookies).toEqual(['one', 'two']);
+      expect(runners).toHaveLength(1);
+    });
+
+    const holdLaunch = () => {
+      let up!: () => void;
+      ctxHold = new Promise<void>((r) => (up = r));
+      return () => up();
+    };
+    /** Each chore that opens the browser, waiting on a launch (`late` answers it), with the session cookies carried for the next run and a run queued. */
+    const launches: [string, number, () => Promise<{ carried: string[]; late: () => void }>][] = [
+      ['the stored clear', 1500, async () => {
+        await twoRuns('startOver'); // the close times out at 1000, then the clear starts
+        jar = [cookie('sid')];
+        Object.assign(svc, { carry: [...jar] });
+        return { carried: ['sid'], late: holdLaunch() };
+      }],
+      ["a No at confirm's close", 500, async () => {
+        const runId = await start();
+        Object.assign(real, { maybeSent: true });
+        await svc.close(runId);
+        await vi.advanceTimersByTimeAsync(10); // the reset at confirm carries the session cookies
+        const late = holdLaunch(); // before the No: its chore starts at once
+        svc.confirm(runId, false);
+        svc.enqueue([job()]);
+        return { carried: ['one', 'two'], late };
+      }],
+    ];
+    const ctxNow = () => (svc as unknown as { ctx?: unknown }).ctx;
+
+    it.each(launches)('%s: a launch that answers after its chore timed out does not replace the context of the next run', async (_n, _at, go) => {
+      const { carried, late } = await go();
+      const before = runners.length;
+      await vi.advanceTimersByTimeAsync(1500);
+      ctxHold = null; // the next run's own launch is quick
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(runners).toHaveLength(before + 1);
+      const mine = ctxNow();
+      expect(mine).toBeDefined();
+      late();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(ctxNow()).toBe(mine);
+      expect(added).toEqual(carried);
+      expect(cleared).toEqual([]);
+    });
+
+    it.each(launches)('%s: a launch that answers after its chore timed out, while the next run launches, leaves that run the carried cookies', async (_n, _at, go) => {
+      const { carried, late } = await go();
+      const before = runners.length;
+      await vi.advanceTimersByTimeAsync(1500);
+      const up = holdLaunch();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(runners).toHaveLength(before + 1);
+      late();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(added).toEqual([]);
+      up();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(added).toEqual(carried);
+      expect(cleared).toEqual([]);
+    });
+
+    it.each(launches)('control, %s: a slow launch inside the bound gets the carried cookies and clears; the next run gets them too', async (_n, at, go) => {
+      const { carried, late } = await go();
+      const before = runners.length;
+      await vi.advanceTimersByTimeAsync(at);
+      expect(added).toEqual([]);
+      late();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(cleared).toEqual(['https://a.example']);
+      expect(runners).toHaveLength(before + 1);
+      expect(added).toEqual([...carried, ...carried]);
+    });
+
+    it('a close that reaches its clear only after its chore timed out opens no page under the next run', async () => {
+      const runId = await start();
+      let closed!: () => void;
+      (real as unknown as { pages: unknown[] }).pages.push({ close: () => new Promise<void>((r) => (closed = r)) });
+      svc.startOver(runId);
+      await vi.advanceTimersByTimeAsync(1500); // the close times out; the stored clear it queued clears, and run 2 starts
+      expect(runners).toHaveLength(1);
+      expect(pages.ever).toBe(1);
+      closed();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(pages.ever).toBe(1);
+      expect(clearedCookies).toEqual([]);
+    });
   });
 
   describe.each([

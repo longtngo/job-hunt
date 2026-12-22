@@ -212,9 +212,10 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
       for (const r of rows) {
         if (stale()) return;
         const json = this.json(r);
-        const ctx = await this.context();
+        const ctx = await this.context(stale);
         if (stale()) return; // the chore timed out while the browser was starting: a later run may hold the slot
-        await clearUnsent(ctx, { origins: json.cleanup ?? [], atFirstFill: null, walls: [] });
+        await clearUnsent(ctx, { origins: json.cleanup ?? [], atFirstFill: null, walls: [] }, stale);
+        if (stale()) return; // not all cleared: the row keeps its origins
         this.db.update(applyRuns).set({ fieldsJson: JSON.stringify({ ...json, cleanup: [] }) }).where(eq(applyRuns.id, r.id)).run();
       }
     } finally {
@@ -375,7 +376,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
     this.end(runId, 'confirm', 'not-sent');
     // The clear waits for a free slot: a later run may be live on the same site (its storage must stay).
     // After a restart there is no runner: the origins on the row are cleared instead.
-    this.deferred.push(runner ? () => runner.close('not-sent') : this.clearChore);
+    this.deferred.push(runner ? (stale) => runner.close('not-sent', stale) : this.clearChore);
     this.changed();
   }
 
@@ -640,7 +641,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
     this.db.update(applyRuns).set({ state: 'starting', startedAt: new Date(this.now()) }).where(eq(applyRuns.id, r.id)).run();
     const l = { id: r.id, gen: this.generation, jobId: r.jobId, job: { company: d.company ?? '', title: d.title ?? '', description: d.parse?.description ?? '' }, turn: null, steps: [], json: { ...EMPTY, companyKey: companyKey(d.company ?? '') }, stopped: false, handing: null, ended: new AbortController(), polledAt: this.now(), stoppedAt: 0, lastInput: 0, keepMin: 10, closeAt: null, launchFailed: false } as Omit<Live, 'runner'> as Live;
     l.runner = this.newRunner({
-      context: () => this.context().catch((e: unknown) => {
+      context: (stale) => this.context(stale).catch((e: unknown) => {
         l.launchFailed = true;
         throw e;
       }),
@@ -665,8 +666,9 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** The apply browser's context; after a reset, with the session cookies it had. Public so the Greenhouse sign-in shares its cookie carry. */
-  async context(): Promise<BrowserContext> {
+  async context(stale: () => boolean = () => false): Promise<BrowserContext> {
     const c = await this.browser.context();
+    if (stale()) return c; // the caller's chore timed out during the launch: `ctx` and the carry are the next run's
     this.ctx = c;
     const carry = this.carry.splice(0);
     if (carry.length) await c.addCookies(carry).catch((e: unknown) => this.warn('cookies', e));
@@ -682,6 +684,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async reset(stale: () => boolean = () => false): Promise<void> {
+    if (stale()) return; // a late clear's reset: the context is the next run's
     const c = this.ctx;
     this.ctx = undefined;
     // A second reset with no context in between keeps what the first carried.
@@ -886,7 +889,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
   /** Frees the slot at once (nothing awaits the browser); the close runs on the chore chain; a close already in flight is joined (Runner.close returns it), so the next run starts after it (or the chore limit). */
   private freeSlot(l: Live): void {
     this.endLive(l);
-    this.after('close', () => l.runner.close('closed-by-you'));
+    this.after('close', (stale) => l.runner.close('closed-by-you', stale));
   }
 
   private endLive(l: Live): void {

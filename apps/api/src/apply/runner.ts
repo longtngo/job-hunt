@@ -61,7 +61,7 @@ export interface RunHost {
 }
 type Timing = { settleMs: number; pollMs: number; actionMs: number; quietSettleMs: number; pendingCapMs: number; upload: UploadMs };
 export type RunnerOpts = {
-  context: () => Promise<BrowserContext>;
+  context: (stale?: () => boolean) => Promise<BrowserContext>;
   gate: Gate;
   models: Models;
   host: RunHost;
@@ -470,6 +470,8 @@ export class ApplyRunner {
   private closing = false;
   /** The close in flight (set with `closing`): a repeat close returns it. */
   private closeRun?: Promise<void>;
+  /** Whether the service chore waiting on the close timed out: a later run may hold the browser. */
+  private stale = () => false;
   private questions: Question[] = [];
   private readonly drafting = new Set<string>();
   private readonly log = new Logger('apply');
@@ -905,8 +907,10 @@ export class ApplyRunner {
    * Closes the pages; a run ending unsent (UNSENT, or No at confirm) then clears what the sites kept (clearUnsent), before
    * host.closed frees the slot. Cookies changed during an open wall turn (up to before the pages close: a pagehide write
    * is not the login), or since the pages closed (confirm: a later run may be live), count as a wall's: kept.
+   * `stale` comes from a service chore and also covers a close in flight that the chore joins.
    */
-  async close(reason: ApplyReason): Promise<void> {
+  async close(reason: ApplyReason, stale?: () => boolean): Promise<void> {
+    if (stale) this.stale = stale;
     if (this.confirmPending && reason !== 'not-sent') return this.confirming!; // the move to confirm is pending: a repeat never turns it into a close (the question must survive); only a No may close
     if (this.closing) return this.closeRun; // a repeat joins the close in flight: whoever frees the slot waits for the same end
     // The forward click was committed, or the user sent the form, and may have sent: confirm, never unsent; only a later No clears.
@@ -923,7 +927,7 @@ export class ApplyRunner {
     const unsent = this.state === 'confirm' ? reason === 'not-sent' : this.state !== 'submitted' && UNSENT.has(reason);
     try {
       // A run at confirm had its browser closed (its session files deleted): the clear runs on the context now open.
-      const ctx = unsent && this.ctx ? (this.state === 'confirm' ? await this.o.context() : this.ctx) : undefined;
+      const ctx = unsent && this.ctx ? (this.state === 'confirm' ? await this.o.context(() => this.stale()) : this.ctx) : undefined;
       const open = this.wallStart && ctx ? { start: this.wallStart, end: await ctx.cookies() } : null;
       await this.closePages(unsent); // first: a page's pagehide may still write storage or a cookie
       // A No at confirm reaches here only once no run holds the slot (ApplyService.confirm defers it): a later run's own
@@ -931,8 +935,8 @@ export class ApplyRunner {
       if (unsent && ctx && this.ended?.origins.length) {
         const [start, end] = await Promise.all([this.ended.cookies, ctx.cookies()]);
         const later = { start, end };
-        await clearUnsent(ctx, { origins: this.ended.origins, atFirstFill: this.atFirstFill, walls: [...this.walls, later, ...(open ? [open] : [])] });
-        this.o.host.record({ cleanup: [] }); // done: a restart has nothing left to clear
+        await clearUnsent(ctx, { origins: this.ended.origins, atFirstFill: this.atFirstFill, walls: [...this.walls, later, ...(open ? [open] : [])] }, () => this.stale());
+        this.o.host.record({ cleanup: [] }); // done: a restart has nothing left to clear (after a stale clear the service refuses this write: hostFor)
       }
     } finally {
       this.o.host.closed(reason);
