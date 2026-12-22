@@ -145,7 +145,7 @@ describe('the late hand-back guard stops when its window ends', () => {
     (document.activeElement as HTMLElement).blur();
     land();
     await Promise.resolve(); // the resolved undo queues `settle`, which runs on that microtask
-    expect(document.activeElement).toBe(card); // armed: `beforeToasts` is Filter, what sonner hands focus back to
+    expect(document.activeElement).toBe(card); // `settle` took it; arming is pinned by "a late hand-back from the card to Filter is undone, once"
     vi.advanceTimersByTime(2000); // the window ends, so `stop` has dropped the focusin listener
     filter.focus(); // a hand-back-shaped move: Filter the target, the card its relatedTarget, and no press
     expect(document.activeElement).toBe(filter);
