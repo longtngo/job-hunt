@@ -15,7 +15,7 @@ export function Progress({ job: j, onFix, onArchive }: { job: JobSummary; onFix:
         <div className="mt-1.5 text-xs text-lo">{copy.runFailed(err.run, err.message)}</div>
         <div className="mt-1.5 flex flex-wrap gap-1.5">
           {err.kind !== 'site_blocked' && <Button size="sm" variant="outline" disabled={run.isPending} onClick={(e) => { e.stopPropagation(); run.mutate({ id: j.id, kind: err.run }); }}>Retry</Button>}
-          {j.status === 'initialized' && err.run !== 'read' && <Button size="sm" variant="outline" disabled={run.isPending} onClick={(e) => { e.stopPropagation(); void (onArchive ?? archive)(); }}>Archive</Button>}
+          {j.status === 'initialized' && err.run !== 'read' && <Button size="sm" variant="outline" disabled={run.isPending} onClick={(e) => { e.stopPropagation(); void (onArchive ?? archive)(); }}>{j.archived ? 'Restore' : 'Archive'}</Button>}
           {err.run === 'read' && <Button size="sm" variant="outline" onClick={(e) => { e.stopPropagation(); onFix(j.id); }}>Give PDF or text</Button>}
         </div>
       </>

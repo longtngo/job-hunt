@@ -43,7 +43,7 @@ beforeEach(() => {
   localStorage.clear(); calls.length = 0; onOpen.mockClear(); onClose.mockClear(); vi.mocked(toast).mockClear(); vi.mocked(toast.error).mockClear();
   server.use(
     http.post('*/api/jobs/:id/status/undo', async ({ request, params }) => { calls.push({ method: 'POST', url: `/api/jobs/${params.id}/status/undo`, body: await request.json() }); return HttpResponse.json(detail(Number(params.id))); }),
-    http.patch('*/api/jobs/:id', async ({ params }) => { calls.push({ method: 'PATCH', url: `/api/jobs/${params.id}`, body: null }); return HttpResponse.json({}); }),
+    http.patch('*/api/jobs/:id', async ({ request, params }) => { calls.push({ method: 'PATCH', url: `/api/jobs/${params.id}`, body: await request.json() }); return HttpResponse.json({}); }),
     http.get('*/api/jobs/:id/runs', () => HttpResponse.json([])),
   );
 });
@@ -209,6 +209,28 @@ describe.each(['read', 'research'] as const)('after a move: Archive on a failed 
     await undone();
     await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
     expect(onOpen).not.toHaveBeenCalled();
+  });
+});
+
+// The server refuses AI work on an archived job with "Restore the job first": where Archive was, the panel offers that.
+describe('an archived job offers Restore where it offered Archive', () => {
+  const error = (run: 'read' | 'research') => ({ run, kind: 'ai_timeout', message: 'Timed out.' }) as const;
+  it.each([
+    ['the ⋯ menu', { status: 'applied' }, true],
+    ["a failed read's panel", { status: 'initialized', error: error('read') }, false],
+    ["a failed research's panel", { status: 'initialized', error: error('research') }, false],
+  ] as const)('%s: Restore sends archived false and the panel stays', async (_l, o, menu) => {
+    await mount(detail(12, { ...o, archived: true }), { mode: 'next' });
+    const at = within(menu ? await openActions() : screen.getByRole('dialog'));
+    const role = menu ? 'menuitem' : 'button';
+    expect(at.queryByRole(role, { name: 'Archive' })).toBeNull();
+    fireEvent.click(at.getByRole(role, { name: 'Restore' }));
+    await patched();
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+    expect(calls).toEqual([{ method: 'PATCH', url: '/api/jobs/12', body: { archived: false } }]);
+    expect(vi.mocked(toast)).not.toHaveBeenCalled();
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
   });
 });
 

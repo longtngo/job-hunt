@@ -233,7 +233,7 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
             {/* Its Why's Score it is the way: both would send two requests. */}
             {canScore && <DropdownMenuItem disabled={run.isPending} onSelect={rescore}>Re-score</DropdownMenuItem>}
             {(canRead || canResearch || canScore) && <DropdownMenuSeparator />}
-            <DropdownMenuItem onSelect={archive}>Archive</DropdownMenuItem>
+            <DropdownMenuItem onSelect={archive}>{d.archived ? 'Restore' : 'Archive'}</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
         <Button size="sm" variant="ghost" className="ml-auto" onClick={() => setClosed(othersClosed ? new Set() : new Set(SECTIONS))}>{othersClosed ? 'Expand all' : 'Collapse all'}</Button>

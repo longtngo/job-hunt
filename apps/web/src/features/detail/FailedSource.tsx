@@ -48,7 +48,7 @@ export function FailedSource({ job: j, onArchive, inline = false }: { job: JobDe
       <div className="mt-3 flex gap-1.5">
         <Button disabled={setSource.isPending || !(path || text.trim())} onClick={read}>Read it</Button>
         {err?.kind !== 'site_blocked' && j.url !== '' && <Button variant="outline" disabled={run.isPending} onClick={() => run.mutate({ id: j.id, kind: 'read', fromLink: true })}>Retry the link</Button>}
-        {!inline && <Button variant="ghost" onClick={onArchive}>Archive</Button>}
+        {!inline && <Button variant="ghost" onClick={onArchive}>{j.archived ? 'Restore' : 'Archive'}</Button>}
       </div>
     </div>
   );
