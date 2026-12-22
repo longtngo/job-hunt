@@ -1,5 +1,5 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
-import { frames } from './support';
+import { clickToast, frames } from './support';
 
 // Snoozed against the real API (fake AI), one job per test, found by its own company name: the server is shared with other files.
 const H = { 'x-job-hunt': '1' };
@@ -94,7 +94,7 @@ test('snooze 1 hour from the split button, Specify a date, Change…, Wake now a
   await expect(row(page, 'inbox-todecide', a.company)).toHaveCount(1, WAIT);
   await expect(ra).toHaveCount(0);
   const toast = page.locator('[data-sonner-toast]').filter({ hasText: a.company }).filter({ hasText: 'back to To decide' });
-  await toast.getByRole('button', { name: 'Undo' }).click();
+  await clickToast(page, toast, 'Undo');
   await expect(ra).toHaveCount(1, WAIT);
   await expect(ra).toContainText(WHEN('\\d+:\\d\\d\\s?[AP]M'));
   expect((await apiJob(request, a.id)).status).toBe('snoozed');

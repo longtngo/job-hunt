@@ -1,4 +1,5 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { clickToast } from './support';
 
 // A toast's button works with a real mouse click while the job panel (a modal) is open, and the click does not close the panel.
 const H = { 'x-job-hunt': '1' };
@@ -16,7 +17,14 @@ test("a toast's Undo can be clicked while the job panel is open", async ({ page,
     await page.getByRole('menuitem', { name: /^1 hour/ }).click();
     const toast = page.locator('[data-sonner-toast]').filter({ hasText: `Snoozed ${company} until` });
     await expect(toast).toBeVisible({ timeout: 30_000 });
-    await toast.getByRole('button', { name: 'Undo' }).click({ timeout: 10_000 });
+    // another toast in front of ours, as another spec's waking job puts one
+    await page.evaluate(async () => {
+      const url = performance.getEntriesByType('resource').map((e) => e.name).find((n) => /\/deps\/sonner\.js/.test(n))!;
+      const m = await import(/* @vite-ignore */ url);
+      m.toast('Cover probe', { duration: 60_000 });
+    });
+    await expect(page.locator('[data-sonner-toast][data-front="true"]')).toContainText('Cover probe');
+    await clickToast(page, toast, 'Undo');
     await expect.poll(async () => ((await (await request.get(`/api/jobs/${id}`)).json()) as { status: string }).status, { timeout: 30_000 }).not.toBe('snoozed');
     await page.waitForTimeout(800); // past the panel's close animation, which would still show it
     await expect(page.getByRole('dialog')).toBeVisible();
@@ -39,7 +47,7 @@ test("a toast's action can be clicked while a dialog is open, and the dialog sta
   const toast = page.locator('[data-sonner-toast]').filter({ hasText: 'Dialog probe' });
   await expect(toast).toBeVisible();
   await page.waitForTimeout(700); // past the toast's entrance
-  await toast.getByRole('button', { name: 'Act' }).click();
+  await clickToast(page, toast, 'Act');
   await expect.poll(() => page.evaluate(() => (window as { acted?: boolean }).acted)).toBe(true);
   await page.waitForTimeout(800); // past a close animation
   await expect(page.getByRole('dialog')).toBeVisible();

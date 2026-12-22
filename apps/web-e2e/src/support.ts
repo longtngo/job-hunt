@@ -54,6 +54,13 @@ const measure = (loc: Locator) => loc.evaluateAll((els) => {
   }));
 });
 
+/** Click a toast's button. Specs share one server, so another file's toast can cover ours in sonner's collapsed stack, and click()'s
+ * hit test fails before it moves the mouse: hover the front toast first, which opens the stack as a real pointer would. */
+export const clickToast = async (page: Page, toast: Locator, name: string) => {
+  await page.locator('[data-sonner-toast][data-front="true"]').hover({ timeout: 10_000 });
+  await toast.getByRole('button', { name }).click({ timeout: 10_000 });
+};
+
 /** A job as GET /api/jobs lists it, for specs that answer the API themselves. */
 export const job = (id: number, company: string, o: object = {}) => ({
   id, url: `https://example.com/focus/${id}`, status: 'ingested', outcome: null, company, companySource: 'post', via: [], title: 'Engineer',
