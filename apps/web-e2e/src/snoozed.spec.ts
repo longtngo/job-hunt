@@ -20,6 +20,11 @@ const row = (page: Page, section: string, company: string) => page.locator(`[ari
 const fold = (page: Page, title: string) => page.getByRole('heading', { name: title, exact: true }).getByRole('button');
 const move = async (page: Page, option: string | RegExp) => {
   await page.getByRole('combobox', { name: 'Status' }).click();
+  // The menu opens scrolled down; scrolling up drops the arrow and shifts the rows 24px, so click only after it is gone.
+  const up = page.locator('[data-slot="select-scroll-up-button"]');
+  await expect(up).toBeVisible();
+  await page.getByRole('option', { name: option }).scrollIntoViewIfNeeded();
+  await expect(up).toHaveCount(0);
   await page.getByRole('option', { name: option }).click();
 };
 const apiJob = async (request: APIRequestContext, id: number) => (await (await request.get(`/api/jobs/${id}`)).json()) as { status: string; outcome: string | null; snoozeUntil: string | null };
