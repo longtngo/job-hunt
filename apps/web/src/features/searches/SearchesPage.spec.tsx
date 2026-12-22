@@ -1094,6 +1094,30 @@ describe('SearchesPage run window', () => {
     expect(document.querySelectorAll('[data-slot="collapsible-trigger"]')[1].getAttribute('aria-expanded')).toBe('true');
   });
 
+  it('a double click adds one window, and Load more works again once the reply lands', async () => {
+    server.use(http.get('*/api/searches/:id/runs', async ({ request }) => {
+      const days = new URL(request.url).searchParams.get('days');
+      asked.push(days);
+      await new Promise((r) => setTimeout(r, 300)); // the window is still in flight when the second click lands
+      const kept = all.filter((r) => Date.parse(r.startedAt) >= Date.now() - Number(days) * DAY);
+      return HttpResponse.json({ runs: kept, olderCount: all.length - kept.length });
+    }));
+    show();
+    const btn = await screen.findByRole('button', { name: 'Load more (3 older runs)' });
+    btn.focus();
+    fireEvent.click(btn);
+    fireEvent.click(btn); // two quick clicks, one tick: the second must land on an inert button
+    await waitFor(() => expect(asked.length).toBeGreaterThanOrEqual(2));
+    expect(btn.getAttribute('aria-disabled')).toBe('true'); // inert while the next window loads
+    expect(document.activeElement).toBe(btn); // and it keeps focus, so the press is not lost
+    await waitFor(() => expect(cards()).toBeGreaterThanOrEqual(3)); // the 14-day window landed; the 10-day run joined
+    expect(asked).toEqual(['7', '14']); // one window, not two
+    await waitFor(() => expect(btn.getAttribute('aria-disabled')).toBeNull());
+    fireEvent.click(btn);
+    await screen.findByRole('button', { name: 'Load more (1 older run)' });
+    expect(asked).toEqual(['7', '14', '21']);
+  });
+
   it('a stored value that is not a choice reads as 7 days', async () => {
     localStorage.setItem('jh.searchRunDays', '"soon"');
     show();

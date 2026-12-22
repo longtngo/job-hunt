@@ -151,7 +151,7 @@ function Selected({ search: s, reason, onOpen, onDeleted }: { search: SearchView
         : list.runs.length === 0 && <p className="text-sm text-muted-foreground">{list.olderCount > 0 && days !== null ? `No runs in the last ${days} days.` : 'No runs yet. Run now, or wait for the schedule.'}</p>}
       {list?.runs.map((r) => <RunCard key={r.id} run={r} searchId={s.id} open={open.ids.includes(r.id)}
         onOpenChange={(o) => setOpen((p) => ({ ...p, ids: o ? [...p.ids, r.id] : p.ids.filter((x) => x !== r.id) }))} canRun={!reason} pending={run.isPending} onRun={() => start(r.id)} runError={from === r.id ? run.error?.message : undefined} legacy={legacyId === r.id} onOpen={onOpen} />)}
-      {list && list.olderCount > 0 && <Button variant="outline" className="justify-self-start" onClick={() => setExtra((x) => x + 7)}>Load more ({plural(list.olderCount, 'older run')})</Button>}
+      {list && list.olderCount > 0 && <Button variant="outline" disabled={runs.isPlaceholderData} className="justify-self-start" onClick={() => setExtra((x) => x + 7)}>Load more ({plural(list.olderCount, 'older run')})</Button>}
     </section>
   );
 }
