@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Page, type Request } from '@playwright/test';
 import { openSettings } from './support';
 
 // The learning scorer on the real e2e API (fake AI): five jobs are scored by the fake pipeline, rated in the detail panel, and the
@@ -10,6 +10,22 @@ const URLS = [1, 2, 3, 4, 5].map((i) => `https://example.com/learning/${i}`);
 type Row = { id: number; url: string; title: string; score: number | null };
 const mine = async (api: APIRequestContext) =>
   ((await (await api.get('/api/jobs')).json()) as { jobs: Row[] }).jobs.filter((j) => URLS.includes(j.url));
+
+// Learn now's mutation settles only after its refetches (jobs, job, activity, learning) are answered, and the hand-off to the status
+// line waits for that. Watch from before the click; `settled()` is true once the POST is answered and every request since, at least
+// one of them the learning refetch, is answered. Until then the routed running body must stay in place.
+// ponytail: counting open requests misses a refetch sent after the count reaches zero; upgrade: match each refetch by url.
+const watchLearn = (page: Page) => {
+  let answered = false, open = 0, refetched = false;
+  const onReq = (r: Request) => { open++; if (answered && /\/api\/learning(\?|$)/.test(r.url())) refetched = true; };
+  const onEnd = () => { open--; };
+  const onRes = (r: { request(): Request }) => { if (r.request().method() === 'POST' && /\/api\/learning\/run$/.test(r.request().url())) answered = true; };
+  page.on('request', onReq); page.on('requestfinished', onEnd); page.on('requestfailed', onEnd); page.on('response', onRes);
+  return {
+    settled: () => answered && refetched && open === 0,
+    off: () => { page.off('request', onReq); page.off('requestfinished', onEnd); page.off('requestfailed', onEnd); page.off('response', onRes); },
+  };
+};
 
 test('rate five jobs, see what it learned, edit the preferences, switch it off, and opt a job out', async ({ page, request }) => {
   test.setTimeout(240_000);
@@ -59,6 +75,7 @@ test('rate five jobs, see what it learned, edit the preferences, switch it off, 
     let release!: () => void;
     const held = new Promise<void>((r) => (release = r));
     await page.route('**/api/learning/run', async (route) => { await held; await route.continue(); });
+    const watch2 = watchLearn(page);
     await learnNow.focus();
     await learnNow.click();
     await page.evaluate(() => window.dispatchEvent(new Event('focus'))); // refetch on focus, POST still held
@@ -67,6 +84,8 @@ test('rate five jobs, see what it learned, edit the preferences, switch it off, 
     body = { ...running, run: { state: 'running', at: new Date(Date.now() + 60_000).toISOString() } };
     release();
     await expect.poll(focused).toBe('Learning from your ratings…');
+    await expect.poll(watch2.settled, WAIT).toBe(true);
+    watch2.off();
     await page.unroute('**/api/learning/run');
     await page.unroute('**/api/learning');
     await expect.poll(focused, WAIT).toBe('Learned from your ratings just now.');
@@ -77,11 +96,14 @@ test('rate five jobs, see what it learned, edit the preferences, switch it off, 
     let answer!: () => void;
     const late = new Promise<void>((r) => (answer = r));
     await page.route('**/api/learning/run', async (route) => { const res = await route.fetch(); await late; await route.fulfill({ response: res }); });
+    const watch3 = watchLearn(page);
     await learnNow.focus();
     await learnNow.click();
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await expect.poll(focused).toBe('Learning from your ratings…');
     answer();
+    await expect.poll(watch3.settled, WAIT).toBe(true);
+    watch3.off();
     await page.unroute('**/api/learning/run');
     await page.unroute('**/api/learning');
     await expect.poll(focused, WAIT).toBe('Learned from your ratings just now.');
