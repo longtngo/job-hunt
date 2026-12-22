@@ -276,8 +276,8 @@ function useDismissStale<V>(send: (v: V) => Promise<{ ids: number[] }>, which: (
     onMutate: async (v: V) => {
       const ids = new Set(which(qc, v));
       await Promise.all([qc.cancelQueries({ queryKey: ['jobs'] }), qc.cancelQueries({ queryKey: ['profile'] }), ...[...ids].map((id) => qc.cancelQueries({ queryKey: ['job', id] }))]);
-      // The Profile banner's count drops at once too: all -> 0; per job -> minus the ids that show the label now and that the server's count includes (it leaves snoozed out; never below 0).
-      const staleNow = (qc.getQueryData<JobsData>(['jobs'])?.jobs ?? []).filter((j) => ids.has(j.id) && j.stale && j.status !== 'snoozed').length;
+      // The Profile banner's count drops at once too: all -> 0; per job -> minus the ids that show the label now and that the server's count includes (never below 0).
+      const staleNow = (qc.getQueryData<JobsData>(['jobs'])?.jobs ?? []).filter((j) => ids.has(j.id) && j.stale).length;
       const prev = qc.getQueryData<ProfileData>(['profile'])?.staleCount;
       qc.setQueryData<ProfileData>(['profile'], (d) => d && { ...d, staleCount: all ? 0 : Math.max(0, d.staleCount - staleNow) });
       setStale(qc, ids, false);

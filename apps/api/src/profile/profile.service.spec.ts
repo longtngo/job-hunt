@@ -9,6 +9,7 @@ import { openDb, type DbHandle } from '../db/db';
 import { duplicateAnswers, jobs, profile, runs } from '../db/schema';
 import { JobsService, type RunRow } from '../jobs/jobs.service';
 import { defaultClassify } from '../jobs/test-helpers';
+import { SnoozeWaker } from '../jobs/snooze-waker';
 import { PipelineService, type Handler } from '../pipeline/pipeline.service';
 import { LinkedinLane } from '../reader/linkedin-lane';
 import { profileIsEmpty } from './empty';
@@ -219,7 +220,7 @@ describe('I11 profile version', () => {
   });
 
   describe('dismissAllStale follows the card rule', () => {
-    it('dismisses stale and stale+snoozed, leaves archived and fresh; Undo (per id) brings them back and staleCount returns', async () => {
+    it('a snoozed job (dated or with no wake date) has no label, count, Dismiss or Re-score until it wakes; archived and fresh are left', async () => {
       svc.update({ resumeText: 'cv' });
       svc.update({ preferences: PREFS }); // version 3
       const mk = async (version: number) => {
@@ -229,22 +230,36 @@ describe('I11 profile version', () => {
         handle.db.insert(runs).values({ jobId: id, kind: 'score', state: 'done', createdAt: new Date(), profileVersion: version, outputJson: JSON.stringify(OUT.score), finishedAt: new Date() }).run();
         return id;
       };
-      const stale = await mk(2);
-      const snoozed = await mk(2);
+      const plain = await mk(2);
+      const dated = await mk(2);
+      const forever = await mk(2);
       const archived = await mk(2);
       const fresh = await mk(3);
-      handle.db.update(jobs).set({ status: 'snoozed' }).where(eq(jobs.id, snoozed)).run();
+      const from = handle.db.select().from(jobs).where(eq(jobs.id, forever)).get()!.status as 'ingested';
+      jobsSvc.setStatus(dated, 'snoozed', 'user', { snoozeUntil: new Date(Date.now() + 3_600_000).toISOString() });
+      jobsSvc.setStatus(forever, 'snoozed', 'user', { snoozeForever: true });
       handle.db.update(jobs).set({ archivedAt: new Date() }).where(eq(jobs.id, archived)).run();
-      const before = svc.get().staleCount;
-      expect(before).toBe(1); // the sweep's count leaves the snoozed one alone
-      expect(svc.dismissAllStale().ids.sort()).toEqual([stale, snoozed].sort());
+      const flags = () => [plain, dated, forever].map((id) => jobsSvc.list().jobs.find((j) => j.id === id)!.stale);
       const key = (id: number) => handle.db.select().from(jobs).where(eq(jobs.id, id)).get()!.staleOk;
-      expect([key(archived), key(fresh)]).toEqual([null, null]);
-      expect(jobsSvc.list().jobs.filter((j) => j.stale)).toEqual([]);
-      expect(svc.get().staleCount).toBe(0);
-      expect(jobsSvc.undoStaleOk([stale, snoozed]).ids.sort()).toEqual([stale, snoozed].sort());
-      expect(jobsSvc.list().jobs.filter((j) => j.stale).map((j) => j.id).sort()).toEqual([stale, snoozed].sort());
-      expect(svc.get().staleCount).toBe(before);
+      expect(flags(), 'a snoozed card shows no label').toEqual([true, false, false]);
+      expect(svc.get().staleCount).toBe(1);
+      expect(svc.dismissAllStale().ids).toEqual([plain]);
+      expect([key(dated), key(forever), key(archived), key(fresh)]).toEqual([null, null, null, null]);
+      expect(jobsSvc.undoStaleOk([plain]).ids).toEqual([plain]);
+      hold = true; // the re-score stays open, so the old score still stands
+      const last = Math.max(...handle.db.select().from(runs).all().map((r) => r.id));
+      expect(svc.rescoreStale()).toEqual({ queued: 1 });
+      expect([...new Set(handle.db.select().from(runs).all().filter((r) => r.id > last).map((r) => r.jobId))]).toEqual([plain]);
+      await flush();
+      vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 2 * 3_600_000 });
+      try {
+        new SnoozeWaker(jobsSvc, () => Date.now()).tick();
+      } finally {
+        vi.useRealTimers();
+      }
+      jobsSvc.setStatus(forever, from, 'user');
+      expect(flags(), 'a woken card shows its label again').toEqual([true, true, true]);
+      expect(svc.get().staleCount).toBe(3);
     });
     // Past SQLite's 32,766 bound parameters an unchunked update throws "too many SQL variables".
     it('dismisses and undoes more stale jobs than one SQLite statement can bind', async () => {

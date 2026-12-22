@@ -180,20 +180,6 @@ describe('MetaLine: dismissing score stale', () => {
         stale = true;
       }
     });
-    it('a snoozed job is not in the count (the server leaves it out): dismissing it leaves the count, a non-snoozed one drops it', async () => {
-      hold = new Promise<void>(() => undefined);
-      serveCount(3);
-      server.use(http.get('*/api/jobs', () => HttpResponse.json({ jobs: [job(1, { stale: true, status: 'snoozed' }), job(2, { stale: true })], noProfile: false })));
-      renderWithClient(<><Live /><Count /></>);
-      await waitFor(() => expect(screen.getByTestId('n').textContent).toBe('3'));
-      const [snoozed, live] = await screen.findAllByRole('button', { name: copy.staleOk.aria });
-      fireEvent.click(snoozed!);
-      await waitFor(() => expect(screen.getAllByText('score stale')).toHaveLength(1)); // onMutate has run
-      expect(screen.getByTestId('n').textContent).toBe('3');
-      fireEvent.click(live!);
-      await waitFor(() => expect(screen.queryByText('score stale')).toBeNull());
-      expect(screen.getByTestId('n').textContent).toBe('2');
-    });
     it('comes back on a failed request', async () => {
       fail = true;
       serveCount(3);

@@ -17,15 +17,14 @@ import { readResume } from './extract';
 export const PROFILE_HOME = Symbol('PROFILE_HOME');
 
 const canon = (p: Preferences) => JSON.stringify(Preferences.parse(p));
-/** Per active (not archived, R10; not snoozed, so the sweep leaves a paused job alone) job: its newest real score's profile version (realId null: it never had one) and whether any score run finished. */
+/** Per active (not archived, R10; not snoozed, a paused job has no label, count, Dismiss or Re-score until it wakes) job: its newest real score's profile version (realId null: it never had one) and whether any score run finished. */
 const SCORES = `SELECT j.id AS jobId, j.stale_ok AS staleOk, r.id AS realId, r.profile_version AS version,
  CASE WHEN json_valid(r.output_json) THEN json_type(r.output_json, '$.homeCity') END AS cityType, CASE WHEN json_valid(r.output_json) THEN json_extract(r.output_json, '$.homeCity') END AS city,
  (SELECT CASE WHEN json_valid(output_json) AND json_type(output_json, '$.salary') = 'text' THEN json_extract(output_json, '$.salary') END FROM runs WHERE job_id = j.id AND kind = 'read' AND state = 'done' ORDER BY id DESC LIMIT 1) AS salary,
     EXISTS (SELECT 1 FROM runs WHERE job_id = j.id AND kind = 'score' AND state = 'done') AS anyDone
   FROM jobs j LEFT JOIN runs r ON r.id = (SELECT MAX(id) FROM runs WHERE job_id = j.id AND kind = 'score' AND state = 'done'
     AND output_json IS NOT NULL AND output_json <> 'null' AND json_valid(output_json))
-  WHERE j.archived_at IS NULL`;
-const NOT_SNOOZED = " AND j.status <> 'snoozed'";
+  WHERE j.archived_at IS NULL AND j.status <> 'snoozed'`;
 
 @Injectable()
 export class ProfileService {
@@ -43,10 +42,10 @@ export class ProfileService {
     return this.db.select().from(profile).where(eq(profile.id, 1)).get()!;
   }
   /** Job ids to re-score under the current profile, split in JS; none while it is empty (a score then would be empty). */
-  private staleAndUnscored(p: ReturnType<ProfileService['row']>, withSnoozed = false): { stale: number[]; unscored: number[] } {
+  private staleAndUnscored(p: ReturnType<ProfileService['row']>): { stale: number[]; unscored: number[] } {
     const out: { stale: number[]; unscored: number[] } = { stale: [], unscored: [] };
     if (profileIsEmpty(p)) return out;
-    for (const r of this.handle.sqlite.prepare(withSnoozed ? SCORES : SCORES + NOT_SNOOZED).all() as { jobId: number; realId: number | null; version: number | null; staleOk: string | null; cityType: string | null; city: string | null; salary: string | null; anyDone: number }[]) {
+    for (const r of this.handle.sqlite.prepare(SCORES).all() as { jobId: number; realId: number | null; version: number | null; staleOk: string | null; cityType: string | null; city: string | null; salary: string | null; anyDone: number }[]) {
       if (r.realId === null) {
         if (r.anyDone) out.unscored.push(r.jobId);
       } else if (scoreStale({ version: r.version, city: r.cityType === null ? undefined : r.city, salary: r.salary, staleOk: r.staleOk }, p)) out.stale.push(r.jobId);
@@ -54,10 +53,10 @@ export class ProfileService {
     return out;
   }
 
-  /** Dismiss the Score stale label on every job whose card shows it: the card rule, so a snoozed job is included (the sweep and count leave it alone); archived never. */
+  /** Dismiss the Score stale label on every job whose card shows it: the card rule, so neither a snoozed nor an archived job. */
   dismissAllStale(): { ids: number[] } {
     const p = this.row();
-    const { stale } = this.staleAndUnscored(p, true);
+    const { stale } = this.staleAndUnscored(p);
     const key = staleOkKey(p.version, p.homeCity);
     const ids: number[] = [];
     // One statement per CHUNK ids (SQLite refuses more than 32,766 bound parameters), in one transaction: all or nothing, as one statement was.

@@ -1799,8 +1799,8 @@ export class JobsService implements OnModuleInit {
       company: company?.name ?? null, companySource: company?.source ?? null, via: parse ? viaOf(parse, pipeline) : [], title: parse?.positionTitle ?? null, workMode: parse?.workMode ?? null,
       location: parse ? (parse.location ?? copy.notListed) : null, salary, salaryShort: shortSalary(salary, homeCity),
       techs: parse?.technologies ?? [], score: eff.score, ratedByYou: eff.rated, scoreYours: eff.yours,
-      // Stale only for a real score under a non-empty profile; no recorded version or city: not stale (same rules as ProfileService's counts).
-      stale: !noProfile && j.archivedAt === null && scoreStale({ version: scoreRun?.profileVersion ?? null, city: score?.homeCity, salary: parse?.salary ?? null, staleOk: j.staleOk }, { version: profileVersion, homeCity }),
+      // Stale only for a real score under a non-empty profile; no recorded version or city: not stale; a snoozed job is paused, so none until it wakes (same rules as ProfileService's counts).
+      stale: !noProfile && j.archivedAt === null && j.status !== 'snoozed' && scoreStale({ version: scoreRun?.profileVersion ?? null, city: score?.homeCity, salary: parse?.salary ?? null, staleOk: j.staleOk }, { version: profileVersion, homeCity }),
       unscored: !noProfile && !scoreRun && !!newestDone(pipeline, 'score'),
       dealbreakerHit: (score?.dealbreakersHit.length ?? 0) > 0,
       isNew: j.viewedAt === null,
