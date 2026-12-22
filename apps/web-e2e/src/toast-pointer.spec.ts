@@ -67,6 +67,8 @@ test("Alt+T then Tab reaches a toast's Undo while the job panel is open", async 
     await page.getByRole('button', { name: 'Choose snooze time' }).click();
     await page.getByRole('menuitem', { name: /^1 hour/ }).click();
     await expect(page.locator('[data-sonner-toast]').filter({ hasText: `Snoozed ${company} until` })).toBeVisible({ timeout: 30_000 });
+    // The toast shows on the mutation's success, the panel takes focus back only when the refetched status lands: a refetch mid-Tab undoes the hand-off.
+    await expect(page.getByRole('dialog').locator('[data-snooze-from="change"]')).toBeFocused({ timeout: 30_000 });
     await page.waitForTimeout(700); // past the toast's entrance
     await page.keyboard.press('Alt+t');
     await expect.poll(() => focusInToaster(page)).toBe(true);
