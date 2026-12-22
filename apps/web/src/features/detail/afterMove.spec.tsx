@@ -234,6 +234,16 @@ describe('an archived job offers Restore where it offered Archive', () => {
   });
 });
 
+// The second click of a double click lands on what the first put there (the next job's Archive, or Archive where Restore was).
+describe.each(['read', 'research'] as const)("a failed %s's Archive button ignores a double click's second click", (failed) => {
+  it.each([[2, 0], [1, 1], [0, 1]])('a click with detail %i sends %i PATCH', async (clicks, sent) => {
+    await mount(detail(12, { status: 'initialized', error: { run: failed, kind: 'ai_timeout', message: 'Timed out.' } }));
+    fireEvent.click(screen.getByRole('button', { name: 'Archive' }), { detail: clicks });
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+    expect(calls).toHaveLength(sent);
+  });
+});
+
 describe('readAfterMove', () => {
   it.each([[null], ['not json'], ['"sideways"'], ['3']])('reads %s as stay', (v) => {
     localStorage.clear();

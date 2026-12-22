@@ -5,7 +5,7 @@ import { jobAndTitle } from '@/lib/format';
 import { focusAfterUndo } from '@/lib/return-focus';
 
 /** Archive closes the panel and the job leaves every list, so a toast says which one went and Undo restores it (as Add jobs' Restore does).
-On an already archived job it restores instead.
+ * On an already archived job it restores instead.
  * mutateAsync, as "I applied": Undo runs after the panel has unmounted. Errors toast from the MutationCache. */
 export function useArchive(d: Pick<JobSummary, 'id' | 'company' | 'companySource' | 'via' | 'url' | 'title' | 'archived'>, onClose: () => void, after?: () => { go: () => void; reopen: () => void }) {
   const patch = usePatchJob();

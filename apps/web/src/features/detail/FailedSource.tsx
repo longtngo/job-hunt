@@ -13,6 +13,7 @@ import { FailureTail } from './RunHistory';
 const sentence = (m: string) => m.trimEnd().replace(/(?<![.!?])$/, '.');
 
 // A failed read: the reason, then three ways out. The typed path and text stay when the server refuses them.
+// Archive skips a double click's second click (detail 2): it lands on what the first put there, the next job's button or this one relabelled.
 // `inline`: a failed re-read above the sections of a job past the Inbox, whose action row's menu holds Archive.
 export function FailedSource({ job: j, onArchive, inline = false }: { job: JobDetail; onArchive: () => void; inline?: boolean }) {
   const [pdf, setPdf] = useState('');
@@ -48,7 +49,7 @@ export function FailedSource({ job: j, onArchive, inline = false }: { job: JobDe
       <div className="mt-3 flex gap-1.5">
         <Button disabled={setSource.isPending || !(path || text.trim())} onClick={read}>Read it</Button>
         {err?.kind !== 'site_blocked' && j.url !== '' && <Button variant="outline" disabled={run.isPending} onClick={() => run.mutate({ id: j.id, kind: 'read', fromLink: true })}>Retry the link</Button>}
-        {!inline && <Button variant="ghost" onClick={onArchive}>{j.archived ? 'Restore' : 'Archive'}</Button>}
+        {!inline && <Button variant="ghost" onClick={(e) => { if (e.detail < 2) onArchive(); }}>{j.archived ? 'Restore' : 'Archive'}</Button>}
       </div>
     </div>
   );
