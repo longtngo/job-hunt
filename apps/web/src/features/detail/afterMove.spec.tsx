@@ -10,7 +10,7 @@ import { readAfterMove } from './afterMove';
 
 vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
 
-const rows = (ids: number[]) => ids.map((i) => `<article data-job-id="${i}"></article>`).join('');
+const rows = (ids: number[]) => ids.map((i) => `<article data-job-id="${i}" tabindex="0"></article>`).join('');
 // Two sections as the Inbox draws them: 11-14, then 21-22. `withList: false` is a job opened from Searches or Activity.
 const LIST = `<section>${rows([11, 12, 13, 14])}</section><section>${rows([21, 22])}</section>`;
 const calls: { method: string; url: string; body: unknown }[] = [];
@@ -166,6 +166,22 @@ describe('after a move: close and stay', () => {
     fireEvent.click(within(await openActions()).getByRole('menuitem', { name: 'Archive' }));
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(onOpen).not.toHaveBeenCalled();
+  });
+});
+
+// Under close and next the Undo reopens the panel, which takes focus: the card behind it must never get it. Under stay the card does.
+describe.each([['close', false], ['next', false], ['stay', true]] as const)("Undo of the panel's Archive under %s", (mode, onCard) => {
+  it(onCard ? 'focuses the card: nothing reopens' : 'keeps focus off the card behind the panel it reopens', async () => {
+    await mount(detail(12, { status: 'applied' }), { mode });
+    const focused = vi.fn();
+    document.querySelector('article[data-job-id="12"]')!.addEventListener('focusin', focused);
+    fireEvent.click(within(await openActions()).getByRole('menuitem', { name: 'Archive' }));
+    await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalled());
+    clickUndo();
+    await waitFor(() => expect(calls).toHaveLength(2));
+    if (!onCard) await waitFor(() => expect(onOpen).toHaveBeenLastCalledWith(12));
+    await act(() => new Promise<void>((r) => setTimeout(r, 200))); // past the card's 50 ms settle steps
+    expect(focused.mock.calls.length > 0, 'the card got focus').toBe(onCard);
   });
 });
 
