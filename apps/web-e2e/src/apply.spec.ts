@@ -416,4 +416,15 @@ test('keyboard focus on the Draft answer box lands below the pinned live view', 
   await page.keyboard.press('Shift+Tab');
   await expect(draft).toBeFocused();
   expect(await panel.evaluate((e) => e.scrollTop)).toBe(st);
+
+  // The draft card replaced by the review card: the panel keeps its place (no scroll anchoring below the pinned view).
+  await page.setViewportSize({ width: 1280, height: 600 });
+  await draft.fill('Yes');
+  await panel.evaluate((e) => { e.scrollTop = 150; });
+  expect(await panel.evaluate((e) => e.scrollTop)).toBe(150);
+  await use.dispatchEvent('click'); // a real click would scroll the button into view first
+  await expect(panel.getByRole('button', { name: 'Submit application' })).toBeVisible(WAIT);
+  const after = await panel.evaluate((e) => e.scrollTop);
+  console.log(`B29 swap ${JSON.stringify({ before: 150, after })}`);
+  expect(Math.abs(after - 150), 'the panel kept its place when the card was swapped').toBeLessThanOrEqual(5);
 });

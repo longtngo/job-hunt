@@ -265,7 +265,8 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
   );
 
   return (
-    <Root aria-label="Apply for me" className={cn('flex min-h-0 flex-col overflow-auto bg-popover', tab ? 'flex-1' : 'w-[540px] max-w-full shrink-0 border-l max-[900px]:w-auto max-[900px]:flex-1 max-[900px]:border-l-0')}>
+    // No scroll anchoring from 900px up: under the pinned view Chrome anchors on the card being swapped out and jumps to the top.
+    <Root aria-label="Apply for me" className={cn('flex min-h-0 flex-col overflow-auto bg-popover min-[900px]:[overflow-anchor:none]', tab ? 'flex-1' : 'w-[540px] max-w-full shrink-0 border-l max-[900px]:w-auto max-[900px]:flex-1 max-[900px]:border-l-0')}>
       <div className="grid gap-1.5 border-b px-3.5 py-3">
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="font-semibold [overflow-wrap:anywhere]">Applying: {company}</span>
