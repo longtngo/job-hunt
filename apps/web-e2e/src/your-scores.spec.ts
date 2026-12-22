@@ -15,7 +15,8 @@ const job = (o: object = {}) => ({
 });
 const parse = { companyName: 'Trase', positionTitle: 'Engineer', location: 'Berlin', workMode: 'Remote', salary: null, technologies: ['Go'], description: 'Build things.', benefits: [], companyClaims: [], postedBy: [] };
 
-async function serve(page: Page, learned = false) {
+/** `failPuts`: how many of the first scores PUTs answer 500 (they are still recorded). */
+async function serve(page: Page, learned = false, failPuts = 0) {
   let mine: Partial<Record<Key, number>> = {};
   const puts: unknown[] = [];
   // The score the API would store: the weighted average of the criteria that have a value (yours, else the AI's). Computed here and
@@ -36,6 +37,7 @@ async function serve(page: Page, learned = false) {
     if (path === '/api/jobs/1/scores') {
       const body = req.postDataJSON() as Record<Key, number | null>;
       puts.push(body);
+      if (failPuts-- > 0) return route.fulfill({ status: 500, json: { message: 'x' } });
       mine = { ...mine };
       for (const [k, v] of Object.entries(body) as [Key, number | null][]) if (v == null) delete mine[k]; else mine[k] = v;
       return route.fulfill({ json: {} });
@@ -230,3 +232,37 @@ test('a press-and-drag across a bar paints its fill under the pointer, and sends
   await expect.poll(() => puts.length, { timeout: 5_000 }).toBe(1); // the gesture's saves are serialised in one scope
   expect(puts).toEqual([{ skills: 10 }]); // one PUT for the gesture, carrying the value it landed on
 });
+
+// A failed save's "Not saved" and Retry share the five columns every row uses, so on a phone they stack: on one line they squeeze the
+// bar column to about 10px, or to nothing beside a struck "before" value (learned, on Pay), and no bar can be dragged (backlog 131).
+for (const width of [360, 390, 1280]) {
+  test(`at ${width}px: a row's "Not saved" leaves the other bars usable`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    const puts = await serve(page, true, 1);
+    await page.goto('/');
+    await page.getByRole('article').filter({ hasText: 'Trase' }).click();
+    const row = (label: string) => page.getByRole('list', { name: 'Fit breakdown' }).getByRole('listitem').filter({ has: page.getByText(label, { exact: true }) });
+    await row('Skills').getByRole('slider').fill('9');
+    const notSaved = row('Skills').getByText('Not saved');
+    const retry = row('Skills').getByRole('button', { name: 'Retry 9' });
+    await expect(notSaved).toBeVisible();
+    await expect(retry).toBeVisible();
+    if (width === 1280) {
+      const mid = async (l: typeof retry) => { const b = (await l.boundingBox())!; return b.y + b.height / 2; };
+      expect(Math.abs(await mid(notSaved) - await mid(retry)), '"Not saved" and Retry on one line').toBeLessThanOrEqual(1);
+      return;
+    }
+    const bar = row('Level').getByRole('slider');
+    await bar.scrollIntoViewIfNeeded();
+    const b = (await bar.boundingBox())!;
+    expect(b.width, 'Level bar width').toBeGreaterThanOrEqual(40);
+    const y = b.y + b.height / 2;
+    await page.mouse.move(b.x + b.width * 0.8, y);
+    await page.mouse.down();
+    await page.mouse.move(b.x + b.width * 0.3, y, { steps: 10 });
+    await page.mouse.up();
+    await expect(row('Level').locator('b')).toBeVisible();
+    expect(puts).toEqual([{ skills: 9 }, { level: expect.any(Number) }]);
+    expect(await noOverflow(page)).toBe(true);
+  });
+}
