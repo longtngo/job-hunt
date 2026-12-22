@@ -167,7 +167,7 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
 
   const head = (
     // A wrapping row, not a grid: on a narrow screen the status menu and Close drop under the title instead of squeezing it letter by letter.
-    <div className="sticky top-0 z-10 flex flex-wrap items-start gap-x-3.5 gap-y-2 border-b bg-popover px-5 pt-4 pb-3">
+    <div className="sticky top-0 z-10 flex flex-wrap items-start gap-x-3.5 gap-y-3 border-b bg-popover px-5 pt-4 pb-3">
       {/* A possible duplicate stopped before it was scored (only a job not on the board yet is flagged): a "-" tile says nothing. */}
       {!d.stopped && <ScoreTile className="size-16 shrink-0 rounded-xl text-[26px]" score={d.score} yours={d.ratedByYou === BREAKDOWN_KEYS.length} stale={d.stale} noProfile={d.noProfile && d.score == null} error={working && !!d.error} ingest={working && !!d.progress && !d.error} />}
       <div className="min-w-0 flex-1 basis-48">
