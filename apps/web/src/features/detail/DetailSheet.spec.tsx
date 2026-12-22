@@ -609,6 +609,17 @@ describe('DetailSheet', () => {
       await waitFor(() => expect([lastToast()[0], lastToast()[1].action?.label]).toEqual(['Moved Co1 to Done.', 'Undo']));
     });
 
+    it('a second move from the menu sends the status shown now, not the one the panel opened with', async () => {
+      status(5);
+      await menu(detail(1, { status: 'applied' }));
+      serve(detail(1, { status: 'screening' })); // what the refetch after the move returns
+      fireEvent.click(screen.getByRole('option', { name: 'Screening' }));
+      await waitFor(() => expect(screen.getByRole('combobox', { name: 'Status' }).textContent).toBe('Screening'));
+      fireEvent.click(screen.getByRole('combobox', { name: 'Status' }));
+      fireEvent.click(screen.getByRole('option', { name: 'Offered' }));
+      await waitFor(() => expect(calls.map((c) => c.body)).toEqual([{ status: 'screening', from: 'applied' }, { status: 'offered', from: 'screening' }]));
+    });
+
     it('the status menu sends the status the user saw; a 409 toasts the reason with no Try again', async () => {
       server.use(http.patch('*/api/jobs/:id/status', async ({ request, params }) => {
         calls.push({ method: 'PATCH', url: `/api/jobs/${params.id}/status`, body: await request.json() });

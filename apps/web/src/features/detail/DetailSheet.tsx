@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState, type Ref } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { BREAKDOWN_KEYS, canMove, copy, SNOOZABLE, STATUSES, Status, type JobDetail, type JobsData, type Outcome } from '@jh/shared';
 import { Button } from '@/components/ui/button';
@@ -37,7 +37,7 @@ const staleAsked = new Set<number>();
 
 // The status menu: this job's current status (the label it has everywhere else) and every move canMove allows except into Snoozed (the split
 // button is the one way to snooze), with To decide on a Done job marked and a snoozed job's way back first, in its own group.
-function statusItems(d: JobDetail) {
+function statusItems(d: Pick<JobDetail, 'status' | 'snoozedFrom'> & { moved: boolean }) {
   const back = d.status === 'snoozed' ? (d.snoozedFrom ?? 'ingested') : null;
   const item = (s: Status) => (
     <SelectItem key={s} value={s}>
@@ -56,6 +56,16 @@ function statusItems(d: JobDetail) {
     </>
   );
 }
+
+// Memoized: an open Radix Select repositions its list on every re-render, so a refetch of the job would move the options under the pointer.
+const StatusMenu = memo(function StatusMenu({ triggerRef, onChange, ...d }: Parameters<typeof statusItems>[0] & { triggerRef: Ref<HTMLButtonElement>; onChange: (v: string) => void }) {
+  return (
+    <Select value={d.status} onValueChange={onChange}>
+      <SelectTrigger ref={triggerRef} size="sm" className="max-sm:min-h-10" aria-label="Status"><SelectValue /></SelectTrigger>
+      <SelectContent>{statusItems(d)}</SelectContent>
+    </Select>
+  );
+});
 
 // Under the title: the company, the posters it came through, or that the client is not named (design: header subtitle).
 function Subtitle({ d }: { d: JobDetail }) {
@@ -133,6 +143,10 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
       (e: Error) => { moveFailedToast(d, e, () => void move(to, extra)); return false; },
     );
   };
+  // One identity for StatusMenu's sake, always calling this render's closure.
+  const pickStatus = useRef<((v: string) => void) | null>(null);
+  pickStatus.current = (v) => (v === 'done' ? setPending(true) : void move(Status.parse(v)));
+  const onStatus = useCallback((v: string) => pickStatus.current?.(v), []);
   // The button used goes with the status it was for, and focus with it (to the panel; the Inbox cards under it carry the same marks, so the query stays inside the sheet). Wait for the new status to show, then take the button that replaced it.
   useEffect(() => {
     if (!refocus || (d.status === 'snoozed') !== (refocus === 'snooze')) return;
@@ -180,10 +194,7 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
       </div>
       <div className="ml-auto flex shrink-0 items-center gap-1.5">
         {!working && (
-          <Select value={d.status} onValueChange={(v) => (v === 'done' ? setPending(true) : void move(Status.parse(v)))}>
-            <SelectTrigger ref={statusRef} size="sm" className="max-sm:min-h-10" aria-label="Status"><SelectValue /></SelectTrigger>
-            <SelectContent>{statusItems(d)}</SelectContent>
-          </Select>
+          <StatusMenu status={d.status} snoozedFrom={d.snoozedFrom} moved={!!d.moved} triggerRef={statusRef} onChange={onStatus} />
         )}
         {!working && SNOOZABLE.includes(d.status) && (
           <SnoozeSplit company={name} last={last} onPick={snoozeFor} onSpecify={() => setSpecify({ from: 'chevron' })} />

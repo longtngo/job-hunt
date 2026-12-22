@@ -1,4 +1,5 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { frames } from './support';
 
 // Snoozed against the real API (fake AI), one job per test, found by its own company name: the server is shared with other files.
 const H = { 'x-job-hunt': '1' };
@@ -18,15 +19,17 @@ test.afterEach(async ({ request }) => { for (const id of made.splice(0)) await r
 
 const row = (page: Page, section: string, company: string) => page.locator(`[aria-labelledby="${section}"] article`).filter({ hasText: company });
 const fold = (page: Page, title: string) => page.getByRole('heading', { name: title, exact: true }).getByRole('button');
-const move = async (page: Page, option: string | RegExp) => {
+// Opens the status menu and scrolls to the option, leaving it unclicked.
+const openAt = async (page: Page, option: string | RegExp) => {
   await page.getByRole('combobox', { name: 'Status' }).click();
-  // The menu opens scrolled down; scrolling up drops the arrow and shifts the rows 24px, so click only after it is gone.
+  // The menu opens scrolled down; scrolling up drops the arrow and shifts the rows 24px, so act only after it is gone.
   const up = page.locator('[data-slot="select-scroll-up-button"]');
   await expect(up).toBeVisible();
   await page.getByRole('option', { name: option }).scrollIntoViewIfNeeded();
   await expect(up).toHaveCount(0);
-  await page.getByRole('option', { name: option }).click();
+  return page.getByRole('option', { name: option });
 };
+const move = async (page: Page, option: string | RegExp) => (await openAt(page, option)).click();
 const apiJob = async (request: APIRequestContext, id: number) => (await (await request.get(`/api/jobs/${id}`)).json()) as { status: string; outcome: string | null; snoozeUntil: string | null };
 // Snoozes through the API (the status menu no longer offers Snoozed), `hours` from now.
 const snoozeVia = async (request: APIRequestContext, id: number, hours = 5) =>
@@ -147,6 +150,36 @@ test('the detail menu offers the way back first, and moving a Done job to To dec
   await page.getByRole('combobox', { name: 'Status' }).click();
   await expect(page.getByRole('group', { name: 'Back to where it was' }).getByRole('option', { name: /^To decide/ })).toBeVisible();
   await page.keyboard.press('Escape');
+});
+
+test('a refetch of the job during a press on an open status menu option does not move the menu', async ({ page, request }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const { id } = await add(request);
+  expect((await request.patch(`/api/jobs/${id}/status`, { headers: H, data: { status: 'done', outcome: 'Rejected' } })).ok()).toBe(true);
+  let title: string | null = null;
+  await page.route((u) => u.pathname === `/api/jobs/${id}`, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...((await response.json()) as object), ...(title && { title }) } });
+  });
+  await page.goto(`/?job=${id}`);
+  const option = await openAt(page, /^To decide/);
+  await option.hover();
+  // Every height the option is drawn at from here on. A jump lasts a few ms, too short to hit with the release every time.
+  const tops = await option.evaluateHandle((el) => {
+    const seen = new Set([Math.round(el.getBoundingClientRect().y)]); // the first is where it is pressed
+    new MutationObserver(() => seen.add(Math.round(el.getBoundingClientRect().y))).observe(document, { childList: true, subtree: true, attributes: true });
+    return seen;
+  });
+  await page.mouse.down();
+  title = 'Retitled while the menu is open';
+  await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange'))); // refetches, as on returning to the tab
+  await expect(page.getByText(title)).toBeVisible(WAIT);
+  await frames(page);
+  expect(await tops.evaluate((s) => [...s]), 'the option moved under the pointer').toHaveLength(1);
+  await page.mouse.up();
+  await expect(page.getByText(/The outcome \(Rejected\) was cleared\./)).toBeVisible(WAIT);
+  await expect.poll(() => apiJob(request, id), WAIT).toMatchObject({ status: 'ingested', outcome: null });
+  await page.unrouteAll({ behavior: 'ignoreErrors' }); // a later refetch may still be in the handler
 });
 
 test('folds are remembered across a reload: Snoozed opened, To decide folded', async ({ page, request }) => {
