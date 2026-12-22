@@ -116,7 +116,9 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
   const after = (archiving = false) => {
     const mode = readAfterMove();
     const next = mode === 'next' ? nextOnScreen(d.id, (n) => qc.getQueryData<JobsData>(['jobs'])?.jobs.some((j) => j.id === n && j.status === 'initialized' && !j.error && !j.stopped) === true) : null;
-    return { go: mode === 'stay' ? (archiving ? onClose : () => undefined) : next != null ? () => onOpen(next) : onClose, reopen: mode === 'stay' ? undefined : () => onOpen(d.id) };
+    // Sonner hands focus back to the page behind when the panel takes it from the Undo button, so it goes before the panel opens.
+    const reopen = () => { const a = document.activeElement; if (a instanceof HTMLElement && a.closest('[data-sonner-toaster]')) a.blur(); onOpen(d.id); };
+    return { go: mode === 'stay' ? (archiving ? onClose : () => undefined) : next != null ? () => onOpen(next) : onClose, reopen: mode === 'stay' ? undefined : reopen };
   };
   const archive = useArchive(d, onClose, () => after(true));
   // Silent: a refused move toasts below with Try again (the MutationCache would toast it a second time without that button).

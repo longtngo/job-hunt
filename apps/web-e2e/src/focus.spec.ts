@@ -302,6 +302,42 @@ test.describe('focus returns', () => {
     });
   }
 
+  // Under "close" the Undo is the only thing on screen that reopens the panel: sonner hands focus back to the page behind when the panel
+  // takes it from the Undo button, so only a real browser (and the real sonner) shows whether the panel keeps it.
+  for (const [move, how] of [['Archive', 'mouse'], ['Archive', 'keyboard'], ['Snooze', 'mouse'], ['Status', 'mouse']]) {
+    test(`under close, the panel the ${move} Undo (${how}) reopens takes and keeps focus`, async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem('jh.afterMove', '"close"'));
+      const jobs = [job(1, 'Acme'), job(2, 'Beta')];
+      await serve(page, jobs);
+      // The shared server answers a status change with no eventId, which would leave the toast without Undo.
+      await page.route((u) => u.pathname.startsWith('/api/jobs/1/status'), (route) => {
+        jobs[0] = { ...jobs[0], status: route.request().method() === 'PATCH' ? (route.request().postDataJSON() as { status: string }).status : 'ingested' };
+        return route.fulfill({ json: { eventId: 7 } });
+      });
+      await page.goto('/');
+      await page.getByRole('article').filter({ hasText: 'Acme' }).click();
+      const sheet = page.locator('[data-slot="sheet-content"]');
+      if (move === 'Archive') {
+        await page.getByRole('button', { name: 'More actions' }).click();
+        await page.getByRole('menuitem', { name: 'Archive', exact: true }).click();
+      } else if (move === 'Snooze') {
+        await sheet.getByRole('button', { name: /^Snooze for / }).click();
+      } else {
+        await sheet.getByRole('combobox', { name: 'Status' }).click();
+        await page.getByRole('option', { name: 'Applied' }).click();
+      }
+      await expect(sheet).toHaveCount(0);
+      await undo(page, 'Acme', how);
+      await expect(sheet).toBeVisible();
+      await afterToasts(page);
+      const inPanel = () => page.evaluate(() => !!document.activeElement?.closest('[data-slot="sheet-content"]'));
+      expect(await inPanel(), `focus is in the panel, not on ${await active(page)}`).toBe(true);
+      await page.keyboard.press('Tab');
+      await frames(page);
+      expect(await inPanel(), `after Tab focus is in the panel, not on ${await active(page)}`).toBe(true);
+    });
+  }
+
   // Keyboard moves still out on the Board. The server here answers each PATCH through `patch` (its status code) and each list GET after `getDelay` ms.
   type Board = { jobs: ReturnType<typeof job>[]; getDelay: number; patch: (id: number, status: string) => Promise<number> };
   // Returns what has completed: `refreshed[id]` = list GETs sent after job `id`'s PATCH was answered, and fully served.
