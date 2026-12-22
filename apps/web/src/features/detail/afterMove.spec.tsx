@@ -2,7 +2,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { toast } from 'sonner';
-import type { JobDetail } from '@jh/shared';
+import type { JobDetail, JobSummary } from '@jh/shared';
 import { server } from '../../test/setup';
 import { detail, job, openActions, testQueryClient } from '../../test/fixtures';
 import { DetailSheet } from './DetailSheet';
@@ -18,7 +18,7 @@ const onOpen = vi.fn();
 const onClose = vi.fn();
 const clickUndo = (i = 0) => act(() => (vi.mocked(toast).mock.calls[i][1] as unknown as { action: { onClick: () => void } }).action.onClick());
 
-const mount = async (d: JobDetail, { mode, list = LIST, reading = [] as number[], delay }: { mode?: string; list?: string; reading?: number[]; delay?: Promise<void> } = {}) => {
+const mount = async (d: JobDetail, { mode, list = LIST, reading = [] as number[], cached = [] as JobSummary[], delay }: { mode?: string; list?: string; reading?: number[]; cached?: JobSummary[]; delay?: Promise<void> } = {}) => {
   if (mode) localStorage.setItem('jh.afterMove', JSON.stringify(mode));
   server.use(http.get('*/api/jobs/:id', () => HttpResponse.json(d)));
   server.use(http.patch('*/api/jobs/:id/status', async ({ request, params }) => {
@@ -27,7 +27,7 @@ const mount = async (d: JobDetail, { mode, list = LIST, reading = [] as number[]
     return d.title === 'FAIL' ? HttpResponse.json({ message: 'no' }, { status: 500 }) : HttpResponse.json({ ...d, eventId: 7 });
   }));
   const qc = testQueryClient();
-  qc.setQueryData(['jobs'], { jobs: reading.map((id) => job(id, { status: 'initialized' })), noProfile: false });
+  qc.setQueryData(['jobs'], { jobs: [...reading.map((id) => job(id, { status: 'initialized' })), ...cached], noProfile: false });
   render(
     <QueryClientProvider client={qc}>
       <div role="tabpanel" data-state="active" dangerouslySetInnerHTML={{ __html: list }} />
@@ -61,6 +61,15 @@ describe('after a move: next', () => {
     await mount(detail(12, { status: 'applied' }), { mode: 'next', reading: [13] });
     moveTo('Offered');
     await waitFor(() => expect(onOpen).toHaveBeenCalledWith(14));
+  });
+
+  it.each([
+    ['failed', { error: { run: 'research', kind: 'ai_timeout', message: 'Timed out.' } }],
+    ['stopped copy', { stopped: true }],
+  ] as const)('opens a %s initialized next row: it waits on the user', async (_l, o) => {
+    await mount(detail(12, { status: 'applied' }), { mode: 'next', cached: [job(13, { status: 'initialized', ...o })] });
+    moveTo('Offered');
+    await waitFor(() => expect(onOpen).toHaveBeenCalledWith(13));
   });
 
   it('from the last row of a section closes, not into the next section', async () => {
@@ -168,6 +177,14 @@ describe.each(['read', 'research'] as const)('after a move: Archive on a failed 
     await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalled());
   };
   const undone = () => waitFor(() => expect(calls).toHaveLength(2)); // archive, then restore
+
+  it('next opens a failed neighbour', async () => {
+    const error = { run: failed, kind: 'ai_timeout', message: 'Timed out.' } as const;
+    await mount(detail(12, { status: 'initialized', error }), { mode: 'next', cached: [job(13, { status: 'initialized', error })] });
+    fireEvent.click(screen.getByRole('button', { name: 'Archive' }));
+    await waitFor(() => expect(onOpen).toHaveBeenCalledWith(13));
+    expect(onClose).not.toHaveBeenCalled();
+  });
 
   it('next opens the following row, and Undo reopens the archived job', async () => {
     await archiveFailed('next');

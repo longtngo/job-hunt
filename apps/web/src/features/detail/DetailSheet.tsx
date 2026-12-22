@@ -115,7 +115,7 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
   const qc = useQueryClient();
   const after = (archiving = false) => {
     const mode = readAfterMove();
-    const next = mode === 'next' ? nextOnScreen(d.id, (n) => qc.getQueryData<JobsData>(['jobs'])?.jobs.find((j) => j.id === n)?.status === 'initialized') : null;
+    const next = mode === 'next' ? nextOnScreen(d.id, (n) => qc.getQueryData<JobsData>(['jobs'])?.jobs.some((j) => j.id === n && j.status === 'initialized' && !j.error && !j.stopped) === true) : null;
     return { go: mode === 'stay' ? (archiving ? onClose : () => undefined) : next != null ? () => onOpen(next) : onClose, reopen: mode === 'stay' ? () => undefined : () => onOpen(d.id) };
   };
   const archive = useArchive(d, onClose, () => after(true));
