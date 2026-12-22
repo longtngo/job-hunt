@@ -950,7 +950,7 @@ describe('DetailSheet', () => {
     });
 
     it('the status select, the main part, the chevron, Open post and the ⋯ trigger share a size and grow to 40 px on a phone', async () => {
-      await open(detail(1, { status: 'applied' }));
+      await open(detail(1, { status: 'applied', url: 'https://x.test/1' }));
       // Open post is an asChild anchor: it carries the Button's classes, so it is measured like the rest of the toolbar.
       const parts = [screen.getByRole('combobox', { name: 'Status' }), screen.getByRole('button', { name: 'Snooze for 1 day' }), chevron(), screen.getByRole('link', { name: 'Open post' }), screen.getByRole('button', { name: 'More actions' })];
       expect(parts.map((p) => p.className.split(/\s+/).includes('max-sm:min-h-10'))).toEqual([true, true, true, true, true]);
