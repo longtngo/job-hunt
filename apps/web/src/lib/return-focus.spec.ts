@@ -133,6 +133,25 @@ it('a pointerdown that moves no focus is not a move either', async () => {
   expect(document.activeElement).toBe(card);
 });
 
+// The guard's window ends: inside 2 s it undoes a hand-back-shaped move to Filter, once past it that move is the user's. Fake timers so
+// the 2 s elapses without waiting; the `wait` above stays real for every other test in this file.
+describe('the late hand-back guard stops when its window ends', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+  it('past its window, a hand-back-shaped move to Filter is left alone', async () => {
+    let land = () => undefined as void;
+    focusAfterUndo(SEL, new Promise<void>((r) => { land = r; }));
+    toaster.remove();
+    (document.activeElement as HTMLElement).blur();
+    land();
+    await Promise.resolve(); // the resolved undo queues `settle`, which runs on that microtask
+    expect(document.activeElement).toBe(card); // armed: `beforeToasts` is Filter, what sonner hands focus back to
+    vi.advanceTimersByTime(2000); // the window ends, so `stop` has dropped the focusin listener
+    filter.focus(); // a hand-back-shaped move: Filter the target, the card its relatedTarget, and no press
+    expect(document.activeElement).toBe(filter);
+  });
+});
+
 describe('a panel closing after its opener card left the Rejected list', () => {
   // A Rejected-like group of cards Co1..Co3 with its heading, and the panel's return-focus opened from `from`.
   const setup = (from: number) => {
