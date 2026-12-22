@@ -33,7 +33,12 @@ function epochToIso(epoch: unknown): string | null {
 // The feed has no query param, so hits are filtered here: a title must share a whole word with the search's queries.
 // Words that name the work mode or place, or are filler, say nothing about the role.
 const STOP = new Set(['remote', 'us', 'usa', 'hybrid', 'onsite', 'and', 'or', 'the', 'of', 'in', 'for', 'a', 'an', 'with']);
-const words = (s: string): string[] => s.toLowerCase().split(/[^\p{L}\p{N}+#]+/u).filter(Boolean);
+// A hyphenated word also yields its adjacent non-STOP parts joined, so "Front-end" and "Frontend" meet; STOP first, so "remote-US" adds no word.
+const words = (s: string): string[] => s.toLowerCase().split(/[^\p{L}\p{N}+#-]+/u).flatMap((w) => {
+  const parts = w.split('-').filter(Boolean);
+  const role = parts.filter((p) => !STOP.has(p));
+  return [...parts, ...role.slice(1).map((p, i) => role[i] + p)];
+});
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
 

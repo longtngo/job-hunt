@@ -245,6 +245,20 @@ describe('remoteok adapter', () => {
       expect(await titles(body, ['remote US'])).toEqual(['Cook', 'Welder']);
     });
 
+    it('matches across a hyphen, both ways round, and keeps the parts', async () => {
+      for (const [q, title] of [['Frontend', 'Front-end Engineer'], ['Front-end', 'Frontend Engineer'], ['Fullstack', 'Full-Stack Developer'], ['Full-Stack', 'Fullstack Developer'],
+        ['fullstack', 'full-stack-engineer'], ['front', 'Front-end Engineer'], ['end', 'Front-end Engineer']]) {
+        expect(await titles([dated(title!), dated('Cook')], [q!]), `${q} -> ${title}`).toEqual([title]);
+      }
+      expect(await titles([dated('Front-end Lead'), dated('Cook')], ['Backend'])).toEqual([]);
+    });
+
+    it('a joined STOP word never becomes a query word', async () => {
+      const body = [dated('Cook'), dated('Onsite Welder'), dated('Remoteus Lead')];
+      expect(await titles(body, ['remote-US'])).toEqual(['Cook', 'Onsite Welder', 'Remoteus Lead']);
+      expect(await titles(body, ['on-site'])).toEqual([]); // as before: "on" and "site" are the words
+    });
+
     it('no own query: filters on titles, not the fallback queries; no titles keeps all', async () => {
       const body = [dated('Staff Engineer, Platform'), dated('New York Sales Lead')];
       const fallback = ['Staff Engineer', 'hybrid', 'New York, NY'];
