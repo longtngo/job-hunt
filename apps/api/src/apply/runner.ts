@@ -167,6 +167,8 @@ type Answers = ResolveCtx['answers'];
 /** One input of a fieldset checkbox group: its form name, option text, value attribute, and whether the page showed it ticked. */
 type Choice = { name: string; text: string; value: string; was: boolean };
 const choicesOf = (f: Field): Choice[] => (f.optionNames ?? []).map((name, i) => ({ name, text: f.options[i], value: f.optionValues?.[i] ?? 'on', was: f.optionTicked?.[i] ?? false }));
+/** What the page shows a field holds: an option field's text, defaults included. */
+const shows = (f: Field): string => f.chosen?.join(', ') ?? f.value;
 const PLAIN = new Set<Field['kind']>(['text', 'email', 'tel', 'url', 'number', 'date', 'textarea', 'select', 'radio', 'checkbox']);
 /** A plan that puts a value into the page (the rest keep, skip or ask). */
 const ACTS = new Set<FillPlan['action']>(['fill', 'select', 'check', 'upload']);
@@ -511,7 +513,7 @@ export class ApplyRunner {
   /** The run's record as last written: Stop then close writes it once. */
   private recorded = '';
   /** What the current page sends as the agent prepared it: in `sent` once released, or once the user's hand-back submitted it. */
-  private pageFields: { sent: SentField; name: string | null; opts?: Choice[] }[] = [];
+  private pageFields: { sent: SentField; label: string; name: string | null; opts?: Choice[] }[] = [];
   /** The read `pageFields` was made on, and where that page's entries start in `sent`: a later write of the same page replaces them. */
   private listedOn: PageRead | null = null;
   private sentFrom = 0;
@@ -1854,7 +1856,28 @@ export class ApplyRunner {
     this.listedOn = read;
     const pairs = this.sentPairs(read.fields, plans);
     const mine = (c: { name: string }) => pairs.some((x) => x.sent.source === 'resume-file' && x.sent.value === c.name);
-    this.pageFields = [...pairs, ...chips.filter((c) => !mine(c)).map((c) => ({ sent: { page: this.pageNo, label: unmarked(c.label), value: c.name, source: this.chipSource(c.label) }, name: null }))];
+    this.pageFields = [...pairs, ...chips.filter((c) => !mine(c)).map((c) => ({ sent: { page: this.pageNo, label: unmarked(c.label), value: c.name, source: this.chipSource(c.label) }, label: unmarked(c.label), name: null }))];
+  }
+
+  /**
+   * The listed page loaded again (`read`: its new document at control), before it was listed there: listed from what the agent
+   * wrote since, and from each earlier entry the page still shows or a body carries, with its own source.
+   * ponytail: a value counts as carried whichever field it went for, so a common one ("Yes") may be another field's (a form
+   * body then corrects it by name). Upgrade path: match JSON bodies by key.
+   */
+  private relist(read: PageRead, carried: (value: string) => boolean): void {
+    const was = [...this.pageFields];
+    const plans = read.fields.flatMap((f): FillPlan[] => {
+      const i = was.findIndex((x) => x.label === unmarked(f.label)); // same-labelled fields pair up in page order
+      const old = i < 0 ? undefined : was.splice(i, 1)[0].sent;
+      const k = keyOf(f, read.fields);
+      const wrote = this.written[k];
+      const action = (source?: FieldSource) => (source === 'resume-file' ? 'upload' : 'keep');
+      if (wrote !== undefined && !f.userValue) return [{ fieldId: f.id, action: action(this.wroteWith[k]), value: wrote, source: this.wroteWith[k] ?? 'guess', ...(this.wroteSaved[k] !== undefined && { savedId: this.wroteSaved[k] }) }];
+      if (old && (shows(f) === old.value || carried(old.value))) return [{ fieldId: f.id, action: action(old.source), value: old.value, source: old.source, ...(old.savedId !== undefined && { savedId: old.savedId }) }];
+      return f.userValue ? [{ fieldId: f.id, action: 'keep', value: f.value, source: 'typed' }] : [];
+    });
+    this.list(read, plans, read.chips);
   }
 
   /** Writes the current page's fields to `sent`, in place of what it listed before. */
@@ -1870,39 +1893,59 @@ export class ApplyRunner {
   }
 
   /** What this page sends: every field the agent set or kept, with its source (and its form name). */
-  private sentPairs(fields: Field[], plans: FillPlan[]): { sent: SentField; name: string | null; opts?: Choice[] }[] {
+  private sentPairs(fields: Field[], plans: FillPlan[]): ApplyRunner['pageFields'] {
     return plans.flatMap((p) => {
       const f = fields.find((x) => x.id === p.fieldId);
       if (!(ACTS.has(p.action) || p.action === 'keep') || p.value === undefined || !p.source || !f) return [];
       const value = isSecret(f) ? HIDDEN : p.action === 'upload' ? basename(p.value) : p.value; // a secret is filled, never shown or recorded
       const label = unmarked(f.label);
-      return [{ sent: { page: this.pageNo, label: p.action === 'upload' ? 'Resume' : label, value, source: p.source, ...(p.savedId !== undefined && { savedId: p.savedId }) }, name: f.name, ...(f.optionNames ? { opts: choicesOf(f) } : {}) }];
+      return [{ sent: { page: this.pageNo, label: p.action === 'upload' ? 'Resume' : label, value, source: p.source, ...(p.savedId !== undefined && { savedId: p.savedId }) }, label, name: f.name, ...(f.optionNames ? { opts: choicesOf(f) } : {}) }];
     });
   }
 
   /**
-   * The page's fields as the user's submit took them: the one send the hand-back counted (the period's last carrying
-   * non-GET) and no other body. A body value replaces a planned field's (by name; `typed` when it differs); a body field
-   * not in the plan is added as `typed` only when it is a plain visible field of the read at control, not secret-looking,
-   * and changed from what that read saw. Anything else is left out; a field the body lacks stays as prepared.
+   * The page's fields as the user's submit took them: the period's last carrying non-GET that is this page's, and no
+   * other body; none of the listed fields when the user sent from another page; the list made again (relist) when the same
+   * page was loaded again. A body value replaces a planned field's
+   * (by name; `typed` when it differs); a body field not in the plan is added as `typed` only when it is a plain visible
+   * field of the read at control, not secret-looking, and changed from what that read saw. Anything else is left out; a field the body lacks stays as prepared.
    */
   private async wentFields(p: { mark: number; before: PageRead | null } | null, read: PageRead): Promise<SentField[]> {
+    // A kept body is a carrying non-GET's (gate.ts), and a period's passes are the user window's.
+    const bodies = p ? this.o.gate.passes().slice(p.mark).flatMap((x) => (x.body ? [x.body] : [])) : [];
+    const forms = await Promise.all(
+      bodies.map(async ({ text, contentType: ct = '' }) => {
+        const type = ct.toLowerCase(); // the type only: a multipart boundary is case-sensitive
+        // Positively: a urlencoded or multipart form body; any other body (JSON, text) leaves the fields as prepared.
+        // ponytail: postData decodes a binary multipart part as text; only string entries are read. Upgrade path: JSON bodies.
+        if (!type.startsWith('application/x-www-form-urlencoded') && !type.startsWith('multipart/form-data')) return null;
+        // A form sends a line break as CRLF; the page and the plan hold LF.
+        return new Response(text, { headers: { 'content-type': ct } }).formData().then((fd) => [...fd.entries()].map(([k, v]) => [k, typeof v === 'string' ? v.replace(/\r\n/g, '\n') : v] as const), () => null);
+      }),
+    );
+    // The user sent from another document than the list was made on: the list is not what went.
+    const other = p?.before && this.listedOn && p.before.doc !== this.listedOn.doc ? p.before : null;
+    const reloaded = !!other && this.samePage(other);
+    // Whole values only: "Ada" is not carried by "Ada Lovelace". A ticked option goes as its input's name (Ashby's is the option).
+    const texts = forms.flatMap((e, i) => [bodies[i].text, ...(e ?? []).flatMap(([k, v]) => (typeof v === 'string' ? [k, v] : []))]);
+    const carried = (v: string) => texts.some((t) => t === v || t.includes(JSON.stringify(v)));
+    if (other && reloaded) this.relist(other, carried);
+    else if (other) this.leave();
+    const names = new Set(this.pageFields.flatMap((x) => [x.name, ...(x.opts?.map((c) => c.name) ?? [])]).filter((n) => n !== null));
+    const values = new Set(this.pageFields.map((x) => x.sent.value).filter((v) => v && v !== HIDDEN));
+    // The period may have sent more than one page: this page's is the last body with a planned name or value (loaded again, any
+    // name the page has: what was listed again may be only a chip, which has none).
+    const shown = new Set(reloaded ? other?.fields.flatMap((f) => [f.name, ...(f.optionNames ?? [])]) : []);
+    const own = forms.filter((e) => e?.some(([k, v]) => names.has(k) || shown.has(k) || (typeof v === 'string' && values.has(v)))).at(-1);
+    // Every body was read and none is this page's, nor holds one of its values inside a JSON part: the user left it unsent (a
+    // link to the next page).
+    if (!own && forms.length && names.size + values.size && forms.every((e) => e !== null) && ![...values].some(carried)) this.leave();
+    const body = own ?? forms.at(-1) ?? null;
     const went = new Map<string, string>();
     const all = new Map<string, string[]>();
-    let formBody = false;
-    // A kept body is a carrying non-GET's (gate.ts), and a period's passes are the user window's.
-    const submit = p ? this.o.gate.passes().slice(p.mark).filter((x) => x.body).at(-1) : undefined;
-    const ct = submit?.body?.contentType ?? '';
-    const type = ct.toLowerCase(); // the type only: a multipart boundary is case-sensitive
-    // Positively: a urlencoded or multipart form body; any other body (JSON, text) leaves the fields as prepared.
-    // ponytail: postData decodes a binary multipart part as text; only string entries are read. Upgrade path: JSON bodies.
-    if (submit?.body && (type.startsWith('application/x-www-form-urlencoded') || type.startsWith('multipart/form-data'))) {
-      const fd = await new Response(submit.body.text, { headers: { 'content-type': ct } }).formData().catch(() => null);
-      for (const [k, v] of fd?.entries() ?? []) if (typeof v === 'string') {
-        went.set(k, v);
-        all.set(k, [...(all.get(k) ?? []), v]);
-      }
-      formBody = fd !== null;
+    for (const [k, v] of body ?? []) if (typeof v === 'string') {
+      went.set(k, v);
+      all.set(k, [...(all.get(k) ?? []), v]);
     }
     // A checkbox group's inputs are named by their option: the record holds the options its own inputs sent, and nothing
     // when a form body went with none of them. Only a urlencoded or multipart body is read: Ashby's own JSON submit records the plan.
@@ -1916,19 +1959,22 @@ export class ApplyRunner {
         .filter((c) => (all.get(c.name) ?? []).some((v) => v === 'on' || v === c.value) && (has(own, c.text) || ((uses.get(c.name) ?? 0) < 2 && !c.was)))
         .map((c) => c.text)
         .join(', ');
-    const out = this.pageFields.map(({ sent, name, opts }) => {
+    const out = this.pageFields.flatMap(({ sent, name, opts }) => {
       if (opts) {
-        if (!formBody || sent.value === HIDDEN) return sent;
+        if (!own || sent.value === HIDDEN) return sent;
         const value = ticked(opts, sent.value);
+        if (reloaded && !value && !opts.some((c) => c.was)) return []; // empty on the new load, and sent empty
         return value === sent.value ? sent : typedOf(sent, value);
       }
       const v = name === null ? undefined : went.get(name);
-      return v === undefined || sent.value === HIDDEN || v === sent.value ? sent : typedOf(sent, v);
+      if (v === undefined || sent.value === HIDDEN || v === sent.value) return sent;
+      const f = p?.before?.fields.find((x) => x.name === name);
+      if (v === '' && f?.formValue === '') return []; // empty at control and sent empty: not emptied by the user
+      return f && v === f.formValue && shows(f) === sent.value ? sent : typedOf(sent, v); // an option goes as its value attribute
     });
-    const planned = new Set(this.pageFields.flatMap((x) => [x.name, ...(x.opts?.map((c) => c.name) ?? [])]));
     const seen = new Set<string>();
     for (const [k, v] of went) {
-      if (planned.has(k)) continue;
+      if (names.has(k)) continue;
       // A read field is shown and enabled (extract); `kind` excludes password, hidden and file inputs.
       const f = (p?.before ?? read).fields.find((x) => x.name === k || x.optionNames?.includes(k));
       if (f?.optionNames) {

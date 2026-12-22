@@ -1,6 +1,8 @@
 // The sent-field list of a run the user took control of and that ends at confirm (backlog 36): one describe per cause.
+import type { SavedAnswer } from '@jh/shared';
 import { describe, expect, it } from 'vitest';
 import type { ApplyRunner } from './runner';
+import { savedKey } from './saved-answers';
 import { ASHBY_CSS, ASHBY_LIVE } from './test/ashby-live';
 import { NE, until, wait } from './test/forms';
 import { answering, type FakeHost, withRunner } from './test/host';
@@ -304,5 +306,416 @@ describe('a page whose release did not move on is listed once (backlog 119)', ()
     await runner.run(f.url('/real'));
     expect(h.calls.at(-1)).toBe('submitted');
     expect(h.records.at(-1)?.fields?.map((x) => [x.page, x.label, x.value])).toEqual([[1, 'Full name', 'Ada Lovelace'], [1, 'Email', 'ada@x.io'], [2, 'Full name', 'Ada Lovelace'], [2, 'Email', 'ada@x.io']]);
+  }), T);
+});
+
+describe('the user sends from another page than the list was made on (backlog 116)', () => {
+  type C = Parameters<Parameters<typeof withRunner>[2]>[0];
+  const rows = (h: FakeHost) => h.records.at(-1)?.fields?.map((x) => [x.label, x.value, x.source]);
+  const LINK = '<a id=go href=/two>Next</a>';
+  const NICK = '<label for=n>Your nick*</label><input id=n name=n required readonly>';
+  // Page 2 is reached by a link; what the user types there goes through the runner's input, so its send counts as carrying.
+  // Its Name and Email make it read as the form (left empty by the user, so never recorded).
+  const two = (o: { action?: string; button?: string; name?: string } = {}) => ({ html: `<form id=f method=post action=${o.action ?? '/apply-ok'}><label for=nm>Name</label><input id=nm name=nm><label for=ml>Email</label><input id=ml name=ml type=email><label for=cl>Cover letter</label><textarea id=cl name=cl></textarea>${o.button ?? '<button id=s type=submit>Submit</button>'}</form>` });
+  const one = (extra = '') => ({ html: `<form id=f method=post action=/two>${NE}<label for=ph>Phone</label><input id=ph type=tel>${extra}<button id=s type=submit>Submit</button></form>${LINK}` });
+  const routes = (extra = '', o = {}) => ({ '/real': one(extra), '/two': two(o), '/apply-ok': RECEIVED, '/slow-ok': { ...RECEIVED, delayMs: 1500 } });
+  const COVER = [['Cover letter', 'Hello from me', 'typed']];
+
+  const review = async ({ f, h, runner }: C) => {
+    void runner.run(f.url('/real'));
+    await h.until('review');
+  };
+  const notReady = async ({ f, h, runner }: C) => {
+    void runner.run(f.url('/real'));
+    await h.until('waiting');
+    runner.answer({ fieldId: runner.snapshot().questions[0].fieldId, value: 'Ada' }, () => undefined);
+    await until(() => (h.state as { turn?: string } | undefined)?.turn === 'not-ready', 'not-ready');
+  };
+  const cover = async (runner: ApplyRunner) => {
+    await click(runner, '#cl');
+    await runner.input({ type: 'text', text: 'Hello from me' });
+  };
+  const goTwo = async ({ runner }: C) => {
+    runner.takeControl();
+    await click(runner, '#go');
+    await runner.page?.waitForURL(/\/two$/);
+  };
+  /** Page 2 by a link, handed back, then taken again, typed into and sent. */
+  const sendTwo = async (c: C) => {
+    await goTwo(c);
+    const n = c.h.states.length;
+    void c.runner.handBack();
+    await until(() => c.h.states.length > n + 1 && c.h.state?.s === 'waiting', 'the agent waits on page 2');
+    c.runner.takeControl();
+    await cover(c.runner);
+    await click(c.runner, '#s');
+  };
+  const landed = async (c: C) => {
+    await c.runner.page?.waitForURL(/\/apply-ok$/);
+    await c.runner.handBack();
+    expect(c.h.calls.at(-1)).toBe('submitted');
+  };
+  const stop = async (c: C) => {
+    await until(() => c.g.gate.passes().some((x) => x.body), 'the send');
+    await c.runner.stop();
+    expect(c.h.state).toEqual({ s: 'confirm' });
+  };
+
+  it('Q2a: page 1 ended not ready, page 2 sent, then Stop: only the cover letter, typed', withRunner(routes(NICK, { action: '/slow-ok' }), {}, async (c) => {
+    await notReady(c);
+    await sendTwo(c);
+    await stop(c);
+    expect(rows(c.h)).toEqual(COVER);
+  }), T);
+
+  it('Q2b: page 1 left at review, page 2 sent, then Stop: only the cover letter, typed', withAlways(routes('', { action: '/slow-ok' }), {}, async (c) => {
+    await review(c);
+    await sendTwo(c);
+    await stop(c);
+    expect(rows(c.h)).toEqual(COVER);
+  }), T);
+
+  it('Q2c: the same with a submitted hand-back', withAlways(routes(), {}, async (c) => {
+    await review(c);
+    await sendTwo(c);
+    await landed(c);
+    expect(rows(c.h)).toEqual(COVER);
+  }), T);
+
+  const JSON_SEND = `<button id=s type=button onclick="fetch('/api',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({a:document.querySelector('#cl,#em').value})}).then(()=>location.href='/apply-ok')">Submit</button>`;
+  it('page 2 sends JSON: page 1 is not recorded either', withAlways(routes('', { button: JSON_SEND }), {}, async (c) => {
+    await review(c);
+    await sendTwo(c);
+    await landed(c);
+    expect(rows(c.h)).toEqual([]);
+  }), T);
+
+  it('page 1 released without moving on, then loaded again by a link and sent: only what the user typed, not the first try too', withAlways({ '/real': { html: `<form id=f method=post action=/apply-ok onsubmit="return !!document.getElementById('cl').value.startsWith('Hello')">${NE}<label for=cl>Your nick*</label><input id=cl name=cl required><button id=s type=submit>Submit</button></form><a id=go href=/real>Start again</a>` }, '/apply-ok': RECEIVED }, {}, async (c) => {
+    const asked = async () => {
+      const n = c.h.states.length;
+      await until(() => c.h.states.length > n && (c.h.state as { turn?: string }).turn === 'question', 'the question');
+    };
+    void c.runner.run(c.f.url('/real'));
+    await asked();
+    c.runner.answer({ fieldId: c.runner.snapshot().questions[0].fieldId, value: 'Ada' }, () => undefined);
+    await c.h.until('review');
+    c.runner.approve();
+    await until(() => (c.h.state as { turn?: string } | undefined)?.turn === 'no-move', 'no-move');
+    c.runner.takeControl();
+    await click(c.runner, '#go');
+    await until(() => c.f.log.filter((x) => x.url === '/real').length === 2, 'the second load');
+    await c.runner.page?.waitForLoadState();
+    void c.runner.handBack();
+    await asked();
+    c.runner.takeControl();
+    await cover(c.runner);
+    await click(c.runner, '#s');
+    await landed(c);
+    expect(rows(c.h)).toEqual([['Your nick', 'Hello from me', 'typed']]);
+  }), T);
+
+  it('one control period, page 1 left by a link and page 2 sent: page 1 is not recorded', withAlways(routes(), {}, async (c) => {
+    await review(c);
+    await goTwo(c);
+    await cover(c.runner);
+    await click(c.runner, '#s');
+    await landed(c);
+    expect(rows(c.h)).toEqual([]);
+  }), T);
+
+  for (const json of ['{&quot;utm&quot;:&quot;x&quot;}', '[Remote] ok'])
+    it(`the same when page 2 also sends ${json[0] === '{' ? 'a JSON object' : 'a text that starts like JSON'}: page 1 is not recorded`, withAlways(routes('', { button: `<input type=hidden name=meta value="${json}"><button id=s type=submit>Submit</button>` }), {}, async (c) => {
+      await review(c);
+      await goTwo(c);
+      await cover(c.runner);
+      await click(c.runner, '#s');
+      await landed(c);
+      expect(rows(c.h)).toEqual([]);
+    }), T);
+
+  it('one control period, page 1 posted and then page 2: page 1 is recorded as its own body sent it', withAlways(routes(), {}, async (c) => {
+    await review(c);
+    c.runner.takeControl();
+    await c.runner.page?.locator('#em').evaluate((e) => void ((e as HTMLInputElement).value = 'new@x.io'));
+    await click(c.runner, '#s');
+    await c.runner.page?.waitForURL(/\/two$/);
+    await cover(c.runner);
+    await click(c.runner, '#s');
+    await landed(c);
+    expect(c.g.gate.passes().filter((x) => x.carries && x.method === 'POST')).toHaveLength(2);
+    expect(rows(c.h)).toEqual([['Full name', 'Ada Lovelace', 'profile'], ['Email', 'new@x.io', 'typed'], ['Phone', '5550100', 'profile']]);
+  }), T);
+
+  it('the user replaces every value: the body\'s names say it is this page\'s, each field typed', withAlways({ ...routes(), '/real': { html: form('/apply-ok') } }, {}, async (c) => {
+    await review(c);
+    c.runner.takeControl();
+    for (const [sel, text] of [['#fn', 'Bob Byron'], ['#em', 'bob@x.io']]) {
+      await c.runner.page?.locator(sel).evaluate((e) => void ((e as HTMLInputElement).value = ''));
+      await click(c.runner, sel);
+      await c.runner.input({ type: 'text', text });
+    }
+    await click(c.runner, 'button');
+    await landed(c);
+    expect(rows(c.h)).toEqual([['Full name', 'Bob Byron', 'typed'], ['Email', 'bob@x.io', 'typed']]);
+  }), T);
+
+  it('a form body with other names but a planned value is this page\'s: recorded as prepared', withAlways({ ...routes(), '/real': { html: `<form id=f method=post action=/apply-ok onsubmit="event.preventDefault();fetch('/api',{method:'POST',body:new URLSearchParams({x1:document.getElementById('em').value})}).then(()=>location.href='/apply-ok')">${NE}<button id=s type=submit>Submit</button></form>` } }, {}, async (c) => {
+    await review(c);
+    c.runner.takeControl();
+    await click(c.runner, '#s');
+    await landed(c);
+    expect(rows(c.h)).toEqual([['Full name', 'Ada Lovelace', 'profile'], ['Email', 'ada@x.io', 'profile']]);
+  }), T);
+
+  const PLAN = [['Full name', 'Ada Lovelace', 'profile'], ['Email', 'ada@x.io', 'profile']];
+  for (const [name, make, part] of [
+    ['multipart', 'new FormData()', 'j'],
+    ['urlencoded', 'new URLSearchParams()', 'j'],
+    ['multipart, as a JSON blob', 'new FormData()', "new Blob([j],{type:'application/json'})"],
+  ])
+    it(`a form body with the values as JSON inside one part is recorded as prepared (${name})`, withAlways({ ...routes(), '/real': { html: `<form id=f>${NE}<button id=s type=submit>Submit</button></form><script>f.onsubmit=(e)=>{e.preventDefault();const b=${make},j=JSON.stringify({name:fn.value,email:em.value});b.append('candidate',${part});fetch('/api',{method:'POST',body:b}).then(()=>location.href='/apply-ok')}</script>` } }, {}, async (c) => {
+      await review(c);
+      c.runner.takeControl();
+      await click(c.runner, '#s');
+      await landed(c);
+      expect(rows(c.h)).toEqual(PLAN);
+    }), T);
+
+  it('the same form posted twice in one period: the last body counts', withAlways({ '/real': { html: form('/again') }, '/again': (q) => (q.body.includes('last') ? RECEIVED : { html: form('/again') }) }, {}, async (c) => {
+    await review(c);
+    c.runner.takeControl();
+    await click(c.runner, 'button');
+    await c.runner.page?.waitForURL(/\/again$/);
+    await c.runner.page?.evaluate(() => { (document.getElementById('fn') as HTMLInputElement).value = 'Ada Lovelace'; (document.getElementById('em') as HTMLInputElement).value = 'last@x.io'; });
+    await click(c.runner, 'button');
+    await until(() => c.f.log.filter((x) => x.method === 'POST').length === 2, 'the second post');
+    await c.runner.page?.waitForFunction(() => document.body.innerText.includes('received'));
+    await c.runner.handBack();
+    expect(rows(c.h)).toEqual([PLAN[0], ['Email', 'last@x.io', 'typed']]);
+  }), T);
+
+  const city = (id: number, over: Partial<SavedAnswer> = {}): SavedAnswer => ({ id, key: savedKey('Your favourite city'), question: 'Your favourite city', answer: 'Paris', uses: 0, lastUsedOn: null, secret: false, ...over });
+  const CITY = '<label for=c>Your favourite city</label><input id=c name=c>';
+  // Its options go as their value attributes; "Yes" (the answer) is the page's default.
+  const AUTH = '<label for=au>Are you authorized to work in the United States?</label><select id=au name=au><option value=1>Yes</option><option value=0>No</option></select>';
+  const AUTH_ROW = ['Are you authorized to work in the United States?', 'Yes', 'profile'];
+
+  it('a select left as the agent set it keeps its source, though the body has its value attribute', withAlways({ '/real': { html: form('/apply-ok').replace('<button', `${AUTH}<button`) }, '/apply-ok': RECEIVED }, {}, async (c) => {
+    await review(c);
+    c.runner.takeControl();
+    await click(c.runner, 'button');
+    await landed(c);
+    expect(rows(c.h)).toEqual([...PLAN, AUTH_ROW]);
+  }), T);
+
+  for (const enc of ['', ' enctype=multipart/form-data'])
+    it(`a multi-line saved answer sent as prepared keeps its source and saved answer (${enc || 'urlencoded'})`, withAlways({ '/real': { html: `<form id=f method=post action=/apply-ok${enc}>${NE}<label for=c>Your favourite city</label><textarea id=c name=c></textarea><button id=s type=submit>Submit</button></form>` }, '/apply-ok': RECEIVED }, { saved: [city(7, { answer: 'Paris\nLyon' })] }, async (c) => {
+      await review(c);
+      c.runner.takeControl();
+      await click(c.runner, '#s');
+      await landed(c);
+      expect(c.h.records.at(-1)?.fields?.at(-1)).toEqual({ page: 1, label: 'Your favourite city', value: 'Paris\nLyon', source: 'saved', savedId: 7 });
+    }), T);
+
+  it('a value the page writes its own way is recorded as it went', withAlways({ '/real': { html: `<form id=f method=post action=/apply-ok>${NE}<label for=ph>Phone</label><input id=ph name=ph type=tel oninput="this.value=this.value.replace(/^(\\d{3})(\\d{4})$/,'$1-$2')"><button id=s type=submit>Submit</button></form>` }, '/apply-ok': RECEIVED }, {}, async (c) => {
+    await review(c);
+    c.runner.takeControl();
+    await click(c.runner, '#s');
+    await landed(c);
+    expect(rows(c.h)).toEqual([...PLAN, ['Phone', '555-0100', 'typed']]);
+  }), T);
+
+  it('a field the page empties as the agent fills it, sent empty, is left out: the user did not empty it', withAlways({ '/real': { html: `<form id=f method=post action=/apply-ok>${NE}<button id=s type=submit>Submit</button></form><script>em.oninput=()=>{em.value=''}</script>` }, '/apply-ok': RECEIVED }, {}, async (c) => {
+    await review(c);
+    c.runner.takeControl();
+    await click(c.runner, '#s');
+    await landed(c);
+    expect(rows(c.h)).toEqual([PLAN[0]]);
+  }), T);
+
+  /** Page 1 is released (its post carries), page 2 is listed at review and the user sends it. */
+  const second = async (c: C) => {
+    void c.runner.run(c.f.url('/real'));
+    for (const n of [1, 2]) {
+      await until(() => c.runner.snapshot().page === n && c.h.state?.s === 'review', `the review of page ${n}`, 20_000);
+      if (n === 1) c.runner.approve();
+    }
+    c.runner.takeControl();
+    await click(c.runner, '#s');
+    await landed(c);
+  };
+  const by = (init: string) => `<button id=s type=button onclick="fetch('/api',{method:'POST'${init}}).then(()=>location.href='/apply-ok')">Submit</button>`;
+  it('a send whose body carries nothing (kept on no pass) leaves the page as prepared', withAlways({ ...routes(), '/real': { html: form('/two') }, '/two': { html: `<form id=f>${CITY}${by('')}</form>` } }, { saved: [city(7)] }, async (c) => {
+    await second(c);
+    expect(rows(c.h)).toEqual([...PLAN, ['Your favourite city', 'Paris', 'saved']]);
+  }), T);
+
+  it('a page whose only listed field is a secret with no name: nothing to compare, recorded as prepared', withAlways({ ...routes(), '/real': { html: form('/two') }, '/two': { html: `<form id=f><label for=ssn>Social Security Number</label><input id=ssn>${by(',body:new URLSearchParams({x1:ssn.value})')}</form>` } }, { saved: [city(1, { key: savedKey('Social Security Number'), question: 'Social Security Number', answer: '078-05-1120', secret: true })] }, async (c) => {
+    await second(c);
+    expect(rows(c.h)).toEqual([...PLAN, ['Social Security Number', '(hidden)', 'saved']]);
+  }), T);
+
+  describe('the listed page loaded again by a link', () => {
+    const HEAR = 'How did you hear about this job?';
+    // Filling the city reveals a nick, so on the new load the run stops at that question before it lists the page.
+    const page = (inner: string, script = '') => ({
+      '/real': { html: `${ASHBY_CSS}<form id=f method=post action=/apply-ok>${inner}<button id=s type=submit>Submit</button></form><a id=go href=/real>Again</a><script>${script}</script>` },
+      '/apply-ok': RECEIVED,
+    });
+    const REVEAL = "c.oninput=()=>{if(!x.innerHTML)x.innerHTML='<label for=n>Your nick*</label><input id=n name=n required>'};";
+    const HOLD = 'f.addEventListener("submit",(e)=>{if(!window.ok)e.preventDefault()});';
+    const JSON_BODY = "f.addEventListener('submit',(e)=>{if(e.defaultPrevented)return;e.preventDefault();fetch('/api',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(Object.fromEntries(new FormData(f)))}).then(()=>location.href='/apply-ok')});";
+    const turn = (h: FakeHost) => (h.state as { turn?: string } | undefined)?.turn;
+    /** Answers what is asked until the run waits for `label` (left open) or is at review. */
+    let refs = 0;
+    const upTo = (c: C, label: string | null) =>
+      until(() => {
+        if (c.h.state?.s === 'review') return label === null;
+        if (turn(c.h) !== 'question') return false;
+        const q = c.runner.snapshot().questions[0];
+        if (q && label && q.label.startsWith(label)) return true;
+        if (q) c.runner.answer({ fieldId: q.fieldId, value: q.label.startsWith(HEAR) ? 'Recruiter' : q.label.startsWith('Referee') ? `Ref ${++refs}` : 'Ada' }, () => undefined);
+        return false;
+      }, label ?? 'review', 30_000);
+    const again = async (c: C, released: boolean, label: string) => {
+      void c.runner.run(c.f.url('/real'));
+      await upTo(c, null);
+      if (released) {
+        c.runner.approve();
+        await until(() => turn(c.h) === 'no-move', 'no-move');
+      }
+      c.runner.takeControl();
+      await click(c.runner, '#go');
+      await until(() => c.f.log.filter((x) => x.url === '/real').length === 2, 'the second load');
+      await c.runner.page?.waitForLoadState();
+      void c.runner.handBack();
+      await upTo(c, label);
+      c.runner.takeControl();
+    };
+    const send = async (c: C) => {
+      await c.runner.page?.evaluate(() => void Object.assign(window, { ok: 1 }));
+      await click(c.runner, '#s');
+      await landed(c);
+    };
+    const full = `${NE}${AUTH}${ASHBY_LIVE.checkboxHear}${CITY}<div id=x></div>`;
+    const ALL = [...PLAN, AUTH_ROW, [HEAR, 'Recruiter', 'asked'], ['Your favourite city', 'Paris', 'saved']];
+    const typeNick = (c: C) => c.runner.page?.locator('#n').evaluate((e) => void ((e as HTMLInputElement).value = 'Bob'));
+
+    for (const released of [true, false])
+      for (const [body, inner, script] of [['form', full, ''], ['JSON', full, JSON_BODY], ['form, no names on Full name and Email', full.replace('name=fn', '').replace('name=em', ''), '']])
+        it(`refilled by the agent and sent${released ? ', after a release that did not move on' : ''}: each field once with its own source (${body})`, withAlways(page(inner, REVEAL + (released ? HOLD : '') + script), { saved: [city(7)] }, async (c) => {
+          await again(c, released, 'Your nick');
+          await typeNick(c);
+          await send(c);
+          // JSON: the nick the user typed is not read, and the first load's "Ada" (never on this one) is not listed, though "Ada Lovelace" went.
+          expect(rows(c.h)).toEqual([...ALL, ...(script ? [] : [['Your nick', 'Bob', 'typed']])]);
+          expect(c.h.records.at(-1)?.fields?.find((x) => x.value === 'Paris')?.savedId).toBe(7);
+        }), T);
+
+    it('refilled with an answer changed meanwhile: the new value, with its own saved answer', async () => {
+      const saved = [city(7)];
+      await withAlways(page(full, REVEAL), { saved }, async (c) => {
+        void c.h.until('review', 40_000).then(() => (saved[0] = city(8, { answer: 'Lyon' })), () => undefined);
+        await again(c, false, 'Your nick');
+        await typeNick(c);
+        await send(c);
+        expect(c.h.records.at(-1)?.fields?.filter((x) => x.label === 'Your favourite city')).toEqual([{ page: 1, label: 'Your favourite city', value: 'Lyon', source: 'saved', savedId: 8 }]);
+      })();
+    }, T);
+
+    it('refilled, with a resume input and an Email the site filled in on the new load: the resume once, the Email as it went', async () => {
+      const r = page(`${NE}<label for=cv>Resume/CV</label><input type=file id=cv name=cv>${CITY}<div id=x></div>`, REVEAL);
+      let n = 0;
+      await withAlways({ ...r, '/real': () => ({ html: r['/real'].html.replace('id=em', n++ ? 'id=em value=site@x.io' : 'id=em') }) }, { saved: [city(7)] }, async (c) => {
+        await again(c, false, 'Your nick');
+        await typeNick(c);
+        await send(c);
+        expect(rows(c.h)).toEqual([PLAN[0], ['Email', 'site@x.io', 'typed'], ['Resume', 'resume.pdf', 'resume-file'], ['Your favourite city', 'Paris', 'saved'], ['Your nick', 'Bob', 'typed']]);
+      })();
+    }, T);
+
+    const put = (c: C, v: Record<string, string>) => c.runner.page?.evaluate((x) => { for (const [id, value] of Object.entries(x)) (document.getElementById(id) as HTMLInputElement).value = value; }, v);
+    it('refilled, then the user types over a value and hands back: theirs, not the one written (JSON)', withAlways(page(full, REVEAL + JSON_BODY), { saved: [city(7)] }, async (c) => {
+      await again(c, false, 'Your nick');
+      await put(c, { c: 'Rome' });
+      const n = c.h.states.length;
+      void c.runner.handBack();
+      await until(() => c.h.states.length > n && turn(c.h) === 'question', 'the nick asked again', 20_000);
+      c.runner.takeControl();
+      await typeNick(c);
+      await send(c);
+      expect(rows(c.h)).toEqual([...ALL.slice(0, -1), ['Your favourite city', 'Rome', 'typed']]);
+    }), T);
+
+    it('refilled, then the user unticks the option: recorded as emptied by them', withAlways(page(full, REVEAL), { saved: [city(7)] }, async (c) => {
+      await again(c, false, 'Your nick');
+      await typeNick(c);
+      await c.runner.page?.locator('input[name=Recruiter]').evaluate((e) => (e as HTMLInputElement).click());
+      await send(c);
+      expect(rows(c.h)?.find((x) => x[0] === HEAR)).toEqual([HEAR, '', 'typed']);
+    }), T);
+
+    it('not refilled, the user gives the same answers again: each keeps its source, two with one label and a multi-line one too', withAlways(page(`<label for=n>Your nick*</label><input id=n name=n required>${NE}<label for=r1>Referee*</label><input id=r1 name=r1 required><label for=r2>Referee*</label><input id=r2 name=r2 required><label for=c>Your favourite city</label><textarea id=c name=c></textarea>`), { saved: [city(7, { answer: 'Paris\nLyon' })] }, async (c) => {
+      refs = 0;
+      await again(c, false, 'Your nick');
+      await put(c, { n: 'Ada', r1: 'Ref 1', r2: 'Ref 2', c: 'Paris\nLyon' });
+      await send(c);
+      expect(rows(c.h)).toEqual([['Your nick', 'Ada', 'asked'], ['Referee', 'Ref 1', 'asked'], ['Referee', 'Ref 2', 'asked'], ['Your favourite city', 'Paris\nLyon', 'saved']]);
+    }), T);
+
+    it('not refilled, only the resume chip is still there: the chip and what the user typed, not the first load too', withAlways(page(`<label for=n>Your nick*</label><input id=n name=n required>${NE}${ghUploaded('resume', 'Resume/CV', 'site.pdf')}`, HOLD), { chipHosts: ['127.0.0.1'] }, async (c) => {
+      await again(c, true, 'Your nick');
+      await click(c.runner, '#n');
+      await c.runner.input({ type: 'text', text: 'Zed' });
+      await send(c);
+      expect(rows(c.h)).toEqual([['Resume/CV', 'site.pdf', 'resume-file'], ['Your nick', 'Zed', 'typed']]);
+    }), T);
+
+    it('not refilled, the user ticks the same option again: it keeps its source (form body)', withAlways(page(`<label for=n>Your nick*</label><input id=n name=n required>${full}`, HOLD), { saved: [city(7)] }, async (c) => {
+      await again(c, true, 'Your nick');
+      await typeNick(c);
+      await c.runner.page?.locator('input[name=Recruiter]').evaluate((e) => (e as HTMLInputElement).click());
+      await click(c.runner, '#c');
+      await c.runner.input({ type: 'text', text: 'Paris' });
+      await send(c);
+      expect(rows(c.h)).toEqual([AUTH_ROW, [HEAR, 'Recruiter', 'asked'], ['Your favourite city', 'Paris', 'saved'], ['Your nick', 'Bob', 'typed']]);
+    }), T);
+
+    it('not refilled, an earlier value went for another field: the field left empty is not listed (form body)', withAlways(page(`<label for=n>Your nick*</label><input id=n name=n required>${full}`, HOLD), { saved: [city(7)] }, async (c) => {
+      await again(c, true, 'Your nick');
+      await c.runner.page?.locator('#n').evaluate((e) => void ((e as HTMLInputElement).value = 'Recruiter'));
+      await click(c.runner, '#c');
+      await c.runner.input({ type: 'text', text: 'Ada Lovelace' });
+      await send(c);
+      expect(rows(c.h)).toEqual([AUTH_ROW, ['Your nick', 'Recruiter', 'typed'], ['Your favourite city', 'Ada Lovelace', 'typed']]);
+    }), T);
+
+    for (const [body, script] of [['form', ''], ['JSON', JSON_BODY]])
+      it(`not refilled, the user types one field again: that field and the page's default keep their source, the empty ones are left out (${body})`, withAlways(page(`${NE}${AUTH}${CITY}<label for=n>Your nick*</label><input id=n name=n required>`, HOLD + script), { saved: [city(7)] }, async (c) => {
+        await again(c, true, 'Your nick');
+        await click(c.runner, '#c');
+        await c.runner.input({ type: 'text', text: 'Paris' });
+        await typeNick(c);
+        await send(c);
+        expect(rows(c.h)).toEqual([AUTH_ROW, ['Your favourite city', 'Paris', 'saved'], ...(script ? [] : [['Your nick', 'Bob', 'typed']])]);
+        expect(c.h.records.at(-1)?.fields?.[1].savedId).toBe(7);
+      }), T);
+  });
+
+  it('a JSON body from the listed page is recorded as prepared', withAlways({ ...routes(), '/real': { html: `<form id=f>${NE}${JSON_SEND}</form>` } }, {}, async (c) => {
+    await review(c);
+    c.runner.takeControl();
+    await click(c.runner, '#s');
+    await landed(c);
+    expect(rows(c.h)).toEqual([['Full name', 'Ada Lovelace', 'profile'], ['Email', 'ada@x.io', 'profile']]);
+  }), T);
+
+  it('page 1 released without moving on, then page 2 by a link, sent: page 1 stays as released, then the cover letter', withAlways({ ...routes(), '/real': { html: `<form id=f method=post action=/two onsubmit="return false">${NE}<label for=ph>Phone</label><input id=ph type=tel><button id=s type=submit>Submit</button></form>${LINK}` } }, {}, async (c) => {
+    await review(c);
+    c.runner.approve();
+    await until(() => (c.h.state as { turn?: string } | undefined)?.turn === 'no-move', 'no-move');
+    await sendTwo(c);
+    await landed(c);
+    expect(rows(c.h)).toEqual([['Full name', 'Ada Lovelace', 'profile'], ['Email', 'ada@x.io', 'profile'], ['Phone', '5550100', 'profile'], ...COVER]);
   }), T);
 });
