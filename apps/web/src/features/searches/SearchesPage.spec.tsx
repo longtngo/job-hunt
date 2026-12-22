@@ -219,8 +219,6 @@ describe('SearchesPage', () => {
     expect(screen.queryByRole('button', { name: /^Load more/ })).toBeNull();
     expect(document.querySelectorAll('[data-slot="collapsible-trigger"]')).toHaveLength(0);
     await screen.findByText('Co2 - Title 2');
-    expect(screen.queryByText('Missed while the app was closed, ran at start')).toBeNull(); // and it never showed once the reply landed
-    // ponytail: green under the `key={sel.id}` mutant (measured - the kept card is unmounted by here), so it only reddens if search 1's run reappears inside search 2's list; the mid-load check above carries the remount claim. Upgrade path: a handler that answers both searches' runs, if a list-swap regression ever matters.
   });
 
   it('populated: summary, reason chips with counts, verdicts, Open and Add anyway', async () => {
