@@ -236,7 +236,7 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
             <DropdownMenuItem onSelect={archive}>{d.archived ? 'Restore' : 'Archive'}</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
-        <Button size="sm" variant="ghost" className="ml-auto" onClick={() => setClosed(othersClosed ? new Set() : new Set(SECTIONS))}>{othersClosed ? 'Expand all' : 'Collapse all'}</Button>
+        <Button size="sm" variant="ghost" className="ml-auto max-sm:min-h-10" onClick={() => setClosed(othersClosed ? new Set() : new Set(SECTIONS))}>{othersClosed ? 'Expand all' : 'Collapse all'}</Button>
       </div>
       <div className="px-5 pb-6">
         <DuplicateNote job={d} onOpen={onOpen} detail />
