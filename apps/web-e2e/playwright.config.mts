@@ -11,8 +11,14 @@ const SHARED_PROFILE = /(tracker|integrations|learning|learn-rules|profile|apply
 // These files add real, unscored jobs (searches adds two, activity and insights one each): tracker.spec.ts counts unscored jobs, so run after other file.
 const LAST = /(searches|activity|insights)\.spec\.ts$/;
 
+const preset = nxE2EPreset(import.meta.dirname, { testDir: './src' });
+
 export default defineConfig({
-  ...nxE2EPreset(import.meta.dirname, { testDir: './src' }),
+  ...preset,
+  // Append after the preset's reporters so they stay first and the html report keeps its place.
+  // The entry must be an array: Playwright destructures each entry as [name, arg], so a bare
+  // string would be read as its first character.
+  reporter: [...preset.reporter, ['./reporters/did-not-run.ts']],
   use: {
     baseURL: `http://localhost:${WEB_PORT}`,
     trace: 'on-first-retry',
