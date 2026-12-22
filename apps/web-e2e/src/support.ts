@@ -72,3 +72,15 @@ export const openSettings = async (page: Page, item: 'Profile & settings' | 'Int
   await page.getByRole('button', { name: /^Profile menu/ }).click();
   await page.getByRole('menuitem', { name: item }).click();
 };
+
+/** A finger, as real touch events (Chromium only): down at `at` (0-1 along `on`), 12 moves by dx/dy, up. A tap with dx = dy = 0. */
+export async function touch(page: Page) {
+  const cdp = await page.context().newCDPSession(page);
+  return async (on: Locator, at: number, dx: number, dy: number) => {
+    const b = (await on.boundingBox())!;
+    const [x, y] = [b.x + b.width * at, b.y + b.height / 2];
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+    if (dx || dy) for (let i = 1; i <= 12; i++) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + (dx * i) / 12, y: y + (dy * i) / 12 }] });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  };
+}

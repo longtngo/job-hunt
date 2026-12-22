@@ -121,6 +121,12 @@ describe('newLessons', () => {
     expect(newLessons(rows, 10, [{ jobId: 9, eventId: 40 }, { jobId: 8, eventId: 41 }], 0)).toBe(2);
     expect(newLessons(rows, 0, [{ jobId: 9, eventId: 40 }, { jobId: 7, eventId: 99 }], 0)).toBe(2.5);
   });
+  it("a data migration's cleared overall is no new lesson, past the cursor or not", () => {
+    const rows = [score(1, 'overall', 6), score(2, 'overall', 4), score(2, 'pay', 6)];
+    const cleared = [...rows, score(1, 'overall', null, { source: 'migration' }), score(2, 'overall', null, { source: 'migration' })];
+    expect(newLessons(cleared, rows.at(-1)!.id)).toBe(0);
+    expect(newLessons([...cleared, score(1, 'pay', 3)], rows.at(-1)!.id)).toBe(1); // a rating made after it still counts
+  });
   it('five jobs rated after the cursor are 5', () => {
     expect(newLessons([1, 2, 3, 4, 5].map((j) => score(j, 'pay', 6)), 0)).toBe(5);
   });

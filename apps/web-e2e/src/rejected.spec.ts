@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { contrast, frames, noOverflow } from './support';
+import { contrast, frames, noOverflow, touch } from './support';
 
 // Rejected automatically in a real browser: the rail (column at 1280, chips at 360), its jump-and-focus, focus after OK, and the card editor
 // at 360. The API is answered here (as in your-scores.spec.ts): the fake pipeline cannot make a rejection or a breakdown to rate.
@@ -359,6 +359,23 @@ test('at 360px the card editor fits, and location 9 with skills 8 offers Save an
   expect(await noOverflow(page)).toBe(true);
   const box = (await save.boundingBox())!;
   expect(box.x + box.width).toBeLessThanOrEqual(360);
+});
+
+test.describe('touch', () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 412, height: 600 } });
+  test('a swipe that starts on a card bar scrolls and changes nothing', async ({ page }) => {
+    await serve(page);
+    await page.goto('/');
+    await card(page, 101).getByRole('button', { name: 'Change scores' }).click();
+    const bar = card(page, 101).getByRole('slider', { name: /^Skills/ });
+    await bar.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+    const top = (await bar.boundingBox())!.y;
+    await (await touch(page))(bar, 0.9, 6, -200);
+    await expect.poll(async () => (await bar.boundingBox())!.y, 'the swipe scrolled').toBeLessThan(top - 50);
+    await page.waitForTimeout(300); // the release's `change` has no observable effect to wait on
+    await expect(bar).toHaveValue('3');
+    await expect(card(page, 101).getByRole('button', { name: 'Reset Skills' })).toHaveCount(0);
+  });
 });
 
 for (const colorScheme of ['light', 'dark'] as const) {

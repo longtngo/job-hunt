@@ -185,10 +185,6 @@ export const copy = {
     saveError: "Couldn't save your scores: it did not go through.",
     // The note's own in-flight line: `saving` above says "score", and a note is not one (ui-spec: the state has no note copy).
     noteSaving: (label: string) => `Saving your note for ${label}…`,
-    savingBadge: 'saving…',
-    // `above`: the overall box shows a score that is not the AI's (the average of the criteria, or your own), so the alert points at it.
-    error: (n: number, label: string, earlier?: number, above = false) => `Couldn't save your ${n} for ${label}: it did not go through. ${earlier != null ? `Your earlier ${earlier}` : above ? 'The score above' : "The AI's score"} shows until it saves.`,
-    resetError: (label: string) => `Couldn't reset your ${label} score: it did not go through.`,
     // The note's own failure line: a note has no number and no score, so `saveError` above does not fit it.
     noteError: (label: string) => `Couldn't save your note for ${label}: it did not go through.`,
     // Toasts for a save that failed once its panel was gone: nothing will retry it, so they name the job and say nothing changed.

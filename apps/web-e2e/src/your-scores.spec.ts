@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { touch } from './support';
 
 // Your own scores in a real browser: the card, the detail's Edit mode, keyboard, focus and the 360 px layout. The API is answered here (as in
 // focus.spec.ts) so the breakdown and your ratings are fixed; the real fake-pipeline path to a Bonus & equity row is in tracker.spec.ts.
@@ -238,6 +239,43 @@ test('a press-and-drag across a bar paints its fill under the pointer and sends 
   await save(page);
   await expect(bar).toHaveCount(0);
   expect(puts).toEqual([{ skills: 10 }]);
+});
+
+// A finger (CDP touch events): a scroll that starts on a bar must not rate it; a sideways drag and a tap still do.
+test.describe('touch', () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 412, height: 839 } });
+  test('on a phone, a swipe that starts on a bar scrolls and leaves the draft alone; a drag and a tap set it', async ({ page }) => {
+    const puts = await serve(page);
+    await page.goto('/');
+    await page.getByRole('article').filter({ hasText: 'Trase' }).click();
+    for (const name of ['Edit score', 'Save scores', 'Cancel']) {
+      if (name === 'Save scores') await edit(page);
+      const b = (await page.getByRole('button', { name }).boundingBox())!;
+      expect([b.width, b.height], name).toEqual([40, 40]);
+    }
+    const sheet = page.getByRole('dialog');
+    const bar = sheet.getByRole('slider', { name: /^Skills/ });
+    const yours = sheet.getByRole('list', { name: 'Fit breakdown' }).locator('b');
+    const finger = await touch(page);
+    for (const [dx, dy] of [[6, -250], [40, -250]]) {
+      await bar.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+      const top = await sheet.evaluate((d) => d.scrollTop);
+      await finger(bar, 0.3, dx, dy);
+      await expect.poll(() => sheet.evaluate((d) => d.scrollTop), 'the swipe scrolled').toBeGreaterThan(top + 100);
+      await page.waitForTimeout(300); // the release's `change` has no observable effect to wait on
+      await expect(bar).toHaveValue('7');
+      await expect(yours).toHaveCount(0);
+      expect(await bar.evaluate((el) => el.style.backgroundImage)).toContain('70%');
+    }
+    await bar.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+    await finger(bar, 0.3, 100, 4);
+    await expect(yours).toHaveText(`${await bar.inputValue()}.0`);
+    expect(Number(await bar.inputValue())).toBeGreaterThan(3);
+    await finger(bar, 0.1, 0, 0);
+    await expect.poll(async () => Number(await bar.inputValue())).toBeLessThan(3);
+    await expect(yours).toHaveText(`${await bar.inputValue()}.0`);
+    expect(puts).toEqual([]);
+  });
 });
 
 // A failed save stays in Edit with the draft and says so; the check sends it again.

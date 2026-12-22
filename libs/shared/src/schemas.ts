@@ -343,7 +343,7 @@ export interface JobSummary {
   /** The agent already submitted an application for this job (it is back in the Inbox after an Undo). */
   agentApplied?: boolean;
   techs: string[];
-  /** The effective score: your own overall when you set one, else the weighted average of the criteria that have a value (yours or the AI's breakdown), capped at 2 on a dealbreaker hit (effectiveScore). */
+  /** The effective score: the weighted average of the criteria that have a value (yours or the AI's breakdown), capped at 2 on a dealbreaker hit (effectiveScore). */
   score: number | null;
   /** How many of the six criteria you rated. */
   ratedByYou: number;

@@ -137,9 +137,19 @@ export function ScoreBar({ shown, name, onSet, knob = false, inert = false }: { 
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const h = () => onSet(Number(el.value));
-    el.addEventListener('change', h);
-    return () => el.removeEventListener('change', h);
+    // A finger that starts a scroll on the bar has already moved it: the browser then fires pointercancel, and `change` still follows on
+    // release (measured in chromium, `touch-action: pan-y` or not). So the cancel puts the bar back and that `change` is dropped.
+    // ponytail: relies on pointercancel coming before `change`; hold the value until pointerup if a browser orders them otherwise.
+    let before = { value: el.value, fill: el.style.backgroundImage };
+    let cancelled = false;
+    const on = {
+      pointerdown: () => { before = { value: el.value, fill: el.style.backgroundImage }; },
+      pointercancel: () => { cancelled = true; el.value = before.value; el.style.backgroundImage = before.fill; },
+      input: () => { cancelled = false; }, // any later adjustment (a drag, a key, a screen reader) comes as `input` first
+      change: () => { if (!cancelled) onSet(Number(el.value)); },
+    };
+    for (const [type, h] of Object.entries(on)) el.addEventListener(type, h);
+    return () => { for (const [type, h] of Object.entries(on)) el.removeEventListener(type, h); };
   }, [onSet]);
   // External updates land on the uncontrolled node: ↺ and Back to the AI's scores move `shown`.
   useEffect(() => {
@@ -292,7 +302,9 @@ function YourBreakdown({ d }: { d: JobDetail }) {
   const out = useRef(false);
   const send = () => {
     if (out.current) return;
-    const changed = Object.fromEntries(Object.entries(draft ?? {}).filter(([k, v]) => v !== (saved[k as BreakdownKey] ?? null)));
+    // draftScore again: a refetch may have moved the AI's score onto a drafted value since the drag.
+    const now = BREAKDOWN_KEYS.reduce((m, k) => (k in m ? draftScore(m, k, m[k] ?? null, aiOf(d, k), saved[k]) : m), draft ?? {});
+    const changed = Object.fromEntries(Object.entries(now).filter(([k, v]) => v !== (saved[k as BreakdownKey] ?? null)));
     if (!Object.keys(changed).length) return leave();
     // mutateAsync: the box can be gone before it settles (sheet closed, Why collapsed), and then a toast must say it failed.
     const lost = track(`scores-${d.id}`, copy.yours.lostSaveError(jobInSentence(d)));
@@ -315,11 +327,11 @@ function YourBreakdown({ d }: { d: JobDetail }) {
         <b className="text-xs">Fit breakdown</b>
         {editing ? (
           <span className="inline-flex gap-1.5">
-            <Button size="icon-sm" title="Save scores" aria-label="Save scores" disabled={save.isPending} onClick={once(send)}><Check /></Button>
-            <Button size="icon-sm" variant="outline" title="Cancel" aria-label="Cancel" disabled={save.isPending} onClick={once(leave)}><X /></Button>
+            <Button size="icon-sm" className="max-sm:size-10" title="Save scores" aria-label="Save scores" disabled={save.isPending} onClick={once(send)}><Check /></Button>
+            <Button size="icon-sm" variant="outline" className="max-sm:size-10" title="Cancel" aria-label="Cancel" disabled={save.isPending} onClick={once(leave)}><X /></Button>
           </span>
         ) : (
-          <Button ref={pencil} size="icon-sm" variant="ghost" title="Edit score" aria-label="Edit score" onClick={once(() => setDraft({}))}><Pencil /></Button>
+          <Button ref={pencil} size="icon-sm" variant="ghost" className="max-sm:size-10" title="Edit score" aria-label="Edit score" onClick={once(() => setDraft({}))}><Pencil /></Button>
         )}
       </div>
       <ul aria-label="Fit breakdown" className="my-2 grid grid-cols-[98px_minmax(0,1fr)_auto_auto_auto] gap-x-2 gap-y-1.5">

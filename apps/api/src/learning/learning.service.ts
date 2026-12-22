@@ -390,8 +390,8 @@ export class LearningService implements OnModuleInit {
    * then the heaviest, newest on ties, up to 60; and each one's evidence. */
   private distill(rows: RatingRow[], rated: Lesson[], comments: CommentJob[]): { sent: DistillLesson[]; evidence: Evidence; sentComments: CommentLesson[] } {
     const cursor = newestDoneRun(this.handle)?.maxEventId ?? 0;
-    const before = lessons(rows.filter((r) => r.id <= cursor));
-    const newest = new Map(rows.map((r) => [r.jobId, r.id])); // rows are in id order: the last one wins
+    const before = lessons(rows.filter((r) => r.id <= cursor || r.source === 'migration')); // as newLessons
+    const newest = new Map(rows.filter((r) => r.source !== 'migration').map((r) => [r.jobId, r.id])); // rows are in id order: the last one wins
     const changed = (l: Lesson) =>
       !sameScores(before.get(l.jobId)?.ratings ?? {}, l.ratings) || rows.some((r) => r.jobId === l.jobId && r.id > cursor && isSignal(r.kind));
     const order = rated.map((l) => ({ l, changed: changed(l) }))
@@ -464,7 +464,7 @@ export class LearningService implements OnModuleInit {
     const ps = storedPairs(this.handle, rows);
     const last = newestRun(this.handle);
     const sum = (k: keyof typeof SIGNAL_WEIGHT) => all.reduce((s, l) => s + l.signals[k], 0);
-    const ratedAt = new Map(rows.filter((r) => r.kind === 'score').map((r) => [r.jobId, r.id]));
+    const ratedAt = new Map(rows.filter((r) => r.kind === 'score' && r.source !== 'migration').map((r) => [r.jobId, r.id]));
     const comments = commentJobs(this.handle);
     const prefs = activePrefs(this.handle).sort((a, b) => Number(b.origin === 'user') - Number(a.origin === 'user') || (b.support ?? 0) - (a.support ?? 0) || a.id - b.id);
     return {

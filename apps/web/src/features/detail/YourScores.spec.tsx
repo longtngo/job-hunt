@@ -524,6 +524,41 @@ describe('Edit mode', () => {
     expect(document.activeElement).toBe(close);
   });
 
+  // A scroll that starts on a bar: input (the finger lands), pointercancel, then `change` on release. Where the bar cannot hold the
+  // real value (an unstated score shows 0), putting it back is not enough: that `change` must be dropped.
+  it('a cancelled touch on an unstated bar rates nothing, and the next adjustment counts', async () => {
+    await openEditing(detail(1, { score: 6.4, scoreDetail: { ...AI, breakdown: { ...AI.breakdown!, bonus_equity: null } } }));
+    const bar = slider('Bonus & equity');
+    fireEvent.pointerDown(bar);
+    fireEvent.input(bar, { target: { value: '3' } });
+    fireEvent.pointerCancel(bar);
+    expect(bar.value).toBe('0');
+    fireEvent(bar, new Event('change', { bubbles: true }));
+    expect(row('Bonus & equity').querySelector('b')).toBeNull();
+    fireEvent.input(bar, { target: { value: '5' } });
+    fireEvent(bar, new Event('change', { bubbles: true }));
+    expect(row('Bonus & equity').querySelector('b')?.textContent).toBe('5.0');
+  });
+
+  // A refetch can move the AI's score onto what you drafted: a value equal to the AI's is no rating at send time either.
+  it.each([
+    ['none of yours: nothing is sent', 'Skills', 'skills', '9', []],
+    ['one of yours: it is cleared', 'Pay', 'pay', '5', [{ pay: null }]],
+  ] as const)("the AI's score moving onto the draft, %s", async (_, label, k, v, sent) => {
+    serve(partly());
+    const qc = testQueryClient();
+    render(<QueryClientProvider client={qc}><DetailSheet id={1} onClose={onClose} /></QueryClientProvider>);
+    await screen.findByRole('button', { name: 'Edit score' });
+    edit();
+    drag(label, v);
+    job = { ...job, scoreDetail: { ...AI, breakdown: { ...AI.breakdown!, [k]: Number(v) } } };
+    await act(() => qc.invalidateQueries({ queryKey: ['job'] }));
+    await settle(30);
+    check();
+    await waitFor(() => expect(locked()).toBe(true));
+    expect(puts).toEqual(sent);
+  });
+
   it('a note saves on its own while editing: its own PUT, the draft untouched', async () => {
     await openEditing(partly());
     drag('Skills', '9');
@@ -830,14 +865,13 @@ describe('the note toggle', () => {
     expect(noteBox('Pay').getAttribute('aria-describedby')).toBe(alert.id); // described by it
   });
 
-  it('a note saving shows the note copy and no rating badge', async () => {
+  it('a note saving shows the note copy', async () => {
     const h = hold();
     replies = [{ gate: h.gate }];
     await open(partly());
     const box = typeNote('Pay', 'paid well');
     enter(box);
     await waitFor(() => expect(saving().map((e) => e.textContent)).toEqual([copy.yours.noteSaving('Pay')]));
-    expect(screen.queryByText(copy.yours.savingBadge)).toBeNull(); // and no "saving…" badge: a note is not a rating
     h.open();
     await waitFor(() => expect(saving()).toEqual([]));
   });

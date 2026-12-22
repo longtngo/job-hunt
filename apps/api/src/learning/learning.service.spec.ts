@@ -1326,6 +1326,18 @@ describe('I1', () => {
   });
 });
 
+describe("a data migration's rows", () => {
+  it('make no job newly or recently rated', () => {
+    const ids = rated(4);
+    const names = () => svc.data().ratedNames;
+    f.svc.setScores(ids[0], { pay: 2 }); // so the oldest stays rated once its overall is cleared
+    for (const id of ids.slice(1)) f.svc.setScores(id, { pay: 3 });
+    const before = names();
+    f.handle.db.insert(ratingEvents).values({ jobId: ids[0], kind: 'score', by: 'user', criterion: 'overall', value: null, source: 'migration', at: new Date(f.clock.t) }).run();
+    expect(names()).toEqual(before);
+  });
+});
+
 describe('preferences and data', () => {
   it('rules never reach the prefs consumers: data().prefs lists none; 7 prefs and 1 rule still take an 8th pref', () => {
     seedRule(f, { text: 'R' });

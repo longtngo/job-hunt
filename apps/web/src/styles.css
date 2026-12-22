@@ -153,6 +153,7 @@
 div.score-bar { cursor: default; }
 /* The detail panel's Edit: a visible round knob. ponytail: the fill's edge and the knob's centre differ by up to half the knob near
  * the ends (the thumb travels inside the track); offset the gradient stop if it shows. */
+.score-knob:focus-visible { outline-offset: 5px; } /* clear of the knob, which stands 4px past the track */
 .score-knob::-webkit-slider-thumb { width: 14px; height: 14px; border-radius: 50%; background: var(--background); border: 2px solid var(--foreground); }
 .score-knob::-moz-range-thumb { width: 10px; height: 10px; border-radius: 50%; background: var(--background); border: 2px solid var(--foreground); }
 
