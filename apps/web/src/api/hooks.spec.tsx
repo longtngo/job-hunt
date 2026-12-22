@@ -422,9 +422,9 @@ describe('useSearches', () => {
 
   it('a run that started and ended between two polls refreshes the jobs and that search\'s run history', async () => {
     let runsN = 0;
-    server.use(http.get('*/api/searches/1/runs', () => (runsN++, HttpResponse.json([]))));
+    server.use(http.get('*/api/searches/1/runs', () => (runsN++, HttpResponse.json({ runs: [], olderCount: 0 }))));
     const qc = await mount({ searches: [{ ...s(1, false), last: { at: '2026-11-28T07:00:00.000Z', state: 'done', added: 1 } }] });
-    renderHook(() => useSearchRuns(1, false), { wrapper: wrap(qc) });
+    renderHook(() => useSearchRuns(1, false, 7), { wrapper: wrap(qc) });
     await waitFor(() => expect(runsN).toBe(1));
     list = { searches: [{ ...s(1, false), last: { at: '2026-11-28T09:00:00.000Z', state: 'done', added: 2 } }] };
     await act(() => qc.refetchQueries({ queryKey: ['searches'], exact: true }));

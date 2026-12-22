@@ -403,7 +403,7 @@ const RUN = { id: 1, trigger: 'manual', state: 'done', phase: null, error: null,
 
 async function searches(page: Page, profile?: object) {
   await page.route((u) => u.pathname === '/api/searches', (r) => (r.request().method() === 'GET' ? r.fulfill({ json: { searches: [SEARCH] } }) : r.fallback()));
-  await page.route((u) => u.pathname === '/api/searches/1/runs', (r) => r.fulfill({ json: [RUN] }));
+  await page.route((u) => u.pathname === '/api/searches/1/runs', (r) => r.fulfill({ json: { runs: [RUN], olderCount: 0 } }));
   await page.route((u) => u.pathname === '/api/searches/1/runs/1/hits', (r) => r.fulfill({ json: RUN_HITS }));
   if (profile) await page.route((u) => u.pathname === '/api/profile', (r) => (r.request().method() === 'GET' ? r.fulfill({ json: profile }) : r.fallback()));
   await page.goto('/');
@@ -464,7 +464,7 @@ test.describe('Searches', () => {
       await page.getByRole('list', { name: 'Saved searches' }).getByRole('button', { name: /Walk2 empty query/ }).click();
       await page.getByRole('button', { name: 'Run now' }).click();
       await expect(page.getByText('Search failed: Nothing to search for. Add a line under Searches, or set target titles or locations in Profile & settings.')).toBeVisible({ timeout: 20_000 });
-      const [run] = (await (await request.get(`/api/searches/${made.id}/runs`)).json()) as { costUsd: number | null; found: number }[];
+      const { runs: [run] } = (await (await request.get(`/api/searches/${made.id}/runs`)).json()) as { runs: { costUsd: number | null; found: number }[] };
       expect(run).toMatchObject({ costUsd: null, found: 0 });
     } finally {
       await request.delete(`/api/searches/${made.id}`, { headers: H });

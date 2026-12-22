@@ -52,7 +52,7 @@ beforeEach(() => {
   hitRows = {};
   server.use(
     http.get('*/api/searches', () => HttpResponse.json(data)),
-    http.get('*/api/searches/:id/runs', ({ params }) => HttpResponse.json(runs[Number(params.id)] ?? [])),
+    http.get('*/api/searches/:id/runs', ({ params }) => HttpResponse.json({ runs: runs[Number(params.id)] ?? [], olderCount: 0 })),
     http.get('*/api/searches/:id/runs/:runId/hits', ({ params }) => HttpResponse.json(hitRows[Number(params.runId)] ?? [])),
     http.post('*/api/searches', async ({ request }) => {
       await record(request);
@@ -605,7 +605,7 @@ describe('SearchesPage', () => {
     const gets: string[] = [];
     server.use(http.get('*/api/searches/:id/runs', ({ request, params }) => {
       gets.push(new URL(request.url).pathname);
-      return data.searches.some((x) => x.id === Number(params.id)) ? HttpResponse.json(runs[Number(params.id)] ?? []) : HttpResponse.json({ message: 'Search 1 not found' }, { status: 404 });
+      return data.searches.some((x) => x.id === Number(params.id)) ? HttpResponse.json({ runs: runs[Number(params.id)] ?? [], olderCount: 0 }) : HttpResponse.json({ message: 'Search 1 not found' }, { status: 404 });
     }));
     show();
     fireEvent.click(await screen.findByRole('button', { name: 'Edit setup' }));
@@ -1003,5 +1003,99 @@ describe('SearchesPage boards block, warning chip, legacy note (task 10)', () =>
     await screen.findByText('Searching the web');
     expect(screen.queryByRole('list', { name: 'Boards' })).toBeNull();
     expect(screen.queryByText(/before board adapters/)).toBeNull();
+  });
+});
+
+describe('SearchesPage run window', () => {
+  const DAY = 86_400_000;
+  const ago = (d: number) => new Date(Date.now() - d * DAY).toISOString();
+  let all: SearchRunView[];
+  let asked: (string | null)[];
+  const serve = () => server.use(http.get('*/api/searches/:id/runs', ({ request }) => {
+    const days = new URL(request.url).searchParams.get('days');
+    asked.push(days);
+    const kept = days === null ? all : all.filter((r) => Date.parse(r.startedAt) >= Date.now() - Number(days) * DAY);
+    return HttpResponse.json({ runs: kept, olderCount: all.length - kept.length });
+  }));
+  beforeEach(() => {
+    localStorage.clear();
+    asked = [];
+    // Newest first: 1 and 3 days ago (a failed one among them), then 10, 20 and 40 days ago.
+    all = [run(1, { startedAt: ago(1) }), run(2, { startedAt: ago(3), state: 'failed', error: 'boom' }), run(3, { startedAt: ago(10) }), run(4, { startedAt: ago(20) }), run(5, { startedAt: ago(40) })];
+    data = { searches: [search(1)] };
+    serve();
+  });
+  const cards = () => document.querySelectorAll('[data-slot="collapsible-trigger"]').length;
+  const select = () => screen.getByLabelText('Show runs from') as HTMLSelectElement;
+
+  it('asks for 7 days; Load more shows the rest and adds 7 days at a time until none are older', async () => {
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Load more (3 older runs)' }));
+    await screen.findByRole('button', { name: 'Load more (2 older runs)' }); // 14 days: the 10-day run joined
+    fireEvent.click(screen.getByRole('button', { name: 'Load more (2 older runs)' }));
+    await screen.findByRole('button', { name: 'Load more (1 older run)' }); // 21 days
+    for (const n of [4, 5, 6]) { // 28, 35, 42 days: the 40-day run joins on the last
+      fireEvent.click(await screen.findByRole('button', { name: 'Load more (1 older run)' }));
+      await waitFor(() => expect(asked.length).toBe(n));
+    }
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^Load more/ })).toBeNull());
+    expect(asked.slice(0, 6)).toEqual(['7', '14', '21', '28', '35', '42']);
+  });
+
+  it('a failed run and a run in progress show in the 7-day window', async () => {
+    all = [run(1, { startedAt: ago(0), state: 'running' }), run(2, { startedAt: ago(5), state: 'failed', error: 'boom' }), run(3, { startedAt: ago(30) })];
+    show();
+    await waitFor(() => expect(cards()).toBe(2));
+    expect(screen.getByRole('button', { name: 'Load more (1 older run)' })).toBeTruthy();
+  });
+
+  it('All asks for no days and has no Load more; the choice is saved and a remount reads it', async () => {
+    const first = renderWithClient(<SearchesPage onOpen={vi.fn()} />);
+    await screen.findByRole('button', { name: /^Load more/ });
+    fireEvent.change(select(), { target: { value: 'all' } });
+    await waitFor(() => expect(asked.at(-1)).toBeNull());
+    await waitFor(() => expect(cards()).toBe(5));
+    expect(screen.queryByRole('button', { name: /^Load more/ })).toBeNull();
+    expect(localStorage.getItem('jh.searchRunDays')).toBe('"all"');
+    first.unmount();
+    asked = [];
+    show();
+    await waitFor(() => expect(cards()).toBe(5));
+    expect(asked).toEqual([null]);
+    expect(select().value).toBe('all');
+  });
+
+  it('a stored value that is not a choice reads as 7 days', async () => {
+    localStorage.setItem('jh.searchRunDays', '"soon"');
+    show();
+    await screen.findByRole('button', { name: /^Load more/ });
+    expect(asked).toEqual(['7']);
+    expect(select().value).toBe('7');
+  });
+
+  it('changing the setting drops the days Load more added', async () => {
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Load more (3 older runs)' }));
+    await screen.findByRole('button', { name: 'Load more (2 older runs)' });
+    fireEvent.change(select(), { target: { value: '30' } });
+    await waitFor(() => expect(asked.at(-1)).toBe('30'));
+    expect(localStorage.getItem('jh.searchRunDays')).toBe('30');
+    await screen.findByRole('button', { name: 'Load more (1 older run)' });
+    fireEvent.change(select(), { target: { value: '7' } });
+    await waitFor(() => expect(asked.at(-1)).toBe('7'));
+  });
+
+  it('an empty window with older runs says so and still offers Load more', async () => {
+    all = [run(1, { startedAt: ago(20) })];
+    show();
+    expect(await screen.findByText('No runs in the last 7 days.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Load more (1 older run)' })).toBeTruthy();
+    expect(screen.queryByText(/^No runs yet/)).toBeNull();
+  });
+
+  it('a bare list is the same malformed-list error', async () => {
+    server.use(http.get('*/api/searches/:id/runs', () => HttpResponse.json([])));
+    show();
+    expect((await screen.findByRole('alert')).textContent).toBe('Could not load the runs. Retry');
   });
 });

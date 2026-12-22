@@ -7,6 +7,7 @@ import { dateTime, plural } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { RunCard } from './RunCard';
 import { SearchForm, everyLabel } from './SearchForm';
+import { RUN_DAYS, readRunDays, saveRunDays, type RunDays } from './runDays';
 
 const EMPTY = 'No searches yet. A search looks for new job posts on a schedule and adds the ones that fit.';
 const NOTE = 'Searches run only while the app is open. A run missed while it is closed runs once at start.';
@@ -99,11 +100,16 @@ export function SearchesPage({ onOpen }: { onOpen: (id: number) => void }) {
 function Selected({ search: s, reason, onOpen, onDeleted }: { search: SearchView; reason: string | null; onOpen: (id: number) => void; onDeleted: () => void }) {
   const [editing, setEditing] = useState(false);
   const editRef = useRef<HTMLButtonElement>(null);
-  const runs = useSearchRuns(s.id, s.running);
+  // The run window (a saved setting) plus the days Load more added since; changing the setting drops them.
+  const [base, setBase] = useState<RunDays>(readRunDays);
+  const [extra, setExtra] = useState(0);
+  const days = base === null ? null : base + extra;
+  const runs = useSearchRuns(s.id, s.running, days);
+  const list = Array.isArray(runs.data?.runs) ? runs.data : undefined;
   // The open cards: only the newest when it first shows, so a new run closes every older one, even one the user opened.
-  const newest = Array.isArray(runs.data) ? runs.data[0]?.id : undefined;
+  const newest = list?.runs[0]?.id;
   // The newest run from before board adapters (runs come newest first): only that one gets the legacy note.
-  const legacyId = Array.isArray(runs.data) ? runs.data.find((r) => r.adapters === null)?.id : undefined;
+  const legacyId = list?.runs.find((r) => r.adapters === null)?.id;
   const [open, setOpen] = useState<{ newest?: number; ids: number[] }>({ ids: [] });
   if (open.newest !== newest) setOpen({ newest, ids: newest === undefined ? [] : [newest] });
   const run = useRunSearch();
@@ -134,10 +140,18 @@ function Selected({ search: s, reason, onOpen, onDeleted }: { search: SearchView
         {editing && <SearchForm search={s} onSaved={closeSetup} onCancel={closeSetup} onDeleted={onDeleted} />}
       </div>
       <h3 className="text-sm font-semibold">Runs</h3>
-      {!Array.isArray(runs.data) ? (runs.data !== undefined || runs.isError) && <LoadError what="the runs" onRetry={() => void runs.refetch()} />
-        : runs.data.length === 0 && <p className="text-sm text-muted-foreground">No runs yet. Run now, or wait for the schedule.</p>}
-      {Array.isArray(runs.data) && runs.data.map((r) => <RunCard key={r.id} run={r} searchId={s.id} open={open.ids.includes(r.id)}
+      <label className="flex items-center gap-2 justify-self-start text-xs text-muted-foreground">Show runs from
+        <select value={base ?? 'all'} onChange={(e) => { const v = e.target.value === 'all' ? null : (Number(e.target.value) as RunDays); setBase(v); setExtra(0); saveRunDays(v); }}
+          className="h-8 rounded-lg border border-input bg-transparent px-2 text-sm text-foreground">
+          {RUN_DAYS.map((d) => <option key={d} value={d}>The last {d} days</option>)}
+          <option value="all">All</option>
+        </select>
+      </label>
+      {!list ? (runs.data !== undefined || runs.isError) && <LoadError what="the runs" onRetry={() => void runs.refetch()} />
+        : list.runs.length === 0 && <p className="text-sm text-muted-foreground">{list.olderCount > 0 && days !== null ? `No runs in the last ${days} days.` : 'No runs yet. Run now, or wait for the schedule.'}</p>}
+      {list?.runs.map((r) => <RunCard key={r.id} run={r} searchId={s.id} open={open.ids.includes(r.id)}
         onOpenChange={(o) => setOpen((p) => ({ ...p, ids: o ? [...p.ids, r.id] : p.ids.filter((x) => x !== r.id) }))} canRun={!reason} pending={run.isPending} onRun={() => start(r.id)} runError={from === r.id ? run.error?.message : undefined} legacy={legacyId === r.id} onOpen={onOpen} />)}
+      {list && list.olderCount > 0 && <Button variant="outline" className="justify-self-start" onClick={() => setExtra((x) => x + 7)}>Load more ({plural(list.olderCount, 'older run')})</Button>}
     </section>
   );
 }
