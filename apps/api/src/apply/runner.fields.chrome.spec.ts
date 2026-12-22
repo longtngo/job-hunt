@@ -2,8 +2,9 @@
 import { describe, expect, it } from 'vitest';
 import type { ApplyRunner } from './runner';
 import { ASHBY_CSS, ASHBY_LIVE } from './test/ashby-live';
-import { NE, wait } from './test/forms';
-import { type FakeHost, withRunner } from './test/host';
+import { NE, until, wait } from './test/forms';
+import { answering, type FakeHost, withRunner } from './test/host';
+import { ghUploaded } from './test/react-select';
 
 const T = 60_000;
 const withAlways: typeof withRunner = (routes, o, body) => withRunner(routes, { stop: 'always', ...o }, body);
@@ -171,4 +172,137 @@ describe('an agent release whose send is in flight, then Stop (backlog 36, same 
       expect(labels(c.h) ?? []).toEqual([]);
     })();
   }, T);
+});
+
+describe('a page whose release did not move on is listed once (backlog 119)', () => {
+  type C = Parameters<Parameters<typeof withRunner>[2]>[0];
+  /** The page swallows its first submit (no request, the same fields): the release is a no-move. */
+  const once = (inner: string, tail = '') => `<form id=f method=post action=/apply-ok onsubmit="if(!window.k){window.k=1;return false}">${inner}<button type=submit>Submit</button></form>${tail}`;
+  const routes = (html: string) => ({ '/real': { html }, '/apply-ok': RECEIVED });
+  const rows = (h: FakeHost) => h.records.at(-1)?.fields?.map((x) => [x.label, x.value, x.source]);
+  /** Released once from review, the page stays, and the user has control. */
+  const noMove = async ({ f, h, runner }: C) => {
+    void runner.run(f.url('/real'));
+    await h.until('review');
+    runner.approve();
+    await until(() => (h.state as { turn?: string } | undefined)?.turn === 'no-move', 'no-move');
+    runner.takeControl();
+  };
+  const type = (runner: ApplyRunner, sel: string, v: string) => runner.page?.locator(sel).evaluate((e, x) => void ((e as HTMLInputElement).value = x), v);
+  const submitted = (h: FakeHost) => until(() => h.calls.includes('submitted'), 'submitted', 20_000);
+
+  it('(a) released again and submitted: each field once, with the second release\'s values; the second review shows none as sent before', withRunner(routes(once(NE)), { stop: 'always', reviewAt: 'end' }, async (c) => {
+    await noMove(c);
+    await type(c.runner, '#em', 'new@x.io');
+    void c.runner.handBack();
+    await c.h.until('review');
+    expect(c.runner.snapshot().review?.sentBefore).toEqual([]);
+    c.runner.approve();
+    await submitted(c.h);
+    expect(rows(c.h)).toEqual([['Full name', 'Ada Lovelace', 'profile'], ['Email', 'new@x.io', 'typed']]);
+  }), T);
+
+  const userSends = async (c: C) => {
+    await noMove(c);
+    await type(c.runner, '#em', 'new@x.io');
+    await click(c.runner, 'button[type=submit]');
+    await c.runner.page?.waitForURL(/\/apply-ok$/);
+    await c.runner.handBack();
+    expect(c.h.calls.at(-1)).toBe('submitted');
+  };
+  it('(b) the user fixes a field and submits: each field once, the corrected value as typed', withAlways(routes(once(NE)), {}, async (c) => {
+    await userSends(c);
+    expect(rows(c.h)).toEqual([['Full name', 'Ada Lovelace', 'profile'], ['Email', 'new@x.io', 'typed']]);
+  }), T);
+
+  it('(b) the same, then Stop while the send is in flight: the same list', withAlways({ '/real': { html: once(NE).replace('/apply-ok', '/slow-ok') }, '/slow-ok': { ...RECEIVED, delayMs: 1500 } }, {}, async (c) => {
+    await noMove(c);
+    await type(c.runner, '#em', 'new@x.io');
+    await click(c.runner, 'button[type=submit]');
+    await until(() => c.g.gate.passes().some((x) => x.body), 'the send');
+    await c.runner.stop();
+    expect(c.h.state).toEqual({ s: 'confirm' });
+    expect(rows(c.h)).toEqual([['Full name', 'Ada Lovelace', 'profile'], ['Email', 'new@x.io', 'typed']]);
+  }), T);
+
+  it('(a) with inputs the page rebuilt meanwhile (new stamps, the same labels)', withAlways(routes(once(`<div id=s1>${NE}</div>`)), {}, async (c) => {
+    await noMove(c);
+    await c.runner.page?.evaluate((x) => void (document.querySelector('#s1')!.innerHTML = x), NE);
+    void c.runner.handBack();
+    await c.h.until('review');
+    c.runner.approve();
+    await submitted(c.h);
+    expect(rows(c.h)).toEqual([['Full name', 'Ada Lovelace', 'profile'], ['Email', 'ada@x.io', 'profile']]);
+  }), T);
+
+  it('(e) (b) with a resume chip that has no input: the chip stays listed, once', withAlways(routes(once(NE + ghUploaded('resume', 'Resume/CV', 'site.pdf'))), { chipHosts: ['127.0.0.1'] }, async (c) => {
+    await userSends(c);
+    expect(rows(c.h)).toEqual([['Full name', 'Ada Lovelace', 'profile'], ['Email', 'new@x.io', 'typed'], ['Resume/CV', 'site.pdf', 'resume-file']]);
+  }), T);
+
+  // The user goes on to step 2 in the same document and URL. `stays` is a field both steps show.
+  for (const stays of ['', '<label for=ph>Phone</label><input id=ph name=ph type=tel>']) {
+    const page = once(`${stays}<div id=s1>${NE}</div><button type=button id=go onclick="document.querySelector('#s1').innerHTML='<label for=n>Your nick*</label><input id=n name=n required>'">Go</button>`);
+    it(`(c) the user moves to a step 2 at the same URL${stays && ', one field on both steps'}: page 1 stays listed, once, then step 2`, withAlways(routes(page), {}, async (c) => {
+      await noMove(c);
+      await click(c.runner, '#go');
+      void c.runner.handBack();
+      await answering(c.h, c.runner, 'review', 'Ada');
+      c.runner.approve();
+      await submitted(c.h);
+      const phone = stays ? [['Phone', '5550100', 'profile']] : [];
+      expect(rows(c.h)).toEqual([...phone, ['Full name', 'Ada Lovelace', 'profile'], ['Email', 'ada@x.io', 'profile'], ...phone, ['Your nick', 'Ada', 'asked']]);
+    }), T);
+  }
+
+  it('a not-ready stop lists the resume chip too', withRunner(routes(`<form id=f method=post action=/apply-ok>${NE}${ghUploaded('resume', 'Resume/CV', 'site.pdf')}<label for=n>Your nick*</label><input id=n name=n required readonly><button type=submit>Submit</button></form>`), { chipHosts: ['127.0.0.1'] }, async (c) => {
+    void c.runner.run(c.f.url('/real'));
+    await c.h.until('waiting');
+    c.runner.answer({ fieldId: c.runner.snapshot().questions[0].fieldId, value: 'Ada' }, () => undefined);
+    await until(() => (c.h.state as { turn?: string } | undefined)?.turn === 'not-ready', 'not-ready');
+    c.runner.takeControl();
+    await c.runner.page?.locator('#n').evaluate((e) => void Object.assign(e, { readOnly: false, value: 'Bob' }));
+    await click(c.runner, 'button[type=submit]');
+    await c.runner.page?.waitForURL(/\/apply-ok$/);
+    await c.runner.handBack();
+    expect(rows(c.h)).toEqual([['Full name', 'Ada Lovelace', 'profile'], ['Email', 'ada@x.io', 'profile'], ['Resume/CV', 'site.pdf', 'resume-file'], ['Your nick', 'Bob', 'typed']]);
+  }), T);
+
+  it('the user sends page 2 before the agent listed it: page 1 stays listed', withRunner({ '/real': { html: form('/two') }, '/two': { html: '<form method=post action=/apply-ok><label for=n>Your nick*</label><input id=n name=n required><input type=hidden name=e value=ada@x.io><button type=submit>Submit</button></form>' }, '/apply-ok': RECEIVED }, {}, async (c) => {
+    void c.runner.run(c.f.url('/real'));
+    await c.h.until('waiting');
+    c.runner.takeControl();
+    await type(c.runner, '#n', 'Bob');
+    await click(c.runner, 'button[type=submit]');
+    await c.runner.page?.waitForURL(/\/apply-ok$/);
+    await c.runner.handBack();
+    expect(c.h.calls.at(-1)).toBe('submitted');
+    expect(rows(c.h)).toEqual([['Full name', 'Ada Lovelace', 'profile'], ['Email', 'ada@x.io', 'profile'], ['Your nick', 'Bob', 'typed']]);
+  }), T);
+
+  it('(a) with a required mark the page adds to a label: still the same page', withAlways(routes(once(NE).replace('window.k=1;', "window.k=1;document.querySelector('label[for=em]').textContent='Email *';")), {}, async (c) => {
+    await noMove(c);
+    void c.runner.handBack();
+    await c.h.until('review');
+    c.runner.approve();
+    await submitted(c.h);
+    expect(rows(c.h)).toEqual([['Full name', 'Ada Lovelace', 'profile'], ['Email', 'ada@x.io', 'profile']]);
+  }), T);
+
+  it('a page at another path with the same labels, after a release that did not move on: both listed', withAlways({ '/real': { html: `<form id=f method=post action=/apply-ok onsubmit="return false">${NE}<button type=submit>Submit</button></form><a id=go href=/two>Next</a>` }, '/two': { html: form('/apply-ok') }, '/apply-ok': RECEIVED }, {}, async (c) => {
+    await noMove(c);
+    await click(c.runner, '#go');
+    await c.runner.page?.waitForURL(/\/two$/);
+    void c.runner.handBack();
+    await c.h.until('review');
+    c.runner.approve();
+    await submitted(c.h);
+    expect(rows(c.h)?.map((x) => x[0])).toEqual(['Full name', 'Email', 'Full name', 'Email']);
+  }), T);
+
+  it('(d) two pages with the same path and labels, both released: both listed', withRunner({ '/real': (q) => ({ html: form(q.method === 'POST' ? '/apply-ok' : '/real') }), '/apply-ok': RECEIVED }, {}, async ({ f, h, runner }) => {
+    await runner.run(f.url('/real'));
+    expect(h.calls.at(-1)).toBe('submitted');
+    expect(h.records.at(-1)?.fields?.map((x) => [x.page, x.label, x.value])).toEqual([[1, 'Full name', 'Ada Lovelace'], [1, 'Email', 'ada@x.io'], [2, 'Full name', 'Ada Lovelace'], [2, 'Email', 'ada@x.io']]);
+  }), T);
 });

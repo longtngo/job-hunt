@@ -512,6 +512,9 @@ export class ApplyRunner {
   private recorded = '';
   /** What the current page sends as the agent prepared it: in `sent` once released, or once the user's hand-back submitted it. */
   private pageFields: { sent: SentField; name: string | null; opts?: Choice[] }[] = [];
+  /** The read `pageFields` was made on, and where that page's entries start in `sent`: a later write of the same page replaces them. */
+  private listedOn: PageRead | null = null;
+  private sentFrom = 0;
   /** The AI's plan per field id: a step tried again does not ask the AI again (ids are this run's stamps). */
   private aiPlans: Record<string, FillPlan> = {};
   /** The options each `aiPlans` entry was made for (JSON): an entry read against other options is dropped, the AI asked again (a dependent list). */
@@ -837,7 +840,7 @@ export class ApplyRunner {
         this.period = null;
         if (out === 'submitted') {
           const page = this.page as Page;
-          this.sent.push(...(await this.wentFields(p, read)));
+          this.put(await this.wentFields(p, read));
           this.pageFields = [];
           this.recordSent();
           await this.finishSubmitted(page, confirmationOf(read));
@@ -883,7 +886,7 @@ export class ApplyRunner {
     this.confirmPending ||= !this.confirming;
     return (this.confirming ??= this.closePages(true).then(async () => {
       if (fold) {
-        this.sent.push(...(await this.wentFields(fold.period, fold.read))); // before recordSent drops the kept bodies
+        this.put(await this.wentFields(fold.period, fold.read)); // before recordSent drops the kept bodies
         this.pageFields = [];
       }
       this.recordSent(); // what went before the pages closed (a Stop mid-send included)
@@ -1150,7 +1153,7 @@ export class ApplyRunner {
         if (f.userValue && i >= 0) plans[i] = { fieldId: f.id, action: 'keep', value: f.value, source: 'typed' };
       }
       const filled = await this.fill(page, fresh.fields, plans);
-      if (filled === 'stop') return this.notReadyStop(fresh.fields, plans);
+      if (filled === 'stop') return this.notReadyStop(fresh, plans);
       if (filled === 'retry') {
         await sleep(this.t.actionMs, undefined, { signal: this.ac.signal });
         continue;
@@ -1167,7 +1170,7 @@ export class ApplyRunner {
         return stuck();
       }
       const before = await unshown(after, plans);
-      if (before === 'stop') return this.notReadyStop(fresh.fields, plans);
+      if (before === 'stop') return this.notReadyStop(fresh, plans);
       if (before) {
         if (again()) continue;
         return stuck();
@@ -1176,9 +1179,8 @@ export class ApplyRunner {
         host.step({ kind: 'you', text: "The agent can't find the button that goes on" });
         return this.set('waiting', { turn: 'stuck' });
       }
-      this.pageFields = this.sentPairs(fresh.fields, plans);
-      // A resume group the page turned into a chip with no input has no field to read: the chip's file is what it will send (unless the agent's own upload is listed already).
-      const fields = [...this.pageFields.map((x) => x.sent), ...after.chips.filter((c) => !this.pageFields.some((x) => x.sent.source === 'resume-file' && x.sent.value === c.name)).map((c): SentField => ({ page: this.pageNo, label: unmarked(c.label), value: c.name, source: this.chipSource(c.label) }))];
+      this.list(fresh, plans, after.chips);
+      const fields = this.pageFields.map((x) => x.sent);
       const { stop, reviewAt } = this.policy;
       const { review: reason, carried } = needsReview({
         stop,
@@ -1201,7 +1203,7 @@ export class ApplyRunner {
           answered: fields.filter((f) => MARKED[f.source] === 'you answered').length,
           guessed: fields.filter((f) => MARKED[f.source] === 'check').length,
           fields,
-          sentBefore: reviewAt === 'end' ? this.sent : [],
+          sentBefore: reviewAt === 'end' ? this.sent.slice(0, this.sentFrom) : [],
         };
         host.step({ kind: 'you', text: `Waiting for your OK before ${shown}` });
         // The invariant holds for as long as review is shown: a pair that stops showing its planned option ends the review
@@ -1220,7 +1222,7 @@ export class ApplyRunner {
         if (await this.fileStopped(after.fields, prof)) return;
         if (off) {
           host.step({ kind: 'now', text: 'The page changed while it waited for your OK' });
-          if ((await notReadyOf(off)) === 'stop') return this.notReadyStop(fresh.fields, plans);
+          if ((await notReadyOf(off)) === 'stop') return this.notReadyStop(fresh, plans);
           if (again()) continue; // the round cap bounds this loop too, whatever the page does
           return stuck();
         }
@@ -1232,7 +1234,7 @@ export class ApplyRunner {
           return stuck();
         }
         const ok = await unshown(now, plans);
-        if (ok === 'stop') return this.notReadyStop(fresh.fields, plans);
+        if (ok === 'stop') return this.notReadyStop(fresh, plans);
         if (ok) {
           if (again()) continue;
           return stuck();
@@ -1821,14 +1823,50 @@ export class ApplyRunner {
    * The user's turn at a field that was not ready twice: the page's list keeps what the agent filled or kept, never the
    * not-ready field's plan or a plan fill never reached, so a send the user then makes records those fields (backlog 36).
    */
-  private notReadyStop(fields: Field[], plans: FillPlan[]) {
+  private notReadyStop(read: PageRead, plans: FillPlan[]) {
+    const { fields } = read;
     const done = (p: FillPlan) => {
       const f = fields.find((x) => x.id === p.fieldId);
       const k = f && keyOf(f, fields);
       return !!k && (this.notReady[k] ?? 0) < 2 && (p.action === 'keep' || this.written[k] !== undefined);
     };
-    this.pageFields = this.sentPairs(fields, plans.filter(done));
+    this.list(read, plans.filter(done), read.chips);
     return this.set('waiting', { turn: 'not-ready' });
+  }
+
+  /**
+   * Whether `read` still shows the page `pageFields` was made on: the same URL path, and every field (or chip) label of that
+   * page still there. One shared field is not enough: steps at one URL may all show it, and replacing would lose the rest.
+   * ponytail: a page that drops or relabels one field after a release that did not move on is listed twice (the safe side:
+   * never a field lost). Upgrade path: replace field by field.
+   */
+  private samePage(read: PageRead): boolean {
+    const on = this.listedOn;
+    if (!on || new URL(on.url).pathname !== new URL(read.url).pathname) return false;
+    const labels = (r: PageRead) => [...r.fields, ...r.chips].map((x) => unmarked(x.label));
+    const now = labels(read);
+    return labels(on).every((l) => now.includes(l));
+  }
+
+  /** Makes `pageFields` from the plans, and from each input-less chip: a group the page turned into one has no field to read, and the chip's file is what it will send (unless the agent's own upload is listed already). */
+  private list(read: PageRead, plans: FillPlan[], chips: PageRead['chips']): void {
+    if (!this.samePage(read)) this.sentFrom = this.sent.length;
+    this.listedOn = read;
+    const pairs = this.sentPairs(read.fields, plans);
+    const mine = (c: { name: string }) => pairs.some((x) => x.sent.source === 'resume-file' && x.sent.value === c.name);
+    this.pageFields = [...pairs, ...chips.filter((c) => !mine(c)).map((c) => ({ sent: { page: this.pageNo, label: unmarked(c.label), value: c.name, source: this.chipSource(c.label) }, name: null }))];
+  }
+
+  /** Writes the current page's fields to `sent`, in place of what it listed before. */
+  private put(fields: SentField[]): void {
+    this.sent = [...this.sent.slice(0, this.sentFrom), ...fields];
+  }
+
+  /** The current page is left: what `sent` lists of it stays, and the next page is another one even when it looks the same. */
+  private leave(): void {
+    this.pageFields = [];
+    this.listedOn = null;
+    this.sentFrom = this.sent.length;
   }
 
   /** What this page sends: every field the agent set or kept, with its source (and its form name). */
@@ -1951,8 +1989,8 @@ export class ApplyRunner {
     const forward = before.forward as NonNullable<PageRead['forward']>;
     const at = this.now();
     // The click is made from here: the approved fields join the record now, so a Stop while the outcome is awaited (which
-    // throws) still has them when toConfirm records. Never pushed again below.
-    this.sent.push(...fields);
+    // throws) still has them when toConfirm records.
+    this.put(fields);
     const w = gate.openRelease();
     let out: Awaited<ReturnType<typeof awaitOutcome>>;
     try {
@@ -1974,7 +2012,6 @@ export class ApplyRunner {
     this.runCarrying = gate.hasCarryingPass();
     const passes = gate.passes().filter((p) => p.window === 'release' && p.at >= at && !p.draft);
     for (const p of passes) host.step({ kind: 'sent', text: `Sent ${p.method} ${p.host}${p.path} (${p.status ?? 'no answer'})` });
-    this.pageFields = [];
     this.recordSent();
     switch (out.kind) {
       case 'submitted':
@@ -1984,6 +2021,7 @@ export class ApplyRunner {
       case 'moved-on':
         this.reachedByRelease = true;
         this.pageNo++;
+        this.leave(); // any other outcome keeps the list: a send the user then makes from this page corrects it
         this.newPage();
         this.set('running');
         host.step({ kind: 'ok', text: out.kind === 'moved-on' ? 'Next page' : 'Review page: released under the policy' });
