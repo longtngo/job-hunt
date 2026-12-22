@@ -24,6 +24,17 @@ const chips = () => screen.getAllByTestId('chip').map((c) => c.textContent);
 
 const serveJobs = (jobs: object[] = []) => server.use(http.get('*/api/jobs', () => HttpResponse.json({ jobs, noProfile: false })));
 
+// The page's other sections load on mount. A test that ends before they answer leaves their state update outside
+// act(...), which React warns about; waiting on what the user sees keeps the run's output clean.
+const sectionsLoaded = async () => {
+  await screen.findByText(/No saved answers yet/);
+  await screen.findByText(copy.learning.zeroTitle);
+};
+
+// A save runs on a 300 ms debounce and lands on a promise. A raw sleep lets that work land outside act(...), which React
+// warns about; this waits the same time with the act queue open, so the save still happens and is asserted.
+const settle = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
+
 // The learning section's own states are in Learning.spec; here it only needs an answer.
 const serveLearning = () => server.use(http.get('*/api/learning', () => HttpResponse.json(noLearning)));
 
@@ -211,11 +222,12 @@ describe('ProfilePage', () => {
     serve();
     server.use(http.put('*/api/profile', () => HttpResponse.json(base)));
     renderWithClient(<ProfilePage />);
+    await sectionsLoaded();
     fireEvent.change(await screen.findByLabelText('Home city'), { target: { value: HOME_CITY_NAMES[0] } });
     expect(await screen.findByText('Saved', undefined, { timeout: 2000 })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Save preferences' }));
     await waitFor(() => expect(screen.getAllByText('Saved')).toHaveLength(1));
-    await new Promise((r) => setTimeout(r, 50));
+    await settle(50);
     expect(screen.getAllByText('Saved')).toHaveLength(1);
   });
 
@@ -365,6 +377,7 @@ describe('ProfilePage', () => {
     serve();
     const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota'); });
     renderWithClient(<ProfilePage />);
+    await sectionsLoaded();
     const days = (await screen.findByLabelText(/Hide finished jobs/)) as HTMLInputElement;
     const errors: unknown[] = [];
     const onError = (e: ErrorEvent) => { errors.push(e.error); e.preventDefault(); };
@@ -859,12 +872,14 @@ describe('Home city', () => {
     serve({ homeCity: 'Austin, TX' });
     let release!: () => void;
     const gate = new Promise<void>((r) => { release = r; });
-    server.use(http.put('*/api/profile', async () => { await gate; return HttpResponse.json({ ...base, homeCity: 'Boston, MA' }); }));
+    let sent = 0;
+    server.use(http.put('*/api/profile', async () => { sent++; await gate; return HttpResponse.json({ ...base, homeCity: 'Boston, MA' }); }));
     renderWithClient(<ProfilePage />);
+    await sectionsLoaded();
     await screen.findByLabelText('Home city');
     fireEvent.change(city(), { target: { value: 'Boston, MA' } });
     expect(city().disabled).toBe(false);
-    await new Promise((r) => setTimeout(r, 500)); // past the debounce: the PUT is now in flight, held by the gate
+    await waitFor(() => expect(sent).toBe(1), { timeout: 2000 }); // past the debounce: the PUT is now in flight, held by the gate
     expect(city().disabled).toBe(false);
     expect(city().value).toBe('Boston, MA');
     release();
@@ -942,7 +957,7 @@ describe('Home city', () => {
     fireEvent.change(city(), { target: { value: 'Boston, MA' } });
     await waitFor(() => expect(sent).toEqual([{ homeCity: 'Boston, MA' }]), { timeout: 2000 });
     fireEvent.change(city(), { target: { value: 'Chicago, IL' } });
-    await new Promise((r) => setTimeout(r, 500)); // past the debounce, first PUT still held
+    await settle(500); // past the debounce, first PUT still held
     expect(sent).toEqual([{ homeCity: 'Boston, MA' }]); // the second is queued, not sent
     expect(city().value).toBe('Chicago, IL');
     gates[0]();
@@ -984,7 +999,7 @@ describe('Home city', () => {
     fireEvent.change(city(), { target: { value: 'Boston, MA' } });
     await waitFor(() => expect(sent).toHaveLength(1), { timeout: 2000 });
     fireEvent.change(city(), { target: { value: 'Chicago, IL' } });
-    await new Promise((r) => setTimeout(r, 500));
+    await settle(500);
     release();
     await waitFor(() => expect(sent.map((b) => b.homeCity)).toEqual(['Boston, MA', 'Chicago, IL']), { timeout: 2000 });
     expect(await screen.findByText('Saved', undefined, { timeout: 2000 })).toBeTruthy();
@@ -1056,7 +1071,7 @@ describe('Home city', () => {
     fireEvent.change(city(), { target: { value: 'Boston, MA' } });
     await waitFor(() => expect(sent).toHaveLength(1), { timeout: 2000 });
     fireEvent.change(city(), { target: { value: 'Chicago, IL' } });
-    await new Promise((r) => setTimeout(r, 500));
+    await settle(500);
     fireEvent.change(city(), { target: { value: 'Boston, MA' } });
     unmount();
     await new Promise((r) => setTimeout(r, 500));
@@ -1081,9 +1096,9 @@ describe('Home city', () => {
     fireEvent.change(city(), { target: { value: 'Boston, MA' } });
     await waitFor(() => expect(sent).toHaveLength(1), { timeout: 2000 });
     fireEvent.change(city(), { target: { value: 'Chicago, IL' } });
-    await new Promise((r) => setTimeout(r, 500));
+    await settle(500);
     fireEvent.change(city(), { target: { value: 'Boston, MA' } });
-    await new Promise((r) => setTimeout(r, 500)); // all three queued; the first PUT still held
+    await settle(500); // all three queued; the first PUT still held
     gates[0]();
     await waitFor(() => expect(sent).toHaveLength(2), { timeout: 2000 });
     await new Promise((r) => setTimeout(r, 100));
@@ -1159,7 +1174,7 @@ describe('Home city', () => {
     fireEvent.change(city(), { target: { value: 'Boston, MA' } });
     await waitFor(() => expect(sent).toHaveLength(1), { timeout: 2000 });
     fireEvent.change(city(), { target: { value: 'Chicago, IL' } });
-    await new Promise((r) => setTimeout(r, 500));
+    await settle(500);
     release();
     expect(await screen.findByText("Couldn't save. Your choice was undone.", undefined, { timeout: 2000 })).toBeTruthy();
     expect(screen.queryByText('Saved')).toBeNull();
@@ -1252,6 +1267,8 @@ describe('status lines are mounted before their text arrives (some screen reader
     serve({ autoDismiss: { enabled: true, below: 5, quiet: false } });
     serveJobs([job(1, { score: 3 })]);
     server.use(http.post('*/api/jobs/auto-dismiss', () => { serveJobs([]); return HttpResponse.json({ moved: 1 }); }));
+    // Typing the line back to 5 arms the card's debounce, so it PUTs the line; the reply is the profile with it saved.
+    server.use(http.put('*/api/profile', () => HttpResponse.json({ ...base, autoDismiss: { enabled: true, below: 5, quiet: false } })));
     renderWithClient(<ProfilePage />);
     await screen.findByRole('button', { name: 'Dismiss 1 now' });
     const before = regions();
@@ -1347,6 +1364,7 @@ describe('Score weights card', () => {
   it('a cleared input fails the save with its own error and sends nothing', async () => {
     const st = stateful();
     await open();
+    await sectionsLoaded();
     fireEvent.change(input('Skills'), { target: { value: '' } });
     expect(screen.getByRole('alert').textContent).toBe('Enter a number from 0 to 5 for each criterion, in steps of 0.5.');
     expect(input('Skills').getAttribute('aria-invalid')).toBe('true');
@@ -1411,6 +1429,7 @@ describe('Score weights card', () => {
   it('a typed 0.3 is refused by the card and never sent', async () => {
     const st = stateful();
     await open();
+    await sectionsLoaded();
     fireEvent.change(input('Pay'), { target: { value: '0.3' } }); // the step attribute holds nothing: the schema is the holder
     expect(screen.getByRole('alert').textContent).toBe('Enter a number from 0 to 5 for each criterion, in steps of 0.5.');
     fireEvent.click(saves());
