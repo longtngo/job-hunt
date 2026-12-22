@@ -29,7 +29,7 @@ export function FolderPicker({ folders, ticked, onChange, disabled }: { folders:
           const label = folderLabel(f.name);
           return (
             <label key={f.name} className="flex items-center gap-2 rounded px-2 py-1 hover:bg-muted">
-              <input type="checkbox" className="flex-none" checked={ticked.includes(f.name)} disabled={disabled} onChange={() => toggle(f.name)} />
+              <input type="checkbox" className="flex-none aria-disabled:opacity-50" checked={ticked.includes(f.name)} aria-disabled={disabled || undefined} onChange={() => { if (!disabled) toggle(f.name); }} />
               <span title={f.name} className="min-w-0 break-all">{f.name}</span>
               {label && <span className="flex-none text-mid">· {label}</span>}
               <span className="ml-auto flex-none whitespace-nowrap text-muted-foreground">{fileCount(f.files)}</span>

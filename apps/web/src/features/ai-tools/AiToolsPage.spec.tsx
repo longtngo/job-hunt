@@ -6,7 +6,7 @@ import { toast } from 'sonner';
 import { server } from '../../test/setup';
 import { renderWithClient, testQueryClient } from '../../test/fixtures';
 import { AiToolsPage } from './AiToolsPage';
-import { defaultTicked, folderLabel } from './FolderPicker';
+import { defaultTicked, FolderPicker, folderLabel } from './FolderPicker';
 
 const FOLDERS = [{ name: 'atlas', files: 20 }, { name: 'pickup-v2', files: 10 }, { name: 'velrayo', files: 5 }];
 const test = (o = {}) => ({ at: Date.now() - 120_000, ok: true, ms: 400, tools: ['search', 'read', 'list'], tail: '', ...o });
@@ -63,7 +63,7 @@ describe('AiToolsPage', () => {
   });
   it('while one edit is in flight every picker and trash in the entry is disabled, then re-enabled', async () => {
     let release!: () => void; const gate = new Promise<void>((r) => { release = r; });
-    const off = (b: HTMLElement) => (b as HTMLInputElement).disabled || b.getAttribute('aria-disabled') === 'true'; // checkboxes disable natively, Button via aria-disabled
+    const off = (b: HTMLElement) => (b as HTMLInputElement).disabled || b.getAttribute('aria-disabled') === 'true'; // ProfilePage-style inputs disable natively, Button and these checkboxes via aria-disabled
     let patches = 0; serve([two()]);
     server.use(http.patch('*/api/ai-tools/servers/1', async () => { patches++; await gate; return HttpResponse.json(two()); }),
       http.post('*/api/ai-tools/probe', () => HttpResponse.json({ ok: true, ms: 1, tools: [], folders: [{ name: 'essays', files: 4 }, { name: 'atlas', files: 2 }], tail: '' })));
@@ -211,7 +211,10 @@ describe('AiToolsPage', () => {
     renderWithClient(<AiToolsPage />);
     expect(await screen.findByText('Turned off on this server. Set JOB_HUNT_ALLOW_CUSTOM_MCP=1 in the service to allow it.', { selector: 'p' })).toBeTruthy();
     expect(screen.getByRole('switch', { name: 'Notes search' }).getAttribute('aria-disabled')).toBe('true');
-    expect((screen.getByRole('checkbox', { name: 'Essay drafts may use Notes search' }) as HTMLInputElement).disabled).toBe(true);
+    const cell = screen.getByRole('checkbox', { name: 'Essay drafts may use Notes search' }) as HTMLInputElement;
+    expect(cell.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(cell);
+    expect(cell.checked).toBe(true); // its tick is kept
     for (const n of ['Test', 'Edit']) expect(screen.getByRole('button', { name: n }).getAttribute('aria-disabled')).toBe('true');
     expect(screen.getByRole('button', { name: 'Remove' }).getAttribute('aria-disabled')).toBeNull();
   });
@@ -853,14 +856,22 @@ describe('AiToolsPage', () => {
     serve([reports()]);
     renderWithClient(<AiToolsPage />);
     fireEvent.click(await screen.findByRole('button', { name: 'Add server' }));
-    expect((screen.getByRole('radio', { name: /^Reports/ }) as HTMLInputElement).disabled).toBe(true);
+    const radio = screen.getByRole('radio', { name: /^Reports/ }) as HTMLInputElement;
+    expect(radio.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(radio);
+    expect(radio.checked).toBe(false);
+    expect(screen.getByRole('button', { name: 'Next' }).getAttribute('aria-disabled')).toBe('true'); // nothing was chosen
   });
 
   it('Custom is greyed with the exact flag text when customAllowed is false', async () => {
     serve([], false);
     renderWithClient(<AiToolsPage />);
     fireEvent.click(await screen.findByRole('button', { name: 'Add server' }));
-    expect((screen.getByRole('radio', { name: /Custom MCP server/ }) as HTMLInputElement).disabled).toBe(true);
+    const radio = screen.getByRole('radio', { name: /Custom MCP server/ }) as HTMLInputElement;
+    expect(radio.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(radio);
+    expect(radio.checked).toBe(false);
+    expect(screen.getByRole('button', { name: 'Next' }).getAttribute('aria-disabled')).toBe('true'); // nothing was chosen
     expect(screen.getByText('Turned off on this server. Set JOB_HUNT_ALLOW_CUSTOM_MCP=1 in the service to allow it.')).toBeTruthy();
   });
 
@@ -1269,8 +1280,13 @@ describe('AiToolsPage', () => {
     expect(await screen.findByText('Off', { selector: '[role="status"]' })).toBeTruthy();
     expect(screen.getByText('Off: not offered to any feature, nothing is started.')).toBeTruthy();
     const box = screen.getByRole('checkbox', { name: 'Essay drafts may use Reports' }) as HTMLInputElement;
-    expect(box.disabled).toBe(true);
+    expect(box.getAttribute('aria-disabled')).toBe('true');
     expect(box.checked).toBe(true);
+    let patches = 0;
+    server.use(http.patch('*/api/ai-tools/servers/1', () => { patches++; return HttpResponse.json(reports()); }));
+    fireEvent.click(box);
+    await new Promise((r) => setTimeout(r, 50));
+    expect([box.checked, patches]).toEqual([true, 0]);
   });
 
   it('no folder ticked: amber note, and the folders part opens by itself', async () => {
@@ -1288,7 +1304,7 @@ describe('AiToolsPage', () => {
     expect(await screen.findByText('Which features may use which server')).toBeTruthy();
     expect(screen.getByText('A feature only sees the servers ticked here.')).toBeTruthy();
     expect(screen.queryByText('· Not yet used by the side chat')).toBeNull();
-    expect((screen.getByRole('checkbox', { name: 'Side chat may use Reports' }) as HTMLInputElement).disabled).toBe(false);
+    expect(screen.getByRole('checkbox', { name: 'Side chat may use Reports' }).getAttribute('aria-disabled')).toBeNull();
     fireEvent.click(screen.getByRole('checkbox', { name: 'Essay drafts may use Reports' }));
     await waitFor(() => expect(body).toEqual({ features: ['essay'] }));
   });
@@ -1356,7 +1372,34 @@ describe('AiToolsPage', () => {
     serve([reports({ enabled: false })]);
     renderWithClient(<AiToolsPage />);
     expect(await screen.findByText('Reports is off, so its ticks are kept but not used.')).toBeTruthy();
-    expect((screen.getByRole('checkbox', { name: 'Side chat may use Reports' }) as HTMLInputElement).disabled).toBe(true);
+    expect(screen.getByRole('checkbox', { name: 'Side chat may use Reports' }).getAttribute('aria-disabled')).toBe('true');
+  });
+
+  it('a tick keeps focus on its box through the save, and a second click then sends nothing', async () => {
+    let release!: () => void; const gate = new Promise<void>((r) => { release = r; });
+    let patches = 0; serve([reports({ features: [] })]);
+    server.use(http.patch('*/api/ai-tools/servers/1', async () => { patches++; await gate; return HttpResponse.json(reports()); }));
+    renderWithClient(<AiToolsPage />);
+    const box = await screen.findByRole('checkbox', { name: 'Side chat may use Reports' }) as HTMLInputElement;
+    box.focus(); fireEvent.click(box);
+    await waitFor(() => expect(box.getAttribute('aria-disabled')).toBe('true'));
+    expect([box.disabled, document.activeElement === box]).toEqual([false, true]); // native disabled would drop focus in Chromium
+    const shown = box.checked;
+    fireEvent.click(box);
+    await new Promise((r) => setTimeout(r, 50));
+    expect([box.checked, patches]).toEqual([shown, 1]);
+    release();
+    await waitFor(() => expect(box.getAttribute('aria-disabled')).toBeNull());
+    expect(document.activeElement).toBe(box);
+  });
+
+  it('a disabled folder picker refuses a click on its boxes without turning them natively disabled', () => {
+    const onChange = vi.fn();
+    render(<FolderPicker folders={FOLDERS} ticked={['atlas']} onChange={onChange} disabled />);
+    const boxes = screen.getAllByRole('checkbox') as HTMLInputElement[];
+    for (const b of boxes) fireEvent.click(b);
+    expect(boxes.map((b) => [b.checked, b.disabled, b.getAttribute('aria-disabled')])).toEqual([[true, false, 'true'], [false, false, 'true'], [false, false, 'true']]);
+    expect(onChange).not.toHaveBeenCalled();
   });
 
   it('with no servers the grid says to add one', async () => {

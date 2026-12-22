@@ -63,10 +63,10 @@ describe('Button disabled', () => {
   });
 });
 
-/** Every raw `<button ...>` tag in a source file, braces and quotes inside the tag skipped, so a multi-line tag is one string. */
-function buttonTags(src: string): string[] {
+/** Every raw `<button ...>` and `<input ...>` tag in a source file, braces and quotes inside the tag skipped, so a multi-line tag is one string. */
+function rawTags(src: string): string[] {
   const out: string[] = [];
-  for (let i = src.indexOf('<button'); i !== -1; i = src.indexOf('<button', i + 1)) {
+  for (const { index: i } of src.matchAll(/<(?:button|input)\b/g)) {
     let depth = 0, j = i;
     for (; j < src.length; j++) {
       const c = src[j];
@@ -79,17 +79,23 @@ function buttonTags(src: string): string[] {
   return out;
 }
 const DISABLED = /(?<![-\w.])disabled(?=[=\s/>])/;
+/** The tag names the `disabled` attribute: a variable of that name inside braces does not count. */
+const isDisabled = (tag: string): boolean => {
+  const bare = tag.replace(/\{[^{}]*\}/g, '');
+  return bare === tag ? DISABLED.test(tag) : isDisabled(bare);
+};
 
-describe('no raw <button> in the features is natively disabled', () => {
+describe('no raw <button> or <input> in the features is natively disabled', () => {
   it('finds a multi-line tag that is, and passes one that is aria-disabled', () => {
-    const tags = buttonTags('<button\n  type="button"\n  onClick={() => { go(); }}\n  disabled={saving}\n>x</button><button aria-disabled={i.disabled || busy}>y</button>');
-    expect(tags.map((t) => DISABLED.test(t))).toEqual([true, false]);
+    const tags = rawTags('<button\n  type="button"\n  onClick={() => { go(); }}\n  disabled={saving}\n>x</button><button aria-disabled={i.disabled || busy}>y</button>'
+      + '<input\n  type="checkbox"\n  onChange={(e) => { go(e); }}\n  disabled={saving}\n/><input aria-disabled={disabled || undefined} className="aria-disabled:opacity-50" />');
+    expect(tags.map(isDisabled)).toEqual([true, false, true, false]);
   });
 
   it('holds for every file', () => {
     const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : /\.tsx$/.test(e.name) && !/\.spec\.tsx$/.test(e.name) ? [join(dir, e.name)] : []));
     const root = join(import.meta.dirname, '../../features');
-    const hits = files(root).flatMap((f) => buttonTags(readFileSync(f, 'utf8')).filter((t) => DISABLED.test(t)).map((t) => `${f.slice(root.length + 1)}: ${t.replace(/\s+/g, ' ').slice(0, 90)}`));
+    const hits = files(root).flatMap((f) => rawTags(readFileSync(f, 'utf8')).filter(isDisabled).map((t) => `${f.slice(root.length + 1)}: ${t.replace(/\s+/g, ' ').slice(0, 90)}`));
     expect(hits).toEqual([]);
   });
 });

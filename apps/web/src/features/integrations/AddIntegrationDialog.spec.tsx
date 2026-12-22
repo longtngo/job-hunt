@@ -60,14 +60,20 @@ describe('AddIntegrationDialog', () => {
   it('step 1 with both added: neither selectable, Next disabled', () => {
     render(1, true, { greenhouseAdded: true });
     expect(screen.getAllByText('Already added.')).toHaveLength(2);
-    expect(screen.getAllByRole('radio').every((x) => (x as HTMLInputElement).disabled)).toBe(true);
+    const radios = screen.getAllByRole('radio') as HTMLInputElement[];
+    expect(radios.every((x) => x.getAttribute('aria-disabled') === 'true' && !x.disabled)).toBe(true);
+    const before = radios.map((x) => x.checked);
+    for (const x of radios) fireEvent.click(x);
+    expect(radios.map((x) => x.checked)).toEqual(before);
     expect(btn('Next').getAttribute('aria-disabled')).toBe('true');
   });
 
   it('step 1 with LinkedIn added: not selectable, "Already added.", Greenhouse chosen and open', () => {
     render(1, true);
     const radio = screen.getByRole('radio', { name: /LinkedIn/ }) as HTMLInputElement;
-    expect([radio.disabled, radio.checked]).toEqual([true, false]);
+    expect([radio.getAttribute('aria-disabled'), radio.disabled, radio.checked]).toEqual(['true', false, false]);
+    fireEvent.click(radio);
+    expect(radio.checked).toBe(false);
     expect(screen.getByText('Already added.')).toBeTruthy();
     expect((screen.getByRole('radio', { name: /Greenhouse/ }) as HTMLInputElement).checked).toBe(true);
     expect(btn('Next').getAttribute('aria-disabled')).not.toBe('true');

@@ -44,7 +44,7 @@ export function AddIntegrationDialog({ start, site: first, linkedinAdded, greenh
               {SERVICES.map((x) => (
                 <label key={x.site} className={`flex items-center gap-3 rounded-lg border p-3 has-[:checked]:border-primary has-[:checked]:ring-1 has-[:checked]:ring-primary has-[:focus-visible]:ring-2 ${added[x.site] ? 'opacity-60' : 'cursor-pointer'}`}>
                   {/* A native radio, checked for the chosen service; one already added cannot be chosen. */}
-                  <input type="radio" name="service" value={x.site} className="sr-only" checked={site === x.site} disabled={added[x.site]} onChange={() => setSite(x.site)} />
+                  <input type="radio" name="service" value={x.site} className="sr-only" checked={site === x.site} aria-disabled={added[x.site] || undefined} onChange={() => { if (!added[x.site]) setSite(x.site); }} />
                   <div aria-hidden className={`grid size-9 flex-none place-items-center rounded-md text-sm font-bold text-white ${x.color}`}>{x.mark}</div>
                   <div className="text-sm">
                     <div className="font-semibold">{x.name}</div>

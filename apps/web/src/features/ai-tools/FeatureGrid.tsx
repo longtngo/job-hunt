@@ -29,12 +29,16 @@ export function FeatureGrid({ servers, customAllowed, added }: { servers: McpSer
                   <b>{f.label}</b>{saved === f.id && <span role="status" className="ml-2 text-hi">Saved</span>}
                   <div className="text-muted-foreground">{f.description}</div>
                 </td>
-                {servers.map((s) => (
-                  <td key={s.id} className="p-2 text-center">
-                    <input type="checkbox" aria-label={`${f.label} may use ${s.name}`} checked={s.features.includes(f.id)} disabled={!s.enabled || (s.kind === 'custom' && !customAllowed) || patch.isPending}
-                      onChange={(e) => { setSaved(null); patch.mutate({ id: s.id, features: e.target.checked ? [...s.features, f.id] : s.features.filter((x) => x !== f.id) }, { onSuccess: () => setSaved(f.id) }); }} />
-                  </td>
-                ))}
+                {servers.map((s) => {
+                  // aria-disabled, not disabled: a focused box that turns natively disabled (its own save) loses focus in Chromium.
+                  const off = !s.enabled || (s.kind === 'custom' && !customAllowed) || patch.isPending;
+                  return (
+                    <td key={s.id} className="p-2 text-center">
+                      <input type="checkbox" className="aria-disabled:opacity-50" aria-label={`${f.label} may use ${s.name}`} checked={s.features.includes(f.id)} aria-disabled={off || undefined}
+                        onChange={(e) => { if (off) return; setSaved(null); patch.mutate({ id: s.id, features: e.target.checked ? [...s.features, f.id] : s.features.filter((x) => x !== f.id) }, { onSuccess: () => setSaved(f.id) }); }} />
+                    </td>
+                  );
+                })}
               </tr>
             ))}
           </tbody>

@@ -130,7 +130,7 @@ export function AddServer({ data, onClose, onAdded }: { data: AiToolsData; onClo
   if (step === 'form' && choice === 'custom') return <CustomForm onBack={() => setStep('choose')} onClose={onClose} onAdded={added} />;
   const opt = (id: 'reports' | 'custom', title: string, note: string, disabled: boolean) => (
     <label className={`flex gap-3 rounded-lg border p-3 ${disabled ? 'opacity-50' : ''}`}>
-      <input type="radio" name="mcp-kind" checked={choice === id} disabled={disabled} onChange={() => setChoice(id)} />
+      <input type="radio" name="mcp-kind" checked={choice === id} aria-disabled={disabled || undefined} onChange={() => { if (!disabled) setChoice(id); }} />
       <span><b>{title}</b><span className="block text-sm text-muted-foreground">{note}</span></span>
     </label>
   );
