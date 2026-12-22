@@ -194,6 +194,32 @@ describe('SearchesPage', () => {
     expect(await screen.findByRole('heading', { name: 'Search 2' })).toBeTruthy();
   });
 
+  // useSearchRuns keeps the previous window's data across a key change (placeholderData: keepPreviousData), so another
+  // search's runs would stay under the new one; they are kept only because <Selected key={sel.id}> remounts.
+  // ponytail: mid-load is proved by the handler's 300 ms delay, not an in-flight signal; upgrade path: hold the reply on a promise the test releases.
+  it('switching search shows no run of the search it left, even while the new search\'s runs load', async () => {
+    data = { searches: [search(1), search(2)] };
+    runs = { 1: [run(1, { found: 1, added: 1, hits: [hit(1)] })], 2: [run(2, { found: 1, added: 1, hits: [hit(2)] })] };
+    server.use(http.get('*/api/searches/:id/runs', async ({ params }) => {
+      if (Number(params.id) === 2) await new Promise((r) => setTimeout(r, 300)); // search 2's window is still in flight
+      const list = runs[Number(params.id)] ?? [];
+      return HttpResponse.json({ runs: list, olderCount: Number(params.id) === 1 ? 3 : 0 });
+    }));
+    show();
+    expect(await screen.findByText('Co1 - Title 1')).toBeTruthy(); // the fixture shows search 1's run
+    expect(await screen.findByRole('button', { name: 'Load more (3 older runs)' })).toBeTruthy();
+    const items = within(await screen.findByRole('list', { name: 'Saved searches' })).getAllByRole('listitem');
+    fireEvent.click(within(items[1]).getByRole('button'));
+    // Mid-load: search 2's heading is up and its own run is not yet, so what follows is read during the load, not after it.
+    await screen.findByRole('heading', { name: 'Search 2' });
+    expect(screen.queryByText('Co2 - Title 2')).toBeNull();
+    expect(screen.queryByText('Co1 - Title 1')).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Load more/ })).toBeNull();
+    expect(document.querySelectorAll('[data-slot="collapsible-trigger"]')).toHaveLength(0);
+    await screen.findByText('Co2 - Title 2');
+    expect(screen.queryByText('Co1 - Title 1')).toBeNull(); // and it never showed once the reply landed
+  });
+
   it('populated: summary, reason chips with counts, verdicts, Open and Add anyway', async () => {
     data = { searches: [search(1)] };
     runs = { 1: [run(1, { found: 5, added: 1, hits: MIXED })] };
