@@ -211,8 +211,10 @@ for (const what of ['a card\'s OK', 'OK all'] as const) {
   });
 }
 
-// The user's own moves after an Undo are never undone: here focus was in Filter before the toast, so sonner hands it back there, the card
-// then takes it, and the user clicks Filter again within the 2 s the late hand-back guard watches.
+// The user's own moves after an Undo are never undone: focus was in Filter before the toast, so sonner hands it back there, the card
+// then takes it, and the user clicks Filter again. Measured, sonner's hand-back had already landed before the guard armed in 35 of 36
+// runs, so the guard is usually not armed here; its stand-down at the user's move is pinned by apps/web/src/lib/return-focus.spec.ts,
+// "after a press, a move to Filter is the user's and is left alone".
 for (const rate of [1, 8]) {
   test(`after an Undo focuses the card, a click back into Filter stays there${rate > 1 ? ` (CPU ${rate}x slower)` : ''}`, async ({ page }) => {
     test.slow(rate > 1, 'the 8x Inbox re-render takes seconds');
