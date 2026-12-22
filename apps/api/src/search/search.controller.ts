@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, ParseIntPipe, Post, Put } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, HttpCode, Param, ParseIntPipe, Post, Put, Query } from '@nestjs/common';
 import { SearchInput } from '@jh/shared';
 import { parse } from '../parse';
 import { SearchService } from './search.service';
@@ -31,8 +31,10 @@ export class SearchController {
     return this.searches.start(id, 'manual');
   }
 
-  @Get(':id/runs') runs(@Param('id', ParseIntPipe) id: number) {
-    return this.searches.runs(id);
+  @Get(':id/runs') runs(@Param('id', ParseIntPipe) id: number, @Query('days') days?: string) {
+    // Optional window in whole days; anything but a positive integer is a 400 (anchored: no "1x", "1.5", "0", "-1").
+    if (days !== undefined && !/^[1-9]\d{0,5}$/.test(days)) throw new BadRequestException('days: must be a positive whole number');
+    return this.searches.runs(id, days === undefined ? undefined : Number(days));
   }
 
   @Get(':id/runs/:runId/hits') runHits(@Param('id', ParseIntPipe) id: number, @Param('runId', ParseIntPipe) runId: number) {

@@ -216,14 +216,14 @@ describe('hand off (I2, I3, I9)', () => {
       ['added', null], ['dropped', 'repeated'], ['dropped', 'not_a_post'], ['dropped', 'not_a_post'], ['dropped', 'in_app'], ['over_cap', null], ['over_cap', null],
     ]);
     // The runs view's grouped count query agrees with the rows: every verdict bucket, not just one.
-    expect(svc.runs(1)[0].counts).toEqual({ added: 1, dropped: 4, overCap: 2 });
+    expect(svc.runs(1).runs[0].counts).toEqual({ added: 1, dropped: 4, overCap: 2 });
   });
 
   it('a search with no hits finishes with no rows', async () => {
     const runId = await run([]);
     expect(runRow(runId)).toMatchObject({ state: 'done', found: 0, added: 0 });
     expect(hitRows(runId)).toHaveLength(0);
-    expect(svc.runs(1)[0].counts).toEqual({ added: 0, dropped: 0, overCap: 0 }); // the grouped query returns nothing: every count stays at its seeded zero
+    expect(svc.runs(1).runs[0].counts).toEqual({ added: 0, dropped: 0, overCap: 0 }); // the grouped query returns nothing: every count stays at its seeded zero
   });
 
   it('create throwing in the hand-off fails the run: no hit rows, no jobs (one txn), and the next run works', async () => {
@@ -884,7 +884,7 @@ describe('list', () => {
     expect(svc.list()).toEqual({
       searches: [{ id: 1, name: 'S', queries: 'q', sites: '', everyHours: 24, cap: 10, nextRunAt: new Date(f.clock.t + 24 * H).toISOString(), running: false, last: { at: runRow(runId).startedAt.toISOString(), state: 'done', added: 1 }, adapters: [] }],
     });
-    expect(svc.runs(1)).toMatchObject([{ id: runId, trigger: 'manual', state: 'done', found: 1, added: 1, costUsd: 0.5, adapters: [], aiSkipped: false, counts: { added: 1, dropped: 0, overCap: 0 } }]);
+    expect(svc.runs(1).runs).toMatchObject([{ id: runId, trigger: 'manual', state: 'done', found: 1, added: 1, costUsd: 0.5, adapters: [], aiSkipped: false, counts: { added: 1, dropped: 0, overCap: 0 } }]);
     expect(svc.runHits(1, runId)).toMatchObject([{ verdict: 'added', canAdd: false }]);
   });
 
@@ -1297,14 +1297,14 @@ describe('idea 15: views (task 10)', () => {
     useAdapters([{ domain: 'remoteok.com', run: async () => { throw new Error('the view never runs an adapter'); } }]);
     const s = svc.create(input({ sites }));
     const { id } = doneRun(s.id, entries);
-    expect(svc.runs(s.id)[0]).toMatchObject({ id, adapters: entries, aiSkipped: skipped });
+    expect(svc.runs(s.id).runs[0]).toMatchObject({ id, adapters: entries, aiSkipped: skipped });
   });
 
   it('a legacy run (adapterResults null) reads adapters: null and aiSkipped: false, distinct from an empty-sites run\'s []', () => {
     const s = svc.create(input({ sites: 'remoteok.com' }));
     const legacy = doneRun(s.id, null); // inserted first, so the "older" of the two (runs order by id desc)
     const modern = doneRun(s.id, []);
-    const views = svc.runs(s.id);
+    const views = svc.runs(s.id).runs;
     expect(views[0]).toMatchObject({ id: modern.id, adapters: [], aiSkipped: false });
     expect(views[1]).toMatchObject({ id: legacy.id, adapters: null, aiSkipped: false });
     expect(views[1].adapters).toBeNull();
@@ -1324,7 +1324,7 @@ describe('idea 15: views (task 10)', () => {
       const rows = hitRows(runId);
       return { added: rows.filter((r) => r.verdict === 'added').length, dropped: rows.filter((r) => r.verdict === 'dropped').length, overCap: rows.filter((r) => r.verdict === 'over_cap').length };
     };
-    const views = svc.runs(s.id); // runs order by id desc: the newer run first
+    const views = svc.runs(s.id).runs; // runs order by id desc: the newer run first
     expect(views.map((v) => v.id)).toEqual([newer, older]);
     expect(views[0].counts).toEqual(tally(newer));
     expect(views[1].counts).toEqual(tally(older));
@@ -1340,7 +1340,7 @@ describe('idea 15: views (task 10)', () => {
     const rows = hitRows(runId);
     expect(rows).toHaveLength(3); // three rows stored
     expect(new Set(rows.map((r) => r.urlKey)).size).toBe(1); // all on one url key, so a DISTINCT count would read 1 where the bucket must read 3
-    const views = svc.runs(s.id);
+    const views = svc.runs(s.id).runs;
     expect(views).toHaveLength(1);
     expect(views[0].counts).toEqual({ added: 1, dropped: 2, overCap: 0 });
   });
@@ -1353,7 +1353,7 @@ describe('idea 15: views (task 10)', () => {
     const prep = f.handle.sqlite.prepare.bind(f.handle.sqlite);
     const sqls: string[] = [];
     const spy = vi.spyOn(f.handle.sqlite, 'prepare').mockImplementation((q: string) => { sqls.push(q); return prep(q); });
-    const views = svc.runs(s.id);
+    const views = svc.runs(s.id).runs;
     spy.mockRestore();
     expect(views).toHaveLength(5); // fixture guard: five runs really exist, so the count below cannot pass vacuously
     const hitReads = sqls.filter((q) => /from "search_hits"/.test(q));
@@ -1373,7 +1373,7 @@ describe('idea 15: views (task 10)', () => {
     }
     const hit = (runId: number, verdict: 'added' | 'over_cap') => ({ runId, url: `https://x.test/${runId}`, urlKey: `k-${runId}`, title: 'T', snippet: 's', verdict });
     db().insert(searchHits).values([hit(ids[0], 'added'), hit(ids[32_766], 'over_cap')]).run();
-    const views = svc.runs(s.id);
+    const views = svc.runs(s.id).runs;
     expect(views).toHaveLength(32_767);
     expect(views.find((v) => v.id === ids[0])!.counts).toEqual({ added: 1, dropped: 0, overCap: 0 });
     expect(views.find((v) => v.id === ids[32_766])!.counts).toEqual({ added: 0, dropped: 0, overCap: 1 });
@@ -1383,8 +1383,49 @@ describe('idea 15: views (task 10)', () => {
     const runless = svc.create(input());
     const sibling = svc.create(input());
     doneRun(sibling.id, []); // the fixture check: the sibling really has a run, so the empty answer below is scoping, not an empty table
-    expect(svc.runs(sibling.id)).toHaveLength(1);
-    expect(svc.runs(runless.id)).toEqual([]);
+    expect(svc.runs(sibling.id).runs).toHaveLength(1);
+    expect(svc.runs(runless.id).runs).toEqual([]);
+  });
+
+  describe('runs window (days) and olderCount', () => {
+    const D = 24 * H;
+    const at = (daysAgo: number, state: 'done' | 'failed' | 'running', searchId: number) =>
+      db().insert(searchRuns).values({ searchId, trigger: 'manual', state, startedAt: new Date(f.clock.t - daysAgo * D) }).returning({ id: searchRuns.id }).get().id;
+    function fixture() {
+      const s = svc.create(input());
+      const sib = svc.create(input());
+      const ids = { d1: at(1, 'done', s.id), d6: at(6, 'done', s.id), d8: at(8, 'done', s.id), d20: at(20, 'done', s.id), d40: at(40, 'done', s.id), failed30: at(30, 'failed', s.id), running50: at(50, 'running', s.id) };
+      at(2, 'done', sib.id); at(60, 'done', sib.id);
+      db().insert(searchHits).values({ runId: ids.d1, url: 'https://x.test/a', urlKey: 'a', title: 'T', snippet: 's', verdict: 'added' }).run();
+      return { s, ids };
+    }
+    const byId = (...k: number[]) => k.sort((a, b) => b - a); // runs come newest id first, and ids rise with insert order
+    it.each([
+      [7, ['d1', 'd6', 'failed30', 'running50'], 3],
+      [14, ['d1', 'd6', 'd8', 'failed30', 'running50'], 2],
+      [21, ['d1', 'd6', 'd8', 'd20', 'failed30', 'running50'], 1],
+      [42, ['d1', 'd6', 'd8', 'd20', 'd40', 'failed30', 'running50'], 0],
+    ] as const)('days=%i shows %j and counts %i older done runs; a sibling search never leaks', (days, keep, older) => {
+      const { s, ids } = fixture();
+      const r = svc.runs(s.id, days);
+      expect(r.runs.map((v) => v.id)).toEqual(byId(...keep.map((k) => ids[k])));
+      expect(r.olderCount).toBe(older);
+      expect(r.runs.find((v) => v.id === ids.d1)!.counts).toEqual({ added: 1, dropped: 0, overCap: 0 });
+    });
+    it('no days: all 7 runs, olderCount 0', () => {
+      const { s } = fixture();
+      const r = svc.runs(s.id);
+      expect(r.runs).toHaveLength(7);
+      expect(r.olderCount).toBe(0);
+    });
+    it('a done run exactly at the cutoff is inside, one millisecond older is out', () => {
+      const s = svc.create(input());
+      const edge = db().insert(searchRuns).values({ searchId: s.id, trigger: 'manual', state: 'done', startedAt: new Date(f.clock.t - 7 * D) }).returning({ id: searchRuns.id }).get().id;
+      db().insert(searchRuns).values({ searchId: s.id, trigger: 'manual', state: 'done', startedAt: new Date(f.clock.t - 7 * D - 1) }).run();
+      const r = svc.runs(s.id, 7);
+      expect(r.runs.map((v) => v.id)).toEqual([edge]);
+      expect(r.olderCount).toBe(1);
+    });
   });
 
   it('a deleted search\'s state rows and runs never surface in any view; a live search still does', () => {

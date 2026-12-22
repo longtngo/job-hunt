@@ -1,9 +1,9 @@
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import {
   copy, effectiveQueries, errorMessage, isLinkedinUrl, localDay, minSalaryOf, pass1, pass2, prompts, SearchCall, STICKY, urlKey,
-  type AdapterEntry, type AdapterResults, type Drop, type Preferences, type SearchesData, type SearchHit, type SearchHitView, type SearchInput, type SearchReason, type SearchRunView, type SearchView,
+  type AdapterEntry, type AdapterResults, type Drop, type Preferences, type SearchesData, type SearchHit, type SearchHitView, type SearchInput, type SearchReason, type SearchRunsData, type SearchRunView, type SearchView,
 } from '@jh/shared';
-import { and, asc, desc, eq, inArray, isNull, lte, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import { AI_PAUSE, classify } from '../ai/classify';
 import type { Models } from '../ai/models';
 import { AiTimeout, runTask, TIMEOUT_MS } from '../ai/tasks';
@@ -142,12 +142,17 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  runs(id: number): SearchRunView[] {
+  runs(id: number, days?: number): SearchRunsData {
     const s = this.search(id);
     // The view re-derives each run's skip decision from what the run stored: the same aiSitesAndSkip rule, the same normalized site list.
     const sites = this.siteList(s);
     const domains = this.adapters.map((ad) => ad.domain);
-    const rows = this.db.select().from(searchRuns).where(eq(searchRuns.searchId, id)).orderBy(desc(searchRuns.id)).all();
+    // days: a done run older than the cutoff is left out and counted; a running or failed run always shows, whatever its age.
+    const mine = eq(searchRuns.searchId, id);
+    const cutoff = days === undefined ? null : new Date(this.now() - days * 86_400_000);
+    const rows = this.db.select().from(searchRuns)
+      .where(cutoff ? and(mine, or(gte(searchRuns.startedAt, cutoff), inArray(searchRuns.state, ['running', 'failed']))) : mine).orderBy(desc(searchRuns.id)).all();
+    const olderCount = cutoff ? this.db.select({ n: sql<number>`count(*)` }).from(searchRuns).where(and(mine, eq(searchRuns.state, 'done'), lt(searchRuns.startedAt, cutoff))).get()!.n : 0;
     // One grouped query feeds every card's counts; the rows themselves come from runHits(), one open card at a time. The planner does reach for search_hits_run_id here, but the win is the grouping, not the index.
     const counts = new Map(rows.map((r) => [r.id, { added: 0, dropped: 0, overCap: 0 }]));
     // The runs are named by a scoped subquery, one bind however many runs there are (a per-run IN list throws `too many SQL variables` past 32,766). No guard for the empty case: a search with no runs matches nothing, so no row comes back and the view stays [].
@@ -161,7 +166,7 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
       else if (c.verdict === 'dropped') into.dropped += c.n;
       else if (c.verdict === 'over_cap') into.overCap += c.n;
     }
-    return rows.map((r) => {
+    const views = rows.map((r) => {
       // null: a run from before the feature (no column); []: this run recorded no adapter entries.
       const adapters = r.adapterResults === null ? null : (JSON.parse(r.adapterResults) as AdapterResults).entries ?? null;
       return {
@@ -171,6 +176,7 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
         adapters, aiSkipped: adapters !== null && aiSitesAndSkip(sites, adapters, domains).skipAi,
       };
     });
+    return { runs: views, olderCount };
   }
 
   /** One run's hit rows, in search order, for the hits endpoint: the search must be live (runs()' 404 path) and the run must belong to it. */

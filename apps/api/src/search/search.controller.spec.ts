@@ -53,15 +53,22 @@ describe('searches API', () => {
     expect((await json('GET', '/searches/x/runs')).status).toBe(400);
   });
 
+  it('the runs list is {runs, olderCount}; ?days takes a positive whole number, anything else is 400', async () => {
+    const { body } = await json('POST', '/searches', input);
+    expect(await json('GET', `/searches/${body.id}/runs`)).toMatchObject({ status: 200, body: { runs: [], olderCount: 0 } });
+    expect(await json('GET', `/searches/${body.id}/runs?days=7`)).toMatchObject({ status: 200, body: { runs: [], olderCount: 0 } });
+    for (const bad of ['0', '-1', '1.5', 'x', '']) expect((await json('GET', `/searches/${body.id}/runs?days=${bad}`)).status, `days=${bad}`).toBe(400);
+  });
+
   it('run is 202, then the runs list shows it; the run\'s hits load from their own route (404 for a run or search that is not there, 400 for a non-numeric id or run id); hits/:id/add reaches addAnyway (404 for an unknown hit)', async () => {
     const { body } = await json('POST', '/searches', input);
     const started = await json('POST', `/searches/${body.id}/run`);
     expect(started).toMatchObject({ status: 202, body: { runId: expect.any(Number) } });
-    const runs = (await json('GET', `/searches/${body.id}/runs`)).body;
+    const runs = (await json('GET', `/searches/${body.id}/runs`)).body.runs;
     expect(runs).toHaveLength(1);
     expect(runs[0]).toMatchObject({ trigger: 'manual' });
     expect(await json('POST', '/searches/hits/999/add')).toMatchObject({ status: 404 });
-    await vi.waitFor(async () => expect((await json('GET', `/searches/${body.id}/runs`)).body[0].state).not.toBe('running'));
+    await vi.waitFor(async () => expect((await json('GET', `/searches/${body.id}/runs`)).body.runs[0].state).not.toBe('running'));
     expect(await json('GET', `/searches/${body.id}/runs/${started.body.runId}/hits`)).toMatchObject({ status: 200, body: expect.any(Array) });
     expect((await json('GET', `/searches/${body.id}/runs/999/hits`)).status).toBe(404); // the run is not this search's
     expect((await json('GET', `/searches/999/runs/1/hits`)).status).toBe(404);
