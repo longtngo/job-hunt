@@ -185,6 +185,25 @@ describe.each([['close', false], ['next', false], ['stay', true]] as const)("Und
   });
 });
 
+it('a refused Undo of Archive under close reopens nothing and leaves no unhandled rejection', async () => {
+  await mount(detail(12, { status: 'applied' }), { mode: 'close' });
+  server.use(http.patch('*/api/jobs/:id', async ({ request }) => {
+    const body = await request.json() as { archived: boolean };
+    calls.push({ method: 'PATCH', url: '/api/jobs/12', body });
+    return body.archived ? HttpResponse.json({}) : HttpResponse.json({ message: 'no' }, { status: 500 });
+  }));
+  const unhandled = vi.fn();
+  process.on('unhandledRejection', unhandled);
+  fireEvent.click(within(await openActions()).getByRole('menuitem', { name: 'Archive' }));
+  await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalled());
+  clickUndo();
+  await waitFor(() => expect(calls).toHaveLength(2));
+  await act(() => new Promise<void>((r) => setTimeout(r, 200))); // past the refusal and Node's unhandled check
+  process.off('unhandledRejection', unhandled);
+  expect(unhandled, 'the refused Undo was not handled').not.toHaveBeenCalled();
+  expect(onOpen).not.toHaveBeenCalled();
+});
+
 // An Initialized job's panel has no menu: its Archive is the failed read's or the failed run's own button.
 describe.each(['read', 'research'] as const)('after a move: Archive on a failed %s', (failed) => {
   const archiveFailed = async (mode?: string) => {
