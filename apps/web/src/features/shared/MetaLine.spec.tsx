@@ -217,13 +217,14 @@ describe('MetaLine: dismissing score stale', () => {
     expect(screen.queryByText('kaput')).toBeNull();
   });
 
-  // A drag sensor (pointer or keyboard) listens on the card, so the x must not let these reach it.
-  it('the x keeps pointerdown, keydown and click from reaching its ancestors', () => {
+  // The x stops its click so it does not open the card. Pointer and keyboard presses need no stop: the Board's drag sensors ignore
+  // presses landing on a button, and the card's Enter check ignores presses from its children.
+  it('the x keeps its click from reaching its ancestors', () => {
     server.use(http.post('*/api/jobs/stale-ok', () => HttpResponse.json({ ids: [1] })));
     const seen = vi.fn();
-    renderWithClient(<div onPointerDown={() => seen('pointerdown')} onKeyDown={() => seen('keydown')} onClick={() => seen('click')}><MetaLine job={job(1, { stale: true })} /></div>);
+    renderWithClient(<div onClick={() => seen('click')}><MetaLine job={job(1, { stale: true })} /></div>);
     const x = screen.getByRole('button', { name: copy.staleOk.aria });
-    fireEvent.pointerDown(x); fireEvent.keyDown(x, { key: 'Enter' }); fireEvent.click(x);
+    fireEvent.click(x);
     expect(seen).not.toHaveBeenCalled();
   });
 

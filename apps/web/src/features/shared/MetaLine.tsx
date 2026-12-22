@@ -24,7 +24,7 @@ export function WokeBadge({ id }: { id: number }) {
   const stop = (e: React.SyntheticEvent) => e.stopPropagation();
   return (
     <Badge className="inline-flex flex-none items-center gap-1"><Clock className="size-3" aria-hidden />Woke
-      <button type="button" aria-label={copy.wokeDismiss.aria} className={cn('-mr-1 rounded-full outline-none max-sm:min-h-0! hover:bg-foreground/10 focus-visible:ring-3 focus-visible:ring-ring/50', xHitArea)} onClick={(e) => { stop(e); seen.mutate({ ids: [id] }); }} onPointerDown={stop} onKeyDown={stop}><X className="size-3" aria-hidden /></button>
+      <button type="button" aria-label={copy.wokeDismiss.aria} className={cn('-mr-1 rounded-full outline-none max-sm:min-h-0! hover:bg-foreground/10 focus-visible:ring-3 focus-visible:ring-ring/50', xHitArea)} onClick={(e) => { stop(e); seen.mutate({ ids: [id] }); }}><X className="size-3" aria-hidden /></button>
     </Badge>
   );
 }
@@ -39,13 +39,14 @@ function FollowUpBadge({ on }: { on: string }) {
   return <Badge className={on === today ? 'bg-mid-soft text-mid' : on < today ? 'bg-lo-soft text-lo' : 'text-foreground'}>Follow up {dayLabel(on, false)}</Badge>;
 }
 
-/** The stale mark with its x. The x stops click, pointerdown and keydown, so on a card it neither opens the job nor starts a drag. */
+/** The stale mark with its x. The x stops its click, so on a card it does not open the job. Pointer and keyboard presses need no stop:
+ * the Board's drag sensors ignore presses landing on a button, and the card's Enter check ignores presses from its children. */
 function StaleBadge({ id }: { id: number }) {
   const dismiss = useStaleOk();
   const stop = (e: React.SyntheticEvent) => e.stopPropagation();
   return (
     <Badge className="inline-flex items-center gap-1 bg-mid-soft text-mid" title="Scored against an older profile">score stale
-      <button type="button" aria-label={copy.staleOk.aria} className={cn('-mr-1 rounded-full outline-none hover:bg-mid/20 focus-visible:ring-3 focus-visible:ring-ring/50 max-sm:min-h-0!', xHitArea)} onClick={(e) => { stop(e); dismiss.mutate({ ids: [id] }); }} onPointerDown={stop} onKeyDown={stop}><X className="size-3" aria-hidden /></button>
+      <button type="button" aria-label={copy.staleOk.aria} className={cn('-mr-1 rounded-full outline-none hover:bg-mid/20 focus-visible:ring-3 focus-visible:ring-ring/50 max-sm:min-h-0!', xHitArea)} onClick={(e) => { stop(e); dismiss.mutate({ ids: [id] }); }}><X className="size-3" aria-hidden /></button>
     </Badge>
   );
 }
