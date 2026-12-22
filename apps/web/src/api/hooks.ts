@@ -188,9 +188,9 @@ export const useResearchRound = () => useApi((roundId: number) => api('POST', `r
 export const usePutProfile = () => useApi((b: { preferences?: Preferences; homeCity?: string | null; resumeText?: string; linkedinText?: string | null; autoDismiss?: AutoDismiss; scoreWeights?: Record<BreakdownKey, number>; useLearned?: boolean; learnRuleMin?: number; apply?: ApplyDetails; applyStop?: ApplyStop; applyReviewAt?: ApplyReviewAt; applyKeepOpenMin?: number; toolCalls?: number; dupAuto?: DupAuto }) => api('PUT', 'profile', b), ['profile', 'integrations', 'learning', 'ai-tools'], { silent: true }, { id: 'profile-put' }); // Preferences, Home city and Auto-dismiss show the error inline (a toast if the card is gone); every profile PUT runs one at a time, so a later choice is never overtaken
 export const useUploadResume = () => useApi((file: File) => { const f = new FormData(); f.append('file', file); return api('POST', 'profile/resume', f); }, ['profile'], { silent: true }); // ProfilePage shows the error inline
 export const useUploadLinkedin = () => useApi((file: File) => { const f = new FormData(); f.append('file', file); return api('POST', 'profile/linkedin', f); }, ['profile', 'integrations'], { silent: true }); // the LinkedIn row shows the error inline
-// One scope per job, so a Set then a reset of one score never land out of order (I9). Each row holds its own instance (6a F1).
+// One scope per job, so two score writes (a save, a note, a move back) never land out of order (I9).
 export const useSetScores = (jobId: number, meta?: { silent: true }) =>
-  useApi((b: YourScoresPatch & { source?: 'back' | 'undo' }) => api('PUT', `jobs/${jobId}/scores`, b), [], meta, { id: `scores-${jobId}` });
+  useApi((b: YourScoresPatch) => api('PUT', `jobs/${jobId}/scores`, b), [], meta, { id: `scores-${jobId}` });
 /** One criterion's note, on the same PUT as a rating (its rows ride on `rating_events`), in the job's scope so it never lands out
  * of order with a rating. `silent`: the row shows its own line. A note writes no activity event and lives only on this job's detail
  * (foldNotes over the 'note' rows), so — unlike the useApi default, which refreshes the list and every open detail — only
@@ -204,21 +204,9 @@ export const useSetNote = (jobId: number) => {
     onSuccess: () => qc.invalidateQueries({ queryKey: ['job', jobId] }),
   });
 };
-/** Back to the AI's scores: one PUT clearing all six, in the job's scope. It resolves to the ratings it cleared, for Undo, read when the
- * request runs (so a Set queued ahead of it is in them); with none it sends nothing and resolves to null (a double press). */
-export function useBackToAi(jobId: number) {
-  const qc = useQueryClient();
-  return useApi(async (): Promise<YourScores | null> => {
-    const was = qc.getQueryData<JobDetail>(['job', jobId])?.yourScores ?? {};
-    if (!hasRatings(was)) return null;
-    await api('PUT', `jobs/${jobId}/scores`, { ...Object.fromEntries(SCORE_KEYS.map((k) => [k, null])), source: 'back' });
-    return was;
-  }, [], { silent: true }, { id: `scores-${jobId}` });
-}
-/** The ratings the job shows: its saves still out (Set, reset, Undo), folded in the order made over the saved ones. A failed save is not
- * pending, so it shows what the server has. Only a save's patch names ratings at its top level; Back (no variables: its ratings stay until
- * it lands, so a row can still be changed under it) and a move back (`{ eventId, scores }`) add nothing. One source for the rows and the
- * overall, so they always agree. */
+/** The ratings the job shows: its saves still out, folded in the order made over the saved ones. A failed save is not pending, so it
+ * shows what the server has. Only a save's patch names ratings at its top level; a move back (`{ eventId, scores }`) adds nothing.
+ * One source for the rows and the overall, so they always agree. */
 export function usePendingScores(d: Pick<JobDetail, 'id' | 'yourScores'>): YourScores {
   const pending = useMutationState({
     filters: { status: 'pending', predicate: (m) => m.options.scope?.id === `scores-${d.id}` },

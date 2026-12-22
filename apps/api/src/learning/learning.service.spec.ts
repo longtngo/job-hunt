@@ -6,7 +6,7 @@ import { and, asc, eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeModels, type Models } from '../ai/models';
 import { jobs, learnedPrefs, learnRuns, profile, ratingEvents, runs, statusEvents } from '../db/schema';
-import { makeFixture, rejectedBy, scoreOut, seedRule, seedRun, type Fixture } from '../jobs/test-helpers';
+import { makeFixture, rejectedBy, scoreOut, seedRule, seedRun, type Fixture, historyOverall } from '../jobs/test-helpers';
 import { handlers } from '../pipeline/handlers';
 import type { PipelineService } from '../pipeline/pipeline.service';
 import { FakeReader } from '../reader/page-reader';
@@ -95,7 +95,7 @@ function job(o: { bd?: typeof BD; score?: number; hit?: string[]; learned?: obje
 /** k jobs rated overall 7 (the AI's own score: no gap). */
 const rated = (k: number) => Array.from({ length: k }, () => {
   const id = job();
-  f.svc.setScores(id, { overall: 7 });
+  f.svc.setScores(id, historyOverall(7));
   return id;
 });
 /** A job the user rated pay 4 against the AI's 6: a pay gap of −2. */
@@ -552,7 +552,7 @@ describe('evidence (I16)', () => {
     // 9.8 with pay moved −5 by a preference: 9.8 + 5/5 = 10.8 unclamped.
     const learned = { sent: [1], runId: null, adjustments: [{ criterion: 'pay', delta: -5, preferenceId: 1, because: 'b' }] };
     const id = job({ score: 9.8, bd: { ...BD, pay: 5 }, learned });
-    f.svc.setScores(id, { overall: 10 });
+    f.svc.setScores(id, historyOverall(10));
     rated(4);
     await kept([]);
     expect(ai.prompts[0]).toMatch(new RegExp(`"job":${id},.*?"ai":\\{"overall":10\\}`));
@@ -561,7 +561,7 @@ describe('evidence (I16)', () => {
   it('overall-only raters count only when their score run had every net 0 and no dealbreaker', async () => {
     const overall = (o: Parameters<typeof job>[0]) => {
       const id = job(o);
-      f.svc.setScores(id, { overall: 4 }); // AI 7: gap −3
+      f.svc.setScores(id, historyOverall(4)); // AI 7: gap −3
       return id;
     };
     const clean = [overall({}), overall({})];
@@ -638,15 +638,15 @@ describe('evidence (I16)', () => {
 
 describe('learnedBias (R2)', () => {
   it('counts a job rated on the overall alone toward every criterion, as the evidence rule does', () => {
-    for (let i = 0; i < 3; i++) f.svc.setScores(job(), { overall: 9 }); // the AI's 7: +2
+    for (let i = 0; i < 3; i++) f.svc.setScores(job(), historyOverall(9)); // the AI's 7: +2
     expect(learnedBias(f.handle)).toMatchObject({ culture: { higher: 2 }, pay: { higher: 2 }, skills: { higher: 2 } });
   });
   it('an overall-only job whose score run hit a dealbreaker or was moved by a preference counts for nothing, as the learner drops it', () => {
     const adj = { sent: [1], runId: null, adjustments: [{ criterion: 'skills', delta: 1, preferenceId: 1, because: 'b' }] };
-    for (let i = 0; i < 3; i++) f.svc.setScores(job({ hit: ['Onsite'] }), { overall: 9 });
-    for (let i = 0; i < 3; i++) f.svc.setScores(job({ learned: adj }), { overall: 9 });
+    for (let i = 0; i < 3; i++) f.svc.setScores(job({ hit: ['Onsite'] }), historyOverall(9));
+    for (let i = 0; i < 3; i++) f.svc.setScores(job({ learned: adj }), historyOverall(9));
     expect(learnedBias(f.handle)).toEqual({});
-    f.svc.setScores(job(), { overall: 9 });
+    f.svc.setScores(job(), historyOverall(9));
     expect(learnedBias(f.handle).pay).toBeDefined();
   });
   it('a direction is the mean of its cells at a gap of 1 or more; 0.9 is not one', () => {
@@ -880,7 +880,7 @@ describe('the prompt', () => {
     db().insert(ratingEvents).values(heavy.map((jobId) => ({ jobId, kind: 'moved_back', by: 'user', at: new Date(1) }))).run();
     db().update(learnRuns).set({ maxEventId: max + 3 }).run();
     const changed = old[40];
-    f.svc.setScores(changed, { overall: 8 });
+    f.svc.setScores(changed, historyOverall(8));
     f.svc.setStatus(passed, 'done', 'user', { outcome: 'Abandoned' }); // changed since the run too, but never rated
     const { runId } = svc.learn({ fresh: false, trigger: 'manual' });
     await ai.release({ preferences: [] });
@@ -1119,15 +1119,15 @@ describe('auto learning (I13) and boot (I14)', () => {
   it('the 5th new lesson starts one run after the write commits', async () => {
     svc.onModuleInit();
     const ids = [job(), job(), job(), job(), job()];
-    for (const id of ids.slice(0, 4)) f.svc.setScores(id, { overall: 7 });
+    for (const id of ids.slice(0, 4)) f.svc.setScores(id, historyOverall(7));
     await tick();
     expect(db().select().from(learnRuns).all()).toHaveLength(0);
-    f.svc.setScores(ids[4], { overall: 7 });
+    f.svc.setScores(ids[4], historyOverall(7));
     expect(db().select().from(learnRuns).all()).toHaveLength(0); // not inside the request
     await tick();
     const [run] = db().select().from(learnRuns).all();
     expect(run).toMatchObject({ state: 'running', trigger: 'auto', maxEventId: db().select().from(ratingEvents).all().at(-1)!.id });
-    f.svc.setScores(ids[0], { overall: 8 });
+    f.svc.setScores(ids[0], historyOverall(8));
     await tick();
     expect(db().select().from(learnRuns).all()).toHaveLength(1);
   });
@@ -1196,7 +1196,7 @@ describe('auto learning (I13) and boot (I14)', () => {
   });
 
   it('a moveBack that 409s triggers nothing', async () => {
-    for (const id of [job(), job(), job(), job(), job()]) f.svc.setScores(id, { overall: 7 }); // 5 new lessons, no hook yet
+    for (const id of [job(), job(), job(), job(), job()]) f.svc.setScores(id, historyOverall(7)); // 5 new lessons, no hook yet
     await tick();
     svc.onModuleInit();
     db().update(profile).set({ autoDismissOn: true, autoDismissBelow: 5 }).run();
@@ -1403,7 +1403,7 @@ describe('preferences and data', () => {
     const r = f.svc.createManual({ company: 'Confidential', title: 'Designer' });
     const id = 'created' in r ? r.created.id : expect.unreachable('not created');
     seedRun(f, { jobId: id, kind: 'research', state: 'done', output: { client: null, why: 'no name' } });
-    f.svc.setScores(id, { overall: 6 });
+    f.svc.setScores(id, historyOverall(6));
     expect(svc.data().ratedNames).toEqual(['Confidential']);
   });
 });
@@ -1448,7 +1448,7 @@ describe('learned rules in finish', () => {
   it('a fabricated id, a rated-9 job and a comment job not sent do not count; a rule left with none is not stored', async () => {
     const good = cj();
     const nine = job();
-    f.svc.setScores(nine, { overall: 9 });
+    f.svc.setScores(nine, historyOverall(9));
     const { runId } = svc.learn({ fresh: false, trigger: 'manual' });
     const unsent = cj('written after the run started');
     await ai.release({ preferences: [], dealbreakers: [rule('A', [999_999, nine, unsent]), rule('B', [999_999, nine, unsent, good])] });
@@ -1458,7 +1458,7 @@ describe('learned rules in finish', () => {
 
   it('a rated-9 job whose comment came after the run started is no backing: the comment was not sent and the rating is above the line', async () => {
     const x = job();
-    f.svc.setScores(x, { overall: 9 });
+    f.svc.setScores(x, historyOverall(9));
     const good = cj();
     const { runId } = svc.learn({ fresh: false, trigger: 'manual' });
     f.svc.setStatus(x, 'done', 'user', { outcome: 'Abandoned', note: 'written after the run started' });
@@ -1552,10 +1552,10 @@ describe('learned rules in finish', () => {
 
   it('a job rated below the line backs a rule only while its lesson was sent', async () => {
     const old = job();
-    f.svc.setScores(old, { overall: 3 });
+    f.svc.setScores(old, historyOverall(3));
     rated(60); // the 60 newest lessons go; the oldest does not
     const fresh = job();
-    f.svc.setScores(fresh, { overall: 3 });
+    f.svc.setScores(fresh, historyOverall(3));
     await go([rule('Sent', [fresh]), rule('Unsent', [old])]);
     expect(live().map((r) => r.text)).toEqual(['Sent']);
   });
@@ -2174,7 +2174,7 @@ describe('learned rules in finish', () => {
       const { c1, c2, r } = paused();
       await go([rule(T, [c1, c2], r)]);
       bump();
-      f.svc.setScores(c1, { overall: 9 });
+      f.svc.setScores(c1, historyOverall(9));
       await go([rule(T, [c1, c2])]);
       expect(live()).toEqual([]);
     });
@@ -2183,7 +2183,7 @@ describe('learned rules in finish', () => {
       const { c1, c2, r } = paused();
       await go([rule(T, [c1, c2], r)]);
       bump();
-      f.svc.setScores(c1, { overall: 2 });
+      f.svc.setScores(c1, historyOverall(2));
       await go([rule(T, [c1, c2])]);
       expect(live()).toMatchObject([{ text: T }]);
     });

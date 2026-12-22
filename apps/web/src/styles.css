@@ -149,6 +149,12 @@
 .score-bar::-webkit-slider-thumb { appearance: none; width: 0; height: 0; }
 .score-bar::-moz-range-thumb { width: 0; height: 0; border: 0; }
 .score-bar:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+/* A locked bar is a picture, not a control. */
+div.score-bar { cursor: default; }
+/* The detail panel's Edit: a visible round knob. ponytail: the fill's edge and the knob's centre differ by up to half the knob near
+ * the ends (the thumb travels inside the track); offset the gradient stop if it shows. */
+.score-knob::-webkit-slider-thumb { width: 14px; height: 14px; border-radius: 50%; background: var(--background); border: 2px solid var(--foreground); }
+.score-knob::-moz-range-thumb { width: 10px; height: 10px; border-radius: 50%; background: var(--background); border: 2px solid var(--foreground); }
 
 /* The running call's line in the side chat: a highlight sweeps across the text. */
 @keyframes live-tool-shine { from { background-position: 100% 0; } to { background-position: 0 0; } }

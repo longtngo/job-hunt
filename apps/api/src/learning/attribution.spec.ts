@@ -60,7 +60,7 @@ describe('dismissals: the rule that rejected a job', () => {
     expect(rule(f.handle.db.select().from(statusEvents).where(eq(statusEvents.jobId, a)).all().at(-1)!.id)).toBe(r);
   });
 
-  it('an overall rated at dismissal names none; one written by moveBack Change scores after it still names the rule', () => {
+  it('an overall rated at dismissal names none; one written after the move back still names the rule', () => {
     const r = seedRule(f, { text: C });
     const a = mk(1), b = mk(2);
     const da = rejectedBy(f, a, [{ id: r, text: C }]);
@@ -75,7 +75,8 @@ describe('dismissals: the rule that rejected a job', () => {
     expect(rule(dc)).toBe(r);
     const d = rejectedBy(f, b, [{ id: r, text: C }]);
     f.clock.t += 1000;
-    f.svc.moveBack(b, d, { overall: 8 });
+    f.svc.moveBack(b, d); // Change scores cannot lift a job a rule caps at 2
+    f.handle.db.insert(ratingEvents).values({ jobId: b, kind: 'score', by: 'user', criterion: 'overall', value: 8, at: new Date(f.clock.t) }).run(); // after the dismissal
     expect(f.handle.db.select().from(ratingEvents).where(eq(ratingEvents.jobId, b)).all().some((x) => x.criterion === 'overall' && x.value === 8)).toBe(true);
     expect(rule(d)).toBe(r);
   });

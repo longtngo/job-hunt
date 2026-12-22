@@ -7,7 +7,7 @@ import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openDb, type DbHandle } from '../db/db';
 import { jobs, learnedPrefs, learnRuns, profile, ratingEvents, runs, statusEvents } from '../db/schema';
-import { makeFixture, rejectedBy, seedRule, type Fixture } from '../jobs/test-helpers';
+import { makeFixture, rejectedBy, seedRule, type Fixture, historyOverall } from '../jobs/test-helpers';
 import { backing, commentCursor, commentJobs, lessonCount, newestDoneRun, newestRun, ratingRows, researchOutput, scoreOutput, ruleStates, scorePrefs, useLearned, activeRules, noteScoreInputs, scoreInputsChanged } from './state';
 
 let home: string;
@@ -270,7 +270,7 @@ describe('commentJobs', () => {
   });
 
   it('lessonCount: 3 rated plus 2 comment-only jobs is 5; scorePrefs then sends active prefs', () => {
-    for (const i of [1, 2, 3]) f.svc.setScores(mk(i), { overall: 7 });
+    for (const i of [1, 2, 3]) f.svc.setScores(mk(i), historyOverall(7));
     expect(lessonCount(f.handle)).toBe(3);
     f.svc.setStatus(mk(4), 'done', 'user', { outcome: 'Abandoned', note: 'a' });
     f.svc.setStatus(mk(5), 'done', 'user', { outcome: 'Abandoned', note: 'b' });
@@ -300,7 +300,7 @@ describe('ruleStates and scorePrefs rules', () => {
   const mk = (n: number) => f.svc.create([`https://c.com/j/${n}`], false).created[0].id;
   const comment = (n: number) => { const id = mk(n); f.svc.setStatus(id, 'done', 'user', { outcome: 'Abandoned', note: `c${n}` }); return id; };
   /** 5 rated jobs (the LEARN_MIN gate), then the job to score. */
-  const target = () => { for (let i = 100; i < 105; i++) f.svc.setScores(mk(i), { overall: 7 }); return mk(999); };
+  const target = () => { for (let i = 100; i < 105; i++) f.svc.setScores(mk(i), historyOverall(7)); return mk(999); };
   const rules = (id: number) => scorePrefs(f.handle, id)?.rules ?? [];
   const set = (v: Partial<typeof profile.$inferInsert>) => f.handle.db.update(profile).set(v).run();
 
@@ -358,9 +358,9 @@ describe('ruleStates and scorePrefs rules', () => {
     const b = seedRule(f, { text: 'B', jobs: [j4, j5] });
     for (const [id, support] of [[a, 3], [b, 2]] as const) f.handle.db.update(learnedPrefs).set({ support }).where(eq(learnedPrefs.id, id)).run();
     const t = f.svc.create(['https://c.com/j/99'], false).created[0].id;
-    f.svc.setScores(t, { overall: 7 });
+    f.svc.setScores(t, historyOverall(7));
     f.handle.db.update(profile).set({ useLearned: true }).run();
-    for (const i of [11, 12, 13]) f.svc.setScores(mk(i), { overall: 7 });
+    for (const i of [11, 12, 13]) f.svc.setScores(mk(i), historyOverall(7));
     expect(ruleStates(f.handle).map((r) => [r.row.id, r.support])).toEqual([[a, 3], [b, 2]]);
     f.svc.setStatus(j1, 'ingested', 'user');
     f.svc.setStatus(j2, 'ingested', 'user');
@@ -386,15 +386,15 @@ describe('ruleStates and scorePrefs rules', () => {
 
   it('support counts a cited job only while it backs: a rated-9 job, a cleared rating and an unknown id do not', () => {
     const hi = mk(1), cleared = mk(2), low = mk(3);
-    f.svc.setScores(hi, { overall: 9 });
-    f.svc.setScores(cleared, { overall: 2 });
-    f.svc.setScores(cleared, { overall: null });
-    f.svc.setScores(low, { overall: 3 });
+    f.svc.setScores(hi, historyOverall(9));
+    f.svc.setScores(cleared, historyOverall(2));
+    f.svc.setScores(cleared, historyOverall(null));
+    f.svc.setScores(low, historyOverall(3));
     const edge = mk(4);
-    f.svc.setScores(edge, { overall: 5 }); // equal to autoDismissBelow: not below
+    f.svc.setScores(edge, historyOverall(5)); // equal to autoDismissBelow: not below
     seedRule(f, { text: 'R', jobs: [hi, cleared, low, edge, 987654] });
     expect(ruleStates(f.handle)[0]).toMatchObject({ support: 1, state: 'waiting' });
-    f.svc.setScores(hi, { overall: 4 });
+    f.svc.setScores(hi, historyOverall(4));
     expect(ruleStates(f.handle)[0]).toMatchObject({ support: 2, state: 'rejecting' });
     expect([...backing(f.handle).keys()].sort()).toEqual([hi, low].sort());
   });
@@ -413,9 +413,9 @@ describe('ruleStates and scorePrefs rules', () => {
       const b = seedRule(f, { text: 'B', jobs: [j4, j5] });
       for (const [id, support] of [[a, 3], [b, 2]] as const) f.handle.db.update(learnedPrefs).set({ support }).where(eq(learnedPrefs.id, id)).run();
       const t = f.svc.create(['https://c.com/j/99'], false).created[0].id;
-      f.svc.setScores(t, { overall: 7 });
+      f.svc.setScores(t, historyOverall(7));
       f.handle.db.update(profile).set({ useLearned: true }).run();
-      for (const i of [11, 12, 13]) f.svc.setScores(mk(i), { overall: 7 });
+      for (const i of [11, 12, 13]) f.svc.setScores(mk(i), historyOverall(7));
       noteScoreInputs(f.handle, 4242, scorePrefs(f.handle, t));
       return { j1, j2, a, b, t };
     };

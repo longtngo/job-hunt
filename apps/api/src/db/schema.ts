@@ -98,8 +98,8 @@ export const ratingEvents = sqliteTable(
     readRunId: integer('read_run_id').references(() => runs.id),
     /** The status event this signal belongs to (e.g. a rating given while rejecting); null for none. */
     statusEventId: integer('status_event_id').references(() => statusEvents.id),
-    /** Set on the rows a Back to the AI's scores ('back') or its Undo ('undo') wrote; null for a hand rating. */
-    source: text('source').$type<'back' | 'undo'>(),
+    /** Set on the rows a Back to the AI's scores ('back'), its Undo ('undo') or a data migration ('migration') wrote; null for a hand rating. */
+    source: text('source').$type<'back' | 'undo' | 'migration'>(),
     at: ts('at').notNull(),
   },
   (t) => [index('rating_events_job_id_idx').on(t.jobId, t.id)],

@@ -347,7 +347,7 @@ export interface JobSummary {
   score: number | null;
   /** How many of the six criteria you rated. */
   ratedByYou: number;
-  /** The score is all yours: your overall, or all six criteria rated. */
+  /** The score is all yours: all six criteria rated. */
   scoreYours: boolean;
   /** Scored against an older profile. Never set for a job with no score or while the profile is empty. */
   stale: boolean;

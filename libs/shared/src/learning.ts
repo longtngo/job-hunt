@@ -42,7 +42,7 @@ export type RatingRow = {
   aiValue: number | null;
   aiScore: number | null;
   scoreRunId: number | null;
-  source: 'back' | 'undo' | null;
+  source: 'back' | 'undo' | 'migration' | null;
   /** The status event a signal row was written with (a pass's own comment); null or absent for none. */
   statusEventId?: number | null;
   at: number;

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { configureApp } from '../app/configure';
 import { fakeModels } from '../ai/models';
 import { learnedPrefs } from '../db/schema';
-import { makeFixture, type Fixture } from '../jobs/test-helpers';
+import { makeFixture, type Fixture, historyOverall } from '../jobs/test-helpers';
 import type { PipelineService } from '../pipeline/pipeline.service';
 import { LearningController } from './learning.controller';
 import { LearningService } from './learning.service';
@@ -66,7 +66,7 @@ describe('POST /learning/run', () => {
     for (let i = 0; i < 5; i++) {
       const r = f.svc.createManual({ company: `C${i}`, title: `T${i}`, anyway: true });
       const id = 'created' in r ? r.created.id : -1;
-      f.svc.setScores(id, { overall: 6 });
+      f.svc.setScores(id, historyOverall(6));
     }
     expect(await json('POST', '/learning/run', { fresh: true })).toMatchObject({ status: 202, body: { runId: expect.any(Number) } });
     // No body at all is a normal run, with or without a JSON content type.

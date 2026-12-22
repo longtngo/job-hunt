@@ -178,36 +178,24 @@ export const copy = {
   },
   /** The user's own fit scores; `Label` is a SCORE_LABEL. */
   yours: {
-    captionOverall: 'You set the overall yourself; it wins over the criteria below.',
     captionAi: "The AI's overall. Set any criterion and the overall is recomputed.",
     captionNone: 'No score yet.',
     hint: 'Drag or click a bar to change your rating, a whole number 0-10.',
     back: "Back to the AI's scores",
-    backToast: "Back to the AI's scores.",
-    backError: "Couldn't go back to the AI's scores: it did not go through.",
-    undo: 'Undo',
-    saving: (label: string) => `Saving your ${label} score…`,
+    saveError: "Couldn't save your scores: it did not go through.",
     // The note's own in-flight line: `saving` above says "score", and a note is not one (ui-spec: the state has no note copy).
     noteSaving: (label: string) => `Saving your note for ${label}…`,
     savingBadge: 'saving…',
     // `above`: the overall box shows a score that is not the AI's (the average of the criteria, or your own), so the alert points at it.
     error: (n: number, label: string, earlier?: number, above = false) => `Couldn't save your ${n} for ${label}: it did not go through. ${earlier != null ? `Your earlier ${earlier}` : above ? 'The score above' : "The AI's score"} shows until it saves.`,
     resetError: (label: string) => `Couldn't reset your ${label} score: it did not go through.`,
-    // The note's own failure line: a note has no number and no score, so neither `error` nor `resetError` above fits it.
+    // The note's own failure line: a note has no number and no score, so `saveError` above does not fit it.
     noteError: (label: string) => `Couldn't save your note for ${label}: it did not go through.`,
     // Toasts for a save that failed once its panel was gone: nothing will retry it, so they name the job and say nothing changed.
-    lostError: (n: number, label: string, job: string) => `Couldn't save your ${n} for ${label} on ${job}: it did not go through. Nothing was changed.`,
-    lostResetError: (label: string, job: string) => `Couldn't reset your ${label} score on ${job}: it did not go through. Nothing was changed.`,
-    lostBackError: (job: string) => `Couldn't go back to the AI's scores on ${job}: it did not go through. Nothing was changed.`,
+    lostSaveError: (job: string) => `Couldn't save your scores on ${job}: it did not go through. Nothing was changed.`,
     lostNoteError: (label: string, job: string) => `Couldn't save your note for ${label} on ${job}: it did not go through. Nothing was changed.`,
-    notSaved: 'Not saved',
-    retry: (n: number) => `Retry ${n}`,
-    invalid: 'Enter a whole number from 0 to 10.',
     badge: 'yours',
     ratedOf5: (n: number) => `${n} of 6 rated by you`,
-    setOverall: 'Set your overall',
-    changeOverall: 'Change your overall',
-    clearOverall: 'Clear your overall',
     ai: (n: string) => `AI ${n}`,
     handNoAi: 'No AI score yet: this job was added by hand. Your scores below are the only ones.',
     scoreIt: 'Score it with AI',

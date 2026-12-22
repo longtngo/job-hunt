@@ -20,20 +20,11 @@ describe('quick check copy', () => {
 describe('your scores copy, word for word from the agreed UI', () => {
   it('pins each string', () => {
     expect(copy.yours.back).toBe("Back to the AI's scores");
-    expect(copy.yours.backToast).toBe("Back to the AI's scores.");
-    expect(copy.yours.undo).toBe('Undo');
-    expect(copy.yours.setOverall).toBe('Set your overall');
-    expect(copy.yours.captionOverall).toBe('You set the overall yourself; it wins over the criteria below.');
-    expect(copy.yours.saving('Pay')).toBe('Saving your Pay score…');
-    expect(copy.yours.error(8, 'Culture')).toBe("Couldn't save your 8 for Culture: it did not go through. The AI's score shows until it saves.");
-    expect(copy.yours.notSaved).toBe('Not saved');
-    expect(copy.yours.retry(8)).toBe('Retry 8');
+    expect(copy.yours.saveError).toBe("Couldn't save your scores: it did not go through.");
     expect(copy.yours.badge).toBe('yours');
     expect(copy.yours.ratedOf5(2)).toBe('2 of 6 rated by you');
     // The bar is the control, so the hint names dragging it (ui-spec :19).
     expect(copy.yours.hint).toBe('Drag or click a bar to change your rating, a whole number 0-10.');
-    expect(copy.yours.changeOverall).toBe('Change your overall');
-    expect(copy.yours.clearOverall).toBe('Clear your overall');
     expect(copy.yours.scoreIt).toBe('Score it with AI');
     // The capped number is the score the job shows, rated or not: the AI's own average is capped at 2 too.
     expect(copy.yours.dealbreakerCapped('on-call, crypto')).toBe('Dealbreaker hit: on-call, crypto. The score is capped at 2.');

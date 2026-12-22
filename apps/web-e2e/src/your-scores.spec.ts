@@ -1,12 +1,12 @@
 import { expect, test, type Page } from '@playwright/test';
 
-// Your own scores in a real browser: the card, the detail, Undo by keyboard, focus and the 360 px layout. The API is answered here (as in
+// Your own scores in a real browser: the card, the detail's Edit mode, keyboard, focus and the 360 px layout. The API is answered here (as in
 // focus.spec.ts) so the breakdown and your ratings are fixed; the real fake-pipeline path to a Bonus & equity row is in tracker.spec.ts.
 const AI = { skills: 7, level: 6, location: 10, pay: 3, bonus_equity: 7, culture: 6 } as const;
 // The weights this job's score is computed with: culture counts three times. Non-default on purpose, so no number below is
 // reachable by the plain mean and the browser has to read them off the detail response (invariant 10: tile and box agree).
-const W: Record<keyof typeof AI, number> = { skills: 1, level: 1, location: 1, pay: 1, bonus_equity: 1, culture: 3 };
-type Key = keyof typeof AI | 'overall';
+const W: Record<Key, number> = { skills: 1, level: 1, location: 1, pay: 1, bonus_equity: 1, culture: 3 };
+type Key = keyof typeof AI;
 const job = (o: object = {}) => ({
   id: 1, url: 'https://example.com/yours/1', status: 'ingested', outcome: null, company: 'Trase', companySource: 'post', via: [], title: 'Engineer',
   workMode: 'Remote', location: 'Berlin', salary: null, salaryShort: null, techs: ['Go'], score: 5, stale: false, unscored: false, dealbreakerHit: false,
@@ -23,7 +23,7 @@ async function serve(page: Page, learned = false, failPuts = 0) {
   // not imported from @jh/shared, so the spec reaches the browser's number by its own route and a weight it drops goes red.
   // ponytail: it assumes every criterion has an AI value, so the divisor is the weights of all six. Upgrade: filter to the present ones.
   const summary = () => {
-    const items = (Object.keys(AI) as (keyof typeof AI)[]).map((k) => ({ v: mine[k] ?? AI[k], w: W[k] }));
+    const items = (Object.keys(AI) as Key[]).map((k) => ({ v: mine[k] ?? AI[k], w: W[k] }));
     const score = Math.round(items.reduce((s, i) => s + i.v * i.w, 0) / items.reduce((s, i) => s + i.w, 0) * 10) / 10;
     return job({ score, ratedByYou: Object.keys(mine).length, scoreYours: false });
   };
@@ -53,70 +53,67 @@ async function serve(page: Page, learned = false, failPuts = 0) {
   return puts;
 }
 
+const edit = (page: Page) => page.getByRole('button', { name: 'Edit score' }).click();
+const save = (page: Page) => page.getByRole('button', { name: 'Save scores' }).click();
+
 // The page and every sheet: a sheet scrolls by itself, so what runs past it never widens the document.
 const noOverflow = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth
   && [...document.querySelectorAll('[role="dialog"]')].every((d) => d.scrollWidth <= d.clientWidth));
 
 for (const width of [1280, 360]) {
-  test(`at ${width}px: set two scores, see them on the card, go back to the AI's scores and Undo`, async ({ page }) => {
+  test(`at ${width}px: Edit, set two scores, one save, see them on the card, then back to the AI's scores`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });
     const puts = await serve(page);
     await page.goto('/');
     await page.getByRole('article').filter({ hasText: 'Trase' }).click();
     const list = page.getByRole('list', { name: 'Fit breakdown' });
     const row = (label: string) => list.getByRole('listitem').filter({ has: page.getByText(label, { exact: true }) });
+    const overall = page.getByTestId('overall');
+    await expect(list.getByRole('slider')).toHaveCount(0); // locked
 
-    // The rows are bars now, so the invalid line can only come from the overall box: its line takes a row of its own there, so the
-    // Skills bar keeps its width and nothing runs past the screen.
-    await page.getByRole('button', { name: 'Set your overall' }).click();
-    await page.getByRole('textbox', { name: 'Your overall' }).fill('abc');
+    // Escape in Edit drops the draft and leaves the panel open (Radix hears it on the document first).
+    await edit(page);
+    await expect(row('Skills').getByRole('slider')).toBeFocused();
+    await row('Skills').getByRole('slider').fill('1');
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('button', { name: 'Edit score' })).toBeFocused();
+    await expect(row('Skills').locator('b')).toHaveCount(0);
+
+    // By keyboard: Enter on the pencil, then the bars.
     await page.keyboard.press('Enter');
-    await expect(page.getByText('Enter a whole number from 0 to 10.')).toBeVisible();
-    expect(await noOverflow(page)).toBe(true);
-    expect((await row('Skills').getByTestId('bar').boundingBox())?.width ?? 0).toBeGreaterThan(40);
-    await page.keyboard.press('Escape'); // closes the box; the panel leaves that Escape alone
-
     for (const [label, ai, n] of [['Pay', '3.0', '2'], ['Culture', '6.0', '8']]) {
-      // The bar is the control: no box and no Enter; fill writes the value at once (it dispatches input and change).
       await row(label).getByRole('slider', { name: `${label}: AI ${ai}. Set your own ${label} score`, exact: true }).fill(n);
-      await expect(row(label).getByRole('slider')).toBeFocused(); // fill leaves focus on the bar, and it survives the save's renders
       await expect(row(label).locator('b')).toHaveText(`${n}.0`); // your rating, bold; the panel's rows carry no "yours" badge
       await expect(row(label).locator('s')).toHaveText(`AI ${ai}`); // the AI's value, struck
     }
-    const overall = page.getByTestId('overall');
     // pay 2 and culture 8, culture counted three times: 7 + 6 + 10 + 2 + 7 + 24 over 8 = 7.0.
     await expect(overall).toContainText('7.0');
     await expect(overall).toContainText("The weighted average of the scores below. Yours replace the AI's for the ones you rated.");
+    expect(await noOverflow(page)).toBe(true);
+    expect((await row('Skills').getByRole('slider').boundingBox())?.width ?? 0).toBeGreaterThan(40);
+    expect(puts).toEqual([]);
+    await save(page);
+    await expect(page.getByRole('button', { name: 'Edit score' })).toBeFocused();
     // Invariant 10 in a real browser: the panel's tile is the score the API stored and the box is computed here from the breakdown
     // and the weights the detail carries. Both read the same number.
     await expect(page.getByRole('dialog').getByTestId('score')).toContainText('7.0');
-    expect(await noOverflow(page)).toBe(true);
-    await page.keyboard.press('Escape');
+    await expect(overall).toContainText('7.0');
+    await page.keyboard.press('Escape'); // locked: Escape closes the panel
     const card = page.getByRole('article').filter({ hasText: 'Trase' });
     await expect(card).toContainText('2 of 6 rated by you');
     await expect(card).toContainText('7.0'); // the card's tile: the same weighted score the panel shows
 
-    // By keyboard: Back, then Undo, which sits in the panel (a modal) where focus and a screen reader can reach it.
     await card.click();
+    await edit(page);
     await page.getByRole('button', { name: "Back to the AI's scores" }).focus();
     await page.keyboard.press('Enter');
-    const status = page.getByRole('dialog').getByRole('status').filter({ hasText: "Back to the AI's scores." });
-    await expect(status).toBeVisible();
-    await expect(status.getByRole('button', { name: 'Undo' })).toBeFocused();
     await expect(overall).toContainText("The weighted average of the AI's scores below."); // nothing rated: the AI's six, culture counted three times
-    await expect(row('Pay').locator('b')).toHaveCount(0); // Back cleared the row: no rating number
-    await expect(row('Pay').locator('s')).toHaveCount(0); // and the AI's value stands unstruck
-    expect(await noOverflow(page)).toBe(true);
-    await page.keyboard.press('Enter');
-    await expect(status).toHaveCount(0);
-    await expect(overall).toContainText('7.0'); // Undo put pay 2 and culture 8 back, so the box reads 7.0 again
-    await expect(row('Pay').locator('b')).toHaveText('2.0');
-    await expect(row('Pay').locator('s')).toHaveText('AI 3.0');
-    expect(puts).toEqual([
-      { pay: 2 }, { culture: 8 },
-      { skills: null, level: null, location: null, pay: null, bonus_equity: null, culture: null, overall: null, source: 'back' },
-      { pay: 2, culture: 8, source: 'undo' },
-    ]);
+    await expect(row('Pay').locator('b')).toHaveCount(0);
+    await expect(row('Pay').locator('s')).toHaveCount(0);
+    expect(puts).toHaveLength(1); // only the draft was reset
+    await save(page);
+    await expect(row('Pay').getByRole('slider')).toHaveCount(0);
+    expect(puts).toEqual([{ pay: 2, culture: 8 }, { pay: null, culture: null }]);
   });
 }
 
@@ -130,11 +127,14 @@ for (const width of [1280, 360]) {
     const row = page.getByRole('list', { name: 'Fit breakdown' }).getByRole('listitem').filter({ has: page.getByText('Bonus & equity', { exact: true }) });
     await expect(row).toContainText('AI read: post: annual bonus and RSUs');
     expect(await noOverflow(page)).toBe(true);
+    await edit(page);
     await row.getByRole('slider', { name: 'Bonus & equity: AI 7.0. Set your own Bonus & equity score', exact: true }).fill('10');
     await expect(row.locator('b')).toHaveText('10.0'); // your rating, bold; the AI's value struck beside it
     // bonus_equity 10, culture counted three times: 7 + 6 + 10 + 3 + 10 + 18 over 8 = 6.8.
     await expect(page.getByTestId('overall')).toContainText('6.8');
     await expect(page.getByTestId('overall')).toContainText("The weighted average of the scores below. Yours replace the AI's for the ones you rated.");
+    await save(page);
+    await expect(row.getByRole('slider')).toHaveCount(0);
     expect(puts).toEqual([{ bonus_equity: 10 }]);
     await page.keyboard.press('Escape');
     await expect(page.getByRole('article').filter({ hasText: 'Trase' })).toContainText('1 of 6 rated by you');
@@ -149,11 +149,15 @@ for (const width of [1280, 360]) {
     await serve(page);
     await page.goto('/');
     await page.getByRole('article').filter({ hasText: 'Trase' }).click();
-    const widths = await page.getByRole('list', { name: 'Fit breakdown' }).getByRole('slider').evaluateAll((bs) => bs.map((b) => b.getBoundingClientRect().width));
-    expect(widths).toHaveLength(6);
-    expect(widths.every((w) => w === widths[0])).toBe(true);
-    expect(widths[0]).toBeGreaterThan(40);
-    expect(await noOverflow(page)).toBe(true);
+    for (const editing of [false, true]) {
+      if (editing) await edit(page);
+      const bars = page.getByRole('list', { name: 'Fit breakdown' }).locator('.score-bar');
+      await expect(bars).toHaveCount(6);
+      const widths = await bars.evaluateAll((bs) => bs.map((b) => b.getBoundingClientRect().width));
+      expect(widths.every((w) => w === widths[0])).toBe(true);
+      expect(widths[0]).toBeGreaterThan(40);
+      expect(await noOverflow(page)).toBe(true);
+    }
   });
 }
 
@@ -166,10 +170,11 @@ for (const width of [360, 390, 1280]) {
     await page.goto('/');
     await page.getByRole('article').filter({ hasText: 'Trase' }).click();
     const row = page.getByRole('list', { name: 'Fit breakdown' }).getByRole('listitem').filter({ has: page.getByText('Pay', { exact: true }) });
+    await edit(page);
     await row.getByRole('slider').fill('2');
     const mine = row.locator('b');
     await expect(mine).toHaveText('2.0');
-    await expect(row.getByRole('button', { name: 'Reset Pay' })).toBeVisible(); // saved and refetched: the struck value and Reset are both drawn
+    await expect(row.getByRole('button', { name: 'Reset Pay' })).toBeVisible(); // Edit: the struck value and Reset are both drawn
     await expect(row.locator('s')).toBeVisible();
     const mid = async (l: typeof mine) => { const b = (await l.boundingBox())!; return b.y + b.height / 2; };
     const [m, name, ai] = [await mid(mine), await mid(row.getByText('Pay', { exact: true })), await mid(row.locator('s'))];
@@ -201,27 +206,24 @@ for (const width of [360, 390, 1280]) {
   });
 }
 
-// One gesture, one save (fix round, finding 1): React's onChange is the platform's `input` event, which a drag fires once per step
-// (measured in chromium: 10 saves for one press-and-drag), so the save listens on the native `change`, which fires once per gesture,
-// and React's onChange paints the fill only. jsdom fires one event per fireEvent, so only a real pointer here can see either
-// difference; dropping the paint turns the mid-gesture read red, and saving from the paint turns the PUT count red.
-test('a press-and-drag across a bar paints its fill under the pointer, and sends one save carrying the value the drag landed on', async ({ page }) => {
+// A drag in Edit writes the draft only: React's onChange is the platform's `input` event and paints the fill, the native `change`
+// writes the draft, and nothing sends until the check. jsdom fires one event per fireEvent, so only a real pointer proves it.
+test('a press-and-drag across a bar paints its fill under the pointer and sends nothing; the check sends one PUT', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   const puts = await serve(page);
   await page.goto('/');
   await page.getByRole('article').filter({ hasText: 'Trase' }).click();
+  await edit(page);
   const bar = page.getByRole('list', { name: 'Fit breakdown' }).getByRole('listitem').filter({ has: page.getByText('Skills', { exact: true }) }).getByRole('slider');
   const box = (await bar.boundingBox())!;
   const y = box.y + box.height / 2;
   const start = await bar.evaluate((el) => Number((el as HTMLInputElement).value)); // where the gesture starts: the AI's value, nothing rated
-  await page.mouse.move(box.x + 1, y);
+  await page.mouse.move(box.x + 8, y);
   await page.mouse.down();
   for (let i = 1; i <= 10; i++) {
     await page.mouse.move(box.x + (box.width * i) / 10, y);
     if (i === 5) {
-      // Mid-gesture, before the release: the thumb is zeroed, so the fill is the only position feedback a drag
-      // has. Its edge must be where the pointer left it, not where the gesture started - and the pointer must have moved off it,
-      // so the arm cannot pass while the bar is still painting the value it started on.
+      // Mid-gesture, before the release: the fill's edge must be where the pointer left it, not where the gesture started.
       const mid = await bar.evaluate((el) => {
         const b = el as HTMLInputElement;
         return { value: Number(b.value), stop: Number(/(\d+(?:\.\d+)?)%/.exec(b.style.backgroundImage)?.[1] ?? -1) };
@@ -231,51 +233,29 @@ test('a press-and-drag across a bar paints its fill under the pointer, and sends
     }
   }
   await page.mouse.up();
-  await expect.poll(() => puts.length, { timeout: 5_000 }).toBe(1); // the gesture's saves are serialised in one scope
-  expect(puts).toEqual([{ skills: 10 }]); // one PUT for the gesture, carrying the value it landed on
+  await expect(page.getByTestId('overall')).toContainText('6.8'); // skills 10 for 7: 10 + 6 + 10 + 3 + 7 + 18 over 8 = 6.75
+  expect(puts).toEqual([]);
+  await save(page);
+  await expect(bar).toHaveCount(0);
+  expect(puts).toEqual([{ skills: 10 }]);
 });
 
-// A failed save's "Not saved" and Retry sit in a column every row shares, so on a phone only Retry shows (the words stay for screen
-// readers): with both, the bar column is about 10px, or nothing beside a struck "before" value (learned, on Pay), and no bar can be
-// dragged (backlog 131). The failed row keeps its height, so the rows below do not move under a finger.
-for (const width of [360, 390, 1280]) {
-  test(`at ${width}px: a row's "Not saved" leaves the other bars usable`, async ({ page }) => {
+// A failed save stays in Edit with the draft and says so; the check sends it again.
+for (const width of [360, 1280]) {
+  test(`at ${width}px: a failed save keeps the draft and shows an error, and nothing runs past the screen`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });
-    const puts = await serve(page, true, 1);
+    const puts = await serve(page, false, 1);
     await page.goto('/');
     await page.getByRole('article').filter({ hasText: 'Trase' }).click();
-    const row = (label: string) => page.getByRole('list', { name: 'Fit breakdown' }).getByRole('listitem').filter({ has: page.getByText(label, { exact: true }) });
-    const box = async (l: ReturnType<typeof row>) => {
-      const b = await l.boundingBox();
-      if (!b) throw new Error('no box');
-      return b;
-    };
-    const rowsApart = async () => (await box(row('Level'))).y - (await box(row('Skills'))).y;
-    await expect(row('Level')).toBeVisible();
-    const apart = await rowsApart();
-    await row('Skills').getByRole('slider').fill('9');
-    const notSaved = row('Skills').getByText('Not saved');
-    const retry = row('Skills').getByRole('button', { name: 'Retry 9' });
-    await expect(retry).toBeVisible();
-    await expect(notSaved).toBeVisible(); // sr-only passes and display:none does not: screen readers keep the words
-    if (width === 1280) {
-      expect((await box(notSaved)).width, '"Not saved" drawn, not just read out').toBeGreaterThan(20); // sr-only still counts as visible
-      const mid = async (l: typeof retry) => { const b = await box(l); return b.y + b.height / 2; };
-      expect(Math.abs(await mid(notSaved) - await mid(retry)), '"Not saved" and Retry on one line').toBeLessThanOrEqual(1);
-      return;
-    }
-    expect(Math.abs(await rowsApart() - apart), 'how far the failure moved the rows below').toBeLessThanOrEqual(2);
-    const bar = row('Level').getByRole('slider');
-    await bar.scrollIntoViewIfNeeded();
-    const b = await box(bar);
-    expect(b.width, 'Level bar width').toBeGreaterThanOrEqual(40);
-    const y = b.y + b.height / 2;
-    await page.mouse.move(b.x + b.width * 0.8, y);
-    await page.mouse.down();
-    await page.mouse.move(b.x + b.width * 0.3, y, { steps: 10 });
-    await page.mouse.up();
-    await expect(row('Level').locator('b')).toBeVisible();
-    expect(puts).toEqual([{ skills: 9 }, { level: 3 }]);
+    await edit(page);
+    const row = page.getByRole('list', { name: 'Fit breakdown' }).getByRole('listitem').filter({ has: page.getByText('Skills', { exact: true }) });
+    await row.getByRole('slider').fill('9');
+    await save(page);
+    await expect(page.getByRole('alert')).toHaveText("Couldn't save your scores: it did not go through.");
+    await expect(row.getByRole('slider')).toHaveValue('9');
     expect(await noOverflow(page)).toBe(true);
+    await save(page);
+    await expect(row.getByRole('slider')).toHaveCount(0);
+    expect(puts).toEqual([{ skills: 9 }, { skills: 9 }]);
   });
 }

@@ -41,9 +41,11 @@ test('rate five jobs, see what it learned, edit the preferences, switch it off, 
     await page.goto('/');
     for (const j of jobs) {
       await page.getByRole('article').filter({ hasText: j.title }).click();
-      // The row is a bar: the drag writes the rating at once, and the bar's name then says yours.
+      // Edit unlocks the bars; the check saves, and the panel locks again.
+      await page.getByRole('button', { name: 'Edit score' }).click();
       await page.getByRole('slider', { name: 'Skills: AI 8.0. Set your own Skills score', exact: true }).fill('3');
-      await expect(page.getByRole('slider', { name: 'Skills: yours 3, AI 8.0. Change your Skills score', exact: true })).toBeVisible();
+      await page.getByRole('button', { name: 'Save scores' }).click();
+      await expect(page.getByRole('button', { name: 'Edit score' })).toBeVisible();
       await page.keyboard.press('Escape');
     }
 

@@ -1,7 +1,7 @@
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { copy, errorMessage, SNOOZE_WAKE_NOTE, statusLabel, type ActivityEvent } from '@jh/shared';
-import { makeFixture, seedRun, type Fixture } from '../jobs/test-helpers';
+import { makeFixture, seedRun, type Fixture, historyOverall } from '../jobs/test-helpers';
 import { duplicateAnswers, jobs, learnRuns, profile, ratingEvents, rounds, runs, searches, searchHits, searchRuns, statusEvents } from '../db/schema';
 import { ActivityService } from './activity.service';
 
@@ -294,10 +294,10 @@ describe('archive and ratings', () => {
     f.svc.setScores(id, { pay: 5, location: null });
     tick();
     expect(rated()[0].text).toBe('You rated Pay 5 and cleared Location');
-    f.svc.setScores(id, { overall: 8 });
+    f.svc.setScores(id, historyOverall(8)); // an overall an earlier version wrote still reads in the report
     tick();
-    expect(rated()[0]).toMatchObject({ text: 'You rated Overall 8', detail: 'Score now 8.0' });
-    f.svc.setScores(id, { skills: 7, level: 4, overall: null }, 'back');
+    expect(rated()[0]).toMatchObject({ text: 'You rated Overall 8', detail: 'Score now 4.0' });
+    f.svc.setScores(id, { skills: 7, level: 4, pay: null }, 'back');
     tick();
     expect(rated()[0].text).toBe("Went back to the AI's scores");
     f.svc.setScores(id, { skills: 5 }, 'undo');

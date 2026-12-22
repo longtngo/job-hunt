@@ -561,8 +561,8 @@ export class JobsService implements OnModuleInit {
     const { note, ...scores } = patch;
     return this.db.transaction(() => {
       const { pipeline, scoreRun, ai, mine } = this.scoreState(jobId, undefined, undefined, weights);
-      const changed = (Object.entries(scores) as [ScoreKey, number | null | undefined][])
-        .filter(([k, v]) => v !== undefined && v !== (mine[k] ?? null)) as [ScoreKey, number | null][];
+      const changed = (Object.entries(scores) as [BreakdownKey, number | null | undefined][])
+        .filter(([k, v]) => v !== undefined && v !== (mine[k] ?? null)) as [BreakdownKey, number | null][];
       for (const [k, v] of changed) {
         if (v === null) delete mine[k];
         else mine[k] = v;
@@ -574,7 +574,7 @@ export class JobsService implements OnModuleInit {
       if (changed.length)
         this.db.insert(ratingEvents).values(changed.map(([k, v]) => ({
           jobId, kind: 'score', by: 'user', criterion: k, value: v,
-          aiValue: (k === 'overall' ? ai?.score : ai?.breakdown?.[k]) ?? null, aiScore: ai?.score ?? null,
+          aiValue: ai?.breakdown?.[k] ?? null, aiScore: ai?.score ?? null,
           score, scoreRunId: scoreRun?.id ?? null, readRunId, source: source ?? null, at,
         }))).run();
       // One 'note' row per noted entry, in this same transaction: no value, no AI snapshot and no source, but `by`

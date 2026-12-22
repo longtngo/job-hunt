@@ -107,7 +107,8 @@ export class ActivityService {
   /** One event per (job, time): a rating action writes one row per criterion with the same `at`. Only the user's 'score' rows; rescore and signal rows are not ratings. */
   private ratings(): Ev[] {
     const rows = this.handle.db.select({ jobId: ratingEvents.jobId, criterion: ratingEvents.criterion, value: ratingEvents.value, source: ratingEvents.source, score: ratingEvents.score, at: ratingEvents.at })
-      .from(ratingEvents).where(eq(ratingEvents.kind, 'score')).orderBy(desc(ratingEvents.at), desc(ratingEvents.id)).all();
+      .from(ratingEvents).where(eq(ratingEvents.kind, 'score')).orderBy(desc(ratingEvents.at), desc(ratingEvents.id)).all()
+      .filter((r) => r.source !== 'migration'); // a data migration's rows are not the user's doing
     const groups = new Map<string, typeof rows>(); // first seen = highest id
     for (const r of rows) {
       const k = `${r.jobId}|${r.at.getTime()}`;

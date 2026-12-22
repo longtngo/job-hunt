@@ -15,7 +15,6 @@ export const YourScoresPatch = z
     pay: Rating,
     bonus_equity: Rating,
     culture: Rating,
-    overall: Rating,
     // A note per criterion: a key of the patch but never a ScoreKey, so the write path pulls it out before its
     // criterion loop. The record is enum-bounded, so an unknown key is refused and one request writes at most six
     // note rows; the record itself must stay `.optional()` — transcribed as "all keys optional" the record becomes
@@ -24,9 +23,9 @@ export const YourScoresPatch = z
   })
   // At least one score key OR at least one note entry. `note` is not a score key, so it does not count here: `{}` and
   // `{ note: {} }` are both refused.
-  .refine((p) => SCORE_KEYS.some((k) => k in p) || Object.keys(p.note ?? {}).length > 0, 'Give at least one score');
+  .refine((p) => BREAKDOWN_KEYS.some((k) => k in p) || Object.keys(p.note ?? {}).length > 0, 'Give at least one score');
 export type YourScoresPatch = z.infer<typeof YourScoresPatch>;
-/** Whether the user has rated anything, a criterion or the overall. */
+/** Whether the user has rated anything. `overall` is history only: the patch refuses it now. */
 export const hasRatings = (y: YourScores) => SCORE_KEYS.some((k) => y[k] != null);
 
 /** Every criterion's weight when nothing is stored — the one place the default lives. */
@@ -73,7 +72,6 @@ export function scoreWeightsFromProfile(raw: string | null): {
 type Working =
   | { kind: 'none' }
   | { kind: 'ai' }
-  | { kind: 'overall' }
   | {
       kind: 'weighted';
       /** Whether an AI score existed at all. */
@@ -92,7 +90,7 @@ type Working =
 
 const round1 = (x: number) => Math.round(x * 10) / 10;
 
-/** The score a job shows: the user's overall when set, else the weighted average of the criteria that
+/** The score a job shows, always computed (an `overall` in `mine` is ignored): the weighted average of the criteria that
  * have a value (the user's rating, else the AI's breakdown number), capped at 2 on a dealbreaker hit. */
 export function effectiveScore(
   ai: Pick<ScoreOutput, 'score' | 'breakdown' | 'dealbreakersHit'> | null,
@@ -100,8 +98,6 @@ export function effectiveScore(
   weights: Record<BreakdownKey, number> = DEFAULT_WEIGHTS,
 ): { score: number | null; yours: boolean; rated: number; working: Working } {
   const rated = BREAKDOWN_KEYS.filter((k) => mine[k] != null).length;
-  if (mine.overall != null)
-    return { score: mine.overall, yours: true, rated, working: { kind: 'overall' } };
   // The criteria that have a value: the user's rating where set, else the AI's breakdown number.
   const items = BREAKDOWN_KEYS.flatMap((k) => {
     const value = mine[k] ?? ai?.breakdown?.[k];
@@ -147,8 +143,6 @@ export function scoreCaption(r: ReturnType<typeof effectiveScore>): string {
       return copy.yours.captionNone;
     case 'ai':
       return copy.yours.captionAi;
-    case 'overall':
-      return copy.yours.captionOverall;
     case 'weighted': {
       const capped = r.score !== w.raw ? `, capped at ${f1(r.score as number)}` : '';
       if (!w.hasAi) return `No AI score: the average of the criteria you rated${capped}.`;

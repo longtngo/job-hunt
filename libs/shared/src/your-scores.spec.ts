@@ -18,11 +18,11 @@ const cap = (
 ) => scoreCaption(effectiveScore(ai, mine));
 
 describe('effectiveScore', () => {
-  it('effectiveScore: a learned-hit dealbreakersHit caps; an overall rating still wins', () => {
+  it('effectiveScore: a learned-hit dealbreakersHit caps', () => {
     const L = { score: 8, breakdown: { skills: 8, level: 8, location: 8, pay: 8, culture: 8, bonus_equity: null }, dealbreakersHit: ['Post requires C#/.NET as the primary language'] };
     expect(effectiveScore(L, {}).score).toBe(2);
     expect(effectiveScore(L, { skills: 9 }).score).toBe(2);
-    expect(effectiveScore(L, { overall: 9 }).score).toBe(9);
+    expect(effectiveScore(L, { overall: 9 }).score).toBe(2); // an overall left in history never wins
   });
   it('the plain mean of the criteria that have a value (I1, the baseline probe fixtures)', () => {
     // The probe's AI: score 3.2, breakdown with bonus_equity null.
@@ -62,7 +62,7 @@ describe('effectiveScore', () => {
     });
   });
 
-  it('a dealbreaker hit caps the computed mean at 2, and the user overall bypasses the cap', () => {
+  it('a dealbreaker hit caps the computed mean at 2, and an overall left in history does not bypass it', () => {
     const bd = { skills: 6, level: 5, location: 4, pay: 7, bonus_equity: null, culture: 6 };
     const hit = { score: 2, breakdown: bd, dealbreakersHit: ['onsite'] };
     const noHit = { score: 5, breakdown: bd, dealbreakersHit: [] };
@@ -73,12 +73,7 @@ describe('effectiveScore', () => {
     });
     // B: hit, pay rated 10: the mean 6.2, still capped at 2.
     expect(effectiveScore(hit, { pay: 10 })).toMatchObject({ score: 2, rated: 1 });
-    // The qualifier: a user-set overall bypasses the cap, as today.
-    expect(effectiveScore(hit, { overall: 9 })).toMatchObject({
-      score: 9,
-      yours: true,
-      working: { kind: 'overall' },
-    });
+    expect(effectiveScore(hit, { overall: 9 })).toMatchObject({ score: 2, yours: false, working: { kind: 'weighted' } });
     // C, D: the two non-hit controls — the cap does not fire on either.
     expect(effectiveScore(noHit, {})).toMatchObject({ score: 5.6 });
     expect(effectiveScore(noHit, { pay: 10 })).toMatchObject({ score: 6.2 });
@@ -260,11 +255,8 @@ describe('effectiveScore', () => {
     expect(r.score).toBe(6.4);
   });
 
-  it('your overall wins over the criteria, uncapped', () => {
-    expect(effectiveScore(AI, { pay: 10, overall: 3 })).toMatchObject({ score: 3, yours: true });
-    expect(cap(AI, { pay: 10, overall: 3 })).toBe(
-      'You set the overall yourself; it wins over the criteria below.',
-    );
+  it('an overall left in history is ignored: the score is computed from the criteria', () => {
+    expect(effectiveScore(AI, { pay: 10, overall: 3 })).toEqual(effectiveScore(AI, { pay: 10 }));
   });
 
   it('all six rated is yours', () => {
@@ -300,7 +292,7 @@ describe('effectiveScore', () => {
     expect(cap(null, { pay: 5 })).toBe('No AI score: the average of the criteria you rated.');
     expect(effectiveScore(null, {})).toMatchObject({ score: null, working: { kind: 'none' } });
     expect(cap(null, {})).toBe('No score yet.');
-    expect(effectiveScore(null, { overall: 4 })).toMatchObject({ score: 4, yours: true });
+    expect(effectiveScore(null, { overall: 4 })).toMatchObject({ score: null, yours: false });
     expect(
       effectiveScore(null, { skills: 1, level: 2, location: 3, pay: 4, bonus_equity: 6, culture: 5 }),
     ).toMatchObject({ score: 3.5, yours: true });
@@ -359,7 +351,6 @@ describe('effectiveScore', () => {
 describe('scoreCaption', () => {
   it('the captions the ui-spec lists, one per state', () => {
     expect(cap(null, {})).toBe('No score yet.');
-    expect(cap(AI, { overall: 3 })).toBe('You set the overall yourself; it wins over the criteria below.');
     expect(cap(AI, {})).toBe("The average of the AI's scores below.");
     expect(cap(AI, { pay: 2 })).toBe(
       'The average of the scores below. Yours replace the AI\'s for the ones you rated.',

@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { asc, desc, eq } from 'drizzle-orm';
-import { ErrorKind, type RunKind, type ScoreOutput } from '@jh/shared';
+import { ErrorKind, type RunKind, type ScoreOutput, type YourScoresPatch } from '@jh/shared';
 import { openDb, type DbHandle } from '../db/db';
 import { jobs, learnedPrefs, runs, statusEvents } from '../db/schema';
 import type { Enqueuer } from './enqueuer';
@@ -116,3 +116,7 @@ export function rejectedBy(f: Fixture, jobId: number, learned: { id: number; tex
   if (ev?.dismissScore !== 2) throw new Error(`job ${jobId} was not auto-dismissed at score 2`);
   return ev.id;
 }
+
+/** A patch writing an `overall` rating, which the real patch refuses: the service does not validate, so this leaves the history row an
+ * earlier version wrote, which learning still reads. */
+export const historyOverall = (overall: number | null) => ({ overall }) as object as YourScoresPatch;

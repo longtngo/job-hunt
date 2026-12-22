@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { RotateCcw } from 'lucide-react';
 import { BREAKDOWN_KEYS, clearsLine, copy, DEFAULT_WEIGHTS, effectiveScore, SCORE_LABEL, scoreCaption, type JobSummary, type RejectedEntry, type YourScores, type YourScoresPatch } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -8,8 +7,7 @@ import { ApiError } from '@/api/client';
 import { useJob, useLostSave, useMoveBack, useSetScores } from '@/api/hooks';
 import { companyLabel } from '@/lib/format';
 import { cn } from '@/lib/utils';
-import { rowExtras, ScoreRowLook } from '@/features/detail/Sections';
-import { YoursBadge } from '@/features/shared/RatedBadge';
+import { draftScore, rowExtras, ScoreRowLook } from '@/features/detail/Sections';
 
 type Key = (typeof BREAKDOWN_KEYS)[number];
 const f1 = (n: number) => n.toFixed(1);
@@ -34,12 +32,11 @@ export type CardDraft = ReturnType<typeof useCardDraft>;
  * once, so there is no half-typed value to fold in and nothing to refuse. */
 export function useCardDraft(id: number | null) {
   const q = useJob(id);
-  // A criterion is a number; the overall may be null, Clear your overall (as in the detail panel): the card only clears yours, it never sets one.
   const [draft, setDraft] = useState<YourScoresPatch>({});
   const d = q.data;
   // The job's own weights, as the detail panel's box reads them: the card's number is what the line is judged on, so it must be
   // the number the server scored the job with, not the plain mean.
-  const overall = d ? effectiveScore(d.scoreDetail, { ...d.yourScores, ...draft } as YourScores, d.scoreWeights ?? DEFAULT_WEIGHTS) : null; // a null overall is no overall
+  const overall = d ? effectiveScore(d.scoreDetail, { ...d.yourScores, ...draft } as YourScores, d.scoreWeights ?? DEFAULT_WEIGHTS) : null;
   const reset = () => setDraft({});
   return { q, draft, setDraft, overall, reset };
 }
@@ -54,11 +51,10 @@ export function CardScores({ job: j, entry, line, onClose, send, inert, ed }: Ca
   const track = useLostSave();
   const [error, setError] = useState<string | null>(null);
   const rows = useRef<HTMLDivElement>(null);
-  // The button that takes focus once it is drawn: a row's bar after its ↺ drops the draft, or the overall's other button after a clear or ↺.
+  // The row's bar, which takes focus once its ↺ drops the draft.
   const refocus = useRef<string | null>(null);
   useEffect(() => {
     if (!refocus.current) return;
-    // Keep the mark until the button exists: the render that closes the box runs this effect once before the button is drawn.
     const el = rows.current?.querySelector<HTMLElement>(refocus.current);
     if (!el) return;
     el.focus();
@@ -103,11 +99,10 @@ export function CardScores({ job: j, entry, line, onClose, send, inert, ed }: Ca
     const ai = raw == null ? null : Number(raw.toFixed(1));
     const mine = k in draft ? draft[k] ?? null : d.yourScores[k] ?? null; // a null in the draft clears a saved rating
     const drop = () => { setDraft(({ [k]: _, ...m }) => m); refocus.current = valueOf(k); };
-    // The detail panel's row on a draft: there each drag saves at once, here it writes the draft, and ↺ drops this card's change.
-    // A value equal to the AI's is no rating, as in the panel: it clears yours, or adds nothing when you have none.
+    // The detail panel's row on a draft (draftScore, shared with it); here ↺ drops this card's change.
     return (
       <ScoreRowLook key={k} label={label} ai={ai} mine={mine} {...rowExtras(d, k, mine, inert)} li={{ 'data-k': k } as React.ComponentProps<'li'>}
-        onSet={(n) => setDraft(({ [k]: _, ...m }) => (n !== ai ? { ...m, [k]: n } : d.yourScores[k] == null ? m : { ...m, [k]: null }))}
+        onSet={(n) => setDraft((m) => draftScore(m, k, n, ai, d.yourScores[k]))}
         reset={k in draft ? drop : null}
         undo={draft[k] === null ? drop : null}
         resetTitle={d.yourScores[k] != null ? `Back to your saved ${label}` : `Back to the AI's ${label}`} />
@@ -115,33 +110,9 @@ export function CardScores({ job: j, entry, line, onClose, send, inert, ed }: Ca
   };
 
   const shown = overall.score == null ? '-' : f1(overall.score);
-  const saved = d.yourScores.overall;
-  const cleared = draft.overall === null;
-  const clearOverall = (on: boolean) => {
-    setDraft(({ overall: _, ...m }) => (on ? { ...m, overall: null } : m));
-    refocus.current = on ? '[data-overall] [data-reset]' : '[data-overall] [data-clear]';
-  };
   return (
     <Frame j={j}>
       <div ref={rows}>
-        {saved != null && (
-          // Your overall wins over the criteria, so the card offers the detail panel's Clear your overall; ↺ puts it back.
-          <div data-overall data-testid="card-overall" className="my-2 flex items-center gap-1.5 text-[12.5px]">
-            <span className="text-muted-foreground">Overall</span>
-            {cleared ? (
-              <>
-                <s title="Your overall, cleared" className="text-muted-foreground">{saved}</s>
-                <Button data-reset size="sm" variant="ghost" className="size-6 p-0 text-muted-foreground" aria-label="Reset Overall" onClick={() => clearOverall(false)}><RotateCcw className="size-3.5" /></Button>
-              </>
-            ) : (
-              <>
-                <b>{saved}</b>
-                <YoursBadge>{copy.yours.badge}</YoursBadge>
-                <Button data-clear size="sm" variant="link" className="h-auto p-0 text-[12.5px]" onClick={() => clearOverall(true)}>{copy.yours.clearOverall}</Button>
-              </>
-            )}
-          </div>
-        )}
         <ul aria-label="Fit breakdown" className="my-2 grid grid-cols-[98px_minmax(0,1fr)_auto] gap-x-2 gap-y-1.5">{BREAKDOWN_KEYS.map(row)}</ul>
       </div>
       <div data-testid="callout" className={cn('mt-3 rounded-md px-3 py-2 text-[13px]', clears ? 'bg-hi-soft text-hi' : 'bg-muted')}>

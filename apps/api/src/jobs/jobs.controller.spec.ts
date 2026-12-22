@@ -314,13 +314,14 @@ describe('POST /jobs/manual', () => {
 describe('PUT /jobs/:id/scores', () => {
   it('takes whole numbers 0-10 or null for the six keys; anything else is 400 and writes nothing (I6)', async () => {
     const id = (await call('POST', '/jobs', { urls: ['https://a.com/j/1'] })).body.created[0].id;
-    for (const bad of [{ pay: 7.5 }, { pay: 11 }, { pay: -1 }, { pay: '7' }, { foo: 1 }, {}, { pay: 7, foo: 1 }])
+    // `overall` is computed, never set: refused like any unknown key, a null or a note beside it included.
+    for (const bad of [{ pay: 7.5 }, { pay: 11 }, { pay: -1 }, { pay: '7' }, { foo: 1 }, {}, { pay: 7, foo: 1 }, { overall: 7 }, { overall: null }, { pay: 7, overall: 7 }])
       expect((await call('PUT', `/jobs/${id}/scores`, bad)).status, JSON.stringify(bad)).toBe(400);
     expect(f.handle.db.select().from(ratingEvents).all()).toEqual([]);
     const ok = await call('PUT', `/jobs/${id}/scores`, { pay: 7 });
     expect(ok.status).toBe(200);
     expect(ok.body).toMatchObject({ id, yourScores: { pay: 7 }, score: 7, ratedByYou: 1 });
-    expect((await call('PUT', `/jobs/${id}/scores`, { pay: null, overall: 0 })).body.yourScores).toEqual({ overall: 0 });
+    expect((await call('PUT', `/jobs/${id}/scores`, { pay: null })).body.yourScores).toEqual({});
     expect((await call('PUT', '/jobs/999/scores', { pay: 7 })).status).toBe(404);
   });
 

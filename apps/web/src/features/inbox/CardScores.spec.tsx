@@ -265,37 +265,6 @@ describe('Change scores in a rejected card', () => {
     await waitFor(() => expect(screen.queryByText('Datadog')).toBeNull());
   });
 
-  it('an overall of yours wins over the criteria until Clear your overall: then the criteria clear the line and the move sends overall null', async () => {
-    d = { ...d, yourScores: { overall: 3 } };
-    await start();
-    expect(tile()).toBe('3.0'); // your overall with nothing rated: the tile carries no word (ui-spec), not "yours"
-    const overallRow = () => inCard().getByTestId('card-overall');
-    expect(overallRow().textContent).toBe(`Overall3${copy.yours.badge}${copy.yours.clearOverall}`);
-    drag('Location', '9');
-    drag('Skills', '8');
-    expect(callout()).toContain(copy.rejected.stays('3.0', 5)); // yours wins: still below
-    fireEvent.click(within(overallRow()).getByRole('button', { name: copy.yours.clearOverall }));
-    expect(within(overallRow()).queryByRole('button', { name: copy.yours.clearOverall })).toBeNull();
-    expect(document.activeElement).toBe(within(overallRow()).getByRole('button', { name: 'Reset Overall' }));
-    expect(callout()).toContain(copy.rejected.clears('6.8', 5)); // the clear leaves location 9 and skills 8: 34 / 5
-    expect(tile()).toBe('6.8');
-    fireEvent.click(saveBtn(copy.rejected.saveMove));
-    await waitFor(() => expect(calls).toHaveLength(1));
-    expect(calls[0]).toEqual({ method: 'POST', url: '/api/jobs/1/move-back', body: { eventId: 10, scores: { location: 9, skills: 8, overall: null } } });
-  });
-
-  it('↺ on a cleared overall puts yours back: still below, focus on Clear your overall', async () => {
-    d = { ...d, yourScores: { overall: 3 } };
-    await start();
-    drag('Location', '9');
-    drag('Skills', '8');
-    const overallRow = () => inCard().getByTestId('card-overall');
-    fireEvent.click(within(overallRow()).getByRole('button', { name: copy.yours.clearOverall }));
-    fireEvent.click(within(overallRow()).getByRole('button', { name: 'Reset Overall' }));
-    expect(document.activeElement).toBe(within(overallRow()).getByRole('button', { name: copy.yours.clearOverall }));
-    expect(callout()).toContain(copy.rejected.stays('3.0', 5));
-  });
-
   it("the callout's first sentence is a status, announced as it changes; the caption is not in it", async () => {
     await start();
     const status = inCard().getByRole('status');
@@ -375,6 +344,7 @@ describe('Change scores in a rejected card', () => {
       [3, 'col-span-3', 'grid-cols-[98px_minmax(0,1fr)_auto]'],
     ]);
     const panel = render(<QueryClientProvider client={testQueryClient()}><Why d={{ ...d, yourScores: { location: 9 } }} onLearned={() => undefined} /></QueryClientProvider>);
+    fireEvent.click(within(panel.container).getByRole('button', { name: 'Edit score' }));
     const inPanel = (label: string) => within(panel.container).getAllByRole('listitem').find((r) => r.firstElementChild?.textContent === label) as HTMLElement;
     const panelBar = (label: string) => within(inPanel(label)).getByRole('slider') as HTMLInputElement;
     expect(['Location', 'Skills', 'Culture'].map((l) => shape(inPanel(l)))).toEqual([
@@ -387,9 +357,11 @@ describe('Change scores in a rejected card', () => {
       ['Location', 'Skills', 'Culture'].map((l) => [inPanel(l).firstElementChild?.textContent, panelBar(l).value]));
   });
 
-  it('no overall of yours: the card shows no Overall row', async () => {
+  it('an overall left in history: no Overall row, and the criteria make the number', async () => {
+    d = { ...d, yourScores: { overall: 9 } };
     await start();
     expect(inCard().queryByTestId('card-overall')).toBeNull();
+    expect(callout()).toContain(copy.rejected.stays('4.2', 5)); // 3+6+1+4+7 = 21 / 5
   });
 
   it('an empty draft below the line keeps Save disabled even with saved scores', async () => {
