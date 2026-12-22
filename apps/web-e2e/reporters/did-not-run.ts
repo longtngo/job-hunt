@@ -37,8 +37,15 @@ class DidNotRunReporter implements Reporter {
   // async so the status override matches Reporter.onEnd's `Promise<...> | void` signature;
   // the runner awaits it, so returning { status: 'failed' } still flips the exit code.
   async onEnd(result: FullResult): Promise<{ status?: FullResult['status'] } | undefined | void> {
-    // The user stopped the run: say nothing and leave the exit alone.
-    if (result.status === 'interrupted') return;
+    // The run was cut short - the user stopped it, or the global timeout was reached - and
+    // Playwright says so loudly: say nothing and leave the exit alone.
+    if (result.status === 'interrupted' || result.status === 'timedout') return;
+
+    // A mode that dispatches nothing (--list) collects every project's tests and reports
+    // none, which is exactly the shape counted below. The root project has no dependencies,
+    // so whenever a dependency-blocked project is counted the root ran and reported; a run
+    // with zero reported tests has nothing to warn about.
+    if (this.reported.size === 0) return;
 
     const parts: string[] = [];
     let total = 0;
