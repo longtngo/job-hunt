@@ -594,6 +594,23 @@ describe('PanelCards: submitted', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Undo the move to Applied' })).toBeNull());
   });
 
+  it('a re-read brings a new undoableForMs: Undo\'s window restarts from the new arrival', async () => {
+    serve();
+    let ms = 200;
+    let gets = 0;
+    server.use(http.get('*/api/apply/runs/:id', () => { gets++; return HttpResponse.json(done({ undoableForMs: ms })); }));
+    const Live = () => { const d = useApplyRun(1).data; return d ? <PanelCards run={d} {...cbs()} /> : null; };
+    const { qc } = mount(<Live />);
+    expect(await screen.findByRole('button', { name: 'Undo the move to Applied' })).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Undo the move to Applied' })).toBeNull(), { timeout: 1500 }); // the first window ran out, with no click
+    const before = gets;
+    ms = 500;
+    await qc.invalidateQueries({ queryKey: ['apply'] }); // the card's own effect only re-reads when the job's status or archived changes, so the test drives the read itself
+    await waitFor(() => expect(gets).toBeGreaterThan(before));
+    expect(await screen.findByRole('button', { name: 'Undo the move to Applied' })).toBeTruthy(); // the window restarted from the new arrival
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Undo the move to Applied' })).toBeNull(), { timeout: 1500 });
+  });
+
   it('no Undo, and no note about it, until the job has loaded', async () => {
     serve();
     server.use(http.get('*/api/jobs/:id', async () => { await wait(150); return HttpResponse.json(jobDetail(101, { status: 'applied' })); }));
