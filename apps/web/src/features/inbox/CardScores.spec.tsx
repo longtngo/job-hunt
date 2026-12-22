@@ -274,12 +274,18 @@ describe('Change scores in a rejected card', () => {
     expect(callout()).toContain(copy.rejected.stays('4.4', 5)); // culture 8 saved: 3+6+1+4+8 = 22 / 5
   });
 
-  it("a row's bar says what a drag does, as the panel's: Set your own on the AI's value, Change your on yours (saved or drafted)", async () => {
+  // Two `it`s, not one: a rating's name is built once for every rated row, so one `it` shows only the first row to break and the
+  // others stay unproven. Each `it` reaches its own name on its own setup.
+  it("a row's bar says what a drag does, as the panel's: Set your own on the AI's value, Change your on yours you saved", async () => {
     d = { ...d, yourScores: { culture: 8 } };
     await start();
     expect(slider('Skills').getAttribute('aria-label')).toBe('Skills: AI 3.0. Set your own Skills score');
     expect(slider('Culture').getAttribute('aria-label')).toBe('Culture: yours 8.0, AI 7.0. Change your Culture score');
     expect(row('Culture').querySelector('s')?.textContent).toBe('AI 7.0'); // the AI's rate struck in its own place
+  });
+
+  it("a row's bar says what a drag does, as the panel's: Change your on yours you drafted", async () => {
+    await start();
     drag('Location', '9');
     expect(slider('Location').getAttribute('aria-label')).toBe('Location: yours 9.0, AI 1.0. Change your Location score');
     expect(row('Location').querySelector('s')?.textContent).toBe('AI 1.0');
