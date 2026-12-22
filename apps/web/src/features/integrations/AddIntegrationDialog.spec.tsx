@@ -68,6 +68,16 @@ describe('AddIntegrationDialog', () => {
     expect(btn('Next').getAttribute('aria-disabled')).toBe('true');
   });
 
+  it('opens on the service that can still be added, not the refused radio, and gives focus back to the opener on close', async () => {
+    const opener = document.body.appendChild(document.createElement('button'));
+    opener.focus();
+    const { unmount } = render(1, true);
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('radio', { name: /Greenhouse/ })));
+    unmount();
+    await waitFor(() => expect(document.activeElement).toBe(opener));
+    opener.remove();
+  });
+
   it('step 1 with LinkedIn added: not selectable, "Already added.", Greenhouse chosen and open', () => {
     render(1, true);
     const radio = screen.getByRole('radio', { name: /LinkedIn/ }) as HTMLInputElement;

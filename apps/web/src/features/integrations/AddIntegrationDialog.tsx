@@ -30,6 +30,8 @@ export function AddIntegrationDialog({ start, site: first, linkedinAdded, greenh
       <DialogContent
         className={step === 2 ? 'sm:max-w-3xl' : 'sm:max-w-lg'}
         // The live login ends only through Cancel or the X: Escape goes to the LinkedIn page, and a click outside does nothing.
+        // Radix would focus the first control, which can be a refused radio: the chosen service takes it instead.
+        onOpenAutoFocus={(e) => { const r = (e.currentTarget as HTMLElement).querySelector<HTMLElement>('input[type="radio"]:checked:not([aria-disabled])'); if (r) { e.preventDefault(); r.focus(); } }}
         onEscapeKeyDown={(e) => { if (step === 2) e.preventDefault(); }}
         onInteractOutside={(e) => { if (step === 2) e.preventDefault(); }}
       >
