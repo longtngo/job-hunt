@@ -155,15 +155,15 @@ describe('Board', () => {
         await waitFor(() => expect(patches).toEqual([{ id: '1', body: { status: 'snoozed', from: 'applied', snoozeUntil: new Date(NOW.getTime() + 72 * 3_600_000).toISOString() } }]));
         await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
       });
-      // ponytail: the clock does not move here, so this pins the week's length only; that a pick's time is worked out at the pick is covered for 1 hour by 'Try again from another page' below. Upgrade: setSystemTime(NOW + 600_000) after menu(), then expect that plus 168 h.
       it('1 week sends snoozed with the time computed now and from the status the card was in', async () => {
         await view([job(1, { status: 'applied' })]);
         await drop(1, 'snoozed');
         const m = await menu();
         expect(patches).toEqual([]);
         expect(within(col('Applied')).getByText('Co1')).toBeTruthy(); // the card stays until a time is chosen
+        vi.setSystemTime(new Date(NOW.getTime() + 600_000)); // ten minutes pass before the pick, so the wake time is worked out at the pick
         fireEvent.click(within(m).getByRole('menuitem', { name: /^1 week/ }));
-        await waitFor(() => expect(patches).toEqual([{ id: '1', body: { status: 'snoozed', from: 'applied', snoozeUntil: new Date(NOW.getTime() + 168 * 3_600_000).toISOString() } }]));
+        await waitFor(() => expect(patches).toEqual([{ id: '1', body: { status: 'snoozed', from: 'applied', snoozeUntil: new Date(NOW.getTime() + 600_000 + 168 * 3_600_000).toISOString() } }]));
         await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
       });
       it('the menu hangs from a fixed zero-height span over the column', async () => {
