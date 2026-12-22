@@ -53,7 +53,9 @@ async function serve(page: Page, learned = false, failPuts = 0) {
   return puts;
 }
 
-const noOverflow = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+// The page and every sheet: a sheet scrolls by itself, so what runs past it never widens the document.
+const noOverflow = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth
+  && [...document.querySelectorAll('[role="dialog"]')].every((d) => d.scrollWidth <= d.clientWidth));
 
 for (const width of [1280, 360]) {
   test(`at ${width}px: set two scores, see them on the card, go back to the AI's scores and Undo`, async ({ page }) => {
@@ -233,8 +235,9 @@ test('a press-and-drag across a bar paints its fill under the pointer, and sends
   expect(puts).toEqual([{ skills: 10 }]); // one PUT for the gesture, carrying the value it landed on
 });
 
-// A failed save's "Not saved" and Retry share the five columns every row uses, so on a phone they stack: on one line they squeeze the
-// bar column to about 10px, or to nothing beside a struck "before" value (learned, on Pay), and no bar can be dragged (backlog 131).
+// A failed save's "Not saved" and Retry sit in a column every row shares, so on a phone only Retry shows (the words stay for screen
+// readers): with both, the bar column is about 10px, or nothing beside a struck "before" value (learned, on Pay), and no bar can be
+// dragged (backlog 131). The failed row keeps its height, so the rows below do not move under a finger.
 for (const width of [360, 390, 1280]) {
   test(`at ${width}px: a row's "Not saved" leaves the other bars usable`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });
@@ -242,19 +245,30 @@ for (const width of [360, 390, 1280]) {
     await page.goto('/');
     await page.getByRole('article').filter({ hasText: 'Trase' }).click();
     const row = (label: string) => page.getByRole('list', { name: 'Fit breakdown' }).getByRole('listitem').filter({ has: page.getByText(label, { exact: true }) });
+    const box = async (l: ReturnType<typeof row>) => {
+      const b = await l.boundingBox();
+      if (!b) throw new Error('no box');
+      return b;
+    };
+    const rowsApart = async () => (await box(row('Level'))).y - (await box(row('Skills'))).y;
+    await expect(row('Level')).toBeVisible();
+    const apart = await rowsApart();
     await row('Skills').getByRole('slider').fill('9');
     const notSaved = row('Skills').getByText('Not saved');
     const retry = row('Skills').getByRole('button', { name: 'Retry 9' });
-    await expect(notSaved).toBeVisible();
     await expect(retry).toBeVisible();
+    await expect(row('Skills')).toContainText('Not saved');
     if (width === 1280) {
-      const mid = async (l: typeof retry) => { const b = (await l.boundingBox())!; return b.y + b.height / 2; };
+      await expect(notSaved).toBeVisible();
+      expect((await box(notSaved)).width, '"Not saved" drawn, not just read out').toBeGreaterThan(20); // sr-only still counts as visible
+      const mid = async (l: typeof retry) => { const b = await box(l); return b.y + b.height / 2; };
       expect(Math.abs(await mid(notSaved) - await mid(retry)), '"Not saved" and Retry on one line').toBeLessThanOrEqual(1);
       return;
     }
+    expect(Math.abs(await rowsApart() - apart), 'how far the failure moved the rows below').toBeLessThanOrEqual(2);
     const bar = row('Level').getByRole('slider');
     await bar.scrollIntoViewIfNeeded();
-    const b = (await bar.boundingBox())!;
+    const b = await box(bar);
     expect(b.width, 'Level bar width').toBeGreaterThanOrEqual(40);
     const y = b.y + b.height / 2;
     await page.mouse.move(b.x + b.width * 0.8, y);
@@ -262,7 +276,7 @@ for (const width of [360, 390, 1280]) {
     await page.mouse.move(b.x + b.width * 0.3, y, { steps: 10 });
     await page.mouse.up();
     await expect(row('Level').locator('b')).toBeVisible();
-    expect(puts).toEqual([{ skills: 9 }, { level: expect.any(Number) }]);
+    expect(puts).toEqual([{ skills: 9 }, { level: 3 }]);
     expect(await noOverflow(page)).toBe(true);
   });
 }

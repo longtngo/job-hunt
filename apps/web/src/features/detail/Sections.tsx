@@ -137,7 +137,7 @@ function useScoreSave(d: JobDetail, k: ScoreKey, slot: HTMLElement | null, chang
     : m.isError && <p role="alert" className="mt-2 rounded-md bg-lo-soft px-3 py-2 text-[13px] text-lo">{typeof sent === 'number' ? copy.yours.error(sent, SCORE_LABEL[k], d.yourScores[k], k === 'overall' && showsAbove(d)) : copy.yours.resetError(SCORE_LABEL[k])}</p>;
   return {
     saving: m.isPending, sent, editing, box,
-    notSaved: failed != null && <NotSaved n={failed} retry={() => save(failed)} stack={k !== 'overall'} />,
+    notSaved: failed != null && <NotSaved n={failed} retry={() => save(failed)} inRow={k !== 'overall'} />,
     blur: (e: React.FocusEvent) => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) keep.current = false; },
     save,
     open: () => setEditing(true),
@@ -146,11 +146,11 @@ function useScoreSave(d: JobDetail, k: ScoreKey, slot: HTMLElement | null, chang
   };
 }
 
-/** `stack`: a criterion row's, which on a phone puts "Not saved" over Retry: its column is shared by every row, and on one line it
- * squeezes all their bars to about 10px or nothing. */
-const NotSaved = ({ n, retry, stack }: { n: number; retry: () => void; stack: boolean }) => (
-  <span className={cn('inline-flex items-center justify-end gap-1.5 whitespace-nowrap', stack && 'max-sm:flex-col max-sm:items-end max-sm:gap-0.5')}>
-    <span className="text-lo">{copy.yours.notSaved}</span>
+/** `inRow`: a criterion row's, which on a phone shows Retry alone and leaves "Not saved" to screen readers. Its column is shared by
+ * every row, so the words squeeze all their bars to about 10px or nothing; a second line would move the rows below under a finger. */
+const NotSaved = ({ n, retry, inRow }: { n: number; retry: () => void; inRow: boolean }) => (
+  <span className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">
+    <span className={cn('text-lo', inRow && 'max-sm:sr-only')}>{copy.yours.notSaved}</span>
     <Button size="sm" variant="outline" className="h-7" onClick={retry}>{copy.yours.retry(n)}</Button>
   </span>
 );
