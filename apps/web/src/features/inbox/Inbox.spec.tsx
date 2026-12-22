@@ -1665,6 +1665,17 @@ describe('focus after a row action removes its row', () => {
       await focused(() => art(2));
     });
 
+    it('a refused Undo of the snooze hands focus on again, not <body>', async () => {
+      await mount(rows(1, 2, 3));
+      press(2, 'Snooze for 1 day');
+      await focused(() => art(3));
+      const undo = await screen.findByRole('button', { name: 'Undo' });
+      server.use(http.post('*/api/jobs/:id/status/undo', () => HttpResponse.json({ message: 'no' }, { status: 409 })));
+      act(() => undo.focus());
+      fireEvent.click(undo);
+      await focused(() => art(3));
+    });
+
     it('Specify: Cancel and Escape go back to that card\'s chevron; a snooze from it hands focus to the next card', async () => {
       await mount(rows(1, 2, 3));
       fireEvent.click((await viaSpecify(2)).getByRole('button', { name: 'Cancel' }));

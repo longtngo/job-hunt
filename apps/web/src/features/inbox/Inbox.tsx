@@ -163,7 +163,11 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
   const snoozeUntil = (j: JobSummary, until: Date | null, retry: () => void) => {
     handOn([j.id]);
     return resumer.mutateAsync({ id: j.id, status: 'snoozed', from: j.status, ...snoozeBody(until) }).then(
-      (r) => snoozeToast(j, until, r.eventId, (eventId) => focusAfterUndo(`article[data-job-id="${j.id}"]`, undoMove.mutateAsync({ id: j.id, eventId }).catch(() => undefined))),
+      (r) => snoozeToast(j, until, r.eventId, (eventId) => {
+        const back = undoMove.mutateAsync({ id: j.id, eventId });
+        focusAfterUndo(`article[data-job-id="${j.id}"]`, back);
+        back.catch(() => handOn([j.id], () => false)); // a refused Undo leaves the row gone: hand on again, as after I applied
+      }),
       (e: Error) => moveFailedToast(j, e, retry, 'snooze'),
     );
   };
