@@ -1065,6 +1065,35 @@ describe('SearchesPage run window', () => {
     expect(select().value).toBe('all');
   });
 
+  it('a stored 3 reads back as 3 days', async () => {
+    localStorage.setItem('jh.searchRunDays', '3');
+    show();
+    await screen.findByRole('button', { name: /^Load more/ });
+    expect(asked).toEqual(['3']);
+    expect(select().value).toBe('3');
+  });
+
+  it('Load more keeps the list and every open card while the next window loads', async () => {
+    show();
+    await screen.findByRole('button', { name: 'Load more (3 older runs)' });
+    expect(cards()).toBe(2);
+    const second = document.querySelectorAll('[data-slot="collapsible-trigger"]')[1] as HTMLElement;
+    fireEvent.click(second); // the user opens the older of the two cards
+    expect(second.getAttribute('aria-expanded')).toBe('true');
+    server.use(http.get('*/api/searches/:id/runs', async ({ request }) => {
+      await new Promise((r) => setTimeout(r, 300));
+      const days = Number(new URL(request.url).searchParams.get('days'));
+      const kept = all.filter((r) => Date.parse(r.startedAt) >= Date.now() - days * DAY);
+      return HttpResponse.json({ runs: kept, olderCount: all.length - kept.length });
+    }));
+    fireEvent.click(screen.getByRole('button', { name: 'Load more (3 older runs)' }));
+    await new Promise((r) => setTimeout(r, 100)); // the 14-day window is still loading
+    expect(cards()).toBe(2);
+    expect(document.querySelectorAll('[data-slot="collapsible-trigger"]')[1].getAttribute('aria-expanded')).toBe('true');
+    await waitFor(() => expect(cards()).toBe(3));
+    expect(document.querySelectorAll('[data-slot="collapsible-trigger"]')[1].getAttribute('aria-expanded')).toBe('true');
+  });
+
   it('a stored value that is not a choice reads as 7 days', async () => {
     localStorage.setItem('jh.searchRunDays', '"soon"');
     show();

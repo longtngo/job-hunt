@@ -143,8 +143,8 @@ function Selected({ search: s, reason, onOpen, onDeleted }: { search: SearchView
       <label className="flex items-center gap-2 justify-self-start text-xs text-muted-foreground">Show runs from
         <select value={base ?? 'all'} onChange={(e) => { const v = e.target.value === 'all' ? null : (Number(e.target.value) as RunDays); setBase(v); setExtra(0); saveRunDays(v); }}
           className="h-8 rounded-lg border border-input bg-transparent px-2 text-sm text-foreground">
-          {RUN_DAYS.map((d) => <option key={d} value={d}>The last {d} days</option>)}
-          <option value="all">All</option>
+          {RUN_DAYS.map((d) => <option key={d} value={d}>the last {d} days</option>)}
+          <option value="all">all time</option>
         </select>
       </label>
       {!list ? (runs.data !== undefined || runs.isError) && <LoadError what="the runs" onRetry={() => void runs.refetch()} />

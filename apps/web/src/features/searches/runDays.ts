@@ -1,7 +1,7 @@
 import { safeJson } from '@/lib/utils';
 
 const KEY = 'jh.searchRunDays';
-export const RUN_DAYS = [7, 14, 30] as const;
+export const RUN_DAYS = [3, 7, 14, 30] as const;
 /** null: every run. */
 export type RunDays = (typeof RUN_DAYS)[number] | null;
 /** The run window setting: anything not stored as one of the choices (nothing, bad JSON, storage off) is 7 days. */
