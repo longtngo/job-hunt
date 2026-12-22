@@ -23,7 +23,7 @@ export function isNewer(a: string, b: string): boolean {
 
 export type CheckResult = { kind: 'newer'; version: string; url: string } | { kind: 'current' } | { kind: 'failed'; reason: string };
 
-/** What the latest release is next to `current`: newer, current, or failed with a short human reason (never raw internet text). Best-effort: never throws. */
+/** What the latest release is next to `current`: newer, current, or failed with a plain reason (never the raw error: main.ts logs that). Best-effort: never throws. */
 export async function checkLatest(
   fetchJson: (url: string) => Promise<unknown>,
   current: string,
@@ -44,7 +44,14 @@ export async function checkLatest(
     }
     return { kind: 'newer', version, url: `https://github.com/${REPO}/releases/tag/${tag}` };
   } catch (e) {
-    return { kind: 'failed', reason: e instanceof SyntaxError ? 'unexpected answer from GitHub' : (e instanceof Error ? e.message : String(e)).slice(0, 120) }; // a JSON SyntaxError quotes the body: never shown
+    // Recognised cases only; anything else says just that GitHub was not reached.
+    const { name, message } = e instanceof Error ? e : { name: '', message: '' };
+    let reason = "couldn't reach GitHub";
+    if (e instanceof SyntaxError || message === 'no body' || /^release answer over \d+ bytes$/.test(message)) reason = 'unexpected answer from GitHub';
+    else if (/^GitHub answered \d+$/.test(message)) reason = message;
+    else if (name === 'TimeoutError' || message.includes('aborted due to timeout') || /^net::ERR_(CONNECTION_)?TIMED_OUT$/.test(message)) reason = 'GitHub took too long to answer';
+    else if (/^net::ERR_(INTERNET_DISCONNECTED|NAME_NOT_RESOLVED|NAME_RESOLUTION_FAILED|NETWORK_CHANGED|ADDRESS_UNREACHABLE|NETWORK_IO_SUSPENDED)$/.test(message)) reason = "couldn't reach GitHub, check your internet connection";
+    return { kind: 'failed', reason };
   }
 }
 

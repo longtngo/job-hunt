@@ -63,18 +63,31 @@ describe('checkLatest', () => {
       expect((await run({ tag_name: tag })).lines).toEqual([`update check: ignored tag ${shown}`]);
     });
   });
-  it('failed with the error message when the fetch fails (a non-2xx message is passed through)', async () => {
-    expect(await checkLatest(async () => { throw new Error('offline'); }, '2026.12.1')).toEqual({ kind: 'failed', reason: 'offline' });
-    expect(await checkLatest(async () => { throw new Error('GitHub answered 403'); }, '2026.12.1')).toEqual({ kind: 'failed', reason: 'GitHub answered 403' });
-    expect(await checkLatest(async () => { throw 'odd'; }, '2026.12.1')).toEqual({ kind: 'failed', reason: 'odd' });
+  const failed = async (e: unknown) => checkLatest(async () => { throw e; }, '2026.12.1');
+  const UNEXPECTED = 'unexpected answer from GitHub';
+  const SLOW = 'GitHub took too long to answer';
+  const OFFLINE = "couldn't reach GitHub, check your internet connection";
+  const UNREACHED = "couldn't reach GitHub";
+  it.each<[string, unknown, string]>([
+    ['no body', new Error('no body'), UNEXPECTED],
+    ['an answer over the cap', new Error('release answer over 262144 bytes'), UNEXPECTED],
+    ['a status GitHub answered', new Error('GitHub answered 403'), 'GitHub answered 403'],
+    ['the abort signal timing out', new DOMException('x', 'TimeoutError'), SLOW],
+    ['a timeout known by its text', new Error('The operation was aborted due to timeout'), SLOW],
+    ...['ERR_TIMED_OUT', 'ERR_CONNECTION_TIMED_OUT'].map((c): [string, unknown, string] => [c, new Error(`net::${c}`), SLOW]),
+    ...['ERR_INTERNET_DISCONNECTED', 'ERR_NAME_NOT_RESOLVED', 'ERR_NAME_RESOLUTION_FAILED', 'ERR_NETWORK_CHANGED', 'ERR_ADDRESS_UNREACHABLE', 'ERR_NETWORK_IO_SUSPENDED']
+      .map((c): [string, unknown, string] => [c, new Error(`net::${c}`), OFFLINE]),
+    ['an unknown code', new Error('net::ERR_CERT_AUTHORITY_INVALID'), UNREACHED],
+    ['a thrown non-Error', 'net::ERR_TIMED_OUT', UNREACHED],
+    ['a long message', new Error('x'.repeat(500)), UNREACHED],
+    ['a status with more text after it', new Error('GitHub answered 403 <html>'), UNREACHED],
+  ])('says why in plain words for %s', async (_n, e, reason) => {
+    expect(await failed(e)).toEqual({ kind: 'failed', reason });
   });
   it('a JSON SyntaxError (its message quotes the body) gives the fixed reason, never the body', async () => {
     const fetchJson = async () => JSON.parse('<!DOCTYPE html><title>portal</title>');
     expect(await checkLatest(fetchJson, '2026.12.1')).toEqual({ kind: 'failed', reason: 'unexpected answer from GitHub' });
   });
-  it('a long error message is cut to 120 characters', async () => {
-    const r = await checkLatest(async () => { throw new Error('x'.repeat(500)); }, '2026.12.1');
-    expect(r).toEqual({ kind: 'failed', reason: 'x'.repeat(120) });  });
 });
 
 describe('updateDialog', () => {
