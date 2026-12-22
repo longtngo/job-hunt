@@ -275,7 +275,8 @@ export function ScoreRowLook({ label, ai, mine, before = null, cols = 3, onSet, 
 }) {
   const shown = mine ?? ai;
   const name = rowName(label, mine, ai, before, empty);
-  const resetBtn = (on: () => void) => <Button size="sm" variant="ghost" className="size-6 p-0 text-muted-foreground" title={resetTitle} aria-label={`Reset ${label}`} onClick={on}><RotateCcw className="size-3.5" /></Button>;
+  // ↺ skips a double click's second click (detail 2): it lands on what the first put there, the next row's ↺ or this row's once the save relabels it.
+  const resetBtn = (on: () => void) => <Button size="sm" variant="ghost" className="size-6 p-0 text-muted-foreground" title={resetTitle} aria-label={`Reset ${label}`} onClick={(e) => { if (e.detail < 2) on(); }}><RotateCcw className="size-3.5" /></Button>;
   // The AI's rate: struck once the criterion is rated, else the value it gave, else what stands in for a number on this row.
   const aiCol = ai == null
     ? <span className={cn('text-muted-foreground', empty && 'italic')}>{empty ?? '–'}</span>

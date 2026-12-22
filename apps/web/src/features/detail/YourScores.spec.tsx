@@ -405,6 +405,17 @@ describe('your scores in the fit breakdown', () => {
     await waitFor(() => expect(slider('Pay').value).toBe('3')); // the uncontrolled bar takes the reset through the sync, not a re-render
   });
 
+  // A double tap's second click (detail 2) lands on what the first put there: the row's own ↺ once the save clears the rating, or the
+  // next row's ↺ once the caption re-wraps and the rows move. Keyboard Enter/Space is detail 0, a single tap detail 1: both reset.
+  describe("a rated row's ↺ ignores a double click's second click", () => {
+    it.each([[2, 0], [1, 1], [0, 1]])('a click with detail %i sends %i PUT', async (clicks, sent) => {
+      await open(noTick());
+      fireEvent.click(within(row('Pay')).getByRole('button', { name: 'Reset Pay' }), { detail: clicks });
+      await settle(50);
+      expect(puts).toHaveLength(sent);
+    });
+  });
+
   it('a failed drag of a criterion you had rated says your earlier rating shows', async () => {
     replies = [{ status: 500 }];
     await open(partly());
