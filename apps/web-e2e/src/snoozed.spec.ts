@@ -7,7 +7,7 @@ const WAIT = { timeout: 30_000 };
 const made: number[] = [];
 let n = 0;
 
-async function add(request: APIRequestContext, company = `Snooze${Date.now().toString(36)}${n++}`) {
+async function add(request: APIRequestContext, company = `Snooze${Date.now().toString(36)}w${test.info().workerIndex}n${n++}`) {
   const r = await request.post('/api/jobs/manual', { headers: H, data: { company, title: 'Engineer', description: `Company: ${company}\nBuild services.` } });
   expect(r.ok()).toBe(true);
   const { id } = ((await r.json()) as { created: { id: number } }).created;
