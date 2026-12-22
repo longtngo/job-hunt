@@ -540,6 +540,26 @@ describe('Edit mode', () => {
     expect(row('Bonus & equity').querySelector('b')?.textContent).toBe('5.0');
   });
 
+  // Where the panel cannot scroll there is no pointercancel: a finger that went mostly up or down is still no rating.
+  const finger = (bar: HTMLElement, type: string, clientX: number, clientY: number, pointerType = 'touch') => fireEvent(bar, Object.assign(new Event(type, { bubbles: true }), { pointerType, clientX, clientY }));
+  it.each([
+    ['a finger going down', 'touch', 5, 60, null],
+    ['a finger going up', 'touch', 5, -60, null],
+    ['a finger going sideways', 'touch', 60, 20, '9.0'],
+    ['a tap that wobbles', 'touch', 0, 8, '9.0'],
+    ['a mouse ending far below', 'mouse', 5, 60, '9.0'],
+  ])('%s, another row re-rendering mid-gesture', async (_, type, dx, dy, rated) => {
+    await openEditing(detail(1, { score: 6.4, scoreDetail: AI }));
+    const bar = slider('Skills');
+    finger(bar, 'pointerdown', 100, 100, type);
+    fireEvent.input(bar, { target: { value: '9' } });
+    drag('Level', '2'); // the draft moves, so every row renders again while the finger is down
+    finger(bar, 'pointerup', 100 + dx, 100 + dy, type);
+    fireEvent(bar, new Event('change', { bubbles: true }));
+    expect(row('Skills').querySelector('b')?.textContent ?? null).toBe(rated);
+    expect(bar.value).toBe(rated == null ? '7' : '9');
+  });
+
   // A refetch can move the AI's score onto what you drafted: a value equal to the AI's is no rating at send time either.
   it.each([
     ['none of yours: nothing is sent', 'Skills', 'skills', '9', []],

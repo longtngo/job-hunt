@@ -134,23 +134,38 @@ export function rowName(label: string, mine: number | null, ai: number | null, b
  * that render repaints the fill from `shown` too. */
 export function ScoreBar({ shown, name, onSet, knob = false, inert = false }: { shown: number | null; name: string; onSet: (n: number) => void; /** A visible round thumb (the detail panel's Edit). */ knob?: boolean; /** Takes no pointer or key while a save is out (focus is on the check button then). */ inert?: boolean }) {
   const ref = useRef<HTMLInputElement>(null);
+  // The latest of both, for listeners bound once: re-binding them on a render mid-gesture would forget where the finger went down.
+  const set = useRef(onSet);
+  const now = useRef(shown);
+  set.current = onSet;
+  now.current = shown;
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    // A finger that starts a scroll on the bar has already moved it: the browser then fires pointercancel, and `change` still follows on
-    // release (measured in chromium, `touch-action: pan-y` or not). So the cancel puts the bar back and that `change` is dropped.
-    // ponytail: relies on pointercancel coming before `change`; hold the value until pointerup if a browser orders them otherwise.
-    let before = { value: el.value, fill: el.style.backgroundImage };
-    let cancelled = false;
-    const on = {
-      pointerdown: () => { before = { value: el.value, fill: el.style.backgroundImage }; },
-      pointercancel: () => { cancelled = true; el.value = before.value; el.style.backgroundImage = before.fill; },
-      input: () => { cancelled = false; }, // any later adjustment (a drag, a key, a screen reader) comes as `input` first
-      change: () => { if (!cancelled) onSet(Number(el.value)); },
+    // A finger that starts a scroll on the bar has already moved it, so the bar is put back to what it showed. Where the page scrolls,
+    // the browser says so with pointercancel. Where it cannot (the panel at its top, or too short to scroll) there is none, only a
+    // pointerup far down or up from the pointerdown, followed by `change` (measured in chromium). Chromium sends no `change` once the
+    // value is restored; `dropped` guards a browser that would.
+    let from = { x: 0, y: 0 };
+    let dropped = false;
+    const restore = () => {
+      dropped = true;
+      el.value = String(now.current ?? 0);
+      el.style.backgroundImage = now.current == null ? '' : barFill(now.current);
     };
-    for (const [type, h] of Object.entries(on)) el.addEventListener(type, h);
-    return () => { for (const [type, h] of Object.entries(on)) el.removeEventListener(type, h); };
-  }, [onSet]);
+    const on = {
+      pointerdown: (e: PointerEvent) => { from = { x: e.clientX, y: e.clientY }; },
+      pointercancel: restore,
+      pointerup: (e: PointerEvent) => {
+        const dy = Math.abs(e.clientY - from.y);
+        if (e.pointerType === 'touch' && dy > 10 && dy > Math.abs(e.clientX - from.x)) restore();
+      },
+      input: () => { dropped = false; }, // any later adjustment (a drag, a key, a screen reader) comes as `input` first
+      change: () => { if (!dropped) set.current(Number(el.value)); },
+    };
+    for (const [type, h] of Object.entries(on)) el.addEventListener(type, h as EventListener);
+    return () => { for (const [type, h] of Object.entries(on)) el.removeEventListener(type, h as EventListener); };
+  }, []);
   // External updates land on the uncontrolled node: ↺ and Back to the AI's scores move `shown`.
   useEffect(() => {
     const el = ref.current;
@@ -242,6 +257,13 @@ export function draftScore(draft: YourScoresPatch, k: BreakdownKey, n: number | 
   return n != null && n !== ai ? { ...m, [k]: n } : saved == null ? m : { ...m, [k]: null };
 }
 
+/** What a draft sends: draftScore again, as a refetch may have moved the AI's score onto a drafted value since the drag, less what
+ * is already saved. Shared by the panel and the rejected card. */
+export function draftChanges(d: JobDetail, draft: YourScoresPatch, saved: YourScores): YourScoresPatch {
+  const now = BREAKDOWN_KEYS.reduce((m, k) => (k in m ? draftScore(m, k, m[k] ?? null, aiOf(d, k), saved[k]) : m), draft);
+  return Object.fromEntries(Object.entries(now).filter(([k, v]) => v !== (saved[k as BreakdownKey] ?? null)));
+}
+
 /** The AI's score of one criterion at the precision the row displays (1 decimal). */
 const aiOf = (d: JobDetail, k: BreakdownKey) => { const raw = d.scoreDetail?.breakdown?.[k]; return raw == null ? null : Number(raw.toFixed(1)); };
 
@@ -302,9 +324,7 @@ function YourBreakdown({ d }: { d: JobDetail }) {
   const out = useRef(false);
   const send = () => {
     if (out.current) return;
-    // draftScore again: a refetch may have moved the AI's score onto a drafted value since the drag.
-    const now = BREAKDOWN_KEYS.reduce((m, k) => (k in m ? draftScore(m, k, m[k] ?? null, aiOf(d, k), saved[k]) : m), draft ?? {});
-    const changed = Object.fromEntries(Object.entries(now).filter(([k, v]) => v !== (saved[k as BreakdownKey] ?? null)));
+    const changed = draftChanges(d, draft ?? {}, saved);
     if (!Object.keys(changed).length) return leave();
     // mutateAsync: the box can be gone before it settles (sheet closed, Why collapsed), and then a toast must say it failed.
     const lost = track(`scores-${d.id}`, copy.yours.lostSaveError(jobInSentence(d)));

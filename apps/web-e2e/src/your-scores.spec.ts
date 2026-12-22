@@ -274,6 +274,16 @@ test.describe('touch', () => {
     await finger(bar, 0.1, 0, 0);
     await expect.poll(async () => Number(await bar.inputValue())).toBeLessThan(3);
     await expect(yours).toHaveText(`${await bar.inputValue()}.0`);
+    // At the panel's top a downward swipe scrolls nothing, so the browser cancels nothing.
+    await sheet.evaluate((d) => { d.scrollTop = 0; });
+    const set = await bar.inputValue();
+    for (const [at, dx] of [[0.9, 6], [0.9, 40]]) {
+      await finger(bar, at, dx, 250);
+      await page.waitForTimeout(300); // as above
+      expect(await sheet.evaluate((d) => d.scrollTop)).toBe(0);
+      await expect(bar).toHaveValue(set);
+      await expect(yours).toHaveText(`${set}.0`);
+    }
     expect(puts).toEqual([]);
   });
 });

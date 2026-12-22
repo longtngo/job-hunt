@@ -7,7 +7,7 @@ import { ApiError } from '@/api/client';
 import { useJob, useLostSave, useMoveBack, useSetScores } from '@/api/hooks';
 import { companyLabel } from '@/lib/format';
 import { cn } from '@/lib/utils';
-import { draftScore, rowExtras, ScoreRowLook } from '@/features/detail/Sections';
+import { draftChanges, draftScore, rowExtras, ScoreRowLook } from '@/features/detail/Sections';
 
 type Key = (typeof BREAKDOWN_KEYS)[number];
 const f1 = (n: number) => n.toFixed(1);
@@ -63,7 +63,8 @@ export function CardScores({ job: j, entry, line, onClose, send, inert, ed }: Ca
 
   const d = q.data;
   const clears = !!overall && clearsLine(overall.score, line);
-  const changed = Object.keys(draft).length > 0;
+  const changes = d ? draftChanges(d, draft, d.yourScores) : {};
+  const changed = Object.keys(changes).length > 0;
   // With nothing changed, Save still moves a job your saved scores already lift above the line (moved back, then Undo; or rated in the
   // panel while Done); below the line there is nothing to save.
   const canSave = changed || clears;
@@ -78,7 +79,7 @@ export function CardScores({ job: j, entry, line, onClose, send, inert, ed }: Ca
 
   const valueOf = (k: Key) => `[data-k="${k}"] input`; // the row's bar: the control a ↺ takes focus away from
   const save = () => {
-    const p = clears ? send(() => moveBack.mutateAsync({ eventId: entry.eventId, ...(changed && { scores: draft }) }), true) : send(() => setScores.mutateAsync(draft), false);
+    const p = clears ? send(() => moveBack.mutateAsync({ eventId: entry.eventId, ...(changed && { scores: changes }) }), true) : send(() => setScores.mutateAsync(changes), false);
     if (!p) return;
     setError(null);
     // The error shows in this editor while it is open; Cancel, or the Inbox going, takes it away, and then a toast says so.

@@ -97,6 +97,37 @@ const saveBtn = (name: string) => inCard().getByRole('button', { name });
 const disabled = (b: HTMLElement) => b.getAttribute('aria-disabled') === 'true';
 
 describe('Change scores in a rejected card', () => {
+  // A refetch can move the AI's score onto what you drafted: what equals the AI's by then is no rating, on either save path.
+  const refetchAi = async (drags: [string, string][], breakdown: object, saved: YourScores = {}) => {
+    d = { ...d, yourScores: saved };
+    const qc = testQueryClient();
+    render(<QueryClientProvider client={qc}><div role="tabpanel" data-state="active"><Live /></div></QueryClientProvider>);
+    await screen.findByText('Datadog');
+    fireEvent.click(changeBtn());
+    await inCard().findByRole('list', { name: 'Fit breakdown' });
+    for (const [label, v] of drags) drag(label, v);
+    d = { ...d, scoreDetail: { ...AI, breakdown: { ...AI.breakdown, ...breakdown } } };
+    await act(() => qc.invalidateQueries({ queryKey: ['job'] }));
+    await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+  };
+
+  it('a draft the AI moved onto is no change: Save stays disabled below the line', async () => {
+    await refetchAi([['Skills', '9']], { skills: 9, level: 1 });
+    expect(disabled(saveBtn(copy.rejected.saveStay))).toBe(true);
+  });
+
+  it('the move back sends only what still differs from the AI', async () => {
+    await refetchAi([['Skills', '9'], ['Location', '9']], { skills: 9 });
+    fireEvent.click(saveBtn(copy.rejected.saveMove));
+    await waitFor(() => expect(calls).toEqual([{ method: 'POST', url: '/api/jobs/1/move-back', body: { eventId: 10, scores: { location: 9 } } }]));
+  });
+
+  it('a save clears your rating the AI moved onto', async () => {
+    await refetchAi([['Pay', '5']], { pay: 5 }, { pay: 2 });
+    fireEvent.click(saveBtn(copy.rejected.saveStay));
+    await waitFor(() => expect(calls).toEqual([{ method: 'PUT', url: '/api/jobs/1/scores', body: { pay: null } }]));
+  });
+
   it('skills 8 and location 9 give 6.8, which clears the line: Save and move sends both with the event, toasts, and Undo moves it back (I11)', async () => {
     await start();
     expect(inCard().getByText(copy.rejected.editTitle('Datadog'))).toBeTruthy();
