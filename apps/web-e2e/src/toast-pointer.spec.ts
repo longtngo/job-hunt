@@ -23,7 +23,7 @@ test("a toast's Undo can be clicked while the job panel is open", async ({ page,
       const m = await import(/* @vite-ignore */ url);
       m.toast('Cover probe', { duration: 60_000 });
     });
-    await expect(page.locator('[data-sonner-toast][data-front="true"]')).toContainText('Cover probe');
+    await expect(toast).toHaveAttribute('data-front', 'false');
     await clickToast(page, toast, 'Undo');
     await expect.poll(async () => ((await (await request.get(`/api/jobs/${id}`)).json()) as { status: string }).status, { timeout: 30_000 }).not.toBe('snoozed');
     await page.waitForTimeout(800); // past the panel's close animation, which would still show it
@@ -205,6 +205,8 @@ test('Escape from the toaster collapses it, keeps the job panel and returns focu
 
 test('with no modal, sonner returns focus to Add jobs after a toast action by keyboard', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
+  // No jobs: another file's wake toast would outlast ours, and sonner hands focus back only when the last toast goes.
+  await page.route((u) => u.pathname === '/api/jobs', (route) => route.fulfill({ json: { jobs: [], noProfile: false, rejected: [], line: 5 } }));
   await page.goto('/');
   const add = page.getByRole('button', { name: 'Add jobs' }).first();
   await add.waitFor({ timeout: 60_000 });

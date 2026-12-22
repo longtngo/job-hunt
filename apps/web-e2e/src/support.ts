@@ -1,4 +1,4 @@
-import type { Locator, Page } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
 
 /** Two frames: Chromium moves focus off a removed or disabled element at its next rendering update, not when the DOM changes. */
 export const frames = (page: Page) => page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
@@ -55,10 +55,17 @@ const measure = (loc: Locator) => loc.evaluateAll((els) => {
 });
 
 /** Click a toast's button. Specs share one server, so another file's toast can cover ours in sonner's collapsed stack, and click()'s
- * hit test fails before it moves the mouse: hover the front toast first, which opens the stack as a real pointer would. */
+ * hit test fails before it moves the mouse: hover the front toast first, which opens the stack as a real pointer would. A toast landing
+ * mid-hover covers it again, so the pair repeats. The trial click does the waiting: a real click that lands near its own deadline
+ * throws after it has clicked, and the retry would then look for a toast that is gone. Sonner shows three toasts: with ours as the
+ * fourth, it cannot be clicked. */
 export const clickToast = async (page: Page, toast: Locator, name: string) => {
-  await page.locator('[data-sonner-toast][data-front="true"]').hover({ timeout: 10_000 });
-  await toast.getByRole('button', { name }).click({ timeout: 10_000 });
+  await expect(async () => {
+    await page.locator('[data-sonner-toast][data-front="true"]').hover({ timeout: 1000 });
+    const button = toast.getByRole('button', { name });
+    await button.click({ trial: true, timeout: 1000 });
+    await button.click({ timeout: 5000 });
+  }).toPass({ timeout: 10_000 });
 };
 
 /** A job as GET /api/jobs lists it, for specs that answer the API themselves. */
