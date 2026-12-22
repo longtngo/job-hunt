@@ -797,13 +797,15 @@ export class JobsService implements OnModuleInit {
       const last = tx.select().from(statusEvents).where(eq(statusEvents.jobId, jobId)).orderBy(desc(statusEvents.id)).limit(1).get();
       if (!last || last.id !== eventId || !last.fromStatus || j.archivedAt) throw nothing();
       // Positive parse: an unreadable record (or none: a system move, a move back) refuses rather than restoring garbage.
-      let u: Partial<Record<'outcome' | 'followUpOn' | 'followUpReason' | 'statusChangedAt' | 'snoozeUntil' | 'snoozeForever', unknown>> | null;
+      let u: Partial<Record<'outcome' | 'followUpOn' | 'followUpReason' | 'statusChangedAt' | 'snoozeUntil' | 'snoozeForever' | 'flagged', unknown>> | null;
       try { u = JSON.parse(last.undoJson ?? 'null'); } catch { throw nothing(); }
       const str = (v: unknown) => v === null || typeof v === 'string';
       if (!u || !str(u.outcome) || !str(u.followUpOn) || !str(u.followUpReason) || !Number.isFinite(u.statusChangedAt)) throw nothing();
       // Only a move out of snoozed carries a wake time to put back; a record without the key (an older move) restores none.
       if (u.snoozeUntil != null && !Number.isFinite(u.snoozeUntil)) throw nothing();
       if (u.snoozeForever !== undefined && typeof u.snoozeForever !== 'boolean') throw nothing(); // a record without the key (an older move) restores no flag
+      // A copy that was waiting when moved, its flag since cleared by Different: putting it back would leave it initialized with nothing queued and no way on.
+      if (u.flagged === true && j.duplicateOf === null) throw nothing();
       if (this.now() - last.at.getTime() > UNDO_WINDOW) throw new BadRequestException('Too late to undo that move');
       tx.update(ratingEvents).set({ statusEventId: null }).where(and(eq(ratingEvents.statusEventId, last.id), eq(ratingEvents.by, 'agent'))).run();
       tx.delete(ratingEvents).where(eq(ratingEvents.statusEventId, last.id)).run(); // foreign keys need it gone first
@@ -1101,7 +1103,7 @@ export class JobsService implements OnModuleInit {
         .values({
           jobId, fromStatus: j.status, toStatus: to, outcome: opts.outcome ?? null, note: opts.note ?? null, at, followUpSet,
           // What Undo puts back: the row as it was before a user's move.
-          undoJson: by === 'user' ? JSON.stringify({ outcome: j.outcome, followUpOn: j.followUpOn, followUpReason: j.followUpReason, statusChangedAt: j.statusChangedAt.getTime(), snoozeUntil: j.snoozeUntil?.getTime() ?? null, snoozeForever: j.snoozeForever, agent: opts.agentSignal !== undefined || undefined }) : null,
+          undoJson: by === 'user' ? JSON.stringify({ outcome: j.outcome, followUpOn: j.followUpOn, followUpReason: j.followUpReason, statusChangedAt: j.statusChangedAt.getTime(), snoozeUntil: j.snoozeUntil?.getTime() ?? null, snoozeForever: j.snoozeForever, agent: opts.agentSignal !== undefined || undefined, flagged: stoppedByFlag(j) || undefined }) : null,
           refreshScore: opts.dismiss?.refresh ? opts.dismiss.score : null, refreshBelow: opts.dismiss?.refresh ? opts.dismiss.below : null, dismissScore: opts.dismiss?.score ?? null, dismissBelow: opts.dismiss?.below ?? null, dismissQuiet: opts.dismiss?.quiet || null, dupRun: opts.dupRun ?? null,
         })
         .returning({ id: statusEvents.id }).get();

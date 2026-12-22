@@ -3729,6 +3729,27 @@ describe('OK, move back and their Undos', () => {
         expect(stoppedByFlag(status(w.id))).toBe(true);
         expect(answers(w.id)).toEqual([]);
       });
+      it.each([
+        ['Same', (id: number) => f.svc.sameCopy(id).eventId, [true, false]],
+        ["the user's own move to Done", (id: number) => f.svc.setStatus(id, 'done', 'user', { outcome: 'Abandoned' }).eventId!, []],
+      ] as const)('%s, then Different: Undo is refused, never bringing it back waiting without its flag', (_l, move, said) => {
+        const orig = mk('https://o.com/j/1');
+        const [w, other] = [waiting('https://a.com/j/1', orig), waiting('https://b.com/j/1', orig)];
+        const eventId = move(w.id);
+        f.svc.notDuplicate(w.id);
+        const before = events(w.id);
+        expect(() => f.svc.undoMove(w.id, eventId)).toThrow('Nothing to undo.');
+        expect([status(w.id).status, answers(w.id).map((a) => a.same), events(w.id)]).toEqual(['done', said, before]);
+        expect([status(other.id).status, stoppedByFlag(status(other.id))]).toEqual(['initialized', true]);
+      });
+      it("Undo of a move on a never-flagged job noted 'duplicate' still works with no flag", () => {
+        const orig = mk('https://o.com/j/1');
+        const other = waiting('https://b.com/j/1', orig);
+        const plain = mk('https://a.com/j/1');
+        const eventId = f.svc.setStatus(plain, 'done', 'user', { outcome: 'Abandoned', note: 'duplicate' }).eventId!;
+        f.svc.undoMove(plain, eventId);
+        expect([status(plain).status, stoppedByFlag(status(other.id))]).toEqual(['initialized', true]);
+      });
       it('refuses an archived copy, an Inbox job, a moved copy and a plain job, writing nothing', () => {
         const orig = mk('https://o.com/j/1');
         const arch = waiting('https://a.com/j/1', orig);
