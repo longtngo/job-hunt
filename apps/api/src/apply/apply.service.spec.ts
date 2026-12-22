@@ -1540,6 +1540,15 @@ describe('sanitize round 1, batch B', () => {
     expect(svc.summary().finished.find((v) => v.jobId === a)?.jobStatus).toBe('done');
   });
 
+  it('a submitted run\'s row says its job is archived, by the service\'s own archive', () => {
+    const [a, b] = [job(), job()];
+    for (const jobId of [a, b]) f.handle.db.insert(applyRuns).values({ jobId, state: 'submitted', endedAt: new Date(), createdAt: new Date() }).run();
+    f.svc.patch(a, { archived: true });
+    const of = (id: number) => svc.summary().finished.find((v) => v.jobId === id);
+    expect(of(a)?.jobArchived).toBe(true);
+    expect(of(b)?.jobArchived).toBe(false);
+  });
+
   describe('B3: the screencast follows the viewer', () => {
     /** A page whose CDP sessions are recorded; `frame(n, data)` is Chrome sending one. */
     const castPage = () => {

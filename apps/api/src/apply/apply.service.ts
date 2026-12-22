@@ -1060,6 +1060,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
       startedAt: r.startedAt?.toISOString() ?? null, endedAt: r.endedAt?.toISOString() ?? null,
       jobBack: !!s && inInbox(s),
       jobStatus: s?.status ?? null,
+      jobArchived: !!s?.archived,
       control: l?.runner.control ?? 'agent',
       ...this.heldBy(r, s),
     };

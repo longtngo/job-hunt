@@ -92,6 +92,10 @@ describe('apply', () => {
     expect(sub('ingested')).toBe('Nov 21, 16:05 · now in Inbox');
     expect(sub('snoozed')).toBe('Nov 21, 16:05 · now in Snoozed');
     expect(sub(null)).toBe('Nov 21, 16:05');
+    // Archived: the job is in no list, so no "now in"; not archived reads as before.
+    const arch = (jobArchived: boolean) => applyCopy.finished({ state: 'submitted', reason: null, filled: true, jobBack: false, jobStatus: 'applied', jobArchived }, 'Nov 21, 16:05');
+    expect(arch(true)).toBe('Nov 21, 16:05 · archived');
+    expect(arch(false)).toBe('Nov 21, 16:05 · now in Applied');
     expect(f('submitted', null)).toBe('Nov 21, 16:05');
     expect(f('closed', 'closed-by-you', true, true)).toBe('Stopped by you, not submitted · back in the Inbox');
     expect(f('closed', 'timed-out')).toBe('Timed out, nothing sent');
