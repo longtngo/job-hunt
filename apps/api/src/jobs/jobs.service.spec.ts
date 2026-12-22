@@ -1055,6 +1055,63 @@ describe('follow-up', () => {
   });
 });
 
+describe('an archived job takes no AI work (item 152)', () => {
+  const REFUSAL = new BadRequestException('Restore the job first');
+  /** An archived job beside a live one, both with pasted text; the enqueue log starts empty. */
+  const pair = () => {
+    const [arch, live] = [mk('https://a.com/j/1'), mk('https://b.com/j/1')];
+    for (const id of [arch, live]) f.handle.db.update(jobs).set({ sourceText: 'pasted', clientOverride: 'Acme' }).where(eq(jobs.id, id)).run();
+    f.svc.patch(arch, { archived: true });
+    f.calls.length = 0;
+    return { arch, live };
+  };
+
+  it.each([
+    ['read from the link', 'read', true, {}],
+    ['screen', 'screen', false, {}],
+    ['research with a typed client', 'research', false, { client: 'Stripe' }],
+    ['score', 'score', false, {}],
+  ] as const)('%s: refused on the archived job, nothing enqueued or written; the live job queues', (_l, kind, fromLink, opts) => {
+    const { arch, live } = pair();
+    const before = status(arch);
+    expect(() => f.svc.run(arch, kind, fromLink, opts)).toThrow(REFUSAL);
+    expect(f.calls).toEqual([]);
+    expect(status(arch)).toEqual(before);
+    f.svc.run(live, kind, fromLink, opts);
+    expect(f.calls.map((c) => [c.jobId, c.kind])).toEqual([[live, kind]]);
+  });
+
+  it('Don\'t adjust is refused and the flag rolls back; the live job takes it', () => {
+    const { arch, live } = pair();
+    expect(() => f.svc.setAdjust(arch, false)).toThrow(REFUSAL);
+    expect([status(arch).noAdjust, f.calls]).toEqual([false, []]);
+    f.svc.setAdjust(live, false);
+    expect([status(live).noAdjust, f.calls.map((c) => c.jobId)]).toEqual([true, [live]]);
+  });
+
+  it('the automatic stale request stays a silent no-op', () => {
+    const { arch } = pair();
+    expect(() => f.svc.run(arch, 'research', false, { intent: 'stale' })).not.toThrow();
+    expect(f.calls).toEqual([]);
+  });
+
+  it('Read it: pasted text is refused and nothing written; the live job queues', async () => {
+    const { arch, live } = pair();
+    await expect(f.svc.setSource(arch, { text: 'new post' })).rejects.toThrow(REFUSAL);
+    expect([status(arch).sourceText, f.calls]).toEqual(['pasted', []]);
+    await f.svc.setSource(live, { text: 'new post' });
+    expect(f.calls.map((c) => [c.jobId, c.kind])).toEqual([[live, 'read']]);
+  });
+
+  it('Read it: an Archive landing while the PDF is read is refused too', async () => {
+    const { live: id } = pair();
+    const reading = f.svc.setSource(id, { pdfPath: FIXTURE_PDF });
+    f.svc.patch(id, { archived: true });
+    await expect(reading).rejects.toThrow(REFUSAL);
+    expect([status(id).sourceText, f.calls]).toEqual(['pasted', []]);
+  });
+});
+
 describe('run: research intents, the stale guard and a typed client', () => {
   const post = { companyName: 'Ladders', positionTitle: 'Eng' };
   const facts = [{ key: 'news', value: 'x', sources: [], vsPost: 'not_in_post' }];
@@ -2141,7 +2198,6 @@ describe('run rules for a job with no link (I6, I8, I14)', () => {
     });
     // the chain is the hand job's rule only; a linked job keeps the blocked score it had before item 1.
     it.each([
-      ['archived, quick check failed', { archivedAt: new Date() }, 'failed'],
       ['Done, quick check cut', { status: 'done' }, 'superseded'],
       ['open, quick check failed', {}, 'failed'],
     ] as const)('a linked job with no research since its read (%s) -> score, never screen', (_, set, screen) => {

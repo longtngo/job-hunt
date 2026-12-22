@@ -1,4 +1,4 @@
-import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import type { Round, RoundInput, RoundPatch } from '@jh/shared';
 import { and, asc, eq, inArray, max } from 'drizzle-orm';
 import type { DbHandle } from '../db/db';
@@ -76,6 +76,8 @@ export class RoundsService {
   }
 
   research(id: number): { runId: number } {
-    return { runId: this.enqueuer.enqueue(this.round(id).jobId, 'round', id) };
+    const { jobId } = this.round(id);
+    if (this.jobsSvc.job(jobId).archivedAt) throw new BadRequestException('Restore the job first'); // an archived job takes no AI slot
+    return { runId: this.enqueuer.enqueue(jobId, 'round', id) };
   }
 }

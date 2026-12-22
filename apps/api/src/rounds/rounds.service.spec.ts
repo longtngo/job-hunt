@@ -1,4 +1,4 @@
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { jobs, runs, statusEvents } from '../db/schema';
@@ -91,6 +91,16 @@ describe('research', () => {
     f.calls.length = 0;
     expect(svc.research(r.id)).toEqual({ runId: 1 });
     expect(f.calls).toEqual([{ jobId: id, kind: 'round', roundId: r.id }]);
+  });
+  it('refuses a round of an archived job, enqueuing nothing; a live job\'s round still queues', () => {
+    const [arch, live] = [jobAt('interviewing'), f.svc.create(['https://b.com/j/2'], false).created[0].id];
+    const [a, b] = [svc.add(arch, { kind: 'a', people: [] }), svc.add(live, { kind: 'b', people: [] })];
+    f.svc.patch(arch, { archived: true });
+    f.calls.length = 0;
+    expect(() => svc.research(a.id)).toThrow(new BadRequestException('Restore the job first'));
+    expect(f.calls).toEqual([]);
+    svc.research(b.id);
+    expect(f.calls).toEqual([{ jobId: live, kind: 'round', roundId: b.id }]);
   });
   it('404s unknown round and enqueues nothing', () => {
     expect(() => svc.research(9)).toThrow(NotFoundException);

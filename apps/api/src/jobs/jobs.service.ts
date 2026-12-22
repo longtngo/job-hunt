@@ -1461,6 +1461,8 @@ export class JobsService implements OnModuleInit {
       if (!text.trim()) throw bad;
     }
     this.db.transaction(() => {
+      // Read here, not above: an Archive can land while the PDF is read.
+      if (this.job(jobId).archivedAt) throw new BadRequestException('Restore the job first');
       this.db.update(jobs).set({ sourceText: text }).where(eq(jobs.id, jobId)).run();
       this.enqueuer.enqueue(jobId, 'read');
     });
@@ -1495,6 +1497,8 @@ export class JobsService implements OnModuleInit {
     const research = kind === 'research'; // an intent and a typed client belong to a research run only
     const client = research ? opts.client : undefined;
     if (research && opts.intent === 'stale' && !this.staleGuard(j, rs)) return;
+    // After the stale guard, so an automatic request on an archived job stays silent; a user's request is told why (patch: no AI slot).
+    if (j.archivedAt) throw new BadRequestException('Restore the job first');
     // A quick check on a stopped copy would carry it on with the note left in place.
     if (kind === 'screen' && stoppedByFlag(j)) throw new BadRequestException('Choose Not the same job or Apply anyway first.');
     // Only one intent is ever stored: a stale request that passed the guard is a refresh like any other (I13).

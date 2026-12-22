@@ -167,7 +167,7 @@ describe('I4 prerequisites', () => {
     s.svc.patch(A, { archived: true }); // supersedes the held research; its newest run stays superseded (a never-run one: the copy test)
     await flush();
     expect(runsOf(A, 'research')).toMatchObject([{ state: 'superseded' }]);
-    s.svc.run(A, 'score');
+    s.pipe.enqueue(A, 'score'); // the queue's own: a user's request on an archived job is refused
     await flush();
     const [score] = runsOf(A, 'score');
     expect(score).toMatchObject({ state: 'failed', errorKind: 'blocked', attempts: 0 });
@@ -1388,6 +1388,29 @@ describe('archiving cancels a job\'s pipeline', () => {
     expect(runsOf(A, 'score').at(-1)).toMatchObject({ state: 'done' });
     expect(runsOf(B, 'score').at(-1)).toMatchObject({ state: 'done' });
     expect([...runsOf(A), ...runsOf(B)].filter((r) => r.state === 'queued' || r.state === 'running')).toEqual([]);
+  });
+});
+
+describe('AI work on an archived job (item 152)', () => {
+  it('a failed research is not retried while archived; after Restore it is, and finishes', async () => {
+    let A = 0, broken = true;
+    const f = fakes((r) => (broken && r.jobId === A && r.kind === 'research' ? err('unknown') : 'ok'));
+    const s = system(f);
+    const [a, B] = mkJobs(s.svc, 2);
+    A = a;
+    s.start();
+    await flush();
+    expect(runsOf(A, 'research')).toMatchObject([{ state: 'failed' }]);
+    broken = false;
+    s.svc.patch(A, { archived: true });
+    expect(() => s.svc.run(A, 'research')).toThrow('Restore the job first');
+    await flush();
+    expect(runsOf(A, 'research')).toHaveLength(1);
+    s.svc.patch(A, { archived: false });
+    s.svc.run(A, 'research');
+    await flush();
+    expect(runsOf(A, 'research').map((r) => r.state)).toEqual(['failed', 'done']);
+    expect([statusOf(A), statusOf(B)]).toEqual(['ingested', 'ingested']);
   });
 });
 
