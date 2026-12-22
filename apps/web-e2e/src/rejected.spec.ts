@@ -282,8 +282,8 @@ for (const [listed, from, to] of [[ids, 102, 103], [ids, 103, 102], [[101], 101,
 
 test('at 360px every button on the Inbox page is a 40 px touch target', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 800 });
-  // The stale job puts the badge's x on the page: 12 px of its own, but a 40 px hit area on a phone.
-  await serve(page, Array.from({ length: 12 }, (_, i) => 101 + i), { extra: [job(900, { stale: true })] }); // 12: Show 2 more
+  // The stale+woke job puts both badges' x on the page: 12 px of their own, but a 40 px hit area on a phone.
+  await serve(page, Array.from({ length: 12 }, (_, i) => 101 + i), { extra: [job(900, { stale: true, wokeAt: '2026-12-20T10:00:00.000Z' })] }); // 12: Show 2 more
   await page.goto('/');
   await expect(page.getByRole('button', { name: 'Show 2 more' })).toBeVisible();
   // The hit box is the button's own rect unioned with a centred absolutely positioned ::after (the x's hit area). Height only, as
@@ -299,18 +299,26 @@ test('at 360px every button on the Inbox page is a 40 px touch target', async ({
   });
   expect(short).toEqual([]);
 
-  // The x's hit area is really hittable: the ::after box generated, not clipped by the card, not painted over by a later sibling.
-  // Its card sits off screen among the 24 To decide cards, so scroll it into view first; elementFromPoint at the four corners of
-  // the 40 px box must return the x or a descendant. Chrome hits the box's right and bottom edges as outside (measured at 360 and
-  // 390: the exact TR/BL/BR corners return the card content underneath), so each corner is sampled 1 px inside.
+  // The hit areas are really hittable: the ::after boxes generated, not clipped by the card, not painted over by a later sibling.
+  // Every button whose own height is under 40 px gets its 40 px box hit-tested at the four corners, 1 px inside — Chrome treats the
+  // box's right and bottom edges as outside at the exact corner (measured at 360 and 390). The fixture's stale+woke job puts both
+  // x on the page, so two buttons qualify and the count is pinned: a fixture that stops rendering one cannot pass blind. Card 900
+  // sits off screen among the 24 To decide cards, so it is scrolled into view first.
   await card(page, 900).scrollIntoViewIfNeeded();
-  const corners = await page.getByRole('button', { name: 'Dismiss score stale' }).evaluate((b) => {
-    const r = b.getBoundingClientRect();
-    const cx = r.x + r.width / 2, cy = r.y + r.height / 2;
-    const hits = (x: number, y: number) => { const el = document.elementFromPoint(x, y); return !!el && (el === b || b.contains(el)); };
-    return [hits(cx - 19, cy - 19), hits(cx + 19, cy - 19), hits(cx - 19, cy + 19), hits(cx + 19, cy + 19)]; // TL TR BL BR, 1 px inside
+  const { under, misses } = await page.locator('[role="tabpanel"][data-state="active"] button').evaluateAll((bs) => {
+    const r = (b: Element) => b.getBoundingClientRect();
+    const short = bs.filter((b) => r(b).width > 0 && r(b).height < 40);
+    const hit = (b: Element, x: number, y: number) => { const el = document.elementFromPoint(x, y); return !!el && (el === b || b.contains(el)); };
+    const misses = short.map((b) => {
+      const q = r(b);
+      const cx = q.x + q.width / 2, cy = q.y + q.height / 2;
+      const hits = [hit(b, cx - 19, cy - 19), hit(b, cx + 19, cy - 19), hit(b, cx - 19, cy + 19), hit(b, cx + 19, cy + 19)]; // TL TR BL BR
+      return [(b.getAttribute('aria-label') || b.textContent?.trim() || '?'), hits] as const;
+    }).filter(([, hits]) => hits.some((h) => !h));
+    return { under: short.length, misses };
   });
-  expect(corners).toEqual([true, true, true, true]);
+  expect(under).toBe(2); // the fixture's two x's: without one of them the corner test below is blind to it
+  expect(misses).toEqual([]); // every corner hits the button or a descendant; the label rides along in a failure
 });
 
 test('at 360px the banners\' buttons are 40 px touch targets', async ({ page }) => {

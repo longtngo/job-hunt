@@ -234,12 +234,14 @@ describe('MetaLine: dismissing score stale', () => {
     expect(screen.getByRole('button', { name: copy.staleOk.aria }).className).toContain('max-sm:min-h-0!');
   });
 
-  // The x's tap area on a phone is a 40 px ::after centred on it, absolutely positioned so it is out of flow and cannot grow the
-  // badge. content-[''] is needed: Tailwind does not emit a content for after: utilities on its own. Desktop keeps the 12 px x.
-  it('the x has a 40 px hit area on a phone', () => {
-    renderWithClient(<MetaLine job={job(1, { stale: true })} />);
-    const cls = screen.getByRole('button', { name: copy.staleOk.aria }).className;
-    expect(cls).toContain('relative'); // the ::after positions against the x, not the card
-    for (const c of ["max-sm:after:content-['']", 'max-sm:after:absolute', 'max-sm:after:left-1/2', 'max-sm:after:top-1/2', 'max-sm:after:size-10', 'max-sm:after:-translate-x-1/2', 'max-sm:after:-translate-y-1/2']) expect(cls).toContain(c);
+  // Each badge's x taps a 40 px ::after centred on it on a phone (both share the classes in MetaLine.tsx), absolutely positioned so
+  // it is out of flow and cannot grow the badge. content-[''] is needed: Tailwind does not emit a content for after: on its own.
+  it("each badge's x has a 40 px hit area on a phone", () => {
+    renderWithClient(<><MetaLine job={job(1, { stale: true })} /><WokeBadge id={1} /></>);
+    const hit = ['relative', "max-sm:after:content-['']", 'max-sm:after:absolute', 'max-sm:after:left-1/2', 'max-sm:after:top-1/2', 'max-sm:after:size-10', 'max-sm:after:-translate-x-1/2', 'max-sm:after:-translate-y-1/2'];
+    for (const label of [copy.staleOk.aria, copy.wokeDismiss.aria]) { // 'relative' anchors the ::after on the x, not the card
+      const cls = screen.getByRole('button', { name: label }).className;
+      for (const c of hit) expect(cls, `${label} is missing ${c}`).toContain(c);
+    }
   });
 });

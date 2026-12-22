@@ -14,13 +14,17 @@ const since = (days: number) => (days === 0 ? 'Today' : days === 1 ? '1 day' : `
 export const Badge = ({ className, ...p }: React.ComponentProps<'span'>) => (
   <span className={cn('inline-block rounded-full border border-transparent bg-muted px-[7px] py-px text-[11.5px] text-muted-foreground', className)} {...p} />
 );
+// The badge x's are 12 px of their own; on a phone their tap area is a 40 px ::after centred on them, absolutely positioned so it
+// is out of flow and cannot grow the badge. content-[''] is needed: Tailwind does not emit a content for after: utilities on its own.
+const xHitArea = "relative max-sm:after:content-[''] max-sm:after:absolute max-sm:after:left-1/2 max-sm:after:top-1/2 max-sm:after:size-10 max-sm:after:-translate-x-1/2 max-sm:after:-translate-y-1/2";
+
 /** The mark on a job the waker brought back from Snoozed (its `wokeAt` is set). */
 export function WokeBadge({ id }: { id: number }) {
   const seen = useMarkWakeSeen();
   const stop = (e: React.SyntheticEvent) => e.stopPropagation();
   return (
     <Badge className="inline-flex flex-none items-center gap-1"><Clock className="size-3" aria-hidden />Woke
-      <button type="button" aria-label={copy.wokeDismiss.aria} className="-mr-1 rounded-full outline-none max-sm:min-h-0! hover:bg-foreground/10 focus-visible:ring-3 focus-visible:ring-ring/50" onClick={(e) => { stop(e); seen.mutate({ ids: [id] }); }} onPointerDown={stop} onKeyDown={stop}><X className="size-3" aria-hidden /></button>
+      <button type="button" aria-label={copy.wokeDismiss.aria} className={cn('-mr-1 rounded-full outline-none max-sm:min-h-0! hover:bg-foreground/10 focus-visible:ring-3 focus-visible:ring-ring/50', xHitArea)} onClick={(e) => { stop(e); seen.mutate({ ids: [id] }); }} onPointerDown={stop} onKeyDown={stop}><X className="size-3" aria-hidden /></button>
     </Badge>
   );
 }
@@ -35,14 +39,13 @@ function FollowUpBadge({ on }: { on: string }) {
   return <Badge className={on === today ? 'bg-mid-soft text-mid' : on < today ? 'bg-lo-soft text-lo' : 'text-foreground'}>Follow up {dayLabel(on, false)}</Badge>;
 }
 
-/** The stale mark with its x. The x stops click, pointerdown and keydown, so on a card it neither opens the job nor starts a drag.
- * On a phone the x's own 12 px is not its tap area: an absolutely positioned ::after gives it 40 px, out of flow so the badge keeps its height. */
+/** The stale mark with its x. The x stops click, pointerdown and keydown, so on a card it neither opens the job nor starts a drag. */
 function StaleBadge({ id }: { id: number }) {
   const dismiss = useStaleOk();
   const stop = (e: React.SyntheticEvent) => e.stopPropagation();
   return (
     <Badge className="inline-flex items-center gap-1 bg-mid-soft text-mid" title="Scored against an older profile">score stale
-      <button type="button" aria-label={copy.staleOk.aria} className="relative -mr-1 rounded-full outline-none hover:bg-mid/20 focus-visible:ring-3 focus-visible:ring-ring/50 max-sm:min-h-0! max-sm:after:content-[''] max-sm:after:absolute max-sm:after:left-1/2 max-sm:after:top-1/2 max-sm:after:size-10 max-sm:after:-translate-x-1/2 max-sm:after:-translate-y-1/2" onClick={(e) => { stop(e); dismiss.mutate({ ids: [id] }); }} onPointerDown={stop} onKeyDown={stop}><X className="size-3" aria-hidden /></button>
+      <button type="button" aria-label={copy.staleOk.aria} className={cn('-mr-1 rounded-full outline-none hover:bg-mid/20 focus-visible:ring-3 focus-visible:ring-ring/50 max-sm:min-h-0!', xHitArea)} onClick={(e) => { stop(e); dismiss.mutate({ ids: [id] }); }} onPointerDown={stop} onKeyDown={stop}><X className="size-3" aria-hidden /></button>
     </Badge>
   );
 }
