@@ -118,7 +118,7 @@ function useNoteSave(d: JobDetail, k: BreakdownKey) {
 export function rowName(label: string, mine: number | null, ai: number | null, before: number | null = null, empty = 'no score yet'): string {
   const act = mine != null ? `Change your ${label} score` : ai != null ? `Set your own ${label} score` : `Rate ${label} yourself`;
   const aiText = ai != null && `AI ${f1(ai)}${before != null ? `, adjusted from ${f1(before)} by your ratings` : ''}`;
-  return `${label}: ${mine != null ? `yours ${mine}${ai != null ? `, AI ${f1(ai)}` : ''}` : aiText || empty}. ${act}`;
+  return `${label}: ${mine != null ? `yours ${f1(mine)}${ai != null ? `, AI ${f1(ai)}` : ''}` : aiText || empty}. ${act}`;
 }
 
 /** A criterion row's bar while it is being edited: the control that sets the rating, a whole number 0-10, its fill band-coloured up to the shown value.

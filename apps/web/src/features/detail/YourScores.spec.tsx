@@ -600,9 +600,9 @@ describe('review round 1', () => {
       'Skills: AI 7.0. Set your own Skills score',
       'Level: AI 6.0. Set your own Level score',
       'Location: AI 10.0. Set your own Location score',
-      'Pay: yours 2, AI 3.0. Change your Pay score',
+      'Pay: yours 2.0, AI 3.0. Change your Pay score',
       'Bonus & equity: not scored yet. Rate Bonus & equity yourself',
-      'Culture: yours 8, AI 6.0. Change your Culture score',
+      'Culture: yours 8.0, AI 6.0. Change your Culture score',
     ]);
     expect(row('Pay').querySelector('s')?.textContent).toBe('AI 3.0');
     expect(row('Skills').querySelector('s')).toBeNull();
@@ -610,7 +610,7 @@ describe('review round 1', () => {
 
   it('a hand job names its rated row without an AI value and its unrated one as unscored', async () => {
     await openEditing(handRated());
-    expect(within(row('Skills')).getByRole('slider', { name: 'Skills: yours 7. Change your Skills score' })).toBeTruthy();
+    expect(within(row('Skills')).getByRole('slider', { name: 'Skills: yours 7.0. Change your Skills score' })).toBeTruthy();
     expect(within(row('Pay')).getByRole('slider', { name: 'Pay: no score yet. Rate Pay yourself' })).toBeTruthy();
   });
 });

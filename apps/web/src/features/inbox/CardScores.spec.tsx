@@ -278,10 +278,10 @@ describe('Change scores in a rejected card', () => {
     d = { ...d, yourScores: { culture: 8 } };
     await start();
     expect(slider('Skills').getAttribute('aria-label')).toBe('Skills: AI 3.0. Set your own Skills score');
-    expect(slider('Culture').getAttribute('aria-label')).toBe('Culture: yours 8, AI 7.0. Change your Culture score');
+    expect(slider('Culture').getAttribute('aria-label')).toBe('Culture: yours 8.0, AI 7.0. Change your Culture score');
     expect(row('Culture').querySelector('s')?.textContent).toBe('AI 7.0'); // the AI's rate struck in its own place
     drag('Location', '9');
-    expect(slider('Location').getAttribute('aria-label')).toBe('Location: yours 9, AI 1.0. Change your Location score');
+    expect(slider('Location').getAttribute('aria-label')).toBe('Location: yours 9.0, AI 1.0. Change your Location score');
     expect(row('Location').querySelector('s')?.textContent).toBe('AI 1.0');
   });
 
