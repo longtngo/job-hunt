@@ -61,16 +61,19 @@ export function settingsFor(task: Task, servers: Server[], cwd: string): ClaudeC
   };
 }
 
-/** One model per task (haiku for search, which only lists what web search returns, and for the copy judge; sonnet for the rest), run in `<home>/ai-cwd` so the CLI never sees a project. `mcpFor` is asked on every model built, so a changed table applies to the next call. */
+/** Pinned: the bundled Agent SDK resolves the `sonnet` alias to claude-sonnet-5. */
+const SONNET = 'claude-sonnet-5-6';
+
+/** One model per task (haiku for search, which only lists what web search returns, and for the copy judge; Sonnet 5.6 for the rest), run in `<home>/ai-cwd` so the CLI never sees a project. `mcpFor` is asked on every model built, so a changed table applies to the next call. */
 export function aiModels(home: string, mcpFor: (f: McpFeature) => Server[] = () => []): Models {
   const cwd = join(home, 'ai-cwd');
   mkdirSync(cwd, { recursive: true });
   const provider = createClaudeCode();
   const make = (task: Exclude<Task, 'chat'>) => () => {
     const feature = FEATURE_OF[task];
-    return provider(task === 'search' || task === 'match' ? 'haiku' : 'sonnet', settingsFor(task, feature ? mcpFor(feature) : [], cwd));
+    return provider(task === 'search' || task === 'match' ? 'haiku' : SONNET, settingsFor(task, feature ? mcpFor(feature) : [], cwd));
   };
-  const chat = (o?: ChatModelOpts) => provider('sonnet', { ...settingsFor('chat', o?.servers ?? [], cwd), onMcpStatusChange: (e) => o?.onMcpStatus?.(e.servers) });
+  const chat = (o?: ChatModelOpts) => provider(SONNET, { ...settingsFor('chat', o?.servers ?? [], cwd), onMcpStatusChange: (e) => o?.onMcpStatus?.(e.servers) });
   return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), pay: make('pay'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), match: make('match'), applyMap: make('applyMap'), applyEssay: make('applyEssay'), chat };
 }
 

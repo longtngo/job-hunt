@@ -161,14 +161,14 @@ describe('models', () => {
     });
   });
 
-  it('aiModels builds a model per task (haiku for search and match, sonnet for the rest) with the task tools and ai-cwd', () => {
+  it('aiModels builds a model per task (haiku for search and match, Sonnet 5.6 for the rest) with the task tools and ai-cwd', () => {
     const home = mkdtempSync(join(tmpdir(), 'jh-ai-'));
     try {
       const models = aiModels(home);
       for (const t of Object.keys(TOOLS) as Task[]) {
         const m = models[t]() as unknown as { modelId: string; settings: Record<string, unknown> };
         // Search only lists what web search returns: measured 2026-11-28, haiku found as many live posts as sonnet (11 of 27 vs 11-13 of 25) for $0.79 vs $0.89-1.10.
-        expect(m.modelId).toBe(t === 'search' || t === 'match' ? 'haiku' : 'sonnet');
+        expect(m.modelId).toBe(t === 'search' || t === 'match' ? 'haiku' : 'claude-sonnet-5-6');
         expect(m.settings).toMatchObject({
           tools: TOOLS[t],
           cwd: join(home, 'ai-cwd'),
