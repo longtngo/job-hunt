@@ -6,6 +6,7 @@ import { copy, localDay, type JobSummary } from '@jh/shared';
 import { server } from '../test/setup';
 import App from './app';
 import { COMPACT } from '@/lib/use-compact';
+import { toast } from 'sonner';
 
 const job = (id: number, o: Partial<JobSummary> = {}): JobSummary => ({
   id, url: `https://x.test/${id}`, status: 'ingested', outcome: null, company: `Co${id}`, companySource: 'post', via: [], title: 'Engineer',
@@ -16,6 +17,14 @@ const serve = (body: object) => server.use(http.get('*/api/jobs', () => HttpResp
 const entry = (jobId: number, refresh = false) => ({ jobId, eventId: 100 + jobId, score: 3, below: 5, refresh, at: '2026-11-20T10:00:00.000Z' });
 const integrations = () => server.use(http.get('*/api/integrations', () => HttpResponse.json({ linkedin: { added: false, login: null, profile: null, task: null, view: 'none' } })));
 const profileButton = () => screen.getByRole('button', { name: /^Profile menu/ });
+/** The phone layout, switchable: `set(false)` is a window widened past the limit, told to every listener. */
+const layout = () => {
+  const real = window.matchMedia;
+  const heard = new Set<() => void>();
+  let compact = true;
+  window.matchMedia = ((q: string) => ({ ...real(q), media: q, get matches() { return q === COMPACT && compact; }, addEventListener: (_: string, f: () => void) => { if (q === COMPACT) heard.add(f); }, removeEventListener: (_: string, f: () => void) => heard.delete(f) })) as never;
+  return { set: (v: boolean) => act(() => { compact = v; heard.forEach((f) => f()); }), restore: () => { window.matchMedia = real; } };
+};
 const findBox = () => screen.findByRole('searchbox', { name: 'Find a job' });
 /** What a search shows in place of the page; the page itself stays mounted, hidden. */
 const results = () => within(document.querySelector<HTMLElement>('[data-search-results]')!);
@@ -625,6 +634,149 @@ describe('App shell', () => {
     renderApp();
     fireEvent.change(await findBox(), { target: { value: 'co1' } });
     expect(results().getByRole('button', { name: /Co1/ }).textContent).toBe('7.0Co1NewEngineer$180K/yr · Remote · Berlin');
+  });
+
+  describe('the two layouts', () => {
+    let screen_: ReturnType<typeof layout>;
+    beforeEach(() => { screen_ = layout(); });
+    afterEach(() => screen_.restore());
+    const nav = () => within(screen.getByRole('navigation', { name: 'Main' }));
+
+    it('follow the window across the limit, and focus goes to the matching control', async () => {
+      serve({ jobs: [job(1)] });
+      renderApp();
+      (await screen.findByRole('button', { name: 'Board' })).focus();
+      screen_.set(false);
+      expect(screen.queryByRole('navigation', { name: 'Main' })).toBeNull();
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'Board' })));
+      screen_.set(true);
+      await waitFor(() => expect(document.activeElement).toBe(nav().getByRole('button', { name: 'Board' })));
+      for (const name of ['Add jobs', 'Find a job']) {
+        screen.getByRole('button', { name }).focus();
+        screen_.set(false);
+        const twin = () => (name === 'Add jobs' ? screen.getByRole('button', { name }) : screen.getByRole('searchbox', { name }));
+        await waitFor(() => expect(document.activeElement, name).toBe(twin()));
+        screen_.set(true);
+        await waitFor(() => expect(document.activeElement, name).toBe(screen.getByRole('button', { name })));
+      }
+    });
+
+    it('keep an open profile menu across the limit', async () => {
+      serve({ jobs: [job(1)] });
+      renderApp();
+      await screen.findByRole('navigation', { name: 'Main' });
+      fireEvent.keyDown(profileButton(), { key: 'Enter' });
+      const menu = await screen.findByRole('menu');
+      screen_.set(false);
+      expect(screen.getByRole('menu')).toBe(menu);
+    });
+
+    it('Clear search and Escape in the results close the phone\'s box and focus its icon', async () => {
+      serve({ jobs: [job(1)] });
+      renderApp();
+      const icon = () => screen.getByRole('button', { name: 'Find a job' });
+      await screen.findByRole('navigation', { name: 'Main' });
+      for (const [q, clear] of [['zzz', () => fireEvent.click(results().getByRole('button', { name: 'Clear search' }))], ['co1', () => fireEvent.keyDown(found()[0], { key: 'Escape' })]] as const) {
+        fireEvent.click(icon());
+        fireEvent.change(screen.getByRole('searchbox', { name: 'Find a job' }), { target: { value: q } });
+        clear();
+        expect(screen.queryByRole('searchbox'), q).toBeNull();
+        expect(document.activeElement, q).toBe(icon());
+      }
+    });
+
+    it('messages sit above the bottom bar', async () => {
+      serve({ jobs: [job(1)] });
+      renderApp();
+      await screen.findByRole('navigation', { name: 'Main' });
+      act(() => { toast('Saved'); });
+      const box = await waitFor(() => { const e = document.querySelector<HTMLElement>('[data-sonner-toaster]'); expect(e).toBeTruthy(); return e!; });
+      expect(box.style.getPropertyValue('--offset-bottom')).toBe('4rem');
+      expect(box.style.getPropertyValue('--mobile-offset-bottom')).toBe('4rem');
+      act(() => { toast.dismiss(); });
+    });
+
+    it('after Resume takes the banner away, focus goes to the page\'s bottom bar button', async () => {
+      let paused = true;
+      server.use(
+        http.get('*/api/jobs', () => HttpResponse.json({ jobs: [job(1)], noProfile: false, rejected: [], line: 5, ...(paused && { aiPaused: { kind: 'ai_auth', message: 'x' } }) })),
+        http.post('*/api/ai/resume', () => { paused = false; return new HttpResponse(null, { status: 201 }); }),
+      );
+      renderApp();
+      fireEvent.click((await screen.findByRole('navigation', { name: 'Main' }).then((n) => within(n))).getByRole('button', { name: 'Board' }));
+      const resume = screen.getByRole('button', { name: 'Resume' });
+      resume.focus();
+      fireEvent.click(resume);
+      await waitFor(() => expect(document.activeElement).toBe(nav().getByRole('button', { name: 'Board' })));
+    });
+
+    it('the bottom bar shows the new jobs as a bare number, "99+" from 100, spoken in full', async () => {
+      serve({ jobs: Array.from({ length: 124 }, (_, i) => job(i + 1, { isNew: true })) });
+      renderApp();
+      const inbox = await screen.findByRole('button', { name: 'Inbox 124 new' });
+      expect(within(inbox).getByText('99+').getAttribute('aria-hidden')).toBe('true');
+    });
+  });
+
+  it('browser Back to another page closes the search', async () => {
+    serve({ jobs: [job(1)] });
+    renderApp();
+    const box = await findBox();
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Board' }), { button: 0 });
+    await waitFor(() => expect(window.location.search).toBe('?tab=board'));
+    fireEvent.change(box, { target: { value: 'co1' } });
+    act(() => { window.history.replaceState(null, '', '/'); window.dispatchEvent(new PopStateEvent('popstate')); });
+    expect(document.querySelector('[data-search-results]')).toBeNull();
+    expect((box as HTMLInputElement).value).toBe('');
+    expect(screen.getByRole('tab', { name: 'Inbox 1' }).getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('a result whose row moved while its job was open gets focus back in the results, not the hidden page', async () => {
+    let status: JobSummary['status'] = 'ingested';
+    server.use(
+      http.get('*/api/jobs', () => HttpResponse.json({ jobs: [job(1, { status })], noProfile: false, rejected: [], line: 5 })),
+      http.get('*/api/jobs/:id', () => HttpResponse.json(detail(1, { company: 'Co1' }))), http.get('*/api/jobs/:id/runs', () => HttpResponse.json([])),
+    );
+    const qc = testQueryClient();
+    render(<QueryClientProvider client={qc}><App /></QueryClientProvider>);
+    fireEvent.change(await findBox(), { target: { value: 'co1' } });
+    const row = results().getByRole('button', { name: /Co1/ });
+    row.focus();
+    fireEvent.click(row);
+    const close = await screen.findByRole('button', { name: 'Close' });
+    status = 'applied';
+    await act(() => qc.invalidateQueries({ queryKey: ['jobs'] }));
+    await waitFor(() => expect(row.isConnected).toBe(false));
+    fireEvent.click(close);
+    await waitFor(() => expect(document.activeElement).toBe(found()[0]));
+  });
+
+  it('after Undo of a status change, the job\'s row in the results takes focus', async () => {
+    let status: JobSummary['status'] = 'applied';
+    server.use(
+      http.get('*/api/jobs', () => HttpResponse.json({ jobs: [job(1, { status })], noProfile: false, rejected: [], line: 5 })),
+      http.get('*/api/jobs/:id', () => HttpResponse.json(detail(1, { company: 'Co1', status }))), http.get('*/api/jobs/:id/runs', () => HttpResponse.json([])),
+      http.post('*/api/jobs/:id/status', () => { status = 'screening'; return HttpResponse.json({ eventId: 9 }); }),
+      http.patch('*/api/jobs/:id/status', () => { status = 'screening'; return HttpResponse.json({ eventId: 9 }); }),
+      http.post('*/api/jobs/:id/status/undo', () => { status = 'applied'; return HttpResponse.json({}); }),
+    );
+    renderApp();
+    fireEvent.change(await findBox(), { target: { value: 'co1' } });
+    const row = results().getByRole('button', { name: /Co1/ });
+    row.focus();
+    fireEvent.click(row);
+    fireEvent.click(await screen.findByRole('combobox', { name: 'Status' }));
+    fireEvent.click(await screen.findByRole('option', { name: 'Screening' }));
+    await screen.findByText('Moved Co1 to Screening.');
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(results().getByRole('heading', { name: 'Screening 1' })).toBeTruthy());
+    const undo = await screen.findByRole('button', { name: 'Undo' });
+    act(() => { undo.focus(); });
+    fireEvent.click(undo);
+    await waitFor(() => expect(results().getByRole('heading', { name: 'Applied 1' })).toBeTruthy());
+    await waitFor(() => expect(document.activeElement).toBe(found()[0]), { timeout: 4000 });
+    act(() => { toast.dismiss(); });
   });
 
   it('a poster shown as the company reads "posted by" in the results', async () => {

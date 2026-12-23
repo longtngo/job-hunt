@@ -1,10 +1,28 @@
 import { useSyncExternalStore } from 'react';
+import { afterGone, focusFallback, focusLost } from './return-focus';
 
 /** The one breakpoint of the phone layout: a narrow window, or a short one (a phone on its side). */
 export const COMPACT = '(width < 840px) or (height < 480px)';
+// The two layouts draw different controls, so crossing the limit can remove the one in focus: its counterpart takes it, else the page's
+// heading. Read before React redraws; each subscriber asks, and only the first still finds focus on a control.
+const keepFocus = () => {
+  const a = document.activeElement as HTMLElement | null;
+  if (!a || a === document.body) return;
+  const { nav } = a.dataset;
+  const label = a.getAttribute('aria-label');
+  const twin = () => nav ? document.querySelector<HTMLElement>(`[data-nav="${nav}"]`)
+    : a.hasAttribute('data-search') ? document.querySelector<HTMLElement>('[data-search]')
+      : [...document.querySelectorAll<HTMLElement>('[aria-label]')].find((e) => label && e.getAttribute('aria-label') === label);
+  afterGone(() => !a.isConnected, () => {
+    twin()?.focus();
+    if (focusLost(null)) focusFallback();
+    if (focusLost(null)) document.querySelector<HTMLElement>('header h1')?.focus();
+  }, () => false);
+};
 const subscribe = (cb: () => void) => {
   const m = window.matchMedia(COMPACT);
-  m.addEventListener('change', cb);
-  return () => m.removeEventListener('change', cb);
+  const changed = () => { keepFocus(); cb(); };
+  m.addEventListener('change', changed);
+  return () => m.removeEventListener('change', changed);
 };
 export const useCompact = () => useSyncExternalStore(subscribe, () => window.matchMedia(COMPACT).matches);

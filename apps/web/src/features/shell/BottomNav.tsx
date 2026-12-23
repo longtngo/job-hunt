@@ -7,23 +7,23 @@ export const PAGE_NAMES: Record<Tab, string> = { inbox: 'Inbox', applying: 'Appl
 const ITEMS = [['inbox', Inbox], ['applying', Send], ['board', SquareKanban], ['searches', Search], ['activity', Activity]] as const;
 
 // Over the icon's right shoulder, out of the flow, so every button keeps one height; in the short layout's one row, after the label.
-const BADGE = 'absolute top-1 left-1/2 ml-1.5 [@media(height<480px)]:static [@media(height<480px)]:m-0';
+const BADGE = 'absolute top-0.5 left-1/2 [@media(height<480px)]:static [@media(height<480px)]:m-0';
 
 export interface BottomNavProps { tab: Tab; onTab: (t: Tab) => void; applyingShown: boolean; inboxNew: number; needsYou: number; searching: boolean }
 
 /** The phone layout's page switch, in place of the top bar's tabs. */
 export const BottomNav = ({ tab, onTab, applyingShown, inboxNew, needsYou, searching }: BottomNavProps) => (
-  <nav aria-label="Main" className="flex flex-none border-t bg-card pb-[env(safe-area-inset-bottom)]">
+  <nav aria-label="Main" className="flex flex-none border-t bg-card">
     {ITEMS.map(([value, Icon]) => (value !== 'applying' || applyingShown) && (
-      <button key={value} type="button" aria-current={tab === value ? 'page' : undefined} onClick={() => onTab(value)}
+      <button key={value} type="button" data-nav={value} aria-current={tab === value ? 'page' : undefined} onClick={() => onTab(value)}
         className="relative flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 text-xs text-muted-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset aria-[current=page]:font-semibold aria-[current=page]:text-primary [@media(height<480px)]:min-h-11 [@media(height<480px)]:flex-row [@media(height<480px)]:gap-2">
         <span className="relative">
           <Icon className="size-5" aria-hidden />
           {value === 'searches' && searching && <span role="img" aria-label="(a search is running)" className="absolute -top-0.5 -right-1 size-2 rounded-full bg-primary" />}
         </span>
         <span>{PAGE_NAMES[value]}</span>
-        {value === 'inbox' && inboxNew > 0 && <>{' '}<NewCount n={inboxNew} className={`${BADGE} px-1.5 leading-4`} /></>}
-        {value === 'applying' && needsYou > 0 && <>{' '}<Badge className={`${BADGE} bg-mid-soft px-1.5 text-xs leading-4 font-bold text-mid`}>{needsYou}<span className="sr-only"> needs you</span></Badge></>}
+        {value === 'inbox' && inboxNew > 0 && <>{' '}<NewCount short n={inboxNew} className={`${BADGE} px-1 leading-4`} /></>}
+        {value === 'applying' && needsYou > 0 && <>{' '}<Badge className={`${BADGE} bg-mid-soft px-1 text-xs leading-4 font-bold text-mid`}>{needsYou}<span className="sr-only"> needs you</span></Badge></>}
       </button>
     ))}
   </nav>

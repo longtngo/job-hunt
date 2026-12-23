@@ -34,7 +34,7 @@ import { matchCount, SearchResults } from '@/features/shell/SearchResults';
 import { inFollowUp, placeOf as jobPlace, type PlaceContext } from '@/lib/lists';
 import { useCompact } from '@/lib/use-compact';
 
-const ABOVE_NAV = { bottom: 'calc(4rem + env(safe-area-inset-bottom))' };
+const ABOVE_NAV = { bottom: '4rem' };
 
 export function App() {
   // Desktop app (the health answer has a `shell` key): the setup page, and the sign-in and browser banners. Off it none of this shows.
@@ -227,8 +227,8 @@ export function App() {
   const toDecide = live.filter((j) => jobPlace(j, placeCtx) === 'decide');
   const inboxCount = new Set([...toDecide, ...live.filter((j) => inFollowUp(j, placeCtx.today))]).size;
   const inboxNew = toDecide.filter((j) => j.isNew).length;
-  // The box (on a phone, maybe its icon) takes the focus the results had.
-  const clearFromResults = () => { flushSync(() => setFilter('')); document.querySelector<HTMLElement>('[data-search]')?.focus(); };
+  // The box (on a phone it closes, and its icon) takes the focus the results had.
+  const clearFromResults = () => { flushSync(closeSearch); document.querySelector<HTMLElement>('[data-search]')?.focus(); };
   const toProfile = () => go('profile');
   // Below 900 px the panel replaces the app, so a link that navigates it floats the panel to show the destination.
   const floatBelow900 = () => {
@@ -282,12 +282,14 @@ export function App() {
   return (
     <ThemeProvider attribute="class" scriptProps={{ type: 'application/json' }} defaultTheme="system" enableSystem disableTransitionOnChange>
       {settingUp ? <LoadingScreen /> : firstRun ? <FirstRun onDone={() => { finishSetup(); setWelcome(true); }} /> : (
-      <Tabs value={tab} onValueChange={(v) => go(v as Tab)} className="h-dvh gap-0 pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)]">
-        {/* As v3: the side panel sits beside the app (which it replaces below 900 px, so See the Applying tab floats it there), the
-            expanded run screen replaces it. */}
+      <Tabs value={tab} onValueChange={(v) => go(v as Tab)} className="h-dvh gap-0">
+        {/* The bar spans the window; the side panel sits beside the page under it. The panel replaces the app (bar included) below
+            900 px, so See the Applying tab floats it there; the expanded run screen replaces it at any width. */}
+        <div className={expanded ? 'hidden' : cn('contents', shownSide && 'max-[900px]:hidden')}>
+          <TopBar inboxCount={inboxCount} inboxNew={inboxNew} applying={applyingCount} needsYou={needsYou} filter={filter} onFilter={setFilter} finding={finding} onFinding={setFinding} title={PAGE_NAMES[tab]} onNav={closeSearch} onProfile={() => { go('profile'); setSettingsTab('profile'); }} onIntegrations={() => { go('profile'); setSettingsTab('integrations'); }} name={profileName} profileOpen={tab === 'profile'} onAdd={() => setAdding(true)} searching={searching} applyingShown={showApplying} />
+        </div>
         <div className="flex min-h-0 flex-1">
           <div className={cn('flex min-w-0 flex-1 flex-col', expanded ? 'hidden' : shownSide && 'max-[900px]:hidden')}>
-            <TopBar inboxCount={inboxCount} inboxNew={inboxNew} applying={applyingCount} needsYou={needsYou} filter={filter} onFilter={setFilter} finding={finding} onFinding={setFinding} title={PAGE_NAMES[tab]} onNav={closeSearch} onProfile={() => { go('profile'); setSettingsTab('profile'); }} onIntegrations={() => { go('profile'); setSettingsTab('integrations'); }} name={profileName} profileOpen={tab === 'profile'} onAdd={() => setAdding(true)} searching={searching} applyingShown={showApplying} />
             {/* Always mounted: a live region is only announced once it is on the page. */}
             <p role="status" className="sr-only">{q && data ? `${matchCount(hits.length)} found` : ''}</p>
             {body}

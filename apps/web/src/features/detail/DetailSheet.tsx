@@ -24,6 +24,7 @@ import { FailedSource } from './FailedSource';
 import { FollowUp } from './FollowUp';
 import { FailureTail } from './RunHistory';
 import { Rounds } from './Rounds';
+import { focusAfterUndo } from '@/lib/return-focus';
 import { moveFailedToast, moveToast, snoozeToast, targetLabel } from './moveToast';
 import { SnoozeMenu, SnoozeSplit, type TriggerProps } from './SnoozeMenu';
 import { SpecifyDialog } from './SpecifyDialog';
@@ -135,7 +136,13 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
   const setStatus = useSetStatus({ silent: true });
   const undoMove = useUndoMove();
   // mutateAsync, as "I applied": Undo runs after a later move or the panel's close; a refused Undo toasts from the MutationCache.
-  const undo = (eventId: number, reopen?: () => void) => void undoMove.mutateAsync({ id: d.id, eventId }).then(reopen, () => undefined);
+  const undo = (eventId: number, reopen?: () => void, then = reopen) => {
+    const back = undoMove.mutateAsync({ id: d.id, eventId });
+    // With the panel closed, the job's row takes focus once it is back where it was (search results move it between groups). A panel that
+    // is open, or reopens, keeps focus itself.
+    if (!reopen && !document.querySelector('[role="dialog"]')) focusAfterUndo(`article[data-job-id="${d.id}"]`, back);
+    void back.then(then, () => undefined);
+  };
   const move = (to: Status, extra: { outcome?: Outcome; note?: string } = {}) => {
     const { go, reopen } = after();
     return setStatus.mutateAsync({ id: d.id, status: to, from: d.status, ...extra }).then(
@@ -160,7 +167,7 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
     const { go, reopen } = d.status === 'snoozed' ? { go: () => undefined, reopen: undefined } : after();
     return setStatus.mutateAsync({ id: d.id, status: 'snoozed', from: d.status, ...snoozeBody(until) }).then(
       // A snooze undone from the toast while this panel is open: the toast's click took focus off the panel's buttons, so the one that returns takes it.
-      (r) => { snoozeToast(d, until, r.eventId, (id) => void undoMove.mutateAsync({ id: d.id, eventId: id }).then(() => { setRefocus('wake'); reopen?.(); }, () => undefined)); setRefocus('snooze'); go(); },
+      (r) => { snoozeToast(d, until, r.eventId, (id) => undo(id, reopen, () => { setRefocus('wake'); reopen?.(); })); setRefocus('snooze'); go(); },
       (e: Error) => moveFailedToast(d, e, retry, 'snooze'),
     );
   };
