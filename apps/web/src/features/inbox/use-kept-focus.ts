@@ -12,7 +12,7 @@ export function useKeptFocus() {
     const el = (e.target as Element).closest('button, a, input, textarea'); // a row itself is not held: one that leaves on its own moves nothing
     if (!el || !root.current?.contains(el)) return;
     const row = el.closest<HTMLElement>('article[data-job-id]');
-    held.current = { el, job: row?.dataset.jobId, at: row ? rows().indexOf(row) : -1 };
+    held.current = { el, job: row?.dataset.jobId, at: row ? rows().indexOf(row) : el.hasAttribute('data-to-row') ? 0 : -1 };
   };
   // Focus let go of on purpose (a press on blank page): a later refetch must not call it back.
   const blur = (e: FocusEvent) => {

@@ -459,7 +459,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLearne
           ) : (
             <>
               {d.error?.run === 'read' ? <FailedSource job={d} onArchive={archive} inline /> : (d.error || d.progress) && <div role="status"><Progress job={d} onFix={() => undefined} boxed />{d.error?.kind === 'unknown' && <FailureTail id={d.id} run={d.error.run} />}</div>}
-              {basics && <div className="mt-3"><MissingBasics jobIds={[d.id]} onCancel={() => setBasics(false)} onStarted={(res) => { setBasics(false); onOpenRun(res.queued[0].runId, d.id); refused(res.skipped); }} /></div>}
+              {basics && <div data-basics className="mt-3"><MissingBasics jobIds={[d.id]} onCancel={() => setBasics(false)} onStarted={(res) => { setBasics(false); onOpenRun(res.queued[0].runId, d.id); refused(res.skipped); }} /></div>}
               {place === 'filtered' && rejected && (
                 <div className="mt-3 flex gap-2 rounded-md bg-new-soft px-3 py-2">
                   <InfoIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-new" />

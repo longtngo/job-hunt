@@ -95,7 +95,8 @@ const view = (jobs: JobSummary[], p: P = {}) =>
 // Read from the page: an open box hides the rest from the role queries.
 const ids = () => [...document.querySelectorAll<HTMLElement>('article')].map((a) => Number(a.dataset.jobId));
 const row = (id: number) => document.querySelector<HTMLElement>(`article[data-job-id="${id}"]`)!;
-const line = (id: number) => row(id).querySelector('[data-line]')!.textContent;
+// The wide spaces between a line's facts read as one bar here.
+const line = (id: number) => row(id).querySelector('[data-line]')!.textContent!.replace(/\u2002\u00a0/g, ' | ');
 const button = (name: string | RegExp) => screen.getByRole('button', { name });
 const press = (name: string | RegExp) => fireEvent.click(button(name));
 
@@ -157,13 +158,13 @@ describe('the four lists', () => {
       job(2, { statusChangedAt: ago(3), salaryShort: null, location: null, workMode: null }),
       job(3, { statusChangedAt: ago(30), followUpOn: addDays(today, 5) }),
     ]);
-    expect(line(1)).toBe('$100kRemote, Berlin');
+    expect(line(1)).toBe('$100k | Remote, Berlin');
     expect(row(1).textContent).not.toMatch(/\dd|days ago/);
     expect(row(1).className).toContain('bg-new-soft');
     expect(within(row(1)).getByText('New')).toBeTruthy();
     expect(row(2).className).not.toContain('bg-new-soft');
     expect(row(2).textContent).toContain('3d, added 3 days ago');
-    expect(line(2)).toBe('Pay not listedLocation not listed');
+    expect(line(2)).toBe('Pay not listed | Location not listed');
     expect(within(row(3)).getByTitle(/^Follow up /).textContent).toMatch(/^Follow up \w{3} \d+$/);
     expect(row(3).textContent).not.toContain('30d');
   });
@@ -176,8 +177,8 @@ describe('the four lists', () => {
     ['a failed re-read', { error: { run: 'read', kind: 'unknown', message: 'boom' } }, "Couldn't read the post"],
     ['research that failed on a new job', { status: 'initialized', score: null, error: { run: 'research', kind: 'unknown', message: 'boom' } }, 'Research failed'],
     ['a stopped apply run', { applying: { runId: 1, state: 'stopped' } }, 'Apply for me stopped'],
-    ['an unscored hand job', { byHand: true, score: null }, 'Not scored$100kRemote, Berlin'],
-    ['an interview ahead', { nextRound: { n: 1, kind: 'Technical', scheduledAt: '2026-12-24T12:00:00.000Z' } }, 'Interview Dec 24$100kRemote, Berlin'],
+    ['an unscored hand job', { byHand: true, score: null }, 'Not scored | $100k | Remote, Berlin'],
+    ['an interview ahead', { nextRound: { n: 1, kind: 'Technical', scheduledAt: '2026-12-24T12:00:00.000Z' } }, 'Interview Dec 24 | $100k | Remote, Berlin'],
   ] as const)('third line: %s', (_n, o, text) => {
     view([job(1, o as Partial<JobSummary>)]);
     expect(line(1)).toBe(text);
@@ -298,7 +299,10 @@ describe('Pass on a row', () => {
   it('a double click passes one job: its second click lands on the next row', async () => {
     await live();
     fireEvent.click(button('Pass on Co2'), { detail: 2 });
-    expect(calls).toEqual([]);
+    fireEvent.click(button('Pass on Co6'), { detail: 1 });
+    await waitFor(() => expect(calls.length).toBeGreaterThan(0));
+    await act(() => Promise.resolve());
+    expect(calls).toHaveLength(1);
   });
 
   it('the message offers a reason, typed in a box', async () => {

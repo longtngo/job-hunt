@@ -208,7 +208,7 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
           <div role="group" aria-label="Show" className="sticky top-0 z-10 flex gap-0.5 border-b bg-card p-2">
             {INBOX_LISTS.map((k) => (
               <Button key={k} variant="ghost" aria-pressed={list === k} onClick={() => onList(k)}
-                className="h-auto min-h-9 min-w-0 flex-auto flex-wrap content-center gap-x-1 px-1 py-1 whitespace-normal text-muted-foreground aria-pressed:bg-accent aria-pressed:font-semibold aria-pressed:text-foreground max-[839px]:min-h-11">
+                className="h-auto min-h-9 min-w-0 flex-auto flex-wrap content-center gap-x-1 px-1 py-1 whitespace-normal wrap-anywhere text-muted-foreground aria-pressed:bg-accent aria-pressed:font-semibold aria-pressed:text-foreground max-[839px]:min-h-11">
                 <span>{NAMES[k]}</span> <span className="tabular-nums">{lists[k].length}</span>
               </Button>
             ))}
@@ -225,13 +225,14 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
                 <span className="flex-1" />
                 {selecting ? (
                   <>
-                    <Button className={H} disabled={!chosen.length || pending('bulk')} onClick={start}>Start {chosen.length}</Button>
-                    <Button variant="ghost" className={H} onClick={endSelect}>Cancel</Button>
+                    {/* It goes with the rows it starts: focus goes to the first row left, not up to the heading. */}
+                    <Button key="start" data-to-row className={H} disabled={!chosen.length || pending('bulk')} onClick={start}>Start {chosen.length}</Button>
+                    <Button key="cancel" variant="ghost" className={H} onClick={endSelect}>Cancel</Button>
                   </>
                 ) : (
                   <>
-                    {startable && <Button variant="link" className={LINK} onClick={() => setSelecting(true)}>Select</Button>}
-                    {newIds.length > 0 && <Button variant="link" className={LINK} disabled={mark.isPending} onClick={markAll}>Mark {newIds.length} new as seen</Button>}
+                    {startable && <Button key="select" variant="link" className={LINK} onClick={() => setSelecting(true)}>Select</Button>}
+                    {newIds.length > 0 && <Button key="seen" variant="link" className={LINK} disabled={mark.isPending} onClick={markAll}>Mark {newIds.length} new as seen</Button>}
                   </>
                 )}
               </div>

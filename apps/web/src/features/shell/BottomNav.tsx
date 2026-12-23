@@ -21,7 +21,7 @@ export const BottomNav = ({ tab, onTab, applyingShown, inboxNew, needsYou, searc
           <Icon className="size-5" aria-hidden />
           {value === 'searches' && searching && <span role="img" aria-label="(a search is running)" className="absolute -top-0.5 -right-1 size-2 rounded-full bg-primary" />}
         </span>
-        <span>{PAGE_NAMES[value]}</span>
+        <span className="max-w-full truncate">{PAGE_NAMES[value]}</span>
         {value === 'inbox' && inboxNew > 0 && <>{' '}<NewCount short n={inboxNew} className={`${BADGE} px-1 leading-4`} /></>}
         {value === 'applying' && needsYou > 0 && <>{' '}<Badge className={`${BADGE} bg-mid-soft px-1 text-xs leading-4 font-bold text-mid`}>{needsYou}<span className="sr-only"> needs you</span></Badge></>}
       </button>

@@ -17,8 +17,9 @@ import type { ListId } from '@/lib/lists';
 import { focusAfterUndo } from '@/lib/return-focus';
 import { cn } from '@/lib/utils';
 
-/** 36 px, 44 px in the phone layout (`useCompact`'s query, as CSS so 200 rows hold no listeners). */
-export const ICON = 'size-9 p-0 max-[839px]:size-11 [@media(height<480px)]:size-11';
+/** 36 px, 44 px in the phone layout (`useCompact`'s query, as CSS so 200 rows hold no listeners). In px: larger text must not grow them
+ * until the row has no room for its words. */
+export const ICON = 'size-[36px] p-0 max-[839px]:size-[44px] [@media(height<480px)]:size-[44px]';
 
 /** What a row may ask of the list. One object for the life of the list, so a row draws again only when its own data changes. */
 export interface RowActs {
@@ -112,10 +113,12 @@ function third({ job: j, list, today, entry, duplicate, line, notSaved, noProfil
   if (j.applying && applyOn && j.applying.state === 'stopped') return plain('Apply for me stopped', 'text-mid');
   const next = j.nextRound && (j.nextRound.scheduledAt ? `Interview ${shortDate(j.nextRound.scheduledAt)}` : `Next: ${j.nextRound.kind}`);
   const unscored = j.score == null ? (noProfile ? 'No score yet: set up your profile' : 'Not scored') : null;
-  const facts = [next, unscored, pay(j), place(j)].filter(Boolean) as string[];
+  const facts = [unscored, pay(j), place(j)].filter(Boolean) as string[];
+  // One run of text, so what is cut off stays inside the line; wide spaces set the facts apart.
+  const gap = '\u2002\u00a0';
   return {
-    body: facts.map((f, i) => <span key={i} className={cn(i < facts.length - 1 && 'mr-2.5', f === next && 'font-semibold')}>{f}</span>),
-    full: facts.join(', '),
+    body: <>{next && <b className="font-semibold">{next}</b>}{next && gap}{facts.join(gap)}</>,
+    full: [next, ...facts].filter(Boolean).join(', '),
     aside: j.followUpOn
       ? <span className="flex shrink-0 items-center gap-1" title={`Follow up ${dayLabel(j.followUpOn)}`}><BellIcon aria-hidden className="size-3.5" /><span className="sr-only">Follow up </span>{dayLabel(j.followUpOn, false)}</span>
       : aged(j.statusChangedAt, 'added'),
@@ -125,8 +128,9 @@ function third({ job: j, list, today, entry, duplicate, line, notSaved, noProfil
 /** The row's one mark, the first that applies. */
 function mark({ job: j, list }: JobRowProps): ReactNode {
   const word = (text: string, tone = 'text-muted-foreground', title?: string) => <span className={cn('shrink-0 text-xs font-semibold', tone)} title={title}>{text}</span>;
-  if (j.isNew) return <NewChip />;
+  // Back from snooze says more than New does (the row stays pale blue while it is unopened).
   if (j.wokeAt) return <WokeBadge id={j.id} />;
+  if (j.isNew) return <NewChip />;
   if (j.stale) return word('Old score', 'text-mid', 'Scored against an older profile');
   if (j.dealbreakerHit && list !== 'filtered') return <Badge className="flex-none bg-lo-soft text-lo">Dealbreaker</Badge>;
   if (j.researchSkipped) return word('Not researched', undefined, copy.researchSkipped(j.researchSkipped.reason));

@@ -29,7 +29,7 @@ export function WokeBadge({ id }: { id: number }) {
   );
 }
 /** The mark for jobs whose detail has not been opened yet: "New" on a card. */
-export const NewChip = () => <Badge className="flex-none bg-primary text-[10.5px] font-bold text-primary-foreground">New</Badge>;
+export const NewChip = () => <Badge className="flex-none bg-new text-[10.5px] font-bold text-primary-foreground">New</Badge>;
 /** A count in the bars: above `max` it reads "<max>+", spoken in full. */
 export const Capped = ({ n, max = 999, tail = '' }: { n: number; max?: number; tail?: string }) =>
   n > max ? <><span aria-hidden>{max}+{tail}</span><span className="sr-only">{n}{tail}</span></> : <>{n}{tail}</>;
