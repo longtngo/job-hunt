@@ -31,7 +31,7 @@ import { FailureTail } from './RunHistory';
 import { Rounds } from './Rounds';
 import { SpecifyDialog } from './SpecifyDialog';
 import { fullWake, readLast, saveLast, snoozeBody, untilFor, type SnoozeKey } from './snooze';
-import { nextOnScreen, readAfterMove } from './afterMove';
+import { afterMove, columnOf } from './afterMove';
 import { useArchive } from './useArchive';
 import { jobControl, jobPanel } from './job-control';
 import { Company, companySummary, Description, handNoAi, KnowClient, Loading, Notes, Timeline, Why } from './Sections';
@@ -50,6 +50,12 @@ export interface JobViewProps {
   lists?: Lists;
   /** Closes the job. After a move that closes it, given the job that was next in the list: its row takes focus. */
   onClose: (next?: unknown) => void;
+  /** The list the job is in, in its order; none on the Board, which is read from the screen. */
+  rows?: number[];
+  /** Marks where the person is; the answer says later whether they are still there. */
+  still?: () => () => boolean;
+  /** Where an Undo takes the person: the job, in its own list. */
+  onReturn?: (id: number) => void;
   /** Switches the host to another job: the next one after a decision, the same one again after Undo. */
   onOpen: (id: number) => void;
   /** Follows a link to another job (the same company, a possible copy): a place to go Back from. */
@@ -128,7 +134,7 @@ function Block({ title, children }: { title: string; children: ReactNode }) {
   return <section aria-labelledby={id} className="pt-6 first:pt-0"><h3 id={id} className="mb-2 text-sm font-semibold">{title}</h3>{children}</section>;
 }
 
-export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink = onOpen, back: backLabel, step, quiet, onLearned, onRule, onOpenRun, onChat, onNote, lastPress, Title = 'h2' }: JobViewProps) {
+export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink = onOpen, back: backLabel, step, quiet, rows, still = () => () => true, onReturn = onOpen, onLearned, onRule, onOpenRun, onChat, onNote, lastPress, Title = 'h2' }: JobViewProps) {
   const root = useRef<HTMLDivElement>(null);
   const compact = useCompact();
   const today = localDay();
@@ -195,15 +201,11 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
   // Where the host goes after a move, decided before it starts (the moved row leaves its list as the move applies): go() on success, reopen() when Undo is clicked (none under Stay).
   // Archive closes under Stay too.
   const qc = useQueryClient();
-  const after = (archiving = false) => {
-    const mode = readAfterMove();
-    const next = mode === 'next' ? nextOnScreen(d.id, (n) => qc.getQueryData<JobsData>(['jobs'])?.jobs.some((j) => j.id === n && j.status === 'initialized' && !j.error && !j.stopped) === true) : null;
-    // Sonner hands focus back to the page behind when the panel takes it from the Undo button, so it goes before the panel opens.
-    const reopen = () => { const a = document.activeElement; if (a instanceof HTMLElement && a.closest('[data-sonner-toaster]')) a.blur(); onOpen(d.id); };
-    const beside = mode === 'next' ? next : nextOnScreen(d.id, () => false);
-    const close = () => onClose(beside);
-    return { go: mode === 'stay' ? (archiving ? close : () => undefined) : mode === 'next' && next != null ? () => onOpen(next) : mode === 'close' ? close : () => onClose(null), reopen: mode === 'stay' ? undefined : reopen };
-  };
+  const after = (archiving = false) => afterMove({
+    // The Board has no list to pass: its column on screen, without the jobs still being read.
+    ids: rows ?? columnOf(d.id).filter((n) => n === d.id || qc.getQueryData<JobsData>(['jobs'])?.jobs.some((j) => j.id === n && j.status === 'initialized' && !j.error && !j.stopped) !== true),
+    id: d.id, archiving, still, open: onOpen, close: onClose, back: onReturn,
+  });
   const archive = useArchive(d, onClose, () => after(true));
   // Silent: a refused move toasts below with Try again (the MutationCache would toast it a second time without that button).
   const setStatus = useSetStatus({ silent: true });
@@ -211,10 +213,11 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
   // With no view of a job left on screen, the job's row takes focus once it is back where it was; one that is open, or reopens, keeps focus itself.
   const backFocus = (back: Promise<unknown>) => { if (!document.querySelector('[data-job-view]')) focusAfterUndo(`article[data-job-id="${d.id}"]`, back); };
   // mutateAsync: Undo runs after a later move or the view's close; a refused Undo toasts from the MutationCache.
-  const undo = (eventId: number, reopen?: () => void) => {
+  const undo = (eventId: number, reopen?: () => () => void) => {
     const back = undoMove.mutateAsync({ id: d.id, eventId });
-    if (!reopen) backFocus(back);
-    void back.then(() => { setUndone(d.status); reopen?.(); }, () => undefined);
+    const arrive = reopen?.();
+    if (!arrive) backFocus(back);
+    void back.then(() => { setUndone(d.status); arrive?.(); }, () => undefined);
   };
   const move = (to: Status, finish?: Ended) => {
     const { go, reopen } = after();
@@ -262,30 +265,42 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
   const rejected = lists.rejected.find((e) => e.jobId === d.id);
   const listed = lists.duplicates?.find((e) => e.jobId === d.id);
   const sentence = jobInSentence(d, true);
-  // `where`: the list the job is in again once the answer is taken back.
-  const answered = (p: Promise<unknown>, text: string, takeBack: () => Promise<unknown>, where = 'Filtered') => void p.then(
-    () => toast(text, { duration: UNDO_MS, action: { label: 'Undo', onClick: () => {
-      const undone = takeBack();
-      if (document.querySelector('[data-job-view]')) focusAfterUndo(() => jobControl('[data-act="delay"]', '[data-act="stage"]'), undone, jobPanel);
-      else backFocus(undone);
-      void undone.then(() => toast(`${sentence} is back in ${where}.`, { duration: UNDO_MS }), () => undefined); // the MutationCache toasts a refusal
-    } } }),
-    () => undefined, // the MutationCache toasts the server's message
-  );
+  // `where`: the list the job is in again once the answer is taken back. An answer is a decision: "After you decide" runs on it too.
+  const answered = (send: () => Promise<unknown>, text: string, takeBack: () => Promise<unknown>, where = 'Filtered') => {
+    const { go, reopen } = after();
+    void send().then(
+      () => {
+        toast(text, { duration: UNDO_MS, action: { label: 'Undo', onClick: () => {
+          const undone = takeBack();
+          const arrive = reopen?.();
+          if (arrive) void undone.then(arrive, () => undefined);
+          else if (document.querySelector('[data-job-view]')) focusAfterUndo(() => jobControl('[data-act="delay"]', '[data-act="stage"]'), undone, jobPanel);
+          else backFocus(undone);
+          void undone.then(() => toast(`${sentence} is back in ${where}.`, { duration: UNDO_MS }), () => undefined); // the MutationCache toasts a refusal
+        } } });
+        go();
+      },
+      () => undefined, // the MutationCache toasts the server's message
+    );
+  };
   const keepOut = () => {
     if (!rejected) return;
     const items = [{ jobId: d.id, eventId: rejected.eventId }];
-    answered(ok.mutateAsync({ items }), copy.rejected.okToast(sentence), () => undoOk.mutateAsync({ items }));
+    answered(() => ok.mutateAsync({ items }), copy.rejected.okToast(sentence), () => undoOk.mutateAsync({ items }));
   };
-  const moveIn = () => { if (rejected) answered(back.mutateAsync({ eventId: rejected.eventId }), copy.rejected.backToast(sentence), () => undoBack.mutateAsync(d.id)); };
+  const moveIn = () => { if (rejected) answered(() => back.mutateAsync({ eventId: rejected.eventId }), copy.rejected.backToast(sentence), () => undoBack.mutateAsync(d.id)); };
   // Save and move to Inbox: the scores are saved by now, so a move that fails says that they stay. Undo puts back the job, then the ratings.
   const moveInSilently = useMoveBack(d.id, { silent: true });
   const putScores = useSetScores(d.id, { silent: true });
   const moveScored = (before: YourScoresPatch, sent: YourScoresPatch) => {
     if (!rejected) return Promise.resolve();
-    const move = moveInSilently.mutateAsync({ eventId: rejected.eventId });
-    move.catch((e: Error) => toast.error(`Your scores are saved, but ${jobInSentence(d)} could not be moved to your Inbox. ${e.message}`));
-    answered(move, copy.rejected.backToast(sentence), async () => {
+    let move: Promise<unknown> = Promise.resolve();
+    const send = () => {
+      move = moveInSilently.mutateAsync({ eventId: rejected.eventId });
+      move.catch((e: Error) => toast.error(`Your scores are saved, but ${jobInSentence(d)} could not be moved to your Inbox. ${e.message}`));
+      return move;
+    };
+    answered(send, copy.rejected.backToast(sentence), async () => {
       await undoBack.mutateAsync(d.id);
       try {
         // Only what still holds the value this saved: a rating changed again since stays.
@@ -300,15 +315,18 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
     return move.catch(() => undefined);
   };
   const sameJob = () => {
-    if (d.stopped) return void same.mutateAsync(d.id).then(({ eventId }) => toast(copy.copies.sameToast(sentence), { duration: UNDO_MS, action: { label: 'Undo', onClick: () => undo(eventId) } }), () => undefined);
+    if (d.stopped) {
+      const { go, reopen } = after();
+      return void same.mutateAsync(d.id).then(({ eventId }) => { toast(copy.copies.sameToast(sentence), { duration: UNDO_MS, action: { label: 'Undo', onClick: () => undo(eventId, reopen) } }); go(); }, () => undefined);
+    }
     if (!listed) return;
     const items = [{ jobId: d.id, eventId: listed.eventId }];
-    answered(ok.mutateAsync({ items: items.map((i) => ({ ...i, same: true as const })) }), copy.rejected.okToast(sentence), () => undoOk.mutateAsync({ items }));
+    answered(() => ok.mutateAsync({ items: items.map((i) => ({ ...i, same: true as const })) }), copy.rejected.okToast(sentence), () => undoOk.mutateAsync({ items }));
   };
   const different = () => {
     if (d.stopped || !d.moved) return notDuplicate.mutate(d.id);
     const { eventId } = d.moved;
-    answered(answer.mutateAsync({ same: false, eventId }), copy.rejected.backToast(sentence), () => undoAnswer.mutateAsync({ eventId }), listed ? 'Filtered' : 'Finished');
+    answered(() => answer.mutateAsync({ same: false, eventId }), copy.rejected.backToast(sentence), () => undoAnswer.mutateAsync({ eventId }), listed ? 'Filtered' : 'Finished');
   };
 
   // Apply for me, as the Inbox starts it: the four basics first when they were never confirmed.
@@ -430,9 +448,10 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
         <div className="flex flex-wrap items-center gap-1 border-b px-2 py-1">{close}<span className="flex-1" />{step}{!working && <JobTools {...bar} />}</div>
       ) : (
         // In line with the job's text, which is centred and no wider than 760 px.
-        <Toolbar on={!working} label={toolbar} className="flex items-start gap-2 border-b px-[max(1rem,calc((100%-760px)/2))] py-2 @max-[700px]:gap-1 @max-[700px]:px-3">
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 @max-[700px]:gap-1">{!working && <PlaceButtons {...bar} />}</div>
-          <div className="flex shrink-0 items-center gap-2 @max-[700px]:gap-1">{step}{!working && <JobTools {...bar} />}{close}</div>
+        // The buttons flow as one run of rows (large text); what steps and closes stays together at the right.
+        <Toolbar on={!working} label={toolbar} className="flex flex-wrap items-center gap-2 border-b px-[max(1rem,calc((100%-760px)/2))] py-2 @max-[700px]:gap-1 @max-[700px]:px-3">
+          {!working && <PlaceButtons {...bar} />}
+          <div className="ml-auto flex shrink-0 items-center gap-2 @max-[700px]:gap-1">{step}{!working && <JobTools {...bar} />}{close}</div>
         </Toolbar>
       )}
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 pt-4 pb-8 max-sm:px-4 [&_[data-variant=outline]:not(:hover):not([aria-expanded=true])]:bg-card" data-job-scroll>
@@ -443,7 +462,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
             {d.archived && <Badge className="mt-1 bg-mid-soft font-medium text-mid">Archived</Badge>}
             <div className="mt-1 flex flex-wrap items-center gap-x-3">
               <p data-slot="job-subtitle" className={cn('min-w-0', readFailed ? 'break-all' : 'break-words')}>{readFailed ? d.url : <Subtitle d={d} />}</p>
-              {!readFailed && <KnowClient id={d.id} label="I know the company" link hidden={!canName(d)} className="max-[839px]:min-h-11" />}
+              {!readFailed && <KnowClient id={d.id} draft="why" label="I know the company" link hidden={!canName(d)} className="max-[839px]:min-h-11" />}
             </div>
           </div>
           {/* A possible duplicate stopped before it was scored says nothing with a "-" tile. */}

@@ -34,6 +34,11 @@ export function placeOf(j: JobSummary, { today, rejected, duplicates = [] }: Pla
 export const INBOX_LISTS = ['decide', 'follow', 'snoozed', 'filtered'] as const;
 export type ListId = (typeof INBOX_LISTS)[number] | 'unread';
 
+/** A job being read from a link: To decide folds these into one line, so they are no rows. */
+export const beingRead = (j: JobSummary) => j.status === 'initialized' && !!j.progress && !j.byHand && !j.stopped;
+/** The jobs a list draws as rows, in its order: what previous, next and "After you decide" step through. */
+export const rowIds = (lists: Record<ListId, JobSummary[]>, list: ListId) => lists[list].filter((j) => list !== 'decide' || !beingRead(j)).map((j) => j.id);
+
 const byFit = (a: JobSummary, b: JobSummary) => (b.score ?? -1) - (a.score ?? -1);
 // No wake date sorts last. Date.parse: offsets differ.
 const wake = (j: JobSummary) => (j.snoozeUntil ? Date.parse(j.snoozeUntil) : Number.MAX_SAFE_INTEGER);

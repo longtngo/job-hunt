@@ -13,6 +13,7 @@ let viewed: number[][];
 const before = new Map<number, JobSummary['status']>();
 beforeEach(() => {
   localStorage.clear();
+  window.history.replaceState(null, '', '/');
   viewed = [];
   jobs = [job(1, { company: 'Acme', score: 9, isNew: true }), job(2, { company: 'Beta', score: 8 }), job(3, { company: 'Cyan', score: 7 })];
   const set = (id: number, status: JobSummary['status']) => { jobs = jobs.map((j) => (j.id === id ? { ...j, status } : j)); };
@@ -184,4 +185,213 @@ it('the divider takes arrow keys and Enter, and the width is remembered', async 
   expect(now()).toBe(normal);
   fireEvent.doubleClick(divider()); // normal: the widest
   expect(now()).toBe(Number(divider().getAttribute('aria-valuemax')));
+});
+
+// A held answer: the server does not reply until the test says so.
+const gate = () => { let open: () => void = () => undefined; const wait = new Promise<void>((r) => { open = r; }); return { wait, open: () => act(async () => { open(); await new Promise((r) => setTimeout(r, 100)); }) }; };
+const title = () => within(pane()).getByRole('heading', { level: 2, name: 'Engineer' });
+const undoButton = () => screen.findByRole('button', { name: 'Undo' });
+const rejected = () => jobs.map((j) => ({ jobId: j.id, eventId: 100 + j.id, score: 4, refresh: false, at: `2026-11-19T10:00:${String(j.id).padStart(2, '0')}.000Z`, below: 5 }));
+const serveFiltered = () => {
+  const kept = new Set<number>();
+  server.use(
+    http.get('*/api/jobs', () => HttpResponse.json({ jobs, noProfile: false, rejected: rejected().filter((e) => !kept.has(e.jobId)), line: 5 })),
+    http.post('*/api/jobs/rejected/ok', async ({ request }) => { for (const i of ((await request.json()) as { items: { jobId: number }[] }).items) { kept.add(i.jobId); jobs = jobs.map((j) => (j.id === i.jobId ? { ...j, status: 'done' } : j)); } return HttpResponse.json({}); }),
+    http.post('*/api/jobs/rejected/ok/undo', async ({ request }) => { for (const i of ((await request.json()) as { items: { jobId: number }[] }).items) { kept.delete(i.jobId); jobs = jobs.map((j) => (j.id === i.jobId ? { ...j, status: 'ingested' } : j)); } return HttpResponse.json({}); }),
+  );
+};
+
+it('a press on the row of the open job arms no later move of focus', async () => {
+  renderApp();
+  await shows('Acme');
+  fireEvent.click(row(2));
+  await shows('Beta');
+  await waitFor(() => expect(document.activeElement).toBe(title()));
+  fireEvent.click(row(2)); // already open: nothing renders
+  const tab = within(pane()).getByRole('tab', { name: 'Job post' });
+  tab.focus();
+  await act(() => qc.invalidateQueries({ queryKey: ['jobs'] }));
+  fireEvent.change(screen.getByRole('searchbox', { name: 'Find a job' }), { target: { value: ' ' } }); // a render of the app
+  await later();
+  expect(document.activeElement).toBe(tab);
+});
+
+it('a Pass answered after the person opened another job moves nothing', async () => {
+  const g = gate();
+  server.use(http.patch('*/api/jobs/1/status', async () => { await g.wait; return HttpResponse.json({ eventId: 7 }); }));
+  renderApp();
+  await shows('Acme');
+  await press('Pass');
+  fireEvent.click(row(3));
+  await shows('Cyan');
+  await g.open();
+  expect(window.location.search).toBe('?job=3');
+  await shows('Cyan');
+});
+
+it('an Undo answered after the person opened another job moves nothing', async () => {
+  const g = gate();
+  server.use(http.post('*/api/jobs/1/status/undo', async () => { await g.wait; return HttpResponse.json(detail(1)); }));
+  renderApp();
+  await shows('Acme');
+  await press('Pass');
+  await shows('Beta');
+  fireEvent.click(await undoButton());
+  fireEvent.click(row(3));
+  await shows('Cyan');
+  await g.open();
+  expect(window.location.search).toBe('?job=3');
+});
+
+it('Undo after a change of list opens the job in its own list', async () => {
+  jobs.push(job(4, { company: 'Dune', status: 'snoozed' }));
+  renderApp();
+  await shows('Acme');
+  await press('Pass');
+  await shows('Beta');
+  fireEvent.click(screen.getByRole('button', { name: 'Snoozed 1' }));
+  await shows('Dune');
+  fireEvent.click(await undoButton());
+  await shows('Acme');
+  expect(window.location.search).toBe('?job=1');
+});
+
+it('Undo from another page restores the job and stays there', async () => {
+  renderApp();
+  await shows('Acme');
+  await press('Pass');
+  await shows('Beta');
+  fireEvent.mouseDown(screen.getByRole('tab', { name: 'Searches' }), { button: 0 });
+  await waitFor(() => expect(window.location.search).toBe('?tab=searches'));
+  fireEvent.click(await undoButton());
+  await waitFor(() => expect(jobs[0].status).toBe('ingested'));
+  await later();
+  expect(window.location.search).toBe('?tab=searches');
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('Keep out in Filtered follows "After you decide", and its Undo comes back', async () => {
+  serveFiltered();
+  window.history.replaceState(null, '', '/?list=filtered');
+  renderApp();
+  await shows('Cyan'); // newest first
+  await press('Keep out');
+  await shows('Beta');
+  fireEvent.click(await undoButton());
+  await shows('Cyan');
+});
+
+it('Filtered past its first 20: next draws the row it steps to, and Archive there goes on', async () => {
+  jobs = Array.from({ length: 26 }, (_, i) => job(i + 1, { company: `Co${i + 1}`, score: 4 }));
+  serveFiltered();
+  server.use(http.patch('*/api/jobs/:id', ({ params }) => { jobs = jobs.filter((j) => j.id !== Number(params.id)); return HttpResponse.json({}); }));
+  window.history.replaceState(null, '', '/?list=filtered&job=7'); // the 20th: newest first
+  renderApp();
+  await shows('Co7');
+  await press('Next job');
+  await shows('Co6');
+  await waitFor(() => expect(row(6)).toBeTruthy());
+  await later();
+  fireEvent.pointerDown(within(pane()).getByRole('button', { name: /^More actions/ }), { button: 0, ctrlKey: false });
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Archive' }));
+  await shows('Co5');
+});
+
+it('a form left with its job comes back as it was: an interview round, and a company name', async () => {
+  renderApp();
+  await shows('Acme');
+  fireEvent.click(row(1));
+  const to = async (name: RegExp) => fireEvent.mouseDown(within(pane()).getByRole('tab', { name }), { button: 0 });
+  await to(/^Progress/);
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Add a round' }));
+  fireEvent.change(within(pane()).getByLabelText('What kind of round'), { target: { value: 'Technical' } });
+  await to(/^Company/);
+  fireEvent.click(await within(pane()).findByRole('button', { name: /^(Not the company\?|I know the company)$/ }));
+  fireEvent.change(within(pane()).getByRole('textbox', { name: 'Company name' }), { target: { value: 'Globex' } });
+  fireEvent.click(row(2));
+  await shows('Beta');
+  fireEvent.click(row(1));
+  await shows('Acme');
+  await to(/^Progress/);
+  expect(within(pane()).getByLabelText<HTMLInputElement>('What kind of round').value).toBe('Technical');
+  await to(/^Company/);
+  expect(within(pane()).getByRole<HTMLInputElement>('textbox', { name: 'Company name' }).value).toBe('Globex');
+});
+
+it('Forward onto a job opened from the results shows the job, not the results', async () => {
+  renderApp();
+  await shows('Acme');
+  fireEvent.change(screen.getByRole('searchbox', { name: 'Find a job' }), { target: { value: 'beta' } });
+  fireEvent.click(await screen.findByRole('button', { name: /Beta/ }));
+  await shows('Beta');
+  act(() => window.history.back());
+  await waitFor(() => expect(screen.queryByRole('region', { name: 'Open job' })).toBeNull());
+  act(() => window.history.forward());
+  await shows('Beta');
+  expect(screen.getByRole<HTMLInputElement>('searchbox', { name: 'Find a job' }).value).toBe('');
+});
+
+it('a new better job does not take the place of the first one on show', async () => {
+  renderApp();
+  await shows('Acme');
+  jobs = [job(4, { company: 'Dune', score: 10 }), ...jobs];
+  await act(() => qc.invalidateQueries({ queryKey: ['jobs'] }));
+  await waitFor(() => expect(row(4)).toBeTruthy());
+  await shows('Acme');
+  expect(row(1).getAttribute('aria-current')).toBe('true');
+});
+
+it('the first job stays once the pointer was over it, though it was answered elsewhere', async () => {
+  renderApp();
+  await shows('Acme');
+  fireEvent.pointerMove(title());
+  jobs = jobs.map((j) => (j.id === 1 ? { ...j, status: 'applied' } : j));
+  await act(() => qc.invalidateQueries({ queryKey: ['jobs'] }));
+  await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Stage: Applied. Change' })).toBeTruthy());
+  expect(within(pane()).getByRole('button', { name: 'Next job' })).toBeTruthy();
+  expect(window.location.search).toBe('');
+});
+
+it('Undo of a Pass from the open job\'s own row comes back to it', async () => {
+  renderApp();
+  await shows('Acme');
+  fireEvent.click(row(2));
+  await shows('Beta');
+  fireEvent.click(within(row(2)).getByRole('button', { name: 'Pass on Beta' }));
+  await shows('Cyan');
+  fireEvent.click(await undoButton());
+  await shows('Beta');
+  expect(window.location.search).toBe('?job=2');
+});
+
+it('a refused Pass from the open job\'s row stays on it', async () => {
+  server.use(http.patch('*/api/jobs/2/status', () => HttpResponse.json({ message: 'no' }, { status: 500 })));
+  renderApp();
+  await shows('Acme');
+  fireEvent.click(row(2));
+  await shows('Beta');
+  fireEvent.click(within(row(2)).getByRole('button', { name: 'Pass on Beta' }));
+  await screen.findByRole('button', { name: 'Try again' });
+  await later();
+  expect(window.location.search).toBe('?job=2');
+});
+
+it('the job beside the list keeps its 480 px', async () => {
+  renderApp();
+  await shows('Acme');
+  const divider = screen.getByRole('separator', { name: 'Resize the list' });
+  fireEvent.keyDown(divider, { key: 'End' });
+  expect(Number(divider.getAttribute('aria-valuenow'))).toBe(window.innerWidth - 480);
+});
+
+it('Escape in the pane drops a score edit and keeps the job', async () => {
+  renderApp();
+  await shows('Acme');
+  fireEvent.click(row(2));
+  await shows('Beta');
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Edit scores' }));
+  expect(within(pane()).getByRole('button', { name: 'Cancel' })).toBeTruthy();
+  fireEvent.keyDown(title(), { key: 'Escape' }); // from the job, outside the edit's own box
+  await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Edit scores' })).toBeTruthy());
+  expect(window.location.search).toBe('?job=2');
 });

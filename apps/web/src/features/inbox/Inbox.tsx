@@ -14,7 +14,8 @@ import { moveFailedToast, moveToast } from '@/features/detail/moveToast';
 import { scoresNotSaved } from '@/features/detail/Sections';
 import { companyNotes } from '@/lib/company';
 import { jobInSentence, linkLabel } from '@/lib/format';
-import { INBOX_LISTS, inboxLists, type ListId } from '@/lib/lists';
+import type { AfterActs } from '@/features/detail/afterMove';
+import { beingRead, INBOX_LISTS, inboxLists, type ListId } from '@/lib/lists';
 import { focusAfterUndo } from '@/lib/return-focus';
 import { JobRow, type RowActs } from './JobRow';
 import { UnreadLinks } from './UnreadLinks';
@@ -31,7 +32,7 @@ export interface InboxProps {
   /** Opens an apply run in the run panel (Task 21's Apply for me). */
   onOpenRun?: (runId: number, jobId: number) => void;
   /** The open job was passed from its row: the host moves on as after any decision, and returns how to come back to it. */
-  onPassedOpen?: (id: number) => (() => void) | undefined;
+  onPassedOpen?: (id: number) => AfterActs;
   /** The links that could not be read show in the job's place, not here. */
   unreadAside?: boolean;
   /** Opens the job's side chat (the row's chat button). */
@@ -71,11 +72,13 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
   // The list drawn here: with the unread page in the job's place, To decide stays beside it.
   const here: ListId = list === 'unread' && unreadAside ? 'decide' : list;
   // Jobs being read from a link fold into one line; one typed by hand has its name and stays a row.
-  const reading = here === 'decide' ? lists.decide.filter((j) => j.status === 'initialized' && j.progress && !j.byHand && !j.stopped) : [];
+  const reading = here === 'decide' ? lists.decide.filter(beingRead) : [];
   const [open, setOpen] = useState(false);
   const [shown, setShown] = useState(PAGE);
   const items = lists[here];
-  const rows = here === 'decide' ? items.filter((j) => !reading.includes(j)) : here === 'filtered' ? items.slice(0, shown) : items;
+  // As many pages as the open job needs: next can step past the rows asked for.
+  const drawn = Math.max(shown, Math.ceil((items.findIndex((j) => j.id === selectedId) + 1) / PAGE) * PAGE);
+  const rows = here === 'decide' ? items.filter((j) => !reading.includes(j)) : here === 'filtered' ? items.slice(0, drawn) : items;
 
   const canApply = (j: JobSummary) => applyOn && j.status === 'ingested' && !!j.url && !j.applying && !j.agentApplied && !j.copyBlock;
   const [selecting, setSelecting] = useState(false);
@@ -96,13 +99,14 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
   const passed = useRef(-Infinity);
   // Pass acts at once; the message carries Undo and the offer of a reason. The job goes back to the same place: the order is the list's own.
   const pass = (j: JobSummary) => {
-    const reopen = j.id === selectedId ? onPassedOpen?.(j.id) : undefined;
+    const after = j.id === selectedId ? onPassedOpen?.(j.id) : undefined;
     const at = rowsNow().findIndex((r) => r.dataset.jobId === String(j.id));
     void setStatus.mutateAsync({ id: j.id, status: 'done', from: j.status, outcome: 'Abandoned' }).then(
-      (r) => moveToast(j, 'done', r.eventId, (eventId) => {
+      (r) => { after?.go(); moveToast(j, 'done', r.eventId, (eventId) => {
         const back = undoMove.mutateAsync({ id: j.id, eventId });
         focusAfterUndo(`article[data-job-id="${j.id}"]`, back);
-        if (reopen) void back.then(reopen, () => undefined);
+        const arrive = after?.reopen?.();
+        if (arrive) void back.then(arrive, () => undefined);
       }, {
         ended: 'passed',
         note: (eventId) => {
@@ -112,7 +116,7 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
           // The job's row is gone: the box hands focus to the row now in its place.
           setNoting({ id: j.id, eventId, old: '', ended: 'passed', name: jobInSentence(j), back: () => { const all = rowsNow(); return all[Math.min(at, all.length - 1)]; } });
         },
-      }),
+      }); },
       (e: Error) => moveFailedToast(j, e, () => pass(j)),
     );
   };
@@ -225,6 +229,12 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
   const was = useRef(list);
   if (unreadAside && was.current === 'unread' && list !== 'unread') unreadLink.current = true;
   was.current = list;
+  // With no link left there is none to take it: the list's own button does.
+  useLayoutEffect(() => {
+    if (!unreadLink.current || lists.unread.length) return;
+    unreadLink.current = false;
+    if (document.activeElement === document.body) kept.ref.current?.querySelector<HTMLElement>('[role="group"] [aria-pressed="true"]')?.focus();
+  });
 
   const follows = lists.follow.length;
   const off = dup && !dup.enabled ? ` ${copy.rejected.dupOff}` : '';
@@ -317,9 +327,9 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
             {items.length > rows.length && here === 'filtered' && (
               <div className="p-3 text-center"><Button variant="outline" className={H} onClick={() => {
                 // The first of the new rows, not the button's next place.
-                flushSync(() => setShown(shown + PAGE));
-                rowsNow()[shown]?.focus();
-              }}>{copy.rejected.more(Math.min(PAGE, items.length - shown))}</Button></div>
+                flushSync(() => setShown(drawn + PAGE));
+                rowsNow()[drawn]?.focus();
+              }}>{copy.rejected.more(Math.min(PAGE, items.length - drawn))}</Button></div>
             )}
             {items.length === 0 ? (
               <div className="mx-auto max-w-md px-6 py-12 text-center">

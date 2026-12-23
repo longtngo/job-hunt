@@ -1,4 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useDrafts } from '@/lib/drafts';
 import { createPortal } from 'react-dom';
 import { useIsMutating, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { ChevronRight, MessageSquare, Minus, Check, Pencil, RotateCcw } from 'lucide-react';
@@ -498,9 +499,13 @@ export const companySummary = ({ companyResearch: c }: JobDetail) => {
 };
 
 /** "I know the company" and "Not the company?": a name box that researches the typed company. The server's 400 shows under it. */
-export function KnowClient({ id, label, link = false, hidden = false, className }: { id: number; label: string; link?: boolean; /** No button now; a box already open stays, with what was typed. */ hidden?: boolean; className?: string }) {
-  const [open, setOpen] = useState(false);
-  const [name, setName] = useState('');
+export function KnowClient({ id, draft = 'company', label, link = false, hidden = false, className }: { id: number; /** Which of the job's two boxes: each keeps its own typed name. */ draft?: string; label: string; link?: boolean; /** No button now; a box already open stays, with what was typed. */ hidden?: boolean; className?: string }) {
+  const drafts = useDrafts<string>();
+  const key = `client-${id}-${draft}`;
+  const [left] = useState(() => drafts.get(key));
+  const [open, setOpen] = useState(left !== undefined);
+  const [name, setName] = useState(left ?? '');
+  useEffect(() => { if (open) drafts.set(key, name); });
   const errId = useId();
   const run = useRun({ silent: true });
   const opener = useRef<HTMLButtonElement>(null);
@@ -511,7 +516,7 @@ export function KnowClient({ id, label, link = false, hidden = false, className 
     refocus.current = false;
   }, [open]);
   if (!open) return hidden ? null : <Button ref={opener} size="sm" variant={link ? 'link' : 'outline'} className={cn(link ? 'h-auto max-w-full shrink p-0 text-left text-sm whitespace-normal underline' : 'h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11', className)} onClick={() => setOpen(true)}>{label}</Button>;
-  const close = () => { refocus.current = true; setOpen(false); setName(''); run.reset(); };
+  const close = () => { drafts.delete(key); refocus.current = true; setOpen(false); setName(''); run.reset(); };
   const ready = !!name.trim() && !run.isPending;
   return (
     // A form, so Enter in the box saves; Escape anywhere in it cancels the box only (data-own-escape: the panel leaves that Escape alone).
@@ -522,7 +527,7 @@ export function KnowClient({ id, label, link = false, hidden = false, className 
       onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } }}
     >
       <div className="flex flex-wrap gap-1.5">
-        <Input aria-label="Company name" placeholder="Company name" maxLength={120} autoFocus value={name} aria-invalid={inputRefused(run.error) || undefined} aria-describedby={run.error ? errId : undefined} className="w-auto min-w-0 flex-1 basis-48" onChange={(e) => setName(e.target.value)} />
+        <Input aria-label="Company name" placeholder="Company name" maxLength={120} autoFocus={left === undefined} value={name} aria-invalid={inputRefused(run.error) || undefined} aria-describedby={run.error ? errId : undefined} className="w-auto min-w-0 flex-1 basis-48" onChange={(e) => setName(e.target.value)} />
         <Button type="submit" size="sm" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" disabled={!ready}>Save and research</Button>
         <Button type="button" size="sm" variant="ghost" className="h-9 max-[839px]:h-11" onClick={close}>Cancel</Button>
       </div>

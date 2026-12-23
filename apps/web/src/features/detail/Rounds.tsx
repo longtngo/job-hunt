@@ -8,6 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Textarea } from '@/components/ui/textarea';
 import { useAddRound, useDeleteRound, useLostSave, usePatchRound, useResearchRound, useRuns } from '@/api/hooks';
 import { inputRefused } from '@/api/client';
+import { useDrafts } from '@/lib/drafts';
 import { cn, safeJson } from '@/lib/utils';
 import { jobInSentence, shortDate } from '@/lib/format';
 import { focusLost } from '@/lib/return-focus';
@@ -18,6 +19,7 @@ const MAX_PEOPLE = 10; // the API's cap
 let openings = 0;
 const useOpening = () => { const o = useRef(0); if (!o.current) o.current = ++openings; return o; };
 type Row = { name: string; role: string; linkedinUrl: string };
+type Draft = { kind: string; when: string; rows: Row[]; notes: string };
 const blank: Row = { name: '', role: '', linkedinUrl: '' };
 // datetime-local wants local wall time without a zone; the API wants an instant, so the form's value goes back out through toISOString.
 // The max caps Chrome's year segment at four digits; without it a date typed straight through runs on into the year. min and max
@@ -37,11 +39,14 @@ function personError({ row, field }: Bad, value: string): string {
   return /^https?:\/\//i.test(value) ? `${who} isn't a valid web address` : `${who} must start with http:// or https://`;
 }
 
-function RoundForm({ initial, pending, error, onSubmit, onCancel, formRef }: { initial?: Round; pending: boolean; error?: Error | null; onSubmit: (b: RoundInput) => void; onCancel: () => void; formRef?: React.Ref<HTMLFormElement> }) {
-  const [kind, setKind] = useState(initial?.kind ?? '');
-  const [when, setWhen] = useState(initial?.scheduledAt ? toLocal(initial.scheduledAt) : '');
-  const [rows, setRows] = useState<Row[]>(initial?.people.map((p) => ({ name: p.name, role: p.role ?? '', linkedinUrl: p.linkedinUrl ?? '' })) ?? [blank]);
-  const [notes, setNotes] = useState(initial?.notes ?? '');
+function RoundForm({ draftKey, initial, pending, error, onSubmit, onCancel, formRef }: { draftKey: string; initial?: Round; pending: boolean; error?: Error | null; onSubmit: (b: RoundInput) => void; onCancel: () => void; formRef?: React.Ref<HTMLFormElement> }) {
+  const drafts = useDrafts<Draft>();
+  const [left] = useState(() => drafts.get(draftKey));
+  const [kind, setKind] = useState(left?.kind ?? initial?.kind ?? '');
+  const [when, setWhen] = useState(left?.when ?? (initial?.scheduledAt ? toLocal(initial.scheduledAt) : ''));
+  const [rows, setRows] = useState<Row[]>(left?.rows ?? initial?.people.map((p) => ({ name: p.name, role: p.role ?? '', linkedinUrl: p.linkedinUrl ?? '' })) ?? [blank]);
+  const [notes, setNotes] = useState(left?.notes ?? initial?.notes ?? '');
+  useEffect(() => { drafts.set(draftKey, { kind, when, rows, notes }); });
   // The field the client check refused, checked with the server's own rule (plus no spaces: Chrome's URL parser accepts some Node refuses).
   const [bad, setBad] = useState<Bad | null>(null);
   // The server's error is shown only for the save that got it: a client block or a new save hides the old one.
@@ -93,7 +98,7 @@ function RoundForm({ initial, pending, error, onSubmit, onCancel, formRef }: { i
     <form ref={formRef} onSubmit={submit} className="my-2 grid grid-cols-[minmax(0,1fr)] gap-3 rounded-lg border p-4">
       <b>{initial ? `Edit round ${initial.n}` : 'New round'}</b>
       <div className="grid gap-2 sm:grid-cols-2">
-        <div className="grid content-start gap-1"><Label htmlFor="r-kind">What kind of round</Label><Input id="r-kind" autoFocus {...flag(named === 'kind')} value={kind} onChange={(e) => setKind(e.target.value)} /><span className="text-xs text-muted-foreground">For example: Technical, live coding</span></div>
+        <div className="grid content-start gap-1"><Label htmlFor="r-kind">What kind of round</Label><Input id="r-kind" autoFocus={!left} {...flag(named === 'kind')} value={kind} onChange={(e) => setKind(e.target.value)} /><span className="text-xs text-muted-foreground">For example: Technical, live coding</span></div>
         <div className="grid content-start gap-1"><Label htmlFor="r-when">Date and time</Label><Input id="r-when" {...flag(named === 'scheduledAt')} type="datetime-local" min={`${MIN_DAY}T00:00`} max={`${MAX_DAY}T23:59`} value={when} onChange={(e) => setWhen(e.target.value)} /></div>
       </div>
       {rows.map((r, i) => (
@@ -148,7 +153,8 @@ const when = (iso: string) => new Date(iso).toLocaleString(undefined, { weekday:
 function RoundCard({ r, d, onDeleted }: { r: Round; d: JobDetail; onDeleted: () => void }) {
   const jobId = d.id;
   const track = useLostSave();
-  const [editing, setEditing] = useState(false);
+  const drafts = useDrafts<Draft>();
+  const [editing, setEditing] = useState(() => drafts.has(`edit-${r.id}`));
   const [confirming, setConfirming] = useState(false);
   const deleteRef = useRef<HTMLButtonElement>(null);
   const editRef = useRef<HTMLButtonElement>(null);
@@ -171,18 +177,18 @@ function RoundCard({ r, d, onDeleted }: { r: Round; d: JobDetail; onDeleted: () 
   // mutateAsync: mutate's callbacks never fire once the card is gone (panel closed, section collapsed); a success then sets state and
   // focuses refs of a card that is gone, which does nothing.
   const opening = useOpening();
-  const closeEdit = () => { opening.current = ++openings; edit.reset(); setEditing(false); };
+  const closeEdit = () => { drafts.delete(`edit-${r.id}`); opening.current = ++openings; edit.reset(); setEditing(false); };
   const saveEdit = (b: RoundInput) => {
     const at = opening.current;
     const mine = () => opening.current === at;
     const t = track(`round-${r.id}-edit-${at}`, copy.lost.roundSave(r.n, jobInSentence(d)), mine);
-    edit.mutateAsync({ id: r.id, ...b }).then(() => { if (mine()) closeEdit(); }, t.failed);
+    edit.mutateAsync({ id: r.id, ...b }).then(() => { if (mine()) closeEdit(); else drafts.delete(`edit-${r.id}`); }, t.failed);
   };
   const setOutcome = (v: string) => {
     const t = track(`round-${r.id}-outcome`, copy.lost.roundSave(r.n, jobInSentence(d)));
     outcome.mutateAsync({ id: r.id, outcome: v as Round['outcome'] & string }).catch(t.failed);
   };
-  if (editing) return <RoundForm initial={r} pending={edit.isPending} error={edit.error} onCancel={closeEdit} onSubmit={saveEdit} />;
+  if (editing) return <RoundForm draftKey={`edit-${r.id}`} initial={r} pending={edit.isPending} error={edit.error} onCancel={closeEdit} onSubmit={saveEdit} />;
   return (
     <section aria-label={`Round ${r.n}`} className="my-2 rounded-lg border p-4">
       <div className="flex flex-wrap items-start gap-2">
@@ -222,12 +228,13 @@ function RoundCard({ r, d, onDeleted }: { r: Round; d: JobDetail; onDeleted: () 
 }
 
 export function Rounds({ d }: { d: JobDetail }) {
-  const [adding, setAdding] = useState(false);
+  const drafts = useDrafts<Draft>();
+  const [adding, setAdding] = useState(() => drafts.has(`new-${d.id}`));
   const add = useAddRound();
   const track = useLostSave();
   // Openings numbered, as for the edit form: an add settles for the opening it was made from.
   const opening = useOpening();
-  const closeAdd = () => { opening.current = ++openings; add.reset(); setAdding(false); };
+  const closeAdd = () => { drafts.delete(`new-${d.id}`); opening.current = ++openings; add.reset(); setAdding(false); };
   const addRef = useRef<HTMLButtonElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
   // Add a round goes while its form is open: once the form closes, focus it held goes back there.
@@ -246,11 +253,11 @@ export function Rounds({ d }: { d: JobDetail }) {
         <h3 id={id} className="flex-1 text-sm font-semibold">Interview rounds</h3>
         {!adding && <Button ref={addRef} variant="outline" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" onClick={() => setAdding(true)}><Plus />Add a round</Button>}
       </div>
-      {adding && <RoundForm formRef={formRef} pending={add.isPending} error={add.error} onCancel={closeAdd} onSubmit={(input) => {
+      {adding && <RoundForm draftKey={`new-${d.id}`} formRef={formRef} pending={add.isPending} error={add.error} onCancel={closeAdd} onSubmit={(input) => {
         const at = opening.current;
         const mine = () => opening.current === at;
         const t = track(`round-add-${d.id}-${at}`, copy.lost.roundAdd(jobInSentence(d)), mine);
-        add.mutateAsync({ id: d.id, input }).then(() => { if (mine()) closeAdd(); }, t.failed);
+        add.mutateAsync({ id: d.id, input }).then(() => { if (mine()) closeAdd(); else drafts.delete(`new-${d.id}`); }, t.failed);
       }} />}
       {d.rounds.map((r, i) => <RoundCard key={r.id} r={r} d={d} onDeleted={() => afterDelete(d.rounds[i + 1]?.id)} />)}
       {!d.rounds.length && !adding && <p className="text-muted-foreground">None yet. Add one to get likely questions and tips for it.</p>}

@@ -72,6 +72,12 @@ export interface DetailSheetProps {
   back?: string;
   step?: ReactNode;
   quiet?: boolean;
+  /** For "After you decide" (JobView). */
+  rows?: number[];
+  still?: () => () => boolean;
+  onReturn?: (id: number) => void;
+  /** The pointer, a scroll or focus in the pane: the job on show is not to be swapped. */
+  onHold?: () => void;
   /** The first press or key in the pane: from here the job is one the user opened. */
   onAct?: () => void;
   /** A job whose heading is to take focus once it is on screen: the user opened it. */
@@ -84,7 +90,7 @@ export interface DetailSheetProps {
 
 /** The job, in the place `mode` names. It alone holds what the three share: the Escape rules, the note box and its unsaved text, and where
  * focus starts. `onOpen` switches to another job; `onLearned` takes you to what the scorer learned. */
-export function DetailSheet({ mode = 'sheet', id, onClose, onOpen = () => undefined, onLink, onLearned = () => undefined, onOpenRun = () => undefined, onChat = () => undefined, onInbox, onRule, lists, back, step, quiet, onAct, focus, hidden, empty }: DetailSheetProps) {
+export function DetailSheet({ mode = 'sheet', id, onClose, onOpen = () => undefined, onLink, onLearned = () => undefined, onOpenRun = () => undefined, onChat = () => undefined, onInbox, onRule, lists, back, step, quiet, onAct, focus, hidden, empty, rows, still, onReturn, onHold }: DetailSheetProps) {
   const qc = useQueryClient();
   const { data, error, refetch } = useJob(id);
   const gone = id != null && notFound(error);
@@ -142,7 +148,7 @@ export function DetailSheet({ mode = 'sheet', id, onClose, onOpen = () => undefi
   const out = sheet ? undefined : mode === 'page' ? (back ?? 'Back') : null;
   const head = { onClose: () => onClose(), Title, back: out };
   const body = id == null ? empty
-    : loaded ? <JobView key={data.id} d={data} lists={lists} onClose={onClose} onOpen={onOpen} onLink={onLink} back={out} step={step} quiet={quiet} onLearned={onLearned} onRule={onRule} onOpenRun={onOpenRun} onChat={sheet ? (jobId) => { onChat(jobId); onClose(); } : onChat} onNote={setNote} lastPress={lastPress} Title={Title} />
+    : loaded ? <JobView key={data.id} d={data} rows={rows} still={still} onReturn={onReturn} lists={lists} onClose={onClose} onOpen={onOpen} onLink={onLink} back={out} step={step} quiet={quiet} onLearned={onLearned} onRule={onRule} onOpenRun={onOpenRun} onChat={sheet ? (jobId) => { onChat(jobId); onClose(); } : onChat} onNote={setNote} lastPress={lastPress} Title={Title} />
     : gone ? <Missing id={id} gone {...head} onInbox={onInbox} />
     : error ? (
       <Notice id={id} title="Couldn't load this job" {...head}>
@@ -170,7 +176,7 @@ export function DetailSheet({ mode = 'sheet', id, onClose, onOpen = () => undefi
       <section ref={box} data-job-host tabIndex={-1} aria-label={mode === 'page' && id == null ? undefined : 'Open job'}
         hidden={hidden || (mode === 'page' && id == null)}
         className={cn('flex min-h-0 flex-col bg-card outline-none', mode === 'pane' ? 'min-w-0 flex-1' : 'fixed inset-0 z-30', id != null && !loaded && 'overflow-y-auto')}
-        onFocus={() => { inside.current = true; }}
+        onFocus={() => { inside.current = true; onHold?.(); }} onPointerMove={onHold} onScrollCapture={onHold}
         onBlur={(e) => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) inside.current = false; }}
         // A click too: a screen reader's press comes with neither a pointer nor a key.
         onPointerDownCapture={onAct} onKeyDownCapture={onAct} onClickCapture={onAct}>

@@ -7,7 +7,7 @@ import { focusAfterUndo } from '@/lib/return-focus';
 /** Archive closes the panel and the job leaves every list, so a toast says which one went and Undo restores it (as Add jobs' Restore does).
  * On an already archived job it restores instead.
  * mutateAsync, as "I applied": Undo runs after the panel has unmounted. Errors toast from the MutationCache. */
-export function useArchive(d: Pick<JobSummary, 'id' | 'company' | 'companySource' | 'via' | 'url' | 'title' | 'archived'>, onClose: () => void, after?: () => { go: () => void; reopen?: () => void }) {
+export function useArchive(d: Pick<JobSummary, 'id' | 'company' | 'companySource' | 'via' | 'url' | 'title' | 'archived'>, onClose: () => void, after?: () => { go: () => void; reopen?: () => () => void }) {
   const patch = usePatchJob();
   return () => {
     // An archived job's button reads Restore: the panel stays, its Archived badge goes. mutate: the MutationCache toasts a failure.
@@ -22,7 +22,8 @@ export function useArchive(d: Pick<JobSummary, 'id' | 'company' | 'companySource
           action: { label: 'Undo', onClick: () => {
             const back = patch.mutateAsync({ id: d.id, archived: false });
             // A reopened panel takes focus itself, so the card behind it must not.
-            if (reopen) void back.then(reopen, () => undefined);
+            const arrive = reopen?.();
+            if (arrive) void back.then(arrive, () => undefined);
             else focusAfterUndo(`article[data-job-id="${d.id}"]`, back);
           } },
         });

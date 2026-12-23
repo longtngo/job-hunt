@@ -11,11 +11,12 @@ async function serve(page: Page, jobs = [job(1, 'Acme'), job(2, 'Beta')]) {
     if (path === '/api/profile') return route.fulfill({ json: { apply: { basicsConfirmed: true } } });
     if (path.startsWith('/api/apply/runs/')) return route.fulfill({ status: 404, json: { message: 'Not found' } });
     if (path === '/api/apply') return route.fulfill({ json: { enabled: true, now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
-    if (path === '/api/jobs') return route.fulfill({ json: { jobs, noProfile: false, rejected: [], line: 5 } });
+    if (path === '/api/jobs') return route.fulfill({ json: { jobs: jobs.filter((j) => !j.archived), noProfile: false, rejected: [], line: 5 } });
     if (/^\/api\/jobs\/\d+\/runs$/.test(path)) return route.fulfill({ json: [] });
     const m = path.match(/^\/api\/jobs\/(\d+)$/);
     if (m) {
       const j = jobs.find((x) => x.id === Number(m[1]));
+      if (j && route.request().method() === 'PATCH') { jobs = jobs.map((x) => (x.id === j.id ? { ...x, ...(route.request().postDataJSON() as object) } : x)); return route.fulfill({ json: {} }); }
       // Nest's own shape for a missing row: the page tells it from a server that did not answer by the 404.
       return j ? route.fulfill({ json: detail(j) }) : route.fulfill({ status: 404, json: { message: `Job ${m[1]} not found`, error: 'Not Found', statusCode: 404 } });
     }
@@ -24,6 +25,13 @@ async function serve(page: Page, jobs = [job(1, 'Acme'), job(2, 'Beta')]) {
 }
 
 const panel = jobBox;
+/** Something on screen can be pressed: nothing inert, hidden or covered counts. */
+const usable = (page: Page) => expect.poll(() => page.evaluate(() => [...document.querySelectorAll('button, a[href], input, textarea, [role="tab"]')].filter((e) => {
+  const r = e.getBoundingClientRect();
+  if (!r.width || e.closest('[inert]') || getComputedStyle(e).visibility === 'hidden') return false;
+  const at = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+  return !!at && (e === at || e.contains(at));
+}).length), { message: 'a usable control on screen' }).toBeGreaterThan(0);
 // includeHidden: an open job panel is modal, so the page behind it is aria-hidden.
 const tab = (page: Page, name: RegExp) => page.getByRole('tab', { name, selected: true, includeHidden: true });
 
@@ -100,6 +108,7 @@ test.describe('the job as a page on a phone, by touch', () => {
 
   test('Back closes an open sheet, then the job; the list is where it was, on the row', async ({ page }) => {
     await page.goto('/');
+    await usable(page);
     await expect(page.locator('[data-job-view]')).toHaveCount(0); // nothing opens by itself
     const row = page.locator('article[data-job-id="12"]');
     await row.scrollIntoViewIfNeeded();
@@ -118,15 +127,18 @@ test.describe('the job as a page on a phone, by touch', () => {
     await view.getByRole('button', { name: 'Snooze' }).tap();
     await expect(page.getByRole('dialog', { name: /^Snooze .* for$/ }).or(page.getByRole('menu'))).toBeVisible();
     await page.goBack();
+    await usable(page);
     await expect(page.getByRole('dialog').or(page.getByRole('menu'))).toHaveCount(0);
     await expect(view).toBeVisible();
     await expect(page).toHaveURL('/?job=12');
     await page.goBack();
+    await usable(page);
     await expect(view).toHaveCount(0);
     await expect(page).toHaveURL('/');
     await expect(row).toBeFocused();
     expect(await scrolled(page)).toBe(at);
     await page.goForward();
+    await usable(page);
     await expect(view).toBeVisible();
     // The page's own Back is the browser's: no entry is left to trap a swipe.
     await view.getByRole('button', { name: 'Inbox' }).tap();
@@ -138,6 +150,7 @@ test.describe('the job as a page on a phone, by touch', () => {
 
   test('a job opened from a link goes back to the list, adding no entry', async ({ page }) => {
     await page.goto('/?job=3');
+    await usable(page);
     const view = page.locator('[data-job-view]');
     const length = await page.evaluate(() => history.length);
     await view.getByRole('button', { name: 'Inbox' }).tap();
@@ -148,6 +161,7 @@ test.describe('the job as a page on a phone, by touch', () => {
 
   test('turning the phone keeps the job, its tab, what was typed and the list', async ({ page }) => {
     await page.goto('/');
+    await usable(page);
     await page.locator('article[data-job-id="2"]').tap({ position: { x: 100, y: 20 } });
     const view = page.locator('[data-job-view]');
     await view.getByRole('tab', { name: 'Progress' }).tap();
@@ -158,6 +172,81 @@ test.describe('the job as a page on a phone, by touch', () => {
       await expect(view.getByRole('tab', { name: 'Progress', selected: true })).toBeVisible();
       await expect(page).toHaveURL('/?job=2');
     }
+  });
+
+  test('results over a job opened beside the list stay usable when the screen turns to a phone', async ({ page }) => {
+    await page.setViewportSize({ width: 900, height: 700 });
+    await page.goto('/');
+    await page.locator('article[data-job-id="2"]').tap({ position: { x: 100, y: 20 } });
+    await expect(page).toHaveURL('/?job=2');
+    await page.getByRole('searchbox', { name: 'Find a job' }).fill('Co07');
+    await page.setViewportSize({ width: 700, height: 900 });
+    await usable(page);
+    await page.getByRole('button', { name: /Co07/ }).tap();
+    await expect(page).toHaveURL('/?job=7');
+    await usable(page);
+  });
+
+  test('a job opened from the results: Back to them, Forward to it, each usable', async ({ page }) => {
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Find a job' }).tap();
+    await page.getByRole('searchbox', { name: 'Find a job' }).fill('Co07');
+    await page.getByRole('button', { name: /Co07/ }).tap();
+    await expect(page.locator('[data-job-view]')).toBeVisible();
+    await usable(page);
+    await page.goBack();
+    await expect(page.getByRole('button', { name: /Co07/ })).toBeVisible();
+    await usable(page);
+    await page.goForward();
+    await expect(page.locator('[data-job-view]')).toBeVisible();
+    await usable(page);
+  });
+
+  test('a chat closed by its button is not in the way of Back, and takes focus while it is up', async ({ page }) => {
+    await page.goto('/');
+    await page.locator('article[data-job-id="2"]').tap({ position: { x: 100, y: 20 } });
+    const view = page.locator('[data-job-view]');
+    await view.getByRole('button', { name: /^Ask about/ }).tap();
+    await expect(page).toHaveURL('/?job=2&chat=2');
+    await expect(page.getByRole('tab', { name: /Chat: Co02/ })).toBeFocused();
+    await usable(page);
+    await page.getByRole('button', { name: 'Close the side panel' }).tap();
+    await expect(page).toHaveURL('/?job=2');
+    await view.getByRole('button', { name: 'Inbox' }).tap();
+    await expect(page).toHaveURL('/');
+    await usable(page);
+    await page.goBack();
+    await expect(page).not.toHaveURL(/localhost/);
+  });
+
+  test('Forward with a menu open goes where the address says', async ({ page }) => {
+    await page.goto('/');
+    await page.locator('article[data-job-id="2"]').tap({ position: { x: 100, y: 20 } });
+    await expect(page).toHaveURL('/?job=2');
+    await page.goBack();
+    await expect(page.locator('[data-job-view]')).toHaveCount(0);
+    await usable(page);
+    await page.locator('header').getByRole('button', { name: /^Profile menu/ }).tap();
+    await expect(page.getByRole('menu')).toBeVisible();
+    await page.goForward();
+    await expect(page.locator('[data-job-view]')).toBeVisible();
+    await expect(page).toHaveURL('/?job=2');
+  });
+
+  test('Back closes Add jobs on the first page; its own close leaves no entry behind', async ({ page }) => {
+    await page.goto('/');
+    const add = page.getByRole('button', { name: 'Add jobs' });
+    await add.tap();
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await page.goBack();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page).toHaveURL('/');
+    await usable(page);
+    await add.tap();
+    await page.getByRole('dialog').getByRole('button', { name: 'Close' }).tap();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await page.goBack();
+    await expect(page).not.toHaveURL(/localhost/);
   });
 });
 
@@ -174,3 +263,40 @@ test('the list keeps its scroll through another page and a new open job', async 
   await page.getByRole('tab', { name: /^Inbox/ }).click();
   await expect.poll(() => scrolled(page)).toBe(at);
 });
+
+for (const [name, size, touch] of [['desktop', { width: 1280, height: 800 }, false], ['phone', { width: 390, height: 844 }, true]] as const) {
+  test.describe(`the unread page, ${name}`, () => {
+    test.use({ viewport: size, hasTouch: touch });
+    test('leaving it after its last link went never leaves focus on nothing', async ({ page }) => {
+      await serve(page, [job(1, 'Acme'), job(9, 'x', { company: null, status: 'initialized', url: 'https://x.example/j', error: { run: 'read', kind: 'ai_timeout', message: 'Timed out.' } })]);
+      await page.goto('/');
+      const press = (l: ReturnType<Page['locator']>) => (touch ? l.tap() : l.click());
+      await press(page.getByRole('button', { name: '1 link could not be read' }));
+      await press(page.getByRole('button', { name: /^Archive/ }));
+      await expect(page.getByText('No links are left.')).toBeVisible();
+      if (touch) await press(page.getByRole('region', { name: 'Links that could not be read' }).getByRole('button', { name: 'Inbox' }).first());
+      else await page.goBack();
+      await expect(page.getByText('No links are left.')).toHaveCount(0);
+      await expect.poll(() => page.evaluate(() => document.activeElement?.tagName)).not.toBe('BODY');
+    });
+  });
+}
+
+/** How many rows the buttons of a bar stand in. */
+const rowsOf = (bar: ReturnType<Page['locator']>) => bar.evaluate((el) => {
+  const boxes = [...el.querySelectorAll('button, a[href]')].map((b) => b.getBoundingClientRect()).filter((r) => r.width > 1).sort((a, b) => a.top - b.top);
+  let rows = 0, bottom = -1;
+  for (const r of boxes) { if (r.top >= bottom - 2) rows++; bottom = Math.max(bottom, r.bottom); }
+  return rows;
+});
+for (const [width, height, most] of [[1440, 900, 2], [390, 844, 3]] as const) {
+  test(`at 200% text the action bar at ${width} is at most ${most} rows`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await serve(page);
+    await page.goto('/?job=1');
+    await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+    const bar = page.getByRole('toolbar', { name: /^Actions for/ });
+    await expect(bar).toBeVisible();
+    await expect.poll(() => rowsOf(bar)).toBeLessThanOrEqual(most);
+  });
+}
