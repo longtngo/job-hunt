@@ -1,0 +1,154 @@
+import { useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
+import { ACTIVITY_KINDS, MIN_DAY, type ActivityKind, type ActivityWho } from '@jh/shared';
+import { DropdownMenu as Menu } from 'radix-ui';
+import { CheckIcon, ChevronDownIcon } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { Input } from '@/components/ui/input';
+import { useCompact } from '@/lib/use-compact';
+import { cn } from '@/lib/utils';
+import { DEFAULT_FILTERS, KINDS, isDayInput, range, type ActivityFilters, type Preset } from './logic';
+
+const PRESETS: { key: Exclude<Preset, 'custom'>; label: string }[] = [
+  { key: 'today', label: 'Today' }, { key: '7', label: 'Last 7 days' }, { key: '30', label: 'Last 30 days' }, { key: 'month', label: 'This month' }, { key: 'all', label: 'All time' },
+];
+export const WHO_LABEL: Record<ActivityWho, string> = { you: 'You', app: 'App', ai: 'AI' };
+const WHO: { key: 'all' | ActivityWho; label: string }[] = [{ key: 'all', label: 'By anyone' }, { key: 'you', label: 'By you' }, { key: 'app', label: 'By the app' }, { key: 'ai', label: 'By the AI' }];
+const GROUPS = [{ key: 'day', label: 'Grouped by day' }, { key: 'job', label: 'Grouped by job' }] as const;
+const ROW = 'min-h-9 max-[839px]:min-h-11 [@media(height<480px)]:min-h-11';
+
+const day = (d: string, today: string) => new Date(`${d}T12:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: d.slice(0, 4) === today.slice(0, 4) ? undefined : 'numeric' });
+export function rangeLabel(f: ActivityFilters, today: string): string {
+  if (f.preset !== 'custom') return PRESETS.find((p) => p.key === f.preset)!.label;
+  const { from, to } = range(f, today);
+  return from ? `${day(from, today)} to ${day(to, today)}` : `Up to ${day(to, today)}`;
+}
+const kindLabel = (f: ActivityFilters) => {
+  const same = (a: ActivityKind[]) => a.length === f.kinds.length && a.every((k) => f.kinds.includes(k));
+  const kinds = same(DEFAULT_FILTERS.kinds) ? 'All but AI work' : same([...ACTIVITY_KINDS]) ? 'All kinds' : !f.kinds.length ? 'No kinds'
+    : f.kinds.length === 1 ? KINDS.find((k) => k.kind === f.kinds[0])!.label : `${f.kinds.length} kinds`;
+  return f.failedOnly ? `${kinds}, failures only` : kinds;
+};
+
+/** A button with a menu; in the phone layout the menu is a bottom sheet, opened on the click (the finger is up by then) over a dimmed page
+ * that takes the whole tap which closes it. */
+function Pick({ name, label, triggerRef, children }: { name: string; label: string; triggerRef?: RefObject<HTMLButtonElement | null>; children: ReactNode }) {
+  const compact = useCompact();
+  const [open, setOpen] = useState(false);
+  return (
+    <DropdownMenu open={open} onOpenChange={setOpen}>
+      {compact && open && createPortal(<div data-menu-dim="" className="pointer-events-auto fixed inset-0 z-50 bg-black/10" onClick={(e) => { e.stopPropagation(); setOpen(false); }} />, document.body)}
+      <DropdownMenuTrigger asChild onPointerDown={(e) => { if (compact) e.preventDefault(); }} onClick={() => { if (compact) setOpen(true); }}>
+        <Button ref={triggerRef} variant="outline" title={name} className={cn('h-auto max-w-full shrink whitespace-normal py-1 text-left', compact ? 'min-h-11' : 'min-h-9')}>{label}<ChevronDownIcon aria-hidden /></Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" data-bottom-sheet="" aria-label={name} aria-labelledby={undefined} className="max-h-(--radix-dropdown-menu-content-available-height) min-w-[min(14rem,100vw)] overflow-y-auto"
+        onPointerDownOutside={(e) => { if (compact) e.preventDefault(); }}>
+        {children}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function Radios<K extends string>({ value, options, onPick }: { value: string; options: readonly { key: K; label: string }[]; onPick: (k: K) => void }) {
+  return (
+    <DropdownMenuRadioGroup value={value} onValueChange={(v) => { const o = options.find((x) => x.key === v); if (o) onPick(o.key); }}>
+      {options.map((o) => (
+        <DropdownMenuRadioItem key={o.key} value={o.key} className={ROW}>
+          {o.label}<Menu.ItemIndicator className="ml-auto pl-3 text-xs text-muted-foreground">Shown</Menu.ItemIndicator>
+        </DropdownMenuRadioItem>
+      ))}
+    </DropdownMenuRadioGroup>
+  );
+}
+
+/** A tick in a menu that stays open, so several can be set. */
+function Tick({ checked, onChange, count, children }: { checked: boolean; onChange: () => void; count?: number; children: ReactNode }) {
+  return (
+    <Menu.CheckboxItem checked={checked} onCheckedChange={onChange} onSelect={(e) => e.preventDefault()}
+      className={cn('flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground', ROW)}>
+      <span aria-hidden className="flex size-4 shrink-0 items-center justify-center rounded-sm border">{checked && <CheckIcon className="size-3" />}</span>
+      <span className="min-w-0 flex-1">{children}</span>
+      {count !== undefined && <span className="pl-3 text-xs text-muted-foreground tabular-nums">{count}</span>}
+    </Menu.CheckboxItem>
+  );
+}
+
+/** The four pickers: how long, what, by whom, grouped how. */
+export function Filters({ f, set, today, counts }: { f: ActivityFilters; set: (f: ActivityFilters) => void; today: string; counts: Record<ActivityKind, number> }) {
+  const compact = useCompact();
+  const [dates, setDates] = useState(false);
+  const rangeButton = useRef<HTMLButtonElement>(null);
+  const keep = (e: Event, kinds: ActivityKind[]) => { e.preventDefault(); set({ ...f, kinds }); };
+  return (
+    <>
+      <Pick name="Time range" label={rangeLabel(f, today)} triggerRef={rangeButton}>
+        <Radios value={f.preset} options={PRESETS} onPick={(preset) => set({ ...f, preset, from: null, to: null })} />
+        <DropdownMenuSeparator />
+        <DropdownMenuItem className={ROW} onSelect={() => setDates(true)}>Pick dates...</DropdownMenuItem>
+      </Pick>
+      <Pick name="Kinds of event" label={kindLabel(f)}>
+        <DropdownMenuItem className={ROW} onSelect={(e) => keep(e, [...ACTIVITY_KINDS])}>All kinds</DropdownMenuItem>
+        <DropdownMenuItem className={ROW} onSelect={(e) => keep(e, [])}>No kinds</DropdownMenuItem>
+        <DropdownMenuSeparator />
+        {KINDS.map(({ kind, label }) => (
+          <Tick key={kind} count={counts[kind]} checked={f.kinds.includes(kind)} onChange={() => set({ ...f, kinds: ACTIVITY_KINDS.filter((k) => (k === kind ? !f.kinds.includes(k) : f.kinds.includes(k))) })}>{label}</Tick>
+        ))}
+        <DropdownMenuSeparator />
+        <Tick checked={f.failedOnly} onChange={() => set({ ...f, failedOnly: !f.failedOnly })}>Only failures</Tick>
+        {compact && <DropdownMenuItem className={cn(ROW, 'justify-center font-medium')}>Done</DropdownMenuItem>}
+      </Pick>
+      <Pick name="Done by" label={WHO.find((w) => w.key === f.who)!.label}>
+        <Radios value={f.who} options={WHO} onPick={(who) => set({ ...f, who })} />
+      </Pick>
+      <Pick name="Grouping" label={GROUPS.find((g) => g.key === f.group)!.label}>
+        <Radios value={f.group} options={GROUPS} onPick={(group) => set({ ...f, group })} />
+      </Pick>
+      <Dialog open={dates} onOpenChange={setDates}>
+        <DialogContent showCloseButton={false} aria-describedby={undefined} onCloseAutoFocus={(e) => { e.preventDefault(); rangeButton.current?.focus(); }}>
+          <DialogTitle>Pick dates</DialogTitle>
+          <DatesForm f={f} today={today} onCancel={() => setDates(false)} onShow={(from, to) => { set({ ...f, preset: 'custom', from, to }); setDates(false); }} />
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+/** Mounted afresh each time the dialog opens, on the days now shown: Cancel changes nothing. */
+function DatesForm({ f, today, onShow, onCancel }: { f: ActivityFilters; today: string; onShow: (from: string | null, to: string | null) => void; onCancel: () => void }) {
+  const compact = useCompact();
+  const [now] = useState(() => range(f, today));
+  const [from, setFrom] = useState(now.from ?? '');
+  const [to, setTo] = useState(now.to);
+  const [error, setError] = useState<string | null>(null);
+  const submit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const fields = [...e.currentTarget.querySelectorAll('input')];
+    // A half-typed date reads as empty: it is not "no start".
+    const half = fields.find((el) => el.validity.badInput);
+    const bad = half ? 'Finish the date, or clear it.'
+      : [from, to].some((v) => v && !isDayInput(v)) ? `Pick a date from ${MIN_DAY.slice(0, 4)} on.`
+        : to > today ? 'The end date is after today.'
+          : from > (to || today) ? (to ? 'The end date is before the start.' : 'The start date is after today.') : null;
+    if (bad) { setError(bad); (half ?? fields[from > today && !to ? 0 : 1]).focus(); return; }
+    onShow(from || null, to && to !== today ? to : null); // an end of today, or none, follows today
+  };
+  const h = compact ? 'h-11' : 'h-9';
+  const field = (label: string, value: string, change: (v: string) => void) => (
+    <label className="grid gap-1 text-sm font-semibold">{label}
+      <Input type="date" max={today} value={value} className={cn('font-normal', h, compact && 'text-base')} onChange={(e) => { change(e.target.value); setError(null); }} />
+    </label>
+  );
+  return (
+    <form noValidate onSubmit={submit} className="grid gap-3">
+      {field('From', from, setFrom)}
+      {field('To', to, setTo)}
+      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      <div className="flex justify-end gap-2">
+        <Button type="button" variant="outline" className={h} onClick={onCancel}>Cancel</Button>
+        <Button type="submit" className={h}>Show</Button>
+      </div>
+    </form>
+  );
+}

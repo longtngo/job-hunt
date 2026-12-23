@@ -1,6 +1,6 @@
 import { ACTIVITY_KINDS, MIN_DAY, type ActivityEvent, type ActivityWho, type JobSummary } from '@jh/shared';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { DEFAULT_FILTERS, KINDS, TILES, busiest, chartDays, differs, isDayInput, matcher, range, withDays, withNames, type ActivityFilters, type TileKey } from './logic';
+import { DEFAULT_FILTERS, KINDS, TILES, busiest, chartDays, differs, isDayInput, matcher, range, withDays, withNames, words, type ActivityFilters, type TileKey } from './logic';
 
 const T = '2026-11-29';
 const F = (p: Partial<ActivityFilters> = {}): ActivityFilters => ({ ...DEFAULT_FILTERS, kinds: [...ACTIVITY_KINDS], preset: 'all', ...p });
@@ -18,8 +18,8 @@ describe('activity logic', () => {
     expect(differs({ ...DEFAULT_FILTERS, kinds: ACTIVITY_KINDS.filter((k) => k !== 'added') })).toBe(true);
     expect(differs({ ...DEFAULT_FILTERS, kinds: [...ACTIVITY_KINDS] })).toBe(true);
     for (const p of [{ failedOnly: true }, { who: 'you' as const }, { preset: 'custom' as const }, { from: '2026-11-01' }, { to: '2026-11-02' }]) expect(differs({ ...DEFAULT_FILTERS, ...p })).toBe(true);
-    expect(KINDS.map((k) => k.label)).toEqual(['Jobs added', 'Status changes', 'Dismissed & archived', 'Your ratings', 'Interview rounds', 'AI work (read, screen, research, score)', 'Learned preferences', 'Search runs']);
-    expect(TILES.map((t) => t.label)).toEqual(['Jobs added', 'Applied', 'Interview rounds', 'Dismissed', 'Ratings given', 'Failures']);
+    expect(KINDS.map((k) => k.label)).toEqual(['Jobs added', 'Stage changes', 'Passed, filtered or archived', 'Ratings', 'Interviews', 'AI work', 'Learned preferences', 'Search runs']);
+    expect(TILES.map((t) => t.label)).toEqual(['Jobs added', 'Applied', 'Interviews', 'Passed, filtered or archived', 'Ratings', 'Failures']);
   });
 
   it('range presets', () => {
@@ -122,6 +122,23 @@ describe('activity logic', () => {
     const bars = Array.from({ length: 200_000 }, (_, i) => ({ day: 'x', n: i % 7 }));
     expect(busiest(bars)).toBe(6);
     expect(busiest([])).toBe(1);
+  });
+
+  it('the chart starts at the range for up to a quarter, else at the first event', () => {
+    const rs = rows([ev({ at: '2026-11-28T10:00:00' })]);
+    expect(chartDays(rs, F({ preset: '7' }), T).length).toBe(7);
+    expect(chartDays(rs, F({ preset: 'custom', from: '2026-08-29' }), T).length).toBe(93);
+    expect(chartDays(rs, F({ preset: 'custom', from: '2026-08-28' }), T).length).toBe(2);
+  });
+
+  it('stored sentences read in the app’s words', () => {
+    expect(words('Done: Abandoned')).toBe('Finished');
+    expect(words('Done: Abandoned', 'noReply')).toBe('No reply');
+    expect(words('Done: Accepted')).toBe('Finished: Accepted');
+    expect(words('Moved to Done')).toBe('Moved to Finished');
+    expect(words('Moved to Done by the AI as a copy: same job as A - B, 92% sure')).toBe('Filtered as a copy: same job as A - B, 92% sure');
+    expect(words('Auto-dismissed: fit score 4.0 is below your line of 6.')).toBe('Filtered: fit score 4.0 is below your line of 6.');
+    expect(words('Passed')).toBe('Passed');
   });
 
   it('names', () => {

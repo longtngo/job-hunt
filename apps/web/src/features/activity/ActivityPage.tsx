@@ -1,24 +1,29 @@
 import { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
-import { Activity, Ban, BookOpen, CircleCheck, Search, Star, Sparkles, Plus, ChevronDown } from 'lucide-react';
+import { Activity, Ban, BookOpen, ChevronDown, CircleCheck, MessagesSquare, Plus, Search, Sparkles, Star, TriangleAlert } from 'lucide-react';
 import { ACTIVITY_KINDS, addDays, localDay, type ActivityKind } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
+import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useActivity, useJobs } from '@/api/hooks';
-import { dateTime, plural } from '@/lib/format';
+import { clock, dateTime, plural, shortDate } from '@/lib/format';
+import { focusLost } from '@/lib/return-focus';
+import { useCompact } from '@/lib/use-compact';
 import { cn } from '@/lib/utils';
-import { ActivityRail, KIND_DOT, PRESETS, WHO_LABEL } from './ActivityRail';
-import { DEFAULT_FILTERS, TILES, busiest as busiestOf, chartDays, differs, matcher, range, withDays, withNames, type ActivityFilters, type Row } from './logic';
+import { Filters, WHO_LABEL, rangeLabel } from './Filters';
+import { DEFAULT_FILTERS, KINDS, TILES, busiest as busiestOf, chartDays, differs, matcher, withDays, withNames, type ActivityFilters, type Row } from './logic';
 
 const PAGE = 60;
-// ponytail: job grouping pages 20 jobs at a time (a job card holds many rows); upgrade path: size the page by rows if cards get huge.
+// ponytail: job grouping pages 20 jobs at a time (a job holds many rows); upgrade path: size the page by rows if groups get huge.
 const JOB_PAGE = 20;
 const NO_JOB = 'Not about one job (searches, learning)';
-const ICON: Record<ActivityKind, typeof Activity> = { added: Plus, status: CircleCheck, dismiss: Ban, rating: Star, round: BookOpen, ai: Sparkles, learning: BookOpen, search: Search };
+const ICON: Record<ActivityKind, typeof Activity> = { added: Plus, status: CircleCheck, dismiss: Ban, rating: Star, round: MessagesSquare, ai: Sparkles, learning: BookOpen, search: Search };
 const MOVES = new Set<ActivityKind>(['added', 'status', 'dismiss']); // the events that move a job
 const NONE = new Set<never>();
 const KIND_AND_TILE = new Set<'kind' | 'tile'>(['kind', 'tile']);
 const TILE_ONLY = new Set<'kind' | 'tile'>(['tile']);
+/** Outline buttons are white with a border, as in the prototype. */
+const WHITE = '[&_[data-variant=outline]:not(:hover):not([aria-expanded=true])]:bg-card';
 
 // ponytail: rows arrive newest first, so insertion order is the order shown; a Map keeps it.
 const groupBy = <K,>(rows: Row[], key: (r: Row) => K) => { const m = new Map<K, Row[]>(); for (const r of rows) { const k = key(r); (m.get(k) ?? m.set(k, []).get(k)!).push(r); } return [...m]; };
@@ -27,65 +32,106 @@ const dayFmt = (d: string, o: Intl.DateTimeFormatOptions) => {
   return Number.isNaN(at.getTime()) ? d : at.toLocaleDateString(undefined, o); // an unreadable day shows as its key
 };
 const dayTitle = (d: string, today: string) => {
-  const s = dayFmt(d, { weekday: 'short', month: 'short', day: 'numeric' });
-  return d === today ? `Today · ${s}` : d === addDays(today, -1) ? `Yesterday · ${s}` : s;
+  const s = dayFmt(d, { weekday: 'short', month: 'short', day: 'numeric', year: d.slice(0, 4) === today.slice(0, 4) ? undefined : 'numeric' });
+  return d === today ? `Today, ${s}` : d === addDays(today, -1) ? `Yesterday, ${s}` : s;
 };
 const jobFocusKey = (id: number | null) => `job|${id ?? 'none'}`; // a row's key starts with its time, so the two never meet
-const time = (at: string) => new Date(at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+/** The phone's open filters stand on a history entry of their own, so Back closes them first. */
+const marked = () => !!(window.history.state as { jhFilters?: boolean } | null)?.jhFilters;
 
 /** The key of the row to focus once it is on screen: set as a "Show more" button goes away, taken by that row. */
 type Pending = MutableRefObject<string | null>;
 
 function Line({ r, onOpen, byJob, focus }: { r: Row; onOpen: (id: number) => void; byJob: boolean; focus: Pending }) {
-  const Icon = ICON[r.kind];
+  const Icon = r.failed ? TriangleAlert : ICON[r.kind];
+  const take = (el: HTMLElement | null) => { if (el && focus.current === r.key) { focus.current = null; el.focus(); } };
+  const body = (
+    <>
+      <span className={cn('shrink-0 whitespace-nowrap text-muted-foreground tabular-nums', byJob ? 'w-28' : 'w-16')}>{byJob ? dateTime(r.at) : clock(r.at)}</span>
+      <Icon aria-hidden className={cn('mt-0.5 size-4 shrink-0 max-[400px]:hidden', r.failed ? 'text-mid' : 'text-muted-foreground')} />
+      <span className="min-w-[min(9rem,100%)] flex-1 [overflow-wrap:anywhere]">
+        <span className={cn('block', r.failed && 'text-mid')}><b className="font-semibold">{r.text}</b>{!byJob && r.name && ` ${r.name}`}</span>
+        {r.detail && <span className="block text-muted-foreground">{r.detail}</span>}
+      </span>
+      <span className="shrink-0 text-muted-foreground">{WHO_LABEL[r.who]}</span>
+    </>
+  );
+  // flex-wrap: with large text the parts stack instead of squeezing the words.
+  const cls = 'flex min-h-11 w-full flex-wrap items-start gap-x-3 py-2 text-left text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50';
   return (
-    <li data-row tabIndex={-1} ref={(el) => { if (el && focus.current === r.key) { focus.current = null; el.focus(); } }} className="grid grid-cols-[auto_auto_minmax(0,1fr)_auto] items-start gap-x-2 px-3 py-2 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
-      <span className="w-14 text-xs text-muted-foreground">{byJob ? dateTime(r.at) : time(r.at)}</span>
-      <Icon aria-hidden className="mt-0.5 size-4 text-muted-foreground" />
-      <div className="min-w-0 [overflow-wrap:anywhere]">
-        <b className={cn('font-semibold', r.failed && 'text-destructive')}>{r.text}</b>
-        {!byJob && r.jobId != null && <> <Button variant="link" className="h-auto whitespace-normal p-0 text-left align-baseline" onClick={() => onOpen(r.jobId!)}>{r.name}</Button></>}
-        {r.detail && <div className="text-xs text-muted-foreground">{r.detail}</div>}
-      </div>
-      <span className="rounded-full bg-muted px-2 py-0.5 text-xs">{WHO_LABEL[r.who]}</span>
+    <li data-row className="border-b">
+      {r.jobId == null
+        ? <div tabIndex={-1} ref={take} className={cls}>{body}</div>
+        : <button type="button" ref={take} className={cn(cls, 'hover:bg-muted')} onClick={() => onOpen(r.jobId!)}>{body}</button>}
     </li>
   );
 }
 
-// ponytail: an open job card shows its first 50 rows, the rest on one click; upgrade path: page it by 50 if cards get huge.
+// ponytail: an open job shows its first 50 rows, the rest on one click; upgrade path: page it by 50 if groups get huge.
 const JOB_ROWS = 50;
 function JobRows({ rows, onOpen }: { rows: Row[]; onOpen: (id: number) => void }) {
   const [all, setAll] = useState(false);
   const focus: Pending = useRef(null);
+  const compact = useCompact();
   const shown = all ? rows : rows.slice(0, JOB_ROWS);
   return (
     <>
-      <ul className="divide-y border-t">{shown.map((x) => <Line key={x.key} r={x} onOpen={onOpen} byJob focus={focus} />)}</ul>
-      {shown.length < rows.length && <Button variant="ghost" size="sm" className="m-2" onClick={() => { focus.current = rows[JOB_ROWS].key; setAll(true); }}>Show {rows.length - shown.length} more for this job</Button>}
+      <ul className="border-t">{shown.map((x) => <Line key={x.key} r={x} onOpen={onOpen} byJob focus={focus} />)}</ul>
+      {shown.length < rows.length && <Button variant="outline" className={cn('my-2 whitespace-normal', compact ? 'h-auto min-h-11' : 'h-9')} onClick={() => { focus.current = rows[JOB_ROWS].key; setAll(true); }}>Show {rows.length - shown.length} more for this job</Button>}
     </>
   );
 }
 
-const Dots = ({ rows }: { rows: Row[] }) => (
-  <span aria-hidden className="flex gap-1">{ACTIVITY_KINDS.filter((k) => rows.some((r) => r.kind === k)).map((k) => <span key={k} className={cn('size-2 rounded-full', KIND_DOT[k])} />)}</span>
-);
-
 export function ActivityPage({ filters: f, onFilters, onOpen, onAdd }: { filters: ActivityFilters; onFilters: (f: ActivityFilters) => void; onOpen: (jobId: number) => void; onAdd: () => void }) {
   const { data, isError, refetch } = useActivity();
   const jobs = useJobs();
+  const compact = useCompact();
   const [today, setToday] = useState(() => localDay());
   const [page, setPage] = useState(1);
-  const [railOpen, setRailOpen] = useState(false);
+  const [open, setOpen] = useState(marked); // the phone's "Filter and totals"
   const heading = useRef<HTMLHeadingElement>(null);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const leaving = useRef(false);
   const focus: Pending = useRef(null); // the first row of the last page, focused when its "Show more" button goes away
+  const last = useRef<HTMLElement | null>(null);
   useEffect(() => { const t = setInterval(() => setToday(localDay()), 60_000); return () => clearInterval(t); }, []);
+  // Whatever had focus and is gone (a button that did its work, a row a poll pushed off the page): the heading takes it.
+  useEffect(() => {
+    if (!last.current || last.current.isConnected || !focusLost(null) || !heading.current) return;
+    last.current = null;
+    heading.current.focus({ preventScroll: true });
+  });
+  // One entry while the filters show on a phone, made also when the screen is turned with them open.
+  useEffect(() => {
+    if (!compact || !open || leaving.current || marked()) return;
+    const state = window.history.state as { n?: number } | null;
+    window.history.pushState({ ...state, n: (state?.n ?? 0) + 1, jhFilters: true }, '');
+  }, [compact, open]);
+  useEffect(() => {
+    // Capture: read before the app closes what is open over the page. With a menu or dialog up, Back is theirs.
+    const pop = () => {
+      leaving.current = false;
+      if (!marked() && document.querySelector('[role="menu"][data-state="open"], [role="dialog"][data-state="open"]')) return;
+      if (!marked() && panel.current?.contains(document.activeElement)) toggle.current?.focus();
+      setOpen(marked());
+    };
+    window.addEventListener('popstate', pop, true);
+    return () => window.removeEventListener('popstate', pop, true);
+  }, []);
+  const flip = () => {
+    if (leaving.current) return;
+    setOpen(!open);
+    if (open && marked()) { leaving.current = true; window.history.back(); }
+  };
+
   const set = (n: ActivityFilters) => { setPage(1); onFilters(n); };
-  const reset = () => { set(DEFAULT_FILTERS); heading.current?.focus(); }; // the pressed Reset button is about to go
   const events = Array.isArray(data?.events) ? data.events : undefined;
   const dated = useMemo(() => withDays(events ?? []), [events]);
   const all = useMemo(() => withNames(dated, jobs.data?.jobs), [dated, jobs.data?.jobs]);
 
   const byId = useMemo(() => new Map(groupBy(all, (x) => x.jobId)), [all]); // each job's events, newest first, filters ignored
+  // The one test of what is shown: the list, the day counts, the chart and the tiles are all counted with it.
   const list = useMemo(() => all.filter(matcher(f, today, NONE)), [all, f, today]);
   // What counts: the kind facet is skipped (each kind shows how many it would add); tiles: the tile is skipped.
   const counts = useMemo(() => {
@@ -96,29 +142,34 @@ export function ActivityPage({ filters: f, onFilters, onOpen, onAdd }: { filters
   }, [all, f, today]);
   const tileCounts = useMemo(() => { const t = all.filter(matcher(f, today, TILE_ONLY)); return TILES.map((x) => t.filter(x.pick).length); }, [all, f, today]);
 
+  const h = compact ? 'h-11' : 'h-9';
+  const root = { onFocus: (e: React.FocusEvent) => { last.current = e.target as HTMLElement; }, className: cn('min-h-full bg-card', WHITE) };
   if (!events) {
-    if (data !== undefined || isError) return <div className="p-4"><p role="alert" className="text-sm text-destructive">Could not load your activity. <Button size="sm" variant="outline" className="ml-1 h-7" onClick={() => void refetch()}>Retry</Button></p></div>;
+    if (data !== undefined || isError) return <div {...root}><p role="alert" className="mx-auto max-w-[55rem] p-4 text-sm text-destructive md:px-6">Could not load your activity. <Button variant="outline" className={cn('ml-1', h)} onClick={() => void refetch()}>Retry</Button></p></div>;
     return (
-      <div aria-busy="true" className="mx-auto grid max-w-6xl gap-3 p-4">
-        <div className="grid grid-cols-2 gap-2 md:grid-cols-6">{TILES.map((t) => <Skeleton key={t.key} className="h-16" />)}</div>
-        {[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-10" />)}
+      <div {...root}>
+        <div aria-busy="true" className="mx-auto grid max-w-[55rem] gap-3 p-4">
+          <div className="grid grid-cols-3 gap-2 md:grid-cols-6">{TILES.map((t) => <Skeleton key={t.key} className="h-16" />)}</div>
+          {[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-10" />)}
+        </div>
       </div>
     );
   }
   if (!events.length) {
     return (
-      <div className="mx-auto grid max-w-xl justify-items-center gap-3 px-4 py-10 text-center">
-        <p className="font-semibold">Nothing has happened yet.</p>
-        <p className="text-sm text-muted-foreground">Jobs you add, move, rate or dismiss, and what the app does for them, show up here.</p>
-        <Button onClick={onAdd}>Add jobs</Button>
+      <div {...root}>
+        <div className="mx-auto grid max-w-xl justify-items-center gap-3 px-4 py-16 text-center">
+          <h2 ref={heading} tabIndex={-1} data-focus-home className="text-xl font-semibold outline-none">Nothing has happened yet.</h2>
+          <p className="text-sm text-muted-foreground">Jobs you add, move, rate or pass on, and what the app does for them, show up here.</p>
+          <Button className={h} onClick={onAdd}>Add jobs</Button>
+        </div>
       </div>
     );
   }
 
   const bars = chartDays(list, f, today);
   const busiest = busiestOf(bars);
-  const r = range(f, today);
-  const label = f.preset === 'custom' ? `${r.from ?? 'the start'} to ${r.to}` : PRESETS.find((p) => p.key === f.preset)!.label;
+  const label = rangeLabel(f, today);
   const inRange = { today: 'today', '7': 'in the last 7 days', '30': 'in the last 30 days', month: 'this month', all: 'in all time', custom: 'in this range' }[f.preset];
   const shown = list.slice(0, page * PAGE);
   const byJob = f.group === 'job';
@@ -127,86 +178,129 @@ export function ActivityPage({ filters: f, onFilters, onOpen, onAdd }: { filters
   const jobShown = groups.slice(0, page * JOB_PAGE);
   const days = byJob ? [] : groupBy(shown, (x) => x.day);
   const more = byJob ? groups.length - jobShown.length : list.length - shown.length;
-  const perDay = new Map<string, number>();
+  const perDay = new Map<string, number>(); // the whole day, however much of it is loaded
   for (const x of list) perDay.set(x.day, (perDay.get(x.day) ?? 0) + 1);
-  const sig = JSON.stringify(f); // a card of the new list opens afresh after any filter change
+  const sig = JSON.stringify(f); // a group of the new list opens afresh after any filter change
   const nextPage = () => {
-    // The button goes away on the last page: the first row or card it adds takes focus.
+    // The button goes away on the last page: the first row or group it adds takes focus.
     if (more <= (byJob ? JOB_PAGE : PAGE)) focus.current = byJob ? jobFocusKey(groups[jobShown.length][0]) : list[shown.length].key;
     setPage(page + 1);
   };
 
-  return (
-    <div className="mx-auto grid max-w-6xl items-start gap-5 p-4 grid-cols-[minmax(0,1fr)] md:grid-cols-[260px_minmax(0,1fr)]">
-      <div className="grid min-w-0 gap-2 md:contents">
-        <Button variant="outline" className="md:hidden" aria-expanded={railOpen} aria-controls="activity-rail" onClick={() => setRailOpen(!railOpen)}>
-          {`Filters${differs(f) ? ' (on)' : ''} · by ${f.group} · ${label}`}
-        </Button>
-        <ActivityRail f={f} set={set} onReset={reset} today={today} counts={counts} shown={list.length} className={railOpen ? 'grid' : 'hidden md:grid'} />
+  const reset = differs(f) && <Button variant="ghost" className={h} onClick={() => set(DEFAULT_FILTERS)}>Reset filters</Button>;
+  const find = (
+    <div className="relative">
+      <Search aria-hidden className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+      <Input type="search" aria-label="Find in activity" placeholder="Company, title or words" value={f.q} onChange={(e) => set({ ...f, q: e.target.value })} className={cn('pl-9', compact ? 'h-11 text-base' : 'h-9')} />
+    </div>
+  );
+  const pickers = <Filters f={f} set={set} today={today} counts={counts} />;
+  const totals = (
+    <>
+      <div role="group" aria-label="Show only" className="grid grid-cols-[repeat(auto-fit,minmax(min(6.5rem,100%),1fr))] gap-2">
+        {TILES.map((t, i) => {
+          const n = tileCounts[i];
+          const on = f.tile === t.key;
+          return (
+            <button key={t.key} type="button" aria-pressed={on} title={on ? 'Stop showing only these' : 'Show only these'} onClick={() => set({ ...f, tile: on ? null : t.key })}
+              className={cn('flex min-h-16 min-w-0 flex-col items-start rounded-lg border p-3 text-left text-sm [overflow-wrap:anywhere] outline-none focus-visible:ring-3 focus-visible:ring-ring/50 max-sm:px-2', on ? 'bg-accent' : 'hover:bg-muted')}>
+              <b data-num className={cn('text-xl font-semibold tabular-nums', t.key === 'failed' && n > 0 && 'text-mid')}>{n}</b>
+              <span className="text-muted-foreground">{t.label}</span>
+            </button>
+          );
+        })}
       </div>
-      <section className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3">
-        <div className="flex items-baseline gap-3">
-          <h2 ref={heading} tabIndex={-1} className="text-lg font-semibold outline-none">Activity</h2>
-          <span className="text-sm text-muted-foreground">{plural(list.length, 'event')} · {label}</span>
-        </div>
-        <div className="grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6">
-          {TILES.map((t, i) => {
-            const n = tileCounts[i];
-            const on = f.tile === t.key;
-            return (
-              <button key={t.key} type="button" aria-pressed={on} onClick={() => set({ ...f, tile: on ? null : t.key })}
-                className={cn('grid gap-0.5 rounded-lg border bg-card px-3 py-2 text-left', on && 'border-primary ring-1 ring-primary')}>
-                <span className="text-xs text-muted-foreground">{t.label}</span>
-                <span data-num className={cn('text-xl font-semibold', t.key === 'failed' && n > 0 && 'text-destructive')}>{n}</span>
-                <span aria-hidden className="text-[11px] text-muted-foreground">{on ? 'Showing only these' : 'Click to show only these'}</span>
-              </button>
-            );
-          })}
-        </div>
-        {bars.length > 0 && (
-          <div className="grid gap-1 rounded-xl border bg-card p-3">
-            <span className="text-xs font-semibold">Per day</span>
-            <div role="img" aria-label={`Events per day, ${bars[0].day} to ${bars.at(-1)!.day}, busiest day: ${busiest}`} className={cn('flex h-16 items-end overflow-hidden', bars.length <= 90 && 'gap-0.5')}>
-              {bars.map((b) => <span key={b.day} title={`${b.day}: ${b.n}`} style={{ height: `${(b.n / busiest) * 100}%` }} className={cn('min-h-px min-w-0 flex-1 rounded-sm', b.n ? 'bg-primary' : 'bg-muted')} />)}
-            </div>
-            <div className="flex justify-between text-xs text-muted-foreground">
-              <span>{dayFmt(bars[0].day, { month: 'short', day: 'numeric' })}</span><span>busiest day: {busiest}</span><span>{dayFmt(bars.at(-1)!.day, { month: 'short', day: 'numeric' })}</span>
-            </div>
+      {bars.length > 0 && (
+        <div className="grid gap-1">
+          <div role="img" aria-label={`Events per day, ${bars[0].day} to ${bars.at(-1)!.day}, busiest day: ${busiest}`} className={cn('flex items-end overflow-hidden', bars.length <= 90 && 'gap-0.5')}>
+            {bars.map((b) => (
+              <span key={b.day} title={`${shortDate(`${b.day}T12:00:00`)}: ${plural(b.n, 'event')}`} className="flex min-w-0 flex-1 flex-col justify-end">
+                <i style={{ height: `${Math.round((b.n / busiest) * 48) + 2}px` }} className={cn('block rounded-t-sm', b.n ? 'bg-primary/70' : 'bg-border')} />
+                {bars.length <= 7 && <span aria-hidden className="truncate pt-1 text-xs text-muted-foreground">{b.day === today ? 'Today' : dayFmt(b.day, { weekday: 'short' })}</span>}
+              </span>
+            ))}
           </div>
+          <div className="flex flex-wrap justify-between gap-x-3 text-xs text-muted-foreground">
+            {bars.length > 7 && <span>{shortDate(`${bars[0].day}T12:00:00`)}</span>}
+            <span>Busiest day: {busiest}</span>
+            {bars.length > 7 && <span>{shortDate(`${bars.at(-1)!.day}T12:00:00`)}</span>}
+          </div>
+        </div>
+      )}
+    </>
+  );
+
+  return (
+    <div {...root}>
+      <div className="mx-auto grid max-w-[55rem] grid-cols-[minmax(0,1fr)] gap-4 p-4 md:px-6">
+        {compact ? (
+          <>
+            <h2 ref={heading} tabIndex={-1} data-focus-home className="sr-only">Activity</h2>
+            {find}
+            <div className="flex flex-wrap items-center gap-2">
+              <Button ref={toggle} variant="outline" className="h-auto min-h-11 whitespace-normal" aria-expanded={open} aria-controls="activity-filters" onClick={flip}>Filter and totals</Button>
+              <span className="text-sm text-muted-foreground">{label}, {plural(list.length, 'event')}</span>
+              {reset}
+            </div>
+            <div ref={panel} id="activity-filters" hidden={!open} className={open ? 'grid gap-4' : undefined}>
+              <div className="flex flex-wrap gap-2">{pickers}</div>
+              {totals}
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="mr-auto flex flex-wrap items-baseline gap-x-3">
+                <h2 ref={heading} tabIndex={-1} data-focus-home className="text-xl font-semibold outline-none">Activity</h2>
+                <span className="text-sm text-muted-foreground">{plural(list.length, 'event')}</span>
+              </div>
+              {reset}
+              {pickers}
+            </div>
+            {totals}
+            {find}
+          </>
         )}
         {!list.length && (
-          <div className="grid justify-items-center gap-2 rounded-xl border bg-card p-6 text-center">
-            <p className="text-sm">No activity matches these filters {inRange}.</p>
-            <Button variant="outline" size="sm" onClick={reset}>Reset filters</Button>
+          <div className="grid justify-items-center gap-2 px-4 py-10 text-center">
+            <h3 className="text-base font-semibold">Nothing here matches</h3>
+            <p className="text-sm text-muted-foreground">No events match these filters {inRange}.</p>
+            <Button variant="outline" className={h} onClick={() => set({ ...DEFAULT_FILTERS, group: f.group, preset: 'all', kinds: [...ACTIVITY_KINDS] })}>Show everything</Button>
           </div>
         )}
         {days.map(([d, rows]) => (
-          <section key={d} aria-labelledby={`day-${d}`} className="rounded-xl border bg-card">
-            <h3 id={`day-${d}`} className="flex justify-between border-b px-3 py-2 text-sm font-semibold"><span>{dayTitle(d, today)}</span><span className="text-xs font-normal text-muted-foreground">{perDay.get(d)}</span></h3>
-            <ul className="divide-y">{rows.map((x) => <Line key={x.key} r={x} onOpen={onOpen} byJob={false} focus={focus} />)}</ul>
+          <section key={d} aria-labelledby={`day-${d}`} className="mt-2">
+            <h3 id={`day-${d}`} className="flex justify-between gap-3 text-base font-semibold"><span>{dayTitle(d, today)}</span><span className="text-muted-foreground tabular-nums">{perDay.get(d)}</span></h3>
+            <ul className="mt-1">{rows.map((x) => <Line key={x.key} r={x} onOpen={onOpen} byJob={false} focus={focus} />)}</ul>
           </section>
         ))}
         {jobShown.map(([id, rows], i) => {
           // ponytail: relies on the API's newest-first order (the first row is the latest); upgrade path: sort in withDays if the order ever varies.
-          const mine = byId.get(id)!;
-          const move = mine.find((x) => MOVES.has(x.kind));
+          const move = byId.get(id)!.find((x) => MOVES.has(x.kind));
           return (
-            <Collapsible key={`${id ?? 'none'}|${sig}`} defaultOpen={i < 2} className="rounded-xl border bg-card">
-              <CollapsibleTrigger ref={(el) => { if (el && focus.current === jobFocusKey(id)) { focus.current = null; el.focus(); } }} className="group flex w-full items-center gap-2 px-3 py-2 text-left">
-                <ChevronDown aria-hidden className="size-4 transition-transform group-data-[state=closed]:-rotate-90" />
-                <span className="grid min-w-0 flex-1">
-                  <span className="font-semibold [overflow-wrap:anywhere]">{id == null ? NO_JOB : rows[0].name}</span>
-                  <span className="text-xs text-muted-foreground">Last activity {dateTime(rows[0].at)}{move ? ` · ${move.text}` : ''}</span>
+            <Collapsible key={`${id ?? 'none'}|${sig}`} defaultOpen={i < 2} className="mt-2">
+              <CollapsibleTrigger ref={(el) => { if (el && focus.current === jobFocusKey(id)) { focus.current = null; el.focus(); } }} className="group flex min-h-11 w-full flex-wrap items-center gap-x-2 text-left text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
+                <ChevronDown aria-hidden className="size-4 shrink-0 transition-transform group-data-[state=closed]:-rotate-90" />
+                <span className="grid min-w-0 flex-1 [overflow-wrap:anywhere]">
+                  <span className="text-base font-semibold">{id == null ? NO_JOB : rows[0].name}</span>
+                  <span className="text-muted-foreground">Last activity {dateTime(rows[0].at)}{move ? ` · ${move.text}` : ''}</span>
                 </span>
-                <Dots rows={rows} />
-                <span className="text-xs text-muted-foreground">{plural(rows.length, 'event')}</span>
+                <span aria-hidden className="flex gap-1 max-sm:hidden">
+                  {KINDS.filter((k) => rows.some((r) => r.kind === k.kind)).map(({ kind, label: name }) => { const Icon = ICON[kind]; return <span key={kind} title={name}><Icon className="size-4 text-muted-foreground" /></span>; })}
+                </span>
+                <span className="text-muted-foreground">{plural(rows.length, 'event')}</span>
               </CollapsibleTrigger>
               <CollapsibleContent><JobRows rows={rows} onOpen={onOpen} /></CollapsibleContent>
             </Collapsible>
           );
         })}
-        {more > 0 && <Button variant="outline" onClick={nextPage}>{byJob ? `Show more jobs (${more} left)` : `Show ${Math.min(PAGE, more)} more (${more} left)`}</Button>}
-      </section>
+        {more > 0 && (
+          <div className="flex flex-wrap items-center gap-3">
+            <Button variant="outline" className={cn(h, 'whitespace-normal')} onClick={nextPage}>Show {Math.min(byJob ? JOB_PAGE : PAGE, more)} more{byJob ? ` ${more === 1 ? 'job' : 'jobs'}` : ''}</Button>
+            <span className="text-sm text-muted-foreground">{more} left</span>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

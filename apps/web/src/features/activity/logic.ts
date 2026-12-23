@@ -1,4 +1,4 @@
-import { ACTIVITY_KINDS, IsoDate, MIN_DAY, addDays, localDay, type ActivityEvent, type ActivityKind, type ActivityWho, type JobSummary } from '@jh/shared';
+import { ACTIVITY_KINDS, IsoDate, MIN_DAY, addDays, daysBetween, endedWord, localDay, statusLabel, type ActivityEvent, type ActivityKind, type ActivityWho, type JobSummary } from '@jh/shared';
 import { jobAndTitle } from '@/lib/format';
 
 export type Preset = 'today' | '7' | '30' | 'month' | 'all' | 'custom';
@@ -9,21 +9,22 @@ export const DEFAULT_FILTERS: ActivityFilters = { group: 'day', preset: '7', fro
 
 export const KINDS: { kind: ActivityKind; label: string }[] = [
   { kind: 'added', label: 'Jobs added' },
-  { kind: 'status', label: 'Status changes' },
-  { kind: 'dismiss', label: 'Dismissed & archived' },
-  { kind: 'rating', label: 'Your ratings' },
-  { kind: 'round', label: 'Interview rounds' },
-  { kind: 'ai', label: 'AI work (read, screen, research, score)' },
+  { kind: 'status', label: 'Stage changes' },
+  { kind: 'dismiss', label: 'Passed, filtered or archived' },
+  { kind: 'rating', label: 'Ratings' },
+  { kind: 'round', label: 'Interviews' },
+  { kind: 'ai', label: 'AI work' },
   { kind: 'learning', label: 'Learned preferences' },
   { kind: 'search', label: 'Search runs' },
 ];
 
+const kindName = (k: ActivityKind) => KINDS.find((x) => x.kind === k)!.label;
 export const TILES: { key: TileKey; label: string; pick: (e: ActivityEvent) => boolean }[] = [
-  { key: 'added', label: 'Jobs added', pick: (e) => e.kind === 'added' },
+  { key: 'added', label: kindName('added'), pick: (e) => e.kind === 'added' },
   { key: 'applied', label: 'Applied', pick: (e) => e.applied },
-  { key: 'rounds', label: 'Interview rounds', pick: (e) => e.kind === 'round' },
-  { key: 'dismissed', label: 'Dismissed', pick: (e) => e.kind === 'dismiss' },
-  { key: 'rated', label: 'Ratings given', pick: (e) => e.kind === 'rating' },
+  { key: 'rounds', label: kindName('round'), pick: (e) => e.kind === 'round' },
+  { key: 'dismissed', label: kindName('dismiss'), pick: (e) => e.kind === 'dismiss' },
+  { key: 'rated', label: kindName('rating'), pick: (e) => e.kind === 'rating' },
   { key: 'failed', label: 'Failures', pick: (e) => e.failed },
 ];
 
@@ -43,13 +44,27 @@ export function withDays(events: ActivityEvent[]): Omit<Row, 'name' | 'search'>[
   });
 }
 
-/** Memo 2 (depends on rows and jobs): the job's name and the lowercased search text. */
+/** The server's stored sentence in the app's words: Finished, Filtered. `ended` is how the job stands now, given for its newest move only. */
+export function words(text: string, ended?: JobSummary['ended']): string {
+  if (text === 'Done: Abandoned') return ended ? endedWord(ended) : 'Finished';
+  return text
+    .replace(/^Done: /, 'Finished: ')
+    .replace(`Moved to ${statusLabel('done')} by the AI as a copy`, 'Filtered as a copy')
+    .replace(`Moved to ${statusLabel('done')}`, 'Moved to Finished')
+    .replace(/^Auto-dismissed/, 'Filtered');
+}
+
+/** Memo 2 (depends on rows and jobs): the words shown, the job's name and the lowercased search text. Rows arrive newest first. */
 export function withNames(rows: ReturnType<typeof withDays>, jobs: JobSummary[] | undefined): Row[] {
   const byId = new Map(jobs?.map((j) => [j.id, j]));
+  const moved = new Set<number>(); // jobs whose newest move is already past
   return rows.map((r) => {
     const job = r.jobId == null ? undefined : byId.get(r.jobId);
     const name = r.jobId == null ? '' : job ? jobAndTitle(job) : `Job #${r.jobId}`;
-    return { ...r, name, search: `${name} ${r.text} ${r.detail ?? ''}`.toLowerCase() };
+    let ended: JobSummary['ended'];
+    if (r.jobId != null && (r.kind === 'status' || r.kind === 'dismiss') && !moved.has(r.jobId)) { moved.add(r.jobId); ended = job?.ended; }
+    const text = words(r.text, ended);
+    return { ...r, text, name, search: `${name} ${text} ${r.detail ?? ''}`.toLowerCase() };
   });
 }
 
@@ -79,14 +94,16 @@ export function matcher(f: ActivityFilters, today: string, skip: ReadonlySet<'ki
   };
 }
 
-/** Events per day over the span, zero days included; [] when the span is one day or less. */
+/** Events per day over the span, zero days included; [] when there is nothing, or the span is one day. A range of a quarter or less is
+ * drawn whole, so it reads as the time picked; a longer one starts at its first event. */
 export function chartDays(rows: Row[], f: ActivityFilters, today: string): { day: string; n: number }[] {
   if (!rows.length) return [];
   const counts = new Map<string, number>();
   let first = rows[0].day;
   for (const r of rows) { counts.set(r.day, (counts.get(r.day) ?? 0) + 1); if (r.day < first) first = r.day; }
-  const { to } = range(f, today);
-  const start = first > MIN_DAY ? first : MIN_DAY; // the rows are already cut to the range; never before MIN_DAY: a row dated year 2 must not draw 700,000 bars
+  const { from, to } = range(f, today);
+  if (from && from <= to && daysBetween(from, to) <= 92) first = from;
+  const start = first > MIN_DAY ? first : MIN_DAY; // never before MIN_DAY: a row dated year 2 must not draw 700,000 bars
   if (start >= to) return [];
   const days: { day: string; n: number }[] = [];
   for (let d = start; d <= to; d = addDays(d, 1)) days.push({ day: d, n: counts.get(d) ?? 0 });

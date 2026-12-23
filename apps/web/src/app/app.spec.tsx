@@ -83,14 +83,16 @@ describe('App shell', () => {
     fireEvent.mouseDown(screen.getByRole('tab', { name: 'Activity' }));
     expect(await screen.findByRole('heading', { name: 'Activity' })).toBeTruthy();
     expect(screen.getByRole('searchbox', { name: 'Find a job' })).toBeTruthy();
-    const job = () => screen.getByRole('radio', { name: 'Job' });
-    expect(job().getAttribute('aria-checked')).toBe('false');
-    fireEvent.click(job());
-    expect(job().getAttribute('aria-checked')).toBe('true');
+    const grouping = () => document.querySelector('button[title="Grouping"]')!;
+    expect(grouping().textContent).toBe('Grouped by day');
+    fireEvent.keyDown(grouping(), { key: 'Enter' });
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Grouped by job' }));
+    expect(grouping().textContent).toBe('Grouped by job');
     fireEvent.mouseDown(screen.getByRole('tab', { name: /^Inbox/ }));
     expect(screen.queryByRole('heading', { name: 'Activity' })).toBeNull();
     fireEvent.mouseDown(screen.getByRole('tab', { name: 'Activity' }));
-    expect((await screen.findByRole('radio', { name: 'Job' })).getAttribute('aria-checked')).toBe('true');
+    await screen.findByRole('heading', { name: 'Activity' });
+    expect(grouping().textContent).toBe('Grouped by job');
   });
   it('the Searches tab opens the Searches page and shows its dot while a run is going, even with no jobs', async () => {
     serve({ jobs: [] });
