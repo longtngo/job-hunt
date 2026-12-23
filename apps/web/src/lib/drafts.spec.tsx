@@ -22,7 +22,7 @@ function form() {
   return { view, close, done, save, type, answer };
 }
 
-describe('useSave: a landing save removes only what it saved', () => {
+describe('useSave', () => {
   it('nothing typed since: the draft goes and the form closes', async () => {
     const f = form();
     await f.type('a', 'one');
@@ -31,17 +31,6 @@ describe('useSave: a landing save removes only what it saved', () => {
     expect(f.view.result.current.map.get('k')).toBeUndefined();
     expect(f.done).toHaveBeenCalled();
     expect(f.close).toHaveBeenCalled();
-  });
-
-  it('text typed while it was out stays, and the form stays open', async () => {
-    const f = form();
-    await f.type('a', 'one');
-    await f.save();
-    await f.type('b', 'two');
-    await f.answer();
-    expect(f.view.result.current.map.get('k')).toEqual({ b: 'two' });
-    expect(f.done).not.toHaveBeenCalled();
-    expect(f.close).not.toHaveBeenCalled();
   });
 
   it('a form dropped and typed in again keeps its text', async () => {

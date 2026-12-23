@@ -67,6 +67,7 @@ function RoundForm({ draftKey, initial, pending, error, onSubmit, onCancel, form
   };
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (pending) return; // Enter in a read-only field still submits
     const kept = rows.flatMap((r, i) => (r.name.trim() ? [i] : []));
     const people = kept.map((i) => rows[i]).map((r) => ({ name: r.name.trim(), ...(r.role.trim() && { role: r.role.trim() }), ...(r.linkedinUrl.trim() && { linkedinUrl: r.linkedinUrl.trim() }) }));
     let found: Bad | null = null;
@@ -98,24 +99,24 @@ function RoundForm({ draftKey, initial, pending, error, onSubmit, onCancel, form
     <form ref={formRef} onSubmit={submit} className="my-2 grid grid-cols-[minmax(0,1fr)] gap-3 rounded-lg border p-4">
       <b>{initial ? `Edit round ${initial.n}` : 'New round'}</b>
       <div className="grid gap-2 sm:grid-cols-2">
-        <div className="grid content-start gap-1"><Label htmlFor="r-kind">What kind of round</Label><Input id="r-kind" autoFocus={!left} {...flag(named === 'kind')} value={kind} onChange={(e) => change('kind', e.target.value)} /><span className="text-xs text-muted-foreground">For example: Technical, live coding</span></div>
-        <div className="grid content-start gap-1"><Label htmlFor="r-when">Date and time</Label><Input id="r-when" {...flag(named === 'scheduledAt')} type="datetime-local" min={`${MIN_DAY}T00:00`} max={`${MAX_DAY}T23:59`} value={when} onChange={(e) => change('when', e.target.value)} /></div>
+        <div className="grid content-start gap-1"><Label htmlFor="r-kind">What kind of round</Label><Input id="r-kind" readOnly={pending} autoFocus={!left} {...flag(named === 'kind')} value={kind} onChange={(e) => change('kind', e.target.value)} /><span className="text-xs text-muted-foreground">For example: Technical, live coding</span></div>
+        <div className="grid content-start gap-1"><Label htmlFor="r-when">Date and time</Label><Input id="r-when" readOnly={pending} {...flag(named === 'scheduledAt')} type="datetime-local" min={`${MIN_DAY}T00:00`} max={`${MAX_DAY}T23:59`} value={when} onChange={(e) => change('when', e.target.value)} /></div>
       </div>
       {rows.map((r, i) => (
         <div key={i} role="group" aria-label={`Interviewer ${i + 1}`} className={cn('flex items-start gap-2', i > 0 && 'max-sm:border-t max-sm:pt-2')}>
           <div className="grid min-w-0 flex-1 gap-2 sm:grid-cols-3">
-            <Input aria-label={`Name ${i + 1}`} placeholder="Name" {...invalid(i, 'name')} value={r.name} onChange={(e) => set(i, 'name', e.target.value)} />
-            <Input aria-label={`Role ${i + 1}`} placeholder="Role" {...invalid(i, 'role')} value={r.role} onChange={(e) => set(i, 'role', e.target.value)} />
-            <Input aria-label={`LinkedIn URL ${i + 1}`} placeholder="LinkedIn URL" {...invalid(i, 'linkedinUrl')} value={r.linkedinUrl} onChange={(e) => set(i, 'linkedinUrl', e.target.value)} />
+            <Input readOnly={pending} aria-label={`Name ${i + 1}`} placeholder="Name" {...invalid(i, 'name')} value={r.name} onChange={(e) => set(i, 'name', e.target.value)} />
+            <Input readOnly={pending} aria-label={`Role ${i + 1}`} placeholder="Role" {...invalid(i, 'role')} value={r.role} onChange={(e) => set(i, 'role', e.target.value)} />
+            <Input readOnly={pending} aria-label={`LinkedIn URL ${i + 1}`} placeholder="LinkedIn URL" {...invalid(i, 'linkedinUrl')} value={r.linkedinUrl} onChange={(e) => set(i, 'linkedinUrl', e.target.value)} />
           </div>
-          <Button type="button" variant="ghost" size="icon" className="size-9 max-[839px]:size-11" title={`Remove interviewer ${i + 1}`} aria-label={`Remove interviewer ${i + 1}`} onClick={() => remove(i)}><X /></Button>
+          <Button type="button" variant="ghost" size="icon" className="size-9 max-[839px]:size-11" disabled={pending} title={`Remove interviewer ${i + 1}`} aria-label={`Remove interviewer ${i + 1}`} onClick={() => remove(i)}><X /></Button>
         </div>
       ))}
       {bad && <p id={errId} role="alert" className="text-xs text-lo">{personError(bad, rows[bad.row]?.[bad.field].trim() ?? '')}</p>}
-      <div><Button ref={addRef} type="button" variant="ghost" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" disabled={rows.length >= MAX_PEOPLE} onClick={() => setRows([...rows, blank])}><Plus />Add an interviewer</Button></div>
-      <div className="grid gap-1"><Label htmlFor="r-notes">Notes for round</Label><Textarea id="r-notes" {...flag(named === 'notes')} rows={2} value={notes} onChange={(e) => change('notes', e.target.value)} /></div>
+      <div><Button ref={addRef} type="button" variant="ghost" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" disabled={pending || rows.length >= MAX_PEOPLE} onClick={() => setRows([...rows, blank])}><Plus />Add an interviewer</Button></div>
+      <div className="grid gap-1"><Label htmlFor="r-notes">Notes for round</Label><Textarea id="r-notes" readOnly={pending} {...flag(named === 'notes')} rows={2} value={notes} onChange={(e) => change('notes', e.target.value)} /></div>
       {serverText && <p id={serverId} role="alert" className="text-xs text-lo">{serverText}</p>}
-      <div className="flex flex-wrap gap-2"><Button type="submit" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" disabled={pending || !kind.trim()}>Save round</Button><Button type="button" variant="outline" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" onClick={onCancel}>Cancel</Button></div>
+      <div className="flex flex-wrap gap-2"><Button type="submit" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" disabled={pending || !kind.trim()}>{pending ? 'Saving...' : 'Save round'}</Button><Button type="button" variant="outline" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" onClick={onCancel}>Cancel</Button></div>
     </form>
   );
 }

@@ -448,10 +448,10 @@ it('a round being saved cannot be saved again from another look at the job, and 
   await goTo(2, 'Beta');
   await goTo(1, 'Acme');
   tabTo(/^Progress/);
-  const again = within(pane()).getByRole<HTMLButtonElement>('button', { name: 'Save round' });
+  const again = within(pane()).getByRole<HTMLButtonElement>('button', { name: 'Saving...' });
   expect(again.disabled || again.getAttribute('aria-disabled') === 'true').toBe(true);
   await g.open();
-  await waitFor(() => expect(within(pane()).queryByRole('button', { name: 'Save round' })).toBeNull());
+  await waitFor(() => expect(within(pane()).queryByRole('button', { name: /^(Save round|Saving\.\.\.)$/ })).toBeNull());
   expect(posts).toBe(1);
 });
 

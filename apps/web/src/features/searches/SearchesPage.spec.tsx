@@ -920,36 +920,36 @@ describe('fix round 1', () => {
     expect(toasted('The search "Refused here" was not saved. no')).toBe(1);
   });
 
-  it('text typed while a save is out stays in the form', async () => {
-    const answer = hold('put', '*/api/searches/:id');
+  it.each([['put', '*/api/searches/:id', 'Edit'], ['post', '*/api/searches', 'New search']] as const)('while a %s save is out the form is read-only, says Saving... and keeps focus; refused, it is editable at once with all in it', async (method, path, opener) => {
+    const answer = hold(method, path);
     data = { searches: [search(1)] };
     show();
-    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    fireEvent.click(await screen.findByRole('button', { name: opener }));
     type('Name', 'Sent');
-    fireEvent.click(screen.getByRole('button', { name: 'Save search' }));
-    type('Sites, one on each line', 'typed.later');
-    data = { searches: [search(1, { name: 'Sent' })] };
-    await answer(200, data.searches[0]);
-    expect(valueOf('Sites, one on each line')).toBe('typed.later');
+    type('Sites, one on each line', 'sent.example');
+    const save = screen.getByRole('button', { name: 'Save search' });
+    save.focus();
+    fireEvent.click(save);
+    await waitFor(() => expect(save.textContent).toBe('Saving...'));
+    expect(save.getAttribute('aria-disabled')).toBe('true');
+    expect(document.activeElement).toBe(save);
+    const form = save.closest('form')!;
+    const boxes = [...form.querySelectorAll<HTMLInputElement>('input, textarea')];
+    expect(boxes.map((b) => b.readOnly)).toEqual([true, true, true, true]);
+    const often = screen.getByLabelText('How often') as HTMLSelectElement;
+    expect(often.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.change(often, { target: { value: 'off' } });
+    expect(often.value).toBe('24');
+    const chip = within(form).getAllByRole('button').find((b) => b.getAttribute('aria-label')?.startsWith('Add ') || /^Add all/.test(b.textContent!));
+    if (chip) { fireEvent.click(chip); expect(valueOf('Sites, one on each line')).toBe('sent.example'); }
+    await answer(500);
+    expect(boxes.map((b) => b.readOnly)).toEqual([false, false, false, false]);
+    expect(often.getAttribute('aria-disabled')).toBeNull();
+    expect([valueOf('Name'), valueOf('Sites, one on each line')]).toEqual(['Sent', 'sent.example']);
+    expect(screen.getByRole('button', { name: 'Save search' }).getAttribute('aria-disabled')).toBeNull();
   });
 
-  it('what is typed in a new search while its save is out goes on as an edit of the one just made', async () => {
-    const answer = hold('post', '*/api/searches');
-    data = { searches: [search(1)] };
-    show();
-    fireEvent.click(await screen.findByRole('button', { name: 'New search' }));
-    type('Name', 'Made');
-    fireEvent.click(screen.getByRole('button', { name: 'Save search' }));
-    type('Sites, one on each line', 'typed.later');
-    data = { searches: [search(1), search(9, { name: 'Made', sites: '' })] };
-    await answer(200, data.searches[1]);
-    expect(screen.getByRole('heading', { name: 'Edit search' })).toBeTruthy();
-    expect(valueOf('Name')).toBe('Made');
-    expect(valueOf('Sites, one on each line')).toBe('typed.later');
-    expect(toasted('Search saved')).toBeGreaterThan(0);
-  });
-
-  it('a new search saved, cancelled and typed in again keeps its text when the first save lands', async () => {
+  it('a New form opened again while its save is out is read-only too', async () => {
     const answer = hold('post', '*/api/searches');
     data = { searches: [search(1)] };
     show();
@@ -958,11 +958,11 @@ describe('fix round 1', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save search' }));
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     fireEvent.click(screen.getByRole('button', { name: 'New search' }));
-    type('Name', 'Second');
-    await answer(200, search(9, { name: 'First' }));
-    fireEvent.click(rows()[0]);
-    fireEvent.click(screen.getByRole('button', { name: 'New search' }));
-    expect(valueOf('Name')).toBe('Second');
+    await waitFor(() => expect((screen.getByLabelText('Name') as HTMLInputElement).readOnly).toBe(true));
+    data = { searches: [search(1), search(9, { name: 'First' })] };
+    await answer(200, data.searches[1]);
+    // the dropped form's landing leaves this one open, and editable again
+    await waitFor(() => expect((screen.getByLabelText('Name') as HTMLInputElement).readOnly).toBe(false));
   });
 
   it('Try again keeps focus while its answer is slow, then moves it to the new run', { timeout: 15_000 }, async () => {

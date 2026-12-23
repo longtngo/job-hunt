@@ -23,8 +23,8 @@ export function useDraft<T extends object>(key: string, saved: T) {
 }
 
 /** A save of the form at `key`, which belongs to the key and not to the view: every view of the form sees it is out, and when it lands
- * the form closes. A landing save removes only what it saved: text typed while it was out stays and the form stays open, and a form the
- * person dropped meanwhile (and perhaps opened again) is left alone. */
+ * the form closes. While it is out the form is read-only, so nothing typed can be lost or half saved. A form the person dropped
+ * meanwhile (and perhaps opened again) is left alone. */
 export function useSave(key: string, close: () => void) {
   const qc = useQueryClient();
   const drafts = useDrafts<unknown>();
@@ -41,28 +41,12 @@ export function useSave(key: string, close: () => void) {
     busy,
     /** The person leaving the form. */
     drop: () => { drafts.delete(key); drafts.set(dropped, Symbol()); },
-    /** `done`, `failed` and `newer` are the pressing view's own, and run though it has gone. `newer` runs in place of `done` when text was
-     * typed after the send; `rest` is that text, already kept at `key`.
-     * ponytail: a field typed back to what it held before the save reads as not typed; upgrade path: drafts keep what the form showed. */
-    save: (send: () => Promise<unknown>, done: () => void, failed: () => void = () => undefined, newer?: (rest: object) => void) => {
+    /** `done` and `failed` are the pressing view's own, and run though it has gone. */
+    save: (send: () => Promise<unknown>, done: () => void, failed: () => void = () => undefined) => {
       if (qc.isMutating({ mutationKey })) return;
       const at = drafts.get(dropped);
-      const sent = drafts.get(key) as Record<string, unknown> | undefined;
       flow.mutate(() => send().then(
-        () => {
-          if (drafts.get(dropped) !== at) { done(); return false; }
-          const now = drafts.get(key) as Record<string, unknown> | undefined;
-          const rest = Object.entries(now ?? {}).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(sent?.[k]));
-          if (now !== sent && rest.length) {
-            const kept = Object.fromEntries(rest);
-            drafts.set(key, kept);
-            newer?.(kept);
-            return false;
-          }
-          drafts.delete(key);
-          done(); // closes the form
-          return true;
-        },
+        () => { const same = drafts.get(dropped) === at; done(); return same; }, // `done` drops the draft: it closes the form
         () => { failed(); return false; },
       ));
     },

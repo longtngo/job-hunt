@@ -171,7 +171,6 @@ export function SearchesPage({ onOpen }: { onOpen: (id: number) => void }) {
     <SearchForm key={`${view}-${view === 'edit' ? sel.id : ''}-${undone}`} search={view === 'edit' ? sel : null} compact={compact}
       onClosed={() => shut(view === 'new' ? ((drafts.get(MADE) as number | undefined) ?? at.search) : sel.id, ROW)}
       onCancel={(kept) => cancel(view === 'edit' ? sel.id : null, kept)}
-      onMade={(id) => { if (onForm(null)) open({ view: 'edit', search: id, run: null }); }}
       onDeleted={(id, name) => { if (onForm(id)) shut(null, ROW); else toast(`Deleted ${name}`); }} />
   );
 

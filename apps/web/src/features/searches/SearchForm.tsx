@@ -39,13 +39,11 @@ export interface SearchFormProps {
   /** `kept`: what had been typed and is now dropped, for its Undo. */
   onCancel: (kept: unknown) => void;
   onDeleted: (id: number, name: string) => void;
-  /** A new search was made and more was typed after its save was sent: that text now waits as an edit of it. */
-  onMade: (id: number) => void;
   /** A save or delete has landed with this form still shown (this view's own, or an earlier one's). */
   onClosed: () => void;
 }
 
-export function SearchForm({ search, compact, onCancel, onDeleted, onMade, onClosed }: SearchFormProps) {
+export function SearchForm({ search, compact, onCancel, onDeleted, onClosed }: SearchFormProps) {
   const id = search?.id ?? null;
   const key = draftKey(id);
   const drafts = useDrafts<unknown>();
@@ -61,7 +59,7 @@ export function SearchForm({ search, compact, onCancel, onDeleted, onMade, onClo
   const deleteRef = useRef<HTMLButtonElement>(null);
   const keep = () => { setConfirm(false); deleteRef.current?.focus(); };
   const text = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => { if (k === 'sites') setFull(false); set(k, e.target.value); };
-  const add = (domains: string[]) => { const r = addSites(f.sites, domains); set('sites', r.sites); setFull(r.full); };
+  const add = (domains: string[]) => { if (flow.busy) return; const r = addSites(f.sites, domains); set('sites', r.sites); setFull(r.full); };
   // A refusal that lands after the form has gone is still said.
   const said = (what: string) => (e: Error) => { if (!mounted.current) toast.error(`${what} ${e.message}`); throw e; };
 
@@ -77,21 +75,15 @@ export function SearchForm({ search, compact, onCancel, onDeleted, onMade, onClo
       return;
     }
     const everyHours = f.every === 'off' ? null : (Number(f.every) as (typeof SEARCH_EVERY)[number]);
-    let made = 0;
     flow.save(
-      () => save.mutateAsync({ id, input: { name, queries: f.queries, sites: f.sites, everyHours, cap } }).then((s) => { made = s.id; if (id === null) drafts.set(MADE, s.id); toast('Search saved'); }, said(`The search "${name}" was not saved.`)),
-      () => undefined,
-      undefined,
-      // A second Save of the New form would make a second search: what was typed since is the made one's.
-      id === null ? (rest) => { drafts.delete(key); drafts.set(draftKey(made), rest); onMade(made); } : undefined,
+      () => save.mutateAsync({ id, input: { name, queries: f.queries, sites: f.sites, everyHours, cap } }).then((s) => { if (id === null) drafts.set(MADE, s.id); }, said(`The search "${name}" was not saved.`)),
+      () => { drafts.delete(key); toast('Search saved'); },
     );
   };
   const remove = () => {
     if (id === null || flow.busy) return;
     const name = search?.name ?? '';
-    // Deleted is deleted, whatever was typed meanwhile.
-    const gone = () => { drafts.delete(key); onDeleted(id, name); };
-    flow.save(() => del.mutateAsync(id).catch(said(`The search "${name}" was not deleted.`)), gone, undefined, gone);
+    flow.save(() => del.mutateAsync(id).catch(said(`The search "${name}" was not deleted.`)), () => { drafts.delete(key); onDeleted(id, name); });
   };
 
   const h = compact ? 'h-11' : 'h-9';
@@ -101,23 +93,23 @@ export function SearchForm({ search, compact, onCancel, onDeleted, onMade, onClo
     <form onSubmit={submit} className="mx-auto grid w-full max-w-3xl grid-cols-[minmax(0,1fr)] content-start gap-4 p-4 md:px-8 md:py-6" noValidate>
       <h2 data-land="page" tabIndex={-1} className={heading}>{search ? 'Edit search' : 'New search'}</h2>
       <Field id="search-name" label="Name" error={errs.name}>
-        <Input id="search-name" className={cn(h, box)} autoFocus={!search && !compact} value={f.name} onChange={text('name')} maxLength={80} aria-invalid={!!errs.name || undefined} aria-describedby={errs.name ? 'search-name-m' : undefined} />
+        <Input id="search-name" readOnly={flow.busy} className={cn(h, box)} autoFocus={!search && !compact} value={f.name} onChange={text('name')} maxLength={80} aria-invalid={!!errs.name || undefined} aria-describedby={errs.name ? 'search-name-m' : undefined} />
       </Field>
       <Field id="search-queries" label="What to search for, one on each line" hint="Leave empty to use the titles and locations in your profile.">
-        <Textarea id="search-queries" className={box} rows={3} value={f.queries} onChange={text('queries')} maxLength={2000} aria-describedby="search-queries-h" />
+        <Textarea id="search-queries" readOnly={flow.busy} className={box} rows={3} value={f.queries} onChange={text('queries')} maxLength={2000} aria-describedby="search-queries-h" />
       </Field>
       <Field id="search-sites" label="Sites, one on each line" hint="Leave empty to search the whole web." after={<SiteSuggestions compact={compact} queries={f.queries} sites={f.sites} full={full} onAdd={add} />}>
-        <Textarea id="search-sites" className={box} rows={3} value={f.sites} onChange={text('sites')} maxLength={1000} aria-describedby="search-sites-h" />
+        <Textarea id="search-sites" readOnly={flow.busy} className={box} rows={3} value={f.sites} onChange={text('sites')} maxLength={1000} aria-describedby="search-sites-h" />
       </Field>
       <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,14rem),1fr))] gap-4 border-t pt-4">
         <Field id="search-every" label="How often">
-          <select id="search-every" value={f.every} onChange={text('every')} className={cn('w-full min-w-0 rounded-lg border border-input bg-background px-2', h, compact ? 'text-base' : 'text-sm')}>
+          <select id="search-every" value={f.every} aria-disabled={flow.busy || undefined} onChange={(e) => { if (!flow.busy) text('every')(e); }} className={cn('w-full min-w-0 rounded-lg border border-input bg-background px-2', h, compact ? 'text-base' : 'text-sm')}>
             <option value="off">Off</option>
             {SEARCH_EVERY.map((x) => <option key={x} value={x}>{EVERY_LABEL[x]}</option>)}
           </select>
         </Field>
         <Field id="search-cap" label="Most new jobs in one run" hint="1 to 25. The rest wait for the next run." error={errs.cap}>
-          <Input id="search-cap" type="number" min={1} max={25} className={cn('w-24', h, box)} value={f.cap} onChange={text('cap')} aria-invalid={!!errs.cap || undefined} aria-describedby={errs.cap ? 'search-cap-h search-cap-m' : 'search-cap-h'} />
+          <Input id="search-cap" readOnly={flow.busy} type="number" min={1} max={25} className={cn('w-24', h, box)} value={f.cap} onChange={text('cap')} aria-invalid={!!errs.cap || undefined} aria-describedby={errs.cap ? 'search-cap-h search-cap-m' : 'search-cap-h'} />
         </Field>
       </div>
       <p className="text-xs text-muted-foreground">Each run: about $0.70 to search, plus about $0.80 for each job it adds. {RUNS_NOTE}</p>
@@ -130,7 +122,7 @@ export function SearchForm({ search, compact, onCancel, onDeleted, onMade, onClo
       )}
       {error && <p role="alert" className="text-sm text-destructive">{error.message}</p>}
       <div className="flex flex-wrap items-center gap-2">
-        <Button type="submit" className={h} disabled={flow.busy}>Save search</Button>
+        <Button type="submit" className={h} disabled={flow.busy}>{flow.busy && !del.isPending ? 'Saving...' : 'Save search'}</Button>
         <Button type="button" variant="outline" className={h} onClick={() => { const kept = drafts.get(key); flow.drop(); onCancel(kept); }}>Cancel</Button>
         <span className="flex-1" />
         {search && <Button ref={deleteRef} type="button" variant="ghost" className={cn('text-destructive', h)} onClick={() => setConfirm(true)}>Delete search...</Button>}

@@ -626,6 +626,23 @@ describe('Company section', () => {
     expect(box.getAttribute('aria-invalid')).toBe(invalid);
   });
 
+  it('while the company name is being saved the box is read-only and the button says Saving...', async () => {
+    let answer: () => void = () => undefined;
+    await open(detail(29, { companyResearch: company() }));
+    server.use(http.post('*/api/jobs/:id/run', () => new Promise<Response>((r) => { answer = () => r(HttpResponse.json({ message: 'no' }, { status: 400 })); })));
+    const s = within(section());
+    fireEvent.click(s.getByRole('button', { name: 'Not the company?' }));
+    const box = s.getByRole('textbox', { name: 'Company name' }) as HTMLInputElement;
+    fireEvent.change(box, { target: { value: 'Turing' } });
+    fireEvent.click(s.getByRole('button', { name: 'Save and research' }));
+    const saving = await s.findByRole('button', { name: 'Saving...' });
+    expect(saving.getAttribute('aria-disabled')).toBe('true');
+    expect(box.readOnly).toBe(true);
+    await act(async () => answer());
+    await s.findByRole('button', { name: 'Save and research' });
+    expect([box.readOnly, box.value]).toEqual([false, 'Turing']);
+  });
+
   it('a 400 shows the server\'s reason inline under the box, keeps it open, and does not toast', async () => {
     runStatus = 400;
     runBody = { statusCode: 400, message: "That is a placeholder, not a company name. Type the employer's name." };

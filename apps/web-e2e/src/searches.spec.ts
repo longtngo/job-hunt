@@ -75,9 +75,14 @@ test('a save, a run and a delete refused late say so where they were pressed', a
 
   await page.getByRole('button', { name: 'Edit', exact: true }).click();
   await page.getByLabel('Name').fill('Refused, renamed');
-  const save = page.getByRole('button', { name: 'Save search' });
+  const save = page.getByRole('button', { name: /^(Save search|Saving\.\.\.)$/ });
   await save.click();
   await expect(save).toHaveAttribute('aria-disabled', 'true');
+  // While it is out the fields take no typing.
+  await expect(save).toHaveText('Saving...');
+  await page.getByLabel('Name').press('End');
+  await page.keyboard.type(' typed late');
+  await expect(page.getByLabel('Name')).toHaveValue('Refused, renamed');
   await expect(page.getByRole('alert')).toHaveText('The server said no.');
   await expect(page.getByLabel('Name')).toHaveValue('Refused, renamed');
 

@@ -179,7 +179,8 @@ const firstFails = (method: 'post' | 'patch', gate: Promise<void>) => {
   let n = 0;
   return http[method](method === 'post' ? '*/api/jobs/:id/rounds' : '*/api/rounds/:id', async () => (++n === 1 ? fail(gate)() : HttpResponse.json({})));
 };
-const saveAs = (kind: string) => { fireEvent.change(screen.getByLabelText('What kind of round'), { target: { value: kind } }); fireEvent.click(screen.getByRole('button', { name: 'Save round' })); };
+// A form opened again while a save is out reads "Saving...".
+const saveAs = (kind: string) => { fireEvent.change(screen.getByLabelText('What kind of round'), { target: { value: kind } }); fireEvent.click(screen.getByRole('button', { name: /^(Save round|Saving\.\.\.)$/ })); };
 describe.each([
   ['Add a round', 'post', () => fireEvent.click(screen.getByRole('button', { name: 'Add a round' }))],
   ['Edit', 'patch', () => fireEvent.click(screen.getByRole('button', { name: 'Edit round 1' }))],

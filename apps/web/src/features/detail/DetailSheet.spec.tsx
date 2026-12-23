@@ -1441,6 +1441,32 @@ describe('DetailSheet', () => {
 
     // Chrome's year segment takes up to six digits unless max caps it, so typing a date straight through ran into the year
     // and left the field empty (measured in real Chrome); a four-digit max year makes the year segment advance to the hour.
+    it.each([['Add a round', '*/api/jobs/:id/rounds', 'post'], ['Edit round 1', '*/api/rounds/:id', 'patch']] as const)('%s: while its save is out the form is read-only and says Saving..., and one request is made; refused, it is editable with all in it', async (opener, path, method) => {
+      let answer: () => void = () => undefined;
+      let posts = 0;
+      await open(detail(1, { rounds: [{ id: 7, n: 1, kind: 'Technical', scheduledAt: null, people: [{ name: 'Priya', role: '', linkedinUrl: '' }], notes: '', outcome: 'Pending' }] }));
+      server.use(http[method](path, () => { posts++; return new Promise<Response>((r) => { answer = () => r(HttpResponse.json({ message: 'no' }, { status: 500 })); }); }));
+      fireEvent.click(screen.getByRole('button', { name: opener }));
+      fireEvent.change(screen.getByLabelText('What kind of round'), { target: { value: 'Tech' } });
+      const save = screen.getByRole('button', { name: 'Save round' });
+      save.focus();
+      fireEvent.click(save);
+      await waitFor(() => expect(save.textContent).toBe('Saving...'));
+      expect(document.activeElement).toBe(save);
+      fireEvent.click(save);
+      const form = save.closest('form')!;
+      const boxes = () => [...form.querySelectorAll<HTMLInputElement>('input, textarea')];
+      expect(boxes().map((b) => b.readOnly)).toEqual(boxes().map(() => true));
+      for (const name of ['Add an interviewer', 'Remove interviewer 1']) expect(within(form).getByRole('button', { name }).getAttribute('aria-disabled')).toBe('true');
+      await settle(30);
+      await act(async () => answer());
+      await settle(30);
+      expect(posts).toBe(1);
+      expect(boxes().map((b) => b.readOnly)).toEqual(boxes().map(() => false));
+      expect((screen.getByLabelText('What kind of round') as HTMLInputElement).value).toBe('Tech');
+      expect(save.textContent).toBe('Save round');
+    });
+
     it('the round date field caps the year at four digits so typed dates advance to the time', async () => {
       await open(detail(1));
       fireEvent.click(screen.getByRole('button', { name: 'Add a round' }));
