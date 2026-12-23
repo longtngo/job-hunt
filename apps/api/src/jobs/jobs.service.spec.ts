@@ -3712,6 +3712,9 @@ describe('OK, move back and their Undos', () => {
         const w = waiting('https://a.com/j/1', orig);
         f.svc.sameCopy(w.id);
         expect(status(w.id)).toMatchObject({ status: 'done', outcome: 'Abandoned', duplicateOf: orig });
+        // It says it is a "Same" answer, and offers no note to edit: the note is the app's word.
+        expect(f.svc.detail(w.id)).toMatchObject({ ended: 'passed', sameCopy: true });
+        expect(f.svc.detail(w.id).doneMove).toBeUndefined();
         expect(answers(w.id)).toEqual([expect.objectContaining({ runId: w.run, same: true })]);
         expect(matchExamples(f.handle.db, 'Acme')).toEqual([expect.objectContaining({ same: true })]);
       });
@@ -4703,6 +4706,12 @@ describe('historyOf (JobRef.history)', () => {
     const plain = { ...ev('done', 'Abandoned', 5), dupRun: null } as Parameters<typeof historyOf>[1][number];
     const h = historyOf(job({ status: 'done', outcome: 'Abandoned' }), [mv, plain], null);
     expect(h.map((x) => x.byAi)).toEqual([true, undefined]);
+  });
+  it('each move to Done says how it ended; one the app made says nothing', () => {
+    const user = (n: number, o: object = {}) => ({ ...ev('done', 'Abandoned', n), dupRun: null, dismissScore: null, ending: null, fromStatus: 'applied', note: null, ...o }) as Parameters<typeof historyOf>[1][number];
+    const evs = [user(1), user(2, { ending: 'noReply' }), user(3, { ending: 'withdrew' }), user(4, { fromStatus: 'initialized', note: 'duplicate' }), user(5, { dismissScore: 3 }), user(6, { dupRun: 9 }), user(7, { outcome: 'Rejected' }), user(8, { note: 'duplicate' })];
+    const h = historyOf(job({ status: 'applied' }), evs, null);
+    expect(h.map((x) => [x.ended, x.sameCopy])).toEqual([['passed', undefined], ['noReply', undefined], ['withdrew', undefined], ['passed', true], [undefined, undefined], [undefined, undefined], ['rejected', undefined], ['passed', undefined]]);
   });
   it('no signals, no entries; a non-Done event is no entry', () => {
     expect(historyOf(job({ status: 'applied' }), [ev('applied', null, 2)], null)).toEqual([]);

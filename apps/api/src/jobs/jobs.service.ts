@@ -29,12 +29,14 @@ type JobRow = typeof jobs.$inferSelect;
 type StatusEventRow = typeof statusEvents.$inferSelect;
 /** A move to Done the user made: the app's own two (an auto-dismiss, a moved copy) say so on the event. */
 const isUsersDone = (e: StatusEventRow) => e.toStatus === 'done' && e.dismissScore === null && e.dupRun === null;
-/** `JobDetail.doneMove`. */
+/** The user's "Same" on a waiting copy (`sameCopy`): the note is the app's word for it, not a reason of theirs. */
+const isSameCopy = (e: StatusEventRow) => isUsersDone(e) && e.fromStatus === 'initialized' && e.note === 'duplicate';
+/** `JobDetail.doneMove`: none on a "Same" answer, which takes no reason. */
 const doneMove = (e: StatusEventRow | undefined): Pick<JobDetail, 'doneMove'> =>
-  e && isUsersDone(e) ? { doneMove: { eventId: e.id, note: e.note } } : {};
+  e && isUsersDone(e) && !isSameCopy(e) ? { doneMove: { eventId: e.id, note: e.note } } : {};
 /** A Done job's `ended`, or nothing for one the app moved and the user has said nothing about. */
-const endedOf = (outcome: Outcome | null, e: StatusEventRow | null): Pick<JobSummary, 'ended'> =>
-  outcome !== 'Abandoned' || e?.ending || (e && isUsersDone(e)) ? { ended: endedBy(outcome, e?.ending) } : {};
+const endedOf = (outcome: Outcome | null, e: StatusEventRow | null): Pick<JobSummary, 'ended' | 'sameCopy'> =>
+  outcome !== 'Abandoned' || e?.ending || (e && isUsersDone(e)) ? { ended: endedBy(outcome, e?.ending), ...(outcome === 'Abandoned' && e && !e.ending && isSameCopy(e) && { sameCopy: true as const }) } : {};
 /** A moved copy per job id, with its match run's output and whether its run has an answer row. */
 type Moves = Map<number, Move & { answered: boolean; match: MatchOutput | null }>;
 
@@ -311,7 +313,11 @@ export function historyOf(o: JobRow, events: StatusEventRow[], applied: Applied 
   const done = events.filter((e) => e.toStatus === 'done');
   const items: HistoryItem[] = [
     ...(applied ? [{ kind: 'applied' as const, at: applied.at.toISOString() }] : []),
-    ...done.map((e) => ({ kind: 'done' as const, outcome: ((e === done.at(-1) && o.status === 'done' ? o.outcome : e.outcome) ?? undefined) as Outcome | undefined, at: e.at.toISOString(), ...(e.dupRun != null && { byAi: true as const }) })),
+    ...done.map((e) => {
+      // The newest move of a Done job carries the job's current outcome: an outcome edit writes no event.
+      const outcome = ((e === done.at(-1) && o.status === 'done' ? o.outcome : e.outcome) ?? undefined) as Outcome | undefined;
+      return { kind: 'done' as const, outcome, at: e.at.toISOString(), ...(e.dupRun != null && { byAi: true as const }), ...endedOf(outcome ?? null, e) };
+    }),
     ...(o.archivedAt ? [{ kind: 'archived' as const, at: o.archivedAt.toISOString() }] : []),
     ...(o.status === 'ingested' && !o.archivedAt ? [{ kind: 'inbox' as const, at: o.statusChangedAt.toISOString() }] : []),
   ];

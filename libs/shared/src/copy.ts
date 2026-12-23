@@ -118,6 +118,8 @@ export const copy = {
     answersKept: 'Your Same and Different answers are kept and shown to the AI as examples.',
   },
   runFailed,
+  /** What failed, by run; a failed read keeps the reader's own message. */
+  failed: FAILED,
   researchSkipped,
   /** The first Timeline entry of a job: read from a link, or typed by hand. Also the activity log's creation event. */
   linkAdded: 'Link added',

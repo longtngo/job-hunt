@@ -333,6 +333,8 @@ export interface JobSummary {
   outcome: Outcome | null;
   /** Set only on a Done job; absent when the app moved it (and the user has not said otherwise). */
   ended?: Ended;
+  /** A Done job the user answered "Same" while it waited as a copy (`ended` still reads passed). */
+  sameCopy?: true;
   /** A Done job whose move was the app's (auto-dismiss, moved copy): an outcome edit back to Abandoned leaves it without `ended`. */
   appMoved?: true;
   company: string | null;
@@ -418,7 +420,9 @@ export interface JobSummary {
 }
 
 /** One dated entry of another job's history: it was applied to (appliedAt), moved to Done, archived, or is in the Inbox. */
-export type HistoryItem = { kind: 'applied' | 'done' | 'archived' | 'inbox'; outcome?: Outcome; at: string; /** This move to Done was the AI's, as a copy of another job. */ byAi?: true };
+export type HistoryItem = { kind: 'applied' | 'done' | 'archived' | 'inbox'; outcome?: Outcome; at: string; /** This move to Done was the AI's, as a copy of another job. */ byAi?: true;
+  /** A move to Done: how it ended, as `JobSummary.ended`; absent for one the app made. */ ended?: Ended;
+  /** A move to Done: the user's "Same" answer on a waiting copy. */ sameCopy?: true };
 /** Another job as a sentence names it: its company with the source and posters the web needs to name a job with no client found by its
  * post ("the Ladders → Dice post"), and its title. */
 export type JobRef = Pick<JobSummary, 'id' | 'company' | 'companySource' | 'via' | 'url' | 'status' | 'archived'> & { title: string; history: HistoryItem[] };
