@@ -13,9 +13,9 @@ import { readFile } from 'node:fs/promises';
 import { extractText } from 'unpdf';
 import type { DbHandle } from '../db/db';
 import { answeredPairs, listedDup, movedCopy, moveOf, writeDupAnswer, type Move } from './duplicates';
-import { applyRuns, chatMessages, duplicateAnswers, jobs, learnedPrefs, profile, ratingEvents, rounds, runs, statusEvents, type RunJson } from '../db/schema';
+import { applyRuns, chatMessages, duplicateAnswers, jobs, learnedPrefs, learnRuns, profile, ratingEvents, rounds, runs, statusEvents, type RunJson } from '../db/schema';
 import { storedRun } from '../stored-json';
-import { activePrefs, CHUNK, dismissals, learnedOf, lessonCount, out, researchOutput, ratingRows, readOutput, ruleMin, ruleStates, scoreOutput, screenOutput, scoreInputsChanged, storedPairs, useLearned, commentJobs, newestRun as newestLearnRun } from '../learning/state';
+import { activePrefs, CHUNK, dismissals, learnedOf, lessonCount, out, researchOutput, ratingRows, readOutput, ruleMin, ruleStates, scoreOutput, screenOutput, scoreInputsChanged, storedPairs, useLearned, commentJobs } from '../learning/state';
 import { DB } from '../db/tokens';
 import { toRound } from '../rounds/to-round';
 import { profileIsEmpty } from '../profile/empty';
@@ -1158,30 +1158,41 @@ export class JobsService implements OnModuleInit {
       if (!last || last.id !== eventId || !isUsersDone(last)) throw new ConflictException('This job has moved since you opened it.');
       const text = note.trim() || null;
       if (text === last.note) return false;
-      return this.relearn(jobId, eventId, () => this.db.update(statusEvents).set({ note: text }).where(eq(statusEvents.id, eventId)).run());
+      return this.relearn(jobId, eventId, () => this.db.update(statusEvents).set({ note: text }).where(eq(statusEvents.id, eventId)).run(), true);
     });
     if (changed) this.lessonsChanged();
   }
 
   /** Runs `write` and tells the learner when the note it counts changed though the event is old: a 'comment' rating row, holding the note
-   * counted before (commentJobs takes its time and id, newLessons the id). Back at what the newest learn run read, the rows since that run
-   * go, so a round trip nets 0 and the note keeps its old time. An Undo of the move deletes the rows with the event. */
-  private relearn(jobId: number, eventId: number, write: () => void): boolean {
+   * counted before (commentJobs takes its time and id, newLessons the id). Back at what the last learn run read (done, or still going; a
+   * failed one read nothing), the rows since that run go, so a round trip nets 0 and the note keeps its old time. An Undo of the move
+   * deletes the rows with the event.
+   * A 'comment' row also marks an old move with no undo record and no pass signal as the user's, so only an edit of the note itself
+   * (`editsNote`) writes one there: with `value` 0 (not counted before) and the words it replaced, which put back take the rows away. */
+  private relearn(jobId: number, eventId: number, write: () => void, editsNote = false): boolean {
     // ponytail: reads every comment job twice per edit; fine for one user. Upgrade path: a job id filter on commentJobs.
     const counted = () => commentJobs(this.handle).find((c) => c.jobId === jobId)?.note ?? null;
+    const words = () => this.db.select({ note: statusEvents.note, undo: statusEvents.undoJson }).from(statusEvents).where(eq(statusEvents.id, eventId)).get()!;
+    const old = words();
+    const marked = old.undo !== null || !!this.db.select({ id: ratingEvents.id }).from(ratingEvents)
+      .where(and(eq(ratingEvents.statusEventId, eventId), inArray(ratingEvents.kind, ['pass', 'comment']), eq(ratingEvents.by, 'user'))).get();
     const before = counted();
     write();
-    // Written before `after` is read: the row is also what marks an old move with no undo record as the user's.
-    const { id } = this.db.insert(ratingEvents).values({ jobId, kind: 'comment', by: 'user', note: before, statusEventId: eventId, at: new Date(this.now()) })
+    if (!marked && !editsNote) return false;
+    // Written before `after` is read: the row is what marks such a move.
+    const { id } = this.db.insert(ratingEvents)
+      .values({ jobId, kind: 'comment', by: 'user', ...(marked ? { note: before } : { note: old.note?.trim() ?? '', value: 0 }), statusEventId: eventId, at: new Date(this.now()) })
       .returning({ id: ratingEvents.id }).get();
     const after = counted();
+    if (!marked) return after !== null;
     if (after === before) {
       this.db.delete(ratingEvents).where(eq(ratingEvents.id, id)).run();
       return false;
     }
-    const since = and(eq(ratingEvents.jobId, jobId), eq(ratingEvents.kind, 'comment'), eq(ratingEvents.statusEventId, eventId), gt(ratingEvents.id, newestLearnRun(this.handle)?.maxEventId ?? 0));
-    const read = this.db.select({ note: ratingEvents.note }).from(ratingEvents).where(since).orderBy(asc(ratingEvents.id)).limit(1).get();
-    if (read && read.note === after) this.db.delete(ratingEvents).where(since).run();
+    const readTo = this.db.select({ id: learnRuns.maxEventId }).from(learnRuns).where(inArray(learnRuns.state, ['done', 'running'])).orderBy(desc(learnRuns.id)).get()?.id ?? 0;
+    const since = and(eq(ratingEvents.jobId, jobId), eq(ratingEvents.kind, 'comment'), eq(ratingEvents.statusEventId, eventId), gt(ratingEvents.id, readTo));
+    const read = this.db.select({ note: ratingEvents.note, value: ratingEvents.value }).from(ratingEvents).where(since).orderBy(asc(ratingEvents.id)).limit(1).get();
+    if (read && read.note === (read.value === 0 ? words().note?.trim() ?? '' : after)) this.db.delete(ratingEvents).where(since).run();
     return true;
   }
 

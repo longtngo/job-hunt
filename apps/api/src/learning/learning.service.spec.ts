@@ -3114,6 +3114,86 @@ describe('how a job ended, and a note added afterwards', () => {
     });
   });
 
+  describe('a failed or unfinished run between a change and its way back', () => {
+    const roundTrip = async (end: (runId: number) => Promise<void>) => {
+      rated(5);
+      const id = passed('wants java');
+      await run();
+      note(id, 'other');
+      const { runId } = svc.learn({ fresh: false, trigger: 'manual' });
+      await end(runId);
+      note(id, 'wants java');
+    };
+
+    it('a failed run read nothing: back at the words of the run before it, nothing is new', async () => {
+      await roundTrip(async (runId) => { await ai.release(new Error('boom')); await settled(runId); });
+      expect(fresh()).toBe(0);
+      expect(db().select().from(ratingEvents).where(eq(ratingEvents.kind, 'comment')).all()).toEqual([]);
+    });
+
+    it('a run still going has read the change, so going back is new', async () => {
+      await roundTrip(() => Promise.resolve());
+      expect(commentJobs(f.handle)[0].markId).toBeGreaterThan(0);
+      await ai.release({ preferences: [] });
+    });
+  });
+
+  describe('a Done job from before Undo records, with no pass signal', () => {
+    const old = () => {
+      const id = finished({ outcome: 'Abandoned' }, 'wants java');
+      db().update(statusEvents).set({ undoJson: null }).where(eq(statusEvents.id, move(id).id)).run();
+      return id;
+    };
+    const status = (id: number, outcome: 'Abandoned' | 'Rejected', ending?: 'noReply' | null) => f.svc.setStatus(id, 'done', 'user', { outcome, ending });
+
+    it.each<[string, (id: number) => void]>([
+      ['Rejected and back', (id) => { status(id, 'Rejected'); status(id, 'Abandoned'); }],
+      ['No reply and back', (id) => { status(id, 'Abandoned', 'noReply'); status(id, 'Abandoned', null); }],
+      ['the note changed and back', (id) => { note(id, 'other'); note(id, 'wants java'); }],
+      ['the note removed and put back', (id) => { note(id, ''); note(id, 'wants java'); }],
+      ['the note changed and back while Rejected', (id) => { status(id, 'Rejected'); note(id, 'other'); note(id, 'wants java'); status(id, 'Abandoned'); }],
+    ])('%s: still not a lesson', (_, roundTrip) => {
+      const id = old();
+      expect(commentJobs(f.handle)).toEqual([]);
+      roundTrip(id);
+      expect(commentJobs(f.handle)).toEqual([]);
+    });
+
+    it('a note the user edits is a lesson, also when edited while Rejected', () => {
+      const [a, b] = [old(), old()];
+      note(a, 'java, really');
+      status(b, 'Rejected');
+      note(b, 'no java');
+      status(b, 'Abandoned');
+      expect(commentJobs(f.handle).map((c) => c.note).sort()).toEqual(['java, really', 'no java']);
+    });
+
+    it('once a run has read the edit, the old words put back are read again', async () => {
+      rated(5);
+      const id = old();
+      note(id, 'other');
+      await run();
+      note(id, 'wants java');
+      expect(commentJobs(f.handle)).toMatchObject([{ jobId: id, note: 'wants java' }]);
+      expect(fresh()).toBe(1);
+    });
+  });
+
+  it('putting one job back keeps the change to another since the same run', async () => {
+    rated(5);
+    const [x, y] = [passed('x one'), passed('y one')];
+    await run();
+    note(x, 'x two');
+    note(y, 'y two');
+    note(x, 'x one');
+    expect(fresh()).toBe(1);
+  });
+
+  it('the word Same copy stores is a comment when the user writes it on a move from the Inbox', () => {
+    const id = passed('duplicate');
+    expect(commentJobs(f.handle)).toMatchObject([{ jobId: id, note: 'duplicate' }]);
+  });
+
   it('a note changed, learned and changed again is new again, at the newer time', async () => {
     rated(5);
     const id = passed('one');

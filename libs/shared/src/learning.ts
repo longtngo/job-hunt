@@ -37,7 +37,8 @@ export type RatingRow = {
   kind: string;
   criterion: string | null;
   value: number | null;
-  /** The user's note about the criterion, as stored: null for none. Only a 'note' row carries one. */
+  /** The user's note about the criterion, as stored: null for none. A 'note' row carries one, and so does a 'comment' row: the comment counted before that change
+   * (with `value` 0, the words the change replaced). */
   note: string | null;
   aiValue: number | null;
   aiScore: number | null;
