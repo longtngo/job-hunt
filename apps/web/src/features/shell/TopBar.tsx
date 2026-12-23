@@ -54,8 +54,8 @@ export const TopBar = ({ inboxCount, inboxNew, applying, needsYou, filter, onFil
       {compact ? (boxOpen ? [<div key="box" className="flex min-w-0 flex-1 pr-3">{box}</div>] : [
         logo,
         <h1 key="title" tabIndex={-1} className="ml-1 min-w-0 flex-1 truncate text-xl font-semibold outline-none">{title}</h1>,
-        <Button key="find" ref={icon} variant="ghost" size="icon" data-search aria-label="Find a job" className="size-11" onClick={() => onFinding?.(true)}><Search /></Button>,
-        <Button key="add" variant="ghost" size="icon" aria-label="Add jobs" className="size-11" onClick={onAdd}><Plus /></Button>,
+        <Button key="find" ref={icon} variant="ghost" size="icon" data-search aria-label="Find a job" className="size-[44px]" onClick={() => onFinding?.(true)}><Search /></Button>,
+        <Button key="add" variant="ghost" size="icon" aria-label="Add jobs" className="size-[44px]" onClick={onAdd}><Plus /></Button>,
         profile,
       ]) : [
         logo,

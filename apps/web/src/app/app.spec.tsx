@@ -1303,6 +1303,7 @@ describe('App shell', () => {
     await screen.findByText('Zed');
     expect(pressed()).toEqual(['Filtered 1']);
     expect(window.location.search).toBe('?list=filtered');
+    expect(window.location.hash).toBe(''); // used once: left there, a reload would jump back
     fireEvent.click(screen.getByRole('button', { name: 'Snoozed 0' }));
     await waitFor(() => expect(window.location.search).toBe('?list=snoozed'));
     await act(async () => { window.history.back(); await new Promise((r) => setTimeout(r, 20)); });

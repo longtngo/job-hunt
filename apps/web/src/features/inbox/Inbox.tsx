@@ -3,8 +3,9 @@ import { flushSync } from 'react-dom';
 import { toast } from 'sonner';
 import { useQueryClient } from '@tanstack/react-query';
 import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
-import { copy, localDay, type DuplicateEntry, type DupAuto, type JobSummary, type ProfileData, type RejectedEntry } from '@jh/shared';
+import { copy, localDay, type DuplicateEntry, type DupAuto, type JobsData, type JobSummary, type ProfileData, type RejectedEntry } from '@jh/shared';
 import { Button } from '@/components/ui/button';
+import { ApiError } from '@/api/client';
 import { type Enqueued, UNDO_MS, useApplyEnabled, useEnqueue, useMarkViewed, useOkRejected, useOnce, useSetStatus, useUndoMove, useUndoOk } from '@/api/hooks';
 import { MissingBasics, SKIP } from '@/features/applying/PanelCards';
 import { FollowUpDialog, useFollowUp } from '@/features/detail/FollowUp';
@@ -43,8 +44,11 @@ export interface InboxProps {
 
 const NAMES: Record<ListId, string> = { decide: 'To decide', follow: 'Follow up', snoozed: 'Snoozed', filtered: 'Filtered', unread: 'Links that could not be read' };
 const PAGE = 20;
-const H = 'h-9 max-[839px]:h-11';
+// 44 px in the phone layout (`useCompact`'s query, so a phone on its side too).
+const H = 'h-9 max-[839px]:h-11 [@media(height<480px)]:h-11';
 const LINK = `px-0 underline underline-offset-4 ${H}`;
+/** Two presses this close are one: the second lands on what took the first one's place. */
+const PRESS_GAP = 350;
 
 /** The follow-up box for a row's "Pick a date" or reason: kept here, since a day in the future takes the row off the list. */
 function FollowDialog({ job, focus, onClose }: { job: JobSummary; focus: 'date' | 'reason'; onClose: () => void }) {
@@ -81,8 +85,12 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
   const undoMove = useUndoMove();
   const [noting, setNoting] = useState<NoteRequest | null>(null);
   const draft = useRef<string | undefined>(undefined);
+  const kept = useKeptFocus();
+  const rowsNow = () => [...(kept.ref.current?.querySelectorAll<HTMLElement>('article[data-job-id]') ?? [])];
+  const passed = useRef(-Infinity);
   // Pass acts at once; the message carries Undo and the offer of a reason. The job goes back to the same place: the order is the list's own.
   const pass = (j: JobSummary) => {
+    const at = rowsNow().findIndex((r) => r.dataset.jobId === String(j.id));
     void setStatus.mutateAsync({ id: j.id, status: 'done', from: j.status, outcome: 'Abandoned' }).then(
       (r) => moveToast(j, 'done', r.eventId, (eventId) => {
         const back = undoMove.mutateAsync({ id: j.id, eventId });
@@ -93,7 +101,8 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
           // Sonner hands focus back as it leaves the message; let it before the box takes focus.
           const a = document.activeElement;
           if (a instanceof HTMLElement && a.closest('[data-sonner-toaster]')) a.blur();
-          setNoting({ id: j.id, eventId, old: '', ended: 'passed', name: jobInSentence(j) });
+          // The job's row is gone: the box hands focus to the row now in its place.
+          setNoting({ id: j.id, eventId, old: '', ended: 'passed', name: jobInSentence(j), back: () => { const all = rowsNow(); return all[Math.min(at, all.length - 1)]; } });
         },
       }),
       (e: Error) => moveFailedToast(j, e, () => pass(j)),
@@ -102,25 +111,41 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
 
   // Keep all out and the rows' own answers exclude each other: a row's answer during it would be a 409 and a second toast. Refs, not
   // isPending (the last render's): two presses a few ms apart both see it false.
-  const ok = useOkRejected();
+  const ok = useOkRejected({ silent: true }); // a refusal is retried, then said here
   const undoOk = useUndoOk();
   const allOut = useRef(false);
   const rowsOut = useRef(0);
   const [out, setOut] = useState(0);
   const [said, setSaid] = useState('');
-  const keepAll = () => {
+  const keepAll = async () => {
     if (allOut.current || rowsOut.current) return;
     allOut.current = true;
-    const sent = lists.filtered.flatMap((j) => { const e = entries.get(j.id) ?? copies.get(j.id); return e ? [{ jobId: j.id, eventId: e.eventId }] : []; }); // no `same`: not counted
-    ok.mutateAsync({ items: sent }).then(
-      () => toast(copy.rejected.okAllToast(sent.length), { duration: UNDO_MS, action: { label: 'Undo', onClick: () => {
-        const back = undoOk.mutateAsync({ items: sent });
+    let sent = lists.filtered.flatMap((j) => { const e = entries.get(j.id) ?? copies.get(j.id); return e ? [{ jobId: j.id, eventId: e.eventId }] : []; }); // no `same`: not counted
+    try {
+      try {
+        await ok.mutateAsync({ items: sent });
+      } catch (e) {
+        if (!(e instanceof ApiError && e.status === 409)) throw e;
+        // All or nothing: one job answered elsewhere refuses them all. Read the list again and send what is left, once.
+        await qc.refetchQueries({ queryKey: ['jobs'] });
+        const now = qc.getQueryData<JobsData>(['jobs']);
+        const left = new Set([...(now?.rejected ?? []), ...(now?.duplicates ?? [])].map((x) => `${x.jobId}:${x.eventId}`));
+        sent = sent.filter((x) => left.has(`${x.jobId}:${x.eventId}`));
+        if (!sent.length) throw e;
+        await ok.mutateAsync({ items: sent });
+      }
+      const items = sent;
+      toast(copy.rejected.okAllToast(items.length), { duration: UNDO_MS, action: { label: 'Undo', onClick: () => {
+        const back = undoOk.mutateAsync({ items });
         setSaid('');
-        focusAfterUndo(`article[data-job-id="${sent[0].jobId}"]`, back);
-        back.then(() => setSaid(copy.rejected.undoBackAll(sent.length)), () => undefined);
-      } } }),
-      () => undefined,
-    ).finally(() => { allOut.current = false; });
+        focusAfterUndo(`article[data-job-id="${items[0].jobId}"]`, back);
+        back.then(() => setSaid(copy.rejected.undoBackAll(items.length)), () => undefined);
+      } } });
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      allOut.current = false;
+    }
   };
 
   const mark = useMarkViewed();
@@ -139,7 +164,12 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
   const [acts] = useState<RowActs>(() => ({
     open: (id) => latest.current.onOpen(id),
     chat: (id) => latest.current.onChat(id),
-    pass: (j) => latest.current.pass(j),
+    pass: (j) => {
+      const now = performance.now();
+      if (now - passed.current < PRESS_GAP) return; // not counted: it does not put off the next one
+      passed.current = now;
+      latest.current.pass(j);
+    },
     tick: (id, on) => setTicked((t) => { const next = new Set(t); if (on) next.add(id); else next.delete(id); return next; }),
     followDialog: (id, focus) => setFollow({ id, focus }),
     begin: () => { if (allOut.current) return false; setOut(++rowsOut.current); return true; },
@@ -182,7 +212,6 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
   // Once shown, the line keeps its place while the list stays: a row passed must not move the next one out from under the pointer.
   const lineShown = useRef(false);
   lineShown.current ||= !!(lists.unread.length || newIds.length || startable);
-  const kept = useKeptFocus();
   const unreadLink = useRef(false);
 
   const follows = lists.follow.length;
@@ -200,15 +229,15 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
       : list === 'filtered' ? 'Your answers here teach the AI.' : '';
 
   return (
-    <div {...kept} className="mx-auto max-w-2xl min-[672px]:border-x min-h-full bg-card">
+    <div {...kept} className="mx-auto max-w-2xl min-[672px]:border-x min-h-full bg-card [&_[data-variant=outline]:not(:hover):not([aria-expanded=true])]:bg-card">
       {/* Always mounted: a live region is announced only once it is on the page. */}
       <p role="status" className="sr-only">{said}</p>
-      {list === 'unread' ? <UnreadLinks jobs={lists.unread} onOpen={onOpen} onBack={() => { unreadLink.current = true; onList('decide'); }} /> : (
+      {list === 'unread' ? <UnreadLinks jobs={jobs} unread={lists.unread} onOpen={onOpen} onBack={() => { unreadLink.current = true; onList('decide'); }} /> : (
         <>
           <div role="group" aria-label="Show" className="sticky top-0 z-10 flex gap-0.5 border-b bg-card p-2">
             {INBOX_LISTS.map((k) => (
               <Button key={k} variant="ghost" aria-pressed={list === k} onClick={() => onList(k)}
-                className="h-auto min-h-9 min-w-0 flex-auto flex-wrap content-center gap-x-1 px-1 py-1 whitespace-normal wrap-anywhere text-muted-foreground aria-pressed:bg-accent aria-pressed:font-semibold aria-pressed:text-foreground max-[839px]:min-h-11">
+                className="h-auto min-h-9 min-w-0 flex-auto flex-wrap content-center gap-x-1 px-1 py-1 whitespace-normal wrap-anywhere text-muted-foreground aria-pressed:bg-accent aria-pressed:font-semibold aria-pressed:text-foreground max-[839px]:min-h-11 [@media(height<480px)]:min-h-11">
                 <span>{NAMES[k]}</span> <span className="tabular-nums">{lists[k].length}</span>
               </Button>
             ))}
@@ -218,7 +247,7 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
             {list === 'decide' && lineShown.current && (
               <div className="flex min-h-11 flex-wrap items-center gap-x-3 border-b px-4 py-0.5">
                 {lists.unread.length > 0 && (
-                  <Button variant="link" className={LINK} ref={(b) => { if (b && unreadLink.current) { unreadLink.current = false; b.focus(); } }} onClick={() => onList('unread')}>
+                  <Button variant="link" className={`${LINK} h-auto min-h-9 min-w-0 shrink text-left whitespace-normal max-[839px]:h-auto max-[839px]:min-h-11 [@media(height<480px)]:h-auto [@media(height<480px)]:min-h-11`} ref={(b) => { if (b && unreadLink.current) { unreadLink.current = false; b.focus(); } }} onClick={() => onList('unread')}>
                     {lists.unread.length === 1 ? '1 link could not be read' : `${lists.unread.length} links could not be read`}
                   </Button>
                 )}
@@ -265,7 +294,7 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
               <div className="flex min-h-11 flex-wrap items-center gap-x-3 border-b px-4 py-0.5">
                 <span className="text-muted-foreground">{nCopies > 0 && `${nCopies === 1 ? '1 copy' : `${nCopies} copies`}, `}{items.length - nCopies} below your line of {line}</span>
                 <span className="flex-1" />
-                {items.length > 1 && <Button variant="link" className={LINK} disabled={ok.isPending || out > 0} onClick={keepAll}>Keep all {items.length} out</Button>}
+                {items.length > 1 && <Button variant="link" className={LINK} disabled={ok.isPending || out > 0} onClick={() => void keepAll()}>Keep all {items.length} out</Button>}
               </div>
             )}
             {rows.map((j) => (
@@ -274,7 +303,11 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
                 selected={selectedId === j.id} notSaved={selectedId !== j.id && scoresNotSaved(qc, j.id)} ticked={selecting && canApply(j) ? ticked.has(j.id) : undefined} />
             ))}
             {items.length > rows.length && list === 'filtered' && (
-              <div className="p-3 text-center"><Button variant="outline" className={H} onClick={() => setShown(shown + PAGE)}>{copy.rejected.more(Math.min(PAGE, items.length - shown))}</Button></div>
+              <div className="p-3 text-center"><Button variant="outline" className={H} onClick={() => {
+                // The first of the new rows, not the button's next place.
+                flushSync(() => setShown(shown + PAGE));
+                rowsNow()[shown]?.focus();
+              }}>{copy.rejected.more(Math.min(PAGE, items.length - shown))}</Button></div>
             )}
             {items.length === 0 ? (
               <div className="mx-auto max-w-md px-6 py-12 text-center">

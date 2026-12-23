@@ -11,7 +11,7 @@ import { jobControl } from './job-control';
 import { noteLabel } from './moveToast';
 
 /** The box for the note of the move that finished a job. `old`: the note it has now, '' for none. */
-export interface NoteRequest { id: number; eventId: number; old: string; ended: Ended | undefined; name: string }
+export interface NoteRequest { id: number; eventId: number; old: string; ended: Ended | undefined; name: string; /** Where focus goes when the job's row is gone. */ back?: () => HTMLElement | undefined }
 
 // `duplicate` is the app's own word on a "Same copy" move, never the user's reason.
 const userNote = (d: JobDetail) => (d.doneMove?.note === 'duplicate' ? '' : (d.doneMove?.note ?? ''));
@@ -43,6 +43,8 @@ export function NoteDialog({ request: r, draft, onDraft, onClose }: { request: N
     const view = document.querySelector('[data-job-view]');
     const was = from.current;
     if (view) return (was instanceof HTMLElement && view.contains(was) ? was : jobControl('[data-act="delay"]', '[data-act="stage"]'))?.focus();
+    const next = !document.querySelector(`article[data-job-id="${r.id}"]`) && r.back?.();
+    if (next) return next.focus();
     focusFallback(String(r.id));
     if (focusLost(null)) focusRest();
   };

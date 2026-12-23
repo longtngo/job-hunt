@@ -1,4 +1,4 @@
-import { QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider, type QueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
@@ -22,6 +22,8 @@ vi.mock('@/features/chat/ChatButton', async (load) => {
 });
 
 const today = localDay();
+/** Longer than the gap that makes two presses one. */
+const gap = () => act(() => new Promise<void>((r) => setTimeout(r, 360)));
 const ago = (days: number) => new Date(Date.now() - days * DAY - 60_000).toISOString();
 const noop = () => undefined;
 const entry = (jobId: number, o: Partial<RejectedEntry> = {}): RejectedEntry => ({ jobId, eventId: jobId * 10, score: 3, below: 5, refresh: false, at: ago(1), ...o });
@@ -252,7 +254,7 @@ describe('the four lists', () => {
 });
 
 describe('the (i) after a company', () => {
-  const at = (id: number, o: Partial<JobSummary> = {}) => job(id, { company: 'Acme', ...o });
+  const at = (id: number, o: Partial<JobSummary> = {}) => job(id, { company: 'Acme', companyKey: 'acme', ...o });
   const tip = (id: number) => within(row(id)).queryByTitle(/other job/)?.getAttribute('title') ?? null;
 
   it('only when you did something with another job there; one only waiting in the Inbox does not count', () => {
@@ -276,8 +278,16 @@ describe('the (i) after a company', () => {
     expect(screen.getByText((t) => t.startsWith(said), { selector: 'p' })).toBeTruthy();
   });
 
-  it('a poster or an unnamed client is no company to group by', () => {
-    expect([...companyNotes([at(1, { companySource: 'poster' }), at(2, { companySource: 'poster', status: 'applied' })])]).toEqual([]);
+  it('goes by the server\'s company key, not the name: a typed client and an agency hiring for itself count', () => {
+    expect([...companyNotes([at(1, { company: 'Acme', companySource: 'poster' }), at(2, { company: 'Acme', companySource: 'poster', status: 'applied' })]).keys()]).toEqual([1]);
+    expect([...companyNotes([at(1, { companyKey: undefined }), at(2, { companyKey: undefined, status: 'applied' })])]).toEqual([]);
+    expect([...companyNotes([at(1, { companyKey: 'a' }), at(2, { companyKey: 'b', status: 'applied' })])]).toEqual([]);
+  });
+
+  it('a job only the app filtered does not raise it, though the count lists it', () => {
+    const app = at(2, { status: 'done', outcome: 'Abandoned', appMoved: true });
+    expect([...companyNotes([at(1), app])]).toEqual([]);
+    expect(companyNotes([at(1), app, at(3, { status: 'applied' })]).get(1)).toMatch(/^2 other jobs: 1 [a-z]+, 1 applied$/);
   });
 });
 
@@ -286,6 +296,7 @@ describe('Pass on a row', () => {
     await live();
     press('Pass on Co2');
     await waitFor(() => expect(ids()).toEqual([3, 6, 1]));
+    await gap();
     press('Pass on Co6');
     await waitFor(() => expect(ids()).toEqual([3, 1]));
     expect(screen.queryByRole('dialog')).toBeNull();
@@ -296,13 +307,38 @@ describe('Pass on a row', () => {
     expect(calls.at(-1)).toMatchObject({ path: '/api/jobs/2/status/undo', body: { eventId: 200 } });
   });
 
+  it.each([[360, 3], [200, 2]])('three presses %i ms apart pass %i jobs: a press that is not taken does not put off the next', async (apart, passed) => {
+    data = { ...data, jobs: [1, 2, 3, 4].map((n) => job(n, { score: 10 - n })) };
+    let now = 1000;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+    await live();
+    for (const n of [1, 2, 3]) {
+      // The list redraws between the presses, as it does under a finger.
+      press(`Pass on Co${[...document.querySelectorAll<HTMLElement>('article')][0].dataset.jobId}`);
+      await act(() => new Promise<void>((r) => setTimeout(r, 30)));
+      now += apart;
+      void n;
+    }
+    await waitFor(() => expect(calls).toHaveLength(passed));
+    clock.mockRestore();
+  });
+
   it('a double click passes one job: its second click lands on the next row', async () => {
     await live();
-    fireEvent.click(button('Pass on Co2'), { detail: 2 });
-    fireEvent.click(button('Pass on Co6'), { detail: 1 });
-    await waitFor(() => expect(calls.length).toBeGreaterThan(0));
-    await act(() => Promise.resolve());
+    press('Pass on Co2');
+    press('Pass on Co6');
+    await act(() => new Promise<void>((r) => setTimeout(r, 30)));
     expect(calls).toHaveLength(1);
+  });
+
+  it('closing "Add a reason" returns focus to the row now in that place', async () => {
+    await live();
+    press('Pass on Co2');
+    fireEvent.click(await screen.findByRole('button', { name: 'Add a reason' }));
+    const box = await screen.findByRole('dialog', { name: 'Reason for Co2' });
+    await waitFor(() => expect(ids()).toEqual([3, 6, 1]));
+    fireEvent.click(within(box).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(document.activeElement).toBe(row(6)));
   });
 
   it('the message offers a reason, typed in a box', async () => {
@@ -326,6 +362,7 @@ describe('Pass on a row', () => {
     const passIt = (n: number) => { button(`Pass on Co${n}`).focus(); press(`Pass on Co${n}`); };
     passIt(1);
     await waitFor(() => expect(document.activeElement).toBe(row(2)));
+    await gap();
     passIt(2);
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Every job has a decision' })));
   });
@@ -405,6 +442,177 @@ describe('the Filtered list', () => {
     expect(ids()).toHaveLength(45);
     press('Keep all 45 out');
     await waitFor(() => expect((calls[0].body as { items: unknown[] }).items).toHaveLength(45));
+  });
+});
+
+describe('guards', () => {
+  /** Holds the answers of `path` until `release`. */
+  const hold = (path: string, answer: object = {}) => {
+    let release = () => undefined as void;
+    const gate = new Promise<void>((r) => { release = () => r(); });
+    server.use(http.post(`*/api/${path}`, async ({ request }) => { calls.push({ method: request.method, path: new URL(request.url).pathname, body: null }); await gate; return HttpResponse.json(answer); }));
+    return () => release();
+  };
+
+  it('a row\'s answer is not sent while Keep all out runs', async () => {
+    const release = hold('jobs/rejected/ok');
+    await live({ start: 'filtered' });
+    press('Keep all 2 out');
+    press('Move to Inbox: Co11');
+    release();
+    await screen.findByText(/^Kept 2 jobs out/);
+    expect(calls.map((c) => c.path)).toEqual(['/api/jobs/rejected/ok']);
+  });
+
+  it('Keep all out is not sent while a row\'s answer runs', async () => {
+    const release = hold('jobs/:id/move-back');
+    await live({ start: 'filtered' });
+    // Both before the list draws again, so the button has not yet gone dim.
+    const [move, all] = [button('Move to Inbox: Co11'), button('Keep all 2 out')];
+    act(() => { move.click(); all.click(); });
+    release();
+    await screen.findByText('Co11 is back in To decide.', { exact: false }).catch(() => undefined);
+    await act(() => new Promise<void>((r) => setTimeout(r, 30)));
+    expect(calls.map((c) => c.path)).toEqual(['/api/jobs/11/move-back']);
+  });
+
+  it('a bulk start that queues nothing keeps Select on, with the ticks', async () => {
+    const qc = testQueryClient();
+    qc.setQueryData(['profile'], { apply: { basicsConfirmed: true } });
+    server.use(http.post('*/api/apply', () => HttpResponse.json({ queued: [], skipped: [{ id: 2, why: 'open' }] })));
+    await live({}, qc);
+    press('Select');
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select Co2' }));
+    press('Start 1');
+    await screen.findByText(/couldn't start Co2/i);
+    expect((screen.getByRole('checkbox', { name: 'Select Co2' }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('a picked job that can no longer start is dropped from the start', async () => {
+    const qc = testQueryClient();
+    qc.setQueryData(['profile'], { apply: { basicsConfirmed: true } });
+    await live({}, qc);
+    press('Select');
+    for (const n of [1, 2]) fireEvent.click(screen.getByRole('checkbox', { name: `Select Co${n}` }));
+    change(2, { agentApplied: true });
+    await act(async () => { await qc.refetchQueries({ queryKey: ['jobs'] }); });
+    await waitFor(() => expect(screen.queryByRole('checkbox', { name: 'Select Co2' })).toBeNull());
+    press('Start 1');
+    await waitFor(() => expect(calls.at(-1)!.body).toEqual({ ids: [1] }));
+  });
+
+  it('the line keeps its place once shown: two passes that empty it do not move the rows up', async () => {
+    data = { noProfile: false, line: 5, rejected: [], jobs: [job(1, { isNew: true, score: 9 }), job(2, { isNew: true, score: 8 }), job(3, { score: 7 })] };
+    server.use(http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, needsYou: 0, enabled: false })));
+    await live({}, testQueryClient(false));
+    const bar = () => screen.getByRole('button', { name: /new as seen/ }).parentElement!;
+    const line = bar();
+    press('Pass on Co1');
+    await waitFor(() => expect(ids()).toEqual([2, 3]));
+    await gap();
+    press('Pass on Co2');
+    await waitFor(() => expect(ids()).toEqual([3]));
+    expect(line.isConnected).toBe(true);
+  });
+});
+
+describe('after the first round', () => {
+  const openList = async (qc = testQueryClient()) => { const r = await live({}, qc); press('2 links could not be read'); return r; };
+  const poll = (qc: QueryClient) => act(async () => { await qc.refetchQueries({ queryKey: ['jobs'] }); });
+
+  it('a link that leaves and comes back does not take the keyboard', async () => {
+    const { qc } = await openList();
+    const out = document.body.appendChild(document.createElement('input'));
+    press('Paste text or PDF for x.test/13');
+    expect(document.activeElement).toBe(screen.getByLabelText('Text of the job post'));
+    out.focus();
+    change(13, { archived: true });
+    await poll(qc);
+    await waitFor(() => expect(ids()).toEqual([14]));
+    change(13, { archived: false });
+    await poll(qc);
+    await waitFor(() => expect(ids()).toEqual([13, 14]));
+    expect(screen.getByLabelText('Text of the job post')).toBeTruthy();
+    expect(document.activeElement).toBe(out);
+    out.remove();
+  });
+
+  it('Try again says it is reading, then that it was tried, with the reason', async () => {
+    server.use(write('post', 'jobs/:id/run', (id) => change(id, { progress: { step: 1, label: 'Reading' }, error: undefined })));
+    const { qc } = await openList();
+    press('Try again: x.test/13');
+    await screen.findByText('Reading it again, step 1 of 4');
+    expect(screen.queryByRole('button', { name: 'Try again: x.test/13' })).toBeNull();
+    change(13, { progress: undefined, error: { run: 'read', kind: 'unknown', message: 'Still nothing.' } });
+    await poll(qc);
+    expect(await screen.findByText('Tried again just now. Still nothing.')).toBeTruthy();
+    expect(screen.getByText('Could not read x.test/13. Still nothing.')).toBeTruthy();
+  });
+
+  it('pasted text says it is being read, and the end is said with Open after the person has left', async () => {
+    const onOpen = vi.fn();
+    server.use(write('post', 'jobs/:id/source', (id) => change(id, { progress: { step: 1, label: 'Reading' }, error: undefined })));
+    const qc = testQueryClient();
+    const { unmount } = await live({ onOpen }, qc);
+    press('2 links could not be read');
+    press('Paste text or PDF for x.test/13');
+    fireEvent.change(screen.getByLabelText('Text of the job post'), { target: { value: 'Rust engineer at Acme' } });
+    press('Read it');
+    expect(await screen.findByText('Reading it now. The job shows up in To decide.')).toBeTruthy();
+    unmount();
+    render(<Toaster />);
+    change(13, { status: 'ingested', progress: undefined, company: 'Acme' });
+    await act(async () => { await qc.fetchQuery({ queryKey: ['jobs'], queryFn: () => Promise.resolve({ ...data }), staleTime: 0 }); });
+    expect(await screen.findByText('Acme is in To decide.')).toBeTruthy();
+    fireEvent.click(button('Open'));
+    expect(onOpen).toHaveBeenCalledWith(13);
+  });
+
+  it('"Show more" focuses the first newly shown row', async () => {
+    data = { ...data, jobs: Array.from({ length: 45 }, (_, i) => filtered(i + 1)), rejected: Array.from({ length: 45 }, (_, i) => entry(i + 1, { at: ago(i) })) };
+    await live({ start: 'filtered' });
+    press('Show 20 more');
+    expect(document.activeElement).toBe(row(21));
+    press('Show 5 more');
+    expect(document.activeElement).toBe(row(41));
+  });
+
+  it('a filtered job past its follow-up day says why it was filtered', () => {
+    view([filtered(1, { followUpOn: addDays(today, -1) })], { list: 'filtered', rejected: [entry(1)] });
+    expect(line(1)).toContain('Below your score line of 5');
+    expect(line(1)).not.toContain('overdue');
+  });
+
+  it('a row whose research failed has Pass', () => {
+    view([job(1, { status: 'initialized', score: null, error: { run: 'research', kind: 'unknown', message: 'x' } })]);
+    expect(button('Pass on Co1')).toBeTruthy();
+  });
+
+  it('New and its blue row are for To decide alone', () => {
+    view([job(1, { status: 'applied', isNew: true, followUpOn: addDays(today, -1) })], { list: 'follow' });
+    expect(within(row(1)).queryByText('New')).toBeNull();
+    expect(row(1).className).not.toContain('bg-new-soft');
+  });
+
+  it('a job you moved back says so, with the day', () => {
+    view([job(1, { movedBack: true, statusChangedAt: new Date().toISOString() })]);
+    expect(within(row(1)).getByText('Moved back by you today')).toBeTruthy();
+  });
+
+  it('Keep all out with one job answered elsewhere keeps the rest out and counts them', async () => {
+    server.use(http.post('*/api/jobs/rejected/ok', async ({ request }) => {
+      const body = (await request.json()) as { items: { jobId: number }[] };
+      calls.push({ method: 'POST', path: '/api/jobs/rejected/ok', body });
+      if (!body.items.some((i) => i.jobId === 11)) return HttpResponse.json({});
+      data = { ...data, rejected: data.rejected.filter((e) => e.jobId !== 11), jobs: data.jobs.filter((j) => j.id !== 11) };
+      return HttpResponse.json({ message: 'That job is no longer in Filtered.' }, { status: 409 });
+    }));
+    await live({ start: 'filtered' });
+    press('Keep all 2 out');
+    expect(await screen.findByText(/^Kept 1 job/)).toBeTruthy();
+    expect(calls.map((c) => (c.body as { items: { jobId: number }[] }).items.map((i) => i.jobId))).toEqual([[12, 11], [12]]);
+    expect(screen.queryByText('That job is no longer in Filtered.')).toBeNull();
+    expect(ids()).toEqual([12]);
   });
 });
 
@@ -493,12 +701,15 @@ describe('links that could not be read', () => {
 
   it('pasted text is sent; so is a chosen PDF', async () => {
     await openList();
+    const pdfForm = () => press('Paste text or PDF for x.test/13');
     press('Paste text or PDF for x.test/13');
     const read = button('Read it') as HTMLButtonElement;
     expect(read.getAttribute('aria-disabled') ?? String(read.disabled)).toBe('true');
     fireEvent.change(screen.getByLabelText('Text of the job post'), { target: { value: 'Rust engineer at Acme' } });
     press('Read it');
     await waitFor(() => expect(calls.at(-1)).toMatchObject({ path: '/api/jobs/13/source', body: { text: 'Rust engineer at Acme' } }));
+    await waitFor(() => expect(screen.queryByLabelText('PDF of the job post')).toBeNull());
+    pdfForm();
     fireEvent.change(screen.getByLabelText('PDF of the job post'), { target: { files: [new File(['%PDF'], 'post.pdf', { type: 'application/pdf' })] } });
     await waitFor(() => expect(calls.at(-1)!.path).toBe('/api/jobs/13/source/file'));
   });

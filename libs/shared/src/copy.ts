@@ -158,7 +158,7 @@ export const copy = {
     ruleBacked: (n: number, k: number, min: number) => `Backed by ${n} ${n === 1 ? 'comment' : 'comments'}. Moved back ${k} of ${min}.`,
     userDealbreaker: (t: string) => `Your dealbreaker: ${t}. Score capped at 2.`,
     okToast: (company: string) => `${company} cleared from Filtered. It stays in Done on the Board (older ones under Show old).`,
-    okAllToast: (n: number) => `Kept ${n} jobs out. They stay in Done on the Board (older ones under Show old).`,
+    okAllToast: (n: number) => (n === 1 ? `Kept 1 job out. It stays in Done on the Board (older ones under Show old).` : `Kept ${n} jobs out. They stay in Done on the Board (older ones under Show old).`),
     backToast: (company: string) => `${company} moved back to To decide.`,
     more: (k: number) => `Show ${k} more`,
     undoBack: (what: string) => `${what} is back in Filtered.`,

@@ -40,10 +40,16 @@ export function focusRest() {
 }
 
 // What had focus when focus went into the toasts: sonner focuses it again once they close (often the heading Archive itself focused).
+// Every one is remembered: with several messages sonner can keep the first (a button it removes sends it no blur) while focus has since
+// gone in from somewhere else.
 let beforeToasts: Element | null = null;
+const fromToasts = new WeakSet<Element>();
 document.addEventListener('focusin', (e) => {
   const from = e.relatedTarget instanceof Element ? e.relatedTarget : null;
-  if (e.target instanceof Element && e.target.closest('[data-sonner-toaster]') && !from?.closest('[data-sonner-toaster]')) beforeToasts = from;
+  if (e.target instanceof Element && e.target.closest('[data-sonner-toaster]') && !from?.closest('[data-sonner-toaster]')) {
+    beforeToasts = from;
+    if (from) fromToasts.add(from);
+  }
 }, true);
 
 // The user's focus moves: a focus change in the same task as a pointerdown or keydown (the browser moves focus as their default action),
@@ -91,17 +97,17 @@ export function focusAfterUndo(sel: string | (() => HTMLElement | null), undo: P
       const a = document.activeElement;
       const el = typeof sel === 'string' ? (panel() ?? document).querySelector<HTMLElement>(sel) : sel();
       if ((a?.closest('[data-sonner-toaster]') || !el) && --tries > 0) return void setTimeout(settle, 50);
-      if (!el || moves !== moved || !(kept.has(a) || a?.closest('[data-sonner-toaster]') || also().includes(a))) return;
+      const handed = !!a && fromToasts.has(a);
+      if (!el || moves !== moved || !(kept.has(a) || handed || a?.closest('[data-sonner-toaster]') || also().includes(a))) return;
       el.focus({ preventScroll: true });
       // Sonner hands focus back from an effect cleanup that runs once its list unmounts, late on a busy machine: after the card has it.
       // Armed only while that hand-back is still to come (focus was not already on what it hands back to), it undoes it once, within
       // 2 s, and stands down at the user's first focus move.
-      const back = beforeToasts;
-      if (!back || back === el || a === back) return;
+      if (!beforeToasts || handed) return;
       const from = moves;
       const undoHandBack = (e: FocusEvent) => {
         if (moves !== from) return stop();
-        if (e.target !== back || e.relatedTarget !== el) return;
+        if (!(e.target instanceof Element && fromToasts.has(e.target)) || e.relatedTarget !== el) return;
         stop();
         el.focus({ preventScroll: true });
       };

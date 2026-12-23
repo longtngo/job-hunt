@@ -238,7 +238,7 @@ export function usePendingScores(d: Pick<JobDetail, 'id' | 'yourScores'>): YourS
 // The Filtered list. A move back shares the job's scores scope, so a card save and a move back never land out of order; the card's
 // editor passes `silent` and shows the error itself, the plain Not right button leaves it to the toast.
 type RejectedItem = { jobId: number; eventId: number; same?: true }; // `same`: OK on a moved copy, the user's agreement; OK all sends none (not counted)
-export const useOkRejected = () => useApi((b: { items: RejectedItem[] }) => api('POST', 'jobs/rejected/ok', b));
+export const useOkRejected = (meta?: { silent: true }) => useApi((b: { items: RejectedItem[] }) => api('POST', 'jobs/rejected/ok', b), [], meta);
 export const useUndoOk = () => useApi((b: { items: RejectedItem[] }) => api('POST', 'jobs/rejected/ok/undo', b));
 export const useMoveBack = (jobId: number, meta?: { silent: true }) =>
   useApi((b: { eventId: number; scores?: YourScoresPatch }) => api('POST', `jobs/${jobId}/move-back`, b), [], meta, { id: `scores-${jobId}` });

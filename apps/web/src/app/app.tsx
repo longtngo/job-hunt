@@ -15,7 +15,7 @@ import { AddJobsDialog } from '@/features/add-jobs/AddJobsDialog';
 import { EMPTY_DRAFT } from '@/features/add-jobs/HandForm';
 import { SettingsPage, type SettingsTab } from '@/features/profile/SettingsPage';
 import { useWakeToasts } from './useWakeToasts';
-import { formatPlace, parsePlace, replaces, type Place, type Tab } from './place';
+import { formatPlace, isAnchor, parsePlace, replaces, type Place, type Tab } from './place';
 import { ApplyingPage } from '@/features/applying/ApplyingPage';
 import { matches } from '@/lib/match';
 import { afterGone, focusLost, focusRest } from '@/lib/return-focus';
@@ -162,6 +162,8 @@ export function App() {
   const search = formatPlace(placeOf(state, linkRun));
   // Bumped by every Back/Forward: one onto a hidden place changes no state the address shows, and the address still has to be cleaned.
   const [popped, setPopped] = useState(0);
+  // An old section anchor is used once: left in the address, a reload would jump back to its list.
+  useEffect(() => { if (linked.list && isAnchor(window.location.hash)) window.history.replaceState(null, '', formatPlace(linked)); }, []);
   // State -> URL, the only history writer. Equal to what the address already shows (Back/Forward, a load, a #hash entry): nothing to write.
   useEffect(() => {
     // (A lone `?` already reads as '' in window.location.search, so there is nothing to normalise.)

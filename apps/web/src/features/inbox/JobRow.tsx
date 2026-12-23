@@ -96,7 +96,8 @@ function third({ job: j, list, today, entry, duplicate, line, notSaved, noProfil
     const why = j.followUpReason ? `: ${j.followUpReason}` : '';
     return { body: <><span className="text-mid">{due}</span>{`${why}. ${back}`}</>, full: `${due}${why}. ${full}` };
   }
-  if (due) {
+  // Filtered says why it is there: its follow-up is no concern of that list.
+  if (due && list !== 'filtered') {
     const n = Math.max(0, daysSince(j.statusChangedAt));
     const tail = j.followUpReason ? `: ${j.followUpReason}` : j.status === 'applied' ? `, applied ${n === 0 ? 'today' : n === 1 ? '1 day ago' : `${n} days ago`}` : j.status === 'ingested' || j.status === 'initialized' ? ', not decided' : `, ${statusLabel(j.status)}`;
     return { body: <><span className="text-mid">{due}</span>{tail}</>, full: `${due}${tail}` };
@@ -130,7 +131,9 @@ function mark({ job: j, list }: JobRowProps): ReactNode {
   const word = (text: string, tone = 'text-muted-foreground', title?: string) => <span className={cn('shrink-0 text-xs font-semibold', tone)} title={title}>{text}</span>;
   // Back from snooze says more than New does (the row stays pale blue while it is unopened).
   if (j.wokeAt) return <WokeBadge id={j.id} />;
-  if (j.isNew) return <NewChip />;
+  // New and "Moved back" belong to To decide: "Mark <n> new as seen" is there.
+  if (list === 'decide' && j.isNew) return <NewChip />;
+  if (list === 'decide' && j.movedBack && j.status === 'ingested') return word(copy.rejected.movedBack(daysSince(j.statusChangedAt) > 0 ? shortDate(j.statusChangedAt) : 'today'));
   if (j.stale) return word('Old score', 'text-mid', 'Scored against an older profile');
   if (j.dealbreakerHit && list !== 'filtered') return <Badge className="flex-none bg-lo-soft text-lo">Dealbreaker</Badge>;
   if (j.researchSkipped) return word('Not researched', undefined, copy.researchSkipped(j.researchSkipped.reason));
@@ -200,7 +203,7 @@ export const JobRow = memo(function JobRow(p: JobRowProps) {
       onClick={() => acts.open(j.id)}
       // preventDefault: the panel opens and focuses inside this keydown, and the Enter's keypress would click what it lands on.
       onKeyDown={(e) => { if (e.target === e.currentTarget && e.key === 'Enter') { e.preventDefault(); acts.open(j.id); } }}
-      className={cn('flex cursor-pointer gap-3 border-b px-4 py-3 outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset', j.isNew && 'bg-new-soft shadow-[inset_3px_0_0_var(--new)]', selected && 'bg-accent hover:bg-accent')}
+      className={cn('flex cursor-pointer gap-3 border-b px-4 py-3 outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset', list === 'decide' && j.isNew && 'bg-new-soft shadow-[inset_3px_0_0_var(--new)]', selected && 'bg-accent hover:bg-accent')}
     >
       {ticked !== undefined && (
         // The label is the hit area; a press on it does not open the job.
@@ -225,9 +228,8 @@ export const JobRow = memo(function JobRow(p: JobRowProps) {
       </div>
       {/* The click stays off the row; React bubbles the portalled menu's clicks here too. */}
       <div className="-my-3 -mr-2 flex shrink-0 cursor-default flex-col items-center justify-between py-0.5" onClick={(e) => e.stopPropagation()}>
-        {list === 'decide' && j.status === 'ingested' && !j.stopped ? (
-          // A double click's second click lands on the row that took this one's place: it does nothing.
-          <Button variant="ghost" className={ICON} data-act="pass" aria-label={`Pass on ${jobInSentence(j)}`} title="Pass" onClick={(e) => { if (e.detail < 2) acts.pass(j); }}><BanIcon /></Button>
+        {list === 'decide' && (j.status === 'ingested' || (j.status === 'initialized' && j.error && !j.progress)) && !j.stopped ? (
+          <Button variant="ghost" className={ICON} data-act="pass" aria-label={`Pass on ${jobInSentence(j)}`} title="Pass" onClick={() => acts.pass(j)}><BanIcon /></Button>
         ) : list === 'follow' ? <FollowBell job={j} acts={acts} />
           : list === 'filtered' && (p.entry || p.duplicate) ? <FilteredAction job={j} entry={p.entry} duplicate={p.duplicate} acts={acts} />
             : <span />}

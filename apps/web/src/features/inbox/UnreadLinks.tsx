@@ -2,19 +2,20 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { ChevronLeftIcon } from 'lucide-react';
-import { copy, type JobSummary } from '@jh/shared';
+import { copy, type JobSummary, type PipelineKind } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { useLostSave, usePatchJob, useRun, useSetSource, useSetSourceFile } from '@/api/hooks';
 import { jobInSentence, linkLabel } from '@/lib/format';
 import { focusAfterUndo } from '@/lib/return-focus';
+import { retriesOf, sayWhenRead } from './read-watch';
 
 // Text typed for a link, in memory per query client: it waits with its link through Archive and Undo, until it is used or cancelled.
 const typed = new WeakMap<QueryClient, Map<number, string>>();
-const H = 'h-9 max-[839px]:h-11';
+const H = 'h-9 max-[839px]:h-11 [@media(height<480px)]:h-11';
 
-function PasteForm({ job: j, onClose }: { job: JobSummary; onClose: () => void }) {
+function PasteForm({ job: j, onClose, onSent, asked }: { job: JobSummary; onClose: () => void; onSent: () => void; /** True once, when the user's press opened this form. */ asked: () => boolean }) {
   const qc = useQueryClient();
   const drafts = typed.get(qc) ?? typed.set(qc, new Map()).get(qc)!;
   const [text, setText] = useState(() => drafts.get(j.id) ?? '');
@@ -24,13 +25,14 @@ function PasteForm({ job: j, onClose }: { job: JobSummary; onClose: () => void }
   const track = useLostSave();
   const pick = useRef<HTMLInputElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => box.current?.focus(), []);
+  // Only the press takes the keyboard: a link that left and came back by a poll or an Undo must not.
+  useEffect(() => { if (asked()) box.current?.focus(); }, []);
   const busy = source.isPending || file.isPending;
   const refused = source.error ?? file.error;
   // Failing once this form is gone, only a toast can say so.
   const send = (p: Promise<unknown>) => {
     const t = track(`source-${j.id}`, copy.lost.source(jobInSentence(j)));
-    void p.then(() => drafts.delete(j.id), t.failed);
+    void p.then(() => { drafts.delete(j.id); onSent(); }, t.failed);
   };
   return (
     <form className="mt-2 grid w-full gap-1.5 rounded-lg border p-3" onSubmit={(e) => { e.preventDefault(); file.reset(); send(source.mutateAsync({ id: j.id, text })); }}>
@@ -54,12 +56,23 @@ function PasteForm({ job: j, onClose }: { job: JobSummary; onClose: () => void }
   );
 }
 
-/** The links that could not be read, each with its ways out. */
-export function UnreadLinks({ jobs, onOpen, onBack }: { jobs: JobSummary[]; onOpen: (id: number) => void; onBack: () => void }) {
+/** The links that could not be read, each with its ways out. `jobs`: every job, since one being read again stays here until it is read. */
+export function UnreadLinks({ jobs: all, unread, onOpen, onBack }: { jobs: JobSummary[]; unread: JobSummary[]; onOpen: (id: number) => void; onBack: () => void }) {
+  const qc = useQueryClient();
+  const tried = retriesOf(qc);
+  const jobs = all.filter((j) => unread.includes(j) || (j.progress && tried.get(j.id) === 'reading'));
+  const asked = useRef<number | null>(null);
   const run = useRun();
+  const again = (j: JobSummary, kind: PipelineKind, label: string) => {
+    void run.mutateAsync({ id: j.id, kind }).then(() => {
+      tried.set(j.id, 'reading');
+      sayWhenRead(qc, j.id, label, onOpen, () => tried.set(j.id, 'tried'));
+    }, () => undefined); // the MutationCache toasts a refusal
+  };
   const patch = usePatchJob();
   const [pasting, setPasting] = useState<number | null>(null);
   const opener = useRef<HTMLElement | null>(null);
+  const archived = useRef(-Infinity);
   const archive = (list: JobSummary[]) => {
     void Promise.allSettled(list.map((j) => patch.mutateAsync({ id: j.id, archived: true }).then(() => j))).then((done) => {
       const gone = done.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : [])); // a refusal toasts from the MutationCache
@@ -80,19 +93,33 @@ export function UnreadLinks({ jobs, onOpen, onBack }: { jobs: JobSummary[]; onOp
       <p className="mt-1 text-muted-foreground">{jobs.length ? 'Try the link again, give the app the text or a PDF, or archive it.' : 'No links are left.'}</p>
       {jobs.map((j) => {
         const label = j.url ? linkLabel(j.url) : jobInSentence(j);
+        const reading = !!j.progress;
         return (
           <article key={j.id} data-job-id={j.id} tabIndex={-1} className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 border-t pt-3 outline-none">
             <div className="min-w-0 flex-1 basis-56">
               {j.url ? <a href={j.url} target="_blank" rel="noopener noreferrer" className="inline-block py-1 break-all text-primary underline underline-offset-4 max-[839px]:py-3">{label}</a> : <p>{label}</p>}
-              <p className="wrap-anywhere text-muted-foreground">{j.error?.message}</p>
+              <p className="wrap-anywhere text-muted-foreground" role={reading ? 'status' : undefined}>
+                {reading ? `Reading it again, step ${j.progress!.at ?? j.progress!.step} of ${j.progress!.of ?? 4}` : `${tried.get(j.id) === 'tried' ? 'Tried again just now. ' : ''}${j.error?.message ?? ''}`}
+              </p>
             </div>
-            <div className="flex flex-wrap gap-2">
-              {j.error && j.error.kind !== 'site_blocked' && <Button variant="outline" className={H} disabled={run.isPending} aria-label={`Try again: ${label}`} onClick={() => run.mutate({ id: j.id, kind: j.error!.run })}>Try again</Button>}
-              <Button variant="outline" className={H} aria-expanded={pasting === j.id} aria-label={`Paste text or PDF for ${label}`} onClick={(e) => { opener.current = e.currentTarget; setPasting(pasting === j.id ? null : j.id); }}>Paste text or PDF</Button>
+            {!reading && <div className="flex flex-wrap gap-2">
+              {j.error && j.error.kind !== 'site_blocked' && <Button variant="outline" className={H} disabled={run.isPending} aria-label={`Try again: ${label}`} onClick={() => again(j, j.error!.run, label)}>Try again</Button>}
+              <Button variant="outline" className={H} aria-expanded={pasting === j.id} aria-label={`Paste text or PDF for ${label}`} onClick={(e) => { opener.current = e.currentTarget; asked.current = j.id; setPasting(pasting === j.id ? null : j.id); }}>Paste text or PDF</Button>
               <Button variant="outline" className={H} aria-label={`Open ${label}`} onClick={() => onOpen(j.id)}>Open</Button>
-              <Button variant="outline" className={H} aria-label={`Archive ${label}`} onClick={(e) => { if (e.detail < 2) archive([j]); }}>Archive</Button>
-            </div>
-            {pasting === j.id && <PasteForm job={j} onClose={() => { setPasting(null); opener.current?.focus(); }} />}
+              <Button variant="outline" className={H} aria-label={`Archive ${label}`} onClick={() => {
+                const now = performance.now();
+                if (now - archived.current < 350) return; // the second press of a double lands on the next link's button
+                archived.current = now;
+                archive([j]);
+              }}>Archive</Button>
+            </div>}
+            {pasting === j.id && !reading && <PasteForm job={j} onClose={() => { setPasting(null); opener.current?.focus(); }}
+              asked={() => { const yes = asked.current === j.id; asked.current = null; return yes; }}
+              onSent={() => {
+                setPasting(null);
+                toast('Reading it now. The job shows up in To decide.');
+                sayWhenRead(qc, j.id, label, onOpen);
+              }} />}
           </article>
         );
       })}

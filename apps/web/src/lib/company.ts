@@ -1,4 +1,4 @@
-import { bareName, companyKey, endedWord, rejectName, statusLabel, type Ended, type JobSummary, type Outcome } from '@jh/shared';
+import { endedWord, statusLabel, type Ended, type JobSummary, type Outcome } from '@jh/shared';
 
 /** What the other jobs at a company are counted by: where each is now, and how a finished one ended. */
 export interface CompanyJobState {
@@ -25,19 +25,11 @@ export function companyCounts(others: readonly CompanyJobState[]): string {
   return `${others.length === 1 ? '1 other job' : `${others.length} other jobs`}: ${[...counts].map(([k, n]) => `${n} ${k}`).join(', ')}`;
 }
 
-// ponytail: the list has each job's shown name, not the server's company key, so an employer named only by a poster's post may be
-// grouped here and not in History. Upgrade path: a companyKey on JobSummary.
-const keyOf = (j: JobSummary) => {
-  if (!j.company || (j.companySource !== 'client' && j.companySource !== 'post')) return null;
-  const bare = bareName(j.company);
-  return bare && !rejectName(bare, [], true) ? companyKey(bare) || null : null;
-};
-
 /** For each job with another at its company that you did something with (not only waiting in the Inbox): what its (i) says. */
 export function companyNotes(jobs: readonly JobSummary[]): Map<number, string> {
   const groups = new Map<string, JobSummary[]>();
   for (const j of jobs) {
-    const k = keyOf(j);
+    const k = j.companyKey;
     if (k) (groups.get(k) ?? groups.set(k, []).get(k)!).push(j);
   }
   const state = (j: JobSummary): CompanyJobState => ({ status: j.status, archived: j.archived, done: { ended: j.ended, outcome: j.outcome, sameCopy: j.sameCopy } });
@@ -48,7 +40,8 @@ export function companyNotes(jobs: readonly JobSummary[]): Map<number, string> {
     // ponytail: n squared within one company; a company has a handful of jobs.
     group.forEach((j, i) => {
       const others = states.filter((_, k) => k !== i);
-      if (others.some((o) => stateOf(o) !== WAITING)) notes.set(j.id, companyCounts(others));
+      // A job only the app filtered is no dealing of yours: it is counted, and does not by itself raise the (i).
+      if (group.some((o, k) => k !== i && stateOf(states[k]) !== WAITING && !(o.status === 'done' && o.appMoved))) notes.set(j.id, companyCounts(others));
     });
   }
   return notes;

@@ -63,6 +63,7 @@ describe('focus return', () => {
       b.focus();
       fireEvent.click(b);
       await waitFor(() => expect(screen.queryByText(name)).toBeNull());
+    await new Promise((r) => setTimeout(r, 360)); // longer than the gap that makes two presses one
     };
     await passOn('Beta');
     await waitFor(() => expect(focused()).toBe(card('Cyan')));
