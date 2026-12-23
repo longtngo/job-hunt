@@ -119,7 +119,8 @@ export function Toolbar({ on, label, className, children }: { on: boolean; label
   useLayoutEffect(roving);
   return (
     <div
-      ref={ref} {...(on && { role: 'toolbar', 'aria-label': label })} className={className}
+      // The bar's buttons are the card's colour, not the page's (all but the filled one).
+      ref={ref} {...(on && { role: 'toolbar', 'aria-label': label })} className={cn(className, '[&_[data-variant=outline]:not(:hover):not([aria-expanded=true])]:bg-card')}
       // A menu's own events come through here too (React's tree): only what is on the bar counts.
       onFocus={(e) => { if (e.currentTarget.contains(e.target)) { at.current = e.target; roving(); } }}
       onKeyDown={(e) => {

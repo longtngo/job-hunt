@@ -12,7 +12,8 @@ import type { Lists } from './ActionBar';
 vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
 
 const calls: { method: string; url: string; body: unknown }[] = [];
-const press = (el: HTMLElement) => fireEvent.pointerDown(el, { button: 0, ctrlKey: false });
+// As a press reaches a menu's button: the desktop menu opens on the press, the phone layout's sheet on the click.
+const press = (el: HTMLElement) => { fireEvent.pointerDown(el, { button: 0, ctrlKey: false }); if (el.getAttribute('aria-haspopup') === 'menu') fireEvent.click(el); };
 const wait = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
 const phone = (on: boolean) => vi.stubGlobal('matchMedia', (q: string) => ({ matches: on, media: q, addEventListener: () => undefined, removeEventListener: () => undefined, addListener: () => undefined, removeListener: () => undefined }));
 const applyRead = (enabled: boolean) => server.use(http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, needsYou: 0, enabled })));
@@ -393,7 +394,58 @@ describe('the note box', () => {
   });
 });
 
+describe('a note box belongs to its own job', () => {
+  const done = (id: number) => detail(id, { status: 'done', outcome: 'Rejected', ended: 'rejected', doneMove: { eventId: 80 + id, note: null } });
+  let answer = () => undefined as void;
+  const open = async () => {
+    server.use(
+      http.get('*/api/jobs/:id', ({ params }) => HttpResponse.json(done(Number(params.id)))),
+      http.patch('*/api/jobs/:id/status/note', async () => { await new Promise<void>((r) => { answer = r; }); return HttpResponse.json({}); }),
+    );
+    const Host = () => { const [id, setId] = useState(1); return <><button onClick={() => setId(2)}>next</button><DetailSheet id={id} onClose={vi.fn()} /></>; };
+    render(<QueryClientProvider client={testQueryClient()}><Host /></QueryClientProvider>);
+    await screen.findByRole('toolbar', { name: 'Actions for Co1' });
+  };
+  const add = async (name: string) => { await openTab(/^Progress/); fireEvent.click(named('Add a note')); return screen.findByRole('dialog', { name }); };
+  const goOn = async (box: HTMLElement) => {
+    fireEvent.keyDown(within(box).getByRole('textbox'), { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Note for Co1' })).toBeNull());
+    fireEvent.click(screen.getByText('next'));
+    await screen.findByRole('toolbar', { name: 'Actions for Co2' });
+  };
+
+  it('what was typed for one job is not shown for another', async () => {
+    await open();
+    const box = await add('Note for Co1');
+    fireEvent.change(within(box).getByRole('textbox'), { target: { value: 'about Co1' } });
+    await goOn(box);
+    expect((within(await add('Note for Co2')).getByRole('textbox') as HTMLTextAreaElement).value).toBe('');
+  });
+
+  it('a slow save of one job\'s note leaves the next job\'s box open', async () => {
+    await open();
+    const box = await add('Note for Co1');
+    fireEvent.change(within(box).getByRole('textbox'), { target: { value: 'slow' } });
+    fireEvent.click(within(box).getByRole('button', { name: 'Save' }));
+    await goOn(box);
+    await add('Note for Co2');
+    await act(async () => answer());
+    await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalled());
+    expect(screen.getByRole('dialog', { name: 'Note for Co2' })).toBeTruthy();
+  });
+});
+
 describe('what the bar offers', () => {
+  it('an open submenu stays the same one when the entries above it change', async () => {
+    const s = await serve(detail(1));
+    press(named(/^More actions/));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Change stage or finish' }));
+    s.set({ status: 'snoozed', snoozedFrom: 'ingested', snoozeUntil: '2099-01-01T10:00:00Z' }); // the refetch adds "Set a follow-up" before it
+    await act(() => s.qc.invalidateQueries());
+    expect(await screen.findByRole('menuitem', { name: /^Back to Inbox/ })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: /^In 1 week/ })).toBeNull();
+  });
+
   it.each([['to decide', detail(1, { archived: true })], ['in a stage', detail(1, { status: 'applied', archived: true })], ['follow-up due', detail(1, { status: 'applied', archived: true, followUpOn: '2000-01-02' })]])('an archived job %s is offered no follow-up to set', async (_n, d) => {
     await mount(d);
     expect(controls().map(nameOf).filter((n) => /follow[- ]up/i.test(n))).toEqual([]);

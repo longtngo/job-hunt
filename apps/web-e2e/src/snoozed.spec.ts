@@ -210,12 +210,14 @@ test('at 390px a folded Snoozed header with a 60-character company fits', async 
 });
 
 // The action bar's targets: 36 px on a desktop, 44 px in the phone layout.
-for (const [width, h] of [[1280, 36], [390, 44]] as const) {
+for (const [width, h] of [[1280, 36], [390, 44]] as const) test.describe(`at ${width}px`, () => {
+  test.use({ hasTouch: width < 840 });
   test(`the action bar's buttons are ${h}px tall at ${width}px`, async ({ page, request }) => {
     await page.setViewportSize({ width, height: 800 });
     const { company } = await add(request);
     await page.goto('/');
-    await row(page, 'inbox-todecide', company).click({ timeout: 60_000 });
+    const card = row(page, 'inbox-todecide', company);
+    await (width < 840 ? card.tap({ timeout: 60_000 }) : card.click({ timeout: 60_000 }));
     const bar = page.getByRole('toolbar', { name: `Actions for ${company}` });
     await expect(bar).toBeVisible(WAIT);
     const got = await Promise.all((await bar.locator('button, a').all()).map(async (l) => (await l.boundingBox())!.height));
@@ -223,7 +225,7 @@ for (const [width, h] of [[1280, 36], [390, 44]] as const) {
     expect([...new Set(got)]).toEqual([h]);
     expect(await bar.evaluate((e) => e.scrollWidth <= e.clientWidth), 'the bar is one line that fits').toBe(true);
   });
-}
+});
 
 test('the Woke badge goes when the job is opened or its x is clicked, and comes back on a later wake', async ({ page, request }) => {
   test.setTimeout(120_000);

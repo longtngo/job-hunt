@@ -300,7 +300,7 @@ describe('Board', () => {
       });
       describe('on a phone', () => {
         const real = window.matchMedia;
-        beforeEach(() => { window.matchMedia = ((q: string) => ({ matches: q === '(width < 640px)', media: q, addEventListener: () => undefined, removeEventListener: () => undefined })) as never; });
+        beforeEach(() => { window.matchMedia = ((q: string) => ({ matches: q === '(width < 640px)' || q === '(width < 840px) or (height < 480px)', media: q, addEventListener: () => undefined, removeEventListener: () => undefined })) as never; });
         afterEach(() => { window.matchMedia = real; sessionStorage.clear(); });
         it('the choices are a bottom sheet; a choice sends the move, and closing it sends nothing and puts focus back on the card', async () => {
           await view([job(1, { status: 'ingested' })]);

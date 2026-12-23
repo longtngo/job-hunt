@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { useState, type ReactElement, type ReactNode } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { useCompact } from '@/lib/use-compact';
@@ -13,30 +13,37 @@ const take = (e: HTMLElement | null) => e?.focus();
 
 /** A menu behind one button. An item with `sub` swaps the menu's content in place (a flyout has no room on a phone). */
 export function ActionMenu({ trigger, label, items, align = 'end' }: { trigger: ReactElement; label: string; items: Item[]; align?: 'start' | 'end' }) {
-  const [sub, setSub] = useState<number | null>(null);
+  // By its label: entries come and go under an open menu (a refetch), and a place in the list would then be another entry's.
+  const [sub, setSub] = useState<ReactNode>(null);
   const [swapped, setSwapped] = useState(false);
-  // A bottom sheet opens at the press and can lie under the finger: letting go must not pick what appeared there, only a press that
-  // started on the menu does.
+  // In the phone layout the menu is a bottom sheet, and it opens on the click, when the finger is already up. Opened on the press, as a
+  // desktop menu is, the sheet lies under the finger and the touch's own click lands on an entry (it finished a job).
   const compact = useCompact();
-  const pressed = useRef(false);
-  const at = sub === null ? undefined : items[sub];
+  const [open, setOpen] = useState(false);
+  const change = (o: boolean) => { setOpen(o); if (!o) { setSub(null); setSwapped(false); } };
+  const at = sub === null ? undefined : items.find((it) => 'label' in it && it.label === sub);
   const list = at && 'sub' in at && at.sub ? at.sub : items;
-  const swap = (e: Event, to: number | null) => { e.preventDefault(); setSub(to); setSwapped(true); };
+  const swap = (e: Event, to: ReactNode) => { e.preventDefault(); setSub(to); setSwapped(true); };
   return (
-    <DropdownMenu onOpenChange={(o) => { if (!o) { setSub(null); setSwapped(false); pressed.current = false; } }}>
-      <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
-      <DropdownMenuContent align={align} data-bottom-sheet="" onPointerDownCapture={() => { pressed.current = true; }} onPointerUpCapture={(e) => { if (compact && !pressed.current) e.stopPropagation(); }} className="max-h-(--radix-dropdown-menu-content-available-height) min-w-56 overflow-y-auto" aria-label={label} aria-labelledby={undefined}>
+    <DropdownMenu open={open} onOpenChange={change}>
+      {/* Keys open it through Radix, which cancels their click. */}
+      <DropdownMenuTrigger asChild onPointerDown={(e) => { if (compact) e.preventDefault(); }} onClick={() => { if (compact) change(true); }}>{trigger}</DropdownMenuTrigger>
+      <DropdownMenuContent
+        align={align} data-bottom-sheet="" className="max-h-(--radix-dropdown-menu-content-available-height) min-w-56 overflow-y-auto" aria-label={label} aria-labelledby={undefined}
+        // A tap beside the sheet closes it only. Closed at once, the job's panel would take the same tap (on "Back", say) as one outside itself.
+        onPointerDownOutside={(e) => { if (compact) { e.preventDefault(); setTimeout(() => change(false)); } }}
+      >
         {list !== items && at && 'label' in at && (
           <DropdownMenuItem key="back" ref={take} className={ROW} onSelect={(e) => swap(e, null)}><ChevronLeft />Back</DropdownMenuItem>
         )}
         {list.map((it, i) => {
           if ('sep' in it) return <DropdownMenuSeparator key={i} />;
-          const key = `${sub ?? 'top'}-${i}`;
+          const key = `${list === items ? 'top' : String(sub)}-${i}`;
           const body = <>{it.label}{it.hint && <span className="ml-auto pl-3 text-xs text-muted-foreground">{it.hint}</span>}</>;
           const first = swapped && list === items && i === 0 ? take : undefined;
           if (it.href) return <DropdownMenuItem key={key} ref={first} className={ROW} asChild><a href={it.href} target="_blank" rel="noopener noreferrer">{body}</a></DropdownMenuItem>;
           return (
-            <DropdownMenuItem key={key} ref={first} className={ROW} disabled={it.disabled} onSelect={it.sub ? (e) => swap(e, i) : it.onSelect}>
+            <DropdownMenuItem key={key} ref={first} className={ROW} disabled={it.disabled} onSelect={it.sub ? (e) => swap(e, it.label) : it.onSelect}>
               {body}{it.sub && <ChevronRight className="ml-auto" />}
             </DropdownMenuItem>
           );

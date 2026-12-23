@@ -68,7 +68,7 @@ function Subtitle({ d }: { d: JobDetail }) {
   const chain = d.via.join(' → ');
   if (d.progress?.phase === 'finding') return <>{chain} → Finding client…</>;
   // The company shown is a poster, or research found none: the client is not named, and the posters are how the job came.
-  if (unnamed(d)) return <><span className="text-mid">{copy.clientNotNamed}</span>{!!chain && <span className="text-muted-foreground"> via {chain}</span>}</>;
+  if (unnamed(d)) return <><span>{copy.clientNotNamed}</span>{!!chain && <span className="text-muted-foreground"> via {chain}</span>}</>;
   const via = d.via.filter((v) => v !== d.company).join(' → ');
   if (d.company && via) return <>{d.company}<span className="text-muted-foreground"> via {via}</span></>;
   return d.company;
@@ -408,7 +408,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLearne
           {/* A possible duplicate stopped before it was scored says nothing with a "-" tile. */}
           {!d.stopped && (
             <div className="grid shrink-0 justify-items-center gap-1">
-              <ScoreTile className="size-14 rounded-xl text-xl" score={d.score} yours={d.ratedByYou === BREAKDOWN_KEYS.length} stale={d.stale} noProfile={d.noProfile && d.score == null} error={working && !!d.error} ingest={working && !!d.progress && !d.error} />
+              <ScoreTile className="min-h-9 min-w-11 rounded-md px-2 text-base leading-tight" score={d.score} yours={d.ratedByYou === BREAKDOWN_KEYS.length} stale={d.stale} noProfile={d.noProfile && d.score == null} error={working && !!d.error} ingest={working && !!d.progress && !d.error} />
               {d.scoreYours && <YoursBadge>{copy.yours.badge}</YoursBadge>}
             </div>
           )}
@@ -437,7 +437,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLearne
                   <InfoIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-new" />
                   <p className="min-w-0 wrap-anywhere">
                     {copy.rejected.reason(rejected.score, rejected.below, rejected.refresh, false)}{rejected.rule ? ` ${copy.rejected.ruleLead} ${rejected.rule.text}` : rejected.dealbreaker ? ` ${copy.rejected.userDealbreaker(rejected.dealbreaker)}` : ''}
-                    {onRule && <>{' '}<Button variant="link" className="h-auto p-0 align-baseline underline max-[839px]:min-h-11" onClick={() => onRule(ruleTarget(rejected))}>{rejected.rule || rejected.dealbreaker ? 'See the rule' : 'See the limit'}</Button></>}
+                    {onRule && <>{' '}<Button variant="link" className="h-auto p-0 align-baseline underline max-[839px]:relative max-[839px]:after:absolute max-[839px]:after:inset-x-0 max-[839px]:after:-inset-y-3" onClick={() => onRule(ruleTarget(rejected))}>{rejected.rule || rejected.dealbreaker ? 'See the rule' : 'See the limit'}</Button></>}
                   </p>
                 </div>
               )}

@@ -18,13 +18,14 @@ async function serve(page: Page) {
   });
 }
 
-for (const width of [360, 390]) {
+for (const width of [360, 390]) test.describe(`at ${width}px by touch`, () => {
+  test.use({ hasTouch: true });
   test(`at ${width}px the ⋯ menu opens from the panel and offers every action its bar does not have`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });
     await serve(page);
     await page.goto('/');
-    await page.getByRole('article').filter({ hasText: 'Acme' }).click();
-    await page.getByRole('button', { name: /^More actions/ }).click();
+    await page.getByRole('article').filter({ hasText: 'Acme' }).tap();
+    await page.getByRole('button', { name: /^More actions/ }).tap();
     for (const item of ['Ask about this job', 'Change stage or finish', 'Read the post again', 'Research the company again', 'Score again', 'Archive']) await expect(page.getByRole('menuitem', { name: item, exact: true })).toBeVisible();
     // These pin the declared side, not the rendered position: DetailSheet never passes a side, so data-side is SheetContent's
     // 'right' default echoed on the element (sheet.tsx:51,63), and role is Radix dialog's own default. A phone layout that
@@ -34,7 +35,7 @@ for (const width of [360, 390]) {
     await expect(sheet).toHaveAttribute('role', 'dialog');
     await expect(sheet).toHaveAttribute('data-side', 'right');
   });
-}
+});
 
 // The widest labels at the narrowest phone, measured by the layout engine: nothing in the bottom bar or the tab row is cut off.
 test('at 360px the bar with "Move back to Interviewing" and five tabs fit', async ({ page }) => {
@@ -74,7 +75,7 @@ async function one(page: Page, o: object, { apply = false, detailed = {} }: { ap
     return route.fulfill({ json: [] });
   });
   await page.goto('/?job=1');
-  await expect(page.getByRole('toolbar', { name: 'Actions for Acme' })).toBeVisible();
+  await expect(page.getByRole('toolbar', { name: /^Actions for/ })).toBeVisible();
   return state;
 }
 // The page coming back to the front, which is when the app asks again.
@@ -111,12 +112,15 @@ for (const how of ['Done', 'Escape']) {
   });
 }
 
-for (const [size, width, height] of [['a desktop', 1440, 900], ['a phone', 390, 844]] as const) {
+for (const [size, width, height] of [['a desktop', 1440, 900], ['a phone', 390, 844]] as const) test.describe(`on ${size}`, () => {
+  const phone = width < 840;
+  test.use({ hasTouch: phone });
   test(`on ${size}, "Add a reason" from the message opens on its text box, and Escape stays in the job`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await one(page, {});
-    await page.getByRole('button', { name: 'Pass', exact: true }).click();
-    await page.getByRole('button', { name: 'Add a reason' }).click();
+    const pass = page.getByRole('button', { name: 'Pass', exact: true }), add = page.getByRole('button', { name: 'Add a reason' });
+    await (phone ? pass.tap() : pass.click());
+    await (phone ? add.tap() : add.click());
     const box = page.getByRole('dialog', { name: /^Reason for/ });
     await expect(box.getByRole('textbox')).toBeFocused();
     await page.keyboard.type('too far');
@@ -125,7 +129,7 @@ for (const [size, width, height] of [['a desktop', 1440, 900], ['a phone', 390, 
     await expect(box).toHaveCount(0);
     await expect.poll(() => page.evaluate(() => !!document.activeElement?.closest('[data-job-view]'))).toBe(true);
   });
-}
+});
 
 // What a person sees: nothing scrolls sideways, and the bar's buttons, Close and "..." are on screen and whole.
 const fits = async (page: Page) => page.evaluate(() => {
@@ -153,16 +157,144 @@ for (const [width, height, zoom] of [[320, 700, 100], [320, 700, 200], [390, 844
   }
 }
 
-test('on a phone the bar\'s menus are sheets at the foot of the screen', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  const s = await one(page, { status: 'applied' });
-  for (const opener of [/^Stage/, /^Set a follow-up/, /^More actions/]) {
-    await page.getByRole('button', { name: opener }).click();
-    const menu = page.getByRole('menu');
-    await expect.poll(async () => { const b = (await menu.boundingBox())!; return [Math.round(b.x), Math.round(b.width), Math.round(b.y + b.height)]; }).toEqual([0, 390, 844]);
-    await page.keyboard.press('Escape');
-    await expect(menu).toHaveCount(0);
+// A phone, by finger: real touch events, so the browser sends the click that follows a touch, which a mouse test never shows.
+const PHONES = [['upright', 390, 844], ['on its side', 844, 390]] as const;
+/** A finger held `hold` ms on the middle of `on` (under the long-press time). */
+async function finger(page: Page) {
+  const cdp = await page.context().newCDPSession(page);
+  return async (on: Locator, hold: number) => {
+    const b = (await on.boundingBox())!;
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: b.x + b.width / 2, y: b.y + b.height / 2 }] });
+    await page.waitForTimeout(hold);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  };
+}
+const atRest = (menu: Locator) => menu.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+
+test.describe('by touch', () => {
+  test.use({ hasTouch: true });
+  const due = { status: 'applied', followUpOn: '2000-01-01' };
+  const BARS: [RegExp, object][] = [[/^Stage/, { status: 'applied', followUpOn: '2030-01-01' }], [/^Follow up .*Change/, { status: 'applied', followUpOn: '2030-01-01' }], [/^More actions/, { status: 'applied' }], [/^They replied/, due]];
+  for (const [size, width, height] of PHONES) {
+    for (const [opener, o] of BARS) {
+      // On its side the bar of a due follow-up has the same buttons; every opener is on screen at both sizes.
+      test(`${size}: a tap on ${opener.source} opens its sheet and changes nothing`, async ({ page }) => {
+        await page.setViewportSize({ width, height });
+        const s = await one(page, o);
+        const touch = await finger(page);
+        const menu = page.getByRole('menu');
+        for (const hold of [0, 90, 250]) {
+          await touch(page.getByRole('button', { name: opener }), hold);
+          await expect(menu).toBeVisible();
+          await atRest(menu);
+          await page.waitForTimeout(150);
+          await expect(menu).toBeVisible();
+          expect(s.writes, `held ${hold} ms`).toEqual([]);
+          await page.keyboard.press('Escape');
+          await expect(menu).toHaveCount(0);
+        }
+        await page.getByRole('button', { name: opener }).tap();
+        await expect.poll(async () => { const b = (await menu.boundingBox())!; return [Math.round(b.x), Math.round(b.width), Math.round(b.y + b.height)]; }).toEqual([0, width, height]);
+      });
+    }
+
+    test(`${size}: a second tap picks that item once, through a submenu too`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      const s = await one(page, {});
+      await page.getByRole('button', { name: /^More actions/ }).tap();
+      await page.getByRole('menuitem', { name: 'Change stage or finish' }).tap();
+      await page.waitForTimeout(150);
+      expect(s.writes).toEqual([]);
+      await page.getByRole('menuitem', { name: 'Screening' }).tap();
+      await expect(page.getByRole('button', { name: 'Stage: Screening. Change' })).toBeVisible();
+      await page.waitForTimeout(400);
+      expect(s.writes).toEqual([{ method: 'PATCH', path: '/api/jobs/1/status' }]);
+    });
+
+    test(`${size}: a tap on the dimmed page closes the sheet and not the job`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      const s = await one(page, {});
+      for (const opener of [/^More actions/, /^Snooze$/]) {
+        const back = (await page.getByRole('button', { name: 'Close' }).boundingBox())!;
+        await page.getByRole('button', { name: opener }).tap();
+        const sheet = page.getByRole(opener.source.startsWith('^More') ? 'menu' : 'dialog', opener.source.startsWith('^More') ? {} : { name: /^Snooze .* for$/ });
+        await expect(sheet).toBeVisible();
+        await atRest(sheet);
+        const at = { x: back.x + back.width / 2, y: back.y + back.height / 2 };
+        // On its side the Snooze sheet is as tall as the screen: there is no dimmed page to tap.
+        if ((await sheet.boundingBox())!.y <= at.y) { await page.keyboard.press('Escape'); await expect(sheet).toHaveCount(0); continue; }
+        await page.touchscreen.tap(at.x, at.y);
+        await expect(sheet).toHaveCount(0);
+        await page.waitForTimeout(400);
+        await expect(page.getByRole('toolbar', { name: 'Actions for Acme' })).toBeVisible();
+      }
+      expect(s.writes).toEqual([]);
+    });
   }
-  // Letting go of the press that opened a sheet picks nothing, though the sheet lies under the finger.
-  expect(s.writes).toEqual([]);
+
+  test('the bar\'s buttons are white like the card, all but the filled one; a note in the timeline never says "duplicate"', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await one(page, { status: 'done', outcome: 'Abandoned', ended: 'passed', sameCopy: true }, { detailed: { timeline: [{ fromStatus: 'initialized', toStatus: 'done', outcome: 'Abandoned', note: 'duplicate', at: '2026-11-01T10:00:00.000Z' }] } });
+    for (const b of await page.getByRole('toolbar').locator('[data-variant="outline"]').all()) await expect(b).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+    await page.getByRole('tab', { name: /^Progress/ }).tap();
+    await expect(page.locator('[data-job-scroll] li').filter({ hasText: 'Same job as another' })).toBeVisible();
+    await expect(page.locator('[data-job-scroll]')).not.toContainText('duplicate');
+  });
+
+  test('the header: the score is 36px high and an unnamed client is in the text colour', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await one(page, { company: 'Client not named', companySource: 'notNamed', via: ['Ladders'] });
+    expect((await page.locator('[data-job-view] [data-testid="score"]').boundingBox())!.height).toBe(36);
+    const line = page.locator('[data-slot="job-subtitle"]');
+    expect(await line.locator('span').first().evaluate((e) => getComputedStyle(e).color)).toBe(await line.evaluate((e) => getComputedStyle(e.closest('[data-job-view]')!).color));
+  });
+
+  test('on its side, Snooze is a sheet with 44px rows, as the other menus are', async ({ page }) => {
+    await page.setViewportSize({ width: 844, height: 390 });
+    await one(page, {});
+    await page.getByRole('button', { name: /^Snooze/ }).last().tap();
+    const sheet = page.getByRole('dialog', { name: /^Snooze .* for$/ });
+    await expect(sheet).toBeVisible();
+    await atRest(sheet);
+    const rows = await Promise.all((await sheet.getByRole('button').all()).map(async (b) => Math.round((await b.boundingBox())!.height)));
+    expect(rows.length).toBe(7);
+    expect(Math.min(...rows)).toBeGreaterThanOrEqual(44);
+    const b = (await sheet.boundingBox())!;
+    expect([Math.round(b.x), Math.round(b.width), Math.round(b.y + b.height)]).toEqual([0, 844, 390]);
+  });
+
+  test('"See the limit" keeps a 44px target and stays beside its icon', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const j = job(1, 'Acme', { status: 'done', outcome: 'Abandoned', appMoved: true, score: 2 });
+    await page.route((u) => u.pathname.startsWith('/api/'), (route) => {
+      const path = new URL(route.request().url()).pathname;
+      if (path === '/api/jobs') return route.fulfill({ json: { jobs: [j], noProfile: false, line: 5, rejected: [{ jobId: 1, eventId: 5, score: 2, below: 5, refresh: false, at: '2026-11-01T10:00:00.000Z' }] } });
+      if (path === '/api/jobs/1') return route.fulfill({ json: detail(j) });
+      if (path === '/api/searches') return route.fulfill({ json: { searches: [] } });
+      if (path === '/api/apply') return route.fulfill({ json: { enabled: false, now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
+      return route.fulfill({ json: [] });
+    });
+    await page.goto('/?job=1');
+    const link = page.getByRole('button', { name: 'See the limit' });
+    await expect(link).toBeVisible();
+    const box = await link.evaluate((e) => {
+      const note = e.closest('p')!.parentElement!;
+      const top = (x: Element) => x.getBoundingClientRect().top;
+      return { gap: top(note.querySelector('p')!) - top(note.querySelector('svg')!), note: note.getBoundingClientRect().height, target: e.getBoundingClientRect().height + 2 * parseFloat(getComputedStyle(e, '::after').top) * -1 };
+    });
+    expect(Math.abs(box.gap)).toBeLessThanOrEqual(4);
+    expect(box.note).toBeLessThan(64);
+    expect(box.target).toBeGreaterThanOrEqual(44);
+  });
+});
+
+test('on a desktop, a press on Stage dragged to an item and let go picks it', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const s = await one(page, { status: 'applied' });
+  await page.getByRole('button', { name: /^Stage/ }).hover();
+  await page.mouse.down();
+  await page.getByRole('menuitem', { name: 'Screening' }).hover();
+  await page.mouse.up();
+  await expect(page.getByRole('button', { name: 'Stage: Screening. Change' })).toBeVisible();
+  expect(s.writes).toHaveLength(1);
 });

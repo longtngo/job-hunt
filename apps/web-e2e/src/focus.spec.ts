@@ -201,33 +201,36 @@ test.describe('focus returns', () => {
     expect(seen.at(-1)).toBe('Done');
   });
 
-  test('at 360 the panel returns focus to the card that opened it', async ({ page }) => {
-    await page.setViewportSize({ width: 360, height: 700 });
-    await serve(page, [job(1, 'Acme')]);
-    await page.goto('/');
-    const card = page.getByRole('article').filter({ hasText: 'Acme' });
-    await card.focus();
-    await page.keyboard.press('Enter');
-    await page.getByRole('button', { name: 'Close', exact: true }).click();
-    await expectFocus(page, card);
-  });
+  test.describe('at 360 by touch', () => {
+    test.use({ hasTouch: true });
+    test('at 360 the panel returns focus to the card that opened it', async ({ page }) => {
+      await page.setViewportSize({ width: 360, height: 700 });
+      await serve(page, [job(1, 'Acme')]);
+      await page.goto('/');
+      const card = page.getByRole('article').filter({ hasText: 'Acme' });
+      await card.focus();
+      await page.keyboard.press('Enter');
+      await page.getByRole('button', { name: 'Close', exact: true }).tap();
+      await expectFocus(page, card);
+    });
 
-  test("at 360 a card the stage menu moved out of the picked column hands focus to that column's chip", async ({ page }) => {
-    await page.setViewportSize({ width: 360, height: 700 });
-    await serve(page, [job(1, 'Acme', { status: 'applied' })]);
-    await page.goto('/');
-    await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Board' }).click();
-    const chip = page.getByRole('button', { name: /^Applied/ });
-    await chip.click();
-    await page.getByRole('article').filter({ hasText: 'Acme' }).focus();
-    await page.keyboard.press('Enter');
-    await page.getByRole('button', { name: 'Stage: Applied. Change' }).focus();
-    await page.keyboard.press('Enter');
-    await expect(page.getByRole('menuitem', { name: 'Screening' })).toBeFocused();
-    await page.keyboard.press('Enter');
-    await expect(page.getByRole('button', { name: 'Stage: Screening. Change' })).toBeVisible();
-    await page.keyboard.press('Escape');
-    await expectFocus(page, chip);
+    test("at 360 a card the stage menu moved out of the picked column hands focus to that column's chip", async ({ page }) => {
+      await page.setViewportSize({ width: 360, height: 700 });
+      await serve(page, [job(1, 'Acme', { status: 'applied' })]);
+      await page.goto('/');
+      await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Board' }).tap();
+      const chip = page.getByRole('button', { name: /^Applied/ });
+      await chip.tap();
+      await page.getByRole('article').filter({ hasText: 'Acme' }).focus();
+      await page.keyboard.press('Enter');
+      await page.getByRole('button', { name: 'Stage: Applied. Change' }).focus();
+      await page.keyboard.press('Enter');
+      await expect(page.getByRole('menuitem', { name: 'Screening' })).toBeFocused();
+      await page.keyboard.press('Enter');
+      await expect(page.getByRole('button', { name: 'Stage: Screening. Change' })).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expectFocus(page, chip);
+    });
   });
 
   test("the panel opened from Add jobs' duplicate Open hands focus to the list heading on close", async ({ page }) => {

@@ -219,7 +219,7 @@ describe('Company section', () => {
       ...posted([{ name: 'Ladders', kind: 'aggregator' }]), companyResearch: company({ client: null, why: 'Ladders does not name it.', searchedAt: at(11, 25), research: null }),
     }));
     expect(subtitle().textContent).toBe('Client not named via Ladders');
-    expect(within(subtitle() as HTMLElement).getByText('Client not named').className).toContain('text-mid');
+    expect(within(subtitle() as HTMLElement).getByText('Client not named').className).toBe('');
     const s = within(section());
     expect(summary()).toBe('client not named');
     expect(s.getByText(/we don't know who the client is, so the company was not researched\./).textContent)

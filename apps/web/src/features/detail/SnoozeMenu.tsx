@@ -3,7 +3,7 @@ import { useRef, useState, type ReactNode, type Ref } from 'react';
 import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet';
-import { usePhone } from '@/features/board/layout';
+import { useCompact } from '@/lib/use-compact';
 import { cn } from '@/lib/utils';
 import { shortWake, snoozeChoices, snoozeLabel, type SnoozeKey, type TimedKey } from './snooze';
 
@@ -17,7 +17,7 @@ export const ShortTime = ({ k }: { k: TimedKey }) => <><span aria-hidden="true">
  * is handed back as a key, so the caller computes its time when it is chosen. The Board's drop opens it at once (`defaultOpen`) and is told when it
  * closed with no choice (`onCancel`: Escape, or a click outside). */
 export function SnoozeMenu({ company, trigger, onPick, onSpecify, defaultOpen = false, onCancel }: { company: string; trigger: (p: TriggerProps) => ReactNode; onPick: (key: SnoozeKey) => void; onSpecify: () => void; defaultOpen?: boolean; onCancel?: () => void }) {
-  const phone = usePhone();
+  const phone = useCompact();
   // Open state is ours for both forms: opening re-renders, so the times are worked out when the menu opens, not when the panel was drawn.
   const [open, setOpenState] = useState(defaultOpen);
   const chose = useRef(false);
@@ -49,7 +49,7 @@ export function SnoozeMenu({ company, trigger, onPick, onSpecify, defaultOpen = 
     <>
       {trigger({ ref: opener, onClick: () => setOpen(true), 'aria-haspopup': 'dialog', 'aria-expanded': open })}
       <Sheet open={open} onOpenChange={setOpen}>
-        <SheetContent side="bottom" showCloseButton={false} aria-describedby={undefined} className="gap-1 p-3" onCloseAutoFocus={(e) => { e.preventDefault(); opener.current?.focus(); }}>
+        <SheetContent side="bottom" showCloseButton={false} aria-describedby={undefined} className="max-h-dvh gap-1 overflow-y-auto p-3" onCloseAutoFocus={(e) => { e.preventDefault(); opener.current?.focus(); }}>
           <SheetTitle className="px-2 py-1.5 text-xs font-normal text-muted-foreground">{caption}</SheetTitle>
           {choices.map((c) => (
             <Button key={c.key} variant="ghost" className="min-h-11 justify-start" onClick={done(() => onPick(c.key))}><ShortTime k={c.key} /><span className="ml-auto text-xs text-muted-foreground">{shortWake(c.until, now)}</span></Button>

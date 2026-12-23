@@ -69,7 +69,7 @@ export function DetailSheet({ id, onClose, onOpen = () => undefined, onLearned =
           ) : <Missing id={id} gone={false} onClose={onClose} />}
       </SheetContent>
     </Sheet>
-    {note && <NoteDialog key={note.eventId} request={note} draft={drafts.current.get(note.eventId)} onDraft={(t) => { if (t === undefined) drafts.current.delete(note.eventId); else drafts.current.set(note.eventId, t); }} onClose={() => setNote(null)} />}
+    {note && <NoteDialog key={note.eventId} request={note} draft={drafts.current.get(note.eventId)} onDraft={(t) => { if (t === undefined) drafts.current.delete(note.eventId); else drafts.current.set(note.eventId, t); }} onClose={() => setNote((n) => (n?.eventId === note.eventId ? null : n))} />}
     </>
   );
 }
