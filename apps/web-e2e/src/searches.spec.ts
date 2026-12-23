@@ -47,7 +47,7 @@ test('a run with a cap of 1 adds one job, and Add anyway adds the one over the c
 test('a narrow new-search form shows the chips, not the panel', async ({ page }) => {
   await page.setViewportSize({ width: 800, height: 800 });
   await page.goto('/');
-  await page.getByRole('tab', { name: /^Searches/ }).click();
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: /^Searches/ }).click();
   await page.getByRole('button', { name: 'New search' }).click();
   await page.locator('#search-queries').fill('remote typescript roles');
   await expect(page.getByRole('group', { name: 'Suggested sites' })).toBeVisible();

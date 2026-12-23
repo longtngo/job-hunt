@@ -143,7 +143,8 @@ test('a post by an aggregator with no named client says so on the card and in th
   await expect(card).toHaveCount(1, WAIT);
   await card.click();
   const sheet = page.getByRole('dialog');
-  await expect(sheet.getByText('Client not named · posted by Ladders')).toBeVisible(WAIT);
+  await expect(sheet.locator('[data-slot="job-subtitle"]')).toHaveText('Client not named via Ladders', WAIT);
+  await expect(sheet.getByRole('button', { name: 'I know the company' })).toBeVisible();
   await sheet.getByRole('tab', { name: /^Company/ }).click();
   await expect(sheet.getByText('Not enough info:')).toBeVisible(WAIT);
 

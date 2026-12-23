@@ -1,6 +1,7 @@
-import { useState, type ReactElement, type ReactNode } from 'react';
+import { useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { useCompact } from '@/lib/use-compact';
 
 export type Item =
   | { sep: true }
@@ -14,13 +15,17 @@ const take = (e: HTMLElement | null) => e?.focus();
 export function ActionMenu({ trigger, label, items, align = 'end' }: { trigger: ReactElement; label: string; items: Item[]; align?: 'start' | 'end' }) {
   const [sub, setSub] = useState<number | null>(null);
   const [swapped, setSwapped] = useState(false);
+  // A bottom sheet opens at the press and can lie under the finger: letting go must not pick what appeared there, only a press that
+  // started on the menu does.
+  const compact = useCompact();
+  const pressed = useRef(false);
   const at = sub === null ? undefined : items[sub];
   const list = at && 'sub' in at && at.sub ? at.sub : items;
   const swap = (e: Event, to: number | null) => { e.preventDefault(); setSub(to); setSwapped(true); };
   return (
-    <DropdownMenu onOpenChange={(o) => { if (!o) { setSub(null); setSwapped(false); } }}>
+    <DropdownMenu onOpenChange={(o) => { if (!o) { setSub(null); setSwapped(false); pressed.current = false; } }}>
       <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
-      <DropdownMenuContent align={align} className="max-h-(--radix-dropdown-menu-content-available-height) min-w-56 overflow-y-auto" aria-label={label} aria-labelledby={undefined}>
+      <DropdownMenuContent align={align} data-bottom-sheet="" onPointerDownCapture={() => { pressed.current = true; }} onPointerUpCapture={(e) => { if (compact && !pressed.current) e.stopPropagation(); }} className="max-h-(--radix-dropdown-menu-content-available-height) min-w-56 overflow-y-auto" aria-label={label} aria-labelledby={undefined}>
         {list !== items && at && 'label' in at && (
           <DropdownMenuItem key="back" ref={take} className={ROW} onSelect={(e) => swap(e, null)}><ChevronLeft />Back</DropdownMenuItem>
         )}

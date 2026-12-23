@@ -319,7 +319,7 @@ export function App() {
           <AddJobsDialog draft={draft.current} onDraft={(d) => { draft.current = d; }} homeCity={homeCity} onClose={() => setAdding(false)} onOpen={(id) => { setSelectedId(id); setAdding(false); }}
             onAdded={(id) => { setAdding(false); go('inbox'); if (id != null) { draft.current = EMPTY_DRAFT; setSavedId(id); } }} />
         )}
-        <DetailSheet id={selectedId} lists={data} onClose={() => setSelectedId(null)} onOpen={setSelectedId} onOpenRun={openRun} onChat={openChat} onInbox={() => { setSelectedId(null); go('inbox'); }} onLearned={() => { setSelectedId(null); go('profile'); setSettingsTab('profile'); setToLearning('#learning h2'); }} />
+        <DetailSheet id={selectedId} lists={data} onClose={() => setSelectedId(null)} onOpen={setSelectedId} onOpenRun={openRun} onChat={openChat} onInbox={() => { setSelectedId(null); go('inbox'); }} onLearned={() => { setSelectedId(null); go('profile'); setSettingsTab('profile'); setToLearning('#learning h2'); }} onRule={(target) => { setSelectedId(null); go('profile'); setSettingsTab('profile'); setToLearning(target); }} />
         {/* The phone layout's bottom bar stays clear of messages (`mobileOffset` is sonner's own narrow-screen one). */}
         <Toaster {...(compact && { offset: ABOVE_NAV, mobileOffset: ABOVE_NAV })} />
       </Tabs>

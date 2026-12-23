@@ -55,7 +55,7 @@ test('a one-year custom range draws the per-day chart inside a phone screen', as
   await page.route('**/api/activity', (route) => route.fulfill({ json: { events: [event(0, 'Ran search now'), event(364, 'Ran search a year ago')] } }));
   await page.setViewportSize({ width: 360, height: 800 });
   await page.goto('/');
-  await page.getByRole('tab', { name: /^Activity/ }).click();
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: /^Activity/ }).click();
   await page.getByRole('button', { name: /^Filters/ }).click();
   await page.getByLabel('From').fill(day(365));
   await expect(page.getByRole('img', { name: 'Events per day' })).toBeVisible();

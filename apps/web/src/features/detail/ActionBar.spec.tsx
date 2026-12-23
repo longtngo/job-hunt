@@ -283,3 +283,203 @@ it('the tabs carry their marks: research failed, rounds, other jobs', async () =
   expect(screen.getByRole('tab', { name: 'Company, research failed' }).getAttribute('title')).toBe('Research failed');
   expect(screen.getByRole('tab', { name: 'History 1' })).toBeTruthy();
 });
+
+// Fix round 1. `serve`: the detail follows the writes, as the real server's does.
+const serve = async (start: JobDetail, props: { lists?: Lists; onClose?: () => void; answer?: (cur: JobDetail, body: Record<string, unknown>) => Partial<JobDetail> } = {}) => {
+  let cur = start;
+  server.use(
+    http.get('*/api/jobs/:id', () => HttpResponse.json(cur)),
+    http.patch('*/api/jobs/:id', async ({ request }) => { const b = await request.json() as Partial<JobDetail>; calls.push({ method: 'PATCH', url: 'jobs/1', body: b }); cur = { ...cur, ...b }; return HttpResponse.json({}); }),
+    http.patch('*/api/jobs/:id/status', async ({ request }) => {
+      const b = await request.json() as Record<string, unknown>; calls.push({ method: 'PATCH', url: 'jobs/1/status', body: b });
+      cur = { ...cur, ...props.answer?.(cur, b) };
+      return HttpResponse.json({ eventId: cur.status === 'snoozed' && b.status === 'snoozed' ? null : 41 });
+    }),
+  );
+  applyRead(false);
+  const qc = testQueryClient(false);
+  render(<QueryClientProvider client={qc}><DetailSheet id={start.id} lists={props.lists} onClose={props.onClose ?? vi.fn()} /></QueryClientProvider>);
+  await screen.findByRole('toolbar', { name: `Actions for ${start.company}` });
+  return { qc, set: (o: Partial<JobDetail>) => { cur = { ...cur, ...o }; } };
+};
+const panel = () => document.querySelector<HTMLElement>('[data-slot="sheet-content"]')!;
+const lastToast = (): [string, { action?: { onClick: () => void }; cancel?: { onClick: () => void } }] => vi.mocked(toast).mock.calls.at(-1) as never;
+const undoToast = () => act(async () => { lastToast()[1].action!.onClick(); });
+const named = (name: string | RegExp) => screen.getByRole('button', { name });
+const focused = (el: () => Element) => waitFor(() => expect(document.activeElement).toBe(el()));
+const menuItem = async (opener: HTMLElement, name: string | RegExp) => { press(opener); fireEvent.click(await screen.findByRole('menuitem', { name })); };
+
+describe('focus moves only for a control that went away while it had it', () => {
+  it('a refetch after the user left the bar moves nothing', async () => {
+    const s = await serve(detail(1));
+    named('Snooze for 1 day').focus();
+    act(() => panel().focus()); // a click on the job's text
+    s.set({ status: 'applied' }); // the refetch swaps every button
+    await act(() => s.qc.invalidateQueries());
+    await screen.findByRole('button', { name: 'Stage: Applied. Change' });
+    expect(document.activeElement).toBe(panel());
+  });
+
+  it('a refetch that removes the focused button moves to the one in its place', async () => {
+    const s = await serve(detail(1));
+    named('Snooze for 1 day').focus();
+    s.set({ status: 'applied' });
+    await act(() => s.qc.invalidateQueries());
+    await focused(() => named('Stage: Applied. Change'));
+  });
+
+  it.each(['Done', 'Escape'])('the follow-up date dialog closed by %s gives focus back to the bell', async (how) => {
+    await serve(detail(1));
+    named('Set a follow-up').focus();
+    await menuItem(named('Set a follow-up'), 'Pick a date…');
+    const box = await screen.findByRole('dialog', { name: /^Follow up with/ });
+    if (how === 'Done') fireEvent.click(within(box).getByRole('button', { name: 'Done' }));
+    else fireEvent.keyDown(box, { key: 'Escape' });
+    await focused(() => named('Set a follow-up'));
+  });
+
+  it('Undo of a follow-up puts the day and the reason back, and focus on the bell', async () => {
+    await serve(detail(1, { followUpOn: '2099-01-02', followUpReason: 'ask Sam' }));
+    await menuItem(named(/^Follow up .*Change$/), 'No follow-up');
+    await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalled());
+    act(() => panel().focus());
+    await undoToast();
+    await waitFor(() => expect(calls.at(-1)!.body).toEqual({ followUpOn: '2099-01-02', followUpReason: 'ask Sam' }));
+    await focused(() => named(/^Follow up .*Change$/));
+  });
+
+  it('a follow-up date picked in the dialog says so, with an Undo to the old one', async () => {
+    await serve(detail(1, { followUpOn: '2099-01-02', followUpReason: 'ask Sam' }));
+    await menuItem(named(/^Follow up .*Change$/), 'Pick a date…');
+    fireEvent.change(await screen.findByLabelText('Follow-up date'), { target: { value: '2099-02-03' } });
+    await waitFor(() => expect(lastToast()?.[0]).toBe('Follow up with Co1 on Tue, Feb 3.'));
+    await undoToast();
+    await waitFor(() => expect(calls.at(-1)!.body).toEqual({ followUpOn: '2099-01-02', followUpReason: 'ask Sam' }));
+  });
+
+  it('a new date for a snoozed job says so, with an Undo to the old one', async () => {
+    await serve(detail(1, { status: 'snoozed', snoozedFrom: 'ingested', snoozeUntil: '2099-01-01T10:00:00.000Z' }), { answer: (cur, b) => ({ snoozeUntil: (b.snoozeUntil as string) ?? cur.snoozeUntil }) });
+    await menuItem(named('Change date'), /^1 hour/);
+    await waitFor(() => expect(lastToast()?.[0]).toMatch(/^Snoozed Co1 until /));
+    await undoToast();
+    await waitFor(() => expect(calls.at(-1)!.body).toMatchObject({ status: 'snoozed', snoozeUntil: '2099-01-01T10:00:00.000Z' }));
+  });
+});
+
+describe('the note box', () => {
+  const rejected = detail(1, { status: 'done', outcome: 'Rejected', ended: 'rejected', doneMove: { eventId: 8, note: null } });
+  const open = async () => {
+    await serve(rejected);
+    await openTab(/^Progress/);
+    named('Add a note').focus();
+    fireEvent.click(named('Add a note'));
+    return screen.findByRole('dialog', { name: 'Note for Co1' });
+  };
+  const text = (box: HTMLElement) => within(box).getByRole('textbox') as HTMLTextAreaElement;
+
+  it('opens on the text box; Escape keeps what was typed, Cancel throws it away', async () => {
+    let box = await open();
+    await focused(() => text(box));
+    fireEvent.change(text(box), { target: { value: 'half' } });
+    fireEvent.keyDown(text(box), { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Note for Co1' })).toBeNull());
+    await focused(() => named('Add a note'));
+    fireEvent.click(named('Add a note'));
+    box = await screen.findByRole('dialog', { name: 'Note for Co1' });
+    expect(text(box).value).toBe('half');
+    fireEvent.click(within(box).getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(named('Add a note'));
+    expect(text(await screen.findByRole('dialog', { name: 'Note for Co1' })).value).toBe('');
+  });
+});
+
+describe('what the bar offers', () => {
+  it.each([['to decide', detail(1, { archived: true })], ['in a stage', detail(1, { status: 'applied', archived: true })], ['follow-up due', detail(1, { status: 'applied', archived: true, followUpOn: '2000-01-02' })]])('an archived job %s is offered no follow-up to set', async (_n, d) => {
+    await mount(d);
+    expect(controls().map(nameOf).filter((n) => /follow[- ]up/i.test(n))).toEqual([]);
+    expect(Object.keys(await menuTree()).filter((n) => /Set a follow|^Follow up/.test(n))).toEqual([]);
+  });
+
+  it('an archived copy takes neither answer', async () => {
+    await mount(detail(1, { status: 'initialized', duplicateOf: other, stopped: true, archived: true, score: null, scoreDetail: null }));
+    expect(placeButtons().map(nameOf)).toEqual(['Open post']);
+  });
+
+  it('Apply for me is not offered where a copy blocks it', async () => {
+    await mount(detail(1, { copyBlock: true }), { apply: true });
+    expect(placeButtons().map(nameOf)).not.toContain('Apply for me');
+  });
+
+  it('a snoozed job never applied for can be passed; one applied for cannot', async () => {
+    await serve(detail(1, { status: 'snoozed', snoozedFrom: 'ingested', snoozeUntil: '2099-01-01T10:00:00Z' }));
+    await menuItem(named(/^More actions/), 'Change stage or finish');
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Pass' }));
+    await waitFor(() => expect(calls.at(-1)!.body).toEqual({ status: 'done', from: 'snoozed', outcome: 'Abandoned' }));
+    cleanup();
+    await mount(detail(1, { status: 'snoozed', snoozedFrom: 'applied', snoozeUntil: '2099-01-01T10:00:00Z' }));
+    expect((await menuTree())['Change stage or finish']).not.toContain('Pass');
+  });
+
+  it('a copy answered "Same job" says that, and asks for no reason', async () => {
+    await mount(detail(1, { status: 'done', outcome: 'Abandoned', ended: 'passed', sameCopy: true }));
+    expect(screen.getByText(/^Same job as another/)).toBeTruthy();
+    await openTab(/^Progress/);
+    expect(screen.queryByRole('button', { name: /reason|note/i })).toBeNull();
+  });
+
+  it('a held key does nothing on the bar', async () => {
+    await mount(detail(1));
+    const applied = named('I applied');
+    expect(fireEvent.keyDown(applied, { key: 'Enter', repeat: true })).toBe(false); // the browser's click is cancelled
+    expect(fireEvent.keyDown(applied, { key: ' ', repeat: true })).toBe(false);
+    expect(fireEvent.keyDown(applied, { key: 'Enter' })).toBe(true);
+    fireEvent.keyDown(named('Set a follow-up'), { key: 'Enter', repeat: true });
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('arrow keys, Home and End move along the bar, which is one Tab stop', async () => {
+    await mount(detail(1));
+    const stops = () => controls().filter((e) => (e as HTMLElement).tabIndex === 0);
+    expect(stops().map(nameOf)).toEqual(['Pass']);
+    named('Pass').focus();
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' });
+    expect(document.activeElement).toBe(named('Snooze for 1 day'));
+    fireEvent.keyDown(document.activeElement!, { key: 'End' });
+    expect(document.activeElement).toBe(named('Close'));
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' });
+    expect(document.activeElement).toBe(named('Pass'));
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowLeft' });
+    expect(document.activeElement).toBe(named('Close'));
+    fireEvent.keyDown(document.activeElement!, { key: 'Home' });
+    expect(document.activeElement).toBe(named('Pass'));
+    expect(stops()).toHaveLength(1);
+  });
+
+  it('every tab points at a panel that is there', async () => {
+    await mount(detail(1));
+    for (const t of screen.getAllByRole('tab')) expect(document.getElementById(t.getAttribute('aria-controls')!)).toBeTruthy();
+    expect(screen.queryByText('Notes')).toBeNull(); // still drawn on the first visit only
+  });
+});
+
+describe('Undo of an answer says what it put back', () => {
+  beforeEach(() => server.use(http.post('*/api/jobs/rejected/ok/undo', () => HttpResponse.json({})), http.post('*/api/jobs/:id/move-back/undo', () => HttpResponse.json({}))));
+  const [, , , , low, , moved] = ROWS;
+
+  it.each([['Keep out', low], ['Move to Inbox', low]])('%s', async (name, row) => {
+    await mount(row.d, { lists: row.lists });
+    fireEvent.click(named(name));
+    await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalledTimes(1));
+    await undoToast();
+    await waitFor(() => expect(lastToast()[0]).toBe('Co1 is back in Filtered.'));
+  });
+
+  it('a refused Undo of "Different job" is said, not thrown', async () => {
+    server.use(http.post('*/api/jobs/:id/duplicate-answer/undo', () => HttpResponse.json({ message: 'This job has moved on.' }, { status: 400 })));
+    await mount(moved.d, { lists: moved.lists });
+    fireEvent.click(named('Different job'));
+    await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalledTimes(1));
+    await undoToast();
+    await waitFor(() => expect(vi.mocked(toast.error)).toHaveBeenCalledWith('This job has moved on.'));
+  });
+});

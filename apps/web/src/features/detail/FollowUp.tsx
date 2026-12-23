@@ -7,7 +7,9 @@ import { Input } from '@/components/ui/input';
 import { usePatchJob } from '@/api/hooks';
 import { dayLabel } from '@/lib/follow-up';
 import { jobAndTitle, jobInSentence } from '@/lib/format';
+import { focusAfterUndo } from '@/lib/return-focus';
 import type { Item } from './ActionMenu';
+import { jobControl, jobPanel } from './job-control';
 
 const QUICK = [['3 days', 3], ['1 week', 7], ['2 weeks', 14]] as const;
 
@@ -57,20 +59,20 @@ function DateField({ saved, onSave }: { saved: string | null; onSave: (day: stri
   );
 }
 
-/** A day picked from a menu or a bar button: saved at once, with a message that undoes it (the day and the reason as they were).
+/** A day picked (a menu, a bar button or the date box): saved at once, with a message that undoes it (the day and the reason as they were).
  * Clearing the day drops the reason (the API). mutateAsync: Undo runs after the job's view has moved on. Errors toast from the MutationCache. */
 export function useFollowUp(d: JobDetail) {
   const patch = usePatchJob();
-  const save = (followUpOn: string | null) => {
-    void patch.mutateAsync({ id: d.id, followUpOn }).then(
-      () => toast(followUpOn ? `Follow up with ${jobInSentence(d)} on ${dayLabel(followUpOn)}.` : `No follow-up for ${jobAndTitle(d)}.`, {
-        duration: 6000,
-        action: { label: 'Undo', onClick: () => patch.mutate({ id: d.id, followUpOn: d.followUpOn, ...(d.followUpReason && { followUpReason: d.followUpReason }) }) },
-      }),
-      () => undefined,
-    );
+  const undo = () => {
+    const back = patch.mutateAsync({ id: d.id, followUpOn: d.followUpOn, ...(d.followUpOn && { followUpReason: d.followUpReason ?? '' }) });
+    focusAfterUndo(() => jobControl('[data-act="bell"]', '[data-act="delay"]', '[data-act="more"]'), back, jobPanel);
   };
-  return { save, inDays: (n: number) => save(addDays(localDay(), n)), pending: patch.isPending };
+  /** Rejects when the save was refused, so the date box sends the same day again. */
+  const save = (followUpOn: string | null) => patch.mutateAsync({ id: d.id, followUpOn }).then(() => {
+    toast(followUpOn ? `Follow up with ${jobInSentence(d)} on ${dayLabel(followUpOn)}.` : `No follow-up for ${jobAndTitle(d)}.`, { id: `follow-${d.id}`, duration: 6000, action: { label: 'Undo', onClick: undo } });
+  });
+  const pick = (on: string | null) => { save(on).catch(() => undefined); };
+  return { save, pick, inDays: (n: number) => pick(addDays(localDay(), n)), pending: patch.isPending };
 }
 
 /** The follow-up menu: three quick days (counted from the browser's today), a date, the reason once a date is set, and No follow-up. */
@@ -78,18 +80,17 @@ export function followItems(d: JobDetail, f: ReturnType<typeof useFollowUp>, ope
   return [
     ...QUICK.map(([label, n]): Item => ({ label: `In ${label}`, hint: dayLabel(addDays(localDay(), n), false), onSelect: () => f.inDays(n) })),
     { label: 'Pick a date…', onSelect: () => open('date') },
-    ...(d.followUpOn ? [{ label: d.followUpReason ? 'Change the reason' : 'Add a reason', onSelect: () => open('reason') }, { sep: true } as const, { label: 'No follow-up', onSelect: () => f.save(null) }] : []),
+    ...(d.followUpOn ? [{ label: d.followUpReason ? 'Change the reason' : 'Add a reason', onSelect: () => open('reason') }, { sep: true } as const, { label: 'No follow-up', onSelect: () => f.pick(null) }] : []),
   ];
 }
 
 /** A day of your own and the reason: the day saves as it is picked, the reason when left or on close. */
-export function FollowUpDialog({ d, focus, onClose, onCloseAutoFocus }: { d: JobDetail; focus: 'date' | 'reason'; onClose: () => void; onCloseAutoFocus?: (e: Event) => void }) {
-  const patch = usePatchJob();
+export function FollowUpDialog({ d, focus, onSave, onClose, onCloseAutoFocus }: { d: JobDetail; focus: 'date' | 'reason'; onSave: (day: string) => Promise<unknown>; onClose: () => void; onCloseAutoFocus?: (e: Event) => void }) {
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent aria-describedby={undefined} onCloseAutoFocus={onCloseAutoFocus} onOpenAutoFocus={(e) => { e.preventDefault(); (e.currentTarget as HTMLElement | null)?.querySelector<HTMLElement>(focus === 'reason' ? '[aria-label="Reason"]' : 'input[type="date"]')?.focus(); }}>
         <DialogHeader><DialogTitle>Follow up with {jobInSentence(d)}</DialogTitle></DialogHeader>
-        <DateField saved={d.followUpOn} onSave={(day) => patch.mutateAsync({ id: d.id, followUpOn: day })} />
+        <DateField saved={d.followUpOn} onSave={onSave} />
         {d.followUpOn && <Reason id={d.id} initial={d.followUpReason ?? ''} />}
         <DialogFooter><Button onClick={onClose}>Done</Button></DialogFooter>
       </DialogContent>

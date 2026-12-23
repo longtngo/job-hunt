@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet';
 import { useJob } from '@/api/hooks';
@@ -39,12 +39,15 @@ function Missing({ id, gone, onClose, onInbox, lists }: { lists?: Lists; id: num
 }
 
 /** The job in a panel over the page. `onOpen` switches the panel to another job (a possible duplicate's other job); `onLearned` takes you to what the scorer learned. */
-export function DetailSheet({ id, onClose, onOpen = () => undefined, onLearned = () => undefined, onOpenRun = () => undefined, onChat = () => undefined, onInbox, lists }: { lists?: Lists; id: number | null; onClose: () => void; onOpen?: (id: number) => void; onLearned?: () => void; /** Opens an apply run in the run panel (Open run, the step-log link). */ onOpenRun?: (runId: number, jobId: number) => void; /** Opens the job's side chat (the sheet then closes). */ onChat?: (jobId: number) => void; /** "Back to Inbox" in the notice for a job that is not there: shows the Inbox and closes the job (one step for the caller). */ onInbox?: () => void }) {
+export function DetailSheet({ id, onClose, onOpen = () => undefined, onLearned = () => undefined, onOpenRun = () => undefined, onChat = () => undefined, onInbox, onRule, lists }: { lists?: Lists; /** Opens the setting that filtered the job (a selector in Settings). */ onRule?: (target: string) => void; id: number | null; onClose: () => void; onOpen?: (id: number) => void; onLearned?: () => void; /** Opens an apply run in the run panel (Open run, the step-log link). */ onOpenRun?: (runId: number, jobId: number) => void; /** Opens the job's side chat (the sheet then closes). */ onChat?: (jobId: number) => void; /** "Back to Inbox" in the notice for a job that is not there: shows the Inbox and closes the job (one step for the caller). */ onInbox?: () => void }) {
   const { data, error, refetch } = useJob(id);
   const gone = id != null && notFound(error);
   const lastPress = useRef(-Infinity);
   // Here, not in the job's view: the box is opened from a message that may outlive the job it was about.
   const [note, setNote] = useState<NoteRequest | null>(null);
+  // What was typed in the note box and not saved, by move; gone once the panel is closed.
+  const drafts = useRef(new Map<number, string>());
+  useEffect(() => { if (id === null) drafts.current.clear(); }, [id]);
   return (
     <>
     <Sheet open={id != null} onOpenChange={(o) => !o && onClose()}>
@@ -55,7 +58,7 @@ export function DetailSheet({ id, onClose, onOpen = () => undefined, onLearned =
         // Opens on the heading: the first button decides the job, and an Enter that opened the panel must not press it.
         onOpenAutoFocus={(e) => { e.preventDefault(); const c = e.currentTarget as HTMLElement | null; (c?.querySelector<HTMLElement>('[data-job-title]') ?? c)?.focus(); }}
         className="gap-0 overflow-y-auto overscroll-contain p-0 data-[side=right]:w-full data-[side=right]:max-w-full data-[side=right]:sm:w-[600px] data-[side=right]:sm:max-w-[600px]">
-        {data && data.id === id ? <JobView key={data.id} d={data} lists={lists} onClose={onClose} onOpen={onOpen} onLearned={onLearned} onOpenRun={onOpenRun} onChat={onChat} onNote={setNote} lastPress={lastPress} Title={SheetTitle} />
+        {data && data.id === id ? <JobView key={data.id} d={data} lists={lists} onClose={onClose} onOpen={onOpen} onLearned={onLearned} onRule={onRule} onOpenRun={onOpenRun} onChat={onChat} onNote={setNote} lastPress={lastPress} Title={SheetTitle} />
           : gone ? <Missing id={id} gone onClose={onClose} onInbox={onInbox} />
           : id != null && error ? (
             <Notice id={id} title="Couldn't load this job" onClose={onClose}>
@@ -66,7 +69,7 @@ export function DetailSheet({ id, onClose, onOpen = () => undefined, onLearned =
           ) : <Missing id={id} gone={false} onClose={onClose} />}
       </SheetContent>
     </Sheet>
-    {note && <NoteDialog key={note.eventId} request={note} onClose={() => setNote(null)} />}
+    {note && <NoteDialog key={note.eventId} request={note} draft={drafts.current.get(note.eventId)} onDraft={(t) => { if (t === undefined) drafts.current.delete(note.eventId); else drafts.current.set(note.eventId, t); }} onClose={() => setNote(null)} />}
     </>
   );
 }

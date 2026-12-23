@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { copy, statusLabel, type HistoryItem, type JobDetail } from '@jh/shared';
-import { eventDot, OtherLink } from '@/features/shared/DuplicateNote';
+import { copy, endedWord, statusLabel, type HistoryItem, type JobDetail } from '@jh/shared';
+import { OtherLink } from '@/features/shared/DuplicateNote';
 import { companyLabel, shortDate, siteName } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
@@ -8,24 +8,28 @@ import { Button } from '@/components/ui/button';
 const PAGE = 5;
 type Other = NonNullable<JobDetail['companyJobs']>[number];
 
-// One event of the other job's timeline: its label (the dot is eventDot's, as in the card note).
+type Done = HistoryItem & { kind: 'done' };
+// How a move to Done ended. An older API sends no `ended`: its outcome still says Rejected or Accepted. None: the app put the job aside.
+const howEnded = (x: Done) => x.ended ?? (x.outcome === 'Rejected' ? 'rejected' as const : x.outcome === 'Accepted' ? 'accepted' as const : undefined);
+
+// One event of the other job's timeline, in words.
 const EVENT = (x: HistoryItem): string => {
   switch (x.kind) {
     case 'applied': return `Applied ${shortDate(x.at)}`;
-    case 'done': return x.byAi ? `${copy.copies.movedHistory} ${shortDate(x.at)}` : x.outcome === 'Abandoned' ? `Set aside ${shortDate(x.at)}` : `${x.outcome ?? 'Done'} ${shortDate(x.at)}`;
+    case 'done': return `${x.sameCopy ? 'Same job as another' : x.byAi ? copy.copies.movedHistory : endedWord(howEnded(x as Done))} ${shortDate(x.at)}`;
     case 'archived': return `Archived ${shortDate(x.at)}`;
     case 'inbox': return 'In your Inbox';
   }
 };
+const tone = (x: HistoryItem) => (x.kind === 'applied' ? 'text-primary' : x.kind === 'done' && howEnded(x as Done) === 'rejected' ? 'text-lo' : 'text-muted-foreground');
 
-// The one state a job is counted under: where it is now. A history does not say how an abandoned job ended (passed, no reply, withdrew), so it is
-// "set aside", as its event line says.
+// The one state a job is counted under: where it is now.
 const lastState = (o: Other) => {
   if (o.archived) return 'archived';
   if (o.status === 'initialized' || o.status === 'ingested') return 'in your Inbox';
   if (o.status !== 'done') return statusLabel(o.status).toLowerCase();
-  const end = [...o.history].reverse().find((x) => x.kind === 'done');
-  return end?.byAi ? 'moved as a copy' : end?.outcome === 'Rejected' ? 'rejected' : end?.outcome === 'Accepted' ? 'accepted' : 'set aside';
+  const end = [...o.history].reverse().find((x): x is Done => x.kind === 'done');
+  return end?.sameCopy ? 'same job' : (end && !end.byAi ? endedWord(howEnded(end)) : endedWord()).toLowerCase();
 };
 
 /** The History tab: every other job at the company, each counted once under its last state, the same role first and marked. */
@@ -43,13 +47,15 @@ export function CompanyHistory({ d, onOpen }: { d: JobDetail; onOpen: (id: numbe
     <section aria-label={`Your history at ${companyLabel(d)}`}>
       <h3 className="text-sm font-semibold wrap-anywhere">Your history at {companyLabel(d)}</h3>
       <p className="mt-1 text-sm text-muted-foreground">{n === 1 ? '1 other job' : `${n} other jobs`}: {[...counts].map(([k, c]) => `${c} ${k}`).join(', ')}. {role}</p>
-      <ul className="mt-2 grid gap-2">
+      <ul className="mt-2 divide-y rounded-lg border">
         {jobs.slice(0, shown).map((o) => (
-          <li key={o.id} data-same={String(o.same)} className={cn('rounded-md border px-3 py-2', o.same && 'border-primary bg-accent')}>
-            <div className="text-sm wrap-anywhere"><OtherLink o={o} onOpen={onOpen} text={o.title} /></div>
-            <div className="text-xs text-muted-foreground">{o.same ? (d.matchedBy === 'ai' && o.id === d.duplicateOf?.id ? 'Same opening (AI)' : 'Same role') : 'Different role'} · on {o.via[0] ?? siteName(o.url)}</div>
-            <div className="mt-1 flex flex-wrap gap-x-3.5 gap-y-0.5">
-              {o.history.map((x, i) => <span key={i} className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"><i aria-hidden className={cn('size-1.5 shrink-0 rounded-full', eventDot(x))} />{EVENT(x)}</span>)}
+          <li key={o.id} data-same={String(o.same)} className={cn('px-3 py-2 first:rounded-t-lg last:rounded-b-lg', o.same && 'bg-accent')}>
+            <div className="text-sm wrap-anywhere [&_[role=button]]:underline"><OtherLink o={o} onOpen={onOpen} text={o.title} /></div>
+            <div className="text-xs text-muted-foreground">
+              <span className={cn(o.same && 'font-semibold text-primary')}>{o.same ? (d.matchedBy === 'ai' && o.id === d.duplicateOf?.id ? 'Same opening (AI)' : 'Same role') : 'Different role'}</span>, on {o.via[0] ?? siteName(o.url)}
+            </div>
+            <div className="flex flex-wrap gap-x-3.5 gap-y-0.5">
+              {o.history.map((x, i) => <span key={i} className={cn('text-xs', tone(x))}>{EVENT(x)}</span>)}
             </div>
           </li>
         ))}

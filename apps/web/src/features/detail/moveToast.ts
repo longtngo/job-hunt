@@ -29,9 +29,11 @@ export const noteLabel = (ended: Ended | undefined, has: boolean) => {
   return has ? `Change the ${word}` : `Add a ${word}`;
 };
 
-/** The toast after a snooze (a time from the menu, Specify or Change…). A Change… writes no event (eventId null), so no Undo. */
-export function snoozeToast(j: JobSummary, until: Date | null, eventId: number | null, undo: (eventId: number) => void) {
-  toast(`Snoozed ${jobInSentence(j)}${until ? ` until ${fullWake(until)}` : ', no wake date'}.`, { duration: 6000, ...(typeof eventId === 'number' && { action: { label: 'Undo', onClick: () => undo(eventId) } }) });
+/** The toast after a snooze (a time from the menu, Specify or Change date). A new date on a snoozed job writes no event (eventId null): its
+ * Undo is `change`, which puts the old date back. */
+export function snoozeToast(j: JobSummary, until: Date | null, eventId: number | null, undo: (eventId: number) => void, change?: () => void) {
+  const back = change ?? (typeof eventId === 'number' ? () => undo(eventId) : undefined);
+  toast(`Snoozed ${jobInSentence(j)}${until ? ` until ${fullWake(until)}` : ', no wake date'}.`, { duration: 6000, ...(back && { action: { label: 'Undo', onClick: back } }) });
 }
 
 /** A refused or failed move: the job stays where it was, and Try again sends the same move. A 409 (the job moved since the view the user

@@ -117,7 +117,7 @@ function PrefsForm({ initial, homeCity }: { initial: Partial<Preferences>; homeC
   };
 
   return (
-    <Box title="Preferences" hint="Dealbreakers cap the fit score at 2.">
+    <Box id="preferences" title="Preferences" hint="Dealbreakers cap the fit score at 2.">
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Minimum base salary">{(id) => <Input id={id} value={f.minSalary} onChange={set('minSalary')} />}</Field>
         <Field label="Work mode">{(id) => (
@@ -324,7 +324,7 @@ function AutoDismissCard({ saved, dup, answers }: { saved: AutoDismiss; dup: Dup
   const failing = invalid || put.isError; // the status line holds an error: the switch and the number point at it (Saving… and Saved are not errors)
   const callout = 'mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-lg bg-mid-soft px-3.5 py-2.5 text-sm';
   return (
-    <Box title="Auto-dismiss" hint={copy.copies.autoDismissHint}>
+    <Box id="auto-dismiss" title="Auto-dismiss" hint={copy.copies.autoDismissHint}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2.5 text-sm">
         <button type="button" role="switch" aria-checked={shown.enabled} aria-label="Auto-dismiss low scores" aria-disabled={put.isPending || undefined} aria-describedby={put.isError && !invalid ? statusId : undefined}
           onClick={() => { if (!put.isPending) save(withDraft({ ...shown, enabled: !shown.enabled })); }}

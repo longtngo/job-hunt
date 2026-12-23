@@ -1,4 +1,5 @@
-import { AlarmClockIcon, ArrowUpRight, BanIcon, BellIcon, ChevronDownIcon, MessageCircleIcon, MoreHorizontal } from 'lucide-react';
+import { useLayoutEffect, useRef, type ReactNode } from 'react';
+import { AlarmClockIcon, BanIcon, BellIcon, ChevronDownIcon, ExternalLinkIcon, MessageCircleIcon, MoreHorizontal } from 'lucide-react';
 import { canMove, isSystemStatus, SNOOZABLE, STATUSES, statusLabel, type Ended, type JobDetail, type DuplicateEntry, type RejectedEntry, type Status } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { dayLabel } from '@/lib/follow-up';
@@ -49,7 +50,8 @@ export interface BarProps {
   runs: { read: boolean; research: boolean; score: boolean; busy: boolean; sending: boolean };
 }
 
-const H = (compact: boolean) => (compact ? 'h-11' : 'h-9');
+// A least height, not a height: at a large text size a label may take two lines rather than be cut.
+const H = (compact: boolean) => cn('h-auto max-w-full whitespace-normal', compact ? 'min-h-11' : 'min-h-9');
 const stageName = (s: Status) => (s === 'ingested' ? 'Inbox' : statusLabel(s));
 
 /** The stages this job can move to, back to the Inbox, then the four ways an application ends. */
@@ -59,6 +61,8 @@ export function stageItems(d: JobDetail, act: Pick<Acts, 'move' | 'finish'>): It
   // A copy the AI moved to Done is answered (Same job, Different job), not moved back by hand: the server refuses it.
   const stages = STATUSES.filter((s) => !isSystemStatus(s) && s !== 'snoozed' && s !== 'done' && canMove(d.status, s)).map((s) => to(s, statusLabel(s)));
   if (canMove(d.status, 'ingested') && !d.moved) stages.push(to('ingested', 'Back to Inbox', d.status === 'done' ? 'clears the outcome' : undefined));
+  // Snoozed from the Inbox, so never applied for: it can still be passed on.
+  if (back === 'ingested' && canMove(d.status, 'done')) stages.push({ label: 'Pass', onSelect: () => act.finish('passed') });
   // A job still in the Inbox was never applied to: passing on it is its one way out, and it has its own button.
   if (isSystemStatus(d.status) || !canMove(d.status, 'done')) return stages;
   const ends: [Ended, string][] = [['accepted', 'accepted'], ['rejected', 'rejected'], ['noReply', 'no reply'], ['withdrew', 'I withdrew']];
@@ -75,9 +79,9 @@ function snoozeItems(act: Acts): Item[] {
 }
 
 const Post = ({ d, compact, icon, className }: { d: JobDetail; compact: boolean; /** The icon alone; the words stay in its name. */ icon?: boolean; className?: string }) => d.url !== '' && (
-  <Button variant={icon ? 'outline' : 'ghost'} className={cn(H(compact), icon && compact && 'w-11', className)} asChild>
+  <Button variant="outline" className={cn(H(compact), icon && compact && 'w-11', className)} asChild>
     <a href={d.url} target="_blank" rel="noopener noreferrer" title="Open post">
-      {(icon || !compact) && <ArrowUpRight />}<span className={icon ? 'sr-only' : compact ? undefined : '@max-[700px]:sr-only'}>Open post</span>
+      {(icon || !compact) && <ExternalLinkIcon />}<span className={icon ? 'sr-only' : compact ? undefined : '@max-[700px]:sr-only'}>Open post</span>
     </a>
   </Button>
 );
@@ -100,6 +104,37 @@ function Bell({ d, compact, act, followUp, word }: BarProps & { word: boolean })
 
 const change = (compact: boolean) => (p: TriggerProps) => <Button variant="outline" className={H(compact)} data-snooze-from="change" data-act="delay" {...p}><AlarmClockIcon className="@max-[400px]:hidden" />Change date</Button>;
 
+const STOPS = 'button:not([disabled]), a[href]';
+/** The bar as `role="toolbar"` promises it: one Tab stop, and arrow keys, Home and End between its buttons. `on`: false draws the line without
+ * the role (a job still being read has only Close). */
+export function Toolbar({ on, label, className, children }: { on: boolean; label: string; className: string; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const at = useRef<HTMLElement | null>(null);
+  const stops = () => [...(ref.current?.querySelectorAll<HTMLElement>(STOPS) ?? [])];
+  const roving = () => {
+    const all = stops();
+    const one = at.current && all.includes(at.current) ? at.current : all[0];
+    for (const e of all) e.tabIndex = !on || e === one ? 0 : -1;
+  };
+  useLayoutEffect(roving);
+  return (
+    <div
+      ref={ref} {...(on && { role: 'toolbar', 'aria-label': label })} className={className}
+      // A menu's own events come through here too (React's tree): only what is on the bar counts.
+      onFocus={(e) => { if (e.currentTarget.contains(e.target)) { at.current = e.target; roving(); } }}
+      onKeyDown={(e) => {
+        const all = stops(), i = all.indexOf(e.target as HTMLElement);
+        const to = e.key === 'ArrowRight' ? i + 1 : e.key === 'ArrowLeft' ? i - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? -1 : null;
+        if (!on || i < 0 || to === null) return;
+        e.preventDefault();
+        all.at(to % all.length)?.focus();
+      }}
+    >
+      {children}
+    </div>
+  );
+}
+
 /** The buttons of the job's place: what ends it, what delays it, the post, then the main step. At most one is filled. */
 export function PlaceButtons(p: BarProps) {
   const { d, place, compact, act, followUp, last, canApply, runOpen, listedCopy, runs } = p;
@@ -116,7 +151,7 @@ export function PlaceButtons(p: BarProps) {
           {SNOOZABLE.includes(d.status) && (compact
             ? <SnoozeMenu key="snooze" company={name} onPick={act.snooze} onSpecify={() => act.specify('main')} trigger={(t) => <Button variant="outline" className={cn(h, 'w-11')} aria-label="Snooze" title="Snooze" data-snooze-from="main" data-act="delay" {...t}><AlarmClockIcon /></Button>} />
             : <SnoozeSplit key="snooze" labelled company={name} last={last} onPick={act.snooze} onSpecify={() => act.specify('chevron')} />)}
-          {!(compact && canApply) && <><Bell key="bell" {...p} word={false} /><Post key="post" d={d} compact={compact} icon /></>}
+          {!(compact && canApply) && <>{!d.archived && <Bell key="bell" {...p} word={false} />}<Post key="post" d={d} compact={compact} icon /></>}
           {run}
           {d.status === 'ingested' && applied(!canApply && !runOpen)}
           {canApply && <Button key="apply" className={cn(h, compact && 'flex-1')} disabled={runs.sending} onClick={act.applyForMe}>Apply for me</Button>}
@@ -133,12 +168,12 @@ export function PlaceButtons(p: BarProps) {
       return (
         <>
           <Button key="noreply" variant="outline" className={h} onClick={() => act.finish('noReply')}>No reply, close</Button>
-          <span key="later" className="inline-flex gap-px">
+          {!d.archived && <span key="later" className="inline-flex max-w-full gap-px">
             <Button variant="outline" className={cn(h, !compact && 'rounded-r-none')} data-act="delay" disabled={followUp.pending} title="Follow up in 1 week" onClick={() => followUp.inDays(7)}>
               {!compact && <BellIcon />}Follow up in <span aria-hidden="true">1w</span><span className="sr-only">1 week</span>
             </Button>
-            {!compact && <ActionMenu label={`Follow up with ${name}`} items={followItems(d, followUp, act.followDialog)} trigger={<Button variant="outline" size="icon-lg" className="rounded-l-none" aria-label="Follow up at another time" title="Follow up at another time"><ChevronDownIcon /></Button>} />}
-          </span>
+            {!compact && <ActionMenu label={`Follow up with ${name}`} items={followItems(d, followUp, act.followDialog)} trigger={<Button variant="outline" size="icon-lg" className="h-auto min-h-9 rounded-l-none" data-act="bell" aria-label="Follow up at another time" title="Follow up at another time"><ChevronDownIcon /></Button>} />}
+          </span>}
           {!compact && <Post key="post" d={d} compact={compact} />}
           {run}
           <ActionMenu key="replied" label={`What did ${name} say?`} items={replies} trigger={<Button className={cn(h, compact && 'flex-1')}>They replied</Button>} />
@@ -150,7 +185,7 @@ export function PlaceButtons(p: BarProps) {
         <>
           <ActionMenu key="stage" label={`Move ${name} to`} align="start" items={stageItems(d, act)}
             trigger={<Button variant="outline" className={cn(h, compact && 'flex-1')} aria-label={`Stage: ${statusLabel(d.status)}. Change`} data-act="stage">{statusLabel(d.status)}<ChevronDownIcon /></Button>} />
-          <Bell key="bell" {...p} word />
+          {!d.archived && <Bell key="bell" {...p} word />}
           <Post key="post" d={d} compact={compact} />
           {run}
         </>
@@ -204,7 +239,7 @@ export function moreItems(p: BarProps): Item[] {
   const hidPost = compact && (place === 'follow' || (first && canApply));
   if (hidPost && d.url !== '') items.push({ label: 'Open post', href: d.url });
   items.push({ label: 'Ask about this job', onSelect: act.ask });
-  const hasFollow = place === 'stage' || (first && !(compact && canApply)) || (place === 'follow' && !compact);
+  const hasFollow = !d.archived && (place === 'stage' || (first && !(compact && canApply)) || (place === 'follow' && !compact));
   if (!hasFollow) {
     // Up next leaves out Done and archived jobs, so there a date the job already has can only be cleared.
     if (d.status !== 'done' && !d.archived) items.push({ label: d.followUpOn ? `Follow up ${dayLabel(d.followUpOn, false)}` : 'Set a follow-up', sub: followItems(d, followUp, act.followDialog) });
@@ -232,7 +267,7 @@ export function JobTools(p: BarProps) {
     <>
       {/* The menu has it too, so a narrow bar with Apply for me on leaves it there to stay on one line. */}
       <Button variant="ghost" className={cn(size, !compact && canApply && '@max-[700px]:hidden')} aria-label={`Ask about ${name}`} title="Ask about this job" onClick={act.ask}><MessageCircleIcon /></Button>
-      <ActionMenu label={`More actions for ${name}`} items={moreItems(p)} trigger={<Button variant="ghost" className={size} aria-label={`More actions for ${name}`} title="More actions"><MoreHorizontal /></Button>} />
+      <ActionMenu label={`More actions for ${name}`} items={moreItems(p)} trigger={<Button variant="ghost" className={size} data-act="more" aria-label={`More actions for ${name}`} title="More actions"><MoreHorizontal /></Button>} />
     </>
   );
 }

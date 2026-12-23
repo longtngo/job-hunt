@@ -445,7 +445,7 @@ export const companySummary = ({ companyResearch: c }: JobDetail) => {
 };
 
 /** "I know the client" and "Not the client? Set it": a name box that researches the typed company. The server's 400 shows under it. */
-export function KnowClient({ id, label, link = false }: { id: number; label: string; link?: boolean }) {
+export function KnowClient({ id, label, link = false, className }: { id: number; label: string; link?: boolean; className?: string }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState('');
   const errId = useId();
@@ -457,7 +457,7 @@ export function KnowClient({ id, label, link = false }: { id: number; label: str
     if (!open && refocus.current) opener.current?.focus();
     refocus.current = false;
   }, [open]);
-  if (!open) return <Button ref={opener} size="sm" variant={link ? 'link' : 'outline'} className={cn(link && 'h-auto p-0 text-xs')} onClick={() => setOpen(true)}>{label}</Button>;
+  if (!open) return <Button ref={opener} size="sm" variant={link ? 'link' : 'outline'} className={cn(link && 'h-auto p-0 text-xs', className)} onClick={() => setOpen(true)}>{label}</Button>;
   const close = () => { refocus.current = true; setOpen(false); setName(''); run.reset(); };
   const ready = !!name.trim() && !run.isPending;
   return (

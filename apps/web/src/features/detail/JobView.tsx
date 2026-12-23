@@ -1,8 +1,8 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ElementType, type ReactNode, type RefObject } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ElementType, type FocusEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { ChevronLeft, InfoIcon, XIcon } from 'lucide-react';
-import { BREAKDOWN_KEYS, copy, daysSince, endedWord, localDay, statusLabel, type Ended, type JobDetail, type JobsData, type ProfileData, type Status } from '@jh/shared';
+import { BREAKDOWN_KEYS, copy, daysSince, endedWord, localDay, statusLabel, type Ended, type JobDetail, type JobsData, type ProfileData, type RejectedEntry, type Status } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { UNDO_MS, useApplyEnabled, useDupAnswer, useEnqueue, useMarkViewed, useMarkWakeSeen, useMoveBack, useOkRejected, useOnce, useRun, useSameCopy, useNotDuplicate, useSetStatus, useStaleOk, useUndoDupAnswer, useUndoMove, useUndoMoveBack, useUndoOk } from '@/api/hooks';
@@ -19,7 +19,7 @@ import { focusAfterUndo, focusLost } from '@/lib/return-focus';
 import { useCompact } from '@/lib/use-compact';
 import { useUserActive } from '@/lib/use-user-active';
 import { cn } from '@/lib/utils';
-import { barPlace, JobTools, PlaceButtons, type Acts, type BarPlace, type BarProps, type Lists } from './ActionBar';
+import { barPlace, JobTools, PlaceButtons, Toolbar, type Acts, type BarPlace, type BarProps, type Lists } from './ActionBar';
 import { ApplicationSent } from './ApplicationSent';
 import { CompanyHistory } from './CompanyHistory';
 import { FailedSource } from './FailedSource';
@@ -32,6 +32,7 @@ import { SpecifyDialog } from './SpecifyDialog';
 import { fullWake, readLast, saveLast, snoozeBody, untilFor, type SnoozeKey } from './snooze';
 import { nextOnScreen, readAfterMove } from './afterMove';
 import { useArchive } from './useArchive';
+import { jobControl, jobPanel } from './job-control';
 import { Company, companySummary, Description, handNoAi, KnowClient, Loading, Notes, Timeline, Why } from './Sections';
 
 // Jobs whose stale research this page load already asked the server to refresh: once per job, however often the view renders or opens.
@@ -50,6 +51,8 @@ export interface JobViewProps {
   /** Switches the host to another job (the next one after a decision, another role at the company). */
   onOpen: (id: number) => void;
   onLearned: () => void;
+  /** Opens the setting that filtered the job: a selector in Settings. */
+  onRule?: (target: string) => void;
   onOpenRun: (runId: number, jobId: number) => void;
   onChat: (jobId: number) => void;
   /** Opens the note box; the host keeps it, so it outlives this job's view. */
@@ -64,18 +67,15 @@ export interface JobViewProps {
 function Subtitle({ d }: { d: JobDetail }) {
   const chain = d.via.join(' → ');
   if (d.progress?.phase === 'finding') return <>{chain} → Finding client…</>;
-  if (d.companySource === 'notNamed') return <><span className="text-mid">{d.company}</span>{!!d.via.length && <span className="text-muted-foreground"> · {copy.postedBy(d.via)}</span>}</>;
-  // The company shown is a poster by key, from the post, a found client or a typed one: "posted by", never "Ladders · via Ladders".
-  if (d.companySource === 'poster') return <span className="text-muted-foreground">{copy.postedBy(d.via)}</span>;
+  // The company shown is a poster, or research found none: the client is not named, and the posters are how the job came.
+  if (unnamed(d)) return <><span className="text-mid">{copy.clientNotNamed}</span>{!!chain && <span className="text-muted-foreground"> via {chain}</span>}</>;
   const via = d.via.filter((v) => v !== d.company).join(' → ');
-  if (d.company && via) return <>{d.company}<span className="text-muted-foreground"> · via {via}</span></>;
+  if (d.company && via) return <>{d.company}<span className="text-muted-foreground"> via {via}</span></>;
   return d.company;
 }
-
-// A research failure on a post that came through a poster (or whose chain is unknown, an old parse) can be researched under a typed name.
-// `section`: the Company tab is on screen; when it shows not enough info, its own "I know the client" is the only one.
-const knowClient = (d: JobDetail, section: boolean) =>
-  d.error?.run === 'research' && (d.via.length > 0 || !d.parse?.postedBy) && !(section && d.companyResearch?.searchedAt) && <div className="mt-2"><KnowClient id={d.id} label="I know the client" /></div>;
+const unnamed = (d: JobDetail) => d.companySource === 'notNamed' || d.companySource === 'poster';
+// The user can name the client where none is named, or research failed on a post that came through a poster (or whose chain is unknown, an old parse).
+const canName = (d: JobDetail) => d.progress?.phase !== 'finding' && (unnamed(d) || (d.error?.run === 'research' && (d.via.length > 0 || !d.parse?.postedBy)));
 
 const ago = (iso: string) => { const n = Math.max(0, daysSince(iso)); return n === 0 ? 'today' : n === 1 ? '1 day ago' : `${n} days ago`; };
 
@@ -83,6 +83,7 @@ const ago = (iso: string) => { const n = Math.max(0, daysSince(iso)); return n =
 function where(d: JobDetail, place: BarPlace, lists: Lists, today: string): string {
   if (d.status === 'snoozed') return d.snoozeUntil ? `Snoozed until ${fullWake(new Date(d.snoozeUntil))}` : 'Snoozed, no wake date';
   if (d.status === 'done') {
+    if (d.sameCopy) return `Same job as another ${shortDate(d.statusChangedAt)}`;
     if (d.ended && !d.moved) return `${endedWord(d.ended)} ${shortDate(d.statusChangedAt)}`;
     if (d.moved) return 'Looks like a job you already have';
     const e = lists.rejected.find((x) => x.jobId === d.id);
@@ -109,12 +110,15 @@ function followLine(d: JobDetail, place: BarPlace, today: string): { text: strin
   return due ? { text: `Follow-up ${due.toLowerCase()}${reason}`, due: true } : { text: `Follow up on ${dayLabel(d.followUpOn)}${reason}` };
 }
 
+/** Where in Settings the thing that filtered the job is: the learned rule, the dealbreaker, else the score line. */
+const ruleTarget = (e: RejectedEntry) => (e.rule ? (e.rule.id === null || e.rule.deleted ? '#learning h2' : `#rule-${e.rule.id}`) : e.dealbreaker ? '#preferences h2' : '#auto-dismiss h2');
+
 function Block({ title, children }: { title: string; children: ReactNode }) {
   const id = useId();
   return <section aria-labelledby={id} className="border-b py-3.5 last:border-b-0"><h3 id={id} className="mb-2 text-sm font-semibold">{title}</h3>{children}</section>;
 }
 
-export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLearned, onOpenRun, onChat, onNote, lastPress, Title = 'h2' }: JobViewProps) {
+export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLearned, onRule, onOpenRun, onChat, onNote, lastPress, Title = 'h2' }: JobViewProps) {
   const root = useRef<HTMLDivElement>(null);
   const compact = useCompact();
   const today = localDay();
@@ -142,14 +146,28 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLearne
     if (active && d.wokeAt) markWakeSeen({ ids: [d.id] });
   }, [active, d.id, d.wokeAt, markWakeSeen]);
 
-  // Focus was in this view and what had it is gone (a move swapped the buttons): the button that took its place (Snooze, Change date, the
-  // bell), else the heading. Never left on the page's body, where the next key would go nowhere.
-  // "Was on the bar": set by a decision, and by focus entering the toolbar; focus moving elsewhere in the view clears it.
-  const had = useRef(false);
+  // Only a control on the bar that itself went away while it had focus (a move swapped the buttons) sends focus on: to the button that took
+  // its place (Snooze, Change date, the stage), else the heading. A user who had left it, and then a refetch, moves nothing.
+  const held = useRef<HTMLButtonElement | null>(null);
   const slot = () => root.current?.querySelector<HTMLElement>('[data-act="delay"], [data-act="stage"]') ?? root.current?.querySelector<HTMLElement>('[data-job-title]');
   useLayoutEffect(() => {
-    if (had.current && focusLost(root.current)) slot()?.focus();
+    if (!held.current || held.current.isConnected || !focusLost(root.current)) return;
+    held.current = null;
+    slot()?.focus();
   });
+  const focusIn = (e: FocusEvent) => { if (e.currentTarget.contains(e.target)) held.current = e.target.closest('[role="toolbar"]') ? (e.target as HTMLButtonElement) : null; };
+  // Focus leaving for somewhere in this job's own menu or box is not the user leaving the button; nor is a button going disabled or away.
+  const focusOut = (e: FocusEvent) => {
+    const t = e.target, over = (e.relatedTarget as Element | null)?.closest('[role="menu"], [role="dialog"]');
+    if (over && !over.contains(e.currentTarget)) return;
+    queueMicrotask(() => { if (held.current === t && held.current.isConnected && !held.current.disabled) held.current = null; });
+  };
+  // A key held down repeats onto whatever takes focus next (the next job's button, a menu's first entry): only its first press counts.
+  const noRepeat = (e: KeyboardEvent) => {
+    if (!e.repeat || (e.key !== 'Enter' && e.key !== ' ') || !(e.target as Element).closest('button, a, [role="menuitem"]')) return;
+    e.preventDefault();
+    e.stopPropagation();
+  };
   // A job that opens with focus on nothing (its panel was still loading, or it took the last one's place) starts on its heading.
   useLayoutEffect(() => { if (focusLost(root.current)) root.current?.querySelector<HTMLElement>('[data-job-title]')?.focus(); }, []);
   // An Undo pressed on a message while this view is open: the message goes, so once the job is back the same button takes focus.
@@ -185,7 +203,12 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLearne
   const move = (to: Status, finish?: Ended) => {
     const { go, reopen } = after();
     void setStatus.mutateAsync({ id: d.id, status: to, from: d.status, ...(finish && ENDING[finish]) }).then(
-      (r) => { moveToast(d, to, r.eventId, (id) => undo(id, reopen), finish && { ended: finish, note: (eventId) => onNote(noteRequest(d, eventId, finish)) }); go(); },
+      (r) => { moveToast(d, to, r.eventId, (id) => undo(id, reopen), finish && { ended: finish, note: (eventId) => {
+        // Sonner hands focus back as it leaves the message; let it before the box takes focus, or it takes it from the box.
+        const a = document.activeElement;
+        if (a instanceof HTMLElement && a.closest('[data-sonner-toaster]')) a.blur();
+        onNote(noteRequest(d, eventId, finish));
+      } }); go(); },
       (e: Error) => moveFailedToast(d, e, () => move(to, finish)),
     );
   };
@@ -195,9 +218,13 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLearne
   const [specify, setSpecify] = useState<{ initial?: Date; from: SnoozeFrom } | null>(null);
   const snooze = (until: Date | null, retry: () => void) => {
     // Changing a snoozed job's date keeps its status: nowhere to go.
-    const { go, reopen } = d.status === 'snoozed' ? { go: () => undefined, reopen: undefined } : after();
+    const again = d.status === 'snoozed';
+    const { go, reopen } = again ? { go: () => undefined, reopen: undefined } : after();
+    const send = (to: Date | null) => setStatus.mutateAsync({ id: d.id, status: 'snoozed', from: again ? d.status : 'snoozed', ...snoozeBody(to) });
+    const old = d.snoozeUntil ? new Date(d.snoozeUntil) : null;
+    const change = () => focusAfterUndo(() => jobControl('[data-act="delay"]'), send(old).catch((e: Error) => { moveFailedToast(d, e, change, 'snooze'); throw e; }), jobPanel);
     void setStatus.mutateAsync({ id: d.id, status: 'snoozed', from: d.status, ...snoozeBody(until) }).then(
-      (r) => { snoozeToast(d, until, r.eventId, (id) => undo(id, reopen)); go(); },
+      (r) => { snoozeToast(d, until, r.eventId, (id) => undo(id, reopen), again ? change : undefined); go(); },
       (e: Error) => moveFailedToast(d, e, retry, 'snooze'),
     );
   };
@@ -219,8 +246,14 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLearne
   const rejected = lists.rejected.find((e) => e.jobId === d.id);
   const listed = lists.duplicates?.find((e) => e.jobId === d.id);
   const sentence = jobInSentence(d, true);
-  const answered = (p: Promise<unknown>, text: string, takeBack: () => Promise<unknown>) => void p.then(
-    () => toast(text, { duration: UNDO_MS, action: { label: 'Undo', onClick: () => backFocus(takeBack()) } }),
+  // `where`: the list the job is in again once the answer is taken back.
+  const answered = (p: Promise<unknown>, text: string, takeBack: () => Promise<unknown>, where = 'Filtered') => void p.then(
+    () => toast(text, { duration: UNDO_MS, action: { label: 'Undo', onClick: () => {
+      const undone = takeBack();
+      if (document.querySelector('[data-job-view]')) focusAfterUndo(() => jobControl('[data-act="delay"]', '[data-act="stage"]'), undone, jobPanel);
+      else backFocus(undone);
+      void undone.then(() => toast(`${sentence} is back in ${where}.`, { duration: UNDO_MS }), () => undefined); // the MutationCache toasts a refusal
+    } } }),
     () => undefined, // the MutationCache toasts the server's message
   );
   const keepOut = () => {
@@ -238,7 +271,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLearne
   const different = () => {
     if (d.stopped || !d.moved) return notDuplicate.mutate(d.id);
     const { eventId } = d.moved;
-    answered(answer.mutateAsync({ same: false, eventId }), copy.rejected.backToast(sentence), () => undoAnswer.mutateAsync({ eventId }));
+    answered(answer.mutateAsync({ same: false, eventId }), copy.rejected.backToast(sentence), () => undoAnswer.mutateAsync({ eventId }), listed ? 'Filtered' : 'Finished');
   };
 
   // Apply for me, as the Inbox starts it: the four basics first when they were never confirmed.
@@ -267,7 +300,6 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLearne
     const now = performance.now();
     if (now - lastPress.current < 350) return;
     lastPress.current = now;
-    had.current = true;
     f(...a);
   };
   const rescore = () => run.mutate({ id: d.id, kind: 'score' });
@@ -298,7 +330,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLearne
   const readFailed = working && d.error?.run === 'read';
   // A stopped copy is carried on only from its note: the three runs would skip that decision.
   const runs = { read: !d.stopped && d.url !== '', research: !d.stopped, score: !d.stopped && !handNoAi(d), busy: run.isPending || !!d.progress, sending: setStatus.isPending || pending('apply') };
-  const bar: BarProps = { d, place, compact, act, followUp: { ...follow, inDays: decide(follow.inDays), save: decide(follow.save) }, last, canApply, runOpen, listedCopy: !!listed, runs };
+  const bar: BarProps = { d, place, compact, act, followUp: { ...follow, inDays: decide(follow.inDays), pick: decide(follow.pick) }, last, canApply, runOpen, listedCopy: !!listed, runs };
 
   // A copy waiting on you, or moved by the AI, opens on the two posts side by side.
   const compared = !!d.duplicateOf && (d.stopped || !!d.moved) && d.matchConfidence !== undefined && !d.matchFailed ? d.duplicateOf : null;
@@ -354,23 +386,24 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLearne
   const trigger = (from: string | undefined) => root.current?.querySelector<HTMLElement>(`[data-snooze-from="${from}"]`) ?? root.current?.querySelector<HTMLElement>('[data-act="delay"], [data-job-title]');
 
   return (
-    <div ref={root} data-job-view className="@container flex h-full min-h-0 flex-col text-sm" onFocusCapture={(e) => { if (e.currentTarget.contains(e.target)) had.current = !!e.target.closest('[role="toolbar"]'); }}>
+    <div ref={root} data-job-view className="@container flex h-full min-h-0 flex-col text-sm" onFocusCapture={focusIn} onBlurCapture={focusOut} onKeyDownCapture={noRepeat}>
       {compact ? (
-        <div className="flex items-center gap-1 border-b px-2 py-1">{close}<span className="flex-1" />{!working && <JobTools {...bar} />}</div>
+        <div className="flex flex-wrap items-center gap-1 border-b px-2 py-1">{close}<span className="flex-1" />{!working && <JobTools {...bar} />}</div>
       ) : (
-        <div {...(!working && { role: 'toolbar', 'aria-label': toolbar })} className="flex items-center gap-2 border-b px-4 py-2 @max-[700px]:gap-1 @max-[700px]:px-3">
-          {!working && <PlaceButtons {...bar} />}
-          <span className="flex-1" />
-          {!working && <JobTools {...bar} />}
-          {close}
-        </div>
+        <Toolbar on={!working} label={toolbar} className="flex items-start gap-2 border-b px-4 py-2 @max-[700px]:gap-1 @max-[700px]:px-3">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 @max-[700px]:gap-1">{!working && <PlaceButtons {...bar} />}</div>
+          <div className="flex shrink-0 items-center gap-2 @max-[700px]:gap-1">{!working && <JobTools {...bar} />}{close}</div>
+        </Toolbar>
       )}
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 pt-4 pb-8 max-sm:px-4" data-job-scroll>
         <div className="flex items-start gap-3">
           <div className="min-w-0 flex-1">
             <Title tabIndex={-1} data-job-title className="text-xl leading-tight font-semibold wrap-anywhere outline-none">{readFailed ? "Couldn't read this job post" : (d.title ?? (d.company ? 'Job' : linkLabel(d.url)))}</Title>
             {d.archived && <Badge className="mt-1 bg-mid-soft font-medium text-mid">Archived</Badge>}
-            <p data-slot="job-subtitle" className={cn('mt-1', readFailed ? 'break-all' : 'break-words')}>{readFailed ? d.url : <Subtitle d={d} />}</p>
+            <div className="mt-1 flex flex-wrap items-center gap-x-3">
+              <p data-slot="job-subtitle" className={cn('min-w-0', readFailed ? 'break-all' : 'break-words')}>{readFailed ? d.url : <Subtitle d={d} />}</p>
+              {!readFailed && canName(d) && <KnowClient id={d.id} label="I know the company" link className="max-[839px]:min-h-11" />}
+            </div>
           </div>
           {/* A possible duplicate stopped before it was scored says nothing with a "-" tile. */}
           {!d.stopped && (
@@ -383,7 +416,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLearne
         {!working && (
           <>
             <p className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1">
-              <span className="font-semibold">{d.salaryShort == null || d.salaryShort === copy.notListed ? copy.salaryNotListed : d.salaryShort}</span>
+              <span className="font-semibold">{d.salaryShort == null || d.salaryShort === copy.notListed ? 'Pay not listed' : d.salaryShort}</span>
               <span>{[...new Set([d.workMode, d.location === copy.notListed ? null : d.location].filter(Boolean))].join(', ') || copy.locationNotListed}</span>
               <span className={place === 'follow' ? 'text-mid' : 'text-muted-foreground'}>{where(d, place, lists, today)}</span>
               {nextRound && <span className="font-semibold">{nextRound.kind}{nextRound.scheduledAt && `: ${shortDate(nextRound.scheduledAt)}`}</span>}
@@ -394,15 +427,18 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLearne
         )}
         {readFailed ? <FailedSource job={d} onArchive={archive} />
           : working ? (
-            <div>{!d.error && <h3 className="mt-5 mb-2 text-sm font-semibold">Progress</h3>}<Progress job={d} onFix={() => undefined} onArchive={archive} retry="Try again" />{d.progress?.step === 3 && !d.progress.waiting && !d.error && <div className="mt-4"><Loading progress={d.progress} /></div>}{knowClient(d, false)}{d.error?.kind === 'unknown' && <FailureTail id={d.id} run={d.error.run} />}</div>
+            <div><Progress job={d} onFix={() => undefined} onArchive={archive} boxed />{d.progress?.step === 3 && !d.progress.waiting && !d.error && <div className="mt-4"><Loading progress={d.progress} /></div>}{d.error?.kind === 'unknown' && <FailureTail id={d.id} run={d.error.run} />}</div>
           ) : (
             <>
-              {d.error?.run === 'read' ? <FailedSource job={d} onArchive={archive} inline /> : (d.error || d.progress) && <div className="mt-3" role="status"><Progress job={d} onFix={() => undefined} retry="Try again" />{knowClient(d, shown === 'company')}{d.error?.kind === 'unknown' && <FailureTail id={d.id} run={d.error.run} />}</div>}
+              {d.error?.run === 'read' ? <FailedSource job={d} onArchive={archive} inline /> : (d.error || d.progress) && <div role="status"><Progress job={d} onFix={() => undefined} boxed />{d.error?.kind === 'unknown' && <FailureTail id={d.id} run={d.error.run} />}</div>}
               {basics && <div className="mt-3"><MissingBasics jobIds={[d.id]} onCancel={() => setBasics(false)} onStarted={(res) => { setBasics(false); onOpenRun(res.queued[0].runId, d.id); refused(res.skipped); }} /></div>}
               {place === 'filtered' && rejected && (
-                <div className="mt-3 flex gap-2 rounded-md bg-new-soft px-3 py-2 text-new">
-                  <InfoIcon aria-hidden className="mt-0.5 size-4 shrink-0" />
-                  <p className="min-w-0 wrap-anywhere">{copy.rejected.reason(rejected.score, rejected.below, rejected.refresh, false)}{rejected.rule ? ` ${copy.rejected.ruleLead} ${rejected.rule.text}` : rejected.dealbreaker ? ` ${copy.rejected.userDealbreaker(rejected.dealbreaker)}` : ''}</p>
+                <div className="mt-3 flex gap-2 rounded-md bg-new-soft px-3 py-2">
+                  <InfoIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-new" />
+                  <p className="min-w-0 wrap-anywhere">
+                    {copy.rejected.reason(rejected.score, rejected.below, rejected.refresh, false)}{rejected.rule ? ` ${copy.rejected.ruleLead} ${rejected.rule.text}` : rejected.dealbreaker ? ` ${copy.rejected.userDealbreaker(rejected.dealbreaker)}` : ''}
+                    {onRule && <>{' '}<Button variant="link" className="h-auto p-0 align-baseline underline max-[839px]:min-h-11" onClick={() => onRule(ruleTarget(rejected))}>{rejected.rule || rejected.dealbreaker ? 'See the rule' : 'See the limit'}</Button></>}
+                  </p>
                 </div>
               )}
               <DuplicateNote job={d} onOpen={onOpen} detail barred />
@@ -416,16 +452,18 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLearne
                 </div>
               )}
               <Tabs value={shown} onValueChange={pick} className="mt-4 gap-4">
-                <TabsList variant="line" aria-label="About this job" className="w-full justify-start gap-5 overflow-x-auto border-b p-0 group-data-horizontal/tabs:h-11 max-sm:gap-3 @max-[400px]:gap-2 @max-[370px]:[&_button]:text-xs">
-                  {tabs.map((t) => <TabsTrigger key={t.k} value={t.k} title={t.title} className="h-11 flex-none px-0 text-sm group-data-horizontal/tabs:after:bottom-0">{t.label}</TabsTrigger>)}
+                <TabsList variant="line" aria-label="About this job" className="w-full justify-start gap-5 flex-wrap border-b p-0 group-data-horizontal/tabs:h-auto max-sm:gap-3 @max-[400px]:gap-2 @max-[370px]:[&_button]:text-xs">
+                  {tabs.map((t) => <TabsTrigger key={t.k} value={t.k} title={t.title} className="h-11 flex-none px-0 text-sm group-data-horizontal/tabs:after:bottom-0 after:bg-primary">{t.label}</TabsTrigger>)}
                 </TabsList>
-                {tabs.map((t) => (seen.has(t.k) || t.k === shown) && <TabsContent key={t.k} value={t.k} forceMount hidden={t.k !== shown} tabIndex={-1}>{t.body}</TabsContent>)}
+                {tabs.map((t) => <TabsContent key={t.k} value={t.k} forceMount hidden={t.k !== shown} tabIndex={-1}>{(seen.has(t.k) || t.k === shown) && t.body}</TabsContent>)}
               </Tabs>
             </>
           )}
       </div>
-      {compact && !working && <div role="toolbar" aria-label={toolbar} className="flex items-center gap-2 border-t px-3 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] @max-[400px]:gap-1 @max-[400px]:px-2 @max-[400px]:[&_a]:px-2 @max-[400px]:[&_button]:px-2"><PlaceButtons {...bar} /></div>}
-      {followAt && <FollowUpDialog d={d} focus={followAt} onClose={() => setFollowAt(null)} onCloseAutoFocus={(e) => { e.preventDefault(); root.current?.querySelector<HTMLElement>('[data-act="bell"], [data-act="delay"], [data-job-title]')?.focus(); }} />}
+      {compact && !working && <Toolbar on label={toolbar} className="flex flex-wrap items-center gap-2 border-t px-3 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] @max-[400px]:gap-1 @max-[400px]:px-2 @max-[400px]:[&_a]:px-2 @max-[400px]:[&_button]:px-2"><PlaceButtons {...bar} /></Toolbar>}
+      {followAt && <FollowUpDialog d={d} focus={followAt} onSave={follow.save} onClose={() => setFollowAt(null)}
+        // Opened from the bell, or from "..." where the bar has none.
+        onCloseAutoFocus={(e) => { e.preventDefault(); jobControl('[data-act="bell"]', '[data-act="more"]')?.focus(); }} />}
       {specify && <SpecifyDialog company={jobInSentence(d)} initial={specify.initial} onSnooze={(until) => snoozeAt(until, specify.from)} onCancel={() => setSpecify(null)}
         // Radix would return focus to the menu item that opened it, which is gone.
         onCloseAutoFocus={(e) => { e.preventDefault(); trigger(specifyFrom)?.focus(); }} />}

@@ -1,4 +1,5 @@
 import { useId, useState } from 'react';
+import { TriangleAlertIcon } from 'lucide-react';
 import { inputRefused } from '@/api/client';
 import { copy, type JobDetail } from '@jh/shared';
 import { Button } from '@/components/ui/button';
@@ -33,7 +34,14 @@ export function FailedSource({ job: j, onArchive, inline = false }: { job: JobDe
   const said = setSource.error ? errId : undefined; // the refusal under both boxes: each points at it while it shows
   return (
     <div className={inline ? undefined : 'px-5 pb-6'}>
-      <p className="mt-3 text-sm">{err && sentence(err.message)} Give the app the post another way and it will parse, research and score it from that.</p>
+      {err && (
+        <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md bg-mid-soft px-3 py-2 text-sm">
+          <TriangleAlertIcon aria-hidden className="size-4 shrink-0 text-mid" />
+          <p className="min-w-0 flex-1 basis-40 wrap-anywhere"><b>Couldn't read the post. </b>{sentence(err.message)}</p>
+          {err.kind !== 'site_blocked' && j.url !== '' && <Button variant="outline" className="ml-auto h-9 bg-background max-[839px]:h-11" disabled={run.isPending} onClick={() => run.mutate({ id: j.id, kind: 'read', fromLink: true })}>Try again</Button>}
+        </div>
+      )}
+      <p className="mt-3 text-sm">Give the app the post another way and it will parse, research and score it from that.</p>
       {err?.kind === 'unknown' && <FailureTail id={j.id} run={err.run} />}
       <div className="mt-3 grid gap-1.5">
         <Label htmlFor="pdf-path">PDF file path</Label>
@@ -48,7 +56,6 @@ export function FailedSource({ job: j, onArchive, inline = false }: { job: JobDe
       {setSource.error && <p id={errId} role="alert" className="mt-2 text-xs text-lo">{setSource.error.message}</p>}
       <div className="mt-3 flex gap-1.5">
         <Button disabled={setSource.isPending || !(path || text.trim())} onClick={read}>Read it</Button>
-        {err?.kind !== 'site_blocked' && j.url !== '' && <Button variant="outline" disabled={run.isPending} onClick={() => run.mutate({ id: j.id, kind: 'read', fromLink: true })}>Retry the link</Button>}
         {!inline && <Button variant="ghost" onClick={(e) => { if (e.detail < 2) onArchive(); }}>{j.archived ? 'Restore' : 'Archive'}</Button>}
       </div>
     </div>

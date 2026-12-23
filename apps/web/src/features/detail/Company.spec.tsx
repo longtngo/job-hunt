@@ -104,7 +104,7 @@ describe('Company section', () => {
         research: research({ name: 'Turing', facts: ALL, own: false, forJob: { id: 9, company: 'Turing', companySource: 'client', via: ['Ladders'], url: 'https://a.com/j/9', status: 'ingested', archived: false, title: 'AI Trainer', history: [] } }),
       }),
     }));
-    expect(subtitle().textContent).toBe('Turing · via Ladders → Dice');
+    expect(subtitle().textContent).toBe('Turing via Ladders → Dice');
     const s = within(section());
     expect(within(s.getByTestId('chain')).getAllByTestId('chip').map((c) => c.textContent)).toEqual(['LinkedIn', 'Ladders (aggregator)', 'Dice', 'Turing']);
     expect(within(s.getByTestId('chain')).getAllByTestId('chip').at(-1)!.className).toContain('text-primary');
@@ -142,25 +142,25 @@ describe('Company section', () => {
     expect(within(section()).getByText(`Researched Nov 19 for another job (${text}) · kept until Dec 19`)).toBeTruthy();
   });
 
-  it('a poster shown as the company (first research failed) reads "posted by", not "via"', async () => {
+  it('a poster shown as the company (first research failed) reads "Client not named via", and offers to name it', async () => {
     await open(detail(15, { company: 'ladders ', companySource: 'poster', via: ['Ladders'], status: 'initialized', score: null, scoreDetail: null, companyResearch: null, error: { run: 'research', kind: 'ai_timeout', message: 'Timed out.' } }));
-    expect(subtitle().textContent).toBe('posted by Ladders');
-    expect(subtitle().textContent).not.toContain('via');
+    expect(subtitle().textContent).toBe('Client not named via Ladders');
+    expect(screen.getByRole('button', { name: 'I know the company' })).toBeTruthy();
   });
 
-  it('the post\'s own company "Ladders Inc" is its poster "Ladders" by key (server companySource): "posted by Ladders"', async () => {
+  it('the post\'s own company "Ladders Inc" is its poster "Ladders" by key (server companySource): the client is not named', async () => {
     await open(detail(19, { company: 'Ladders Inc', companySource: 'poster', via: ['Ladders'], companyResearch: null }));
-    expect(subtitle().textContent).toBe('posted by Ladders');
+    expect(subtitle().textContent).toBe('Client not named via Ladders');
   });
 
-  it('a client not named with two posters reads "posted by" the whole chain, as its card does', async () => {
+  it('a client not named with two posters reads "via" the whole chain', async () => {
     await open(detail(18, { company: copy.clientNotNamed, companySource: 'notNamed', via: ['Ladders', 'Dice'], companyResearch: null }));
-    expect(subtitle().textContent).toBe('Client not named · posted by Ladders → Dice');
+    expect(subtitle().textContent).toBe('Client not named via Ladders → Dice');
   });
 
   it('a found client that came via a poster keeps "<client> · via <poster>"', async () => {
     await open(detail(16, { company: 'Turing', via: ['Ladders'], ...posted([{ name: 'Ladders', kind: 'aggregator' }]), companyResearch: company({ client: { name: 'Turing', how: 'search', sure: 'high' }, research: research({ name: 'Turing' }) }) }));
-    expect(subtitle().textContent).toBe('Turing · via Ladders');
+    expect(subtitle().textContent).toBe('Turing via Ladders');
   });
 
   // F4: the real detail of a Ladders job whose re-read the quick check skipped: its research (client Acme, named in the old post) predates
@@ -197,7 +197,7 @@ describe('Company section', () => {
       companyResearch: { ...d.companyResearch!, client: { name: 'Trase Systems', how: 'search', sure: 'high', poster: 'Ladders' }, sinceRead: true },
     });
     expect(d.parse?.postedBy).toBeUndefined();
-    expect(subtitle().textContent).toBe('Trase Systems · via Ladders');
+    expect(subtitle().textContent).toBe('Trase Systems via Ladders');
     expect(within(within(section()).getByTestId('chain')).getAllByTestId('chip').map((c) => c.textContent)).toEqual(['LinkedIn', 'Ladders', 'Trase Systems']);
   });
 
@@ -218,7 +218,7 @@ describe('Company section', () => {
       company: copy.clientNotNamed, companySource: 'notNamed', via: ['Ladders'],
       ...posted([{ name: 'Ladders', kind: 'aggregator' }]), companyResearch: company({ client: null, why: 'Ladders does not name it.', searchedAt: at(11, 25), research: null }),
     }));
-    expect(subtitle().textContent).toBe('Client not named · posted by Ladders');
+    expect(subtitle().textContent).toBe('Client not named via Ladders');
     expect(within(subtitle() as HTMLElement).getByText('Client not named').className).toContain('text-mid');
     const s = within(section());
     expect(summary()).toBe('client not named');
@@ -275,7 +275,7 @@ describe('Company section', () => {
     const fresh = (id: number, o: Partial<JobDetail>) => detail(id, { status: 'initialized', score: null, scoreDetail: null, companyResearch: null, ...o });
     const below = (text: string) => {
       const t = screen.getByText(text, { normalizer: (x) => x });
-      expect(screen.getByText('Progress').compareDocumentPosition(t) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(document.querySelector('[data-job-scroll] b')!.compareDocumentPosition(t) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(t.nextElementSibling?.getAttribute('data-testid')).toBe('skeleton');
       expect(screen.getAllByTestId('skeleton')).toHaveLength(3);
       expect(screen.queryByTestId('section-title')).toBeNull();
@@ -286,7 +286,7 @@ describe('Company section', () => {
       ['finding the client', finding('-Evil $HOME | [x] *\nnext'), 'Looking for the client -Evil $HOME | [x] *\nnext is hiring for…'],
     ])('%s: the running text and skeleton lines show below the Progress block', async (_l, progress, text) => {
       await open(fresh(20, { progress }));
-      expect(screen.getByText(`Step 3 of 4: ${progress.label}`, { normalizer: (x) => x })).toBeTruthy();
+      expect(screen.getByText(progress.label, { selector: 'b', normalizer: (x) => x }).parentElement!.textContent).toContain('Step 3 of 4. You can carry on with other jobs.');
       below(text);
     });
 
@@ -894,7 +894,7 @@ describe('research failure view', () => {
   it('a failed first research on a post that came via a poster offers "I know the client", which researches the typed name', async () => {
     await open(failed({ via: ['Ladders'] }));
     expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'I know the client' }));
+    fireEvent.click(screen.getByRole('button', { name: 'I know the company' }));
     fireEvent.change(screen.getByRole('textbox', { name: 'Client company name' }), { target: { value: 'Turing' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(posts()).toEqual([{ kind: 'research', client: 'Turing' }]));
@@ -903,33 +903,32 @@ describe('research failure view', () => {
   it('an old parse (no chain known) offers it too', async () => {
     const d = failed({});
     await open({ ...d, parse: { ...d.parse!, postedBy: undefined } });
-    expect(screen.getByRole('button', { name: 'I know the client' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'I know the company' })).toBeTruthy();
   });
 
   it('a direct post, or a failure of another step, does not', async () => {
     const r = await open(failed({}));
-    expect(screen.queryByRole('button', { name: 'I know the client' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'I know the company' })).toBeNull();
     r.unmount();
     await open(failed({ via: ['Ladders'], error: { run: 'score', kind: 'ai_timeout', message: 'Timed out.' } }));
-    expect(screen.queryByRole('button', { name: 'I know the client' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'I know the company' })).toBeNull();
   });
 
-  it('one "I know the client" only: when the section shows not enough info, the failure view adds none', async () => {
-    await open(failed({ status: 'applied', score: 7, via: ['Ladders'], ...posted([{ name: 'Ladders', kind: 'aggregator' }]), companyResearch: company({ client: null, searchedAt: at(11, 25), research: null }) }));
-    expect(screen.getAllByRole('button', { name: 'I know the client' })).toHaveLength(1);
-    expect(within(section()).getByRole('button', { name: 'I know the client' })).toBeTruthy();
+  it('a named company: the failure offers one "I know the company", under the heading', async () => {
+    await open(failed({ status: 'applied', score: 7, via: ['Ladders'], ...posted([{ name: 'Ladders', kind: 'aggregator' }]), companyResearch: company({}) }));
+    expect(screen.getAllByRole('button', { name: 'I know the company' })).toHaveLength(1);
     expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
   });
 
   it('a new job (no sections shown) whose earlier search found no client still offers it with the failure', async () => {
     await open(failed({ via: ['Ladders'], ...posted([{ name: 'Ladders', kind: 'aggregator' }]), companyResearch: company({ client: null, searchedAt: at(11, 25), research: null }) }));
     expect(screen.queryByRole('tab', { name: /^Company/ })).toBeNull();
-    expect(screen.getAllByRole('button', { name: 'I know the client' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'I know the company' })).toHaveLength(1);
   });
 
   it('past the Inbox, the inline failure offers it as well', async () => {
     await open(failed({ status: 'applied', score: 7, via: ['Ladders'], ...posted([{ name: 'Ladders', kind: 'aggregator' }]), companyResearch: company({}) }));
-    expect(screen.getByRole('button', { name: 'I know the client' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'I know the company' })).toBeTruthy();
   });
 });
 

@@ -86,33 +86,39 @@ describe('DetailSheet', () => {
     it('one job, none the same: counted under its last state, a different role', async () => {
       await open(detail(5, { company: 'Rula', companyJobs: [o(1, false)] }));
       openHist();
-      expect(screen.getByText('1 other job: 1 set aside. It is a different role.')).toBeTruthy();
+      expect(screen.getByText('1 other job: 1 filtered. It is a different role.')).toBeTruthy();
     });
     it('the AI-matched job reads "Same opening (AI)"; another same job reads "Same role"; a job with no poster is named by its link host', async () => {
       await open(detail(5, { company: 'Rula', matchedBy: 'ai', duplicateOf: o(1, true) as never, companyJobs: [o(1, true), o(2, true)] }));
       const items = within(openHist()).getAllByRole('listitem');
-      expect(within(items[0]).getByText(/^Same opening \(AI\) · on Ashby$/)).toBeTruthy();
-      expect(within(items[1]).getByText(/^Same role · on Ashby$/)).toBeTruthy();
+      expect(within(items[0]).getByText('Same opening (AI)').parentElement!.textContent).toBe('Same opening (AI), on Ashby');
+      expect(within(items[1]).getByText('Same role').parentElement!.textContent).toBe('Same role, on Ashby');
     });
-    it('one span per event with its own tone: applied green, rejected red, in your Inbox amber, set aside and archived muted', async () => {
-      const hist = [{ kind: 'applied', at: '2026-12-04T12:00:00Z' }, { kind: 'done', outcome: 'Rejected', at: '2026-12-06T12:00:00Z' }, { kind: 'done', outcome: 'Abandoned', at: '2026-12-07T12:00:00Z' }, { kind: 'archived', at: '2026-12-08T12:00:00Z' }, { kind: 'inbox' }];
+    it('each event in words with its own tone: applied green, rejected red, the rest muted; how a job ended as the server says it', async () => {
+      const at = (d: number) => `2026-12-${String(d).padStart(2, '0')}T12:00:00Z`;
+      const hist = [{ kind: 'applied', at: at(4) }, { kind: 'done', outcome: 'Rejected', ended: 'rejected', at: at(6) }, { kind: 'done', outcome: 'Abandoned', ended: 'passed', at: at(7) }, { kind: 'done', outcome: 'Abandoned', ended: 'noReply', at: at(8) }, { kind: 'done', outcome: 'Abandoned', ended: 'withdrew', at: at(9) },
+        { kind: 'done', outcome: 'Abandoned', ended: 'passed', sameCopy: true, at: at(10) }, { kind: 'done', outcome: 'Abandoned', at: at(11) }, { kind: 'done', outcome: 'Rejected', at: at(12) }, { kind: 'archived', at: at(13) }, { kind: 'inbox' }];
       await open(detail(5, { company: 'Rula', companyJobs: [o(1, false, { history: hist })] }));
       const li = within(openHist()).getByRole('listitem');
-      const spans = ['Applied ', 'Rejected ', 'Set aside ', 'Archived ', 'In your Inbox'].map((t) => within(li).getByText(new RegExp(`^${t}`)));
-      expect(spans.map((e) => e.querySelector('i')!.className.match(/bg-(hi|lo|mid|muted-foreground)/)![0])).toEqual(['bg-hi', 'bg-lo', 'bg-muted-foreground', 'bg-muted-foreground', 'bg-mid']);
-      expect(spans[0].textContent).toBe('Applied Dec 4');
+      const spans = ['Applied Dec 4', 'Rejected Dec 6', 'Passed Dec 7', 'No reply Dec 8', 'Withdrew Dec 9', 'Same job as another Dec 10', 'Filtered Dec 11', 'Rejected Dec 12', 'Archived Dec 13', 'In your Inbox'].map((t) => within(li).getByText(t));
+      expect(spans.map((e) => e.className.match(/text-(primary|lo|muted-foreground)/)![1])).toEqual(['primary', 'lo', 'muted-foreground', 'muted-foreground', 'muted-foreground', 'muted-foreground', 'muted-foreground', 'lo', 'muted-foreground', 'muted-foreground']);
     });
-    it('a move the AI made as a copy reads "Moved to Done by the AI as a copy", not "Set aside"', async () => {
+    it.each([['passed', 'passed'], ['noReply', 'no reply'], ['withdrew', 'withdrew'], ['accepted', 'accepted'], ['rejected', 'rejected'], [undefined, 'filtered']])('a job that ended %s is counted as %s', async (ended, word) => {
+      await open(detail(5, { company: 'Rula', companyJobs: [o(1, false, { status: 'done', history: [{ kind: 'done', outcome: 'Abandoned', ended, at: '2026-12-07T12:00:00Z' }] })] }));
+      openHist();
+      expect(screen.getByText(`1 other job: 1 ${word}. It is a different role.`)).toBeTruthy();
+    });
+    it('a move the AI made as a copy reads "Moved to Done by the AI as a copy", not how it ended', async () => {
       const hist = [{ kind: 'done', outcome: 'Abandoned', byAi: true, at: '2026-12-16T12:00:00Z' }];
       await open(detail(5, { company: 'Rula', companyJobs: [o(1, false, { history: hist })] }));
       const li = within(openHist()).getByRole('listitem');
       expect(within(li).getByText('Moved to Done by the AI as a copy Dec 16')).toBeTruthy();
-      expect(within(li).queryByText(/Set aside/)).toBeNull();
+      expect(within(li).queryByText(/Passed|Filtered/)).toBeNull();
     });
     it('a title-matched same job reads "Same role", not the AI wording', async () => {
       await open(detail(5, { company: 'Rula', matchedBy: 'title', duplicateOf: o(1, true) as never, companyJobs: [o(1, true)] }));
       openHist();
-      expect(screen.getByText(/^Same role · on/)).toBeTruthy();
+      expect(screen.getByText('Same role')).toBeTruthy();
     });
     it('a title click opens that job', async () => {
       const onOpen = vi.fn();
@@ -138,7 +144,7 @@ describe('DetailSheet', () => {
       ];
       await open(detail(9, { company: 'Rula', companyJobs: jobs as never }));
       expect(screen.getByRole('tab', { name: 'History 8' })).toBeTruthy();
-      expect(within(openHist()).getByText('8 other jobs: 2 rejected, 1 applied, 1 set aside, 1 moved as a copy, 1 archived, 1 in your Inbox, 1 accepted. All are different roles.')).toBeTruthy();
+      expect(within(openHist()).getByText('8 other jobs: 2 rejected, 1 applied, 2 filtered, 1 archived, 1 in your Inbox, 1 accepted. All are different roles.')).toBeTruthy();
     });
 
     it('12 jobs: five cards, then Load more adds five, then the last two and the button goes', async () => {
@@ -184,17 +190,14 @@ describe('DetailSheet', () => {
     const sec = openHist();
     const items = within(sec).getAllByRole('listitem');
     expect(items.map((li) => li.getAttribute('data-same'))).toEqual(['true', 'false']);
-    expect(within(items[0]).getByText(/^Same role · on Ashby/)).toBeTruthy();
-    expect(within(items[1]).getByText(/^Different role · on Built In/)).toBeTruthy();
-    expect(within(sec).getByText('2 other jobs: 1 set aside, 1 in your Inbox. The marked one is the same role as this.')).toBeTruthy();
-    expect(items[0].className).toContain('border-primary');
-    expect(items[1].className).not.toContain('border-primary');
+    expect(within(items[0]).getByText('Same role').parentElement!.textContent).toBe('Same role, on Ashby');
+    expect(within(items[1]).getByText(/^Different role/).parentElement!.textContent).toMatch(/^Different role, on Built In/);
+    expect(within(sec).getByText('2 other jobs: 1 filtered, 1 in your Inbox. The marked one is the same role as this.')).toBeTruthy();
     expect(items[0].className).toContain('bg-accent');
     expect(items[1].className).not.toContain('bg-accent');
-    const ev = within(items[0]).getByText(/^Applied /); // one span per event, text-xs muted, its own tone dot
+    const ev = within(items[0]).getByText(/^Applied /); // one span per event, in its own tone
     expect(ev.className).toContain('text-xs');
-    expect(ev.className).toContain('text-muted-foreground');
-    expect(ev.querySelector('i')!.className).toContain('bg-hi');
+    expect(ev.className).toContain('text-primary');
   });
 
   describe('the New mark', () => {
@@ -956,22 +959,22 @@ describe('DetailSheet', () => {
         await waitFor(() => expect(patches()).toEqual([{ status: 'ingested', from: 'snoozed' }]));
       });
 
-      it('Change… sends from snoozed with the new time; the answer wrote no event, so the toast has no Undo', async () => {
+      it('Change… sends from snoozed with the new time; the toast\'s Undo is for the old date', async () => {
         move(null);
         await open(snoozed());
         openMenu(screen.getByRole('button', { name: 'Change date' }));
         fireEvent.click(await screen.findByRole('menuitem', { name: /1 day/ }));
         await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeUntil: at(24 * H), from: 'snoozed' }]));
-        await waitFor(() => expect([toasts()[0][0], toasts()[0][1].action]).toEqual(['Snoozed Co1 until Fri, Dec 18, 10:00 AM.', undefined]));
+        await waitFor(() => expect([toasts()[0][0], toasts()[0][1].action]).toEqual(['Snoozed Co1 until Fri, Dec 18, 10:00 AM.', expect.objectContaining({ label: 'Undo' })]));
       });
 
-      it('no wake date: Change… to Until I bring it back sends snoozeForever from snoozed, with no Undo', async () => {
+      it('no wake date: Change… to Until I bring it back sends snoozeForever from snoozed, with an Undo', async () => {
         move(null);
         await open(snoozed());
         openMenu(screen.getByRole('button', { name: 'Change date' }));
         fireEvent.click(await screen.findByRole('menuitem', { name: 'Until I bring it back' }));
         await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeForever: true, from: 'snoozed' }]));
-        await waitFor(() => expect([toasts()[0][0], toasts()[0][1].action]).toEqual(['Snoozed Co1, no wake date.', undefined]));
+        await waitFor(() => expect([toasts()[0][0], toasts()[0][1].action]).toEqual(['Snoozed Co1, no wake date.', expect.objectContaining({ label: 'Undo' })]));
       });
 
       it('no wake date: a snoozed job with no wake time reads "Snoozed, no wake date"', async () => {
@@ -1182,7 +1185,7 @@ describe('DetailSheet', () => {
     fireEvent.change(screen.getByLabelText('Paste the job post text'), { target: { value: 'Senior dev at X' } });
     fireEvent.click(screen.getByRole('button', { name: 'Read it' }));
     await waitFor(() => expect(calls).toEqual([{ method: 'POST', url: '/api/jobs/3/source', body: { text: 'Senior dev at X' } }]));
-    fireEvent.click(screen.getByRole('button', { name: 'Retry the link' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await waitFor(() => expect(calls.at(-1)).toEqual({ method: 'POST', url: '/api/jobs/3/run', body: { kind: 'read', fromLink: true } }));
     // The menuitem half, last because the sheet is aria-hidden while a menu is open and the fallback's buttons above cannot be queried
     // then. Counting menuitems, so a menu that dropped Archive reads 0 rather than a missing button.
@@ -1797,9 +1800,9 @@ describe('DetailSheet', () => {
       await waitFor(() => expect(calls.at(-1)?.body).toEqual({ pdfPath: '/x.pdf' }));
     });
 
-    it('Retry the link runs read from the link; Archive patches and closes', async () => {
+    it('Try again runs read from the link; Archive patches and closes', async () => {
       const onClose = await open(failed());
-      fireEvent.click(screen.getByRole('button', { name: 'Retry the link' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
       await waitFor(() => expect(calls).toEqual([{ method: 'POST', url: '/api/jobs/2/run', body: { kind: 'read', fromLink: true } }]));
       fireEvent.click(screen.getByRole('button', { name: 'Archive' }));
       await waitFor(() => expect(onClose).toHaveBeenCalled());
@@ -1825,13 +1828,13 @@ describe('DetailSheet', () => {
     it('site_blocked: no Retry the link, which would fail the same way', async () => {
       await open(failed({ error: { run: 'read', kind: 'site_blocked', message: copy.errorMessage('site_blocked') } }));
       expect(screen.getByLabelText('Paste the job post text')).toBeTruthy();
-      expect(screen.queryByRole('button', { name: 'Retry the link' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
     });
 
     it('linkedin_login: Retry the link is offered again, beside the paste fallback', async () => {
       await open(failed({ error: { run: 'read', kind: 'linkedin_login', message: copy.errorMessage('linkedin_login') } }));
       expect(screen.getByLabelText('Paste the job post text')).toBeTruthy();
-      expect(screen.getByRole('button', { name: 'Retry the link' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
     });
 
     it('a site that blocks automated reading offers the paste and PDF fallback with one clean message', async () => {
@@ -1840,7 +1843,7 @@ describe('DetailSheet', () => {
       server.use(http.get('*/api/jobs/:id/runs', () => { hit = true; return HttpResponse.json([]); }));
       await open(failed({ error: { run: 'read', kind: 'site_blocked', message } }));
       expect(screen.getAllByText(/blocks automated reading/)).toHaveLength(1);
-      expect(screen.queryByRole('button', { name: 'Retry the link' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
       expect(screen.getByLabelText('PDF file path')).toBeTruthy();
       expect(screen.getByLabelText('Paste the job post text')).toBeTruthy();
       await settle(30);
@@ -1865,10 +1868,10 @@ describe('DetailSheet', () => {
       ...ErrorKind.options.map((kind) => [kind, copy.errorMessage(kind, { host: 'x.com', status: 403, chars: 12 })]),
       ['unknown', 'HTTP 500 from unknown.example.net'],
       ['unknown', 'HTTP 500 from unknown.example.net  '],
-    ])('a %s failure reading "%s" ends its sentence once before the advice', async (kind, message) => {
+    ])('a %s failure reading "%s" ends its sentence once', async (kind, message) => {
       await open(failed({ error: { run: 'read', kind: kind as ErrorKind, message } }));
-      const text = screen.getByText(/Give the app the post another way/).textContent ?? '';
-      expect(text).toBe(`${message.trimEnd().replace(/(?<![.!?])$/, '.')} Give the app the post another way and it will parse, research and score it from that.`);
+      const text = screen.getByText("Couldn't read the post.").parentElement!.textContent ?? '';
+      expect(text).toBe(`Couldn't read the post. ${message.trimEnd().replace(/(?<![.!?])$/, '.')}`);
       expect(text).not.toMatch(/[.!?]\./);
     });
 
@@ -1937,7 +1940,7 @@ describe('DetailSheet', () => {
 
     it('an ingesting job shows its progress and no tabs', async () => {
       await open(detail(3, { status: 'initialized', score: null, progress: { step: 3, label: 'Researching company' } }));
-      expect(screen.getByText('Step 3 of 4: Researching company')).toBeTruthy();
+      expect(screen.getByText('Researching company').parentElement!.textContent).toBe('Researching company Step 3 of 4. You can carry on with other jobs.');
       expect(screen.queryByRole('tablist')).toBeNull();
     });
 
@@ -1953,7 +1956,7 @@ describe('DetailSheet', () => {
 
     it('an Initialized job whose research failed shows the research copy and re-runs research, with no PDF fallback', async () => {
       await open(detail(4, { status: 'initialized', score: null, error: { run: 'research', kind: 'ai_timeout', message: 'Timed out after 5 minutes.' } }));
-      expect(screen.getByText('Research failed: Timed out after 5 minutes.')).toBeTruthy();
+      expect(screen.getByText('Research failed.').parentElement!.textContent).toBe('Research failed. Timed out after 5 minutes.');
       expect(screen.queryByLabelText('PDF file path')).toBeNull();
       expect(screen.queryByRole('button', { name: 'Give PDF or text' })).toBeNull();
       fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
@@ -1964,7 +1967,7 @@ describe('DetailSheet', () => {
   describe('a re-run on a job past Ingested', () => {
     it('a failed re-score shows the error above the tabs and Try again re-scores', async () => {
       await open(detail(5, { status: 'applied', error: { run: 'score', kind: 'unknown', message: 'boom' } }));
-      expect(screen.getByText('Scoring failed: boom')).toBeTruthy();
+      expect(screen.getByText('Scoring failed.').parentElement!.textContent).toBe('Scoring failed. boom');
       expect(screen.getByRole('tablist', { name: 'About this job' })).toBeTruthy();
       expect(screen.getByRole('button', { name: 'Stage: Applied. Change' })).toBeTruthy();
       fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
@@ -1973,7 +1976,7 @@ describe('DetailSheet', () => {
 
     it('a re-run in flight shows its progress and keeps the tabs and the score', async () => {
       await open(detail(6, { status: 'applied', progress: { step: 4, label: 'Scoring fit' } }));
-      expect(screen.getByText('Step 4 of 4: Scoring fit')).toBeTruthy();
+      expect(screen.getByText('Scoring fit').parentElement!.textContent).toContain('Step 4 of 4.');
       expect(screen.getByRole('tablist', { name: 'About this job' })).toBeTruthy();
       expect(screen.getByTestId('score').textContent).toContain('7.0');
     });
@@ -2343,7 +2346,7 @@ describe('DetailSheet', () => {
       server.use(http.post('*/api/jobs/:id/source', rec('POST')));
       await open(hand({ status: 'initialized', error: { run: 'read', kind: 'needs_login', message: 'x' } }));
       expect(screen.getByRole('button', { name: 'Read it' })).toBeTruthy();
-      expect(screen.queryByRole('button', { name: 'Retry the link' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
     });
   });
 

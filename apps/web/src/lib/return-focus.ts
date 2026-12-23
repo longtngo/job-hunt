@@ -82,14 +82,14 @@ export function afterGone(gone: () => boolean, act: () => void, moved: () => boo
  * unless the user has moved focus since. Moved: a user focus move since the press, or focus on something other than body, what had it when
  * Undo was pressed, what sonner hands it back to, or `also` (where the caller's own code may have put it meanwhile). Waits for sonner's
  * hand-back (up to 2 s), so it cannot take focus from the card afterwards. */
-export function focusAfterUndo(sel: string, undo: Promise<unknown>, also: () => (Element | null)[] = () => []) {
+export function focusAfterUndo(sel: string | (() => HTMLElement | null), undo: Promise<unknown>, also: () => (Element | null)[] = () => []) {
   const kept = new Set<Element | null>([null, document.body, document.activeElement, beforeToasts]);
   const moved = moves; // the Undo's own press (and its focus) comes before its click
   void undo.then(() => {
     let tries = 40;
     const settle = () => {
       const a = document.activeElement;
-      const el = (panel() ?? document).querySelector<HTMLElement>(sel);
+      const el = typeof sel === 'string' ? (panel() ?? document).querySelector<HTMLElement>(sel) : sel();
       if ((a?.closest('[data-sonner-toaster]') || !el) && --tries > 0) return void setTimeout(settle, 50);
       if (!el || moves !== moved || !(kept.has(a) || a?.closest('[data-sonner-toaster]') || also().includes(a))) return;
       el.focus({ preventScroll: true });

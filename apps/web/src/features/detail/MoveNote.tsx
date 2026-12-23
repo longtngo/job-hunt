@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import type { Ended, JobDetail } from '@jh/shared';
 import { Button } from '@/components/ui/button';
@@ -6,6 +6,8 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '
 import { Textarea } from '@/components/ui/textarea';
 import { useSetMoveNote } from '@/api/hooks';
 import { jobInSentence } from '@/lib/format';
+import { focusFallback, focusLost, focusRest } from '@/lib/return-focus';
+import { jobControl } from './job-control';
 import { noteLabel } from './moveToast';
 
 /** The box for the note of the move that finished a job. `old`: the note it has now, '' for none. */
@@ -28,18 +30,31 @@ export function MoveNoteLine({ d, onNote }: { d: JobDetail; onNote: (r: NoteRequ
   );
 }
 
-/** The one place a note is typed. Saved on Save, with its own Undo (the old note back); Cancel drops the edit. */
-export function NoteDialog({ request: r, onClose }: { request: NoteRequest; onClose: () => void }) {
-  const [text, setText] = useState(r.old);
+/** The one place a note is typed. Saved on Save, with its own Undo (the old note back). Cancel drops the edit; Escape or a click outside keeps
+ * it (`draft`, held by the host until saved or the job's panel is closed). */
+export function NoteDialog({ request: r, draft, onDraft, onClose }: { request: NoteRequest; draft?: string; onDraft: (text: string | undefined) => void; onClose: () => void }) {
+  const [text, setText] = useState(draft ?? r.old);
+  const box = useRef<HTMLTextAreaElement>(null);
+  // What had focus when the box opened: a control of the job takes it back.
+  const from = useRef(document.activeElement);
+  const done = () => { onDraft(undefined); onClose(); };
+  const back = (e: Event) => {
+    e.preventDefault();
+    const view = document.querySelector('[data-job-view]');
+    const was = from.current;
+    if (view) return (was instanceof HTMLElement && view.contains(was) ? was : jobControl('[data-act="delay"]', '[data-act="stage"]'))?.focus();
+    focusFallback(String(r.id));
+    if (focusLost(null)) focusRest();
+  };
   const save = useSetMoveNote();
   const errId = useId();
   const reason = noteLabel(r.ended, false).endsWith('reason');
   const send = () => {
     const note = text.trim();
-    if (note === r.old) return onClose();
+    if (note === r.old) return done();
     void save.mutateAsync({ id: r.id, eventId: r.eventId, note }).then(
       () => {
-        onClose();
+        done();
         toast(!note ? `The ${reason ? 'reason' : 'note'} is removed.` : reason ? 'Reason saved.' : 'Note saved.', {
           duration: 6000,
           action: { label: 'Undo', onClick: () => void save.mutateAsync({ id: r.id, eventId: r.eventId, note: r.old }).catch((e: Error) => toast.error(e.message)) },
@@ -50,12 +65,12 @@ export function NoteDialog({ request: r, onClose }: { request: NoteRequest; onCl
   };
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent aria-describedby={undefined}>
+      <DialogContent aria-describedby={undefined} onOpenAutoFocus={(e) => { e.preventDefault(); box.current?.focus(); }} onCloseAutoFocus={back}>
         <DialogHeader><DialogTitle>{reason ? 'Reason' : 'Note'} for {r.name}</DialogTitle></DialogHeader>
-        <Textarea aria-label={reason ? 'Reason' : 'Note'} aria-describedby={save.error ? errId : undefined} rows={3} value={text} onChange={(e) => setText(e.target.value)} className="max-sm:text-base" />
+        <Textarea ref={box} aria-label={reason ? 'Reason' : 'Note'} aria-describedby={save.error ? errId : undefined} rows={3} value={text} onChange={(e) => { setText(e.target.value); onDraft(e.target.value); }} className="max-sm:text-base" />
         {save.error && <p id={errId} role="alert" className="text-xs text-lo">{save.error.message}</p>}
         <DialogFooter>
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
+          <Button variant="outline" onClick={done}>Cancel</Button>
           <Button disabled={save.isPending} onClick={send}>Save</Button>
         </DialogFooter>
       </DialogContent>

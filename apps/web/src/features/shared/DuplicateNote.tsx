@@ -36,7 +36,7 @@ export const OtherLink = ({ o, onOpen, text }: { o: JobRef; onOpen: (id: number)
 
 /** The grey box; it swallows clicks, so nothing in it opens the row it sits in. */
 export const NoteBox = ({ children, info }: { children: ReactNode; info?: boolean }) => (
-  <div className={cn('mt-2 rounded-md px-3 py-2 text-[12.5px] wrap-anywhere', info ? 'bg-new-soft text-new' : 'bg-muted text-muted-foreground')} onClick={(e) => e.stopPropagation()}>{children}</div>
+  <div className={cn('mt-2 rounded-md px-3 py-2 text-[12.5px] wrap-anywhere', info ? 'bg-new-soft text-foreground' : 'bg-muted text-muted-foreground')} onClick={(e) => e.stopPropagation()}>{children}</div>
 );
 
 /** The item that names the other job's state: its rejection, else its application, else the Inbox, else its last event. */
@@ -118,6 +118,8 @@ export function CopyMeta({ job: j }: { job: JobSummary }) {
   return parts.length ? <div className="mt-1 text-xs text-muted-foreground wrap-anywhere">{parts.join(' · ')}</div> : null;
 }
 
+const PHONE_44 = 'max-[839px]:h-11 [@media(height<480px)]:h-11';
+
 /** What a copy waiting in Needs your attention offers: Check again after a failed review, Same, Different; Apply anyway? only in the job's sheet (`detail`). The Inbox card has them in its bottom row, the Board card and the sheet in the note. */
 function WaitingButtons({ job: j, detail, barred }: { job: JobSummary; detail?: boolean; /** Same and Different are in the action bar. */ barred?: boolean }) {
   const notDuplicate = useNotDuplicate();
@@ -136,7 +138,7 @@ function WaitingButtons({ job: j, detail, barred }: { job: JobSummary; detail?: 
           <Button size="sm" variant="outline" disabled={notDuplicate.isPending} onClick={() => notDuplicate.mutate(j.id)}>{copy.copies.different}</Button>
         </>
       )}
-      {detail && applyOn && <ConfirmButton size="sm" disabled={again.isPending} label={copy.copies.applyAnyway} onConfirm={() => again.mutate({ id: j.id, on: true })} />}
+      {detail && applyOn && <ConfirmButton size="sm" className={cn(barred && PHONE_44)} disabled={again.isPending} label={copy.copies.applyAnyway} onConfirm={() => again.mutate({ id: j.id, on: true })} />}
     </>
   );
 }
@@ -189,7 +191,7 @@ export function DuplicateNote({ job: j, onOpen, actions = true, detail, barred }
     if (j.copyBlock) return (
       <NoteBox>
         <span className="text-lo">{applyOn ? copy.copies.off : copy.copies.offQuiet}</span>
-        {act && applyOn && <div className="mt-1.5 text-foreground"><ConfirmButton size="sm" disabled={again.isPending} label={copy.copies.applyAnyway} onConfirm={() => again.mutate({ id: j.id, on: true })} /></div>}
+        {act && applyOn && <div className="mt-1.5 text-foreground"><ConfirmButton size="sm" className={cn(barred && PHONE_44)} disabled={again.isPending} label={copy.copies.applyAnyway} onConfirm={() => again.mutate({ id: j.id, on: true })} /></div>}
       </NoteBox>
     );
     return failed ? <NoteBox>{failed}</NoteBox> : null;
@@ -212,7 +214,7 @@ export function DuplicateNote({ job: j, onOpen, actions = true, detail, barred }
       <History h={history} />
       {act && <div className="mt-1.5 flex flex-wrap gap-1.5 text-foreground">
         {!barred && <Button size="sm" variant="outline" disabled={answer.isPending} onClick={() => answerWith(false, copy.rejected.backToast(name))}>{copy.copies.different}</Button>}
-        {detail && applyOn && <ConfirmButton size="sm" disabled={answer.isPending} label={copy.copies.applyAnyway} onConfirm={() => answerWith(true, copy.rejected.sameAnywayToast(name))} />}
+        {detail && applyOn && <ConfirmButton size="sm" className={cn(barred && PHONE_44)} disabled={answer.isPending} label={copy.copies.applyAnyway} onConfirm={() => answerWith(true, copy.rejected.sameAnywayToast(name))} />}
       </div>}
     </NoteBox>
   );
@@ -255,7 +257,7 @@ export function DuplicateNote({ job: j, onOpen, actions = true, detail, barred }
           {act && (
             <div className="mt-1.5 flex flex-wrap gap-1.5 text-foreground">
               {j.stopped && j.duplicateOf ? <WaitingButtons job={j} detail={detail} barred={barred} /> : <Button size="sm" variant="outline" disabled={notDuplicate.isPending} onClick={() => notDuplicate.mutate(j.id)}>{copy.copies.different}</Button>}
-              {j.copyBlock && applyOn && !(j.stopped && j.duplicateOf) && <ConfirmButton size="sm" disabled={again.isPending} label={copy.copies.applyAnyway} onConfirm={() => again.mutate({ id: j.id, on: true })} />}
+              {j.copyBlock && applyOn && !(j.stopped && j.duplicateOf) && <ConfirmButton size="sm" className={cn(barred && PHONE_44)} disabled={again.isPending} label={copy.copies.applyAnyway} onConfirm={() => again.mutate({ id: j.id, on: true })} />}
             </div>
           )}
         </>
