@@ -17,6 +17,7 @@ import { EmptyScreen, ErrorScreen, LoadingScreen } from '@/features/shell/StateS
 import { AddJobsDialog } from '@/features/add-jobs/AddJobsDialog';
 import { EMPTY_DRAFT } from '@/features/add-jobs/HandForm';
 import { SettingsPage, type SettingsTab } from '@/features/profile/SettingsPage';
+import { leave, LeaveDialog, unsaved } from '@/features/profile/leave';
 import { useWakeToasts } from './useWakeToasts';
 import { anchorList, formatPlace, locate, parsePlace, replaces, type Place, type Tab } from './place';
 import { ApplyingPage } from '@/features/applying/ApplyingPage';
@@ -87,7 +88,9 @@ export function App() {
   // A job the user opened, or the address names: its heading takes focus once it is on screen.
   const focusJob = useRef<number | null>(linked.job);
   // The user going to a page: its content shows, so the search closes, and no job comes along.
-  const go = (t: Tab) => { closeSearch(); if (t !== tab) { setSelectedId(null); setShut(false); setChatOn(false); } setTab(t); };
+  const goNow = (t: Tab) => { closeSearch(); if (t !== tab) { setSelectedId(null); setShut(false); setChatOn(false); } setTab(t); };
+  // Every way out of Settings goes through `leave`, which asks first while something typed there is not saved.
+  const go = (t: Tab) => (t === 'profile' ? goNow(t) : leave(() => goNow(t)));
   // How the next address is written: a followed link is a new place, a move between lists or jobs otherwise is not.
   const push = useRef(false);
   const swap = useRef(false);
@@ -152,7 +155,6 @@ export function App() {
   const [settingsTab, setSettingsTab] = useState<SettingsTab>(linked.section ?? 'profile');
   const [addSource, setAddSource] = useState(false);
   useEffect(() => { if (tab !== 'profile') setSettingsTab('profile'); }, [tab]);
-  useEffect(() => { if (apply && !applyOn && settingsTab === 'apply') setSettingsTab('profile'); }, [apply, applyOn, settingsTab]);
   // A pending "Add a source…" dies with the visit: leaving AI tools (or Settings) before it opened must not reopen the form later.
   useEffect(() => { if (tab !== 'profile' || settingsTab !== 'ai-tools') setAddSource(false); }, [tab, settingsTab]);
   // See what the scorer learned: the Profile's learning section, once the panel has gone (its focus trap would take focus back, and
@@ -169,7 +171,10 @@ export function App() {
         const row = toLearning.startsWith('#rule-');
         h.scrollIntoView({ block: row ? 'center' : 'start' });
         h.focus({ preventScroll: true });
-        if (row) { h.setAttribute('data-flash', ''); setTimeout(() => h.removeAttribute('data-flash'), 1600); }
+        // Marked for a moment: the rule's row, else the section the link named.
+        const mark = row ? h : (h.closest('[data-mark]') ?? h);
+        mark.setAttribute('data-flash', '');
+        setTimeout(() => mark.removeAttribute('data-flash'), 1600);
       }
       if (h || performance.now() > until) return setToLearning(null);
       frame = requestAnimationFrame(look);
@@ -384,6 +389,14 @@ export function App() {
         (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', ESCAPE));
         return;
       }
+      // Unsaved text in Settings: the address goes back to it, and Back (or Forward) happens once the person has answered.
+      if (unsaved() && n !== pos.current) {
+        const by = n - pos.current;
+        restoring.current = true;
+        window.history.go(-by);
+        leave(() => window.history.go(by));
+        return;
+      }
       pos.current = n;
       applyPlace(parsePlace(window.location.search));
     };
@@ -428,7 +441,8 @@ export function App() {
   // Armed only when something will render: left armed on the open job, a later render would take focus from what is being typed.
   const openRow = (id: number) => { if (id !== selectedId || q) focusJob.current = id; setShut(false); setSelectedId(id); };
   /** A link to a job from anywhere else: the Inbox list it is in, else the Board. A job in neither (archived) opens beside this page. */
-  const openJob = (id: number) => {
+  const openJob = (id: number) => leave(() => openJobNow(id));
+  const openJobNow = (id: number) => {
     const found = live.some((j) => j.id === id) ? locate(live, id, placeCtx, list) : null;
     setChatOn(false);
     if (id !== selectedId) push.current = true;
@@ -513,7 +527,8 @@ export function App() {
   // What was pressed, to go back to. Never a page's tab: focusing one opens its page.
   const pressed = () => { const a = document.activeElement as HTMLElement | null; return a?.matches('[role="tab"]') ? null : a; };
   /** The chat about a job, whatever is on screen: the job comes with it, from its own list when it is not in this one. */
-  const showChat = (id: number) => {
+  const showChat = (id: number) => leave(() => showChatNow(id));
+  const showChatNow = (id: number) => {
     // Already on screen: its box takes the focus. Nothing is left waiting to take it from the next job.
     if (chatShown && chatJob === id) return document.querySelector<HTMLElement>('[data-chat] textarea')?.focus();
     wantChat.current = true;
@@ -522,7 +537,7 @@ export function App() {
       const job = live.find((j) => j.id === id);
       const here = !q && (id === shownId || (tab === 'inbox' && lists[list].some((j) => j.id === id)) || (tab === 'board' && !!job && !!stageOf(job, placeCtx)));
       if (here) { setShut(false); setSelectedId(id); }
-      else { if (tab === 'applying') setTab('inbox'); openJob(id); }
+      else { if (tab === 'applying') setTab('inbox'); openJobNow(id); }
       focusJob.current = null;
     }
     setChatOn(true);
@@ -539,7 +554,11 @@ export function App() {
   };
   // A run has its page.
   const openRun = (runId: number) => {
-    opener.current = pressed();
+    const by = pressed();
+    leave(() => openRunNow(runId, by));
+  };
+  const openRunNow = (runId: number, by: HTMLElement | null) => {
+    opener.current = by;
     if (tab !== 'applying') go('applying');
     setRun({ id: runId, mode: 'side' });
   };
@@ -558,9 +577,13 @@ export function App() {
 
   // The box (on a phone it closes, and its icon) takes the focus the results had.
   const clearFromResults = () => { flushSync(closeSearch); document.querySelector<HTMLElement>('[data-search]')?.focus(); };
-  const toProfile = () => go('profile');
-  const openAiTools = () => { go('profile'); setSettingsTab('ai-tools'); };
-  const applyProps = { onOpenJob: (id: number) => openJob(id), onSettings: () => { go('profile'); setSettingsTab('apply'); }, onProfile: () => { go('profile'); setSettingsTab('profile'); }, onApplying: () => setRun(null), onChat: openChat };
+  const goSettings = (section: SettingsTab) => {
+    const to = () => { goNow('profile'); setSettingsTab(section); };
+    if (tab === 'profile' && section === settingsTab) closeSearch(); else leave(to);
+  };
+  const toProfile = () => goSettings('profile');
+  const openAiTools = () => goSettings('ai-tools');
+  const applyProps = { onOpenJob: (id: number) => openJob(id), onSettings: () => goSettings('apply'), onProfile: () => goSettings('profile'), onApplying: () => setRun(null), onChat: openChat };
   const applyingCount = !apply ? null : applyOn ? (apply.now ? 1 : 0) + apply.queue.length : confirms;
   const needsYou = applyOn ? apply?.needsYou ?? 0 : confirms;
   // The phone layout draws no tabs, so a panel is named by its page, not by its tab.
@@ -601,7 +624,7 @@ export function App() {
         {run && <ApplyPanel key={run.id} {...applyProps} runId={run.id} mode={run.mode} onMode={(m) => setRun({ ...run, link: false, mode: m })} onClose={() => setRun(null)} />}
       </TabsContent>
       <TabsContent value="activity" {...named('activity')} className="min-h-0 overflow-auto"><ActivityPage filters={activity} onFilters={setActivity} onOpen={openJob} onAdd={() => setAdding(true)} /></TabsContent>
-      <TabsContent value="profile" {...named('profile')} className="min-h-0 overflow-auto"><SettingsPage tab={settingsTab} onTab={setSettingsTab} addSource={addSource} onAddSourceDone={() => setAddSource(false)} /></TabsContent>
+      <TabsContent value="profile" {...named('profile')} className="min-h-0 overflow-auto"><SettingsPage tab={settingsTab} onTab={goSettings} onInbox={() => go('inbox')} addSource={addSource} onAddSourceDone={() => setAddSource(false)} /></TabsContent>
       </div>
     </>
   );
@@ -626,7 +649,7 @@ export function App() {
       <Tabs value={tab} onValueChange={(v) => go(v as Tab)} className="h-dvh gap-0">
         {/* The bar spans the window. The run's own screen replaces it. */}
         <div inert={under} className={expanded ? 'hidden' : 'contents'}>
-          <TopBar inboxCount={inboxCount} inboxNew={inboxNew} applying={applyingCount} needsYou={needsYou} filter={filter} onFilter={setFilter} finding={finding} onFinding={setFinding} title={PAGE_NAMES[tab]} onNav={closeSearch} onProfile={() => { go('profile'); setSettingsTab('profile'); }} onIntegrations={() => { go('profile'); setSettingsTab('integrations'); }} name={profileName} profileOpen={tab === 'profile'} onAdd={() => setAdding(true)} searching={searching} applyingShown={showApplying} />
+          <TopBar inboxCount={inboxCount} inboxNew={inboxNew} applying={applyingCount} needsYou={needsYou} filter={filter} onFilter={(v) => (v ? leave(() => setFilter(v)) : setFilter(v))} finding={finding} onFinding={setFinding} title={PAGE_NAMES[tab]} onNav={closeSearch} onProfile={() => goSettings('list')} onIntegrations={() => goSettings('integrations')} name={profileName} profileOpen={tab === 'profile'} onAdd={() => setAdding(true)} searching={searching} applyingShown={showApplying} />
         </div>
         <div className="flex min-h-0 flex-1">
           <div className="flex min-w-0 flex-1 flex-col">
@@ -652,7 +675,7 @@ export function App() {
                     <p className="mt-2 text-sm text-muted-foreground">It opens here. Settings has other choices for what happens after you decide.</p>
                   </div>
                 )}
-                onInbox={() => { setSelectedId(null); go('inbox'); }} onLearned={() => { setSelectedId(null); go('profile'); setSettingsTab('profile'); setToLearning('#learning h2'); }} onRule={(target) => { setSelectedId(null); go('profile'); setSettingsTab('profile'); setToLearning(target); }} />
+                onInbox={() => { setSelectedId(null); go('inbox'); }} onLearned={() => { setSelectedId(null); goSettings('learned'); setToLearning('#learning h2'); }} onRule={(target) => { setSelectedId(null); goSettings(target.startsWith('#auto-dismiss') ? 'scoring' : target.startsWith('#preferences') ? 'profile' : 'learned'); setToLearning(target); }} />
               </JobBar.Provider>
               {chatShown && !compact && !nar && !chatGone && <div {...chatSplit.handle} className="relative z-20 -mx-1.5 w-3 shrink-0 cursor-col-resize touch-none bg-clip-content px-[5px] outline-none after:absolute after:top-1/2 after:left-[3px] after:h-9 after:w-1.5 after:-translate-y-1/2 after:rounded-full after:border after:bg-card hover:bg-primary hover:after:bg-primary focus-visible:bg-primary focus-visible:after:bg-primary" />}
               {chatShown && (
@@ -666,6 +689,7 @@ export function App() {
             {compact && !expanded && <div inert={under} className="contents"><BottomNav tab={tab} onTab={go} applyingShown={showApplying} inboxNew={inboxNew} needsYou={needsYou} searching={searching} /></div>}
           </div>
         </div>
+        <LeaveDialog />
         {adding && (
           <AddJobsDialog draft={draft.current} onDraft={(d) => { draft.current = d; }} homeCity={homeCity} onClose={() => setAdding(false)} onOpen={(id) => { openJob(id); setAdding(false); }}
             onAdded={(id) => { setAdding(false); go('inbox'); setList('decide'); if (id != null) { draft.current = EMPTY_DRAFT; setSavedId(id); } }} />

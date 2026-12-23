@@ -46,10 +46,14 @@ describe('place', () => {
 
   it.each<[string, Place]>([
     ['inbox', P()], ['board with job', P({ tab: 'board', job: 5 })], ['chat on its job', P({ job: 4, chat: 4 })], ['a run', P({ tab: 'applying', run: 3 })], ['tab, job and chat', P({ tab: 'board', job: 7, chat: 7 })],
-    ...(['profile', 'apply', 'integrations', 'ai-tools', 'chat'] as const).map((x): [string, Place] => [`settings ${x}`, S(x)]),
+    ...(['list', 'profile', 'scoring', 'learned', 'apply', 'integrations', 'ai-tools', 'app', 'extension', 'labs'] as const).map((x): [string, Place] => [`settings ${x}`, S(x)]),
     ['settings, section and job', S('ai-tools', { job: 3 })],
   ])('parse(format(p)) returns p: %s', (_n, p) => {
     expect(parsePlace(formatPlace(p))).toEqual(p);
+  });
+
+  it('the old Chat page is the App page', () => {
+    expect(parsePlace('?tab=settings&section=chat')).toEqual(S('app'));
   });
 
   it('a settings place without a section comes back with the default section', () => {

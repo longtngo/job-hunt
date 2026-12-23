@@ -25,11 +25,11 @@ const useNarrow = () => {
   return narrow;
 };
 
-export type SettingsTab = 'profile' | 'apply' | 'integrations' | 'ai-tools' | 'chat' | 'labs' | 'extension';
+export type SettingsTab = 'list' | 'profile' | 'scoring' | 'learned' | 'apply' | 'integrations' | 'ai-tools' | 'app' | 'extension' | 'labs';
 
 // Under 640 px the tab list is a row above the content; from sm up it is a column on the left. `tab`: the App's choice (See what the
 // scorer learned must land on Profile, Change when it stops on Apply for me); without it the page keeps its own.
-export function SettingsPage({ tab, onTab, addSource, onAddSourceDone }: { tab?: SettingsTab; onTab?: (t: SettingsTab) => void; addSource?: boolean; onAddSourceDone?: () => void }) {
+export function SettingsPage({ tab, onTab, addSource, onAddSourceDone }: { tab?: SettingsTab; onTab?: (t: SettingsTab) => void; addSource?: boolean; onAddSourceDone?: () => void; onInbox?: () => void }) {
   const narrow = useNarrow();
   const applyOn = useApplyEnabled();
   const list = useRef<HTMLDivElement>(null);
