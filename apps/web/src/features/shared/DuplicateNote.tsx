@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react';
+import { InfoIcon, TriangleAlertIcon } from 'lucide-react';
 import { copy, type HistoryItem, type JobRef, type JobSummary } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { ConfirmButton } from '@/components/ui/confirm-button';
@@ -35,9 +36,25 @@ export const OtherLink = ({ o, onOpen, text }: { o: JobRef; onOpen: (id: number)
 };
 
 /** The grey box; it swallows clicks, so nothing in it opens the row it sits in. */
-export const NoteBox = ({ children, info }: { children: ReactNode; info?: boolean }) => (
+export const NoteBox = ({ children, info }: { children: ReactNode; info?: boolean; /** Read by the job view's note only. */ warn?: boolean }) => (
   <div className={cn('mt-2 rounded-md px-3 py-2 text-[12.5px] wrap-anywhere', info ? 'bg-new-soft text-foreground' : 'bg-muted text-muted-foreground')} onClick={(e) => e.stopPropagation()}>{children}</div>
 );
+
+/** The note on the job's own view: amber with a warning sign where an answer is needed, blue with an information sign otherwise. */
+const ViewNote = ({ children, warn }: { children: ReactNode; warn?: boolean }) => {
+  const Icon = warn ? TriangleAlertIcon : InfoIcon;
+  return (
+    <div data-testid="copy-note" data-tone={warn ? 'warn' : 'info'} className={cn('mt-3 flex gap-2 rounded-md px-3 py-2 text-sm wrap-anywhere text-foreground', warn ? 'bg-mid-soft' : 'bg-new-soft')}>
+      <Icon aria-hidden className={cn('mt-0.5 size-4 shrink-0', warn ? 'text-mid' : 'text-new')} />
+      <div className="min-w-0 flex-1">{children}</div>
+    </div>
+  );
+};
+/** Where the other job stands, in a few words for the parentheses after its name. */
+const stands = (o: JobRef) => {
+  const x = o.status === 'snoozed' ? 'snoozed' : earlier(o.history ?? []).replace(/^you applied/, 'applied');
+  return x ? ` (${x})` : '';
+};
 
 /** The item that names the other job's state: its rejection, else its application, else the Inbox, else its last event. */
 const pick = (h: HistoryItem[]) => h.find((i) => i.outcome === 'Rejected') ?? h.find((i) => i.kind === 'applied') ?? h.find((i) => i.kind === 'inbox') ?? h.at(-1);
@@ -98,6 +115,7 @@ export function ComparePosts({ job: j, orig: o, otherJob, confidence, moved }: {
     ['Pay', pay(j), pay(otherJob)],
     ['Place', placeOf(j), placeOf(otherJob)],
   ];
+  const same = (a: string, b: string) => { const n = (x: string) => x.trim().replace(/\s+/g, ' ').toLowerCase(); return n(a) === n(b); };
   const head = (title: string, state: string, url: string, which: string) => (
     <th scope="col" className="border-b px-1.5 py-2 text-left align-top font-semibold">
       {title}
@@ -109,11 +127,11 @@ export function ComparePosts({ job: j, orig: o, otherJob, confidence, moved }: {
     <div className="col-span-full min-w-0 text-sm" onClick={(e) => e.stopPropagation()}>
       <h3 className="font-semibold">Compare the two posts</h3>
       <table className="mt-2 w-full table-fixed border-collapse wrap-anywhere">
-        <thead><tr><td className="w-21 border-b" />{head('This post', `New, ${moved ? 'moved to Done by the AI' : 'waiting for you'}`, j.url, 'this post')}{head('The job you have', statusOf(o.history), o.url, 'the job you have')}</tr></thead>
+        <thead><tr><td className="w-21 border-b" />{head('This post', `New, ${moved ? 'filtered out' : 'waiting for you'}`, j.url, 'this post')}{head('The job you have', statusOf(o.history), o.url, 'the job you have')}</tr></thead>
         <tbody>
           {rows.map(([label, a, b]) => (
-            <tr key={label} className={cn(a !== b && 'bg-mid-soft')}>
-              <th scope="row" className="border-b px-1.5 py-2 text-left align-top font-normal">{label}<span className={cn('block', a === b ? 'text-muted-foreground' : 'text-mid')}>{a === b ? 'Same' : 'Different'}</span></th>
+            <tr key={label} className={cn(!same(a, b) && 'bg-mid-soft')}>
+              <th scope="row" className="border-b px-1.5 py-2 text-left align-top font-normal">{label}<span className={cn('block', same(a, b) ? 'text-muted-foreground' : 'text-mid')}>{same(a, b) ? 'Same' : 'Different'}</span></th>
               <td className="border-b px-1.5 py-2 align-top">{a}</td>
               <td className="border-b px-1.5 py-2 align-top">{b}</td>
             </tr>
@@ -191,6 +209,7 @@ export function DuplicateNote({ job: j, onOpen, actions = true, detail, barred }
   const min = useDupAuto(); // the cached profile, no fetch of its own; until it loads the "Below your N%" sentence is left out
   const other = j.duplicateOf ?? j.blockedBy ?? null;
   const act = actions && !j.archived; // the server refuses every answer on an archived job ("Restore the job first"): its note stays, its buttons go
+  const Box = barred ? ViewNote : NoteBox;
   const overridden = <div className="mt-1 text-hi">{copy.copies.overridden} {!j.archived && <Button variant="link" size="sm" className="h-auto p-0 underline max-sm:min-h-0!" disabled={again.isPending} onClick={() => again.mutate({ id: j.id, on: false })}>Undo</Button>}</div>;
   const failed = j.matchFailed && (
     <>
@@ -200,15 +219,15 @@ export function DuplicateNote({ job: j, onOpen, actions = true, detail, barred }
   );
   if (!other) {
     // Apply anyway with no job named: the server keeps naming none, so the choice and its Undo show, and a failed check still says so.
-    if (j.applyAgain) return <NoteBox>{overridden}{failed}</NoteBox>;
+    if (j.applyAgain) return <Box warn={j.matchFailed}>{overridden}{failed}</Box>;
     // Blocked by a job whose read is unreadable: nothing to name, so no Same or Different, but Apply anyway still works.
     if (j.copyBlock) return (
-      <NoteBox>
+      <Box>
         <span className="text-lo">{applyOn ? copy.copies.off : copy.copies.offQuiet}</span>
         {act && applyOn && <div className="mt-1.5 text-foreground"><ConfirmButton size="sm" className={cn(barred && PHONE_44)} disabled={again.isPending} label={copy.copies.applyAnyway} onConfirm={() => again.mutate({ id: j.id, on: true })} /></div>}
-      </NoteBox>
+      </Box>
     );
-    return failed ? <NoteBox>{failed}</NoteBox> : null;
+    return failed ? <Box warn>{failed}</Box> : null;
   }
   const history = other.history ?? []; // an older API sends a ref without it (pinned by Inbox.spec)
   // The same two answers and toasts as the Duplicates card: the move's event is named, so the Undo never erases a later answer.
@@ -221,7 +240,16 @@ export function DuplicateNote({ job: j, onOpen, actions = true, detail, barred }
     );
   };
   const name = jobInSentence(j, true);
+  // On the job's view the other job reads by its title alone where the company is the same.
+  const link = <OtherLink o={other} onOpen={onOpen} text={other.company === j.company ? other.title : undefined} />;
   // A copy the AI moved to Done (also after OK, the one way back): the same two answers as the Duplicates card.
+  if (moved && j.duplicateOf && barred) return (
+    <ViewNote>
+      <div>Looks like the same job as {link}{stands(other)}. The AI is {moved.confidence}% sure, so it was filtered out.</div>
+      {history.length > 1 && <History h={history} />}
+      {act && detail && applyOn && <div className="mt-1.5"><ConfirmButton size="sm" className={PHONE_44} disabled={answer.isPending} label={copy.copies.applyAnyway} onConfirm={() => answerWith(true, copy.rejected.sameAnywayToast(name))} /></div>}
+    </ViewNote>
+  );
   if (moved && j.duplicateOf) return (
     <NoteBox>
       <div><b className="text-foreground">{copy.copies.movedByAi(moved.confidence)}.</b> {copy.copies.sameAs(false)} <OtherLink o={other} onOpen={onOpen} />{paren(history)}.</div>
@@ -238,13 +266,27 @@ export function DuplicateNote({ job: j, onOpen, actions = true, detail, barred }
     const c = j.matchConfidence;
     const below = !j.matchVerdict && c !== undefined && !!min?.enabled && c < min.min; // only a same verdict can fall below your line
     const lead = j.matchVerdict === 'different' ? copy.copies.thinksDifferent : j.matchVerdict === 'unsure' || below ? copy.copies.notSure : copy.copies.looksSame;
+    const actions = act && <div className="mt-1.5 flex flex-wrap gap-1.5 text-foreground" onClick={(e) => e.stopPropagation()}><WaitingButtons job={j} detail={detail} barred={barred} /></div>;
+    if (barred) return (
+      <ViewNote warn>
+        <div>
+          {j.matchFailed ? <>The check for copies did not finish. This may be the same job as {link}{stands(other)}. It waits here. Look it over before you apply.</> : (
+            <>{lead} {link}{stands(other)}.{c !== undefined ? ` The AI is ${c}% sure${below ? `, below your ${min!.min}%` : ''}, so it waits for you.` : ' It waits for you.'}</>
+          )}
+        </div>
+        {/* With no confidence there is no comparison under the tabs to carry the reason. */}
+        {unsure && j.matchReason && c === undefined && <div className="mt-1">{j.matchReason}</div>}
+        {history.length > 1 && <History h={history} />}
+        {actions}
+      </ViewNote>
+    );
     return (
       <>
         <div className={cn('mt-2 rounded-md bg-mid-soft px-2.5 py-1.5 text-[12.5px] wrap-anywhere', unsure ? 'text-mid' : 'text-foreground')} onClick={(e) => e.stopPropagation()}>
           {unsure ? (
             <>
               <div>{lead} <OtherLink o={other} onOpen={onOpen} />{paren(history)}{c !== undefined && `, ${c}% sure`}.{below && ` ${copy.copies.belowYours(min!.min)}`}</div>
-              {j.matchReason && !(barred && c !== undefined) && <div className="mt-1">{j.matchReason}</div>}
+              {j.matchReason && <div className="mt-1">{j.matchReason}</div>}
             </>
           ) : (
             <>
@@ -254,13 +296,13 @@ export function DuplicateNote({ job: j, onOpen, actions = true, detail, barred }
           )}
         </div>
         {unsure && <div className="mt-1 text-[12.5px]"><History h={history} /></div>}
-        {act && <div className="mt-1.5 flex flex-wrap gap-1.5 text-foreground" onClick={(e) => e.stopPropagation()}><WaitingButtons job={j} detail={detail} barred={barred} /></div>}
+        {actions}
       </>
     );
   }
   const ai = !!j.duplicateOf && j.matchedBy === 'ai';
   return (
-    <NoteBox>
+    <Box warn={j.matchFailed}>
       <div>{ai ? copy.copies.aiLead : copy.copies.lead} <OtherLink o={other} onOpen={onOpen} />.{ai && ` ${copy.copies.aiTail}`}</div>
       <History h={history} />
       {j.applyAgain ? (
@@ -276,6 +318,6 @@ export function DuplicateNote({ job: j, onOpen, actions = true, detail, barred }
           )}
         </>
       )}
-    </NoteBox>
+    </Box>
   );
 }

@@ -9,7 +9,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { useAddRound, useDeleteRound, useLostSave, usePatchRound, useResearchRound, useRuns } from '@/api/hooks';
 import { inputRefused } from '@/api/client';
 import { cn, safeJson } from '@/lib/utils';
-import { dateTime, jobInSentence, shortDate } from '@/lib/format';
+import { jobInSentence, shortDate } from '@/lib/format';
 import { focusLost } from '@/lib/return-focus';
 
 const MAX_PEOPLE = 10; // the API's cap
@@ -93,7 +93,7 @@ function RoundForm({ initial, pending, error, onSubmit, onCancel, formRef }: { i
     <form ref={formRef} onSubmit={submit} className="my-2 grid grid-cols-[minmax(0,1fr)] gap-3 rounded-lg border p-4">
       <b>{initial ? `Edit round ${initial.n}` : 'New round'}</b>
       <div className="grid gap-2 sm:grid-cols-2">
-        <div className="grid content-start gap-1"><Label htmlFor="r-kind">What kind of round</Label><Input id="r-kind" {...flag(named === 'kind')} value={kind} onChange={(e) => setKind(e.target.value)} /><span className="text-xs text-muted-foreground">For example: Technical, live coding</span></div>
+        <div className="grid content-start gap-1"><Label htmlFor="r-kind">What kind of round</Label><Input id="r-kind" autoFocus {...flag(named === 'kind')} value={kind} onChange={(e) => setKind(e.target.value)} /><span className="text-xs text-muted-foreground">For example: Technical, live coding</span></div>
         <div className="grid content-start gap-1"><Label htmlFor="r-when">Date and time</Label><Input id="r-when" {...flag(named === 'scheduledAt')} type="datetime-local" min={`${MIN_DAY}T00:00`} max={`${MAX_DAY}T23:59`} value={when} onChange={(e) => setWhen(e.target.value)} /></div>
       </div>
       {rows.map((r, i) => (
@@ -127,12 +127,12 @@ function RoundResearch({ runs }: { runs: RunRow[] }) {
     <>
       {newest?.state === 'failed' && <p role="alert" className="mt-2 text-xs text-lo">{newest.error?.split('\n')[0] || 'Research failed.'}</p>}
       {done && out && (out.success ? (
-        <div className="mt-2 rounded-md bg-muted p-3 wrap-anywhere">
+        <div className="mt-2 rounded-md bg-background p-3 wrap-anywhere">
           <div className="text-xs text-muted-foreground">Researched {shortDate(done.createdAt)}:</div>
           {out.data.people.map((p, i) => (
             <p key={i} className="mt-1"><b>{p.name}</b> {p.summary}{p.sources.map((u) => <span key={u}> {isWeb(u) ? <a href={u} target="_blank" rel="noopener noreferrer" className="text-primary underline">{u.replace(/^https?:\/\//i, '')}</a> : <span className="text-muted-foreground">{u}</span>}</span>)}</p>
           ))}
-          <div className="mt-2 grid grid-cols-2 gap-3 empty:hidden @max-[600px]:grid-cols-1">
+          <div className="mt-2 grid grid-cols-2 gap-3 empty:hidden @max-[440px]:grid-cols-[minmax(0,1fr)]">
             {out.data.likelyTopics.length > 0 && <div><b>Likely topics</b><ul className="list-disc pl-[18px]">{out.data.likelyTopics.map((t) => <li key={t}>{t}</li>)}</ul></div>}
             {out.data.tips.length > 0 && <div><b>Tips</b><ul className="list-disc pl-[18px]">{out.data.tips.map((t) => <li key={t}>{t}</li>)}</ul></div>}
           </div>
@@ -142,12 +142,22 @@ function RoundResearch({ runs }: { runs: RunRow[] }) {
   );
 }
 
+// A round's day with its weekday.
+const when = (iso: string) => new Date(iso).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+
 function RoundCard({ r, d, onDeleted }: { r: Round; d: JobDetail; onDeleted: () => void }) {
   const jobId = d.id;
   const track = useLostSave();
   const [editing, setEditing] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const deleteRef = useRef<HTMLButtonElement>(null);
+  const editRef = useRef<HTMLButtonElement>(null);
+  // Edit goes while its form is open: once the form closes, focus it held goes back there.
+  const wasEditing = useRef(false);
+  useEffect(() => {
+    if (wasEditing.current && !editing && focusLost(editRef.current)) editRef.current?.focus();
+    wasEditing.current = editing;
+  }, [editing]);
   const del = useDeleteRound();
   const research = useResearchRound();
   // Apart: the edit form shows the edit's error, the card the outcome's; one save never clears the other's.
@@ -178,7 +188,7 @@ function RoundCard({ r, d, onDeleted }: { r: Round; d: JobDetail; onDeleted: () 
       <div className="flex flex-wrap items-start gap-2">
         <div className="min-w-0 flex-1 basis-40">
           <h4 className="font-semibold wrap-anywhere">Round {r.n}: {r.kind}</h4>
-          <p className="text-muted-foreground">{r.scheduledAt ? dateTime(r.scheduledAt) : 'Not scheduled'}</p>
+          <p className="text-muted-foreground">{r.scheduledAt ? when(r.scheduledAt) : 'Not scheduled'}</p>
         </div>
         <Select value={r.outcome ?? 'Pending'} onValueChange={setOutcome}>
           <SelectTrigger aria-label={`Outcome of round ${r.n}`} className="max-[839px]:data-[size=default]:h-11"><SelectValue /></SelectTrigger>
@@ -195,7 +205,7 @@ function RoundCard({ r, d, onDeleted }: { r: Round; d: JobDetail; onDeleted: () 
       <RoundResearch runs={runs} />
       <div className="mt-3 flex flex-wrap gap-2">
         <Button variant="outline" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" disabled={busy} onClick={() => research.mutate(r.id)}>{busy ? 'Researching…' : runs.some((x) => x.state === 'done' || x.state === 'failed') ? 'Research again' : 'Research this round'}</Button>
-        <Button variant="ghost" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" aria-label={`Edit round ${r.n}`} onClick={() => setEditing(true)}>Edit</Button>
+        <Button ref={editRef} variant="ghost" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" data-edit={r.id} aria-label={`Edit round ${r.n}`} onClick={() => setEditing(true)}>Edit</Button>
         <Button ref={deleteRef} variant="ghost" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" aria-label={`Delete round ${r.n}`} disabled={busy} onClick={() => setConfirming(true)}>Delete</Button>
       </div>
       {confirming && (
@@ -226,11 +236,12 @@ export function Rounds({ d }: { d: JobDetail }) {
     if (was.current && !adding && focusLost(addRef.current)) addRef.current?.focus();
     was.current = adding;
   }, [adding]);
-  // After a delete: Add a round, or the open add form's first field when the form hides that button.
-  const afterDelete = () => (addRef.current ?? formRef.current?.querySelector<HTMLElement>('input'))?.focus();
+  const list = useRef<HTMLElement>(null);
+  // After a delete: the next round's Edit, else Add a round, else the open add form's first field (the form hides that button).
+  const afterDelete = (next?: number) => (list.current?.querySelector<HTMLElement>(`[data-edit="${next}"]`) ?? addRef.current ?? formRef.current?.querySelector<HTMLElement>('input'))?.focus();
   const id = useId();
   return (
-    <section aria-labelledby={id} className="pt-6 first:pt-0">
+    <section ref={list} aria-labelledby={id} className="pt-6 first:pt-0">
       <div className="mb-2 flex flex-wrap items-center gap-2">
         <h3 id={id} className="flex-1 text-sm font-semibold">Interview rounds</h3>
         {!adding && <Button ref={addRef} variant="outline" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" onClick={() => setAdding(true)}><Plus />Add a round</Button>}
@@ -241,7 +252,7 @@ export function Rounds({ d }: { d: JobDetail }) {
         const t = track(`round-add-${d.id}-${at}`, copy.lost.roundAdd(jobInSentence(d)), mine);
         add.mutateAsync({ id: d.id, input }).then(() => { if (mine()) closeAdd(); }, t.failed);
       }} />}
-      {d.rounds.map((r) => <RoundCard key={r.id} r={r} d={d} onDeleted={afterDelete} />)}
+      {d.rounds.map((r, i) => <RoundCard key={r.id} r={r} d={d} onDeleted={() => afterDelete(d.rounds[i + 1]?.id)} />)}
       {!d.rounds.length && !adding && <p className="text-muted-foreground">None yet. Add one to get likely questions and tips for it.</p>}
     </section>
   );

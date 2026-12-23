@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { touch } from './support';
 
 // Your own scores in a real browser: the card, the detail's Edit mode, keyboard, focus and the 360 px layout. The API is answered here (as in
-// focus.spec.ts) so the breakdown and your ratings are fixed; the real fake-pipeline path to a Bonus & equity row is in tracker.spec.ts.
+// focus.spec.ts) so the breakdown and your ratings are fixed; the real fake-pipeline path to a Bonus and equity row is in tracker.spec.ts.
 const AI = { skills: 7, level: 6, location: 10, pay: 3, bonus_equity: 7, culture: 6 } as const;
 // The weights this job's score is computed with: culture counts three times. Non-default on purpose, so no number below is
 // reachable by the plain mean and the browser has to read them off the detail response (invariant 10: tile and box agree).
@@ -120,16 +120,16 @@ for (const width of [1280, 360]) {
 
 // The sixth criterion: AI value and what the AI read it from, then your rating moves the overall, the caption and the card's count.
 for (const width of [1280, 360]) {
-  test(`at ${width}px: Bonus & equity shows the AI's value and note, and rating it moves the weighted overall`, async ({ page }) => {
+  test(`at ${width}px: Bonus and equity shows the AI's value and note, and rating it moves the weighted overall`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });
     const puts = await serve(page);
     await page.goto('/');
     await page.getByRole('article').filter({ hasText: 'Trase' }).click();
-    const row = page.getByRole('list', { name: 'Score breakdown' }).getByRole('listitem').filter({ has: page.getByText('Bonus & equity', { exact: true }) });
+    const row = page.getByRole('list', { name: 'Score breakdown' }).getByRole('listitem').filter({ has: page.getByText('Bonus and equity', { exact: true }) });
     await expect(row).toContainText('AI read: post: annual bonus and RSUs');
     expect(await noOverflow(page)).toBe(true);
     await edit(page);
-    await row.getByRole('slider', { name: 'Bonus & equity: AI 7.0. Set your own Bonus & equity score', exact: true }).fill('10');
+    await row.getByRole('slider', { name: 'Bonus and equity: AI 7.0. Set your own Bonus and equity score', exact: true }).fill('10');
     await expect(row.locator('b')).toHaveText('10.0'); // your rating, bold; the AI's value struck beside it
     // bonus_equity 10, culture counted three times: 7 + 6 + 10 + 3 + 10 + 18 over 8 = 6.8.
     await expect(page.getByTestId('overall')).toContainText('6.8');

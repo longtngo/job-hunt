@@ -2,10 +2,10 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type ElementType, 
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { ChevronLeft, InfoIcon, XIcon } from 'lucide-react';
-import { BREAKDOWN_KEYS, copy, daysSince, endedWord, localDay, statusLabel, type Ended, type JobDetail, type JobsData, type ProfileData, type RejectedEntry, type Status } from '@jh/shared';
+import { BREAKDOWN_KEYS, copy, daysSince, endedWord, localDay, statusLabel, type Ended, type JobDetail, type JobsData, type ProfileData, type RejectedEntry, type Status, type YourScoresPatch } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { UNDO_MS, useApplyEnabled, useDupAnswer, useEnqueue, useMarkViewed, useMarkWakeSeen, useMoveBack, useOkRejected, useOnce, useRun, useSameCopy, useNotDuplicate, useSetStatus, useStaleOk, useUndoDupAnswer, useUndoMove, useUndoMoveBack, useUndoOk } from '@/api/hooks';
+import { UNDO_MS, useApplyEnabled, useDupAnswer, useEnqueue, useMarkViewed, useMarkWakeSeen, useMoveBack, useOkRejected, useOnce, useRun, useSameCopy, useNotDuplicate, useSetScores, useSetStatus, useStaleOk, useUndoDupAnswer, useUndoMove, useUndoMoveBack, useUndoOk } from '@/api/hooks';
 import { MissingBasics, SKIP } from '@/features/applying/PanelCards';
 import { Badge } from '@/features/shared/MetaLine';
 import { YoursBadge } from '@/features/shared/RatedBadge';
@@ -262,6 +262,18 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLearne
     answered(ok.mutateAsync({ items }), copy.rejected.okToast(sentence), () => undoOk.mutateAsync({ items }));
   };
   const moveIn = () => { if (rejected) answered(back.mutateAsync({ eventId: rejected.eventId }), copy.rejected.backToast(sentence), () => undoBack.mutateAsync(d.id)); };
+  // Save and move to Inbox: the scores are saved by now, so a move that fails says that they stay. Undo puts back the job, then the ratings.
+  const moveInSilently = useMoveBack(d.id, { silent: true });
+  const putScores = useSetScores(d.id);
+  const moveScored = (before: YourScoresPatch) => {
+    if (!rejected) return;
+    const move = moveInSilently.mutateAsync({ eventId: rejected.eventId });
+    move.catch((e: Error) => toast.error(`Your scores are saved, but ${jobInSentence(d)} could not be moved to your Inbox. ${e.message}`));
+    answered(move, copy.rejected.backToast(sentence), async () => {
+      await undoBack.mutateAsync(d.id);
+      if (Object.keys(before).length) await putScores.mutateAsync(before);
+    });
+  };
   const sameJob = () => {
     if (d.stopped) return void same.mutateAsync(d.id).then(({ eventId }) => toast(copy.copies.sameToast(sentence), { duration: UNDO_MS, action: { label: 'Undo', onClick: () => undo(eventId) } }), () => undefined);
     if (!listed) return;
@@ -350,7 +362,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLearne
         <div className="grid grid-cols-[minmax(0,1fr)] gap-3">
           {compared && <ComparePosts job={d} orig={compared} otherJob={qc.getQueryData<JobsData>(['jobs'])?.jobs.find((j) => j.id === compared.id)} confidence={d.matchConfidence} moved={!!d.moved} />}
           {/* A hand job keeps its Why while its Score it runs: focus on Score it then stays in the tab. */}
-          {hasWhy ? <Why d={d} onLearned={onLearned} /> : !compared && <p>No score yet.</p>}
+          {hasWhy ? <Why d={d} onLearned={onLearned} filtered={place === 'filtered' && rejected && lists.line !== undefined ? { line: lists.line, onRules: onRule && (() => onRule(ruleTarget(rejected))), onMove: moveScored } : undefined} /> : !compared && <p>No score yet.</p>}
         </div>
       ),
     },
@@ -395,7 +407,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLearne
           <div className="flex shrink-0 items-center gap-2 @max-[700px]:gap-1">{!working && <JobTools {...bar} />}{close}</div>
         </Toolbar>
       )}
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 pt-4 pb-8 max-sm:px-4" data-job-scroll>
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 pt-4 pb-8 max-sm:px-4 [&_[data-variant=outline]:not(:hover):not([aria-expanded=true])]:bg-card" data-job-scroll>
         <div className="flex items-start gap-3">
           <div className="min-w-0 flex-1">
             <Title tabIndex={-1} data-job-title className="text-xl leading-tight font-semibold wrap-anywhere outline-none">{readFailed ? "Couldn't read this job post" : (d.title ?? (d.company ? 'Job' : linkLabel(d.url)))}</Title>
@@ -406,7 +418,13 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLearne
             </div>
           </div>
           {/* A possible duplicate stopped before it was scored says nothing with a "-" tile. */}
-          {!d.stopped && (
+          {/* A job that may be a copy and has no score shows how sure the AI is in its place. */}
+          {d.duplicateOf && (d.stopped || d.moved) && d.score == null && (d.matchFailed || d.matchConfidence !== undefined) ? (
+            <div data-testid="score" className="grid min-h-9 min-w-11 shrink-0 place-items-center rounded-md bg-mid-soft px-2 text-base font-semibold text-mid tabular-nums">
+              <span aria-hidden>{d.matchFailed ? '?' : `${d.matchConfidence}%`}</span>
+              <span className="sr-only">{d.matchFailed ? 'Copy check failed' : `${d.matchConfidence}% sure it is a job you have`}</span>
+            </div>
+          ) : !d.stopped && (
             <div className="grid shrink-0 justify-items-center gap-1">
               <ScoreTile className="min-h-9 min-w-11 rounded-md px-2 text-base leading-tight" score={d.score} yours={d.ratedByYou === BREAKDOWN_KEYS.length} stale={d.stale} noProfile={d.noProfile && d.score == null} error={working && !!d.error} ingest={working && !!d.progress && !d.error} />
               {d.scoreYours && <YoursBadge>{copy.yours.badge}</YoursBadge>}
@@ -443,7 +461,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLearne
               )}
               <DuplicateNote job={d} onOpen={onOpen} detail barred />
               <SimilarNote job={d} onOpen={onOpen} info />
-              {d.researchSkipped && <p className="mt-3 rounded-md bg-muted px-3 py-2 text-muted-foreground">{copy.researchSkipped(d.researchSkipped.reason)}</p>}
+              {d.researchSkipped && <p className="mt-3 rounded-md bg-background px-3 py-2 text-muted-foreground">{copy.researchSkipped(d.researchSkipped.reason)}</p>}
               {d.stale && (
                 <div className="mt-3 flex flex-wrap items-center gap-2 rounded-md bg-mid-soft px-3 py-2 text-mid">
                   <span className="min-w-0 flex-1">{copy.staleProfile}</span>

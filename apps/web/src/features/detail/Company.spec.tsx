@@ -409,7 +409,7 @@ describe('Company section', () => {
     await open(detail(23, { companyResearch: company({ research: research({ facts: [fact('size', 'About 18.'), fact('funding', 'Seed $4M.'), fact('news', null)] }), pay: { figures: [], summary: null, error: null, title: null, checkedAt: at(11, 19) } }) }));
     expandAll();
     const none = within(section()).getAllByText('Nothing found');
-    expect(none).toHaveLength(17); // 16 topics in the rows (not the overview's or the pay facts) less 2 with a fact, plus news with a null value and the pay facts
+    expect(none).toHaveLength(18); // 16 topics in the rows (not the overview's or the pay facts) less 2 with a fact, plus news with a null value, the pay facts and the pay lookup that found nothing
     expect(none[0].className).toContain('italic');
   });
 

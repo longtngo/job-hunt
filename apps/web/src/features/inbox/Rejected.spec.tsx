@@ -881,7 +881,7 @@ describe('Duplicates: copies the AI moved to Done', () => {
     expect(rows.map((r) => r.classList.contains('bg-mid-soft'))).toEqual([false, true, true, false, false]);
     expect(within(a).getByText('LinkedIn')).toBeTruthy();
     expect(within(a).getByText('Greenhouse')).toBeTruthy();
-    expect(within(a).getByText('New, moved to Done by the AI')).toBeTruthy();
+    expect(within(a).getByText('New, filtered out')).toBeTruthy();
     expect(within(a).getByText('Applied Dec 4')).toBeTruthy();
     expect(within(a).getByRole('heading', { name: 'Why the AI thinks so, 92% sure' }).nextElementSibling?.textContent).toBe('Same team (Rentals), same duties.');
     fireEvent.click(within(a).getByRole('button', { name: 'Hide comparison' }));

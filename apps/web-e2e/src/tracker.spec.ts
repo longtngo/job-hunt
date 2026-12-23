@@ -67,9 +67,9 @@ test('add links, fix a login-gated one, apply, drag through the board, finish as
   await expect(long.getByTestId('score')).toContainText(/\d\.\d/, WAIT);
   await expect(failed).toHaveCount(0);
   await expect(scored).toHaveCount(3);
-  // The real path, nothing mocked: fake score run -> stored run -> job detail -> the Bonus & equity row (FIXED.score: 7, "post: annual bonus and RSUs").
+  // The real path, nothing mocked: fake score run -> stored run -> job detail -> the Bonus and equity row (FIXED.score: 7, "post: annual bonus and RSUs").
   await long.click();
-  const bonus = page.getByRole('list', { name: 'Score breakdown' }).getByRole('listitem').filter({ has: page.getByText('Bonus & equity', { exact: true }) });
+  const bonus = page.getByRole('list', { name: 'Score breakdown' }).getByRole('listitem').filter({ has: page.getByText('Bonus and equity', { exact: true }) });
   await expect(bonus).toContainText('7.0', WAIT);
   await expect(bonus).toContainText('AI read: post: annual bonus and RSUs');
   await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click();

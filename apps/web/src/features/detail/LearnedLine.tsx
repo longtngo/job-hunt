@@ -6,10 +6,11 @@ import { ApiError } from '@/api/client';
 import { useLostSave, useRun, useSetAdjust } from '@/api/hooks';
 import { focusLost } from '@/lib/return-focus';
 import { cn } from '@/lib/utils';
+import { criterionName } from './Sections';
 
 const L = copy.learning;
 const f1 = (n: number) => n.toFixed(1);
-const Link = (p: { onClick: () => void; children: string }) => <Button variant="link" size="sm" className="h-auto p-0 text-left text-sm whitespace-normal underline max-w-full shrink" onClick={p.onClick}>{p.children}</Button>;
+const Link = (p: { onClick: () => void; children: string }) => <Button variant="link" size="sm" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11 p-0 text-left text-sm underline" onClick={p.onClick}>{p.children}</Button>;
 
 /** The line above the breakdown saying whether and how your ratings moved the score. A moved score is one line that opens to the reasons. */
 export function LearnedLine({ d, onLearned }: { d: JobDetail; onLearned: () => void }) {
@@ -54,9 +55,9 @@ export function LearnedLine({ d, onLearned }: { d: JobDetail; onLearned: () => v
         {open && (
           <div className="pl-6">
             <ul data-testid="adjusted" className="list-disc pl-4">
-              {l.items.map((i) => <li key={i.criterion} className="mt-1 wrap-anywhere"><b>{L.move(i.criterion, i.net)}</b>, {i.because}</li>)}
+              {l.items.map((i) => <li key={i.criterion} className="mt-1 wrap-anywhere"><b>{`${criterionName(i.criterion).toLowerCase()} ${L.move(i.criterion, i.net).split(' ').at(-1)}`}</b>, {i.because}</li>)}
             </ul>
-            <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2">{seeLearned}<Button size="sm" variant="outline" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" onClick={setAdjust(false)}>{L.dontAdjust}</Button></div>
+            <div className="mt-1 flex flex-wrap items-center gap-x-4">{[seeLearned, <Button key="dont" variant="link" size="sm" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11 p-0 text-left text-sm underline" onClick={setAdjust(false)}>{L.dontAdjust}</Button>]}</div>
           </div>
         )}
         {l.deletedShaped && <div className="mt-1 pl-6">{L.deletedShaped} {rescore}</div>}
@@ -71,7 +72,7 @@ export function LearnedLine({ d, onLearned }: { d: JobDetail; onLearned: () => v
   else return null; // a kind this page does not know says nothing rather than something wrong
   return (
     <div ref={box} tabIndex={-1} data-testid="learned-line" onBlur={(e) => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) keep.current = false; }}
-      className={cn('mt-4 rounded-md outline-none', l.kind === 'adjusted' ? 'border-t pt-3' : 'bg-muted px-3 py-2 text-muted-foreground')}>
+      className={cn('mt-4 rounded-md outline-none', l.kind === 'adjusted' ? 'border-t pt-3' : 'bg-background px-3 py-2 text-muted-foreground')}>
       {body}
       {/* In the panel, not a toast: the modal sheet hides the toasts from screen readers. A refusal (4xx) says why. */}
       {err != null && <p role="alert" className="mt-2 text-xs text-lo">{err instanceof ApiError && err.status < 500 ? err.message : L.lineError}</p>}

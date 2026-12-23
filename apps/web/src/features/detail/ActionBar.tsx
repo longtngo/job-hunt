@@ -11,7 +11,7 @@ import { followItems, type useFollowUp } from './FollowUp';
 import { SnoozeMenu, SnoozeSplit, type TriggerProps } from './SnoozeMenu';
 import { snoozeChoices, type SnoozeKey, type TimedKey } from './snooze';
 
-export interface Lists { rejected: readonly RejectedEntry[]; duplicates?: readonly DuplicateEntry[] }
+export interface Lists { rejected: readonly RejectedEntry[]; duplicates?: readonly DuplicateEntry[]; /** Your score line. */ line?: number }
 /** Which set of buttons the bar draws. `none`: a job still being read or that could not be read, whose own box holds its ways out. */
 export type BarPlace = 'none' | 'copy' | 'decide' | 'applying' | 'follow' | 'stage' | 'snoozed' | 'filtered' | 'finished';
 

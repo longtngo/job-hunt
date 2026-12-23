@@ -20,6 +20,15 @@ const BADGE: Partial<Record<Fact['vsPost'], readonly [string, string]>> = {
 // Topics research saved before Company insights never asked for.
 const NEW_TOPICS: ReadonlySet<Topic> = new Set(['values', 'career_growth', 'work_life_balance', 'leadership', 'products', 'customers', 'equity', 'bonus']);
 
+/** The words after a source's leading URL, less the ">" or ")" that closes a "<" or "(" before it; nothing when there are none. */
+export const afterUrl = (u: string, url: string) => {
+  const t = u.trimStart();
+  const after = t.slice(t.indexOf(url) + url.length);
+  const close = ({ '<': '>', '(': ')' } as Record<string, string | undefined>)[t[0]];
+  const rest = close && after.startsWith(close) ? after.slice(1) : after;
+  return rest.trim() ? <span className="wrap-anywhere">{rest.trimEnd()}</span> : null;
+};
+
 /** A source or evidence link reads as its host without `www.` and opens the URL that leads the entry; any description after it (research
  * stored before the server kept bare URLs) follows as text. An entry not led by an http(s) URL stays plain text. A host may break
  * anywhere; text breaks a word only when it cannot fit a line. So nothing runs past a 360 px panel. */
@@ -28,15 +37,10 @@ export const WebLink = ({ u }: { u: string }) => {
   let host: string | undefined;
   try { host = url && new URL(url).hostname.replace(/^www\./, ''); } catch { /* not a URL: plain text */ }
   if (!url || !host) return <span className="wrap-anywhere">{u}</span>;
-  // The text after the URL, less the ">" or ")" that closes a "<" or "(" before it.
-  const t = u.trimStart();
-  const after = t.slice(t.indexOf(url) + url.length);
-  const close = ({ '<': '>', '(': ')' } as Record<string, string | undefined>)[t[0]];
-  const rest = close && after.startsWith(close) ? after.slice(1) : after;
   return (
     <span className="min-w-0">
       <a href={url} target="_blank" rel="noopener noreferrer" className="break-all text-primary underline">{host}</a>
-      {rest.trim() && <span className="wrap-anywhere">{rest.trimEnd()}</span>}
+      {afterUrl(u, url)}
     </span>
   );
 };

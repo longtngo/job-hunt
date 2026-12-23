@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { copy, ErrorKind, leadingUrl, PAY_TIMEOUT_MS, errorMessage, type Fact, type JobDetail, type PayFigure } from '@jh/shared';
 import { Button } from '@/components/ui/button';
-import { FactBadge, FactMeta, Italic, WebLink } from './Insights';
+import { afterUrl, FactBadge, FactMeta, Italic } from './Insights';
 
 const STEP = 50_000;
 const money = (n: number) => `$${n.toLocaleString('en-US')}`;
@@ -29,8 +29,8 @@ const Track = ({ label, sub, figure, children }: { label: ReactNode; sub?: React
 const Name = ({ f }: { f: PayFigure }) => {
   const url = f.url ? leadingUrl(f.url) : null;
   const name = <b className="font-semibold">{source(f)}</b>;
-  if (url) return <a href={url} target="_blank" rel="noopener noreferrer" className="underline">{name}</a>;
-  return f.url ? <>{name} <WebLink u={f.url} /></> : name;
+  if (!url) return f.url ? <>{name} <span className="wrap-anywhere">{f.url}</span></> : name;
+  return <><a href={url} target="_blank" rel="noopener noreferrer" className="underline">{name}</a>{afterUrl(f.url!, url)}</>;
 };
 
 /** The post's band and every outside figure, each on its own track of one axis and never merged into one number. A figure with no numbers
@@ -112,6 +112,7 @@ export function PayDetail({ d, facts, pre, own, onRerun }: { d: JobDetail; facts
       <PayDiagram post={d.postRange} figures={pay?.figures ?? []} salary={listed ? d.salary : null}
         saved={listed && d.timeline[0] ? `saved with the post · ${monthDay(d.timeline[0].at)}` : undefined} checked={pay ? monthYear(pay.checkedAt) : undefined} />
       {pay === null && <p className="my-2">Outside pay: <Italic>Not researched yet</Italic></p>}
+      {pay && pay.error == null && !pay.figures.length && <p className="my-2">Outside pay: <Italic>Nothing found</Italic></p>}
       {pay?.error != null && (
         <div className="my-2 flex flex-wrap items-center gap-2 rounded-md bg-mid-soft px-3 py-2 text-mid">
           <span className="min-w-0 flex-1">Outside pay could not be researched: {errorMessage(kind.success ? kind.data : 'unknown', { minutes: PAY_TIMEOUT_MS / 60_000 }).replace(/\.+$/, '')}.</span>

@@ -104,7 +104,7 @@ afterEach(() => { vi.useRealTimers(); });
 describe('locked (the default)', () => {
   it('partly yours: rows, the average caption and the struck AI overall', async () => {
     await open(partly());
-    expect(rows().map((r) => r.textContent)).toEqual(['Skills7.0', 'Level6.0', 'Location10.0', 'PayAI 3.0Yours 2.0', 'Bonus & equitynot scored yetScored before this row existed. Re-score', 'CultureAI 6.0Yours 8.0']);
+    expect(rows().map((r) => r.textContent)).toEqual(['Skills7.0', 'Level6.0', 'Location10.0', 'PayAI 3.0Yours 2.0', 'Bonus and equitynot scored yetScored before this row existed. Re-score', 'CultureAI 6.0Yours 8.0']);
     // The AI's rate sits in its own column, struck once the criterion is rated; the bar carries the fill, banded by the shown value.
     expect(row('Pay').querySelector('s')?.textContent).toBe('AI 3.0');
     expect(row('Skills').querySelector('s')).toBeNull();
@@ -192,7 +192,7 @@ describe('locked (the default)', () => {
   it('no AI score, a hand job: the hand line, Score it with AI, rows and the no-AI caption', async () => {
     await open(detail(1, { scoreDetail: null, byHand: true, score: 6, ratedByYou: 3, yourScores: { skills: 7, level: 6, pay: 5 } }));
     expect(screen.getByText(copy.yours.handNoAi, { exact: false })).toBeTruthy();
-    expect(rows().map((r) => r.textContent)).toEqual(['Skills–Yours 7.0', 'Level–Yours 6.0', 'Location–', 'Pay–Yours 5.0', 'Bonus & equity–', 'Culture–']);
+    expect(rows().map((r) => r.textContent)).toEqual(['Skills–Yours 7.0', 'Level–Yours 6.0', 'Location–', 'Pay–Yours 5.0', 'Bonus and equity–', 'Culture–']);
     expect(within(overall()).getByText('No AI score: the average of the criteria you rated.')).toBeTruthy();
     expect(within(overall()).getByText('6.0')).toBeTruthy(); // 7+6+5 = 18 / 3
     expect(within(overall()).queryByText(/^AI /)).toBeNull();
@@ -228,7 +228,7 @@ describe('locked (the default)', () => {
 
   it('no breakdown: every row reads –, and a rating there is set like any other', async () => {
     await openEditing(detail(1, { score: 5, scoreDetail: { ...AI, breakdown: undefined } }));
-    expect(rows().map((r) => r.textContent)).toEqual(['Skills–', 'Level–', 'Location–', 'Pay–', 'Bonus & equity–', 'Culture–']);
+    expect(rows().map((r) => r.textContent)).toEqual(['Skills–', 'Level–', 'Location–', 'Pay–', 'Bonus and equity–', 'Culture–']);
     drag('Pay', '4');
     check();
     await waitFor(() => expect(puts).toEqual([{ pay: 4 }]));
@@ -416,29 +416,60 @@ describe('Edit mode', () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ['closing the sheet', [null, 1]],
-    ['opening another job', [2, 1]],
-  ])('%s discards the draft silently', async (_, ids) => {
+  const twoJobs = () => {
     serve(partly());
     server.use(http.get('*/api/jobs/:id', ({ params }) => HttpResponse.json({ ...job, id: Number(params.id) })));
     const qc = testQueryClient();
     const sheet = (id: number | null) => <QueryClientProvider client={qc}><DetailSheet id={id} onClose={onClose} /></QueryClientProvider>;
     const { rerender } = render(sheet(1));
+    return async (id: number | null) => {
+      rerender(sheet(id));
+      if (id == null) await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      else await screen.findByRole('list', { name: 'Score breakdown' });
+    };
+  };
+
+  it.each([
+    ['closing the sheet', [null, 1]],
+    ['opening another job', [2, 1]],
+  ])('an unsaved edit stays with its job: %s and back', async (_, ids) => {
+    const go = twoJobs();
     await screen.findByRole('button', { name: 'Edit scores' });
     edit();
     drag('Skills', '9');
-    for (const id of ids) {
-      rerender(sheet(id));
-      if (id == null) await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-      else await screen.findByRole('button', { name: 'Edit scores' }); // the other job, and this one again, open locked
-    }
-    expect(row('Skills').textContent).toBe('Skills7.0');
-    edit();
-    expect(slider('Skills').value).toBe('7');
+    for (const id of ids) await go(id);
+    expect(slider('Skills').value).toBe('9');
+    expect(document.activeElement).not.toBe(slider('Skills')); // a draft found waiting takes no focus
     await settle(30);
     expect(puts).toEqual([]);
-    expect(toast.error).not.toHaveBeenCalled();
+    check();
+    await waitFor(() => expect(puts).toEqual([{ skills: 9 }]));
+  });
+
+  it('an edit is its job\'s own: another job opens locked', async () => {
+    const go = twoJobs();
+    await screen.findByRole('button', { name: 'Edit scores' });
+    edit();
+    drag('Skills', '9');
+    await go(2);
+    expect(screen.getByRole('button', { name: 'Edit scores' })).toBeTruthy();
+    expect(row('Skills').textContent).toBe('Skills7.0');
+  });
+
+  it.each([
+    ['Cancel', () => fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))],
+    ['Escape', () => fireEvent.keyDown(slider('Skills'), { key: 'Escape' })],
+    ['Save', () => check()],
+  ])('%s ends the edit: back on the job it is locked', async (_, end) => {
+    const go = twoJobs();
+    await screen.findByRole('button', { name: 'Edit scores' });
+    edit();
+    drag('Skills', '9');
+    end();
+    await screen.findByRole('button', { name: 'Edit scores' });
+    await go(2);
+    await go(1);
+    expect(locked()).toBe(true);
   });
 
   it('while the save is out: check, X, the bars and ↺ take nothing, and a second press sends no second PUT', async () => {
@@ -527,16 +558,16 @@ describe('Edit mode', () => {
   // real value (an unstated score shows 0), putting it back is not enough: that `change` must be dropped.
   it('a cancelled touch on an unstated bar rates nothing, and the next adjustment counts', async () => {
     await openEditing(detail(1, { score: 6.4, scoreDetail: { ...AI, breakdown: { ...AI.breakdown!, bonus_equity: null } } }));
-    const bar = slider('Bonus & equity');
+    const bar = slider('Bonus and equity');
     fireEvent.pointerDown(bar);
     fireEvent.input(bar, { target: { value: '3' } });
     fireEvent.pointerCancel(bar);
     expect(bar.value).toBe('0');
     fireEvent(bar, new Event('change', { bubbles: true }));
-    expect(row('Bonus & equity').querySelector('b')).toBeNull();
+    expect(row('Bonus and equity').querySelector('b')).toBeNull();
     fireEvent.input(bar, { target: { value: '5' } });
     fireEvent(bar, new Event('change', { bubbles: true }));
-    expect(row('Bonus & equity').querySelector('b')?.textContent).toBe('5.0');
+    expect(row('Bonus and equity').querySelector('b')?.textContent).toBe('5.0');
   });
 
   // Where the panel cannot scroll there is no pointercancel: a finger that went mostly up or down is still no rating.
@@ -614,7 +645,7 @@ describe('Edit mode', () => {
 
   it.each([
     ['no breakdown', () => detail(1, { score: 5, scoreDetail: { ...AI, breakdown: undefined } }), 'Skills', 'no score yet'],
-    ['not stated', () => detail(1, { score: 6.4, scoreDetail: { ...AI, breakdown: { skills: 7, level: 6, location: 10, pay: 3, culture: 6, bonus_equity: null } } }), 'Bonus & equity', 'not stated'],
+    ['not stated', () => detail(1, { score: 6.4, scoreDetail: { ...AI, breakdown: { skills: 7, level: 6, location: 10, pay: 3, culture: 6, bonus_equity: null } } }), 'Bonus and equity', 'not stated'],
   ])('%s: a bar with no score says the words its row does, again after a cancelled drag', async (_, fixture, label, word) => {
     await openEditing(fixture());
     const bar = slider(label);
@@ -683,7 +714,7 @@ describe('review round 1', () => {
       'Level: AI 6.0. Set your own Level score',
       'Location: AI 10.0. Set your own Location score',
       'Pay: yours 2.0, AI 3.0. Change your Pay score',
-      'Bonus & equity: not scored yet. Rate Bonus & equity yourself',
+      'Bonus and equity: not scored yet. Rate Bonus and equity yourself',
       'Culture: yours 8.0, AI 6.0. Change your Culture score',
     ]);
     expect(row('Pay').querySelector('s')?.textContent).toBe('AI 3.0');
@@ -697,8 +728,8 @@ describe('review round 1', () => {
   });
 });
 
-// The sixth row (Bonus & equity): what the breakdown holds says which of three states it is in.
-describe('the Bonus & equity row', () => {
+// The sixth row (Bonus and equity): what the breakdown holds says which of three states it is in.
+describe('the Bonus and equity row', () => {
   const be = (bonus: number | null | 'absent', from?: string | null) => {
     const { culture, ...rest } = AI.breakdown!;
     const breakdown = bonus === 'absent' ? { ...rest, culture } : { ...rest, bonus_equity: bonus, culture };
@@ -712,32 +743,32 @@ describe('the Bonus & equity row', () => {
 
   it('scored: the AI value on the bar, and what it was read from as plain text', async () => {
     await openEditing(be(8.4, HOSTILE));
-    const r = row('Bonus & equity');
-    expect(r.textContent).toBe(`Bonus & equity8.4AI read: ${HOSTILE}`);
+    const r = row('Bonus and equity');
+    expect(r.textContent).toBe(`Bonus and equity8.4AI read: ${HOSTILE}`);
     expect(r.querySelector('script')).toBeNull();
-    expect(slider('Bonus & equity').value).toBe('8.4'); // the bar starts where the AI's value is
+    expect(slider('Bonus and equity').value).toBe('8.4'); // the bar starts where the AI's value is
     expect(within(r).queryByRole('button', { name: 'Re-score' })).toBeNull();
   });
 
   it('scored with no source: the value and no hint', async () => {
     await open(be(8.4, null));
-    expect(row('Bonus & equity').textContent).toBe('Bonus & equity8.4');
+    expect(row('Bonus and equity').textContent).toBe('Bonus and equity8.4');
   });
 
   it('not stated (null): an italic "not stated" where the AI\'s rate goes, an empty bar to drag, and no number', async () => {
     await openEditing(be(null));
-    const r = row('Bonus & equity');
-    expect(r.textContent).toBe('Bonus & equitynot stated'); // unrated: just the word, no note line
+    const r = row('Bonus and equity');
+    expect(r.textContent).toBe('Bonus and equitynot stated'); // unrated: just the word, no note line
     expect(r.querySelector('.italic')?.textContent).toBe('not stated');
-    expect(slider('Bonus & equity').value).toBe('0'); // an empty, draggable bar: the post says nothing
-    expect(slider('Bonus & equity').style.backgroundImage).toBe(''); // no fill, so no band colour
+    expect(slider('Bonus and equity').value).toBe('0'); // an empty, draggable bar: the post says nothing
+    expect(slider('Bonus and equity').style.backgroundImage).toBe(''); // no fill, so no band colour
     expect(within(r).queryByRole('button', { name: 'Re-score' })).toBeNull();
   });
 
   it('absent (scored before the row existed): "not scored yet", a note, and Re-score runs the single-job score run', async () => {
     await open(be('absent'));
-    const r = row('Bonus & equity');
-    expect(r.textContent).toBe('Bonus & equitynot scored yetScored before this row existed. Re-score');
+    const r = row('Bonus and equity');
+    expect(r.textContent).toBe('Bonus and equitynot scored yetScored before this row existed. Re-score');
     fireEvent.click(within(r).getByRole('button', { name: 'Re-score' }));
     await waitFor(() => expect(runs).toEqual([{ kind: 'score' }]));
   });
@@ -746,52 +777,52 @@ describe('the Bonus & equity row', () => {
     await open(be('absent'));
     const h = hold();
     server.use(http.post('*/api/jobs/:id/run', async () => { await h.gate; return HttpResponse.json({}); }));
-    fireEvent.click(within(row('Bonus & equity')).getByRole('button', { name: 'Re-score' }));
-    const b = await within(row('Bonus & equity')).findByRole('button', { name: 'Re-scoring…' });
+    fireEvent.click(within(row('Bonus and equity')).getByRole('button', { name: 'Re-score' }));
+    const b = await within(row('Bonus and equity')).findByRole('button', { name: 'Re-scoring…' });
     expect(b.getAttribute('aria-disabled') ?? String((b as HTMLButtonElement).disabled)).toBe('true');
     h.open();
-    await within(row('Bonus & equity')).findByRole('button', { name: 'Re-score' });
+    await within(row('Bonus and equity')).findByRole('button', { name: 'Re-score' });
   });
 
   it('not stated: the bar names the visible word, not "no score yet"', async () => {
     await openEditing(be(null));
-    expect(slider('Bonus & equity').getAttribute('aria-label')).toBe('Bonus & equity: not stated. Rate Bonus & equity yourself');
+    expect(slider('Bonus and equity').getAttribute('aria-label')).toBe('Bonus and equity: not stated. Rate Bonus and equity yourself');
   });
 
   it('Re-score is hidden while a score run is in progress, and the rest of the note stays', async () => {
     const { culture, ...rest } = AI.breakdown!;
     await open(detail(1, { score: 6.4, progress: { step: 4, label: 'x' }, scoreDetail: { ...AI, breakdown: { ...rest, culture } } }));
-    expect(within(row('Bonus & equity')).queryByRole('button', { name: /Re-scor/ })).toBeNull();
-    expect(row('Bonus & equity').textContent).toContain('Scored before this row existed.');
+    expect(within(row('Bonus and equity')).queryByRole('button', { name: /Re-scor/ })).toBeNull();
+    expect(row('Bonus and equity').textContent).toContain('Scored before this row existed.');
   });
 
   it('rated with no AI value, the note adds that your rating counts against the AI overall', async () => {
     await openEditing(be('absent'));
-    drag('Bonus & equity', '6');
-    await waitFor(() => expect(row('Bonus & equity').textContent).toBe('Bonus & equitynot scored yetYours 6.0Scored before this row existed. Re-score Your rating counts against the AI overall until then.'));
+    drag('Bonus and equity', '6');
+    await waitFor(() => expect(row('Bonus and equity').textContent).toBe('Bonus and equitynot scored yetYours 6.0Scored before this row existed. Re-score Your rating counts against the AI overall until then.'));
     cleanup();
     await openEditing(be(null));
-    drag('Bonus & equity', '6');
-    await waitFor(() => expect(row('Bonus & equity').textContent).toBe('Bonus & equitynot statedYours 6.0Not stated in the post, so the AI left it out. Your rating counts against the AI overall.'));
+    drag('Bonus and equity', '6');
+    await waitFor(() => expect(row('Bonus and equity').textContent).toBe('Bonus and equitynot statedYours 6.0Not stated in the post, so the AI left it out. Your rating counts against the AI overall.'));
   });
 
   it('a scored row rated by you gets no counts-against sentence', async () => {
     await openEditing(be(8.4, 'post: bonus'));
-    drag('Bonus & equity', '6');
-    await waitFor(() => expect(row('Bonus & equity').textContent).toBe('Bonus & equityAI 8.4Yours 6.0AI read: post: bonus'));
-    expect(row('Bonus & equity').textContent).not.toContain('counts against');
+    drag('Bonus and equity', '6');
+    await waitFor(() => expect(row('Bonus and equity').textContent).toBe('Bonus and equityAI 8.4Yours 6.0AI read: post: bonus'));
+    expect(row('Bonus and equity').textContent).not.toContain('counts against');
   });
 
   it.each([['scored', 8.4, 'AI 8.4'], ['not stated', null, ''], ['not scored yet', 'absent', '']] as const)('%s: rating it works, the bar holds it, and only the AI value is struck', async (_n, v, struck) => {
     await openEditing(be(v, 'post: bonus'));
-    drag('Bonus & equity', '6');
+    drag('Bonus and equity', '6');
     // One wait for the whole picture, not a wait on the control alone: fireEvent.change writes the DOM value before React
     // re-renders, and between the save landing and the job refetching the row shows neither the rating nor the AI's, so every
     // assertion has to hold on the same render. A row the AI gave nothing for has no value to strike, in any render.
     await waitFor(() => {
-      expect(row('Bonus & equity').querySelector('b')?.textContent).toBe('6.0');
-      expect(slider('Bonus & equity').value).toBe('6');
-      expect(row('Bonus & equity').querySelector('s')?.textContent ?? '').toBe(struck);
+      expect(row('Bonus and equity').querySelector('b')?.textContent).toBe('6.0');
+      expect(slider('Bonus and equity').value).toBe('6');
+      expect(row('Bonus and equity').querySelector('s')?.textContent ?? '').toBe(struck);
     });
     check();
     await waitFor(() => expect(puts).toEqual([{ bonus_equity: 6 }]));
@@ -799,15 +830,15 @@ describe('the Bonus & equity row', () => {
 
   it('the label is one element with no truncation, in an 8rem label column', async () => {
     await open(be(8.4));
-    const label = row('Bonus & equity').firstElementChild as HTMLElement;
-    expect(label.textContent).toBe('Bonus & equity');
+    const label = row('Bonus and equity').firstElementChild as HTMLElement;
+    expect(label.textContent).toBe('Bonus and equity');
     expect(label.className).not.toMatch(/truncate|line-clamp|overflow/);
     expect(screen.getByRole('list', { name: 'Score breakdown' }).className).toContain('grid-cols-[minmax(0,8rem)_');
   });
 
   it('no breakdown at all: the row reads – like the others, with no note and no Re-score', async () => {
     await open(detail(1, { score: 5, scoreDetail: { ...AI, breakdown: undefined } }));
-    expect(row('Bonus & equity').textContent).toBe('Bonus & equity–');
+    expect(row('Bonus and equity').textContent).toBe('Bonus and equity–');
   });
 });
 
@@ -912,7 +943,7 @@ describe('the note toggle', () => {
 
   it('the indicator is filled on the row whose note is stored, and the outline on every other', async () => {
     await open(noted());
-    // Skills, Level, Location, Pay, Bonus & equity, Culture.
+    // Skills, Level, Location, Pay, Bonus and equity, Culture.
     expect(fills()).toEqual(['none', 'none', 'none', 'currentColor', 'none', 'none']);
     expect(noteBtn('Pay').getAttribute('aria-label')).toBe('Edit your note on Pay');
     expect(noteBtn('Skills').getAttribute('aria-label')).toBe('Add a note on Skills');
@@ -921,7 +952,7 @@ describe('the note toggle', () => {
   it('a job with no yourNotes field at all: every indicator is the outline, every name "Add"', async () => {
     await open(partly()); // `detail()` carries no yourNotes, so the optional field reads as none rather than throwing
     expect(fills()).toEqual(Array(6).fill('none'));
-    expect(noteBtns().map((b) => b.getAttribute('aria-label'))).toEqual(['Add a note on Skills', 'Add a note on Level', 'Add a note on Location', 'Add a note on Pay', 'Add a note on Bonus & equity', 'Add a note on Culture']);
+    expect(noteBtns().map((b) => b.getAttribute('aria-label'))).toEqual(['Add a note on Skills', 'Add a note on Level', 'Add a note on Location', 'Add a note on Pay', 'Add a note on Bonus and equity', 'Add a note on Culture']);
   });
 
   it('saving a note sends the note map and no rating key, fills the indicator, and leaves the score alone', async () => {
@@ -1134,7 +1165,7 @@ describe('the note toggle', () => {
   // Determination 8 (rule 6): six rows each carrying a note, so a failure on one row is seen not to touch the other five, and the
   // lost-sibling toast is seen to name the row that was unmounted rather than one that survived.
   it('a note failing on one row leaves the other five alone, and the toast names the row that was unmounted', async () => {
-    const labels = ['Skills', 'Level', 'Location', 'Pay', 'Bonus & equity', 'Culture'];
+    const labels = ['Skills', 'Level', 'Location', 'Pay', 'Bonus and equity', 'Culture'];
     const six = () => detail(1, { score: 6.6, ratedByYou: 2, yourScores: { pay: 2, culture: 8 }, scoreDetail: AI, yourNotes: { skills: 'the team', level: 'senior scope', location: 'remote', pay: 'paid well', bonus_equity: 'a bonus', culture: 'the team looks fine' } });
     const h = hold();
     replies = [{ gate: h.gate, status: 500 }];

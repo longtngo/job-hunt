@@ -126,7 +126,8 @@ function TurnCard({ r }: { r: ApplyRunDetail }) {
 }
 
 /** Sent fields as v3's table: label (with its MARKED pill), value and where it came from. Values are text; a secret reads "(hidden)". */
-export function Fields({ fields }: { fields: SentField[] }) {
+/** `plain`: on the job's record, rows are not tinted; only the word is marked. */
+export function Fields({ fields, plain }: { fields: SentField[]; plain?: boolean }) {
   return (
     <table className="w-full border-collapse text-[12.5px]">
       <tbody>
@@ -134,7 +135,7 @@ export function Fields({ fields }: { fields: SentField[] }) {
           // A source this build does not know is marked check (the safe side).
           const m = f.source in MARKED ? MARKED[f.source] : 'check';
           return (
-            <tr key={i} data-marked={m ?? undefined} className={cn(m && 'bg-[color-mix(in_srgb,var(--mid-soft)_60%,transparent)]')}>
+            <tr key={i} data-marked={m ?? undefined} className={cn(m && !plain && 'bg-[color-mix(in_srgb,var(--mid-soft)_60%,transparent)]')}>
               <td className="w-[38%] border-t px-1.5 py-[5px] align-top [overflow-wrap:anywhere] text-muted-foreground">
                 {f.label}{m && <> <span className="rounded-full bg-mid-soft px-[7px] py-px text-[10.5px] font-semibold whitespace-nowrap text-mid">{m}</span></>}
               </td>
