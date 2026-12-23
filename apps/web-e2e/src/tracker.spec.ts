@@ -40,8 +40,8 @@ test('add links, fix a login-gated one, apply, drag through the board, finish as
   await page.getByLabel('Job links').fill(LINKS.join('\n'));
   await page.getByRole('button', { name: 'Check 3 links' }).click();
   await page.getByRole('button', { name: 'Add 3 new jobs' }).click();
-  await expect(page.getByText('No score yet: set up your profile.')).toHaveCount(2, WAIT);
-  await expect(page.getByRole('article').filter({ hasText: 'The page needs a login' })).toHaveCount(1, WAIT);
+  await expect(page.getByRole('article').filter({ hasText: 'No score yet: set up your profile' })).toHaveCount(2, WAIT);
+  await expect(page.getByRole('button', { name: '1 link could not be read' })).toBeVisible(WAIT);
 
   // A dealbreaker is a profile: the banner goes, and the two unscored jobs offer a re-score.
   await openSettings(page);
@@ -56,16 +56,17 @@ test('add links, fix a login-gated one, apply, drag through the board, finish as
   const scored = page.getByRole('article').filter({ has: page.getByTestId('score').filter({ hasText: /\d\.\d/ }) });
   await expect(scored).toHaveCount(2, WAIT);
   const failed = page.getByRole('article').filter({ hasText: 'The page needs a login' });
-  await expect(failed).toHaveCount(1, WAIT);
 
   // Give the text; the long company name is the overflow fixture.
-  await failed.getByRole('button', { name: 'Give PDF or text' }).click();
-  await page.getByLabel('Paste the job post text').fill(`Senior Engineer\nCompany: ${LONG_COMPANY}\nBuild and run TypeScript services.`);
+  await page.getByRole('button', { name: '1 link could not be read' }).click();
+  await expect(failed).toHaveCount(1, WAIT);
+  await failed.getByRole('button', { name: /^Paste text or PDF/ }).click();
+  await page.getByLabel('Text of the job post').fill(`Senior Engineer\nCompany: ${LONG_COMPANY}\nBuild and run TypeScript services.`);
   await page.getByRole('button', { name: 'Read it' }).click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click(); // the sheet hides the Inbox from the accessibility tree
+  await expect(failed).toHaveCount(0, WAIT);
+  await page.getByRole('button', { name: 'Inbox', exact: true }).click();
   const long = page.getByRole('article').filter({ hasText: LONG_COMPANY });
   await expect(long.getByTestId('score')).toContainText(/\d\.\d/, WAIT);
-  await expect(failed).toHaveCount(0);
   await expect(scored).toHaveCount(3);
   // The real path, nothing mocked: fake score run -> stored run -> job detail -> the Bonus and equity row (FIXED.score: 7, "post: annual bonus and RSUs").
   await long.click();
@@ -80,7 +81,9 @@ test('add links, fix a login-gated one, apply, drag through the board, finish as
   expect(await noXScroll(long)).toBe(true); // row clips nothing: its text truncates
 
   // I applied: Board shows it under Applied.
-  await long.getByRole('button', { name: 'I applied' }).click();
+  await long.click();
+  await page.getByRole('dialog').getByRole('button', { name: 'I applied' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
   await page.getByRole('tab', { name: 'Board' }).click();
   const col = (name: string) => page.getByRole('region', { name });
   await expect(col('Applied').getByRole('article').filter({ hasText: LONG_COMPANY })).toHaveCount(1, WAIT);
@@ -136,11 +139,12 @@ test('a post by an aggregator with no named client says so on the card and in th
   await page.getByRole('button', { name: 'Check 1 link' }).click();
   await page.getByRole('button', { name: 'Add 1 new job' }).click();
   const failed = page.getByRole('article').filter({ hasText: 'The page needs a login' });
-  await expect(failed).toHaveCount(1, WAIT);
-  await failed.getByRole('button', { name: 'Give PDF or text' }).click();
-  await page.getByLabel('Paste the job post text').fill('Staff Engineer\nVia: Ladders\nBuild and run TypeScript services for a confidential client.');
+  await page.getByRole('button', { name: '1 link could not be read' }).click(); // another file's failed link would change the count: this project runs one file at a time
+  await failed.getByRole('button', { name: /^Paste text or PDF/ }).click();
+  await page.getByLabel('Text of the job post').fill('Staff Engineer\nVia: Ladders\nBuild and run TypeScript services for a confidential client.');
   await page.getByRole('button', { name: 'Read it' }).click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
+  await expect(failed).toHaveCount(0, WAIT);
+  await page.getByRole('button', { name: 'Inbox', exact: true }).click();
 
   const card = page.getByRole('article').filter({ hasText: 'Client not named · posted by Ladders' });
   await expect(card).toHaveCount(1, WAIT);

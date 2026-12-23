@@ -12,7 +12,7 @@ test("a toast's Undo can be clicked while the job panel is open", async ({ page,
   const { id } = ((await r.json()) as { created: { id: number } }).created;
   try {
     await page.goto('/');
-    await page.locator('[aria-labelledby="inbox-todecide"] article').filter({ hasText: company }).click({ timeout: 60_000 });
+    await page.locator('article').filter({ hasText: company }).click({ timeout: 60_000 });
     await page.getByRole('button', { name: 'Choose snooze time' }).click();
     await page.getByRole('menuitem', { name: /^1 hour/ }).click();
     const toast = page.locator('[data-sonner-toast]').filter({ hasText: `Snoozed ${company} until` });
@@ -71,7 +71,7 @@ test("Alt+T then Tab reaches a toast's Undo while the job panel is open", async 
   const { id } = ((await r.json()) as { created: { id: number } }).created;
   try {
     await page.goto('/');
-    await page.locator('[aria-labelledby="inbox-todecide"] article').filter({ hasText: company }).click({ timeout: 60_000 });
+    await page.locator('article').filter({ hasText: company }).click({ timeout: 60_000 });
     await page.getByRole('button', { name: 'Choose snooze time' }).click();
     await page.getByRole('menuitem', { name: /^1 hour/ }).click();
     await expect(page.locator('[data-sonner-toast]').filter({ hasText: `Snoozed ${company} until` })).toBeVisible({ timeout: 30_000 });
@@ -149,7 +149,7 @@ const panelWithToast = async (page: Page, request: APIRequestContext) => {
   expect(r.ok()).toBe(true);
   const { id } = ((await r.json()) as { created: { id: number } }).created;
   await page.goto('/');
-  await page.locator('[aria-labelledby="inbox-todecide"] article').filter({ hasText: company }).click({ timeout: 60_000 });
+  await page.locator('article').filter({ hasText: company }).click({ timeout: 60_000 });
   await page.getByRole('button', { name: 'Choose snooze time' }).click();
   await page.getByRole('menuitem', { name: /^1 hour/ }).click();
   await expect(page.locator('[data-sonner-toast]').filter({ hasText: `Snoozed ${company} until` })).toBeVisible({ timeout: 30_000 });

@@ -34,7 +34,7 @@ async function serve(page: Page, post: Post) {
   });
   return posts;
 }
-const button = (page: Page) => page.getByRole('button', { name: 'Mark all viewed' });
+const button = (page: Page) => page.getByRole('button', { name: 'Mark 3 new as seen' });
 
 test.describe('Mark all viewed keeps focus', () => {
   test.beforeEach(({ page }) => page.setViewportSize({ width: 1280, height: 800 }));

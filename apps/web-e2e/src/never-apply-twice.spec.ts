@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { job, noOverflow } from './support';
+import { detail, job, noOverflow } from './support';
 
 const other = { id: 85, company: 'CircleCI', companySource: 'post', via: [], url: 'https://x/85', status: 'done', archived: false, title: 'Staff Software Engineer, Delivery Engineering',
   history: [{ kind: 'applied', at: '2026-12-04T12:00:00.000Z' }, { kind: 'done', outcome: 'Rejected', at: '2026-12-06T12:00:00.000Z' }] };
@@ -14,6 +14,7 @@ async function serve(page: Page) {
     if (path === '/api/apply') return route.fulfill({ json: { enabled: true, now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
     if (req.method() === 'POST') posts.push({ path, body: req.postDataJSON() });
     if (path === '/api/jobs' && req.method() === 'GET') return route.fulfill({ json: { jobs: [job(1, 'Acme'), copyJob], noProfile: false, rejected: [], line: 5 } });
+    if (req.method() === 'GET' && path === '/api/jobs/202') return route.fulfill({ json: detail(copyJob) });
     return route.fulfill({ status: 202, json: {} });
   });
   return posts;
@@ -24,7 +25,8 @@ for (const width of [1280, 360]) {
     await page.setViewportSize({ width, height: 800 });
     const posts = await serve(page);
     await page.goto('/');
-    const card = page.locator('article[data-job-id="202"]');
+    await page.locator('article[data-job-id="202"]').click();
+    const card = page.getByRole('dialog');
     await expect(card).toContainText('Looks like the same role as CircleCI - Staff Software Engineer, Delivery Engineering.');
     await expect(card).toContainText('Apply for me is off for this job.');
     await expect(card.getByRole('button', { name: 'Apply for me' })).toHaveCount(0);
@@ -40,7 +42,8 @@ test('the armed button reverts after five seconds and a later press re-arms', as
   await page.clock.install();
   const posts = await serve(page);
   await page.goto('/');
-  const card = page.locator('article[data-job-id="202"]');
+  await page.locator('article[data-job-id="202"]').click();
+  const card = page.getByRole('dialog');
   await card.getByRole('button', { name: 'Apply anyway?' }).click();
   await page.clock.fastForward(5000);
   await expect(card.getByRole('button', { name: 'Apply anyway?' })).toBeVisible();

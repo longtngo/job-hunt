@@ -17,8 +17,9 @@ async function add(request: APIRequestContext, company = `Snooze${Date.now().toS
 // Archived jobs leave every list (the tracker counts unscored jobs, and the Done sweep must not see these).
 test.afterEach(async ({ request }) => { for (const id of made.splice(0)) await request.patch(`/api/jobs/${id}`, { headers: H, data: { archived: true } }); });
 
-const row = (page: Page, section: string, company: string) => page.locator(`[aria-labelledby="${section}"] article`).filter({ hasText: company });
-const fold = (page: Page, title: string) => page.getByRole('heading', { name: title, exact: true }).getByRole('button');
+const row = (page: Page, company: string) => page.locator('article').filter({ hasText: company });
+// One of the Inbox's four lists.
+const list = (page: Page, name: 'To decide' | 'Snoozed') => page.getByRole('group', { name: 'Show' }).getByRole('button', { name: new RegExp(`^${name} \\d+$`) });
 // "..." then "Change stage or finish", leaving the option unclicked.
 const openAt = async (page: Page, option: string | RegExp) => {
   await page.getByRole('button', { name: /^More actions/ }).click();
@@ -30,18 +31,22 @@ const apiJob = async (request: APIRequestContext, id: number) => (await (await r
 const snoozeVia = async (request: APIRequestContext, id: number, hours = 5) =>
   expect((await request.patch(`/api/jobs/${id}/status`, { headers: H, data: { status: 'snoozed', snoozeUntil: new Date(Date.now() + hours * 3_600_000).toISOString() } })).ok()).toBe(true);
 const chooseTime = async (page: Page, item: string) => { await page.getByRole('menuitem', { name: new RegExp(`^${item}`) }).click(); };
-const closeDetail = (page: Page) => page.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
-const WHEN = (time: string) => new RegExp(`Until \\w{3}, \\w{3} \\d+, ${time}`);
+const closeDetail = async (page: Page) => {
+  await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0); // a press while it slides out lands on nothing
+};
+// A snoozed row's third line, when it is back today or tomorrow, or later.
+const BACK = (time: string) => new RegExp(`Back in To decide \\w{3}, \\w{3} \\d+, ${time}`);
 
 
-test('snooze 1 hour from the split button, Pick a date, Change date, Wake now and Undo', async ({ page, request }) => {
+test('snooze 1 hour from the split button, Pick a date, Change date, Move back and Undo', async ({ page, request }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   const a = await add(request);
   const b = await add(request);
   await page.goto('/');
 
-  // 1 hour from the chevron menu: the job leaves To decide; the folded Snoozed section shows it "Until ..." about an hour out.
-  await row(page, 'inbox-todecide', a.company).click({ timeout: 60_000 });
+  // 1 hour from the chevron menu: the job leaves To decide; the Snoozed list says when it is back, about an hour out.
+  await row(page, a.company).click({ timeout: 60_000 });
   await page.getByRole('button', { name: 'Choose snooze time' }).click();
   await expect(page.getByRole('menu').getByText(`Snooze ${a.company} for`)).toBeVisible();
   await chooseTime(page, '1 hour');
@@ -50,15 +55,14 @@ test('snooze 1 hour from the split button, Pick a date, Change date, Wake now an
   const first = Date.parse((await apiJob(request, a.id)).snoozeUntil!);
   expect(Math.abs(first - (Date.now() + 3_600_000))).toBeLessThan(120_000);
   await closeDetail(page);
-  await expect(row(page, 'inbox-todecide', a.company)).toHaveCount(0);
-  await expect(fold(page, 'Snoozed')).toHaveAttribute('aria-expanded', 'false');
-  await fold(page, 'Snoozed').click();
-  const ra = row(page, 'inbox-snoozed', a.company);
-  await expect(ra).toContainText(WHEN('\\d+:\\d\\d\\s?[AP]M'));
-  await expect(ra).toContainText('· was To decide');
+  await expect(row(page, a.company)).toHaveCount(0);
+  await list(page, 'Snoozed').click();
+  const ra = row(page, a.company);
+  await expect(ra).toContainText(BACK('\\d+:\\d\\d\\s?[AP]M'));
+  await list(page, 'To decide').click();
 
   // Specify a date: three days out at 3:30 PM; the dialog says when it wakes, and the row shows that time.
-  await row(page, 'inbox-todecide', b.company).click();
+  await row(page, b.company).click();
   await page.getByRole('button', { name: 'Choose snooze time' }).click();
   await page.getByRole('menuitem', { name: 'Pick a date and time…' }).click();
   const d = new Date(Date.now() + 3 * 86_400_000);
@@ -69,38 +73,42 @@ test('snooze 1 hour from the split button, Pick a date, Change date, Wake now an
   await page.getByRole('button', { name: 'Snooze', exact: true }).click();
   await expect(page.getByText(/^Snoozed .* until .*3:30\s?PM\.$/)).toBeVisible(WAIT);
   await closeDetail(page);
-  const rb = row(page, 'inbox-snoozed', b.company);
-  await expect(rb).toContainText(WHEN('3:30\\s?PM'), WAIT);
+  await list(page, 'Snoozed').click();
+  const rb = row(page, b.company);
+  await expect(rb).toContainText(/Back in To decide \w{3} \d+/, WAIT); // three days out: the day alone
+  await expect(rb.locator('[data-line]')).toHaveAttribute('title', /Snoozed until .*3:30\s?PM/);
 
   // Change date in the bar: 3 hours, a new time in the heading and on the server.
-  const before = (await rb.textContent())!.match(/Until [^·]*/)![0].trim();
+  const before = (await rb.locator('[data-line]').getAttribute('title'))!.match(/Snoozed until (.*), then/)![1];
   await rb.click();
   const strip = page.getByText(/^Snoozed until /);
-  await expect(strip).toContainText(before.replace('Until ', ''));
+  await expect(strip).toContainText(before);
   await page.getByRole('button', { name: 'Change date' }).click();
   await chooseTime(page, '3 hours');
   await expect.poll(async () => Math.abs(Date.parse((await apiJob(request, b.id)).snoozeUntil!) - (Date.now() + 3 * 3_600_000)), WAIT).toBeLessThan(120_000);
-  await expect(strip).not.toContainText(before.replace('Until ', '')); // the full day and time, so a new time that also ends in 3:30 still differs
+  await expect(strip).not.toContainText(before); // the full day and time, so a new time that also ends in 3:30 still differs
   await closeDetail(page);
-  await expect(rb).not.toContainText(before);
+  await expect(rb.locator('[data-line]')).not.toHaveAttribute('title', new RegExp(before));
 
-  // Wake now on the row: back in To decide with a toast; Undo snoozes it again with a time.
-  await ra.getByRole('button', { name: 'Wake now, back to To decide' }).click();
-  await expect(row(page, 'inbox-todecide', a.company)).toHaveCount(1, WAIT);
-  await expect(ra).toHaveCount(0);
+  // Move back in the job's bar: back in To decide with a toast; Undo snoozes it again with a time.
+  await ra.click();
+  await page.getByRole('button', { name: 'Move back to Inbox' }).click();
   const toast = page.locator('[data-sonner-toast]').filter({ hasText: a.company }).filter({ hasText: 'back to To decide' });
+  await expect(toast).toBeVisible(WAIT);
+  await closeDetail(page);
+  await expect(ra).toHaveCount(0, WAIT);
   await clickToast(page, toast, 'Undo');
   await expect(ra).toHaveCount(1, WAIT);
-  await expect(ra).toContainText(WHEN('\\d+:\\d\\d\\s?[AP]M'));
+  await expect(ra).toContainText(BACK('\\d+:\\d\\d\\s?[AP]M'));
   expect((await apiJob(request, a.id)).status).toBe('snoozed');
   expect((await apiJob(request, a.id)).snoozeUntil).not.toBeNull();
 });
 
-test('snooze with no wake date from the detail, then Wake now', async ({ page, request }) => {
+test('snooze with no wake date from the detail, then Move back', async ({ page, request }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   const { id, company } = await add(request);
   await page.goto('/');
-  await row(page, 'inbox-todecide', company).click({ timeout: 60_000 });
+  await row(page, company).click({ timeout: 60_000 });
   await page.getByRole('button', { name: 'Choose snooze time' }).click();
   const sent = page.waitForRequest((r) => r.method() === 'PATCH' && r.url().endsWith(`/api/jobs/${id}/status`));
   await page.getByRole('menuitem', { name: 'Until I bring it back' }).click();
@@ -108,12 +116,15 @@ test('snooze with no wake date from the detail, then Wake now', async ({ page, r
   await expect(page.getByRole('dialog').getByText('Snoozed, no wake date')).toBeVisible(WAIT); // the job's heading
   expect(await apiJob(request, id)).toMatchObject({ status: 'snoozed', snoozeUntil: null });
   await closeDetail(page);
-  await fold(page, 'Snoozed').click();
-  const r = row(page, 'inbox-snoozed', company);
-  await expect(r).toContainText('Snoozed, no wake date');
-  await r.getByRole('button', { name: 'Wake now, back to To decide' }).click();
-  await expect(row(page, 'inbox-todecide', company)).toHaveCount(1, WAIT);
-  await expect(r).toHaveCount(0);
+  await list(page, 'Snoozed').click();
+  const r = row(page, company);
+  await expect(r).toContainText('Snoozed until you bring it back');
+  await r.click();
+  await page.getByRole('button', { name: 'Move back to Inbox' }).click();
+  await closeDetail(page);
+  await expect(r).toHaveCount(0, WAIT);
+  await list(page, 'To decide').click();
+  await expect(r).toHaveCount(1, WAIT);
   expect(await apiJob(request, id)).toMatchObject({ status: 'ingested', snoozeUntil: null });
 });
 
@@ -122,8 +133,8 @@ test('Move back in the job\'s bar puts the job back in its state', async ({ page
   const { id, company } = await add(request);
   await snoozeVia(request, id);
   await page.goto('/');
-  await fold(page, 'Snoozed').click({ timeout: 60_000 });
-  await row(page, 'inbox-snoozed', company).click();
+  await list(page, 'Snoozed').click({ timeout: 60_000 });
+  await row(page, company).click();
   await page.getByRole('button', { name: 'Move back to Inbox' }).click();
   await expect.poll(async () => (await apiJob(request, id)), WAIT).toMatchObject({ status: 'ingested', snoozeUntil: null });
 });
@@ -177,34 +188,31 @@ test('a refetch of the job during a press on an open stage menu item does not mo
   await page.unrouteAll({ behavior: 'ignoreErrors' }); // a later refetch may still be in the handler
 });
 
-test('folds are remembered across a reload: Snoozed opened, To decide folded', async ({ page, request }) => {
+test('the list is in the address: a reload stays on Snoozed, and Back returns to To decide', async ({ page, request }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   const a = await add(request);
   const b = await add(request);
   await snoozeVia(request, b.id);
   await page.goto('/');
-  await expect(row(page, 'inbox-todecide', a.company)).toHaveCount(1, { timeout: 60_000 });
-  await fold(page, 'Snoozed').click();
-  await fold(page, 'To decide').click();
-  await expect(fold(page, 'To decide')).toHaveAttribute('aria-expanded', 'false');
+  await expect(row(page, a.company)).toHaveCount(1, { timeout: 60_000 });
+  await list(page, 'Snoozed').click();
+  await expect(page).toHaveURL(/\?list=snoozed$/);
   await page.reload();
-  await expect(fold(page, 'Snoozed')).toHaveAttribute('aria-expanded', 'true', WAIT);
-  await expect(fold(page, 'To decide')).toHaveAttribute('aria-expanded', 'false');
-  await expect(row(page, 'inbox-snoozed', b.company)).toHaveCount(1);
-  await expect(row(page, 'inbox-todecide', a.company)).toHaveCount(0);
+  await expect(list(page, 'Snoozed')).toHaveAttribute('aria-pressed', 'true', WAIT);
+  await expect(row(page, b.company)).toHaveCount(1);
+  await expect(row(page, a.company)).toHaveCount(0);
+  await page.goBack();
+  await expect(row(page, a.company)).toHaveCount(1, WAIT);
 });
 
-test('at 390px a folded Snoozed header with a 60-character company fits', async ({ page, request }) => {
+test('at 390px a snoozed row with a 60-character company fits', async ({ page, request }) => {
   await page.setViewportSize({ width: 390, height: 800 });
   const { id, company } = await add(request, `Snz${'x'.repeat(57)}`);
   expect(company).toHaveLength(60);
-  // Ten minutes out sorts first among Snoozed jobs (the header names only the first three), ahead of every other test's snooze (1 hour at the least) however the files interleave.
-  await snoozeVia(request, id, 1 / 6);
-  await page.goto('/');
-  const header = fold(page, 'Snoozed').locator('xpath=ancestor::section[1]/div[1]');
-  await expect(header).toContainText('Snz', { timeout: 60_000 });
-  await expect(fold(page, 'Snoozed')).toHaveAttribute('aria-expanded', 'false');
-  const m = await header.evaluate((e) => ({ scroll: e.scrollWidth, client: e.clientWidth, doc: document.documentElement.scrollWidth, inner: window.innerWidth }));
+  await snoozeVia(request, id);
+  await page.goto('/?list=snoozed');
+  await expect(row(page, company)).toBeVisible({ timeout: 60_000 });
+  const m = await row(page, company).evaluate((e) => ({ scroll: e.scrollWidth, client: e.clientWidth, doc: document.documentElement.scrollWidth, inner: window.innerWidth }));
   expect(m.scroll).toBeLessThanOrEqual(m.client);
   expect(m.doc).toBeLessThanOrEqual(m.inner);
 });
@@ -216,7 +224,7 @@ for (const [width, h] of [[1280, 36], [390, 44]] as const) test.describe(`at ${w
     await page.setViewportSize({ width, height: 800 });
     const { company } = await add(request);
     await page.goto('/');
-    const card = row(page, 'inbox-todecide', company);
+    const card = row(page, company);
     await (width < 840 ? card.tap({ timeout: 60_000 }) : card.click({ timeout: 60_000 }));
     const bar = page.getByRole('toolbar', { name: `Actions for ${company}` });
     await expect(bar).toBeVisible(WAIT);
@@ -232,24 +240,24 @@ test('the Woke badge goes when the job is opened or its x is clicked, and comes 
   const [A, B, C, D] = [await add(request), await add(request), await add(request), await add(request)];
   for (const j of [A, B, C, D]) await snoozeVia(request, j.id, 2 / 3600);
   await page.goto('/'); // the waker lands about a second after the time; a page opened before or after it shows the same badges
-  const woke = (j: { company: string }) => row(page, 'inbox-todecide', j.company).getByText('Woke', { exact: true });
+  const woke = (j: { company: string }) => row(page, j.company).getByText('Woke', { exact: true });
   for (const j of [A, B, C, D]) await expect(woke(j)).toBeVisible(WAIT);
   // On a phone the card makes every button 40 px tall; the x must not stretch the badge.
   await page.setViewportSize({ width: 390, height: 800 });
   expect((await woke(A).boundingBox())!.height).toBeLessThan(24);
   await page.setViewportSize({ width: 1280, height: 720 });
   // A: opening the detail dismisses it.
-  await row(page, 'inbox-todecide', A.company).click();
+  await row(page, A.company).click();
   await expect(page.getByRole('dialog')).toBeVisible();
   await closeDetail(page);
   await expect(woke(A)).toHaveCount(0, WAIT);
   // B: its x dismisses it and opens nothing.
-  await row(page, 'inbox-todecide', B.company).getByRole('button', { name: 'Dismiss woke' }).click();
+  await row(page, B.company).getByRole('button', { name: 'Dismiss woke' }).click();
   await expect(woke(B)).toHaveCount(0, WAIT);
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(woke(C)).toBeVisible();
   // D: opened (badge gone), snoozed again and woken again: the badge is back.
-  await row(page, 'inbox-todecide', D.company).click();
+  await row(page, D.company).click();
   await closeDetail(page);
   await expect(woke(D)).toHaveCount(0, WAIT);
   await snoozeVia(request, D.id, 2 / 3600);

@@ -4,6 +4,7 @@ import { detail, frames, job } from './support';
 // Where focus lands after a panel, dialog or row control goes away: only a real browser shows it (keypress clicks, removal, Radix).
 // The API is answered here, not by the shared e2e server: the other specs count the jobs on screen.
 async function serve(page: Page, jobs: ReturnType<typeof job>[], rejectAfterMs = 0) {
+  const before = new Map<number, ReturnType<typeof job>>();
   // A predicate, not '**/api/**': the dev server serves the app's own src/api/*.ts modules under that glob.
   await page.route((u) => u.pathname.startsWith('/api/'), async (route) => {
     const req = route.request();
@@ -33,7 +34,12 @@ async function serve(page: Page, jobs: ReturnType<typeof job>[], rejectAfterMs =
     }
     if (/^\/api\/jobs\/\d+(\/status)?$/.test(path) && req.method() === 'PATCH') {
       const i = jobs.findIndex((j) => j.id === id);
+      before.set(id, jobs[i]);
       jobs[i] = { ...jobs[i], ...body };
+      return route.fulfill({ json: { eventId: 1 } });
+    }
+    if (/^\/api\/jobs\/\d+\/status\/undo$/.test(path)) {
+      jobs[jobs.findIndex((j) => j.id === id)] = before.get(id)!;
       return route.fulfill({ json: {} });
     }
     if (/^\/api\/jobs\/\d+$/.test(path)) return route.fulfill({ json: detail(jobs.find((j) => j.id === id)!) });
@@ -70,26 +76,16 @@ test.describe('focus returns', () => {
     }
   });
 
-  test('the Pass dialog returns focus to Pass; a passed card hands it to the next card, the last one to the heading', async ({ page }) => {
+  test('Pass hands focus to the next row, the last one to the heading', async ({ page }) => {
     await serve(page, [job(1, 'Acme'), job(2, 'Beta')]);
     await page.goto('/');
     const card = (name: string) => page.getByRole('article').filter({ hasText: name });
-    const pass = card('Acme').getByRole('button', { name: 'Pass' });
-    for (const close of ['Keep in Inbox', 'Escape']) {
-      await pass.focus();
-      await page.keyboard.press('Enter');
-      if (close === 'Escape') await page.keyboard.press('Escape');
-      else await page.getByRole('button', { name: 'Keep in Inbox' }).click();
-      await expectFocus(page, pass);
-    }
-    await pass.focus();
+    await card('Acme').getByRole('button', { name: /^Pass/ }).focus();
     await page.keyboard.press('Enter');
-    await page.getByRole('dialog').getByRole('button', { name: 'Pass' }).click();
     await expectFocus(page, card('Beta'));
-    await card('Beta').getByRole('button', { name: 'Pass' }).focus();
+    await card('Beta').getByRole('button', { name: /^Pass/ }).focus();
     await page.keyboard.press('Enter');
-    await page.getByRole('dialog').getByRole('button', { name: 'Pass' }).click();
-    await expectFocus(page, page.getByRole('heading', { name: 'Inbox clear' }));
+    await expectFocus(page, page.getByRole('heading', { name: 'Every job has a decision' }));
   });
 
   test("in the panel: the stage menu and the bell's menu return focus to their buttons", async ({ page }) => {
@@ -273,24 +269,25 @@ test.describe('focus returns', () => {
         await page.keyboard.press('Enter');
       } else { await more.click(); await archive.click(); }
       await expect(card).toHaveCount(0);
-      await expectFocus(page, page.getByRole('heading', { name: 'To decide' }));
+      await expectFocus(page, page.getByRole('article').filter({ hasText: 'Beta' })); // the row now in its place
       await undo(page, 'Archived Acme · Engineer.', how);
       await expect(card).toBeVisible();
       await afterToasts(page);
       await expectFocus(page, card);
     });
 
-    test(`Up next's +1 week Undo (${how}) focuses the job's row again`, async ({ page }) => {
+    test(`the follow-up bell's Undo (${how}) focuses the job's row again`, async ({ page }) => {
       const today = new Date().toLocaleDateString('en-CA');
       await serve(page, [job(1, 'Acme'), job(2, 'Beta', { status: 'applied', followUpOn: today })]);
-      await page.goto('/');
-      const region = page.getByRole('region', { name: /Up next/ });
-      await region.getByRole('button', { name: '+1 week' }).click();
-      await expect(region).toHaveCount(0);
-      await undo(page, 'Follow-up for Beta · Engineer moved to', how);
-      await expect(region).toBeVisible();
+      await page.goto('/?list=follow');
+      const row = page.getByRole('article').filter({ hasText: 'Beta' });
+      await row.getByRole('button', { name: 'Follow up with Beta' }).click();
+      await page.getByRole('menuitem', { name: /^In 1 week/ }).click();
+      await expect(row).toHaveCount(0);
+      await undo(page, 'Follow up with Beta on', how);
+      await expect(row).toBeVisible();
       await afterToasts(page);
-      await expectFocus(page, region.getByRole('listitem').filter({ hasText: 'Beta' }));
+      await expectFocus(page, row);
     });
   }
 
@@ -440,79 +437,33 @@ test.describe('focus returns', () => {
     await expect(cardIn(page, 'applied', 1)).toBeFocused();
   });
 
-  // Inbox: the row a button sat on goes away; focus goes to the next row, else the previous, else the section heading, else (phone width) the side tab.
+  // Inbox: the row a button sat on goes away; focus goes to the row now in its place, else the list's heading.
   const row = (page: Page, company: string) => page.getByRole('article').filter({ hasText: company });
-  const applied = async (page: Page, company: string) => {
-    await row(page, company).getByRole('button', { name: 'I applied' }).focus();
+  const passed = async (page: Page, company: string) => {
+    await row(page, company).getByRole('button', { name: /^Pass/ }).focus();
     await page.keyboard.press('Enter');
-    await expect(page.getByText(/Moved .* to Applied/)).toBeVisible();
-  };
-  const applyForMe = async (page: Page, company: string) => {
-    await row(page, company).getByRole('button', { name: 'Apply for me' }).focus();
-    await page.keyboard.press('Enter');
-    await expect(row(page, company)).toHaveCount(0);
+    await expect(page.getByText(`Passed on ${company}.`)).toBeVisible();
   };
 
-  test('I applied on the first of two rows focuses the next row', async ({ page }) => {
+  test("the Pass toast's Undo focuses the restored row", async ({ page }) => {
     await serve(page, [job(1, 'Acme'), job(2, 'Beta')]);
     await page.goto('/');
-    await applied(page, 'Acme');
+    await passed(page, 'Acme');
     await expectFocus(page, row(page, 'Beta'));
-  });
-
-  test('I applied on the only row focuses the section heading', async ({ page }) => {
-    await serve(page, [job(1, 'Acme')]);
-    await page.goto('/');
-    await applied(page, 'Acme');
-    await expectFocus(page, page.getByRole('heading', { name: 'Inbox clear' }));
-  });
-
-  test("the I applied toast's Undo focuses the restored row", async ({ page }) => {
-    await serve(page, [job(1, 'Acme'), job(2, 'Beta')]);
-    await page.goto('/');
-    await applied(page, 'Acme');
-    await undo(page, 'Moved', 'mouse');
+    await undo(page, 'Passed on Acme.', 'mouse');
     await expect(row(page, 'Acme')).toBeVisible();
     await afterToasts(page);
     await expectFocus(page, row(page, 'Acme'));
   });
 
-  test('Apply for me on one row focuses the next row', async ({ page }) => {
-    await serve(page, [job(1, 'Acme'), job(2, 'Beta')]);
-    await page.goto('/');
-    await applyForMe(page, 'Acme');
-    await expectFocus(page, row(page, 'Beta'));
-  });
-
-  test('Apply for me on selected rows focuses the first row left', async ({ page }) => {
+  test('Start on selected rows focuses the first row left', async ({ page }) => {
     await serve(page, [job(1, 'Acme'), job(2, 'Beta'), job(3, 'Gamma')]);
     await page.goto('/');
     await page.getByRole('button', { name: 'Select' }).click();
-    for (const n of ['Acme', 'Beta']) await row(page, n).getByRole('checkbox', { name: 'Select' }).check();
-    await page.getByRole('button', { name: /^Apply for me \(2\)/ }).focus();
+    for (const n of ['Acme', 'Beta']) await row(page, n).getByRole('checkbox', { name: `Select ${n}` }).check();
+    await page.getByRole('button', { name: 'Start 2' }).focus();
     await page.keyboard.press('Enter');
     await expect(row(page, 'Acme')).toHaveCount(0);
     await expectFocus(page, row(page, 'Gamma'));
-  });
-
-  test('Apply for me at phone width, with the run panel open, focuses the side tab that is selected', async ({ page }) => {
-    await page.setViewportSize({ width: 390, height: 800 });
-    await serve(page, [job(1, 'Acme'), job(2, 'Beta')]);
-    await page.goto('/');
-    await applyForMe(page, 'Acme');
-    // Below 900 px the run panel covers the rows: the next row is not visible, so focus goes to the panel's selected tab.
-    const tab = page.locator('aside [role="tab"][aria-selected="true"]');
-    await expectFocus(page, tab);
-    expect(await tab.evaluate((e) => e.checkVisibility())).toBe(true);
-  });
-
-  test('Apply for me at phone width without checkVisibility (Safari before 17.4) still reaches the side tab', async ({ page }) => {
-    await page.addInitScript(() => { delete (Element.prototype as { checkVisibility?: unknown }).checkVisibility; });
-    await page.setViewportSize({ width: 390, height: 800 });
-    await serve(page, [job(1, 'Acme'), job(2, 'Beta')]);
-    await page.goto('/');
-    await applyForMe(page, 'Acme');
-    // The hidden next row cannot take focus, so the hand-on goes on down its list to the panel's selected tab.
-    await expectFocus(page, page.locator('aside [role="tab"][aria-selected="true"]'));
   });
 });

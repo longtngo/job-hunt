@@ -75,274 +75,48 @@ test.describe('a ⋯ menu item fires one run', () => {
   }
 });
 
-test.describe('a card button whose request is pending does not open the card when pressed again', () => {
-  const cases = [
-    { name: 'Score it', row: job(1, 'Acme', { byHand: true, score: null, why: null }) },
-    { name: 'Retry', row: job(1, 'Acme', { error: { run: 'score', message: 'boom', kind: 'other' } }) },
-  ];
-  for (const { name, row } of cases) {
-    test(`${name}`, async ({ page }) => {
-      await serveJobs(page, [row]);
-      const run = await hold(page, '/api/jobs/1/run', 'POST');
-      await page.goto('/');
-      const b = page.getByRole('article').filter({ hasText: 'Acme' }).getByRole('button', { name, exact: true });
-      await b.click();
-      await expect.poll(() => run.hits).toBe(1);
-      // A real mouse press at the button's centre, and Enter on it: neither reaches the card underneath.
-      const box = (await b.boundingBox())!;
-      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-      await b.focus();
-      await page.keyboard.press('Enter');
-      await frames(page);
-      await expect(page.getByRole('dialog')).toHaveCount(0);
-      expect(run.hits).toBe(1);
-      run.release();
-    });
-  }
-});
-
-/** Acme (in the Inbox) and two applied jobs, Beta and Gamma, whose follow-up is due today: Up next lists Beta then Gamma. */
+// Acme (in the Inbox) and two applied jobs, Beta and Gamma, whose follow-up is due today: the Follow up list has Beta then Gamma.
 const due = () => { const today = new Date().toLocaleDateString('en-CA'); return [job(1, 'Acme'), job(2, 'Beta', { status: 'applied', followUpOn: today }), job(3, 'Gamma', { status: 'applied', followUpOn: today })]; };
 
-test.describe("Up next's row buttons hand focus on when the row leaves", () => {
-  // Abandon asks first: the dialog's own Abandon confirms (a keyboard press, as a user would). The others have no dialog.
-  const cases: { name: string; confirm?: (page: Page) => Promise<void> }[] = [
-    { name: 'Dismiss' },
-    { name: '+1 week' },
-    { name: 'Abandon', confirm: (page) => press(page, page.getByRole('dialog').getByRole('button', { name: 'Abandon' })) },
-  ];
-  for (const { name, confirm } of cases) {
-    test(`${name}`, async ({ page }) => {
-      await serveJobs(page, due());
-      await page.goto('/');
-      const region = page.getByRole('region', { name: /Up next/ });
-      const row = (c: string) => region.getByRole('listitem').filter({ hasText: c });
-      const act = async (c: string) => {
-        await press(page, row(c).getByRole('button', { name }));
-        await confirm?.(page);
-      };
-      await act('Beta');
-      await expect(row('Beta')).toHaveCount(0);
-      await expect(row('Gamma').getByRole('button', { name })).toBeFocused();
-      await act('Gamma');
-      await expect(region).toHaveCount(0);
-      await expect(page.getByRole('heading', { name: 'To decide' })).toBeFocused();
-    });
-  }
-});
+test.describe("the follow-up bell's choice takes the row away: focus goes on, never to the page", () => {
+  const row = (page: Page, c: string) => page.getByRole('article').filter({ hasText: c });
+  const choose = async (page: Page, company: string, item: RegExp) => {
+    await press(page, row(page, company).getByRole('button', { name: `Follow up with ${company}` }));
+    await press(page, page.getByRole('menuitem', { name: item }));
+  };
 
-test.describe("Up next's row buttons: when focus is not handed on", () => {
-  const patch = (u: URL) => u.pathname === '/api/jobs/2';
-
-  test('the user moved focus during the request: nothing is moved', async ({ page }) => {
+  test('to the row now in its place, the row before the last one, then the heading', async ({ page }) => {
     await serveJobs(page, due());
-    let open!: () => void;
-    const gate = new Promise<void>((r) => (open = r));
-    await page.route(patch, async (r) => { if (r.request().method() === 'PATCH') await gate; await r.fallback(); });
-    await page.goto('/');
-    const region = page.getByRole('region', { name: /Up next/ });
-    await press(page, region.getByRole('listitem').filter({ hasText: 'Beta' }).getByRole('button', { name: '+1 week' }));
-    await page.evaluate(() => document.getElementById('inbox-upnext')?.focus()); // the user's own move: focus the heading (a click would land on its fold button)
-    await expect(page.getByRole('heading', { name: 'Up next' })).toBeFocused();
-    open();
-    await expect(region.getByRole('listitem').filter({ hasText: 'Beta' })).toHaveCount(0);
-    await frames(page);
-    await expect(page.getByRole('heading', { name: /^Up next/ })).toBeFocused();
-  });
-
-  test('the user clicked blank page during the request: focus stays on the page', async ({ page }) => {
-    await serveJobs(page, due());
-    let open!: () => void;
-    const gate = new Promise<void>((r) => (open = r));
-    await page.route(patch, async (r) => { if (r.request().method() === 'PATCH') await gate; await r.fallback(); });
-    await page.goto('/');
-    const region = page.getByRole('region', { name: /Up next/ });
-    await press(page, region.getByRole('listitem').filter({ hasText: 'Beta' }).getByRole('button', { name: '+1 week' }));
-    await page.evaluate(() => (document.activeElement as HTMLElement).blur()); // what a click on blank page does to focus
-    expect(await onBody(page)).toBe(true);
-    open();
-    await expect(region.getByRole('listitem').filter({ hasText: 'Beta' })).toHaveCount(0);
-    await frames(page);
-    expect(await onBody(page)).toBe(true);
-  });
-
-  test('something else took focus when the row went: it keeps it', async ({ page }) => {
-    await serveJobs(page, due());
-    await page.goto('/');
-    const region = page.getByRole('region', { name: /Up next/ });
-    const beta = region.getByRole('listitem').filter({ hasText: 'Beta' });
-    await expect(beta).toBeVisible(); // the observer must first see the row, or an earlier render trips it before the row is there to go
-    await page.evaluate(() => new MutationObserver((_, o) => {
-      if (document.querySelector('li[data-job-id="2"]')) return;
-      o.disconnect();
-      document.getElementById('inbox-upnext')?.focus();
-    }).observe(document.body, { childList: true, subtree: true }));
-    await press(page, beta.getByRole('button', { name: '+1 week' }));
-    await expect(beta).toHaveCount(0);
-    await frames(page);
-    await expect(page.getByRole('heading', { name: /^Up next/ })).toBeFocused();
+    await page.goto('/?list=follow');
+    await choose(page, 'Beta', /^In 1 week/);
+    await expect(row(page, 'Beta')).toHaveCount(0);
+    await expect(row(page, 'Gamma')).toBeFocused();
+    await choose(page, 'Gamma', /^In 1 week/);
+    await expect(page.getByRole('heading', { name: 'No follow-ups due' })).toBeFocused();
+    expect(await onBody(page)).toBe(false);
   });
 
   test('the last row: focus goes to the row before it', async ({ page }) => {
     await serveJobs(page, due());
-    await page.goto('/');
-    const region = page.getByRole('region', { name: /Up next/ });
-    await press(page, region.getByRole('listitem').filter({ hasText: 'Gamma' }).getByRole('button', { name: '+1 week' }));
-    await expect(region.getByRole('listitem').filter({ hasText: 'Beta' }).getByRole('button', { name: '+1 week' })).toBeFocused();
+    await page.goto('/?list=follow');
+    await choose(page, 'Gamma', /^In 1 week/);
+    await expect(row(page, 'Beta')).toBeFocused();
   });
 
-  test('the request fails: the row stays and focus stays on the pressed button', async ({ page }) => {
+  test('something else the user focused meanwhile keeps it', async ({ page }) => {
     await serveJobs(page, due());
-    await page.route(patch, (r) => (r.request().method() === 'PATCH' ? r.fulfill({ status: 500, json: { error: 'no' } }) : r.fallback()));
-    await page.goto('/');
-    const row = page.getByRole('region', { name: /Up next/ }).getByRole('listitem').filter({ hasText: 'Beta' });
-    const b = row.getByRole('button', { name: '+1 week' });
-    await press(page, b);
+    let open!: () => void;
+    const gate = new Promise<void>((r) => (open = r));
+    await page.route((u) => u.pathname === '/api/jobs/2', async (r) => { if (r.request().method() === 'PATCH') await gate; await r.fallback(); });
+    await page.goto('/?list=follow');
+    await choose(page, 'Beta', /^In 1 week/);
+    const add = page.getByRole('button', { name: 'Add jobs' }).first();
+    await add.focus();
+    open();
+    await expect(row(page, 'Beta')).toHaveCount(0);
     await frames(page);
-    await frames(page);
-    await expect(row).toHaveCount(1);
-    await expect(b).toBeFocused();
+    await expect(add).toBeFocused();
   });
-});
-
-test('Up next: a confirmed Abandon puts focus on the next row\'s Abandon at once, while the request is out, and keeps it', async ({ page }) => {
-  await serveJobs(page, due());
-  let open!: () => void;
-  const gate = new Promise<void>((r) => (open = r));
-  await page.route((u) => u.pathname === '/api/jobs/2/status', async (r) => { if (r.request().method() === 'PATCH') await gate; await r.fallback(); });
-  await page.goto('/');
-  const region = page.getByRole('region', { name: /Up next/ });
-  const beta = region.getByRole('listitem').filter({ hasText: 'Beta' });
-  await press(page, beta.getByRole('button', { name: 'Abandon' }));
-  await press(page, page.getByRole('dialog').getByRole('button', { name: 'Abandon' }));
-  await expect(beta).toHaveCount(0); // the request is still held: the list hides the row
-  await expect(region.getByRole('listitem').filter({ hasText: 'Gamma' }).getByRole('button', { name: 'Abandon' })).toBeFocused();
-  expect(await onBody(page)).toBe(false);
-  open();
-  await frames(page);
-  await expect(region.getByRole('listitem').filter({ hasText: 'Gamma' }).getByRole('button', { name: 'Abandon' })).toBeFocused();
-});
-
-test('Up next: a failed Abandon leaves the row and focus on its Abandon button', async ({ page }) => {
-  await serveJobs(page, due());
-  await page.route((u) => u.pathname === '/api/jobs/2/status', (r) => (r.request().method() === 'PATCH' ? r.fulfill({ status: 500, json: { error: 'no' } }) : r.fallback()));
-  await page.goto('/');
-  const region = page.getByRole('region', { name: /Up next/ });
-  const row = region.getByRole('listitem').filter({ hasText: 'Beta' });
-  const b = row.getByRole('button', { name: 'Abandon' });
-  await press(page, b);
-  await press(page, page.getByRole('dialog').getByRole('button', { name: 'Abandon' }));
-  await frames(page);
-  await frames(page);
-  await expect(page.getByRole('dialog')).toHaveCount(0);
-  await expect(row).toHaveCount(1);
-  await expect(b).toBeFocused();
-});
-
-test('Up next: a failed Abandon of the last row puts focus back on its Abandon button', async ({ page }) => {
-  await serveJobs(page, due().slice(0, 2)); // Acme in the Inbox, Beta the only Up next row
-  const status = await hold(page, '/api/jobs/2/status', 'PATCH', { error: 'no' }, 500);
-  await page.goto('/');
-  const region = page.getByRole('region', { name: /Up next/ });
-  await press(page, region.getByRole('button', { name: 'Abandon' }));
-  await press(page, page.getByRole('dialog').getByRole('button', { name: 'Abandon' }));
-  await expect(region).toHaveCount(0); // held: the list hides the row, and focus went to the page heading
-  await expect(page.getByRole('heading', { name: 'To decide' })).toBeFocused();
-  status.release();
-  await expect(region).toHaveCount(1); // refused: the row is back
-  await frames(page);
-  await frames(page);
-  await expect(region.getByRole('button', { name: 'Abandon' })).toBeFocused();
-});
-
-test('Up next: a confirmed Abandon whose next row then leaves hands focus to the page heading, not nowhere', async ({ page }) => {
-  const jobs = due();
-  await serveJobs(page, jobs);
-  const status = await hold(page, '/api/jobs/2/status', 'PATCH');
-  await page.goto('/');
-  const region = page.getByRole('region', { name: /Up next/ });
-  await press(page, region.getByRole('listitem').filter({ hasText: 'Beta' }).getByRole('button', { name: 'Abandon' }));
-  await press(page, page.getByRole('dialog').getByRole('button', { name: 'Abandon' }));
-  await expect(region.getByRole('listitem').filter({ hasText: 'Gamma' }).getByRole('button', { name: 'Abandon' })).toBeFocused();
-  jobs.length = 1; // meanwhile (another tab) Gamma's follow-up goes too: the refetch after the request empties Up next
-  status.release();
-  await expect(region).toHaveCount(0);
-  await frames(page);
-  await frames(page);
-  await expect(page.getByRole('heading', { name: 'To decide' })).toBeFocused();
-});
-
-test('Up next: a refetch that drops the job under its open Abandon dialog closes it and hands focus to the page heading', async ({ page }) => {
-  const jobs = due();
-  await serveJobs(page, jobs);
-  await page.goto('/');
-  const region = page.getByRole('region', { name: /Up next/ });
-  await press(page, region.getByRole('listitem').filter({ hasText: 'Beta' }).getByRole('button', { name: 'Abandon' }));
-  await expect(page.getByRole('dialog')).toHaveCount(1);
-  jobs.splice(1, 1); // meanwhile (another tab) Beta's follow-up goes: the refetch on window focus drops it
-  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-  await expect(page.getByRole('dialog')).toHaveCount(0);
-  await frames(page);
-  await frames(page);
-  await expect(page.getByRole('heading', { name: 'To decide' })).toBeFocused();
-});
-
-test('Up next: abandoning the only Inbox job hands focus to the heading that replaces "To decide"', async ({ page }) => {
-  const today = new Date().toLocaleDateString('en-CA');
-  await serveJobs(page, [job(1, 'Acme', { followUpOn: today })]); // still in the Inbox, and the only card: Abandon empties the Inbox
-  await page.goto('/');
-  await press(page, page.getByRole('region', { name: /Up next/ }).getByRole('button', { name: 'Abandon' }));
-  await press(page, page.getByRole('dialog', { name: /Pass on Acme/ }).getByRole('button', { name: 'Pass' }));
-  await expect(page.getByRole('heading', { name: 'Inbox clear' })).toBeFocused();
-  expect(await onBody(page)).toBe(false);
-});
-
-test('Up next: a confirmed Abandon of the last row puts focus on the page heading at once, while the request is out', async ({ page }) => {
-  await serveJobs(page, due().slice(0, 2)); // Acme in the Inbox, Beta the only Up next row
-  const status = await hold(page, '/api/jobs/2/status', 'PATCH');
-  await page.goto('/');
-  const region = page.getByRole('region', { name: /Up next/ });
-  await press(page, region.getByRole('button', { name: 'Abandon' }));
-  await press(page, page.getByRole('dialog').getByRole('button', { name: 'Abandon' }));
-  await expect(region).toHaveCount(0); // the request is still held: the list hides the row
-  await expect(page.getByRole('heading', { name: 'To decide' })).toBeFocused();
-  status.release();
-});
-
-test('Up next: a failed Abandon after the user clicked the heading leaves focus on the heading', async ({ page }) => {
-  await serveJobs(page, due());
-  const status = await hold(page, '/api/jobs/2/status', 'PATCH', { error: 'no' }, 500);
-  await page.goto('/');
-  const region = page.getByRole('region', { name: /Up next/ });
-  const beta = region.getByRole('listitem').filter({ hasText: 'Beta' });
-  await press(page, beta.getByRole('button', { name: 'Abandon' }));
-  await press(page, page.getByRole('dialog').getByRole('button', { name: 'Abandon' }));
-  await page.evaluate(() => document.getElementById('inbox-upnext')?.focus()); // the user's own move while the request is out
-  await expect(page.getByRole('heading', { name: /^Up next/ })).toBeFocused();
-  status.release();
-  await expect(beta).toHaveCount(1); // refused: the row is back
-  await frames(page);
-  await frames(page);
-  await expect(page.getByRole('heading', { name: /^Up next/ })).toBeFocused();
-});
-
-test('Up next: abandoning the only Inbox job keeps focus the user put on Add jobs during the request', async ({ page }) => {
-  const today = new Date().toLocaleDateString('en-CA');
-  await serveJobs(page, [job(1, 'Acme', { followUpOn: today })]);
-  let open!: () => void;
-  const gate = new Promise<void>((r) => (open = r));
-  await page.route((u) => u.pathname === '/api/jobs/1/status', async (r) => { if (r.request().method() === 'PATCH') await gate; await r.fallback(); });
-  await page.goto('/');
-  await press(page, page.getByRole('region', { name: /Up next/ }).getByRole('button', { name: 'Abandon' }));
-  await press(page, page.getByRole('dialog', { name: /Pass on Acme/ }).getByRole('button', { name: 'Pass' }));
-  const add = page.getByRole('button', { name: 'Add jobs' }).first();
-  await add.focus();
-  await expect(add).toBeFocused();
-  open();
-  await expect(page.getByRole('heading', { name: 'Inbox clear' })).toBeVisible();
-  await frames(page);
-  await frames(page);
-  await expect(add).toBeFocused();
 });
 
 test.describe('Add jobs keeps focus in the dialog through Check', () => {

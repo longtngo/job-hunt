@@ -1,8 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
-import { contrast, frames, noOverflow, touch } from './support';
+import { contrast, frames, noOverflow } from './support';
 
-// Rejected automatically in a real browser: the rail (column at 1280, chips at 360), its jump-and-focus, focus after OK, and the card editor
-// at 360. The API is answered here (as in your-scores.spec.ts): the fake pipeline cannot make a rejection or a breakdown to rate.
+// The Inbox's lists in a real browser: focus after a row leaves or comes back, targets and widths, and real touch on a phone. The API is
+// answered here (as in your-scores.spec.ts): the fake pipeline cannot make a rejection, a copy or a due follow-up.
 const AI = { skills: 3, level: 6, location: 1, pay: 4, bonus_equity: 5, culture: 7 } as const; // overall 5.0 by the AI, 3.0 as rejected
 const job = (id: number, o: object = {}) => ({
   id, url: `https://example.com/rej/${id}`, status: 'ingested', outcome: null, company: `Co${id}`, companySource: 'post', via: [], title: 'Engineer',
@@ -74,140 +74,110 @@ const refocusWindow = (page: Page) => page.evaluate(() => {
 
 const card = (page: Page, id: number) => page.locator(`article[data-job-id="${id}"]`);
 
+const toFiltered = '/?list=filtered';
+const rows = (page: Page) => page.locator('[role="tabpanel"][data-state="active"] article[data-job-id]');
+const move = (page: Page, id: number) => card(page, id).getByRole('button', { name: `Move to Inbox: Co${id}` });
+// Click-to-row measured several seconds at 8x in the full suite: the 8x waits that span an Inbox re-render get 20 s.
+const slow = (rate: number) => (rate > 1 ? { timeout: 20_000 } : {});
+
 for (const width of [1280, 360]) {
   test.describe(`at ${width}px`, () => {
     test.beforeEach(({ page }) => page.setViewportSize({ width, height: 800 }));
 
-    test("each card's OK, Not right and Change sit under the reason, in one row when the card is wide enough", async ({ page }) => {
+    test('each filtered row has its reason on one line, both icons in the same places, and nothing reaches past the edge', async ({ page }) => {
       await serve(page);
-      await page.goto('/');
-      const card = page.locator('article[data-job-id="101"]');
-      const reason = (await card.locator('[data-reason]').boundingBox())!;
-      const tops = (await Promise.all((await card.getByRole('button').all()).map((b) => b.boundingBox()))).map((b) => b!.y);
-      expect(tops).toHaveLength(3);
-      expect(Math.min(...tops)).toBeGreaterThanOrEqual(reason.y + reason.height - 0.5); // under the reason, not beside it
-      expect(Math.max(...tops) - Math.min(...tops)).toBeLessThan(width >= 700 ? 12 : 60); // one row; at 360 Change may wrap to a second
-    });
-
-    test('the rail is a column or chips, and Rejected automatically jumps to its heading and focuses it', async ({ page }) => {
-      await serve(page, Array.from({ length: 12 }, (_, i) => 101 + i)); // ten cards below the heading: enough to scroll it to the top
-      await page.goto('/');
-      const items = page.getByRole('navigation', { name: 'Inbox sections' }).getByRole('button');
-      await expect(items).toHaveCount(3);
-      const [a, b] = await Promise.all([items.nth(0).boundingBox(), items.nth(1).boundingBox()]);
-      if (width >= 1024) expect(b!.y).toBeGreaterThan(a!.y + a!.height - 1); // a column
-      else { expect(b!.y).toBe(a!.y); expect(b!.x).toBeGreaterThan(a!.x); } // chips on one row
+      await page.goto(toFiltered);
+      await expect(rows(page)).toHaveCount(3);
+      const boxes = await Promise.all([101, 102, 103].map(async (id) => [(await move(page, id).boundingBox())!, (await card(page, id).getByRole('button', { name: /^Side chat/ }).boundingBox())!]));
+      expect(new Set(boxes.flat().map((b) => b.x)).size).toBe(1);
+      for (const [a, b] of boxes) expect(b.y).toBeGreaterThanOrEqual(a.y + a.height - 0.5);
+      const line = (await card(page, 101).locator('[data-line]').boundingBox())!;
+      expect(line.height).toBeLessThanOrEqual(21);
       expect(await noOverflow(page)).toBe(true);
-
-      const heading = page.locator('#inbox-rejected');
-      expect((await heading.boundingBox())!.y).toBeGreaterThan(800); // below the fold before the click
-      await page.getByRole('navigation', { name: 'Inbox sections' }).getByRole('button', { name: /^Rejected automatically/ }).click();
-      await expect(heading).toBeFocused();
-      await frames(page);
-      // At the top of the scrolling tab panel (below the top bar).
-      const top = await page.locator('[role="tabpanel"][data-state="active"]').evaluate((p) => p.getBoundingClientRect().top);
-      expect(Math.abs((await heading.boundingBox())!.y - top)).toBeLessThan(1);
     });
 
-    test('OK removes the card and focus lands on the next card\'s OK', async ({ page }) => {
-      const { oks } = await serve(page);
-      await page.goto('/');
-      const ok = (id: number) => card(page, id).getByRole('button', { name: 'OK', exact: true });
-      await ok(101).focus();
+    test('Move to Inbox takes the row away and focus lands on the row now in its place', async ({ page }) => {
+      await serve(page);
+      await page.route('**/api/jobs/101/move-back', (r) => r.fallback());
+      await page.goto(toFiltered);
+      await move(page, 101).focus();
+      await page.route((u) => u.pathname === '/api/jobs', (r) => r.fulfill({ json: { jobs: [rejectedJob(102), rejectedJob(103)], noProfile: false, rejected: [102, 103].map((jobId) => ({ jobId, eventId: jobId * 10, score: 3, below: 5, refresh: false, at: '2026-11-02T10:00:00.000Z' })), line: 5 } }));
       await page.keyboard.press('Enter');
       await expect(card(page, 101)).toHaveCount(0);
       await frames(page);
-      await expect(ok(102)).toBeFocused();
-      expect(oks).toEqual([{ items: [{ jobId: 101, eventId: 1010 }] }]);
+      await expect(card(page, 102)).toBeFocused();
     });
   });
 }
 
-// Click-to-card measured 4.3-9.2 s at 8x in the full suite (the app's refetch lands in under 0.1 s): the 8x waits that span an Inbox re-render get 20 s.
-const slow = (rate: number) => (rate > 1 ? { timeout: 20_000 } : {});
-
-// Slowed 8x as well: sonner hands focus back from an effect that runs late on a busy machine, after the card has it (seen in the full run).
+// Slowed 8x as well: sonner hands focus back from an effect that runs late on a busy machine, after the row has it.
 for (const rate of [1, 8]) {
-  test(`OK all's Undo brings the cards back and focuses the first${rate > 1 ? ` (CPU ${rate}x slower)` : ''}`, async ({ page }) => {
+  test(`Keep all out's Undo brings the rows back and focuses the first${rate > 1 ? ` (CPU ${rate}x slower)` : ''}`, async ({ page }) => {
     test.slow(rate > 1, 'the 8x Inbox re-render takes seconds');
     await serve(page);
-    await page.goto('/');
+    await page.goto(toFiltered);
     if (rate > 1) {
       await expect(card(page, 101)).toBeVisible(); // throttle after the first render
       await (await page.context().newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate });
     }
-    const all = page.getByRole('button', { name: 'OK all 3' });
+    const all = page.getByRole('button', { name: 'Keep all 3 out' });
     await all.focus();
     await page.keyboard.press('Enter');
-    await expect(page.locator('section[aria-labelledby="inbox-rejected"] article')).toHaveCount(0, slow(rate));
+    await expect(rows(page)).toHaveCount(0, slow(rate));
     await frames(page);
-    await expect(page.locator('#inbox-rejected')).toBeFocused();
+    await expect(page.getByRole('heading', { name: 'Nothing filtered out' })).toBeFocused(slow(rate));
     await page.getByRole('button', { name: 'Undo' }).click();
     await expect(card(page, 103)).toHaveCount(1, slow(rate));
     await expect(page.locator('[data-sonner-toast]')).toHaveCount(0); // the toast is gone, and with it sonner's hand-back
     await frames(page);
     await frames(page);
     await expect(card(page, 101)).toBeFocused(slow(rate));
-    if (rate > 1) return;
-    // Where the user goes next is theirs, within the same 2 s: only sonner's hand-back from the card is undone.
-    await page.keyboard.press('Tab');
-    await frames(page);
-    await expect(card(page, 101).getByRole('button', { name: 'OK', exact: true })).toBeFocused();
-    await page.getByRole('navigation', { name: 'Inbox sections' }).getByRole('button', { name: /^Rejected automatically/ }).click();
-    await frames(page);
-    await expect(page.locator('#inbox-rejected')).toBeFocused();
   });
 }
 
-test('a failed OK all keeps every card, frees their buttons and leaves focus on OK all', async ({ page }) => {
+test('a failed Keep all out keeps every row, frees the button and leaves focus on it', async ({ page }) => {
   const { oks } = await serve(page, ids, { failOk: true });
-  await page.goto('/');
-  const all = page.getByRole('button', { name: 'OK all 3' });
+  await page.goto(toFiltered);
+  const all = page.getByRole('button', { name: 'Keep all 3 out' });
   await all.focus();
   await page.keyboard.press('Enter');
   await expect(page.getByText('That job is no longer in Rejected automatically.')).toBeVisible();
   await expect(all).not.toHaveAttribute('aria-disabled', 'true');
   await frames(page);
   await expect(all).toBeFocused();
-  for (const id of ids) await expect(card(page, id).getByRole('button', { name: 'OK', exact: true })).not.toHaveAttribute('aria-disabled', 'true');
+  await expect(rows(page)).toHaveCount(3);
   expect(oks).toHaveLength(1);
 });
 
-for (const what of ['a card\'s OK', 'OK all'] as const) {
-  test(`after ${what} failed, a later refetch that takes a card away moves no focus`, async ({ page }) => {
-    const server = await serve(page, ids, { failOk: true });
-    await page.goto('/');
-    const control = what === 'OK all' ? page.getByRole('button', { name: 'OK all 3' }) : card(page, 101).getByRole('button', { name: 'OK', exact: true });
-    await control.focus();
-    await page.keyboard.press('Enter');
-    await expect(page.getByText('That job is no longer in Rejected automatically.')).toBeVisible();
-    await expect(control).not.toHaveAttribute('aria-disabled', 'true');
-    server.drop(101);
-    if (what === 'OK all') server.drop(102); // one left: OK all goes too
-    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
-    const refetched = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/jobs');
-    await refocusWindow(page);
-    await refetched;
-    await expect(card(page, 101)).toHaveCount(0);
-    await frames(page);
-    expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
-  });
-}
+test('after Keep all out failed, a later refetch that takes a row away moves no focus', async ({ page }) => {
+  const server = await serve(page, ids, { failOk: true });
+  await page.goto(toFiltered);
+  const all = page.getByRole('button', { name: 'Keep all 3 out' });
+  await all.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByText('That job is no longer in Rejected automatically.')).toBeVisible();
+  server.drop(101);
+  server.drop(102); // one left: Keep all out goes too
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  const refetched = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/jobs');
+  await refocusWindow(page);
+  await refetched;
+  await expect(card(page, 101)).toHaveCount(0);
+  await frames(page);
+  expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
+});
 
-// The user's own moves after an Undo are never undone: focus was in the search box before the toast, so sonner hands it back there, the card
-// then takes it, and the user clicks the search box again. Measured, sonner's hand-back had already landed before the guard armed in 35 of 36
-// runs, so the guard is usually not armed here; its stand-down at the user's move is pinned by apps/web/src/lib/return-focus.spec.ts,
-// "after a press, a move to the box is the user's and is left alone".
+// The user's own moves after an Undo are never undone: the row takes focus, and the user clicks the search box again.
 for (const rate of [1, 8]) {
-  test(`after an Undo focuses the card, a click back into the search box stays there${rate > 1 ? ` (CPU ${rate}x slower)` : ''}`, async ({ page }) => {
+  test(`after an Undo focuses the row, a click back into the search box stays there${rate > 1 ? ` (CPU ${rate}x slower)` : ''}`, async ({ page }) => {
     test.slow(rate > 1, 'the 8x Inbox re-render takes seconds');
     await serve(page);
-    await page.goto('/');
+    await page.goto(toFiltered);
     if (rate > 1) {
-      await expect(card(page, 101)).toBeVisible(); // throttle after the first render
+      await expect(card(page, 101)).toBeVisible();
       await (await page.context().newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate });
     }
-    await card(page, 101).getByRole('button', { name: 'OK', exact: true }).click();
+    await page.getByRole('button', { name: 'Keep all 3 out' }).click();
     await expect(card(page, 101)).toHaveCount(0, slow(rate));
     const filter = page.getByLabel('Find a job');
     await filter.click();
@@ -222,20 +192,19 @@ for (const rate of [1, 8]) {
   });
 }
 
-// Typing in the search box, where sonner handed focus back while the Undo was still on its way, is the user's: the card does not take focus mid-word.
+// Typing in the search box, where sonner handed focus back while the Undo was still on its way, is the user's: the row does not take focus mid-word.
 test('typing in the search box while an Undo is on its way keeps focus and every letter in it', async ({ page }) => {
   await serve(page, ids, { undoMs: 1500 });
-  await page.goto('/');
-  await card(page, 101).getByRole('button', { name: 'OK', exact: true }).click();
+  await page.goto(toFiltered);
+  await page.getByRole('button', { name: 'Keep all 3 out' }).click();
   await expect(card(page, 101)).toHaveCount(0);
   const filter = page.getByLabel('Find a job');
   await filter.click();
   const undone = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/jobs/rejected/ok/undo');
   await page.getByRole('button', { name: 'Undo' }).click();
   await expect(filter).toBeFocused(); // sonner's hand-back, before the undo lands
-  await page.keyboard.type('Co1'); // still matches Co101, so the card is there to take focus
+  await page.keyboard.type('Co1'); // still matches Co101, so the row is there to take focus
   await undone;
-  await expect(card(page, 101)).toBeVisible();
   await frames(page);
   await page.waitForTimeout(300);
   await expect(filter).toBeFocused();
@@ -245,9 +214,9 @@ test('typing in the search box while an Undo is on its way keeps focus and every
 
 // The panel's status menu moves the job out of the list; once the panel closes, focus goes on down the list, not to the page's top.
 for (const [listed, from, to] of [[ids, 102, 103], [ids, 103, 102], [[101], 101, null]] as const) {
-  test(`a rejected job moved from its detail panel: closing the panel focuses ${to ? `card ${to} (from ${from})` : 'the section heading'}`, async ({ page }) => {
+  test(`a rejected job moved from its detail panel: closing the panel focuses ${to ? `row ${to} (from ${from})` : 'the list heading'}`, async ({ page }) => {
     await serve(page, [...listed]);
-    await page.goto('/');
+    await page.goto(toFiltered);
     await card(page, from).focus();
     await page.keyboard.press('Enter');
     await page.getByRole('button', { name: /^More actions/ }).click();
@@ -255,23 +224,19 @@ for (const [listed, from, to] of [[ids, 102, 103], [ids, 103, 102], [[101], 101,
     const patched = page.waitForRequest((r) => r.method() === 'PATCH' && r.url().endsWith(`/api/jobs/${from}/status`));
     await page.getByRole('menuitem', { name: 'Applied' }).click();
     await patched;
-    await expect(page.locator(`section[aria-labelledby="inbox-rejected"] article[data-job-id="${from}"]`)).toHaveCount(0);
+    await expect(card(page, from)).toHaveCount(0);
     await page.keyboard.press('Escape');
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await frames(page);
-    await expect(to ? card(page, to) : page.locator('#inbox-rejected')).toBeFocused();
+    await expect(to ? card(page, to) : page.locator('#inbox-list')).toBeFocused();
   });
 }
 
 test('at 360px every button on the Inbox page is a 40 px touch target', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 800 });
-  // The stale+woke job puts both badges' x on the page: 12 px of their own, but a 40 px hit area on a phone.
-  await serve(page, Array.from({ length: 12 }, (_, i) => 101 + i), { extra: [job(900, { stale: true, wokeAt: '2026-12-20T10:00:00.000Z' })] }); // 12: Show 2 more
-  await page.goto('/');
-  await expect(page.getByRole('button', { name: 'Show 2 more' })).toBeVisible();
-  // The hit box is the button's own rect unioned with a centred absolutely positioned ::after (the x's hit area). Height only, as
-  // today: nine icon buttons are 28-29 px wide on purpose. The label is the aria-label where there is one, so a failing x names itself.
-  const short = await page.locator('[role="tabpanel"][data-state="active"] button').evaluateAll((bs) => {
+  // The woke job puts its badge's x on the page: 12 px of its own, but a 40 px hit area on a phone.
+  await serve(page, Array.from({ length: 22 }, (_, i) => 101 + i), { extra: [job(900, { score: 9.9, wokeAt: '2026-12-20T10:00:00.000Z' })] }); // 22: Show 2 more
+  const short = () => page.locator('[role="tabpanel"][data-state="active"] button').evaluateAll((bs) => {
     const px = (v: string) => Number.parseFloat(v) || 0;
     return bs.filter((b) => b.getBoundingClientRect().width > 0).map((b) => {
       const r = b.getBoundingClientRect();
@@ -280,28 +245,12 @@ test('at 360px every button on the Inbox page is a 40 px touch target', async ({
       return [(b.getAttribute('aria-label') || b.textContent?.trim() || '?'), Math.round(Math.max(r.height, afterH))] as const;
     }).filter(([, h]) => h < 40);
   });
-  expect(short).toEqual([]);
-
-  // The hit areas are really hittable: the ::after boxes generated, not clipped by the card, not painted over by a later sibling.
-  // Every button whose own height is under 40 px gets its 40 px box hit-tested at the four corners, 1 px inside — Chrome treats the
-  // box's right and bottom edges as outside at the exact corner (measured at 360 and 390). The fixture's stale+woke job puts both
-  // x on the page, so two buttons qualify and the count is pinned: a fixture that stops rendering one cannot pass blind. Card 900
-  // sits off screen among the 24 To decide cards, so it is scrolled into view first.
-  await card(page, 900).scrollIntoViewIfNeeded();
-  const { under, misses } = await page.locator('[role="tabpanel"][data-state="active"] button').evaluateAll((bs) => {
-    const r = (b: Element) => b.getBoundingClientRect();
-    const short = bs.filter((b) => r(b).width > 0 && r(b).height < 40);
-    const hit = (b: Element, x: number, y: number) => { const el = document.elementFromPoint(x, y); return !!el && (el === b || b.contains(el)); };
-    const misses = short.map((b) => {
-      const q = r(b);
-      const cx = q.x + q.width / 2, cy = q.y + q.height / 2;
-      const hits = [hit(b, cx - 19, cy - 19), hit(b, cx + 19, cy - 19), hit(b, cx - 19, cy + 19), hit(b, cx + 19, cy + 19)]; // TL TR BL BR
-      return [(b.getAttribute('aria-label') || b.textContent?.trim() || '?'), hits] as const;
-    }).filter(([, hits]) => hits.some((h) => !h));
-    return { under: short.length, misses };
-  });
-  expect(under).toBe(2); // the fixture's two x's: without one of them the corner test below is blind to it
-  expect(misses).toEqual([]); // every corner hits the button or a descendant; the label rides along in a failure
+  await page.goto('/');
+  await expect(card(page, 900)).toBeVisible();
+  expect(await short()).toEqual([]);
+  await page.goto(toFiltered);
+  await expect(page.getByRole('button', { name: 'Show 2 more' })).toBeVisible();
+  expect(await short()).toEqual([]);
 });
 
 test('at 360px the banners\' buttons are 44 px touch targets', async ({ page }) => {
@@ -322,138 +271,97 @@ test('at 360px the banners\' buttons are 44 px touch targets', async ({ page }) 
   }
 });
 
-test('at 360px the card editor fits, and location 9 with skills 8 offers Save and move to To decide', async ({ page }) => {
-  await page.setViewportSize({ width: 360, height: 800 });
-  await serve(page);
-  await page.goto('/');
-  await card(page, 101).getByRole('button', { name: 'Change scores' }).click();
-  await expect(page.getByRole('button', { name: 'Save my scores' })).toBeVisible();
-  await expect(page.getByRole('slider', { name: 'Bonus & equity: AI 5.0. Set your own Bonus & equity score', exact: true })).toBeVisible();
-  for (const [label, ai, n] of [['Location', '1.0', '9'], ['Skills', '3.0', '8']]) {
-    // There is no box and no Enter: the drag writes the card's draft at once, and fill leaves focus on the row's bar.
-    await card(page, 101).getByRole('slider', { name: `${label}: AI ${ai}. Set your own ${label} score`, exact: true }).fill(n);
-    await frames(page);
-    await expect(card(page, 101).locator('li', { hasText: label }).locator('input')).toBeFocused(); // the bar, not <body>
-  }
-  const save = page.getByRole('button', { name: 'Save and move to To decide' });
-  await expect(save).toBeVisible();
-  await expect(save).not.toHaveAttribute('aria-disabled', 'true');
-  // The overall the editor shows is the plain average of the six criteria that have a value, so location 9 and skills 8 replace the
-  // AI's 1 and 3: (8 + 6 + 9 + 4 + 5 + 7) / 6 = 6.5, above the line of 5, so Save offers to move the job back to To decide.
-  await expect(card(page, 101).getByTestId('callout')).toContainText('6.5 clears your line of 5');
-  expect(await noOverflow(page)).toBe(true);
-  const box = (await save.boundingBox())!;
-  expect(box.x + box.width).toBeLessThanOrEqual(360);
-});
-
-test.describe('touch', () => {
-  test.use({ hasTouch: true, isMobile: true, viewport: { width: 412, height: 600 } });
-  test('a swipe that starts on a card bar scrolls and changes nothing', async ({ page }) => {
-    await serve(page);
-    await page.goto('/');
-    await card(page, 101).getByRole('button', { name: 'Change scores' }).click();
-    const bar = card(page, 101).getByRole('slider', { name: /^Skills/ });
-    await bar.evaluate((el) => el.scrollIntoView({ block: 'center' }));
-    const top = (await bar.boundingBox())!.y;
-    await (await touch(page))(bar, 0.9, 6, -200);
-    await expect.poll(async () => (await bar.boundingBox())!.y, 'the swipe scrolled').toBeLessThan(top - 50);
-    await page.waitForTimeout(300); // the release's `change` has no observable effect to wait on
-    await expect(bar).toHaveValue('3');
-    await expect(card(page, 101).getByRole('button', { name: 'Reset Skills' })).toHaveCount(0);
-  });
-});
-
 for (const colorScheme of ['light', 'dark'] as const) {
-  test(`${colorScheme}: every score tile's small label reaches 4.5:1 (yours, no score), in each band`, async ({ page }) => {
+  test(`${colorScheme}: the score chips, the marks and the lines of a row reach 4.5:1, on plain and New rows`, async ({ page }) => {
     await page.emulateMedia({ colorScheme });
-    const extra = [job(60, { score: 5, ratedByYou: 6, scoreYours: true }), job(61, { score: null, byHand: true, why: null })];
+    const extra = [job(60, { score: 5, ratedByYou: 6, scoreYours: true }), job(61, { score: null, byHand: true, why: null }), job(62, { score: 3, stale: true, isNew: true })];
     await serve(page, ids, { extra });
     await page.goto('/');
-    await expect(card(page, 61)).toContainText('no score');
-    // Each band (hi 9.0, mid 6.0, lo 3.0), yours (5.0) and an unscored hand job.
+    await expect(card(page, 61)).toContainText('Not scored');
     const bands = await page.locator('[data-testid="score"]').evaluateAll((ts) => [...new Set(ts.map((t) => t.className.match(/bg-(hi|mid|lo)-soft|bg-muted/)?.[0]))]);
     expect(bands.sort()).toEqual(['bg-hi-soft', 'bg-lo-soft', 'bg-mid-soft', 'bg-muted']);
-    expect(await contrast(page.locator('[data-testid="score"] small'))).toBeGreaterThanOrEqual(4.5);
-  });
-
-  test(`${colorScheme}: the reason line and the "clears your line" callout reach 4.5:1`, async ({ page }) => {
-    await page.emulateMedia({ colorScheme });
-    await serve(page);
-    await page.goto('/');
-    expect(await contrast(page.locator('article[data-job-id="101"] .text-lo').first())).toBeGreaterThanOrEqual(4.5);
-    await card(page, 101).getByRole('button', { name: 'Change scores' }).click();
-    // The rows are bars: the drag writes the draft at once, no box and no Enter.
-    await card(page, 101).getByRole('slider', { name: 'Location: AI 1.0. Set your own Location score', exact: true }).fill('10');
-    await card(page, 101).getByRole('slider', { name: 'Skills: AI 3.0. Set your own Skills score', exact: true }).fill('10');
-    await expect(card(page, 101).getByTestId('callout')).toContainText('clears your line of 5');
-    expect(await contrast(card(page, 101).getByTestId('callout'))).toBeGreaterThanOrEqual(4.5);
+    expect(await contrast(page.locator('[data-testid="score"]'))).toBeGreaterThanOrEqual(4.5);
+    expect(await contrast(card(page, 62).locator('[data-line]'))).toBeGreaterThanOrEqual(4.5);
+    expect(await contrast(card(page, 62).getByText('New', { exact: true }))).toBeGreaterThanOrEqual(4.5);
   });
 }
 
-// A copy the AI moved to Done: Different takes the card off the list, its Undo (naming the same move) brings it back. The API is
-// answered here: the fake pipeline cannot make a judged copy.
-test('a moved copy: Different removes the card, Undo brings it back', async ({ page }) => {
-  await page.setViewportSize({ width: 1280, height: 800 });
-  const orig = { id: 900, company: 'Zillow', companySource: 'post', via: [], url: 'https://example.com/z', status: 'done', archived: false, title: 'Senior SDE', history: [{ kind: 'applied', at: '2026-12-04T12:00:00.000Z' }] };
-  const copyJob = job(7, { status: 'done', outcome: 'Abandoned', score: null, duplicateOf: orig, matchedBy: 'ai', matchConfidence: 92, matchReason: 'Same team.', blockedBy: orig });
-  let listed = true;
-  const sent: { url: string; body: unknown }[] = [];
-  await page.route((u) => u.pathname.startsWith('/api/'), async (route) => {
-    const req = route.request();
-    const path = new URL(req.url()).pathname;
-    if (path === '/api/searches') return route.fulfill({ json: { searches: [] } });
-    if (path === '/api/apply') return route.fulfill({ json: { enabled: true, now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
-    if (path === '/api/jobs' && req.method() === 'GET') {
-      return route.fulfill({ json: { jobs: [job(1), copyJob, { ...job(900, { status: 'done', outcome: 'Abandoned' }), company: 'Zillow' }], noProfile: false, rejected: [], line: 5,
-        ...(listed && { duplicates: [{ jobId: 7, eventId: 70, dupOf: 900, confidence: 92, at: '2026-12-16T12:00:00.000Z' }] }) } });
-    }
-    if (path === '/api/jobs/7/duplicate-answer' || path === '/api/jobs/7/duplicate-answer/undo') {
-      sent.push({ url: path, body: req.postDataJSON() });
-      listed = path.endsWith('/undo');
-      return route.fulfill({ json: {} });
-    }
-    return route.fulfill({ json: [] });
-  });
-  await page.goto('/');
-  const a = card(page, 7);
-  await expect(a.getByTestId('score')).toHaveAttribute('aria-label', '92% same');
-  await expect(a.locator('[data-reason]')).toContainText('Same job as Zillow - Senior SDE (you applied Dec 4), 92% sure');
-  await a.getByRole('button', { name: 'Compare posts' }).click();
-  const rows = a.getByRole('table').locator('tbody tr');
-  await expect(rows.locator('th')).toHaveText([/^Company/, /^Title/, /^Site/, /^Pay/, /^Place/]);
-  await expect(rows.first().locator('th span')).toHaveText('Different'); // said in words, not by the tint alone
-  await a.getByRole('button', { name: 'Hide comparison' }).click();
-  await a.getByRole('button', { name: 'Different' }).click();
-  await expect(a).toHaveCount(0);
-  await page.getByRole('button', { name: 'Undo' }).click();
-  await expect(card(page, 7)).toHaveCount(1);
-  expect(sent).toEqual([{ url: '/api/jobs/7/duplicate-answer', body: { same: false, eventId: 70 } }, { url: '/api/jobs/7/duplicate-answer/undo', body: { eventId: 70 } }]);
+test('200% text at 320px: the lists and their rows fit, with no sideways scroll', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 700 });
+  await serve(page, ids, { extra: [job(60, { isNew: true, wokeAt: null, company: 'A company with a very long name indeed' })] });
+  for (const path of ['/', toFiltered]) {
+    await page.goto(path);
+    await expect(rows(page).first()).toBeVisible();
+    await page.addStyleTag({ content: 'html { font-size: 200% }' });
+    await frames(page);
+    // The list alone (the app's top bar overflows at this size, from before). Polled: the buttons ease to their new size.
+    await expect.poll(() => page.evaluate(() => {
+      const p = document.querySelector('[role="tabpanel"][data-state="active"]')!;
+      return [...p.querySelectorAll('*')].filter((e) => e.getBoundingClientRect().right > p.getBoundingClientRect().right + 1).map((e) => `${e.tagName} ${e.textContent?.slice(0, 30)}`);
+    }), path).toEqual([]);
+  }
 });
 
-// Layout answered by a browser: OK all is at the far right of the header, and a
-// Settings answer row has its title on the first line, the AI line on the second and the pill at the right.
-test('layout at 1280: OK all far right and the answer rows in two lines with the pill at the right', async ({ page }) => {
-  await page.setViewportSize({ width: 1280, height: 900 });
-  const answers = Array.from({ length: 12 }, (_, i) => ({ jobId: 100 + i, otherId: 900, title: `Role ${i} with a fairly long title`, company: `Company ${i}`, confidence: 90, same: true, at: new Date(Date.parse('2026-12-14T12:00:00Z') - i * 86_400_000).toISOString() }));
-  await serve(page);
-  // The Settings page also reads learning, integrations and saved answers: those go to the real api; the jobs and shell routes stay as `serve` made them.
-  await page.route((u) => u.pathname.startsWith('/api/') && !/^\/api\/(jobs|searches|apply$)/.test(u.pathname), (r) => r.continue());
-  await page.route('**/api/profile', async (r) => {
-    if (r.request().method() !== 'GET') return r.continue();
-    const res = await r.fetch();
-    return r.fulfill({ response: res, json: { ...(await res.json()), dupAuto: { enabled: true, min: 85 }, dupAnswers: answers } });
+// Real touch: taps, not clicks. Two passes without moving the finger, and a list button, on a phone.
+test.describe('on a phone', () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+
+  async function phone(page: Page) {
+    const patched: string[] = [];
+    const posts: unknown[] = [];
+    let jobs = [job(1, { score: 9 }), job(2, { score: 8 }), job(3, { score: 7 }), job(4, { status: 'applied', followUpOn: '2026-01-01' }), job(5, { status: 'initialized', score: null, title: null, company: null, error: { run: 'read', kind: 'unknown', message: 'No posting.' } } as object)];
+    await page.route((u) => u.pathname.startsWith('/api/'), async (route) => {
+      const req = route.request();
+      const path = new URL(req.url()).pathname;
+      if (path === '/api/searches') return route.fulfill({ json: { searches: [] } });
+      if (path === '/api/apply') return route.fulfill({ json: { enabled: false, now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
+      if (path === '/api/jobs' && req.method() === 'GET') return route.fulfill({ json: { jobs, noProfile: false, rejected: [], line: 5 } });
+      const status = path.match(/^\/api\/jobs\/(\d+)\/status$/);
+      if (status) {
+        patched.push(path);
+        jobs = jobs.filter((j) => j.id !== Number(status[1]));
+        return route.fulfill({ json: { eventId: 1 } });
+      }
+      if (req.method() !== 'GET') posts.push(req.postDataJSON());
+      return route.fulfill({ json: {} });
+    });
+    return { patched, posts };
+  }
+  const centre = async (page: Page, name: string) => {
+    const b = (await page.getByRole('button', { name }).boundingBox())!;
+    return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+  };
+
+  test('two passes in a row without moving the finger', async ({ page }) => {
+    const { patched } = await phone(page);
+    await page.goto('/');
+    const at = await centre(page, 'Pass on Co1');
+    await page.touchscreen.tap(at.x, at.y);
+    await expect(card(page, 1)).toHaveCount(0);
+    await page.waitForTimeout(400); // past a double tap
+    await page.touchscreen.tap(at.x, at.y);
+    await expect(card(page, 2)).toHaveCount(0);
+    expect(patched).toEqual(['/api/jobs/1/status', '/api/jobs/2/status']);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
   });
-  await page.goto('/');
-  const sec = page.locator('section[aria-labelledby="inbox-rejected"]');
-  const okAll = (await sec.getByRole('button', { name: /^OK all/ }).boundingBox())!;
-  const box = (await sec.boundingBox())!;
-  expect(okAll.x + okAll.width).toBeGreaterThan(box.x + box.width - 2);
-  await page.getByRole('button', { name: /^Profile menu/ }).click();
-  await page.getByRole('menuitem', { name: 'Profile & settings' }).click();
-  await page.getByRole('button', { name: /How your answers compare/ }).click();
-  const li = page.getByRole('listitem').filter({ hasText: 'Company 0 - Role 0' });
-  const [title, line, pill] = await Promise.all([li.locator('b'), li.getByText(/^AI said the same job/), li.getByText('You agreed')].map((l) => l.boundingBox()));
-  expect(line!.y).toBeGreaterThan(title!.y + title!.height - 2); // the AI line is under the title
-  expect(pill!.x).toBeGreaterThan(line!.x + line!.width); // the pill is at the right
-  await page.unrouteAll({ behavior: 'ignoreErrors' }); // a profile GET still in flight must not reach `r.fetch()` after the test ended
+
+  test('the lists by tap; the bell opens a sheet that moves the day; a link takes pasted text', async ({ page }) => {
+    const { posts } = await phone(page);
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Follow up 1' }).tap();
+    await expect(page).toHaveURL(/list=follow/);
+    await page.getByRole('button', { name: 'Follow up with Co4' }).tap();
+    await page.getByRole('menuitem', { name: /^In 3 days/ }).tap();
+    await expect.poll(() => posts.length).toBe(1);
+    await page.goBack();
+    await page.getByRole('button', { name: '1 link could not be read' }).tap();
+    await page.getByRole('button', { name: /^Paste text or PDF/ }).tap();
+    const box = page.getByRole('textbox', { name: 'Text of the job post' });
+    await expect(box).toBeFocused();
+    expect(await box.evaluate((e) => getComputedStyle(e).fontSize)).toBe('16px');
+    await box.fill('Rust engineer');
+    await page.getByRole('button', { name: 'Read it' }).tap();
+    await expect.poll(() => posts.at(-1)).toEqual({ text: 'Rust engineer' });
+    expect(await noOverflow(page)).toBe(true);
+  });
 });

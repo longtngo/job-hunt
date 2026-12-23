@@ -49,8 +49,7 @@ for (const width of [1280, 360]) {
       await expect(row).toBeFocused();
       await expect(row).toBeInViewport();
       await expect(row).toContainText('New');
-      await expect(row).toContainText('Added by hand');
-      await expect(row).toContainText('Score it');
+      await expect(row).toContainText('Not scored');
       await expect(row).toContainText(COMPANY);
       expect(await noOverflow(page)).toBe(true);
       expect(posts).toEqual(['/api/jobs/manual']); // no /api/jobs/viewed: focus alone keeps it new

@@ -37,22 +37,24 @@ test('comments teach a rule that rejects a new job, the card links to it, two mo
     await expect(row).toContainText('From 5 comments');
 
     expect((await request.post('/api/jobs', { headers: H, data: { urls: [HIT1] } })).ok()).toBe(true);
-    await page.goto('/');
+    await page.goto('/?list=filtered');
+    // A filtered row has one line of the rule, the whole of it (with how often you overruled it) on hover.
     const card = (n: number) => page.locator('article').filter({ hasText: `rule-hit/${n}` });
-    await expect(card(1)).toContainText('Learned rule:', WAIT);
-    await expect(card(1)).toContainText('Backed by 5 comments. Moved back 0 of 2.');
+    await expect(card(1)).toContainText('Rule: ', WAIT);
+    await expect(card(1).locator('[data-line]')).toHaveAttribute('title', /Backed by 5 comments\. Moved back 0 of 2\./);
 
     // The rule link: the Profile tab opens on the row, in view and focused.
-    await card(1).getByRole('button', { name: RULE, exact: true }).click();
+    await card(1).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'See the rule' }).first().click(); // the line above the tabs and the score's own say the same
     const ruleRow = page.locator('li[id^="rule-"]').filter({ hasText: RULE });
     await expect(ruleRow).toBeFocused();
     await expect(ruleRow).toBeInViewport({ ratio: 1 });
 
     await page.getByRole('tab', { name: /^Inbox/ }).click();
-    await card(1).getByRole('button', { name: 'Not right, move back to To decide' }).click();
+    await card(1).getByRole('button', { name: /^Move to Inbox/ }).click();
     expect((await request.post('/api/jobs', { headers: H, data: { urls: [HIT2] } })).ok()).toBe(true);
-    await expect(card(2)).toContainText('Learned rule:', WAIT);
-    await card(2).getByRole('button', { name: 'Not right, move back to To decide' }).click();
+    await expect(card(2)).toContainText('Rule: ', WAIT);
+    await card(2).getByRole('button', { name: /^Move to Inbox/ }).click();
 
     await openSettings(page);
     await expect(ruleRow).toContainText('Paused: you moved back 2 jobs it rejected', WAIT);

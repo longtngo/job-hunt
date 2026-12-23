@@ -71,7 +71,7 @@ test('a fresh server has Apply for me off: it is hidden and the API refuses to s
   await expect(page.getByRole('tab', { name: 'Apply for me' })).toHaveCount(0); // the Settings tab too
 });
 
-test('turning it on in Labs shows the Applying tab and Apply for me on an Inbox row', async ({ page }) => {
+test('turning it on in Labs shows the Applying tab, Select on the Inbox and Apply for me on a job', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await labs(page);
   await sw(page).click();
@@ -80,8 +80,9 @@ test('turning it on in Labs shows the Applying tab and Apply for me on an Inbox 
   await expect(page.getByRole('tab', { name: 'Apply for me' })).toBeVisible(); // Settings tab
   await expect(page.getByRole('tab', { name: /^Applying/ })).toBeVisible();
   await page.getByRole('tab', { name: /^Inbox/ }).click();
-  await expect(page.locator(`article[data-job-id="${added[0]}"]`).getByRole('button', { name: 'Apply for me' })).toBeVisible(WAIT);
-  await expect(page.getByRole('button', { name: 'Select' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Select' })).toBeVisible(WAIT);
+  await page.locator(`article[data-job-id="${added[0]}"]`).click();
+  await expect(page.getByRole('dialog').getByRole('button', { name: 'Apply for me' })).toBeVisible(WAIT);
 });
 
 test('turning it off with a queued run asks first; Stop removes the run and hides everything', async ({ page, request }) => {

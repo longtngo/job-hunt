@@ -15,12 +15,14 @@ test('the Company tab: overview, pay compared, seven topics, pay sources, dates,
   await page.getByLabel('Job links').fill('https://example.com/jobs/insights?login');
   await page.getByRole('button', { name: 'Check 1 link' }).click();
   await page.getByRole('button', { name: 'Add 1 new job' }).click();
+  await page.getByRole('button', { name: /could not be read$/ }).click(WAIT);
   const failed = page.getByRole('article').filter({ hasText: 'The page needs a login' });
   await expect(failed).toHaveCount(1, WAIT);
-  await failed.getByRole('button', { name: 'Give PDF or text' }).click();
-  await page.getByLabel('Paste the job post text').fill(`Senior Engineer\nCompany: ${COMPANY}\nBuild and run TypeScript services.`);
+  await failed.getByRole('button', { name: /^Paste text or PDF/ }).click();
+  await page.getByLabel('Text of the job post').fill(`Senior Engineer\nCompany: ${COMPANY}\nBuild and run TypeScript services.`);
   await page.getByRole('button', { name: 'Read it' }).click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
+  await expect(failed).toHaveCount(0, WAIT);
+  await page.getByRole('region', { name: 'Links that could not be read' }).getByRole('button', { name: 'Inbox' }).click();
   const card = page.getByRole('article').filter({ hasText: COMPANY });
   await expect(card).toHaveCount(1, WAIT);
   await card.click();

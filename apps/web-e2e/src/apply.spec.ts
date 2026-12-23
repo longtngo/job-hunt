@@ -106,9 +106,12 @@ const expectDrafted = async (panel: Locator) => {
   await expect(row).toContainText('drafted by the agent');
   await expect(row).toHaveAttribute('data-marked', 'check');
 };
-const startFromInbox = async (page: Page, id: number) => {
+// With the basics card still to fill (the first start) the sheet stays open for it; afterwards it is closed, since it hides the run panel.
+const startFromInbox = async (page: Page, id: number, asksBasics = false) => {
   await page.getByRole('tab', { name: /^Inbox/ }).click();
-  await page.locator(`article[data-job-id="${id}"]`).getByRole('button', { name: 'Apply for me' }).click();
+  await page.locator(`article[data-job-id="${id}"]`).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Apply for me' }).click();
+  if (!asksBasics) await page.getByRole('dialog').getByRole('button', { name: 'Close' }).first().click();
 };
 
 test('Apply for me fills, reviews and submits a local form', async ({ page, request }) => {
@@ -118,11 +121,12 @@ test('Apply for me fills, reviews and submits a local form', async ({ page, requ
   await page.goto('/');
 
   // First start: the basics card, then the run panel.
-  await startFromInbox(page, id);
+  await startFromInbox(page, id, true);
   const basics = page.locator('[data-basics]');
   await expect(basics.getByText('Your application details are not set up yet.')).toBeVisible(WAIT);
   for (const [name, v] of [['Full name', 'Ada Lovelace'], ['Email', 'ada@example.com'], ['Phone', '+1 555 0100 200'], ['City', 'London']]) await basics.getByLabel(name).fill(v);
   await basics.getByRole('button', { name: 'Save and start' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click(); // the job's sheet hides the run panel behind it
   const panel = panelOf(page);
   await expect(panel.getByText('Applying: Acme')).toBeVisible(WAIT);
 

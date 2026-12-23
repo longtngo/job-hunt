@@ -32,23 +32,21 @@ const greyContrast = (loc: ReturnType<Page['locator']>) => loc.evaluate((el) => 
 const box = async (l: ReturnType<Page['locator']>) => (await l.boundingBox())!;
 
 test.describe('Inbox row', () => {
-  const why = 'A long reason this job fits you, '.repeat(12);
-  for (const [width, height] of [[1440, 900], [360, 800]]) {
-    test(`actions sit under the text, text keeps the width at ${width}px`, async ({ page }) => {
+  const long = 'A very long job title that will not fit on one line of a narrow list, '.repeat(3);
+  for (const [width, height, icon] of [[1440, 900, 36], [340, 800, 44]]) {
+    test(`three one-line lines, and two ${icon}px icons at the end, at ${width}px`, async ({ page }) => {
       await page.setViewportSize({ width, height });
-      await serve(page, [job(1, 'Acme', { why })]);
+      await serve(page, [job(1, 'Acme', { title: long })]);
       await page.goto('/');
       const row = page.locator('article[data-job-id="1"]');
-      const text = row.getByText('A long reason');
-      const actions = row.getByRole('button', { name: 'I applied' }).locator('..');
-      await expect(actions).toBeVisible();
-      const [r, t, a] = [await box(row), await box(text), await box(actions)];
-      expect(a.y).toBeGreaterThanOrEqual(t.y + t.height - 1);
-      if (width === 1440) expect(t.width).toBeGreaterThanOrEqual(r.width - 60 - 30);
-      else {
-        expect(Math.abs(a.x - r.x)).toBeLessThanOrEqual(2); // the article's 1 px border
-        expect(await noOverflow(page)).toBe(true);
-      }
+      const title = row.getByText('A very long');
+      expect((await box(title)).height).toBeLessThanOrEqual(21);
+      await expect(title).toHaveAttribute('title', long);
+      const [r, pass, chat] = [await box(row), await box(row.getByRole('button', { name: /^Pass/ })), await box(row.getByRole('button', { name: /^Side chat/ }))];
+      expect([pass.height, chat.height]).toEqual([icon, icon]);
+      expect(pass.x).toBe(chat.x);
+      expect(r.x + r.width - pass.x - pass.width).toBeLessThanOrEqual(16);
+      expect(await noOverflow(page)).toBe(true);
     });
   }
 });
