@@ -48,9 +48,18 @@ export interface JobViewProps {
   d: JobDetail;
   /** The jobs the app moved for you and still lists (GET /api/jobs): they take Keep out or Same job. */
   lists?: Lists;
-  onClose: () => void;
-  /** Switches the host to another job (the next one after a decision, another role at the company). */
+  /** Closes the job. After a move that closes it, given the job that was next in the list: its row takes focus. */
+  onClose: (next?: unknown) => void;
+  /** Switches the host to another job: the next one after a decision, the same one again after Undo. */
   onOpen: (id: number) => void;
+  /** Follows a link to another job (the same company, a possible copy): a place to go Back from. */
+  onLink?: (id: number) => void;
+  /** The words of the control that closes the job; none where nothing closes it (the pane beside the list). Unset: the sheet's X. */
+  back?: string | null;
+  /** Previous and next in the list the job is in. */
+  step?: ReactNode;
+  /** The job is on screen but the user has not asked for it (the first one, on arrival): nothing is marked or asked for. */
+  quiet?: boolean;
   onLearned: () => void;
   /** Opens the setting that filtered the job: a selector in Settings. */
   onRule?: (target: string) => void;
@@ -119,7 +128,7 @@ function Block({ title, children }: { title: string; children: ReactNode }) {
   return <section aria-labelledby={id} className="pt-6 first:pt-0"><h3 id={id} className="mb-2 text-sm font-semibold">{title}</h3>{children}</section>;
 }
 
-export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLearned, onRule, onOpenRun, onChat, onNote, lastPress, Title = 'h2' }: JobViewProps) {
+export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink = onOpen, back: backLabel, step, quiet, onLearned, onRule, onOpenRun, onChat, onNote, lastPress, Title = 'h2' }: JobViewProps) {
   const root = useRef<HTMLDivElement>(null);
   const compact = useCompact();
   const today = localDay();
@@ -129,7 +138,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLearne
   const { mutate: askStale } = useRun({ silent: true });
   const stale = !!d.companyResearch?.research?.stale;
   // Both automatic writes below wait for the user to act on the page: a link from another site lands here (/?job=3) with nobody there yet.
-  const active = useUserActive();
+  const active = useUserActive() && !quiet;
   useEffect(() => {
     if (active && stale && !staleAsked.has(d.id)) {
       staleAsked.add(d.id);
@@ -169,8 +178,12 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLearne
     e.preventDefault();
     e.stopPropagation();
   };
-  // A job that opens with focus on nothing (its panel was still loading, or it took the last one's place) starts on its heading.
-  useLayoutEffect(() => { if (focusLost(root.current)) root.current?.querySelector<HTMLElement>('[data-job-title]')?.focus(); }, []);
+  // A job that opens with focus on nothing (its panel was still loading, or it took the last one's place) starts on its heading. Beside
+  // the list only when the focus was in the job: a row passed in the list leaves it on nothing for a moment, and it stays with the list.
+  useLayoutEffect(() => {
+    const beside = document.activeElement === document.body && root.current?.closest('[data-job-host]');
+    if (!beside && focusLost(root.current)) root.current?.querySelector<HTMLElement>('[data-job-title]')?.focus();
+  }, []);
   // An Undo pressed on a message while this view is open: the message goes, so once the job is back the same button takes focus.
   const [undone, setUndone] = useState<Status | null>(null);
   useEffect(() => {
@@ -187,7 +200,9 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLearne
     const next = mode === 'next' ? nextOnScreen(d.id, (n) => qc.getQueryData<JobsData>(['jobs'])?.jobs.some((j) => j.id === n && j.status === 'initialized' && !j.error && !j.stopped) === true) : null;
     // Sonner hands focus back to the page behind when the panel takes it from the Undo button, so it goes before the panel opens.
     const reopen = () => { const a = document.activeElement; if (a instanceof HTMLElement && a.closest('[data-sonner-toaster]')) a.blur(); onOpen(d.id); };
-    return { go: mode === 'stay' ? (archiving ? onClose : () => undefined) : next != null ? () => onOpen(next) : onClose, reopen: mode === 'stay' ? undefined : reopen };
+    const beside = mode === 'next' ? next : nextOnScreen(d.id, () => false);
+    const close = () => onClose(beside);
+    return { go: mode === 'stay' ? (archiving ? close : () => undefined) : mode === 'next' && next != null ? () => onOpen(next) : mode === 'close' ? close : () => onClose(null), reopen: mode === 'stay' ? undefined : reopen };
   };
   const archive = useArchive(d, onClose, () => after(true));
   // Silent: a refused move toasts below with Try again (the MutationCache would toast it a second time without that button).
@@ -339,7 +354,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLearne
     specify: (from) => setSpecify({ from }),
     keepOut: decide(keepOut), moveIn: decide(moveIn), same: decide(sameJob), different: decide(different),
     followDialog: setFollowAt,
-    ask: () => { onChat(d.id); onClose(); },
+    ask: () => onChat(d.id),
     archive: () => void archive(),
     // Reads the post again (pasted text if there is any, else the link); research and score follow.
     read: () => run.mutate({ id: d.id, kind: 'read' }),
@@ -394,13 +409,15 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLearne
         </>
       ),
     },
-    ...(history ? [{ k: 'history' as const, title: `${history} other job${history === 1 ? '' : 's'} here`, label: <>History {count(history)}</>, body: <CompanyHistory d={d} onOpen={onOpen} /> }] : []),
+    ...(history ? [{ k: 'history' as const, title: `${history} other job${history === 1 ? '' : 's'} here`, label: <>History {count(history)}</>, body: <CompanyHistory d={d} onOpen={onLink} /> }] : []),
   ];
   const shown = tabs.some((t) => t.k === tab) ? tab : 'why';
 
-  const close = compact
-    ? <Button variant="ghost" className="h-11" aria-label="Close" onClick={onClose}><ChevronLeft />Back</Button>
-    : <Button variant="ghost" className="size-9" aria-label="Close" title="Close" onClick={onClose}><XIcon /></Button>;
+  // No words: the phone's page says where Back goes, the sheet has its X, the pane has neither.
+  const close = backLabel === null ? null
+    : backLabel !== undefined && compact ? <Button variant="ghost" className="h-11 max-w-40" onClick={() => onClose()}><ChevronLeft /><span className="truncate">{backLabel}</span></Button>
+    : compact ? <Button variant="ghost" className="h-11" aria-label="Close" onClick={() => onClose()}><ChevronLeft />Back</Button>
+    : <Button variant="ghost" className="size-9" aria-label="Close" title="Close" onClick={() => onClose()}><XIcon /></Button>;
   const toolbar = `Actions for ${jobInSentence(d)}`;
   const line = followLine(d, place, today);
   const nextRound = d.nextRound;
@@ -410,14 +427,16 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLearne
   return (
     <div ref={root} data-job-view className="@container flex h-full min-h-0 flex-col text-sm" onFocusCapture={focusIn} onBlurCapture={focusOut} onKeyDownCapture={noRepeat}>
       {compact ? (
-        <div className="flex flex-wrap items-center gap-1 border-b px-2 py-1">{close}<span className="flex-1" />{!working && <JobTools {...bar} />}</div>
+        <div className="flex flex-wrap items-center gap-1 border-b px-2 py-1">{close}<span className="flex-1" />{step}{!working && <JobTools {...bar} />}</div>
       ) : (
-        <Toolbar on={!working} label={toolbar} className="flex items-start gap-2 border-b px-4 py-2 @max-[700px]:gap-1 @max-[700px]:px-3">
+        // In line with the job's text, which is centred and no wider than 760 px.
+        <Toolbar on={!working} label={toolbar} className="flex items-start gap-2 border-b px-[max(1rem,calc((100%-760px)/2))] py-2 @max-[700px]:gap-1 @max-[700px]:px-3">
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 @max-[700px]:gap-1">{!working && <PlaceButtons {...bar} />}</div>
-          <div className="flex shrink-0 items-center gap-2 @max-[700px]:gap-1">{!working && <JobTools {...bar} />}{close}</div>
+          <div className="flex shrink-0 items-center gap-2 @max-[700px]:gap-1">{step}{!working && <JobTools {...bar} />}{close}</div>
         </Toolbar>
       )}
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 pt-4 pb-8 max-sm:px-4 [&_[data-variant=outline]:not(:hover):not([aria-expanded=true])]:bg-card" data-job-scroll>
+        <div className="mx-auto max-w-[760px]">
         <div className="flex items-start gap-3">
           <div className="min-w-0 flex-1">
             <Title tabIndex={-1} data-job-title className="text-xl leading-tight font-semibold wrap-anywhere outline-none">{readFailed ? "Couldn't read this job post" : (d.title ?? (d.company ? 'Job' : linkLabel(d.url)))}</Title>
@@ -469,8 +488,8 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLearne
                   </p>
                 </div>
               )}
-              <DuplicateNote job={d} onOpen={onOpen} detail barred />
-              <SimilarNote job={d} onOpen={onOpen} info />
+              <DuplicateNote job={d} onOpen={onLink} detail barred />
+              <SimilarNote job={d} onOpen={onLink} info />
               {d.researchSkipped && <p className="mt-3 rounded-md bg-background px-3 py-2 text-muted-foreground">{copy.researchSkipped(d.researchSkipped.reason)}</p>}
               {d.stale && (
                 <div className="mt-3 flex flex-wrap items-center gap-2 rounded-md bg-mid-soft px-3 py-2 text-mid">
@@ -487,6 +506,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLearne
               </Tabs>
             </>
           )}
+        </div>
       </div>
       {compact && !working && <Toolbar on label={toolbar} className="flex flex-wrap items-center gap-2 border-t px-3 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] @max-[400px]:gap-1 @max-[400px]:px-2 @max-[400px]:[&_a]:px-2 @max-[400px]:[&_button]:px-2"><PlaceButtons {...bar} /></Toolbar>}
       {followAt && <FollowUpDialog d={d} focus={followAt} onSave={follow.save} onClose={() => setFollowAt(null)}

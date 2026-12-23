@@ -42,7 +42,8 @@ export function NoteDialog({ request: r, draft, onDraft, onClose }: { request: N
     e.preventDefault();
     const view = document.querySelector('[data-job-view]');
     const was = from.current;
-    if (view) return (was instanceof HTMLElement && view.contains(was) ? was : jobControl('[data-act="delay"]', '[data-act="stage"]'))?.focus();
+    // A box asked for from a row (`back`) goes back to the list, not to the job on screen beside it.
+    if (view && !r.back) return (was instanceof HTMLElement && view.contains(was) ? was : jobControl('[data-act="delay"]', '[data-act="stage"]'))?.focus();
     const next = !document.querySelector(`article[data-job-id="${r.id}"]`) && r.back?.();
     if (next) return next.focus();
     focusFallback(String(r.id));

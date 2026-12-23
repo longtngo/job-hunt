@@ -10,6 +10,7 @@ import { useLostSave, usePatchJob, useRun, useSetSource, useSetSourceFile } from
 import { jobInSentence, linkLabel } from '@/lib/format';
 import { focusAfterUndo } from '@/lib/return-focus';
 import { retriesOf, sayWhenRead } from './read-watch';
+import { useKeptFocus } from './use-kept-focus';
 
 // Text typed for a link, in memory per query client: it waits with its link through Archive and Undo, until it is used or cancelled.
 const typed = new WeakMap<QueryClient, Map<number, string>>();
@@ -57,7 +58,7 @@ function PasteForm({ job: j, onClose, onSent, asked }: { job: JobSummary; onClos
 }
 
 /** The links that could not be read, each with its ways out. `jobs`: every job, since one being read again stays here until it is read. */
-export function UnreadLinks({ jobs: all, unread, onOpen, onBack }: { jobs: JobSummary[]; unread: JobSummary[]; onOpen: (id: number) => void; onBack: () => void }) {
+export function UnreadLinks({ jobs: all, unread, onOpen, onBack }: { jobs: JobSummary[]; unread: JobSummary[]; onOpen: (id: number) => void; /** None beside the list, which is the way out there. */ onBack?: () => void }) {
   const qc = useQueryClient();
   const tried = retriesOf(qc);
   const jobs = all.filter((j) => unread.includes(j) || (j.progress && tried.get(j.id) === 'reading'));
@@ -88,7 +89,7 @@ export function UnreadLinks({ jobs: all, unread, onOpen, onBack }: { jobs: JobSu
   };
   return (
     <section aria-labelledby="inbox-unread" data-focus-group className="px-4 py-3">
-      <Button variant="ghost" className={`-ml-2.5 ${H}`} onClick={onBack}><ChevronLeftIcon />Inbox</Button>
+      {onBack && <Button variant="ghost" className={`-ml-2.5 ${H}`} onClick={onBack}><ChevronLeftIcon />Inbox</Button>}
       <div className="flex flex-wrap items-center gap-2">
         <h2 id="inbox-unread" data-focus-home tabIndex={-1} ref={(h) => { heading.current = h; if (h && !h.dataset.shown) { h.dataset.shown = 'true'; h.focus(); } }} className="min-w-0 flex-1 basis-40 text-xl font-semibold outline-none">Links that could not be read</h2>
         {jobs.length > 1 && <Button variant="outline" className={H} disabled={patch.isPending} onClick={() => { heading.current?.focus(); archive(jobs); }}>Archive all {jobs.length}</Button>}
@@ -128,4 +129,10 @@ export function UnreadLinks({ jobs: all, unread, onOpen, onBack }: { jobs: JobSu
       })}
     </section>
   );
+}
+
+/** The same page in the job's place (beside the list, or a phone's page), where no list holds its focus for it. */
+export function UnreadSide(p: Parameters<typeof UnreadLinks>[0]) {
+  const kept = useKeptFocus();
+  return <div {...kept} className="h-full min-h-0 overflow-y-auto [&_[data-variant=outline]:not(:hover):not([aria-expanded=true])]:bg-card"><div className="mx-auto max-w-[760px]"><UnreadLinks {...p} /></div></div>;
 }

@@ -63,11 +63,12 @@ function DateField({ saved, onSave }: { saved: string | null; onSave: (day: stri
 
 /** A day picked (a menu, a bar button or the date box): saved at once, with a message that undoes it (the day and the reason as they were).
  * Clearing the day drops the reason (the API). mutateAsync: Undo runs after the job's view has moved on. Errors toast from the MutationCache. */
-export function useFollowUp(d: FollowJob) {
+/** `fromRow`: asked from the job's row, so its Undo goes back there and not to the job on screen. */
+export function useFollowUp(d: FollowJob, fromRow = false) {
   const patch = usePatchJob();
   const undo = () => {
     const back = patch.mutateAsync({ id: d.id, followUpOn: d.followUpOn, ...(d.followUpOn && { followUpReason: d.followUpReason ?? '' }) });
-    focusAfterUndo(() => jobControl('[data-act="bell"]', '[data-act="delay"]', '[data-act="more"]') ?? document.querySelector<HTMLElement>(`[role="tabpanel"][data-state="active"] article[data-job-id="${d.id}"]`), back, jobPanel);
+    focusAfterUndo(() => (fromRow ? null : jobControl('[data-act="bell"]', '[data-act="delay"]', '[data-act="more"]')) ?? document.querySelector<HTMLElement>(`[role="tabpanel"][data-state="active"] article[data-job-id="${d.id}"]`), back, jobPanel);
   };
   /** Rejects when the save was refused, so the date box sends the same day again. */
   const save = (followUpOn: string | null) => patch.mutateAsync({ id: d.id, followUpOn }).then(() => {

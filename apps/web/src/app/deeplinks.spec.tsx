@@ -96,7 +96,7 @@ describe('deep links: tab, section, job and chat in the URL', () => {
     expect(calls(s)).toEqual([1, 1]);
   });
 
-  it('opening a job pushes ?job=<id>; opening a possible duplicate from its panel replaces', async () => {
+  it('opening a job pushes ?job=<id>; opening a possible duplicate from its pane is a new place too', async () => {
     renderApp();
     await selected(/^Inbox/);
     const s = spies();
@@ -105,7 +105,7 @@ describe('deep links: tab, section, job and chat in the URL', () => {
     expect(calls(s)).toEqual([1, 0]);
     fireEvent.click(await screen.findByRole('button', { name: 'Co1 - Engineer' }));
     await waitFor(() => expect(window.location.search).toBe('?job=1'));
-    expect(calls(s)).toEqual([1, 1]);
+    expect(calls(s)).toEqual([2, 0]);
   });
 
   it('closing the job from ?tab=board&job=1 pushes ?tab=board', async () => {
@@ -119,11 +119,11 @@ describe('deep links: tab, section, job and chat in the URL', () => {
   });
 
   it('a path that starts with //: closing the job leaves the address without ?job, on this origin', async () => {
-    weird('?job=1');
+    weird('?tab=board&job=1');
     renderApp();
     await dialog();
     fireEvent.click(await screen.findByRole('button', { name: 'Close' }));
-    await waitFor(() => expect(window.location.search).toBe(''));
+    await waitFor(() => expect(window.location.search).toBe('?tab=board'));
     expect(window.location.pathname).toBe('//evil.test/x');
     expect(window.location.origin).toBe('http://localhost:3000');
   });
@@ -142,7 +142,7 @@ describe('deep links: tab, section, job and chat in the URL', () => {
 
   describe('a chat link to a job that is not there', () => {
     const lastClose = (hidden = false) => screen.getAllByRole('button', { name: 'Close', hidden }).pop() as HTMLElement; // the notice's own Close, after the head's
-    const missing = () => server.use(http.get('*/api/jobs/:id', () => HttpResponse.json({ message: 'no' }, { status: 404 })), http.get('*/api/jobs/:id/chat', () => HttpResponse.json({ message: 'no' }, { status: 404 })));
+    const missing = () => server.use(http.get('*/api/jobs/:id', ({ params }) => (params.id === '9' ? HttpResponse.json({ message: 'no' }, { status: 404 }) : HttpResponse.json(detail(Number(params.id))))), http.get('*/api/jobs/:id/chat', () => HttpResponse.json({ message: 'no' }, { status: 404 })));
     it('shows the notice with its Close; Close closes that chat tab and the address loses ?chat=', async () => {
       missing();
       at('/?chat=9');
@@ -216,7 +216,7 @@ describe('deep links: tab, section, job and chat in the URL', () => {
     const chat = await screen.findByRole('button', { name: /^Ask about / });
     const s = spies();
     fireEvent.click(chat);
-    await waitFor(() => expect(window.location.search).toBe('?chat=1'));
+    await waitFor(() => expect(window.location.search).toBe('?job=1&chat=1'));
     expect(calls(s)).toEqual([1, 0]);
     expect(await screen.findByRole('tab', { name: '💬 Chat: Co1' })).toBeTruthy();
   });
@@ -514,12 +514,12 @@ describe('deep links: apply-run links', () => {
     at('/?job=1&run=7');
     renderApp();
     fireEvent.click(await screen.findByRole('button', { name: /^Ask about / }));
-    await waitFor(() => expect(window.location.search).toBe('?chat=1'));
+    await waitFor(() => expect(window.location.search).toBe('?job=1&chat=1'));
     go();
     await settle();
     expect(await screen.findByRole('tab', { name: '💬 Chat: Co1', selected: true })).toBeTruthy();
     expect(applyTab('Co1')).toBeNull();
-    expect(window.location.search).toBe('?chat=1');
+    expect(window.location.search).toBe('?job=1&chat=1');
   });
 
   it('I10c: Board while ?run=7 loads is one push to ?tab=board&run=7, then the run opens', async () => {

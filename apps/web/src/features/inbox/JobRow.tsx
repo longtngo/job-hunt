@@ -152,7 +152,7 @@ function Chip({ job: j, duplicate, noProfile }: JobRowProps) {
 }
 
 function FollowBell({ job: j, acts }: { job: JobSummary; acts: RowActs }) {
-  const follow = useFollowUp(j);
+  const follow = useFollowUp(j, true);
   return (
     <ActionMenu label={`Follow up with ${jobInSentence(j)}`} items={followItems(j, follow, (focus) => acts.followDialog(j.id, focus))}
       trigger={<Button variant="ghost" className={ICON} data-act="bell" aria-label={`Follow up with ${jobInSentence(j)}`} title="Follow up"><BellIcon /></Button>} />
@@ -202,7 +202,11 @@ export const JobRow = memo(function JobRow(p: JobRowProps) {
       aria-current={selected || undefined}
       onClick={() => acts.open(j.id)}
       // preventDefault: the panel opens and focuses inside this keydown, and the Enter's keypress would click what it lands on.
-      onKeyDown={(e) => { if (e.target === e.currentTarget && e.key === 'Enter') { e.preventDefault(); acts.open(j.id); } }}
+      onKeyDown={(e) => {
+        // J opens the row in focus while no job is open.
+        const jKey = e.key === 'j' && !e.ctrlKey && !e.metaKey && !e.altKey && !document.querySelector('[data-job-view]');
+        if (e.target === e.currentTarget && (e.key === 'Enter' || jKey)) { e.preventDefault(); acts.open(j.id); }
+      }}
       className={cn('flex cursor-pointer gap-3 border-b px-4 py-3 outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset', list === 'decide' && j.isNew && 'bg-new-soft shadow-[inset_3px_0_0_var(--new)]', selected && 'bg-accent hover:bg-accent')}
     >
       {ticked !== undefined && (

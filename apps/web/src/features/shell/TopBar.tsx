@@ -38,7 +38,7 @@ export const TopBar = ({ inboxCount, inboxNew, applying, needsYou, filter, onFil
     (icon.current ?? input.current)?.focus();
   };
   const box = (
-    <div className={cn('flex min-w-0 items-center gap-2 rounded-md border border-input bg-background pl-3 focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50', compact ? 'h-11 flex-1' : 'ml-auto h-9 w-65 max-w-65 min-w-56 flex-[0_1_16.25rem]')}>
+    <div className={cn('flex min-w-0 items-center gap-2 rounded-md border border-input bg-background pl-3 focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50', compact ? 'h-11 flex-1' : 'ml-auto h-9 max-w-65 min-w-56 flex-[1_1_0]')}>
       <Search className="size-4 flex-none text-muted-foreground" aria-hidden />
       <input ref={input} type="search" data-search aria-label="Find a job" placeholder="Find a job" value={filter} autoFocus={compact}
         className={cn('w-full min-w-0 bg-transparent outline-none placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:appearance-none', compact ? 'text-base' : 'text-sm')}
@@ -50,7 +50,7 @@ export const TopBar = ({ inboxCount, inboxNew, applying, needsYou, filter, onFil
   const logo = <img key="logo" src="/icon.svg" alt="" width={28} height={28} />;
   // One <header> and keyed children for both layouts: the profile menu stays mounted, open and focused, across the limit.
   return (
-    <header className={compact ? 'flex min-h-14 flex-none items-center gap-1 border-b bg-card py-1 pr-1 pl-4 [@media(height<480px)]:min-h-11 [@media(height<480px)]:py-0' : 'flex h-14 flex-none items-center gap-2 border-b bg-card px-4'}>
+    <header className={compact ? 'flex min-h-14 flex-none items-center gap-1 border-b bg-card py-1 pr-1 pl-4 [@media(height<480px)]:min-h-11 [@media(height<480px)]:py-0' : 'flex min-h-14 flex-none flex-wrap items-center gap-x-2 border-b bg-card px-4'}>
       {compact ? (boxOpen ? [<div key="box" className="flex min-w-0 flex-1 pr-3">{box}</div>] : [
         logo,
         <h1 key="title" tabIndex={-1} className="ml-1 min-w-0 flex-1 truncate text-xl font-semibold outline-none">{title}</h1>,
@@ -60,7 +60,7 @@ export const TopBar = ({ inboxCount, inboxNew, applying, needsYou, filter, onFil
       ]) : [
         logo,
         <h1 key="title" tabIndex={-1} className="mr-1 text-sm font-semibold whitespace-nowrap outline-none max-[1000px]:sr-only">Job hunt</h1>,
-        <TabsList key="tabs" variant="line" aria-label="Main" className="h-full! flex-none gap-0 p-0 min-[1100px]:gap-1">
+        <TabsList key="tabs" variant="line" aria-label="Main" className="h-14! flex-none gap-0 p-0 min-[1100px]:gap-1">
           {/* The spaces keep the words apart in the tab's spoken name; flex draws none of them. */}
           <TabsTrigger value="inbox" data-nav="inbox" onClick={onNav} className={TAB}>Inbox{inboxCount > 0 && <>{' '}<span className="tabular-nums"><Capped n={inboxCount} /></span></>}{inboxNew > 0 && <>{' '}<NewCount n={inboxNew} /></>}</TabsTrigger>
           {applyingShown && <TabsTrigger value="applying" data-nav="applying" onClick={onNav} className={TAB}>Applying {applying !== null && (

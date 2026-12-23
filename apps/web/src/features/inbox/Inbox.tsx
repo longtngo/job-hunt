@@ -30,6 +30,10 @@ export interface InboxProps {
   selectedId: number | null; onOpen: (id: number) => void; onAdd: () => void; onBoard: () => void; noProfile?: boolean;
   /** Opens an apply run in the run panel (Task 21's Apply for me). */
   onOpenRun?: (runId: number, jobId: number) => void;
+  /** The open job was passed from its row: the host moves on as after any decision, and returns how to come back to it. */
+  onPassedOpen?: (id: number) => (() => void) | undefined;
+  /** The links that could not be read show in the job's place, not here. */
+  unreadAside?: boolean;
   /** Opens the job's side chat (the row's chat button). */
   onChat?: (jobId: number) => void;
   /** Jobs rejected automatically, only those whose job is in `jobs`. */
@@ -52,11 +56,11 @@ const PRESS_GAP = 350;
 
 /** The follow-up box for a row's "Pick a date" or reason: kept here, since a day in the future takes the row off the list. */
 function FollowDialog({ job, focus, onClose }: { job: JobSummary; focus: 'date' | 'reason'; onClose: () => void }) {
-  const follow = useFollowUp(job);
+  const follow = useFollowUp(job, true);
   return <FollowUpDialog d={job} focus={focus} onSave={follow.save} onClose={onClose} />;
 }
 
-export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAdd, onBoard, noProfile = false, onOpenRun = () => undefined, onChat = () => undefined, rejected, duplicates = [], dup, line }: InboxProps) {
+export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAdd, onBoard, noProfile = false, onOpenRun = () => undefined, onChat = () => undefined, rejected, duplicates = [], dup, line, onPassedOpen, unreadAside = false }: InboxProps) {
   const today = localDay();
   const applyOn = useApplyEnabled(); // off: no Select, bulk start or basics card
   const qc = useQueryClient();
@@ -64,12 +68,14 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
   const been = useMemo(() => companyNotes(all), [all]);
   const entries = useMemo(() => new Map(rejected.map((e) => [e.jobId, e])), [rejected]);
   const copies = useMemo(() => new Map(duplicates.map((d) => [d.jobId, d])), [duplicates]);
+  // The list drawn here: with the unread page in the job's place, To decide stays beside it.
+  const here: ListId = list === 'unread' && unreadAside ? 'decide' : list;
   // Jobs being read from a link fold into one line; one typed by hand has its name and stays a row.
-  const reading = list === 'decide' ? lists.decide.filter((j) => j.status === 'initialized' && j.progress && !j.byHand && !j.stopped) : [];
+  const reading = here === 'decide' ? lists.decide.filter((j) => j.status === 'initialized' && j.progress && !j.byHand && !j.stopped) : [];
   const [open, setOpen] = useState(false);
   const [shown, setShown] = useState(PAGE);
-  const items = lists[list];
-  const rows = list === 'decide' ? items.filter((j) => !reading.includes(j)) : list === 'filtered' ? items.slice(0, shown) : items;
+  const items = lists[here];
+  const rows = here === 'decide' ? items.filter((j) => !reading.includes(j)) : here === 'filtered' ? items.slice(0, shown) : items;
 
   const canApply = (j: JobSummary) => applyOn && j.status === 'ingested' && !!j.url && !j.applying && !j.agentApplied && !j.copyBlock;
   const [selecting, setSelecting] = useState(false);
@@ -90,11 +96,13 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
   const passed = useRef(-Infinity);
   // Pass acts at once; the message carries Undo and the offer of a reason. The job goes back to the same place: the order is the list's own.
   const pass = (j: JobSummary) => {
+    const reopen = j.id === selectedId ? onPassedOpen?.(j.id) : undefined;
     const at = rowsNow().findIndex((r) => r.dataset.jobId === String(j.id));
     void setStatus.mutateAsync({ id: j.id, status: 'done', from: j.status, outcome: 'Abandoned' }).then(
       (r) => moveToast(j, 'done', r.eventId, (eventId) => {
         const back = undoMove.mutateAsync({ id: j.id, eventId });
         focusAfterUndo(`article[data-job-id="${j.id}"]`, back);
+        if (reopen) void back.then(reopen, () => undefined);
       }, {
         ended: 'passed',
         note: (eventId) => {
@@ -213,6 +221,10 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
   const lineShown = useRef(false);
   lineShown.current ||= !!(lists.unread.length || newIds.length || startable);
   const unreadLink = useRef(false);
+  // Back from the unread page in the job's place: its link takes focus, as from the page here.
+  const was = useRef(list);
+  if (unreadAside && was.current === 'unread' && list !== 'unread') unreadLink.current = true;
+  was.current = list;
 
   const follows = lists.follow.length;
   const off = dup && !dup.enabled ? ` ${copy.rejected.dupOff}` : '';
@@ -224,27 +236,27 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
   };
   const nCopies = items.filter((j) => copies.has(j.id)).length;
   const researched = lists.decide.filter((j) => j.status === 'ingested' && !j.researchSkipped && (!j.byHand || j.why != null)).length;
-  const foot = list === 'decide' ? `${researched} researched, best fit first.`
-    : list === 'snoozed' ? `Snoozed jobs come back on their own at the time shown, or stay until you bring them back. Until then ${applyOn ? 'Apply for me, ' : ''}the re-score sweep and auto-dismiss skip them.`
-      : list === 'filtered' ? 'Your answers here teach the AI.' : '';
+  const foot = here === 'decide' ? `${researched} researched, best fit first.`
+    : here === 'snoozed' ? `Snoozed jobs come back on their own at the time shown, or stay until you bring them back. Until then ${applyOn ? 'Apply for me, ' : ''}the re-score sweep and auto-dismiss skip them.`
+      : here === 'filtered' ? 'Your answers here teach the AI.' : '';
 
   return (
     <div {...kept} className="mx-auto max-w-2xl min-[672px]:border-x min-h-full bg-card [&_[data-variant=outline]:not(:hover):not([aria-expanded=true])]:bg-card">
       {/* Always mounted: a live region is announced only once it is on the page. */}
       <p role="status" className="sr-only">{said}</p>
-      {list === 'unread' ? <UnreadLinks jobs={jobs} unread={lists.unread} onOpen={onOpen} onBack={() => { unreadLink.current = true; onList('decide'); }} /> : (
+      {here === 'unread' ? <UnreadLinks jobs={jobs} unread={lists.unread} onOpen={onOpen} onBack={() => { unreadLink.current = true; onList('decide'); }} /> : (
         <>
           <div role="group" aria-label="Show" className="sticky top-0 z-10 flex gap-0.5 border-b bg-card p-2">
             {INBOX_LISTS.map((k) => (
-              <Button key={k} variant="ghost" aria-pressed={list === k} onClick={() => onList(k)}
+              <Button key={k} variant="ghost" aria-pressed={here === k} onClick={() => onList(k)}
                 className="h-auto min-h-9 min-w-0 flex-auto flex-wrap content-center gap-x-1 px-1 py-1 whitespace-normal wrap-anywhere text-muted-foreground aria-pressed:bg-accent aria-pressed:font-semibold aria-pressed:text-foreground max-[839px]:min-h-11 [@media(height<480px)]:min-h-11">
                 <span>{NAMES[k]}</span> <span className="tabular-nums">{lists[k].length}</span>
               </Button>
             ))}
           </div>
           <section aria-labelledby="inbox-list" data-focus-group>
-            <h2 id="inbox-list" data-focus-home={items.length > 0 || undefined} tabIndex={-1} className="sr-only">{NAMES[list]}</h2>
-            {list === 'decide' && lineShown.current && (
+            <h2 id="inbox-list" data-focus-home={items.length > 0 || undefined} tabIndex={-1} className="sr-only">{NAMES[here]}</h2>
+            {here === 'decide' && lineShown.current && (
               <div className="flex min-h-11 flex-wrap items-center gap-x-3 border-b px-4 py-0.5">
                 {lists.unread.length > 0 && (
                   <Button variant="link" className={`${LINK} h-auto min-h-9 min-w-0 shrink text-left whitespace-normal max-[839px]:h-auto max-[839px]:min-h-11 [@media(height<480px)]:h-auto [@media(height<480px)]:min-h-11`} ref={(b) => { if (b && unreadLink.current) { unreadLink.current = false; b.focus(); } }} onClick={() => onList('unread')}>
@@ -290,7 +302,7 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
                 })}
               </div>
             )}
-            {list === 'filtered' && items.length > 0 && (
+            {here === 'filtered' && items.length > 0 && (
               <div className="flex min-h-11 flex-wrap items-center gap-x-3 border-b px-4 py-0.5">
                 <span className="text-muted-foreground">{nCopies > 0 && `${nCopies === 1 ? '1 copy' : `${nCopies} copies`}, `}{items.length - nCopies} below your line of {line}</span>
                 <span className="flex-1" />
@@ -298,11 +310,11 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
               </div>
             )}
             {rows.map((j) => (
-              <JobRow key={j.id} job={j} list={list} acts={acts} today={today} been={been.get(j.id)} line={line} noProfile={noProfile} applyOn={applyOn}
-                entry={list === 'filtered' ? entries.get(j.id) : undefined} duplicate={list === 'filtered' ? copies.get(j.id) : undefined}
+              <JobRow key={j.id} job={j} list={here} acts={acts} today={today} been={been.get(j.id)} line={line} noProfile={noProfile} applyOn={applyOn}
+                entry={here === 'filtered' ? entries.get(j.id) : undefined} duplicate={here === 'filtered' ? copies.get(j.id) : undefined}
                 selected={selectedId === j.id} notSaved={selectedId !== j.id && scoresNotSaved(qc, j.id)} ticked={selecting && canApply(j) ? ticked.has(j.id) : undefined} />
             ))}
-            {items.length > rows.length && list === 'filtered' && (
+            {items.length > rows.length && here === 'filtered' && (
               <div className="p-3 text-center"><Button variant="outline" className={H} onClick={() => {
                 // The first of the new rows, not the button's next place.
                 flushSync(() => setShown(shown + PAGE));
@@ -311,10 +323,10 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
             )}
             {items.length === 0 ? (
               <div className="mx-auto max-w-md px-6 py-12 text-center">
-                <h3 data-focus-home tabIndex={-1} className="text-xl font-semibold outline-none">{empty[list][0]}</h3>
-                <p className="mt-2 text-muted-foreground">{empty[list][1]}</p>
+                <h3 data-focus-home tabIndex={-1} className="text-xl font-semibold outline-none">{empty[here][0]}</h3>
+                <p className="mt-2 text-muted-foreground">{empty[here][1]}</p>
                 <div className="mt-4 flex flex-wrap justify-center gap-2">
-                  {list === 'decide' ? (
+                  {here === 'decide' ? (
                     <>
                       {follows ? <Button className={H} onClick={() => onList('follow')}>See {follows === 1 ? '1 follow-up' : `${follows} follow-ups`}</Button> : <Button className={H} onClick={onBoard}>See your applications</Button>}
                       <Button variant="outline" className={H} onClick={onAdd}>Add jobs</Button>

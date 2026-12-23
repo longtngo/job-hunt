@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { formatPlace, parsePlace, replaces, type Place } from './place';
+import { job } from '../test/fixtures';
+import { formatPlace, locate, parsePlace, replaces, type Place } from './place';
 
 describe('place', () => {
   it.each(['', '?tab=board', '?tab=settings&section=profile', '?tab=settings&section=ai-tools&job=3', '?tab=settings&section=labs', '?job=12', '?tab=applying&run=3', '?tab=board&job=7&chat=7', '?job=999999999999999'])('round-trips %j', (s) => {
@@ -84,5 +85,19 @@ describe('the Inbox list in the address', () => {
   });
   it.each([['#inbox-upnext', 'follow'], ['#inbox-snoozed', 'snoozed'], ['#inbox-attention', 'unread'], ['#inbox-rejected', 'filtered'], ['#inbox-rejected-dup', 'filtered'], ['#inbox-todecide', undefined], ['#x', undefined]])('the old section anchor %s lands on its list', (hash, list) => {
     expect(parsePlace('', hash).list).toBe(list);
+  });
+});
+
+describe('where a followed link opens a job', () => {
+  const jobs = [job(1, { followUpOn: '2000-01-01' }), job(2, { status: 'snoozed' }), job(3, { status: 'applied' }), job(4, { status: 'done' })];
+  const ctx = { today: '2026-12-01', rejected: [] };
+  it('the Inbox list it is in, staying in the one shown when it is there too', () => {
+    expect(locate(jobs, 1, ctx, 'decide')).toEqual({ tab: 'inbox', list: 'decide' });
+    expect(locate(jobs, 1, ctx, 'follow')).toEqual({ tab: 'inbox', list: 'follow' });
+    expect(locate(jobs, 2, ctx, 'decide')).toEqual({ tab: 'inbox', list: 'snoozed' });
+  });
+  it('the Board for a job in no Inbox list', () => {
+    expect(locate(jobs, 3, ctx, 'decide')).toEqual({ tab: 'board' });
+    expect(locate(jobs, 4, ctx, 'snoozed')).toEqual({ tab: 'board' });
   });
 });

@@ -36,24 +36,24 @@ beforeEach(() => {
 
 let qc: ReturnType<typeof testQueryClient>;
 const renderApp = () => render(<QueryClientProvider client={(qc = testQueryClient())}><App /></QueryClientProvider>);
-const card = (name: string) => screen.getByText(name).closest('article') as HTMLElement;
+// The list's row: the job beside it names the company too.
+const card = (name: string) => screen.getAllByRole('article').find((a) => within(a).queryByText(name)) as HTMLElement;
 const focused = () => document.activeElement;
 
 describe('focus return', () => {
-  it('the detail panel closed by Close or Escape returns focus to the card that opened it by Enter', async () => {
+  it('the job beside the list: Enter opens it on its heading, Escape keeps it, Back closes it and focuses its row', async () => {
     renderApp();
     await screen.findByText('Beta');
-    for (const close of [() => fireEvent.click(screen.getByRole('button', { name: 'Close' })), () => fireEvent.keyDown(focused()!, { key: 'Escape' })]) {
-      card('Beta').focus();
-      fireEvent.keyDown(card('Beta'), { key: 'Enter' });
-      await screen.findByRole('button', { name: 'Close' });
-      await waitFor(() => expect(screen.getByRole('dialog').contains(focused())).toBe(true));
-      close();
-      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-      expect(focused()).toBe(card('Beta'));
-    }
+    card('Beta').focus();
+    fireEvent.keyDown(card('Beta'), { key: 'Enter' });
+    await waitFor(() => expect(focused()?.hasAttribute('data-job-title')).toBe(true));
+    fireEvent.keyDown(focused()!, { key: 'Escape' });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(window.location.search).toBe('?job=2');
+    act(() => window.history.back());
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Pick a job' })).toBeTruthy());
+    await waitFor(() => expect(focused()).toBe(card('Beta')));
   });
-
 
   it('a passed card leaves the list: focus goes to the next card, and after the last one to the list heading', async () => {
     renderApp();
@@ -62,7 +62,7 @@ describe('focus return', () => {
       const b = within(card(name)).getByRole('button', { name: `Pass on ${name}` });
       b.focus();
       fireEvent.click(b);
-      await waitFor(() => expect(screen.queryByText(name)).toBeNull());
+      await waitFor(() => expect(screen.queryAllByRole('article').some((a) => a.textContent?.includes(name))).toBe(false));
     await new Promise((r) => setTimeout(r, 360)); // longer than the gap that makes two presses one
     };
     await passOn('Beta');
@@ -100,7 +100,8 @@ describe('focus return', () => {
     await screen.findByText('Beta');
     card('Beta').focus();
     fireEvent.keyDown(card('Beta'), { key: 'Enter' });
-    fireEvent.click(await screen.findByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(focused()?.hasAttribute('data-job-title')).toBe(true));
+    act(() => window.history.back());
     await waitFor(() => expect(focused()).toBe(card('Beta')));
     jobs = jobs.filter((j) => j.id !== 2);
     await act(() => qc.invalidateQueries({ queryKey: ['jobs'] })); // re-renders without Beta
@@ -109,7 +110,7 @@ describe('focus return', () => {
     expect(screen.getAllByRole('article')).not.toContain(focused());
   });
 
-  it("the panel opened from Add jobs' duplicate Open (gone with its dialog) hands focus to the list heading on close", async () => {
+  it("the panel opened from Add jobs' duplicate Open (gone with its dialog) hands focus to the job's row on Back", async () => {
     server.use(http.post('*/api/jobs', () => HttpResponse.json({ created: [], new: [], duplicates: [{ url: 'https://x.test/2', id: 2, status: 'ingested' }], archived: [], invalid: [], repeatedInBatch: [] })));
     renderApp();
     await screen.findByText('Beta');
@@ -119,8 +120,8 @@ describe('focus return', () => {
     const open = await screen.findByRole('button', { name: 'Open' });
     open.focus();
     fireEvent.click(open);
-    fireEvent.click(await screen.findByRole('button', { name: 'Close' }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    await waitFor(() => expect(focused()).toBe(screen.getByRole('heading', { name: 'To decide' })));
+    await waitFor(() => expect(focused()?.hasAttribute('data-job-title')).toBe(true));
+    act(() => window.history.back());
+    await waitFor(() => expect(focused()).toBe(card('Beta')));
   });
 });

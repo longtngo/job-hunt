@@ -1,5 +1,6 @@
 import type { SettingsTab } from '@/features/profile/SettingsPage';
-import type { ListId } from '@/lib/lists';
+import type { JobSummary } from '@jh/shared';
+import { inboxLists, type ListId, type PlaceContext } from '@/lib/lists';
 
 export type Tab = 'inbox' | 'applying' | 'board' | 'searches' | 'activity' | 'profile';
 
@@ -54,3 +55,10 @@ export const replaces = (a: Place, b: Place): boolean => {
   const flat = (p: Place) => formatPlace({ ...p, section: null, job: p.job === null ? null : 1 });
   return flat(a) === flat(b);
 };
+
+/** Where a followed link opens a job: the Inbox list it is in (the one asked for, when it is in that one), else the Board. */
+export function locate(jobs: readonly JobSummary[], id: number, ctx: PlaceContext, list: ListId): { tab: 'inbox'; list: ListId } | { tab: 'board' } {
+  const lists = inboxLists(jobs, ctx);
+  const found = ([list, 'decide', 'follow', 'snoozed', 'filtered', 'unread'] as const).find((k) => lists[k].some((j) => j.id === id));
+  return found ? { tab: 'inbox', list: found } : { tab: 'board' };
+}

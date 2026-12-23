@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { localDay } from '@jh/shared';
 import { ThemeProvider } from 'next-themes';
@@ -15,10 +15,10 @@ import { AddJobsDialog } from '@/features/add-jobs/AddJobsDialog';
 import { EMPTY_DRAFT } from '@/features/add-jobs/HandForm';
 import { SettingsPage, type SettingsTab } from '@/features/profile/SettingsPage';
 import { useWakeToasts } from './useWakeToasts';
-import { anchorList, formatPlace, parsePlace, replaces, type Place, type Tab } from './place';
+import { anchorList, formatPlace, locate, parsePlace, replaces, type Place, type Tab } from './place';
 import { ApplyingPage } from '@/features/applying/ApplyingPage';
 import { matches } from '@/lib/match';
-import { afterGone, focusLost, focusRest } from '@/lib/return-focus';
+import { afterGone, focusFallback, focusLost, focusRest } from '@/lib/return-focus';
 import { ApplyPanel } from '@/features/applying/ApplyPanel';
 import { SidePanel } from '@/features/side-panel/SidePanel';
 import { sidePanelReducer, useSidePanel, visible, type PanelAction, type PanelState, type PanelTab } from '@/features/side-panel/useSidePanel';
@@ -33,9 +33,19 @@ import { TopBar } from '@/features/shell/TopBar';
 import { BottomNav, PAGE_NAMES } from '@/features/shell/BottomNav';
 import { matchCount, SearchResults } from '@/features/shell/SearchResults';
 import { inboxLists, type ListId, type PlaceContext } from '@/lib/lists';
+import { ChevronLeftIcon, ChevronRightIcon } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { nextOnScreen, readAfterMove } from '@/features/detail/afterMove';
+import { UnreadSide } from '@/features/inbox/UnreadLinks';
+import { useListWidth } from '@/lib/resize';
 import { useCompact } from '@/lib/use-compact';
 
 const ABOVE_NAV = { bottom: '4rem' };
+
+// What this app adds to a history entry. `back`: the entry under it is where it was opened from, so the phone's Back button can go there;
+// `from`: the words for it. `q`: the search that was up when a result was opened.
+type Entry = { jh?: { from: string; back: boolean }; q?: string } | null;
+const entry = () => window.history.state as Entry;
 
 export function App() {
   // Desktop app (the health answer has a `shell` key): the setup page, and the sign-in and browser banners. Off it none of this shows.
@@ -61,8 +71,19 @@ export function App() {
   const [filter, setFilter] = useState('');
   const [finding, setFinding] = useState(false);
   const closeSearch = () => { setFilter(''); setFinding(false); };
-  // The user going to a page: its content shows, so the search closes.
-  const go = (t: Tab) => { closeSearch(); setTab(t); };
+  // The person closed the job beside this list: the first one does not take its place.
+  const [shut, setShut] = useState(false);
+  // The job shown beside the list before any was opened, and where it stands in the list.
+  const first = useRef<{ id: number; list: ListId } | null>(null);
+  const at = useRef(0);
+  // A job the user opened, or the address names: its heading takes focus once it is on screen.
+  const focusJob = useRef<number | null>(linked.job);
+  // The user going to a page: its content shows, so the search closes, and no job comes along.
+  const go = (t: Tab) => { closeSearch(); if (t !== tab) { setSelectedId(null); setShut(false); } setTab(t); };
+  // How the next address is written: a followed link is a new place, a move between lists or jobs otherwise is not.
+  const push = useRef(false);
+  const swap = useRef(false);
+  const split = useListWidth();
   const compact = useCompact();
   // Held here so the filters survive switching tabs and go on reload.
   const [activity, setActivity] = useState(DEFAULT_FILTERS);
@@ -167,7 +188,7 @@ export function App() {
     const take = () => {
       const named = anchorList(window.location.hash);
       if (!named) return;
-      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      window.history.replaceState(entry(), '', window.location.pathname + window.location.search);
       setList(named);
     };
     // The one the page was opened with already chose its list (an address that names a list wins over it).
@@ -175,21 +196,37 @@ export function App() {
     window.addEventListener('hashchange', take);
     return () => window.removeEventListener('hashchange', take);
   }, []);
+  const from = useRef<{ from: string } | undefined>(undefined);
+  // The words for the phone's Back: where this entry's job was opened from. State, since the entry is written after the render.
+  const [came, setCame] = useState(() => entry()?.jh?.from);
   // State -> URL, the only history writer. Equal to what the address already shows (Back/Forward, a load, a #hash entry): nothing to write.
   useEffect(() => {
     // (A lone `?` already reads as '' in window.location.search, so there is nothing to normalise.)
-    if (search === window.location.search) return;
+    const [link, over] = [push.current, swap.current];
+    push.current = swap.current = false;
+    if (search === window.location.search) return setCame(entry()?.jh?.from);
     // The canonical form of `place` is `search`, so parsing it gives `place` back.
     // An address that falls back (a hidden tab or run while off) is replaced: it was never a place to go Back to.
     const now = parsePlace(window.location.search);
-    const write = formatPlace(fallback(now)) !== formatPlace(now) || replaces(now, parsePlace(search)) ? 'replaceState' : 'pushState';
-    try { window.history[write](null, '', `${search || window.location.origin + window.location.pathname}${window.location.hash}`); } catch { /* Safari's push limit: the screen is right, the next change retries */ }
+    const next = parsePlace(search);
+    const write = over || formatPlace(fallback(now)) !== formatPlace(now) ? 'replaceState' : link || !replaces(now, next) ? 'pushState' : 'replaceState';
+    // A job or the unread page appearing sits on the place it was opened from; a followed link says where that was.
+    const state: Entry = write === 'replaceState' ? entry()
+      : link || (now.job === null && next.job !== null) || (now.list !== 'unread' && next.list === 'unread' && next.job === null) ? { jh: { from: now.tab === 'inbox' ? 'Inbox' : PAGE_NAMES[now.tab], back: true, ...from.current } } : null;
+    from.current = undefined;
+    try { window.history[write](state, '', `${search || window.location.origin + window.location.pathname}${window.location.hash}`); } catch { /* Safari's push limit: the screen is right, the next change retries */ }
+    setCame(entry()?.jh?.from);
   }, [search, popped]);
   // URL -> state, for Back/Forward. It sets what the URL names, so the effect above finds nothing to write.
   // Every panel branch sets linkRun, so a link left over from an earlier place cannot come back.
   const applyPlace = (p: Place) => {
     // Back to another page shows that page; Back closing a job opened from the results leaves them up.
     if (p.tab !== tab) closeSearch();
+    const searched = entry()?.q;
+    if (searched) { setFilter(searched); setFinding(true); }
+    // Back closing a job leaves it closed beside the same list; arriving anywhere else starts as usual.
+    setShut(p.job === null && selectedId !== null && p.tab === tab && (p.list ?? 'decide') === list);
+    if (p.job !== null && p.job !== selectedId) focusJob.current = p.job;
     setTab(p.tab); setSettingsTab(p.section ?? 'profile'); if (p.tab === 'inbox') setList(p.list ?? 'decide'); setSelectedId(p.job); setPopped((n) => n + 1);
     const inPanel = state.tabs.find((t): t is Extract<PanelTab, { kind: 'apply' }> => t.kind === 'apply' && t.runId === p.run);
     if (p.chat !== null) { setLinkRun(null); dispatch({ type: 'openChat', jobId: p.chat }); }
@@ -199,9 +236,21 @@ export function App() {
     else if (p.run !== null) { setLinkRun({ id: p.run, wasOpen: linkRun ? linkRun.wasOpen : state.open }); dispatch({ type: 'hide' }); }
     else { setLinkRun(null); dispatch({ type: 'hide' }); }
   };
+  const restoring = useRef(false);
   // Re-added every render, so it always calls the latest applyPlace.
   useEffect(() => {
-    const onPop = () => applyPlace(parsePlace(window.location.search));
+    const onPop = () => {
+      // On a phone, Back closes an open sheet first: the entry is put back and the sheet hears Escape.
+      if (restoring.current) { restoring.current = false; return; }
+      const over = compact && document.querySelector('[role="menu"][data-state="open"], [role="alertdialog"][data-state="open"], [role="dialog"][data-state="open"]:not([data-job-sheet])');
+      if (over) {
+        restoring.current = true;
+        window.history.forward();
+        (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        return;
+      }
+      applyPlace(parsePlace(window.location.search));
+    };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   });
@@ -259,9 +308,110 @@ export function App() {
   const hits = q ? live.filter((j) => matches(j, q.toLowerCase())) : [];
   const placeCtx: PlaceContext = { today: localDay(), rejected: data?.rejected ?? [], duplicates: data?.duplicates };
   // The Inbox counts what waits on the user: To decide plus Follow up, a job in both counted once. From the lists themselves.
-  const { decide: toDecide, follow } = inboxLists(live, placeCtx);
+  const lists = inboxLists(live, placeCtx);
+  const { decide: toDecide, follow } = lists;
   const inboxCount = new Set([...toDecide, ...follow]).size;
   const inboxNew = toDecide.filter((j) => j.isNew).length;
+  // The Inbox's job sits beside its list, or is the phone's page; anywhere else (the Board) it is the side sheet.
+  const inbox = tab === 'inbox' && (!data || !!live.length);
+  const mode = !inbox ? 'sheet' : compact ? 'page' : 'pane';
+  // The jobs previous and next step through: the shown list's rows (one being read is a line, not a row).
+  const rows = lists[list].filter((j) => !(list === 'decide' && j.status === 'initialized' && j.progress && !j.byHand && !j.stopped)).map((j) => j.id);
+  // On arrival the first job shows beside the list, without a word to the address or the job, until the user acts in it. It holds
+  // while its job is in the list, so a poll that brings a better one does not swap what is being read.
+  let auto: number | null = null;
+  // With the chat open in a small window there is room for one of the two: the job takes the list's place, but only one the user opened.
+  const squeeze = mode === 'pane' && shownSide && split.tight;
+  const aside = squeeze && !q && !!data && selectedId !== null;
+  if (mode === 'pane' && data && !q && selectedId === null && !shut && !squeeze && list !== 'unread' && rows.length) {
+    const kept = first.current;
+    auto = kept?.list === list && rows.includes(kept.id) ? kept.id : rows[Math.min(kept?.list === list ? at.current : 0, rows.length - 1)];
+    first.current = { id: auto, list };
+  }
+  const shownId = selectedId ?? auto;
+  const place = shownId === null ? -1 : rows.indexOf(shownId);
+  if (place >= 0) at.current = place;
+  const unreadSide = inbox && list === 'unread' && shownId === null;
+  const pageUp = mode === 'page' && (shownId !== null || unreadSide);
+
+  /** The user opening a job from its row, or from where the list has it. */
+  const openRow = (id: number) => { focusJob.current = id; setShut(false); setSelectedId(id); };
+  /** A link to a job from anywhere else: the Inbox list it is in, else the Board. A job in neither (archived) opens over this page. */
+  const openJob = (id: number) => {
+    const found = live.some((j) => j.id === id) ? locate(live, id, placeCtx, list) : null;
+    if (id !== selectedId) push.current = true;
+    if (q) {
+      from.current = { from: 'Results' };
+      try { window.history.replaceState({ ...entry(), q: filter }, ''); } catch { /* Back then shows the page without the search */ }
+      closeSearch();
+    }
+    if (found) { setTab(found.tab); if (found.tab === 'inbox') setList(found.list); }
+    openRow(id);
+  };
+  // The address the page was opened with names a job that is not in the list it shows: go to where it is, once.
+  const placed = useRef(linked.job === null);
+  useLayoutEffect(() => {
+    if (placed.current || !data) return;
+    placed.current = true;
+    if (tab !== 'inbox' || selectedId !== linked.job || selectedId === null || !live.some((j) => j.id === selectedId)) return;
+    const found = locate(live, selectedId, placeCtx, list);
+    if (found.tab === tab && found.list === list) return;
+    swap.current = true;
+    setTab(found.tab);
+    if (found.tab === 'inbox') setList(found.list);
+  });
+  // The first job becomes the user's at their first press or key in it.
+  const adopt = () => { if (auto !== null) setSelectedId(auto); };
+  // Out of the job or the unread page on a phone: the browser's own Back, when the entry under this one is where it was opened from.
+  const goBack = (otherwise: () => void) => {
+    if (compact && entry()?.jh?.back) return window.history.back();
+    if (compact) swap.current = true;
+    otherwise();
+  };
+  // Where focus goes once the job is gone: the row that was next (after a decision), else the job's own.
+  const closedTo = useRef<number | null | undefined>(undefined);
+  const closeJob = (next?: unknown) => {
+    // A number: the row beside the one decided on. null: it was the only one. Anything else (a button's press): the job's own row.
+    closedTo.current = typeof next === 'number' || next === null ? next : undefined;
+    if (mode === 'sheet') return goBack(() => setSelectedId(null));
+    goBack(() => { setShut(true); setSelectedId(null); });
+  };
+  const wasShown = useRef(shownId);
+  useEffect(() => {
+    const was = wasShown.current;
+    wasShown.current = shownId;
+    if (mode === 'sheet') return; // the sheet hands focus back itself
+    if (was !== null && shownId === null) {
+      const target = closedTo.current === undefined ? was : closedTo.current;
+      closedTo.current = undefined;
+      afterGone(() => true, () => focusFallback(target === null ? null : String(target)), () => false, () => focusLost(null));
+    } else if (shownId !== null && shownId !== was && mode === 'pane') {
+      // The open job's row is in sight; a list scrolled elsewhere moves no more than that takes.
+      document.querySelector(`[role="tabpanel"][data-state="active"] article[data-job-id="${shownId}"]`)?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [shownId, mode]);
+  // A job passed from its own row while it is open: the same "After you decide on a job" as from the job. Undo comes back to it.
+  const passedOpen = (id: number) => {
+    const then = readAfterMove();
+    const next = nextOnScreen(id, (n) => live.some((j) => j.id === n && !!j.progress));
+    if (then === 'stay') { setSelectedId(id); return undefined; }
+    if (then === 'next' && next !== null) setSelectedId(next);
+    else closeJob(next);
+    return () => setSelectedId(id);
+  };
+  // Previous, "<i> of <n>", next. A job that has left the list (kept open after a decision) offers the next one instead.
+  const stepTo = (id: number) => { focusJob.current = id; setSelectedId(id); };
+  const icon = compact ? 'size-11' : 'size-9';
+  const step = mode === 'sheet' || shownId === null || list === 'unread' || !rows.length ? undefined
+    : place < 0 ? <Button variant="ghost" className={compact ? 'h-11' : 'h-9'} onClick={() => stepTo(rows[Math.min(at.current, rows.length - 1)])}>Next job<ChevronRightIcon /></Button>
+    : rows.length > 1 ? (
+      <div data-step className={cn('flex shrink-0 items-center whitespace-nowrap', !compact && !aside && '@max-[560px]:hidden')}>
+        <Button variant="ghost" className={icon} aria-label="Previous job" title="Previous job" disabled={place === 0} onClick={() => stepTo(rows[place - 1])}><ChevronLeftIcon /></Button>
+        <span className={cn('px-1 text-muted-foreground tabular-nums', compact ? '@max-[340px]:sr-only' : '@max-[640px]:sr-only')}>{place + 1} of {rows.length}</span>
+        <Button variant="ghost" className={icon} aria-label="Next job" title="Next job" disabled={place === rows.length - 1} onClick={() => stepTo(rows[place + 1])}><ChevronRightIcon /></Button>
+      </div>
+    ) : undefined;
+
   // The box (on a phone it closes, and its icon) takes the focus the results had.
   const clearFromResults = () => { flushSync(closeSearch); document.querySelector<HTMLElement>('[data-search]')?.focus(); };
   const toProfile = () => go('profile');
@@ -275,39 +425,45 @@ export function App() {
     userDispatch({ type: 'hide' });
   };
   const openAiTools = () => { go('profile'); setSettingsTab('ai-tools'); floatBelow900(); };
-  const applyProps = { onOpenJob: setSelectedId, onSettings: () => { go('profile'); setSettingsTab('apply'); floatBelow900(); }, onProfile: () => { go('profile'); setSettingsTab('profile'); floatBelow900(); }, onApplying: () => { go('applying'); floatBelow900(); } };
+  const applyProps = { onOpenJob: (id: number) => openJob(id), onSettings: () => { go('profile'); setSettingsTab('apply'); floatBelow900(); }, onProfile: () => { go('profile'); setSettingsTab('profile'); floatBelow900(); }, onApplying: () => { go('applying'); floatBelow900(); } };
 
   const applyingCount = !apply ? null : applyOn ? (apply.now ? 1 : 0) + apply.queue.length : confirms;
   const needsYou = applyOn ? apply?.needsYou ?? 0 : confirms;
   // The phone layout draws no tabs, so a panel is named by its page, not by its tab.
   const named = (t: Tab) => (compact ? { 'aria-labelledby': undefined, 'aria-label': PAGE_NAMES[t] } : {});
-  let body: React.ReactNode;
-  if (isError && !data) body = <ErrorScreen onRetry={() => refetch()} />;
-  else if (!data) body = <LoadingScreen />;
-  else body = (
+  const banners = data && (
     <>
       {shell && welcome && <SetupDoneBanner />}
       {signedOut && <SignedOutBanner />}
       {browser && !browser.installed && <BrowserBanner b={browser} />}
       {data.aiPaused && !(signedOut && data.aiPaused.kind === 'ai_auth') && <AiPausedBanner paused={data.aiPaused} />}
       {data.noProfile && <NoProfileBanner onProfile={toProfile} />}
+    </>
+  );
+  let body: React.ReactNode;
+  // The list takes its own width beside the job (and keeps it, laid out, while the job takes its place); anything else takes the row.
+  const beside = mode === 'pane' && !!data && !q && !(squeeze && selectedId === null);
+  if (isError && !data) body = <ErrorScreen onRetry={() => refetch()} />;
+  else if (!data) body = <LoadingScreen />;
+  else body = (
+    <>
       {/* The results stand in for the page, which stays mounted but hidden: clearing returns to it as it was left (a half-filled form included). */}
       {q && (
         <div data-search-results className="min-h-0 flex-1 overflow-auto" onKeyDown={(e) => { if (e.key === 'Escape') clearFromResults(); }}>
-          <SearchResults jobs={hits} query={q} ctx={placeCtx} onOpen={setSelectedId} onClear={clearFromResults} />
+          <SearchResults jobs={hits} query={q} ctx={placeCtx} onOpen={openJob} onClear={clearFromResults} />
         </div>
       )}
       <div hidden={!!q} className={q ? undefined : 'contents'}>
       {!live.length ? ((tab === 'inbox' || tab === 'board') && <EmptyScreen onAdd={() => setAdding(true)} onProfile={toProfile} />) : (
         <>
-          <TabsContent value="inbox" {...named('inbox')} className="min-h-0 overflow-auto"><Inbox jobs={live} all={data.jobs} list={list} onList={setList} rejected={rejected} duplicates={duplicates} dup={profile?.dupAuto} line={data.line} selectedId={selectedId} onOpen={setSelectedId} onAdd={() => setAdding(true)} onBoard={() => setTab('board')} noProfile={data.noProfile} onOpenRun={openRun} onChat={openChat} /></TabsContent>
+          <TabsContent value="inbox" {...named('inbox')} className="min-h-0 overflow-auto"><Inbox jobs={live} all={data.jobs} list={list} onList={(l) => { if (l !== list) { setSelectedId(null); setShut(false); } setList(l); }} rejected={rejected} duplicates={duplicates} dup={profile?.dupAuto} line={data.line} selectedId={shownId} onOpen={openRow} onPassedOpen={passedOpen} unreadAside onAdd={() => setAdding(true)} onBoard={() => go('board')} noProfile={data.noProfile} onOpenRun={openRun} onChat={openChat} /></TabsContent>
           <TabsContent value="board" {...named('board')} className="min-h-0 overflow-auto"><Board jobs={live} onOpen={setSelectedId} onChat={openChat} noProfile={data.noProfile} /></TabsContent>
         </>
       )}
-      <TabsContent value="searches" {...named('searches')} className="min-h-0 overflow-auto"><SearchesPage onOpen={setSelectedId} /></TabsContent>
+      <TabsContent value="searches" {...named('searches')} className="min-h-0 overflow-auto"><SearchesPage onOpen={openJob} /></TabsContent>
       {/* The Applying tab keeps its own page (finished runs, its empty state) with no live jobs left, as Profile does. */}
-      <TabsContent value="applying" {...named('applying')} className="min-h-0 overflow-auto"><ApplyingPage onOpenRun={openRun} onOpenJob={setSelectedId} onInbox={() => setTab('inbox')} /></TabsContent>
-      <TabsContent value="activity" {...named('activity')} className="min-h-0 overflow-auto"><ActivityPage filters={activity} onFilters={setActivity} onOpen={setSelectedId} onAdd={() => setAdding(true)} /></TabsContent>
+      <TabsContent value="applying" {...named('applying')} className="min-h-0 overflow-auto"><ApplyingPage onOpenRun={openRun} onOpenJob={openJob} onInbox={() => setTab('inbox')} /></TabsContent>
+      <TabsContent value="activity" {...named('activity')} className="min-h-0 overflow-auto"><ActivityPage filters={activity} onFilters={setActivity} onOpen={openJob} onAdd={() => setAdding(true)} /></TabsContent>
       <TabsContent value="profile" {...named('profile')} className="min-h-0 overflow-auto"><SettingsPage tab={settingsTab} onTab={setSettingsTab} addSource={addSource} onAddSourceDone={() => setAddSource(false)} /></TabsContent>
       </div>
     </>
@@ -320,24 +476,42 @@ export function App() {
       <Tabs value={tab} onValueChange={(v) => go(v as Tab)} className="h-dvh gap-0">
         {/* The bar spans the window; the side panel sits beside the page under it. The panel replaces the app (bar included) below
             900 px, so See the Applying tab floats it there; the expanded run screen replaces it at any width. */}
-        <div className={expanded ? 'hidden' : cn('contents', shownSide && 'max-[900px]:hidden')}>
+        <div inert={pageUp} className={expanded ? 'hidden' : cn('contents', shownSide && 'max-[900px]:hidden')}>
           <TopBar inboxCount={inboxCount} inboxNew={inboxNew} applying={applyingCount} needsYou={needsYou} filter={filter} onFilter={setFilter} finding={finding} onFinding={setFinding} title={PAGE_NAMES[tab]} onNav={closeSearch} onProfile={() => { go('profile'); setSettingsTab('profile'); }} onIntegrations={() => { go('profile'); setSettingsTab('integrations'); }} name={profileName} profileOpen={tab === 'profile'} onAdd={() => setAdding(true)} searching={searching} applyingShown={showApplying} />
         </div>
         <div className="flex min-h-0 flex-1">
           <div className={cn('flex min-w-0 flex-1 flex-col', expanded ? 'hidden' : shownSide && 'max-[900px]:hidden')}>
             {/* Always mounted: a live region is only announced once it is on the page. */}
             <p role="status" className="sr-only">{q && data ? `${matchCount(hits.length)} found` : ''}</p>
-            {body}
-            {compact && <BottomNav tab={tab} onTab={go} applyingShown={showApplying} inboxNew={inboxNew} needsYou={needsYou} searching={searching} />}
+            {/* A phone's page covers what is here, which stays laid out (the list keeps its scroll) and out of reach. */}
+            <div inert={pageUp} className="contents">{banners}</div>
+            <div ref={split.row} className="flex min-h-0 flex-1">
+              <div inert={pageUp} className={cn('flex min-h-0 min-w-0 flex-col', beside ? 'shrink-0 border-r' : 'flex-1', aside && 'invisible absolute')} style={beside ? { width: split.width } : undefined}>{body}</div>
+              {beside && !aside && !!live.length && <div {...split.handle} className="relative z-20 -mx-1.5 w-3 shrink-0 cursor-col-resize touch-none bg-clip-content px-[5px] outline-none after:absolute after:top-1/2 after:left-[3px] after:h-9 after:w-1.5 after:-translate-y-1/2 after:rounded-full after:border after:bg-card hover:bg-primary hover:after:bg-primary focus-visible:bg-primary focus-visible:after:bg-primary" />}
+              {unreadSide && !q ? (
+                <section aria-label="Links that could not be read" className={cn('bg-card', mode === 'page' ? 'fixed inset-0 z-30' : 'min-w-0 flex-1')}>
+                  <UnreadSide jobs={live} unread={lists.unread} onOpen={openRow} onBack={mode === 'page' ? () => goBack(() => setList('decide')) : undefined} />
+                </section>
+              ) : null}
+              <DetailSheet mode={mode} id={shownId} lists={data} onClose={closeJob} onOpen={stepTo} onLink={openJob} onOpenRun={openRun} onChat={openChat}
+                back={came ?? (tab === 'inbox' ? 'Inbox' : PAGE_NAMES[tab])} step={step} quiet={auto !== null} onAct={adopt} focus={focusJob} hidden={!!q || unreadSide || (squeeze && selectedId === null)}
+                empty={mode === 'pane' && rows.length > 0 && (
+                  <div className="m-auto max-w-md px-6 text-center">
+                    <h2 className="text-xl font-semibold">Pick a job</h2>
+                    <p className="mt-2 text-sm text-muted-foreground">It opens here. Settings has other choices for what happens after you decide.</p>
+                  </div>
+                )}
+                onInbox={() => { setSelectedId(null); go('inbox'); }} onLearned={() => { setSelectedId(null); go('profile'); setSettingsTab('profile'); setToLearning('#learning h2'); }} onRule={(target) => { setSelectedId(null); go('profile'); setSettingsTab('profile'); setToLearning(target); }} />
+            </div>
+            {compact && <div inert={pageUp} className="contents"><BottomNav tab={tab} onTab={go} applyingShown={showApplying} inboxNew={inboxNew} needsYou={needsYou} searching={searching} /></div>}
           </div>
           {state.tabs.map((t, i) => t.kind === 'apply' && t.mode !== 'side' && runShown(t.runId) && <ApplyPanel key={t.runId} {...applyProps} runId={t.runId} mode={t.mode} onMode={(m) => m !== 'tab' && userDispatch({ type: 'setMode', runId: t.runId, mode: m })} onClose={() => userDispatch({ type: 'close', index: i })} />)}
           <SidePanel panel={{ ...panel, dispatch: userDispatch }} expanded={expanded} applyProps={applyProps} renderChat={(jobId, hidden) => <SideChat jobId={jobId} hidden={hidden} onClose={() => userDispatch({ type: 'close', index: state.tabs.findIndex((t) => t.kind === 'chat' && t.jobId === jobId) })} onAddSource={() => { openAiTools(); setAddSource(true); }} onManageSources={openAiTools} />} />
         </div>
         {adding && (
-          <AddJobsDialog draft={draft.current} onDraft={(d) => { draft.current = d; }} homeCity={homeCity} onClose={() => setAdding(false)} onOpen={(id) => { setSelectedId(id); setAdding(false); }}
+          <AddJobsDialog draft={draft.current} onDraft={(d) => { draft.current = d; }} homeCity={homeCity} onClose={() => setAdding(false)} onOpen={(id) => { openJob(id); setAdding(false); }}
             onAdded={(id) => { setAdding(false); go('inbox'); setList('decide'); if (id != null) { draft.current = EMPTY_DRAFT; setSavedId(id); } }} />
         )}
-        <DetailSheet id={selectedId} lists={data} onClose={() => setSelectedId(null)} onOpen={setSelectedId} onOpenRun={openRun} onChat={openChat} onInbox={() => { setSelectedId(null); go('inbox'); }} onLearned={() => { setSelectedId(null); go('profile'); setSettingsTab('profile'); setToLearning('#learning h2'); }} onRule={(target) => { setSelectedId(null); go('profile'); setSettingsTab('profile'); setToLearning(target); }} />
         {/* The phone layout's bottom bar stays clear of messages (`mobileOffset` is sonner's own narrow-screen one). */}
         <Toaster {...(compact && { offset: ABOVE_NAV, mobileOffset: ABOVE_NAV })} />
       </Tabs>

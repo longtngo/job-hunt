@@ -78,10 +78,10 @@ function snoozeItems(act: Acts): Item[] {
   ];
 }
 
-const Post = ({ d, compact, icon, className }: { d: JobDetail; compact: boolean; /** The icon alone; the words stay in its name. */ icon?: boolean; className?: string }) => d.url !== '' && (
+const Post = ({ d, compact, icon, roomy, className }: { d: JobDetail; compact: boolean; /** The icon alone; the words stay in its name. */ icon?: boolean; /** A bar with many buttons: the words come back only where there is more room. */ roomy?: boolean; className?: string }) => d.url !== '' && (
   <Button variant="outline" className={cn(H(compact), icon && compact && 'w-11', className)} asChild>
     <a href={d.url} target="_blank" rel="noopener noreferrer" title="Open post">
-      {(icon || !compact) && <ExternalLinkIcon />}<span className={icon ? 'sr-only' : compact ? undefined : '@max-[700px]:sr-only'}>Open post</span>
+      {(icon || !compact) && <ExternalLinkIcon />}<span className={icon ? 'sr-only' : compact ? undefined : roomy ? '@max-[820px]:sr-only' : '@max-[700px]:sr-only'}>Open post</span>
     </a>
   </Button>
 );
@@ -152,7 +152,7 @@ export function PlaceButtons(p: BarProps) {
           {SNOOZABLE.includes(d.status) && (compact
             ? <SnoozeMenu key="snooze" company={name} onPick={act.snooze} onSpecify={() => act.specify('main')} trigger={(t) => <Button variant="outline" className={cn(h, 'w-11')} aria-label="Snooze" title="Snooze" data-snooze-from="main" data-act="delay" {...t}><AlarmClockIcon /></Button>} />
             : <SnoozeSplit key="snooze" labelled company={name} last={last} onPick={act.snooze} onSpecify={() => act.specify('chevron')} />)}
-          {!(compact && canApply) && <>{!d.archived && <Bell key="bell" {...p} word={false} />}<Post key="post" d={d} compact={compact} icon /></>}
+          {!(compact && canApply) && <>{!d.archived && <Bell key="bell" {...p} word={false} />}<Post key="post" d={d} compact={compact} icon={compact || canApply} roomy /></>}
           {run}
           {d.status === 'ingested' && applied(!canApply && !runOpen)}
           {canApply && <Button key="apply" className={cn(h, compact && 'flex-1')} disabled={runs.sending} onClick={act.applyForMe}>Apply for me</Button>}

@@ -1,7 +1,9 @@
 import { useRef } from 'react';
 
-/** Focus left on nothing: the body, or the panel itself, where Radix's focus trap puts it when the focused control goes away. */
-export const focusLost = (near: Element | null) => { const a = document.activeElement; return !a || a === document.body || a === near?.closest('[role="dialog"]'); };
+/** The box around a job: the side sheet, or the pane and the phone's page. */
+export const HOST = '[role="dialog"], [data-job-host]';
+/** Focus left on nothing: the body, or the box around the job itself, where it is put when the focused control goes away. */
+export const focusLost = (near: Element | null) => { const a = document.activeElement; return !a || a === document.body || a === near?.closest(HOST); };
 
 // The search results stand in for the page (and come before it in the document), so they are the panel while they show.
 const panel = () => document.querySelector('[data-search-results], [role="tabpanel"][data-state="active"]');

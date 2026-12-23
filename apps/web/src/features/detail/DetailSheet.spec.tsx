@@ -1074,6 +1074,7 @@ describe('DetailSheet', () => {
   };
 
   it('Archive Undo focuses the job\'s card once it is back', async () => {
+    localStorage.setItem('jh.afterMove', '"stay"'); // under the others the Undo reopens the job, which takes focus instead
     await archiveUndo(detail(1), 'Archived Co1 · Engineer.');
     await waitFor(() => expect(document.activeElement).toBe(document.querySelector('article[data-job-id="1"]')));
   });

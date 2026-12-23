@@ -18,8 +18,8 @@ const onOpen = vi.fn();
 const onClose = vi.fn();
 const clickUndo = (i = 0) => act(() => (vi.mocked(toast).mock.calls[i][1] as unknown as { action: { onClick: () => void } }).action.onClick());
 
-const mount = async (d: JobDetail, { mode, list = LIST, reading = [] as number[], cached = [] as JobSummary[], delay }: { mode?: string; list?: string; reading?: number[]; cached?: JobSummary[]; delay?: Promise<void> } = {}) => {
-  if (mode) localStorage.setItem('jh.afterMove', JSON.stringify(mode));
+const mount = async (d: JobDetail, { mode = 'stay', list = LIST, reading = [] as number[], cached = [] as JobSummary[], delay }: { mode?: string; list?: string; reading?: number[]; cached?: JobSummary[]; delay?: Promise<void> } = {}) => {
+  localStorage.setItem('jh.afterMove', JSON.stringify(mode));
   server.use(http.get('*/api/jobs/:id', () => HttpResponse.json(d)));
   server.use(http.patch('*/api/jobs/:id/status', async ({ request, params }) => {
     calls.push({ method: 'PATCH', url: `/api/jobs/${params.id}/status`, body: await request.json() });
@@ -72,11 +72,11 @@ describe('after a move: next', () => {
     await waitFor(() => expect(onOpen).toHaveBeenCalledWith(13));
   });
 
-  it('from the last row of a section closes, not into the next section', async () => {
+  it('from the last row of a section opens the one before it, not into the next section', async () => {
     await mount(detail(14, { status: 'applied' }), { mode: 'next' });
     moveTo('Offered');
-    await waitFor(() => expect(onClose).toHaveBeenCalled());
-    expect(onOpen).not.toHaveBeenCalled();
+    await waitFor(() => expect(onOpen).toHaveBeenCalledWith(13));
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it('only rendered rows are candidates (a filter hid 13)', async () => {
@@ -280,12 +280,14 @@ describe.each(['read', 'research'] as const)("a failed %s's Archive button ignor
 });
 
 describe('readAfterMove', () => {
-  it.each([[null], ['not json'], ['"sideways"'], ['3']])('reads %s as stay', (v) => {
+  it.each([[null], ['not json'], ['"sideways"'], ['3']])('reads %s as next, the default', (v) => {
     localStorage.clear();
     if (v !== null) localStorage.setItem('jh.afterMove', v);
-    expect(readAfterMove()).toBe('stay');
+    expect(readAfterMove()).toBe('next');
   });
   it('reads the stored choices', () => {
+    localStorage.setItem('jh.afterMove', '"stay"');
+    expect(readAfterMove()).toBe('stay');
     localStorage.setItem('jh.afterMove', '"next"');
     expect(readAfterMove()).toBe('next');
     localStorage.setItem('jh.afterMove', '"close"');

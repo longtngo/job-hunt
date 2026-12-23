@@ -1612,12 +1612,17 @@ describe('Auto-dismiss card: copies and the track record', () => {
 
 describe('Job detail card: after moving a job', () => {
   const show = async () => { serve(); renderWithClient(<ProfilePage />); return screen.findByRole('radiogroup', { name: 'After moving a job' }); };
-  it('defaults to Stay', async () => {
+  it('defaults to Go to the next job; a stored Stay still wins', async () => {
+    await show();
+    expect(screen.getByRole('radio', { name: 'Go to the next job' }).getAttribute('aria-checked')).toBe('true');
+    cleanup();
+    localStorage.setItem('jh.afterMove', '"stay"');
     await show();
     expect((screen.getByRole('radio', { name: 'Stay on the job' }) as HTMLButtonElement).getAttribute('aria-checked')).toBe('true');
   });
   it('choosing Go to the next job stores it', async () => {
     await show();
+    fireEvent.click(screen.getByRole('radio', { name: 'Close the job' }));
     fireEvent.click(screen.getByRole('radio', { name: 'Go to the next job' }));
     expect(readAfterMove()).toBe('next');
     expect(screen.getByRole('radio', { name: 'Go to the next job' }).getAttribute('aria-checked')).toBe('true');

@@ -31,8 +31,9 @@ const Toaster = ({ ...props }: ToasterProps) => {
       if (inToaster(e.relatedTarget)) e.stopPropagation();
     };
     // Radix closes the modal on Escape wherever focus is; preventDefault makes it skip this one. Sonner still collapses on it.
+    // With a job on screen (modal or not) the same Escape also hands focus back to what had it.
     const escape = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || !inToaster(e.target) || !document.querySelector('[role=dialog][data-state=open]')) return;
+      if (e.key !== 'Escape' || !inToaster(e.target) || !document.querySelector('[role=dialog][data-state=open], [data-job-view]')) return;
       e.preventDefault();
       const back = before;
       setTimeout(() => back instanceof HTMLElement && back.focus(), 0);

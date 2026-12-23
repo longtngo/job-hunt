@@ -37,7 +37,11 @@ const renderApp = () => {
   return render(<QueryClientProvider client={qc}><App /></QueryClientProvider>);
 };
 
+// The open job beside the Inbox's list: a pane, not a dialog.
+const pane = () => screen.findByRole('region', { name: 'Open job' });
 describe('App shell', () => {
+  // The first job shows beside the list on every Inbox: answer for it (a test's own answer, added later, wins).
+  beforeEach(() => server.use(http.get('*/api/jobs/:id', ({ params }) => HttpResponse.json(detail(Number(params.id))))));
   beforeEach(() => server.use(
     http.get('*/api/profile', () => HttpResponse.json({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, autoDismiss: { enabled: false, below: 5, quiet: false }, apply: {}, applyStop: 'unsure', applyReviewAt: 'page', applyKeepOpenMin: 10, toolCalls: 8 })),
     http.get('*/api/learning', () => HttpResponse.json(noLearning)),
@@ -384,8 +388,6 @@ describe('App shell', () => {
     renderApp();
     fireEvent.click(await screen.findByRole('article'));
     fireEvent.click(await screen.findByRole('button', { name: 'Open run' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Close' }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(await screen.findByRole('tab', { name: /^🌐 Apply: Co1/ })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Side chat about Co1' }));
     const chat = await screen.findByRole('tab', { name: '💬 Chat: Co1' });
@@ -401,7 +403,7 @@ describe('App shell', () => {
     fireEvent.click(chatBtn);
     await waitFor(() => expect(screen.getAllByRole('tab', { name: '💬 Chat: Co1' })).toHaveLength(1));
     expect(screen.getByRole('tab', { name: '💬 Chat: Co1' }).getAttribute('aria-selected')).toBe('true');
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Ask about Co1' })).toBeNull());
+    expect(screen.getByRole('button', { name: 'Ask about Co1' })).toBeTruthy(); // the job stays beside the chat
     // Expanding the run puts it in the main area; the strip keeps the chat tab.
     fireEvent.click(screen.getByRole('tab', { name: /^🌐 Apply: Co1/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Expand' }));
@@ -576,12 +578,13 @@ describe('App shell', () => {
     expect([...ids].sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
     const row = results().getByRole('button', { name: /Co5/ });
     expect(row.textContent).toBe('7.0Co5EngineerRemote');
-    row.focus();
     fireEvent.click(row);
-    fireEvent.click(await screen.findByRole('button', { name: 'Close' }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    expect(document.activeElement).toBe(row);
-    expect((box as HTMLInputElement).value).toBe(' ENGINEER '); // the results are still there behind the panel
+    // Screening is on the Board: the job opens there, and the results make way.
+    await waitFor(() => expect(window.location.search).toBe('?tab=board&job=5'));
+    expect((box as HTMLInputElement).value).toBe('');
+    act(() => window.history.back());
+    await waitFor(() => expect((box as HTMLInputElement).value).toBe(' ENGINEER '));
+    expect(found()).toHaveLength(14);
   });
 
   it('the Inbox count is To decide plus Follow up, a due undecided job once: not a failed read, or a snoozed or later-stage job that is not due', async () => {
@@ -671,7 +674,7 @@ describe('App shell', () => {
       serve({ jobs: [job(1)] });
       renderApp();
       await screen.findByRole('navigation', { name: 'Main' });
-      const current = () => screen.getByRole('tab', { selected: true });
+      const current = () => within(screen.getByRole('tablist', { name: 'Main' })).getByRole('tab', { selected: true });
       // Activity, then browser Back to the Inbox: Activity's button still has focus.
       fireEvent.click(nav().getByRole('button', { name: 'Activity' }));
       nav().getByRole('button', { name: 'Activity' }).focus();
@@ -760,7 +763,7 @@ describe('App shell', () => {
     expect(screen.getByRole('tab', { name: 'Inbox 1' }).getAttribute('aria-selected')).toBe('true');
   });
 
-  it('a result whose row moved while its job was open gets focus back in the results, not the hidden page', async () => {
+  it('Back from a job opened in the results shows them again, its row in the job\'s new place', async () => {
     let status: JobSummary['status'] = 'ingested';
     server.use(
       http.get('*/api/jobs', () => HttpResponse.json({ jobs: [job(1, { status })], noProfile: false, rejected: [], line: 5 })),
@@ -769,55 +772,12 @@ describe('App shell', () => {
     const qc = testQueryClient();
     render(<QueryClientProvider client={qc}><App /></QueryClientProvider>);
     fireEvent.change(await findBox(), { target: { value: 'co1' } });
-    const row = results().getByRole('button', { name: /Co1/ });
-    row.focus();
-    fireEvent.click(row);
-    const close = await screen.findByRole('button', { name: 'Close' });
+    fireEvent.click(results().getByRole('button', { name: /Co1/ }));
+    await waitFor(() => expect(window.location.search).toBe('?job=1'));
     status = 'applied';
     await act(() => qc.invalidateQueries({ queryKey: ['jobs'] }));
-    await waitFor(() => expect(row.isConnected).toBe(false));
-    fireEvent.click(close);
-    await waitFor(() => expect(document.activeElement).toBe(found()[0]));
-  });
-
-  it.each([false, true])('after Undo of a status change, the job\'s row in the results takes focus (run window popped out: %s)', async (popped) => {
-    let status: JobSummary['status'] = 'applied';
-    server.use(
-      http.get('*/api/jobs', () => HttpResponse.json({ jobs: [job(1, { status })], noProfile: false, rejected: [], line: 5 })),
-      http.get('*/api/jobs/:id', () => HttpResponse.json(detail(1, { company: 'Co1', status }))), http.get('*/api/jobs/:id/runs', () => HttpResponse.json([])),
-      http.post('*/api/jobs/:id/status', () => { status = 'screening'; return HttpResponse.json({ eventId: 9 }); }),
-      http.patch('*/api/jobs/:id/status', () => { status = 'screening'; return HttpResponse.json({ eventId: 9 }); }),
-      http.post('*/api/jobs/:id/status/undo', () => { status = 'applied'; return HttpResponse.json({}); }),
-    );
-    if (popped) {
-      server.use(
-        http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })),
-        http.get('*/api/apply/runs/:id', () => HttpResponse.json({ id: 7, jobId: 2, company: 'Co2', title: 'Engineer', score: 7, state: 'stopped', reason: null, turn: null, pos: null, filled: false, line: '', startedAt: null, endedAt: null, jobBack: false, control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1, appliedBefore: null, savedResume: null })),
-      );
-      window.history.replaceState(null, '', '/?run=7');
-    }
-    renderApp();
-    if (popped) {
-      fireEvent.click(await screen.findByRole('button', { name: 'Pop out' }));
-      expect(screen.getByRole('dialog', { name: 'Apply for me, floating' })).toBeTruthy();
-    }
-    fireEvent.change(await findBox(), { target: { value: 'co1' } });
-    const row = results().getByRole('button', { name: /Co1/ });
-    row.focus();
-    fireEvent.click(row);
-    fireEvent.pointerDown(await screen.findByRole('button', { name: 'Stage: Applied. Change' }), { button: 0, ctrlKey: false });
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Screening' }));
-    await screen.findByText('Moved Co1 to Screening.');
-    const sheet = () => document.querySelector('[data-slot="sheet-content"]');
-    fireEvent.keyDown(sheet()!, { key: 'Escape' });
-    await waitFor(() => expect(sheet()).toBeNull());
-    await waitFor(() => expect(results().getByRole('heading', { name: 'Screening 1' })).toBeTruthy());
-    const undo = await screen.findByRole('button', { name: 'Undo' });
-    act(() => { undo.focus(); });
-    fireEvent.click(undo);
+    act(() => window.history.back());
     await waitFor(() => expect(results().getByRole('heading', { name: 'Applied 1' })).toBeTruthy());
-    await waitFor(() => expect(document.activeElement).toBe(found()[0]), { timeout: 4000 });
-    act(() => { toast.dismiss(); });
   });
 
   describe('focus when the side panel or a linked job closes', () => {
@@ -851,7 +811,7 @@ describe('App shell', () => {
 
     it('a job opened by a link over the side panel: closing it, with the page out of reach, focuses the panel\'s tab', async () => {
       serve({ jobs: [job(1)] });
-      window.history.replaceState(null, '', '/?job=1&chat=1');
+      window.history.replaceState(null, '', '/?tab=board&job=1&chat=1');
       renderApp();
       const dialog = await screen.findByRole('dialog');
       // As on a phone, where the panel covers the page and nothing of it can take focus.
@@ -987,7 +947,7 @@ describe('App shell', () => {
     render(<QueryClientProvider client={qc}><App /></QueryClientProvider>);
     fireEvent.click(await screen.findByRole('button', { name: 'Snoozed 1' }));
     fireEvent.click(await screen.findByRole('article'));
-    const panel = await screen.findByRole('dialog');
+    const panel = await pane();
     expect(await within(panel).findByRole('button', { name: 'Move back to Applied' })).toBeTruthy();
     const before = detailGets;
     score = 8; // the list changes (so the check runs) but not the status
@@ -1002,7 +962,8 @@ describe('App shell', () => {
 
   describe('with To decide cards under the open panel (they carry the same snooze marks)', () => {
     let st: 'ingested' | 'snoozed';
-    const open = async () => {
+    beforeEach(() => localStorage.setItem('jh.afterMove', '"stay"')); // the job stays, with Change date
+      const open = async () => {
       st = 'ingested';
       server.use(
         http.get('*/api/jobs', () => HttpResponse.json({ jobs: [job(1, { status: st, score: 9 }), job(2, { score: 8 })], noProfile: false, rejected: [], line: 5 })),
@@ -1012,7 +973,7 @@ describe('App shell', () => {
       );
       renderApp();
       fireEvent.click((await screen.findAllByRole('article'))[0]);
-      const panel = await screen.findByRole('dialog');
+      const panel = await pane();
       await within(panel).findByRole('button', { name: 'Snooze for 1 day' });
       return panel;
     };
@@ -1051,7 +1012,7 @@ describe('App shell', () => {
     );
     renderApp();
     fireEvent.click(await screen.findByRole('article'));
-    const panel = await screen.findByRole('dialog');
+    const panel = await pane();
     await within(panel).findByRole('button', { name: 'Snooze for 1 day' });
     const before = detailGets;
     fireEvent.click(within(panel).getByRole('button', { name: 'Snooze for 1 day' }));
@@ -1075,14 +1036,14 @@ describe('App shell', () => {
     expect(screen.getByText('Co1')).toBeTruthy();
   });
 
-  it('clicking an Inbox row opens the detail sheet; Close dismisses it', async () => {
+  it('clicking an Inbox row opens the job beside the list, with no dialog', async () => {
     serve({ jobs: [job(1)] });
     server.use(http.get('*/api/jobs/1', () => HttpResponse.json({ ...job(1), notes: '', parse: null, companyResearch: null, scoreDetail: null, yourScores: {}, rounds: [], timeline: [], noProfile: false })));
     renderApp();
     fireEvent.click(await screen.findByRole('article'));
-    expect(await screen.findByRole('dialog')).toBeTruthy();
-    fireEvent.click(await screen.findByRole('button', { name: 'Close' }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(await within(await pane()).findByRole('button', { name: 'I applied' })).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Close' })).toBeNull();
   });
 
   it('See what the scorer learned closes the panel, opens Profile and focuses its learning heading', async () => {
@@ -1138,8 +1099,8 @@ describe('App shell', () => {
     });
     vi.stubGlobal('CSS', { escape: (x: string) => x }); // Radix's animation end reads it; jsdom has none
     try {
+      window.history.replaceState(null, '', '/?tab=board&job=1'); // the side sheet: the Board's
       renderApp();
-      fireEvent.click(await screen.findByRole('article'));
       fireEvent.click(await screen.findByRole('button', { name: copy.learning.seeLearned }));
       // The open panel hides the page from the accessibility tree, so the heading is found by its place.
       const heading = await waitFor(() => document.querySelector('#learning h2') as HTMLElement);
@@ -1289,10 +1250,10 @@ describe('App shell', () => {
     }));
     renderApp();
     fireEvent.click((await screen.findByText('Acme copy')).closest('article') as HTMLElement);
-    const sheet = await screen.findByRole('dialog');
+    const sheet = await pane();
     await within(sheet).findByText('Acme copy');
     fireEvent.click(within(sheet).getByRole('button', { name: 'Acme - Engineer' }));
-    expect(await within(screen.getByRole('dialog')).findByText('Acme')).toBeTruthy();
+    expect(await within(await pane()).findByText('Acme')).toBeTruthy();
   });
 
   it('the Inbox list is in the address: Back and Forward step through the lists, and an old section anchor lands on its list', async () => {
@@ -1377,7 +1338,7 @@ describe('App shell', () => {
 
   describe('Enter by hand', () => {
     const hand = () => fireEvent.mouseDown(screen.getByRole('tab', { name: 'Enter by hand' }), { button: 0 });
-    const company = () => screen.getByLabelText('Company') as HTMLInputElement;
+    const company = () => screen.getByLabelText('Company', { selector: 'input' }) as HTMLInputElement;
     const openAdd = async () => fireEvent.click(await screen.findByRole('button', { name: 'Add jobs' }));
     const activeRow = (id: number) => document.querySelector(`[role="tabpanel"][data-state="active"] article[data-job-id="${id}"]`);
     let jobs: JobSummary[];
@@ -1442,8 +1403,8 @@ describe('App shell', () => {
       fireEvent.change(screen.getByLabelText('Job title'), { target: { value: 'Engineer' } });
       fireEvent.click(screen.getByRole('button', { name: 'Save job' }));
       fireEvent.click(await screen.findByRole('button', { name: 'Open it' }));
-      await waitFor(() => expect(screen.queryByLabelText('Company')).toBeNull());
-      fireEvent.click(await screen.findByRole('button', { name: 'Close' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      expect(await within(await pane()).findByRole('button', { name: 'I applied' })).toBeTruthy();
       await openAdd();
       expect(company().value).toBe('Co1');
     });
@@ -1536,14 +1497,15 @@ describe('App shell', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Check 1 link' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Open' }));
     await waitFor(() => expect(screen.queryByLabelText('Job links')).toBeNull());
-    expect(await screen.findByRole('button', { name: 'Close' })).toBeTruthy();
+    expect(await within(await pane()).findByRole('button', { name: 'I applied' })).toBeTruthy();
+    expect(window.location.search).toBe('?job=1');
   });
 
   describe('Apply for me off', () => {
     const AT = '2026-11-28T10:47:00.000Z';
     const run = (id: number, o: object = {}) => ({ id, jobId: id, company: `Co${id}`, title: 'Engineer', score: 7, state: 'queued', reason: null, turn: null, pos: null, filled: false, line: '', startedAt: AT, endedAt: null, jobBack: false, ...o });
     const read = (o: object = {}) => server.use(http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, enabled: false, needsYou: 0, ...o })));
-    const tabs = () => screen.getAllByRole('tab').map((t) => t.textContent);
+    const tabs = () => within(screen.getByRole('tablist', { name: 'Main' })).getAllByRole('tab').map((t) => t.textContent);
 
     it('hides the Applying tab and its badge; on, the tab is there', async () => {
       serve({ jobs: [job(1)] });
