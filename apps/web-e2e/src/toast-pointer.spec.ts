@@ -1,8 +1,10 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
-import { clickToast } from './support';
+import { clickToast, jobBox, stay } from './support';
 
 // A toast's button works with a real mouse click while the job panel (a modal) is open, and the click does not close the panel.
 const H = { 'x-job-hunt': '1' };
+
+test.beforeEach(({ page }) => stay(page));
 
 test("a toast's Undo can be clicked while the job panel is open", async ({ page, request }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -27,8 +29,8 @@ test("a toast's Undo can be clicked while the job panel is open", async ({ page,
     await clickToast(page, toast, 'Undo');
     await expect.poll(async () => ((await (await request.get(`/api/jobs/${id}`)).json()) as { status: string }).status, { timeout: 30_000 }).not.toBe('snoozed');
     await page.waitForTimeout(800); // past the panel's close animation, which would still show it
-    await expect(page.getByRole('dialog')).toBeVisible();
-    await expect(page.getByRole('dialog').locator('[data-snooze-from="main"]')).toBeFocused(); // not on the panel itself
+    await expect(jobBox(page)).toBeVisible();
+    await expect(jobBox(page).locator('[data-snooze-from="main"]')).toBeFocused(); // not on the panel itself
   } finally {
     await request.patch(`/api/jobs/${id}`, { headers: H, data: { archived: true } });
   }
@@ -76,7 +78,7 @@ test("Alt+T then Tab reaches a toast's Undo while the job panel is open", async 
     await page.getByRole('menuitem', { name: /^1 hour/ }).click();
     await expect(page.locator('[data-sonner-toast]').filter({ hasText: `Snoozed ${company} until` })).toBeVisible({ timeout: 30_000 });
     // The toast shows on the mutation's success, the panel takes focus back only when the refetched status lands: a refetch mid-Tab undoes the hand-off.
-    await expect(page.getByRole('dialog').locator('[data-snooze-from="change"]')).toBeFocused({ timeout: 30_000 });
+    await expect(jobBox(page).locator('[data-snooze-from="change"]')).toBeFocused({ timeout: 30_000 });
     await page.waitForTimeout(700); // past the toast's entrance
     await page.keyboard.press('Alt+t');
     await expect.poll(() => focusInToaster(page)).toBe(true);
@@ -84,7 +86,7 @@ test("Alt+T then Tab reaches a toast's Undo while the job panel is open", async 
     await page.keyboard.press('Enter');
     await expect.poll(async () => ((await (await request.get(`/api/jobs/${id}`)).json()) as { status: string }).status, { timeout: 30_000 }).not.toBe('snoozed');
     await page.waitForTimeout(800);
-    await expect(page.getByRole('dialog')).toBeVisible();
+    await expect(jobBox(page)).toBeVisible();
   } finally {
     await request.patch(`/api/jobs/${id}`, { headers: H, data: { archived: true } });
   }
@@ -140,7 +142,7 @@ const probeToast = async (page: Page) => {
 };
 const markFocus = (page: Page) => page.evaluate(() => { (window as { before?: Element | null }).before = document.activeElement; });
 const focusBack = (page: Page) => page.evaluate(() => document.activeElement === (window as { before?: Element | null }).before);
-const inDialog = (page: Page) => page.evaluate(() => !!document.activeElement?.closest('[role=dialog]'));
+const inDialog = (page: Page) => page.evaluate(() => !!document.activeElement?.closest('[role=dialog], [data-job-host]'));
 // opens the job panel with an Undo toast showing (the first existing test's steps); returns cleanup
 const panelWithToast = async (page: Page, request: APIRequestContext) => {
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -197,7 +199,7 @@ test('Escape from the toaster collapses it, keeps the job panel and returns focu
     await expect.poll(() => focusInToaster(page)).toBe(true);
     await page.keyboard.press('Escape');
     await page.waitForTimeout(800);
-    await expect(page.getByRole('dialog')).toBeVisible();
+    await expect(jobBox(page)).toBeVisible();
     expect(await focusBack(page)).toBe(true);
     await expect(page.locator('[data-sonner-toast]').first()).toHaveAttribute('data-expanded', 'false');
   } finally { await cleanup(); }

@@ -1,5 +1,5 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
-import { clickToast, frames } from './support';
+import { clickToast, frames, jobBox, stay } from './support';
 
 // Snoozed against the real API (fake AI), one job per test, found by its own company name: the server is shared with other files.
 const H = { 'x-job-hunt': '1' };
@@ -31,13 +31,11 @@ const apiJob = async (request: APIRequestContext, id: number) => (await (await r
 const snoozeVia = async (request: APIRequestContext, id: number, hours = 5) =>
   expect((await request.patch(`/api/jobs/${id}/status`, { headers: H, data: { status: 'snoozed', snoozeUntil: new Date(Date.now() + hours * 3_600_000).toISOString() } })).ok()).toBe(true);
 const chooseTime = async (page: Page, item: string) => { await page.getByRole('menuitem', { name: new RegExp(`^${item}`) }).click(); };
-const closeDetail = async (page: Page) => {
-  await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
-  await expect(page.getByRole('dialog')).toHaveCount(0); // a press while it slides out lands on nothing
-};
 // A snoozed row's third line, when it is back today or tomorrow, or later.
 const BACK = (time: string) => new RegExp(`Back in To decide \\w{3}, \\w{3} \\d+, ${time}`);
 
+
+test.beforeEach(({ page }) => stay(page));
 
 test('snooze 1 hour from the split button, Pick a date, Change date, Move back and Undo', async ({ page, request }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -54,7 +52,6 @@ test('snooze 1 hour from the split button, Pick a date, Change date, Move back a
   await expect(page.getByRole('button', { name: /^Snooze for / })).toHaveCount(0); // a snoozed job has no split button
   const first = Date.parse((await apiJob(request, a.id)).snoozeUntil!);
   expect(Math.abs(first - (Date.now() + 3_600_000))).toBeLessThan(120_000);
-  await closeDetail(page);
   await expect(row(page, a.company)).toHaveCount(0);
   await list(page, 'Snoozed').click();
   const ra = row(page, a.company);
@@ -72,7 +69,6 @@ test('snooze 1 hour from the split button, Pick a date, Change date, Move back a
   await expect(page.getByText(/^Wakes .*3:30\s?PM \(in \d+ d\)$/)).toBeVisible();
   await page.getByRole('button', { name: 'Snooze', exact: true }).click();
   await expect(page.getByText(/^Snoozed .* until .*3:30\s?PM\.$/)).toBeVisible(WAIT);
-  await closeDetail(page);
   await list(page, 'Snoozed').click();
   const rb = row(page, b.company);
   await expect(rb).toContainText(/Back in To decide \w{3} \d+/, WAIT); // three days out: the day alone
@@ -81,21 +77,20 @@ test('snooze 1 hour from the split button, Pick a date, Change date, Move back a
   // Change date in the bar: 3 hours, a new time in the heading and on the server.
   const before = (await rb.locator('[data-line]').getAttribute('title'))!.match(/Snoozed until (.*), then/)![1];
   await rb.click();
-  const strip = page.getByText(/^Snoozed until /);
+  const strip = jobBox(page).getByText(/^Snoozed until /); // rows beside the job say it too
   await expect(strip).toContainText(before);
   await page.getByRole('button', { name: 'Change date' }).click();
   await chooseTime(page, '3 hours');
   await expect.poll(async () => Math.abs(Date.parse((await apiJob(request, b.id)).snoozeUntil!) - (Date.now() + 3 * 3_600_000)), WAIT).toBeLessThan(120_000);
   await expect(strip).not.toContainText(before); // the full day and time, so a new time that also ends in 3:30 still differs
-  await closeDetail(page);
   await expect(rb.locator('[data-line]')).not.toHaveAttribute('title', new RegExp(before));
 
   // Move back in the job's bar: back in To decide with a toast; Undo snoozes it again with a time.
   await ra.click();
+  await page.waitForTimeout(400); // past the guard against a second press of the bar
   await page.getByRole('button', { name: 'Move back to Inbox' }).click();
   const toast = page.locator('[data-sonner-toast]').filter({ hasText: a.company }).filter({ hasText: 'back to To decide' });
   await expect(toast).toBeVisible(WAIT);
-  await closeDetail(page);
   await expect(ra).toHaveCount(0, WAIT);
   await clickToast(page, toast, 'Undo');
   await expect(ra).toHaveCount(1, WAIT);
@@ -113,15 +108,14 @@ test('snooze with no wake date from the detail, then Move back', async ({ page, 
   const sent = page.waitForRequest((r) => r.method() === 'PATCH' && r.url().endsWith(`/api/jobs/${id}/status`));
   await page.getByRole('menuitem', { name: 'Until I bring it back' }).click();
   expect((await sent).postDataJSON()).toEqual({ status: 'snoozed', from: 'ingested', snoozeForever: true });
-  await expect(page.getByRole('dialog').getByText('Snoozed, no wake date')).toBeVisible(WAIT); // the job's heading
+  await expect(jobBox(page).getByText('Snoozed, no wake date')).toBeVisible(WAIT); // the job's heading
   expect(await apiJob(request, id)).toMatchObject({ status: 'snoozed', snoozeUntil: null });
-  await closeDetail(page);
   await list(page, 'Snoozed').click();
   const r = row(page, company);
   await expect(r).toContainText('Snoozed until you bring it back');
   await r.click();
+  await page.waitForTimeout(400); // past the guard against a second press of the bar
   await page.getByRole('button', { name: 'Move back to Inbox' }).click();
-  await closeDetail(page);
   await expect(r).toHaveCount(0, WAIT);
   await list(page, 'To decide').click();
   await expect(r).toHaveCount(1, WAIT);
@@ -249,18 +243,17 @@ test('the Woke badge goes when the job is opened or its x is clicked, and comes 
   await page.setViewportSize({ width: 1280, height: 720 });
   // A: opening the detail dismisses it.
   await row(page, A.company).click();
-  await expect(page.getByRole('dialog')).toBeVisible();
-  await closeDetail(page);
+  await expect(jobBox(page)).toBeVisible();
   await expect(woke(A)).toHaveCount(0, WAIT);
   // B: its x dismisses it and opens nothing.
   await row(page, B.company).getByRole('button', { name: 'Dismiss woke' }).click();
   await expect(woke(B)).toHaveCount(0, WAIT);
-  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page).toHaveURL(`/?job=${A.id}`); // still A beside the list
   await expect(woke(C)).toBeVisible();
   // D: opened (badge gone), snoozed again and woken again: the badge is back.
   await row(page, D.company).click();
-  await closeDetail(page);
   await expect(woke(D)).toHaveCount(0, WAIT);
+  await page.goBack(); // closed: a job left open beside the list is seen as it wakes
   await snoozeVia(request, D.id, 2 / 3600);
   await expect.poll(async () => ((await (await request.get(`/api/jobs/${D.id}`)).json()) as { wokeAt: string | null }).wokeAt, WAIT).not.toBeNull(); // woken again; the reload reads the new list
   await page.reload();

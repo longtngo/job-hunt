@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { noOverflow } from './support';
+import { noOverflow, jobBox } from './support';
 
 // The Activity tab on the fake AI and reader. Other specs share this API, so the job is told apart by its unique link:
 // the fake reader gives every post the same name, and the row whose job link opens a dialog with our link is ours.
@@ -16,14 +16,14 @@ test('a link added shows in Activity: AI work, Group by Job, the job dialog, and
   await page.getByRole('tab', { name: /^Activity/ }).click();
   const today = page.getByRole('region', { name: /^Today · / }); // rows count only inside the Today card
   const rows = (text: string) => today.getByRole('listitem').filter({ has: page.getByText(text, { exact: true }) });
-  const original = page.getByRole('dialog').getByRole('link', { name: 'Open post' });
+  const original = jobBox(page).getByRole('link', { name: 'Open post' });
   /** Opens each row's job until the dialog shows our link: true when one does. */
   const ours = async (text: string) => {
     for (let i = 0, n = await rows(text).count(); i < n; i++) {
       await rows(text).nth(i).getByRole('button').click();
       const href = await original.getAttribute('href', { timeout: 10_000 }).catch(() => null);
-      await page.keyboard.press('Escape');
-      await expect(page.getByRole('dialog')).toHaveCount(0);
+      await page.goBack(); // the job opened where it is listed
+      await expect(today).toBeVisible();
       if (href === url) return true;
     }
     return false;

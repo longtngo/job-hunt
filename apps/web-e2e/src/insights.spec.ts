@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { jobBox } from './support';
 
 // One shared server and database: the fake research returns FIXED.research / FIXED.pay for this post's own company.
 const WAIT = { timeout: 60_000 };
@@ -22,12 +23,12 @@ test('the Company tab: overview, pay compared, seven topics, pay sources, dates,
   await page.getByLabel('Text of the job post').fill(`Senior Engineer\nCompany: ${COMPANY}\nBuild and run TypeScript services.`);
   await page.getByRole('button', { name: 'Read it' }).click();
   await expect(failed).toHaveCount(0, WAIT);
-  await page.getByRole('region', { name: 'Links that could not be read' }).getByRole('button', { name: 'Inbox' }).click();
+  await page.getByRole('button', { name: /^To decide/ }).click(); // beside the list, the list is the way out
   const card = page.getByRole('article').filter({ hasText: COMPANY });
   await expect(card).toHaveCount(1, WAIT);
   await card.click();
 
-  const sheet = page.getByRole('dialog');
+  const sheet = jobBox(page);
   await sheet.getByRole('tab', { name: /^Company/ }).click(WAIT);
   await expect(sheet.getByText('Fake overview.')).toBeVisible(WAIT);
   const rows = sheet.getByRole('tabpanel').locator('button[aria-expanded] > span > b');

@@ -1,7 +1,7 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
-import { noOverflow } from './support';
+import { noOverflow, jobBox } from './support';
 
 // Settings, Labs: "Apply for me (Beta)" is off on a fresh server. One API and one profile row: this file is in the shared-profile
 // project (one worker, after the parallel files) so its on/off flips never reach a spec that needs the switch on.
@@ -82,7 +82,7 @@ test('turning it on in Labs shows the Applying tab, Select on the Inbox and Appl
   await page.getByRole('tab', { name: /^Inbox/ }).click();
   await expect(page.getByRole('button', { name: 'Select' })).toBeVisible(WAIT);
   await page.locator(`article[data-job-id="${added[0]}"]`).click();
-  await expect(page.getByRole('dialog').getByRole('button', { name: 'Apply for me' })).toBeVisible(WAIT);
+  await expect(jobBox(page).getByRole('button', { name: 'Apply for me' })).toBeVisible(WAIT);
 });
 
 test('turning it off with a queued run asks first; Stop removes the run and hides everything', async ({ page, request }) => {

@@ -1,7 +1,7 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
-import { openSettings } from './support';
+import { openSettings, jobBox } from './support';
 
 // Apply for me end to end on the e2e API (fake AI, fake reader): the apply browser is offline except for loopback, so every post and form
 // is served here on 127.0.0.1. No path is under /api (the gate blocks a loopback /api path). One server and one database, so the tests
@@ -106,12 +106,11 @@ const expectDrafted = async (panel: Locator) => {
   await expect(row).toContainText('drafted by the agent');
   await expect(row).toHaveAttribute('data-marked', 'check');
 };
-// With the basics card still to fill (the first start) the sheet stays open for it; afterwards it is closed, since it hides the run panel.
-const startFromInbox = async (page: Page, id: number, asksBasics = false) => {
+// The job stays beside the list, and the run panel opens beside both.
+const startFromInbox = async (page: Page, id: number) => {
   await page.getByRole('tab', { name: /^Inbox/ }).click();
   await page.locator(`article[data-job-id="${id}"]`).click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Apply for me' }).click();
-  if (!asksBasics) await page.getByRole('dialog').getByRole('button', { name: 'Close' }).first().click();
+  await jobBox(page).getByRole('button', { name: 'Apply for me' }).click();
 };
 
 test('Apply for me fills, reviews and submits a local form', async ({ page, request }) => {
@@ -121,12 +120,11 @@ test('Apply for me fills, reviews and submits a local form', async ({ page, requ
   await page.goto('/');
 
   // First start: the basics card, then the run panel.
-  await startFromInbox(page, id, true);
+  await startFromInbox(page, id);
   const basics = page.locator('[data-basics]');
   await expect(basics.getByText('Your application details are not set up yet.')).toBeVisible(WAIT);
   for (const [name, v] of [['Full name', 'Ada Lovelace'], ['Email', 'ada@example.com'], ['Phone', '+1 555 0100 200'], ['City', 'London']]) await basics.getByLabel(name).fill(v);
   await basics.getByRole('button', { name: 'Save and start' }).click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click(); // the job's sheet hides the run panel behind it
   const panel = panelOf(page);
   await expect(panel.getByText('Applying: Acme')).toBeVisible(WAIT);
 
@@ -152,7 +150,7 @@ test('Apply for me fills, reviews and submits a local form', async ({ page, requ
   const card = page.getByRole('region', { name: 'Applied' }).locator(`article[data-job-id="${id}"]`);
   await expect(card).toHaveCount(1, WAIT);
   await card.click();
-  const detail = page.getByRole('dialog');
+  const detail = jobBox(page);
   await detail.getByRole('tab', { name: /^Progress/ }).click(WAIT);
   await expect(detail.getByText('Application sent by the app')).toBeVisible(WAIT);
   await expect(detail.getByText(ESSAY)).toBeVisible();

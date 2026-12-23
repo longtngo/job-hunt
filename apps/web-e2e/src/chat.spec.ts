@@ -1,4 +1,5 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { jobBox } from './support';
 
 // The job chat in the side panel, against the real API with the fake chat model (`Fake reply about <company>: <question>`).
 // Each test adds its own job, named so that no name contains another's. After, its jobs are archived (the tracker counts every job left to score).
@@ -35,7 +36,7 @@ test('a Board card opens its chat without the detail popup; the chat and the fil
   await page.getByRole('tab', { name: 'Board' }).click();
   await chatBtn(page, 'Acme').click();
   await expect(page.getByRole('tab', { name: '💬 Chat: Acme', selected: true })).toBeVisible(WAIT);
-  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(jobBox(page)).toHaveCount(0);
 
   await ask(page, 'Why do you want to work at Acme?');
   const reply = page.getByText('Fake reply about Acme: Why do you want to work at Acme?');
@@ -56,8 +57,8 @@ test('the detail popup "Ask" closes the popup and focuses the one chat tab', asy
   await page.goto('/');
   for (let i = 0; i < 2; i++) {
     await page.getByRole('article').filter({ hasText: 'Birch Detail' }).click();
-    await page.getByRole('dialog').getByRole('button', { name: 'Ask about Birch Detail' }).click();
-    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await jobBox(page).getByRole('button', { name: 'Ask about Birch Detail' }).click();
+    await expect(jobBox(page)).toBeVisible(); // the job stays beside the chat
     await expect(page.getByRole('tab', { name: '💬 Chat: Birch Detail', selected: true })).toBeVisible(WAIT);
     await expect(chatTabs(page)).toHaveCount(1);
   }

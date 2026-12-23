@@ -98,3 +98,9 @@ export async function touch(page: Page) {
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
   };
 }
+
+/** The box around the open job: the pane beside the Inbox's list, the phone's page, or the Board's side sheet. */
+export const jobBox = (page: Page) => page.locator('[data-job-host]:visible, [data-slot="sheet-content"]');
+
+/** "After you decide on a job: Stay", for a spec about what happens to the job itself (the default opens the next one). Before goto. */
+export const stay = (page: Page) => page.addInitScript(() => localStorage.setItem('jh.afterMove', '"stay"'));

@@ -1,10 +1,9 @@
 import { expect, test, type Page } from '@playwright/test';
-import { detail, job } from './support';
+import { detail, job, jobBox } from './support';
 
 // The address names the place: tab, open job. A real browser is the only judge of history (Back, reload).
 // The API is answered here, not by the shared e2e server: job 404 is a job that is not there.
-async function serve(page: Page) {
-  const jobs = [job(1, 'Acme'), job(2, 'Beta')];
+async function serve(page: Page, jobs = [job(1, 'Acme'), job(2, 'Beta')]) {
   // A predicate, not '**/api/**': the dev server serves the app's own src/api/*.ts modules under that glob.
   await page.route((u) => u.pathname.startsWith('/api/'), (route) => {
     const path = new URL(route.request().url()).pathname;
@@ -24,7 +23,7 @@ async function serve(page: Page) {
   });
 }
 
-const panel = (page: Page) => page.getByRole('dialog');
+const panel = jobBox;
 // includeHidden: an open job panel is modal, so the page behind it is aria-hidden.
 const tab = (page: Page, name: RegExp) => page.getByRole('tab', { name, selected: true, includeHidden: true });
 
@@ -38,21 +37,23 @@ test.describe('deep links', () => {
     await page.goto('/?job=1');
     await expect(page).toHaveURL('/?job=1');
     await expect(panel(page).getByText('Engineer')).toBeVisible();
-    await panel(page).getByRole('button', { name: 'Close', exact: true }).click();
-    await expect(panel(page)).toHaveCount(0);
-    await expect(page).toHaveURL('/');
+    await page.getByRole('tab', { name: 'Board', exact: true }).click();
+    await expect(page).toHaveURL('/?tab=board');
     await page.goBack(); // the landing entry, /?job=1
     await expect(panel(page).getByText('Engineer')).toBeVisible();
     await expect(page).toHaveURL('/?job=1');
+    // A row's job is a place: Back closes it, Forward opens it again. Escape leaves the job beside the list alone.
+    await page.goto('/');
+    await page.locator('article[data-job-id="2"]').click();
+    await expect(page).toHaveURL('/?job=2');
     await page.keyboard.press('Escape');
-    await expect(panel(page)).toHaveCount(0);
-    await expect(page).toHaveURL('/');
-    await page.getByRole('tab', { name: 'Board', exact: true }).click();
-    await expect(tab(page, /^Board/)).toBeVisible();
-    await expect(page).toHaveURL('/?tab=board');
+    await expect(page).toHaveURL('/?job=2');
     await page.goBack();
-    await expect(tab(page, /^Inbox/)).toBeVisible();
     await expect(page).toHaveURL('/');
+    await expect(page.getByRole('heading', { name: 'Pick a job' })).toBeVisible();
+    await page.goForward();
+    await expect(page).toHaveURL('/?job=2');
+    await expect(panel(page).getByRole('heading', { name: 'Engineer' })).toBeVisible();
   });
 
   test('the whole place survives a reload', async ({ page }) => {
@@ -72,7 +73,7 @@ test.describe('deep links', () => {
     await expect(panel(page).getByText("This job isn't here any more")).toBeVisible();
     await expect(panel(page).getByText("Couldn't load this job")).toHaveCount(0);
     await panel(page).getByRole('button', { name: 'Back to Inbox' }).click();
-    await expect(panel(page)).toHaveCount(0);
+    await expect(page.getByText("This job isn't here any more")).toHaveCount(0);
     await expect(tab(page, /^Inbox/)).toBeVisible();
     await expect(page).toHaveURL('/');
   });
@@ -87,4 +88,89 @@ test.describe('deep links', () => {
     await expect(page).toHaveURL('/');
     await expect(page.getByRole('tab', { name: /Apply:/ })).toHaveCount(0);
   });
+});
+
+// Twenty rows, so the list scrolls.
+const many = Array.from({ length: 20 }, (_, i) => job(i + 1, `Co${String(i + 1).padStart(2, '0')}`, { score: 9 - i / 10 }));
+const scrolled = (page: Page) => page.locator('[role="tabpanel"][id$="content-inbox"]').evaluate((e) => e.scrollTop);
+
+test.describe('the job as a page on a phone, by touch', () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+  test.beforeEach(({ page }) => serve(page, many));
+
+  test('Back closes an open sheet, then the job; the list is where it was, on the row', async ({ page }) => {
+    await page.goto('/');
+    await expect(page.locator('[data-job-view]')).toHaveCount(0); // nothing opens by itself
+    const row = page.locator('article[data-job-id="12"]');
+    await row.scrollIntoViewIfNeeded();
+    const at = await scrolled(page);
+    expect(at).toBeGreaterThan(0);
+    await row.tap({ position: { x: 100, y: 20 } });
+    const view = page.locator('[data-job-view]');
+    await expect(view.getByRole('heading', { name: 'Engineer' })).toBeFocused();
+    await expect(page).toHaveURL('/?job=12');
+    // Nothing behind the page: the list, the title bar and the bottom bar are out of reach, the action bar is in the bottom bar's place.
+    await expect(page.locator('article[data-job-id="12"]').locator('xpath=ancestor::*[@inert]')).toHaveCount(1);
+    await expect(page.getByRole('navigation', { name: 'Main' }).locator('xpath=ancestor::*[@inert]')).toHaveCount(1);
+    await expect(page.locator('header').locator('xpath=ancestor::*[@inert]')).toHaveCount(1);
+    const bar = (await view.getByRole('button', { name: 'I applied' }).boundingBox())!;
+    expect(bar.y + bar.height).toBeGreaterThan(844 - 20);
+    await view.getByRole('button', { name: 'Snooze' }).tap();
+    await expect(page.getByRole('dialog', { name: /^Snooze .* for$/ }).or(page.getByRole('menu'))).toBeVisible();
+    await page.goBack();
+    await expect(page.getByRole('dialog').or(page.getByRole('menu'))).toHaveCount(0);
+    await expect(view).toBeVisible();
+    await expect(page).toHaveURL('/?job=12');
+    await page.goBack();
+    await expect(view).toHaveCount(0);
+    await expect(page).toHaveURL('/');
+    await expect(row).toBeFocused();
+    expect(await scrolled(page)).toBe(at);
+    await page.goForward();
+    await expect(view).toBeVisible();
+    // The page's own Back is the browser's: no entry is left to trap a swipe.
+    await view.getByRole('button', { name: 'Inbox' }).tap();
+    await expect(view).toHaveCount(0);
+    await expect(row).toBeFocused();
+    await page.goBack();
+    await expect(page).not.toHaveURL(/localhost/);
+  });
+
+  test('a job opened from a link goes back to the list, adding no entry', async ({ page }) => {
+    await page.goto('/?job=3');
+    const view = page.locator('[data-job-view]');
+    const length = await page.evaluate(() => history.length);
+    await view.getByRole('button', { name: 'Inbox' }).tap();
+    await expect(view).toHaveCount(0);
+    await expect(page).toHaveURL('/');
+    expect(await page.evaluate(() => history.length)).toBe(length);
+  });
+
+  test('turning the phone keeps the job, its tab, what was typed and the list', async ({ page }) => {
+    await page.goto('/');
+    await page.locator('article[data-job-id="2"]').tap({ position: { x: 100, y: 20 } });
+    const view = page.locator('[data-job-view]');
+    await view.getByRole('tab', { name: 'Progress' }).tap();
+    await view.getByRole('textbox', { name: 'Notes' }).fill('typed on the phone');
+    for (const size of [{ width: 1024, height: 768 }, { width: 844, height: 390 }, { width: 390, height: 844 }]) {
+      await page.setViewportSize(size);
+      await expect(view.getByRole('textbox', { name: 'Notes' })).toHaveValue('typed on the phone');
+      await expect(view.getByRole('tab', { name: 'Progress', selected: true })).toBeVisible();
+      await expect(page).toHaveURL('/?job=2');
+    }
+  });
+});
+
+test('the list keeps its scroll through another page and a new open job', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 700 });
+  await serve(page, many);
+  await page.goto('/');
+  await page.locator('article[data-job-id="14"]').scrollIntoViewIfNeeded();
+  const at = await scrolled(page);
+  expect(at).toBeGreaterThan(0);
+  await page.locator('article[data-job-id="14"]').click({ position: { x: 100, y: 20 } });
+  expect(await scrolled(page)).toBe(at);
+  await page.getByRole('tab', { name: /^Activity/ }).click();
+  await page.getByRole('tab', { name: /^Inbox/ }).click();
+  await expect.poll(() => scrolled(page)).toBe(at);
 });

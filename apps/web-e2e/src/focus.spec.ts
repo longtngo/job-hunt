@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { detail, frames, job } from './support';
+import { detail, frames, job, jobBox, stay } from './support';
 
 // Where focus lands after a panel, dialog or row control goes away: only a real browser shows it (keypress clicks, removal, Radix).
 // The API is answered here, not by the shared e2e server: the other specs count the jobs on screen.
@@ -98,20 +98,21 @@ test.describe('focus returns', () => {
     }
   });
 
-  test('the detail panel returns focus to the card that opened it, by Escape or Close', async ({ page }) => {
+  test('the job beside the list: Escape keeps it, Back closes it and focuses its row', async ({ page }) => {
     await serve(page, [job(1, 'Acme'), job(2, 'Beta')]);
     await page.goto('/');
     const card = page.getByRole('article').filter({ hasText: 'Acme' });
-    for (const close of ['Escape', 'Close']) {
-      await card.focus();
-      await page.keyboard.press('Enter');
-      await expect(page.getByRole('toolbar', { name: 'Actions for Acme' })).toBeVisible();
-      await expect(page.getByRole('menu')).toHaveCount(0); // Enter opened the panel, and pressed nothing in it
-      await expect(page.getByRole('dialog').getByRole('heading', { name: 'Engineer' })).toBeFocused();
-      if (close === 'Escape') await page.keyboard.press('Escape');
-      else await page.getByRole('button', { name: 'Close', exact: true }).click();
-      await expectFocus(page, card);
-    }
+    await card.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('toolbar', { name: 'Actions for Acme' })).toBeVisible();
+    await expect(page.getByRole('menu')).toHaveCount(0); // Enter opened the job, and pressed nothing in it
+    await expect(jobBox(page).getByRole('heading', { name: 'Engineer' })).toBeFocused();
+    await page.keyboard.press('Escape');
+    await frames(page);
+    await expect(page).toHaveURL('/?job=1');
+    await page.goBack();
+    await expect(page.getByRole('heading', { name: 'Pick a job' })).toBeVisible();
+    await expectFocus(page, card);
   });
 
   test('Pass hands focus to the next row, the last one to the heading', async ({ page }) => {
@@ -245,12 +246,13 @@ test.describe('focus returns', () => {
       const card = page.getByRole('article').filter({ hasText: 'Acme' });
       await card.focus();
       await page.keyboard.press('Enter');
-      await page.getByRole('button', { name: 'Close', exact: true }).tap();
+      await page.locator('[data-job-view]').getByRole('button', { name: 'Inbox' }).tap();
       await expectFocus(page, card);
     });
 
     test("at 360 a card the stage menu moved out of the picked column hands focus to that column's chip", async ({ page }) => {
       await page.setViewportSize({ width: 360, height: 700 });
+      await stay(page);
       await serve(page, [job(1, 'Acme', { status: 'applied' })]);
       await page.goto('/');
       await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Board' }).tap();
@@ -268,7 +270,7 @@ test.describe('focus returns', () => {
     });
   });
 
-  test("the panel opened from Add jobs' duplicate Open hands focus to the list heading on close", async ({ page }) => {
+  test("a job opened by Add jobs' duplicate Open hands focus to its row on Back", async ({ page }) => {
     await serve(page, [job(1, 'Acme'), job(2, 'Beta')]);
     await page.goto('/');
     await page.getByRole('button', { name: 'Add jobs' }).first().click();
@@ -276,8 +278,8 @@ test.describe('focus returns', () => {
     await page.getByRole('button', { name: 'Check 1 link' }).click();
     await page.getByRole('dialog').getByRole('button', { name: 'Open' }).click();
     await expect(page.getByRole('toolbar', { name: 'Actions for Beta' })).toBeVisible();
-    await page.keyboard.press('Escape');
-    await expectFocus(page, page.getByRole('heading', { name: 'To decide' }));
+    await page.goBack();
+    await expectFocus(page, page.getByRole('article').filter({ hasText: 'Beta' }));
   });
 
   // Sonner hands focus back to what had it before its toast (Archive's own "To decide" heading) once the toast closes: Undo must wait for
@@ -293,6 +295,7 @@ test.describe('focus returns', () => {
 
   for (const how of ['mouse', 'keyboard']) {
     test(`Archive's Undo (${how}) focuses the restored card, not the heading the toast hands focus back to`, async ({ page }) => {
+      await stay(page);
       await serve(page, [job(1, 'Acme'), job(2, 'Beta')]);
       await page.goto('/');
       const card = page.getByRole('article').filter({ hasText: 'Acme' });
@@ -344,7 +347,7 @@ test.describe('focus returns', () => {
       });
       await page.goto('/');
       await page.getByRole('article').filter({ hasText: 'Acme' }).click();
-      const sheet = page.locator('[data-slot="sheet-content"]');
+      const sheet = jobBox(page);
       if (move === 'Archive') {
         await page.getByRole('button', { name: /^More actions/ }).click();
         await page.getByRole('menuitem', { name: 'Archive', exact: true }).click();
@@ -355,11 +358,11 @@ test.describe('focus returns', () => {
         await page.getByRole('menuitem', { name: 'Change stage or finish' }).click();
         await page.getByRole('menuitem', { name: 'Applied' }).click();
       }
-      await expect(sheet).toHaveCount(0);
+      await expect(page.locator('[data-job-view]')).toHaveCount(0);
       await undo(page, 'Acme', how);
       await expect(sheet).toBeVisible();
       await afterToasts(page);
-      const inPanel = () => page.evaluate(() => !!document.activeElement?.closest('[data-slot="sheet-content"]'));
+      const inPanel = () => page.evaluate(() => !!document.activeElement?.closest('[data-job-host], [data-slot="sheet-content"]'));
       expect(await inPanel(), `focus is in the panel, not on ${await active(page)}`).toBe(true);
       await page.keyboard.press('Tab');
       await frames(page);

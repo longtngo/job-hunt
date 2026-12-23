@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { touch } from './support';
+import { touch, jobBox } from './support';
 
 // Your own scores in a real browser: the card, the detail's Edit mode, keyboard, focus and the 360 px layout. The API is answered here (as in
 // focus.spec.ts) so the breakdown and your ratings are fixed; the real fake-pipeline path to a Bonus and equity row is in tracker.spec.ts.
@@ -97,7 +97,7 @@ for (const width of [1280, 360]) {
     await expect(page.getByRole('button', { name: 'Edit scores' })).toBeFocused();
     // Invariant 10 in a real browser: the panel's tile is the score the API stored and the box is computed here from the breakdown
     // and the weights the detail carries. Both read the same number.
-    await expect(page.getByRole('dialog').getByTestId('score')).toContainText('7.0');
+    await expect(jobBox(page).getByTestId('score')).toContainText('7.0');
     await expect(overall).toContainText('7.0');
     await page.keyboard.press('Escape'); // locked: Escape closes the panel
     const card = page.getByRole('article').filter({ hasText: 'Trase' });
@@ -254,7 +254,7 @@ test.describe('touch', () => {
       expect(b.height, name).toBe(44);
       expect(b.width, name).toBeGreaterThanOrEqual(44);
     }
-    const sheet = page.getByRole('dialog');
+    const sheet = jobBox(page);
     const scroller = sheet.locator('[data-job-scroll]'); // the job scrolls under its bar, not the whole panel
     const bar = sheet.getByRole('slider', { name: /^Skills/ });
     const yours = sheet.getByRole('list', { name: 'Score breakdown' }).locator('b');

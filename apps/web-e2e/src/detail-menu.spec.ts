@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { contrast, detail, job } from './support';
+import { contrast, detail, job, jobBox, stay } from './support';
 
 // The job's less frequent actions are behind ⋯, and Radix portals the menu outside the panel, so the items are only reachable from
 // the page. Only a real browser shows whether they are at a phone width, and whether the sheet still declares the right side
@@ -27,13 +27,11 @@ for (const width of [360, 390]) test.describe(`at ${width}px by touch`, () => {
     await page.getByRole('article').filter({ hasText: 'Acme' }).tap();
     await page.getByRole('button', { name: /^More actions/ }).tap();
     for (const item of ['Ask about this job', 'Change stage or finish', 'Read the post again', 'Research the company again', 'Score again', 'Archive']) await expect(page.getByRole('menuitem', { name: item, exact: true })).toBeVisible();
-    // These pin the declared side, not the rendered position: DetailSheet never passes a side, so data-side is SheetContent's
-    // 'right' default echoed on the element (sheet.tsx:51,63), and role is Radix dialog's own default. A phone layout that
-    // switched to side="bottom" as SnoozeMenu does (SnoozeMenu.tsx:47) would redden both, so the property is real, just
-    // narrower than "not a bottom sheet". Where the panel renders is CSS-driven; tracker.spec.ts measures its box at 360 px.
-    const sheet = page.locator('[data-slot="sheet-content"]');
-    await expect(sheet).toHaveAttribute('role', 'dialog');
-    await expect(sheet).toHaveAttribute('data-side', 'right');
+    // On a phone the job is a page of its own, not a panel over one.
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('menu')).toHaveCount(0);
+    await expect(page.locator('[data-job-host]')).toBeVisible();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
   });
 });
 
@@ -60,6 +58,7 @@ test('at 360px the bar with "Move back to Interviewing" and five tabs fit', asyn
 
 // One job at /?job=1 with the API answered here; `cur` is what the server says now, and every write is kept.
 async function one(page: Page, o: object, { apply = false, detailed = {} }: { apply?: boolean; detailed?: object } = {}) {
+  await stay(page); // these are about the job's own buttons
   const state = { cur: { ...job(1, 'Acme', o) } as Record<string, unknown>, writes: [] as { method: string; path: string }[] };
   await page.route((u) => u.pathname.startsWith('/api/'), (route) => {
     const path = new URL(route.request().url()).pathname, method = route.request().method();
@@ -76,6 +75,8 @@ async function one(page: Page, o: object, { apply = false, detailed = {} }: { ap
   });
   await page.goto('/?job=1');
   await expect(page.getByRole('toolbar', { name: /^Actions for/ })).toBeVisible();
+  // A job in a stage opens on the Board, as a sheet that slides in: measure and press it at rest.
+  await page.locator('[data-job-sheet]').evaluateAll((els) => Promise.all(els.flatMap((el) => el.getAnimations()).map((a) => a.finished)));
   return state;
 }
 // The page coming back to the front, which is when the app asks again.
@@ -133,9 +134,9 @@ for (const [size, width, height] of [['a desktop', 1440, 900], ['a phone', 390, 
 
 // What a person sees: nothing scrolls sideways, and the bar's buttons, Close and "..." are on screen and whole.
 const fits = async (page: Page) => page.evaluate(() => {
-  const sheet = document.querySelector<HTMLElement>('[data-slot="sheet-content"]')!;
+  const sheet = document.querySelector<HTMLElement>('[data-job-host], [data-slot="sheet-content"]')!;
   const over = [sheet, sheet.querySelector<HTMLElement>('[data-job-scroll]')!, ...sheet.querySelectorAll<HTMLElement>('[role="toolbar"], [role="tablist"]')].map((e) => e.scrollWidth - e.clientWidth);
-  const cut = [...sheet.querySelectorAll<HTMLElement>('[role="toolbar"] button, [role="toolbar"] a, button[aria-label="Close"], button[aria-label^="More actions"]')]
+  const cut = [...sheet.querySelectorAll<HTMLElement>('[role="toolbar"] button, [role="toolbar"] a, button[aria-label="Close"], [data-job-view] button[aria-label^="Ask about"], button[aria-label^="More actions"]')]
     .filter((e) => e.offsetParent).filter((e) => { const r = e.getBoundingClientRect(); return r.left < 0 || r.right > innerWidth + 0.5 || r.bottom > innerHeight + 0.5 || e.scrollWidth > e.clientWidth + 1; }).map((e) => e.textContent || e.getAttribute('aria-label'));
   const wide = [...sheet.querySelectorAll<HTMLElement>('*')].filter((e) => e.getBoundingClientRect().right > innerWidth + 0.5).slice(0, 3).map((e) => e.tagName + ' ' + e.className.toString().slice(0, 60) + ' ' + (e.textContent ?? '').slice(0, 30));
   return { over: Math.max(...over), cut, ...(Math.max(...over) > 0 && { wide }) };
@@ -221,7 +222,7 @@ test.describe('by touch', () => {
         await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
       };
       for (const opener of [/^More actions/, /^Snooze$/]) {
-        const back = (await page.getByRole('button', { name: 'Close' }).boundingBox())!;
+        const back = (await page.locator('[data-job-view]').getByRole('button', { name: 'Inbox' }).boundingBox())!;
         await page.getByRole('button', { name: opener }).tap();
         const sheet = page.getByRole(opener.source.startsWith('^More') ? 'menu' : 'dialog', opener.source.startsWith('^More') ? {} : { name: /^Snooze .* for$/ });
         await expect(sheet).toBeVisible();

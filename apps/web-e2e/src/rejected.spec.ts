@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { contrast, frames, noOverflow } from './support';
+import { contrast, frames, noOverflow, jobBox } from './support';
 
 // The Inbox's lists in a real browser: focus after a row leaves or comes back, targets and widths, and real touch on a phone. The API is
 // answered here (as in your-scores.spec.ts): the fake pipeline cannot make a rejection, a copy or a due follow-up.
@@ -215,6 +215,7 @@ test('typing in the search box while an Undo is on its way keeps focus and every
 // The panel's status menu moves the job out of the list; once the panel closes, focus goes on down the list, not to the page's top.
 for (const [listed, from, to] of [[ids, 102, 103], [ids, 103, 102], [[101], 101, null]] as const) {
   test(`a rejected job moved from its detail panel: closing the panel focuses ${to ? `row ${to} (from ${from})` : 'the list heading'}`, async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('jh.afterMove', '"close"'));
     await serve(page, [...listed]);
     await page.goto(toFiltered);
     await card(page, from).focus();
@@ -225,10 +226,10 @@ for (const [listed, from, to] of [[ids, 102, 103], [ids, 103, 102], [[101], 101,
     await page.getByRole('menuitem', { name: 'Applied' }).click();
     await patched;
     await expect(card(page, from)).toHaveCount(0);
-    await page.keyboard.press('Escape');
-    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.locator('[data-job-view]')).toHaveCount(0); // "Close the job": it closes by itself
     await frames(page);
-    await expect(to ? card(page, to) : page.locator('#inbox-list')).toBeFocused();
+    // With nothing left, the list's own heading (the empty list's, once it is drawn).
+    await expect(to ? card(page, to) : page.locator('#inbox-list:focus, h3[data-focus-home]:focus')).toBeFocused();
   });
 }
 
@@ -343,7 +344,7 @@ test.describe('on a phone', () => {
     await page.touchscreen.tap(at.x, at.y);
     await expect(card(page, 2)).toHaveCount(0);
     expect(patched).toEqual(['/api/jobs/1/status', '/api/jobs/2/status']);
-    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(jobBox(page)).toHaveCount(0);
   });
 
   test('the lists by tap; the bell opens a sheet that moves the day; a link takes pasted text', async ({ page }) => {

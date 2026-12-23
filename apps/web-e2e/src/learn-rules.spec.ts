@@ -1,5 +1,5 @@
 import { expect, test, type APIRequestContext } from '@playwright/test';
-import { openSettings } from './support';
+import { openSettings, jobBox } from './support';
 
 // Learning from comments on the real e2e API (fake AI): five jobs are scored, passed with a FAKE-RULE comment, the learn run writes one rule
 // ("Post title says rule-hit"), a new rule-hit/ post is rejected by it, and the Rejected card, the Learning row and the delete are driven.
@@ -45,7 +45,7 @@ test('comments teach a rule that rejects a new job, the card links to it, two mo
 
     // The rule link: the Profile tab opens on the row, in view and focused.
     await card(1).click();
-    await page.getByRole('dialog').getByRole('button', { name: 'See the rule' }).first().click(); // the line above the tabs and the score's own say the same
+    await jobBox(page).getByRole('button', { name: 'See the rule' }).first().click(); // the line above the tabs and the score's own say the same
     const ruleRow = page.locator('li[id^="rule-"]').filter({ hasText: RULE });
     await expect(ruleRow).toBeFocused();
     await expect(ruleRow).toBeInViewport({ ratio: 1 });

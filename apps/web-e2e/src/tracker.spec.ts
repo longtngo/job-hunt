@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { openSettings } from './support';
+import { openSettings, jobBox } from './support';
 
 // One shared server and database, so the flow is a single serial story (and the tests in this file run one after another).
 test.describe.configure({ mode: 'serial' });
@@ -64,7 +64,7 @@ test('add links, fix a login-gated one, apply, drag through the board, finish as
   await page.getByLabel('Text of the job post').fill(`Senior Engineer\nCompany: ${LONG_COMPANY}\nBuild and run TypeScript services.`);
   await page.getByRole('button', { name: 'Read it' }).click();
   await expect(failed).toHaveCount(0, WAIT);
-  await page.getByRole('button', { name: 'Inbox', exact: true }).click();
+  await page.getByRole('button', { name: /^To decide/ }).click(); // beside the list, the list is the way out
   const long = page.getByRole('article').filter({ hasText: LONG_COMPANY });
   await expect(long.getByTestId('score')).toContainText(/\d\.\d/, WAIT);
   await expect(scored).toHaveCount(3);
@@ -73,17 +73,15 @@ test('add links, fix a login-gated one, apply, drag through the board, finish as
   const bonus = page.getByRole('list', { name: 'Score breakdown' }).getByRole('listitem').filter({ has: page.getByText('Bonus and equity', { exact: true }) });
   await expect(bonus).toContainText('7.0', WAIT);
   await expect(bonus).toContainText('AI read: post: annual bonus and RSUs');
-  await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
   // Inbox: the panel does not scroll sideways and the long row stays inside it (the document never overflows: panels scroll).
-  const panel = page.getByRole('tabpanel');
+  const panel = page.locator('[role="tabpanel"][id$="content-inbox"]');
   expect(await noXScroll(panel)).toBe(true);
   expect(await fits(long, panel)).toBe(true);
   expect(await noXScroll(long)).toBe(true); // row clips nothing: its text truncates
 
   // I applied: Board shows it under Applied.
   await long.click();
-  await page.getByRole('dialog').getByRole('button', { name: 'I applied' }).click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
+  await jobBox(page).getByRole('button', { name: 'I applied' }).click();
   await page.getByRole('tab', { name: 'Board' }).click();
   const col = (name: string) => page.getByRole('region', { name });
   await expect(col('Applied').getByRole('article').filter({ hasText: LONG_COMPANY })).toHaveCount(1, WAIT);
@@ -106,9 +104,9 @@ test('add links, fix a login-gated one, apply, drag through the board, finish as
 
   // Detail: the job's tabs.
   await done.click();
-  await page.getByRole('dialog').getByRole('tab', { name: 'Job post' }).click();
-  await expect(page.getByRole('dialog').getByText('Salary as posted')).toBeVisible();
-  expect(await noXScroll(page.getByRole('dialog').locator('[data-job-scroll]'))).toBe(true); // the 120-char company name wraps in the header
+  await jobBox(page).getByRole('tab', { name: 'Job post' }).click();
+  await expect(jobBox(page).getByText('Salary as posted')).toBeVisible();
+  expect(await noXScroll(jobBox(page).locator('[data-job-scroll]'))).toBe(true); // the 120-char company name wraps in the header
 
   // 360 px phone width: the open panel fills the screen and nothing scrolls sideways.
   await page.getByRole('button', { name: 'Close' }).click();
@@ -118,7 +116,7 @@ test('add links, fix a login-gated one, apply, drag through the board, finish as
   expect((await page.getByRole('searchbox', { name: 'Find a job' }).boundingBox())!.width).toBeGreaterThan(230); // the whole title bar, not squeezed beside the buttons
   await page.getByRole('button', { name: 'Clear search' }).click();
   await page.getByRole('article').filter({ hasText: 'Acme' }).first().tap({ position: { x: 8, y: 8 } }); // the card's corner: its middle now holds the note's link to the other Acme job
-  const sheet = page.getByRole('dialog');
+  const sheet = jobBox(page);
   await expect(sheet.getByRole('tablist', { name: 'About this job' })).toBeVisible();
   await sheet.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished))); // measure at rest, not mid slide-in
   const box = (await sheet.boundingBox())!;
@@ -144,19 +142,18 @@ test('a post by an aggregator with no named client says so on the card and in th
   await page.getByLabel('Text of the job post').fill('Staff Engineer\nVia: Ladders\nBuild and run TypeScript services for a confidential client.');
   await page.getByRole('button', { name: 'Read it' }).click();
   await expect(failed).toHaveCount(0, WAIT);
-  await page.getByRole('button', { name: 'Inbox', exact: true }).click();
+  await page.getByRole('button', { name: /^To decide/ }).click(); // beside the list, the list is the way out
 
   const card = page.getByRole('article').filter({ hasText: 'Client not named · posted by Ladders' });
   await expect(card).toHaveCount(1, WAIT);
   await card.click();
-  const sheet = page.getByRole('dialog');
+  const sheet = jobBox(page);
   await expect(sheet.locator('[data-slot="job-subtitle"]')).toHaveText('Client not named via Ladders', WAIT);
   await expect(sheet.getByRole('button', { name: 'I know the company' })).toBeVisible();
   await sheet.getByRole('tab', { name: /^Company/ }).click();
   await expect(sheet.getByRole('heading', { name: 'The company is not named' })).toBeVisible(WAIT);
 
   // The Board card names it the same way, in the Inbox column.
-  await sheet.getByRole('button', { name: 'Close' }).click();
   await page.getByRole('tab', { name: 'Board' }).click();
   const boardCard = page.getByRole('region', { name: 'Inbox' }).getByRole('article').filter({ hasText: 'Client not named' });
   await expect(boardCard).toHaveCount(1, WAIT);

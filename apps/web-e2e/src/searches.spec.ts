@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { jobBox } from './support';
 
 const FOUND = ['https://boards.greenhouse.io/acme/jobs/1', 'https://jobs.lever.co/beta/2'];
 
@@ -28,8 +29,8 @@ test('a run with a cap of 1 adds one job, and Add anyway adds the one over the c
   await expect(row('Acme').getByRole('button', { name: 'Add anyway' })).toHaveCount(0);
   await row('Acme').getByRole('button', { name: 'Open' }).click(); // opens the job it added
   // Other specs' jobs are Acme too: the search's own job is the one whose original post is the link found.
-  await expect(page.getByRole('dialog').getByRole('link', { name: 'Open post' })).toHaveAttribute('href', FOUND[0]);
-  await page.keyboard.press('Escape');
+  await expect(jobBox(page).getByRole('link', { name: 'Open post' })).toHaveAttribute('href', FOUND[0]);
+  await page.goBack(); // the job opened in the Inbox; Back is the way to the search again
   await expect(row('Beta').getByRole('button', { name: 'Open' })).toHaveCount(0);
 
   await row('Beta').getByRole('button', { name: 'Add anyway' }).click();

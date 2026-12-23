@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { detail, job, noOverflow } from './support';
+import { detail, job, noOverflow, jobBox } from './support';
 
 const other = { id: 85, company: 'CircleCI', companySource: 'post', via: [], url: 'https://x/85', status: 'done', archived: false, title: 'Staff Software Engineer, Delivery Engineering',
   history: [{ kind: 'applied', at: '2026-12-04T12:00:00.000Z' }, { kind: 'done', outcome: 'Rejected', at: '2026-12-06T12:00:00.000Z' }] };
@@ -26,7 +26,7 @@ for (const width of [1280, 360]) {
     const posts = await serve(page);
     await page.goto('/');
     await page.locator('article[data-job-id="202"]').click();
-    const card = page.getByRole('dialog');
+    const card = jobBox(page);
     await expect(card).toContainText('Looks like the same role as CircleCI - Staff Software Engineer, Delivery Engineering.');
     await expect(card).toContainText('Apply for me is off for this job.');
     await expect(card.getByRole('button', { name: 'Apply for me' })).toHaveCount(0);
@@ -43,7 +43,7 @@ test('the armed button reverts after five seconds and a later press re-arms', as
   const posts = await serve(page);
   await page.goto('/');
   await page.locator('article[data-job-id="202"]').click();
-  const card = page.getByRole('dialog');
+  const card = jobBox(page);
   await card.getByRole('button', { name: 'Apply anyway?' }).click();
   await page.clock.fastForward(5000);
   await expect(card.getByRole('button', { name: 'Apply anyway?' })).toBeVisible();
