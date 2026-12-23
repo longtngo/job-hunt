@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
+import { useId, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { ACTIVITY_KINDS, MIN_DAY, type ActivityKind, type ActivityWho } from '@jh/shared';
 import { DropdownMenu as Menu } from 'radix-ui';
@@ -23,7 +23,7 @@ const day = (d: string, today: string) => new Date(`${d}T12:00:00`).toLocaleDate
 export function rangeLabel(f: ActivityFilters, today: string): string {
   if (f.preset !== 'custom') return PRESETS.find((p) => p.key === f.preset)!.label;
   const { from, to } = range(f, today);
-  return from ? `${day(from, today)} to ${day(to, today)}` : `Up to ${day(to, today)}`;
+  return !from ? `Up to ${day(to, today)}` : from === to ? day(to, today) : `${day(from, today)} to ${day(to, today)}`;
 }
 const kindLabel = (f: ActivityFilters) => {
   const same = (a: ActivityKind[]) => a.length === f.kinds.length && a.every((k) => f.kinds.includes(k));
@@ -76,17 +76,15 @@ function Tick({ checked, onChange, count, children }: { checked: boolean; onChan
 }
 
 /** The four pickers: how long, what, by whom, grouped how. */
-export function Filters({ f, set, today, counts }: { f: ActivityFilters; set: (f: ActivityFilters) => void; today: string; counts: Record<ActivityKind, number> }) {
+export function Filters({ f, set, today, counts, rangeButton, onDates }: { f: ActivityFilters; set: (f: ActivityFilters) => void; today: string; counts: Record<ActivityKind, number>; rangeButton: RefObject<HTMLButtonElement | null>; onDates: () => void }) {
   const compact = useCompact();
-  const [dates, setDates] = useState(false);
-  const rangeButton = useRef<HTMLButtonElement>(null);
   const keep = (e: Event, kinds: ActivityKind[]) => { e.preventDefault(); set({ ...f, kinds }); };
   return (
     <>
       <Pick name="Time range" label={rangeLabel(f, today)} triggerRef={rangeButton}>
         <Radios value={f.preset} options={PRESETS} onPick={(preset) => set({ ...f, preset, from: null, to: null })} />
         <DropdownMenuSeparator />
-        <DropdownMenuItem className={ROW} onSelect={() => setDates(true)}>Pick dates...</DropdownMenuItem>
+        <DropdownMenuItem className={ROW} onSelect={onDates}>Pick dates...</DropdownMenuItem>
       </Pick>
       <Pick name="Kinds of event" label={kindLabel(f)}>
         <DropdownMenuItem className={ROW} onSelect={(e) => keep(e, [...ACTIVITY_KINDS])}>All kinds</DropdownMenuItem>
@@ -105,13 +103,19 @@ export function Filters({ f, set, today, counts }: { f: ActivityFilters; set: (f
       <Pick name="Grouping" label={GROUPS.find((g) => g.key === f.group)!.label}>
         <Radios value={f.group} options={GROUPS} onPick={(group) => set({ ...f, group })} />
       </Pick>
-      <Dialog open={dates} onOpenChange={setDates}>
-        <DialogContent showCloseButton={false} aria-describedby={undefined} onCloseAutoFocus={(e) => { e.preventDefault(); rangeButton.current?.focus(); }}>
-          <DialogTitle>Pick dates</DialogTitle>
-          <DatesForm f={f} today={today} onCancel={() => setDates(false)} onShow={(from, to) => { set({ ...f, preset: 'custom', from, to }); setDates(false); }} />
-        </DialogContent>
-      </Dialog>
     </>
+  );
+}
+
+/** Drawn by the page outside its two layouts, so turning the screen keeps the box and what was typed in it. */
+export function DatesDialog({ open, onClose, f, set, today, back }: { open: boolean; onClose: () => void; f: ActivityFilters; set: (f: ActivityFilters) => void; today: string; /** Where focus goes on closing. */ back: () => HTMLElement | null }) {
+  return (
+    <Dialog open={open} onOpenChange={(o) => { if (!o) onClose(); }}>
+      <DialogContent showCloseButton={false} aria-describedby={undefined} onCloseAutoFocus={(e) => { e.preventDefault(); back()?.focus(); }}>
+        <DialogTitle>Pick dates</DialogTitle>
+        <DatesForm f={f} today={today} onCancel={onClose} onShow={(from, to) => { set({ ...f, preset: 'custom', from, to }); onClose(); }} />
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -121,30 +125,35 @@ function DatesForm({ f, today, onShow, onCancel }: { f: ActivityFilters; today: 
   const [now] = useState(() => range(f, today));
   const [from, setFrom] = useState(now.from ?? '');
   const [to, setTo] = useState(now.to);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ field: number; text: string } | null>(null);
+  const errorId = useId();
   const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const fields = [...e.currentTarget.querySelectorAll('input')];
     // A half-typed date reads as empty: it is not "no start".
-    const half = fields.find((el) => el.validity.badInput);
-    const bad = half ? 'Finish the date, or clear it.'
-      : [from, to].some((v) => v && !isDayInput(v)) ? `Pick a date from ${MIN_DAY.slice(0, 4)} on.`
-        : to > today ? 'The end date is after today.'
-          : from > (to || today) ? (to ? 'The end date is before the start.' : 'The start date is after today.') : null;
-    if (bad) { setError(bad); (half ?? fields[from > today && !to ? 0 : 1]).focus(); return; }
+    const half = fields.findIndex((el) => el.validity.badInput);
+    const outside = [from, to].findIndex((v) => v && !isDayInput(v));
+    const bad = half >= 0 ? { field: half, text: 'Finish the date, or clear it.' }
+      : outside >= 0 ? { field: outside, text: `Pick a date from ${MIN_DAY.slice(0, 4)} on.` }
+        : to > today ? { field: 1, text: 'The end date is after today.' }
+          : from > (to || today) ? (to ? { field: 1, text: 'The end date is before the start.' } : { field: 0, text: 'The start date is after today.' }) : null;
+    if (bad) { setError(bad); fields[bad.field].focus(); return; }
     onShow(from || null, to && to !== today ? to : null); // an end of today, or none, follows today
   };
   const h = compact ? 'h-11' : 'h-9';
-  const field = (label: string, value: string, change: (v: string) => void) => (
-    <label className="grid gap-1 text-sm font-semibold">{label}
-      <Input type="date" max={today} value={value} className={cn('font-normal', h, compact && 'text-base')} onChange={(e) => { change(e.target.value); setError(null); }} />
+  const field = (n: number, label: string, value: string, change: (v: string) => void) => (
+    <label className="grid content-start gap-1 text-sm font-semibold">{label}
+      <Input type="date" max={today} value={value} className={cn('font-normal', h, compact && 'text-base')} onChange={(e) => { change(e.target.value); setError(null); }}
+        aria-invalid={error?.field === n || undefined} aria-describedby={error?.field === n ? errorId : undefined} />
     </label>
   );
   return (
     <form noValidate onSubmit={submit} className="grid gap-3">
-      {field('From', from, setFrom)}
-      {field('To', to, setTo)}
-      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(10rem,100%),1fr))] gap-3">
+        {field(0, 'From', from, setFrom)}
+        {field(1, 'To', to, setTo)}
+      </div>
+      {error && <p id={errorId} role="alert" className="text-sm text-destructive">{error.text}</p>}
       <div className="flex justify-end gap-2">
         <Button type="button" variant="outline" className={h} onClick={onCancel}>Cancel</Button>
         <Button type="submit" className={h}>Show</Button>

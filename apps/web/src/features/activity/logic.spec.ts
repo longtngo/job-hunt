@@ -139,6 +139,7 @@ describe('activity logic', () => {
     expect(words('Moved to Done by the AI as a copy: same job as A - B, 92% sure')).toBe('Filtered as a copy: same job as A - B, 92% sure');
     expect(words('Auto-dismissed: fit score 4.0 is below your line of 6.')).toBe('Filtered: fit score 4.0 is below your line of 6.');
     expect(words('Passed')).toBe('Passed');
+    for (const typed of ['Search "Moved to Done fans" ran', 'Found by search "Auto-dismissed: no"', 'Found by search "Done: all"']) expect(words(typed)).toBe(typed);
   });
 
   it('names', () => {

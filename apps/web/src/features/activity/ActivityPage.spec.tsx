@@ -278,7 +278,7 @@ describe('ActivityPage: totals, chart, list and day totals count the same events
     events = [ev({ at: `${day(2)}T10:00:00` }), ev({ at: `${day(2)}T11:00:00` }), ev({ at: `${day(2)}T12:00:00`, kind: 'ai', who: 'ai' })];
     show();
     await ready();
-    expect(screen.getByRole('img', { name: `Events per day, ${day(6)} to ${day(0)}, busiest day: 2` })).toBeTruthy();
+    expect(chart()!.getAttribute('aria-label')).toContain(`Events per day, ${day(6)} to ${day(0)}, busiest day: 2. `);
     expect(screen.getByText('Busiest day: 2')).toBeTruthy(); // the AI row is unticked, so not counted
     expect(within(chart()!).getByText('Today')).toBeTruthy();
     tick('AI work');
@@ -384,7 +384,7 @@ describe('ActivityPage rows', () => {
     const r = screen.getByText('Moved to Applied').closest('li')!;
     expect(within(r).getByText('because')).toBeTruthy();
     expect(within(r).getByText('AI')).toBeTruthy();
-    expect(r.textContent).toContain('Acme · Dev');
+    expect(r.textContent).toContain('Acme, Dev');
     fireEvent.click(within(r).getByRole('button'));
     fireEvent.click(btn(/Job #9/));
     expect(seen.opened).toEqual([1, 9]);
@@ -620,5 +620,151 @@ describe('ActivityPage on a phone', () => {
     expect(screen.getByRole('menu')).toBeTruthy();
     await back();
     expect(document.querySelector('#activity-filters')!.hasAttribute('hidden')).toBe(false);
+  });
+});
+
+const short = (d: string) => new Date(`${d}T12:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+const whats = () => [...document.querySelectorAll('li[data-row] b')].map((b) => b.textContent);
+const find = (q: string) => fireEvent.change(screen.getByLabelText('Find in activity'), { target: { value: q } });
+
+/** The page as the app holds it: unmounted when a job opens, mounted again with the same filters. */
+function Away() {
+  const [f, setF] = useState(DEFAULT_FILTERS);
+  const [away, setAway] = useState(false);
+  seen.filters = f;
+  return away ? <button type="button" onClick={(e) => { e.currentTarget.blur(); setAway(false); }}>Come back</button>
+    : <ActivityPage filters={f} onFilters={setF} onOpen={() => setAway(true)} onAdd={() => undefined} />;
+}
+
+describe('ActivityPage fix round 1', () => {
+  it('a row that reads Filtered or Passed is counted as one, however it was stored', async () => {
+    jobs = [job(1, { company: 'Acme', title: 'Dev', status: 'done', outcome: 'Abandoned', ended: 'passed' }), job(2), job(3, { status: 'done', outcome: 'Abandoned', ended: 'noReply' })];
+    events = [ev({ kind: 'status', text: 'Done: Abandoned' }), ev({ kind: 'status', jobId: 2, text: 'Moved to Done by the AI as a copy: same job as A - B' }), ev({ kind: 'status', jobId: 3, text: 'Done: Abandoned' })];
+    show();
+    await ready();
+    await waitFor(() => expect(num('Passed, filtered or archived')).toBe(2));
+    expect(kindCount('Passed, filtered or archived')).toBe(2);
+    expect(kindCount('Stage changes')).toBe(1);
+    fireEvent.click(tile('Passed, filtered or archived'));
+    expect(whats()).toEqual(['Passed', 'Filtered as a copy: same job as A - B']);
+    expect(total()).toBe(2);
+    fireEvent.click(tile('Passed, filtered or archived'));
+    tick(/^Passed, filtered/);
+    expect(whats()).toEqual(['No reply']);
+  });
+
+  it('archiving a finished job does not take its ending away', async () => {
+    jobs = [job(1, { company: 'Acme', title: 'Dev', status: 'done', outcome: 'Abandoned', ended: 'noReply' })];
+    events = [ev({ kind: 'dismiss', text: 'Archived' }), ev({ kind: 'status', text: 'Done: Abandoned', at: `${day(1)}T10:00:00` })];
+    show();
+    await ready();
+    await waitFor(() => expect(whats()).toEqual(['Archived', 'No reply']));
+  });
+
+  it('the text box finds the words on screen, and a row as it reads', async () => {
+    jobs = [job(1, { company: 'Kilo', title: 'Dev' })];
+    events = [ev({ text: 'Added by hand' }), ev({ kind: 'status', text: 'Moved to Done by the AI as a copy' })];
+    show();
+    await ready();
+    await screen.findAllByText(/Kilo, Dev/);
+    for (const [q, what] of [['Filtered as a copy', 'Filtered as a copy'], ['Added by hand Kilo', 'Added by hand'], ['added by hand kilo, dev', 'Added by hand']]) {
+      find(q);
+      expect(whats()).toEqual([what]);
+    }
+  });
+
+  it('back from a job, what was loaded is still loaded and focus is on the row', async () => {
+    events = many(130);
+    renderWithClient(<Away />);
+    await ready();
+    click('Show 60 more');
+    const row = () => rows()[100].querySelector('button')!;
+    const said = row().textContent;
+    row().focus();
+    fireEvent.click(row());
+    click('Come back');
+    expect(rows().length).toBe(120);
+    expect(row().textContent).toBe(said);
+    expect(document.activeElement).toBe(row());
+    // once: the next arrival takes no focus
+    fireEvent.click(rows()[0].querySelector('button')!);
+    click('Come back');
+    expect(document.activeElement).toBe(rows()[0].firstElementChild);
+    group('job'); group('day'); // a filter change starts at the top again
+    expect(rows().length).toBe(60);
+  });
+
+  it('back from a job, the groups opened and their extra rows are still open', async () => {
+    jobs = [1, 2, 3].map((i) => job(i, { company: `Co${i}`, title: 'T' }));
+    events = [ev({ jobId: 1 }), ev({ jobId: 2 }), ...Array.from({ length: 55 }, (_, i) => ev({ jobId: 3, text: `Rated ${i}`, kind: 'rating', at: `${day(1)}T10:${String(59 - i).padStart(2, '0')}:00` }))];
+    renderWithClient(<Away />);
+    await ready();
+    group('job');
+    const head = (n: number) => screen.getByRole('button', { name: new RegExp(`^Co${n}.*Last activity`) });
+    fireEvent.click(head(1)); // shut one of the open ones
+    fireEvent.click(head(3));
+    click('Show 5 more for this job');
+    const row = () => screen.getByText('Rated 54').closest('button')!;
+    fireEvent.click(row());
+    click('Come back');
+    expect([1, 2, 3].map((n) => head(n).getAttribute('aria-expanded'))).toEqual(['false', 'true', 'true']);
+    expect(document.activeElement).toBe(row());
+  });
+
+  it('a From before 2000 is pointed at: focus, aria-invalid and the message', async () => {
+    events = many(1);
+    show();
+    await ready();
+    await dates('1999-05-01', null);
+    const from = input('From');
+    expect(document.activeElement).toBe(from);
+    expect(from.getAttribute('aria-invalid')).toBe('true');
+    expect(document.getElementById(from.getAttribute('aria-describedby')!)!.textContent).toBe('Pick a date from 2000 on.');
+    expect(input('To').getAttribute('aria-invalid')).toBeNull();
+    type('From', day(1));
+    expect(input('From').getAttribute('aria-invalid')).toBeNull();
+    type('To', day(3));
+    click('Show');
+    expect([document.activeElement, input('To').getAttribute('aria-invalid')]).toEqual([input('To'), 'true']);
+  });
+
+  it('one day of your own is named once', async () => {
+    events = many(1);
+    show();
+    await ready();
+    await dates(day(1), day(1));
+    expect(picker('Time range').textContent).toBe(short(day(1)));
+  });
+
+  it('the chart says each day up to 31 days, not beyond', async () => {
+    events = [ev({ at: `${day(1)}T10:00:00` }), ev(), ev()];
+    show();
+    await ready();
+    const label = () => chart()!.getAttribute('aria-label')!;
+    expect(label()).toContain(`${short(day(1))}: 1, ${short(day(0))}: 2`);
+    expect(label()).toContain(`${short(day(6))}: 0`);
+    await dates(day(30), null);
+    expect(label()).toContain(`${short(day(30))}: 0`);
+    await dates(day(31), null);
+    expect(label()).not.toContain(`${short(day(0))}:`);
+  });
+
+  it('the date box, and what was typed in it, stays when the screen turns', async () => {
+    const real = window.matchMedia;
+    let phone = false;
+    const listeners = new Set<() => void>();
+    window.matchMedia = ((q: string) => ({ ...real(q), get matches() { return q.includes('840px') && phone; }, addEventListener: (_: string, f: () => void) => listeners.add(f), removeEventListener: (_: string, f: () => void) => listeners.delete(f) })) as unknown as typeof window.matchMedia;
+    try {
+      events = many(1);
+      show();
+      await ready();
+      await pickDates();
+      type('From', day(3));
+      act(() => { phone = true; listeners.forEach((f) => f()); });
+      expect(input('From').value).toBe(day(3));
+      click('Show');
+      expect(seen.filters).toMatchObject({ preset: 'custom', from: day(3) });
+      await waitFor(() => expect(document.activeElement).toBe(btn('Filter and totals')));
+    } finally { window.matchMedia = real; }
   });
 });

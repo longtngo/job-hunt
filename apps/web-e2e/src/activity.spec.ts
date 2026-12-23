@@ -141,3 +141,51 @@ test.describe('on a phone, by touch', () => {
     await expect(page.getByRole('heading', { name: 'Activity', level: 2 })).toBeFocused();
   });
 });
+
+// Back from a job: what was loaded is loaded, and the row that was opened has the focus and is on screen.
+for (const [name, size, touch] of [['desktop', { width: 1280, height: 800 }, false], ['phone', { width: 390, height: 844 }, true]] as const) {
+  test.describe(`back from a job, ${name}`, () => {
+    test.use({ viewport: size, hasTouch: touch, isMobile: touch });
+    test('lands on the row it was opened from', async ({ page }) => {
+      const made = await page.request.post('/api/jobs/manual', { headers: { 'x-job-hunt': '1' }, data: { company: `Back ${name} ${Date.now()}`, title: 'Engineer', description: 'Company: Back\nBuild services.' } });
+      const { created: { id } } = (await made.json()) as { created: { id: number } };
+      const events = Array.from({ length: 130 }, (_, i) => ({ ...event(0, `Ran ${i}`), jobId: id }));
+      await page.route('**/api/activity', (route) => route.fulfill({ json: { events } }));
+      await page.goto('/?tab=activity');
+      const press = (l: ReturnType<Page['locator']>) => (touch ? l.tap() : l.click());
+      await press(page.getByRole('button', { name: 'Show 60 more' }));
+      const row = page.getByRole('button', { name: /Ran 100 / });
+      await press(row);
+      await expect(jobBox(page).getByRole('heading').first()).toBeVisible();
+      await page.goBack();
+      await expect(page.getByRole('listitem')).toHaveCount(120);
+      await expect(row).toBeFocused();
+      await expect(row).toBeInViewport();
+    });
+  });
+}
+
+for (const scheme of ['light', 'dark'] as const) {
+  test(`a pressed total reads at 4.5 to 1 or better, ${scheme}`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.route('**/api/activity', (route) => route.fulfill({ json: { events: [{ ...event(0, 'Ran search now'), failed: true }] } }));
+    await page.goto('/?tab=activity');
+    const tile = page.getByRole('group', { name: 'Show only' }).getByRole('button', { name: /Failures$/ });
+    await tile.click();
+    await expect(tile).toHaveAttribute('aria-pressed', 'true');
+    await page.mouse.move(0, 0);
+    // The colours as painted, whatever space the tokens are written in; the lowest ratio of the tile's two texts against its fill.
+    const lowest = () => tile.evaluate((el) => {
+      const c = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!;
+      const lum = (colour: string) => {
+        c.fillStyle = colour;
+        c.fillRect(0, 0, 1, 1);
+        const [r, g, b] = [...c.getImageData(0, 0, 1, 1).data].map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      const fill = lum(getComputedStyle(el).backgroundColor);
+      return Math.min(...[...el.children].map((t) => { const x = lum(getComputedStyle(t).color); return (Math.max(x, fill) + 0.05) / (Math.min(x, fill) + 0.05); }));
+    });
+    await expect.poll(lowest).toBeGreaterThanOrEqual(4.5);
+  });
+}

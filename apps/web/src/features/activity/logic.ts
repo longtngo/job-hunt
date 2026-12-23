@@ -1,9 +1,12 @@
 import { ACTIVITY_KINDS, IsoDate, MIN_DAY, addDays, daysBetween, endedWord, localDay, statusLabel, type ActivityEvent, type ActivityKind, type ActivityWho, type JobSummary } from '@jh/shared';
-import { jobAndTitle } from '@/lib/format';
+import { jobInSentence } from '@/lib/format';
 
 export type Preset = 'today' | '7' | '30' | 'month' | 'all' | 'custom';
 export type TileKey = 'added' | 'applied' | 'rounds' | 'dismissed' | 'rated' | 'failed';
-export interface ActivityFilters { group: 'day' | 'job'; preset: Preset; from: string | null; to: string | null; kinds: ActivityKind[]; who: 'all' | ActivityWho; q: string; failedOnly: boolean; tile: TileKey | null }
+export interface ActivityFilters { group: 'day' | 'job'; preset: Preset; from: string | null; to: string | null; kinds: ActivityKind[]; who: 'all' | ActivityWho; q: string; failedOnly: boolean; tile: TileKey | null; kept?: Kept }
+/** Where the list was, kept with the filters for coming back from a job: rows loaded, job groups the person opened or shut, those showing
+ * all their rows, and the row last opened (dropped once focus is back on it). A filter change starts over. */
+export interface Kept { page?: number; open?: Record<string, boolean>; full?: Record<string, boolean>; row?: string }
 
 export const DEFAULT_FILTERS: ActivityFilters = { group: 'day', preset: '7', from: null, to: null, kinds: ACTIVITY_KINDS.filter((k) => k !== 'ai'), who: 'all', q: '', failedOnly: false, tile: null };
 
@@ -47,12 +50,17 @@ export function withDays(events: ActivityEvent[]): Omit<Row, 'name' | 'search'>[
 /** The server's stored sentence in the app's words: Finished, Filtered. `ended` is how the job stands now, given for its newest move only. */
 export function words(text: string, ended?: JobSummary['ended']): string {
   if (text === 'Done: Abandoned') return ended ? endedWord(ended) : 'Finished';
+  // Each pattern is the server's sentence from its start: a name a person typed, further in, is left as typed.
+  if (text === `Moved to ${statusLabel('done')}`) return 'Moved to Finished';
   return text
     .replace(/^Done: /, 'Finished: ')
-    .replace(`Moved to ${statusLabel('done')} by the AI as a copy`, 'Filtered as a copy')
-    .replace(`Moved to ${statusLabel('done')}`, 'Moved to Finished')
+    .replace(new RegExp(`^Moved to ${statusLabel('done')} by the AI as a copy(?=:|$)`), 'Filtered as a copy')
     .replace(/^Auto-dismissed/, 'Filtered');
 }
+
+/** The kind a row counts as, by what it reads: the server stores some passes and filtered copies as stage changes. Row, totals, menu and
+ * chart all take it from here. */
+const kindOf = (kind: ActivityKind, text: string): ActivityKind => (kind === 'status' && /^(Passed$|Filtered\b)/.test(text) ? 'dismiss' : kind);
 
 /** Memo 2 (depends on rows and jobs): the words shown, the job's name and the lowercased search text. Rows arrive newest first. */
 export function withNames(rows: ReturnType<typeof withDays>, jobs: JobSummary[] | undefined): Row[] {
@@ -60,11 +68,12 @@ export function withNames(rows: ReturnType<typeof withDays>, jobs: JobSummary[] 
   const moved = new Set<number>(); // jobs whose newest move is already past
   return rows.map((r) => {
     const job = r.jobId == null ? undefined : byId.get(r.jobId);
-    const name = r.jobId == null ? '' : job ? jobAndTitle(job) : `Job #${r.jobId}`;
+    const name = r.jobId == null ? '' : job ? [jobInSentence(job), job.title].filter(Boolean).join(', ') : `Job #${r.jobId}`;
     let ended: JobSummary['ended'];
-    if (r.jobId != null && (r.kind === 'status' || r.kind === 'dismiss') && !moved.has(r.jobId)) { moved.add(r.jobId); ended = job?.ended; }
+    if (r.jobId != null && (r.kind === 'status' || r.kind === 'dismiss') && r.text !== 'Archived' && !moved.has(r.jobId)) { moved.add(r.jobId); ended = job?.ended; }
     const text = words(r.text, ended);
-    return { ...r, text, name, search: `${name} ${text} ${r.detail ?? ''}`.toLowerCase() };
+    // In the order a row reads, so a row can be searched as it stands.
+    return { ...r, kind: kindOf(r.kind, text), text, name, search: `${text} ${name} ${r.detail ?? ''}`.toLowerCase() };
   });
 }
 
