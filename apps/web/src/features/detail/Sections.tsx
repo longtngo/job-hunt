@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { useDrafts } from '@/lib/drafts';
+import { useDraft, useSave } from '@/lib/drafts';
 import { createPortal } from 'react-dom';
 import { useIsMutating, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { ChevronRight, MessageSquare, Minus, Check, Pencil, RotateCcw } from 'lucide-react';
@@ -314,7 +314,8 @@ const unsaved = new WeakMap<QueryClient, Map<number, YourScoresPatch>>();
 export const scoresNotSaved = (qc: QueryClient, id: number) => !!unsaved.get(qc)?.has(id);
 
 /** A job held in Filtered for its score: your line, the way to the rules, and the move to the Inbox. `before`: the ratings an Undo puts back. */
-export interface Filtered { line: number; onRules?: () => void; onMove: (before: YourScoresPatch, sent: YourScoresPatch) => Promise<unknown> }
+export interface Filtered { line: number; onRules?: () => void; /** Called at the press; what it gives runs once the scores are saved. */
+  onMove: () => (before: YourScoresPatch, sent: YourScoresPatch) => Promise<unknown> }
 
 /** The score breakdown: locked until Edit scores, then a draft that only Save scores sends, all changes in one PUT. Cancel and Escape drop
  * the draft; leaving the job keeps it. */
@@ -366,7 +367,8 @@ function YourBreakdown({ d, filtered }: { d: JobDetail; filtered?: Filtered }) {
     const changed = draftChanges(d, draft ?? {}, saved);
     const before = Object.fromEntries(Object.keys(changed).map((k) => [k, saved[k as BreakdownKey] ?? null])) as YourScoresPatch;
     // Saved first, moved after: a failed save moves nothing.
-    const after = () => { leave(); return clears ? filtered?.onMove(before, changed) : undefined; };
+    const move = clears ? filtered?.onMove() : undefined;
+    const after = () => { leave(); return move?.(before, changed); };
     if (!Object.keys(changed).length) return clears ? flow.mutate(async () => after()) : leave();
     // mutateAsync: the box can be gone before it settles (sheet closed, Why collapsed), and then a toast must say it failed.
     const lost = track(`scores-${d.id}`, copy.yours.lostSaveError(jobInSentence(d)));
@@ -500,34 +502,32 @@ export const companySummary = ({ companyResearch: c }: JobDetail) => {
 
 /** "I know the company" and "Not the company?": a name box that researches the typed company. The server's 400 shows under it. */
 export function KnowClient({ id, draft = 'company', label, link = false, hidden = false, className }: { id: number; /** Which of the job's two boxes: each keeps its own typed name. */ draft?: string; label: string; link?: boolean; /** No button now; a box already open stays, with what was typed. */ hidden?: boolean; className?: string }) {
-  const drafts = useDrafts<string>();
   const key = `client-${id}-${draft}`;
-  const [left] = useState(() => drafts.get(key));
-  const [open, setOpen] = useState(left !== undefined);
-  const [name, setName] = useState(left ?? '');
-  useEffect(() => { if (open) drafts.set(key, name); });
+  const { value: { name }, set, left } = useDraft(key, { name: '' });
+  const [open, setOpen] = useState(left);
   const errId = useId();
   const run = useRun({ silent: true });
   const opener = useRef<HTMLButtonElement>(null);
   const refocus = useRef(false);
+  const saving = useSave(key, () => { setOpen(false); set('name', ''); });
   // Closing (Save, Cancel, Escape) gives focus back to the button that opened the box, which mounts again on close.
   useEffect(() => {
     if (!open && refocus.current) opener.current?.focus();
     refocus.current = false;
   }, [open]);
   if (!open) return hidden ? null : <Button ref={opener} size="sm" variant={link ? 'link' : 'outline'} className={cn(link ? 'h-auto max-w-full shrink p-0 text-left text-sm whitespace-normal underline' : 'h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11', className)} onClick={() => setOpen(true)}>{label}</Button>;
-  const close = () => { drafts.delete(key); refocus.current = true; setOpen(false); setName(''); run.reset(); };
-  const ready = !!name.trim() && !run.isPending;
+  const close = () => { saving.drop(); refocus.current = true; setOpen(false); set('name', ''); run.reset(); };
+  const ready = !!name.trim() && !saving.busy;
   return (
     // A form, so Enter in the box saves; Escape anywhere in it cancels the box only (data-own-escape: the panel leaves that Escape alone).
     <form
       data-own-escape
       className="mt-2 grid w-full min-w-0 grid-cols-[minmax(0,1fr)] gap-1.5"
-      onSubmit={(e) => { e.preventDefault(); if (ready) run.mutate({ id, kind: 'research', client: name }, { onSuccess: close }); }}
+      onSubmit={(e) => { e.preventDefault(); if (ready) saving.save(() => run.mutateAsync({ id, kind: 'research', client: name }), close); }}
       onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } }}
     >
       <div className="flex flex-wrap gap-1.5">
-        <Input aria-label="Company name" placeholder="Company name" maxLength={120} autoFocus={left === undefined} value={name} aria-invalid={inputRefused(run.error) || undefined} aria-describedby={run.error ? errId : undefined} className="w-auto min-w-0 flex-1 basis-48" onChange={(e) => setName(e.target.value)} />
+        <Input aria-label="Company name" placeholder="Company name" maxLength={120} autoFocus={!left} value={name} aria-invalid={inputRefused(run.error) || undefined} aria-describedby={run.error ? errId : undefined} className="w-auto min-w-0 flex-1 basis-48" onChange={(e) => set('name', e.target.value)} />
         <Button type="submit" size="sm" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" disabled={!ready}>Save and research</Button>
         <Button type="button" size="sm" variant="ghost" className="h-9 max-[839px]:h-11" onClick={close}>Cancel</Button>
       </div>

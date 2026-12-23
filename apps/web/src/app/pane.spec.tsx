@@ -395,3 +395,149 @@ it('Escape in the pane drops a score edit and keeps the job', async () => {
   await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Edit scores' })).toBeTruthy());
   expect(window.location.search).toBe('?job=2');
 });
+
+const later2 = () => act(() => new Promise<void>((r) => setTimeout(r, 100)));
+const tabTo = (name: RegExp) => fireEvent.mouseDown(within(pane()).getByRole('tab', { name }), { button: 0 });
+const goTo = async (id: number, company: string) => { fireEvent.click(row(id)); await shows(company); await later2(); };
+const round = (o: object = {}) => ({ id: 31, n: 1, kind: 'Screen', scheduledAt: null, people: [], notes: 'old', outcome: null, ...o });
+
+it('Save and move to Inbox, answered after the person opened another job, moves nothing', async () => {
+  serveFiltered();
+  const g = gate();
+  server.use(
+    http.put('*/api/jobs/3/scores', async () => { await g.wait; return HttpResponse.json({}); }),
+    http.post('*/api/jobs/3/move-back', () => HttpResponse.json({})),
+  );
+  window.history.replaceState(null, '', '/?list=filtered');
+  renderApp();
+  await shows('Cyan');
+  await later();
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Edit scores' }));
+  for (const range of pane().querySelectorAll('input[type="range"]')) fireEvent.change(range, { target: { value: '10' } });
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Save and move to Inbox' }));
+  await goTo(1, 'Acme');
+  await g.open();
+  expect(window.location.search).toBe('?list=filtered&job=1');
+});
+
+it('the icon on the open job\'s row in Filtered follows "After you decide"; another row\'s keeps the open job', async () => {
+  serveFiltered();
+  server.use(http.post('*/api/jobs/:id/move-back', ({ params }) => { jobs = jobs.map((j) => (j.id === Number(params.id) ? { ...j, status: 'done' } : j)); server.use(http.get('*/api/jobs', () => HttpResponse.json({ jobs, noProfile: false, rejected: rejected().filter((e) => jobs.find((j) => j.id === e.jobId)!.status !== 'done'), line: 5 }))); return HttpResponse.json({}); }));
+  window.history.replaceState(null, '', '/?list=filtered');
+  renderApp();
+  await shows('Cyan');
+  await goTo(2, 'Beta');
+  fireEvent.click(within(row(3)).getByRole('button', { name: 'Move to Inbox: Cyan' }));
+  await waitFor(() => expect(row(3)).toBeNull());
+  expect(window.location.search).toBe('?list=filtered&job=2');
+  fireEvent.click(within(row(2)).getByRole('button', { name: 'Move to Inbox: Beta' }));
+  await shows('Acme');
+});
+
+it('a round being saved cannot be saved again from another look at the job, and the form closes when it lands', async () => {
+  const g = gate();
+  let posts = 0;
+  server.use(http.post('*/api/jobs/1/rounds', async () => { posts++; await g.wait; return HttpResponse.json({}); }));
+  renderApp();
+  await shows('Acme');
+  await goTo(1, 'Acme');
+  tabTo(/^Progress/);
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Add a round' }));
+  fireEvent.change(within(pane()).getByLabelText('What kind of round'), { target: { value: 'Technical' } });
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Save round' }));
+  await goTo(2, 'Beta');
+  await goTo(1, 'Acme');
+  tabTo(/^Progress/);
+  const again = within(pane()).getByRole<HTMLButtonElement>('button', { name: 'Save round' });
+  expect(again.disabled || again.getAttribute('aria-disabled') === 'true').toBe(true);
+  await g.open();
+  await waitFor(() => expect(within(pane()).queryByRole('button', { name: 'Save round' })).toBeNull());
+  expect(posts).toBe(1);
+});
+
+it('a round save that lands while the job is away drops its draft', async () => {
+  const g = gate();
+  server.use(http.post('*/api/jobs/1/rounds', async () => { await g.wait; return HttpResponse.json({}); }));
+  renderApp();
+  await shows('Acme');
+  await goTo(1, 'Acme');
+  tabTo(/^Progress/);
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Add a round' }));
+  fireEvent.change(within(pane()).getByLabelText('What kind of round'), { target: { value: 'Technical' } });
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Save round' }));
+  await goTo(2, 'Beta');
+  await g.open();
+  await goTo(1, 'Acme');
+  tabTo(/^Progress/);
+  expect(within(pane()).queryByLabelText('What kind of round')).toBeNull();
+});
+
+it('an edit keeps only what the person changed: the rest follows the round as it now is', async () => {
+  let saved = round();
+  server.use(http.get('*/api/jobs/:id', ({ params }) => HttpResponse.json(detail(Number(params.id), { ...jobs.find((j) => j.id === Number(params.id)), rounds: Number(params.id) === 1 ? [saved as never] : [] }))));
+  renderApp();
+  await shows('Acme');
+  await goTo(1, 'Acme');
+  tabTo(/^Progress/);
+  const edit = () => fireEvent.click(within(pane()).getByRole('button', { name: 'Edit round 1' }));
+  edit();
+  await goTo(2, 'Beta');
+  await goTo(1, 'Acme');
+  tabTo(/^Progress/);
+  expect(within(pane()).queryByLabelText('What kind of round')).toBeNull(); // nothing changed: no draft
+  edit();
+  fireEvent.change(within(pane()).getByLabelText('What kind of round'), { target: { value: 'Mine' } });
+  await goTo(2, 'Beta');
+  saved = round({ kind: 'Screen 2', notes: 'changed elsewhere' });
+  await act(() => qc.invalidateQueries({ queryKey: ['job'] }));
+  await goTo(1, 'Acme');
+  tabTo(/^Progress/);
+  expect(within(pane()).getByLabelText<HTMLInputElement>('What kind of round').value).toBe('Mine');
+  await waitFor(() => expect(within(pane()).getByLabelText<HTMLTextAreaElement>('Notes for round').value).toBe('changed elsewhere'));
+});
+
+const companyBox = async () => { tabTo(/^Company/); fireEvent.click(await within(pane()).findByRole('button', { name: /^(Not the company\?|I know the company)$/ })); };
+const nameBox = () => within(pane()).queryByRole<HTMLInputElement>('textbox', { name: 'Company name' });
+
+it('a company name saved while the job was away does not come back as an unsaved box', async () => {
+  const g = gate();
+  server.use(http.post('*/api/jobs/1/run', async () => { await g.wait; return HttpResponse.json({}); }));
+  renderApp();
+  await shows('Acme');
+  await goTo(1, 'Acme');
+  await companyBox();
+  fireEvent.change(nameBox()!, { target: { value: 'Globex' } });
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Save and research' }));
+  await goTo(2, 'Beta');
+  await g.open();
+  await goTo(1, 'Acme');
+  tabTo(/^Company/);
+  expect(nameBox()).toBeNull();
+});
+
+it('closing the company box drops its draft', async () => {
+  renderApp();
+  await shows('Acme');
+  await goTo(1, 'Acme');
+  await companyBox();
+  fireEvent.change(nameBox()!, { target: { value: 'Globex' } });
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Cancel' }));
+  await goTo(2, 'Beta');
+  await goTo(1, 'Acme');
+  tabTo(/^Company/);
+  expect(nameBox()).toBeNull();
+});
+
+it('the held first job is let go once the person left the Inbox', async () => {
+  renderApp();
+  await shows('Acme');
+  fireEvent.pointerMove(title());
+  jobs = jobs.map((j) => (j.id === 1 ? { ...j, status: 'applied' } : j));
+  await act(() => qc.invalidateQueries({ queryKey: ['jobs'] }));
+  await waitFor(() => expect(row(1)).toBeNull());
+  await shows('Acme');
+  fireEvent.mouseDown(screen.getByRole('tab', { name: 'Searches' }), { button: 0 });
+  await later2();
+  fireEvent.mouseDown(screen.getByRole('tab', { name: /^Inbox/ }), { button: 0 });
+  await shows('Beta');
+});

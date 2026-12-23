@@ -300,3 +300,118 @@ for (const [width, height, most] of [[1440, 900, 2], [390, 844, 3]] as const) {
     await expect.poll(() => rowsOf(bar)).toBeLessThanOrEqual(most);
   });
 }
+
+const notOnNothing = (page: Page) => expect.poll(() => page.evaluate(() => {
+  const a = document.activeElement;
+  return !a || a === document.body || !!a.closest('[inert], [hidden]') || !a.checkVisibility();
+}), { message: 'focus is on something shown' }).toBe(false);
+/** Time for the app's own focus moves to have run before the next step. */
+const settled = (page: Page) => page.waitForTimeout(600);
+
+test.describe('the screen turning under an open job, by touch', () => {
+  test.use({ hasTouch: true, viewport: { width: 900, height: 700 } });
+  test.beforeEach(({ page }) => serve(page, many));
+  const narrow = { width: 700, height: 900 };
+  const open = async (page: Page) => {
+    await page.goto('/');
+    await page.locator('article[data-job-id="2"]').tap({ position: { x: 100, y: 20 } });
+    await expect(page).toHaveURL('/?job=2');
+    await settled(page);
+  };
+
+  test('focus on a row: it goes to the job heading', async ({ page }) => {
+    await open(page);
+    await page.locator('article[data-job-id="2"]').focus();
+    await page.setViewportSize(narrow);
+    await notOnNothing(page);
+  });
+
+  test('Add jobs opened before the turn: Back closes it and the address stays true; Close leaves focus on something', async ({ page }) => {
+    await open(page);
+    await page.getByRole('button', { name: 'Add jobs' }).tap();
+    await page.setViewportSize(narrow);
+    await page.goBack();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page).toHaveURL('/?job=2');
+    await expect(page.locator('[data-job-view]')).toBeVisible();
+    await page.setViewportSize({ width: 900, height: 700 });
+    await page.getByRole('button', { name: 'Add jobs' }).tap();
+    await page.setViewportSize(narrow);
+    await page.getByRole('dialog').getByRole('button', { name: 'Close' }).tap();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await notOnNothing(page);
+    await page.goBack();
+    await expect(page).toHaveURL('/');
+    await expect(page.locator('[data-job-view]')).toHaveCount(0);
+  });
+
+  test('a chat open beside the job: focus on something after the turn and after closing it', async ({ page }) => {
+    await open(page);
+    await page.locator('[data-job-view]').getByRole('button', { name: /^More actions/ }).tap();
+    await page.getByRole('menuitem', { name: 'Ask about this job' }).tap();
+    await settled(page);
+    await page.locator('[data-job-view]').getByRole('tab', { name: 'Progress' }).focus();
+    await page.setViewportSize(narrow);
+    await notOnNothing(page);
+    await page.getByRole('button', { name: 'Close the side panel' }).tap();
+    await settled(page);
+    await notOnNothing(page);
+  });
+});
+
+test.describe('focus and menus on a phone', () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+  test.beforeEach(({ page }) => serve(page, many));
+
+  test('a search on another page, then browser Back', async ({ page }) => {
+    await page.goto('/?job=2');
+    await page.locator('[data-job-view]').getByRole('button', { name: 'Inbox' }).tap();
+    await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: /^Activity/ }).tap();
+    await page.getByRole('button', { name: 'Find a job' }).tap();
+    await page.getByRole('searchbox', { name: 'Find a job' }).fill('Co07');
+    await settled(page);
+    await page.goBack();
+    await expect(page).toHaveURL('/');
+    await notOnNothing(page);
+  });
+
+  test('the profile menu does not stay over the job Forward brings, and focus is on something', async ({ page }) => {
+    await page.goto('/');
+    await page.locator('article[data-job-id="2"]').tap({ position: { x: 100, y: 20 } });
+    await page.goBack();
+    await expect(page.locator('[data-job-view]')).toHaveCount(0);
+    await page.getByRole('button', { name: /^Profile menu/ }).tap();
+    await expect(page.getByRole('menu')).toBeVisible();
+    await page.goForward();
+    await expect(page.locator('[data-job-view]')).toBeVisible();
+    await expect(page.getByRole('menu')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await settled(page);
+    await notOnNothing(page);
+  });
+});
+
+test('at 200% text the phone job\'s top line is at most two rows', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await serve(page, many);
+  await page.goto('/?job=2');
+  await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+  const top = page.locator('[data-job-view] > div').first();
+  await expect(top).toBeVisible();
+  await expect.poll(() => rowsOf(top)).toBeLessThanOrEqual(2);
+});
+
+test('at 200% text no list name breaks inside a word', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await serve(page, many);
+  await page.goto('/');
+  await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+  const broken = () => page.getByRole('group', { name: 'Show' }).evaluate((g) => [...g.querySelectorAll('span')].flatMap((s) => {
+    const text = s.firstChild as Text;
+    return [...(s.textContent ?? '').matchAll(/\S+/g)].filter((m) => { const r = document.createRange(); r.setStart(text, m.index); r.setEnd(text, m.index + m[0].length); return r.getClientRects().length > 1; }).map((m) => m[0]);
+  }));
+  await expect(page.getByRole('group', { name: 'Show' })).toBeVisible();
+  await page.getByRole('separator', { name: 'Resize the list' }).press('Home'); // the narrowest it goes
+  await page.waitForTimeout(400);
+  expect(await broken()).toEqual([]);
+});

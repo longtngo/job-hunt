@@ -12,6 +12,12 @@ const ROW = 'min-h-9 max-[839px]:min-h-11 [@media(height<480px)]:min-h-11';
 // The item focus goes to when the menu's content is swapped for a submenu (or back): the one that had it is gone.
 const take = (e: HTMLElement | null) => e?.focus();
 
+/** The entry with this label as things stand now, in the top list or in `under`'s. */
+function entryNow(items: Item[], under: ReactNode, label: ReactNode) {
+  const top = under === null ? items : items.flatMap((it) => ('sub' in it && it.label === under ? (it.sub ?? []) : []));
+  return top.find((it): it is Exclude<Item, { sep: true }> => 'label' in it && it.label === label);
+}
+
 /** A menu behind one button. An item with `sub` swaps the menu's content in place (a flyout has no room on a phone). */
 export function ActionMenu({ trigger, label, items, align = 'end' }: { trigger: ReactElement; label: string; items: Item[]; align?: 'start' | 'end' }) {
   // By its label: entries come and go under an open menu (a refetch), and a place in the list would then be another entry's.
@@ -21,9 +27,13 @@ export function ActionMenu({ trigger, label, items, align = 'end' }: { trigger: 
   // desktop menu is, the sheet lies under the finger and the touch's own click lands on an entry (it finished a job).
   const compact = useCompact();
   const [open, setOpen] = useState(false);
-  const change = (o: boolean) => { setOpen(o); if (!o) { setSub(null); setSwapped(false); } };
-  const at = sub === null ? undefined : items.find((it) => 'label' in it && it.label === sub);
-  const list = at && 'sub' in at && at.sub ? at.sub : items;
+  // The entries as they were at opening: a refetch must not move another one under the pointer. One no longer possible is refused by
+  // the server, which says so.
+  const [frozen, setFrozen] = useState(items);
+  const change = (o: boolean) => { setOpen(o); if (o) setFrozen(items); else { setSub(null); setSwapped(false); } };
+  const shown = open ? frozen : items;
+  const at = sub === null ? undefined : shown.find((it) => 'label' in it && it.label === sub);
+  const list = at && 'sub' in at && at.sub ? at.sub : shown;
   const swap = (e: Event, to: ReactNode) => { e.preventDefault(); setSub(to); setSwapped(true); };
   return (
     <DropdownMenu open={open} onOpenChange={change}>
@@ -37,17 +47,18 @@ export function ActionMenu({ trigger, label, items, align = 'end' }: { trigger: 
         // Closed by the click on the dimmed page above, not on the press.
         onPointerDownOutside={(e) => { if (compact) e.preventDefault(); }}
       >
-        {list !== items && at && 'label' in at && (
+        {list !== shown && at && 'label' in at && (
           <DropdownMenuItem key="back" ref={take} className={ROW} onSelect={(e) => swap(e, null)}><ChevronLeft />Back</DropdownMenuItem>
         )}
         {list.map((it, i) => {
           if ('sep' in it) return <DropdownMenuSeparator key={i} />;
-          const key = `${list === items ? 'top' : String(sub)}-${i}`;
+          const key = `${list === shown ? 'top' : String(sub)}-${i}`;
           const body = <>{it.label}{it.hint && <span className="ml-auto pl-3 text-xs text-muted-foreground">{it.hint}</span>}</>;
-          const first = swapped && list === items && i === 0 ? take : undefined;
-          if (it.href) return <DropdownMenuItem key={key} ref={first} className={ROW} asChild><a href={it.href} target="_blank" rel="noopener noreferrer">{body}</a></DropdownMenuItem>;
+          const now = entryNow(items, list === shown ? null : sub, it.label) ?? it;
+          const first = swapped && list === shown && i === 0 ? take : undefined;
+          if (it.href) return <DropdownMenuItem key={key} ref={first} className={ROW} asChild><a href={now.href ?? it.href} target="_blank" rel="noopener noreferrer">{body}</a></DropdownMenuItem>;
           return (
-            <DropdownMenuItem key={key} ref={first} className={ROW} disabled={it.disabled} onSelect={it.sub ? (e) => swap(e, it.label) : it.onSelect}>
+            <DropdownMenuItem key={key} ref={first} className={ROW} disabled={it.disabled} onSelect={it.sub ? (e) => swap(e, it.label) : now.onSelect}>
               {body}{it.sub && <ChevronRight className="ml-auto" />}
             </DropdownMenuItem>
           );

@@ -20,7 +20,7 @@ import { useWakeToasts } from './useWakeToasts';
 import { anchorList, formatPlace, locate, parsePlace, replaces, type Place, type Tab } from './place';
 import { ApplyingPage } from '@/features/applying/ApplyingPage';
 import { matches } from '@/lib/match';
-import { afterGone, focusFallback, focusLost, focusRest } from '@/lib/return-focus';
+import { afterGone, focusFallback, focusLost, focusRest, focusShown } from '@/lib/return-focus';
 import { ApplyPanel } from '@/features/applying/ApplyPanel';
 import { SidePanel } from '@/features/side-panel/SidePanel';
 import { sidePanelReducer, useSidePanel, visible, type PanelAction, type PanelState, type PanelTab } from '@/features/side-panel/useSidePanel';
@@ -255,10 +255,11 @@ export function App() {
     else { setLinkRun(null); dispatch({ type: 'hide' }); }
   };
   const restoring = useRef(false);
-  // The Add jobs box on a phone stands on an entry of its own; closed by its button, with nothing written over it, that entry goes.
+  // The Add jobs box stands on an entry of its own, at every width (the screen may turn under it); closed by its button, with nothing
+  // written over it, that entry goes.
   useEffect(() => {
     if (adding) {
-      if (!compact || entry()?.add) return;
+      if (entry()?.add) return;
       pos.current = (entry()?.n ?? 0) + 1;
       window.history.pushState({ ...entry(), add: true, n: pos.current }, '');
     } else if (entry()?.add) window.history.back();
@@ -269,10 +270,12 @@ export function App() {
       // On a phone, Back closes an open sheet first: the entry is put back and the sheet hears Escape.
       const n = entry()?.n ?? 0, forward = n > pos.current;
       if (restoring.current) { restoring.current = false; pos.current = n; return; }
-      // Back with the Add jobs box open on a phone closes it: it has an entry of its own.
-      if (adding && compact && !entry()?.add) { pos.current = n; return setAdding(false); }
-      // Only Back closes what is open: Forward goes where it says.
-      const over = compact && !forward && document.querySelector('[role="menu"][data-state="open"], [role="alertdialog"][data-state="open"], [role="dialog"][data-state="open"]:not([data-job-sheet])');
+      // Back with the Add jobs box open closes it: it has an entry of its own.
+      if (adding && !entry()?.add) { pos.current = n; return setAdding(false); }
+      const open = compact && document.querySelector('[role="menu"][data-state="open"], [role="alertdialog"][data-state="open"], [role="dialog"][data-state="open"]:not([data-job-sheet])');
+      // Forward goes where it says, and takes nothing open with it. Back closes what is open and stays.
+      if (open && forward) (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      const over = open && !forward;
       if (over) {
         restoring.current = true;
         window.history.forward();
@@ -354,6 +357,8 @@ export function App() {
   // With the chat open in a small window there is room for one of the two: the job takes the list's place, but only one the user opened.
   const squeeze = mode === 'pane' && shownSide && split.tight;
   const aside = squeeze && !q && !!data && selectedId !== null;
+  // Held only for this look at it: leaving the Inbox, or opening another job, lets the first one go.
+  if (first.current?.held && (!inbox || (selectedId !== null && selectedId !== first.current.id))) first.current.held = false;
   if (mode === 'pane' && data && !q && selectedId === null && !shut && !squeeze && list !== 'unread') {
     const kept = first.current?.list === list ? first.current : null;
     // Once the person is over it (pointer, scroll, focus), it stays though it left the list: what they would press is what they see.
@@ -378,6 +383,31 @@ export function App() {
   const left = auto !== null && place < 0;
   useEffect(() => { if (left) void qc.invalidateQueries({ queryKey: ['job', shownId] }); }, [left, shownId]);
 
+  // One rule when what is on screen changes under the person (the screen turned, Back or Forward, a job, page or search coming or
+  // going, a box or menu closed): focus left on nothing goes to the heading of what is shown. After the app's own hand-backs, which
+  // come first, and never on arrival, when nothing has had focus yet.
+  const had = useRef(false);
+  const [escaped, setEscaped] = useState(0);
+  useEffect(() => {
+    const focus = () => { had.current = true; };
+    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') setEscaped((n) => n + 1); };
+    document.addEventListener('focusin', focus, true);
+    document.addEventListener('keydown', key, true);
+    return () => { document.removeEventListener('focusin', focus, true); document.removeEventListener('keydown', key, true); };
+  }, []);
+  useEffect(() => {
+    if (!had.current) return;
+    let tries = 10, timer: ReturnType<typeof setTimeout>;
+    const look = () => {
+      if (document.querySelector('[role="menu"], [role="dialog"]:not([data-job-sheet])')) { if (--tries) timer = setTimeout(look, 100); return; }
+      const a = document.activeElement;
+      if (!a || a === document.body || a.closest('[inert], [hidden]') || a.checkVisibility?.() === false) focusShown();
+    };
+    timer = setTimeout(look, 150);
+    return () => clearTimeout(timer);
+  }, [compact, popped, adding, shownSide, shownId, tab, !!q, escaped]);
+  // A search typed wide keeps its box when the screen turns to a phone, so clearing it does not take the box from under the fingers.
+  useEffect(() => { if (compact && filter && !finding) setFinding(true); }, [compact]);
   /** The user opening a job from its row, or from where the list has it. */
   // Armed only when something will render: left armed on the open job, a later render would take focus from what is being typed.
   const openRow = (id: number) => { if (id !== selectedId || q) focusJob.current = id; setShut(false); setSelectedId(id); };
@@ -464,7 +494,7 @@ export function App() {
     : rows.length > 1 ? (
       <div data-step className={cn('flex shrink-0 items-center whitespace-nowrap', !compact && !aside && '@max-[560px]:hidden')}>
         <Button variant="ghost" className={icon} aria-label="Previous job" title="Previous job" disabled={place === 0} onClick={() => stepTo(rows[place - 1])}><ChevronLeftIcon /></Button>
-        <span className={cn('px-1 text-muted-foreground tabular-nums', compact ? '@max-[340px]:sr-only' : '@max-[40rem]:sr-only' )}>{place + 1} of {rows.length}</span>
+        <span className={cn('px-1 text-muted-foreground tabular-nums', compact ? '@max-[21.25rem]:sr-only' : '@max-[40rem]:sr-only' )}>{place + 1} of {rows.length}</span>
         <Button variant="ghost" className={icon} aria-label="Next job" title="Next job" disabled={place === rows.length - 1} onClick={() => stepTo(rows[place + 1])}><ChevronRightIcon /></Button>
       </div>
     ) : undefined;

@@ -440,10 +440,12 @@ describe('what the bar offers', () => {
     const s = await serve(detail(1));
     press(named(/^More actions/));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Change stage or finish' }));
-    s.set({ status: 'snoozed', snoozedFrom: 'ingested', snoozeUntil: '2099-01-01T10:00:00Z' }); // the refetch adds "Set a follow-up" before it
+    const names = () => screen.getAllByRole('menuitem').map((e) => e.textContent);
+    const opened = names();
+    s.set({ status: 'snoozed', snoozedFrom: 'ingested', snoozeUntil: '2099-01-01T10:00:00Z' }); // as things stand now: other entries
     await act(() => s.qc.invalidateQueries());
-    expect(await screen.findByRole('menuitem', { name: /^Back to Inbox/ })).toBeTruthy();
-    expect(screen.queryByRole('menuitem', { name: /^In 1 week/ })).toBeNull();
+    await act(() => new Promise<void>((r) => setTimeout(r, 50)));
+    expect(names()).toEqual(opened); // the entries are those at opening, so none moves under the pointer
   });
 
   it.each([['to decide', detail(1, { archived: true })], ['in a stage', detail(1, { status: 'applied', archived: true })], ['follow-up due', detail(1, { status: 'applied', archived: true, followUpOn: '2000-01-02' })]])('an archived job %s is offered no follow-up to set', async (_n, d) => {

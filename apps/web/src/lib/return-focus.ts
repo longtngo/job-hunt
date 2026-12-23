@@ -41,6 +41,16 @@ export function focusRest() {
   }
 }
 
+/** The heading of what is shown: the job, the unread page, else the page's resting place. */
+export function focusShown() {
+  for (const h of document.querySelectorAll<HTMLElement>('[data-job-host]:not([hidden]) [data-job-title], [aria-label="Links that could not be read"] h2')) {
+    h.focus({ preventScroll: true });
+    if (document.activeElement === h) return;
+  }
+  (document.activeElement as HTMLElement | null)?.blur();
+  focusRest();
+}
+
 // What had focus when focus went into the toasts: sonner focuses it again once they close (often the heading Archive itself focused).
 // Every one is remembered: with several messages sonner can keep the first (a button it removes sends it no blur) while focus has since
 // gone in from somewhere else.

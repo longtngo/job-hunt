@@ -266,8 +266,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
   const listed = lists.duplicates?.find((e) => e.jobId === d.id);
   const sentence = jobInSentence(d, true);
   // `where`: the list the job is in again once the answer is taken back. An answer is a decision: "After you decide" runs on it too.
-  const answered = (send: () => Promise<unknown>, text: string, takeBack: () => Promise<unknown>, where = 'Filtered') => {
-    const { go, reopen } = after();
+  const answered = (send: () => Promise<unknown>, text: string, takeBack: () => Promise<unknown>, where = 'Filtered', { go, reopen } = after()) => {
     void send().then(
       () => {
         toast(text, { duration: UNDO_MS, action: { label: 'Undo', onClick: () => {
@@ -292,7 +291,8 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
   // Save and move to Inbox: the scores are saved by now, so a move that fails says that they stay. Undo puts back the job, then the ratings.
   const moveInSilently = useMoveBack(d.id, { silent: true });
   const putScores = useSetScores(d.id, { silent: true });
-  const moveScored = (before: YourScoresPatch, sent: YourScoresPatch) => {
+  // Asked at the press: the scores are saved first, and the person may have gone on by then.
+  const moveScored = (at = after()) => (before: YourScoresPatch, sent: YourScoresPatch) => {
     if (!rejected) return Promise.resolve();
     let move: Promise<unknown> = Promise.resolve();
     const send = () => {
@@ -311,7 +311,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
         toast.error(`${sentence} is back in Filtered, but your new scores stayed. ${(e as Error).message}`);
         throw e;
       }
-    });
+    }, 'Filtered', at);
     return move.catch(() => undefined);
   };
   const sameJob = () => {
@@ -405,7 +405,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
         <div className="grid grid-cols-[minmax(0,1fr)] gap-3">
           {compared && <ComparePosts job={d} orig={compared} otherJob={qc.getQueryData<JobsData>(['jobs'])?.jobs.find((j) => j.id === compared.id)} confidence={d.matchConfidence} moved={!!d.moved} />}
           {/* A hand job keeps its Why while its Score it runs: focus on Score it then stays in the tab. */}
-          {hasWhy ? <Why d={d} onLearned={onLearned} filtered={place === 'filtered' && rejected && lists.line !== undefined ? { line: lists.line, onRules: onRule && (() => onRule(ruleTarget(rejected))), onMove: moveScored } : undefined} /> : !compared && <p>No score yet.</p>}
+          {hasWhy ? <Why d={d} onLearned={onLearned} filtered={place === 'filtered' && rejected && lists.line !== undefined ? { line: lists.line, onRules: onRule && (() => onRule(ruleTarget(rejected))), onMove: () => moveScored() } : undefined} /> : !compared && <p>No score yet.</p>}
         </div>
       ),
     },

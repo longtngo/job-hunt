@@ -99,7 +99,7 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
   const passed = useRef(-Infinity);
   // Pass acts at once; the message carries Undo and the offer of a reason. The job goes back to the same place: the order is the list's own.
   const pass = (j: JobSummary) => {
-    const after = j.id === selectedId ? onPassedOpen?.(j.id) : undefined;
+    const after = decide(j.id);
     const at = rowsNow().findIndex((r) => r.dataset.jobId === String(j.id));
     void setStatus.mutateAsync({ id: j.id, status: 'done', from: j.status, outcome: 'Abandoned' }).then(
       (r) => { after?.go(); moveToast(j, 'done', r.eventId, (eventId) => {
@@ -171,11 +171,13 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
 
   const [follow, setFollow] = useState<{ id: number; focus: 'date' | 'reason' } | null>(null);
   // Stable for the life of the list, so typing, hovering and a poll draw only the rows whose job changed.
-  const latest = useRef({ onOpen, onChat, pass });
-  latest.current = { onOpen, onChat, pass };
+  const latest = useRef({ onOpen, onChat, pass, decide: (_id: number): AfterActs | undefined => undefined });
+  const decide = (id: number) => (id === selectedId ? onPassedOpen?.(id) : undefined);
+  latest.current = { onOpen, onChat, pass, decide };
   const [acts] = useState<RowActs>(() => ({
     open: (id) => latest.current.onOpen(id),
     chat: (id) => latest.current.onChat(id),
+    decide: (id) => latest.current.decide(id),
     pass: (j) => {
       const now = performance.now();
       if (now - passed.current < PRESS_GAP) return; // not counted: it does not put off the next one
@@ -256,10 +258,10 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
       <p role="status" className="sr-only">{said}</p>
       {here === 'unread' ? <UnreadLinks jobs={jobs} unread={lists.unread} onOpen={onOpen} onBack={() => { unreadLink.current = true; onList('decide'); }} /> : (
         <>
-          <div role="group" aria-label="Show" className="sticky top-0 z-10 flex gap-0.5 border-b bg-card p-2">
+          <div role="group" aria-label="Show" className="sticky top-0 z-10 flex flex-wrap gap-0.5 border-b bg-card p-2">
             {INBOX_LISTS.map((k) => (
               <Button key={k} variant="ghost" aria-pressed={here === k} onClick={() => onList(k)}
-                className="h-auto min-h-9 min-w-0 flex-auto flex-wrap content-center gap-x-1 px-1 py-1 whitespace-normal wrap-anywhere text-muted-foreground aria-pressed:bg-accent aria-pressed:font-semibold aria-pressed:text-foreground max-[839px]:min-h-11 [@media(height<480px)]:min-h-11">
+                className="h-auto min-h-9 max-w-full flex-auto flex-wrap content-center gap-x-1 px-1 py-1 whitespace-normal text-muted-foreground aria-pressed:bg-accent aria-pressed:font-semibold aria-pressed:text-foreground max-[839px]:min-h-11 [@media(height<480px)]:min-h-11">
                 <span>{NAMES[k]}</span> <span className="tabular-nums">{lists[k].length}</span>
               </Button>
             ))}

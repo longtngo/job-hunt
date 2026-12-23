@@ -147,7 +147,8 @@ test('the detail menu offers the way back first, and moving a Done job to To dec
   // Snoozed from To decide by the split button's main part: the menu marks where it was.
   await page.waitForTimeout(400); // past the guard against a second press of the bar
   await page.getByRole('button', { name: /^Snooze for / }).click();
-  await expect.poll(async () => (await apiJob(request, id)).status, WAIT).toBe('snoozed');
+  // The screen, not the server: a menu opened before the job is drawn snoozed keeps the entries it opened with.
+  await expect(page.getByRole('button', { name: 'Change date' })).toBeVisible(WAIT);
   await expect(await openAt(page, /^Back to Inbox.*where it was/)).toBeVisible();
   await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');

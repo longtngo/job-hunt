@@ -1,4 +1,5 @@
 import { memo, useRef, useState, type ReactNode } from 'react';
+import type { AfterActs } from '@/features/detail/afterMove';
 import { toast } from 'sonner';
 import { BanIcon, BellIcon, CopyMinusIcon, InboxIcon, InfoIcon } from 'lucide-react';
 import { copy, daysSince, statusLabel, type DuplicateEntry, type JobSummary, type RejectedEntry } from '@jh/shared';
@@ -25,6 +26,8 @@ export const ICON = 'size-[36px] p-0 max-[839px]:size-[44px] [@media(height<480p
 export interface RowActs {
   open: (id: number) => void;
   chat: (id: number) => void;
+  /** A decision made on a row: what it does to the job beside the list. Nothing when that is another job. */
+  decide: (id: number) => AfterActs | undefined;
   pass: (j: JobSummary) => void;
   tick: (id: number, on: boolean) => void;
   followDialog: (id: number, focus: 'date' | 'reason') => void;
@@ -173,15 +176,18 @@ function FilteredAction({ job: j, entry: e, duplicate: d, acts }: { job: JobSumm
     busy.current = true;
     setOut(true);
     const eventId = (e ?? d)!.eventId;
+    const after = acts.decide(j.id);
     const sent: Promise<unknown> = e ? back.mutateAsync({ eventId }) : answer.mutateAsync({ same: false, eventId });
     const undo = () => {
       const p: Promise<unknown> = e ? undoBack.mutateAsync(j.id) : undoAnswer.mutateAsync({ eventId });
       acts.say('');
       focusAfterUndo(`article[data-job-id="${j.id}"]`, p);
       p.then(() => acts.say(copy.rejected.undoBack(name)), () => undefined); // the MutationCache toasts a refusal
+      const arrive = after?.reopen?.();
+      if (arrive) void p.then(arrive, () => undefined);
     };
     sent.then(
-      () => toast(copy.rejected.backToast(name), { duration: UNDO_MS, action: { label: 'Undo', onClick: undo } }),
+      () => { after?.go(); toast(copy.rejected.backToast(name), { duration: UNDO_MS, action: { label: 'Undo', onClick: undo } }); },
       () => undefined,
     ).finally(() => { busy.current = false; setOut(false); acts.end(); });
   };
