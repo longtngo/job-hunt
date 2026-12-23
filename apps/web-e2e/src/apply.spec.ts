@@ -150,7 +150,7 @@ test('Apply for me fills, reviews and submits a local form', async ({ page, requ
   await card.click();
   const detail = page.getByRole('dialog');
   await detail.getByRole('tab', { name: /^Progress/ }).click(WAIT);
-  await expect(detail.getByText('Application sent by the agent')).toBeVisible(WAIT);
+  await expect(detail.getByText('Application sent by the app')).toBeVisible(WAIT);
   await expect(detail.getByText(ESSAY)).toBeVisible();
   await detail.getByRole('button', { name: 'Close' }).first().click();
   expect(posts.map((p) => p.path)).toEqual(['/done']);

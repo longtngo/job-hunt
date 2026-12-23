@@ -69,7 +69,7 @@ test('add links, fix a login-gated one, apply, drag through the board, finish as
   await expect(scored).toHaveCount(3);
   // The real path, nothing mocked: fake score run -> stored run -> job detail -> the Bonus & equity row (FIXED.score: 7, "post: annual bonus and RSUs").
   await long.click();
-  const bonus = page.getByRole('list', { name: 'Fit breakdown' }).getByRole('listitem').filter({ has: page.getByText('Bonus & equity', { exact: true }) });
+  const bonus = page.getByRole('list', { name: 'Score breakdown' }).getByRole('listitem').filter({ has: page.getByText('Bonus & equity', { exact: true }) });
   await expect(bonus).toContainText('7.0', WAIT);
   await expect(bonus).toContainText('AI read: post: annual bonus and RSUs');
   await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
@@ -149,7 +149,7 @@ test('a post by an aggregator with no named client says so on the card and in th
   await expect(sheet.locator('[data-slot="job-subtitle"]')).toHaveText('Client not named via Ladders', WAIT);
   await expect(sheet.getByRole('button', { name: 'I know the company' })).toBeVisible();
   await sheet.getByRole('tab', { name: /^Company/ }).click();
-  await expect(sheet.getByText('Not enough info:')).toBeVisible(WAIT);
+  await expect(sheet.getByRole('heading', { name: 'The company is not named' })).toBeVisible(WAIT);
 
   // The Board card names it the same way, in the Inbox column.
   await sheet.getByRole('button', { name: 'Close' }).click();

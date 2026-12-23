@@ -3,9 +3,9 @@ import { expect, test } from '@playwright/test';
 // One shared server and database: the fake research returns FIXED.research / FIXED.pay for this post's own company.
 const WAIT = { timeout: 60_000 };
 const COMPANY = 'Insightco';
-const TITLES = ['Benefits & compensation', 'About the company', 'Culture & values', 'Career growth & development', 'Work-life balance', 'Leadership & management', 'Company growth, stability & outlook', 'Other'];
+const TITLES = ['About the company', 'Culture & values', 'Career growth & development', 'Work-life balance', 'Leadership & management', 'Company growth, stability & outlook', 'Other'];
 
-test('the Company tab: overview, eight rows, pay sources, dates, and no sideways scroll', async ({ page }) => {
+test('the Company tab: overview, pay compared, seven topics, pay sources, dates, and no sideways scroll', async ({ page }) => {
   test.setTimeout(240_000);
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto('/');
@@ -28,23 +28,22 @@ test('the Company tab: overview, eight rows, pay sources, dates, and no sideways
   const sheet = page.getByRole('dialog');
   await sheet.getByRole('tab', { name: /^Company/ }).click(WAIT);
   await expect(sheet.getByText('Fake overview.')).toBeVisible(WAIT);
-  const rows = sheet.locator('button[aria-expanded] > span > b');
+  const rows = sheet.getByRole('tabpanel').locator('button[aria-expanded] > span > b');
   expect(await rows.allTextContents()).toEqual(TITLES);
 
-  // Rows start closed; the pay row opens to its sources and dates.
-  const toggle = (name: string) => sheet.getByRole('button', { name });
+  // The pay comparison is open at once: each source with its date.
+  const pay = sheet.getByRole('region', { name: 'Pay compared' });
+  await expect(pay.getByText('Levels.fyi').first()).toBeVisible();
+  await expect(pay.getByTestId('pay-row').first()).toContainText('This post');
+  await expect(pay.getByText('as of 2026-01').first()).toBeVisible();
+  await expect(pay.getByText(/checked [A-Z][a-z]{2} \d{4}/).first()).toBeVisible();
+  // Topics start closed.
   await expect(rows.first().locator('xpath=ancestor::button')).toHaveAttribute('aria-expanded', 'false');
-  await rows.first().click();
-  await expect(sheet.getByText('Pay sources')).toBeVisible();
-  await expect(sheet.getByText('Levels.fyi').first()).toBeVisible();
-  await expect(sheet.getByText(/This post: not listed/)).toBeVisible();
-  await expect(sheet.getByText('as of 2026-01').first()).toBeVisible();
-  await expect(sheet.getByText(/checked [A-Z][a-z]{2} \d{4}/).first()).toBeVisible();
 
-  // Expand all opens every row; the sheet never scrolls sideways at a phone or a desktop width.
-  await toggle('Expand all insights').click();
-  await expect(sheet.locator('button[aria-expanded="true"] > span > b')).toHaveCount(8);
-  await expect(toggle('Collapse all insights')).toBeVisible();
+  // Open all opens every topic; the sheet never scrolls sideways at a phone or a desktop width.
+  await sheet.getByRole('button', { name: 'Open all' }).click();
+  await expect(sheet.getByRole('tabpanel').locator('button[aria-expanded="true"] > span > b')).toHaveCount(7);
+  await expect(sheet.getByRole('button', { name: 'Close all' })).toBeVisible();
   for (const width of [360, 1280]) {
     await page.setViewportSize({ width, height: 800 });
     await sheet.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));

@@ -42,10 +42,10 @@ test('rate five jobs, see what it learned, edit the preferences, switch it off, 
     for (const j of jobs) {
       await page.getByRole('article').filter({ hasText: j.title }).click();
       // Edit unlocks the bars; the check saves, and the panel locks again.
-      await page.getByRole('button', { name: 'Edit score' }).click();
+      await page.getByRole('button', { name: 'Edit scores' }).click();
       await page.getByRole('slider', { name: 'Skills: AI 8.0. Set your own Skills score', exact: true }).fill('3');
       await page.getByRole('button', { name: 'Save scores' }).click();
-      await expect(page.getByRole('button', { name: 'Edit score' })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Edit scores' })).toBeVisible();
       await page.keyboard.press('Escape');
     }
 
@@ -152,11 +152,11 @@ test('rate five jobs, see what it learned, edit the preferences, switch it off, 
     await page.getByRole('tab', { name: /^Inbox/ }).click();
     await page.getByRole('article').filter({ hasText: jobs[0].title }).click();
     const line = page.getByTestId('learned-line');
-    await expect(line).toContainText('Adjusted from your ratings', WAIT);
+    await line.getByRole('button', { name: /by what it learned from you$/ }).click(WAIT);
     await page.getByRole('button', { name: "Don't adjust this job" }).click();
     await expect(line).toContainText('Not adjusted for this job, at your request.', WAIT);
     await line.getByRole('button', { name: 'Adjust it again' }).click();
-    await expect(line).toContainText('Adjusted from your ratings', WAIT);
+    await expect(line).toContainText('by what it learned from you', WAIT);
   } finally {
     // The profile is shared with the other files: empty again, the switch back on, and these jobs out of the Inbox.
     await request.put('/api/profile', { headers: H, data: { preferences: NO_PREFS, useLearned: true } });

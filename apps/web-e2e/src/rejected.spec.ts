@@ -419,8 +419,9 @@ test('a moved copy: Different removes the card, Undo brings it back', async ({ p
   await expect(a.getByTestId('score')).toHaveAttribute('aria-label', '92% same');
   await expect(a.locator('[data-reason]')).toContainText('Same job as Zillow - Senior SDE (you applied Dec 4), 92% sure');
   await a.getByRole('button', { name: 'Compare posts' }).click();
-  const swatch = await a.getByText('differs').locator('i').evaluate((i) => { const c = getComputedStyle(i); return [c.width, c.height, c.borderTopLeftRadius]; });
-  expect(swatch).toEqual(['10px', '10px', '2px']); // a small square, as in v3, not a circle
+  const rows = a.getByRole('table').locator('tbody tr');
+  await expect(rows.locator('th')).toHaveText([/^Company/, /^Title/, /^Site/, /^Pay/, /^Place/]);
+  await expect(rows.first().locator('th span')).toHaveText('Different'); // said in words, not by the tint alone
   await a.getByRole('button', { name: 'Hide comparison' }).click();
   await a.getByRole('button', { name: 'Different' }).click();
   await expect(a).toHaveCount(0);

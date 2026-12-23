@@ -54,7 +54,7 @@ async function serve(page: Page, learned = false, failPuts = 0) {
   return puts;
 }
 
-const edit = (page: Page) => page.getByRole('button', { name: 'Edit score' }).click();
+const edit = (page: Page) => page.getByRole('button', { name: 'Edit scores' }).click();
 const save = (page: Page) => page.getByRole('button', { name: 'Save scores' }).click();
 
 // The page and every sheet: a sheet scrolls by itself, so what runs past it never widens the document.
@@ -67,7 +67,7 @@ for (const width of [1280, 360]) {
     const puts = await serve(page);
     await page.goto('/');
     await page.getByRole('article').filter({ hasText: 'Trase' }).click();
-    const list = page.getByRole('list', { name: 'Fit breakdown' });
+    const list = page.getByRole('list', { name: 'Score breakdown' });
     const row = (label: string) => list.getByRole('listitem').filter({ has: page.getByText(label, { exact: true }) });
     const overall = page.getByTestId('overall');
     await expect(list.getByRole('slider')).toHaveCount(0); // locked
@@ -77,7 +77,7 @@ for (const width of [1280, 360]) {
     await expect(row('Skills').getByRole('slider')).toBeFocused();
     await row('Skills').getByRole('slider').fill('1');
     await page.keyboard.press('Escape');
-    await expect(page.getByRole('button', { name: 'Edit score' })).toBeFocused();
+    await expect(page.getByRole('button', { name: 'Edit scores' })).toBeFocused();
     await expect(row('Skills').locator('b')).toHaveCount(0);
 
     // By keyboard: Enter on the pencil, then the bars.
@@ -94,7 +94,7 @@ for (const width of [1280, 360]) {
     expect((await row('Skills').getByRole('slider').boundingBox())?.width ?? 0).toBeGreaterThan(40);
     expect(puts).toEqual([]);
     await save(page);
-    await expect(page.getByRole('button', { name: 'Edit score' })).toBeFocused();
+    await expect(page.getByRole('button', { name: 'Edit scores' })).toBeFocused();
     // Invariant 10 in a real browser: the panel's tile is the score the API stored and the box is computed here from the breakdown
     // and the weights the detail carries. Both read the same number.
     await expect(page.getByRole('dialog').getByTestId('score')).toContainText('7.0');
@@ -125,7 +125,7 @@ for (const width of [1280, 360]) {
     const puts = await serve(page);
     await page.goto('/');
     await page.getByRole('article').filter({ hasText: 'Trase' }).click();
-    const row = page.getByRole('list', { name: 'Fit breakdown' }).getByRole('listitem').filter({ has: page.getByText('Bonus & equity', { exact: true }) });
+    const row = page.getByRole('list', { name: 'Score breakdown' }).getByRole('listitem').filter({ has: page.getByText('Bonus & equity', { exact: true }) });
     await expect(row).toContainText('AI read: post: annual bonus and RSUs');
     expect(await noOverflow(page)).toBe(true);
     await edit(page);
@@ -152,7 +152,7 @@ for (const width of [1280, 360]) {
     await page.getByRole('article').filter({ hasText: 'Trase' }).click();
     for (const editing of [false, true]) {
       if (editing) await edit(page);
-      const bars = page.getByRole('list', { name: 'Fit breakdown' }).locator('.score-bar');
+      const bars = page.getByRole('list', { name: 'Score breakdown' }).locator('.score-bar');
       await expect(bars).toHaveCount(6);
       const widths = await bars.evaluateAll((bs) => bs.map((b) => b.getBoundingClientRect().width));
       expect(widths.every((w) => w === widths[0])).toBe(true);
@@ -170,7 +170,7 @@ for (const width of [360, 390, 1280]) {
     await serve(page);
     await page.goto('/');
     await page.getByRole('article').filter({ hasText: 'Trase' }).click();
-    const row = page.getByRole('list', { name: 'Fit breakdown' }).getByRole('listitem').filter({ has: page.getByText('Pay', { exact: true }) });
+    const row = page.getByRole('list', { name: 'Score breakdown' }).getByRole('listitem').filter({ has: page.getByText('Pay', { exact: true }) });
     await edit(page);
     await row.getByRole('slider').fill('2');
     const mine = row.locator('b');
@@ -194,7 +194,7 @@ for (const width of [360, 390, 1280]) {
     await serve(page, true);
     await page.goto('/');
     await page.getByRole('article').filter({ hasText: 'Trase' }).click();
-    const row = page.getByRole('list', { name: 'Fit breakdown' }).getByRole('listitem').filter({ has: page.getByText('Pay', { exact: true }) });
+    const row = page.getByRole('list', { name: 'Score breakdown' }).getByRole('listitem').filter({ has: page.getByText('Pay', { exact: true }) });
     const struck = row.locator('s');
     await expect(struck).toBeVisible();
     const gap = await struck.evaluate((s) => {
@@ -215,7 +215,7 @@ test('a press-and-drag across a bar paints its fill under the pointer and sends 
   await page.goto('/');
   await page.getByRole('article').filter({ hasText: 'Trase' }).click();
   await edit(page);
-  const bar = page.getByRole('list', { name: 'Fit breakdown' }).getByRole('listitem').filter({ has: page.getByText('Skills', { exact: true }) }).getByRole('slider');
+  const bar = page.getByRole('list', { name: 'Score breakdown' }).getByRole('listitem').filter({ has: page.getByText('Skills', { exact: true }) }).getByRole('slider');
   const box = (await bar.boundingBox())!;
   const y = box.y + box.height / 2;
   const start = await bar.evaluate((el) => Number((el as HTMLInputElement).value)); // where the gesture starts: the AI's value, nothing rated
@@ -248,15 +248,18 @@ test.describe('touch', () => {
     const puts = await serve(page);
     await page.goto('/');
     await page.getByRole('article').filter({ hasText: 'Trase' }).click();
-    for (const name of ['Edit score', 'Save scores', 'Cancel']) {
+    for (const name of ['Edit scores', 'Save scores', 'Cancel']) {
       if (name === 'Save scores') await edit(page);
       const b = (await page.getByRole('button', { name }).boundingBox())!;
-      expect([b.width, b.height], name).toEqual([40, 40]);
+      expect(b.height, name).toBe(44);
+      expect(b.width, name).toBeGreaterThanOrEqual(44);
     }
     const sheet = page.getByRole('dialog');
     const scroller = sheet.locator('[data-job-scroll]'); // the job scrolls under its bar, not the whole panel
     const bar = sheet.getByRole('slider', { name: /^Skills/ });
-    const yours = sheet.getByRole('list', { name: 'Fit breakdown' }).locator('b');
+    const yours = sheet.getByRole('list', { name: 'Score breakdown' }).locator('b');
+    // On a phone each slider has a line of its own.
+    expect((await bar.boundingBox())!.width).toBeGreaterThan(300);
     // The Why tab alone fits this screen: room to scroll, so a swipe on a bar has somewhere to go.
     await page.addStyleTag({ content: '[data-job-scroll]::after { content: ""; display: block; height: 800px; }' });
     const finger = await touch(page);
@@ -299,7 +302,7 @@ for (const width of [360, 1280]) {
     await page.goto('/');
     await page.getByRole('article').filter({ hasText: 'Trase' }).click();
     await edit(page);
-    const row = page.getByRole('list', { name: 'Fit breakdown' }).getByRole('listitem').filter({ has: page.getByText('Skills', { exact: true }) });
+    const row = page.getByRole('list', { name: 'Score breakdown' }).getByRole('listitem').filter({ has: page.getByText('Skills', { exact: true }) });
     await row.getByRole('slider').fill('9');
     await save(page);
     await expect(page.getByRole('alert')).toHaveText("Couldn't save your scores: it did not go through.");
