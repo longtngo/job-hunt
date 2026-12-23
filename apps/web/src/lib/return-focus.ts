@@ -120,6 +120,8 @@ export function focusAfterUndo(sel: string | (() => HTMLElement | null), undo: P
       const a = document.activeElement;
       const el = typeof sel === 'string' ? (panel() ?? document).querySelector<HTMLElement>(sel) : sel();
       if ((a?.closest('[data-sonner-toaster]') || !el) && --tries > 0) return void setTimeout(settle, 50);
+      // Its card never showed (another view, or one behind the chat) and the pressed button went with its message: rest, not nothing.
+      if (!el && moves === moved && focusLost(null)) return focusRest();
       const handed = !!a && fromToasts.has(a);
       if (!el || moves !== moved || !(kept.has(a) || handed || a?.closest('[data-sonner-toaster]') || also().includes(a))) return;
       el.focus({ preventScroll: true });

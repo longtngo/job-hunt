@@ -25,6 +25,17 @@ const press = async (early: boolean) => {
   expect(document.activeElement).toBe(card);
 };
 
+it('a card that never shows leaves focus on the page\'s resting place, not on nothing', async () => {
+  card.remove();
+  const home = document.querySelector('[role="tabpanel"]')!.appendChild(Object.assign(document.createElement('h1'), { tabIndex: -1 }));
+  home.setAttribute('data-focus-home', '');
+  focusAfterUndo(SEL, Promise.resolve());
+  toaster.remove();
+  (document.activeElement as HTMLElement).blur();
+  await wait(2300); // the card is waited for first
+  expect(document.activeElement).toBe(home);
+});
+
 it('a late hand-back from the card to Filter is undone, once', async () => {
   await press(false);
   filter.focus(); // sonner's late hand-back

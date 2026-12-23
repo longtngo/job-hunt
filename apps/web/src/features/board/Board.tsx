@@ -127,7 +127,8 @@ export function Board({ lists, all, stage, onStage, selectedId, onOpen, onChat, 
     const keyboard = activatorEvent instanceof KeyboardEvent;
     if (to.data === 'done') setEnding({ job: j, keyboard });
     else if (to.data === 'snoozed') askSnooze(j, keyboard);
-    else send(j, to.data, {}, keyboard);
+    // A press on a card focuses it, and the card is drawn anew in its new column: a mouse drop keeps that focus as a keyboard drop does.
+    else send(j, to.data, {}, keyboard || document.activeElement === card(j.id));
   };
   const askSnooze = (j: JobSummary, keyboard: boolean, initial?: Date) => setSnoozing({ job: j, keyboard, at: board.current?.querySelector('[data-status="snoozed"]')?.getBoundingClientRect(), specify: !!initial, initial });
 

@@ -586,7 +586,7 @@ export function App() {
             {/* A phone's page covers what is here, which stays laid out (the list keeps its scroll) and out of reach. */}
             <div inert={pageUp} className="contents">{banners}</div>
             <div ref={split.row} className="flex min-h-0 flex-1">
-              <div inert={pageUp} className={cn('flex min-h-0 min-w-0 flex-col', beside && listPage ? 'shrink-0 border-r' : 'flex-1', beside && !listPage && 'border-r', aside && 'invisible absolute')} style={beside && listPage ? { width: split.width } : undefined}>{body}</div>
+              <div inert={pageUp} className={cn('flex min-h-0 min-w-0 flex-col', beside && listPage ? 'shrink-0 border-r' : 'flex-1', beside && !listPage && 'border-r', aside && 'invisible absolute max-w-full')} style={beside && listPage ? { width: split.width } : undefined}>{body}</div>
               {beside && !aside && !!live.length && <div {...split.handle} className="relative z-20 -mx-1.5 w-3 shrink-0 cursor-col-resize touch-none bg-clip-content px-[5px] outline-none after:absolute after:top-1/2 after:left-[3px] after:h-9 after:w-1.5 after:-translate-y-1/2 after:rounded-full after:border after:bg-card hover:bg-primary hover:after:bg-primary focus-visible:bg-primary focus-visible:after:bg-primary" />}
               {unreadSide && !q ? (
                 <section aria-label="Links that could not be read" className={cn('bg-card', mode === 'page' ? 'fixed inset-0 z-30' : 'min-w-0 flex-1')}>

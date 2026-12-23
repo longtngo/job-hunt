@@ -177,8 +177,8 @@ describe('AppErrorBoundary', () => {
     expect(outer(<Box title="t" className="px-4">x</Box>).className).not.toContain('px-10');
     for (const ui of [<ErrorScreen key="e" onRetry={() => undefined} />, <EmptyScreen key="m" onAdd={() => undefined} onProfile={() => undefined} />]) {
       const el = outer(ui);
-      expect(el.className).toBe('flex flex-1 items-center justify-center p-10');
-      expect(el.firstElementChild?.className).toBe('max-w-md rounded-xl border bg-card p-6 text-center shadow-sm');
+      expect(el.className).toBe('flex min-h-0 flex-1 justify-center overflow-y-auto p-10 max-sm:p-4');
+      expect(el.firstElementChild?.className).toBe('my-auto h-fit max-w-md min-w-0 rounded-xl border bg-card p-6 text-center shadow-sm');
       expect(el.querySelector('[role=alert]')).toBeNull();
       expect(el.firstElementChild?.firstElementChild?.tagName).toBe('H2');
     }

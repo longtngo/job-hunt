@@ -83,7 +83,7 @@ export function Column({ status, jobs, narrow, card, ...shared }: ColumnProps) {
       data-collapsed={shut || undefined}
       className={cn(
         'flex min-h-0 flex-col rounded-lg bg-muted',
-        shut ? 'w-10 shrink-0' : count ? cn('p-2', narrow ? 'min-w-46 basis-46' : 'min-w-52 basis-52') : cn('shrink-0 py-2', narrow ? 'w-27 px-1' : 'w-31 px-2'),
+        shut ? 'w-10 shrink-0' : count ? cn('p-2', narrow ? 'min-w-46 basis-46' : 'min-w-52 basis-52') : cn('shrink-0 py-2', 'w-31', narrow ? 'px-1' : 'px-2'),
         isOver && 'outline-2 -outline-offset-2 outline-primary outline-dashed',
       )}
       // The columns with cards share what the others leave, the fuller ones more of it.

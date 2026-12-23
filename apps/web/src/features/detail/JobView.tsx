@@ -16,7 +16,7 @@ import { ComparePosts, DuplicateNote } from '@/features/shared/DuplicateNote';
 import { SimilarNote } from '@/features/shared/SimilarNote';
 import { dayLabel, dueLabel } from '@/lib/follow-up';
 import { jobInSentence, linkLabel, shortDate } from '@/lib/format';
-import { focusAfterUndo, focusLost } from '@/lib/return-focus';
+import { afterGone, focusAfterUndo, focusLost, focusShown } from '@/lib/return-focus';
 import { useCompact } from '@/lib/use-compact';
 import { useUserActive } from '@/lib/use-user-active';
 import { cn } from '@/lib/utils';
@@ -207,7 +207,11 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
   const setStatus = useSetStatus({ silent: true });
   const undoMove = useUndoMove();
   // With no view of a job left on screen, the job's row takes focus once it is back where it was; one that is open, or reopens, keeps focus itself.
-  const backFocus = (back: Promise<unknown>) => { if (!document.querySelector('[data-job-view]')) focusAfterUndo(`article[data-job-id="${d.id}"]`, back); };
+  const backFocus = (back: Promise<unknown>) => {
+    if (!document.querySelector('[data-job-view]')) return focusAfterUndo(`article[data-job-id="${d.id}"]`, back);
+    // The pressed button goes with its message, and sonner hands nothing back while other messages stay: the job's title, not nothing.
+    afterGone(() => !document.activeElement?.closest('[data-sonner-toaster]'), focusShown, () => false);
+  };
   // mutateAsync: Undo runs after a later move or the view's close; a refused Undo toasts from the MutationCache.
   const undo = (eventId: number, reopen?: () => () => void) => {
     const back = undoMove.mutateAsync({ id: d.id, eventId });

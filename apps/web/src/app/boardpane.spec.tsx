@@ -85,6 +85,22 @@ it('a move to another stage keeps the job open, though the setting says next', a
   expect(window.location.search).toBe('?tab=board&job=1');
 });
 
+it('Undo of a stage move from the open job leaves focus on the job, though another message stays', async () => {
+  renderApp();
+  await open(1);
+  await shows('Acme');
+  act(() => { toast('An older message', { duration: Infinity }); });
+  await fromStage(/^Interviewing/);
+  const undo = await screen.findByRole('button', { name: 'Undo' });
+  await later();
+  act(() => undo.focus());
+  fireEvent.click(undo);
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull(), { timeout: 3000 });
+  await later();
+  expect(document.activeElement).not.toBe(document.body);
+  expect(pane().contains(document.activeElement)).toBe(true);
+});
+
 it('finishing the open job follows the setting: the next card of its column', async () => {
   renderApp();
   await open(1);

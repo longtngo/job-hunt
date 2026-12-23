@@ -346,6 +346,17 @@ describe('Board', () => {
       await waitFor(() => expect(within(col('Screening')).getByText('Co1')).toBeTruthy());
       await waitFor(() => expect(document.activeElement).toBe(within(col('Screening')).getByText('Co1').closest('article')));
     });
+  it('a mouse drop of the card that has focus takes focus with it; one of another card moves none', async () => {
+    await view([job(1, { status: 'applied' }), job(2, { status: 'applied' }), job(3, { status: 'offered' })]);
+    const cardIn = (name: string, co: string) => within(col(name)).getByText(co).closest('article')!;
+    cardIn('Applied', 'Co1').focus(); // the press that starts the drag focuses it
+    await drop(1, 'screening');
+    await waitFor(() => expect(document.activeElement).toBe(cardIn('Screening', 'Co1')));
+    cardIn('Offered', 'Co3').focus();
+    await drop(2, 'screening');
+    await waitFor(() => expect(within(col('Screening')).getByText('Co2')).toBeTruthy());
+    expect(document.activeElement).toBe(cardIn('Offered', 'Co3'));
+  });
     it('a rejected keyboard drop leaves nothing pending: a later pointer move of the job there does not steal focus', async () => {
       await view([job(1, { status: 'negotiation' }), job(2, { status: 'applied' })]);
       let reject = true;
