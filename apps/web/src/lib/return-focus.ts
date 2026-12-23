@@ -29,6 +29,16 @@ export function focusFallback(jobId?: string | null, near?: Near) {
   (home || panel()?.querySelector<HTMLElement>('[data-focus-home]'))?.focus({ preventScroll: true });
 }
 
+/** Where focus goes when what had it is gone and nothing opened it: the page's resting place, else the side panel's tab (on a phone it
+ * covers the page), else the page's heading. */
+export function focusRest() {
+  focusFallback();
+  for (const sel of ['aside:not([hidden]) [role="tab"][aria-selected="true"]', 'header h1']) {
+    if (!focusLost(null)) return;
+    document.querySelector<HTMLElement>(sel)?.focus();
+  }
+}
+
 // What had focus when focus went into the toasts: sonner focuses it again once they close (often the heading Archive itself focused).
 let beforeToasts: Element | null = null;
 document.addEventListener('focusin', (e) => {
@@ -123,7 +133,8 @@ export function useReturnFocus(p: P) {
       // Focus on a tab selects it: a tab no longer selected (the dialog switched the page; Safari leaves a clicked button unfocused,
       // so the tab is what had focus) is not given it back.
       if (o?.el.isConnected && !o.el.matches('[role="tab"][aria-selected="false"]')) o.el.focus();
-      else focusFallback(o?.job, o?.near);
+      else if (o) focusFallback(o.job, o.near);
+      else focusRest(); // opened by a link: nothing to give it back to
     },
   };
 }

@@ -30,9 +30,14 @@ export function WokeBadge({ id }: { id: number }) {
 }
 /** The mark for jobs whose detail has not been opened yet: "New" on a card. */
 export const NewChip = () => <Badge className="flex-none bg-primary text-[10.5px] font-bold text-primary-foreground">New</Badge>;
+/** A count in the bars: above `max` it reads "<max>+", spoken in full. */
+export const Capped = ({ n, max = 999, tail = '' }: { n: number; max?: number; tail?: string }) =>
+  n > max ? <><span aria-hidden>{max}+{tail}</span><span className="sr-only">{n}{tail}</span></> : <>{n}{tail}</>;
 /** The Inbox's count of new jobs. `short` (the bottom bar, where a button is 64 px): the bare number, "99+" from 100, spoken in full. */
 export const NewCount = ({ n, short, className }: { n: number; short?: boolean; className?: string }) => (
-  <Badge className={cn('bg-new-soft text-xs font-semibold whitespace-nowrap text-new', className)}>{short ? <><span aria-hidden>{n > 99 ? '99+' : n}</span><span className="sr-only">{n} new</span></> : `${n} new`}</Badge>
+  <Badge className={cn('bg-new-soft text-xs font-semibold whitespace-nowrap text-new', className)}>
+    {short ? <><span aria-hidden>{n > 99 ? '99+' : n}</span><span className="sr-only">{n} new</span></> : <Capped n={n} tail=" new" />}
+  </Badge>
 );
 const nextText = (n: NonNullable<JobSummary['nextRound']>) =>
   `Next: ${n.kind}${n.scheduledAt ? `, ${shortDate(n.scheduledAt)}` : ''}`;

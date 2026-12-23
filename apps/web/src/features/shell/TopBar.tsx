@@ -3,7 +3,7 @@ import { flushSync } from 'react-dom';
 import { Plus, Search, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { Badge, NewCount } from '@/features/shared/MetaLine';
+import { Badge, Capped, NewCount } from '@/features/shared/MetaLine';
 import { ProfileMenu } from '@/features/shell/ProfileMenu';
 import { useCompact } from '@/lib/use-compact';
 import { cn } from '@/lib/utils';
@@ -25,7 +25,7 @@ export interface TopBarProps {
 }
 
 // A page tab as a plain word with a line under the current one. The `!` beats the dark theme's transparent border on the line variant.
-const TAB = 'h-full flex-none rounded-none border-0 border-b-2 border-transparent px-2 after:hidden data-active:border-b-primary! data-active:font-semibold min-[1100px]:px-3';
+const TAB = 'h-full flex-none rounded-none border-0 border-b-2 border-transparent px-1 min-[900px]:px-2 after:hidden data-active:border-b-primary! data-active:font-semibold min-[1100px]:px-3';
 
 export const TopBar = ({ inboxCount, inboxNew, applying, needsYou, filter, onFilter, finding = false, onFinding, title = 'Inbox', onNav, onProfile, onIntegrations, name, profileOpen = false, onAdd, searching = false, applyingShown = true }: TopBarProps) => {
   const compact = useCompact();
@@ -62,10 +62,10 @@ export const TopBar = ({ inboxCount, inboxNew, applying, needsYou, filter, onFil
         <h1 key="title" tabIndex={-1} className="mr-1 text-sm font-semibold whitespace-nowrap outline-none max-[1000px]:sr-only">Job hunt</h1>,
         <TabsList key="tabs" variant="line" aria-label="Main" className="h-full! flex-none gap-0 p-0 min-[1100px]:gap-1">
           {/* The spaces keep the words apart in the tab's spoken name; flex draws none of them. */}
-          <TabsTrigger value="inbox" data-nav="inbox" onClick={onNav} className={TAB}>Inbox{inboxCount > 0 && <>{' '}<span className="tabular-nums">{inboxCount}</span></>}{inboxNew > 0 && <>{' '}<NewCount n={inboxNew} /></>}</TabsTrigger>
+          <TabsTrigger value="inbox" data-nav="inbox" onClick={onNav} className={TAB}>Inbox{inboxCount > 0 && <>{' '}<span className="tabular-nums"><Capped n={inboxCount} /></span></>}{inboxNew > 0 && <>{' '}<NewCount n={inboxNew} /></>}</TabsTrigger>
           {applyingShown && <TabsTrigger value="applying" data-nav="applying" onClick={onNav} className={TAB}>Applying {applying !== null && (
             <Badge className={cn('px-1.5 text-xs font-bold', needsYou > 0 ? 'bg-mid-soft text-mid' : 'bg-foreground/10 text-foreground')} title={needsYou > 0 ? `${needsYou} needs you` : undefined}>
-              {applying}{needsYou > 0 && <span className="sr-only">, {needsYou} needs you</span>}
+              <Capped n={applying} />{needsYou > 0 && <span className="sr-only">, {needsYou} needs you</span>}
             </Badge>
           )}</TabsTrigger>}
           <TabsTrigger value="board" data-nav="board" onClick={onNav} className={TAB}>Board</TabsTrigger>

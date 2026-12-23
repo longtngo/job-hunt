@@ -18,6 +18,7 @@ import { useWakeToasts } from './useWakeToasts';
 import { formatPlace, parsePlace, replaces, type Place, type Tab } from './place';
 import { ApplyingPage } from '@/features/applying/ApplyingPage';
 import { matches } from '@/lib/match';
+import { afterGone, focusLost, focusRest } from '@/lib/return-focus';
 import { ApplyPanel } from '@/features/applying/ApplyPanel';
 import { SidePanel } from '@/features/side-panel/SidePanel';
 import { sidePanelReducer, useSidePanel, visible, type PanelAction, type PanelState, type PanelTab } from '@/features/side-panel/useSidePanel';
@@ -92,10 +93,26 @@ export function App() {
   const [linkRun, setLinkRun] = useState<{ id: number; wasOpen: boolean } | null>(() => (linked.run === null ? null : { id: linked.run, wasOpen: false }));
   // Every panel action the user takes cancels a pending run link (last intent wins); only the link loader and its failure use the raw dispatch.
   const userDispatch = (a: PanelAction) => { setLinkRun(null); dispatch(a); };
-  const openRun = (runId: number, jobId: number) => userDispatch({ type: 'openRun', runId, jobId });
-  const openChat = (jobId: number) => userDispatch({ type: 'openChat', jobId });
+  // What opened the side panel, for when it closes.
+  const sideOpener = useRef<HTMLElement | null>(null);
+  const openSide = (a: PanelAction) => { sideOpener.current = document.activeElement as HTMLElement | null; userDispatch(a); };
+  const openRun = (runId: number, jobId: number) => openSide({ type: 'openRun', runId, jobId });
+  const openChat = (jobId: number) => openSide({ type: 'openChat', jobId });
   const expanded = state.tabs.some((t) => t.kind === 'apply' && t.mode === 'expanded' && runShown(t.runId));
   const shownSide = state.open && visible(state).some((i) => { const t = state.tabs[i]; return t.kind === 'chat' || runShown(t.runId); });
+  // The side panel going (closed, or hidden by Back to app) takes the focus inside it: back to what opened it, else the resting place.
+  const wasSide = useRef(shownSide);
+  useEffect(() => {
+    const was = wasSide.current;
+    wasSide.current = shownSide;
+    if (!was || shownSide) return;
+    const gone = () => { const a = document.activeElement; return focusLost(null) || !!a?.closest('aside[hidden]'); };
+    afterGone(() => true, () => {
+      (document.activeElement as HTMLElement | null)?.blur();
+      sideOpener.current?.focus();
+      if (focusLost(null)) focusRest();
+    }, () => false, gone);
+  }, [shownSide]);
   const profile = useProfile().data;
   const homeCity = profile?.homeCity ?? null;
   const profileName = profile?.name ?? null; // older answers carry no name

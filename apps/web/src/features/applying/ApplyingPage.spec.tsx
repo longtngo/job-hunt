@@ -254,6 +254,15 @@ describe('TopBar', () => {
     expect(ab.getAttribute('title')).toBe('1 needs you');
   });
 
+  it('counts above 999 read "999+" and are spoken in full', () => {
+    render(<Tabs value="inbox"><TopBar inboxCount={1234} inboxNew={1000} applying={2000} needsYou={0} filter="" onFilter={() => undefined} onProfile={() => undefined} /></Tabs>);
+    expect(screen.getByRole('tab', { name: 'Inbox 1234 1000 new' })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'Applying 2000' })).toBeTruthy();
+    for (const shown of ['999+ new', '1000 new']) expect(screen.getByText(shown)).toBeTruthy();
+    expect(screen.getAllByText('999+')).toHaveLength(2);
+    expect(screen.getByText('999+ new').getAttribute('aria-hidden')).toBe('true');
+  });
+
   it('with nothing new there is no pill, with nothing to decide no number; a badge needing nothing is grey and has no title', () => {
     bar(2, 0);
     const [inbox, applying] = screen.getAllByRole('tab');

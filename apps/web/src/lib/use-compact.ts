@@ -10,7 +10,8 @@ const keepFocus = () => {
   if (!a || a === document.body) return;
   const { nav } = a.dataset;
   const label = a.getAttribute('aria-label');
-  const twin = () => nav ? document.querySelector<HTMLElement>(`[data-nav="${nav}"]`)
+  // A desktop tab opens its page on focus: only the current page's button hands over to its own tab, any other to the current tab.
+  const twin = () => nav ? document.querySelector<HTMLElement>(`[data-nav="${nav}"]:not([aria-selected="false"])`) ?? document.querySelector<HTMLElement>('[data-nav][aria-selected="true"]')
     : a.hasAttribute('data-search') ? document.querySelector<HTMLElement>('[data-search]')
       : [...document.querySelectorAll<HTMLElement>('[aria-label]')].find((e) => label && e.getAttribute('aria-label') === label);
   afterGone(() => !a.isConnected, () => {

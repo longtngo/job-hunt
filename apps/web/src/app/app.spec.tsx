@@ -645,7 +645,9 @@ describe('App shell', () => {
     it('follow the window across the limit, and focus goes to the matching control', async () => {
       serve({ jobs: [job(1)] });
       renderApp();
-      (await screen.findByRole('button', { name: 'Board' })).focus();
+      const board = await screen.findByRole('button', { name: 'Board' });
+      fireEvent.click(board);
+      board.focus();
       screen_.set(false);
       expect(screen.queryByRole('navigation', { name: 'Main' })).toBeNull();
       await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'Board' })));
@@ -659,6 +661,29 @@ describe('App shell', () => {
         screen_.set(true);
         await waitFor(() => expect(document.activeElement, name).toBe(screen.getByRole('button', { name })));
       }
+    });
+
+    it('widening never changes the page or drops the search: a tab takes focus only when it is the current page\'s', async () => {
+      serve({ jobs: [job(1)] });
+      renderApp();
+      await screen.findByRole('navigation', { name: 'Main' });
+      const current = () => screen.getByRole('tab', { selected: true });
+      // Activity, then browser Back to the Inbox: Activity's button still has focus.
+      fireEvent.click(nav().getByRole('button', { name: 'Activity' }));
+      nav().getByRole('button', { name: 'Activity' }).focus();
+      await waitFor(() => expect(window.location.search).toBe('?tab=activity'));
+      act(() => { window.history.replaceState(null, '', '/'); window.dispatchEvent(new PopStateEvent('popstate')); });
+      screen_.set(false);
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'Inbox 1' })));
+      expect(current().textContent).toBe('Inbox 1');
+      screen_.set(true);
+      fireEvent.click(screen.getByRole('button', { name: 'Find a job' }));
+      fireEvent.change(screen.getByRole('searchbox', { name: 'Find a job' }), { target: { value: 'co1' } });
+      nav().getByRole('button', { name: 'Board' }).focus();
+      screen_.set(false);
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'Inbox 1' })));
+      expect(current().textContent).toBe('Inbox 1');
+      expect(found()).toHaveLength(1);
     });
 
     it('keep an open profile menu across the limit', async () => {
@@ -751,7 +776,7 @@ describe('App shell', () => {
     await waitFor(() => expect(document.activeElement).toBe(found()[0]));
   });
 
-  it('after Undo of a status change, the job\'s row in the results takes focus', async () => {
+  it.each([false, true])('after Undo of a status change, the job\'s row in the results takes focus (run window popped out: %s)', async (popped) => {
     let status: JobSummary['status'] = 'applied';
     server.use(
       http.get('*/api/jobs', () => HttpResponse.json({ jobs: [job(1, { status })], noProfile: false, rejected: [], line: 5 })),
@@ -760,7 +785,18 @@ describe('App shell', () => {
       http.patch('*/api/jobs/:id/status', () => { status = 'screening'; return HttpResponse.json({ eventId: 9 }); }),
       http.post('*/api/jobs/:id/status/undo', () => { status = 'applied'; return HttpResponse.json({}); }),
     );
+    if (popped) {
+      server.use(
+        http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })),
+        http.get('*/api/apply/runs/:id', () => HttpResponse.json({ id: 7, jobId: 2, company: 'Co2', title: 'Engineer', score: 7, state: 'stopped', reason: null, turn: null, pos: null, filled: false, line: '', startedAt: null, endedAt: null, jobBack: false, control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1, appliedBefore: null, savedResume: null })),
+      );
+      window.history.replaceState(null, '', '/?run=7');
+    }
     renderApp();
+    if (popped) {
+      fireEvent.click(await screen.findByRole('button', { name: 'Pop out' }));
+      expect(screen.getByRole('dialog', { name: 'Apply for me, floating' })).toBeTruthy();
+    }
     fireEvent.change(await findBox(), { target: { value: 'co1' } });
     const row = results().getByRole('button', { name: /Co1/ });
     row.focus();
@@ -768,8 +804,9 @@ describe('App shell', () => {
     fireEvent.click(await screen.findByRole('combobox', { name: 'Status' }));
     fireEvent.click(await screen.findByRole('option', { name: 'Screening' }));
     await screen.findByText('Moved Co1 to Screening.');
-    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    const sheet = () => document.querySelector('[data-slot="sheet-content"]');
+    fireEvent.keyDown(sheet()!, { key: 'Escape' });
+    await waitFor(() => expect(sheet()).toBeNull());
     await waitFor(() => expect(results().getByRole('heading', { name: 'Screening 1' })).toBeTruthy());
     const undo = await screen.findByRole('button', { name: 'Undo' });
     act(() => { undo.focus(); });
@@ -777,6 +814,48 @@ describe('App shell', () => {
     await waitFor(() => expect(results().getByRole('heading', { name: 'Applied 1' })).toBeTruthy());
     await waitFor(() => expect(document.activeElement).toBe(found()[0]), { timeout: 4000 });
     act(() => { toast.dismiss(); });
+  });
+
+  describe('focus when the side panel or a linked job closes', () => {
+    beforeEach(() => server.use(
+      http.get('*/api/jobs/:id/chat', () => HttpResponse.json({ messages: [], busy: false, sources: [] })),
+      http.get('*/api/jobs/:id', () => HttpResponse.json(detail(1, { company: 'Co1' }))), http.get('*/api/jobs/:id/runs', () => HttpResponse.json([])),
+      http.get('*/api/profile', () => HttpResponse.json({})), http.get('*/api/integrations', () => HttpResponse.json({ linkedin: { added: false, login: null, profile: null, task: null, view: 'none' } })),
+    ));
+
+    it.each(['Close the side panel', 'Back to app'])('%s gives focus back to the button that opened the chat', async (name) => {
+      serve({ jobs: [job(1)] });
+      renderApp();
+      const opener = await screen.findByRole('button', { name: /Chat about Co1|Side chat/ });
+      opener.focus();
+      fireEvent.click(opener);
+      const close = await screen.findByRole('button', { name });
+      close.focus();
+      fireEvent.click(close);
+      await waitFor(() => expect(document.activeElement).toBe(opener));
+    });
+
+    it('a chat opened by a link: closing the panel puts focus on the page\'s resting place', async () => {
+      serve({ jobs: [job(1)] });
+      window.history.replaceState(null, '', '/?chat=1');
+      renderApp();
+      const close = await screen.findByRole('button', { name: 'Close the side panel' });
+      close.focus();
+      fireEvent.click(close);
+      await waitFor(() => expect(document.activeElement?.id).toBe('inbox-todecide'));
+    });
+
+    it('a job opened by a link over the side panel: closing it, with the page out of reach, focuses the panel\'s tab', async () => {
+      serve({ jobs: [job(1)] });
+      window.history.replaceState(null, '', '/?job=1&chat=1');
+      renderApp();
+      const dialog = await screen.findByRole('dialog');
+      // As on a phone, where the panel covers the page and nothing of it can take focus.
+      document.getElementById('inbox-todecide')!.removeAttribute('data-focus-home');
+      fireEvent.click(await within(dialog).findByRole('button', { name: 'Close' }));
+      await waitFor(() => expect(document.activeElement?.getAttribute('role')).toBe('tab'));
+      expect(document.activeElement?.closest('aside')).toBeTruthy();
+    });
   });
 
   it('a poster shown as the company reads "posted by" in the results', async () => {

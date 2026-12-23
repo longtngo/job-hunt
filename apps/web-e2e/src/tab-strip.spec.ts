@@ -36,12 +36,12 @@ test('Settings tab strip: the Extension tab scrolls into view and is not an over
 });
 
 // The app's shell, on answers given here: 124 new jobs, a search running, a run queued (so Applying shows) and one that needs you.
-async function crowded(page: Page) {
-  const jobs = Array.from({ length: 124 }, (_, i) => job(i + 1, `Co${i + 1}`, { isNew: true }));
+async function crowded(page: Page, n = 124) {
+  const jobs = Array.from({ length: n }, (_, i) => job(i + 1, `Co${i + 1}`, { isNew: true }));
   await page.route((u) => u.pathname.startsWith('/api/'), (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/jobs') return route.fulfill({ json: { jobs, noProfile: false, rejected: [], line: 5 } });
-    if (path === '/api/apply') return route.fulfill({ json: { enabled: true, now: null, queue: [{ id: 1, jobId: 1, company: 'Co1', title: 'Engineer', state: 'queued' }], finished: [], paused: false, needsYou: 1 } });
+    if (path === '/api/apply') return route.fulfill({ json: { enabled: true, now: null, queue: Array.from({ length: n > 999 ? n : 1 }, (_, i) => ({ id: i + 1, jobId: 1, company: 'Co1', title: 'Engineer', state: 'queued' })), finished: [], paused: false, needsYou: 1 } });
     if (path === '/api/searches') return route.fulfill({ json: { searches: [{ id: 1, name: 's', running: true, last: null }] } });
     if (path === '/api/jobs/1') return route.fulfill({ json: detail(jobs[0]) });
     if (path === '/api/jobs/1/chat') return route.fulfill({ json: { messages: [], busy: false, sources: [] } });
@@ -92,6 +92,22 @@ test('at 840 px with every count shown, the search box keeps 140 px of text', as
   expect(bar.last, `${width}`).toBeLessThanOrEqual(width);
   }
   await expect(page.getByRole('button', { name: 'Add jobs' })).toHaveAttribute('title', 'Add jobs');
+});
+
+test('at 840 px three and four digit counts cut nothing', async ({ page }) => {
+  test.slow(); // over a thousand cards to draw
+  for (const n of [999, 1234]) {
+    await page.unrouteAll();
+    await crowded(page, n);
+    await page.setViewportSize({ width: 840, height: 800 });
+    await page.goto('/');
+    await expect(page.getByRole('tab', { name: new RegExp(`^Inbox ${n} ${n} new`) })).toBeVisible({ timeout: 30_000 });
+    await page.getByRole('searchbox', { name: 'Find a job' }).fill('nothing');
+    expect((await page.getByRole('searchbox', { name: 'Find a job' }).boundingBox())!.width, `${n}`).toBeGreaterThanOrEqual(140);
+    const bar = await page.locator('header').evaluate((h) => ({ over: h.scrollWidth - h.clientWidth, last: h.lastElementChild!.getBoundingClientRect().right }));
+    expect(bar.over, `${n}`).toBeLessThanOrEqual(0);
+    expect(bar.last, `${n}`).toBeLessThanOrEqual(840);
+  }
 });
 
 test('on the bottom bar the new count stays inside its own button', async ({ page }) => {

@@ -140,7 +140,7 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
     const back = undoMove.mutateAsync({ id: d.id, eventId });
     // With the panel closed, the job's row takes focus once it is back where it was (search results move it between groups). A panel that
     // is open, or reopens, keeps focus itself.
-    if (!reopen && !document.querySelector('[role="dialog"]')) focusAfterUndo(`article[data-job-id="${d.id}"]`, back);
+    if (!reopen && !document.querySelector('[data-slot="sheet-content"]')) focusAfterUndo(`article[data-job-id="${d.id}"]`, back);
     void back.then(then, () => undefined);
   };
   const move = (to: Status, extra: { outcome?: Outcome; note?: string } = {}) => {
