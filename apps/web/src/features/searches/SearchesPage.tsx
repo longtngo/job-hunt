@@ -1,29 +1,33 @@
 import { useEffect, useRef, useState } from 'react';
-import { copy, type SearchesData, type SearchView } from '@jh/shared';
+import { copy, type SearchesData, type SearchRunView, type SearchView } from '@jh/shared';
+import { useIsMutating, useQueryClient } from '@tanstack/react-query';
+import { ChevronLeftIcon, PencilIcon, PlusIcon, TriangleAlertIcon } from 'lucide-react';
+import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { useRunSearch, useSearchRuns, useSearches } from '@/api/hooks';
-import { Badge } from '@/features/shared/MetaLine';
+import { useDrafts } from '@/lib/drafts';
 import { dateTime, plural } from '@/lib/format';
+import { useListWidth } from '@/lib/resize';
+import { afterGone, focusLost } from '@/lib/return-focus';
+import { useCompact } from '@/lib/use-compact';
+import { useMounted } from '@/lib/use-mounted';
 import { cn } from '@/lib/utils';
-import { RunCard } from './RunCard';
-import { SearchForm, everyLabel } from './SearchForm';
+import { CATCH_UP, RunView, heading, stepLine } from './RunView';
+import { MADE, SearchForm, draftKey, everyLabel } from './SearchForm';
 import { RUN_DAYS, readRunDays, saveRunDays, type RunDays } from './runDays';
+import { watchRuns } from './runNews';
 
-const EMPTY = 'No searches yet. A search looks for new job posts on a schedule and adds the ones that fit.';
-const NOTE = 'Searches run only while the app is open. A run missed while it is closed runs once at start.';
+const EMPTY = 'A search looks on job sites for you, as often as you choose. New jobs are read, scored and put in your Inbox.';
+/** The row of the search shown, as a place for focus to land. */
+const ROW = '[data-search-row][aria-current="true"]';
+const WARN_TITLE = 'Adapter has failed 3 runs in a row; that board falls back to AI search';
 const lines = (s: string) => s.split('\n').filter((l) => l.trim()).length;
 const setupSummary = (s: SearchView) =>
   [s.queries.trim() ? `${lines(s.queries)} ${lines(s.queries) === 1 ? 'search' : 'searches'}` : 'Built from your profile', s.sites.trim() ? plural(lines(s.sites), 'site') : 'whole web', everyLabel(s.everyHours), `up to ${s.cap} per run`].join(' · ');
-// ponytail: times read as "Nov 28, 7:00 AM", not the prototype's "Today 7:00 AM"; upgrade path: a relative-day formatter in lib/format.
-const lastLine = (s: SearchView) => (!s.last ? 'Never run' : s.last.state === 'running' ? 'Running' : s.last.state === 'failed' ? 'Search failed' : `${dateTime(s.last.at)}: ${s.last.added} added`);
-
-/** The chip's short board name: one domain reads too long with its first label, the rest take it. */
-const SHORT: Record<string, string> = { 'weworkremotely.com': 'wwr' };
-const shortDomain = (d: string) => SHORT[d] ?? d.split('.')[0];
-const WARN_TITLE = 'Adapter has failed 3 runs in a row; that board falls back to AI search';
-
 /** A next time already passed: the search is due and starts on the next tick (or once a run or a pause ends). */
-const due = (at: string) => Date.parse(at) <= Date.now();
+// ponytail: times read as "Nov 28, 7:00 AM", not the prototype's "Today 7:00 AM"; upgrade path: a relative-day formatter in lib/format.
+const schedule = (s: SearchView) =>
+  s.everyHours == null ? 'Off' : `${everyLabel(s.everyHours)}, ${!s.nextRunAt ? 'next soon' : Date.parse(s.nextRunAt) <= Date.now() ? 'due now' : `next ${dateTime(s.nextRunAt)}`}`;
 
 /** Why Run now is off, or null when it can run: one run at a time across all searches, and none while Claude is paused. */
 const blocked = (d: SearchesData) =>
@@ -31,127 +35,265 @@ const blocked = (d: SearchesData) =>
     : d.aiPaused ? `Waiting: Claude is paused (${copy.errorMessage(d.aiPaused.kind, { message: d.aiPaused.message }).replace(/\.$/, '')}).` : null;
 
 /** A list that failed to load, or loaded as something other than a list. */
-const LoadError = ({ what, onRetry }: { what: string; onRetry: () => void }) => (
-  <p role="alert" className="text-sm text-destructive">Could not load {what}. <Button size="sm" variant="outline" className="ml-1 h-7" onClick={onRetry}>Retry</Button></p>
+const LoadError = ({ what, onRetry, h }: { what: string; onRetry: () => void; h: string }) => (
+  <p role="alert" className="px-4 py-3 text-sm text-destructive">Could not load {what}. <Button variant="outline" className={cn('ml-1', h)} onClick={onRetry}>Retry</Button></p>
 );
 
-export function SearchesPage({ onOpen }: { onOpen: (id: number) => void }) {
-  const { data, isError, refetch } = useSearches();
-  const [picked, setPicked] = useState<number | null>(null);
-  const [creating, setCreating] = useState(false);
-  // Where focus goes once the page shows what an action led to: the shown search's heading, or New search.
-  const [land, setLand] = useState<'heading' | 'new' | null>(null);
-  const root = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!land) return;
-    // No search left to show a heading: New search, in the empty state.
-    (root.current?.querySelector<HTMLElement>(`[data-land="${land}"]`) ?? root.current?.querySelector<HTMLElement>('[data-land="new"]'))?.focus();
-    setLand(null);
-  }, [land]);
-  // Shown only as a list; a failure, or a 200 that is not one (null included), is the error (a later failed poll keeps the list shown).
-  if (!Array.isArray(data?.searches)) return data !== undefined || isError ? <div className="p-4"><LoadError what="your searches" onRetry={() => void refetch()} /></div> : null;
-  const searches = data.searches;
-  const sel = searches.find((s) => s.id === picked) ?? searches[0];
-  const newSearch = <Button data-land="new" size={searches.length ? 'sm' : 'default'} variant={searches.length ? 'outline' : 'default'} onClick={() => setCreating(true)}>New search</Button>;
+/** What shows beside the list, or on a phone as a page over it (null: the list). `run` null: the newest. */
+type At = { view: 'run' | 'edit' | 'new' | null; search: number | null; run: number | null };
+// A phone's page stands on a history entry of its own, so the browser's Back leaves it. The address has no words for a search or a run.
+const marked = () => (window.history.state as { jhSearch?: At } | null)?.jhSearch;
 
-  if (!searches.length && !creating) {
+export function SearchesPage({ onOpen }: { onOpen: (id: number) => void }) {
+  const qc = useQueryClient();
+  useEffect(() => watchRuns(qc), [qc]);
+  const compact = useCompact();
+  const split = useListWidth();
+  const { data, isError, refetch } = useSearches();
+  const [at, setAt] = useState<At>(() => marked() ?? { view: null, search: null, run: null });
+  const drafts = useDrafts<unknown>();
+  // Drawn again as a save ends: what was typed is dropped then, and the row's "not saved" goes with it.
+  useIsMutating({ mutationKey: ['form-save'] });
+  const [undone, setUndone] = useState(0);
+  // The run window (a saved setting) plus the days Load more added since; changing the setting or the search drops them.
+  const [base, setBase] = useState<RunDays>(readRunDays);
+  const [extra, setExtra] = useState(0);
+  const days = base === null ? null : base + extra;
+  const run = useRunSearch();
+  const mounted = useMounted();
+  // The run whose Try again started this one (null: Run now), so a refusal shows beside the button that was pressed.
+  const [from, setFrom] = useState<number | null>(null);
+  const root = useRef<HTMLDivElement>(null);
+  const backing = useRef(false);
+  // Where focus goes once it shows: a selector inside the page.
+  const [land, setLand] = useState<string | null>(null);
+  useEffect(() => {
+    const find = (q: string) => root.current?.querySelector<HTMLElement>(q);
+    // The row to land on can be gone with the last search: New search, in the empty state.
+    const el = land ? (find(land) ?? (land === ROW && !find('[data-search-row]') ? find('[data-land="new"]') : null)) : null;
+    if (!el) return;
+    el.focus();
+    setLand(null);
+  });
+  const now = useRef(at);
+  now.current = at;
+  useEffect(() => {
+    const pop = () => {
+      backing.current = false;
+      const was = now.current, to = marked();
+      if (to) return setAt(to);
+      // Over what is set, not what was drawn: a Save's own Back can land before React has drawn the saved search.
+      setAt((now) => (now.view ? { ...now, view: null, run: null } : now));
+      if (!was.view) return;
+      setLand((l) => l ?? (was.view === 'edit' ? '[data-land="edit"]' : was.view === 'new' ? '[data-land="new"]' : was.run === null ? '[data-run]' : `[data-run="${was.run}"]`));
+    };
+    window.addEventListener('popstate', pop);
+    return () => window.removeEventListener('popstate', pop);
+  }, []);
+  const h = compact ? 'h-11' : 'h-9';
+
+  // Shown only as a list; a failure, or a 200 that is not one (null included), is the error (a later failed poll keeps the list shown).
+  if (!Array.isArray(data?.searches)) return data !== undefined || isError ? <div ref={root}><LoadError h={h} what="your searches" onRetry={() => void refetch()} /></div> : null;
+  const searches = data.searches;
+  const sel = searches.find((s) => s.id === at.search) ?? searches[0];
+  const view = at.view === 'edit' && !sel ? null : at.view;
+  const reason = blocked(data);
+  const running = run.isPending || !!sel?.running;
+
+  const open = (next: At) => {
+    if (compact) {
+      const state = { n: ((window.history.state as { n?: number } | null)?.n ?? 0) + (marked() ? 0 : 1), jhSearch: next };
+      window.history[marked() ? 'replaceState' : 'pushState'](state, '');
+      setLand('[data-land="page"]');
+    }
+    setAt(next);
+  };
+  /** Out of the form or the phone's page, to the list. */
+  const shut = (search: number | null, focus: string) => {
+    setAt({ view: null, search, run: null });
+    setLand(focus);
+    if (marked() && !backing.current) { backing.current = true; window.history.back(); }
+  };
+  const pick = (id: number) => { if (id !== sel?.id) { setExtra(0); run.reset(); } setAt({ view: null, search: id, run: null }); };
+  const start = (runId: number | null, button: HTMLElement) => {
+    if (!sel || run.isPending || reason) return;
+    setFrom(runId);
+    // The run now going is the one to watch.
+    setAt((a) => ({ ...a, run: null }));
+    if (runId !== null) afterGone(() => !button.isConnected, () => root.current?.querySelector<HTMLElement>('[data-land="page"]')?.focus(), () => false, () => focusLost(null));
+    run.mutateAsync(sel.id).catch((e: Error) => {
+      setAt((a) => ({ ...a, run: runId }));
+      if (!mounted.current) toast.error(`The search "${sel.name}" did not start. ${e.message}`);
+    });
+  };
+  const cancel = (id: number | null, kept: unknown) => {
+    shut(at.search, id === null ? '[data-land="new"]' : '[data-land="edit"]');
+    if (kept) toast('Dropped your changes', { action: { label: 'Undo', onClick: () => { drafts.set(draftKey(id), kept); setUndone((n) => n + 1); open({ view: id === null ? 'new' : 'edit', search: id ?? sel?.id ?? null, run: null }); } } });
+  };
+  // A save or a delete that lands moves the page only while its form is still the one shown.
+  const onForm = (id: number | null) => (id === null ? now.current.view === 'new' : now.current.view === 'edit' && (now.current.search ?? sel?.id) === id);
+
+  const newSearch = <Button data-land="new" variant={searches.length ? 'outline' : 'default'} className={h} onClick={() => open({ view: 'new', search: sel?.id ?? null, run: null })}><PlusIcon aria-hidden />New search</Button>;
+  const form = (view === 'new' || view === 'edit') && (
+    <SearchForm key={`${view}-${view === 'edit' ? sel.id : ''}-${undone}`} search={view === 'edit' ? sel : null} compact={compact}
+      onClosed={() => shut(view === 'new' ? ((drafts.get(MADE) as number | undefined) ?? at.search) : sel.id, ROW)}
+      onCancel={(kept) => cancel(view === 'edit' ? sel.id : null, kept)}
+      onDeleted={(id) => { if (onForm(id)) shut(null, ROW); }} />
+  );
+
+  if (!searches.length && view !== 'new') {
     return (
-      <div ref={root} className="mx-auto grid max-w-xl justify-items-center gap-3 px-4 py-10 text-center">
-        <p className="text-sm text-muted-foreground">{EMPTY}</p>
+      <div ref={root} className="grid min-h-full content-start justify-items-center gap-3 bg-card px-4 py-16 text-center">
+        <h2 tabIndex={-1} data-focus-home className={heading}>No searches yet</h2>
+        <p className="max-w-md text-sm text-muted-foreground">{EMPTY}</p>
         {newSearch}
       </div>
     );
   }
-  return (
-    <div ref={root} className="mx-auto grid max-w-6xl items-start gap-5 p-4 grid-cols-[minmax(0,1fr)] md:grid-cols-[290px_minmax(0,1fr)]">
-      <aside className="grid min-w-0 gap-2">
-        <div className="flex items-center gap-2">
-          <h2 className="flex-1 text-lg font-semibold">Searches</h2>
-          {newSearch}
-        </div>
-        <ul aria-label="Saved searches" className="grid gap-1.5">
-          {searches.map((s) => (
-            <li key={s.id}>
-              <button type="button" aria-current={!creating && s === sel ? 'true' : undefined} onClick={() => { setPicked(s.id); setCreating(false); }}
-                className={cn('grid w-full min-w-0 gap-0.5 rounded-lg border bg-card px-3 py-2 text-left', !creating && s === sel && 'border-primary ring-1 ring-primary')}>
-                <span className="font-semibold [overflow-wrap:anywhere]">{s.name}</span>
-                <span className="text-xs text-muted-foreground">{s.everyHours == null ? 'Off' : `${everyLabel(s.everyHours)} · ${!s.nextRunAt ? 'next soon' : due(s.nextRunAt) ? 'due now' : `next ${dateTime(s.nextRunAt)}`}`}</span>
-                <span className="text-xs text-muted-foreground">{lastLine(s)}{s.adapters.filter((a) => a.warning).map((a) => (
-                  <span key={a.domain}>{' · '}<Badge className="bg-mid-soft text-mid" title={WARN_TITLE}>{shortDomain(a.domain)} failing</Badge></span>
-                ))}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
-        <p className="text-xs text-muted-foreground">{NOTE}</p>
-      </aside>
-      {creating || !sel ? (
-        <section className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3">
-          <h2 className="text-lg font-semibold">New search</h2>
-          <div className="rounded-xl border bg-card p-4">
-            <SearchForm search={null} onSaved={(id) => { setPicked(id); setCreating(false); setLand('heading'); }} onCancel={() => { setCreating(false); setLand('new'); }} />
+
+  const list = (
+    <>
+      <div className="flex flex-wrap items-center gap-2 border-b p-4">
+        <h2 tabIndex={-1} data-focus-home className="grow text-xl font-semibold outline-none">{compact ? 'Your searches' : 'Searches'}</h2>
+        {newSearch}
+      </div>
+      <ul aria-label="Saved searches">
+        {searches.map((s) => (
+          <li key={s.id}>
+            <button type="button" data-search-row aria-current={s === sel && view !== 'new' ? 'true' : undefined} onClick={() => pick(s.id)}
+              className={cn('grid w-full min-w-0 gap-0.5 border-b px-4 py-2.5 text-left text-sm [overflow-wrap:anywhere]', s === sel && view !== 'new' ? 'bg-accent' : 'hover:bg-muted')}>
+              <span className="font-semibold">{s.name}</span>
+              <span className="text-muted-foreground">{schedule(s)}</span>
+              <span className={s.last?.state === 'failed' && !s.running ? 'text-mid' : 'text-muted-foreground'}>
+                {s.running ? 'Searching now' : !s.last ? 'Never run' : s.last.state === 'failed' ? `Last run failed, ${dateTime(s.last.at)}` : `Last run ${dateTime(s.last.at)}: ${s.last.added} added`}
+              </span>
+              {s.adapters.filter((a) => a.warning).map((a) => <span key={a.domain} className="text-mid" title={WARN_TITLE}>{a.domain} is not working</span>)}
+              {!!drafts.get(draftKey(s.id)) && !(view === 'edit' && s === sel) && <span className="text-mid">Changes not saved. Press Edit.</span>}
+            </button>
+          </li>
+        ))}
+      </ul>
+      {sel && (
+        <>
+          <div className="grid gap-2 border-b px-4 py-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant={form ? 'outline' : 'default'} className={h} aria-disabled={running || !!reason || undefined} onClick={(e) => start(null, e.currentTarget)}>{running ? 'Searching...' : 'Run now'}</Button>
+              <Button data-land="edit" variant="outline" className={h} aria-expanded={compact ? undefined : view === 'edit'} onClick={() => { open({ view: 'edit', search: sel.id, run: at.run }); if (!compact) setLand('[data-land="page"]'); }}><PencilIcon aria-hidden />Edit</Button>
+            </div>
+            {reason && <p className="text-xs text-muted-foreground">{reason}</p>}
+            {run.error && from === null && <p role="alert" className="text-sm text-destructive">{run.error.message}</p>}
           </div>
-        </section>
-      ) : <Selected key={sel.id} search={sel} reason={blocked(data)} onOpen={onOpen} onDeleted={() => setLand('heading')} />}
+          <Runs key={sel.id} search={sel} days={days} base={base} compact={compact} shown={form ? undefined : at.run} root={root}
+            onDays={(v) => { setBase(v); setExtra(0); saveRunDays(v); }} onMore={() => setExtra((x) => x + 7)}
+            onPick={(id) => open({ view: 'run', search: sel.id, run: id })} />
+        </>
+      )}
+    </>
+  );
+  const pane = form || (sel && (
+    <Shown key={sel.id} search={sel} days={days} compact={compact} picked={at.run} canRun={!reason} pending={run.isPending} from={from} runError={run.error?.message} onRun={start} onOpen={onOpen}
+      onPin={(id) => setAt((a) => (a.run === null ? { ...a, search: sel.id, run: id } : a))} />
+  ));
+
+  if (compact) {
+    const page = view !== null;
+    return (
+      <div ref={root} className="min-h-full bg-card">
+        {page ? (
+          <>
+            <div className="border-b px-1 py-1"><Button variant="ghost" className="h-11" onClick={() => shut(at.search, view === 'edit' ? '[data-land="edit"]' : view === 'new' ? '[data-land="new"]' : at.run === null ? '[data-run]' : `[data-run="${at.run}"]`)}><ChevronLeftIcon aria-hidden />Searches</Button></div>
+            {pane}
+          </>
+        ) : list}
+      </div>
+    );
+  }
+  return (
+    <div ref={(el) => { root.current = el; split.row(el); }} className="flex h-full min-h-0">
+      <aside aria-label="Searches" style={{ width: split.width }} className="min-h-0 shrink-0 overflow-auto border-r bg-card">{list}</aside>
+      <div {...split.handle} className="relative z-20 -mx-1.5 w-3 shrink-0 cursor-col-resize touch-none bg-clip-content px-[5px] outline-none after:absolute after:top-1/2 after:left-[3px] after:h-9 after:w-1.5 after:-translate-y-1/2 after:rounded-full after:border after:bg-card hover:bg-primary hover:after:bg-primary focus-visible:bg-primary focus-visible:after:bg-primary" />
+      <section aria-label="Search details" className="min-h-0 min-w-0 flex-1 overflow-auto bg-card">{pane}</section>
     </div>
   );
 }
 
-function Selected({ search: s, reason, onOpen, onDeleted }: { search: SearchView; reason: string | null; onOpen: (id: number) => void; onDeleted: () => void }) {
-  const [editing, setEditing] = useState(false);
-  const editRef = useRef<HTMLButtonElement>(null);
-  // The run window (a saved setting) plus the days Load more added since; changing the setting drops them.
-  const [base, setBase] = useState<RunDays>(readRunDays);
-  const [extra, setExtra] = useState(0);
-  const days = base === null ? null : base + extra;
-  const runs = useSearchRuns(s.id, s.running, days);
-  const list = Array.isArray(runs.data?.runs) ? runs.data : undefined;
-  // The open cards: only the newest when it first shows, so a new run closes every older one, even one the user opened.
-  const newest = list?.runs[0]?.id;
-  // The newest run from before board adapters (runs come newest first): only that one gets the legacy note.
-  const legacyId = list?.runs.find((r) => r.adapters === null)?.id;
-  const [open, setOpen] = useState<{ newest?: number; ids: number[] }>({ ids: [] });
-  if (open.newest !== newest) setOpen({ newest, ids: newest === undefined ? [] : [newest] });
-  const run = useRunSearch();
-  // The run card whose Try again started this run (null: Run now), so a refusal shows beside the button that was pressed.
-  const [from, setFrom] = useState<number | null>(null);
-  // Shared by Run now and each run card's Try again: refuse while a run is out or Claude is paused.
-  const blocked = run.isPending || !!reason;
-  const start = (runId: number | null) => { if (blocked) return; setFrom(runId); run.mutate(s.id); };
-  const closeSetup = () => { setEditing(false); editRef.current?.focus(); };
+/** The runs of one search; keyed by the search, so none of another's shows while its own load. */
+const useRuns = (s: SearchView, days: number | null) => {
+  const q = useSearchRuns(s.id, s.running, days);
+  return { ...q, list: Array.isArray(q.data?.runs) ? q.data : undefined };
+};
+const none = (olderCount: number, days: number | null) => (olderCount > 0 && days !== null ? `No runs in the last ${days} days.` : 'No runs yet. Run now, or wait for the schedule.');
+
+function Runs({ search: s, days, base, compact, shown, root, onDays, onMore, onPick }: { search: SearchView; days: number | null; base: RunDays; compact: boolean; shown: number | null | undefined; root: React.RefObject<HTMLDivElement | null>; onDays: (v: RunDays) => void; onMore: () => void; onPick: (id: number) => void }) {
+  const { list, data, isError, isPlaceholderData, refetch } = useRuns(s, days);
+  const h = compact ? 'h-11' : 'h-9';
+  const current = compact || shown === undefined ? undefined : (list?.runs.find((r) => r.id === shown) ?? list?.runs[0])?.id;
+  // The last page of older runs takes its button with it.
+  const more = (button: HTMLElement) => {
+    if (isPlaceholderData) return;
+    onMore();
+    afterGone(() => !button.isConnected, () => [...(root.current?.querySelectorAll<HTMLElement>('[data-run]') ?? [])].at(-1)?.focus(), () => false);
+  };
   return (
-    <section className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <h2 data-land="heading" tabIndex={-1} className="min-w-0 flex-1 text-lg font-semibold [overflow-wrap:anywhere] outline-none">{s.name}</h2>
-        {reason && <span className="text-xs text-muted-foreground">{reason}</span>}
-        <Button disabled={blocked} onClick={() => start(null)}>Run now</Button>
+    <>
+      <p className="px-4 pt-2 text-xs text-muted-foreground">{setupSummary(s)}</p>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2">
+        <h3 className="text-sm font-semibold">Runs</h3>
+        <label className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">Show runs from
+          <select value={base ?? 'all'} onChange={(e) => onDays(e.target.value === 'all' ? null : (Number(e.target.value) as RunDays))}
+            className={cn('rounded-lg border border-input bg-background px-2 text-foreground', h, compact ? 'text-base' : 'text-sm')}>
+            {RUN_DAYS.map((d) => <option key={d} value={d}>the last {d} days</option>)}
+            <option value="all">all time</option>
+          </select>
+        </label>
       </div>
-      {run.error && from === null && <p role="alert" className="text-sm text-destructive">{run.error.message}</p>}
-      <div className="grid grid-cols-[minmax(0,1fr)] gap-2.5 rounded-xl border bg-card p-4">
-        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-0.5 text-sm">
-          <dt className="text-muted-foreground">How often</dt><dd>{everyLabel(s.everyHours)}</dd>
-          <dt className="text-muted-foreground">Next run</dt><dd>{!s.nextRunAt ? 'None' : due(s.nextRunAt) ? 'Due now' : dateTime(s.nextRunAt)}</dd>
-          <dt className="text-muted-foreground">Last run</dt><dd>{s.last ? `${dateTime(s.last.at)}${s.last.state === 'failed' ? ', failed' : s.last.state === 'running' ? ', running now' : ''}` : 'Never'}</dd>
-        </dl>
-        <div className="flex flex-wrap items-center gap-2 rounded-lg bg-muted px-3 py-2">
-          <span className="min-w-0 flex-1 basis-48 text-sm break-words">{editing ? <b>Setup</b> : setupSummary(s)}</span>
-          <Button ref={editRef} size="sm" variant="outline" aria-expanded={editing} onClick={() => setEditing(!editing)}>{editing ? 'Hide setup' : 'Edit setup'}</Button>
-        </div>
-        {editing && <SearchForm search={s} onSaved={closeSetup} onCancel={closeSetup} onDeleted={onDeleted} />}
+      {!list ? (data !== undefined || isError) && <LoadError h={h} what="the runs" onRetry={() => void refetch()} />
+        : list.runs.length === 0 && compact && <p className="px-4 py-3 text-sm text-muted-foreground">{none(list.olderCount, days)}</p>}
+      <ul aria-label="Runs">
+        {list?.runs.map((r) => <li key={r.id}><RunRow run={r} current={r.id === current} onPick={() => onPick(r.id)} /></li>)}
+      </ul>
+      {list && list.olderCount > 0 && <div className="px-4 py-3"><Button variant="outline" className={cn(h, 'whitespace-normal')} aria-disabled={isPlaceholderData || undefined} onClick={(e) => more(e.currentTarget)}>Load more ({plural(list.olderCount, 'older run')})</Button></div>}
+    </>
+  );
+}
+
+function RunRow({ run: r, current, onPick }: { run: SearchRunView; current: boolean; onPick: () => void }) {
+  const line = r.state === 'failed' ? 'Failed' : r.state === 'running' ? stepLine(r.phase) : `${r.added ? plural(r.added, 'new job') : 'Nothing new'}, ${plural(r.found, 'link')} found`;
+  return (
+    <button type="button" data-run={r.id} aria-current={current ? 'true' : undefined} onClick={onPick}
+      className={cn('flex w-full min-w-0 items-start gap-3 border-b px-4 py-2.5 text-left text-sm', current ? 'bg-accent' : 'hover:bg-muted')}>
+      <span aria-hidden className={cn('flex min-w-10 shrink-0 justify-center font-semibold tabular-nums', !r.added && 'text-muted-foreground')}>
+        {r.state === 'failed' ? <TriangleAlertIcon className="size-4 text-mid" /> : r.state === 'running' ? '...' : `+${r.added}`}
+      </span>
+      <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+        <span className="block font-semibold">{dateTime(r.startedAt)}</span>
+        <span className="block text-muted-foreground">{line}</span>
+        {r.trigger === 'catch_up' && <span className="block text-xs text-muted-foreground">{CATCH_UP}</span>}
+      </span>
+    </button>
+  );
+}
+
+function Shown({ search: s, days, compact, picked, canRun, pending, from, runError, onRun, onOpen, onPin }: { search: SearchView; days: number | null; compact: boolean; picked: number | null; canRun: boolean; pending: boolean; from: number | null; runError?: string; onRun: (runId: number, button: HTMLElement) => void; onOpen: (id: number) => void; onPin: (id: number) => void }) {
+  const { list, data, isError, refetch } = useRuns(s, days);
+  const r = list?.runs.find((x) => x.id === picked) ?? list?.runs[0];
+  if (!r) {
+    // On a phone the list says this itself.
+    if (!list) return compact && (data !== undefined || isError) ? <LoadError h="h-11" what="the runs" onRetry={() => void refetch()} /> : null;
+    return (
+      <div className="mx-auto grid max-w-md justify-items-center gap-2 px-4 py-16 text-center">
+        <h2 data-land="page" tabIndex={-1} className={heading}>{s.name}</h2>
+        <p className="text-sm text-muted-foreground">{none(list.olderCount, days)}</p>
       </div>
-      <h3 className="text-sm font-semibold">Runs</h3>
-      <label className="flex items-center gap-2 justify-self-start text-xs text-muted-foreground">Show runs from
-        <select value={base ?? 'all'} onChange={(e) => { const v = e.target.value === 'all' ? null : (Number(e.target.value) as RunDays); setBase(v); setExtra(0); saveRunDays(v); }}
-          className="h-8 rounded-lg border border-input bg-transparent px-2 text-sm text-foreground">
-          {RUN_DAYS.map((d) => <option key={d} value={d}>the last {d} days</option>)}
-          <option value="all">all time</option>
-        </select>
-      </label>
-      {!list ? (runs.data !== undefined || runs.isError) && <LoadError what="the runs" onRetry={() => void runs.refetch()} />
-        : list.runs.length === 0 && <p className="text-sm text-muted-foreground">{list.olderCount > 0 && days !== null ? `No runs in the last ${days} days.` : 'No runs yet. Run now, or wait for the schedule.'}</p>}
-      {list?.runs.map((r) => <RunCard key={r.id} run={r} searchId={s.id} open={open.ids.includes(r.id)}
-        onOpenChange={(o) => setOpen((p) => ({ ...p, ids: o ? [...p.ids, r.id] : p.ids.filter((x) => x !== r.id) }))} canRun={!reason} pending={run.isPending} onRun={() => start(r.id)} runError={from === r.id ? run.error?.message : undefined} legacy={legacyId === r.id} onOpen={onOpen} />)}
-      {list && list.olderCount > 0 && <Button variant="outline" disabled={runs.isPlaceholderData} className="justify-self-start" onClick={() => setExtra((x) => x + 7)}>Load more ({plural(list.olderCount, 'older run')})</Button>}
-    </section>
+    );
+  }
+  // The newest run from before board adapters (runs come newest first): only that one gets the note.
+  const legacy = list?.runs.find((x) => x.adapters === null)?.id === r.id;
+  // The first press or key in the run makes it the one being read: a newer run does not take its place.
+  return (
+    <div onPointerDownCapture={() => onPin(r.id)} onKeyDownCapture={() => onPin(r.id)}>
+      <RunView key={r.id} run={r} searchId={s.id} compact={compact} legacy={legacy} canRun={canRun} pending={pending}
+        onRun={(b) => onRun(r.id, b)} runError={from === r.id ? runError : undefined} onOpen={onOpen} />
+    </div>
   );
 }

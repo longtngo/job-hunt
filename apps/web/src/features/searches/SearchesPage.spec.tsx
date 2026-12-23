@@ -1,8 +1,10 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { toast } from 'sonner';
 import { http, HttpResponse } from 'msw';
 import type { AdapterEntry, SearchesData, SearchHitView, SearchRunView, SearchView } from '@jh/shared';
 import { server } from '../../test/setup';
-import { renderWithClient } from '../../test/fixtures';
+import { renderWithClient, testQueryClient } from '../../test/fixtures';
 import { Tabs } from '@/components/ui/tabs';
 import { TopBar } from '@/features/shell/TopBar';
 import { SearchesPage } from './SearchesPage';
@@ -83,42 +85,57 @@ beforeEach(() => {
 });
 
 const show = (onOpen = vi.fn()) => { renderWithClient(<SearchesPage onOpen={onOpen} />); return onOpen; };
-const runNow = () => screen.getByRole('button', { name: 'Run now' }) as HTMLButtonElement;
-const row = (text: string) => screen.getByText(text).closest('li') as HTMLElement;
+/** The saved search shown selected. */
+const current = () => within(screen.getByRole('list', { name: 'Saved searches' })).queryByRole('button', { current: true });
+const shownIs = (name: string) => waitFor(() => expect(current()?.textContent?.startsWith(name)).toBe(true));
+const groupButtons = () => within(screen.getByRole('heading', { name: 'Skipped' }).parentElement as HTMLElement).getAllByRole('button', { name: /\d$/ }).filter((b) => b.hasAttribute('aria-expanded'));
+const groups = () => groupButtons().map((b) => b.textContent);
+const unfold = () => groupButtons().forEach((b) => fireEvent.click(b));
+const runNow = () => screen.getByRole('button', { name: /^(Run now|Searching\.\.\.)$/ }) as HTMLButtonElement;
+const row = (text: string) => screen.getAllByRole('listitem').find((li) => li.textContent?.includes(text)) as HTMLElement;
 
 describe('SearchesPage', () => {
   it('empty: says what a search is and offers New search, which opens the form with the cost line', async () => {
     show();
-    expect(await screen.findByText('No searches yet. A search looks for new job posts on a schedule and adds the ones that fit.')).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'No searches yet' })).toBeTruthy();
+    expect(screen.getByText('A search looks on job sites for you, as often as you choose. New jobs are read, scored and put in your Inbox.')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'New search' }));
     expect(screen.getByLabelText('Name')).toBeTruthy();
-    expect(screen.getByText('Each run: about $0.70 to search, plus about $0.80 for each job it adds.')).toBeTruthy();
+    expect(screen.getByText('Each run: about $0.70 to search, plus about $0.80 for each job it adds. Searches run only while the app is open. A run missed while it is closed runs once at start.')).toBeTruthy();
     // a new search has nothing to delete
-    expect(screen.queryByRole('button', { name: 'Delete search' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Delete search...' })).toBeNull();
   });
 
   it('puts the Sites hint directly under the Sites box', async () => {
     show();
     fireEvent.click(await screen.findByRole('button', { name: 'New search' }));
-    const hint = screen.getByLabelText('Sites (optional)').nextElementSibling as HTMLElement;
-    expect(hint.textContent).toBe('One per line. Empty searches the whole web.');
-    expect(hint.nextElementSibling?.textContent).toContain('Why these, and all sites');
+    const hint = screen.getByLabelText('Sites, one on each line').nextElementSibling as HTMLElement;
+    expect(hint.textContent).toBe('Leave empty to search the whole web.');
+    expect(hint.nextElementSibling?.textContent).toContain('All sites, by group');
   });
 
   it('creates a search with the typed fields and selects it', async () => {
+    data = { searches: [search(1)] };
     show();
     fireEvent.click(await screen.findByRole('button', { name: 'New search' }));
-    expect((screen.getByLabelText('Up to this many new jobs per run') as HTMLInputElement).value).toBe('15');
-    expect([...(screen.getByLabelText('How often') as HTMLSelectElement).options].map((o) => o.text)).toEqual(['Off', 'Every 12 hours', 'Daily', 'Every 3 days', 'Weekly']);
+    expect((screen.getByLabelText('Most new jobs in one run') as HTMLInputElement).value).toBe('15');
+    expect([...(screen.getByLabelText('How often') as HTMLSelectElement).options].map((o) => o.text)).toEqual(['Off', 'Every 12 hours', 'Once a day', 'Every 3 days', 'Once a week']);
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: ' Remote $TS | [x]* ' } });
-    fireEvent.change(screen.getByLabelText('Searches'), { target: { value: 'senior ts\nstaff node' } });
-    fireEvent.change(screen.getByLabelText('Sites (optional)'), { target: { value: 'lever.co' } });
+    fireEvent.change(screen.getByLabelText('What to search for, one on each line'), { target: { value: 'senior ts\nstaff node' } });
+    fireEvent.change(screen.getByLabelText('Sites, one on each line'), { target: { value: 'lever.co' } });
     fireEvent.change(screen.getByLabelText('How often'), { target: { value: '72' } });
-    fireEvent.change(screen.getByLabelText('Up to this many new jobs per run'), { target: { value: '12' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    fireEvent.change(screen.getByLabelText('Most new jobs in one run'), { target: { value: '12' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save search' }));
     await waitFor(() => expect(calls).toEqual([{ method: 'POST', path: '/api/searches', body: { name: 'Remote $TS | [x]*', queries: 'senior ts\nstaff node', sites: 'lever.co', everyHours: 72, cap: 12 } }]));
-    expect(await screen.findByRole('heading', { name: 'Remote $TS | [x]*' })).toBeTruthy();
+    await shownIs('Remote $TS | [x]*');
     expect(screen.getByText('2 searches · 1 site · Every 3 days · up to 12 per run')).toBeTruthy();
+    // and the one just made is the one Edit opens and saves
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('Remote $TS | [x]*');
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Renamed' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save search' }));
+    await shownIs('Renamed');
+    expect(calls.at(-1)).toMatchObject({ method: 'PUT', path: '/api/searches/9', body: { name: 'Renamed', sites: 'lever.co', cap: 12 } });
   });
 
   it('Off sends everyHours null', async () => {
@@ -126,7 +143,7 @@ describe('SearchesPage', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'New search' }));
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'n' } });
     fireEvent.change(screen.getByLabelText('How often'), { target: { value: 'off' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save search' }));
     await waitFor(() => expect(calls[0]?.body).toMatchObject({ everyHours: null, queries: '', sites: '', cap: 15 }));
   });
 
@@ -134,8 +151,8 @@ describe('SearchesPage', () => {
     show();
     fireEvent.click(await screen.findByRole('button', { name: 'New search' }));
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'n' } });
-    fireEvent.change(screen.getByLabelText('Up to this many new jobs per run'), { target: { value: cap } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    fireEvent.change(screen.getByLabelText('Most new jobs in one run'), { target: { value: cap } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save search' }));
     expect(await screen.findByText('Pick 1 to 25.')).toBeTruthy();
     expect(calls).toEqual([]);
   });
@@ -144,7 +161,7 @@ describe('SearchesPage', () => {
     show();
     fireEvent.click(await screen.findByRole('button', { name: 'New search' }));
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: '   ' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save search' }));
     expect(await screen.findByText('Give the search a name.')).toBeTruthy();
     expect(calls).toEqual([]);
   });
@@ -154,7 +171,7 @@ describe('SearchesPage', () => {
     show();
     fireEvent.click(await screen.findByRole('button', { name: 'New search' }));
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-    expect(await screen.findByRole('heading', { name: 'Search 1' })).toBeTruthy();
+    await shownIs('Search 1');
   });
 
   it('a server refusal shows inline and keeps the form', async () => {
@@ -162,36 +179,23 @@ describe('SearchesPage', () => {
     show();
     fireEvent.click(await screen.findByRole('button', { name: 'New search' }));
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'n' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save search' }));
     expect(await screen.findByText('name: too long')).toBeTruthy();
     expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('n');
   });
 
-  it('a search past its next time shows Due now, in the list and in its detail; a future one shows the time', async () => {
-    data = { searches: [search(1, { nextRunAt: new Date(Date.now() - 60_000).toISOString() }), search(2)] };
+  it('lists each search with schedule, last result and what is wrong', async () => {
+    data = { searches: [search(1, { nextRunAt: new Date(Date.now() - 60_000).toISOString() }), search(2, { everyHours: null, last: { at: '2026-11-28T07:00:00.000Z', state: 'failed', added: 0 } }), search(3, { last: null })] };
     show();
     const items = within(await screen.findByRole('list', { name: 'Saved searches' })).getAllByRole('listitem');
-    expect(within(items[0]).getByText('Daily · due now')).toBeTruthy();
-    expect(within(items[1]).getByText(/^Daily · next Nov 29/)).toBeTruthy();
-    expect(screen.getByText('Next run').nextElementSibling?.textContent).toBe('Due now');
-    fireEvent.click(within(items[1]).getByRole('button'));
-    expect(await screen.findByRole('heading', { name: 'Search 2' })).toBeTruthy();
-    expect(screen.getByText('Next run').nextElementSibling?.textContent).toMatch(/^Nov 29/);
-  });
-
-  it('lists each search with schedule and last result, and the note', async () => {
-    data = { searches: [search(1), search(2, { everyHours: null, last: { at: '2026-11-28T07:00:00.000Z', state: 'failed', added: 0 } }), search(3, { last: null })] };
-    show();
-    const list = await screen.findByRole('list', { name: 'Saved searches' });
-    const items = within(list).getAllByRole('listitem');
-    expect(within(items[0]).getByText(/^Daily · next /)).toBeTruthy();
-    expect(within(items[0]).getByText(/: 1 added$/)).toBeTruthy();
+    expect(within(items[0]).getByText('Once a day, due now')).toBeTruthy();
+    expect(within(items[0]).getByText(/^Last run .*: 1 added$/)).toBeTruthy();
     expect(within(items[1]).getByText('Off')).toBeTruthy();
-    expect(within(items[1]).getByText('Search failed')).toBeTruthy();
+    expect(within(items[1]).getByText(/^Last run failed, Nov 28/)).toBeTruthy();
+    expect(within(items[2]).getByText(/^Once a day, next Nov 29/)).toBeTruthy();
     expect(within(items[2]).getByText('Never run')).toBeTruthy();
-    expect(screen.getByText('Searches run only while the app is open. A run missed while it is closed runs once at start.')).toBeTruthy();
     fireEvent.click(within(items[1]).getByRole('button'));
-    expect(await screen.findByRole('heading', { name: 'Search 2' })).toBeTruthy();
+    await shownIs('Search 2');
   });
 
   // useSearchRuns keeps the previous window's data across a key change (placeholderData: keepPreviousData), so another
@@ -207,39 +211,39 @@ describe('SearchesPage', () => {
       return HttpResponse.json({ runs: list, olderCount: Number(params.id) === 1 ? 3 : 0 });
     }));
     show();
-    expect(await screen.findByText('Co1 - Title 1')).toBeTruthy(); // the fixture shows search 1's run
-    expect(screen.getByText('Missed while the app was closed, ran at start')).toBeTruthy(); // and its badge, so the checks below cannot pass on an absent marker
+    expect(await screen.findByRole('button', { name: /Co1 Title 1/ })).toBeTruthy(); // the fixture shows search 1's run
+    expect(screen.getAllByText('Missed while the app was closed, ran at start').length).toBeGreaterThan(0); // and its badge, so the checks below cannot pass on an absent marker
     expect(await screen.findByRole('button', { name: 'Load more (3 older runs)' })).toBeTruthy();
     const items = within(await screen.findByRole('list', { name: 'Saved searches' })).getAllByRole('listitem');
     fireEvent.click(within(items[1]).getByRole('button'));
     // Mid-load: search 2's heading is up and its own run is not yet, so what follows is read during the load, not after it.
-    await screen.findByRole('heading', { name: 'Search 2' });
-    expect(screen.queryByText('Co2 - Title 2')).toBeNull();
+    await shownIs('Search 2');
+    expect(screen.queryByRole('button', { name: /Co2 Title 2/ })).toBeNull();
     expect(screen.queryByText('Missed while the app was closed, ran at start')).toBeNull(); // search 1's own run is gone, mid-load
     expect(screen.queryByRole('button', { name: /^Load more/ })).toBeNull();
-    expect(document.querySelectorAll('[data-slot="collapsible-trigger"]')).toHaveLength(0);
-    await screen.findByText('Co2 - Title 2');
+    expect(document.querySelectorAll('[data-run]')).toHaveLength(0);
+    await screen.findByRole('button', { name: /Co2 Title 2/ });
   });
 
-  it('populated: summary, reason chips with counts, verdicts, Open and Add anyway', async () => {
+  it('a run shows what it added, what it skipped grouped by reason with Add anyway and Open, and its numbers', async () => {
     data = { searches: [search(1)] };
     runs = { 1: [run(1, { found: 5, added: 1, hits: MIXED })] };
     const onOpen = show();
-    await screen.findByText('Co1 - Title 1'); // the rows load under the summary; the chips and row assertions below read them
-    expect(await screen.findByText('5 links found, 1 added, 3 dropped. 2 min 41 s, $0.94 to search. Research and scoring: about $0.80 per added job.')).toBeTruthy();
-    const chips = screen.getByRole('list', { name: 'Reasons' });
-    expect(within(chips).getAllByRole('listitem').map((c) => c.textContent)).toEqual(['Post is gone · 2', 'Already in the app · 1']);
-    // rows: company - title, host+path, verdict
-    expect(within(row('Co1 - Title 1')).getByText('boards.greenhouse.io/co1/jobs/1')).toBeTruthy();
-    expect(within(row('Co2 - Title 2')).getByText('Post is gone (HTTP 404)')).toBeTruthy();
-    expect(within(row('Co4 - Title 4')).getByText('Over the cap')).toBeTruthy();
-    // Open on a job in the app; Add anyway only where canAdd
-    fireEvent.click(within(row('Co1 - Title 1')).getByRole('button', { name: 'Open' }));
+    const added = await screen.findByRole('button', { name: /Co1 Title 1/ });
+    expect(screen.getByText('5 links found, 2 min 41 s, $0.94 to search')).toBeTruthy();
+    expect(screen.getByText('Research and scoring: about $0.80 per added job.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '4 links skipped' })).toBeTruthy();
+    fireEvent.click(added);
     expect(onOpen).toHaveBeenCalledWith(101);
-    expect(within(row('Co3 - Title 3')).queryByRole('button', { name: 'Add anyway' })).toBeNull();
-    expect(within(row('Co3 - Title 3')).queryByRole('button', { name: 'Open' })).toBeNull();
-    expect(within(row('Co1 - Title 1')).queryByRole('button', { name: 'Add anyway' })).toBeNull();
-    fireEvent.click(within(row('Co4 - Title 4')).getByRole('button', { name: 'Add anyway' }));
+    expect(groups()).toEqual(['Post is gone2', 'Already in the app1', 'Over the cap1']);
+    // Folded until asked for.
+    expect(screen.queryByText('Post is gone (HTTP 404)')).toBeNull();
+    unfold();
+    expect(within(row('Co2 Title 2')).getByText('boards.greenhouse.io/co2/jobs/2')).toBeTruthy();
+    expect(within(row('Co2 Title 2')).getByRole('link').getAttribute('href')).toBe('https://boards.greenhouse.io/co2/jobs/2?x=1');
+    expect(within(row('Co2 Title 2')).getByText('Post is gone (HTTP 404)')).toBeTruthy();
+    expect(within(row('Co3 Title 3')).queryByRole('button')).toBeNull();
+    fireEvent.click(within(row('Co4 Title 4')).getByRole('button', { name: 'Add anyway: Co4' }));
     await waitFor(() => expect(calls).toEqual([{ method: 'POST', path: '/api/searches/hits/4/add', body: null }]));
   });
 
@@ -248,23 +252,22 @@ describe('SearchesPage', () => {
     const np = (id: number, text: string) => hit(id, { verdict: 'dropped', reason: 'not_a_post', text, jobId: null });
     runs = { 1: [run(1, { found: 3, hits: [np(1, 'Its address could not be checked in time'), np(2, 'Private address'), np(3, 'Not a single job post')] })] };
     show();
-    const chips = await screen.findByRole('list', { name: 'Reasons' });
-    expect(within(chips).getAllByRole('listitem').map((c) => c.textContent)).toEqual(['Its address could not be checked in time · 1', 'Private address · 1', 'Not a single job post · 1']);
+    await screen.findByRole('heading', { name: 'Skipped' });
+    expect(groups()).toEqual(['Its address could not be checked in time1', 'Private address1', 'Not a single job post1']);
   });
 
   it('a hit with no company reads as its title alone', async () => {
     data = { searches: [search(1)] };
     runs = { 1: [run(1, { found: 1, added: 1, hits: [hit(1, { company: null })] })] };
     show();
-    expect(await screen.findByText('Title 1')).toBeTruthy();
-    expect(screen.queryByText(/ - Title 1/)).toBeNull();
+    expect((await screen.findByRole('button', { name: /Title 1/ })).textContent).not.toContain('Co1');
   });
 
   it('a run with no cost leaves the cost out', async () => {
     data = { searches: [search(1)] };
     runs = { 1: [run(1, { found: 1, added: 1, costUsd: null, finishedAt: '2026-11-28T07:00:09.000Z', hits: [hit(1)] })] };
     show();
-    expect(await screen.findByText('1 link found, 1 added, 0 dropped. 9 s. Research and scoring: about $0.80 per added job.')).toBeTruthy();
+    expect(await screen.findByText('1 link found, 9 s')).toBeTruthy();
   });
 
   it('a failed search list shows the error and Retry loads it again', async () => {
@@ -273,7 +276,7 @@ describe('SearchesPage', () => {
     show();
     expect((await screen.findByRole('alert')).textContent).toBe('Could not load your searches. Retry');
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    expect(await screen.findByRole('heading', { name: 'Search 1' })).toBeTruthy();
+    await shownIs('Search 1');
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
@@ -289,10 +292,10 @@ describe('SearchesPage', () => {
     server.use(http.get('*/api/searches/:id/runs', () => HttpResponse.json({ message: 'boom' }, { status: 500 }), { once: true }));
     show();
     expect((await screen.findByRole('alert')).textContent).toBe('Could not load the runs. Retry');
-    expect(screen.getByRole('heading', { name: 'Search 1' })).toBeTruthy();
+    expect(current()?.textContent?.startsWith('Search 1')).toBe(true);
     expect(screen.queryByText('No runs yet. Run now, or wait for the schedule.')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    expect(await screen.findByText('Co1 - Title 1')).toBeTruthy();
+    expect(await screen.findByRole('button', { name: /Co1 Title 1/ })).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
@@ -303,24 +306,20 @@ describe('SearchesPage', () => {
     expect((await screen.findByRole('alert')).textContent).toBe('Could not load the runs. Retry');
   });
 
-  it('a run whose links fail to load says so and offers Retry; the chips keep the counts the run list carries', async () => {
+  it('a run whose links fail to load says so and offers Retry; the numbers the run list carries stay', async () => {
     data = { searches: [search(1)] };
     runs = { 1: [run(1, { found: 5, added: 1, hits: MIXED })] };
     server.use(http.get('*/api/searches/:id/runs/:runId/hits', () => HttpResponse.json({ message: 'boom' }, { status: 500 }), { once: true }));
     show();
     expect((await screen.findByRole('alert')).textContent).toBe('Could not load the links. Retry');
-    // The chips read the run's own counts, which the runs list answered; only the rows failed, so the counts stay and the reason chips (built from the rows) go.
-    const filters = screen.getByRole('group', { name: 'Show' });
-    expect(within(filters).getAllByRole('button').map((b) => b.textContent)).toEqual(['All 5', 'Added 1', 'Dropped 3', 'Over the cap 1']);
-    expect(screen.queryByRole('list', { name: 'Reasons' })).toBeNull();
-    expect(screen.queryByText('Co1 - Title 1')).toBeNull();
+    expect(screen.getByRole('button', { name: '4 links skipped' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Skipped' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    expect(await screen.findByText('Co1 - Title 1')).toBeTruthy();
+    expect(await screen.findByRole('button', { name: /Co1 Title 1/ })).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
-    expect(within(filters).getAllByRole('button').map((b) => b.textContent)).toEqual(['All 5', 'Added 1', 'Dropped 3', 'Over the cap 1']);
   });
 
-  it('a hits poll that fails once the rows are shown keeps them: the error is for a list with nothing in it', async () => {
+  it('a hits poll that fails once the rows are shown keeps them: the error is for a run with nothing to show', async () => {
     data = { searches: [search(1)] };
     runs = { 1: [run(1, { found: 5, added: 1, hits: MIXED })] };
     let failures = 0;
@@ -329,66 +328,37 @@ describe('SearchesPage', () => {
       http.get('*/api/searches/:id/runs/:runId/hits', () => { failures++; return HttpResponse.json({ message: 'boom' }, { status: 500 }); }),
     );
     show();
-    await screen.findByText('Co1 - Title 1'); // the rows load first
+    await screen.findByRole('button', { name: /Co1 Title 1/ });
+    unfold();
     // Add anyway invalidates the searches prefix, so the rows refetch - and that refetch is the one that fails
-    fireEvent.click(screen.getAllByRole('button', { name: 'Add anyway' })[0]);
+    fireEvent.click(screen.getByRole('button', { name: 'Add anyway: Co4' }));
     await waitFor(() => expect(failures).toBeGreaterThan(0)); // gate on the failed poll itself, not a sleep
-    expect(screen.getByText('Co1 - Title 1')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Co1 Title 1/ })).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
-  it('pluralises links found: 1 link, 2 links', async () => {
+  it('each run in the list says what it added and found; the newest shows, another on press', async () => {
     data = { searches: [search(1)] };
-    runs = { 1: [run(2, { found: 2, added: 2, hits: [hit(1), hit(2)] }), run(1, { found: 1, added: 1, hits: [hit(3)] })] };
+    runs = { 1: [run(3, { found: 2, added: 2, hits: [hit(1), hit(2)] }), run(2, { found: 1, added: 0 }), run(1, { found: 1, added: 1, hits: [hit(3)] })] };
     show();
-    expect(await screen.findByText(/^2 links found, 2 added/)).toBeTruthy();
-    expect(screen.getByText(/^1 link found, 1 added/)).toBeTruthy();
-  });
-
-  it('filter chips show All / Added / Dropped / Over the cap with counts and filter the rows', async () => {
-    data = { searches: [search(1)] };
-    runs = { 1: [run(1, { found: 5, added: 1, hits: MIXED })] };
-    show();
-    const filters = await screen.findByRole('group', { name: 'Show' });
-    expect(within(filters).getAllByRole('button').map((b) => b.textContent)).toEqual(['All 5', 'Added 1', 'Dropped 3', 'Over the cap 1']);
-    await screen.findByText('Co1 - Title 1'); // the rows load under the chips; the clicks below filter them
-    fireEvent.click(within(filters).getByRole('button', { name: 'Dropped 3' }));
-    expect(within(filters).getByRole('button', { name: 'Dropped 3' }).getAttribute('aria-pressed')).toBe('true');
-    expect(screen.queryByText('Co1 - Title 1')).toBeNull();
-    expect(screen.queryByText('Co4 - Title 4')).toBeNull();
-    expect(screen.getByText('Co2 - Title 2')).toBeTruthy();
-    fireEvent.click(within(filters).getByRole('button', { name: 'Over the cap 1' }));
-    expect(screen.getByText('Co4 - Title 4')).toBeTruthy();
-    expect(screen.queryByText('Co2 - Title 2')).toBeNull();
-    fireEvent.click(within(filters).getByRole('button', { name: 'Added 1' }));
-    expect(screen.getByText('Co1 - Title 1')).toBeTruthy();
-    expect(screen.queryByText('Co4 - Title 4')).toBeNull();
-  });
-
-  it('a filter with nothing in it has no chip', async () => {
-    data = { searches: [search(1)] };
-    runs = { 1: [run(1, { found: 1, added: 1, hits: [hit(1)] })] };
-    show();
-    const filters = await screen.findByRole('group', { name: 'Show' });
-    expect(within(filters).getAllByRole('button').map((b) => b.textContent)).toEqual(['All 1', 'Added 1']);
-    expect(screen.queryByRole('list', { name: 'Reasons' })).toBeNull();
+    const rows = await within(await screen.findByRole('list', { name: 'Runs' })).findAllByRole('button');
+    await waitFor(() => expect(rows.map((r) => r.textContent?.replace(/^.*(AM|PM)/, ''))).toEqual(['2 new jobs, 2 links found', 'Nothing new, 1 link found', '1 new job, 1 link found']));
+    expect(rows.map((r) => r.getAttribute('aria-current'))).toEqual(['true', null, null]);
+    await screen.findByRole('button', { name: /Co2 Title 2/ });
+    fireEvent.click(rows[2]);
+    await screen.findByRole('button', { name: /Co3 Title 3/ });
+    expect(screen.queryByRole('button', { name: /Co2 Title 2/ })).toBeNull();
   });
 
   it('long: the first 12 rows, then Show N more shows the rest', async () => {
     data = { searches: [search(1)] };
-    const hits = Array.from({ length: 15 }, (_, i) => hit(i + 1));
-    runs = { 1: [run(2, { found: 15, added: 15, hits }), run(1, { found: 1, added: 1, hits: [hit(50)] })] };
+    runs = { 1: [run(2, { found: 15, added: 15, hits: Array.from({ length: 15 }, (_, i) => hit(i + 1)) })] };
     show();
-    await screen.findByText('Co12 - Title 12');
-    expect(screen.queryByText('Co13 - Title 13')).toBeNull();
+    await screen.findByRole('button', { name: /Co12 Title 12/ });
+    expect(screen.queryByRole('button', { name: /Co13 Title 13/ })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Show 3 more' }));
-    expect(screen.getByText('Co15 - Title 15')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Co15 Title 15/ })).toBeTruthy();
     expect(screen.queryByRole('button', { name: /^Show \d+ more$/ })).toBeNull();
-    // the newest run starts open, older ones closed until opened
-    expect(screen.queryByText('Co50 - Title 50')).toBeNull();
-    const older = screen.getAllByRole('button', { expanded: false }).find((b) => b.textContent?.includes('1 link found'))!;
-    fireEvent.click(older);
-    expect(await screen.findByText('Co50 - Title 50')).toBeTruthy();
   });
 
   it('zero added: says Nothing new this time', async () => {
@@ -402,7 +372,7 @@ describe('SearchesPage', () => {
     data = { searches: [search(1)] };
     runs = { 1: [run(1, { found: 1, added: 1, hits: [hit(1)] })] };
     show();
-    await screen.findByText('Co1 - Title 1');
+    await screen.findByRole('button', { name: /Co1 Title 1/ });
     expect(screen.queryByText('Nothing new this time.')).toBeNull();
   });
 
@@ -410,7 +380,9 @@ describe('SearchesPage', () => {
     data = { searches: [search(1)] };
     runs = { 1: [run(2, { trigger: 'catch_up' }), run(1, { trigger: 'schedule' })] };
     show();
-    expect(await screen.findAllByText('Missed while the app was closed, ran at start')).toHaveLength(1);
+    await screen.findByRole('list', { name: 'Runs' });
+    // once in the list, once over the run shown (the newest)
+    expect(await screen.findAllByText('Missed while the app was closed, ran at start')).toHaveLength(2);
   });
 
   it('shows the run note', async () => {
@@ -430,7 +402,7 @@ describe('SearchesPage', () => {
     expect(screen.getByText('Filtering links').closest('li')!.getAttribute('aria-current')).toBe('step');
     expect(screen.getByText('Searching the web').closest('li')!.getAttribute('aria-current')).toBeNull();
     expect(screen.getByText('Filtering is cheap: no reading or scoring yet.')).toBeTruthy();
-    expect(within(screen.getByRole('list', { name: 'Saved searches' })).getByText('Running')).toBeTruthy();
+    expect(within(screen.getByRole('list', { name: 'Saved searches' })).getByText('Searching now')).toBeTruthy();
   });
 
   it('running while searching: Searching the web is the current step, no filtering note', async () => {
@@ -445,7 +417,7 @@ describe('SearchesPage', () => {
   it('another search running also disables Run now', async () => {
     data = { searches: [search(1), search(2, { running: true })] };
     show();
-    await screen.findByRole('heading', { name: 'Search 1' });
+    await shownIs('Search 1');
     await waitFor(() => expect(runNow().getAttribute('aria-disabled')).toBe('true'));
     expect(screen.getByText('A run is going. One at a time.')).toBeTruthy();
     fireEvent.click(runNow());
@@ -463,7 +435,7 @@ describe('SearchesPage', () => {
   it('idle: Run now runs the search and shows no reason', async () => {
     data = { searches: [search(1)] };
     show();
-    await screen.findByRole('heading', { name: 'Search 1' });
+    await shownIs('Search 1');
     expect(runNow().getAttribute('aria-disabled')).toBeNull();
     expect(screen.queryByText('A run is going. One at a time.')).toBeNull();
     fireEvent.click(runNow());
@@ -492,7 +464,7 @@ describe('SearchesPage', () => {
     runStatus = 409;
     data = { searches: [search(1)] };
     show();
-    await screen.findByRole('heading', { name: 'Search 1' });
+    await shownIs('Search 1');
     fireEvent.click(runNow());
     expect(await screen.findByText('A search is already running.')).toBeTruthy();
   });
@@ -501,7 +473,7 @@ describe('SearchesPage', () => {
     data = { searches: [search(1, { last: { at: '2026-11-28T07:03:00.000Z', state: 'failed', added: 0 } })] };
     runs = { 1: [run(1, { state: 'failed', error: 'The web search did not answer in 3 minutes.' })] };
     show();
-    expect(await screen.findByText('Search failed: The web search did not answer in 3 minutes.')).toBeTruthy();
+    expect(await screen.findByText('The web search did not answer in 3 minutes.')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await waitFor(() => expect(calls).toEqual([{ method: 'POST', path: '/api/searches/1/run', body: null }]));
   });
@@ -522,7 +494,7 @@ describe('SearchesPage', () => {
       hang('post', '*/api/searches/:id/run');
       data = { searches: [search(1)] };
       show();
-      await screen.findByRole('heading', { name: 'Search 1' });
+      await shownIs('Search 1');
       await pressTwice(runNow());
     });
 
@@ -531,7 +503,7 @@ describe('SearchesPage', () => {
       data = { searches: [search(1)] };
       runs = { 1: [run(1, { state: 'failed', error: 'boom' })] };
       show();
-      await screen.findByText('Search failed: boom');
+      await screen.findByText('boom');
       await pressTwice(screen.getByRole('button', { name: 'Try again' }));
     });
 
@@ -539,8 +511,8 @@ describe('SearchesPage', () => {
       hang('delete', '*/api/searches/:id');
       data = { searches: [search(1)] };
       show();
-      fireEvent.click(await screen.findByRole('button', { name: 'Edit setup' }));
-      fireEvent.click(screen.getByRole('button', { name: 'Delete search' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Delete search...' }));
       await pressTwice(screen.getByRole('button', { name: 'Delete' }));
     });
 
@@ -549,8 +521,9 @@ describe('SearchesPage', () => {
       data = { searches: [search(1)] };
       runs = { 1: [run(1, { found: 5, added: 1, hits: MIXED })] };
       show();
-      await screen.findByText('Co4 - Title 4');
-      await pressTwice(within(row('Co4 - Title 4')).getByRole('button', { name: 'Add anyway' }));
+      await screen.findByRole('button', { name: /Co1 Title 1/ });
+      unfold();
+      await pressTwice(screen.getByRole('button', { name: 'Add anyway: Co4' }));
     });
 
     it('Save', async () => {
@@ -565,7 +538,7 @@ describe('SearchesPage', () => {
       await screen.findAllByText('Your searches are empty, so these follow your profile: any work mode.');
       await screen.findAllByText('Reads through your signed-in LinkedIn');
       fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'S' } });
-      await pressTwice(screen.getByRole('button', { name: 'Save' }));
+      await pressTwice(screen.getByRole('button', { name: 'Save search' }));
     });
   });
 
@@ -573,7 +546,7 @@ describe('SearchesPage', () => {
     data = { searches: [search(1), search(2, { running: true })] };
     runs = { 1: [run(1, { state: 'failed', error: 'boom' })] };
     show();
-    await screen.findByText('Search failed: boom');
+    await screen.findByText('boom');
     await waitFor(() => expect(screen.getByRole('button', { name: 'Try again' }).getAttribute('aria-disabled')).toBe('true'));
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await new Promise((r) => setTimeout(r, 100));
@@ -587,28 +560,28 @@ describe('SearchesPage', () => {
     await screen.findByText('Searching the web');
     data = { searches: [search(1)] };
     runs = { 1: [run(1, { found: 1, added: 1, hits: [hit(1)] })] };
-    await waitFor(() => expect(screen.getByText('Co1 - Title 1')).toBeTruthy(), { timeout: 3500 });
+    await screen.findByRole('button', { name: /Co1 Title 1/ }, { timeout: 3500 });
     await waitFor(() => expect(runNow().getAttribute('aria-disabled')).toBeNull(), { timeout: 3500 });
   });
 
-  it('Edit setup opens the form filled in; Save PUTs it', async () => {
+  it('Edit opens the form filled in; Save PUTs it', async () => {
     data = { searches: [search(1, { queries: '', sites: '' })] };
     show();
-    expect(await screen.findByText('Built from your profile · whole web · Daily · up to 15 per run')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Edit setup' }));
+    expect(await screen.findByText('Built from your profile · whole web · Once a day · up to 15 per run')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
     expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('Search 1');
     expect((screen.getByLabelText('How often') as HTMLSelectElement).value).toBe('24');
-    fireEvent.change(screen.getByLabelText('Up to this many new jobs per run'), { target: { value: '25' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    fireEvent.change(screen.getByLabelText('Most new jobs in one run'), { target: { value: '25' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save search' }));
     await waitFor(() => expect(calls).toEqual([{ method: 'PUT', path: '/api/searches/1', body: { name: 'Search 1', queries: '', sites: '', everyHours: 24, cap: 25 } }]));
-    expect(await screen.findByText('Built from your profile · whole web · Daily · up to 25 per run')).toBeTruthy();
+    expect(await screen.findByText('Built from your profile · whole web · Once a day · up to 25 per run')).toBeTruthy();
   });
 
   it('the delete confirm describes Keep it with its question, so the question is read with the focused button', async () => {
     data = { searches: [search(1)] };
     show();
-    fireEvent.click(await screen.findByRole('button', { name: 'Edit setup' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Delete search' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete search...' }));
     const keep = screen.getByRole('button', { name: 'Keep it' });
     const id = keep.getAttribute('aria-describedby');
     expect(id).toBeTruthy();
@@ -618,8 +591,8 @@ describe('SearchesPage', () => {
   it('Delete search asks first, then deletes and leaves the empty state', async () => {
     data = { searches: [search(1)] };
     show();
-    fireEvent.click(await screen.findByRole('button', { name: 'Edit setup' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Delete search' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete search...' }));
     expect(calls).toEqual([]);
     expect(screen.getByText('Delete this search? Its run history goes too. Jobs it added stay.')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
@@ -635,9 +608,9 @@ describe('SearchesPage', () => {
       return data.searches.some((x) => x.id === Number(params.id)) ? HttpResponse.json({ runs: runs[Number(params.id)] ?? [], olderCount: 0 }) : HttpResponse.json({ message: 'Search 1 not found' }, { status: 404 });
     }));
     show();
-    fireEvent.click(await screen.findByRole('button', { name: 'Edit setup' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
     await waitFor(() => expect(gets).toEqual(['/api/searches/1/runs']));
-    fireEvent.click(screen.getByRole('button', { name: 'Delete search' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete search...' }));
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     await waitFor(() => expect(gets).toContain('/api/searches/2/runs')); // the next search shows
     expect(gets.filter((g) => g === '/api/searches/1/runs')).toHaveLength(1);
@@ -647,8 +620,8 @@ describe('SearchesPage', () => {
     server.use(http.delete('*/api/searches/:id', () => HttpResponse.json({ message: 'This search is running. Wait for it to finish.' }, { status: 409 })));
     data = { searches: [search(1)] };
     show();
-    fireEvent.click(await screen.findByRole('button', { name: 'Edit setup' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Delete search' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete search...' }));
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     expect(await screen.findByText('This search is running. Wait for it to finish.')).toBeTruthy();
   });
@@ -657,26 +630,22 @@ describe('SearchesPage', () => {
     data = { searches: [search(1, { running: true })] };
     runs = { 1: [run(1, { found: 1, added: 1, hits: [hit(1)] })] };
     show();
-    await screen.findByText('Co1 - Title 1');
+    await screen.findByRole('button', { name: /Co1 Title 1/ });
     runs = { 1: [run(2, { state: 'running', phase: 'searching', finishedAt: null }), ...runs[1]] };
     await waitFor(() => expect(screen.getByText('Searching the web')).toBeTruthy(), { timeout: 3500 });
   });
 
-  it('a new run opens alone: every older card closes, one the user opened included', { timeout: 15_000 }, async () => {
+  it('a new run takes the place of the newest shown, but not of one being read', { timeout: 15_000 }, async () => {
     data = { searches: [search(1, { running: true })] };
     runs = { 1: [run(1, { found: 1, added: 1, hits: [hit(1)] })] };
     show();
-    await screen.findByText('Co1 - Title 1');
+    await screen.findByRole('button', { name: /Co1 Title 1/ });
     runs = { 1: [run(2, { found: 1, added: 1, hits: [hit(2)] }), ...runs[1]] };
-    await screen.findByText('Co2 - Title 2', {}, { timeout: 3500 });
-    expect(screen.queryByText('Co1 - Title 1')).toBeNull();
-    // The user opens the oldest card; it stays open until the next run arrives.
-    fireEvent.click(screen.getAllByRole('button', { expanded: false }).filter((b) => b.textContent?.includes('found')).at(-1)!);
-    expect(await screen.findByText('Co1 - Title 1')).toBeTruthy();
-    runs = { 1: [run(3, { state: 'running', phase: 'searching', finishedAt: null }), ...runs[1]] };
-    await screen.findByText('Searching the web', {}, { timeout: 3500 });
-    expect(screen.queryByText('Co1 - Title 1')).toBeNull();
-    expect(screen.queryByText('Co2 - Title 2')).toBeNull();
+    fireEvent.keyDown(await screen.findByRole('button', { name: /Co2 Title 2/ }, { timeout: 3500 }), { key: 'Shift' });
+    runs = { 1: [run(3, { found: 1, added: 1, hits: [hit(3)] }), ...runs[1]] };
+    await waitFor(() => expect(within(screen.getByRole('list', { name: 'Runs' })).getAllByRole('button')).toHaveLength(3), { timeout: 3500 });
+    expect(screen.getByRole('button', { name: /Co2 Title 2/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Co3 Title 3/ })).toBeNull();
   });
 
   it('the run list polls its own running run even before the search list says so', async () => {
@@ -685,17 +654,17 @@ describe('SearchesPage', () => {
     show();
     await screen.findByText('Searching the web');
     runs = { 1: [run(1, { found: 1, added: 1, hits: [hit(1)] })] };
-    await waitFor(() => expect(screen.getByText('Co1 - Title 1')).toBeTruthy(), { timeout: 3500 });
+    await screen.findByRole('button', { name: /Co1 Title 1/ }, { timeout: 3500 });
   });
 
   it('an idle run list does not poll', async () => {
     data = { searches: [search(1)] };
     runs = { 1: [run(1, { found: 1, added: 1, hits: [hit(1)] })] };
     show();
-    await screen.findByText('Co1 - Title 1');
+    await screen.findByRole('button', { name: /Co1 Title 1/ });
     runs = { 1: [run(1, { found: 1, added: 1, hits: [hit(2)] })] };
     await new Promise((r) => setTimeout(r, 2500));
-    expect(screen.queryByText('Co2 - Title 2')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Co2 Title 2/ })).toBeNull();
   });
 });
 
@@ -714,51 +683,53 @@ describe('SearchesPage focus', () => {
     show();
     fireEvent.click(await screen.findByRole('button', { name: 'New search' }));
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'n' } });
-    fireEvent.change(screen.getByLabelText('Up to this many new jobs per run'), { target: { value: '0' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    expect(active()).toBe(screen.getByLabelText('Up to this many new jobs per run'));
+    fireEvent.change(screen.getByLabelText('Most new jobs in one run'), { target: { value: '0' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save search' }));
+    expect(active()).toBe(screen.getByLabelText('Most new jobs in one run'));
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: ' ' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save search' }));
     expect(active()).toBe(screen.getByLabelText('Name'));
   });
 
-  it('a saved new search, and the search shown after a delete, take focus on their heading', async () => {
+  it('a saved new search, and the search shown after a delete, take focus on their row', async () => {
     data = { searches: [search(1), search(2)] };
     show();
     fireEvent.click(await screen.findByRole('button', { name: 'New search' }));
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Fresh' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(active()).toBe(screen.getByRole('heading', { name: 'Fresh' })));
-    fireEvent.click(screen.getByRole('button', { name: 'Edit setup' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Delete search' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save search' }));
+    await shownIs('Fresh');
+    await waitFor(() => expect(active()).toBe(current()));
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete search...' }));
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
-    await waitFor(() => expect(active()).toBe(screen.getByRole('heading', { name: 'Search 1' })));
+    await shownIs('Search 1');
+    await waitFor(() => expect(active()).toBe(current()));
   });
 
   it('deleting the last search focuses New search in the empty state', async () => {
     data = { searches: [search(1)] };
     show();
-    fireEvent.click(await screen.findByRole('button', { name: 'Edit setup' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Delete search' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete search...' }));
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     await screen.findByText(/^No searches yet/);
     await waitFor(() => expect(active()).toBe(screen.getByRole('button', { name: 'New search' })));
   });
 
-  it('Save and Cancel in Edit setup return focus to Edit setup; Keep it returns it to Delete search', async () => {
+  it('Cancel in Edit returns focus to Edit and Save to the search; Keep it returns it to Delete search', async () => {
     data = { searches: [search(1)] };
     show();
-    const edit = await screen.findByRole('button', { name: 'Edit setup' });
+    const edit = await screen.findByRole('button', { name: 'Edit' });
     fireEvent.click(edit);
-    fireEvent.click(screen.getByRole('button', { name: 'Delete search' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete search...' }));
     fireEvent.click(screen.getByRole('button', { name: 'Keep it' }));
-    expect(active()).toBe(screen.getByRole('button', { name: 'Delete search' }));
+    expect(active()).toBe(screen.getByRole('button', { name: 'Delete search...' }));
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-    expect(active()).toBe(screen.getByRole('button', { name: 'Edit setup' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Edit setup' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(active()).toBe(screen.getByRole('button', { name: 'Edit' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save search' }));
     await waitFor(() => expect(screen.queryByLabelText('Name')).toBeNull());
-    expect(active()).toBe(screen.getByRole('button', { name: 'Edit setup' }));
+    await waitFor(() => expect(active()).toBe(current()));
   });
 
   it('Show N more focuses the first row it shows', async () => {
@@ -766,27 +737,142 @@ describe('SearchesPage focus', () => {
     runs = { 1: [run(1, { found: 15, added: 15, hits: Array.from({ length: 15 }, (_, i) => hit(i + 1)) })] };
     show();
     fireEvent.click(await screen.findByRole('button', { name: 'Show 3 more' }));
-    await waitFor(() => expect(active()).toBe(row('Co13 - Title 13')));
+    await waitFor(() => expect(active()).toBe(row('Co13 Title 13')));
   });
 
   it('Add anyway hands focus to the Open that replaces it', async () => {
     data = { searches: [search(1)] };
     runs = { 1: [run(1, { found: 5, added: 1, hits: MIXED })] };
     show();
-    fireEvent.click(within(await screen.findByText('Co4 - Title 4').then((e) => e.closest('li') as HTMLElement)).getByRole('button', { name: 'Add anyway' }));
+    await screen.findByRole('button', { name: /Co1 Title 1/ });
+    unfold();
+    const add = screen.getByRole('button', { name: 'Add anyway: Co4' });
+    add.focus();
+    fireEvent.click(add);
     runs = { 1: [run(1, { found: 5, added: 1, hits: MIXED.map((h) => (h.id === 4 ? { ...h, jobId: 77, canAdd: false } : h)) })] };
-    await waitFor(() => expect(active()).toBe(within(row('Co4 - Title 4')).getByRole('button', { name: 'Open' })));
+    await waitFor(() => expect(active()).toBe(within(row('Co4 Title 4')).getByRole('button', { name: 'Open Co4' })));
   });
 
-  it("Try again's refusal shows in that run's box, not above the page", async () => {
+  it("Try again's refusal shows in that run's box, not above the list", async () => {
     runStatus = 409;
     data = { searches: [search(1, { last: { at: '2026-11-28T07:03:00.000Z', state: 'failed', added: 0 } })] };
     runs = { 1: [run(1, { state: 'failed', error: 'boom' })] };
     show();
     fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
-    const box = screen.getByText('Search failed: boom').parentElement as HTMLElement;
+    const box = screen.getByText('boom').parentElement as HTMLElement;
     expect(await within(box).findByText('A search is already running.')).toBeTruthy();
     expect(screen.getAllByText('A search is already running.')).toHaveLength(1);
+  });
+});
+
+describe('what was typed, and runs that end', () => {
+  it('New keeps what was typed until Cancel; Cancel puts the old values back', async () => {
+    data = { searches: [search(1)] };
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'New search' }));
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Half typed' } });
+    fireEvent.click(within(screen.getByRole('list', { name: 'Saved searches' })).getByRole('button'));
+    expect(screen.queryByLabelText('Name')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'New search' }));
+    expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('Half typed');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'New search' }));
+    expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('');
+  });
+
+  it('Edit keeps what was typed, says so on the row, and Cancel drops it', async () => {
+    data = { searches: [search(1), search(2)] };
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Changed' } });
+    const rows = () => within(screen.getByRole('list', { name: 'Saved searches' })).getAllByRole('button');
+    fireEvent.click(rows()[1]);
+    expect(rows()[0].textContent).toContain('Changes not saved. Press Edit.');
+    fireEvent.click(rows()[0]);
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('Changed');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(rows()[0].textContent).not.toContain('Changes not saved');
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('Search 1');
+  });
+
+  it.each([200, 500])('a save answered %i after the person went to another search does not take them back', async (status) => {
+    let answer: (r: Response) => void = () => undefined;
+    server.use(http.put('*/api/searches/:id', () => new Promise<Response>((r) => { answer = r; })));
+    data = { searches: [search(1), search(2)] };
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Changed' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save search' }));
+    const rows = () => within(screen.getByRole('list', { name: 'Saved searches' })).getAllByRole('button');
+    fireEvent.click(rows()[1]);
+    await new Promise((r) => setTimeout(r, 50));
+    answer(HttpResponse.json(status === 200 ? search(1) : { message: 'no' }, { status }));
+    await new Promise((r) => setTimeout(r, 100));
+    await shownIs('Search 2');
+    // refused: the text waits; saved: nothing is left unsaved
+    expect(rows()[0].textContent?.includes('Changes not saved')).toBe(status === 500);
+  });
+
+  it.each([
+    ['done', 'The search "Search 1" finished. 2 new jobs.'],
+    ['failed', 'The search "Search 1" failed.'],
+  ] as const)('a run that ends %s says so once, also after the page is left', async (state, text) => {
+    data = { searches: [search(1, { running: true, last: { at: '2026-11-28T07:00:00.000Z', state: 'running', added: 0 } })] };
+    const qc = testQueryClient();
+    const view = render(<QueryClientProvider client={qc}><SearchesPage onOpen={vi.fn()} /></QueryClientProvider>);
+    await screen.findByRole('list', { name: 'Saved searches' });
+    view.unmount();
+    const next = { searches: [search(1, { last: { at: '2026-11-28T07:00:00.000Z', state, added: 2 } })] };
+    qc.setQueryData(['searches'], next);
+    qc.setQueryData(['searches'], { searches: [...next.searches] });
+    const times = () => toast.getHistory().filter((t) => 'title' in t && t.title === text).length;
+    await waitFor(() => expect(times()).toBe(1));
+  });
+
+  it('a failed run and its retry: the new run takes the place of the failed one, and focus is not lost', async () => {
+    data = { searches: [search(1, { last: { at: '2026-11-28T07:03:00.000Z', state: 'failed', added: 0 } })] };
+    runs = { 1: [run(1, { state: 'failed', error: 'boom' })] };
+    server.use(http.post('*/api/searches/:id/run', async ({ request }) => {
+      await record(request);
+      data = { searches: [search(1, { running: true })] };
+      runs = { 1: [run(2, { state: 'running', phase: 'searching', finishedAt: null }), ...runs[1]] };
+      return HttpResponse.json({ runId: 2 }, { status: 202 });
+    }));
+    show();
+    const again = await screen.findByRole('button', { name: 'Try again' });
+    again.focus();
+    fireEvent.click(again);
+    await screen.findByText('Searching the web', {}, { timeout: 3500 });
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull());
+    await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+  });
+});
+
+describe('the phone page', () => {
+  const real = window.matchMedia;
+  beforeEach(() => {
+    window.history.replaceState(null, '');
+    window.matchMedia = ((q: string) => ({ ...real(q), matches: q.includes('840px'), addEventListener: () => undefined, removeEventListener: () => undefined })) as typeof window.matchMedia;
+  });
+  afterEach(() => { window.matchMedia = real; });
+
+  it('the list, then a run as a page; Back and the browser Back both return to the list, on the row left', async () => {
+    data = { searches: [search(1)] };
+    runs = { 1: [run(1, { found: 1, added: 1, hits: [hit(1)] })] };
+    show();
+    expect(await screen.findByRole('heading', { name: 'Your searches' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Added by this run' })).toBeNull();
+    for (const back of [() => fireEvent.click(screen.getByRole('button', { name: 'Searches' })), () => window.history.back()]) {
+      fireEvent.click(await within(screen.getByRole('list', { name: 'Runs' })).findByRole('button'));
+      await screen.findByRole('heading', { name: 'Added by this run' });
+      expect(screen.queryByRole('heading', { name: 'Your searches' })).toBeNull();
+      back();
+      await screen.findByRole('heading', { name: 'Your searches' });
+      await waitFor(() => expect(document.activeElement?.getAttribute('data-run')).toBe('1'));
+      expect((window.history.state as { jhSearch?: unknown } | null)?.jhSearch).toBeUndefined();
+    }
   });
 });
 
@@ -815,20 +901,20 @@ describe('TopBar Searches tab', () => {
     expect(within(screen.getByRole('tab', { name: 'Searches' })).queryByRole('img')).toBeNull();
   });
   describe('site suggestions', () => {
-    const panel = () => within(screen.getByRole('complementary', { name: 'Where to look' }));
-    const sites = () => screen.getByLabelText('Sites (optional)') as HTMLTextAreaElement;
+    const addSite = async (domain: string) => (await screen.findAllByRole('button', { name: `Add ${domain}` }))[0];
+    const sites = () => screen.getByLabelText('Sites, one on each line') as HTMLTextAreaElement;
     const openNew = async (queries: string) => {
       show();
       fireEvent.click(await screen.findByRole('button', { name: 'New search' }));
-      fireEvent.change(screen.getByLabelText('Searches'), { target: { value: queries } });
+      fireEvent.change(screen.getByLabelText('What to search for, one on each line'), { target: { value: queries } });
     };
 
     it('Add puts the domain in Sites and Save sends it', async () => {
       await openNew('remote typescript roles');
-      fireEvent.click(await panel().findByRole('button', { name: 'Add jobs.lever.co' }));
+      fireEvent.click(await addSite('jobs.lever.co'));
       expect(sites().value.endsWith('jobs.lever.co')).toBe(true);
       fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'N' } });
-      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Save search' }));
       await waitFor(() => expect((calls[0]?.body as { sites: string }).sites).toContain('jobs.lever.co'));
     });
 
@@ -836,7 +922,7 @@ describe('TopBar Searches tab', () => {
       await openNew('remote typescript roles');
       const before = 'a'.repeat(995);
       fireEvent.change(sites(), { target: { value: before } });
-      fireEvent.click(await panel().findByRole('button', { name: 'Add jobs.lever.co' }));
+      fireEvent.click(await addSite('jobs.lever.co'));
       expect(sites().value).toBe(before);
       const msg = await screen.findAllByText(/^Sites is full/);
       expect(msg.length).toBeGreaterThan(0);
@@ -846,19 +932,19 @@ describe('TopBar Searches tab', () => {
     it('a successful add clears the full message', async () => {
       await openNew('remote typescript roles');
       fireEvent.change(sites(), { target: { value: 'a'.repeat(990) } });
-      fireEvent.click(await panel().findByRole('button', { name: 'Add jobs.lever.co' }));
+      fireEvent.click(await addSite('jobs.lever.co'));
       expect((await screen.findAllByText(/^Sites is full/)).length).toBeGreaterThan(0);
-      fireEvent.click(await panel().findByRole('button', { name: 'Add remote.co' }));
+      fireEvent.click(await addSite('remote.co'));
       expect(sites().value).toBe('a'.repeat(990) + '\nremote.co');
       expect(screen.queryAllByText(/^Sites is full/)).toHaveLength(0);
     });
 
-    it('Edit setup: Add then Save PUTs the domain', async () => {
+    it('Edit: Add then Save PUTs the domain', async () => {
       data = { searches: [search(1, { queries: 'remote typescript roles', sites: 'x.io' })] };
       show();
-      fireEvent.click(await screen.findByRole('button', { name: 'Edit setup' }));
-      fireEvent.click(await panel().findByRole('button', { name: 'Add jobs.lever.co' }));
-      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+      fireEvent.click(await addSite('jobs.lever.co'));
+      fireEvent.click(screen.getByRole('button', { name: 'Save search' }));
       await waitFor(() => expect(calls[0]).toMatchObject({ method: 'PUT', path: '/api/searches/1', body: { sites: 'x.io\njobs.lever.co' } }));
     });
   });
@@ -866,89 +952,64 @@ describe('TopBar Searches tab', () => {
 
 describe('SearchesPage boards block, warning chip, legacy note (task 10)', () => {
   const aentry = (domain: string, o: Partial<AdapterEntry> = {}): AdapterEntry => ({ domain, outcome: 'ok', observed: 0, raw: 0, found: 0, durationMs: 0, error: null, ...o });
-  const boards = () => screen.getByRole('list', { name: 'Boards' });
-  /** The li of a board line: the one whose domain column is exactly `dom`. */
-  const lineOf = (dom: string) => within(boards()).getAllByRole('listitem').find((l) => within(l).queryByText(dom))!;
+  const looked = () => screen.getByRole('heading', { name: 'Where it looked' }).nextElementSibling as HTMLElement;
+  const lineOf = (dom: string) => within(looked()).getByText(dom).nextElementSibling?.textContent;
 
-  it('the row chip: one per failing domain, short name, with the fallback title; a below-threshold domain shows none', async () => {
+  it('the search row names each failing domain, with what that means; a below-threshold domain shows none', async () => {
     data = { searches: [
       search(1, { adapters: [{ domain: 'dice.com', warning: true }, { domain: 'greenhouse.io', warning: false }] }),
-      search(2, { adapters: [{ domain: 'linkedin.com', warning: true }, { domain: 'remoteok.com', warning: true }, { domain: 'weworkremotely.com', warning: true }, { domain: 'builtin.com', warning: true }] }),
+      search(2, { adapters: [{ domain: 'linkedin.com', warning: true }, { domain: 'builtin.com', warning: true }] }),
     ] };
     show();
     const items = within(await screen.findByRole('list', { name: 'Saved searches' })).getAllByRole('listitem');
-    const chip = within(items[0]).getByText('dice failing');
-    expect(chip.classList.contains('bg-mid-soft')).toBe(true);
-    expect(chip.classList.contains('text-mid')).toBe(true);
-    expect(chip.getAttribute('title')).toBe('Adapter has failed 3 runs in a row; that board falls back to AI search');
-    expect(within(items[0]).queryByText('greenhouse failing')).toBeNull(); // warning false: no chip
-    ['linkedin failing', 'remoteok failing', 'wwr failing', 'builtin failing'].forEach((n) => expect(within(items[1]).getByText(n)).toBeTruthy());
-    expect(screen.getAllByText(/failing$/)).toHaveLength(5); // nowhere else on the page
+    expect(within(items[0]).getByText('dice.com is not working').getAttribute('title')).toBe('Adapter has failed 3 runs in a row; that board falls back to AI search');
+    expect(within(items[0]).queryByText('greenhouse.io is not working')).toBeNull();
+    ['linkedin.com is not working', 'builtin.com is not working'].forEach((n) => expect(within(items[1]).getByText(n)).toBeTruthy());
+    expect(screen.getAllByText(/is not working$/)).toHaveLength(3); // nowhere else on the page
   });
 
-  it('the Boards block: one line per entry, every outcome verbatim; the AI line carries the remainder', async () => {
+  it('Where it looked: one line per entry with why it was not searched, the AI line carries the remainder, and a warning names them', async () => {
     data = { searches: [search(1)] };
     runs = { 1: [run(1, { found: 9, added: 1, hits: [hit(1)], adapters: [
       aentry('linkedin.com', { found: 6 }),
-      aentry('remoteok.com'), // ok, found 0
+      aentry('remoteok.com'),
       aentry('dice.com', { outcome: 'error', error: 'HTTP 500' }),
-      aentry('weworkremotely.com', { outcome: 'stale', error: 'stale feed: newest 2026-11-01T00:00:00.000Z, window 2026-11-26T00:00:00.000Z' }),
+      aentry('weworkremotely.com', { outcome: 'stale', error: 'stale feed' }),
       aentry('builtin.com', { outcome: 'lane-busy', error: 'lane busy' }),
       aentry('boards.greenhouse.io', { outcome: 'window-overflow', error: 'window past board filter max' }),
       aentry('simplify.jobs', { outcome: 'no-session' }),
       aentry('lever.co', { outcome: 'budget-exhausted', error: 'adapter budget exhausted' }),
     ] })] };
     show();
-    await screen.findByRole('list', { name: 'Boards' });
-    expect(screen.getByRole('heading', { name: 'Boards' })).toBeTruthy();
-    // ok and a genuine zero
-    expect(within(lineOf('linkedin.com')).getByText('found 6')).toBeTruthy();
-    expect(within(lineOf('remoteok.com')).getByText('found 0').classList.contains('text-muted-foreground')).toBe(true);
-    // error and stale: failed: <the stored error>, then the fallback note
-    const staleError = 'stale feed: newest 2026-11-01T00:00:00.000Z, window 2026-11-26T00:00:00.000Z';
-    for (const [dom, err] of [['dice.com', 'HTTP 500'], ['weworkremotely.com', staleError]] as const) {
-      const line = lineOf(dom);
-      expect(within(line).getByText(`failed: ${err}`).classList.contains('text-lo')).toBe(true);
-      expect(within(line).getByText('searched by AI instead this run').classList.contains('text-muted-foreground')).toBe(true);
-    }
-    // lane-busy: the token, not the stored message
-    const busy = lineOf('builtin.com');
-    expect(within(busy).getByText('failed: lane-busy')).toBeTruthy();
-    expect(within(busy).queryByText('failed: lane busy')).toBeNull();
-    expect(within(busy).getByText('searched by AI instead this run')).toBeTruthy();
-    // window-overflow: muted, and the note
-    const overflow = lineOf('boards.greenhouse.io');
-    expect(within(overflow).getByText('not searched: window past boards.greenhouse.io filter max').classList.contains('text-muted-foreground')).toBe(true);
-    expect(within(overflow).getByText('searched by AI instead this run')).toBeTruthy();
-    // no-session and budget-exhausted: one muted line each, the fallback baked in
-    expect(within(lineOf('simplify.jobs')).getByText('not searched: no session (searched by AI instead)').classList.contains('text-muted-foreground')).toBe(true);
-    expect(within(lineOf('lever.co')).getByText('not searched: adapter budget exhausted (searched by AI instead)').classList.contains('text-muted-foreground')).toBe(true);
-    // the AI line: 9 found - 6 by adapters = 3, whole line muted, after every board line
-    const ai = screen.getByText('AI search').closest('li')!;
-    expect(within(ai).getByText('found 3 (sites without an adapter)')).toBeTruthy();
-    expect(ai.classList.contains('text-muted-foreground')).toBe(true);
-    expect(within(boards()).getAllByRole('listitem')).toHaveLength(9); // 8 entries + the AI line
-    // Boards sits before the hits; the run header carries no per-board badge
-    const row1 = await screen.findByText('Co1 - Title 1'); // the hit rows load under the Boards block
-    expect(screen.getByRole('heading', { name: 'Boards' }).compareDocumentPosition(row1) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(within(screen.getByRole('button', { name: /links found/ })).queryByText(/failing/)).toBeNull();
+    await screen.findByRole('heading', { name: 'Where it looked' });
+    expect(lineOf('linkedin.com')).toBe('6 links');
+    expect(lineOf('remoteok.com')).toBe('0 links');
+    const ai = '. Searched by the AI instead.';
+    expect(lineOf('dice.com')).toBe(`failed: HTTP 500${ai}`);
+    expect(lineOf('weworkremotely.com')).toBe(`failed: stale feed${ai}`);
+    expect(lineOf('builtin.com')).toBe(`failed: busy${ai}`);
+    expect(lineOf('boards.greenhouse.io')).toBe(`not searched: past the limit of the site${ai}`);
+    expect(lineOf('simplify.jobs')).toBe(`not searched: no login${ai}`);
+    expect(lineOf('lever.co')).toBe(`not searched: its request limit was used up${ai}`);
+    expect(lineOf('Other sites')).toBe('3 links, by the AI');
+    expect(screen.getByText(/could not be searched directly, so the AI searched them instead\. Check the login in Settings\.$/)).toBeTruthy();
   });
 
-  it('aiSkipped: the AI line reads not run, with the reason', async () => {
+  it('aiSkipped: the Other sites line says they were not searched', async () => {
     data = { searches: [search(1)] };
     runs = { 1: [run(1, { found: 6, added: 1, hits: [hit(1)], aiSkipped: true, adapters: [aentry('linkedin.com', { found: 6 })] })] };
     show();
-    await screen.findByRole('list', { name: 'Boards' });
-    expect(screen.getByText('not run (every selected site has an adapter)')).toBeTruthy();
-    expect(screen.queryByText(/sites without an adapter/)).toBeNull();
+    await screen.findByRole('heading', { name: 'Where it looked' });
+    expect(lineOf('Other sites')).toBe('not searched: every selected site was searched directly');
+    expect(screen.queryByText(/could not be searched directly/)).toBeNull();
   });
 
   it('the AI found count clamps at 0 when the entries over-count the run total', async () => {
     data = { searches: [search(1)] };
     runs = { 1: [run(1, { found: 2, added: 0, hits: [hit(1)], adapters: [aentry('linkedin.com', { found: 5 })] })] };
     show();
-    await screen.findByRole('list', { name: 'Boards' });
-    expect(screen.getByText('found 0 (sites without an adapter)')).toBeTruthy();
+    await screen.findByRole('heading', { name: 'Where it looked' });
+    expect(lineOf('Other sites')).toBe('0 links, by the AI');
   });
 
   it('the legacy strip: only the newest pre-adapter run gets one, under its hits; older null runs show nothing', async () => {
@@ -960,21 +1021,21 @@ describe('SearchesPage boards block, warning chip, legacy note (task 10)', () =>
     ] };
     show();
     // Trigger names pin the date only (house style: the container's timezone shifts the hour); the section scopes out the list rows.
-    const runsSection = (await screen.findByRole('heading', { name: 'Runs' })).parentElement!;
+    const runsSection = await screen.findByRole('list', { name: 'Runs' });
     // the newest card is the modern run: Boards, no strip anywhere yet
-    expect(await screen.findByRole('list', { name: 'Boards' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Where it looked' })).toBeTruthy();
     expect(screen.queryByText(/before board adapters/)).toBeNull();
     // open the newest pre-adapter run: one muted strip after its hits, and no Boards for it
-    fireEvent.click(within(runsSection).getByRole('button', { name: /Nov 28,/ }));
+    fireEvent.click(await within(runsSection).findByRole('button', { name: /Nov 28,/ }));
     const strip = await screen.findByText(/^Run from Nov 28, [0-9:]+ [AP]M, before board adapters\.$/);
     expect(strip.classList.contains('text-muted-foreground')).toBe(true);
-    const row2 = await screen.findByText('Co2 - Title 2'); // its hit rows load under the strip
+    const row2 = await screen.findByRole('button', { name: /Co2 Title 2/ }); // its hit rows load under the strip
     expect(row2.compareDocumentPosition(strip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(screen.getAllByRole('list', { name: 'Boards' })).toHaveLength(1); // only the modern card's
-    // open the older null run: still exactly one strip on the page
-    fireEvent.click(within(runsSection).getByRole('button', { name: /Nov 26,/ }));
-    await screen.findByText('Co1 - Title 1');
-    expect(screen.getAllByText(/before board adapters/)).toHaveLength(1);
+    expect(screen.queryByRole('heading', { name: 'Where it looked' })).toBeNull(); // a run from before board adapters has none
+    // the older null run has none
+    fireEvent.click(await within(runsSection).findByRole('button', { name: /Nov 26,/ }));
+    await screen.findByRole('button', { name: /Co1 Title 1/ });
+    expect(screen.queryByText(/before board adapters/)).toBeNull();
   });
 
   // m38: legacyId names the newest null-adapters run WHATEVER its state, but the strip lives only in the done
@@ -987,13 +1048,13 @@ describe('SearchesPage boards block, warning chip, legacy note (task 10)', () =>
       run(1, { found: 1, added: 1, startedAt: '2026-11-28T07:00:00.000Z', finishedAt: '2026-11-28T07:02:00.000Z', hits: [hit(1)], adapters: [aentry('dice.com')] }), // older: done, modern
     ] };
     show();
-    const runsSection = (await screen.findByRole('heading', { name: 'Runs' })).parentElement as HTMLElement;
+    const runsSection = await screen.findByRole('list', { name: 'Runs' });
     // the newest card is open by default: the failure, and no strip for a run legacyId already names
-    expect(await screen.findByText('Search failed: AI search failed')).toBeTruthy();
+    expect(await screen.findByText('AI search failed')).toBeTruthy();
     expect(screen.queryByText(/before board adapters/)).toBeNull();
     // open the older done run: its own Boards, still no strip anywhere
-    fireEvent.click(within(runsSection).getByRole('button', { name: /Nov 28,/ }));
-    await screen.findByText('Co1 - Title 1');
+    fireEvent.click(await within(runsSection).findByRole('button', { name: /Nov 28,/ }));
+    await screen.findByRole('button', { name: /Co1 Title 1/ });
     expect(screen.queryByText(/before board adapters/)).toBeNull();
   });
 
@@ -1006,13 +1067,13 @@ describe('SearchesPage boards block, warning chip, legacy note (task 10)', () =>
       run(1, { found: 1, added: 1, startedAt: '2026-11-28T07:00:00.000Z', finishedAt: '2026-11-28T07:02:00.000Z', hits: [hit(1)], adapters: null }), // older: done, null
     ] };
     show();
-    const runsSection = (await screen.findByRole('heading', { name: 'Runs' })).parentElement as HTMLElement;
+    const runsSection = await screen.findByRole('list', { name: 'Runs' });
     // the newest card is open by default: the failure, and no strip (the strip lives only in the done branch)
-    expect(await screen.findByText('Search failed: AI search failed')).toBeTruthy();
+    expect(await screen.findByText('AI search failed')).toBeTruthy();
     expect(screen.queryByText(/before board adapters/)).toBeNull();
     // open the older done null run: its hit renders, still no strip anywhere - legacyId names the failed run
-    fireEvent.click(within(runsSection).getByRole('button', { name: /Nov 28,/ }));
-    await screen.findByText('Co1 - Title 1');
+    fireEvent.click(await within(runsSection).findByRole('button', { name: /Nov 28,/ }));
+    await screen.findByRole('button', { name: /Co1 Title 1/ });
     expect(screen.queryByText(/before board adapters/)).toBeNull();
   });
 
@@ -1021,7 +1082,7 @@ describe('SearchesPage boards block, warning chip, legacy note (task 10)', () =>
     runs = { 1: [run(1, { state: 'running', phase: 'searching', finishedAt: null, costUsd: null, adapters: [] })] };
     show();
     await screen.findByText('Searching the web');
-    expect(screen.queryByRole('list', { name: 'Boards' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Where it looked' })).toBeNull();
     expect(screen.queryByText(/before board adapters/)).toBeNull();
   });
 });
@@ -1045,7 +1106,7 @@ describe('SearchesPage run window', () => {
     data = { searches: [search(1)] };
     serve();
   });
-  const cards = () => document.querySelectorAll('[data-slot="collapsible-trigger"]').length;
+  const cards = () => document.querySelectorAll('[data-run]').length;
   const select = () => screen.getByLabelText('Show runs from') as HTMLSelectElement;
 
   it('asks for 7 days; Load more shows the rest and adds 7 days at a time until none are older', async () => {
@@ -1093,13 +1154,13 @@ describe('SearchesPage run window', () => {
     expect(select().value).toBe('3');
   });
 
-  it('Load more keeps the list and every open card while the next window loads', async () => {
+  it('Load more keeps the list and the run being read while the next window loads', async () => {
     show();
     await screen.findByRole('button', { name: 'Load more (3 older runs)' });
     expect(cards()).toBe(2);
-    const second = document.querySelectorAll('[data-slot="collapsible-trigger"]')[1] as HTMLElement;
-    fireEvent.click(second); // the user opens the older of the two cards
-    expect(second.getAttribute('aria-expanded')).toBe('true');
+    const read = () => document.querySelectorAll('[data-run]')[1].getAttribute('aria-current');
+    fireEvent.click(document.querySelectorAll('[data-run]')[1]); // the user reads the older of the two runs
+    expect(read()).toBe('true');
     server.use(http.get('*/api/searches/:id/runs', async ({ request }) => {
       await new Promise((r) => setTimeout(r, 300));
       const days = Number(new URL(request.url).searchParams.get('days'));
@@ -1109,9 +1170,9 @@ describe('SearchesPage run window', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Load more (3 older runs)' }));
     await new Promise((r) => setTimeout(r, 100)); // the 14-day window is still loading
     expect(cards()).toBe(2);
-    expect(document.querySelectorAll('[data-slot="collapsible-trigger"]')[1].getAttribute('aria-expanded')).toBe('true');
+    expect(read()).toBe('true');
     await waitFor(() => expect(cards()).toBe(3));
-    expect(document.querySelectorAll('[data-slot="collapsible-trigger"]')[1].getAttribute('aria-expanded')).toBe('true');
+    expect(read()).toBe('true');
   });
 
   it('a double click adds one window, and Load more works again once the reply lands', async () => {

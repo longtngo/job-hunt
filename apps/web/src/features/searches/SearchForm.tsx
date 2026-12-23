@@ -1,29 +1,56 @@
 import { useRef, useState } from 'react';
 import { SEARCH_EVERY, type SearchView } from '@jh/shared';
+import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { useDeleteSearch, useSaveSearch } from '@/api/hooks';
+import { useDraft, useDrafts, useSave } from '@/lib/drafts';
+import { useMounted } from '@/lib/use-mounted';
+import { cn } from '@/lib/utils';
 import { addSites } from './job-sites';
+import { heading } from './RunView';
 import { SiteSuggestions } from './SiteSuggestions';
 
 /** How often, in the words the page shows; null is Off. */
-const EVERY_LABEL: Record<(typeof SEARCH_EVERY)[number], string> = { 12: 'Every 12 hours', 24: 'Daily', 72: 'Every 3 days', 168: 'Weekly' };
+const EVERY_LABEL: Record<(typeof SEARCH_EVERY)[number], string> = { 12: 'Every 12 hours', 24: 'Once a day', 72: 'Every 3 days', 168: 'Once a week' };
 export const everyLabel = (h: number | null) => (h == null ? 'Off' : (EVERY_LABEL[h as keyof typeof EVERY_LABEL] ?? `Every ${h} hours`));
+export const RUNS_NOTE = 'Searches run only while the app is open. A run missed while it is closed runs once at start.';
+
+export const draftKey = (id: number | null) => `search:${id ?? 'new'}`;
+/** Where the id of the search just made waits, for a New form reopened while its save was out. */
+export const MADE = 'search:made';
 
 const Field = ({ id, label, hint, error, children, after }: { id: string; label: string; hint?: string; error?: string; children: React.ReactNode; after?: React.ReactNode }) => (
-  <div className="grid content-start gap-1.5">
+  <div className="grid grid-cols-[minmax(0,1fr)] content-start gap-1.5">
     <Label htmlFor={id}>{label}</Label>
     {children}
-    {(error ?? hint) && <p id={`${id}-m`} className={error ? 'text-xs text-destructive' : 'text-xs text-muted-foreground'}>{error ?? hint}</p>}
+    {hint && <p id={`${id}-h`} className="text-xs text-muted-foreground">{hint}</p>}
+    {error && <p id={`${id}-m`} role="alert" className="text-xs text-destructive">{error}</p>}
     {after}
   </div>
 );
 
-/** A new search (`search` null) or the setup of a saved one, with Delete search (the list's refetch then drops it from the page, then `onDeleted`). */
-export function SearchForm({ search, onSaved, onCancel, onDeleted }: { search: SearchView | null; onSaved: (id: number) => void; onCancel: () => void; onDeleted?: () => void }) {
-  const [f, setF] = useState({ name: search?.name ?? '', queries: search?.queries ?? '', sites: search?.sites ?? '', every: String(search ? (search.everyHours ?? 'off') : 24), cap: String(search?.cap ?? 15) });
+export interface SearchFormProps {
+  /** null: a new search. */
+  search: SearchView | null;
+  compact: boolean;
+  /** `kept`: what had been typed and is now dropped, for its Undo. */
+  onCancel: (kept: unknown) => void;
+  onDeleted: (id: number) => void;
+  /** A save or delete has landed with this form still shown (this view's own, or an earlier one's). */
+  onClosed: () => void;
+}
+
+export function SearchForm({ search, compact, onCancel, onDeleted, onClosed }: SearchFormProps) {
+  const id = search?.id ?? null;
+  const key = draftKey(id);
+  const drafts = useDrafts<unknown>();
+  // What is typed is kept by search until it is saved or cancelled.
+  const { value: f, set } = useDraft(key, { name: search?.name ?? '', queries: search?.queries ?? '', sites: search?.sites ?? '', every: String(search ? (search.everyHours ?? 'off') : 24), cap: String(search?.cap ?? 15) });
+  const flow = useSave(key, onClosed);
+  const mounted = useMounted();
   const [full, setFull] = useState(false);
   const [errs, setErrs] = useState<{ name?: string; cap?: string }>({});
   const [confirm, setConfirm] = useState(false);
@@ -31,12 +58,14 @@ export function SearchForm({ search, onSaved, onCancel, onDeleted }: { search: S
   const del = useDeleteSearch();
   const deleteRef = useRef<HTMLButtonElement>(null);
   const keep = () => { setConfirm(false); deleteRef.current?.focus(); };
-  const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => { if (k === 'sites') setFull(false); setF({ ...f, [k]: e.target.value }); };
-  const add = (domains: string[]) => { const r = addSites(f.sites, domains); setF({ ...f, sites: r.sites }); setFull(r.full); };
+  const text = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => { if (k === 'sites') setFull(false); set(k, e.target.value); };
+  const add = (domains: string[]) => { const r = addSites(f.sites, domains); set('sites', r.sites); setFull(r.full); };
+  // A refusal that lands after the form has gone is still said.
+  const said = (what: string) => (e: Error) => { if (!mounted.current) toast.error(`${what} ${e.message}`); throw e; };
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (save.isPending) return;
+    if (flow.busy) return;
     const name = f.name.trim();
     // The API's SearchInput refuses the same; checked here so the message is in the user's words and nothing is sent.
     const cap = /^\d+$/.test(f.cap.trim()) ? Number(f.cap) : NaN;
@@ -47,52 +76,57 @@ export function SearchForm({ search, onSaved, onCancel, onDeleted }: { search: S
       return;
     }
     const everyHours = f.every === 'off' ? null : (Number(f.every) as (typeof SEARCH_EVERY)[number]);
-    save.mutate({ id: search?.id ?? null, input: { name, queries: f.queries, sites: f.sites, everyHours, cap } }, { onSuccess: (s) => onSaved(s.id) });
+    flow.save(
+      () => save.mutateAsync({ id, input: { name, queries: f.queries, sites: f.sites, everyHours, cap } }).then((s) => { if (id === null) drafts.set(MADE, s.id); }, said(`The search "${name}" was not saved.`)),
+      () => { drafts.delete(key); toast('Search saved'); },
+    );
+  };
+  const remove = () => {
+    if (id === null || flow.busy) return;
+    flow.save(() => del.mutateAsync(id).catch(said(`The search "${search?.name}" was not deleted.`)), () => { drafts.delete(key); onDeleted(id); });
   };
 
+  const h = compact ? 'h-11' : 'h-9';
+  const box = compact ? 'text-base md:text-base' : '';
   const error = save.error ?? del.error;
   return (
-    <div className="@container/sf">
-    <div className="grid items-start gap-4 @3xl/sf:grid-cols-[minmax(0,1fr)_300px]">
-    <form onSubmit={submit} className="@container grid gap-3.5" noValidate>
+    <form onSubmit={submit} className="mx-auto grid w-full max-w-3xl grid-cols-[minmax(0,1fr)] content-start gap-4 p-4 md:px-8 md:py-6" noValidate>
+      <h2 data-land="page" tabIndex={-1} className={heading}>{search ? 'Edit search' : 'New search'}</h2>
       <Field id="search-name" label="Name" error={errs.name}>
-        <Input id="search-name" autoFocus={!search} value={f.name} onChange={set('name')} maxLength={80} placeholder="Remote TypeScript roles" aria-invalid={!!errs.name || undefined} aria-describedby={errs.name ? 'search-name-m' : undefined} />
+        <Input id="search-name" className={cn(h, box)} autoFocus={!search && !compact} value={f.name} onChange={text('name')} maxLength={80} aria-invalid={!!errs.name || undefined} aria-describedby={errs.name ? 'search-name-m' : undefined} />
       </Field>
-      <Field id="search-queries" label="Searches" hint="One per line. Empty: built from your profile's titles and locations.">
-        <Textarea id="search-queries" rows={3} value={f.queries} onChange={set('queries')} maxLength={2000} aria-describedby="search-queries-m" />
+      <Field id="search-queries" label="What to search for, one on each line" hint="Leave empty to use the titles and locations in your profile.">
+        <Textarea id="search-queries" className={box} rows={3} value={f.queries} onChange={text('queries')} maxLength={2000} aria-describedby="search-queries-h" />
       </Field>
-      <Field id="search-sites" label="Sites (optional)" hint="One per line. Empty searches the whole web." after={<div className="@3xl/sf:hidden"><SiteSuggestions layout="chips" queries={f.queries} sites={f.sites} full={full} onAdd={add} /></div>}>
-        <Textarea id="search-sites" rows={3} value={f.sites} onChange={set('sites')} maxLength={1000} placeholder="greenhouse.io" aria-describedby="search-sites-m" />
+      <Field id="search-sites" label="Sites, one on each line" hint="Leave empty to search the whole web." after={<SiteSuggestions compact={compact} queries={f.queries} sites={f.sites} full={full} onAdd={add} />}>
+        <Textarea id="search-sites" className={box} rows={3} value={f.sites} onChange={text('sites')} maxLength={1000} aria-describedby="search-sites-h" />
       </Field>
-      <div className="grid gap-3.5 @md:grid-cols-2">
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,14rem),1fr))] gap-4 border-t pt-4">
         <Field id="search-every" label="How often">
-          <select id="search-every" value={f.every} onChange={set('every')} className="h-8 w-full rounded-lg border border-input bg-transparent px-2 text-sm">
+          <select id="search-every" value={f.every} onChange={text('every')} className={cn('w-full min-w-0 rounded-lg border border-input bg-background px-2', h, compact ? 'text-base' : 'text-sm')}>
             <option value="off">Off</option>
-            {SEARCH_EVERY.map((h) => <option key={h} value={h}>{EVERY_LABEL[h]}</option>)}
+            {SEARCH_EVERY.map((x) => <option key={x} value={x}>{EVERY_LABEL[x]}</option>)}
           </select>
         </Field>
-        <Field id="search-cap" label="Up to this many new jobs per run" hint="1 to 25. The rest wait for the next run." error={errs.cap}>
-          <Input id="search-cap" type="number" min={1} max={25} value={f.cap} onChange={set('cap')} aria-invalid={!!errs.cap || undefined} aria-describedby="search-cap-m" />
+        <Field id="search-cap" label="Most new jobs in one run" hint="1 to 25. The rest wait for the next run." error={errs.cap}>
+          <Input id="search-cap" type="number" min={1} max={25} className={cn('w-24', h, box)} value={f.cap} onChange={text('cap')} aria-invalid={!!errs.cap || undefined} aria-describedby={errs.cap ? 'search-cap-h search-cap-m' : 'search-cap-h'} />
         </Field>
       </div>
-      <p className="text-xs text-muted-foreground">Each run: about $0.70 to search, plus about $0.80 for each job it adds.</p>
+      <p className="text-xs text-muted-foreground">Each run: about $0.70 to search, plus about $0.80 for each job it adds. {RUNS_NOTE}</p>
       {confirm && search && (
         <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg bg-lo-soft px-3 py-2 text-sm" onKeyDown={(e) => { if (e.key === 'Escape') keep(); }}>
           <span id="delete-search-question" className="min-w-0 flex-1 basis-48">Delete this search? Its run history goes too. Jobs it added stay.</span>
-          <Button type="button" size="sm" variant="destructive" disabled={del.isPending} className="bg-destructive text-white hover:bg-destructive/90 dark:bg-destructive dark:text-black dark:hover:bg-destructive/90" onClick={() => del.mutateAsync(search.id).then(onDeleted, () => undefined)}>Delete</Button>
-          <Button type="button" size="sm" variant="outline" autoFocus aria-describedby="delete-search-question" onClick={keep}>Keep it</Button>
+          <Button type="button" variant="destructive" disabled={flow.busy} className={cn(h, 'bg-destructive text-white hover:bg-destructive/90 dark:bg-destructive dark:text-black dark:hover:bg-destructive/90')} onClick={remove}>Delete</Button>
+          <Button type="button" variant="outline" className={h} autoFocus aria-describedby="delete-search-question" onClick={keep}>Keep it</Button>
         </div>
       )}
       {error && <p role="alert" className="text-sm text-destructive">{error.message}</p>}
       <div className="flex flex-wrap items-center gap-2">
-        {search && <Button ref={deleteRef} type="button" variant="ghost" className="text-destructive" onClick={() => setConfirm(true)}>Delete search</Button>}
+        <Button type="submit" className={h} disabled={flow.busy}>Save search</Button>
+        <Button type="button" variant="outline" className={h} onClick={() => { const kept = drafts.get(key); flow.drop(); onCancel(kept); }}>Cancel</Button>
         <span className="flex-1" />
-        <Button type="button" variant="outline" onClick={onCancel}>Cancel</Button>
-        <Button type="submit" disabled={save.isPending}>Save</Button>
+        {search && <Button ref={deleteRef} type="button" variant="ghost" className={cn('text-destructive', h)} onClick={() => setConfirm(true)}>Delete search...</Button>}
       </div>
     </form>
-    <aside aria-label="Where to look" className="hidden rounded-xl border bg-card p-3.5 @3xl/sf:block"><SiteSuggestions layout="panel" queries={f.queries} sites={f.sites} full={full} onAdd={add} /></aside>
-    </div>
-    </div>
   );
 }

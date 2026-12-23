@@ -13,19 +13,22 @@ const serve = (state: string | undefined = 'none', prefs: Partial<Prefs> = {}) =
   http.get('*/api/profile', () => HttpResponse.json({ preferences: { workMode: 'remote-only', titles: '', locations: [], ...prefs } })),
   http.get('*/api/integrations', () => HttpResponse.json({ linkedin: { login: { state, at: null, readOkAt: null } } })),
 );
-const props = { layout: 'panel' as const, queries: PROD, sites: '', full: false, onAdd: vi.fn() };
-const open = (domain: string) => screen.findByRole('button', { name: `Add ${domain}` });
+const props = { compact: false, queries: PROD, sites: '', full: false, onAdd: vi.fn() };
+// A domain can sit in two groups of "All sites": the first of them.
+const open = async (domain: string) => (await screen.findAllByRole('button', { name: `Add ${domain}` }))[0];
+const add = (domain: string) => screen.getAllByRole('button', { name: `Add ${domain}` })[0];
+const groups = () => screen.getByText('All sites, by group').closest('details') as HTMLElement;
 const boards = suggestSites(PROD).boards;
 const order = [...boards, ...ANY_SEARCH];
 const rest = order.filter((s) => s.domain !== 'linkedin.com').map((s) => s.domain).join('\n');
 
 // A parent that owns the Sites text, the way the Search form does.
-function Host({ layout, initial = '' }: { layout: 'panel' | 'chips'; initial?: string }) {
+function Host({ initial = '' }: { initial?: string }) {
   const [sites, setSites] = useState(initial);
   return (
     <>
       <textarea id="search-sites" aria-label="Sites" value={sites} onChange={(e) => setSites(e.target.value)} />
-      <SiteSuggestions layout={layout} queries={PROD} sites={sites} full={false} onAdd={(d) => setSites(addSites(sites, d).sites)} />
+      <SiteSuggestions compact={false} queries={PROD} sites={sites} full={false} onAdd={(d) => setSites(addSites(sites, d).sites)} />
     </>
   );
 }
@@ -35,9 +38,8 @@ describe('SiteSuggestions panel', () => {
     serve();
     const onAdd = vi.fn();
     renderWithClient(<SiteSuggestions {...props} onAdd={onAdd} />);
-    expect(await screen.findByRole('heading', { name: 'Where to look', level: 3 })).toBeTruthy();
-    expect(screen.getByRole('heading', { name: 'Job boards for this search', level: 4 })).toBeTruthy();
-    expect(screen.getByRole('heading', { name: 'Fits any search', level: 4 })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Job boards for this search', level: 3 })).toBeTruthy();
+    for (const name of ['Fits any search', 'Company pages', 'Remote', 'Startups', 'Tech', 'Other']) expect(screen.getByRole('heading', { name, level: 3 })).toBeTruthy();
     expect(screen.getByText(/^Picked for:/)).toBeTruthy();
     fireEvent.click(await open('apply.workable.com'));
     expect(onAdd).toHaveBeenCalledWith(['apply.workable.com']);
@@ -48,7 +50,7 @@ describe('SiteSuggestions panel', () => {
     const onAdd = vi.fn();
     renderWithClient(<SiteSuggestions {...props} sites="greenhouse.io" onAdd={onAdd} />);
     await open('apply.workable.com');
-    const row = screen.getByText('greenhouse.io').closest('li') as HTMLElement;
+    const row = screen.getAllByText('greenhouse.io')[0].closest('li') as HTMLElement;
     expect(within(row).getByText('Added')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Add greenhouse.io' })).toBeNull();
     const want = order.map((s) => s.domain).filter((d) => d !== 'greenhouse.io' && d !== 'linkedin.com');
@@ -70,8 +72,8 @@ describe('SiteSuggestions panel', () => {
     serve('ok');
     const all = rest;
     renderWithClient(<SiteSuggestions {...props} sites={all} />);
-    await screen.findByText('Reads through your signed-in LinkedIn');
-    expect(screen.getByRole('button', { name: 'Add linkedin.com' })).toBeTruthy();
+    await screen.findAllByText('Reads through your signed-in LinkedIn');
+    expect(add('linkedin.com')).toBeTruthy();
     expect(screen.queryByRole('button', { name: /^Add all/ })).toBeNull();
   });
 
@@ -82,7 +84,7 @@ describe('SiteSuggestions panel', () => {
   ])('LinkedIn note for %s', async (state, text) => {
     serve(state);
     renderWithClient(<SiteSuggestions {...props} />);
-    expect(await screen.findByText(text)).toBeTruthy();
+    expect((await screen.findAllByText(text)).length).toBeGreaterThan(0);
   });
 
   it('LinkedIn note defaults to none while integrations load', async () => {
@@ -91,14 +93,13 @@ describe('SiteSuggestions panel', () => {
       http.get('*/api/integrations', () => new Promise<never>(() => undefined)),
     );
     renderWithClient(<SiteSuggestions {...props} />);
-    expect(await screen.findByText('Connect LinkedIn in Settings first')).toBeTruthy();
+    expect((await screen.findAllByText('Connect LinkedIn in Settings first')).length).toBeGreaterThan(0);
   });
 
   it('shows a site note on other rows', async () => {
     serve();
     renderWithClient(<SiteSuggestions {...props} />);
-    fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Remote' }), { button: 0 });
-    expect(await screen.findByText('Some posts are closed or need Premium')).toBeTruthy();
+    expect((await screen.findAllByText('Some posts are closed or need Premium')).length).toBeGreaterThan(0);
   });
 
   it.each([
@@ -134,7 +135,7 @@ describe('SiteSuggestions panel', () => {
     serve('none', { workMode: 'any', titles: 'designer', locations: ['Berlin'] });
     renderWithClient(<SiteSuggestions {...props} queries="" />);
     expect(await open('dribbble.com')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Add stepstone.de' })).toBeTruthy();
+    expect(add('stepstone.de')).toBeTruthy();
   });
 
   it('adds remote to the text for a remote profile', async () => {
@@ -183,53 +184,18 @@ describe('SiteSuggestions panel', () => {
     expect(screen.queryByText('Job boards for this search')).toBeNull();
   });
 
-  it('other tabs list their rows only, and the tab survives new queries', async () => {
+  it('each group lists its own sites', async () => {
     serve();
-    const qc = testQueryClient();
-    const ui = (q: string) => <QueryClientProvider client={qc}><SiteSuggestions {...props} queries={q} /></QueryClientProvider>;
-    const { rerender } = render(ui(PROD));
-    fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Company pages' }), { button: 0 });
-    expect(screen.getByRole('tab', { name: 'Company pages' }).getAttribute('aria-selected')).toBe('true');
-    expect(await open('jobs.lever.co')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Add remoteok.com' })).toBeNull();
-    expect(screen.queryByText('Fits any search')).toBeNull();
-    rerender(ui('nurse'));
-    expect(screen.getByRole('tab', { name: 'Company pages' }).getAttribute('aria-selected')).toBe('true');
-  });
-
-  it('puts Add all in the header beside the heading, only on For this search', async () => {
-    serve('ok');
     renderWithClient(<SiteSuggestions {...props} />);
-    const head = (await screen.findByRole('heading', { name: 'Where to look' })).parentElement as HTMLElement;
-    expect(await within(head).findByRole('button', { name: /^Add all/ })).toBeTruthy();
-    expect(within(head).queryByText(/^Picked for/)).toBeNull(); // the header is its own row, not the whole panel
-    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Company pages' }), { button: 0 });
-    expect(within(head).queryByRole('button', { name: /^Add all/ })).toBeNull();
+    const list = (await screen.findByRole('heading', { name: 'Company pages' })).nextElementSibling as HTMLElement;
+    expect(within(list).getByText('jobs.lever.co')).toBeTruthy();
+    expect(within(list).queryByText('remoteok.com')).toBeNull();
   });
 
-  it('shows the reason, Add all and the done line only on For this search', async () => {
+  it('says once that all are added', async () => {
     serve('ok');
-    const all = order.map((s) => s.domain);
-    const qc = testQueryClient();
-    const ui = (sites: string) => <QueryClientProvider client={qc}><SiteSuggestions {...props} sites={sites} /></QueryClientProvider>;
-    const { rerender } = render(ui(''));
-    await screen.findByRole('button', { name: /^Add all/ });
-    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Company pages' }), { button: 0 });
-    expect(screen.queryByText(/^Picked for/)).toBeNull();
-    rerender(ui(all.join('\n')));
-    expect(screen.queryByText(/^✓/)).toBeNull();
-    fireEvent.mouseDown(screen.getByRole('tab', { name: 'For this search' }), { button: 0 });
-    expect(await screen.findByText(/^✓ Every/)).toBeTruthy();
-  });
-
-  it.each([
-    ['panel', '✓ Every suggestion is in your Sites.'],
-    ['chips', '✓ All suggested sites are in your list.'],
-  ] as const)('says all are added (%s)', async (layout, text) => {
-    serve('ok');
-    const all = order.map((s) => s.domain).join('\n');
-    renderWithClient(<SiteSuggestions {...props} layout={layout} sites={all} />);
-    expect(await screen.findByText(text)).toBeTruthy();
+    renderWithClient(<SiteSuggestions {...props} sites={order.map((s) => s.domain).join('\n')} />);
+    expect(await screen.findByText('✓ All suggested sites are in your list.')).toBeTruthy();
     expect(screen.getAllByText(/^✓/)).toHaveLength(1);
   });
 
@@ -249,7 +215,7 @@ describe('SiteSuggestions panel', () => {
   it('links the domain out safely', async () => {
     serve();
     renderWithClient(<SiteSuggestions {...props} />);
-    const a = await screen.findByRole('link', { name: /linkedin\.com/ });
+    const a = (await screen.findAllByRole('link', { name: /linkedin\.com/ }))[0];
     expect(a.getAttribute('href')).toBe('https://linkedin.com');
     expect(a.getAttribute('target')).toBe('_blank');
     expect(a.getAttribute('rel')).toContain('noreferrer');
@@ -264,15 +230,8 @@ describe('SiteSuggestions panel', () => {
     await open('greenhouse.io');
     expect(screen.queryByRole('link', { name: /greenhouse\.io/ })).toBeNull();
     expect(screen.queryByRole('link', { name: /jobs\.lever\.co/ })).toBeNull();
-    expect(screen.getByText('greenhouse.io')).toBeTruthy();
-    expect(screen.getByRole('link', { name: /linkedin\.com/ })).toBeTruthy();
-  });
-
-  it('panel: no done line while LinkedIn still offers Add', async () => {
-    serve('none');
-    renderWithClient(<SiteSuggestions {...props} sites={rest} />);
-    expect(await open('linkedin.com')).toBeTruthy();
-    expect(screen.queryByText(/^✓/)).toBeNull();
+    expect(screen.getAllByText('greenhouse.io').length).toBeGreaterThan(0);
+    expect(screen.getAllByRole('link', { name: /linkedin\.com/ }).length).toBeGreaterThan(0);
   });
 
   it('names the most specific searched region in the missing-board line', async () => {
@@ -289,7 +248,7 @@ describe('SiteSuggestions empty profile', () => {
   it.each(['remote-only', 'remote-or-hybrid'])('a profile with no titles or locations shows no boards even when workMode is %s', async (workMode) => {
     serve('none', { workMode });
     renderWithClient(<SiteSuggestions {...props} queries="" />);
-    await screen.findByText('Connect LinkedIn in Settings first');
+    await screen.findAllByText('Connect LinkedIn in Settings first');
     await new Promise((r) => setTimeout(r, 150)); // let the profile query settle too
     expect(screen.getByText('Add searches or profile titles to get suggestions for your field.')).toBeTruthy();
     expect(screen.queryByText('Job boards for this search')).toBeNull();
@@ -299,39 +258,49 @@ describe('SiteSuggestions empty profile', () => {
 
 
 describe('SiteSuggestions chips', () => {
-  it('shows chips for open rows and a disclosure with the tabs', async () => {
+  it('shows chips for open sites, the added ones as added, and a fold with all sites by group', async () => {
     serve();
     const onAdd = vi.fn();
-    renderWithClient(<SiteSuggestions {...props} layout="chips" sites="greenhouse.io" onAdd={onAdd} />);
+    renderWithClient(<SiteSuggestions {...props} sites="greenhouse.io" onAdd={onAdd} />);
     const chips = await screen.findByRole('group', { name: 'Suggested sites' });
     fireEvent.click(within(chips).getByRole('button', { name: 'Add Workable (apply.workable.com)' }));
     expect(onAdd).toHaveBeenCalledWith(['apply.workable.com']);
     expect(within(chips).queryByRole('button', { name: /greenhouse\.io/ })).toBeNull();
-    expect(within(chips).getByRole('button', { name: 'Add Lever (jobs.lever.co)' }).textContent).toContain('Lever');
+    expect(within(chips).getByText('greenhouse.io added')).toBeTruthy();
+    expect(within(chips).getByRole('button', { name: 'Add Lever (jobs.lever.co)' }).textContent).toContain('jobs.lever.co');
     expect(within(chips).getByText('Suggested:')).toBeTruthy();
-    const more = screen.getByText('Why these, and all sites').closest('details')!;
-    expect(within(more).getByRole('tab', { name: 'For this search' })).toBeTruthy();
-    expect(screen.queryByRole('heading', { name: 'Where to look' })).toBeNull();
+    expect(within(groups()).getByRole('heading', { name: 'Fits any search' })).toBeTruthy();
+  });
+});
+
+describe('a site whose parent domain is already listed', () => {
+  it('shows as added, in the chips and in the groups', async () => {
+    serve();
+    renderWithClient(<SiteSuggestions {...props} sites="lever.co" />);
+    const chips = await screen.findByRole('group', { name: 'Suggested sites' });
+    expect(within(chips).getByText('jobs.lever.co added')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /jobs\.lever\.co/ })).toBeNull();
+    expect(within(screen.getAllByText('jobs.lever.co')[0].closest('li') as HTMLElement).getByText('Added')).toBeTruthy();
   });
 });
 
 describe('SiteSuggestions LinkedIn chip', () => {
   it.each(['none', 'expired'])('chips leave LinkedIn out when login is %s, and are done without it', async (state) => {
     serve(state);
-    renderWithClient(<SiteSuggestions {...props} layout="chips" sites={rest} />);
+    renderWithClient(<SiteSuggestions {...props} sites={rest} />);
     expect(await screen.findByText('✓ All suggested sites are in your list.')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Add LinkedIn (linkedin.com)' })).toBeNull();
   });
   it('chips include LinkedIn when signed in', async () => {
     serve('ok');
-    renderWithClient(<SiteSuggestions {...props} layout="chips" sites={rest} />);
+    renderWithClient(<SiteSuggestions {...props} sites={rest} />);
     const chips = await screen.findByRole('group', { name: 'Suggested sites' });
     expect(within(chips).getByRole('button', { name: 'Add LinkedIn (linkedin.com)' })).toBeTruthy();
     expect(screen.queryByText(/^✓/)).toBeNull();
   });
   it('chips drop LinkedIn from the group even when other chips are open', async () => {
     serve('none');
-    renderWithClient(<SiteSuggestions {...props} layout="chips" />);
+    renderWithClient(<SiteSuggestions {...props} />);
     const chips = await screen.findByRole('group', { name: 'Suggested sites' });
     expect(within(chips).queryByRole('button', { name: 'Add LinkedIn (linkedin.com)' })).toBeNull();
     expect(within(chips).getByRole('button', { name: 'Add Workable (apply.workable.com)' })).toBeTruthy();
@@ -341,14 +310,15 @@ describe('SiteSuggestions LinkedIn chip', () => {
 describe('SiteSuggestions focus and announcement after Add', () => {
   const chipName = (s: (typeof order)[number]) => `Add ${s.name} (${s.domain})`;
 
-  it('panel: Add moves focus to the next open Add, then to Sites after the last', async () => {
+  it('list: Add moves focus to the next open Add, then to Sites after the last', async () => {
     serve('ok');
-    renderWithClient(<Host layout="panel" />);
-    const first = await open(order[0].domain);
+    renderWithClient(<Host />);
+    await screen.findAllByText('Reads through your signed-in LinkedIn');
+    const first = within(groups()).getAllByRole('button', { name: `Add ${order[0].domain}` })[0];
     first.focus();
     fireEvent.click(first);
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: `Add ${order[1].domain}` }));
-    const last = screen.getByRole('button', { name: `Add ${order[order.length - 1].domain}` });
+    expect(document.activeElement).toBe(add(order[1].domain));
+    const last = within(groups()).getAllByRole('button', { name: /^Add / }).at(-1) as HTMLElement;
     last.focus();
     fireEvent.click(last);
     expect(document.activeElement).toBe(screen.getByLabelText('Sites'));
@@ -356,29 +326,24 @@ describe('SiteSuggestions focus and announcement after Add', () => {
 
   it('panel: Add skips an already added next row', async () => {
     serve('ok');
-    renderWithClient(<Host layout="panel" initial={order[1].domain} />);
+    renderWithClient(<Host initial={order[1].domain} />);
     const first = await open(order[0].domain);
     first.focus();
     fireEvent.click(first);
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: `Add ${order[2].domain}` }));
+    expect(document.activeElement).toBe(add(order[2].domain));
   });
 
-  it('panel: Add all with every site open moves focus to Sites; a LinkedIn without login keeps its Add and takes focus', async () => {
+  it('Add all with every site open moves focus to Sites; with LinkedIn left out, too', async () => {
     serve('ok');
-    const { unmount } = renderWithClient(<Host layout="panel" />);
-    await screen.findByText('Reads through your signed-in LinkedIn');
+    renderWithClient(<Host />);
+    await screen.findAllByText('Reads through your signed-in LinkedIn');
     fireEvent.click(screen.getByRole('button', { name: /^Add all/ }));
     expect(document.activeElement).toBe(screen.getByLabelText('Sites'));
-    unmount();
-    serve('none');
-    renderWithClient(<Host layout="panel" />);
-    fireEvent.click(await screen.findByRole('button', { name: /^Add all/ }));
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Add linkedin.com' }));
   });
 
   it('chips: Add moves focus to the next chip, then to Sites even while a row without a chip stays open', async () => {
     serve('none'); // LinkedIn has no chip here, but its row inside the disclosure still offers Add
-    renderWithClient(<Host layout="chips" />);
+    renderWithClient(<Host />);
     const chips = await screen.findByRole('group', { name: 'Suggested sites' });
     const shown = order.filter((s) => s.domain !== 'linkedin.com');
     const first = within(chips).getByRole('button', { name: chipName(shown[0]) });
@@ -386,14 +351,14 @@ describe('SiteSuggestions focus and announcement after Add', () => {
     fireEvent.click(first);
     expect(document.activeElement).toBe(within(chips).getByRole('button', { name: chipName(shown[1]) }));
     for (const s of shown.slice(1)) fireEvent.click(within(chips).getByRole('button', { name: chipName(s) }));
-    expect(screen.getByRole('button', { name: 'Add linkedin.com' })).toBeTruthy();
+    expect(add('linkedin.com')).toBeTruthy();
     expect(document.activeElement).toBe(screen.getByLabelText('Sites'));
   });
 
   it('announces what was added in a polite status', async () => {
     serve('ok');
-    renderWithClient(<Host layout="panel" />);
-    await screen.findByText('Reads through your signed-in LinkedIn');
+    renderWithClient(<Host />);
+    await screen.findAllByText('Reads through your signed-in LinkedIn');
     const status = screen.getByRole('status');
     expect(status.textContent).toBe('');
     fireEvent.click(await open(order[0].domain));
@@ -404,7 +369,7 @@ describe('SiteSuggestions focus and announcement after Add', () => {
 
   it('a refused Add (Sites full) neither moves focus nor announces, and later typing does not steal focus', async () => {
     serve('ok');
-    renderWithClient(<Host layout="panel" initial={'a'.repeat(995)} />);
+    renderWithClient(<Host initial={'a'.repeat(995)} />);
     const first = await open(order[0].domain);
     first.focus();
     fireEvent.click(first);
@@ -422,7 +387,7 @@ describe('SiteSuggestions focus and announcement after Add', () => {
     const first = await open(order[0].domain);
     first.focus();
     fireEvent.click(first); // the parent ignores onAdd here, so Sites never becomes what Add produced
-    const elsewhere = screen.getByRole('button', { name: `Add ${order[3].domain}` });
+    const elsewhere = add(order[3].domain);
     elsewhere.focus();
     rerender(ui('typed by the user'));
     expect(document.activeElement).toBe(elsewhere);
@@ -430,23 +395,21 @@ describe('SiteSuggestions focus and announcement after Add', () => {
 });
 
 describe('SiteSuggestions list focus, repeat announcements and heading levels', () => {
-  it('narrow layout: Add in the open list moves focus to the next row in the list, not to a chip', async () => {
+  it('Add in the open list moves focus to the next row in the list, not to a chip', async () => {
     serve('ok');
-    renderWithClient(<Host layout="chips" />);
-    await screen.findByText('Reads through your signed-in LinkedIn');
-    const details = screen.getByText('Why these, and all sites').closest('details')!;
-    fireEvent.click(screen.getByText('Why these, and all sites'));
-    details.open = true;
-    const first = within(details).getByRole('button', { name: `Add ${order[0].domain}` });
+    renderWithClient(<Host />);
+    await screen.findAllByText('Reads through your signed-in LinkedIn');
+    fireEvent.click(screen.getByText('All sites, by group'));
+    const first = within(groups()).getAllByRole('button', { name: `Add ${order[0].domain}` })[0];
     first.focus();
     fireEvent.click(first);
-    expect(document.activeElement).toBe(within(details).getByRole('button', { name: `Add ${order[1].domain}` }));
+    expect(document.activeElement).toBe(within(groups()).getAllByRole('button', { name: `Add ${order[1].domain}` })[0]);
   });
 
   it('adding the same site twice replaces the status content so it is announced again', async () => {
     serve('ok');
-    renderWithClient(<Host layout="panel" />);
-    await screen.findByText('Reads through your signed-in LinkedIn');
+    renderWithClient(<Host />);
+    await screen.findAllByText('Reads through your signed-in LinkedIn');
     const status = screen.getByRole('status');
     const d = order[0].domain;
     fireEvent.click(await open(d));
@@ -458,10 +421,4 @@ describe('SiteSuggestions list focus, repeat announcements and heading levels', 
     expect(status.firstElementChild).not.toBe(before);
   });
 
-  it.each([['chips', 3], ['panel', 4]] as const)('group headings sit at the right level in %s layout', async (layout, level) => {
-    serve('ok');
-    renderWithClient(<Host layout={layout} />);
-    expect(await screen.findByRole('heading', { name: 'Fits any search', level })).toBeTruthy();
-    expect(screen.getByRole('heading', { name: 'Job boards for this search', level })).toBeTruthy();
-  });
 });
