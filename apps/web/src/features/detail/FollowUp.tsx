@@ -1,11 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
+import { toast } from 'sonner';
 import { addDays, localDay, MAX_DAY, MIN_DAY, type JobDetail } from '@jh/shared';
 import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { usePatchJob } from '@/api/hooks';
 import { dayLabel } from '@/lib/follow-up';
+import { jobAndTitle, jobInSentence } from '@/lib/format';
+import type { Item } from './ActionMenu';
 
-const QUICK = [['+3 days', 3], ['+1 week', 7], ['+2 weeks', 14]] as const;
+const QUICK = [['3 days', 3], ['1 week', 7], ['2 weeks', 14]] as const;
 
 /** Saved when the field is left, or when the panel closes with an edit not yet saved. */
 function Reason({ id, initial }: { id: number; initial: string }) {
@@ -17,7 +21,7 @@ function Reason({ id, initial }: { id: number; initial: string }) {
   useEffect(() => () => save.current(), []);
   return (
     <Input
-      aria-label="Reason" maxLength={120} value={text} placeholder="Why follow up? (optional)" className="h-8 sm:max-w-xs"
+      aria-label="Reason" maxLength={120} value={text} placeholder="Why follow up? (optional)" className="h-9 max-sm:h-11"
       onChange={(e) => { setText(e.target.value); dirty.current = e.target.value; }} onBlur={() => save.current()}
     />
   );
@@ -44,7 +48,7 @@ function DateField({ saved, onSave }: { saved: string | null; onSave: (day: stri
   };
   return (
     <Input
-      type="date" aria-label="Follow-up date" className="h-8 w-auto" min={MIN_DAY} max={MAX_DAY} value={value}
+      type="date" aria-label="Follow-up date" className="h-9 w-auto max-sm:h-11" min={MIN_DAY} max={MAX_DAY} value={value}
       onChange={(e) => { setValue(e.target.value); if (!typing.current) save(e.target.value); }}
       onPointerDown={() => { typing.current = false; }}
       onBlur={() => { typing.current = false; save(value, true); }}
@@ -53,34 +57,42 @@ function DateField({ saved, onSave }: { saved: string | null; onSave: (day: stri
   );
 }
 
-/** The job's follow-up day: set by date or a quick button (counted from the browser's today), cleared, and a short reason. Up next leaves
- * out Done and archived jobs, so there the row only shows a follow-up the job already has, read-only, with Clear follow-up. */
-export function FollowUp({ d }: { d: JobDetail }) {
+/** A day picked from a menu or a bar button: saved at once, with a message that undoes it (the day and the reason as they were).
+ * Clearing the day drops the reason (the API). mutateAsync: Undo runs after the job's view has moved on. Errors toast from the MutationCache. */
+export function useFollowUp(d: JobDetail) {
   const patch = usePatchJob();
-  const set = (followUpOn: string | null) => patch.mutate({ id: d.id, followUpOn });
-  const off = d.archived ? 'archived' : d.status === 'done' ? 'Done' : null;
-  if (off && !d.followUpOn) return null;
-  // The reason belongs to the date (the API drops it with the date), so the button names the whole follow-up.
-  const clear = (then: HTMLElement | null | undefined) => { then?.focus(); set(null); };
+  const save = (followUpOn: string | null) => {
+    void patch.mutateAsync({ id: d.id, followUpOn }).then(
+      () => toast(followUpOn ? `Follow up with ${jobInSentence(d)} on ${dayLabel(followUpOn)}.` : `No follow-up for ${jobAndTitle(d)}.`, {
+        duration: 6000,
+        action: { label: 'Undo', onClick: () => patch.mutate({ id: d.id, followUpOn: d.followUpOn, ...(d.followUpReason && { followUpReason: d.followUpReason }) }) },
+      }),
+      () => undefined,
+    );
+  };
+  return { save, inDays: (n: number) => save(addDays(localDay(), n)), pending: patch.isPending };
+}
+
+/** The follow-up menu: three quick days (counted from the browser's today), a date, the reason once a date is set, and No follow-up. */
+export function followItems(d: JobDetail, f: ReturnType<typeof useFollowUp>, open: (focus: 'date' | 'reason') => void): Item[] {
+  return [
+    ...QUICK.map(([label, n]): Item => ({ label: `In ${label}`, hint: dayLabel(addDays(localDay(), n), false), onSelect: () => f.inDays(n) })),
+    { label: 'Pick a date…', onSelect: () => open('date') },
+    ...(d.followUpOn ? [{ label: d.followUpReason ? 'Change the reason' : 'Add a reason', onSelect: () => open('reason') }, { sep: true } as const, { label: 'No follow-up', onSelect: () => f.save(null) }] : []),
+  ];
+}
+
+/** A day of your own and the reason: the day saves as it is picked, the reason when left or on close. */
+export function FollowUpDialog({ d, focus, onClose, onCloseAutoFocus }: { d: JobDetail; focus: 'date' | 'reason'; onClose: () => void; onCloseAutoFocus?: (e: Event) => void }) {
+  const patch = usePatchJob();
   return (
-    <div role="group" aria-label="Follow up" className="flex flex-wrap items-center gap-1.5 border-b px-5 py-2.5 text-[13px] max-sm:[&_button]:min-h-10">
-      <span className="mr-1 font-medium">{d.followUpOn ? `Follow up on ${dayLabel(d.followUpOn)}` : 'No follow-up set'}</span>
-      {off ? (
-        <>
-          {d.followUpReason && <span>{d.followUpReason}</span>}
-          <span className="text-muted-foreground">Not in Up next while {off}.</span>
-          {/* The row goes once cleared: focus moves to the first action below it. */}
-          <Button size="sm" variant="ghost" onClick={(e) => clear(e.currentTarget.parentElement?.nextElementSibling?.querySelector<HTMLElement>('a, button'))}>Clear follow-up</Button>
-        </>
-      ) : (
-        <>
-          <DateField saved={d.followUpOn} onSave={(day) => patch.mutateAsync({ id: d.id, followUpOn: day })} />
-          {QUICK.map(([label, n]) => <Button key={label} size="sm" variant="outline" onClick={() => set(addDays(localDay(), n))}>{label}</Button>)}
-          {/* Clear goes once saved: focus moves to the date first. */}
-          {d.followUpOn && <Button size="sm" variant="ghost" onClick={(e) => clear(e.currentTarget.parentElement?.querySelector<HTMLElement>('input[type="date"]'))}>Clear follow-up</Button>}
-          {d.followUpOn && <Reason id={d.id} initial={d.followUpReason ?? ''} />}
-        </>
-      )}
-    </div>
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent aria-describedby={undefined} onCloseAutoFocus={onCloseAutoFocus} onOpenAutoFocus={(e) => { e.preventDefault(); (e.currentTarget as HTMLElement | null)?.querySelector<HTMLElement>(focus === 'reason' ? '[aria-label="Reason"]' : 'input[type="date"]')?.focus(); }}>
+        <DialogHeader><DialogTitle>Follow up with {jobInSentence(d)}</DialogTitle></DialogHeader>
+        <DateField saved={d.followUpOn} onSave={(day) => patch.mutateAsync({ id: d.id, followUpOn: day })} />
+        {d.followUpOn && <Reason id={d.id} initial={d.followUpReason ?? ''} />}
+        <DialogFooter><Button onClick={onClose}>Done</Button></DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }

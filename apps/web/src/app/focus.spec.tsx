@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { http, HttpResponse } from 'msw';
 import type { JobSummary } from '@jh/shared';
 import { server } from '../test/setup';
-import { detail, job, testQueryClient } from '../test/fixtures';
+import { detail, job, testQueryClient, openActions } from '../test/fixtures';
 import App from './app';
 
 // Focus after a panel, dialog or row control goes away: back to what opened it, else a neighbour, never <body>.
@@ -86,48 +86,26 @@ describe('focus return', () => {
     await waitFor(() => expect(focused()).toBe(screen.getByRole('heading', { name: 'Inbox clear' })));
   });
 
-  it('the outcome dialog closed by Escape returns focus inside the open panel, to the status menu', async () => {
-    jobs = [job(1, { company: 'Acme', status: 'applied' })];
-    renderApp();
-    const status = () => screen.getByRole('combobox', { name: 'Status' });
-    fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Board' }), { button: 0 });
-    await screen.findByText('Acme');
-    card('Acme').focus();
-    fireEvent.keyDown(card('Acme'), { key: 'Enter' });
-    await screen.findByRole('combobox', { name: 'Status' });
-    status().focus();
-    fireEvent.keyDown(status(), { key: 'Enter' });
-    fireEvent.click(await screen.findByRole('option', { name: 'Done' }));
-    const dlg = await screen.findByRole('dialog', { name: /How did/ });
-    fireEvent.keyDown(within(dlg).getByRole('radio', { checked: true }), { key: 'Escape' });
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: /How did/ })).toBeNull());
-    expect(focused()).toBe(status());
-  });
-
-  it('follow-up Clear removes itself: focus goes to the date input', async () => {
-    jobs = [job(1, { company: 'Acme', status: 'applied', followUpOn: '2026-12-01' })];
+  it('No follow-up from the bell\'s menu: focus goes back to the bell', async () => {
+    jobs = [job(1, { company: 'Acme', status: 'applied', followUpOn: '2099-12-01' })];
     details[1] = detail(1, jobs[0]);
     renderApp();
     fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Board' }), { button: 0 });
     fireEvent.click(await screen.findByText('Acme'));
-    const clear = await screen.findByRole('button', { name: 'Clear follow-up' });
-    clear.focus();
-    fireEvent.click(clear);
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Clear follow-up' })).toBeNull());
-    await waitFor(() => expect(focused()).toBe(screen.getByLabelText('Follow-up date')));
+    fireEvent.pointerDown(await screen.findByRole('button', { name: /^Follow up .*Change$/ }), { button: 0, ctrlKey: false });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'No follow-up' }));
+    await waitFor(() => expect(focused()).toBe(screen.getByRole('button', { name: 'Set a follow-up' })));
   });
 
-  it('a Done job\'s Clear follow-up removes the whole row: focus goes to the first action below it', async () => {
+  it('a finished job\'s Clear follow-up, in the menu: focus goes back to the menu\'s button', async () => {
     jobs = [job(1, { company: 'Acme', status: 'done', statusChangedAt: new Date().toISOString(), followUpOn: '2026-12-01' })];
     details[1] = detail(1, jobs[0]);
     renderApp();
     fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Board' }), { button: 0 });
     fireEvent.click(await screen.findByText('Acme'));
-    const clear = await screen.findByRole('button', { name: 'Clear follow-up' });
-    clear.focus();
-    fireEvent.click(clear);
-    await waitFor(() => expect(screen.queryByRole('group', { name: 'Follow up' })).toBeNull());
-    expect(focused()).toBe(screen.getByRole('button', { name: '💬 Chat' }));
+    fireEvent.click(within(await openActions()).getByRole('menuitem', { name: 'Clear follow-up' }));
+    await waitFor(() => expect(screen.queryByText(/Not in Follow up while/)).toBeNull());
+    expect(focused()).toBe(screen.getByRole('button', { name: 'More actions for Acme' }));
   });
 
   it('a card that leaves in the background later does not pull focus to another card (nothing scrolls the page by itself)', async () => {

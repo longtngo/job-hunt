@@ -2,7 +2,7 @@ import { fireEvent, render, screen, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { PayFigure as PayFigureSchema, type CompanyView, type JobDetail, type PayFigure } from '@jh/shared';
 import { server } from '../../test/setup';
-import { company, detail, parse, renderWithClient } from '../../test/fixtures';
+import { company, detail, parse, renderWithClient, openTab } from '../../test/fixtures';
 import { DetailSheet } from './DetailSheet';
 import { axisLabel, PayDiagram } from './PayDetail';
 
@@ -16,6 +16,7 @@ const open = async (o: Partial<JobDetail> = {}, p: CompanyView['pay'] = pay()) =
   server.use(http.get('*/api/jobs/:id', () => HttpResponse.json(d)), http.get('*/api/jobs/:id/runs', () => HttpResponse.json([])));
   renderWithClient(<DetailSheet id={d.id} onClose={vi.fn()} />);
   await screen.findByRole('button', { name: 'Close' });
+  await openTab(/^Company/);
   const row = screen.getByRole('button', { name: /^Benefits & compensation/ });
   expect(row.getAttribute('aria-expanded')).toBe('false'); // rows start closed
   fireEvent.click(row);

@@ -213,7 +213,7 @@ describe('deep links: tab, section, job and chat in the URL', () => {
   it("opening a job's side chat pushes ?chat=<id>", async () => {
     at('/?job=1');
     renderApp();
-    const chat = await screen.findByRole('button', { name: '💬 Chat' });
+    const chat = await screen.findByRole('button', { name: /^Ask about / });
     const s = spies();
     fireEvent.click(chat);
     await waitFor(() => expect(window.location.search).toBe('?chat=1'));
@@ -513,7 +513,7 @@ describe('deep links: apply-run links', () => {
     const go = hold(7);
     at('/?job=1&run=7');
     renderApp();
-    fireEvent.click(await screen.findByRole('button', { name: '💬 Chat' }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Ask about / }));
     await waitFor(() => expect(window.location.search).toBe('?chat=1'));
     go();
     await settle();

@@ -3,7 +3,7 @@ import { http, HttpResponse } from 'msw';
 import { toast } from 'sonner';
 import { copy, type JobDetail } from '@jh/shared';
 import { server } from '../../test/setup';
-import { detail, renderWithClient } from '../../test/fixtures';
+import { detail, renderWithClient, openTab } from '../../test/fixtures';
 import { jobInSentence } from '../../lib/format';
 import { DetailSheet } from './DetailSheet';
 
@@ -21,6 +21,7 @@ const open = async (d: JobDetail) => {
   server.use(http.get('*/api/jobs/:id', () => HttpResponse.json(d)), http.get('*/api/jobs/:id/runs', () => HttpResponse.json([])));
   const r = renderWithClient(<DetailSheet id={d.id} onClose={() => undefined} />);
   await screen.findByRole('button', { name: 'Close' });
+  if (screen.queryByRole('tab', { name: /^Progress/ })) await openTab(/^Progress/);
   return r;
 };
 

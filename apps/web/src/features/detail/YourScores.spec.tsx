@@ -487,9 +487,8 @@ describe('Edit mode', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
-  // The box unmounts with Why (collapsed) or the panel (closed): a save failing after that says so in a toast.
+  // The box unmounts with the panel (closed): a save failing after that says so in a toast.
   it.each([
-    ['Why collapsed', () => fireEvent.click(screen.getByRole('button', { name: /^Why / }))],
     ['the panel closed', () => fireEvent.keyDown(document.activeElement!, { key: 'Escape' })],
   ])('a save failing after %s toasts that nothing changed, on which job', async (name, away) => {
     serve(partly());
@@ -1059,16 +1058,15 @@ describe('the note toggle', () => {
     await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Note on Pay' })).toBeNull());
   });
 
-  // The row unmounts when Why collapses or the sheet closes, so a save failing after that has nowhere to show its line.
-  it('a note save failing after Why collapsed toasts what failed, on which job, and that nothing changed', async () => {
+  // The row unmounts when the job's view closes, so a save failing after that has nowhere to show its line.
+  it('a note save failing after the panel closed toasts what failed, on which job, and that nothing changed', async () => {
     const h = hold();
     replies = [{ gate: h.gate, status: 500 }];
     await open(partly());
     const box = typeNote('Pay', 'paid well');
     enter(box);
     await waitFor(() => expect(puts).toHaveLength(1));
-    fireEvent.click(screen.getByRole('button', { name: /^Why / }));
-    expect(screen.queryByRole('list', { name: 'Fit breakdown' })).toBeNull();
+    cleanup(); // the panel closed: the rows are gone
     h.open();
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(copy.yours.lostNoteError('Pay', jobInSentence(detail(1))), { id: 'note-1-pay' }));
     expect(toast.error).toHaveBeenCalledTimes(1);
@@ -1158,15 +1156,14 @@ describe('the note toggle', () => {
     await settle(30);
     expect(puts).toHaveLength(1); // the cancel sent nothing
 
-    // A second row, failing after the section collapsed: the toast names THAT row, once, and Pay's mounted failure toasted nothing.
+    // A second row, failing after the panel closed: the toast names THAT row, once, and Pay's mounted failure toasted nothing.
     const h2 = hold();
     replies = [{ gate: h2.gate, status: 500 }];
     const box2 = typeNote('Skills', 'never mind');
     enter(box2);
     await waitFor(() => expect(puts).toHaveLength(2));
     expect(puts[1]).toEqual({ note: { skills: 'never mind' } }); // the second save is the second row's, not a resend of the first's
-    fireEvent.click(screen.getByRole('button', { name: /^Why / }));
-    expect(screen.queryByRole('list', { name: 'Fit breakdown' })).toBeNull(); // both rows are gone
+    cleanup(); // the panel closed: the rows are gone
     h2.open();
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(copy.yours.lostNoteError('Skills', jobInSentence(detail(1))), { id: 'note-1-skills' }));
     expect(toast.error).toHaveBeenCalledTimes(1);

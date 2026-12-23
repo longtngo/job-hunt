@@ -75,6 +75,9 @@ export const openProfileMenu = async (): Promise<HTMLElement> => {
 /** Opens the job detail's `⋯` menu the same way and returns it: a closed Radix menu renders nothing, so an absence check only means
  * something once the menu is open. */
 export const openActions = async (): Promise<HTMLElement> => {
-  fireEvent.pointerDown(await screen.findByRole('button', { name: 'More actions' }), { button: 0, ctrlKey: false });
+  fireEvent.pointerDown(await screen.findByRole('button', { name: /^More actions/ }), { button: 0, ctrlKey: false });
   return screen.findByRole('menu');
 };
+
+/** Shows a tab of the job's view (Radix selects a tab on mousedown, not click). */
+export const openTab = async (name: string | RegExp) => fireEvent.mouseDown(await screen.findByRole('tab', { name }), { button: 0, ctrlKey: false });

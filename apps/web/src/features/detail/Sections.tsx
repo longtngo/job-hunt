@@ -1,12 +1,11 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronRight, MessageSquare, Pencil, RotateCcw, X } from 'lucide-react';
+import { Check, MessageSquare, Pencil, RotateCcw, X } from 'lucide-react';
 import { columnLabel, statusLabel } from '@/features/shared/MetaLine';
 import { YoursBadge } from '@/features/shared/RatedBadge';
 import { tier } from '@/features/shared/ScoreTile';
 import { BREAKDOWN_KEYS, chipHits, copy, DEFAULT_WEIGHTS, effectiveScore, nets, RESEARCH_TTL_DAYS, SCORE_LABEL, scoreCaption, type BreakdownKey, type Client, type JobDetail, type JobRef, type ScoreKey, type YourScores, type YourScoresPatch } from '@jh/shared';
 import { Button } from '@/components/ui/button';
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
@@ -17,23 +16,6 @@ import { focusLost } from '@/lib/return-focus';
 import { inputRefused } from '@/api/client';
 import { Insights, InsightsSkeleton, WebLink } from './Insights';
 import { LearnedLine } from './LearnedLine';
-
-export const SECTIONS = ['history', 'why', 'rounds', 'jd', 'company', 'timeline', 'notes'] as const;
-export type SectionKey = (typeof SECTIONS)[number];
-
-export function Section({ title, badge, summary, closed, onToggle, children }: { title: string; /** Beside the title, outside its text. */ badge?: React.ReactNode; summary?: string; closed: boolean; onToggle: () => void; children: React.ReactNode }) {
-  return (
-    <Collapsible open={!closed} onOpenChange={onToggle} className="border-b">
-      <CollapsibleTrigger className="group flex w-full cursor-pointer items-center gap-2 pt-3.5 pb-2.5 text-sm font-semibold">
-        <ChevronRight className="size-3.5 text-muted-foreground transition-transform group-data-[state=open]:rotate-90" />
-        <span data-testid="section-title" className="min-w-0 [overflow-wrap:anywhere] text-left">{title}</span>
-        {badge}
-        <span title={summary} className="min-w-0 flex-1 basis-0 truncate text-right text-xs font-normal text-muted-foreground">{summary}</span>
-      </CollapsibleTrigger>
-      <CollapsibleContent className="pb-4">{children}</CollapsibleContent>
-    </Collapsible>
-  );
-}
 
 // An empty list shows no heading: a bare "Gaps" reads as gaps left out.
 const List = ({ title, items }: { title: string; items: string[] }) => !!items.length && (
@@ -408,7 +390,7 @@ export function Why({ d, onLearned }: { d: JobDetail; onLearned: () => void }) {
   const chips = chipHits(s?.dealbreakersHit, s?.learnedHits);
   // Each case named: a job none covers (a failed score run) has no line here.
   const lead = s ? s.rationale
-    : d.unscored ? 'No score yet. Re-score from the ⋯ menu to get one.'
+    : d.unscored ? 'No score yet. Use Score again in the ⋯ menu to get one.'
     : d.noProfile ? 'Add your resume and preferences on the Profile page; every researched job then gets scored.'
     : handNoAi(d) && <>{copy.yours.handNoAi} {!d.progress && <Button variant="link" size="sm" className="h-auto p-0 underline" onClick={scoreIt}>{copy.yours.scoreIt}</Button>}</>;
   return (
@@ -643,7 +625,7 @@ export function Timeline({ d }: { d: JobDetail }) {
 }
 
 const NOTES_DEBOUNCE_MS = 600;
-// Saves 600 ms after the last keystroke. An edit still waiting when the box unmounts (section collapsed, sheet closed) is saved then.
+// Saves 600 ms after the last keystroke. An edit still waiting when the box unmounts (the job's view closed) is saved then.
 export function Notes({ id, initial }: { id: number; initial: string }) {
   const [text, setText] = useState(initial);
   const patch = usePatchJob();

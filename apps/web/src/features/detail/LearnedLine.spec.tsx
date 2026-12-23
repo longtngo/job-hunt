@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { copy, type JobDetail, type LearnedLine as Line } from '@jh/shared';
 import { server } from '../../test/setup';
@@ -159,9 +159,11 @@ describe('LearnedLine actions', () => {
 
   it('once you move focus out of the line, a later loss of focus is not brought back to it', async () => {
     serve(detail(1, { learning: adjusted() }), { kind: 'noAdjust', state: 'live' });
-    fireEvent.click(await within(await screen.findByTestId('learned-line')).findByRole('button', { name: L.dontAdjust }));
+    const off = await within(await screen.findByTestId('learned-line')).findByRole('button', { name: L.dontAdjust });
+    off.focus(); // as a browser does on a press
+    fireEvent.click(off);
     await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId('learned-line')));
-    const away = screen.getByRole('button', { name: 'Collapse all' });
+    const away = document.querySelector<HTMLElement>('[data-job-title]')!;
     act(() => away.focus());
     act(() => away.blur());
     job = { ...job, learning: { kind: 'noAdjust', state: 'done' } };
@@ -186,8 +188,7 @@ describe('LearnedLine actions', () => {
     server.use(http.put('*/api/jobs/:id/adjust', async () => { await gate; return HttpResponse.json({ message: 'boom' }, { status: 500 }); }));
     vi.mocked(toast.error).mockClear();
     fireEvent.click(await within(await screen.findByTestId('learned-line')).findByRole('button', { name: L.dontAdjust }));
-    fireEvent.click(screen.getByRole('button', { name: 'Collapse all' }));
-    await waitFor(() => expect(screen.queryByTestId('learned-line')).toBeNull());
+    cleanup();
     open();
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(L.lineError, { id: 'learned-1' }));
     expect(toast.error).toHaveBeenCalledTimes(1);

@@ -391,14 +391,14 @@ describe('App shell', () => {
     // The popup's Chat re-focuses the one chat tab and closes the popup.
     fireEvent.click(screen.getByRole('tab', { name: /^🌐 Apply: Co1/ }));
     fireEvent.click(document.querySelector('article[data-job-id="1"]')!);
-    const chatBtn = await screen.findByRole('button', { name: '💬 Chat' });
+    const chatBtn = await screen.findByRole('button', { name: 'Ask about Co1' });
     // The spec puts the ↗ before the text: the arrow is the link's first child NODE, so a text-first link fails.
     const post = await screen.findByRole('link', { name: 'Open post' });
     expect(post.firstChild).toBe(post.querySelector('svg'));
     fireEvent.click(chatBtn);
     await waitFor(() => expect(screen.getAllByRole('tab', { name: '💬 Chat: Co1' })).toHaveLength(1));
     expect(screen.getByRole('tab', { name: '💬 Chat: Co1' }).getAttribute('aria-selected')).toBe('true');
-    await waitFor(() => expect(screen.queryByRole('button', { name: '💬 Chat' })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Ask about Co1' })).toBeNull());
     // Expanding the run puts it in the main area; the strip keeps the chat tab.
     fireEvent.click(screen.getByRole('tab', { name: /^🌐 Apply: Co1/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Expand' }));
@@ -801,8 +801,8 @@ describe('App shell', () => {
     const row = results().getByRole('button', { name: /Co1/ });
     row.focus();
     fireEvent.click(row);
-    fireEvent.click(await screen.findByRole('combobox', { name: 'Status' }));
-    fireEvent.click(await screen.findByRole('option', { name: 'Screening' }));
+    fireEvent.pointerDown(await screen.findByRole('button', { name: 'Stage: Applied. Change' }), { button: 0, ctrlKey: false });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Screening' }));
     await screen.findByText('Moved Co1 to Screening.');
     const sheet = () => document.querySelector('[data-slot="sheet-content"]');
     fireEvent.keyDown(sheet()!, { key: 'Escape' });
@@ -970,7 +970,7 @@ describe('App shell', () => {
     expect(await screen.findByText('Sleeper is back in To decide.', {}, { timeout: 4000 })).toBeTruthy();
   }, 8000);
 
-  it('an open panel on a snoozed job follows the list when the job wakes: the split button comes back, with no refresh', async () => {
+  it('an open panel on a snoozed job follows the list when the job wakes: the stage button comes back, with no refresh', async () => {
     const snoozed = { status: 'snoozed' as const, snoozedFrom: 'applied' as const, snoozeUntil: '2026-12-17T10:30:00.000Z' };
     let now: Partial<JobSummary> = snoozed;
     let detailGets = 0;
@@ -984,7 +984,7 @@ describe('App shell', () => {
     fireEvent.click(within(await screen.findByRole('heading', { name: 'Snoozed' })).getByRole('button')); // the section starts folded
     fireEvent.click(await screen.findByRole('article'));
     const panel = await screen.findByRole('dialog');
-    expect(await within(panel).findByRole('button', { name: 'Wake now' })).toBeTruthy();
+    expect(await within(panel).findByRole('button', { name: 'Move back to Applied' })).toBeTruthy();
     const before = detailGets;
     score = 8; // the list changes (so the check runs) but not the status
     await act(async () => { await qc.refetchQueries({ queryKey: ['jobs'] }); });
@@ -992,8 +992,8 @@ describe('App shell', () => {
     expect(detailGets).toBe(before); // the same status in both: no refetch of the detail
     now = { status: 'applied', wokeAt: '2026-12-17T10:30:00.000Z' };
     await act(async () => { await qc.refetchQueries({ queryKey: ['jobs'] }); });
-    expect(await within(panel).findByRole('button', { name: 'Snooze for 1 day' })).toBeTruthy();
-    expect(within(panel).queryByRole('button', { name: 'Wake now' })).toBeNull();
+    expect(await within(panel).findByRole('button', { name: 'Stage: Applied. Change' })).toBeTruthy();
+    expect(within(panel).queryByRole('button', { name: 'Move back to Applied' })).toBeNull();
   });
 
   describe('with To decide cards under the open panel (they carry the same snooze marks)', () => {
@@ -1015,8 +1015,10 @@ describe('App shell', () => {
 
     it('snoozing from the panel and undoing it refocuses the panel\'s clock, not the first card\'s', async () => {
       const panel = await open();
-      fireEvent.click(within(panel).getByRole('button', { name: 'Snooze for 1 day' }));
-      const change = await within(panel).findByRole('button', { name: 'Change…' });
+      const snooze = within(panel).getByRole('button', { name: 'Snooze for 1 day' });
+      snooze.focus(); // as a browser does on a press
+      fireEvent.click(snooze);
+      const change = await within(panel).findByRole('button', { name: 'Change date' });
       await waitFor(() => expect(document.activeElement).toBe(change));
       fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
       const clock = await within(panel).findByRole('button', { name: 'Snooze for 1 day' });
@@ -1027,7 +1029,7 @@ describe('App shell', () => {
       const panel = await open();
       const chevron = within(panel).getByRole('button', { name: 'Choose snooze time' });
       fireEvent.pointerDown(chevron, { button: 0, ctrlKey: false });
-      fireEvent.click(await screen.findByRole('menuitem', { name: 'Specify a date…' }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Pick a date and time…' }));
       fireEvent.click(within(await screen.findByRole('dialog', { name: /^Snooze .* until$/ })).getByRole('button', { name: 'Cancel' }));
       await waitFor(() => expect(document.activeElement).toBe(chevron));
     });
@@ -1258,7 +1260,8 @@ describe('App shell', () => {
     expect(await screen.findByText('Moved Acme to Applied.')).toBeTruthy();
     await waitFor(() => expect(screen.getByRole('tab', { name: 'Inbox 1' })).toBeTruthy());
     expect(screen.queryByText('Acme')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    // This toast's Undo: an earlier test's toast may still be up.
+    fireEvent.click(within(screen.getByText('Moved Acme to Applied.').closest('li') as HTMLElement).getByRole('button', { name: 'Undo' }));
     await waitFor(() => expect(patches).toEqual([{ status: 'applied', from: 'ingested', today: localDay() }, { status: 'ingested' }]));
     expect(await screen.findByText('Acme')).toBeTruthy();
     await waitFor(() => expect(screen.getByRole('tab', { name: 'Inbox 2' })).toBeTruthy());

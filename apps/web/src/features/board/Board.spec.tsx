@@ -264,7 +264,7 @@ describe('Board', () => {
         answer(500, { message: 'Server is busy.' });
         await view([job(1, { status: 'applied' })]);
         await drop(1, 'snoozed');
-        fireEvent.click(within(await menu()).getByRole('menuitem', { name: 'Specify a date…' }));
+        fireEvent.click(within(await menu()).getByRole('menuitem', { name: 'Pick a date and time…' }));
         const dlg = await screen.findByRole('dialog', { name: 'Snooze Co1 until' });
         fireEvent.change(within(dlg).getByLabelText('Date'), { target: { value: '2026-12-25' } });
         fireEvent.change(within(dlg).getByLabelText('Time'), { target: { value: '15:30' } });
@@ -323,10 +323,10 @@ describe('Board', () => {
         fireEvent.click(within(await menu()).getByRole('menuitem', { name: /^1 hour/ }));
         await waitFor(() => expect(patches).toEqual([{ id: '1', body: { status: 'snoozed', from: 'screening', snoozeUntil: new Date(NOW.getTime() + 3_600_000).toISOString() } }]));
       });
-      it('Specify a date… opens the dialog (no move yet); Snooze sends that time, Cancel sends nothing and returns focus to the card', async () => {
+      it('Pick a date and time… opens the dialog (no move yet); Snooze sends that time, Cancel sends nothing and returns focus to the card', async () => {
         await view([job(1, { status: 'applied' })]);
         await drop(1, 'snoozed');
-        fireEvent.click(within(await menu()).getByRole('menuitem', { name: 'Specify a date…' }));
+        fireEvent.click(within(await menu()).getByRole('menuitem', { name: 'Pick a date and time…' }));
         const dlg = await screen.findByRole('dialog', { name: 'Snooze Co1 until' });
         expect(patches).toEqual([]);
         fireEvent.click(within(dlg).getByRole('button', { name: 'Cancel' }));
@@ -334,7 +334,7 @@ describe('Board', () => {
         await waitFor(() => expect(document.activeElement).toBe(card()));
         expect(patches).toEqual([]);
         await drop(1, 'snoozed');
-        fireEvent.click(within(await menu()).getByRole('menuitem', { name: 'Specify a date…' }));
+        fireEvent.click(within(await menu()).getByRole('menuitem', { name: 'Pick a date and time…' }));
         fireEvent.click(within(await screen.findByRole('dialog', { name: 'Snooze Co1 until' })).getByRole('button', { name: 'Snooze' }));
         await waitFor(() => expect(patches).toEqual([{ id: '1', body: { status: 'snoozed', from: 'applied', snoozeUntil: new Date(2026, 11, 18, 9, 0).toISOString() } }]));
       });

@@ -12,7 +12,7 @@ function start(at?: Date) {
   return { date: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`, time: at ? `${pad(d.getHours())}:${pad(d.getMinutes())}` : '09:00' };
 }
 
-/** "Specify a date…": a date and a time in the browser's zone. A time that is not after now, or is over a year out, shows why and disables Snooze. */
+/** "Pick a date and time…": a date and a time in the browser's zone. A time that is not after now, or is over a year out, shows why and disables Snooze. */
 export function SpecifyDialog({ company, initial, onSnooze, onCancel, onCloseAutoFocus }: { company: string; initial?: Date; onSnooze: (until: Date) => void; onCancel: () => void; onCloseAutoFocus?: (e: Event) => void }) {
   const [{ date, time }, set] = useState(() => start(initial));
   // Empty or half-typed inputs read as an invalid date (never the epoch): `${date}T${time}` is local time.

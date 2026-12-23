@@ -1612,7 +1612,7 @@ describe('focus after a row action removes its row', () => {
     const viaSpecify = async (id: number) => {
       const chevron = btn(id, 'Choose snooze time');
       chevron.focus(); fireEvent.pointerDown(chevron, { button: 0, ctrlKey: false });
-      fireEvent.click(await screen.findByRole('menuitem', { name: 'Specify a date…' }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Pick a date and time…' }));
       return within(await screen.findByRole('dialog', { name: /^Snooze .* until$/ }));
     };
 
@@ -1999,7 +1999,7 @@ describe('snooze from a To decide card', () => {
     withToaster([job(1, { company: null, companySource: 'poster', via: ['Dice'] })]);
     fireEvent.pointerDown(card(1).getByRole('button', { name: 'Choose snooze time' }), { button: 0, ctrlKey: false });
     expect(await screen.findByRole('menu', { name: 'Snooze the Dice post for' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Specify a date…' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Pick a date and time…' }));
     expect(await screen.findByRole('dialog', { name: 'Snooze the Dice post until' })).toBeTruthy();
   });
 
@@ -2037,7 +2037,7 @@ describe('snooze from a To decide card', () => {
   it('Specify a date opens the dialog for that job', async () => {
     withToaster([job(1, { company: 'Acme' }), job(2, { company: 'Beta' })]);
     fireEvent.pointerDown(card(2).getByRole('button', { name: 'Choose snooze time' }), { button: 0, ctrlKey: false });
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Specify a date…' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Pick a date and time…' }));
     expect(await screen.findByRole('dialog', { name: /^Snooze Beta until/ })).toBeTruthy();
   });
 

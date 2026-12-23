@@ -4,7 +4,7 @@ import { http, HttpResponse } from 'msw';
 import { toast } from 'sonner';
 import { copy, type CompanyView, type Fact, type JobDetail } from '@jh/shared';
 import { server } from '../../test/setup';
-import { company, detail, openActions, parse, renderWithClient, SUMMARIES, testQueryClient } from '../../test/fixtures';
+import { company, detail, openActions, openTab, parse, renderWithClient, SUMMARIES, testQueryClient } from '../../test/fixtures';
 import job1Detail from '../../test/gh/job1-detail.json?raw';
 import legacyDetail from '../../test/gh/legacy-detail.json?raw';
 import { DetailSheet } from './DetailSheet';
@@ -41,13 +41,16 @@ const open = async (d: JobDetail) => {
   server.use(http.get('*/api/jobs/:id', () => HttpResponse.json(d)));
   const r = renderWithClient(<DetailSheet id={d.id} onClose={vi.fn()} />);
   await screen.findByRole('button', { name: 'Close' });
+  if (screen.queryByRole('tab', { name: /^Company/ })) await openTab(/^Company/);
   return r;
 };
 const settle = (ms = 30) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
-const section = () => screen.getByText('Company insights', { selector: '[data-testid="section-title"]' }).closest('[data-slot="collapsible"]') as HTMLElement;
+const section = () => screen.getByRole('tabpanel');
+/** The tab's tooltip: the company's name when known, then when it was researched. */
+const summary = () => screen.getByRole('tab', { name: /^Company/ }).title;
 /** The rows are closed until opened: Expand all shows every fact. */
 const expandAll = () => fireEvent.click(within(section()).getByRole('button', { name: 'Expand all insights' }));
-const subtitle = () => document.querySelector('[data-slot="sheet-description"]')!;
+const subtitle = () => document.querySelector('[data-slot="job-subtitle"]')!;
 
 beforeAll(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date(2026, 10, 25, 12)); });
 afterAll(() => vi.useRealTimers());
@@ -70,7 +73,7 @@ describe('Company section', () => {
     await open(detail(10, { company: 'Datadog', companyResearch: company({ client: { name: 'Datadog', how: 'post' }, research: research({ facts: ALL }) }) }));
     expect(subtitle().textContent).toBe('Datadog');
     const s = within(section());
-    expect(s.getByText('Datadog · researched Nov 19')).toBeTruthy();
+    expect(summary()).toBe('Datadog · researched Nov 19');
     expect(s.getByText('Researched Nov 19 for this job · kept until Dec 19')).toBeTruthy();
     expandAll();
     expect(s.queryByTestId('chain')).toBeNull(); // no poster between site and client
@@ -218,7 +221,7 @@ describe('Company section', () => {
     expect(subtitle().textContent).toBe('Client not named · posted by Ladders');
     expect(within(subtitle() as HTMLElement).getByText('Client not named').className).toContain('text-mid');
     const s = within(section());
-    expect(s.getByText('client not named')).toBeTruthy();
+    expect(summary()).toBe('client not named');
     expect(s.getByText(/we don't know who the client is, so the company was not researched\./).textContent)
       .toBe("Not enough info: we don't know who the client is, so the company was not researched.");
     expect(s.getByText('Ladders does not name it.')).toBeTruthy();
@@ -253,7 +256,7 @@ describe('Company section', () => {
     running('Researching Datadog… this takes a few minutes.');
     expect(s.queryByText(/^Researched/)).toBeNull();
     expect(s.queryByRole('button', { name: 'Refresh' })).toBeNull();
-    expect(s.getByText('not researched')).toBeTruthy();
+    expect(summary()).toBe('not researched');
   });
 
   it('researching with no name known yet: "Researching the company… this takes a few minutes."', async () => {
@@ -332,6 +335,7 @@ describe('Company section', () => {
     const ui = (id: number | null) => <QueryClientProvider client={qc}><DetailSheet id={id} onClose={vi.fn()} /></QueryClientProvider>;
     const r = render(ui(18));
     await screen.findByRole('button', { name: 'Close' });
+    await openTab(/^Company/);
     await waitFor(() => expect(posts()).toEqual([{ kind: 'research', intent: 'stale' }]));
     for (let i = 0; i < 3; i++) r.rerender(ui(18));
     r.rerender(ui(null)); // closed and opened again
@@ -720,6 +724,7 @@ describe('Company section', () => {
     server.use(http.get('*/api/jobs/:id', () => HttpResponse.json(detail(67, { companyResearch: company() }))));
     renderWithClient(<DetailSheet id={67} onClose={onClose} />);
     await screen.findByRole('button', { name: 'Close' });
+    await openTab(/^Company/);
     const s = within(section());
     fireEvent.click(s.getByRole('button', { name: 'Not the client? Set it' }));
     fireEvent.keyDown(s.getByRole('textbox', { name: 'Client company name' }), { key: 'Escape' });
@@ -727,20 +732,6 @@ describe('Company section', () => {
     expect(onClose).not.toHaveBeenCalled();
     fireEvent.keyDown(s.getByRole('button', { name: 'Not the client? Set it' }), { key: 'Escape' });
     expect(onClose).toHaveBeenCalledTimes(1);
-  });
-
-  it('the summary carries its full text as a title (it may be cut); the summary takes the width the title leaves and gives way first, so a long name wraps', async () => {
-    const long = `${'Very Long Company Name '.repeat(5)}Inc`;
-    await open(detail(66, { company: long, companyResearch: company({ client: { name: long, how: 'post' }, research: research({ name: long }) }) }));
-    const title = within(section()).getByTestId('section-title');
-    expect(title.className).toMatch(/overflow-wrap:anywhere/);
-    const summary = title.nextElementSibling as HTMLElement;
-    expect(summary.className).toMatch(/\btruncate\b/);
-    expect(summary.className).toMatch(/\bflex-1\b/);
-    expect(summary.className).toMatch(/\bbasis-0\b/);
-    expect(summary.className).toMatch(/\btext-right\b/);
-    expect(summary.getAttribute('title')).toBe(`${long} · researched Nov 19`);
-    expect(summary.textContent).toBe(`${long} · researched Nov 19`);
   });
 
   describe('research stored before the server cut why and evidence', () => {
@@ -902,7 +893,7 @@ describe('research failure view', () => {
 
   it('a failed first research on a post that came via a poster offers "I know the client", which researches the typed name', async () => {
     await open(failed({ via: ['Ladders'] }));
-    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'I know the client' }));
     fireEvent.change(screen.getByRole('textbox', { name: 'Client company name' }), { target: { value: 'Turing' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
@@ -927,12 +918,12 @@ describe('research failure view', () => {
     await open(failed({ status: 'applied', score: 7, via: ['Ladders'], ...posted([{ name: 'Ladders', kind: 'aggregator' }]), companyResearch: company({ client: null, searchedAt: at(11, 25), research: null }) }));
     expect(screen.getAllByRole('button', { name: 'I know the client' })).toHaveLength(1);
     expect(within(section()).getByRole('button', { name: 'I know the client' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
   });
 
   it('a new job (no sections shown) whose earlier search found no client still offers it with the failure', async () => {
     await open(failed({ via: ['Ladders'], ...posted([{ name: 'Ladders', kind: 'aggregator' }]), companyResearch: company({ client: null, searchedAt: at(11, 25), research: null }) }));
-    expect(screen.queryByText('Company insights', { selector: '[data-testid="section-title"]' })).toBeNull();
+    expect(screen.queryByRole('tab', { name: /^Company/ })).toBeNull();
     expect(screen.getAllByRole('button', { name: 'I know the client' })).toHaveLength(1);
   });
 
@@ -943,9 +934,9 @@ describe('research failure view', () => {
 });
 
 describe("the ⋯ menu's research items", () => {
-  it('"Re-run research" sends intent refresh and is disabled while a run is live; "Research now" stays plain', async () => {
+  it('"Research the company again" sends intent refresh and is disabled while a run is live; "Research now" stays plain', async () => {
     const r = await open(detail(50, { progress: { step: 4, label: 'Scoring fit' } }));
-    expect(within(await openActions()).getByRole('menuitem', { name: 'Re-run research' }).getAttribute('aria-disabled')).toBe('true');
+    expect(within(await openActions()).getByRole('menuitem', { name: 'Research the company again' }).getAttribute('aria-disabled')).toBe('true');
     r.unmount();
     await open(detail(51, { companyResearch: null, researchSkipped: { reason: 'Sales role.' } }));
     fireEvent.click(within(await openActions()).getByRole('menuitem', { name: 'Research now' }));

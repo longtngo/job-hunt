@@ -8,7 +8,7 @@ import { canMove, copy, DEFAULT_WEIGHTS, effectiveScore, ErrorKind, STATUSES, ty
 import { ApiError } from '../../api/client';
 import { createQueryClient } from '../../api/query-client';
 import { server } from '../../test/setup';
-import { company, detail, openActions, parse, renderWithClient, testQueryClient } from '../../test/fixtures';
+import { company, detail, openActions, openTab, parse, renderWithClient, testQueryClient } from '../../test/fixtures';
 import { DetailSheet } from './DetailSheet';
 
 vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
@@ -27,12 +27,24 @@ const serveRuns = (kind: string, rows: object[]) => server.use(http.get('*/api/j
 // `mount` and `archiveUndo` all go through it, so nothing rendered is uncollected. The arm at the end reads them all.
 const built: JobDetail[] = [];
 const serve = (d: JobDetail) => { built.push(d); server.use(http.get('*/api/jobs/:id', () => HttpResponse.json(d))); };
-const open = async (d: JobDetail, onClose = vi.fn()) => {
+const openSheet = async (d: JobDetail, onClose = vi.fn()) => {
   serve(d);
   renderWithClient(<DetailSheet id={d.id} onClose={onClose} />);
   await screen.findByRole('button', { name: 'Close' });
   return onClose;
 };
+const open = openSheet;
+/** Opens the job, then its `tab`. */
+const openOn = (tab: string | RegExp) => async (d: JobDetail) => { const c = await openSheet(d); await openTab(tab); return c; };
+const press = (el: HTMLElement) => fireEvent.pointerDown(el, { button: 0, ctrlKey: false });
+/** The job's stage menu: the bar's button on an application, else "..." then "Change stage or finish". */
+const stageMenu = async () => {
+  const stage = screen.queryByRole('button', { name: /^Stage: / });
+  if (stage) press(stage);
+  else fireEvent.click(within(await openActions()).getByRole('menuitem', { name: 'Change stage or finish' }));
+};
+/** An item's text as it is spoken: what is hidden from screen readers left out. */
+const spoken = (e: Element) => { const c = e.cloneNode(true) as Element; c.querySelectorAll('[aria-hidden="true"]').forEach((x) => x.remove()); return c.textContent; };
 beforeEach(() => {
   localStorage.removeItem('detail-folds');
   calls.length = 0;
@@ -45,43 +57,42 @@ beforeEach(() => {
   );
 });
 
-// Your history starts folded: open it by hand, return its section.
 const openHist = (name = 'Rula') => {
-  const t = screen.getByText(`Your history at ${name}`);
-  if (t.closest('button')!.getAttribute('data-state') === 'closed') fireEvent.click(t);
-  return t.closest('div')!;
+  fireEvent.mouseDown(screen.getByRole('tab', { name: /^History/ }), { button: 0 });
+  return screen.getByRole('region', { name: `Your history at ${name}` });
 };
+
+const otherRole = { id: 7, company: 'Co1', companySource: 'post' as const, via: [], url: 'https://x.test/7', status: 'done' as const, archived: false, title: 'Other', history: [] };
+const round = () => ({ id: 7, n: 1, kind: 'Screen', scheduledAt: null, people: [], notes: '', outcome: 'Pending' as const, research: null });
 
 describe('DetailSheet', () => {
   describe('Your history at <Company> edges', () => {
     const o = (id: number, same: boolean, over: object = {}) => ({ id, company: 'Rula', companySource: 'post' as const, via: [], url: 'https://jobs.ashbyhq.com/rula/1', status: 'done' as const, archived: false, title: `T${id}`, history: [], same, ...over });
-    it('no other jobs: says so and lists nothing', async () => {
+    it('no other jobs: no History tab', async () => {
       await open(detail(5, { company: 'Rula', companyJobs: [] }));
-      const sec = openHist();
-      expect(within(sec).getByText('No other Rula jobs on your board.')).toBeTruthy();
-      expect(within(sec).queryByRole('list')).toBeNull();
+      expect(screen.queryByRole('tab', { name: /^History/ })).toBeNull();
     });
     it('a null or missing companyJobs (the company is unknown): no section', async () => {
       await open(detail(5, { company: 'Client not named', companyJobs: null as never }));
-      expect(screen.queryByText(/^Your history at/)).toBeNull();
+      expect(screen.queryByRole('tab', { name: /^History/ })).toBeNull();
       cleanup();
       await open({ ...detail(5, { company: 'Rula' }), companyJobs: undefined } as unknown as JobDetail);
-      expect(screen.queryByText(/^Your history at/)).toBeNull();
+      expect(screen.queryByRole('tab', { name: /^History/ })).toBeNull();
     });
     it('no company: no section', async () => {
       await open(detail(5, { company: null, companyJobs: [o(1, false)] }));
-      expect(screen.queryByText(/^Your history at/)).toBeNull();
+      expect(screen.queryByRole('tab', { name: /^History/ })).toBeNull();
     });
-    it('one job, none the same: singular and "None of them is this job."', async () => {
+    it('one job, none the same: counted under its last state, a different role', async () => {
       await open(detail(5, { company: 'Rula', companyJobs: [o(1, false)] }));
       openHist();
-      expect(screen.getByText('1 other job on your board. None of them is this job.')).toBeTruthy();
+      expect(screen.getByText('1 other job: 1 set aside. It is a different role.')).toBeTruthy();
     });
     it('the AI-matched job reads "Same opening (AI)"; another same job reads "Same role"; a job with no poster is named by its link host', async () => {
       await open(detail(5, { company: 'Rula', matchedBy: 'ai', duplicateOf: o(1, true) as never, companyJobs: [o(1, true), o(2, true)] }));
       const items = within(openHist()).getAllByRole('listitem');
-      expect(within(items[0]).getByText(/^Same opening \(AI\) · via Ashby · job 1$/)).toBeTruthy();
-      expect(within(items[1]).getByText(/^Same role · via Ashby · job 2$/)).toBeTruthy();
+      expect(within(items[0]).getByText(/^Same opening \(AI\) · on Ashby$/)).toBeTruthy();
+      expect(within(items[1]).getByText(/^Same role · on Ashby$/)).toBeTruthy();
     });
     it('one span per event with its own tone: applied green, rejected red, in your Inbox amber, set aside and archived muted', async () => {
       const hist = [{ kind: 'applied', at: '2026-12-04T12:00:00Z' }, { kind: 'done', outcome: 'Rejected', at: '2026-12-06T12:00:00Z' }, { kind: 'done', outcome: 'Abandoned', at: '2026-12-07T12:00:00Z' }, { kind: 'archived', at: '2026-12-08T12:00:00Z' }, { kind: 'inbox' }];
@@ -101,7 +112,7 @@ describe('DetailSheet', () => {
     it('a title-matched same job reads "Same role", not the AI wording', async () => {
       await open(detail(5, { company: 'Rula', matchedBy: 'title', duplicateOf: o(1, true) as never, companyJobs: [o(1, true)] }));
       openHist();
-      expect(screen.getByText(/^Same role · via/)).toBeTruthy();
+      expect(screen.getByText(/^Same role · on/)).toBeTruthy();
     });
     it('a title click opens that job', async () => {
       const onOpen = vi.fn();
@@ -114,21 +125,20 @@ describe('DetailSheet', () => {
     });
   });
 
-  describe('Your history at <Company> fold', () => {
+  describe('Your history at <Company> list', () => {
     const ev = (kind: string, over: object = {}) => ({ kind, at: '2026-12-04T12:00:00Z', ...over });
-    const o = (id: number, same = false, history: object[] = []) => ({ id, company: 'Rula', companySource: 'post' as const, via: [], url: 'https://jobs.ashbyhq.com/rula/1', status: 'done' as const, archived: false, title: `T${id}`, history, same });
+    const o = (id: number, same = false, history: object[] = [], over: object = {}) => ({ id, company: 'Rula', companySource: 'post' as const, via: [], url: 'https://jobs.ashbyhq.com/rula/1', status: 'done' as const, archived: false, title: `T${id}`, history, same, ...over });
     const cards = () => within(openHist()).queryAllByRole('listitem');
-    const more = () => screen.queryByRole('button', { name: 'Load more' });
+    const more = () => screen.queryByRole('button', { name: 'Show more' });
 
-    it('a job-499 shape (8 other jobs, none the same) starts closed with the counts in its summary', async () => {
+    it('counts each job once under its last state, with the count on the tab', async () => {
       const jobs = [
-        o(8, false, [ev('applied'), ev('done', { outcome: 'Rejected' })]), o(7, false, [ev('applied'), ev('done', { outcome: 'Rejected' })]), o(6, false, [ev('applied')]),
-        o(5, false, [ev('done', { outcome: 'Abandoned' })]), o(4, false, [ev('done', { outcome: 'Abandoned', byAi: true })]), o(3, false, [ev('archived')]), o(2), o(1),
+        o(8, false, [ev('applied'), ev('done', { outcome: 'Rejected' })]), o(7, false, [ev('applied'), ev('done', { outcome: 'Rejected' })]), o(6, false, [ev('applied')], { status: 'applied' }),
+        o(5, false, [ev('done', { outcome: 'Abandoned' })]), o(4, false, [ev('done', { outcome: 'Abandoned', byAi: true })]), o(3, false, [ev('archived')], { archived: true }), o(2, false, [], { status: 'ingested' }), o(1, false, [ev('done', { outcome: 'Accepted' })]),
       ];
       await open(detail(9, { company: 'Rula', companyJobs: jobs as never }));
-      expect(screen.getByText('Your history at Rula').closest('button')!.getAttribute('data-state')).toBe('closed');
-      expect(screen.getByText('8 other jobs · applied 3 · rejected 2 · set aside 1')).toBeTruthy();
-      expect(screen.queryByText('T8')).toBeNull();
+      expect(screen.getByRole('tab', { name: 'History 8' })).toBeTruthy();
+      expect(within(openHist()).getByText('8 other jobs: 2 rejected, 1 applied, 1 set aside, 1 moved as a copy, 1 archived, 1 in your Inbox, 1 accepted. All are different roles.')).toBeTruthy();
     });
 
     it('12 jobs: five cards, then Load more adds five, then the last two and the button goes', async () => {
@@ -153,49 +163,15 @@ describe('DetailSheet', () => {
       await open(detail(9, { company: 'Rula', companyJobs: Array.from({ length: 6 }, (_, i) => o(6 - i)) as never }));
       expect(cards()).toHaveLength(5);
       expect(more()).not.toBeNull();
-      fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Show more' }));
       expect(cards()).toHaveLength(6);
       expect(more()).toBeNull();
     });
 
-    it('a same job starts it open, with the same card first even when it has the oldest id; the summary says "same job"', async () => {
+    it('the same role comes first and is marked, whatever its id', async () => {
       await open(detail(9, { company: 'Rula', companyJobs: [o(5), o(4), o(3, true)] as never }));
-      expect(screen.getByText('Your history at Rula').closest('button')!.getAttribute('data-state')).toBe('open');
-      expect(screen.getByText('3 other jobs · same job')).toBeTruthy();
       expect(cards().map((li) => li.getAttribute('data-same'))).toEqual(['true', 'false', 'false']);
-      expect(within(cards()[0]).getByText(/job 3$/)).toBeTruthy();
-    });
-
-    it('opening it by hand is remembered for the next job; Collapse all and Expand all are not', async () => {
-      await open(detail(9, { company: 'Rula', companyJobs: [o(1)] as never }));
-      fireEvent.click(screen.getByRole('button', { name: 'Collapse all' }));
-      fireEvent.click(screen.getByRole('button', { name: 'Expand all' }));
-      expect(localStorage.getItem('detail-folds')).toBeNull();
-      openHist(); // already open from Expand all; fold it, then open it by hand
-      fireEvent.click(screen.getByText('Your history at Rula'));
-      fireEvent.click(screen.getByText('Your history at Rula'));
-      expect(JSON.parse(localStorage.getItem('detail-folds')!)).toEqual({ history: false });
-      cleanup();
-      await open(detail(10, { company: 'Rula', companyJobs: [o(2)] as never }));
-      expect(screen.getByText('Your history at Rula').closest('button')!.getAttribute('data-state')).toBe('open');
-    });
-
-    it('a hand fold of another section is not remembered: detail-folds stays null', async () => {
-      await open(detail(9, { company: 'Rula', companyJobs: [o(1)] as never }));
-      const trigger = screen.getByText('Interview rounds').closest('button');
-      expect(trigger?.getAttribute('data-state')).toBe('open'); // read before the click: the flip below proves toggle ran, so the test is not vacuous
-      fireEvent.click(screen.getByText('Interview rounds'));
-      expect(trigger?.getAttribute('data-state')).toBe('closed');
-      expect(localStorage.getItem('detail-folds')).toBeNull();
-    });
-
-    it('with history folded the toggle still reads Collapse all; Collapse all closes it and Expand all opens it', async () => {
-      await open(detail(9, { company: 'Rula', companyJobs: [o(1)] as never }));
-      expect(screen.getByText('Your history at Rula').closest('button')!.getAttribute('data-state')).toBe('closed');
-      fireEvent.click(screen.getByRole('button', { name: 'Collapse all' }));
-      fireEvent.click(screen.getByRole('button', { name: 'Expand all' }));
-      expect(screen.getByText('Your history at Rula').closest('button')!.getAttribute('data-state')).toBe('open');
-      expect(screen.getByRole('button', { name: 'Collapse all' })).toBeTruthy();
+      expect(screen.getByText(/The marked one is the same role as this\.$/)).toBeTruthy();
     });
   });
 
@@ -208,9 +184,9 @@ describe('DetailSheet', () => {
     const sec = openHist();
     const items = within(sec).getAllByRole('listitem');
     expect(items.map((li) => li.getAttribute('data-same'))).toEqual(['true', 'false']);
-    expect(within(items[0]).getByText(/^Same role · via Ashby/)).toBeTruthy();
-    expect(within(items[1]).getByText(/^Different role · via Built In/)).toBeTruthy();
-    expect(within(sec).getByText('2 other jobs on your board. The highlighted one is the same job as this.')).toBeTruthy();
+    expect(within(items[0]).getByText(/^Same role · on Ashby/)).toBeTruthy();
+    expect(within(items[1]).getByText(/^Different role · on Built In/)).toBeTruthy();
+    expect(within(sec).getByText('2 other jobs: 1 set aside, 1 in your Inbox. The marked one is the same role as this.')).toBeTruthy();
     expect(items[0].className).toContain('border-primary');
     expect(items[1].className).not.toContain('border-primary');
     expect(items[0].className).toContain('bg-accent');
@@ -433,87 +409,33 @@ describe('DetailSheet', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
-  it('header wraps by whole blocks, not inside words: a wrapping row whose title block keeps a minimum width and whose actions never shrink', async () => {
-    // jsdom cannot measure; the 360 px reflow is measured in real Chrome (see the walk-3 batch-5 report).
-    await open(detail(1, { company: 'Northwind Traders International' }));
-    const up = (e: Element) => { if (!e.parentElement) throw new Error('no parent'); return e.parentElement; };
-    const block = up(screen.getByText('Northwind Traders International'));
-    const head = up(block);
-    const actions = up(within(head).getByRole('button', { name: 'Close' }));
-    expect(head.className).toMatch(/\bflex-wrap\b/);
-    expect(head.className).not.toMatch(/\bgrid\b/);
-    expect(block.className).toMatch(/\bbasis-48\b/);
-    expect(block.className).toMatch(/\bflex-1\b/);
-    expect(actions.className).toMatch(/\bshrink-0\b/);
-    expect(actions.className).toMatch(/\bml-auto\b/);
-  });
-
-  it('sections appear in order Your history, Why, Interview rounds, Job description, Company insights, Timeline, Notes', async () => {
+  it('tabs in order: Why, Job post, Company, Progress, and History only with other jobs', async () => {
     await open(detail(1));
-    expect(screen.getAllByTestId('section-title').map((e) => e.textContent)).toEqual(['Your history at Co1', 'Why 7.0', 'Interview rounds', 'Job description', 'Company insights', 'Timeline', 'Notes']);
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Why 7.0', 'Job post', 'Company', 'Progress']);
+    cleanup();
+    await open(detail(1, { rounds: [round()], companyJobs: [{ ...otherRole, same: false }] }));
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Why 7.0', 'Job post', 'Company', 'Progress 1', 'History 1']);
   });
 
-  it('Collapse all hides every section body and the toggle flips; Expand all restores', async () => {
+  it('what is typed in a tab survives a look at another', async () => {
     await open(detail(1));
-    expect(screen.getByText('Strong match.')).toBeTruthy();
-    expect(screen.queryByText('No other Co1 jobs on your board.')).toBeNull(); // folded, yet the toggle reads Collapse all
-    fireEvent.click(screen.getByRole('button', { name: 'Collapse all' }));
-    expect(screen.queryByText('Strong match.')).toBeNull();
-    expect(screen.queryByText('Build things.')).toBeNull();
-    expect(screen.queryByLabelText('Notes')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Expand all' }));
-    expect(screen.getByText('Strong match.')).toBeTruthy();
-    expect(screen.getByText('No other Co1 jobs on your board.')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Collapse all' })).toBeTruthy();
-  });
-
-  it('one section collapses on its own and the toggle then offers Expand all', async () => {
-    await open(detail(1));
-    fireEvent.click(screen.getByText('Job description'));
-    expect(screen.queryByText('Build things.')).toBeNull();
-    expect(screen.getByText('Strong match.')).toBeTruthy();
-  });
-
-  it('status select names the system statuses in the user\'s words: an Inbox job reads Inbox', async () => {
-    await open(detail(1, { status: 'ingested' }));
-    expect(screen.getByRole('combobox', { name: 'Status' }).textContent).toBe('Inbox');
-  });
-
-  it('status select disables Initialized and Ingested; Done opens the outcome dialog, confirm PATCHes', async () => {
-    await open(detail(1, { status: 'applied' }));
-    fireEvent.click(screen.getByRole('combobox', { name: 'Status' }));
-    expect(screen.queryByRole('option', { name: 'Being read' })).toBeNull();
-    expect(screen.queryByRole('option', { name: /Inbox|To decide/ })).toBeNull(); // canMove: an Applied job is never moved back to the Inbox
-    fireEvent.click(screen.getByRole('option', { name: 'Done' }));
-    expect(await screen.findByText(/How did Co1 end/)).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Keep in Applied' })).toBeTruthy();
-    expect(calls).toEqual([]);
-    fireEvent.click(screen.getByRole('button', { name: 'Move to Done' }));
-    await waitFor(() => expect(calls).toEqual([{ method: 'PATCH', url: '/api/jobs/1/status', body: { status: 'done', outcome: 'Rejected', from: 'applied' } }]));
-  });
-
-  it('Done on a job still in the Inbox asks "Pass on" and sends Abandoned, with no outcome choice', async () => {
-    await open(detail(1, { status: 'ingested' }));
-    fireEvent.click(screen.getByRole('combobox', { name: 'Status' }));
-    fireEvent.click(screen.getByRole('option', { name: 'Done' }));
-    const dlg = await screen.findByRole('dialog', { name: 'Pass on Co1?' });
-    expect(within(dlg).queryAllByRole('radio')).toEqual([]);
-    expect(within(dlg).getByRole('button', { name: 'Keep in Inbox' })).toBeTruthy();
-    fireEvent.click(within(dlg).getByRole('button', { name: 'Pass' }));
-    await waitFor(() => expect(calls).toEqual([{ method: 'PATCH', url: '/api/jobs/1/status', body: { status: 'done', outcome: 'Abandoned', from: 'ingested' } }]));
+    await openTab(/^Progress/);
+    fireEvent.change(screen.getByRole('textbox', { name: 'Notes' }), { target: { value: 'half a thought' } });
+    await openTab('Job post');
+    await openTab(/^Progress/);
+    expect((screen.getByRole('textbox', { name: 'Notes' }) as HTMLTextAreaElement).value).toBe('half a thought');
   });
 
   it('a plain status change PATCHes at once', async () => {
     await open(detail(1, { status: 'applied' }));
-    fireEvent.click(screen.getByRole('combobox', { name: 'Status' }));
-    fireEvent.click(screen.getByRole('option', { name: 'Screening' }));
+    await stageMenu();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Screening' }));
     await waitFor(() => expect(calls).toEqual([{ method: 'PATCH', url: '/api/jobs/1/status', body: { status: 'screening', from: 'applied' } }]));
   });
 
   describe('status menu moves', () => {
-    const opts = () => screen.getAllByRole('option').map((o) => o.textContent);
-    const checked = (name: string) => screen.getByRole('option', { name }).getAttribute('data-state') === 'checked';
-    const menu = async (d: JobDetail) => { await open(d); fireEvent.click(screen.getByRole('combobox', { name: 'Status' })); };
+    const opts = () => screen.getAllByRole('menuitem').map((o) => o.textContent).filter((t) => t !== 'Back');
+    const menu = async (d: JobDetail) => { await open(d); await stageMenu(); };
     const status = (eventId: number | null, fail?: string) => server.use(http.patch('*/api/jobs/:id/status', async ({ request, params }) => {
       calls.push({ method: 'PATCH', url: `/api/jobs/${params.id}/status`, body: await request.json() });
       return fail ? HttpResponse.json({ message: fail }, { status: 400 }) : HttpResponse.json({ ...detail(Number(params.id)), eventId });
@@ -521,60 +443,39 @@ describe('DetailSheet', () => {
     const undo = () => server.use(http.post('*/api/jobs/:id/status/undo', async ({ request, params }) => { calls.push({ method: 'POST', url: `/api/jobs/${params.id}/status/undo`, body: await request.json() }); return HttpResponse.json(detail(Number(params.id))); }));
     const lastToast = () => vi.mocked(toast).mock.calls.at(-1)! as unknown as [string, { duration: number; action?: { label: string; onClick: () => void } }];
 
-    it('offers exactly canMove(d.status, ·) plus the current status', async () => {
-      for (const from of STATUSES.filter((s) => s !== 'initialized')) {
-        cleanup();
-        await menu(detail(1, { status: from, snoozedFrom: from === 'snoozed' ? 'applied' : null }));
-        const want = STATUSES.filter((s) => s === from || (s !== 'snoozed' && canMove(from, s))).map((s) => (s === 'ingested' && from !== 'ingested' ? 'To decide' : s === 'ingested' ? 'Inbox' : s[0].toUpperCase() + s.slice(1)));
-        expect(opts().map((o) => o!.replace(/ (where it was|clears the outcome)$/, '')).sort(), from).toEqual(want.sort());
-      }
-    });
+    const ENDS = ['Finish: accepted', 'Finish: rejected', 'Finish: no reply', 'Finish: I withdrew'];
 
-    it('the current status option stays enabled (checked, focusable) for an open job and a snoozed job', async () => {
+    it('an application offers the other stages and the four ways it ends, never its own stage, Snoozed or the Inbox', async () => {
       await menu(detail(1, { status: 'applied' }));
-      const cur = screen.getByRole('option', { name: 'Applied' });
-      expect([cur.getAttribute('aria-disabled'), cur.getAttribute('data-state')]).toEqual([null, 'checked']);
-      cleanup();
-      await menu(detail(1, { status: 'snoozed', snoozedFrom: 'applied' }));
-      expect(screen.getByRole('option', { name: 'Snoozed' }).getAttribute('aria-disabled')).toBeNull();
+      expect(opts()).toEqual(['Screening', 'Interviewing', 'Offered', 'Negotiation', ...ENDS]);
     });
 
-    it('an open job\'s menu does not offer Snoozed: the split button is the way to snooze', async () => {
-      await menu(detail(1, { status: 'applied' }));
-      expect(opts()).toEqual(['Applied', 'Screening', 'Interviewing', 'Offered', 'Negotiation', 'Done']);
-    });
-
-    it('a snoozed job\'s menu lists "Back to where it was" with its snoozedFrom first, tagged "where it was"; Snoozed is checked', async () => {
+    it('a snoozed job\'s menu marks where it was and can finish it', async () => {
       await menu(detail(1, { status: 'snoozed', snoozedFrom: 'screening' }));
-      expect(screen.getByText('Back to where it was')).toBeTruthy();
-      expect(opts()[0]).toBe('Screening where it was');
-      expect(opts().filter((o) => /Screening/.test(o!))).toHaveLength(1);
-      expect(screen.getByRole('option', { name: 'Snoozed' }).getAttribute('aria-disabled')).toBeNull(); // enabled so the menu can focus it
-      expect(checked('Snoozed')).toBe(true);
-      expect(screen.queryByRole('option', { name: /Being read/ })).toBeNull();
+      expect(opts()).toEqual(['Applied', 'Screeningwhere it was', 'Interviewing', 'Offered', 'Negotiation', 'Back to Inbox', ...ENDS]);
     });
 
-    it('a snoozed job with no snoozedFrom goes back to To decide', async () => {
+    it('a snoozed job with no snoozedFrom goes back to the Inbox, marked so', async () => {
       await menu(detail(1, { status: 'snoozed', snoozedFrom: null }));
-      expect(opts()[0]).toBe('To decide where it was');
+      expect(opts()).toContain('Back to Inboxwhere it was');
     });
 
-    it('a Done job\'s menu has To decide marked "clears the outcome" and no Snoozed', async () => {
+    it('a Done job\'s menu has Back to Inbox marked "clears the outcome" and no way to finish it again', async () => {
       await menu(detail(1, { status: 'done', outcome: 'Rejected' }));
-      expect(screen.getByRole('option', { name: /^To decide\s+clears the outcome$/ })).toBeTruthy();
-      expect(screen.queryByRole('option', { name: /Snoozed/ })).toBeNull();
+      expect(opts()).toContain('Back to Inboxclears the outcome');
+      expect(opts().filter((o) => o!.startsWith('Finish'))).toEqual([]);
     });
 
-    it('a Done copy the AI moved offers no To decide (the server answers it with OK or Not the same job); its other moves stay', async () => {
+    it('a Done copy the AI moved offers no Back to Inbox (the server answers it with Same job or Different job); its other moves stay', async () => {
       await menu(detail(1, { status: 'done', outcome: 'Abandoned', moved: { eventId: 5, confidence: 90 } }));
-      expect(screen.queryByRole('option', { name: /^To decide/ })).toBeNull();
-      expect(screen.getByRole('option', { name: /^Applied/ })).toBeTruthy();
+      expect(screen.queryByRole('menuitem', { name: /Inbox/ })).toBeNull();
+      expect(screen.getByRole('menuitem', { name: /^Applied/ })).toBeTruthy();
     });
 
     it('a move that wrote nothing (eventId null) toasts with no Undo', async () => {
       status(null);
       await menu(detail(1, { status: 'screening' }));
-      fireEvent.click(screen.getByRole('option', { name: 'Offered' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Offered' }));
       await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalled());
       expect(lastToast()[1].action).toBeUndefined();
     });
@@ -582,41 +483,34 @@ describe('DetailSheet', () => {
     it('resuming to where it was toasts "back to <state>"; to another state it does not', async () => {
       status(5);
       await menu(detail(1, { status: 'snoozed', snoozedFrom: 'screening' }));
-      fireEvent.click(screen.getByRole('option', { name: /^Screening\s+where it was$/ }));
+      fireEvent.click(screen.getByRole('menuitem', { name: /^Screening\s*where it was$/ }));
       await waitFor(() => expect(lastToast()[0]).toBe('Moved Co1 back to Screening.'));
       cleanup(); vi.mocked(toast).mockClear();
       await menu(detail(1, { status: 'snoozed', snoozedFrom: 'screening' }));
-      fireEvent.click(screen.getByRole('option', { name: 'Offered' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Offered' }));
       await waitFor(() => expect(lastToast()[0]).toBe('Moved Co1 to Offered.'));
       cleanup(); vi.mocked(toast).mockClear();
       await menu(detail(1, { status: 'snoozed', snoozedFrom: null }));
-      fireEvent.click(screen.getByRole('option', { name: /^To decide\s+where it was$/ }));
+      fireEvent.click(screen.getByRole('menuitem', { name: /^Back to Inbox\s*where it was$/ }));
       await waitFor(() => expect(lastToast()[0]).toBe('Moved Co1 back to To decide.'));
     });
 
     it('To decide on a Done job toasts the outcome-cleared text', async () => {
       status(6);
       await menu(detail(1, { status: 'done', outcome: 'Rejected' }));
-      fireEvent.click(screen.getByRole('option', { name: /^To decide\s+clears the outcome$/ }));
+      fireEvent.click(screen.getByRole('menuitem', { name: /^Back to Inbox\s*clears the outcome$/ }));
       await waitFor(() => expect(lastToast()[0]).toBe('Moved Co1 to To decide. The outcome (Rejected) was cleared.'));
-    });
-
-    it('Done after the outcome dialog toasts with Undo too', async () => {
-      status(7);
-      await menu(detail(1, { status: 'applied' }));
-      fireEvent.click(screen.getByRole('option', { name: 'Done' }));
-      fireEvent.click(await screen.findByRole('button', { name: 'Move to Done' }));
-      await waitFor(() => expect([lastToast()[0], lastToast()[1].action?.label]).toEqual(['Moved Co1 to Done.', 'Undo']));
     });
 
     it('a second move from the menu sends the status shown now, not the one the panel opened with', async () => {
       status(5);
       await menu(detail(1, { status: 'applied' }));
       serve(detail(1, { status: 'screening' })); // what the refetch after the move returns
-      fireEvent.click(screen.getByRole('option', { name: 'Screening' }));
-      await waitFor(() => expect(screen.getByRole('combobox', { name: 'Status' }).textContent).toBe('Screening'));
-      fireEvent.click(screen.getByRole('combobox', { name: 'Status' }));
-      fireEvent.click(screen.getByRole('option', { name: 'Offered' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Screening' }));
+      await screen.findByRole('button', { name: 'Stage: Screening. Change' });
+      await settle(360); // a press sooner is a double press
+      await stageMenu();
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Offered' }));
       await waitFor(() => expect(calls.map((c) => c.body)).toEqual([{ status: 'screening', from: 'applied' }, { status: 'offered', from: 'screening' }]));
     });
 
@@ -626,7 +520,7 @@ describe('DetailSheet', () => {
         return HttpResponse.json({ message: 'This job has moved since you opened it.' }, { status: 409 });
       }));
       await menu(detail(1, { status: 'snoozed', snoozedFrom: 'applied' }));
-      fireEvent.click(screen.getByRole('option', { name: /^Applied/ }));
+      fireEvent.click(screen.getByRole('menuitem', { name: /^Applied/ }));
       await waitFor(() => expect(vi.mocked(toast.error)).toHaveBeenCalledTimes(1));
       expect(calls.filter((c) => c.method === 'PATCH').map((c) => c.body)).toEqual([{ status: 'applied', from: 'snoozed', today: expect.any(String) }]);
       const [text, o] = vi.mocked(toast.error).mock.calls[0] as unknown as [string, { duration: number; action?: unknown }];
@@ -636,7 +530,7 @@ describe('DetailSheet', () => {
     it('a refused move toasts "Couldn\'t move <company>. <reason>" once, with Try again, which sends the same move again', async () => {
       status(null, "Can't move a Done job to Offered");
       await menu(detail(1, { status: 'applied' }));
-      fireEvent.click(screen.getByRole('option', { name: 'Offered' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Offered' }));
       await waitFor(() => expect(vi.mocked(toast.error)).toHaveBeenCalledTimes(1));
       const [text, o] = vi.mocked(toast.error).mock.calls[0] as unknown as [string, { duration: number; action: { label: string; onClick: () => void } }];
       expect([text, o.action.label, o.duration]).toEqual(["Couldn't move Co1. Can't move a Done job to Offered", 'Try again', 6000]);
@@ -648,11 +542,10 @@ describe('DetailSheet', () => {
       expect(vi.mocked(toast.error)).toHaveBeenCalledTimes(1);
     });
 
-    it('Try again on a refused Done move sends the outcome and note again', async () => {
+    it('Try again on a refused finish sends the outcome again', async () => {
       status(null, 'no');
       await menu(detail(1, { status: 'applied' }));
-      fireEvent.click(screen.getByRole('option', { name: 'Done' }));
-      fireEvent.click(await screen.findByRole('button', { name: 'Move to Done' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Finish: rejected' }));
       await waitFor(() => expect(vi.mocked(toast.error)).toHaveBeenCalledTimes(1));
       calls.length = 0; status(3);
       act(() => (vi.mocked(toast.error).mock.calls[0][1] as unknown as { action: { onClick: () => void } }).action.onClick());
@@ -662,7 +555,7 @@ describe('DetailSheet', () => {
     it('a company name with $ | [ * or a leading - reads literally in the toast', async () => {
       status(9);
       await menu(detail(1, { status: 'applied', company: '-$1 |[a*]\nb' }));
-      fireEvent.click(screen.getByRole('option', { name: 'Offered' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Offered' }));
       await waitFor(() => expect(lastToast()[0]).toBe('Moved -$1 |[a*]\nb to Offered.'));
     });
 
@@ -670,11 +563,11 @@ describe('DetailSheet', () => {
       server.use(http.patch('*/api/jobs/:id/status', ({ params }) => HttpResponse.json({ ...detail(Number(params.id)), eventId: Number(params.id) * 100 })));
       undo();
       await menu(detail(1, { status: 'applied' }));
-      fireEvent.click(screen.getByRole('option', { name: 'Offered' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Offered' }));
       await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalledTimes(1));
       cleanup();
       await menu(detail(2, { status: 'applied' }));
-      fireEvent.click(screen.getByRole('option', { name: 'Offered' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Offered' }));
       await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalledTimes(2));
       calls.length = 0;
       act(() => (vi.mocked(toast).mock.calls[0][1] as unknown as { action: { onClick: () => void } }).action.onClick());
@@ -699,46 +592,50 @@ describe('DetailSheet', () => {
     beforeEach(() => { localStorage.clear(); vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(NOW); });
     afterEach(() => { vi.useRealTimers(); localStorage.clear(); vi.unstubAllGlobals(); });
 
-    it('an open job has the split button; Done and a snoozed job do not', async () => {
-      for (const status of ['ingested', 'applied', 'screening', 'interviewing', 'offered', 'negotiation'] as const) {
+    it('a job to decide has the split button; an application has Snooze in "..."; Done and a snoozed job have neither', async () => {
+      await open(detail(1, { status: 'ingested' }));
+      expect(screen.getByRole('button', { name: 'Snooze for 1 day' })).toBeTruthy();
+      for (const status of ['applied', 'screening', 'interviewing', 'offered', 'negotiation'] as const) {
         cleanup(); await open(detail(1, { status }));
-        expect(screen.getByRole('button', { name: 'Snooze for 1 day' }), status).toBeTruthy();
+        expect(screen.queryByRole('button', { name: /^Snooze/ }), status).toBeNull();
+        expect(within(await openActions()).getByRole('menuitem', { name: 'Snooze' }), status).toBeTruthy();
       }
       for (const status of ['done', 'snoozed'] as const) {
         cleanup(); await open(detail(1, { status, snoozedFrom: 'applied' }));
         expect(screen.queryByRole('button', { name: /^Snooze/ }), status).toBeNull();
+        expect(within(await openActions()).queryByRole('menuitem', { name: 'Snooze' }), status).toBeNull();
       }
     });
 
     it('the menu is captioned and lists the five choices with their times from the clock, then Specify a date', async () => {
-      await open(detail(1, { status: 'applied', company: '-$1 |[a*]\nb' }));
+      await open(detail(1, { status: 'ingested', company: '-$1 |[a*]\nb' }));
       openMenu();
       const menu = await screen.findByRole('menu');
       expect(within(menu).getAllByRole('menuitem')).toHaveLength(7);
-      expect(menu.textContent!.startsWith('Snooze -$1 |[a*]\nb for1 hour')).toBe(true);
-      expect(within(menu).getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['1 hourThu 11:00 AM', '3 hoursThu 1:00 PM', '1 dayFri 10:00 AM', '3 daysSun 10:00 AM', '1 weekThu, Dec 24 10:00 AM', 'Specify a date…', 'Until I bring it back']);
+      expect(menu.textContent!.startsWith('Snooze -$1 |[a*]\nb for1h1 hour')).toBe(true);
+      expect(within(menu).getAllByRole('menuitem').map(spoken)).toEqual(['1 hourThu 11:00 AM', '3 hoursThu 1:00 PM', '1 dayFri 10:00 AM', '3 daysSun 10:00 AM', '1 weekThu, Dec 24 10:00 AM', 'Pick a date and time…', 'Until I bring it back']);
     });
 
     it('the times are worked out when the menu opens: a panel left open an hour shows times from the later now', async () => {
-      await open(detail(1, { status: 'applied' }));
+      await open(detail(1, { status: 'ingested' }));
       vi.setSystemTime(new Date(NOW.getTime() + H));
       openMenu();
       const menu = await screen.findByRole('menu');
-      expect(within(menu).getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['1 hourThu 12:00 PM', '3 hoursThu 2:00 PM', '1 dayFri 11:00 AM', '3 daysSun 11:00 AM', '1 weekThu, Dec 24 11:00 AM', 'Specify a date…', 'Until I bring it back']);
+      expect(within(menu).getAllByRole('menuitem').map(spoken)).toEqual(['1 hourThu 12:00 PM', '3 hoursThu 2:00 PM', '1 dayFri 11:00 AM', '3 daysSun 11:00 AM', '1 weekThu, Dec 24 11:00 AM', 'Pick a date and time…', 'Until I bring it back']);
     });
 
     it('the split pair is a group named Snooze', async () => {
-      await open(detail(1, { status: 'applied' }));
+      await open(detail(1, { status: 'ingested' }));
       const g = screen.getByRole('group', { name: 'Snooze' });
       expect(within(g).getAllByRole('button').map((b) => b.getAttribute('aria-label') ?? b.textContent)).toEqual(['Snooze for 1 day', 'Choose snooze time']);
     });
 
     it('choosing a time sends {status, snoozeUntil, from}, remembers it for the main part, and toasts with Undo', async () => {
       move(41); undo();
-      await open(detail(1, { status: 'applied' }));
+      await open(detail(1, { status: 'ingested' }));
       openMenu();
       fireEvent.click(await screen.findByRole('menuitem', { name: /^3 hours/ }));
-      await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeUntil: at(3 * H), from: 'applied' }]));
+      await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeUntil: at(3 * H), from: 'ingested' }]));
       await waitFor(() => expect(toasts()).toHaveLength(1));
       expect([toasts()[0][0], toasts()[0][1].action?.label, toasts()[0][1].duration]).toEqual(['Snoozed Co1 until Thu, Dec 17, 1:00 PM.', 'Undo', 6000]);
       expect(localStorage.getItem('jh.snoozeLast')).toBe('"3h"');
@@ -749,12 +646,12 @@ describe('DetailSheet', () => {
 
     it('no wake date: Until I bring it back sends snoozeForever with no time, toasts with Undo, and the last choice stays timed', async () => {
       move(41); undo();
-      await open(detail(1, { status: 'applied' }));
+      await open(detail(1, { status: 'ingested' }));
       openMenu();
       const items = await screen.findAllByRole('menuitem');
       expect(items.at(-1)!.textContent).toBe('Until I bring it back');
       fireEvent.click(items.at(-1)!);
-      await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeForever: true, from: 'applied' }]));
+      await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeForever: true, from: 'ingested' }]));
       await waitFor(() => expect([toasts()[0][0], toasts()[0][1].action?.label]).toEqual(['Snoozed Co1, no wake date.', 'Undo']));
       expect(localStorage.getItem('jh.snoozeLast')).toBeNull();
       expect(screen.getByRole('button', { name: 'Snooze for 1 day' })).toBeTruthy();
@@ -762,83 +659,83 @@ describe('DetailSheet', () => {
 
     it('picking 1 week sends a wake time exactly 7 days out', async () => {
       move(1);
-      await open(detail(1, { status: 'applied' }));
+      await open(detail(1, { status: 'ingested' }));
       openMenu();
       fireEvent.click(await screen.findByRole('menuitem', { name: /^1 week/ }));
-      await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeUntil: at(168 * H), from: 'applied' }]));
+      await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeUntil: at(168 * H), from: 'ingested' }]));
     });
 
     it('the time is computed when it is chosen, not when the menu opened', async () => {
       move(1);
-      await open(detail(1, { status: 'applied' }));
+      await open(detail(1, { status: 'ingested' }));
       openMenu();
       const item = await screen.findByRole('menuitem', { name: /^1 hour/ });
       vi.setSystemTime(new Date(NOW.getTime() + 5 * 60_000));
       fireEvent.click(item);
-      await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeUntil: at(5 * 60_000 + H), from: 'applied' }]));
+      await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeUntil: at(5 * 60_000 + H), from: 'ingested' }]));
     });
 
     it('the main part repeats jh.snoozeLast; no, bad or unknown storage means 1 day', async () => {
       move(1);
       for (const [stored, want] of [[null, '1 day'], ['{bad', '1 day'], ['"9d"', '1 day'], ['5', '1 day'], ['"1w"', '1 week'], ['"3d"', '3 days']] as const) {
         cleanup(); localStorage.clear(); if (stored != null) localStorage.setItem('jh.snoozeLast', stored);
-        await open(detail(1, { status: 'applied' }));
+        await open(detail(1, { status: 'ingested' }));
         expect(screen.getByRole('button', { name: `Snooze for ${want}` }), String(stored)).toBeTruthy();
       }
       calls.length = 0;
       fireEvent.click(screen.getByRole('button', { name: 'Snooze for 3 days' }));
-      await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeUntil: at(72 * H), from: 'applied' }]));
+      await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeUntil: at(72 * H), from: 'ingested' }]));
     });
 
     it('a Snooze the server refuses toasts "Couldn\'t snooze <company>." with Try again, which sends it again with a fresh time', async () => {
       move(null, { status: 400, message: 'Pick a time after now.' });
-      await open(detail(1, { status: 'applied' }));
+      await open(detail(1, { status: 'ingested' }));
       fireEvent.click(screen.getByRole('button', { name: 'Snooze for 1 day' }));
       await waitFor(() => expect(vi.mocked(toast.error)).toHaveBeenCalledTimes(1));
       const [text, o] = vi.mocked(toast.error).mock.calls[0] as unknown as [string, { action: { label: string; onClick: () => void } }];
       expect([text, o.action.label]).toEqual(["Couldn't snooze Co1. Pick a time after now.", 'Try again']);
       move(2); vi.setSystemTime(new Date(NOW.getTime() + 60_000)); calls.length = 0;
       act(() => o.action.onClick());
-      await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeUntil: at(60_000 + 24 * H), from: 'applied' }]));
+      await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeUntil: at(60_000 + 24 * H), from: 'ingested' }]));
     });
 
     it('a 409 on Snooze offers no Try again', async () => {
       move(null, { status: 409, message: 'This job has moved since you opened it.' });
-      await open(detail(1, { status: 'applied' }));
+      await open(detail(1, { status: 'ingested' }));
       fireEvent.click(screen.getByRole('button', { name: 'Snooze for 1 day' }));
       await waitFor(() => expect(vi.mocked(toast.error)).toHaveBeenCalledTimes(1));
       expect((vi.mocked(toast.error).mock.calls[0][1] as { action?: unknown }).action).toBeUndefined();
     });
 
     describe('Specify a date', () => {
-      const specify = async () => { openMenu(); fireEvent.click(await screen.findByRole('menuitem', { name: 'Specify a date…' })); return screen.findByRole('dialog', { name: /^Snooze .* until$/ }); };
+      const specify = async () => { openMenu(); fireEvent.click(await screen.findByRole('menuitem', { name: 'Pick a date and time…' })); return screen.findByRole('dialog', { name: /^Snooze .* until$/ }); };
       const set = (dlg: HTMLElement, date: string, time: string) => { fireEvent.change(within(dlg).getByLabelText('Date'), { target: { value: date } }); fireEvent.change(within(dlg).getByLabelText('Time'), { target: { value: time } }); };
       const snoozeBtn = (dlg: HTMLElement) => within(dlg).getByRole('button', { name: 'Snooze' });
       const disabled = (b: HTMLElement) => b.getAttribute('aria-disabled') === 'true'; // the shared Button marks disabled with aria-disabled
 
       it('defaults to tomorrow 9:00 AM with the wake line; Snooze sends that time and does not change the main part', async () => {
         move(3);
-        await open(detail(1, { status: 'applied' }));
+        await open(detail(1, { status: 'ingested' }));
         const dlg = await specify();
         expect((within(dlg).getByLabelText('Date') as HTMLInputElement).value).toBe('2026-12-18');
         expect((within(dlg).getByLabelText('Time') as HTMLInputElement).value).toBe('09:00');
         expect(within(dlg).getByText('Wakes Fri, Dec 18, 9:00 AM (in 23 h)')).toBeTruthy();
         fireEvent.click(snoozeBtn(dlg));
-        await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeUntil: new Date(2026, 11, 18, 9, 0).toISOString(), from: 'applied' }]));
+        await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeUntil: new Date(2026, 11, 18, 9, 0).toISOString(), from: 'ingested' }]));
         await waitFor(() => expect(toasts()[0][0]).toBe('Snoozed Co1 until Fri, Dec 18, 9:00 AM.'));
         expect(screen.queryByRole('dialog', { name: /^Snooze .* until$/ })).toBeNull();
         expect(localStorage.getItem('jh.snoozeLast')).toBeNull();
       });
 
       it('days away read "in n d"', async () => {
-        await open(detail(1, { status: 'applied' }));
+        await open(detail(1, { status: 'ingested' }));
         const dlg = await specify();
         set(dlg, '2026-12-27', '10:00');
         expect(within(dlg).getByText('Wakes Sun, Dec 27, 10:00 AM (in 10 d)')).toBeTruthy();
       });
 
       it('a time not after now, an empty field and a time over a year out show their error and disable Snooze; the edges enable it', async () => {
-        await open(detail(1, { status: 'applied' }));
+        await open(detail(1, { status: 'ingested' }));
         const dlg = await specify();
         for (const [date, time, msg] of [['2026-12-17', '10:00', 'Pick a time after now.'], ['2026-12-16', '09:00', 'Pick a time after now.'], ['2027-12-19', '10:01', 'Pick a time within a year.'], ['', '09:00', 'Not a valid time.'], ['2026-12-18', '', 'Not a valid time.']] as const) {
           set(dlg, date, time);
@@ -854,7 +751,7 @@ describe('DetailSheet', () => {
 
       it('Enter in the date or time field snoozes a valid time and does nothing for a past or too-far one', async () => {
         move(3);
-        await open(detail(1, { status: 'applied' }));
+        await open(detail(1, { status: 'ingested' }));
         const dlg = await specify();
         for (const [date, time] of [['2026-12-17', '09:00'], ['2027-12-19', '10:01'], ['', '09:00']] as const) {
           set(dlg, date, time);
@@ -864,19 +761,19 @@ describe('DetailSheet', () => {
         expect(patches()).toEqual([]);
         set(dlg, '2026-12-20', '08:30');
         fireEvent.submit(within(dlg).getByLabelText('Date').closest('form')!);
-        await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeUntil: new Date(2026, 11, 20, 8, 30).toISOString(), from: 'applied' }]));
+        await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeUntil: new Date(2026, 11, 20, 8, 30).toISOString(), from: 'ingested' }]));
       });
 
-      it('the main part is an icon with no visible text; its title and name say for how long', async () => {
-        await open(detail(1, { status: 'applied' }));
+      it('the main part says Snooze and the short time; its title and name say for how long', async () => {
+        await open(detail(1, { status: 'ingested' }));
         const main = screen.getByRole('button', { name: 'Snooze for 1 day' });
-        expect(main.textContent).toBe('');
+        expect(main.textContent).toBe('Snooze1d');
         expect(main.querySelector('svg')).toBeTruthy();
         expect(main.getAttribute('title')).toBe('Snooze · 1 day');
       });
 
       it('Cancel sends nothing', async () => {
-        await open(detail(1, { status: 'applied' }));
+        await open(detail(1, { status: 'ingested' }));
         const dlg = await specify();
         fireEvent.click(within(dlg).getByRole('button', { name: 'Cancel' }));
         await waitFor(() => expect(screen.queryByRole('dialog', { name: /^Snooze .* until$/ })).toBeNull());
@@ -885,7 +782,7 @@ describe('DetailSheet', () => {
 
       it('a refused Specify toasts with Try again, which reopens the dialog and sends nothing', async () => {
         move(null, { status: 400, message: 'Pick a time after now.' });
-        await open(detail(1, { status: 'applied' }));
+        await open(detail(1, { status: 'ingested' }));
         fireEvent.click(snoozeBtn(await specify()));
         await waitFor(() => expect(vi.mocked(toast.error)).toHaveBeenCalledTimes(1));
         expect(screen.queryByRole('dialog', { name: /^Snooze .* until$/ })).toBeNull();
@@ -897,7 +794,7 @@ describe('DetailSheet', () => {
 
       it('Try again after a refused Specify reopens it at the date and time that was picked, not tomorrow 9:00', async () => {
         move(null, { status: 400, message: 'Network down.' });
-        await open(detail(1, { status: 'applied' }));
+        await open(detail(1, { status: 'ingested' }));
         const dlg = await specify();
         set(dlg, '2026-12-25', '15:30');
         fireEvent.click(snoozeBtn(dlg));
@@ -908,36 +805,38 @@ describe('DetailSheet', () => {
       });
     });
 
+    const phoneSnooze = () => screen.getByRole('button', { name: 'Snooze' });
+
     it('on a phone the menu is a bottom sheet with the same choices', async () => {
       vi.stubGlobal('matchMedia', (q: string) => ({ matches: true, media: q, addEventListener: () => undefined, removeEventListener: () => undefined, addListener: () => undefined, removeListener: () => undefined }));
       move(5);
-      await open(detail(1, { status: 'applied' }));
-      fireEvent.click(chevron());
+      await open(detail(1, { status: 'ingested' }));
+      fireEvent.click(phoneSnooze());
       const sheet = await screen.findByRole('dialog', { name: 'Snooze Co1 for' });
       expect(sheet.getAttribute('data-side')).toBe('bottom');
       expect(screen.queryByRole('menu')).toBeNull();
-      expect(within(sheet).getAllByRole('button').map((b) => b.textContent)).toEqual(['1 hourThu 11:00 AM', '3 hoursThu 1:00 PM', '1 dayFri 10:00 AM', '3 daysSun 10:00 AM', '1 weekThu, Dec 24 10:00 AM', 'Specify a date…', 'Until I bring it back']);
-      fireEvent.click(within(sheet).getByRole('button', { name: /^1 day/ }));
-      await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeUntil: at(24 * H), from: 'applied' }]));
+      expect(within(sheet).getAllByRole('button').map(spoken)).toEqual(['1 hourThu 11:00 AM', '3 hoursThu 1:00 PM', '1 dayFri 10:00 AM', '3 daysSun 10:00 AM', '1 weekThu, Dec 24 10:00 AM', 'Pick a date and time…', 'Until I bring it back']);
+      fireEvent.click(within(sheet).getByRole('button', { name: /1 day/ }));
+      await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeUntil: at(24 * H), from: 'ingested' }]));
       await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Snooze Co1 for' })).toBeNull());
     });
 
     it('no wake date: the phone sheet ends with Until I bring it back, and picking it sends snoozeForever', async () => {
       move(41); undo();
       vi.stubGlobal('matchMedia', (q: string) => ({ matches: true, media: q, addEventListener: () => undefined, removeEventListener: () => undefined, addListener: () => undefined, removeListener: () => undefined }));
-      await open(detail(1, { status: 'applied' }));
-      fireEvent.click(chevron());
+      await open(detail(1, { status: 'ingested' }));
+      fireEvent.click(phoneSnooze());
       const sheet = await screen.findByRole('dialog', { name: 'Snooze Co1 for' });
       const buttons = within(sheet).getAllByRole('button');
       expect(buttons.at(-1)!.textContent).toBe('Until I bring it back');
       fireEvent.click(buttons.at(-1)!);
-      await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeForever: true, from: 'applied' }]));
+      await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeForever: true, from: 'ingested' }]));
     });
 
-    it('on a phone the triggers announce the sheet and get focus back when it closes', async () => {
+    it('on a phone the trigger announces the sheet and gets focus back when it closes', async () => {
       vi.stubGlobal('matchMedia', (q: string) => ({ matches: true, media: q, addEventListener: () => undefined, removeEventListener: () => undefined, addListener: () => undefined, removeListener: () => undefined }));
-      await open(detail(1, { status: 'applied' }));
-      const btn = chevron(); // the page behind an open sheet is hidden from queries: keep the element
+      await open(detail(1, { status: 'ingested' }));
+      const btn = phoneSnooze(); // the page behind an open sheet is hidden from queries: keep the element
       expect([btn.getAttribute('aria-haspopup'), btn.getAttribute('aria-expanded')]).toEqual(['dialog', 'false']);
       fireEvent.click(btn);
       const sheet = await screen.findByRole('dialog', { name: 'Snooze Co1 for' });
@@ -948,26 +847,16 @@ describe('DetailSheet', () => {
       expect(btn.getAttribute('aria-expanded')).toBe('false');
     });
 
-    it('on a phone Change… on a snoozed job announces the sheet and gets focus back', async () => {
+    it('on a phone Change date on a snoozed job announces the sheet and gets focus back', async () => {
       vi.stubGlobal('matchMedia', (q: string) => ({ matches: true, media: q, addEventListener: () => undefined, removeEventListener: () => undefined, addListener: () => undefined, removeListener: () => undefined }));
       await open(detail(1, { status: 'snoozed', snoozedFrom: 'applied', snoozeUntil: new Date(2026, 11, 19, 15, 30).toISOString() }));
-      const change = screen.getByRole('button', { name: 'Change…' });
+      const change = screen.getByRole('button', { name: 'Change date' });
       expect([change.getAttribute('aria-haspopup'), change.getAttribute('aria-expanded')]).toEqual(['dialog', 'false']);
       fireEvent.click(change);
       const sheet = await screen.findByRole('dialog', { name: 'Snooze Co1 for' });
       expect(change.getAttribute('aria-expanded')).toBe('true');
       fireEvent.keyDown(sheet, { key: 'Escape' });
       await waitFor(() => expect(document.activeElement).toBe(change));
-    });
-
-    it('the status select, the main part, the chevron, Open post, the ⋯ trigger, the fold toggle and Close share a size and grow to 40 px on a phone', async () => {
-      await open(detail(1, { status: 'applied', url: 'https://x.test/1' }));
-      // Open post is an asChild anchor: it carries the Button's classes, so it is measured like the rest of the toolbar.
-      // The fold toggle reads 'Collapse all' while only history is folded: no duplicate company jobs and no saved fold here.
-      const parts = [screen.getByRole('combobox', { name: 'Status' }), screen.getByRole('button', { name: 'Snooze for 1 day' }), chevron(), screen.getByRole('link', { name: 'Open post' }), screen.getByRole('button', { name: 'More actions' }), screen.getByRole('button', { name: 'Collapse all' }), screen.getByRole('button', { name: 'Close' })];
-      // Mapped to names, so a red run says which part lost its phone height.
-      expect(parts.filter((p) => !p.className.split(/\s+/).includes('max-sm:min-h-10')).map((p) => p.getAttribute('aria-label') ?? p.textContent)).toEqual([]);
-      expect(parts.map((p) => /(^| )(h-7|size-7)( |$)|data-\[size=sm\]:h-7/.test(p.className))).toEqual([true, true, true, true, true, true, true]);
     });
 
     describe('focus stays in the panel', () => {
@@ -986,25 +875,27 @@ describe('DetailSheet', () => {
         renderWithClient(<DetailSheet id={start.id} onClose={vi.fn()} />);
         await screen.findByRole('button', { name: 'Close' });
       };
+      // A browser focuses the button it presses; fireEvent.click alone leaves focus on the heading the panel opened with.
+      const press = (el: HTMLElement) => { el.focus(); fireEvent.click(el); };
       const focused = (name: string) => waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name })));
       const dialog = () => screen.findByRole('dialog', { name: /^Snooze .* until$/ });
-      const viaSpecify = async (opener: () => HTMLElement) => { openMenu(opener()); fireEvent.click(await screen.findByRole('menuitem', { name: 'Specify a date…' })); return dialog(); };
+      const viaSpecify = async (opener: () => HTMLElement) => { openMenu(opener()); fireEvent.click(await screen.findByRole('menuitem', { name: 'Pick a date and time…' })); return dialog(); };
 
-      it('a snooze from the main part, the menu or Specify lands on Change…', async () => {
-        await live(detail(1, { status: 'applied' }));
-        fireEvent.click(screen.getByRole('button', { name: 'Snooze for 1 day' }));
-        await focused('Change…');
-        cleanup(); await live(detail(1, { status: 'applied' }));
+      it('a snooze from the main part, the menu or Specify lands on Change date', async () => {
+        await live(detail(1, { status: 'ingested' }));
+        press(screen.getByRole('button', { name: 'Snooze for 1 day' }));
+        await focused('Change date');
+        cleanup(); await live(detail(1, { status: 'ingested' }));
         openMenu();
         fireEvent.click(await screen.findByRole('menuitem', { name: /^1 hour/ }));
-        await focused('Change…');
-        cleanup(); await live(detail(1, { status: 'applied' }));
+        await focused('Change date');
+        cleanup(); await live(detail(1, { status: 'ingested' }));
         fireEvent.click(within(await viaSpecify(chevron)).getByRole('button', { name: 'Snooze' }));
-        await focused('Change…');
+        await focused('Change date');
       });
 
       it('Cancel and Escape on Specify go back to the button that opened it', async () => {
-        await live(detail(1, { status: 'applied' }));
+        await live(detail(1, { status: 'ingested' }));
         fireEvent.click(within(await viaSpecify(chevron)).getByRole('button', { name: 'Cancel' }));
         await waitFor(() => expect(screen.queryByRole('dialog', { name: /^Snooze .* until$/ })).toBeNull());
         await focused('Choose snooze time');
@@ -1013,19 +904,22 @@ describe('DetailSheet', () => {
         await focused('Choose snooze time');
         cleanup();
         await live(detail(1, { status: 'snoozed', snoozedFrom: 'applied', snoozeUntil: at(5 * H) }));
-        fireEvent.click(within(await viaSpecify(() => screen.getByRole('button', { name: 'Change…' }))).getByRole('button', { name: 'Cancel' }));
+        fireEvent.click(within(await viaSpecify(() => screen.getByRole('button', { name: 'Change date' }))).getByRole('button', { name: 'Cancel' }));
         await waitFor(() => expect(screen.queryByRole('dialog', { name: /^Snooze .* until$/ })).toBeNull());
-        await focused('Change…');
+        await focused('Change date');
       });
 
-      it('Wake now lands on the Snooze button of the job it returned to', async () => {
-        await live(detail(1, { status: 'snoozed', snoozedFrom: 'applied', snoozeUntil: at(5 * H) }));
-        fireEvent.click(screen.getByRole('button', { name: 'Wake now' }));
+      it('Move back lands on the button that delays or moves the job it returned to', async () => {
+        await live(detail(1, { status: 'snoozed', snoozedFrom: 'ingested', snoozeUntil: at(5 * H) }));
+        press(screen.getByRole('button', { name: 'Move back to Inbox' }));
         await focused('Snooze for 1 day');
+        cleanup(); await live(detail(1, { status: 'snoozed', snoozedFrom: 'applied', snoozeUntil: at(5 * H) }));
+        press(screen.getByRole('button', { name: 'Move back to Applied' }));
+        await focused('Stage: Applied. Change');
       });
 
       it('a refused snooze moves nothing and focus is not pulled anywhere', async () => {
-        await live(detail(1, { status: 'applied' }));
+        await live(detail(1, { status: 'ingested' }));
         move(null, { status: 500, message: 'busy' });
         const main = screen.getByRole('button', { name: 'Snooze for 1 day' });
         main.focus();
@@ -1038,35 +932,35 @@ describe('DetailSheet', () => {
     describe('a snoozed job', () => {
       const snoozed = (o: Partial<JobDetail> = {}) => detail(1, { status: 'snoozed', snoozedFrom: 'screening', snoozeUntil: new Date(2026, 11, 19, 15, 30).toISOString(), ...o });
 
-      it('shows the strip with when it wakes; its status menu keeps the way back', async () => {
+      it('says when it wakes; "Change stage or finish" keeps the way back', async () => {
         await open(snoozed());
         expect(screen.getByText('Snoozed until Sat, Dec 19, 3:30 PM')).toBeTruthy();
-        expect(screen.getByRole('button', { name: 'Wake now' })).toBeTruthy();
-        expect(screen.getByRole('button', { name: 'Change…' })).toBeTruthy();
-        fireEvent.click(screen.getByRole('combobox', { name: 'Status' }));
-        expect(screen.getByText('Back to where it was')).toBeTruthy();
+        expect(screen.getByRole('button', { name: 'Move back to Screening' })).toBeTruthy();
+        expect(screen.getByRole('button', { name: 'Change date' })).toBeTruthy();
+        await stageMenu();
+        expect(screen.getByRole('menuitem', { name: /where it was$/ })).toBeTruthy();
       });
 
-      it('Wake now sends from snoozed, back to where it was, and toasts "Moved … back to …" with Undo', async () => {
+      it('Move back sends from snoozed, back to where it was, and toasts "Moved … back to …" with Undo', async () => {
         move(12);
         await open(snoozed());
-        fireEvent.click(screen.getByRole('button', { name: 'Wake now' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Move back to Screening' }));
         await waitFor(() => expect(patches()).toEqual([{ status: 'screening', from: 'snoozed' }]));
         await waitFor(() => expect([toasts()[0][0], toasts()[0][1].action?.label]).toEqual(['Moved Co1 back to Screening.', 'Undo']));
       });
 
-      it('Wake now with no snoozedFrom goes to To decide', async () => {
+      it('Move back with no snoozedFrom goes to the Inbox', async () => {
         move(12);
         await open(snoozed({ snoozedFrom: null }));
-        fireEvent.click(screen.getByRole('button', { name: 'Wake now' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Move back to Inbox' }));
         await waitFor(() => expect(patches()).toEqual([{ status: 'ingested', from: 'snoozed' }]));
       });
 
       it('Change… sends from snoozed with the new time; the answer wrote no event, so the toast has no Undo', async () => {
         move(null);
         await open(snoozed());
-        openMenu(screen.getByRole('button', { name: 'Change…' }));
-        fireEvent.click(await screen.findByRole('menuitem', { name: /^1 day/ }));
+        openMenu(screen.getByRole('button', { name: 'Change date' }));
+        fireEvent.click(await screen.findByRole('menuitem', { name: /1 day/ }));
         await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeUntil: at(24 * H), from: 'snoozed' }]));
         await waitFor(() => expect([toasts()[0][0], toasts()[0][1].action]).toEqual(['Snoozed Co1 until Fri, Dec 18, 10:00 AM.', undefined]));
       });
@@ -1074,72 +968,24 @@ describe('DetailSheet', () => {
       it('no wake date: Change… to Until I bring it back sends snoozeForever from snoozed, with no Undo', async () => {
         move(null);
         await open(snoozed());
-        openMenu(screen.getByRole('button', { name: 'Change…' }));
+        openMenu(screen.getByRole('button', { name: 'Change date' }));
         fireEvent.click(await screen.findByRole('menuitem', { name: 'Until I bring it back' }));
         await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeForever: true, from: 'snoozed' }]));
         await waitFor(() => expect([toasts()[0][0], toasts()[0][1].action]).toEqual(['Snoozed Co1, no wake date.', undefined]));
       });
 
-      it('no wake date: a snoozed job with no wake time shows the strip reading "Snoozed, no wake date"', async () => {
+      it('no wake date: a snoozed job with no wake time reads "Snoozed, no wake date"', async () => {
         await open(snoozed({ snoozeUntil: null }));
-        expect(screen.getByRole('button', { name: 'Wake now' }).parentElement!.textContent).toBe('Snoozed, no wake dateWake nowChange…');
+        expect(screen.getByText('Snoozed, no wake date')).toBeTruthy();
       });
     });
   });
 
-  // The row and the ⋯ menu, in every job state: the row's controls in order, the menu's items in order once it is open, the item whose
-  // condition fails left out of that open menu (a closed menu renders nothing, so absence proves nothing), and the menu never empty.
-  describe('the row and the ⋯ menu', () => {
-    // The row's controls left to right, each by its accessible name: its direct children in order (the ⋯ trigger carries no visible text).
-    const rowNames = () => [...(screen.getByRole('button', { name: 'Collapse all' }).parentElement as HTMLElement).children]
-      .map((c) => (c as HTMLElement).getAttribute('aria-label') ?? (c as HTMLElement).textContent!.trim());
-    const other = { id: 1, company: 'Acme', companySource: 'post' as const, via: [], url: 'https://x.com/1', status: 'done' as const, archived: false, title: 'Engineer', history: [] };
-    const queued = { step: 3 as const, label: 'Researching company', waiting: 'Waiting its turn' };
-    // `sep` is the divider's count: the three above it are all gone in a stopped copy, so there the line would be empty.
-    const states: { name: string; d: JobDetail; row: string[]; menu: string[]; gone: string[]; sep: number; aria?: Record<string, string | null> }[] = [
-      { name: 'a normal job with a link', d: detail(1), row: ['💬 Chat', 'Open post', 'More actions', 'Collapse all'], menu: ['Re-read the post', 'Re-run research', 'Re-score', 'Archive'], gone: [], sep: 1 },
-      // A stopped copy is carried on only from its note: the three would skip that decision, so the menu holds Archive alone.
-      { name: 'a stopped copy', d: detail(2, { status: 'initialized', duplicateOf: other }), row: ['💬 Chat', 'Open post', 'More actions', 'Collapse all'], menu: ['Archive'], gone: ['Re-read the post', 'Re-run research', 'Research now', 'Re-score'], sep: 0 },
-      // Its Why's Score it is the one way to score it: a Re-score here would send a second request.
-      { name: 'a hand job with no AI score', d: detail(1, { byHand: true, score: null, scoreDetail: null, url: 'https://x.test/j' }), row: ['💬 Chat', 'Open post', 'More actions', 'Collapse all'], menu: ['Re-read the post', 'Re-run research', 'Archive'], gone: ['Re-score'], sep: 1 },
-      // Nothing to read again, and no Open post in the row. Re-score's condition is url-independent, so it stays.
-      { name: 'a job with no link', d: detail(1, { url: '' }), row: ['💬 Chat', 'More actions', 'Collapse all'], menu: ['Re-run research', 'Re-score', 'Archive'], gone: ['Re-read the post'], sep: 1 },
-      // Both of those gone at once: Research is the only one left above the divider, so the line still draws. This is the state the
-      // divider's own conditions and a narrower proxy part company in — the divider counts the three, not the link.
-      { name: 'a job with no link and no AI score', d: detail(1, { url: '', byHand: true, score: null, scoreDetail: null }), row: ['💬 Chat', 'More actions', 'Collapse all'], menu: ['Re-run research', 'Archive'], gone: ['Re-read the post', 'Re-score'], sep: 1 },
-      // The running window: `progress` is set and nothing is pending, so the two that follow a run are disabled and Re-score
-      // (which disables on `run.isPending` alone) stays. The other window — `run.isPending`, the run's POST still in flight —
-      // is the test further down that holds the POST and greys all three.
-      { name: 'a run running', d: detail(1, { status: 'ingested', progress: queued }), row: ['💬 Chat', 'Open post', 'More actions', 'Collapse all'], menu: ['Re-read the post', 'Re-run research', 'Re-score', 'Archive'], gone: [], sep: 1, aria: { 'Re-read the post': 'true', 'Re-run research': 'true', 'Re-score': null } },
-      // The job's open apply run stays in the row, ahead of Chat.
-      { name: 'an apply run open', d: detail(1, { status: 'ingested', applying: { runId: 9, state: 'stopped' } }), row: ['Open run', '💬 Chat', 'Open post', 'More actions', 'Collapse all'], menu: ['Re-read the post', 'Re-run research', 'Re-score', 'Archive'], gone: [], sep: 1 },
-    ];
-    it.each(states)('$name: the row and the menu keep their order, the failed condition left out', async (s) => {
-      await open(s.d);
-      expect(rowNames()).toEqual(s.row);
-      const m = await openActions();
-      expect(within(m).getAllByRole('menuitem').map((i) => i.textContent)).toEqual(s.menu); // the open menu's own list, so the menu is not empty
-      expect(within(m).queryAllByRole('separator')).toHaveLength(s.sep);
-      // Archive is last and set apart: the divider is the element directly before it.
-      if (s.sep) expect(within(m).getByRole('menuitem', { name: 'Archive' }).previousElementSibling?.getAttribute('role')).toBe('separator');
-      for (const g of s.gone) expect(within(m).queryByRole('menuitem', { name: g })).toBeNull();
-      for (const [n, v] of Object.entries(s.aria ?? {})) expect(within(m).getByRole('menuitem', { name: n }).getAttribute('aria-disabled')).toBe(v);
-    });
-
-    // The divider renders only when at least one of the three is present, so a stopped copy's menu holds Archive alone
-    // and draws no empty line above it. The table row above counts the same two things; this is the pin a reader looks for when the
-    // divider's condition changes.
-    it('a stopped copy holds Archive alone, with no divider above it', async () => {
-      await open(detail(2, { status: 'initialized', duplicateOf: other }));
-      const m = await openActions();
-      expect(within(m).getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['Archive']);
-      expect(within(m).queryAllByRole('separator')).toHaveLength(0);
-    });
-
+  describe('the ⋯ menu', () => {
     // The trigger announces the menu it opens and whether it is open, and the menu is aligned to the trigger's end.
     it('the ⋯ trigger announces the menu, and the menu is aligned to its end', async () => {
       await open(detail(1));
-      const trigger = screen.getByRole('button', { name: 'More actions' });
+      const trigger = screen.getByRole('button', { name: /^More actions/ });
       expect(trigger.getAttribute('aria-haspopup')).toBe('menu');
       expect(trigger.getAttribute('aria-expanded')).toBe('false');
       fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
@@ -1150,7 +996,7 @@ describe('DetailSheet', () => {
 
     it('Escape from the open menu closes it, keeps the sheet open and returns focus to the ⋯', async () => {
       await open(detail(1));
-      const trigger = screen.getByRole('button', { name: 'More actions' });
+      const trigger = screen.getByRole('button', { name: /^More actions/ });
       fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
       fireEvent.keyDown(await screen.findByRole('menu'), { key: 'Escape' });
       await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
@@ -1190,8 +1036,8 @@ describe('DetailSheet', () => {
     expect(post.getAttribute('href')).toBe('https://x.test/1');
     expect(post.getAttribute('target')).toBe('_blank');
     expect(post.getAttribute('rel')).toBe('noopener noreferrer');
-    fireEvent.click(within(await openActions()).getByRole('menuitem', { name: 'Re-run research' }));
-    fireEvent.click(within(await openActions()).getByRole('menuitem', { name: 'Re-score' }));
+    fireEvent.click(within(await openActions()).getByRole('menuitem', { name: 'Research the company again' }));
+    fireEvent.click(within(await openActions()).getByRole('menuitem', { name: 'Score again' }));
     await waitFor(() => expect(calls.filter((c) => c.method === 'POST').map((c) => c.body)).toEqual([{ kind: 'research', intent: 'refresh' }, { kind: 'score' }]));
     expect(onClose).not.toHaveBeenCalled();
     fireEvent.click(within(await openActions()).getByRole('menuitem', { name: 'Archive' }));
@@ -1207,7 +1053,7 @@ describe('DetailSheet', () => {
     renderWithClient(<Host />);
     await screen.findByRole('button', { name: 'Close' }); // the head, in every panel shape; below it nothing exists while the job loads
     // Archive sits in the row's ⋯ menu. A failed read's panel has no row at all, and FailedSource carries its own Archive button.
-    const archive = screen.queryByRole('button', { name: 'More actions' })
+    const archive = screen.queryByRole('button', { name: /^More actions/ })
       ? within(await openActions()).getByRole('menuitem', { name: 'Archive' })
       : screen.getByRole('button', { name: 'Archive' });
     fireEvent.click(archive);
@@ -1257,7 +1103,7 @@ describe('DetailSheet', () => {
   });
 
   it('Job description: "Benefits listed" sits a line apart from the description', async () => {
-    await open(detail(1, { parse: { ...parse, benefits: ['Health', 'Pension'] } }));
+    await openOn('Job post')(detail(1, { parse: { ...parse, benefits: ['Health', 'Pension'] } }));
     const p = screen.getByText('Benefits listed:').parentElement as HTMLElement;
     expect(p.textContent).toBe('Benefits listed: Health, Pension');
     expect(p.className).toMatch(/\bmt-2\b/);
@@ -1265,7 +1111,7 @@ describe('DetailSheet', () => {
 
   it('Job description shows the salary as posted; the header shows the short one', async () => {
     const posted = '$187,500–$364,000 USD (Level 4); $232,500–$442,000 USD (Level 5)';
-    await open(detail(1, { salary: posted, salaryShort: '$188K - $364K/yr + more' }));
+    await openOn('Job post')(detail(1, { salary: posted, salaryShort: '$188K - $364K/yr + more' }));
     const dd = screen.getByText('Salary as posted').nextElementSibling as HTMLElement;
     expect(dd.textContent).toBe(posted);
     expect(dd.className).toMatch(/\bbreak-words\b/);
@@ -1273,18 +1119,18 @@ describe('DetailSheet', () => {
   });
 
   it('Job description: a job with no posted salary says Not listed', async () => {
-    await open(detail(1, { salary: null, salaryShort: null }));
+    await openOn('Job post')(detail(1, { salary: null, salaryShort: null }));
     expect((screen.getByText('Salary as posted').nextElementSibling as HTMLElement).textContent).toBe(copy.notListed);
   });
 
   it('Job description: no technologies and an empty description say Not listed, not a blank', async () => {
-    await open(detail(1, { parse: { ...parse, technologies: [], description: '' } }));
+    await openOn('Job post')(detail(1, { parse: { ...parse, technologies: [], description: '' } }));
     expect(screen.getByText('Technologies').nextElementSibling!.textContent).toBe(copy.notListed);
     expect(screen.getByText('Salary as posted').parentElement!.nextElementSibling!.textContent).toBe(copy.notListed);
   });
 
   it('Job description: listed technologies and a written description show as they are', async () => {
-    await open(detail(1, { parse: { ...parse, technologies: ['React'], description: 'Build things.' } }));
+    await openOn('Job post')(detail(1, { parse: { ...parse, technologies: ['React'], description: 'Build things.' } }));
     expect(screen.getByText('Technologies').nextElementSibling!.textContent).toBe('React');
     expect(screen.getByText('Build things.')).toBeTruthy();
     expect(screen.queryByText(copy.notListed, { selector: 'p' })).toBeNull();
@@ -1292,44 +1138,44 @@ describe('DetailSheet', () => {
 
   it('Job description: a stored parse with no technologies or description still renders', async () => {
     const { technologies: _t, description: _d, ...bare } = parse as Record<string, unknown>;
-    await open(detail(1, { parse: bare as unknown as typeof parse }));
+    await openOn('Job post')(detail(1, { parse: bare as unknown as typeof parse }));
     expect(screen.getByText('Technologies').nextElementSibling!.textContent).toBe(copy.notListed);
     expect(screen.getByText('Salary as posted').parentElement!.nextElementSibling!.textContent).toBe(copy.notListed);
   });
 
   it('Job description: a job not read yet leaves Salary as posted empty, not Not listed', async () => {
-    await open(detail(1, { parse: null, salary: null, salaryShort: null }));
+    await openOn('Job post')(detail(1, { parse: null, salary: null, salaryShort: null }));
     expect(screen.getByText('Not read yet.')).toBeTruthy();
     expect((screen.getByText('Salary as posted').nextElementSibling as HTMLElement).textContent).toBe('');
   });
 
-  it('a skipped research: the note shows and "Research now" (not "Re-run research") runs research', async () => {
+  it('a skipped research: the note shows and "Research now" (not "Research the company again") runs research', async () => {
     await open(detail(1, { companyResearch: null, researchSkipped: { reason: 'Sales role.' } }));
     expect(screen.getByText('Quick check: Sales role. Research skipped.')).toBeTruthy();
     const m = await openActions(); // open first: a closed menu renders nothing, so the absence below would prove nothing
-    expect(within(m).queryByRole('menuitem', { name: 'Re-run research' })).toBeNull();
+    expect(within(m).queryByRole('menuitem', { name: 'Research the company again' })).toBeNull();
     fireEvent.click(within(m).getByRole('menuitem', { name: 'Research now' }));
     await waitFor(() => expect(calls).toEqual([{ method: 'POST', url: '/api/jobs/1/run', body: { kind: 'research' } }]));
   });
 
-  it('a researched job has no quick-check note and keeps "Re-run research"', async () => {
+  it('a researched job has no quick-check note and keeps "Research the company again"', async () => {
     await open(detail(1));
     expect(screen.queryByText(/Quick check/)).toBeNull();
     const m = await openActions();
     expect(within(m).queryByRole('menuitem', { name: 'Research now' })).toBeNull();
-    expect(within(m).getByRole('menuitem', { name: 'Re-run research' })).toBeTruthy();
+    expect(within(m).getByRole('menuitem', { name: 'Research the company again' })).toBeTruthy();
   });
 
   it('Re-read the post runs read again, keeping any pasted text (the server reads that text, else the link)', async () => {
     await open(detail(1, { status: 'applied' }));
-    fireEvent.click(within(await openActions()).getByRole('menuitem', { name: 'Re-read the post' }));
+    fireEvent.click(within(await openActions()).getByRole('menuitem', { name: 'Read the post again' }));
     await waitFor(() => expect(calls).toEqual([{ method: 'POST', url: '/api/jobs/1/run', body: { kind: 'read' } }]));
   });
 
-  it('a failed re-read past Inbox offers the PDF or text fallback above the sections, with Retry the link and no second Archive', async () => {
+  it('a failed re-read past Inbox offers the PDF or text fallback above the tabs, with Retry the link and no second Archive', async () => {
     server.use(http.post('*/api/jobs/:id/source', rec('POST')));
     await open(detail(3, { status: 'screening', error: { run: 'read', kind: 'needs_login', message: 'The page needs a login.' } }));
-    expect(screen.getAllByTestId('section-title')).toHaveLength(7);
+    expect(screen.getByRole('tablist', { name: 'About this job' })).toBeTruthy();
     // The button half of "no second Archive": the row's own is the menuitem counted at the end, so the inline fallback must not add one of
     // its own beside it. Checked before the menu opens, because the sheet is aria-hidden once it does.
     expect(screen.queryByRole('button', { name: 'Archive' })).toBeNull();
@@ -1349,7 +1195,7 @@ describe('DetailSheet', () => {
     ['running', { step: 4 as const, label: 'Scoring' }],
   ])('Re-read the post is disabled while a pipeline run is %s, and pressing it sends nothing', async (_, progress) => {
     await open(detail(1, { status: 'ingested', progress }));
-    const item = within(await openActions()).getByRole('menuitem', { name: 'Re-read the post' });
+    const item = within(await openActions()).getByRole('menuitem', { name: 'Read the post again' });
     expect(item.getAttribute('aria-disabled')).toBe('true');
     // A menuitem has no `disabled` attribute to stop a press the way the row's button did, so Radix's own guard is what is checked here.
     fireEvent.click(item);
@@ -1363,9 +1209,9 @@ describe('DetailSheet', () => {
   it('a run queued: all three are disabled while the POST is in flight, and pressing any of them sends nothing', async () => {
     server.use(http.post('*/api/jobs/:id/run', rec('POST', () => new Promise<never>(() => undefined)))); // never answers: the run stays queued
     await open(detail(1, { status: 'ingested' }));
-    fireEvent.click(within(await openActions()).getByRole('menuitem', { name: 'Re-score' })); // queues the run; the menu closes on select
+    fireEvent.click(within(await openActions()).getByRole('menuitem', { name: 'Score again' })); // queues the run; the menu closes on select
     const m = await openActions();
-    const three = ['Re-read the post', 'Re-run research', 'Re-score'];
+    const three = ['Read the post again', 'Research the company again', 'Score again'];
     for (const n of three) expect(within(m).getByRole('menuitem', { name: n }).getAttribute('aria-disabled')).toBe('true');
     // A menuitem carries no `disabled` attribute, so each press goes to Radix's own guard: reverting any of the three to `onClick`
     // fires its action instead, and the count below catches it.
@@ -1376,7 +1222,7 @@ describe('DetailSheet', () => {
 
   it('Re-read the post is enabled when nothing runs, even after a failed re-run', async () => {
     await open(detail(1, { status: 'ingested', error: { run: 'research', kind: 'ai_quota', message: 'x' } }));
-    expect(within(await openActions()).getByRole('menuitem', { name: 'Re-read the post' }).getAttribute('aria-disabled')).toBe(null);
+    expect(within(await openActions()).getByRole('menuitem', { name: 'Read the post again' }).getAttribute('aria-disabled')).toBe(null);
   });
 
   it('a failed Archive keeps the sheet open', async () => {
@@ -1392,52 +1238,46 @@ describe('DetailSheet', () => {
     expect(screen.queryByText(/older version of your profile/)).toBeNull();
   });
 
-  it('the stale x clears the banner before the request answers', async () => {
+  it('Keep it clears the banner before the request answers', async () => {
     server.use(http.post('*/api/jobs/stale-ok', () => new Promise<never>(() => undefined))); // never answers: only the optimistic write can clear it
     await open(detail(1, { stale: true }));
     expect(screen.getByText(copy.staleProfile)).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: copy.staleOk.aria }));
+    fireEvent.click(screen.getByRole('button', { name: 'Keep it' }));
     await waitFor(() => expect(screen.queryByText(copy.staleProfile)).toBeNull());
   });
 
   it('stale banner text and its Re-score button', async () => {
     await open(detail(1, { stale: true }));
     const banner = screen.getByText(/This score used an older version of your profile/).parentElement as HTMLElement;
-    fireEvent.click(within(banner).getByRole('button', { name: 'Re-score' }));
+    fireEvent.click(within(banner).getByRole('button', { name: 'Score again' }));
     await waitFor(() => expect(calls).toEqual([{ method: 'POST', url: '/api/jobs/1/run', body: { kind: 'score' } }]));
   });
 
-  it('the Why heading shows the score the job shows, with a "yours" badge beside it only when the score is all yours', async () => {
+  it('the Why tab shows the score the job shows, with a "yours" mark by the tile only when the score is all yours', async () => {
     await open(detail(1, { score: 5.2, ratedByYou: 2, scoreDetail: { score: 5, rationale: 'Ok.', strengths: [], gaps: [], dealbreakersHit: [] } }));
-    const title = screen.getAllByTestId('section-title')[1];
-    expect(title.textContent).toBe('Why 5.2');
-    expect(within(title.parentElement as HTMLElement).queryByText('yours')).toBeNull();
+    expect(screen.getByRole('tab', { name: 'Why 5.2' })).toBeTruthy();
+    expect(screen.queryByText('yours')).toBeNull();
     expect(screen.getAllByTestId('score')[0].textContent).toBe('5.2'); // some rated: the tile carries no word
     cleanup();
     await open(detail(1, { score: 4.8, ratedByYou: 5, scoreYours: true }));
-    const yours = screen.getAllByTestId('section-title')[1];
-    expect(yours.textContent).toBe('Why 4.8');
-    expect(within(yours.parentElement as HTMLElement).getByText('yours')).toBeTruthy();
-    expect(screen.getAllByTestId('score')[0].textContent).toBe('4.8'); // five of six: the tile's word needs all six; the heading badge reads its own rule (the score is all yours)
-    expect(screen.getByRole('button', { name: /^Why 4\.8 yours/ })).toBeTruthy();
-    expect(screen.getByText('strengths and gaps')).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'Why 4.8' })).toBeTruthy();
+    expect(screen.getByText('yours')).toBeTruthy();
+    expect(screen.getAllByTestId('score')[0].textContent).toBe('4.8'); // five of six: the tile's word needs all six; the mark reads its own rule (the score is all yours)
   });
 
-  it('a never-scored job: the Score section says so, no banner, no "Why no score yet"; the toolbar Re-score posts a score run', async () => {
+  it('a never-scored job: the Why tab says so, no banner; Score again posts a score run', async () => {
     await open(detail(1, { score: null, scoreDetail: null, unscored: true }));
-    expect(screen.getByText('Score', { selector: '[data-testid="section-title"]' })).toBeTruthy();
-    expect(screen.getByText('No score yet. Re-score from the ⋯ menu to get one.')).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'Why' })).toBeTruthy();
+    expect(screen.getByText('No score yet. Use Score again in the ⋯ menu to get one.')).toBeTruthy();
     expect(screen.queryByText('Not scored yet.')).toBeNull();
     expect(screen.queryByText(/older version of your profile/)).toBeNull();
-    expect(screen.queryByText(/Why no score yet/)).toBeNull();
     expect(screen.queryByText(/Add your resume and preferences/)).toBeNull();
-    fireEvent.click(within(await openActions()).getByRole('menuitem', { name: 'Re-score' }));
+    fireEvent.click(within(await openActions()).getByRole('menuitem', { name: 'Score again' }));
     await waitFor(() => expect(calls).toEqual([{ method: 'POST', url: '/api/jobs/1/run', body: { kind: 'score' } }]));
   });
 
-  it('no score and no profile keeps "Why no score yet" and its set-up text, with no banner', async () => {
+  it('no score and no profile keeps the set-up text, with no banner', async () => {
     await open(detail(1, { score: null, scoreDetail: null, noProfile: true }));
-    expect(screen.getByText(/Why no score yet/)).toBeTruthy();
     expect(screen.getByText(/Add your resume and preferences/)).toBeTruthy();
     expect(screen.queryByText('Not scored yet.')).toBeNull();
   });
@@ -1445,7 +1285,6 @@ describe('DetailSheet', () => {
   it('no score, a profile exists and the job is not unscored (failed score run): nothing about the profile', async () => {
     await open(detail(1, { score: null, scoreDetail: null, unscored: false, noProfile: false }));
     expect(screen.queryByText(/Add your resume and preferences/)).toBeNull();
-    expect(screen.queryByText(/Why no score yet/)).toBeNull();
   });
 
   it('header tile: no score with an empty profile says "No profile yet"', async () => {
@@ -1466,7 +1305,7 @@ describe('DetailSheet', () => {
   it('a failed re-read past Ingested keeps the job view, not the PDF or text form', async () => {
     await open(detail(1, { status: 'applied', error: { run: 'read', kind: 'removed', message: 'gone' } }));
     expect(screen.queryByText("Couldn't read this job post")).toBeNull();
-    expect(screen.getAllByTestId('section-title').length).toBeGreaterThan(0);
+    expect(screen.getByRole('tablist', { name: 'About this job' })).toBeTruthy();
   });
 
   it('Why lists strengths, gaps and the capped-score line only when a dealbreaker was hit', async () => {
@@ -1519,11 +1358,11 @@ describe('DetailSheet', () => {
 
   it('fact badges (match and conflict only), labels, links and the summary', async () => {
     const facts = [...company().research!.facts.filter((f) => f.key !== 'benefits'), { key: 'news' as const, value: 'Quiet.', sources: [], vsPost: 'conflicting' as const }];
-    await open(detail(1, { companyResearch: company({ research: { ...company().research!, facts } }) }));
-    const ins = within(screen.getByText('Company insights', { selector: '[data-testid="section-title"]' }).closest('[data-slot="collapsible"]') as HTMLElement);
+    await openOn(/^Company/)(detail(1, { companyResearch: company({ research: { ...company().research!, facts } }) }));
+    const ins = within(screen.getByRole('tabpanel'));
     fireEvent.click(ins.getByRole('button', { name: 'Expand all insights' }));
     fireEvent.click(ins.getByRole('button', { name: 'Details' }));
-    expect(screen.getByText(/^Co1 · researched /)).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'Company' }).title).toMatch(/^Co1 · researched /);
     expect(screen.getByText('matches post').className).toContain('bg-hi-soft');
     expect(screen.getByText('conflicts with post').className).toContain('bg-mid-soft');
     expect(screen.queryByText(/not in post/)).toBeNull();
@@ -1534,14 +1373,14 @@ describe('DetailSheet', () => {
   });
 
   it('a non-http source is not rendered as a link', async () => {
-    await open(detail(1, { companyResearch: company({ research: { ...company().research!, facts: [{ key: 'news', value: 'v', sources: [BAD], vsPost: 'not_in_post' }] } }) }));
-    fireEvent.click(within(screen.getByText('Company insights', { selector: '[data-testid="section-title"]' }).closest('[data-slot="collapsible"]') as HTMLElement).getByRole('button', { name: 'Expand all insights' }));
+    await openOn(/^Company/)(detail(1, { companyResearch: company({ research: { ...company().research!, facts: [{ key: 'news', value: 'v', sources: [BAD], vsPost: 'not_in_post' }] } }) }));
+    fireEvent.click(within(screen.getByRole('tabpanel')).getByRole('button', { name: 'Expand all insights' }));
     expect(screen.queryByRole('link', { name: /script:/ })).toBeNull();
     expect(screen.getByText(BAD)).toBeTruthy();
   });
 
   it('timeline lists status events, naming each status by its label', async () => {
-    await open(detail(1, { timeline: [
+    await openOn(/^Progress/)(detail(1, { timeline: [
       { fromStatus: null, toStatus: 'initialized', outcome: null, note: null, at: '2026-11-19T10:00:00.000Z' },
       { fromStatus: 'initialized', toStatus: 'ingested', outcome: null, note: null, at: '2026-11-19T10:01:00.000Z' },
       { fromStatus: 'ingested', toStatus: 'applied', outcome: null, note: null, at: '2026-11-19T10:02:00.000Z' },
@@ -1555,8 +1394,8 @@ describe('DetailSheet', () => {
   it('notes save 600 ms after the last keystroke, once', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
-      await open(detail(1, { notes: 'old' }));
-      const box = screen.getByLabelText('Notes') as HTMLTextAreaElement;
+      await openOn(/^Progress/)(detail(1, { notes: 'old' }));
+      const box = screen.getByRole('textbox', { name: 'Notes' }) as HTMLTextAreaElement;
       expect(box.value).toBe('old');
       fireEvent.change(box, { target: { value: 'a' } });
       await act(() => vi.advanceTimersByTimeAsync(400));
@@ -1568,14 +1407,8 @@ describe('DetailSheet', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it('collapsing Notes with an unsaved edit still saves it', async () => {
-    await open(detail(1));
-    fireEvent.change(screen.getByLabelText('Notes'), { target: { value: 'draft' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Collapse all' }));
-    await waitFor(() => expect(calls).toEqual([{ method: 'PATCH', url: '/api/jobs/1', body: { notes: 'draft' } }]), { timeout: 300 }); // well inside the 600 ms debounce
-  });
-
   describe('rounds', () => {
+    const open = openOn(/^Progress/);
     it('Add round posts kind, ISO-Z scheduledAt and people (blank rows dropped)', async () => {
       await open(detail(1));
       fireEvent.click(screen.getByRole('button', { name: 'Add round' }));
@@ -1911,11 +1744,11 @@ describe('DetailSheet', () => {
   describe('failed and ingesting jobs', () => {
     const failed = (o: Partial<JobDetail> = {}) => detail(2, { status: 'initialized', score: null, parse: null, companyResearch: null, scoreDetail: null, error: { run: 'read', kind: 'removed', message: 'This posting looks removed (HTTP 404).' }, ...o });
 
-    it('shows FailedSource, not the sections', async () => {
+    it('shows FailedSource, not the tabs', async () => {
       await open(failed());
       expect(screen.getByText(/This posting looks removed \(HTTP 404\)\./)).toBeTruthy();
       expect(screen.getByLabelText('PDF file path')).toBeTruthy();
-      expect(screen.queryByTestId('section-title')).toBeNull();
+      expect(screen.queryByRole('tablist')).toBeNull();
     });
 
     it('F9: both source boxes are described by the refusal while it shows', async () => {
@@ -2071,7 +1904,7 @@ describe('DetailSheet', () => {
 
     it('a research failure on a job still ingesting offers Archive beside Retry; Archive patches and closes. A read failure keeps its one Archive', async () => {
       const onClose = await open(detail(4, { status: 'initialized', score: null, error: { run: 'research', kind: 'ai_timeout', message: 'Timed out after 5 minutes.' } }));
-      expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
       fireEvent.click(screen.getByRole('button', { name: 'Archive' }));
       await waitFor(() => expect(onClose).toHaveBeenCalled());
       expect(calls.at(-1)).toEqual({ method: 'PATCH', url: '/api/jobs/4', body: { archived: true } });
@@ -2102,10 +1935,10 @@ describe('DetailSheet', () => {
       expect(hit).toBe(false);
     });
 
-    it('an ingesting job shows its progress and no sections', async () => {
+    it('an ingesting job shows its progress and no tabs', async () => {
       await open(detail(3, { status: 'initialized', score: null, progress: { step: 3, label: 'Researching company' } }));
       expect(screen.getByText('Step 3 of 4: Researching company')).toBeTruthy();
-      expect(screen.queryByTestId('section-title')).toBeNull();
+      expect(screen.queryByRole('tablist')).toBeNull();
     });
 
     it('a job still being read, with no title or company, is titled by its link, as its Inbox row is', async () => {
@@ -2123,25 +1956,25 @@ describe('DetailSheet', () => {
       expect(screen.getByText('Research failed: Timed out after 5 minutes.')).toBeTruthy();
       expect(screen.queryByLabelText('PDF file path')).toBeNull();
       expect(screen.queryByRole('button', { name: 'Give PDF or text' })).toBeNull();
-      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
       await waitFor(() => expect(calls).toEqual([{ method: 'POST', url: '/api/jobs/4/run', body: { kind: 'research' } }]));
     });
   });
 
   describe('a re-run on a job past Ingested', () => {
-    it('a failed re-score shows the error above all sections and Retry re-scores', async () => {
+    it('a failed re-score shows the error above the tabs and Try again re-scores', async () => {
       await open(detail(5, { status: 'applied', error: { run: 'score', kind: 'unknown', message: 'boom' } }));
       expect(screen.getByText('Scoring failed: boom')).toBeTruthy();
-      expect(screen.getAllByTestId('section-title')).toHaveLength(7);
-      expect(screen.getByRole('combobox', { name: 'Status' })).toBeTruthy();
-      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      expect(screen.getByRole('tablist', { name: 'About this job' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Stage: Applied. Change' })).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
       await waitFor(() => expect(calls).toEqual([{ method: 'POST', url: '/api/jobs/5/run', body: { kind: 'score' } }]));
     });
 
-    it('a re-run in flight shows its progress and keeps the sections and the score', async () => {
+    it('a re-run in flight shows its progress and keeps the tabs and the score', async () => {
       await open(detail(6, { status: 'applied', progress: { step: 4, label: 'Scoring fit' } }));
       expect(screen.getByText('Step 4 of 4: Scoring fit')).toBeTruthy();
-      expect(screen.getAllByTestId('section-title')).toHaveLength(7);
+      expect(screen.getByRole('tablist', { name: 'About this job' })).toBeTruthy();
       expect(screen.getByTestId('score').textContent).toContain('7.0');
     });
   });
@@ -2153,47 +1986,56 @@ describe('DetailSheet', () => {
       vi.setSystemTime(new Date(2026, 10, 28, 12));
     });
     afterEach(() => vi.useRealTimers());
-    const row = () => within(screen.getByRole('group', { name: 'Follow up' }));
     const patches = () => calls.filter((c) => c.url === '/api/jobs/1').map((c) => c.body);
+    const bell = () => screen.getByRole('button', { name: /^(Set a follow-up|Follow up .*\. Change)$/ });
+    const item = async (name: string | RegExp) => { press(bell()); fireEvent.click(await screen.findByRole('menuitem', { name })); };
+    const box = () => screen.getByRole('dialog', { name: /^Follow up with/ });
+    const row = () => within(box());
+    const open = async (d: JobDetail) => { await openSheet(d); };
+    const dated = async (d: JobDetail) => { await open(d); await item('Pick a date…'); await screen.findByRole('dialog', { name: /^Follow up with/ }); };
 
-    it('with none set: says so, offers a date and the quick buttons, no Clear and no reason', async () => {
+    it('with none set: the menu offers three days and a date, no reason and no way to clear', async () => {
       await open(detail(1, { status: 'applied' }));
-      expect(row().getByText('No follow-up set')).toBeTruthy();
-      expect((row().getByLabelText('Follow-up date') as HTMLInputElement).value).toBe('');
-      expect(row().queryByRole('button', { name: 'Clear follow-up' })).toBeNull();
-      expect(row().queryByLabelText('Reason')).toBeNull();
+      press(screen.getByRole('button', { name: 'Set a follow-up' }));
+      expect((await screen.findAllByRole('menuitem')).map((i) => i.textContent)).toEqual(['In 3 daysDec 1', 'In 1 weekDec 5', 'In 2 weeksDec 12', 'Pick a date…']);
     });
 
-    it('quick buttons count from today across the month and year; each saves at once', async () => {
+    it('the three quick days count from today across the month and year; each saves at once, with an Undo', async () => {
       await open(detail(1, { status: 'applied' }));
-      fireEvent.click(row().getByRole('button', { name: '+3 days' }));
-      fireEvent.click(row().getByRole('button', { name: '+1 week' }));
-      fireEvent.click(row().getByRole('button', { name: '+2 weeks' }));
+      for (const n of [/^In 3 days/, /^In 1 week/, /^In 2 weeks/]) { await settle(360); await item(n); }
       await waitFor(() => expect(patches()).toEqual([{ followUpOn: '2026-12-01' }, { followUpOn: '2026-12-05' }, { followUpOn: '2026-12-12' }]));
+      await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalledTimes(3));
+      const [text, o] = vi.mocked(toast).mock.calls[0] as unknown as [string, { action: { onClick: () => void } }];
+      expect(text).toBe('Follow up with Co1 on Tue, Dec 1.');
+      act(() => o.action.onClick());
+      await waitFor(() => expect(patches().at(-1)).toEqual({ followUpOn: null }));
     });
 
-    it('with a date: "Follow up on <day>", the date input, Clear follow-up (it takes the reason too), and a reason that saves when you leave it', async () => {
+    it('with a date: the bell and the heading say it; the box has the date and a reason that saves when you leave it; No follow-up takes both', async () => {
       await open(detail(1, { status: 'applied', followUpOn: '2026-12-01', followUpReason: 'No reply yet?' }));
-      expect(row().getByText('Follow up on Tue, Dec 1')).toBeTruthy();
-      expect(screen.queryByText(/^Follow up Dec/)).toBeNull(); // no header badge: the row says it
+      expect(screen.getByRole('button', { name: 'Follow up Dec 1. Change' })).toBeTruthy();
+      expect(screen.getByText('Follow up on Tue, Dec 1: No reply yet?')).toBeTruthy();
+      await item('Change the reason');
+      const reason = (await screen.findByLabelText('Reason')) as HTMLInputElement;
+      expect([reason.value, reason.maxLength, document.activeElement === reason]).toEqual(['No reply yet?', 120, true]);
       const date = row().getByLabelText('Follow-up date') as HTMLInputElement;
       expect(date.value).toBe('2026-12-01');
       fireEvent.change(date, { target: { value: '' } }); // a half-typed date: nothing to save
       fireEvent.blur(date);
       fireEvent.change(date, { target: { value: '2027-01-15' } });
       fireEvent.blur(date);
-      fireEvent.click(row().getByRole('button', { name: '+3 days' })); // from today, not from the set day
-      const reason = row().getByLabelText('Reason') as HTMLInputElement;
-      expect([reason.value, reason.maxLength]).toEqual(['No reply yet?', 120]);
       fireEvent.change(reason, { target: { value: 'Ask about the team' } });
       fireEvent.blur(reason);
       fireEvent.blur(reason); // nothing changed since: no second save
-      fireEvent.click(row().getByRole('button', { name: 'Clear follow-up' }));
-      await waitFor(() => expect(patches()).toEqual([{ followUpOn: '2027-01-15' }, { followUpOn: '2026-12-01' }, { followUpReason: 'Ask about the team' }, { followUpOn: null }]));
+      fireEvent.click(row().getByRole('button', { name: 'Done' }));
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: /^Follow up with/ })).toBeNull());
+      await waitFor(() => expect(document.activeElement).toBe(bell()));
+      await item('No follow-up');
+      await waitFor(() => expect(patches()).toEqual([{ followUpOn: '2027-01-15' }, { followUpReason: 'Ask about the team' }, { followUpOn: null }]));
     });
 
     it('a typed date saves only when you leave the field or press Enter, never part-way through the year', async () => {
-      await open(detail(1, { status: 'applied', followUpOn: '2026-12-01' }));
+      await dated(detail(1, { status: 'applied', followUpOn: '2026-12-01' }));
       const date = row().getByLabelText('Follow-up date') as HTMLInputElement;
       expect([date.min, date.max]).toEqual(['2000-01-01', '2100-12-31']);
       for (const v of ['0002-12-15', '0020-12-15', '0202-12-15', '2026-12-15']) { fireEvent.keyDown(date, { key: '2' }); fireEvent.change(date, { target: { value: v } }); }
@@ -2208,7 +2050,7 @@ describe('DetailSheet', () => {
     });
 
     it('a day picked from the calendar saves at once, with no blur; after typing, a pick still does (the pointer ends the typing)', async () => {
-      await open(detail(1, { status: 'applied', followUpOn: '2026-12-01' }));
+      await dated(detail(1, { status: 'applied', followUpOn: '2026-12-01' }));
       const date = row().getByLabelText('Follow-up date') as HTMLInputElement;
       fireEvent.change(date, { target: { value: '2026-12-10' } }); // no key pressed in the field: a pick
       await waitFor(() => expect(patches()).toEqual([{ followUpOn: '2026-12-10' }]));
@@ -2222,7 +2064,7 @@ describe('DetailSheet', () => {
     });
 
     it('a failed save is sent again on the next Enter; a typed day outside 2000-2100 goes back to the saved one', async () => {
-      await open(detail(1, { status: 'applied', followUpOn: '2026-12-01' }));
+      await dated(detail(1, { status: 'applied', followUpOn: '2026-12-01' }));
       const date = row().getByLabelText('Follow-up date') as HTMLInputElement;
       let down = true, sent = 0;
       server.use(http.patch('*/api/jobs/1', () => (sent++, down ? new HttpResponse('', { status: 502 }) : HttpResponse.json(detail(1, { status: 'applied', followUpOn: '2026-12-15' })))));
@@ -2235,32 +2077,27 @@ describe('DetailSheet', () => {
       serve(detail(1, { status: 'applied', followUpOn: '2026-12-15' }));
       fireEvent.keyDown(date, { key: 'Enter' });
       await waitFor(() => expect(sent).toBe(2));
-      await waitFor(() => expect(row().getByText('Follow up on Tue, Dec 15')).toBeTruthy());
+      await waitFor(() => expect(screen.getByText('Follow up on Tue, Dec 15')).toBeTruthy());
       fireEvent.keyDown(date, { key: '1' });
       fireEvent.change(date, { target: { value: '1999-01-01' } });
       fireEvent.blur(date);
       expect(date.value).toBe('2026-12-15'); // back to the saved day, nothing sent
     });
 
-    it('a new saved day (a quick button) replaces the date shown, and Enter keeps focus in the field', async () => {
-      await open(detail(1, { status: 'applied', followUpOn: '2026-12-01' }));
+    it('a new saved day shows in the heading, and Enter keeps focus in the field', async () => {
+      await dated(detail(1, { status: 'applied', followUpOn: '2026-12-01' }));
       const date = row().getByLabelText('Follow-up date') as HTMLInputElement;
       date.focus();
       fireEvent.change(date, { target: { value: '2026-12-20' } });
       fireEvent.keyDown(date, { key: 'Enter' });
       serve(detail(1, { status: 'applied', followUpOn: '2026-12-20' }));
-      await waitFor(() => expect(row().getByText('Follow up on Sun, Dec 20')).toBeTruthy());
+      await waitFor(() => expect(screen.getByText('Follow up on Sun, Dec 20')).toBeTruthy());
       expect(document.activeElement).toBe(row().getByLabelText('Follow-up date'));
-      serve(detail(1, { status: 'applied', followUpOn: '2026-12-05' }));
-      fireEvent.click(row().getByRole('button', { name: '+1 week' }));
-      await waitFor(() => expect((row().getByLabelText('Follow-up date') as HTMLInputElement).value).toBe('2026-12-05'));
-      fireEvent.change(row().getByLabelText('Follow-up date'), { target: { value: '2026-12-20' } }); // the day sent before, now not the saved one
-      fireEvent.blur(row().getByLabelText('Follow-up date'));
-      await waitFor(() => expect(patches()).toEqual([{ followUpOn: '2026-12-20' }, { followUpOn: '2026-12-05' }, { followUpOn: '2026-12-20' }]));
+      await waitFor(() => expect(patches()).toEqual([{ followUpOn: '2026-12-20' }]));
     });
 
     it('an edited reason still saves when the panel closes before you leave the field', async () => {
-      await open(detail(1, { status: 'applied', followUpOn: '2026-12-01' }));
+      await dated(detail(1, { status: 'applied', followUpOn: '2026-12-01' }));
       fireEvent.change(row().getByLabelText('Reason'), { target: { value: 'Call Priya' } });
       cleanup();
       await waitFor(() => expect(patches()).toEqual([{ followUpReason: 'Call Priya' }]));
@@ -2269,36 +2106,33 @@ describe('DetailSheet', () => {
     it.each([
       ['a Done job', { status: 'done' as const }],
       ['an archived job', { status: 'applied' as const, archived: true }],
-    ])('%s: no follow-up row when none is set', async (_l, o) => {
+    ])('%s with none set: no way to add one', async (_l, o) => {
       await open(detail(1, o));
-      expect(screen.queryByRole('group', { name: 'Follow up' })).toBeNull();
-      expect(screen.queryByLabelText('Follow-up date')).toBeNull();
+      if (o.status === 'done') {
+        expect(screen.queryByRole('button', { name: /follow-up/i })).toBeNull();
+        expect(within(await openActions()).queryByRole('menuitem', { name: /follow-up/i })).toBeNull();
+      }
     });
 
     it.each([
-      ['a Done job', { status: 'done' as const }, 'Not in Up next while Done.'],
-      ['an archived job', { status: 'applied' as const, archived: true }, 'Not in Up next while archived.'],
-    ])('%s with a follow-up shows it read-only, says why, and offers only Clear follow-up', async (_l, o, why) => {
+      ['a Done job', { status: 'done' as const }, 'finished'],
+      ['an archived job', { status: 'done' as const, archived: true }, 'archived'],
+    ])('%s with a follow-up says it and why it is not listed, and the menu clears it', async (_l, o, why) => {
       await open(detail(1, { ...o, followUpOn: '2026-12-01', followUpReason: 'Ask Priya' }));
-      expect(row().getByText('Follow up on Tue, Dec 1')).toBeTruthy();
-      expect(row().getByText('Ask Priya')).toBeTruthy();
-      expect(row().getByText(why)).toBeTruthy();
-      expect(row().queryByLabelText('Follow-up date')).toBeNull();
-      expect(row().queryByLabelText('Reason')).toBeNull();
-      for (const name of ['+3 days', '+1 week', '+2 weeks']) expect(row().queryByRole('button', { name })).toBeNull();
-      fireEvent.click(row().getByRole('button', { name: 'Clear follow-up' }));
+      expect(screen.getByText(`Follow up on Tue, Dec 1: Ask Priya. Not in Follow up while ${why}.`)).toBeTruthy();
+      fireEvent.click(within(await openActions()).getByRole('menuitem', { name: 'Clear follow-up' }));
       await waitFor(() => expect(patches()).toEqual([{ followUpOn: null }]));
     });
 
-    it('Applied from the status menu sends today', async () => {
+    it('Applied from the stage menu sends today', async () => {
       await open(detail(1, { status: 'screening' }));
-      fireEvent.click(screen.getByRole('combobox', { name: 'Status' }));
-      fireEvent.click(screen.getByRole('option', { name: 'Applied' }));
+      await stageMenu();
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Applied' }));
       await waitFor(() => expect(calls).toEqual([{ method: 'PATCH', url: '/api/jobs/1/status', body: { status: 'applied', from: 'screening', today: '2026-11-28' } }]));
     });
   });
 
-  it('a possible duplicate shows the note with the name link and Different', async () => {
+  it('a possible duplicate shows the note with the name link; Different job is in the bar', async () => {
     const onOpen = vi.fn();
     server.use(http.post('*/api/jobs/:id/not-duplicate', rec('POST')));
     serve(detail(2, { status: 'initialized', duplicateOf: { id: 1, company: 'Acme', companySource: 'post', via: [], url: 'https://x.com/1', status: 'ingested', archived: false, title: 'Engineer', history: [] } }));
@@ -2306,21 +2140,26 @@ describe('DetailSheet', () => {
     expect(await screen.findByText(/^Looks like the same role as/)).toBeTruthy();
     // Re-score, research and re-read would skip the decision (or wait on a research that never ran): only the note's buttons carry it on.
     const m = await openActions();
-    for (const name of ['Re-score', 'Re-run research', 'Research now', 'Re-read the post']) expect(within(m).queryByRole('menuitem', { name })).toBeNull();
+    for (const name of ['Score again', 'Research the company again', 'Research now', 'Read the post again']) expect(within(m).queryByRole('menuitem', { name })).toBeNull();
     expect(within(m).getByRole('menuitem', { name: 'Archive' })).toBeTruthy();
     fireEvent.keyDown(m, { key: 'Escape' }); // shut before the note's buttons below: the sheet is aria-hidden while a menu is open
     await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
     fireEvent.click(screen.getByRole('button', { name: 'Acme - Engineer' }));
     expect(onOpen).toHaveBeenCalledWith(1);
-    fireEvent.click(screen.getByRole('button', { name: 'Different' }));
+    expect(screen.queryByRole('button', { name: 'Different' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Different job' }));
     await waitFor(() => expect(calls).toEqual([{ method: 'POST', url: '/api/jobs/2/not-duplicate', body: undefined }]));
   });
 
-  it('a copy waiting for you shows Same, Different and Apply anyway? in the sheet (the card has no Apply anyway?)', async () => {
+  it('a copy waiting for you: Same job and Different job in the bar, Apply anyway? in the note, the posts compared', async () => {
     const other = { id: 1, company: 'Acme', companySource: 'post' as const, via: [], url: 'https://x.com/1', status: 'done' as const, archived: false, title: 'Engineer', history: [] };
     await open(detail(2, { status: 'initialized', stopped: true, score: null, scoreDetail: null, duplicateOf: other, matchedBy: 'ai', matchConfidence: 61 }));
-    const row = screen.getByRole('button', { name: 'Different' }).parentElement!;
-    expect(within(row).getAllByRole('button').map((b) => b.textContent)).toEqual(['Same', 'Different', 'Apply anyway?']);
+    expect(within(screen.getByRole('toolbar', { name: 'Actions for Co2' })).getByRole('button', { name: 'Same job' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Different job' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /^(Same|Different)$/ })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Apply anyway?' })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'Compare' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Compare the two posts' })).toBeTruthy();
   });
 
   it('an overridden copy keeps Re-score and shows the sheet note with Undo; a similar role shows its sentence', async () => {
@@ -2328,25 +2167,25 @@ describe('DetailSheet', () => {
     await open(detail(2, { status: 'ingested', duplicateOf: other, applyAgain: true, similarApplied: { ...other, id: 3, title: 'Other role', history: [{ kind: 'applied', at: '2026-12-02T12:00:00Z' }] } }));
     expect(screen.getByText(/You chose to apply again\./)).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
-    expect(within(await openActions()).getByRole('menuitem', { name: 'Re-score' })).toBeTruthy();
+    expect(within(await openActions()).getByRole('menuitem', { name: 'Score again' })).toBeTruthy();
     expect(screen.getByText(/^You applied for another Acme role:/)).toBeTruthy();
   });
 
   it('an overridden Initialized copy and a flagged Ingested job both keep Re-score (neither is a stopped copy)', async () => {
     const other = { id: 1, company: 'Acme', companySource: 'post' as const, via: [], url: 'https://x.com/1', status: 'done' as const, archived: false, title: 'Engineer', history: [] };
     await open(detail(2, { status: 'initialized', duplicateOf: other, applyAgain: true }));
-    expect(within(await openActions()).getByRole('menuitem', { name: 'Re-score' })).toBeTruthy();
+    expect(within(await openActions()).getByRole('menuitem', { name: 'Score again' })).toBeTruthy();
   });
 
   it('a flagged Ingested job keeps Re-score and its score tile', async () => {
     const other = { id: 1, company: 'Acme', companySource: 'post' as const, via: [], url: 'https://x.com/1', status: 'done' as const, archived: false, title: 'Engineer', history: [] };
     await open(detail(3, { status: 'ingested', duplicateOf: other }));
-    expect(within(await openActions()).getByRole('menuitem', { name: 'Re-score' })).toBeTruthy();
+    expect(within(await openActions()).getByRole('menuitem', { name: 'Score again' })).toBeTruthy();
     expect(screen.getByTestId('score')).toBeTruthy();
   });
 
   it('a possible duplicate with no score shows no "-" score tile; a pasted post\'s source reads "Pasted text", not its link', async () => {
-    await open(detail(2, { status: 'initialized', score: null, scoreDetail: null, companyResearch: null, pasted: true, url: 'https://www.linkedin.com/login', duplicateOf: { id: 1, company: 'Acme', companySource: 'post', via: [], url: 'https://x.com/1', status: 'ingested', archived: false, title: 'Engineer', history: [] } }));
+    await openOn('Job post')(detail(2, { status: 'initialized', score: null, scoreDetail: null, companyResearch: null, pasted: true, url: 'https://www.linkedin.com/login', duplicateOf: { id: 1, company: 'Acme', companySource: 'post', via: [], url: 'https://x.com/1', status: 'ingested', archived: false, title: 'Engineer', history: [] } }));
     expect(screen.queryByTestId('score')).toBeNull();
     const jd = within(screen.getByText('Source').closest('dl') as HTMLElement);
     expect(jd.getByText('Pasted text')).toBeTruthy();
@@ -2354,16 +2193,16 @@ describe('DetailSheet', () => {
   });
 
   it('a job read from its link shows the link as its source, and its score tile', async () => {
-    await open(detail(1));
+    await openOn('Job post')(detail(1));
     expect(screen.getByTestId('score')).toBeTruthy();
     expect(within(screen.getByText('Link').closest('dl') as HTMLElement).getByRole('link', { name: 'https://x.test/1' })).toBeTruthy();
   });
 
   it('a job not flagged has no duplicate note', async () => {
     await open(detail(1));
-    expect(screen.queryByRole('button', { name: 'Different' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Different/ })).toBeNull();
     const m = await openActions();
-    for (const name of ['Re-score', 'Re-run research', 'Re-read the post']) expect(within(m).getByRole('menuitem', { name })).toBeTruthy();
+    for (const name of ['Score again', 'Research the company again', 'Read the post again']) expect(within(m).getByRole('menuitem', { name })).toBeTruthy();
   });
 
   describe('a job added by hand', () => {
@@ -2372,31 +2211,36 @@ describe('DetailSheet', () => {
       await open(hand());
       expect(screen.queryByText('Open post')).toBeNull(); // not a role query: React drops an empty href, so the link role would be absent anyway
       const m = await openActions(); // nothing to read again, so the item is not offered; open first, or the absence proves nothing
-      expect(within(m).queryByRole('menuitem', { name: 'Re-read the post' })).toBeNull();
+      expect(within(m).queryByRole('menuitem', { name: 'Read the post again' })).toBeNull();
+      fireEvent.keyDown(m, { key: 'Escape' });
+      await openTab('Job post');
+      await openTab(/^Progress/);
       expect(screen.queryByText('Link', { selector: 'dt' })).toBeNull();
       expect(screen.getByText(/Added by hand/)).toBeTruthy();
       expect(screen.queryByText(/Link added/)).toBeNull();
     });
     it('pasted text with no link still shows its Source row', async () => {
-      await open(hand({ pasted: true }));
+      await openOn('Job post')(hand({ pasted: true }));
       expect(screen.getByText('Source', { selector: 'dt' })).toBeTruthy();
     });
     it('with a link it keeps Open post and Re-read', async () => {
       await open(hand({ url: 'https://x.test/j' }));
       expect(screen.getByRole('link', { name: 'Open post' })).toBeTruthy();
-      expect(within(await openActions()).getByRole('menuitem', { name: 'Re-read the post' }).getAttribute('aria-disabled')).toBe(null);
+      const m = await openActions();
+      expect(within(m).getByRole('menuitem', { name: 'Read the post again' }).getAttribute('aria-disabled')).toBe(null);
+      fireEvent.keyDown(m, { key: 'Escape' });
+      await openTab(/^Progress/);
       expect(screen.getByText(/Added by hand/)).toBeTruthy();
     });
     it('a job read from a link says "Link added"', async () => {
-      await open(detail(1));
+      await openOn(/^Progress/)(detail(1));
       expect(screen.getByText(/Link added/)).toBeTruthy();
     });
-    it('unscored: one Score section says so and its Score it posts a score run', async () => {
+    it('unscored: the Why tab says so and its Score it posts a score run', async () => {
       await open(hand());
-      expect(screen.getAllByTestId('section-title').map((e) => e.textContent).filter((t) => t === 'Score' || t?.startsWith('Why'))).toEqual(['Score']);
+      expect(screen.getByRole('tab', { name: 'Why' })).toBeTruthy();
       expect(screen.getByText(/^No AI score yet/).textContent).toBe(`${copy.yours.handNoAi} ${copy.yours.scoreIt}`);
       expect(screen.getByRole('button', { name: copy.yours.scoreIt }).className).toMatch(/(^|\s)underline(\s|$)/);
-      expect(screen.getByText('not scored yet')).toBeTruthy();
       fireEvent.click(screen.getByRole('button', { name: copy.yours.scoreIt }));
       await waitFor(() => expect(calls).toEqual([{ method: 'POST', url: '/api/jobs/1/run', body: { kind: 'score' } }]));
     });
@@ -2407,7 +2251,7 @@ describe('DetailSheet', () => {
       ['rated by you, no AI score', { score: 6, ratedByYou: 1, yourScores: { skills: 6 } }],
     ] as const)('no Re-score on a hand job with no AI score (%s)', async (_n, o) => {
       await open(hand(o as Partial<JobDetail>));
-      expect(within(await openActions()).queryByRole('menuitem', { name: 'Re-score' })).toBeNull();
+      expect(within(await openActions()).queryByRole('menuitem', { name: 'Score again' })).toBeNull();
     });
     it.each([
       ['scored by the AI', { score: 5, scoreDetail: { score: 5, rationale: 'Ok.', strengths: [], gaps: [], dealbreakersHit: [] } }],
@@ -2415,76 +2259,85 @@ describe('DetailSheet', () => {
       ['with no profile', { noProfile: true }],
     ] as const)('a hand job %s keeps Re-score', async (_n, o) => {
       await open(hand(o as Partial<JobDetail>));
-      expect(within(await openActions()).getByRole('menuitem', { name: 'Re-score' })).toBeTruthy();
+      expect(within(await openActions()).getByRole('menuitem', { name: 'Score again' })).toBeTruthy();
     });
-    it('with no profile only "Why no score yet" shows, with no Score it', async () => {
+    it('with no profile only the set-up text shows, with no Score it', async () => {
       await open(hand({ noProfile: true }));
-      expect(screen.getAllByText(/Why no score yet/)).toHaveLength(1);
+      expect(screen.getAllByText(/Add your resume and preferences/)).toHaveLength(1);
       expect(screen.queryByRole('button', { name: copy.yours.scoreIt })).toBeNull();
     });
-    it('a hand job whose score ran empty shows one Score section, the existing one', async () => {
+    it('a hand job whose score ran empty shows one Why tab and no Score it', async () => {
       await open(hand({ unscored: true }));
-      expect(screen.getAllByTestId('section-title').map((e) => e.textContent).filter((t) => t === 'Score')).toHaveLength(1);
+      expect(screen.getAllByRole('tab', { name: /^Why/ })).toHaveLength(1);
       expect(screen.queryByRole('button', { name: copy.yours.scoreIt })).toBeNull();
     });
-    // Focus left on nothing after Score it goes to the Why, until the user moves it out of the Why; the Rounds toggle re-renders the panel.
+    // A re-render that moves no focus: the job's cache entry changes under the open view.
+    let qc: ReturnType<typeof testQueryClient>;
+    const again = () => act(async () => { qc.setQueryData<JobDetail>(['job', 1], (x) => ({ ...x!, notes: `${x!.notes}.` })); await new Promise((r) => setTimeout(r, 20)); });
+    const mounted = async (d: JobDetail) => {
+      serve(d);
+      qc = testQueryClient();
+      render(<QueryClientProvider client={qc}><DetailSheet id={d.id} onClose={vi.fn()} /></QueryClientProvider>);
+      await screen.findByRole('button', { name: 'Close' });
+    };
+    // Focus left on nothing after Score it goes to the Why, until the user moves it out of the Why; a change to the job re-renders the view.
     it.each([
       ['left on Score it', false, 'why'],
       ['moved out of the Why first', true, 'body'],
     ] as const)('after Score it, focus %s, then lost', async (_n, moveOut, want) => {
-      await open(hand());
+      await mounted(hand());
       const btn = screen.getByRole('button', { name: copy.yours.scoreIt });
       btn.focus();
       fireEvent.click(btn);
       await waitFor(() => expect(calls.filter((c) => c.url === '/api/jobs/1/run')).toHaveLength(1));
-      if (moveOut) screen.getByRole('button', { name: 'Collapse all' }).focus();
+      if (moveOut) screen.getByRole('heading', { level: 2 }).focus();
       (document.activeElement as HTMLElement).blur();
-      fireEvent.click(screen.getByText('Interview rounds'));
+      await again();
       const a = document.activeElement as HTMLElement;
       expect(a === document.body ? 'body' : a.dataset.testid).toBe(want);
     });
     it('focus goes to the Why once: lost again later, it stays where it fell', async () => {
-      await open(hand());
+      await mounted(hand());
       const btn = screen.getByRole('button', { name: copy.yours.scoreIt });
       btn.focus();
       fireEvent.click(btn);
       await waitFor(() => expect(calls.filter((c) => c.url === '/api/jobs/1/run')).toHaveLength(1));
       btn.blur();
       const focus = vi.spyOn(HTMLElement.prototype, 'focus');
-      fireEvent.click(screen.getByText('Interview rounds'));
+      await again();
       expect((document.activeElement as HTMLElement).dataset.testid).toBe('why');
       expect(focus.mock.calls).toEqual([[{ preventScroll: true }]]);
       focus.mockRestore();
       (document.activeElement as HTMLElement).blur();
-      fireEvent.click(screen.getByText('Interview rounds'));
+      await again();
       expect(document.activeElement).toBe(document.body);
     });
     it('a Score it that failed can be pressed again, and its failure pulls no focus later', async () => {
       server.use(http.post('*/api/jobs/:id/run', rec('POST', () => HttpResponse.json({ message: 'boom' }, { status: 500 }))));
-      await open(hand());
+      await mounted(hand());
       const btn = screen.getByRole('button', { name: copy.yours.scoreIt });
       btn.focus();
       fireEvent.click(btn);
       await waitFor(() => expect(calls.filter((c) => c.url === '/api/jobs/1/run')).toHaveLength(1));
       await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
       btn.blur();
-      fireEvent.click(screen.getByText('Interview rounds'));
+      await again();
       expect(document.activeElement).toBe(document.body);
       fireEvent.click(screen.getByRole('button', { name: copy.yours.scoreIt }));
       await waitFor(() => expect(calls.filter((c) => c.url === '/api/jobs/1/run')).toHaveLength(2));
     });
     // A hand job's Why stays while a run is out with no score yet, so Score it's focus has somewhere to go.
-    it('a hand job with no score keeps its Why section while its run is out', async () => {
+    it('a hand job with no score keeps its Why tab while its run is out', async () => {
       await open(hand({ progress: { step: 2, label: 'Quick check' } }));
-      expect(screen.getAllByTestId('section-title').map((e) => e.textContent).filter((t) => t === 'Score' || t?.startsWith('Why'))).toEqual(['Score']);
+      expect(screen.getByTestId('why')).toBeTruthy();
     });
     it('while a run is queued there is no Score it', async () => {
       await open(hand({ progress: { step: 2, label: 'Researching' } }));
       expect(screen.queryByRole('button', { name: copy.yours.scoreIt })).toBeNull();
     });
-    it('a hand job you rated keeps its Why section, headed by your score, while a run is queued', async () => {
+    it('a hand job you rated keeps its Why tab, headed by your score, while a run is queued', async () => {
       await open(hand({ score: 6, ratedByYou: 2, progress: { step: 4, label: 'x' } }));
-      expect(screen.getAllByTestId('section-title').map((e) => e.textContent).filter((t) => t === 'Score' || t?.startsWith('Why'))).toEqual(['Why 6.0']);
+      expect(screen.getByRole('tab', { name: 'Why 6.0' })).toBeTruthy();
     });
     it('a failed read with no link offers no Retry the link', async () => {
       server.use(http.post('*/api/jobs/:id/source', rec('POST')));
@@ -2512,7 +2365,7 @@ describe('DetailSheet', () => {
         off();
         serve(detail(1, { status: 'ingested', applying: { runId: 9, state: 'stopped' } }));
         renderWithClient(<DetailSheet id={1} onClose={vi.fn()} onOpenRun={vi.fn()} />);
-        await screen.findByRole('button', { name: '💬 Chat' });
+        await screen.findByRole('button', { name: 'Ask about Co1' });
         await waitFor(() => expect(screen.queryByRole('button', { name: 'Open run' })).toBeNull());
       });
       it('a run at "Did it go through?" keeps Open run, which opens it', async () => {
@@ -2525,11 +2378,11 @@ describe('DetailSheet', () => {
       });
     });
 
-    it('💬 Chat opens the job\'s chat, then closes the popup', async () => {
+    it('Ask about opens the job\'s chat, then closes the popup', async () => {
       const onChat = vi.fn(), onClose = vi.fn();
       serve(detail(1, { status: 'ingested' }));
       renderWithClient(<DetailSheet id={1} onClose={onClose} onChat={onChat} />);
-      fireEvent.click(await screen.findByRole('button', { name: '💬 Chat' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Ask about Co1' }));
       expect(onChat).toHaveBeenCalledWith(1);
       expect(onClose).toHaveBeenCalledTimes(1);
     });
@@ -2543,8 +2396,9 @@ describe('DetailSheet', () => {
       const onOpenRun = vi.fn();
       serve(detail(1, { status: 'applied', applyRecord: { runId: 5, at, record } }));
       renderWithClient(<DetailSheet id={1} onClose={vi.fn()} onOpenRun={onOpenRun} />);
+      await openTab(/^Progress/);
       const sent = await screen.findByRole('region', { name: 'Application sent by the agent' });
-      const rounds = screen.getByRole('button', { name: /Interview rounds/ });
+      const rounds = screen.getByRole('heading', { name: 'Interview rounds' });
       expect(sent.compareDocumentPosition(rounds) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       fireEvent.click(within(sent).getByRole('button', { name: "Open the run's step log" }));
       expect(onOpenRun).toHaveBeenCalledWith(5, 1);

@@ -36,7 +36,7 @@ const mount = async (d: JobDetail, { mode, list = LIST, reading = [] as number[]
   );
   await screen.findByRole('button', { name: 'Close' });
 };
-const moveTo = (name: string) => { fireEvent.click(screen.getByRole('combobox', { name: 'Status' })); fireEvent.click(screen.getByRole('option', { name })); };
+const moveTo = (name: string) => { fireEvent.pointerDown(screen.getByRole('button', { name: /^Stage: / }), { button: 0, ctrlKey: false }); fireEvent.click(screen.getByRole('menuitem', { name })); };
 const patched = () => waitFor(() => expect(calls).toHaveLength(1));
 
 beforeEach(() => {
@@ -116,9 +116,9 @@ describe('after a move: next', () => {
     await waitFor(() => expect(onOpen).toHaveBeenCalledWith(13));
   });
 
-  it('Change… on a snoozed job does not navigate', async () => {
+  it('Change date on a snoozed job does not navigate', async () => {
     await mount(detail(12, { status: 'snoozed', snoozedFrom: 'ingested', snoozeUntil: '2026-12-30T10:00:00.000Z' }), { mode: 'next' });
-    fireEvent.pointerDown(screen.getByRole('button', { name: 'Change…' }), { button: 0, ctrlKey: false });
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Change date' }), { button: 0, ctrlKey: false });
     fireEvent.click(await screen.findByRole('menuitem', { name: /^3 hours/ }));
     await patched();
     await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalled());
