@@ -1,7 +1,8 @@
 import type { QueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import type { JobsData } from '@jh/shared';
+import { localDay, type JobsData } from '@jh/shared';
 import { jobInSentence } from '@/lib/format';
+import { PLACE_NAMES, placeOf } from '@/lib/lists';
 
 // Links read again from the list, per query client: the list keeps one while it is read, then says it was tried.
 const retries = new WeakMap<QueryClient, Map<number, 'reading' | 'tried'>>();
@@ -15,13 +16,14 @@ export function sayWhenRead(qc: QueryClient, id: number, label: string, open: (i
   const look = () => {
     const data = qc.getQueryData<JobsData>(['jobs']);
     const j = data?.jobs.find((x) => x.id === id);
-    if (done || !data || j?.progress || (j?.status === 'initialized' && !j.error)) return;
+    // Still on its way. Archived, or stopped as a possible copy, is an end too.
+    if (done || !data || (j && !j.archived && (j.progress || (j.status === 'initialized' && !j.error && !j.stopped)))) return;
     done = true;
     stop();
     onEnd();
-    if (!j) return; // gone from the list: nothing to say of it
+    if (!j || j.archived) return; // the person put it away: nothing to say of it
     if (j.status === 'initialized' && j.error?.run === 'read') toast.error(`Could not read ${label}. ${j.error.message}`, { id: `read-${id}` });
-    else toast(`${jobInSentence(j, true)} is in To decide.`, { id: `read-${id}`, action: { label: 'Open', onClick: () => open(id) } });
+    else toast(`${jobInSentence(j, true)} is in ${PLACE_NAMES[placeOf(j, { today: localDay(), rejected: data.rejected, duplicates: data.duplicates })]}${j.stopped ? ', as a possible copy' : ''}.`, { id: `read-${id}`, action: { label: 'Open', onClick: () => open(id) } });
   };
   stop = qc.getQueryCache().subscribe(look);
   look();

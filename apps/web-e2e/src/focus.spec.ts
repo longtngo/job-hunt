@@ -60,6 +60,26 @@ async function expectFocus(page: Page, el: ReturnType<Page['locator']>) {
 test.describe('focus returns', () => {
   test.beforeEach(({ page }) => page.setViewportSize({ width: 1280, height: 800 }));
 
+  test('a message timing out never takes the search box away from someone typing in it', async ({ page }) => {
+    await serve(page, [job(1, 'Acme'), job(2, 'Beta'), job(3, 'Cyan')]);
+    await page.goto('/');
+    const card = (name: string) => page.getByRole('article').filter({ hasText: name });
+    await card('Acme').getByRole('button', { name: /^Pass/ }).click();
+    await expect(card('Acme')).toHaveCount(0);
+    await page.waitForTimeout(400); // past a double click
+    await card('Beta').getByRole('button', { name: /^Pass/ }).click();
+    await expect(card('Beta')).toHaveCount(0);
+    await page.locator('[data-sonner-toast]').first().hover(); // open the stack
+    await page.locator('[data-sonner-toast]').filter({ hasText: 'Passed on Acme' }).getByRole('button', { name: 'Undo' }).click();
+    await expect(card('Acme')).toBeFocused();
+    const find = page.getByLabel('Find a job');
+    await find.click();
+    await page.keyboard.type('  '); // blank: the list, and the row sonner remembers, stay on the page
+    await expect(page.locator('[data-sonner-toast]')).toHaveCount(0, { timeout: 20_000 });
+    await frames(page);
+    await expect(find).toBeFocused();
+  });
+
   test('after several Undos focus is on the row of the job that came back, not on another job\'s Pass', async ({ page }) => {
     await serve(page, [job(1, 'Acme'), job(2, 'Beta'), job(3, 'Cyan'), job(4, 'Dune')]);
     await page.goto('/');

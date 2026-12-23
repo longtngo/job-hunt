@@ -151,6 +151,7 @@ test('the detail menu offers the way back first, and moving a Done job to To dec
   await expect.poll(() => apiJob(request, id), WAIT).toMatchObject({ status: 'ingested', outcome: null });
 
   // Snoozed from To decide by the split button's main part: the menu marks where it was.
+  await page.waitForTimeout(400); // past the guard against a second press of the bar
   await page.getByRole('button', { name: /^Snooze for / }).click();
   await expect.poll(async () => (await apiJob(request, id)).status, WAIT).toBe('snoozed');
   await expect(await openAt(page, /^Back to Inbox.*where it was/)).toBeVisible();

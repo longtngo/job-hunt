@@ -15,7 +15,7 @@ import { AddJobsDialog } from '@/features/add-jobs/AddJobsDialog';
 import { EMPTY_DRAFT } from '@/features/add-jobs/HandForm';
 import { SettingsPage, type SettingsTab } from '@/features/profile/SettingsPage';
 import { useWakeToasts } from './useWakeToasts';
-import { formatPlace, isAnchor, parsePlace, replaces, type Place, type Tab } from './place';
+import { anchorList, formatPlace, parsePlace, replaces, type Place, type Tab } from './place';
 import { ApplyingPage } from '@/features/applying/ApplyingPage';
 import { matches } from '@/lib/match';
 import { afterGone, focusLost, focusRest } from '@/lib/return-focus';
@@ -56,7 +56,7 @@ export function App() {
   const [tab, setTab] = useState<Tab>(linked.tab);
   const [selectedId, setSelectedId] = useState<number | null>(linked.job);
   // The Inbox list, named in the URL while the Inbox shows.
-  const [list, setList] = useState<ListId>(linked.list ?? 'decide');
+  const [list, setList] = useState<ListId>(linked.list ?? anchorList(window.location.hash) ?? 'decide');
   // The search text, and (phone layout) whether its box was opened. Neither is in the URL.
   const [filter, setFilter] = useState('');
   const [finding, setFinding] = useState(false);
@@ -162,8 +162,19 @@ export function App() {
   const search = formatPlace(placeOf(state, linkRun));
   // Bumped by every Back/Forward: one onto a hidden place changes no state the address shows, and the address still has to be cleaned.
   const [popped, setPopped] = useState(0);
-  // An old section anchor is used once: left in the address, a reload would jump back to its list.
-  useEffect(() => { if (linked.list && isAnchor(window.location.hash)) window.history.replaceState(null, '', formatPlace(linked)); }, []);
+  // An old section anchor is used once, on whatever page it shows up: left in the address, a later reload would jump back to its list.
+  useEffect(() => {
+    const take = () => {
+      const named = anchorList(window.location.hash);
+      if (!named) return;
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      setList(named);
+    };
+    // The one the page was opened with already chose its list (an address that names a list wins over it).
+    if (anchorList(window.location.hash)) window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    window.addEventListener('hashchange', take);
+    return () => window.removeEventListener('hashchange', take);
+  }, []);
   // State -> URL, the only history writer. Equal to what the address already shows (Back/Forward, a load, a #hash entry): nothing to write.
   useEffect(() => {
     // (A lone `?` already reads as '' in window.location.search, so there is nothing to normalise.)

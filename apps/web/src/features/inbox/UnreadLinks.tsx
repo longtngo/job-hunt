@@ -62,6 +62,9 @@ export function UnreadLinks({ jobs: all, unread, onOpen, onBack }: { jobs: JobSu
   const tried = retriesOf(qc);
   const jobs = all.filter((j) => unread.includes(j) || (j.progress && tried.get(j.id) === 'reading'));
   const asked = useRef<number | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  // Read again before a reload: the list no longer holds it, and it may yet come back.
+  const elsewhere = all.filter((j) => j.status === 'initialized' && j.progress && !j.byHand && !jobs.includes(j)).length;
   const run = useRun();
   const again = (j: JobSummary, kind: PipelineKind, label: string) => {
     void run.mutateAsync({ id: j.id, kind }).then(() => {
@@ -87,10 +90,10 @@ export function UnreadLinks({ jobs: all, unread, onOpen, onBack }: { jobs: JobSu
     <section aria-labelledby="inbox-unread" data-focus-group className="px-4 py-3">
       <Button variant="ghost" className={`-ml-2.5 ${H}`} onClick={onBack}><ChevronLeftIcon />Inbox</Button>
       <div className="flex flex-wrap items-center gap-2">
-        <h2 id="inbox-unread" data-focus-home tabIndex={-1} ref={(h) => { if (h && !h.dataset.shown) { h.dataset.shown = 'true'; h.focus(); } }} className="min-w-0 flex-1 basis-40 text-xl font-semibold outline-none">Links that could not be read</h2>
-        {jobs.length > 1 && <Button variant="outline" className={H} disabled={patch.isPending} onClick={() => archive(jobs)}>Archive all {jobs.length}</Button>}
+        <h2 id="inbox-unread" data-focus-home tabIndex={-1} ref={(h) => { heading.current = h; if (h && !h.dataset.shown) { h.dataset.shown = 'true'; h.focus(); } }} className="min-w-0 flex-1 basis-40 text-xl font-semibold outline-none">Links that could not be read</h2>
+        {jobs.length > 1 && <Button variant="outline" className={H} disabled={patch.isPending} onClick={() => { heading.current?.focus(); archive(jobs); }}>Archive all {jobs.length}</Button>}
       </div>
-      <p className="mt-1 text-muted-foreground">{jobs.length ? 'Try the link again, give the app the text or a PDF, or archive it.' : 'No links are left.'}</p>
+      <p className="mt-1 text-muted-foreground">{jobs.length ? 'Try the link again, give the app the text or a PDF, or archive it.' : elsewhere ? `Reading ${elsewhere === 1 ? '1 link' : `${elsewhere} links`}.` : 'No links are left.'}</p>
       {jobs.map((j) => {
         const label = j.url ? linkLabel(j.url) : jobInSentence(j);
         const reading = !!j.progress;

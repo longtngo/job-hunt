@@ -12,6 +12,7 @@ import { inboxLists, type ListId } from '@/lib/lists';
 import { server } from '../../test/setup';
 import { detail, job, POSTED_BY, posterStates, renderWithClient, testQueryClient } from '../../test/fixtures';
 import { Inbox } from './Inbox';
+import { sayWhenRead } from './read-watch';
 import { inboxGroups } from './groups';
 
 // Counts the rows that draw (each draws its chat button once).
@@ -568,6 +569,42 @@ describe('after the first round', () => {
     expect(onOpen).toHaveBeenCalledWith(13);
   });
 
+  it.each([
+    ['filtered at once', { status: 'done', outcome: 'Abandoned' }, true, 'Acme is in Filtered.'],
+    ['a possible copy', { status: 'initialized', stopped: true }, false, 'Acme is in To decide, as a possible copy.'],
+    ['still scoring', { status: 'ingested', progress: { step: 4, label: 'Scoring' } }, false, null],
+    ['archived while still being read', { status: 'initialized', progress: { step: 1, label: 'Reading' }, archived: true }, false, null],
+  ] as const)('the end of a read says where the job is: %s', async (_n, o, filteredOut, said) => {
+    const qc = testQueryClient();
+    qc.setQueryData(['jobs'], { ...data, jobs: [job(13, { company: 'Acme', status: 'initialized', progress: { step: 1, label: 'Reading' } })] });
+    const onEnd = vi.fn();
+    render(<Toaster />);
+    act(() => sayWhenRead(qc, 13, 'x.test/13', noop, onEnd));
+    act(() => { qc.setQueryData(['jobs'], { ...data, rejected: filteredOut ? [entry(13)] : [], jobs: [job(13, { company: 'Acme', ...o })] }); });
+    if (said) expect(await screen.findByText(said)).toBeTruthy();
+    else {
+      await act(() => new Promise<void>((r) => setTimeout(r, 30)));
+      expect(screen.queryByText(/^Acme is in/)).toBeNull();
+    }
+    expect(onEnd).toHaveBeenCalledTimes(said || 'archived' in o ? 1 : 0);
+  });
+
+  it('Archive all leaves focus on the page\'s heading', async () => {
+    data = { ...data, jobs: data.jobs.filter((j) => !j.progress) };
+    await openList();
+    button('Archive all 2').focus();
+    press('Archive all 2');
+    await waitFor(() => expect(screen.getByText('No links are left.')).toBeTruthy());
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Links that could not be read' }));
+  });
+
+  it('a link being read from before a reload is not "none left"', async () => {
+    data = { ...data, jobs: [reading(15), job(1)] };
+    await live({ start: 'unread' });
+    expect(screen.getByText('Reading 1 link.')).toBeTruthy();
+    expect(screen.queryByText('No links are left.')).toBeNull();
+  });
+
   it('"Show more" focuses the first newly shown row', async () => {
     data = { ...data, jobs: Array.from({ length: 45 }, (_, i) => filtered(i + 1)), rejected: Array.from({ length: 45 }, (_, i) => entry(i + 1, { at: ago(i) })) };
     await live({ start: 'filtered' });
@@ -730,6 +767,7 @@ describe('links that could not be read', () => {
   });
 
   it('Archive all archives every link with one Undo', async () => {
+    data = { ...data, jobs: data.jobs.filter((j) => !j.progress) };
     await openList();
     press('Archive all 2');
     await waitFor(() => expect(screen.getByText('No links are left.')).toBeTruthy());

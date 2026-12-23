@@ -177,3 +177,25 @@ describe('a panel closing after its opener card left the Rejected list', () => {
   it('next before previous, from the first card', () => { const s = setup(1); s.gone(1); s.close(); expect(at()).toBe('2'); });
   it('else the group heading', () => { const s = setup(2); s.gone(1, 2, 3); s.close(); expect(at()).toBe('g-h'); });
 });
+
+it('a hand-back nobody asked for does not take the person off what they moved to; inside their press the app may', async () => {
+  await press(false);
+  fireEvent.pointerDown(other);
+  other.focus();
+  await wait(10);
+  filter.focus(); // sonner, as its last message leaves
+  expect(document.activeElement).toBe(other);
+  fireEvent.click(other); // their press: the app moves focus on
+  filter.focus();
+  expect(document.activeElement).toBe(filter);
+});
+
+it('a hand-back still lands where focus would be on nothing', async () => {
+  await press(false);
+  fireEvent.pointerDown(other);
+  other.focus();
+  await wait(10);
+  other.blur();
+  filter.focus();
+  expect(document.activeElement).toBe(filter);
+});

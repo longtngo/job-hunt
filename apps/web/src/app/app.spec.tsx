@@ -1311,6 +1311,19 @@ describe('App shell', () => {
     await act(async () => { window.history.forward(); await new Promise((r) => setTimeout(r, 20)); });
     await waitFor(() => expect(pressed()).toEqual(['Snoozed 0']));
   });
+  it('an old anchor seen on another page, or set while the app is open, is taken out of the address and acts once', async () => {
+    serve({ jobs: [job(1), job(2, { status: 'done', company: 'Zed' })], rejected: [entry(2)] });
+    window.history.replaceState(null, '', '/?tab=board#inbox-snoozed');
+    renderApp();
+    await waitFor(() => expect(window.location.hash).toBe(''));
+    expect(window.location.search).toBe('?tab=board');
+    fireEvent.mouseDown(await screen.findByRole('tab', { name: /^Inbox/ }), { button: 0 });
+    await waitFor(() => expect(window.location.search).toBe('?list=snoozed'));
+    await act(async () => { window.location.hash = '#inbox-rejected'; await new Promise((r) => setTimeout(r, 20)); });
+    await waitFor(() => expect(window.location.search).toBe('?list=filtered'));
+    expect(window.location.hash).toBe('');
+  });
+
   it('I10: jobs rejected automatically are Done, never counted in the Inbox tab', async () => {
     serve({ jobs: [job(1), job(2, { status: 'done' }), job(3, { status: 'done' })], rejected: [entry(2), entry(3)] });
     renderApp();

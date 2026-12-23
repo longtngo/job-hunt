@@ -14,7 +14,7 @@ const ANCHORS = new Map<string, NonNullable<Place['list']>>([
   ['#inbox-rejected', 'filtered'], ['#inbox-rejected-dup', 'filtered'], ['#inbox-rejected-low', 'filtered'],
 ]);
 
-export const isAnchor = (hash: string) => ANCHORS.has(hash);
+export const anchorList = (hash: string) => ANCHORS.get(hash);
 
 // URL spelling -> Tab. The inbox is the default (no `tab=`) and 'profile' is spelled `settings`, so neither is a key here.
 // A Map, not an object: `?tab=constructor` must not find Object.prototype members.
