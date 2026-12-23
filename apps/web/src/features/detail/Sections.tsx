@@ -155,11 +155,16 @@ export function ScoreBar({ shown, empty = NO_SCORE, name, onSet, knob = false, i
     // value is restored; `dropped` guards a browser that would.
     let from = { x: 0, y: 0 };
     let dropped = false;
+    // The fill and the spoken number back to what `shown` says. A drag out and back to where it began ends with no `change`
+    // (measured in chromium), so every pointerup does this; a real rating's `change` comes after pointerup, and React then writes both.
+    const repaint = () => {
+      el.style.backgroundImage = now.current == null ? '' : barFill(now.current);
+      el.setAttribute('aria-valuetext', said.current);
+    };
     const restore = () => {
       dropped = true;
       el.value = String(now.current ?? 0);
-      el.style.backgroundImage = now.current == null ? '' : barFill(now.current);
-      el.setAttribute('aria-valuetext', said.current);
+      repaint();
     };
     const on = {
       pointerdown: (e: PointerEvent) => { from = { x: e.clientX, y: e.clientY }; },
@@ -167,6 +172,7 @@ export function ScoreBar({ shown, empty = NO_SCORE, name, onSet, knob = false, i
       pointerup: (e: PointerEvent) => {
         const dy = Math.abs(e.clientY - from.y);
         if (e.pointerType === 'touch' && dy > 10 && dy > Math.abs(e.clientX - from.x)) restore();
+        else repaint();
       },
       input: () => { dropped = false; }, // any later adjustment (a drag, a key, a screen reader) comes as `input` first
       change: () => { if (!dropped) set.current(Number(el.value)); },

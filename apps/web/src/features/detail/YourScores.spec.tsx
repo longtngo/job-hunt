@@ -592,6 +592,23 @@ describe('Edit mode', () => {
     }
   });
 
+  it('a drag out and back ends with no change and leaves the cell\'s number; a real rating still lands', async () => {
+    await openEditing(at69());
+    const bar = slider('Skills');
+    finger(bar, 'pointerdown', 100, 100, 'mouse');
+    fireEvent.input(bar, { target: { value: '9' } });
+    fireEvent.input(bar, { target: { value: '7' } });
+    finger(bar, 'pointerup', 100, 100, 'mouse');
+    says(bar, '6.9');
+    expect(bar.style.backgroundImage).toContain(' 69%');
+    finger(bar, 'pointerdown', 100, 100, 'mouse');
+    fireEvent.input(bar, { target: { value: '8' } });
+    finger(bar, 'pointerup', 130, 100, 'mouse');
+    fireEvent(bar, new Event('change', { bubbles: true }));
+    says(bar, '8.0');
+    expect(row('Skills').querySelector('b')?.textContent).toBe('8.0');
+  });
+
   it.each([
     ['no breakdown', () => detail(1, { score: 5, scoreDetail: { ...AI, breakdown: undefined } }), 'Skills', 'no score yet'],
     ['not stated', () => detail(1, { score: 6.4, scoreDetail: { ...AI, breakdown: { skills: 7, level: 6, location: 10, pay: 3, culture: 6, bonus_equity: null } } }), 'Bonus & equity', 'not stated'],
