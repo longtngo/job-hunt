@@ -75,8 +75,6 @@ async function one(page: Page, o: object, { apply = false, detailed = {} }: { ap
   });
   await page.goto('/?job=1');
   await expect(page.getByRole('toolbar', { name: /^Actions for/ })).toBeVisible();
-  // A job in a stage opens on the Board, as a sheet that slides in: measure and press it at rest.
-  await page.locator('[data-job-sheet]').evaluateAll((els) => Promise.all(els.flatMap((el) => el.getAnimations()).map((a) => a.finished)));
   return state;
 }
 // The page coming back to the front, which is when the app asks again.
@@ -249,7 +247,8 @@ test.describe('by touch', () => {
           await page.setViewportSize({ width, height });
           const s = await one(page, { status: 'applied', followUpOn: '2030-01-01' }, { detailed: FULL });
           if (target === 'Refresh') await page.getByRole('tab', { name: /^Company/ }).tap();
-          const button = page.getByRole('button', { name: target, exact: true, includeHidden: true }); // an open menu hides the rest from roles
+          // An open menu hides the rest from roles. The job is a page of the Board's here: its way out reads Board.
+          const button = target === 'Close' ? page.locator('[data-job-view]').getByRole('button', { name: 'Board', exact: true, includeHidden: true }) : page.getByRole('button', { name: target, exact: true, includeHidden: true });
           if (target !== 'Close') await button.evaluate((e) => e.scrollIntoView({ block: 'start' }));
           const touch = await finger(page);
           const menu = page.getByRole('menu');

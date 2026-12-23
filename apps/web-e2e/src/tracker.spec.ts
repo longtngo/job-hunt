@@ -14,10 +14,10 @@ async function drag(page: Page, from: Locator, to: Locator) {
   await page.mouse.down();
   await page.mouse.move(a.x + a.width / 2 + 10, a.y + a.height / 2 + 10, { steps: 5 });
   const b = (await to.boundingBox())!;
-  // No column opens or moves mid-drag, so the target (Done, at 1280) is still on screen.
+  // No column opens or moves mid-drag, so the target is still on screen.
   expect(b.x).toBeGreaterThanOrEqual(0);
   expect(b.x + b.width).toBeLessThanOrEqual(page.viewportSize()!.width);
-  await page.mouse.move(b.x + b.width / 2, b.y + 60, { steps: 20 });
+  await page.mouse.move(b.x + b.width / 2, b.y + Math.min(60, b.height / 2), { steps: 20 }); // Finished is a button, lower than 60
   await page.mouse.up();
 }
 
@@ -86,19 +86,20 @@ test('add links, fix a login-gated one, apply, drag through the board, finish as
   const col = (name: string) => page.getByRole('region', { name });
   await expect(col('Applied').getByRole('article').filter({ hasText: LONG_COMPANY })).toHaveCount(1, WAIT);
 
-  // Board: the card stays inside its column (the board itself scrolls sideways across 8 columns, so it is not asserted).
+  // Board: the card stays inside its column.
   const applied = col('Applied').getByRole('article').filter({ hasText: LONG_COMPANY });
   expect(await fits(applied, col('Applied'))).toBe(true);
   expect(await noXScroll(applied)).toBe(true);
 
-  // Drag Applied -> Screening, then -> Done as Rejected, all at 1280.
+  // Drag Applied -> Screening, then -> Finished as Rejected, all at 1280.
   const card = () => page.getByRole('article').filter({ hasText: LONG_COMPANY });
   await drag(page, card(), col('Screening'));
   await expect(col('Screening').getByRole('article').filter({ hasText: LONG_COMPANY })).toHaveCount(1, WAIT);
-  await drag(page, card(), col('Done'));
-  await page.getByRole('dialog').getByLabel('Rejected').check();
-  await page.getByRole('button', { name: 'Move to Done' }).click();
-  const done = col('Done').getByRole('article').filter({ hasText: LONG_COMPANY });
+  await drag(page, card(), page.locator('[data-status="done"]'));
+  await page.getByRole('dialog').getByRole('button', { name: 'Rejected' }).click();
+  await expect(col('Screening').getByRole('article')).toHaveCount(0, WAIT);
+  await page.getByRole('button', { name: /^Finished 1/ }).click();
+  const done = card();
   await expect(done).toHaveCount(1, WAIT);
   await expect(done).toContainText('Rejected');
 
@@ -109,8 +110,8 @@ test('add links, fix a login-gated one, apply, drag through the board, finish as
   expect(await noXScroll(jobBox(page).locator('[data-job-scroll]'))).toBe(true); // the 120-char company name wraps in the header
 
   // 360 px phone width: the open panel fills the screen and nothing scrolls sideways.
-  await page.getByRole('button', { name: 'Close' }).click();
   await page.setViewportSize({ width: 360, height: 700 });
+  await page.locator('[data-job-view]').getByRole('button', { name: 'Board' }).tap(); // the finished job is a page now: leave it
   await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: /^Inbox/ }).click();
   await page.getByRole('button', { name: 'Find a job' }).click();
   expect((await page.getByRole('searchbox', { name: 'Find a job' }).boundingBox())!.width).toBeGreaterThan(230); // the whole title bar, not squeezed beside the buttons
@@ -153,9 +154,10 @@ test('a post by an aggregator with no named client says so on the card and in th
   await sheet.getByRole('tab', { name: /^Company/ }).click();
   await expect(sheet.getByRole('heading', { name: 'The company is not named' })).toBeVisible(WAIT);
 
-  // The Board card names it the same way, in the Inbox column.
+  // The Board card names it the same way, once it is an application.
+  await sheet.getByRole('button', { name: 'I applied' }).click();
   await page.getByRole('tab', { name: 'Board' }).click();
-  const boardCard = page.getByRole('region', { name: 'Inbox' }).getByRole('article').filter({ hasText: 'Client not named' });
+  const boardCard = page.getByRole('region', { name: 'Applied' }).getByRole('article').filter({ hasText: 'Client not named' });
   await expect(boardCard).toHaveCount(1, WAIT);
   await expect(boardCard.locator('.font-semibold').first()).toHaveText('Client not named · posted by Ladders');
 });

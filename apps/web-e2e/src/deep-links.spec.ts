@@ -65,6 +65,7 @@ test.describe('deep links', () => {
   });
 
   test('the whole place survives a reload', async ({ page }) => {
+    await serve(page, [job(1, 'Acme', { status: 'applied' }), job(2, 'Beta')]);
     await page.goto('/?tab=board&job=1');
     await expect(page).toHaveURL('/?tab=board&job=1');
     await expect(panel(page).getByText('Engineer')).toBeVisible();

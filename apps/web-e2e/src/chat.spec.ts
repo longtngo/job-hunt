@@ -46,7 +46,7 @@ test('a Board card opens its chat without the detail popup; the chat and the fil
 
   await page.reload();
   await page.getByRole('tab', { name: 'Board' }).click();
-  await expect(chatBtn(page, 'Acme')).toHaveClass(/bg-primary/, WAIT); // filled: the job has a chat
+  await expect(chatBtn(page, 'Acme')).toHaveClass(/fill-accent/, WAIT); // filled: the job has a chat
   await chatBtn(page, 'Acme').click();
   await expect(reply).toHaveCount(1, WAIT);
 });

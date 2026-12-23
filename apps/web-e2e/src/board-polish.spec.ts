@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { contrast, job, noOverflow } from './support';
+import { contrast, detail, jobBox, job, noOverflow } from './support';
 
 // The API is answered here (see mark-viewed.spec.ts), so the layout is measured on known jobs.
 async function serve(page: Page, jobs: object[], apply: object = {}) {
@@ -51,28 +51,62 @@ test.describe('Inbox row', () => {
   }
 });
 
-test('Board: a column title folds and opens it, remembered after reload', async ({ page }) => {
+test('Board: empty columns start open; a column title folds it to a strip, remembered after reload', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  await serve(page, [job(1, 'Acme'), job(2, 'Beta', { status: 'applied' })]);
-  await page.goto('/');
-  await page.getByRole('tab', { name: 'Board' }).click();
+  await serve(page, [job(1, 'Acme', { status: 'applied' })]);
+  await page.goto('/?tab=board');
   const applied = page.getByRole('region', { name: 'Applied' });
+  const screening = page.getByRole('region', { name: 'Screening' });
+  await expect(screening.getByText('Nothing here.')).toBeVisible();
+  // The column with cards takes the width the empty ones leave.
+  expect((await box(applied)).width).toBeGreaterThan(3 * (await box(screening)).width);
   const fold = applied.getByRole('button', { name: /^Applied\s*\d/ });
   await expect(fold).toHaveAttribute('aria-expanded', 'true');
   await fold.click();
   await expect(applied).toHaveAttribute('data-collapsed', 'true');
   expect((await box(applied)).width).toBeLessThanOrEqual(48);
   await page.reload();
-  await page.getByRole('tab', { name: 'Board' }).click();
   await expect(applied).toHaveAttribute('data-collapsed', 'true');
   await page.getByRole('button', { name: /^Open Applied/ }).click();
   await expect(applied).not.toHaveAttribute('data-collapsed');
-  await expect(applied.getByRole('button', { name: /^Applied\s*\d/ })).toHaveAttribute('aria-expanded', 'true');
-  // An empty column starts as a strip and opens on a click.
-  const screening = page.getByRole('region', { name: 'Screening' });
-  await expect(screening).toHaveAttribute('data-collapsed', 'true');
-  await page.getByRole('button', { name: /^Open Screening/ }).click();
-  await expect(screening).not.toHaveAttribute('data-collapsed');
+  expect(await noOverflow(page)).toBe(true);
+});
+
+test.describe('Board on a phone, by finger', () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+
+  test('one list at a time, chosen by stage buttons with counts; a job opens over it and Back returns to that list', async ({ page }) => {
+    const acme = job(1, 'Acme', { status: 'applied' });
+    const beta = job(2, 'Beta', { status: 'screening' });
+    await serve(page, [acme, beta, job(3, 'Gone', { status: 'done', outcome: 'Rejected', ended: 'rejected' }), job(4, 'Fresh')]);
+    await page.route('**/api/jobs/2', (route) => route.fulfill({ json: detail(beta) }));
+    await page.goto('/?tab=board');
+    const stages = page.getByRole('group', { name: 'Stage' });
+    const button = (name: RegExp) => stages.getByRole('button', { name });
+    await expect(button(/^Applied 1$/)).toHaveAttribute('aria-pressed', 'true');
+    await expect(button(/^Finished 1$/)).toBeVisible();
+    for (const b of await stages.getByRole('button').all()) expect((await box(b)).height).toBeGreaterThanOrEqual(44);
+    await expect(page.getByRole('article')).toHaveCount(1); // the undecided job is not on the Board
+
+    await button(/^Screening 1$/).tap();
+    const row = page.getByRole('article').filter({ hasText: 'Beta' });
+    await expect(row).toBeVisible();
+    await expect(page).toHaveURL(/stage=screening/);
+    await page.reload();
+    await expect(button(/^Screening 1$/)).toHaveAttribute('aria-pressed', 'true');
+
+    await row.tap({ position: { x: 8, y: 8 } });
+    await expect(jobBox(page).getByRole('tablist', { name: 'About this job' })).toBeVisible();
+    await page.locator('[data-job-view]').getByRole('button', { name: 'Board' }).tap();
+    await expect(button(/^Screening 1$/)).toHaveAttribute('aria-pressed', 'true');
+    await expect(row).toBeVisible();
+
+    await button(/^Finished 1$/).tap();
+    await expect(page.getByRole('article').filter({ hasText: 'Gone' })).toContainText('Rejected');
+    await button(/^Offered 0$/).tap();
+    await expect(page.getByRole('heading', { name: 'Nothing in Offered' })).toBeVisible();
+    expect(await noOverflow(page)).toBe(true);
+  });
 });
 
 test('Tabs: the Inbox says its new jobs in blue, legible light and dark; Applying is amber when a run needs you', async ({ page }) => {

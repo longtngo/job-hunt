@@ -163,8 +163,8 @@ for (const tab of ['Inbox', 'Board']) test(`on the ${tab} tab, the AI paused ban
   paused = false;
   resume.release();
   await expect(b).toHaveCount(0);
-  // The Inbox has a resting heading; the 1280 Board has none, so the tab itself.
-  await expect(tab === 'Inbox' ? page.getByRole('heading', { name: 'To decide' }) : page.getByRole('tab', { name: 'Board' })).toBeFocused();
+  // Each page's resting heading.
+  await expect(page.getByRole('heading', { name: tab === 'Inbox' ? 'To decide' : 'Applications' })).toBeFocused();
   expect(await onBody(page)).toBe(false);
 });
 

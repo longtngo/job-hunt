@@ -168,7 +168,8 @@ test.describe('focus returns', () => {
     // dnd-kit adds its keydown listener in a setTimeout(0) after the drag starts; wait one zero-delay timer.
     await page.evaluate(() => new Promise((r) => setTimeout(r, 0)));
     const target = page.getByRole('region', { name: column });
-    for (let i = 0; i < 30 && !/outline-dashed/.test((await target.getAttribute('class')) ?? ''); i++) await page.keyboard.press('ArrowRight');
+    // A press is a whole column, and its mark is drawn a frame later: wait for it before the next.
+    for (let i = 0; i < 6 && !/outline-dashed/.test((await target.getAttribute('class')) ?? ''); i++) { await page.keyboard.press('ArrowRight'); await frames(page); }
     await expect(target).toHaveClass(/outline-dashed/);
   }
   const inApplied = (page: Page) => page.getByRole('region', { name: 'Applied' }).getByRole('article');
@@ -205,36 +206,59 @@ test.describe('focus returns', () => {
     await dropAndExpectRolledBack(page);
   });
 
-  test('a keyboard drop to Done keeps focus on the card in Done', async ({ page }) => {
-    // Done hides cards that have sat there for a while; a fresh statusChangedAt keeps the dropped card on screen.
-    const jobs = [job(1, 'Acme', { status: 'applied', statusChangedAt: new Date().toISOString() })];
+  test('a keyboard drop to Finished asks how it ended, then moves focus to the card beside the one that left', async ({ page }) => {
+    const jobs = [job(1, 'Acme', { status: 'applied' }), job(2, 'Beta', { status: 'applied' })];
     await serve(page, jobs);
-    await page.goto('/');
-    await page.getByRole('tab', { name: 'Board' }).click();
-    await liftTo(page, 'Done');
+    await page.goto('/?tab=board');
+    const first = page.locator('article[data-job-id="1"]');
+    await liftToFinished(page, first);
     await page.keyboard.press('Space');
-    await page.getByRole('button', { name: 'Move to Done' }).click();
+    await expectFocus(page, page.getByRole('button', { name: 'Keep it where it is' }));
+    await page.getByRole('button', { name: 'No reply' }).click();
     await expect.poll(() => jobs[0].status).toBe('done');
-    await expectFocus(page, page.getByRole('region', { name: 'Done' }).getByRole('article'));
+    await expectFocus(page, page.locator('article[data-job-id="2"]'));
   });
 
-  test('at 1280, 22 ArrowRight presses from Applied move the drop target only rightwards, ending on Done', async ({ page }) => {
-    await serve(page, [job(1, 'Acme', { status: 'applied' })]);
-    await page.goto('/');
-    await page.getByRole('tab', { name: 'Board' }).click();
+  /** Lift `card`, up to the targets above the columns, and right to Finished; the caller presses Space to drop. */
+  async function liftToFinished(page: Page, card: Locator) {
+    await card.focus();
+    await page.keyboard.press('Space');
+    await page.evaluate(() => new Promise((r) => setTimeout(r, 0)));
+    await page.keyboard.press('ArrowUp');
+    await frames(page);
+    await page.keyboard.press('ArrowRight');
+    await expect(page.locator('[data-status="done"]')).toHaveClass(/outline-dashed/);
+  }
+
+  test('at 1280, ArrowRight goes a column a press to Negotiation; up reaches Snooze and Finished; a drop on Snooze asks the time', async ({ page }) => {
+    const jobs = [job(1, 'Acme', { status: 'applied' })];
+    await serve(page, jobs);
+    await page.goto('/?tab=board');
     await page.getByRole('region', { name: 'Applied' }).getByRole('article').focus();
     await page.keyboard.press('Space');
     // dnd-kit's keyboard sensor adds its keydown listener in a setTimeout(0) after the drag starts; presses sent before it runs are
     // dropped, so wait for one zero-delay timer, which runs after the sensor's.
     await page.evaluate(() => new Promise((r) => setTimeout(r, 0)));
-    const order = ['Applied', 'Screening', 'Interviewing', 'Offered', 'Negotiation', 'Snoozed', 'Done'];
-    const target = () => page.evaluate(() => document.querySelector('section.outline-dashed')?.getAttribute('aria-label'));
-    const seen: string[] = [];
-    for (let i = 0; i < 22; i++) { await page.keyboard.press('ArrowRight'); seen.push((await target()) ?? ''); }
+    const target = () => page.evaluate(() => { const e = document.querySelector('[data-status].outline-dashed, section.outline-dashed'); return e?.getAttribute('aria-label') ?? e?.getAttribute('data-status'); });
+    const said = page.locator('[id^="DndLiveRegion"]');
+    for (const column of ['Screening', 'Interviewing', 'Offered', 'Negotiation', 'Negotiation']) {
+      await page.keyboard.press('ArrowRight');
+      await expect.poll(target).toBe(column);
+    }
+    await expect(said).toContainText('Acme is over Negotiation.');
+    await page.keyboard.press('ArrowUp');
+    await expect.poll(target).toBe('done');
+    await page.keyboard.press('ArrowLeft');
+    await expect.poll(target).toBe('snoozed');
+    await page.keyboard.press('ArrowDown');
+    await expect.poll(target).toBe('Offered'); // the column under Snooze
+    await page.keyboard.press('ArrowUp');
+    await page.keyboard.press('ArrowLeft');
+    await expect.poll(target).toBe('snoozed');
+    await page.keyboard.press('Space');
+    await expect(page.getByRole('menu', { name: 'Snooze Acme for' })).toBeVisible();
     await page.keyboard.press('Escape');
-    const idx = seen.map((s) => order.indexOf(s));
-    expect(idx.every((v, i) => v >= 0 && (i === 0 || v >= idx[i - 1])), seen.join(' > ')).toBe(true);
-    expect(seen.at(-1)).toBe('Done');
+    await expectFocus(page, page.getByRole('region', { name: 'Applied' }).getByRole('article'));
   });
 
   test.describe('at 360 by touch', () => {

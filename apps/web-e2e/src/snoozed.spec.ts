@@ -137,8 +137,7 @@ test('the detail menu offers the way back first, and moving a Done job to To dec
   await page.setViewportSize({ width: 1280, height: 800 });
   const { id } = await add(request);
   expect((await request.patch(`/api/jobs/${id}/status`, { headers: H, data: { status: 'done', outcome: 'Rejected' } })).ok()).toBe(true);
-  await page.goto('/');
-  await page.getByRole('tab', { name: /^Board/ }).click();
+  await page.goto('/?tab=board&stage=finished');
   await page.locator(`article[data-job-id="${id}"]`).click({ timeout: 60_000 });
   await (await openAt(page, /^Back to Inbox.*clears the outcome/)).click();
   await expect(page.getByText(/The outcome \(Rejected\) was cleared\./)).toBeVisible(WAIT);
