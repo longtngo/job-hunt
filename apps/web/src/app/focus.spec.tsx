@@ -54,28 +54,14 @@ describe('focus return', () => {
     }
   });
 
-  it('the Pass dialog closed by Keep in Inbox or Escape returns focus to Pass', async () => {
-    renderApp();
-    await screen.findByText('Beta');
-    const pass = () => within(card('Beta')).getByRole('button', { name: 'Pass' });
-    for (const close of [() => fireEvent.click(screen.getByRole('button', { name: 'Keep in Inbox' })), () => fireEvent.keyDown(focused()!, { key: 'Escape' })]) {
-      pass().focus();
-      fireEvent.click(pass());
-      await screen.findByRole('dialog');
-      close();
-      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-      expect(focused()).toBe(pass());
-    }
-  });
 
   it('a passed card leaves the list: focus goes to the next card, and after the last one to the list heading', async () => {
     renderApp();
     await screen.findByText('Beta');
     const passOn = async (name: string) => {
-      const b = within(card(name)).getByRole('button', { name: 'Pass' });
+      const b = within(card(name)).getByRole('button', { name: `Pass on ${name}` });
       b.focus();
       fireEvent.click(b);
-      fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Pass' }));
       await waitFor(() => expect(screen.queryByText(name)).toBeNull());
     };
     await passOn('Beta');
@@ -83,7 +69,7 @@ describe('focus return', () => {
     await passOn('Cyan');
     await waitFor(() => expect(focused()).toBe(card('Acme')));
     await passOn('Acme');
-    await waitFor(() => expect(focused()).toBe(screen.getByRole('heading', { name: 'Inbox clear' })));
+    await waitFor(() => expect(focused()).toBe(screen.getByRole('heading', { name: 'Every job has a decision' })));
   });
 
   it('No follow-up from the bell\'s menu: focus goes back to the bell', async () => {

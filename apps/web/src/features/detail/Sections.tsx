@@ -309,6 +309,8 @@ function OverallBox({ d, scores }: { d: JobDetail; scores: YourScores }) {
 // Unsaved edits of the scores, by job, in memory: an edit waits with its job while you look elsewhere. Per query client, so it lives
 // exactly as long as the app's data does.
 const unsaved = new WeakMap<QueryClient, Map<number, YourScoresPatch>>();
+/** Does the job hold an edit of its scores that was not saved? */
+export const scoresNotSaved = (qc: QueryClient, id: number) => !!unsaved.get(qc)?.has(id);
 
 /** A job held in Filtered for its score: your line, the way to the rules, and the move to the Inbox. `before`: the ratings an Undo puts back. */
 export interface Filtered { line: number; onRules?: () => void; onMove: (before: YourScoresPatch, sent: YourScoresPatch) => Promise<unknown> }

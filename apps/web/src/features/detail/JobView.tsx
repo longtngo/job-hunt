@@ -464,7 +464,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLearne
                 <div className="mt-3 flex gap-2 rounded-md bg-new-soft px-3 py-2">
                   <InfoIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-new" />
                   <p className="min-w-0 wrap-anywhere">
-                    {copy.rejected.reason(rejected.score, rejected.below, rejected.refresh, false)}{rejected.rule ? ` ${copy.rejected.ruleLead} ${rejected.rule.text}` : rejected.dealbreaker ? ` ${copy.rejected.userDealbreaker(rejected.dealbreaker)}` : ''}
+                    {copy.rejected.reason(rejected.score, rejected.below, rejected.refresh, false)}{rejected.rule ? ` ${copy.rejected.ruleLead} ${rejected.rule.text}${rejected.rule.id !== null ? `. ${copy.rejected.ruleBacked(rejected.rule.support, rejected.rule.movedBack, rejected.rule.min)}` : ''}` : rejected.dealbreaker ? ` ${copy.rejected.userDealbreaker(rejected.dealbreaker)}` : ''}
                     {onRule && <>{' '}<Button variant="link" className="h-auto p-0 align-baseline underline max-[839px]:relative max-[839px]:after:absolute max-[839px]:after:inset-x-0 max-[839px]:after:-inset-y-3" onClick={() => onRule(ruleTarget(rejected))}>{rejected.rule || rejected.dealbreaker ? 'See the rule' : 'See the limit'}</Button></>}
                   </p>
                 </div>

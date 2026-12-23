@@ -443,7 +443,7 @@ describe('Auto-dismiss card', () => {
     expect(quiet().hasAttribute('disabled')).toBe(false);
     fireEvent.click(quiet());
     expect(quiet().getAttribute('aria-checked')).toBe('false');
-    expect(screen.getByText('Jobs dismissed for a low score go straight to Done instead of waiting under Rejected automatically.')).toBeTruthy();
+    expect(screen.getByText('Jobs dismissed for a low score go straight to Done instead of waiting under Filtered.')).toBeTruthy();
     expect(quiet().getAttribute('aria-describedby')).toBe(screen.getByText(/^Jobs dismissed for a low score/).id);
     fireEvent.click(sw());
     await waitFor(() => expect(quiet().getAttribute('aria-disabled')).toBeNull());
@@ -1493,7 +1493,7 @@ describe('Auto-dismiss card: copies and the track record', () => {
     renderWithClient(<ProfilePage />);
     expect((await screen.findByRole('switch', { name: 'Move copies automatically' })).getAttribute('aria-checked')).toBe('true');
     expect(min().value).toBe('85');
-    expect(screen.getByText('Less sure, or a review that fails, waits in Needs your attention.')).toBeTruthy();
+    expect(screen.getByText('Less sure, or a review that fails, waits in To decide.')).toBeTruthy();
     expect(screen.getByText('Not enough answers yet: 0 of 10 answered')).toBeTruthy();
   });
 
@@ -1511,7 +1511,7 @@ describe('Auto-dismiss card: copies and the track record', () => {
     fireEvent.click(sw());
     await waitFor(() => expect(puts[2]).toEqual({ dupAuto: { enabled: false, min: 90 } }));
     await waitFor(() => expect(min().disabled).toBe(true));
-    expect(screen.getByText('Off. Every copy waits in Needs your attention, as before.')).toBeTruthy();
+    expect(screen.getByText('Off. Every copy waits in To decide, as before.')).toBeTruthy();
   });
 
   it('the number is named by its visible label, and a save says Saving… then Saved', async () => {

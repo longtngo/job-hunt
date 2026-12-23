@@ -382,7 +382,10 @@ describe('App shell', () => {
       http.get('*/api/jobs/:id', () => HttpResponse.json(detail(1, { status: 'ingested', company: 'Co1', applying: { runId: 1, state: 'stopped' } }))),
     );
     renderApp();
+    fireEvent.click(await screen.findByRole('article'));
     fireEvent.click(await screen.findByRole('button', { name: 'Open run' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(await screen.findByRole('tab', { name: /^🌐 Apply: Co1/ })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Side chat about Co1' }));
     const chat = await screen.findByRole('tab', { name: '💬 Chat: Co1' });
@@ -427,14 +430,14 @@ describe('App shell', () => {
     expect(await screen.findByRole('tab', { name: 'Inbox 2' })).toBeTruthy();
   });
 
-  it('Mark all viewed is in the Inbox tab only', async () => {
+  it('Mark new as seen is in the Inbox tab only', async () => {
     serve({ jobs: [job(1, { isNew: true }), job(2, { isNew: true }), job(3, { isNew: true })] });
     renderApp();
     const panel = () => within(document.querySelector<HTMLElement>('[role="tabpanel"][data-state="active"]')!);
-    await screen.findByRole('button', { name: 'Mark all viewed' });
-    expect(panel().getByRole('button', { name: 'Mark all viewed' })).toBeTruthy();
+    await screen.findByRole('button', { name: 'Mark 3 new as seen' });
+    expect(panel().getByRole('button', { name: 'Mark 3 new as seen' })).toBeTruthy();
     fireEvent.mouseDown(screen.getByRole('tab', { name: 'Board' }), { button: 0 });
-    await waitFor(() => expect(panel().queryByRole('button', { name: 'Mark all viewed' })).toBeNull());
+    await waitFor(() => expect(panel().queryByRole('button', { name: 'Mark 3 new as seen' })).toBeNull());
   });
 
   it('AI paused shows the copy banner; Resume posts /api/ai/resume', async () => {
@@ -486,7 +489,8 @@ describe('App shell', () => {
   it('a job still being read is named by its link, and the search matches the link', async () => {
     serve({ jobs: [job(1, { company: null, title: null, score: null, status: 'initialized', progress: { step: 1, label: 'Reading' }, url: 'https://www.jobs.example.com/careers/rust-dev/?utm=1' }), job(2, { company: 'Other' })] });
     renderApp();
-    expect(await screen.findByText('jobs.example.com/careers/rust-dev')).toBeTruthy();
+    fireEvent.click(await screen.findByRole('button', { name: 'Reading 1 new job' }));
+    expect(screen.getByText('jobs.example.com/careers/rust-dev')).toBeTruthy();
     fireEvent.change(screen.getByLabelText('Find a job'), { target: { value: 'RUST-dev' } });
     expect(found()).toHaveLength(1);
     expect(results().queryByText('Other')).toBeNull();
@@ -842,7 +846,7 @@ describe('App shell', () => {
       const close = await screen.findByRole('button', { name: 'Close the side panel' });
       close.focus();
       fireEvent.click(close);
-      await waitFor(() => expect(document.activeElement?.id).toBe('inbox-todecide'));
+      await waitFor(() => expect(document.activeElement?.id).toBe('inbox-list'));
     });
 
     it('a job opened by a link over the side panel: closing it, with the page out of reach, focuses the panel\'s tab', async () => {
@@ -851,7 +855,7 @@ describe('App shell', () => {
       renderApp();
       const dialog = await screen.findByRole('dialog');
       // As on a phone, where the panel covers the page and nothing of it can take focus.
-      document.getElementById('inbox-todecide')!.removeAttribute('data-focus-home');
+      document.querySelectorAll('[data-focus-home]').forEach((e) => e.removeAttribute('data-focus-home'));
       fireEvent.click(await within(dialog).findByRole('button', { name: 'Close' }));
       await waitFor(() => expect(document.activeElement?.getAttribute('role')).toBe('tab'));
       expect(document.activeElement?.closest('aside')).toBeTruthy();
@@ -981,7 +985,7 @@ describe('App shell', () => {
     );
     const qc = testQueryClient();
     render(<QueryClientProvider client={qc}><App /></QueryClientProvider>);
-    fireEvent.click(within(await screen.findByRole('heading', { name: 'Snoozed' })).getByRole('button')); // the section starts folded
+    fireEvent.click(await screen.findByRole('button', { name: 'Snoozed 1' }));
     fireEvent.click(await screen.findByRole('article'));
     const panel = await screen.findByRole('dialog');
     expect(await within(panel).findByRole('button', { name: 'Move back to Applied' })).toBeTruthy();
@@ -1109,8 +1113,11 @@ describe('App shell', () => {
     const orig = Element.prototype.scrollIntoView;
     Element.prototype.scrollIntoView = scroll;
     try {
+      server.use(http.get('*/api/jobs/1', () => HttpResponse.json(detail(1, { status: 'done', outcome: 'Abandoned', score: 3 }))));
       renderApp();
-      fireEvent.click(await screen.findByRole('button', { name: 'no C# roles' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Filtered 1' }));
+      fireEvent.click(await screen.findByRole('article'));
+      fireEvent.click(await screen.findByRole('button', { name: 'See the rule' }));
       const li = await waitFor(() => { const el = document.getElementById('rule-7'); if (!el) throw new Error('no row'); return el; });
       await waitFor(() => expect(document.activeElement).toBe(li));
       expect(scroll.mock.calls[scroll.mock.contexts.indexOf(li)]).toEqual([{ block: 'center' }]);
@@ -1243,7 +1250,7 @@ describe('App shell', () => {
     expect(screen.queryByText('No jobs yet')).toBeNull();
   });
 
-  it('I applied shows an Undo toast; Undo PATCHes ingested and the row comes back to the Inbox', async () => {
+  it('Pass shows an Undo toast; Undo takes the move back and the row returns to the Inbox', async () => {
     const jobs = [job(1, { company: 'Acme' }), job(2)];
     const patches: unknown[] = [];
     server.use(
@@ -1252,18 +1259,23 @@ describe('App shell', () => {
         const b = (await request.json()) as { status: JobSummary['status'] };
         patches.push(b);
         jobs[0] = { ...jobs[0], status: b.status };
+        return HttpResponse.json({ eventId: 9 });
+      }),
+      http.post('*/api/jobs/1/status/undo', async ({ request }) => {
+        patches.push(await request.json());
+        jobs[0] = { ...jobs[0], status: 'ingested' };
         return HttpResponse.json({});
       }),
     );
     renderApp();
     const row = await screen.findByText('Acme');
-    fireEvent.click(within(row.closest('article') as HTMLElement).getByRole('button', { name: 'I applied' }));
-    expect(await screen.findByText('Moved Acme to Applied.')).toBeTruthy();
+    fireEvent.click(within(row.closest('article') as HTMLElement).getByRole('button', { name: 'Pass on Acme' }));
+    expect(await screen.findByText('Passed on Acme.')).toBeTruthy();
     await waitFor(() => expect(screen.getByRole('tab', { name: 'Inbox 1' })).toBeTruthy());
     expect(screen.queryByText('Acme')).toBeNull();
     // This toast's Undo: an earlier test's toast may still be up.
-    fireEvent.click(within(screen.getByText('Moved Acme to Applied.').closest('li') as HTMLElement).getByRole('button', { name: 'Undo' }));
-    await waitFor(() => expect(patches).toEqual([{ status: 'applied', from: 'ingested', today: localDay() }, { status: 'ingested' }]));
+    fireEvent.click(within(screen.getByText('Passed on Acme.').closest('li') as HTMLElement).getByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(patches).toEqual([{ status: 'done', from: 'ingested', outcome: 'Abandoned' }, { eventId: 9 }]));
     expect(await screen.findByText('Acme')).toBeTruthy();
     await waitFor(() => expect(screen.getByRole('tab', { name: 'Inbox 2' })).toBeTruthy());
   });
@@ -1283,24 +1295,40 @@ describe('App shell', () => {
     expect(await within(screen.getByRole('dialog')).findByText('Acme')).toBeTruthy();
   });
 
+  it('the Inbox list is in the address: Back and Forward step through the lists, and an old section anchor lands on its list', async () => {
+    serve({ jobs: [job(1), job(2, { status: 'done', company: 'Zed' })], rejected: [entry(2)] });
+    window.history.replaceState(null, '', '/#inbox-rejected');
+    renderApp();
+    const pressed = () => screen.getAllByRole('button', { pressed: true }).map((b) => b.textContent);
+    await screen.findByText('Zed');
+    expect(pressed()).toEqual(['Filtered 1']);
+    expect(window.location.search).toBe('?list=filtered');
+    fireEvent.click(screen.getByRole('button', { name: 'Snoozed 0' }));
+    await waitFor(() => expect(window.location.search).toBe('?list=snoozed'));
+    await act(async () => { window.history.back(); await new Promise((r) => setTimeout(r, 20)); });
+    await waitFor(() => expect(pressed()).toEqual(['Filtered 1']));
+    await act(async () => { window.history.forward(); await new Promise((r) => setTimeout(r, 20)); });
+    await waitFor(() => expect(pressed()).toEqual(['Snoozed 0']));
+  });
   it('I10: jobs rejected automatically are Done, never counted in the Inbox tab', async () => {
     serve({ jobs: [job(1), job(2, { status: 'done' }), job(3, { status: 'done' })], rejected: [entry(2), entry(3)] });
     renderApp();
     expect(await screen.findByRole('tab', { name: 'Inbox 1' })).toBeTruthy();
-    expect(screen.getByText('2 moved to Done')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Filtered 2' })).toBeTruthy();
   });
 
   it('no research-refresh note anywhere, even for a job dismissed after a refresh', async () => {
     serve({ jobs: [job(1), job(2, { status: 'done', company: 'Zed' })], rejected: [entry(2, true)] });
     renderApp();
-    await screen.findByText('1 moved to Done');
+    fireEvent.click(await screen.findByRole('button', { name: 'Filtered 1' }));
+    await screen.findByRole('article');
     expect(document.body.textContent).not.toMatch(/research refresh lowered/);
   });
 
-  it('the Rejected section counts only its live, listed jobs: never an archived one or an entry with no job', async () => {
+  it('the Filtered list counts only its live, listed jobs: never an archived one or an entry with no job', async () => {
     serve({ jobs: [job(1, { company: 'Acme' }), job(2, { status: 'done', company: 'Zed' }), job(3, { status: 'done', company: 'Acme two' }), job(4, { status: 'done', company: 'Acme old', archived: true })], rejected: [entry(2), entry(3), entry(4), entry(99)] });
     renderApp();
-    expect(await screen.findByText('2 moved to Done')).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Filtered 2' })).toBeTruthy();
   });
 
   it('Add jobs opens the dialog from the empty screen (Board tab); adding switches to Inbox', async () => {

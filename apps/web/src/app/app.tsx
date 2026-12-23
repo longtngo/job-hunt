@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { localDay } from '@jh/shared';
 import { ThemeProvider } from 'next-themes';
@@ -32,7 +32,7 @@ import { SearchesPage } from '@/features/searches/SearchesPage';
 import { TopBar } from '@/features/shell/TopBar';
 import { BottomNav, PAGE_NAMES } from '@/features/shell/BottomNav';
 import { matchCount, SearchResults } from '@/features/shell/SearchResults';
-import { inFollowUp, placeOf as jobPlace, type PlaceContext } from '@/lib/lists';
+import { inboxLists, type ListId, type PlaceContext } from '@/lib/lists';
 import { useCompact } from '@/lib/use-compact';
 
 const ABOVE_NAV = { bottom: '4rem' };
@@ -52,9 +52,11 @@ export function App() {
   const firstRun = shell && !setup.isPending && setup.data?.done !== true;
   const settingUp = health.isPending || (shell && setup.isPending);
   // The place the page was opened at (the URL's query string), read once: the first render already shows it.
-  const [linked] = useState(() => parsePlace(window.location.search));
+  const [linked] = useState(() => parsePlace(window.location.search, window.location.hash));
   const [tab, setTab] = useState<Tab>(linked.tab);
   const [selectedId, setSelectedId] = useState<number | null>(linked.job);
+  // The Inbox list, named in the URL while the Inbox shows.
+  const [list, setList] = useState<ListId>(linked.list ?? 'decide');
   // The search text, and (phone layout) whether its box was opened. Neither is in the URL.
   const [filter, setFilter] = useState('');
   const [finding, setFinding] = useState(false);
@@ -154,7 +156,7 @@ export function App() {
   const rawOf = (s: PanelState, link: { id: number } | null): Place => {
     const at = s.open ? standIn(s) : null;
     const item = at !== null ? s.tabs[at] : undefined;
-    return { tab, section: settingsTab, job: selectedId, chat: link ? null : item?.kind === 'chat' ? item.jobId : null, run: link?.id ?? (item?.kind === 'apply' ? item.runId : null) };
+    return { tab, section: settingsTab, ...(tab === 'inbox' && list !== 'decide' && { list }), job: selectedId, chat: link ? null : item?.kind === 'chat' ? item.jobId : null, run: link?.id ?? (item?.kind === 'apply' ? item.runId : null) };
   };
   const placeOf = (s: PanelState, link: { id: number } | null) => fallback(rawOf(s, link));
   const search = formatPlace(placeOf(state, linkRun));
@@ -175,7 +177,7 @@ export function App() {
   const applyPlace = (p: Place) => {
     // Back to another page shows that page; Back closing a job opened from the results leaves them up.
     if (p.tab !== tab) closeSearch();
-    setTab(p.tab); setSettingsTab(p.section ?? 'profile'); setSelectedId(p.job); setPopped((n) => n + 1);
+    setTab(p.tab); setSettingsTab(p.section ?? 'profile'); if (p.tab === 'inbox') setList(p.list ?? 'decide'); setSelectedId(p.job); setPopped((n) => n + 1);
     const inPanel = state.tabs.find((t): t is Extract<PanelTab, { kind: 'apply' }> => t.kind === 'apply' && t.runId === p.run);
     if (p.chat !== null) { setLinkRun(null); dispatch({ type: 'openChat', jobId: p.chat }); }
     // Off, a run that is not shown is no place to go: the panel stays as it is and the address is replaced by the one shown (no link to wait for).
@@ -236,13 +238,16 @@ export function App() {
     return () => cancelAnimationFrame(frame);
   }, [toLearning]);
 
-  const live = (data?.jobs ?? []).filter((j) => !j.archived);
+  const live = useMemo(() => (data?.jobs ?? []).filter((j) => !j.archived), [data]);
+  // Kept while the list is: the Inbox's own memos and rows hang on them.
+  const rejected = useMemo(() => (data?.rejected ?? []).filter((e) => live.some((j) => j.id === e.jobId)), [data, live]);
+  const duplicates = useMemo(() => (data?.duplicates ?? []).filter((e) => live.some((j) => j.id === e.jobId)), [data, live]);
   const q = filter.trim();
   const hits = q ? live.filter((j) => matches(j, q.toLowerCase())) : [];
   const placeCtx: PlaceContext = { today: localDay(), rejected: data?.rejected ?? [], duplicates: data?.duplicates };
-  // The Inbox counts what waits on the user: To decide plus Follow up, a job in both counted once.
-  const toDecide = live.filter((j) => jobPlace(j, placeCtx) === 'decide');
-  const inboxCount = new Set([...toDecide, ...live.filter((j) => inFollowUp(j, placeCtx.today))]).size;
+  // The Inbox counts what waits on the user: To decide plus Follow up, a job in both counted once. From the lists themselves.
+  const { decide: toDecide, follow } = inboxLists(live, placeCtx);
+  const inboxCount = new Set([...toDecide, ...follow]).size;
   const inboxNew = toDecide.filter((j) => j.isNew).length;
   // The box (on a phone it closes, and its icon) takes the focus the results had.
   const clearFromResults = () => { flushSync(closeSearch); document.querySelector<HTMLElement>('[data-search]')?.focus(); };
@@ -282,7 +287,7 @@ export function App() {
       <div hidden={!!q} className={q ? undefined : 'contents'}>
       {!live.length ? ((tab === 'inbox' || tab === 'board') && <EmptyScreen onAdd={() => setAdding(true)} onProfile={toProfile} />) : (
         <>
-          <TabsContent value="inbox" {...named('inbox')} className="min-h-0 overflow-auto"><Inbox jobs={live} rejected={data.rejected.filter((e) => live.some((j) => j.id === e.jobId))} duplicates={(data.duplicates ?? []).filter((e) => live.some((j) => j.id === e.jobId))} dup={profile?.dupAuto} line={data.line} selectedId={selectedId} onOpen={setSelectedId} onAdd={() => setAdding(true)} onBoard={() => setTab('board')} noProfile={data.noProfile} onOpenRun={openRun} onChat={openChat} onRule={(id) => { setTab('profile'); setSettingsTab('profile'); setToLearning(`#rule-${id}`); }} /></TabsContent>
+          <TabsContent value="inbox" {...named('inbox')} className="min-h-0 overflow-auto"><Inbox jobs={live} all={data.jobs} list={list} onList={setList} rejected={rejected} duplicates={duplicates} dup={profile?.dupAuto} line={data.line} selectedId={selectedId} onOpen={setSelectedId} onAdd={() => setAdding(true)} onBoard={() => setTab('board')} noProfile={data.noProfile} onOpenRun={openRun} onChat={openChat} /></TabsContent>
           <TabsContent value="board" {...named('board')} className="min-h-0 overflow-auto"><Board jobs={live} onOpen={setSelectedId} onChat={openChat} noProfile={data.noProfile} /></TabsContent>
         </>
       )}
@@ -317,7 +322,7 @@ export function App() {
         </div>
         {adding && (
           <AddJobsDialog draft={draft.current} onDraft={(d) => { draft.current = d; }} homeCity={homeCity} onClose={() => setAdding(false)} onOpen={(id) => { setSelectedId(id); setAdding(false); }}
-            onAdded={(id) => { setAdding(false); go('inbox'); if (id != null) { draft.current = EMPTY_DRAFT; setSavedId(id); } }} />
+            onAdded={(id) => { setAdding(false); go('inbox'); setList('decide'); if (id != null) { draft.current = EMPTY_DRAFT; setSavedId(id); } }} />
         )}
         <DetailSheet id={selectedId} lists={data} onClose={() => setSelectedId(null)} onOpen={setSelectedId} onOpenRun={openRun} onChat={openChat} onInbox={() => { setSelectedId(null); go('inbox'); }} onLearned={() => { setSelectedId(null); go('profile'); setSettingsTab('profile'); setToLearning('#learning h2'); }} onRule={(target) => { setSelectedId(null); go('profile'); setSettingsTab('profile'); setToLearning(target); }} />
         {/* The phone layout's bottom bar stays clear of messages (`mobileOffset` is sonner's own narrow-screen one). */}

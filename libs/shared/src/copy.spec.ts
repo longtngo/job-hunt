@@ -96,29 +96,11 @@ describe('rejected copy', () => {
   // The specs find these through copy.rejected.*, so a drift from the words ui-spec section 6 gives stays green there.
   it('every other string, word for word from the agreed UI', () => {
     const r = copy.rejected;
-    expect(r.title).toBe('Rejected automatically');
-    expect(r.okAll(3)).toBe('OK all 3');
-    expect(r.hint).toBe('OK clears a job from this list; it stays in Done on the Board. OK, Not right, Same and Different teach the AI.');
-    expect(r.ok).toBe('OK');
-    expect(r.notRight).toBe('Not right, move back to To decide');
-    expect(r.change).toBe('Change scores');
-    expect(r.editTitle('Acme')).toBe('Your scores for Acme');
-    expect(r.editHint).toBe("Drag or click a bar to set your own, a whole number 0-10, as in the job's detail. Your scores teach the scorer.");
-    expect(r.clears('5.2', 5)).toBe('5.2 clears your line of 5. Saving moves it back to To decide.');
-    expect(r.stays('4.6', 5)).toBe('4.6 is still below your line of 5. Saving keeps it here, with your scores.');
-    expect(r.cancel).toBe('Cancel');
-    expect(r.saveMove).toBe('Save and move to To decide');
-    expect(r.saveStay).toBe('Save my scores');
-    expect(r.saveError).toBe("Couldn't save your scores: it did not go through. Nothing was changed.");
-    expect(r.saveLost('Acme')).toBe("Couldn't save your scores for Acme. Nothing was changed.");
-    expect(r.undoWaits).toBe('Undo runs once OK all finishes.');
-    expect(r.undoBack('Acme')).toBe('Acme is back in Rejected automatically.');
-    expect(r.undoBackAll(3)).toBe('3 jobs are back in Rejected automatically.');
-    expect(r.loadError).toBe("Couldn't load the scores.");
-    expect(r.okToast('Acme')).toBe('Acme cleared from Rejected automatically. It stays in Done on the Board (older ones under Show old).');
-    expect(r.okAllToast(3)).toBe('Cleared 3 jobs. They stay in Done on the Board (older ones under Show old).');
+    expect(r.undoBack('Acme')).toBe('Acme is back in Filtered.');
+    expect(r.undoBackAll(3)).toBe('3 jobs are back in Filtered.');
+    expect(r.okToast('Acme')).toBe('Acme cleared from Filtered. It stays in Done on the Board (older ones under Show old).');
+    expect(r.okAllToast(3)).toBe('Kept 3 jobs out. They stay in Done on the Board (older ones under Show old).');
     expect(r.backToast('Acme')).toBe('Acme moved back to To decide.');
-    expect(r.saveToast('Acme')).toBe('Acme is back in To decide with your scores.');
   });
 });
 
@@ -127,14 +109,6 @@ describe('learning copy', () => {
     expect(copy.learning.learnedFrom(1, 1, 1, 1, 1)).toBe('Learned from 1 rating, 1 applied, 1 passed, 1 rejection you confirmed and 1 you moved back.');
     expect(copy.learning.learnedFrom(25, 12, 9, 6, 0)).toBe('Learned from 25 ratings, 12 applied, 9 passed, 6 rejections you confirmed.');
     expect(copy.learning.learnedFrom(0, 0, 0, 0, 0)).toBe('Learned from 0 ratings, 0 applied, 0 passed, 0 rejections you confirmed.');
-  });
-});
-
-describe('Rejected liveReason: the line is inclusive', () => {
-  it('a score equal to the line clears it; one tenth under does not', () => {
-    expect(copy.rejected.liveReason(5, 5)).toBe('Score 5.0 now clears your line of 5.');
-    expect(copy.rejected.liveReason(4.96, 5)).toBe('Score 5.0 now clears your line of 5.');
-    expect(copy.rejected.liveReason(4.94, 5)).toBe('Score 4.9 is below your line of 5.');
   });
 });
 

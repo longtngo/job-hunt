@@ -67,3 +67,22 @@ describe('place', () => {
     expect(replaces(a, b)).toBe(want);
   });
 });
+
+describe('the Inbox list in the address', () => {
+  it.each(['follow', 'snoozed', 'filtered', 'unread'] as const)('?list=%s round-trips', (list) => {
+    const p = parsePlace(`?list=${list}`);
+    expect(p.list).toBe(list);
+    expect(formatPlace(p)).toBe(`?list=${list}`);
+  });
+  it('To decide is the default: nothing to write, and an unknown name reads as it', () => {
+    expect(parsePlace('?list=decide').list).toBeUndefined();
+    expect(parsePlace('?list=constructor').list).toBeUndefined();
+    expect(formatPlace(parsePlace(''))).toBe('');
+  });
+  it('only the Inbox has a list', () => {
+    expect(parsePlace('?tab=board&list=follow').list).toBeUndefined();
+  });
+  it.each([['#inbox-upnext', 'follow'], ['#inbox-snoozed', 'snoozed'], ['#inbox-attention', 'unread'], ['#inbox-rejected', 'filtered'], ['#inbox-rejected-dup', 'filtered'], ['#inbox-todecide', undefined], ['#x', undefined]])('the old section anchor %s lands on its list', (hash, list) => {
+    expect(parsePlace('', hash).list).toBe(list);
+  });
+});

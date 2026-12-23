@@ -1,9 +1,18 @@
 import type { SettingsTab } from '@/features/profile/SettingsPage';
+import type { ListId } from '@/lib/lists';
 
 export type Tab = 'inbox' | 'applying' | 'board' | 'searches' | 'activity' | 'profile';
 
 // Where the user is in the app, as the URL's query string spells it. `section` is the Settings sub-tab, only set when tab is 'profile'.
-export type Place = { tab: Tab; section: SettingsTab | null; job: number | null; chat: number | null; run: number | null };
+// `list` is the Inbox list, only set on the Inbox and when it is not To decide.
+export type Place = { tab: Tab; section: SettingsTab | null; job: number | null; chat: number | null; run: number | null; list?: Exclude<ListId, 'decide'> };
+
+const LISTS = new Map<string, NonNullable<Place['list']>>([['follow', 'follow'], ['snoozed', 'snoozed'], ['filtered', 'filtered'], ['unread', 'unread']]);
+// The Inbox's sections of before the four lists, as an address may still name one.
+const ANCHORS = new Map<string, NonNullable<Place['list']>>([
+  ['#inbox-upnext', 'follow'], ['#inbox-snoozed', 'snoozed'], ['#inbox-attention', 'unread'],
+  ['#inbox-rejected', 'filtered'], ['#inbox-rejected-dup', 'filtered'], ['#inbox-rejected-low', 'filtered'],
+]);
 
 // URL spelling -> Tab. The inbox is the default (no `tab=`) and 'profile' is spelled `settings`, so neither is a key here.
 // A Map, not an object: `?tab=constructor` must not find Object.prototype members.
@@ -15,20 +24,22 @@ const ID = /^[1-9]\d{0,14}$/;
 
 const id = (v: string | null) => (v !== null && ID.test(v) ? Number(v) : null);
 
-export function parsePlace(search: string): Place {
+export function parsePlace(search: string, hash = ''): Place {
   const q = new URLSearchParams(search);
   const tab = TAB_OF.get(q.get('tab') ?? '') ?? 'inbox';
   const s = q.get('section');
   const section = tab === 'profile' ? (SECTIONS.find((x) => x === s) ?? 'profile') : null;
   const chat = id(q.get('chat'));
   // A chat is a run's conversation window, so the two never show together; the chat wins.
-  return { tab, section, job: id(q.get('job')), chat, run: chat === null ? id(q.get('run')) : null };
+  const list = tab === 'inbox' ? (LISTS.get(q.get('list') ?? '') ?? ANCHORS.get(hash)) : undefined;
+  return { tab, section, job: id(q.get('job')), chat, run: chat === null ? id(q.get('run')) : null, ...(list && { list }) };
 }
 
 export function formatPlace(p: Place): string {
   const q: string[] = [];
   if (p.tab !== 'inbox') q.push(`tab=${p.tab === 'profile' ? 'settings' : p.tab}`);
   if (p.tab === 'profile') q.push(`section=${p.section ?? 'profile'}`);
+  if (p.tab === 'inbox' && p.list) q.push(`list=${p.list}`);
   if (p.job !== null) q.push(`job=${p.job}`);
   if (p.chat !== null) q.push(`chat=${p.chat}`);
   else if (p.run !== null) q.push(`run=${p.run}`);

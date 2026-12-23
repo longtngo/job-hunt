@@ -76,27 +76,6 @@ const statusOf = (h: HistoryItem[]) => {
   return !x ? 'Not listed' : x.kind === 'applied' ? `Applied ${shortDate(x.at)}` : x.kind === 'inbox' ? 'In your Inbox' : x.outcome === 'Rejected' ? `Rejected ${shortDate(x.at)}` : ITEM[x.kind](x);
 };
 
-/** The score tile of a copy card: "92% same" (moved), "61% unsure" (waiting), "!" (the review failed), "-" (an older flag with no confidence). */
-export function ConfTile({ kind, c, className }: { kind: 'same' | 'unsure' | 'failed' | 'legacy'; c?: number; className?: string }) {
-  const tone = kind === 'same' ? 'bg-accent text-primary' : kind === 'unsure' ? 'bg-mid-soft text-mid' : kind === 'failed' ? 'bg-lo-soft text-lo' : 'bg-muted text-muted-foreground';
-  const [big, small] = kind === 'same' ? [`${c}%`, 'same'] : kind === 'unsure' ? [`${c}%`, 'unsure'] : [kind === 'failed' ? '!' : '-', ''];
-  return (
-    <div data-testid="score" aria-label={kind === 'same' ? copy.copies.sameTile(c!) : kind === 'unsure' ? copy.copies.unsureTile(c!) : undefined} className={cn('flex flex-col items-center justify-center text-center font-bold', tone, big.length > 1 ? 'text-[17px] leading-tight' : 'text-[21px]', className)}>
-      {big}{small && <small className="text-[10px] font-semibold">{small}</small>}
-    </div>
-  );
-}
-
-/** The tile of a copy waiting in Needs your attention, by the AI's verdict: a same verdict under your line is "N% unsure", at or over it "N% same"
- * (it waits for another reason), an unsure verdict "N% unsure", a different verdict "-", a failed review "!". */
-export function AttentionTile({ job: j, className }: { job: JobSummary; className?: string }) {
-  const min = useDupAuto();
-  const c = j.matchConfidence;
-  const sameUnder = !!min?.enabled && c !== undefined && c < min.min;
-  const kind = j.matchFailed ? 'failed' : !j.duplicateOf || c === undefined || j.matchVerdict === 'different' ? 'legacy' : j.matchVerdict === 'unsure' || sameUnder ? 'unsure' : 'same';
-  return <ConfTile kind={kind} c={c} className={className} />;
-}
-
 /** A summary's pay when it has one (`copy.notListed` is the absence). */
 const listedPay = (x?: JobSummary): string | null => (x?.salaryShort && x.salaryShort !== copy.notListed ? x.salaryShort : null);
 
@@ -144,15 +123,9 @@ export function ComparePosts({ job: j, orig: o, otherJob, confidence, moved }: {
   );
 }
 
-/** The board and pay under a waiting copy's title (no posted date is stored). */
-export function CopyMeta({ job: j }: { job: JobSummary }) {
-  const parts = [j.url && siteName(j.url), listedPay(j)].filter(Boolean);
-  return parts.length ? <div className="mt-1 text-xs text-muted-foreground wrap-anywhere">{parts.join(' · ')}</div> : null;
-}
-
 const PHONE_44 = 'max-[839px]:h-11 [@media(height<480px)]:h-11';
 
-/** What a copy waiting in Needs your attention offers: Check again after a failed review, Same, Different; Apply anyway? only in the job's sheet (`detail`). The Inbox card has them in its bottom row, the Board card and the sheet in the note. */
+/** What a waiting copy offers: Check again after a failed review, Same, Different; Apply anyway? only in the job's sheet (`detail`). The Board card and the sheet draw them in the note. */
 function WaitingButtons({ job: j, detail, barred }: { job: JobSummary; detail?: boolean; /** Same and Different are in the action bar. */ barred?: boolean }) {
   const notDuplicate = useNotDuplicate();
   const same = useSameCopy();
@@ -175,29 +148,8 @@ function WaitingButtons({ job: j, detail, barred }: { job: JobSummary; detail?: 
   );
 }
 
-/** The bottom row of a copy waiting in the Inbox (and what Compare posts opens under it). */
-export function DuplicateFooter({ job: j, other }: { job: JobSummary; other?: JobSummary }) {
-  const [open, setOpen] = useState(false);
-  const o = j.duplicateOf;
-  const compare = !!o && j.matchConfidence !== undefined && !j.matchFailed;
-  return (
-    <>
-      <div className="col-start-2 flex flex-wrap items-center gap-1.5 px-3.5 pb-2.5 max-[700px]:col-span-full max-[700px]:border-t max-[700px]:pt-2.5" onClick={(e) => e.stopPropagation()}>
-        <WaitingButtons job={j} />
-        {compare && (
-          <span className="ml-auto flex items-center gap-3 max-[700px]:ml-0 max-[700px]:w-full">
-            <Button variant="link" size="sm" className="h-auto p-0 text-[13px] underline" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? copy.copies.hideCompare : copy.copies.compare}</Button>
-          </span>
-        )}
-      </div>
-      {open && compare && <ComparePosts job={j} orig={o} otherJob={other} confidence={j.matchConfidence!} moved={false} />}
-    </>
-  );
-}
-
 // The grey box on the card and in the sheet, for a flagged copy, a copy the AI moved to Done, a job blocked by an applied copy, or a failed AI check.
-// `actions` false: a copy waiting in Needs your attention, whose buttons sit in the card's bottom row (DuplicateFooter).
-export function DuplicateNote({ job: j, onOpen, actions = true, detail, barred }: { job: JobSummary; onOpen: (id: number) => void; actions?: boolean; detail?: boolean; /** On the job's view, whose action bar holds Same job and Different job. */ barred?: boolean }) {
+export function DuplicateNote({ job: j, onOpen, detail, barred }: { job: JobSummary; onOpen: (id: number) => void; detail?: boolean; /** On the job's view, whose action bar holds Same job and Different job. */ barred?: boolean }) {
   const notDuplicate = useNotDuplicate();
   const again = useApplyAgain();
   const run = useRun();
@@ -208,7 +160,7 @@ export function DuplicateNote({ job: j, onOpen, actions = true, detail, barred }
   const moved = j.moved;
   const min = useDupAuto(); // the cached profile, no fetch of its own; until it loads the "Below your N%" sentence is left out
   const other = j.duplicateOf ?? j.blockedBy ?? null;
-  const act = actions && !j.archived; // the server refuses every answer on an archived job ("Restore the job first"): its note stays, its buttons go
+  const act = !j.archived; // the server refuses every answer on an archived job ("Restore the job first"): its note stays, its buttons go
   const Box = barred ? ViewNote : NoteBox;
   const overridden = <div className="mt-1 text-hi">{copy.copies.overridden} {!j.archived && <Button variant="link" size="sm" className="h-auto p-0 underline max-sm:min-h-0!" disabled={again.isPending} onClick={() => again.mutate({ id: j.id, on: false })}>Undo</Button>}</div>;
   const failed = j.matchFailed && (
@@ -260,7 +212,7 @@ export function DuplicateNote({ job: j, onOpen, actions = true, detail, barred }
       </div>}
     </NoteBox>
   );
-  // Waiting in Needs your attention: the AI's review failed, or it was not sure enough to move the copy.
+  // Waiting on you: the AI's review failed, or it was not sure enough to move the copy.
   if (j.stopped && j.duplicateOf && (j.matchFailed || j.matchConfidence !== undefined || j.matchVerdict)) {
     const unsure = !j.matchFailed;
     const c = j.matchConfidence;

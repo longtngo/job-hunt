@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { copy, endedWord, statusLabel, type HistoryItem, type JobDetail } from '@jh/shared';
+import { copy, endedWord, type HistoryItem, type JobDetail } from '@jh/shared';
 import { OtherLink } from '@/features/shared/DuplicateNote';
+import { companyCounts, type CompanyJobState } from '@/lib/company';
 import { companyLabel, shortDate, siteName } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
@@ -24,13 +25,7 @@ const EVENT = (x: HistoryItem): string => {
 const tone = (x: HistoryItem) => (x.kind === 'applied' ? 'text-primary' : x.kind === 'done' && howEnded(x as Done) === 'rejected' ? 'text-lo' : 'text-muted-foreground');
 
 // The one state a job is counted under: where it is now.
-const lastState = (o: Other) => {
-  if (o.archived) return 'archived';
-  if (o.status === 'initialized' || o.status === 'ingested') return 'in your Inbox';
-  if (o.status !== 'done') return statusLabel(o.status).toLowerCase();
-  const end = [...o.history].reverse().find((x): x is Done => x.kind === 'done');
-  return end?.sameCopy ? 'same job' : (end && !end.byAi ? endedWord(howEnded(end)) : endedWord()).toLowerCase();
-};
+const state = (o: Other): CompanyJobState => ({ status: o.status, archived: o.archived, done: [...o.history].reverse().find((x): x is Done => x.kind === 'done') });
 
 /** The History tab: every other job at the company, each counted once under its last state, the same role first and marked. */
 export function CompanyHistory({ d, onOpen }: { d: JobDetail; onOpen: (id: number) => void }) {
@@ -39,14 +34,12 @@ export function CompanyHistory({ d, onOpen }: { d: JobDetail; onOpen: (id: numbe
   const n = d.companyJobs.length;
   // Same-role cards first; the sort is stable, so the rest keep the server's newest-first order.
   const jobs = [...d.companyJobs].sort((a, b) => Number(b.same) - Number(a.same));
-  const counts = new Map<string, number>();
-  for (const o of jobs) counts.set(lastState(o), (counts.get(lastState(o)) ?? 0) + 1);
   const same = jobs.filter((x) => x.same).length;
   const role = same === 1 ? 'The marked one is the same role as this.' : same > 1 ? 'The marked ones are the same role as this.' : n === 1 ? 'It is a different role.' : 'All are different roles.';
   return (
     <section aria-label={`Your history at ${companyLabel(d)}`}>
       <h3 className="text-sm font-semibold wrap-anywhere">Your history at {companyLabel(d)}</h3>
-      <p className="mt-1 text-sm text-muted-foreground">{n === 1 ? '1 other job' : `${n} other jobs`}: {[...counts].map(([k, c]) => `${c} ${k}`).join(', ')}. {role}</p>
+      <p className="mt-1 text-sm text-muted-foreground">{companyCounts(jobs.map(state))}. {role}</p>
       <ul className="mt-2 divide-y rounded-lg border">
         {jobs.slice(0, shown).map((o) => (
           <li key={o.id} data-same={String(o.same)} className={cn('px-3 py-2 first:rounded-t-lg last:rounded-b-lg', o.same && 'bg-accent')}>

@@ -341,7 +341,7 @@ function AutoDismissCard({ saved, dup, answers }: { saved: AutoDismiss; dup: Dup
           onClick={() => { if (shown.enabled && !put.isPending) save(withDraft({ ...shown, quiet: !shown.quiet })); }}
           className="relative h-[22px] w-10 flex-none rounded-full bg-input transition-colors after:absolute after:left-[3px] after:top-[3px] after:size-4 after:rounded-full after:bg-white after:transition-[left] aria-checked:bg-primary aria-checked:after:left-[21px] aria-disabled:opacity-50" />
         <span>Skip confirmation</span>
-        <span id={quietHint} className="text-muted-foreground">Jobs dismissed for a low score go straight to Done instead of waiting under Rejected automatically.</span>
+        <span id={quietHint} className="text-muted-foreground">Jobs dismissed for a low score go straight to Done instead of waiting under Filtered.</span>
       </div>
       <p className="mt-2.5 text-sm text-muted-foreground">
         {!saved.enabled ? 'Off. Nothing is dismissed.' : n > 0 ? 'Applies to jobs scored from now on, and to re-scores.' : `Applies to jobs scored from now on. No Inbox job scores below ${saved.below} right now.`}

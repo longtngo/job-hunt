@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { addDays, localDay, MAX_DAY, MIN_DAY, type JobDetail } from '@jh/shared';
+import { addDays, localDay, MAX_DAY, MIN_DAY, type JobSummary } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
@@ -11,6 +11,8 @@ import { focusAfterUndo } from '@/lib/return-focus';
 import type { Item } from './ActionMenu';
 import { jobControl, jobPanel } from './job-control';
 
+/** What the follow-up controls need of a job: the job's view has its detail, an Inbox row its summary. */
+type FollowJob = Pick<JobSummary, 'id' | 'company' | 'companySource' | 'via' | 'url' | 'title' | 'followUpOn' | 'followUpReason'>;
 const QUICK = [['3 days', 3], ['1 week', 7], ['2 weeks', 14]] as const;
 
 /** Saved when the field is left, or when the panel closes with an edit not yet saved. */
@@ -61,11 +63,11 @@ function DateField({ saved, onSave }: { saved: string | null; onSave: (day: stri
 
 /** A day picked (a menu, a bar button or the date box): saved at once, with a message that undoes it (the day and the reason as they were).
  * Clearing the day drops the reason (the API). mutateAsync: Undo runs after the job's view has moved on. Errors toast from the MutationCache. */
-export function useFollowUp(d: JobDetail) {
+export function useFollowUp(d: FollowJob) {
   const patch = usePatchJob();
   const undo = () => {
     const back = patch.mutateAsync({ id: d.id, followUpOn: d.followUpOn, ...(d.followUpOn && { followUpReason: d.followUpReason ?? '' }) });
-    focusAfterUndo(() => jobControl('[data-act="bell"]', '[data-act="delay"]', '[data-act="more"]'), back, jobPanel);
+    focusAfterUndo(() => jobControl('[data-act="bell"]', '[data-act="delay"]', '[data-act="more"]') ?? document.querySelector<HTMLElement>(`[role="tabpanel"][data-state="active"] article[data-job-id="${d.id}"]`), back, jobPanel);
   };
   /** Rejects when the save was refused, so the date box sends the same day again. */
   const save = (followUpOn: string | null) => patch.mutateAsync({ id: d.id, followUpOn }).then(() => {
@@ -76,7 +78,7 @@ export function useFollowUp(d: JobDetail) {
 }
 
 /** The follow-up menu: three quick days (counted from the browser's today), a date, the reason once a date is set, and No follow-up. */
-export function followItems(d: JobDetail, f: ReturnType<typeof useFollowUp>, open: (focus: 'date' | 'reason') => void): Item[] {
+export function followItems(d: FollowJob, f: ReturnType<typeof useFollowUp>, open: (focus: 'date' | 'reason') => void): Item[] {
   return [
     ...QUICK.map(([label, n]): Item => ({ label: `In ${label}`, hint: dayLabel(addDays(localDay(), n), false), onSelect: () => f.inDays(n) })),
     { label: 'Pick a date…', onSelect: () => open('date') },
@@ -85,7 +87,7 @@ export function followItems(d: JobDetail, f: ReturnType<typeof useFollowUp>, ope
 }
 
 /** A day of your own and the reason: the day saves as it is picked, the reason when left or on close. */
-export function FollowUpDialog({ d, focus, onSave, onClose, onCloseAutoFocus }: { d: JobDetail; focus: 'date' | 'reason'; onSave: (day: string) => Promise<unknown>; onClose: () => void; onCloseAutoFocus?: (e: Event) => void }) {
+export function FollowUpDialog({ d, focus, onSave, onClose, onCloseAutoFocus }: { d: FollowJob; focus: 'date' | 'reason'; onSave: (day: string) => Promise<unknown>; onClose: () => void; onCloseAutoFocus?: (e: Event) => void }) {
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent aria-describedby={undefined} onCloseAutoFocus={onCloseAutoFocus} onOpenAutoFocus={(e) => { e.preventDefault(); (e.currentTarget as HTMLElement | null)?.querySelector<HTMLElement>(focus === 'reason' ? '[aria-label="Reason"]' : 'input[type="date"]')?.focus(); }}>

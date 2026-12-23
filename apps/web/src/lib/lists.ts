@@ -23,8 +23,32 @@ export function placeOf(j: JobSummary, { today, rejected, duplicates = [] }: Pla
   // ponytail: a scan per job; index the ids if the rejected list ever grows into the thousands.
   const mine = (e: { jobId: number }) => e.jobId === j.id;
   if (rejected.some(mine) || duplicates.some(mine)) return 'filtered';
-  // A copy stopped by its flag waits for the user's answer, so it is one to decide; so is a job being read.
-  if (j.status === 'initialized') return j.error && !j.progress && !j.stopped ? 'unread' : 'decide';
+  // A copy stopped by its flag waits for the user's answer, so it is one to decide; so is a job being read, and one whose research or
+  // scoring failed. Only a failed read is a link that could not be read.
+  if (j.status === 'initialized') return j.error?.run === 'read' && !j.progress && !j.stopped ? 'unread' : 'decide';
   if (j.status === 'ingested') return 'decide';
   return j.status === 'done' ? 'finished' : j.status;
+}
+
+/** The Inbox's lists, and the links that could not be read. */
+export const INBOX_LISTS = ['decide', 'follow', 'snoozed', 'filtered'] as const;
+export type ListId = (typeof INBOX_LISTS)[number] | 'unread';
+
+const byFit = (a: JobSummary, b: JobSummary) => (b.score ?? -1) - (a.score ?? -1);
+// No wake date sorts last. Date.parse: offsets differ.
+const wake = (j: JobSummary) => (j.snoozeUntil ? Date.parse(j.snoozeUntil) : Number.MAX_SAFE_INTEGER);
+
+/** Every Inbox list, in its order: the counts in the top bar, on the list buttons and the lists themselves all come from here.
+ * To decide: a possible copy first of all, then best fit. Follow up: the most overdue first. Snoozed: soonest back first. Filtered: newest first. */
+export function inboxLists(jobs: readonly JobSummary[], ctx: PlaceContext) {
+  const at = new Map<number, string>([...ctx.rejected, ...(ctx.duplicates ?? [])].map((e) => [e.jobId, (e as { at?: string }).at ?? '']));
+  const lists: Record<ListId, JobSummary[]> = { decide: [], follow: upNext([...jobs], ctx.today).filter((j) => inFollowUp(j, ctx.today)), snoozed: [], filtered: [], unread: [] };
+  for (const j of jobs) {
+    const p = placeOf(j, ctx);
+    if (p === 'decide' || p === 'snoozed' || p === 'filtered' || p === 'unread') lists[p].push(j);
+  }
+  lists.decide.sort((a, b) => Number(b.stopped) - Number(a.stopped) || byFit(a, b));
+  lists.snoozed.sort((a, b) => wake(a) - wake(b));
+  lists.filtered.sort((a, b) => at.get(b.id)!.localeCompare(at.get(a.id)!));
+  return lists;
 }

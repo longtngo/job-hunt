@@ -45,6 +45,9 @@ describe('placeOf', () => {
   it.each([['starting', 'applying'], ['running', 'applying'], ['waiting', 'applying'], ['review', 'applying'], ['submitting', 'applying'], ['queued', 'applying'], ['confirm', 'applying'], ['stopped', 'decide']] as const)('a %s apply run puts the job in %s', (state, place) => {
     expect(at({ applying: { runId: 1, state }, followUpOn: TODAY })).toBe(place);
   });
+  it('only a failed read is a link that could not be read: failed research or scoring is one to decide', () => {
+    for (const run of ['research', 'score', 'screen', 'match'] as const) expect(at({ status: 'initialized', error: { run, kind: 'unknown', message: 'x' } })).toBe('decide');
+  });
   it('names the places in one ordered list', () => {
     expect(PLACES.map((p) => PLACE_NAMES[p])).toEqual(['To decide', 'Follow up', 'Applying', 'Applied', 'Screening', 'Interviewing', 'Offered', 'Negotiation', 'Snoozed', 'Filtered', 'Could not be read', 'Finished']);
   });
